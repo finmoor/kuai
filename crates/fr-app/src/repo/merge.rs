@@ -803,8 +803,7 @@ impl RepoView {
         match count_conflicts(&view.path, &text) {
             Some(0) if !has_marker(&text) => {}
             Some(0) | None => {
-                let note =
-                    tr("结果里仍有不完整的冲突标记（<<<<<<<、=======、>>>>>>>）。请删除后保存。");
+                let note = tr("结果中仍有冲突标记，请删除后保存。");
                 window.push_notification(Notification::warning(note), cx);
                 return;
             }
@@ -820,8 +819,7 @@ impl RepoView {
         let path = view.path.clone();
         let bytes = encode(&text, view.crlf, view.charset);
         // 打开以后文件被别的程序改过（外部编辑器、终端里的 git）：不写，编辑的内容留在编辑器里
-        let changed =
-            tr("文件在编辑期间已被其他程序修改，未保存。可先复制编辑内容，再重新打开此文件。");
+        let changed = tr("文件在编辑期间已被其他程序修改，未保存。");
         let steps = vec![
             Step::input(workfile::write_args(&path, &view.hash, changed), bytes)
                 .shown(workfile::write_shown(&path)),
@@ -834,32 +832,10 @@ impl RepoView {
             window,
             cx,
             Box::new(move |this, result, w, cx| match result {
+                // 解决错了能重来：右键菜单里有「重新解决冲突…」
                 Ok(_) => {
                     this.finish_merge_editor(cx);
                     this.show_changes(cx);
-                    // 解决错了能重来：通知里给「重新解决冲突…」
-                    let text = tf!("{path} 已保存，并标记为已解决", path = path.as_str());
-                    let view = cx.entity().downgrade();
-                    let note = crate::ui::action_note(
-                        gpui_kit::component::notification::NotificationType::Success,
-                        text,
-                        move |_, _, cx| {
-                            let (view, path, me) =
-                                (view.clone(), path.clone(), cx.entity().downgrade());
-                            gpui_kit::component::button::Button::new("redo-conflict")
-                                .label(tr("重新解决冲突…"))
-                                .on_click(move |_, window, cx| {
-                                    me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                    let path = path.clone();
-                                    view.update(cx, |this, cx| {
-                                        this.redo_conflict(path, window, cx)
-                                    })
-                                    .ok();
-                                })
-                        },
-                    )
-                    .autohide(true);
-                    w.push_notification(note, cx);
                 }
                 Err(text) if text.contains(changed) => {
                     w.push_notification(Notification::warning(changed).autohide(false), cx);

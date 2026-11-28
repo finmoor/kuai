@@ -226,7 +226,7 @@ fn tell_settings_problems(
     }
     if let Some(err) = unlocked {
         let text = fr_core::tf!(
-            "无法锁定设置文件（{err}），无法确定是否有另一个 Kuai 在使用它。这次运行中的改动不会保存，以免互相覆盖。",
+            "无法锁定设置文件（{err}），本次运行中的设置改动不会保存。",
             err
         );
         window.push_notification(Notification::error(text).autohide(false), cx);

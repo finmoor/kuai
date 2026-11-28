@@ -259,15 +259,11 @@ impl AppState {
             this.update(cx, |this, cx| {
                 this.mounts.installing = false;
                 this.mounts.installed = winfsp_present();
-                let notice = match (this.mounts.installed, result) {
-                    (true, _) => {
-                        this.mount_all_ready(cx);
-                        Notice::Info(tr("WinFsp 已安装。").into())
-                    }
-                    (false, Err(Winget::Missing)) => Notice::NoWinget,
-                    (false, _) => Notice::InstallFailed,
-                };
-                cx.emit(notice);
+                match (this.mounts.installed, result) {
+                    (true, _) => this.mount_all_ready(cx),
+                    (false, Err(Winget::Missing)) => cx.emit(Notice::NoWinget),
+                    (false, _) => cx.emit(Notice::InstallFailed),
+                }
                 cx.notify();
             })
             .ok();
@@ -312,9 +308,6 @@ impl AppState {
         cx.background_executor()
             .spawn(async move { drop(mounted) })
             .detach();
-        cx.emit(Notice::Info(
-            tf!("{place} 已在 Kuai 以外卸载，映射已断开。", place = &place).into(),
-        ));
         cx.notify();
     }
 
@@ -508,15 +501,14 @@ impl AppState {
                     let id = mapping.id.clone();
                     cx.spawn(async move |this, cx| {
                         closing.await;
-                        this.update(cx, |this, cx| this.start_mount(&id, false, cx))
-                            .ok();
+                        this.update(cx, |this, cx| this.start_mount(&id, cx)).ok();
                     })
                     .detach();
                 }
                 Some(Slot::Busy(_)) => {}
                 // 上次没成的，这次连上了再试
                 Some(Slot::Failed(_)) | None if mapping.auto && self.mounts.installed => {
-                    self.start_mount(&mapping.id, false, cx);
+                    self.start_mount(&mapping.id, cx);
                 }
                 _ => {}
             }
@@ -551,13 +543,12 @@ impl AppState {
             cx.emit(Notice::NeedWinFsp);
             return;
         }
-        self.start_mount(id, true, cx);
+        self.start_mount(id, cx);
     }
 
-    /// 把一条映射映射上：先等这台服务器连上。已经映射着、正在映射的不重复做。
-    /// `announce`：成了以后提示一下。连上服务器后自动映射的不提示（每次连上都弹，打扰人），
-    /// 映射不上的照样提示。
-    fn start_mount(&mut self, id: &str, announce: bool, cx: &mut Context<Self>) {
+    /// 把一条映射映射上：先等这台服务器连上。已经映射着、正在映射的不重复做。成了不提示（映射着
+    /// 的状态界面上看得到），映射不上的提示。
+    fn start_mount(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some((server, mapping)) = self.mapping(id) else {
             return;
         };
@@ -639,7 +630,7 @@ impl AppState {
                                 .detach();
                         }
                         this.mounts.slots.remove(&id);
-                        this.start_mount(&id, announce, cx);
+                        this.start_mount(&id, cx);
                         return;
                     }
                 }
@@ -666,27 +657,10 @@ impl AppState {
                         if let Some(label) = &explorer_label {
                             set_explorer_label(&unc, Some(label), &mapping.local);
                         }
-                        if announce {
-                            let text =
-                                tf!("已将 {remote} 映射到 {local}", remote = &remote, local = &local);
-                            cx.emit(Notice::Info(text.into()));
-                        }
-                        if !this.settings.mapping_tip_shown {
-                            this.settings.mapping_tip_shown = true;
-                            this.save();
-                            cx.emit(Notice::Info(
-                                tr("映射的目录适合用本机程序查看和编辑文件。在其中运行 git 或构建较慢，请在 Kuai 或主机上进行。")
-                                    .into(),
-                            ));
-                        }
                     }
                     Err(err) => {
                         log::warn!("映射 {remote} → {local} 失败：{err}");
-                        let text = tf!(
-                            "映射 {remote} 失败：{err}",
-                            remote = &remote,
-                            err = &err
-                        );
+                        let text = tf!("映射 {remote} 失败：{err}", remote = &remote, err = &err);
                         this.mounts.slots.insert(id.clone(), Slot::Failed(err));
                         cx.emit(Notice::Error(text.into()));
                     }
@@ -1296,14 +1270,7 @@ pub fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Window, cx:
         _ => 0,
     };
     let (app, id) = (app.clone(), id.to_string());
-    let run = move |cx: &mut App| {
-        app.update(cx, |app, cx| {
-            app.remove_mapping(&id, cx);
-            cx.emit(Notice::Info(
-                tf!("已取消映射 {local}", local = &local).into(),
-            ));
-        })
-    };
+    let run = move |cx: &mut App| app.update(cx, |app, cx| app.remove_mapping(&id, cx));
     if open == 0 {
         return run(cx);
     }

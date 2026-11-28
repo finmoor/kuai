@@ -672,15 +672,14 @@ impl AppState {
     pub(crate) fn note_duplicate(&mut self, key: &str, cx: &mut Context<Self>) {
         let target = self.ids().canonical(key);
         log::info!("{key} 和 {} 是同一台电脑", self.machine_name(&target));
-        let (Some((via, _)), Some(name)) = (
+        let (Some(_), Some(name)) = (
             split_relay(key),
             self.relayed_server(key).map(|server| server.name.clone()),
         ) else {
             return;
         };
         let text = tf!(
-            "经由 {via} 连接的「{name}」与「{target}」是同一台电脑，不再单独列出。",
-            via = self.machine_name(via),
+            "「{name}」与「{target}」是同一台电脑，已合并显示。",
             name,
             target = self.machine_name(&target)
         );
@@ -703,7 +702,7 @@ impl AppState {
         let name = self.machine_name(machine);
         if let Some(loaded) = self.machines.get_mut(machine) {
             if !loaded.live {
-                let text = tf!("与 {name} 的连接已断开，暂时无法修改。", name);
+                let text = tf!("{name} 未连接，无法修改。", name);
                 cx.emit(Notice::Warning(text.into()));
                 return false;
             }

@@ -175,7 +175,7 @@ fn download_and_open(
                         if !said && total > SAY_DOWNLOADING {
                             said = true;
                             let text = tf!(
-                                "正在下载 {name}（{size}），完成后用默认程序打开。",
+                                "正在下载 {name}（{size}）…",
                                 name = name.clone(),
                                 size = crate::text::human_size(total)
                             );

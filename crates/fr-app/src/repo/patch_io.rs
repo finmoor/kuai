@@ -17,7 +17,7 @@ use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -677,29 +677,11 @@ impl RepoView {
                 Ok(bytes) => std::fs::write(&path, bytes).map_err(|err| err.to_string()),
                 Err(err) => Err(err),
             };
+            let Err(err) = result else {
+                return;
+            };
             cx.update(|window, cx| {
-                let note = match result {
-                    Ok(()) => {
-                        let shown = path.to_string_lossy().into_owned();
-                        ui::action_note(
-                            NotificationType::Success,
-                            tf!("已导出补丁到 {path}", path = shown.clone()),
-                            move |_, _, _| {
-                                let shown = shown.clone();
-                                Button::new("patch-reveal")
-                                    .small()
-                                    .label(crate::shell::reveal_label())
-                                    .on_click(move |_, window, cx| {
-                                        let result = crate::shell::reveal_in_explorer(&shown);
-                                        crate::shell::report(result, window, cx);
-                                    })
-                            },
-                        )
-                    }
-                    Err(err) => {
-                        Notification::error(tf!("导出补丁失败：{err}", err)).autohide(false)
-                    }
-                };
+                let note = Notification::error(tf!("导出补丁失败：{err}", err)).autohide(false);
                 window.push_notification(note, cx);
             })
             .ok();
@@ -724,14 +706,12 @@ impl RepoView {
                     }
                     Ok(bytes) => match String::from_utf8(bytes) {
                         Ok(text) => {
-                            let lines = text.lines().count();
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            Notification::success(tf!("已复制补丁（{lines} 行）", lines))
+                            return;
                         }
                         Err(_) => Notification::warning(tr(
-                            "补丁里有非文本内容，无法放进剪贴板。请改用「导出为补丁…」。",
-                        ))
-                        .autohide(false),
+                            "补丁含二进制内容，无法复制。请改用「导出为补丁…」。",
+                        )),
                     },
                     Err(err) => {
                         Notification::error(tf!("生成补丁失败：{err}", err)).autohide(false)
@@ -822,7 +802,7 @@ impl RepoView {
             .and_then(|item| item.text())
             .unwrap_or_default();
         if !looks_like_patch(&text) {
-            let note = tr("剪贴板里不是补丁。请先在别处「复制为补丁」，或复制 git diff 的输出。");
+            let note = tr("剪贴板中的内容不是补丁。");
             window.push_notification(Notification::warning(note), cx);
             return;
         }
@@ -842,7 +822,7 @@ impl RepoView {
     fn open_patch_dialog(&mut self, patch: Loaded, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(running) = &self.op {
             window.push_notification(
-                Notification::warning(tf!("请等待「{running}」完成后重试", running)),
+                Notification::warning(tf!("请等待「{running}」完成", running)),
                 cx,
             );
             return;
@@ -1020,7 +1000,7 @@ impl RepoView {
         match files.as_slice() {
             [one] if is_patch_name(one) => self.open_patch_path((*one).clone(), window, cx),
             _ => {
-                let text = tr("把一个 .patch 或 .diff 文件拖到这里可以应用补丁。");
+                let text = tr("只能拖入一个 .patch 或 .diff 文件。");
                 window.push_notification(Notification::info(text), cx);
             }
         }

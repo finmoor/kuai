@@ -6,9 +6,7 @@ use std::rc::Rc;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::RepoView;
@@ -162,11 +160,7 @@ impl RepoView {
                 window,
                 cx,
                 move |this, result, window, cx| match result {
-                    Ok(_) => {
-                        let text = tf!("已新建分支 {branch}，提交留在上面", branch = &branch);
-                        window.push_notification(Notification::success(text), cx);
-                        then(this, window, cx);
-                    }
+                    Ok(_) => then(this, window, cx),
                     Err(text) => failure(window, cx, tr("新建分支"), text),
                 },
             );

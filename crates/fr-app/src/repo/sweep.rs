@@ -260,7 +260,6 @@ impl RepoView {
         if names.is_empty() {
             return;
         }
-        let count = names.len();
         let checks: Vec<super::ops::Check> = names
             .iter()
             .map(|(name, tip)| {
@@ -272,12 +271,10 @@ impl RepoView {
         let mut args: Vec<String> = vec!["branch".into(), "-D".into(), "--".into()];
         args.extend(names.iter().map(|(name, _)| name.clone()));
         self.verify_then(checks, window, cx, move |this, window, cx| {
-            this.run_op(label, args, None, window, cx, move |this, _, window, cx| {
+            this.run_op(label, args, None, window, cx, move |this, _, _, cx| {
                 // 记进「找回提交」，按原名能恢复
                 this.remember_deleted(names.clone(), cx);
                 this.sidebar.multi.clear();
-                let text = tf!("已删除 {n} 个分支", n = count);
-                window.push_notification(Notification::success(text), cx);
             });
         });
     }
@@ -365,7 +362,7 @@ impl RepoView {
             .map(|branch| (branch.name.clone(), branch.target.clone()))
             .collect();
         if picked.is_empty() {
-            let text = tr("选中的是当前分支，无法删除。请先切换到其他分支。");
+            let text = tr("无法删除当前分支。");
             window.push_notification(Notification::info(text), cx);
             return;
         }
@@ -403,7 +400,7 @@ impl RepoView {
     fn push_branches(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         use std::collections::BTreeMap;
         if self.remote_names.is_empty() {
-            let text = tr("此仓库尚无远程。请先添加远程。");
+            let text = tr("此仓库尚无远程。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -464,16 +461,7 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                this.run_seq(
-                    tr("推送"),
-                    steps.clone(),
-                    window,
-                    cx,
-                    move |this, _, window, cx| {
-                        let text = tf!("已推送 {count} 个分支", count);
-                        this.notify_net(Notification::success(text), window, cx);
-                    },
-                );
+                this.run_seq(tr("推送"), steps.clone(), window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -502,11 +490,7 @@ impl RepoView {
                     None,
                     window,
                     cx,
-                    move |this, _, window, cx| {
-                        this.sidebar.multi.clear();
-                        let text = tf!("已删除 {count} 个本地标签", count);
-                        window.push_notification(Notification::success(text), cx);
-                    },
+                    |this, _, _, _| this.sidebar.multi.clear(),
                 );
             },
         );
@@ -515,23 +499,14 @@ impl RepoView {
     /// 把选中的几个标签推送到默认远程。
     fn push_tags(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote_names.is_empty() {
-            let text = tr("此仓库尚无远程。请先添加远程。");
+            let text = tr("此仓库尚无远程。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
-        let (count, remote) = (names.len(), self.default_remote());
+        let remote = self.default_remote();
         let mut push = vec!["push".to_string(), "--progress".into(), remote.clone()];
         push.extend(names.iter().map(|name| format!("refs/tags/{name}")));
-        self.run_net_op(
-            tr("推送"),
-            push,
-            window,
-            cx,
-            move |this, _, window, cx| {
-                let text = tf!("已推送 {count} 个标签到 {remote}", count, remote);
-                this.notify_net(Notification::success(text), window, cx);
-            },
-        );
+        self.run_net_op(tr("推送"), push, window, cx, |_, _, _, _| {});
     }
 }
 

@@ -18,7 +18,7 @@ use fr_channel::Forwarder;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use crate::app_state::{AppState, connect_options, jump_options};
@@ -91,7 +91,7 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
     let Some(server) = app.read(cx).server(&host).cloned() else {
         // 经由别的主机连接的：这边没有能用的 ssh
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        let text = tr("经由其他主机连接的主机暂不支持端口转发，已复制地址。");
+        let text = tr("经跳板机连接的主机暂不支持端口转发，已复制地址。");
         window.push_notification(Notification::warning(text), cx);
         return;
     };
@@ -135,10 +135,7 @@ fn start(
     options.jumps = route.iter().map(jump_options).collect();
     let local = free_port(port);
     let destination = server.destination.clone();
-    window.push_notification(
-        Notification::info(tf!("正在转发主机上的端口 {port}…", port)),
-        cx,
-    );
+
     let task = cx.background_executor().spawn(async move {
         let mut process = fr_channel::forward(&destination, &options, local, port)
             .map_err(|err| format!("{err:#}"))?;
@@ -168,24 +165,7 @@ fn start(
                     forwards
                         .0
                         .insert((host.clone(), port), (local, Arc::new(Mutex::new(process))));
-                    let text = tf!(
-                        "已将主机上的端口 {port} 转发到本机 localhost:{local}",
-                        port,
-                        local
-                    );
-                    // 带「停止转发」；还是 5 秒后收起（鼠标停在上面时不收），之后在主机页的 ⋯ 里停
-                    let note =
-                        crate::ui::action_note(NotificationType::Success, text, move |_, _, cx| {
-                            let (host, note) = (host.clone(), cx.entity().downgrade());
-                            gpui_kit::component::button::Button::new("forward-stop")
-                                .label(tr("停止转发"))
-                                .on_click(move |_, window, cx| {
-                                    stop(&host, port, cx);
-                                    note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                })
-                        })
-                        .autohide(true);
-                    window.push_notification(note, cx);
+                    // 转发上了不另提示（浏览器打开了就是）；停止在主机页的 ⋯ 里
                     open_local(local, &tail, window, cx);
                 }
                 Err(err) => {

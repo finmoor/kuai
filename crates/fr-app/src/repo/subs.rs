@@ -745,7 +745,7 @@ impl RepoView {
             .cloned()
             .collect();
         if targets.is_empty() {
-            let text = tr("没有可拉取的子仓库：都未设置上游或不在分支上。");
+            let text = tr("没有可拉取的子仓库。");
             window.push_notification(Notification::info(text), cx);
             return;
         }
@@ -824,10 +824,8 @@ impl RepoView {
                 if detached > 0 {
                     text.push_str(&tf!("，{n} 个不在分支上，已跳过", n = detached));
                 }
-                if failed.is_empty() && skipped.is_empty() {
-                    window.push_notification(Notification::success(text).title(label), cx);
-                } else {
-                    // 失败的、跳过的逐个写原因；有失败的才算警告
+                // 全部成功、只是跳过了几个的不提示（总览表里看得到）；有失败的才说，逐个写原因
+                if !failed.is_empty() {
                     let mut listed: Vec<&(String, String)> =
                         failed.iter().chain(&skipped).collect();
                     listed.sort();
@@ -835,11 +833,7 @@ impl RepoView {
                         .iter()
                         .map(|(path, why)| format!("{path}\n{}\n", why.trim()))
                         .collect();
-                    let note = match failed.is_empty() {
-                        true => Notification::info(text),
-                        false => Notification::warning(text),
-                    };
-                    let note = note.title(label).autohide(false);
+                    let note = Notification::warning(text).title(label).autohide(false);
                     let note = super::ops::with_detail(note, label, &detail.join("\n"));
                     window.push_notification(note, cx);
                 }

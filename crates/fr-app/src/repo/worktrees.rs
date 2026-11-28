@@ -192,7 +192,7 @@ impl RepoView {
             return;
         };
         if tree.prunable.is_some() {
-            let text = tr("此工作树的目录已不存在，可点击「清理…」移除记录。");
+            let text = tr("此工作树的目录已不存在。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -637,11 +637,10 @@ impl RepoView {
     fn prune_worktrees_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stale = self.stale_worktrees();
         if stale.is_empty() {
-            let text = tr("没有可清理的工作树：目录已不存在的均已锁定。");
+            let text = tr("没有可清理的工作树。");
             window.push_notification(Notification::info(text), cx);
             return;
         }
-        let count = stale.len();
         let paths: Vec<String> = stale.iter().map(|path| self.tree_dir(path)).collect();
         let text = tf!(
             "以下工作树的目录已不存在，将移除其记录：\n{paths}",
@@ -660,10 +659,7 @@ impl RepoView {
                     None,
                     window,
                     cx,
-                    move |_, _, window, cx| {
-                        let text = tf!("已清理 {n} 条记录", n = count);
-                        window.push_notification(Notification::success(text), cx);
-                    },
+                    |_, _, _, _| {},
                 );
             },
         );
@@ -688,13 +684,7 @@ impl RepoView {
             None,
             window,
             cx,
-            move |_, _, window, cx| {
-                let text = match lock {
-                    true => tr("已锁定：清理时不会移除此工作树"),
-                    false => tr("已解除锁定"),
-                };
-                window.push_notification(Notification::success(text), cx);
-            },
+            |_, _, _, _| {},
         );
     }
 
@@ -766,15 +756,14 @@ impl RepoView {
                 );
             }
             let run = {
-                let (view, child, dir, name) =
-                    (view.clone(), child.clone(), dir.clone(), name.clone());
+                let (view, child, dir) = (view.clone(), child.clone(), dir.clone());
                 let force = force.clone();
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     window.close_dialog(cx);
-                    let (child, dir, name) = (child.clone(), dir.clone(), name.clone());
+                    let (child, dir) = (child.clone(), dir.clone());
                     let force = force.get();
                     view.update(cx, |this, cx| {
-                        this.remove_worktree(child, dir, name, force, window, cx)
+                        this.remove_worktree(child, dir, force, window, cx)
                     })
                     .ok();
                 }
@@ -807,7 +796,6 @@ impl RepoView {
         &mut self,
         child: Child,
         dir: String,
-        name: String,
         force: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -818,11 +806,7 @@ impl RepoView {
             None,
             window,
             cx,
-            move |this, _, window, cx| {
-                this.drop_child(&child, cx);
-                let text = tf!("已移除工作树 {name}", name);
-                window.push_notification(Notification::success(text), cx);
-            },
+            move |this, _, _, cx| this.drop_child(&child, cx),
         );
     }
 
@@ -1151,8 +1135,6 @@ impl RepoView {
             window,
             cx,
             move |this, _, window, cx| {
-                let text = tf!("已创建工作树，检出 {branch}", branch = &branch);
-                window.push_notification(Notification::success(text), cx);
                 if open {
                     this.open_new_worktree(branch, window, cx);
                 }

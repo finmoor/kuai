@@ -411,7 +411,7 @@ impl WorkspacePage {
             return true;
         }
         let text = tf!(
-            "与 {name} 的连接已断开，暂时无法修改。",
+            "{name} 未连接，无法修改。",
             name = app.machine_name(machine)
         );
         window.push_notification(Notification::warning(text), cx);

@@ -34,7 +34,7 @@
 //!
 //! 离开期间：看过的时刻和「最后一次还在收这台的列表」的时刻记在盘上（[`term_memory`]）。
 //! 重开 Kuai、断线重连以后，离开期间有过新输出的 AI 终端标成「离开期间有更新」（[`Row::away`]），
-//! 进角标，几台主机陆续连上的合成一条提醒（[`AwayUpdates`]）；看过就去掉。设置里可以关，关了
+//! 进角标（不另弹提醒，标题栏「会话」上的数字就是）；看过就去掉。设置里可以关，关了
 //! 离开期间停下的都算看过。从来没记过的（第一次用这一版）也都算看过：只提醒这次运行期间停下来的。
 //!
 //! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看（悬停的提示里说了）；kuaid 认不出
@@ -73,8 +73,6 @@ const BEAT_TIMEOUT: Duration = Duration::from_secs(8);
 const REDRAW_EVERY: u32 = 30;
 /// 「看过」有变化时隔这么多次存一次盘
 const SAVE_EVERY: u32 = 30;
-/// 启动、重连时各台主机陆续连上：离开期间有更新的，这么久之内的合成一条提醒
-const AWAY_GATHER: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TermState {
@@ -448,9 +446,6 @@ pub struct RepoGroup {
 /// 一个不在眼前的 AI 终端静默久了，等人看一眼（提醒，带「前往」）。
 pub struct Waiting(pub Row);
 
-/// 重开 Kuai、重新连上主机以后，离开期间有过新输出的终端（几台陆续连上的合成一条）。
-pub struct AwayUpdates(pub usize);
-
 pub struct TermBoard {
     app: Entity<AppState>,
     lists: HashMap<String, Vec<Listed>>,
@@ -479,15 +474,11 @@ pub struct TermBoard {
     memory: Memory,
     /// `seen`、`until` 变了，还没存
     dirty: bool,
-    /// 等着合成一条提醒的离开期间有更新的个数，和到时候发出去的任务
-    away_pending: usize,
-    away_task: Option<Task<()>>,
     _observe: Subscription,
     _tick: Task<()>,
 }
 
 impl EventEmitter<Waiting> for TermBoard {}
-impl EventEmitter<AwayUpdates> for TermBoard {}
 
 /// 主窗口的那一份 [`TermBoard`]：各个仓库页（包括进到子模块、工作树里的）从这里拿，跟着同一份
 /// 终端列表走。
@@ -543,8 +534,6 @@ impl TermBoard {
             shown: None,
             memory: term_memory::load(),
             dirty: false,
-            away_pending: 0,
-            away_task: None,
             _observe: observe,
             _tick: tick,
         };
@@ -822,22 +811,6 @@ impl TermBoard {
                     machine
                 }
             );
-            self.away_pending += flagged;
-            if self.away_task.is_none() {
-                self.away_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(AWAY_GATHER).await;
-                    this.update(cx, |this, cx| {
-                        this.away_task = None;
-                        // 合起来的这几秒里已经看过的不算
-                        let pending = std::mem::take(&mut this.away_pending);
-                        let left = this.away_count().min(pending);
-                        if left > 0 {
-                            cx.emit(AwayUpdates(left));
-                        }
-                    })
-                    .ok();
-                }));
-            }
         }
         self.dirty = true;
     }

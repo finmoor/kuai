@@ -87,7 +87,7 @@ pub fn open_dir<T: 'static>(
             Ok((_, Found::Repo(root))) => on_open(this, entry(server, &root), window, cx),
             // 主目录不给初始化：多半是选错了，整个主目录变成仓库很难收拾
             Ok((channel, Found::NotRepo)) if is_home(&channel, &dir) => {
-                let text = tf!("{dir} 是主目录，不是 Git 仓库。请选择其中的项目目录。", dir);
+                let text = tf!("{dir} 是主目录，请选择其中的项目目录。", dir);
                 window.push_notification(Notification::warning(text), cx);
             }
             Ok((channel, Found::NotRepo)) => ask_init(channel, server, dir, on_open, window, cx),
@@ -153,10 +153,7 @@ pub fn open_dirs<T: 'static>(
             }
             if !not_repos.is_empty() {
                 let dirs = not_repos.join(tr("、"));
-                let text = tf!(
-                    "{dirs} 不是 Git 仓库，未添加。如需初始化，请单独选择该目录。",
-                    dirs
-                );
+                let text = tf!("{dirs} 不是 Git 仓库，未添加。", dirs);
                 window.push_notification(Notification::warning(text), cx);
             }
             if !repos.is_empty() {

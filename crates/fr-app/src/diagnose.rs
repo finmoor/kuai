@@ -21,7 +21,6 @@ use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -1090,10 +1089,6 @@ impl Render for Diagnose {
                                 let text = this.report();
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 window.close_dialog(cx);
-                                window.push_notification(
-                                    Notification::success(tr("诊断信息已复制")),
-                                    cx,
-                                );
                             })),
                     ),
             )
@@ -1338,10 +1333,6 @@ impl Render for Summary {
                                 let text = this.report(cx);
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 window.close_dialog(cx);
-                                window.push_notification(
-                                    Notification::success(tr("诊断信息已复制")),
-                                    cx,
-                                );
                             })),
                     ),
             )

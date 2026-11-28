@@ -192,10 +192,7 @@ impl AppState {
     fn task_conn(&self, key: &str, cx: &mut Context<Self>) -> Option<Arc<Connection>> {
         let conn = self.links.get(key).filter(|conn| conn.is_alive()).cloned();
         if conn.is_none() {
-            let text = tf!(
-                "与 {name} 的连接已断开，暂时无法修改。",
-                name = self.machine_name(key)
-            );
+            let text = tf!("{name} 未连接，无法修改。", name = self.machine_name(key));
             cx.emit(Notice::Warning(text.into()));
         }
         conn

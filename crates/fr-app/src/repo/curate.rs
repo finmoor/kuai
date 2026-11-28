@@ -250,8 +250,7 @@ impl RepoView {
                 self.open_curate(format!("refs/remotes/{upstream}"), Preset::None, window, cx)
             }
             None => {
-                let text =
-                    tr("当前分支未设置上游。请在提交列表中右键起点提交，选择「整理此后的提交…」。");
+                let text = tr("当前分支未设置上游。请右键起点提交，选择「整理此后的提交…」。");
                 window.push_notification(Notification::info(text), cx);
             }
         }
@@ -279,7 +278,7 @@ impl RepoView {
     ) {
         if let Some(running) = &self.op {
             window.push_notification(
-                Notification::warning(tf!("请等待「{running}」完成后重试", running)),
+                Notification::warning(tf!("请等待「{running}」完成", running)),
                 cx,
             );
             return;
@@ -340,12 +339,12 @@ impl RepoView {
                 // 清单里的 pick 重放不了合并提交（见 fr_core::rebase）
                 let merges = commits.iter().filter(|c| c.parents > 1).count();
                 let Some(base_id) = base_id.filter(|_| on_branch) else {
-                    let text = tr("此提交不在当前分支上。请先切换到包含该提交的分支。");
-                    window.push_notification(Notification::warning(text).autohide(false), cx);
+                    let text = tr("此提交不在当前分支上。");
+                    window.push_notification(Notification::warning(text), cx);
                     return;
                 };
                 if commits.is_empty() {
-                    let text = tr("此提交之后没有其他提交，无需整理。");
+                    let text = tr("此提交之后没有其他提交。");
                     window.push_notification(Notification::info(text), cx);
                     return;
                 }
@@ -355,11 +354,11 @@ impl RepoView {
                 }
                 if commits.len() > MAX_COMMITS {
                     let text = tf!(
-                        "此提交之后有 {n} 个提交，一次最多整理 {max} 个。请选择更近的提交。",
+                        "一次最多整理 {max} 个提交，此提交之后有 {n} 个。",
                         n = commits.len(),
                         max = MAX_COMMITS
                     );
-                    window.push_notification(Notification::warning(text).autohide(false), cx);
+                    window.push_notification(Notification::warning(text), cx);
                     return;
                 }
                 let original: Vec<String> = commits.iter().map(|c| c.id.clone()).collect();
@@ -443,13 +442,10 @@ impl RepoView {
     ) {
         // 新的在前：第一个合并提交前面的那些，就是最后一次合并之后的
         let after = commits.iter().position(|c| c.parents > 1).unwrap_or(0);
-        let text = tf!(
-            "此范围内有 {merges} 个合并提交，整理时无法保留合并关系。",
-            merges
-        );
+        let text = tf!("此范围内有 {merges} 个合并提交，无法保留合并关系。", merges);
         if after == 0 {
-            let text = format!("{text}{}", tr("请选择最后一次合并之后的提交作为起点。"));
-            window.push_notification(Notification::warning(text).autohide(false), cx);
+            let text = format!("{text}{}", tr("请从最后一次合并之后开始。"));
+            window.push_notification(Notification::warning(text), cx);
             return;
         }
         let merge = commits[after].id.clone();
@@ -605,8 +601,6 @@ impl RepoView {
         };
         // 什么都没改就点开始：变基一遍也是原样，不做了
         if curate.untouched() {
-            let note = tr("顺序和处理方式均未更改，未执行。");
-            window.push_notification(Notification::info(note), cx);
             self.close_curate(window, cx);
             return;
         }
@@ -702,22 +696,11 @@ impl RepoView {
         self.curate = None;
         self.show_changes(cx);
         let pending = paused.split_pending();
-        let stopped = paused.stopped.as_deref().map(short).unwrap_or_default();
-        let amend = paused.amend.is_some();
-        let name = op_name_of(fr_core::state::InProgress::Rebase, Some(&paused));
         self.rebase = Some(paused);
+        // 停在哪、接下来做什么，工具栏下面的横幅里写着，不另弹提示
         if pending {
             self.begin_split(window, cx);
-            return;
         }
-        let text = match amend {
-            true => tf!(
-                "已停在 {id}。修改并暂存后，点击上方的「继续」，已暂存的改动将并入该提交。",
-                id = stopped
-            ),
-            false => tf!("{name}已按清单暂停。处理完成后，点击上方的「继续」。", name),
-        };
-        window.push_notification(Notification::info(text), cx);
     }
 
     /// 读到变基停在哪（刷新时调）：横幅按它写。要拆分的提交还没把改动放回工作区的，画的时候放回去
@@ -817,11 +800,6 @@ impl RepoView {
                 this.show_changes(cx);
                 this.load_split_files(cx);
                 this.prefill_split_message(stopped.clone(), window, cx);
-                let text = tf!(
-                    "{id} 的改动已放回「本地修改」。分几次提交后，点击上方的「继续」。",
-                    id = short(&stopped)
-                );
-                window.push_notification(Notification::info(text), cx);
             },
         );
     }

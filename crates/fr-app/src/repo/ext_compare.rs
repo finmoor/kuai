@@ -411,10 +411,7 @@ impl RepoView {
                         window.push_notification(Notification::error(text).autohide(false), cx);
                     }
                     Ok(_) if has_marker(&result) => {
-                        let text = tf!(
-                            "{path} 仍有冲突标记。可再次用外部工具或在合并编辑器中解决。",
-                            path = path.as_str()
-                        );
+                        let text = tf!("{path} 仍有冲突标记。", path = path.as_str());
                         // 用户是从工具的窗口切回来的：不自动消失，免得没看到
                         window.push_notification(Notification::warning(text).autohide(false), cx);
                     }
@@ -444,16 +441,7 @@ impl RepoView {
                                                 add,
                                                 window,
                                                 cx,
-                                                move |_, _, w, cx| {
-                                                    let text = tf!(
-                                                        "{path} 已标记为已解决",
-                                                        path = file.as_str()
-                                                    );
-                                                    w.push_notification(
-                                                        Notification::success(text),
-                                                        cx,
-                                                    );
-                                                },
+                                                |_, _, _, _| {},
                                             );
                                         })
                                         .ok();
@@ -473,8 +461,8 @@ impl RepoView {
     /// 没设置外部工具：说一声，给个按钮去设置。
     fn ext_not_set(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let text = match kind {
-            Kind::Diff => tr("尚未设置外部比较工具。请在「设置 → 外部工具」中选择。"),
-            Kind::Merge => tr("尚未设置外部合并工具。请在「设置 → 外部工具」中选择。"),
+            Kind::Diff => tr("尚未设置外部比较工具。"),
+            Kind::Merge => tr("尚未设置外部合并工具。"),
         };
         let note = crate::ui::action_note(NotificationType::Info, text, |_, _, cx| {
             let me = cx.entity().downgrade();

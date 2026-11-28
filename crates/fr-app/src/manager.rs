@@ -535,8 +535,8 @@ impl ManagerView {
                                     }
                                     Ok(()) if unbound && !forgot => {
                                         let text = match auth {
-                                            Auth::Password => tr("地址已修改，原来保存的密码已清除，连接时需重新输入。"),
-                                            Auth::Key => tr("私钥文件已修改，原来保存的口令已清除，连接时需重新输入。"),
+                                            Auth::Password => tr("地址已修改，保存的密码已清除。"),
+                                            Auth::Key => tr("私钥文件已修改，保存的口令已清除。"),
                                         };
                                         window.push_notification(Notification::info(text), cx);
                                     }
@@ -548,7 +548,7 @@ impl ManagerView {
                                     if editing {
                                         window.push_notification(
                                             Notification::info(tr(
-                                                "已使用新设置重新连接，已打开的标签页需重新打开后生效。",
+                                                "已打开的标签页重新打开后才使用新设置。",
                                             )),
                                             cx,
                                         );
@@ -1530,9 +1530,8 @@ impl ManagerView {
                         .xsmall()
                         .icon(ui::icon(IconName::Copy))
                         .label(tr("复制命令"))
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
-                            window.push_notification(Notification::success(tr("已复制")), cx);
                         }),
                 )
         });

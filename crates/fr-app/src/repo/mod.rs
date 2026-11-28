@@ -84,11 +84,8 @@ use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -1130,20 +1127,16 @@ impl RepoView {
                     .status
                     .as_ref()
                     .is_some_and(|st| !st.entries.is_empty());
-                match has_changes {
-                    true => self.stash_dialog(window, cx),
-                    false => {
-                        let text = tr("没有可贮藏的改动");
-                        window.push_notification(Notification::info(text), cx);
-                    }
+                // 没有改动、没有贮藏时按了不动
+                if has_changes {
+                    self.stash_dialog(window, cx);
                 }
             }
-            GitShortcut::Pop => match self.refs.stashes.is_empty() {
-                true => {
-                    window.push_notification(Notification::info(tr("暂无贮藏")), cx);
+            GitShortcut::Pop => {
+                if !self.refs.stashes.is_empty() {
+                    self.stash_pop_latest(window, cx);
                 }
-                false => self.stash_pop_latest(window, cx),
-            },
+            }
             GitShortcut::Branch => self.new_branch_dialog(window, cx),
         }
     }
