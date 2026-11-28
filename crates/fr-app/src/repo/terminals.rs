@@ -1090,14 +1090,17 @@ impl RepoView {
         };
         let (number, view) = (tab.number, tab.view.clone());
         let terminal = view.read(cx);
-        let name: SharedString = terminal
-            .label()
-            .unwrap_or_else(|| tf!("终端 {n}", n = number.to_string()).into());
         // 它接着的、等着接的那个会话。实时列表里这个位置上是别的会话（列表还没跟上）时，那一行不算它的
         let target = terminal.term_id().or_else(|| terminal.pending());
         let row = self
             .board_row(index, cx)
             .filter(|row| target.as_ref().is_none_or(|term| *term == row.id.term));
+        // 和列表里写的一样（起过的名字、同名加序号、按认出的程序起的）；还不在列表里的用程序设的标题
+        let name: SharedString = row
+            .as_ref()
+            .map(|row| row.label.clone())
+            .or_else(|| terminal.label())
+            .unwrap_or_else(|| tf!("终端 {n}", n = number.to_string()).into());
         let ending = crate::term_end::Ending {
             term: target,
             exited: !terminal.is_running(),
@@ -1971,7 +1974,8 @@ impl RepoView {
             .map(|(index, tab)| {
                 let selected = index == self.terminals.active;
                 let terminal = tab.view.read(cx);
-                let title: SharedString = terminal.label().unwrap_or_else(|| tr("终端").into());
+                // 和标签上写的一样（见 `terminal_name`）
+                let title = self.terminal_name(index, cx);
                 let running = terminal.is_running();
                 div()
                     .id(("rail-term", index))

@@ -719,8 +719,10 @@ pub fn ended(slot: &TermSlot, term: &str, cx: &mut App) {
 }
 
 /// 终端叫什么：从预设开的，标题还是 shell 自己的（见 [`shell_title`]）或者没有标题时叫预设的名字；
-/// 程序自己设了标题（Claude Code 会写在做的事）就用标题。都没有是 None。
+/// 程序自己设了标题（Claude Code 会写在做的事）就用标题，去掉前面的状态符（见 [`without_status`]）。
+/// 都没有是 None。`start` 也可以是按在跑的程序认出来的预设（[`program_start`]）。
 pub fn display_name(title: Option<&str>, start: Option<&Start>) -> Option<SharedString> {
+    let title = title.map(without_status).filter(|title| !title.is_empty());
     match (title, start) {
         (Some(title), Some(start)) if shell_title(title) => Some(start.name.clone().into()),
         // shell 提示符设的「用户@主机: 目录」：同一个仓库的终端用户、主机都一样，只留目录。不然名字很长，
@@ -734,6 +736,77 @@ pub fn display_name(title: Option<&str>, start: Option<&Start>) -> Option<Shared
         (None, Some(start)) => Some(start.name.clone().into()),
         (None, None) => None,
     }
+}
+
+/// AI 助手写在标题前面、表示在干活还是闲着的符号。Claude Code（2.1.332）干活时 ◐、◑ 每秒轮换，闲着
+/// 是 ✳；Codex（0.172）干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写。行上、标签上已经有形状认程序、
+/// 颜色表示状态的图标，名字里再带它就重复了，而且状态一变名字跟着变。
+fn status_mark(c: char) -> bool {
+    matches!(c, '\u{25D0}' | '\u{25D1}' | '\u{2733}') || ('\u{2800}'..='\u{28FF}').contains(&c)
+}
+
+/// 写在会话名前面表示是哪个程序的：OpenCode（2.3.2）的「OC | 会话名」。和图标重复，去掉。
+const PROGRAM_TAGS: [&str; 1] = ["OC | "];
+
+/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`PROGRAM_TAGS`]）；
+/// 都没有的原样。
+fn without_status(title: &str) -> &str {
+    let title = title.trim_start();
+    let rest = match title.chars().next() {
+        Some(mark) if status_mark(mark) => {
+            let after = &title[mark.len_utf8()..];
+            let after = after.strip_prefix('\u{FE0F}').unwrap_or(after);
+            match after.is_empty() || after.starts_with(char::is_whitespace) {
+                true => after.trim_start(),
+                false => title,
+            }
+        }
+        _ => title,
+    };
+    PROGRAM_TAGS
+        .iter()
+        .find_map(|tag| rest.strip_prefix(tag))
+        .map_or(rest, str::trim_start)
+}
+
+/// 去掉标题末尾和 `folder` 同名的「 | 目录名」。Codex（0.172）的标题是「会话标题 | 目录名」，终端开在
+/// 仓库根上时目录名就是仓库名：会话页按仓库分组、仓库标签页上都写着，再写一遍重复，还把会话标题挤成
+/// 省略号。开在子目录里的（目录名和仓库名不同）、不是这种写法的原样。不分大小写：Windows 上 kuaid
+/// 报的路径是小写的。
+pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
+    let title = title.trim_end();
+    let folder = folder.trim();
+    match title.rsplit_once(" | ") {
+        Some((head, tail))
+            if !folder.is_empty() && tail.trim().to_lowercase() == folder.to_lowercase() =>
+        {
+            head.trim_end()
+        }
+        _ => title,
+    }
+}
+
+/// 不是从预设开的终端里，在跑的程序按哪个预设起名：先按预设的命令认（第一个词是这个程序，和
+/// [`program_icon`] 一样），再按内置的认。手敲启动、自己不设标题的 AI 程序（Antigravity）不然就叫
+/// shell 的名字（见 [`display_name`]）。认不出是 None。调用的只拿它给 AI 程序起名：别的命令按第一个
+/// 词对上预设不一定是那个预设（`npm test` 和叫「开发服务器」的 `npm run dev`）。
+pub fn program_start(programs: &[String], cx: &App) -> Option<Start> {
+    program_start_in(programs, &all(cx))
+}
+
+fn program_start_in(programs: &[String], presets: &[Preset]) -> Option<Start> {
+    let builtins = builtins();
+    programs.iter().find_map(|name| {
+        let name = program_of(name);
+        if name.is_empty() {
+            return None;
+        }
+        presets
+            .iter()
+            .chain(&builtins)
+            .find(|preset| program_of(&preset.command) == name)
+            .map(Start::of)
+    })
 }
 
 /// 「用户@主机: 目录」这种标题里的目录；不是这种写法的是 None。
@@ -1796,7 +1869,7 @@ mod tests {
     // 不用 `super::*`：那样会把界面库的 `test` 宏也带进来，盖掉标准的 `#[test]`
     use super::{
         Preset, Start, Started, builtins, display_name, drop_index, free_id, logo, program_of,
-        restore_builtins, upgrade_builtins,
+        program_start_in, restore_builtins, upgrade_builtins, without_folder,
     };
 
     #[test]
@@ -1946,11 +2019,35 @@ mod tests {
         );
         assert_eq!(name(Some("dev@box: ~/src/kuai")).as_deref(), Some("codex"));
         assert_eq!(name(Some("bash")).as_deref(), Some("codex"));
-        // 程序自己设的标题照用
-        assert_eq!(name(Some("✳ 改设置页")).as_deref(), Some("✳ 改设置页"));
+        // 程序自己设的标题照用，Claude Code 写在前面的状态符去掉：干活时 ◐、◑ 轮换，闲着是 ✳
+        assert_eq!(name(Some("✳ 改设置页")).as_deref(), Some("改设置页"));
+        assert_eq!(name(Some("\u{25D0} 改设置页")).as_deref(), Some("改设置页"));
+        assert_eq!(name(Some("\u{25D1} 改设置页")).as_deref(), Some("改设置页"));
+        assert_eq!(
+            name(Some("✳\u{FE0F} 改设置页")).as_deref(),
+            Some("改设置页")
+        );
+        // Codex 干活时的转圈（盲文点阵），OpenCode 的「OC | 」
+        assert_eq!(
+            name(Some("⠼ Count to 15 | repo")).as_deref(),
+            Some("Count to 15 | repo")
+        );
+        assert_eq!(name(Some("OC | 数到 15")).as_deref(), Some("数到 15"));
+        assert_eq!(name(Some("OpenCode")).as_deref(), Some("OpenCode"));
+        // 只有状态符：当作没有标题
+        assert_eq!(name(Some("✳ ")).as_deref(), Some("codex"));
+        assert_eq!(display_name(Some("\u{25D1}"), None), None);
+        // 不在最前面的、后面没跟空格的（标题本身就是盲文）不动
+        assert_eq!(name(Some("改 ✳ 设置页")).as_deref(), Some("改 ✳ 设置页"));
+        assert_eq!(name(Some("⠼⠼ 点字")).as_deref(), Some("⠼⠼ 点字"));
+        assert_eq!(name(Some("OC|x")).as_deref(), Some("OC|x"));
         assert_eq!(
             name(Some("bash 脚本说明")).as_deref(),
             Some("bash 脚本说明")
+        );
+        assert_eq!(
+            display_name(Some("✳ Claude Code"), None).map(|n| n.to_string()),
+            Some("Claude Code".to_string())
         );
         // 不是从预设开的：照原来的写法
         assert_eq!(
@@ -1973,6 +2070,62 @@ mod tests {
             display_name(Some("fix bug @ login: done"), None).map(|n| n.to_string()),
             Some("fix bug @ login: done".to_string())
         );
+    }
+
+    #[test]
+    fn codex_标题末尾的仓库目录名去掉() {
+        let title = "Count to 15 and finish | repo-codex";
+        assert_eq!(
+            without_folder(title, "repo-codex"),
+            "Count to 15 and finish"
+        );
+        // Windows 上 kuaid 报的路径是小写的；末尾带空格的
+        assert_eq!(without_folder("修 bug | Kuai ", "kuai"), "修 bug");
+        assert_eq!(without_folder("a | b | kuai", "kuai"), "a | b");
+        // 开在子目录里（目录名不是仓库名）、不是这种写法、没有目录名的，原样
+        assert_eq!(without_folder(title, "crates"), title);
+        assert_eq!(without_folder("repo-codex", "repo-codex"), "repo-codex");
+        assert_eq!(without_folder("x|repo-codex", "repo-codex"), "x|repo-codex");
+        assert_eq!(without_folder(title, ""), title);
+        // 和去状态符一起：干活时的标题
+        let start = Start::command("codex");
+        let working = without_folder("⠼ Count to 15 and finish | repo-codex", "repo-codex");
+        assert_eq!(
+            display_name(Some(working), Some(&start)).map(|n| n.to_string()),
+            Some("Count to 15 and finish".to_string())
+        );
+    }
+
+    #[test]
+    fn 手敲启动的_ai_程序按预设起名() {
+        let presets = builtins();
+        let start = |programs: &[&str]| {
+            let programs: Vec<String> = programs.iter().map(|p| p.to_string()).collect();
+            program_start_in(&programs, &presets).map(|start| start.name)
+        };
+        assert_eq!(start(&["agy"]).as_deref(), Some("Antigravity CLI"));
+        assert_eq!(start(&["codex.exe"]).as_deref(), Some("Codex"));
+        assert_eq!(start(&["pwsh"]), None);
+        assert_eq!(start(&[]), None);
+        // agy 不设标题，标题一直是 shell 的：叫预设的名字；程序设了标题的照用标题
+        let agy = program_start_in(&["agy".to_string()], &presets);
+        let shell = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        assert_eq!(
+            display_name(Some(shell), agy.as_ref()).map(|n| n.to_string()),
+            Some("Antigravity CLI".to_string())
+        );
+        assert_eq!(
+            display_name(Some("Count to 15"), agy.as_ref()).map(|n| n.to_string()),
+            Some("Count to 15".to_string())
+        );
+        // 改过名字的预设、删掉了内置的：先按自己的列表，没有再按内置的
+        let mut mine = builtins();
+        mine.retain(|preset| preset.id != "agy");
+        mine[0].name = "Claude".to_string();
+        let named =
+            |program: &str| program_start_in(&[program.to_string()], &mine).map(|start| start.name);
+        assert_eq!(named("claude").as_deref(), Some("Claude"));
+        assert_eq!(named("agy").as_deref(), Some("Antigravity CLI"));
     }
 
     #[test]

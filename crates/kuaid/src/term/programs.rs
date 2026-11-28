@@ -1,10 +1,15 @@
 //! 终端里除了 shell 还有什么程序在跑（`term_programs`，协议 14 起也随终端列表推）。客户端结束、重启
 //! 终端前用它决定要不要先问：只看有没有输出不够，Claude Code 这类程序在后台干活时屏幕上可以很久不动。
-//! 会话页、仓库终端页的侧栏按它画终端的图标。
+//! 会话页、仓库终端页的侧栏按它画终端的图标，也按它认出 AI 助手（静默久了提醒待查看）。
 //!
 //! - Linux：伪终端的前台那一组进程不是 shell 自己，就是有程序在跑，名字取这一组的组长。后台的作业
 //!   不算：zsh 的提示符插件（gitstatusd 这类）一直挂在后台，算上的话 shell 闲着也像在跑东西。
-//! - Windows：没有前台进程组，看 shell 起的子进程。
+//! - Windows：没有前台进程组，看 shell 起的子进程。只替别的程序开路的（[`WRAPPERS`]、[`RUNNERS`]）
+//!   看它起的程序。Git Bash 里敲的 npm 命令查不到：bash 起 sh 运行 npm 的包装脚本，起 sh 的那个 bash
+//!   随即退出，Windows 上 sh 的父进程断了，从 shell 往下找不到它。
+//! - npm 装的命令报命令名，不报 node（[`npm_command`]）：Windows 上敲 `codex` 运行的是 npm 生成的
+//!   `.ps1`、`.cmd` 包装，里面用 node 运行包里的脚本（Codex 的 node 下面才是 `codex.exe`）；Linux 上
+//!   没改进程名的（Gemini CLI、旧版 Node 上的 Codex）也叫 node。
 
 /// 前台那一组进程不是 shell 自己时，返回它的名字；shell 在等输入时是空的。查不到名字（/proc 挂了
 /// hidepid 看不到别的用户的进程、组长刚退出）时是一个空串：客户端照样当作有程序在跑，结束前先问，
@@ -21,17 +26,19 @@ pub fn foreground(fd: std::os::fd::RawFd, shell: i32) -> Vec<String> {
 }
 
 /// 一组进程的名字：组长一般就是命令本身；组长先退了就找组里别的。组里一个进程都没有了是 None。
+/// node 这类运行的是 npm 装的命令时是命令名（见 [`npm_name`]）。
 #[cfg(target_os = "linux")]
 fn group_name(group: i32) -> Option<String> {
-    if let Some(name) = comm(group) {
-        return Some(name);
+    let name = |pid: i32| comm(pid).map(|comm| npm_name(pid, comm));
+    if let Some(found) = name(group) {
+        return Some(found);
     }
     std::fs::read_dir("/proc")
         .ok()?
         .flatten()
         .find_map(|entry| {
             let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
-            (pgrp_of(pid)? == group).then(|| comm(pid)).flatten()
+            (pgrp_of(pid)? == group).then(|| name(pid)).flatten()
         })
 }
 
@@ -50,6 +57,23 @@ fn comm(pid: i32) -> Option<String> {
             .trim_end_matches('\n')
             .to_string(),
     )
+}
+
+/// 进程名是 node 这类（[`SCRIPT_HOSTS`]），运行的又是 npm 装的命令时换成命令名；别的照旧。
+#[cfg(target_os = "linux")]
+fn npm_name(pid: i32, comm: String) -> String {
+    if !SCRIPT_HOSTS.contains(&comm.as_str()) {
+        return comm;
+    }
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return comm;
+    };
+    let args: Vec<String> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|arg| !arg.is_empty())
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    command_of(&args).unwrap_or(comm)
 }
 
 /// `/proc/<pid>/stat` 里的进程组号。名字在括号里、可能带空格和括号，从最后一个 `)` 往后数：
@@ -90,7 +114,7 @@ pub fn children(procs: &Procs, shell: u32) -> Vec<String> {
     if procs.all.is_empty() {
         return vec![String::new()];
     }
-    pick(&procs.all, shell, win::created, win::image)
+    pick(&procs.all, shell, win::created, win::image, win::command)
 }
 
 /// 列进程时的一项。
@@ -102,12 +126,28 @@ pub struct Proc {
     pub name: String,
 }
 
+/// 只替别的程序开路、自己不算一个程序的：cmd（npm 的 `.cmd` 包装、`cmd /c`）、sh（npm 给 Git Bash
+/// 生成的包装）、Git Bash 里每个外部 Windows 程序上面垫着的那个 bash（fork 出来、等着它结束的）、
+/// `env`，和又开了一层的 shell。下面有程序就报下面的，没有（在 pwsh 里又开了 cmd、闲着）报它自己。
+#[cfg(any(windows, test))]
+const WRAPPERS: &[&str] = &["cmd", "sh", "bash", "env", "pwsh", "powershell"];
+
+/// npm 装的命令里替别的命令开路的（npx、`npm exec`、`pnpm dlx`）：一样看它起的程序。
+#[cfg(any(windows, test))]
+const RUNNERS: &[&str] = &["npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack"];
+
+/// 往下最多看几层（npx 起 cmd、cmd 再起 node 是三层）。
+#[cfg(any(windows, test))]
+const DEPTH: usize = 6;
+
 /// 从进程列表里挑出 shell 起的子进程，返回名字（小写、去掉 `.exe`，同名的只留一个）。
-/// `created` 查进程什么时候启动的，`image` 查程序的完整路径，查不到都是 None。
+/// `created` 查进程什么时候启动的，`image` 查程序的完整路径，`command` 查 node 这类运行的是哪个
+/// npm 装的命令（`win::command`），查不到都是 None。
 ///
 /// - Git Bash 的 `bin\bash.exe` 只是个启动器，真的 shell 是它起的 `usr\bin\bash.exe`：开出来的那个
-///   进程有个同名、路径不同的子进程时，看那个子进程的。同一个程序（在 pwsh 里又敲了 `pwsh`）算
-///   在跑的程序。
+///   进程有个同名、路径不同的子进程时，看那个子进程的。同一个程序（在 pwsh 里又敲了 `pwsh`）闲着时
+///   算在跑的程序。
+/// - 每个子进程算作哪些程序见 [`running`]。
 /// - `conhost.exe` 不算：不在伪控制台里的控制台程序各带一个，不是用户起的程序。
 /// - 进程号会被重用：比父进程早启动的不是它的子进程（父进程号是之前用过这个号的进程留下的）。
 #[cfg(any(windows, test))]
@@ -116,11 +156,13 @@ fn pick(
     shell: u32,
     created: impl Fn(u32) -> Option<u64>,
     image: impl Fn(u32) -> Option<String>,
+    command: impl Fn(u32) -> Option<String>,
 ) -> Vec<String> {
     let kids = |parent: u32| -> Vec<&Proc> {
         let born = created(parent);
         all.iter()
             .filter(|p| p.ppid == parent && p.pid != parent)
+            .filter(|p| !p.name.eq_ignore_ascii_case("conhost.exe"))
             .filter(|p| match (born, created(p.pid)) {
                 (Some(born), Some(at)) => at >= born,
                 // 打不开的（别的用户的、刚退出的）认不出是不是，算上：多问一句不要紧
@@ -142,23 +184,270 @@ fn pick(
     if let Some(inner) = launcher {
         shell = inner.pid;
     }
-    let mut names: Vec<String> = Vec::new();
+    let mut names = Vec::new();
     for kid in kids(shell) {
-        let lower = kid.name.to_lowercase();
-        if lower == "conhost.exe" {
-            continue;
-        }
-        let short = lower.strip_suffix(".exe").unwrap_or(&lower).to_string();
-        if !names.contains(&short) {
-            names.push(short);
-        }
+        add(&mut names, running(kid, &kids, &command, 0));
     }
     names
 }
 
+/// 一个进程算作哪些在跑的程序（名字小写、去掉 `.exe`）：node 这类运行的是 npm 装的命令时算那个命令；
+/// 开路的（[`WRAPPERS`]、[`RUNNERS`]）下面有程序就算下面的，`depth` 是已经往下看了几层。
+#[cfg(any(windows, test))]
+fn running<'a>(
+    entry: &Proc,
+    kids: &dyn Fn(u32) -> Vec<&'a Proc>,
+    command: &dyn Fn(u32) -> Option<String>,
+    depth: usize,
+) -> Vec<String> {
+    let lower = entry.name.to_lowercase();
+    let short = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let npm = if SCRIPT_HOSTS.contains(&short) {
+        command(entry.pid)
+    } else {
+        None
+    };
+    let (own, opens) = match npm {
+        Some(npm) => {
+            let runner = RUNNERS.contains(&npm.as_str());
+            (npm, runner)
+        }
+        None => (short.to_string(), WRAPPERS.contains(&short)),
+    };
+    if opens && depth < DEPTH {
+        let mut inner = Vec::new();
+        for kid in kids(entry.pid) {
+            add(&mut inner, running(kid, kids, command, depth + 1));
+        }
+        if !inner.is_empty() {
+            return inner;
+        }
+    }
+    vec![own]
+}
+
+/// 名字加进列表，同名的只留一个。
+#[cfg(any(windows, test))]
+fn add(names: &mut Vec<String>, more: Vec<String>) {
+    for name in more {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+}
+
+/// 照 Windows 程序拆命令行的规矩（MSVC 运行库那一套）拆成参数：空格、制表符分开，引号里的不分；
+/// 引号前面成对的反斜杠减半，单个的让引号成为字面的引号，别处的反斜杠照原样。第一个（程序路径）
+/// 只看引号。
+#[cfg(any(windows, test))]
+fn split_command_line(line: &str) -> Vec<String> {
+    let mut chars = line.chars().peekable();
+    let mut program = String::new();
+    if chars.next_if_eq(&'"').is_some() {
+        program.extend(chars.by_ref().take_while(|c| *c != '"'));
+    } else {
+        while let Some(c) = chars.next_if(|c| *c != ' ' && *c != '\t') {
+            program.push(c);
+        }
+    }
+    let mut args = vec![program];
+    loop {
+        while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+        if chars.peek().is_none() {
+            return args;
+        }
+        let mut arg = String::new();
+        let mut quoted = false;
+        let mut slashes = 0;
+        while let Some(&c) = chars.peek() {
+            if !quoted && (c == ' ' || c == '\t') {
+                break;
+            }
+            chars.next();
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    arg.extend(std::iter::repeat_n('\\', slashes / 2));
+                    if slashes % 2 == 1 {
+                        arg.push('"');
+                    } else if quoted && chars.next_if_eq(&'"').is_some() {
+                        // 引号里连着两个：一个字面的引号
+                        arg.push('"');
+                    } else {
+                        quoted = !quoted;
+                    }
+                    slashes = 0;
+                }
+                _ => {
+                    arg.extend(std::iter::repeat_n('\\', slashes));
+                    slashes = 0;
+                    arg.push(c);
+                }
+            }
+        }
+        arg.extend(std::iter::repeat_n('\\', slashes));
+        args.push(arg);
+    }
+}
+
+/// 运行脚本的程序：npm 装的命令进程名是它们，要看运行的是哪个包的哪个命令（[`npm_command`]）。
+#[cfg(any(windows, target_os = "linux", test))]
+const SCRIPT_HOSTS: &[&str] = &["node", "bun", "deno"];
+
+/// 认过的命令行（[`command_of`]）：终端列表每秒看一次，同一个命令行不用每次都去找 package.json。
+/// 记满 [`KNOWN_MAX`] 个就清空重记。
+#[cfg(any(windows, target_os = "linux", test))]
+static KNOWN: std::sync::Mutex<Vec<Known>> = std::sync::Mutex::new(Vec::new());
+#[cfg(any(windows, target_os = "linux", test))]
+const KNOWN_MAX: usize = 64;
+/// 没认出来的过这么久再找一次：程序自己升级时（Gemini CLI 一启动就在后台 `npm install -g`）包里的
+/// 文件正在换，那一下找不到，升完就找得到了
+#[cfg(any(windows, target_os = "linux", test))]
+const RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(any(windows, target_os = "linux", test))]
+struct Known {
+    args: Vec<String>,
+    /// 认出来的命令名，没认出来是 None
+    name: Option<String>,
+    /// 什么时候找的
+    at: std::time::Instant,
+}
+
+/// node（bun、deno）照这个命令行运行时跑的是哪个 npm 装的命令（`args` 的第一个是它自己）。
+#[cfg(any(windows, target_os = "linux", test))]
+fn command_of(args: &[String]) -> Option<String> {
+    if let Some(known) = KNOWN
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|known| known.args == args)
+        && (known.name.is_some() || known.at.elapsed() < RETRY)
+    {
+        return known.name.clone();
+    }
+    // 找 package.json 要读盘：不拿着锁
+    let name = script_of(args).and_then(|script| npm_command(std::path::Path::new(script)));
+    let mut known = KNOWN.lock().unwrap();
+    known.retain(|known| known.args != args);
+    if known.len() >= KNOWN_MAX {
+        known.clear();
+    }
+    known.push(Known {
+        args: args.to_vec(),
+        name: name.clone(),
+        at: std::time::Instant::now(),
+    });
+    name
+}
+
+/// 运行的脚本：跳过前面的选项（值写在下一个参数里的连值一起跳）。`-e`、`-p` 这类直接给代码的没有脚本。
+#[cfg(any(windows, target_os = "linux", test))]
+fn script_of(args: &[String]) -> Option<&str> {
+    const VALUED: &[&str] = &[
+        "-r",
+        "--require",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+        "-C",
+        "--conditions",
+        "--title",
+        "--inspect-port",
+        "--env-file",
+        "--input-type",
+    ];
+    let mut rest = args.iter().skip(1).map(String::as_str);
+    while let Some(arg) = rest.next() {
+        match arg {
+            "--" => return rest.next(),
+            "-e" | "--eval" | "-p" | "--print" | "-i" | "--interactive" => return None,
+            _ if VALUED.contains(&arg) => {
+                rest.next();
+            }
+            _ if arg.starts_with('-') => {}
+            _ => return Some(arg),
+        }
+    }
+    None
+}
+
+/// 往上找 package.json 最多找几层：脚本一般在包里的 `bin/`、`dist/`，深的有 `dist/esm/bin/`。
+#[cfg(any(windows, target_os = "linux", test))]
+const PACKAGE_DEPTH: usize = 6;
+
+/// `script` 是哪个 npm 包（pnpm、yarn 装的一样）的哪个命令，返回命令名（小写）：从脚本所在的目录
+/// 往上找写着 `bin` 的 package.json（到 node_modules 为止，最多 [`PACKAGE_DEPTH`] 层），取 `bin` 里
+/// 指向这个脚本的那一项。好几个名字指向同一个脚本时（`yarn` 和 `yarnpkg`，CodeBuddy 的 `cbc` 和
+/// `codebuddy`），挑和敲的命令同名的（Linux 上的命令是指过去的符号链接，名字就是敲的）、和脚本同名的、
+/// 和包同名的。不是 npm 装的、相对路径的是 None。
+#[cfg(any(windows, target_os = "linux", test))]
+fn npm_command(script: &std::path::Path) -> Option<String> {
+    use serde_json::Value;
+    if !script.is_absolute() {
+        return None;
+    }
+    let real = std::fs::canonicalize(script).ok()?;
+    for dir in real.ancestors().skip(1).take(PACKAGE_DEPTH) {
+        if dir
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("node_modules"))
+        {
+            return None;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join("package.json")) else {
+            continue;
+        };
+        let Ok(package) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let Some(bin) = package.get("bin") else {
+            continue;
+        };
+        // 包名去掉 `@作用域/`
+        let package_name = package
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|name| name.rsplit('/').next().unwrap_or(name));
+        let here =
+            |target: &str| std::fs::canonicalize(dir.join(target)).is_ok_and(|path| path == real);
+        let names: Vec<&str> = match bin {
+            Value::String(target) if here(target) => package_name.into_iter().collect(),
+            Value::Object(map) => map
+                .iter()
+                .filter(|(_, target)| target.as_str().is_some_and(here))
+                .map(|(name, _)| name.as_str())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let stem = |path: &std::path::Path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_lowercase)
+        };
+        let wanted = [
+            stem(script),
+            stem(&real),
+            package_name.map(str::to_lowercase),
+        ];
+        let chosen = wanted
+            .iter()
+            .flatten()
+            .find_map(|want| names.iter().find(|name| name.to_lowercase() == *want))
+            .or(names.first());
+        return chosen.map(|name| name.to_lowercase());
+    }
+    None
+}
+
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, UNICODE_STRING,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
@@ -237,11 +526,58 @@ mod win {
             (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
+
+    /// 这个 node（bun、deno）运行的是哪个 npm 装的命令（见 [`super::command_of`]）。
+    pub fn command(pid: u32) -> Option<String> {
+        let line = command_line(pid)?;
+        super::command_of(&super::split_command_line(&line))
+    }
+
+    /// 进程的命令行（启动它时给的那一整行）。打不开、读不出是 None。
+    pub fn command_line(pid: u32) -> Option<String> {
+        // 开头是带指针的 UNICODE_STRING，后面跟着字：按 8 个字节对齐
+        let mut buf = vec![0u64; 256];
+        // SAFETY: 句柄用完关掉；缓冲区和它的长度如实给了，读出来的字在这块缓冲区里，长度是它说的
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            // 读进 buf，返回结果和要多大
+            let query = |buf: &mut Vec<u64>| {
+                let mut need = 0u32;
+                let status = NtQueryInformationProcess(
+                    process,
+                    ProcessCommandLineInformation,
+                    buf.as_mut_ptr().cast(),
+                    (buf.len() * 8) as u32,
+                    &mut need,
+                );
+                (status, need as usize)
+            };
+            let (mut status, need) = query(&mut buf);
+            if status < 0 && need > buf.len() * 8 {
+                buf = vec![0u64; need.div_ceil(8)];
+                status = query(&mut buf).0;
+            }
+            CloseHandle(process);
+            if status < 0 {
+                return None;
+            }
+            let text = &*buf.as_ptr().cast::<UNICODE_STRING>();
+            if text.Buffer.is_null() {
+                return None;
+            }
+            let chars = std::slice::from_raw_parts(text.Buffer, usize::from(text.Length) / 2);
+            Some(String::from_utf16_lossy(chars))
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::tests::TempDir;
 
     #[test]
     fn 进程组号从最后一个括号往后数() {
@@ -251,8 +587,13 @@ mod tests {
         assert_eq!(parse_pgrp("garbage"), None);
     }
 
-    /// 假的进程列表：(进程号, 父进程号, 名字, 启动时间, 路径)
-    fn pick_from(shell: u32, procs: &[(u32, u32, &str, u64, &str)]) -> Vec<String> {
+    /// 假的进程列表：(进程号, 父进程号, 名字, 启动时间, 路径)；`commands` 是哪个 node 运行的是 npm
+    /// 装的哪个命令。
+    fn pick_with(
+        shell: u32,
+        procs: &[(u32, u32, &str, u64, &str)],
+        commands: &[(u32, &str)],
+    ) -> Vec<String> {
         let all: Vec<Proc> = procs
             .iter()
             .map(|&(pid, ppid, name, _, _)| Proc {
@@ -267,7 +608,17 @@ mod tests {
             shell,
             |pid| find(pid).map(|p| p.3),
             |pid| find(pid).map(|p| p.4.to_string()),
+            |pid| {
+                commands
+                    .iter()
+                    .find(|c| c.0 == pid)
+                    .map(|c| c.1.to_string())
+            },
         )
+    }
+
+    fn pick_from(shell: u32, procs: &[(u32, u32, &str, u64, &str)]) -> Vec<String> {
+        pick_with(shell, procs, &[])
     }
 
     #[test]
@@ -332,6 +683,229 @@ mod tests {
         // 真的 shell 里又敲了 bash：和它同一个程序，算在跑的程序
         busy.push((13, 11, "bash.exe", 103, INNER));
         assert_eq!(pick_from(10, &busy), ["claude", "bash"]);
+        // 真的 shell 起的 Windows 程序上面垫着一个 bash（fork 出来、等着它结束的）：看它下面的
+        let mut stub = launcher.to_vec();
+        stub.extend([
+            (12, 11, "bash.exe", 102, INNER),
+            (13, 12, "node.exe", 103, "n"),
+            (14, 13, "codex.exe", 104, "c"),
+        ]);
+        assert_eq!(pick_with(10, &stub, &[(13, "codex")]), ["codex"]);
+        stub.truncate(3);
+        stub.push((13, 12, "PING.EXE", 103, "p"));
+        assert_eq!(pick_from(10, &stub), ["ping"]);
+    }
+
+    #[test]
+    fn npm_装的命令和开路的程序看里面() {
+        const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        let pwsh = (10, 1, "pwsh.exe", 100, PWSH);
+        // 敲 codex：npm 的 .ps1 包装在 pwsh 里用 node 运行 Codex 的脚本，node 再起 codex.exe
+        let codex = [
+            pwsh,
+            (11, 10, "node.exe", 101, "n"),
+            (12, 11, "codex.exe", 102, "c"),
+        ];
+        assert_eq!(pick_with(10, &codex, &[(11, "codex")]), ["codex"]);
+        // 认不出运行的是什么（`node server.js`）：还叫 node，它起的程序不算
+        assert_eq!(pick_from(10, &codex), ["node"]);
+        // npm 装的别的命令起的程序也不算（vite 起的 esbuild）
+        assert_eq!(pick_with(10, &codex, &[(11, "vite")]), ["vite"]);
+        // .cmd 包装（cmd 里敲的、`cmd /c`）
+        let cmd = [
+            pwsh,
+            (11, 10, "cmd.exe", 101, "c"),
+            (12, 11, "node.exe", 102, "n"),
+            (13, 12, "codex.exe", 103, "x"),
+        ];
+        assert_eq!(pick_with(10, &cmd, &[(12, "codex")]), ["codex"]);
+        // 又开了一层 cmd、闲着：就是它自己
+        assert_eq!(pick_from(10, &cmd[..2]), ["cmd"]);
+        // npx：npx（node）起 cmd，cmd 再用 node 运行 Codex 的脚本；还没起来时是 npx
+        let npx = [
+            pwsh,
+            (11, 10, "node.exe", 101, "n"),
+            (12, 11, "cmd.exe", 102, "c"),
+            (13, 12, "node.exe", 103, "n"),
+        ];
+        assert_eq!(
+            pick_with(10, &npx, &[(11, "npx"), (13, "codex")]),
+            ["codex"]
+        );
+        assert_eq!(pick_with(10, &npx[..2], &[(11, "npx")]), ["npx"]);
+        // 两个包装起的是同一个程序：只列一次
+        let twice = [
+            pwsh,
+            (11, 10, "cmd.exe", 101, "c"),
+            (12, 11, "node.exe", 102, "n"),
+            (13, 10, "node.exe", 103, "n"),
+        ];
+        assert_eq!(
+            pick_with(10, &twice, &[(12, "codex"), (13, "codex")]),
+            ["codex"]
+        );
+        // 一层包一层：最多往下看 DEPTH 层，再往下的不看
+        let chain = |wrappers: u32| {
+            let mut procs = vec![pwsh];
+            for level in 0..wrappers {
+                procs.push((
+                    11 + level,
+                    10 + level,
+                    "cmd.exe",
+                    101 + u64::from(level),
+                    "c",
+                ));
+            }
+            let ping = (
+                11 + wrappers,
+                10 + wrappers,
+                "PING.EXE",
+                101 + u64::from(wrappers),
+                "p",
+            );
+            procs.push(ping);
+            procs
+        };
+        assert_eq!(pick_from(10, &chain(DEPTH as u32)), ["ping"]);
+        assert_eq!(pick_from(10, &chain(DEPTH as u32 + 1)), ["cmd"]);
+    }
+
+    #[test]
+    fn 命令行照_windows_的规矩拆开() {
+        // npm 的 .ps1 包装让 pwsh 运行 node 时的样子：路径带空格，斜杠混着写
+        assert_eq!(
+            split_command_line(
+                r#""C:\Program Files\nodejs\node.exe"  "C:\Users\a b\nvm\.nodejs/node_modules/@openai/codex/bin/codex.js" --yolo"#
+            ),
+            [
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\Users\a b\nvm\.nodejs/node_modules/@openai/codex/bin/codex.js",
+                "--yolo"
+            ]
+        );
+        // 引号前面的反斜杠成对的减半，单个的让引号成为字面的，别处的照原样；引号里连着两个是一个引号
+        assert_eq!(
+            split_command_line(r#"node.exe a\\"b c" d\"e f\\g "x""y" h\"#),
+            ["node.exe", r"a\b c", r#"d"e"#, r"f\\g", r#"x"y"#, r"h\"]
+        );
+        // 程序路径里的反斜杠不管；空着的参数
+        assert_eq!(
+            split_command_line(r#"C:\a\node.exe "" z"#),
+            [r"C:\a\node.exe", "", "z"]
+        );
+        assert_eq!(split_command_line(""), [""]);
+    }
+
+    #[test]
+    fn 跳过选项找到运行的脚本() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            script_of(&args(&["node", "/x/codex.js", "--yolo"])),
+            Some("/x/codex.js")
+        );
+        assert_eq!(
+            script_of(&args(&[
+                "node",
+                "--no-warnings",
+                "--max-old-space-size=8192",
+                "-r",
+                "dotenv/config",
+                "/x/a.js",
+                "-r"
+            ])),
+            Some("/x/a.js")
+        );
+        assert_eq!(
+            script_of(&args(&["node", "--", "/x/b.js"])),
+            Some("/x/b.js")
+        );
+        // 直接给代码的、只有选项的、什么都没有的
+        assert_eq!(script_of(&args(&["node", "-e", "/x/c.js"])), None);
+        assert_eq!(script_of(&args(&["node", "--inspect"])), None);
+        assert_eq!(script_of(&args(&["node"])), None);
+        assert_eq!(script_of(&[]), None);
+    }
+
+    /// 在 `dir` 下面写一个文件，目录没有就建。
+    fn write(dir: &std::path::Path, path: &str, text: &str) {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn 认出脚本是哪个_npm_包的哪个命令() {
+        let dir = TempDir::new();
+        let modules = dir.0.join("lib").join("node_modules");
+        let file = |path: &str, text: &str| write(&modules, path, text);
+        file(
+            "@openai/codex/package.json",
+            r#"{"name":"@openai/codex","bin":{"codex":"bin/codex.js"}}"#,
+        );
+        file("@openai/codex/bin/codex.js", "");
+        file("@openai/codex/lib/util.js", "");
+        // 好几个名字指向同一个脚本（CodeBuddy 的）：挑和脚本同名的
+        file(
+            "@t/buddy/package.json",
+            r#"{"name":"@t/buddy","bin":{"cbc":"./bin/codebuddy","codebuddy":"./bin/codebuddy","Buddy-X":"./bin/other"}}"#,
+        );
+        file("@t/buddy/bin/codebuddy", "");
+        file("@t/buddy/bin/other", "");
+        // bin 只写了一个路径：命令名是包名（去掉作用域）；dist 里另有不带 bin 的 package.json
+        file(
+            "@x/solo/package.json",
+            r#"{"name":"@x/solo","bin":"./dist/cli.js"}"#,
+        );
+        file("@x/solo/dist/package.json", r#"{"type":"module"}"#);
+        file("@x/solo/dist/cli.js", "");
+        // 不是命令的包
+        file("app/package.json", r#"{"name":"app"}"#);
+        file("app/src/server.js", "");
+        file("server.js", "");
+        let command = |path: &str| npm_command(&modules.join(path));
+        assert_eq!(
+            command("@openai/codex/bin/codex.js").as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            command("@t/buddy/bin/codebuddy").as_deref(),
+            Some("codebuddy")
+        );
+        assert_eq!(command("@t/buddy/bin/other").as_deref(), Some("buddy-x"));
+        assert_eq!(command("@x/solo/dist/cli.js").as_deref(), Some("solo"));
+        // 包里不是命令的脚本、不是命令的包、不在包里的、不存在的、相对路径都认不出
+        assert_eq!(command("@openai/codex/lib/util.js"), None);
+        assert_eq!(command("app/src/server.js"), None);
+        assert_eq!(command("server.js"), None);
+        assert_eq!(command("@openai/codex/bin/nope.js"), None);
+        assert_eq!(npm_command(std::path::Path::new("bin/codex.js")), None);
+        // 照命令行认：跳过选项，认过的记下
+        let line = |script: &std::path::Path| {
+            vec![
+                "node".to_string(),
+                "--no-warnings".to_string(),
+                script.to_string_lossy().into_owned(),
+            ]
+        };
+        let codex = line(&modules.join("@openai/codex/bin/codex.js"));
+        assert_eq!(command_of(&codex).as_deref(), Some("codex"));
+        assert_eq!(command_of(&codex).as_deref(), Some("codex"));
+        assert_eq!(command_of(&line(&modules.join("server.js"))), None);
+        // 没认出来的过一阵再找：程序自己升级时包里的文件正在换
+        file(
+            "late/package.json",
+            r#"{"name":"late","bin":{"late":"cli.js"}}"#,
+        );
+        let late = line(&modules.join("late/cli.js"));
+        assert_eq!(command_of(&late), None, "脚本还没放好");
+        file("late/cli.js", "");
+        assert_eq!(command_of(&late), None, "刚找过，先不再找");
+        for known in KNOWN.lock().unwrap().iter_mut() {
+            if known.args == late {
+                known.at = std::time::Instant::now().checked_sub(RETRY).unwrap();
+            }
+        }
+        assert_eq!(command_of(&late).as_deref(), Some("late"));
     }
 
     #[cfg(windows)]
@@ -339,7 +913,7 @@ mod tests {
     fn 真的进程_列得出子进程() {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
-        // cmd 里再起一个 cmd（同一个程序，算在跑的程序），它再起 ping
+        // cmd 里再起一个 cmd（只是开路的），它再起 ping
         let mut outer = Command::new("cmd.exe")
             .args(["/d", "/c", "cmd.exe /d /c ping.exe -n 30 127.0.0.1"])
             .stdout(Stdio::null())
@@ -348,7 +922,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let names = loop {
             let names = children(&Procs::take(), outer.id());
-            if !names.is_empty() || Instant::now() > deadline {
+            if names == ["ping"] || Instant::now() > deadline {
                 break names;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -358,8 +932,96 @@ mod tests {
             .args(["/T", "/F", "/PID", &outer.id().to_string()])
             .output();
         let _ = outer.wait();
-        assert_eq!(names, ["cmd"]);
+        assert_eq!(names, ["ping"]);
         // 不存在的进程
         assert!(children(&Procs::take(), u32::MAX - 3).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 真的进程_node_运行_npm_装的命令报命令名() {
+        use std::process::{Command, Stdio};
+        // 放在测试程序旁边：Defender 盯着临时目录里新出现的程序
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("programs-npm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "a b/node_modules/fake-ai/package.json",
+            r#"{"name":"fake-ai","bin":{"fake-ai":"bin/fake.js"}}"#,
+        );
+        write(&dir, "a b/node_modules/fake-ai/bin/fake.js", "");
+        // 拿 findstr 冒充 node：第一个参数当要找的字，没给文件就一直读输入
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let node = dir.join("a b").join("node.exe");
+        std::fs::copy(format!(r"{system}\System32\findstr.exe"), &node).unwrap();
+        let script = dir.join(r"a b\node_modules/fake-ai/bin/fake.js");
+        let mut child = Command::new(&node)
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let line = win::command_line(child.id());
+        let names = children(&Procs::take(), std::process::id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        let args = split_command_line(&line.unwrap());
+        assert_eq!(args[1], script.to_string_lossy());
+        // 测试程序自己起的别的进程（并行的测试）也在里面
+        assert!(names.contains(&"fake-ai".to_string()), "{names:?}");
+        assert!(!names.contains(&"node".to_string()), "{names:?}");
+        assert_eq!(win::command_line(u32::MAX - 3), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 真的进程_linux_上_node_运行_npm_装的命令报敲的名字() {
+        use std::os::unix::fs::symlink;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let dir = TempDir::new();
+        write(
+            &dir.0,
+            "lib/node_modules/fake-ai/package.json",
+            r#"{"name":"fake-ai","bin":{"fake-ai":"bin/fake.js","fai":"bin/fake.js"}}"#,
+        );
+        // sh 冒充 node 来运行它：等着读一行（read 是 sh 自己的，不另起进程）
+        write(
+            &dir.0,
+            "lib/node_modules/fake-ai/bin/fake.js",
+            "read line; true\n",
+        );
+        std::fs::create_dir_all(dir.0.join("bin")).unwrap();
+        symlink(
+            "../lib/node_modules/fake-ai/bin/fake.js",
+            dir.0.join("bin/fai"),
+        )
+        .unwrap();
+        // 进程名取自运行时的文件名：叫 node 的链接
+        symlink("/bin/sh", dir.0.join("bin/node")).unwrap();
+        let mut child = Command::new(dir.0.join("bin/node"))
+            .arg(dir.0.join("bin/fai"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while comm(pid).as_deref() != Some("node") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let name = npm_name(pid, "node".into());
+        let plain = npm_name(pid, "sh".into());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(name, "fai");
+        assert_eq!(plain, "sh", "不是 node 这类的不看命令行");
+        assert_eq!(npm_name(i32::MAX - 3, "node".into()), "node");
     }
 }

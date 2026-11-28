@@ -52,12 +52,15 @@ const SUSTAINED: Duration = Duration::from_secs(3);
 const BURST_GAP: Duration = Duration::from_secs(10);
 /// Claude Code 压缩对话时转圈写的话（2.1.332）。闲着快到提示缓存过期时它自己压缩，转好一阵
 const COMPACTING: &str = "Compacting conversation";
-/// AI 助手干活时写着、闲着时不写的提示：Claude Code（2.1.332）写在底栏，Codex（0.172）写在输入框上面
-/// 的状态行。它一冒出来就算干活，不用等连续变了 [`SUSTAINED`]：AI 自己接着干、两三秒就干完的也认得出
-/// （真的 Claude Code 后台命令跑完接着干，一阵只有一两秒）。压缩对话时底栏也写着，靠 [`COMPACTING`]
-/// 排除
-const INTERRUPT_HINT: &str = "esc to interrupt";
-/// 在最后一行有字的往上这么多行里找 [`COMPACTING`]、[`INTERRUPT_HINT`]：转圈、Codex 的状态行在输入框
+/// AI 助手干活时写着、闲着时不写的提示：Claude Code（2.1.332）写在底栏、Codex（0.172）写在输入框上面
+/// 的状态行的「esc to interrupt」，OpenCode（2.3.2）底栏的「esc interrupt」，Antigravity（agy 1.5.18）
+/// 底栏的「esc to cancel」（闲着时那里是「? for shortcuts」）。冒出来就算干活，不用等连续变了
+/// [`SUSTAINED`]：AI 自己接着干、两三秒就干完的也认得出（真的 Claude Code 后台命令跑完接着干，一阵只有
+/// 一两秒）。压缩对话时 Claude Code 的底栏也写着，靠 [`COMPACTING`] 排除。别的程序的对话框里也常写
+/// 「Esc to cancel」，AI 程序里冒出这样的框多半是在等人确认，算上了正好提醒；别的程序不看干活（见
+/// [`Activity::work`]）
+const INTERRUPT_HINTS: [&str; 3] = ["esc to interrupt", "esc interrupt", "esc to cancel"];
+/// 在最后一行有字的往上这么多行里找 [`COMPACTING`]、[`INTERRUPT_HINTS`]：转圈、Codex 的状态行在输入框
 /// 和底栏上面
 const SPINNER_ROWS: usize = 12;
 
@@ -77,7 +80,7 @@ struct Activity {
     last_change: Option<Instant>,
     /// 最近一次「干活」的变化（终端列表里的「多久没干活了」，客户端拿它算 AI 终端的运行中、静默、
     /// 待查看）。一阵变化（前后两次隔不到 [`BURST_GAP`]）连续了 [`SUSTAINED`] 以上，或者这一阵里冒出了
-    /// [`INTERRUPT_HINT`]，或者这一阵前后有人按过回车，这一阵里的变化才算。闲着的 Claude Code 自己会
+    /// [`INTERRUPT_HINTS`] 里的一句，或者这一阵前后有人按过回车，这一阵里的变化才算。闲着的 Claude Code 自己会
     /// 改屏幕：检查更新时底栏闪一秒「Checking for updates…」，闲久了底栏加「new task? /clear to save …」，
     /// 闲了半个钟头左右加一段「※ recap: …」，都是一下子，不算；快到提示缓存过期时自己压缩对话，转好
     /// 一阵，靠转圈的字（[`COMPACTING`]）认出来，也不算。原来这些都算，看过的终端过一阵又成了「待查看」，
@@ -85,8 +88,8 @@ struct Activity {
     work: Option<Instant>,
     /// 眼下这一阵变化
     burst: Option<Burst>,
-    /// 上一次核对时最后几行里有没有 [`INTERRUPT_HINT`]：算的是它冒出来的那一下。一直在的不算，对话里
-    /// 正好写着这几个字时，闲着时的一下子变化不会因此算成干活
+    /// 上一次核对时最后几行里有没有 [`INTERRUPT_HINTS`] 里的话：算的是冒出来的那一下。一直在的不算，
+    /// 对话里正好写着这几个字时，闲着时的一下子变化不会因此算成干活
     hint: bool,
     /// 上一次核对时的摘要、核对的时候
     digest: u64,
@@ -113,7 +116,7 @@ impl Activity {
             last_change: None,
             work: None,
             burst: None,
-            hint: screen.shows_near_end(SPINNER_ROWS, INTERRUPT_HINT),
+            hint: screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS),
             digest: screen.digest(),
             checked: None,
             pending: None,
@@ -141,7 +144,7 @@ impl Activity {
         let digest = screen.digest();
         if digest != self.digest {
             // 改大小以后的重画也跟着记下有没有，免得过后被当成冒出来
-            let hint = screen.shows_near_end(SPINNER_ROWS, INTERRUPT_HINT);
+            let hint = screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS);
             let appeared = hint && !self.hint;
             self.hint = hint;
             let resizing = self
@@ -156,7 +159,7 @@ impl Activity {
     }
 
     /// 屏幕上的字在 `at` 变了：记下，再看这一阵算不算干活（见 [`Self::work`]）。`appeared`：这一下
-    /// 冒出了 [`INTERRUPT_HINT`]。
+    /// 冒出了 [`INTERRUPT_HINTS`] 里的一句。
     fn changed(&mut self, screen: &Screen, at: Instant, entered: Option<Instant>, appeared: bool) {
         let fresh = self
             .last_change
@@ -172,7 +175,7 @@ impl Activity {
         };
         // 回车按在这一阵开始前不久、或者这一阵里：是问了它的（人问的，或者定时任务敲的命令），马上算
         let typed = entered.is_some_and(|enter| enter + BURST_GAP >= burst.start);
-        if !burst.counted && !typed && screen.shows_near_end(SPINNER_ROWS, COMPACTING) {
+        if !burst.counted && !typed && screen.shows_near_end(SPINNER_ROWS, &[COMPACTING]) {
             burst.compacting = true;
         }
         let sustained = at.saturating_duration_since(burst.start) >= SUSTAINED;
@@ -187,7 +190,7 @@ impl Activity {
     /// 改了大小（仿真器已经按新的大小折好了行）：折行带来的变化不算。
     fn resized(&mut self, screen: &Screen, now: Instant) {
         self.digest = screen.digest();
-        self.hint = screen.shows_near_end(SPINNER_ROWS, INTERRUPT_HINT);
+        self.hint = screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS);
         self.resized = Some(now);
     }
 }
@@ -2017,6 +2020,45 @@ pub(crate) mod tests {
         screen.advance("\x1b[16;1H\u{2022} Working (0s \u{2022} Esc to interrupt)".as_bytes());
         activity.output(&screen, ms(0), None);
         assert_eq!(activity.work, Some(ms(0)));
+    }
+
+    #[test]
+    fn opencode_和_agy_的干活提示冒出来也算() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // OpenCode 2.3.2：底栏闲着时写目录和用量，干活时前面换成进度方块和 esc interrupt（真画面里录到的）
+        let mut screen = Screen::new(Size::new(100, 30));
+        screen.advance(
+            "\x1b[26;5H\u{2503}  Build \u{b7} GPT-6.2 Astra Fast OpenAI \u{b7} max\x1b[29;3H~/repo:master  33.7K (5%)  ctrl+p commands"
+                .as_bytes(),
+        );
+        let mut activity = Activity::new(&screen);
+        screen.advance(
+            "\x1b[29;3H\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{25a0}\u{25a0} esc interrupt  24.9K (4%)  ctrl+p commands\x1b[K"
+                .as_bytes(),
+        );
+        activity.output(&screen, ms(0), None);
+        assert_eq!(activity.work, Some(ms(0)));
+
+        // Antigravity（agy 1.5.18）：底栏左边闲着时是 ? for shortcuts，干活时换成 esc to cancel，
+        // 输入框上面转着「Generating...」
+        let mut screen = Screen::new(Size::new(100, 30));
+        screen.advance(
+            "\x1b[25;1H> \x1b[27;1H? for shortcuts\x1b[27;60Haccept-edits \u{b7} Gemini 3.8 Flash \u{b7} high"
+                .as_bytes(),
+        );
+        let mut activity = Activity::new(&screen);
+        screen.advance("\x1b[23;1H\u{287f} Generating...\x1b[27;1Hesc to cancel  ".as_bytes());
+        activity.output(&screen, ms(0), None);
+        assert_eq!(activity.work, Some(ms(0)));
+        // 干完回到 ? for shortcuts，过一阵屏幕上一下子的变化（没有提示冒出来）照旧不算
+        screen.advance("\x1b[23;1H\x1b[K\x1b[27;1H? for shortcuts".as_bytes());
+        activity.output(&screen, ms(1000), None);
+        assert_eq!(activity.work, Some(ms(1000)));
+        screen.advance("\x1b[20;1HTip: Press ? to see keyboard shortcuts.".as_bytes());
+        activity.output(&screen, ms(60_000), None);
+        assert_eq!(activity.last_change, Some(ms(60_000)));
+        assert_eq!(activity.work, Some(ms(1000)));
     }
 
     #[test]
