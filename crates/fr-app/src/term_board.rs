@@ -37,8 +37,9 @@
 //! 进角标，几台主机陆续连上的合成一条提醒（[`AwayUpdates`]）；看过就去掉。设置里可以关，关了
 //! 离开期间停下的都算看过。从来没记过的（第一次用这一版）也都算看过：只提醒这次运行期间停下来的。
 //!
-//! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看（悬停的提示里说了）；Windows
-//! 上 npm 装的程序进程名是 node，要靠「从哪个预设开的」认出是哪家（[`kind_of`]）。
+//! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看（悬停的提示里说了）；kuaid 认不出
+//! node 运行的是什么（旧版 kuaid 在 Windows 上把 npm 装的命令都报成 node，Git Bash 里敲的 npm 命令
+//! 也查不到）时，要靠「从哪个预设开的」认出是哪家（[`kind_of`]）。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -135,8 +136,8 @@ pub enum Kind {
     Agent(Agent),
 }
 
-/// 进程名是这些的认不出是什么程序（Windows 上 npm 装的程序叫 node，脚本叫 python）：要看这个终端
-/// 是从哪个预设开的。
+/// 进程名是这些的认不出是什么程序（kuaid 认不出 node 运行的是哪个 npm 命令时报 node，脚本叫 python）：
+/// 要看这个终端是从哪个预设开的。
 const LAUNCHERS: &[&str] = &[
     "node", "bun", "deno", "python", "python3", "py", "cmd", "sh", "bash", "npx", "pnpm",
 ];
@@ -902,7 +903,22 @@ impl TermBoard {
                     .filter(|title| !title.is_empty());
                 let base = match task {
                     Some(task) => Some(task.name.clone().into()),
-                    None => presets::display_name(title, start.as_ref()),
+                    None => {
+                        // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
+                        let title = title
+                            .map(|title| presets::without_folder(title, listed.owner.0.name()));
+                        // 不是从预设开的：里面跑着认得出的 AI 程序、它又没设标题（Antigravity）时，
+                        // 叫它的预设名，不叫 shell 的名字
+                        let program = match (&start, kind) {
+                            (None, Kind::Agent(_)) => listed
+                                .info
+                                .programs
+                                .as_deref()
+                                .and_then(|programs| presets::program_start(programs, cx)),
+                            _ => None,
+                        };
+                        presets::display_name(title, start.as_ref().or(program.as_ref()))
+                    }
                 };
                 bases.push((id, listed, base));
             }
