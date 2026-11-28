@@ -289,10 +289,7 @@ impl RepoView {
                     staged,
                 });
                 let text = match (unmerge, lost) {
-                    (true, _) => tf!(
-                        "{done}，部分文件有冲突。请在「本地修改」中解决。",
-                        done = done.as_str()
-                    ),
+                    (true, _) => tf!("{done}，部分文件有冲突。", done = done.as_str()),
                     (false, 0) => done.clone(),
                     (false, lost) => tf!(
                         "{done}（其中 {lost} 个是链接或目录，无法撤销）",
@@ -350,7 +347,6 @@ impl RepoView {
     /// 撤销上一次丢弃（通知里的「撤销」、本地修改里的 Ctrl+Z）：丢弃后又被改过的文件不放回。
     pub(super) fn undo_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(discarded) = self.discarded.take() else {
-            window.push_notification(Notification::info(tr("没有可撤销的丢弃")), cx);
             return;
         };
         let label = discarded.label;
@@ -389,19 +385,14 @@ impl RepoView {
             steps.push(Step::local(index));
         }
         if steps.is_empty() {
-            window.push_notification(Notification::info(tr("原来的内容已经放回")), cx);
             return;
         }
-        let count = changed.len();
         self.run_seq(
             tf!("撤销{label}", label),
             steps,
             window,
             cx,
-            move |_, _, window, cx| {
-                let text = tf!("已撤销{label}，放回了 {count} 个文件", label, count);
-                window.push_notification(Notification::success(text), cx);
-            },
+            |_, _, _, _| {},
         );
     }
 }

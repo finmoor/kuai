@@ -1,4 +1,5 @@
-//! 托管平台的网页：推送后去创建合并请求，在网页上看提交、分支、仓库。
+//! 托管平台的网页：创建合并请求（右键菜单、「打开 ⌄」），在网页上看提交、分支、仓库。推送成功
+//! 不弹通知（见 [`RepoView::pushed`]）。
 //!
 //! 只做一件事：打开对的网页（本机的浏览器）。不登录、不调平台的接口、不显示合并请求的状态。
 //! 网页地址从远程地址推出来（[`fr_core::hosting`]）；github.com 这几个公开的站点直接认得是哪种
@@ -9,14 +10,12 @@ use fr_core::hosting::{self, Flavor, Web};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::RepoView;
 use super::ops::args;
-use crate::ui;
 
 /// 要打开的网页。
 #[derive(Clone, Debug)]
@@ -107,10 +106,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let Some(web) = self.web_of(&remote) else {
-            let text = tf!(
-                "远程 {remote} 的地址不是托管平台的地址，无法打开网页。",
-                remote
-            );
+            let text = tf!("{remote} 不是托管平台的地址，无法打开网页。", remote);
             window.push_notification(Notification::warning(text), cx);
             return;
         };
@@ -207,7 +203,7 @@ impl RepoView {
                     Some(url) => open(&url, window, cx),
                     None => {
                         open(&web.base, window, cx);
-                        let text = tr("无法拼出创建合并请求的地址，已打开仓库首页。");
+                        let text = tr("无法生成创建合并请求的地址，已打开仓库首页。");
                         window.push_notification(Notification::info(text), cx);
                     }
                 },
@@ -249,87 +245,9 @@ impl RepoView {
         })
     }
 
-    /// 推送成功的通知：带「创建合并请求」（推的是远程的默认分支时不带）；远程说了话时另有
-    /// 「查看输出」。远程在输出里给了链接就用它，没有就按平台拼。
-    pub(super) fn notify_pushed(
-        &mut self,
-        text: String,
-        branch: String,
-        remote: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // 已经推出去的不再提供撤销
+    /// 推送成功：不提示（创建合并请求在右键菜单、「打开 ⌄」里）。已经推出去的不再提供撤销。
+    pub(super) fn pushed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.remove_notification::<super::undo::UndoNote>(cx);
-        let said = self.last_output_text();
-        let link = said.as_deref().and_then(hosting::request_link);
-        let web = self.web_of(&remote);
-        let request = web
-            .as_ref()
-            .and_then(|web| self.flavor_of(&web.host, cx))
-            .unwrap_or(Flavor::Other)
-            .request();
-        let target = self.default_branch_of(&remote, cx);
-        let open_output = self.output_opener_if_said(cx);
-        let view = cx.entity().downgrade();
-        cx.spawn_in(window, async move |_, cx| {
-            // 推的就是默认分支：没有合并请求可建
-            let is_default = target.await.as_deref() == Some(branch.as_str());
-            cx.update(|window, cx| {
-                let can_request = !is_default && (link.is_some() || web.is_some());
-                if !can_request && open_output.is_none() {
-                    window.push_notification(Notification::success(text), cx);
-                    return;
-                }
-                let note =
-                    ui::actions_note(NotificationType::Success, None, text, move |_, _, cx| {
-                        let me = cx.entity().downgrade();
-                        let mut buttons = Vec::new();
-                        if can_request {
-                            let (view, me) = (view.clone(), me.clone());
-                            let (link, branch, remote) =
-                                (link.clone(), branch.clone(), remote.clone());
-                            buttons.push(
-                                Button::new("push-request")
-                                    .primary()
-                                    .label(tf!("创建{request}", request))
-                                    .on_click(move |_, window, cx| {
-                                        me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                        if let Some(link) = &link {
-                                            return open(link, window, cx);
-                                        }
-                                        let (branch, remote) = (branch.clone(), remote.clone());
-                                        view.update(cx, |this, cx| {
-                                            this.open_web(
-                                                remote,
-                                                Page::NewRequest(branch),
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        if let Some(open_output) = open_output.clone() {
-                            buttons.push(
-                                Button::new("view-output").label(tr("查看输出")).on_click(
-                                    move |_, window, cx| {
-                                        open_output(window, cx);
-                                        me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                    },
-                                ),
-                            );
-                        }
-                        buttons
-                    })
-                    // 不点也会自己收起：和别的成功通知一样
-                    .autohide(!can_request);
-                window.push_notification(note, cx);
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// 「打开 ⌄」菜单里的一组：各远程的网页、创建合并请求。没有能开网页的远程时不加。

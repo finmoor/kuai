@@ -421,21 +421,13 @@ impl RepoView {
             let what = tf!("切换到 {branch}", branch = &branch);
             let create =
                 move |this: &mut Self, stash: bool, window: &mut Window, cx: &mut Context<Self>| {
-                    let branch = branch.clone();
                     this.run_stashed(
                         tr("新建分支"),
                         vec![Step::local(args.clone())],
                         stash,
                         window,
                         cx,
-                        move |_, _, window, cx| {
-                            let text = if switch {
-                                tf!("已创建分支 {branch}，并切换过去", branch)
-                            } else {
-                                tf!("已创建分支 {branch}", branch)
-                            };
-                            window.push_notification(Notification::success(text), cx);
-                        },
+                        |_, _, _, _| {},
                     );
                 };
             // 从别的提交新建并切换过去，工作区要换内容：有改动时先问怎么处理。
@@ -556,15 +548,10 @@ impl RepoView {
                 window,
                 cx,
                 move |_, out, window, cx| {
-                    let said = String::from_utf8_lossy(&out.stdout);
-                    let note = match (said.contains("No local changes"), mode) {
-                        (true, _) => Notification::warning(tr("没有可贮藏的改动")),
-                        (false, Mode::Staged) => Notification::success(tr("已贮藏已暂存的改动")),
-                        (false, Mode::KeepIndex) => {
-                            Notification::success(tr("改动已贮藏，已暂存的改动仍保留"))
-                        }
-                    };
-                    window.push_notification(note, cx);
+                    // 贮藏了不提示（侧栏的贮藏里看得到）；没有改动时 git 也是成功退出，只在输出里说
+                    if String::from_utf8_lossy(&out.stdout).contains("No local changes") {
+                        window.push_notification(Notification::warning(tr("没有可贮藏的改动")), cx);
+                    }
                 },
             );
         });
@@ -609,15 +596,7 @@ impl RepoView {
                 ])),
             ];
             this.verify_then(checks, window, cx, move |this, window, cx| {
-                this.run_seq(
-                    tr("重命名贮藏"),
-                    steps,
-                    window,
-                    cx,
-                    |_, _, window, cx| {
-                        window.push_notification(Notification::success(tr("贮藏已重命名")), cx);
-                    },
-                );
+                this.run_seq(tr("重命名贮藏"), steps, window, cx, |_, _, _, _| {});
             });
         });
     }
@@ -657,18 +636,13 @@ impl RepoView {
                 Some(stash.target.clone()),
             )];
             this.verify_then(checks, window, cx, move |this, window, cx| {
-                let branch = branch.clone();
                 this.run_op(
                     tr("将贮藏转为分支"),
                     args,
                     None,
                     window,
                     cx,
-                    move |this, _, window, cx| {
-                        this.show_changes(cx);
-                        let text = tf!("已创建分支 {branch}，贮藏中的改动已放回工作区", branch);
-                        window.push_notification(Notification::success(text), cx);
-                    },
+                    |this, _, _, cx| this.show_changes(cx),
                 );
             });
         });
@@ -741,7 +715,6 @@ impl RepoView {
                 }
                 false => fr_core::stash::push_args(Some(&answer.text), untracked),
             };
-            let count = picked.len();
             this.run_op(
                 tr("贮藏"),
                 args,
@@ -750,15 +723,9 @@ impl RepoView {
                 cx,
                 move |_, out, window, cx| {
                     // 没有改动时 git 也是成功退出，只在输出里说一句
-                    let said = String::from_utf8_lossy(&out.stdout);
-                    let note = if said.contains("No local changes") {
-                        Notification::warning(tr("没有可贮藏的改动"))
-                    } else if partial {
-                        Notification::success(tf!("已贮藏选中的 {count} 个文件", count))
-                    } else {
-                        Notification::success(tr("改动已贮藏，工作区已恢复干净"))
-                    };
-                    window.push_notification(note, cx);
+                    if String::from_utf8_lossy(&out.stdout).contains("No local changes") {
+                        window.push_notification(Notification::warning(tr("没有可贮藏的改动")), cx);
+                    }
                 },
             );
         });

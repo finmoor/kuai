@@ -2004,7 +2004,7 @@ impl RepoView {
                     .icon(ui::icon(IconName::Columns2))
                     .selected(split_wanted)
                     .tooltip(tr("并排显示：左侧为旧版本，右侧为新版本"))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             );
         let note = match (&self.compare.diff_note, item.is_some()) {
             (Some(note), _) => Some(note.clone()),

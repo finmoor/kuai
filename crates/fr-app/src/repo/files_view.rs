@@ -1666,11 +1666,8 @@ impl RepoView {
                             .child(local),
                     )
                     .tooltip(move |window, cx| ui::full_text_tip(tip.clone(), window, cx))
-                    .on_click(cx.listener(move |_, _, window, cx| {
+                    .on_click(cx.listener(move |_, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                        use gpui_kit::component::WindowExt as _;
-                        use gpui_kit::component::notification::Notification;
-                        window.push_notification(Notification::info(tr("已复制本机路径")), cx);
                     }))
             } else if let Some(mapping) = state.covering(&server, &full) {
                 let id = mapping.id.clone();

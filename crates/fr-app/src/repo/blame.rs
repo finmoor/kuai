@@ -169,9 +169,8 @@ impl RepoView {
         };
         let Some((rev, path)) = target else {
             let text = tf!(
-                "没有更早的版本：此文件由 {id}「{summary}」添加。",
-                id = &commit.id[..commit.id.len().min(8)],
-                summary = commit.summary.as_str()
+                "没有更早的版本，此文件由 {id} 添加。",
+                id = &commit.id[..commit.id.len().min(8)]
             );
             window.push_notification(
                 gpui_kit::component::notification::Notification::info(text),

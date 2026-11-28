@@ -58,14 +58,12 @@ use crate::settings::{Front, RepoEntry};
 use crate::settings_page::SettingsPage;
 use crate::tab_fit::{self, Segment};
 use crate::tasks::page::{TaskPage, TaskPageEvent};
-use crate::term_board::{
-    AwayUpdates, BoardHandle, Row as TermRow, Shown, TermBoard, TermId, Waiting,
-};
+use crate::term_board::{BoardHandle, Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use crate::term_overview::{Go, TermOverview};
 use crate::toast::Toasts;
 use crate::tray::{Tray, TrayAction};
 use crate::ui;
-use crate::update::{self, UpdateEvent, Updater};
+use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
 use crate::workspace_page::{PageEvent, WorkspacePage};
 
@@ -430,9 +428,6 @@ impl Workspace {
             cx.subscribe_in(&board, window, |this, _, event: &Waiting, window, cx| {
                 this.terminal_waiting(&event.0, window, cx)
             }),
-            cx.subscribe_in(&board, window, |this, _, event: &AwayUpdates, window, cx| {
-                this.away_updates(event.0, window, cx)
-            }),
             // 升级：小牌跟着检查、下载的进度变；点了「重启完成升级」先问一下再重启
             cx.observe(&updater, |_, _, cx| cx.notify()),
             cx.subscribe_in(&updater, window, |this, _, event, window, cx| match event {
@@ -464,8 +459,8 @@ impl Workspace {
                 |_, app, typed: &crate::app_state::SecretTyped, window, cx| {
                     let name = app.read(cx).machine_name(&typed.id).to_string();
                     let text = match typed.passphrase {
-                        true => tf!("已连接 {name}。保存私钥口令后，以后连接不再询问。", name),
-                        false => tf!("已连接 {name}。保存登录密码后，以后连接不再询问。", name),
+                        true => tf!("是否保存 {name} 的私钥口令？", name),
+                        false => tf!("是否保存 {name} 的登录密码？", name),
                     };
                     let (app, id) = (app.clone(), typed.id.clone());
                     let note = ui::action_note(NotificationType::Info, text, move |_, _, cx| {
@@ -479,16 +474,13 @@ impl Workspace {
                                 let saving = app.update(cx, |app, cx| app.save_typed_secret(&id, cx));
                                 window
                                     .spawn(cx, async move |cx| {
-                                        let result = saving.await;
+                                        let Err(err) = saving.await else {
+                                            return;
+                                        };
                                         cx.update(|window, cx| {
-                                            let note = match result {
-                                                Ok(()) => Notification::success(tr("已保存")),
-                                                Err(err) => Notification::error(tf!(
-                                                    "保存失败：{err}",
-                                                    err
-                                                ))
-                                                .autohide(false),
-                                            };
+                                            let note =
+                                                Notification::error(tf!("保存失败：{err}", err))
+                                                    .autohide(false);
                                             window.push_notification(note, cx);
                                         })
                                         .ok();
@@ -580,27 +572,6 @@ impl Workspace {
                 }
             })
             .detach();
-        }
-        // 刚升级完：说一声，给个看更新说明的按钮
-        if updater.read(cx).updated_from.is_some() {
-            cx.defer_in(window, |_, window, cx| {
-                let version = env!("CARGO_PKG_VERSION");
-                let notification = ui::action_note(
-                    NotificationType::Success,
-                    tf!("已更新到 {version}", version),
-                    move |_, _, _| {
-                        Button::new("update-notes")
-                            .small()
-                            .label(tr("查看更新内容"))
-                            .on_click(move |_, window, cx| {
-                                let page =
-                                    format!("{}/releases/tag/v{version}", update::repo_url());
-                                crate::shell::report(crate::shell::open_url(&page), window, cx);
-                            })
-                    },
-                );
-                window.push_notification(notification, cx);
-            });
         }
         // 点了系统通知：回到 Kuai，前往那个终端
         let (toasts, mut clicks) = Toasts::new();
@@ -1334,7 +1305,7 @@ impl Workspace {
             .any(|entry| !self.kept_on_removal.contains(entry));
         if fresh {
             let text = tf!(
-                "主机已移除，其中 {n} 个标签页有未保存的文件或正在执行操作，暂未关闭。处理完后再关闭。",
+                "{n} 个标签页有未保存的文件或正在执行操作，未关闭。",
                 n = kept.len()
             );
             window.push_notification(Notification::warning(text).autohide(false), cx);
@@ -1774,7 +1745,7 @@ impl Workspace {
             return;
         };
         if !cancellable {
-            let text = tf!("此仓库正在{op}，请等待完成后再关闭。", op);
+            let text = tf!("正在{op}，完成后才能关闭。", op);
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -2107,10 +2078,6 @@ impl Workspace {
         let tag = click.tag.as_str();
         log::info!("点了系统通知：{tag}（激活令牌：{}）", click.token.is_some());
         self.bring_to_front(click.token.clone(), window, cx);
-        if tag == AWAY_TOAST {
-            self.show_waiting(window, cx);
-            return;
-        }
         let row = tag.rsplit_once('/').and_then(|(machine, term)| {
             let id = TermId {
                 machine: machine.to_string(),
@@ -2212,46 +2179,6 @@ impl Workspace {
                 body: toast_body.to_string(),
             });
         }
-    }
-
-    /// 重开 Kuai、重新连上主机以后，离开期间有新输出的终端：合成一条提醒，带「查看」（到会话页只看
-    /// 待查看的）；Kuai 不在前台时再发一条系统通知。
-    fn away_updates(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = &self.app.read(cx).settings;
-        if !settings.notify_terminal_stopped {
-            return;
-        }
-        let system = settings.notify_terminal_system;
-        let text = tf!("离开期间 {n} 个终端有新输出", n = n.to_string());
-        let this = cx.entity().downgrade();
-        let note = ui::action_note(NotificationType::Info, text.clone(), move |_, _, _| {
-            let this = this.clone();
-            Button::new("away-go")
-                .small()
-                .primary()
-                .label(tr("查看"))
-                .on_click(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.show_waiting(window, cx))
-                        .ok();
-                })
-        })
-        .id::<AwayNote>()
-        .autohide(true);
-        window.push_notification(note, cx);
-        if !in_front(window) && system {
-            self.toast_job(ToastJob::Show {
-                key: AWAY_TOAST.to_string(),
-                title: text,
-                body: tr("已在会话页标出，不逐个发送通知。").to_string(),
-            });
-        }
-    }
-
-    /// 到会话页、只看待查看的（离开期间有更新的那条提醒里点「查看」）。
-    fn show_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_terms(window, cx);
-        self.overview
-            .update(cx, |overview, cx| overview.show_waiting(cx));
     }
 
     /// 交给发系统通知的那个任务去做（见 `toasts`）。
@@ -2379,14 +2306,10 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+Shift+T：重新打开最近关掉的标签页。
+    /// Ctrl+Shift+T：重新打开最近关掉的标签页（没有就不动）。
     pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.app.read(cx).closed_tabs().into_iter().next() {
-            Some(entry) => self.open(entry, window, cx),
-            None => {
-                let text = tr("没有最近关闭的标签页。");
-                window.push_notification(Notification::info(text), cx);
-            }
+        if let Some(entry) = self.app.read(cx).closed_tabs().into_iter().next() {
+            self.open(entry, window, cx);
         }
     }
 
@@ -4052,9 +3975,8 @@ fn path_row(path: SharedString, cx: &App) -> impl IntoElement {
                 .xsmall()
                 .icon(ui::icon(IconName::Copy))
                 .tooltip(tr("复制路径"))
-                .on_click(move |_, window, cx| {
+                .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
-                    window.push_notification(Notification::success(tr("已复制路径")), cx);
                 }),
         )
 }
@@ -4062,11 +3984,6 @@ fn path_row(path: SharedString, cx: &App) -> impl IntoElement {
 /// 「终端待查看」那条提醒的类别（同一个终端只留一条，前往以后去掉）。
 struct TerminalStopped;
 
-/// 「离开期间有新输出」那条提醒的类别（只留一条）。
-struct AwayNote;
-
-/// 「离开期间有新输出」那条系统通知的键（点了到会话页只看待查看的）。
-const AWAY_TOAST: &str = "away";
 /// 第一次收进托盘时那条说明的标记（点了只把窗口叫回来）。
 const TRAY_TOAST: &str = "tray";
 

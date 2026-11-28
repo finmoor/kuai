@@ -85,9 +85,7 @@ impl FixupPicker {
         // 所选提交是不是这条历史上最早的那个（没有父提交）：变基要用 --root
         window.close_dialog(cx);
         self.repo
-            .update(cx, |repo, cx| {
-                repo.run_fixup(row.id, row.subject, window, cx)
-            })
+            .update(cx, |repo, cx| repo.run_fixup(row.id, window, cx))
             .ok();
     }
 }
@@ -283,13 +281,11 @@ impl RepoView {
     }
 
     /// 推送没成：仓库里装着 pre-push 钩子、又不像是远程拒绝的，按钩子未通过报，给「查看输出」和
-    /// 「跳过钩子并推送」；别的照常报错。`push` 是这次推送的参数，跳过钩子时带上 `--no-verify` 再推；
-    /// `pushed` 是推成以后通知里要的（文字、远程上的分支、远程），见 [`RepoView::notify_pushed`]。
+    /// 「跳过钩子并推送」；别的照常报错。`push` 是这次推送的参数，跳过钩子时带上 `--no-verify` 再推。
     pub(super) fn push_failed(
         &mut self,
         detail: String,
         push: Vec<String>,
-        pushed: (String, String, String),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -307,8 +303,8 @@ impl RepoView {
                 let view = cx.entity().downgrade();
                 let note = ui::actions_note(
                     NotificationType::Warning,
-                    Some(tr("推送未完成：pre-push 钩子未通过").into()),
-                    tr("提交尚未推送。可查看钩子的输出，修正后重新推送。"),
+                    None,
+                    tr("pre-push 钩子未通过，未推送。"),
                     move |_, _, cx| {
                         let me = cx.entity().downgrade();
                         let mut buttons = Vec::new();
@@ -319,15 +315,15 @@ impl RepoView {
                                     .on_click(move |_, window, cx| open(window, cx)),
                             );
                         }
-                        let (view, push, pushed) = (view.clone(), push.clone(), pushed.clone());
+                        let (view, push) = (view.clone(), push.clone());
                         buttons.push(
                             Button::new("hook-skip-push")
                                 .label(tr("跳过钩子并推送…"))
                                 .on_click(move |_, window, cx| {
                                     me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                    let (push, pushed) = (push.clone(), pushed.clone());
+                                    let push = push.clone();
                                     view.update(cx, |this, cx| {
-                                        this.confirm_skip_push_hook(push, pushed, window, cx)
+                                        this.confirm_skip_push_hook(push, window, cx)
                                     })
                                     .ok();
                                 }),
@@ -346,7 +342,6 @@ impl RepoView {
     fn confirm_skip_push_hook(
         &mut self,
         push: Vec<String>,
-        pushed: (String, String, String),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -361,16 +356,9 @@ impl RepoView {
             move |this, window, cx| {
                 let mut push = push.clone();
                 push.push("--no-verify".into());
-                let (text, branch, remote) = pushed.clone();
-                this.run_net_op(
-                    tr("推送"),
-                    push,
-                    window,
-                    cx,
-                    move |this, _, window, cx| {
-                        this.notify_pushed(text, branch, remote, window, cx);
-                    },
-                );
+                this.run_net_op(tr("推送"), push, window, cx, |this, _, window, cx| {
+                    this.pushed(window, cx)
+                });
             },
         );
     }
@@ -385,40 +373,34 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let names = hooks.join(tr("、"));
-        let title = tf!("提交未完成：{names} 钩子未通过", names = &names);
-        let text = tr("提交说明已保留。钩子可能已改动文件，请查看「本地修改」。");
+        let text = tf!("{names} 钩子未通过，未提交。", names = &names);
         let open = self.output_opener(cx);
         let view = cx.entity().downgrade();
-        let note = ui::actions_note(
-            NotificationType::Warning,
-            Some(title.into()),
-            text,
-            move |_, _, cx| {
-                let me = cx.entity().downgrade();
-                let mut buttons = Vec::new();
-                if let Some(open) = open.clone() {
-                    buttons.push(
-                        Button::new("hook-output")
-                            .label(tr("查看输出"))
-                            .on_click(move |_, window, cx| open(window, cx)),
-                    );
-                }
-                let (view, names, commit) = (view.clone(), names.clone(), commit.clone());
+        let note = ui::actions_note(NotificationType::Warning, None, text, move |_, _, cx| {
+            let me = cx.entity().downgrade();
+            let mut buttons = Vec::new();
+            if let Some(open) = open.clone() {
                 buttons.push(
-                    Button::new("hook-skip")
-                        .label(tr("跳过钩子并提交…"))
-                        .on_click(move |_, window, cx| {
-                            me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                            let (names, commit) = (names.clone(), commit.clone());
-                            view.update(cx, |this, cx| {
-                                this.confirm_skip_hooks(names, commit, window, cx)
-                            })
-                            .ok();
-                        }),
+                    Button::new("hook-output")
+                        .label(tr("查看输出"))
+                        .on_click(move |_, window, cx| open(window, cx)),
                 );
-                buttons
-            },
-        )
+            }
+            let (view, names, commit) = (view.clone(), names.clone(), commit.clone());
+            buttons.push(
+                Button::new("hook-skip")
+                    .label(tr("跳过钩子并提交…"))
+                    .on_click(move |_, window, cx| {
+                        me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
+                        let (names, commit) = (names.clone(), commit.clone());
+                        view.update(cx, |this, cx| {
+                            this.confirm_skip_hooks(names, commit, window, cx)
+                        })
+                        .ok();
+                    }),
+            );
+            buttons
+        })
         .id::<HookNote>();
         window.push_notification(note, cx);
     }
@@ -455,7 +437,7 @@ impl RepoView {
     ) {
         if let Some(running) = &self.op {
             window.push_notification(
-                Notification::warning(tf!("请等待「{running}」完成后重试", running)),
+                Notification::warning(tf!("请等待「{running}」完成", running)),
                 cx,
             );
             return;
@@ -472,7 +454,7 @@ impl RepoView {
             s.entries.iter().filter(|e| e.staged.is_some()).count()
         });
         if staged == 0 {
-            let text = tr("没有已暂存的改动。请先暂存要并入的改动。");
+            let text = tr("没有已暂存的改动。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -525,7 +507,7 @@ impl RepoView {
                     .filter(|ix| rows[*ix].blocked.is_none());
                 if preset.is_some() && selected.is_none() {
                     let text = tr("此提交不在当前分支最近的提交中，或其后有合并提交，无法并入。");
-                    window.push_notification(Notification::warning(text).autohide(false), cx);
+                    window.push_notification(Notification::warning(text), cx);
                     return;
                 }
                 let picker = cx.new(|_| FixupPicker {
@@ -548,13 +530,7 @@ impl RepoView {
 
     /// 并入：先做一个 fixup 提交，再让 git 按 `--autosquash` 把它并进去。未暂存的改动由
     /// `--autostash` 先收起来、做完放回。
-    fn run_fixup(
-        &mut self,
-        id: String,
-        subject: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_fixup(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.channel.clone() else {
             return;
         };
@@ -597,11 +573,7 @@ impl RepoView {
                         window,
                         cx,
                         move |this, _, window, cx| {
-                            let text = tf!(
-                                "已并入 {id}「{subject}」",
-                                id = short(&id),
-                                subject = subject.as_str()
-                            );
+                            let text = tf!("已并入 {id}", id = short(&id));
                             this.notify_undoable(text, point, window, cx);
                         },
                     );

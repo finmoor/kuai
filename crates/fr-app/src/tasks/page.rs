@@ -21,7 +21,7 @@ use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -534,8 +534,8 @@ impl TaskPage {
             window,
             cx,
             move |window, cx| {
-                let (run, id, label, repo) = (run.clone(), id.clone(), label.clone(), repo.clone());
-                page.update(cx, |page, cx| page.detach(run, id, label, repo, window, cx))
+                let (run, id, label) = (run.clone(), id.clone(), label.clone());
+                page.update(cx, |page, cx| page.detach(run, id, label, window, cx))
                     .ok();
             },
         );
@@ -547,7 +547,6 @@ impl TaskPage {
         run: String,
         id: TermId,
         label: String,
-        repo: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -566,29 +565,10 @@ impl TaskPage {
                 this.board
                     .update(cx, |board, cx| board.rename(&id, &label, cx));
                 // 还开着的是这一次才回到任务（运行记录推过来时 `sync_run` 也会关）
+                // 挪到了哪里，转之前的说明和确认框里写着，不另提示
                 if this.open_run.as_ref() == Some(&(machine, run)) {
                     this.close_run(window, cx);
                 }
-                let text = tf!(
-                    "已转为普通会话，在会话页的「{repo}」下面。",
-                    repo = repo.to_string()
-                );
-                let page = cx.entity().downgrade();
-                let note = ui::action_note(NotificationType::Success, text, move |_, _, _| {
-                    let (page, id) = (page.clone(), id.clone());
-                    Button::new("task-detached-go")
-                        .small()
-                        .primary()
-                        .label(tr("前往"))
-                        .on_click(move |_, _, cx| {
-                            page.update(cx, |_, cx| {
-                                cx.emit(TaskPageEvent::OpenTerminal(id.clone()))
-                            })
-                            .ok();
-                        })
-                })
-                .autohide(true);
-                window.push_notification(note, cx);
             })
             .ok();
         })
@@ -976,15 +956,11 @@ impl TaskPage {
             .into_any_element()
     }
 
-    /// 主机这一组的标题：名字、时区，右边是这台上的任务到点会不会运行。
+    /// 主机这一组的标题：名字、时区；断开时下面一行「未连接」，列出的是断开前的内容。
+    /// 没开开机时启动的提醒在任务详情和主机页，这里不写。
     fn render_host_head(&self, machine: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, warning, success, secondary) = (
-            theme.muted_foreground,
-            theme.warning,
-            theme.success,
-            theme.secondary,
-        );
+        let (muted, secondary) = (theme.muted_foreground, theme.secondary);
         let app = self.app.read(cx);
         let name = app.machine_name(machine);
         let book = app.task_book(machine);
@@ -992,24 +968,7 @@ impl TaskPage {
             .and_then(|book| book.file.clock.as_ref())
             .map(|clock| clock.offset_text());
         let live = book.is_some_and(|book| book.live);
-        let scheduled = book.is_some_and(|book| book.file.has_scheduled());
-        // 到点会不会运行
-        let (note, color, go): (Option<&'static str>, Hsla, bool) = if !live {
-            (Some(tr("未连接")), muted, false)
-        } else if machine == LOCAL {
-            match crate::autostart::enabled() {
-                true => (Some(tr("登录后运行")), success, false),
-                false => (Some(tr("Kuai 启动后才运行")), warning, false),
-            }
-        } else {
-            match app.daemon(machine).map(|daemon| daemon.status.autostart) {
-                Some(Some(true)) => (Some(tr("随时可运行")), success, false),
-                Some(_) if scheduled => (Some(tr("主机重启后不运行")), warning, true),
-                _ => (None, muted, false),
-            }
-        };
-        let target = machine.to_string();
-        // 两行：名字和时区；下面一行是到点会不会运行。挤在一行时窄侧栏里名字只剩一个字
+        // 名字和时区一行，「未连接」另起一行：挤在一行时窄侧栏里名字只剩一个字
         v_flex()
             .id(SharedString::from(format!("task-host-{machine}")))
             .mx(px(6.))
@@ -1049,31 +1008,21 @@ impl TaskPage {
                             .child(zone)
                     })),
             )
-            .children(note.map(|note| {
-                h_flex()
-                    .id(SharedString::from(format!("task-host-note-{machine}")))
-                    .min_w_0()
-                    .pl(px(19.))
-                    .gap(px(5.))
-                    .text_color(color)
-                    .child(div().flex_none().size(px(6.)).rounded_full().bg(color))
-                    // 侧栏拖窄时截断：能点的那条提示是去哪里，别的悬停看全文
-                    .map(|n| match go {
-                        true => n.child(div().min_w_0().truncate().child(note)),
-                        false => n.child(ui::clipped(
-                            SharedString::from(format!("task-host-note-text-{machine}")),
-                            note,
+            .when(!live, |head| {
+                head.child(
+                    h_flex()
+                        .min_w_0()
+                        .pl(px(19.))
+                        .gap(px(5.))
+                        .text_color(muted)
+                        .child(div().flex_none().size(px(6.)).rounded_full().bg(muted))
+                        // 侧栏拖窄时截断，悬停看全文
+                        .child(ui::clipped(
+                            SharedString::from(format!("task-host-note-{machine}")),
+                            tr("未连接"),
                         )),
-                    })
-                    .when(go, |n| {
-                        n.cursor_pointer()
-                            .hover(|s| s.underline())
-                            .tooltip(|window, cx| ui::tip(tr("在主机页设置开机时启动"), window, cx))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(TaskPageEvent::ShowHost(target.clone()))
-                            }))
-                    })
-            }))
+                )
+            })
             .into_any_element()
     }
 

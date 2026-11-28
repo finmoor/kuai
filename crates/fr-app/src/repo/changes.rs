@@ -900,10 +900,7 @@ impl RepoView {
         let skipped = conflicted.len();
         let note = move |window: &mut Window, cx: &mut App| {
             if skipped > 0 {
-                let text = tf!(
-                    "{skipped} 个文件存在冲突，未暂存。解决后请右键选择「标记为已解决」。",
-                    skipped
-                );
+                let text = tf!("{skipped} 个冲突文件未暂存，请先解决冲突。", skipped);
                 window.push_notification(Notification::warning(text), cx);
             }
         };
@@ -1226,19 +1223,13 @@ impl RepoView {
     }
 
     /// 切换并排和上下排（所有标签页共用的设置；提交详情里的改动视图在重画时跟上）。
-    ///
-    /// 在本地修改页打开并排、改动区不够宽时侧栏会自动收成图标栏（见 `layout::auto_rail`）：说一声，
-    /// 不然侧栏像是自己没了。
-    pub(super) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let railed = self.sidebar_collapsed(cx);
+    /// 在本地修改页打开并排、改动区不够宽时侧栏会自动收成图标栏（见 `layout::auto_rail`），不另提示。
+    pub(super) fn toggle_split(&mut self, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
             app.update_settings(cx, |s| s.diff_split = !s.diff_split)
         });
         // 「仍然并排」只管到下一次点这个按钮
         self.split_forced = false;
-        if !railed && self.sidebar_collapsed(cx) {
-            window.push_notification(Notification::info(tr("已收起侧栏，以便并排对比。")), cx);
-        }
         if let Some(diff) = &mut self.changes.diff {
             diff.select_lines(None);
         }
@@ -1446,7 +1437,7 @@ impl RepoView {
                 .partition(|e| e.unstaged == Some(Kind::Conflicted));
             entries.retain(|e| !(hide && e.unstaged == Some(Kind::Untracked)));
             let text = tf!(
-                "{skipped} 个文件存在冲突，未暂存。解决后请右键选择「标记为已解决」。",
+                "{skipped} 个冲突文件未暂存，请先解决冲突。",
                 skipped = conflicted.len()
             );
             window.push_notification(Notification::warning(text), cx);
@@ -1480,10 +1471,7 @@ impl RepoView {
                 entries.retain(|e| e.unstaged != Some(Kind::Conflicted));
                 let skipped = before - entries.len();
                 if skipped > 0 {
-                    let text = tf!(
-                        "{skipped} 个文件存在冲突，未暂存。解决后请右键选择「标记为已解决」。",
-                        skipped
-                    );
+                    let text = tf!("{skipped} 个冲突文件未暂存，请先解决冲突。", skipped);
                     window.push_notification(Notification::warning(text), cx);
                 }
                 if !entries.is_empty() {
@@ -1771,7 +1759,7 @@ impl RepoView {
             this.update_in(cx, |this, window, cx| match now {
                 // 读不到（连接断了）也照常往下走，失败时 git 会报
                 Some(now) if now != shown => {
-                    let text = tr("已暂存的改动在提交前有了变化，未提交。请查看最新的改动后重试。");
+                    let text = tr("已暂存的改动有变化，未提交。请查看后重试。");
                     window.push_notification(Notification::warning(text), cx);
                     this.refresh(cx);
                 }
@@ -1881,8 +1869,6 @@ impl RepoView {
                     this.changes.amend = false;
                     this.changes.amend_message = None;
                     this.changes.amend_pushed.clear();
-                    let text = tr("已提交。提交期间说明已被修改，因此未清空。");
-                    window.push_notification(Notification::info(text), cx);
                 }
                 // 到这里提交这个操作已经结束了，可以接着做下一个
                 if push {
@@ -2049,10 +2035,7 @@ impl RepoView {
                 steps,
                 window,
                 cx,
-                |this, _, window, cx| {
-                    this.load_author(cx);
-                    window.push_notification(Notification::success(tr("已设置提交作者")), cx);
-                },
+                |this, _, _, cx| this.load_author(cx),
             );
         });
     }
@@ -3081,7 +3064,7 @@ impl RepoView {
                     .icon(crate::ui::icon(IconName::Columns2))
                     .selected(self.split_mode(cx))
                     .tooltip(tr("并排显示：左侧为旧版本，右侧为新版本"))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             );
 
         let mut bar = h_flex()

@@ -1340,9 +1340,7 @@ impl RepoView {
                         match current {
                             Some(branch) => this.push_branch(&branch, true, w, cx),
                             None => w.push_notification(
-                                Notification::warning(tr(
-                                    "当前处于分离的 HEAD 状态，请先切换到分支再推送",
-                                )),
+                                Notification::warning(tr("处于分离的 HEAD 状态，请先切换到分支。")),
                                 cx,
                             ),
                         }
@@ -1355,9 +1353,7 @@ impl RepoView {
                         let remote = this.default_remote();
                         let mut push = args(&["push", "--progress", "--tags", "--"]);
                         push.push(remote);
-                        this.run_net_op(tr("推送"), push, w, cx, |this, _, w, cx| {
-                            this.notify_net(Notification::success(tr("标签已推送")), w, cx);
-                        });
+                        this.run_net_op(tr("推送"), push, w, cx, |_, _, _, _| {});
                     },
                 ))
                 .separator()
@@ -1406,10 +1402,7 @@ impl RepoView {
                     stash,
                     window,
                     cx,
-                    move |_, _, w, cx| {
-                        let text = tf!("已检出 {rev}，当前处于分离的 HEAD 状态", rev = short(&rev));
-                        w.push_notification(Notification::success(text), cx);
-                    },
+                    |_, _, _, _| {},
                 );
             },
         );
@@ -1461,7 +1454,7 @@ impl RepoView {
             window,
             cx,
             move |this, _, w, cx| {
-                let text = tf!("已新建提交以还原 {id}", id = short(&id));
+                let text = tf!("已还原 {id}", id = short(&id));
                 this.notify_undoable(text, point, w, cx);
             },
         );
@@ -1650,29 +1643,18 @@ impl RepoView {
                     cx,
                     move |this, out, w, cx| {
                         let stdout = String::from_utf8_lossy(&out.stdout);
-                        let first = stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-                        let note = if squash {
+                        if squash {
+                            // 改动只是放进了暂存区，还要人写说明提交：说一声
                             this.show_changes(cx);
-                            Notification::success(tr(
-                                "改动已压缩并放入暂存区。请在「本地修改」中填写说明后提交。",
-                            ))
-                            .title(tf!("已压缩合并 {name} 的改动", name))
+                            let text = tf!("已压缩合并 {name}，请填写说明后提交。", name);
+                            w.push_notification(Notification::info(text), cx);
                         } else if no_commit && !stdout.contains("Fast-forward") {
+                            // 停在提交前：横幅里写着，不另提示
                             this.show_changes(cx);
-                            Notification::success(tr(
-                                "尚未提交：请检查后点击上方的「提交合并」，或点击「中止」放弃。",
-                            ))
-                            .title(tf!("{name} 已合并，尚未提交", name))
                         } else {
                             // 合并完成（生成了合并提交或快进了）：当场能撤销
-                            let text = match first.is_empty() {
-                                true => tf!("已合并 {name}", name),
-                                false => tf!("已合并 {name}：{first}", name, first),
-                            };
-                            this.notify_undoable(text, point, w, cx);
-                            return;
-                        };
-                        w.push_notification(note, cx);
+                            this.notify_undoable(tf!("已合并 {name}", name), point, w, cx);
+                        }
                     },
                 );
             },
@@ -1809,17 +1791,14 @@ impl RepoView {
             window,
             cx,
             Box::new(move |this, result, window, cx| match result {
-                Ok(_) => {
-                    let text = tf!("{name} 已更新到 {upstream}", name, upstream);
-                    this.notify_net(Notification::success(text), window, cx);
-                }
+                Ok(_) => {}
                 Err(text) if text.contains("non-fast-forward") => {
                     let text = tf!(
-                        "{name} 有 {upstream} 中没有的提交，无法快进。请切换到 {name} 后拉取。",
+                        "{name} 无法快进到 {upstream}，请切换到该分支后拉取。",
                         name,
                         upstream
                     );
-                    window.push_notification(Notification::warning(text).autohide(false), cx);
+                    window.push_notification(Notification::warning(text), cx);
                 }
                 Err(text) => this.failure(tr("拉取"), text, window, cx),
             }),
@@ -1841,7 +1820,6 @@ impl RepoView {
                 Some((remote, remote_branch)) => (remote.into(), remote_branch.into(), false),
                 None => (self.default_remote(), name.clone(), true),
             };
-        let to = format!("{remote}/{remote_branch}");
         if force {
             return self.force_push(name, remote, remote_branch, set_upstream, window, cx);
         }
@@ -1849,10 +1827,9 @@ impl RepoView {
         if set_upstream {
             return self.push_new_branch(name, window, cx);
         }
-        let text = tf!("{name} 已推送到 {to}", name, to);
         let push = push_args(&name, &remote, &remote_branch, set_upstream, None);
-        self.run_net_op(tr("推送"), push, window, cx, move |this, _, w, cx| {
-            this.notify_pushed(text, remote_branch, remote, w, cx);
+        self.run_net_op(tr("推送"), push, window, cx, |this, _, w, cx| {
+            this.pushed(w, cx)
         });
     }
 
@@ -2027,7 +2004,6 @@ impl RepoView {
             description: description.into(),
             rows,
         };
-        let text = tf!("{name} 已推送到 {to}", name = &name, to = &to);
         self.confirm_impact(
             tf!("强制推送 {name}？", name = &name),
             impact,
@@ -2036,16 +2012,9 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let text = text.clone();
-                this.run_net_op(
-                    tr("推送"),
-                    push.clone(),
-                    window,
-                    cx,
-                    move |this, _, w, cx| {
-                        this.notify_net(Notification::success(text), w, cx);
-                    },
-                );
+                this.run_net_op(tr("推送"), push.clone(), window, cx, |this, _, w, cx| {
+                    this.pushed(w, cx)
+                });
             },
         );
     }
@@ -2074,16 +2043,7 @@ impl RepoView {
                 return;
             }
             let rename = vec!["branch".into(), "-m".into(), old.clone(), new.clone()];
-            this.run_op(
-                tr("重命名"),
-                rename,
-                None,
-                window,
-                cx,
-                move |_, _, w, cx| {
-                    w.push_notification(Notification::success(tf!("已重命名为 {new}", new)), cx);
-                },
-            );
+            this.run_op(tr("重命名"), rename, None, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -2111,15 +2071,12 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let full = full.clone();
                 this.run_net_op(
                     tr("删除远程分支"),
                     delete.clone(),
                     window,
                     cx,
-                    move |this, _, w, cx| {
-                        this.notify_net(Notification::success(tf!("已删除 {full}", full)), w, cx);
-                    },
+                    |_, _, _, _| {},
                 );
             },
         );
@@ -2166,14 +2123,7 @@ impl RepoView {
                     format!("refs/tags/{name}"),
                 ]));
             }
-            this.run_seq(tr("新建标签"), steps, window, cx, move |_, _, w, cx| {
-                let text = if push {
-                    tf!("已创建标签 {name}，并推送到远程", name)
-                } else {
-                    tf!("已创建标签 {name}", name)
-                };
-                w.push_notification(Notification::success(text), cx);
-            });
+            this.run_seq(tr("新建标签"), steps, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -2186,16 +2136,7 @@ impl RepoView {
             remote.clone(),
             format!("refs/tags/{name}"),
         ];
-        self.run_net_op(
-            tr("推送标签"),
-            push,
-            window,
-            cx,
-            move |this, _, w, cx| {
-                let text = tf!("标签 {name} 已推送到 {remote}", name, remote);
-                this.notify_net(Notification::success(text), w, cx);
-            },
-        );
+        self.run_net_op(tr("推送标签"), push, window, cx, |_, _, _, _| {});
     }
 
     /// 删除标签：`on_remote` 为真时删的是远程上的，本地的留着。
@@ -2239,31 +2180,10 @@ impl RepoView {
                         remote.clone(),
                         format!("refs/tags/{name}"),
                     ];
-                    this.run_net_op(
-                        tr("删除标签"),
-                        delete,
-                        window,
-                        cx,
-                        move |this, _, w, cx| {
-                            let note = Notification::success(tf!("已从远程删除 {name}", name));
-                            this.notify_net(note, w, cx);
-                        },
-                    );
+                    this.run_net_op(tr("删除标签"), delete, window, cx, |_, _, _, _| {});
                 } else {
                     let delete = vec!["tag".into(), "-d".into(), name.clone()];
-                    this.run_op(
-                        tr("删除标签"),
-                        delete,
-                        None,
-                        window,
-                        cx,
-                        move |_, _, w, cx| {
-                            w.push_notification(
-                                Notification::success(tf!("已删除标签 {name}", name)),
-                                cx,
-                            );
-                        },
-                    );
+                    this.run_op(tr("删除标签"), delete, None, window, cx, |_, _, _, _| {});
                 }
             },
         );
@@ -2271,44 +2191,25 @@ impl RepoView {
 
     pub(super) fn fetch_prune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fetch = args(&["fetch", "--all", "--prune", "--progress"]);
-        self.run_net_op(tr("获取"), fetch, window, cx, |this, _, w, cx| {
-            let note = Notification::success(tr("获取完成，已清理远程已删除的分支"));
-            this.notify_net(note, w, cx);
-        });
+        self.run_net_op(tr("获取"), fetch, window, cx, |_, _, _, _| {});
     }
 
     fn fetch_remote(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
         let fetch = vec!["fetch".into(), "--progress".into(), remote.clone()];
-        self.run_net_op(tr("获取"), fetch, window, cx, move |this, _, w, cx| {
-            this.notify_net(
-                Notification::success(tf!("已从 {remote} 获取", remote)),
-                w,
-                cx,
-            );
-        });
+        self.run_net_op(tr("获取"), fetch, window, cx, |_, _, _, _| {});
     }
 
     /// 把当前分支的上游设成这个远程分支。
     fn set_upstream(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(branch) = self.status.as_ref().and_then(|s| s.branch.clone()) else {
+        if self.status.as_ref().is_none_or(|s| s.branch.is_none()) {
             window.push_notification(
-                Notification::warning(tr("当前处于分离的 HEAD 状态，请先切换到分支")),
+                Notification::warning(tr("处于分离的 HEAD 状态，请先切换到分支。")),
                 cx,
             );
             return;
-        };
+        }
         let set = vec!["branch".into(), format!("--set-upstream-to={remote}")];
-        self.run_op(
-            tr("设置上游"),
-            set,
-            None,
-            window,
-            cx,
-            move |_, _, w, cx| {
-                let text = tf!("{branch} 的上游已设为 {remote}", branch, remote);
-                w.push_notification(Notification::success(text), cx);
-            },
-        );
+        self.run_op(tr("设置上游"), set, None, window, cx, |_, _, _, _| {});
     }
 
     /// 有冲突的文件整个取一边，然后标记为已解决。会盖掉另一边和手工改过的内容，所以先确认。
@@ -2345,10 +2246,7 @@ impl RepoView {
                         ]),
                         Step::local(vec!["add".into(), "--".into(), path.clone()]),
                     ];
-                    this.run_seq(tr("解决冲突"), steps, window, cx, move |_, _, w, cx| {
-                        let text = tf!("{path} 已采用{which}，并标记为已解决", path, which);
-                        w.push_notification(Notification::success(text), cx);
-                    });
+                    this.run_seq(tr("解决冲突"), steps, window, cx, |_, _, _, _| {});
                 };
                 let changed = tr("文件在确认期间有新的改动，未覆盖。请查看最新改动后重试。");
                 match guard.clone() {
@@ -2361,18 +2259,7 @@ impl RepoView {
 
     fn ignore_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let ignore = Step::local(fr_core::ignore::args(&path)).shown(fr_core::ignore::shown(&path));
-        self.run_seq(
-            tr("忽略"),
-            vec![ignore],
-            window,
-            cx,
-            move |_, _, w, cx| {
-                w.push_notification(
-                    Notification::success(tf!("{path} 已添加到 .gitignore", path)),
-                    cx,
-                );
-            },
-        );
+        self.run_seq(tr("忽略"), vec![ignore], window, cx, |_, _, _, _| {});
     }
 
     // ---------- 远程、子模块 ----------
@@ -2403,9 +2290,7 @@ impl RepoView {
                 Step::local(vec!["remote".into(), "add".into(), name.clone(), url]),
                 Step::net(vec!["fetch".into(), "--progress".into(), name.clone()]),
             ];
-            this.run_seq(tr("添加远程"), steps, window, cx, move |_, _, w, cx| {
-                w.push_notification(Notification::success(tf!("已添加远程 {name}", name)), cx);
-            });
+            this.run_seq(tr("添加远程"), steps, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -2501,10 +2386,7 @@ impl RepoView {
                 let key = format!("remote.{remote}.pushurl");
                 steps.push(Step::local(args(&["config", "--unset-all", &key])));
             }
-            this.run_seq(tr("修改远程"), steps, window, cx, move |_, _, w, cx| {
-                let text = tf!("{remote} 的地址已修改", remote);
-                w.push_notification(Notification::success(text), cx);
-            });
+            this.run_seq(tr("修改远程"), steps, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -2522,19 +2404,7 @@ impl RepoView {
             move |this, window, cx| {
                 let remote = remote.clone();
                 let remove = vec!["remote".into(), "remove".into(), remote.clone()];
-                this.run_op(
-                    tr("删除远程"),
-                    remove,
-                    None,
-                    window,
-                    cx,
-                    move |_, _, w, cx| {
-                        w.push_notification(
-                            Notification::success(tf!("已删除远程 {remote}", remote)),
-                            cx,
-                        );
-                    },
-                );
+                this.run_op(tr("删除远程"), remove, None, window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -2550,9 +2420,7 @@ impl RepoView {
         if let Some(path) = path {
             update.extend(["--".into(), path]);
         }
-        self.run_net_op(tr("更新子模块"), update, window, cx, |_, _, w, cx| {
-            w.push_notification(Notification::success(tr("子模块已更新")), cx);
-        });
+        self.run_net_op(tr("更新子模块"), update, window, cx, |_, _, _, _| {});
     }
 
     /// 在新标签页里打开子模块：它就是仓库目录下的另一个仓库。先核对它有自己的仓库：没初始化的
@@ -2676,9 +2544,7 @@ impl RepoView {
             cx,
             move |this, window, cx| {
                 let skip = args(&[state.command(), "--skip"]);
-                this.run_op(tr("跳过"), skip, None, window, cx, |_, _, window, cx| {
-                    window.push_notification(Notification::success(tr("已跳过此提交")), cx);
-                });
+                this.run_op(tr("跳过"), skip, None, window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -2705,10 +2571,7 @@ impl RepoView {
                     None,
                     window,
                     cx,
-                    move |_, _, window, cx| {
-                        let text = tf!("已中止{name}，已恢复到开始前的状态", name);
-                        window.push_notification(Notification::success(text), cx);
-                    },
+                    |_, _, _, _| {},
                 );
             },
         );

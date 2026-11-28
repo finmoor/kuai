@@ -2619,35 +2619,6 @@ impl EntityInputHandler for TerminalView {
 /// 终端获得焦点后过多久再把输入法切到英文（见 `TerminalView::build` 里的 `on_focus`）
 const IME_SWITCH_DELAY: Duration = Duration::from_millis(150);
 
-/// 这次运行里已经说明过消息刻度了（几个终端同时画出刻度时只说一次；存进设置要过一会儿才生效）。
-static MARKS_TIP: AtomicBool = AtomicBool::new(false);
-
-impl TerminalView {
-    /// 第一次画出消息刻度时说明一次：左边的短线第一次看像显示瑕疵。说过就
-    /// 记在终端设置里（`marks_tip_shown`），以后不再说。放到这一轮画完以后再弹。
-    fn marks_tip(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.scroll.drew_marks
-            || prefs::get(cx).marks_tip_shown
-            || MARKS_TIP.swap(true, Ordering::Relaxed)
-        {
-            return;
-        }
-        cx.defer_in(window, |_, window, cx| {
-            let text = tr(
-                "终端左边的短线是消息刻度：你发出的每条消息一道，鼠标停上去可以查看，点击跳回那条消息。",
-            );
-            gpui_kit::component::WindowExt::push_notification(
-                window,
-                gpui_kit::component::notification::Notification::info(text).autohide(false),
-                cx,
-            );
-            let mut settings = prefs::get(cx);
-            settings.marks_tip_shown = true;
-            prefs::write(settings, cx);
-        });
-    }
-}
-
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -2655,7 +2626,7 @@ impl Render for TerminalView {
         let (for_prepaint, for_paint) = (cx.entity(), cx.entity());
         let view = cx.entity().downgrade();
         let overlays = self.scroll_overlays(cx);
-        self.marks_tip(window, cx);
+
         // 鼠标在网址、路径上停着：下面一个提示
         let tip = self.link_tip(window, cx);
         let panel = div()

@@ -832,18 +832,8 @@ impl RepoView {
                     return failed(tr("传输中断").into(), cx);
                 }
             }
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this.files.transfers.retain(|transfer| transfer.id != id);
-                let place = if dir.is_empty() {
-                    tr("仓库根目录").to_string()
-                } else {
-                    dir.clone()
-                };
-                let text = match remote {
-                    true => tf!("已上传 {count} 个文件到 {place}", count, place),
-                    false => tf!("已复制 {count} 个文件到 {place}", count, place),
-                };
-                window.push_notification(Notification::success(text), cx);
                 this.refresh(cx);
                 this.refresh_files(cx);
                 // 传到的目录展开给用户看
@@ -944,8 +934,9 @@ impl RepoView {
                 cx.notify();
                 match outcome {
                     Ok(()) => {
+                        // 文件到了本机，界面上看不到：说一声，带「在资源管理器中显示」
                         let shown = dest.to_string_lossy().into_owned();
-                        let text = tf!("已下载到 {path}", path = shown.clone());
+                        let text = tf!("已下载 {name}", name);
                         let notification = crate::ui::action_note(
                             NotificationType::Success,
                             text,
@@ -996,7 +987,7 @@ impl RepoView {
             .iter()
             .any(|tab| tab.path == path && tab.dirty())
         {
-            let text = tr("此文件有未保存的修改，浏览器中显示的是已保存的内容。");
+            let text = tr("浏览器中显示的是已保存的内容。");
             window.push_notification(Notification::info(text), cx);
         }
         crate::open_with::open_in_browser(&self.entry, self.channel.clone(), &path, window, cx);
@@ -1298,8 +1289,6 @@ impl RepoView {
                                 copy.remote = fresh;
                             }
                         }
-                        let text = tf!("已将 {name} 上传到主机", name);
-                        window.push_notification(Notification::success(text), cx);
                         this.refresh(cx);
                     }
                     Err(err) => {

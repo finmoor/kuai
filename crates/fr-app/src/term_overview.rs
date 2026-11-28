@@ -1351,12 +1351,6 @@ impl TermOverview {
         self.type_in(window, cx);
     }
 
-    /// 只看「待查看」的（标题栏的提醒、离开期间有更新的那条提醒里点「查看」）。
-    pub fn show_waiting(&mut self, cx: &mut Context<Self>) {
-        self.filter = Filter::Waiting;
-        cx.notify();
-    }
-
     /// 显示一个终端（点标签、点侧栏里仓库下面它那一行）。并排着时：它在并排里就把焦点换过去，不在就
     /// 换掉焦点格里的那个。
     fn select_term(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {

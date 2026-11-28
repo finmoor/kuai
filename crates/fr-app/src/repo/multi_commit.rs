@@ -160,19 +160,9 @@ impl RepoView {
             pick.extend(args(&["-m", "1"]));
         }
         pick.extend(picked.iter().rev().map(|p| p.id.clone()));
-        let count = picked.len();
-        self.run_op(
-            tr("挑拣"),
-            pick,
-            None,
-            window,
-            cx,
-            move |this, _, w, cx| {
-                this.clear_multi_commits();
-                let text = tf!("已挑拣 {count} 个提交到当前分支", count);
-                w.push_notification(Notification::success(text), cx);
-            },
-        );
+        self.run_op(tr("挑拣"), pick, None, window, cx, |this, _, _, _| {
+            this.clear_multi_commits()
+        });
     }
 
     /// 还原选中的提交（从新到旧，各生成一个还原提交）。
@@ -204,11 +194,7 @@ impl RepoView {
                     None,
                     window,
                     cx,
-                    move |this, _, w, cx| {
-                        this.clear_multi_commits();
-                        let text = tf!("已新建 {count} 个提交以还原所选提交", count);
-                        w.push_notification(Notification::success(text), cx);
-                    },
+                    |this, _, _, _| this.clear_multi_commits(),
                 );
             },
         );
@@ -231,12 +217,10 @@ impl RepoView {
     }
 
     /// 复制选中的提交的哈希，一行一个（新的在前）。
-    fn copy_picked_hashes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_picked_hashes(&mut self, cx: &mut Context<Self>) {
         let picked = self.picked_commits();
         let text: Vec<String> = picked.iter().map(|p| p.id.clone()).collect();
         cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
-        let note = tf!("已复制 {n} 个提交的哈希", n = picked.len());
-        window.push_notification(Notification::success(note), cx);
     }
 
     /// 选中的提交当补丁的来源（新的在前，`format-patch` 出来就是旧的在前）。
@@ -302,8 +286,8 @@ impl RepoView {
                 .disabled(squash.is_err()),
             )
             .separator()
-            .item(item(tr("复制哈希").into(), |this, w, cx| {
-                this.copy_picked_hashes(w, cx)
+            .item(item(tr("复制哈希").into(), |this, _, cx| {
+                this.copy_picked_hashes(cx)
             }))
             .item(item(tr("导出为补丁…").into(), |this, w, cx| {
                 this.export_picked_patches(w, cx)
@@ -431,9 +415,9 @@ impl RepoView {
                                 .ghost()
                                 .icon(ui::icon(IconName::Copy))
                                 .label(tr("复制哈希"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.copy_picked_hashes(window, cx)
-                                })),
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.copy_picked_hashes(cx)),
+                                ),
                         )
                         .child(
                             Button::new("multi-export")

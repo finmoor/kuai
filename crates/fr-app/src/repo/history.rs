@@ -31,7 +31,6 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffFileStatus, DiffMode, DiffState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -888,9 +887,7 @@ impl RepoView {
         {
             cx.stop_propagation();
             let ids: Vec<String> = self.picked_commits().into_iter().map(|p| p.id).collect();
-            let text = tf!("已复制 {n} 个提交的哈希", n = ids.len());
             cx.write_to_clipboard(ClipboardItem::new_string(ids.join("\n")));
-            window.push_notification(Notification::success(text), cx);
             return;
         }
         if event.keystroke.key == "c"
@@ -901,12 +898,7 @@ impl RepoView {
             // Ctrl+C：复制选中提交的哈希
             if let Some(id) = self.history.selected_commit().map(|c| c.id.to_string()) {
                 cx.stop_propagation();
-                let short = id[..8.min(id.len())].to_string();
                 cx.write_to_clipboard(ClipboardItem::new_string(id));
-                window.push_notification(
-                    Notification::success(tf!("已复制提交哈希 {id}", id = short)),
-                    cx,
-                );
             }
             return;
         }
@@ -2811,11 +2803,9 @@ impl RepoView {
                                                     .tooltip(tr(
                                                         "并排显示：左侧为旧版本，右侧为新版本",
                                                     ))
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.toggle_split(window, cx)
-                                                        },
-                                                    )),
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_split(cx)
+                                                    })),
                                             ),
                                     )
                                     .children(search_bar)

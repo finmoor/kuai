@@ -10,11 +10,9 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -101,27 +99,6 @@ fn remote_lines(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| line.trim_start().starts_with("remote:"))
 }
 
-/// git 和常见的服务器每次都说的进度（GitHub 的 Resolving deltas、Gitea 的 Processing），不算
-/// 远程「说了话」。
-const ROUTINE: [&str; 8] = [
-    "Enumerating objects",
-    "Counting objects",
-    "Compressing objects",
-    "Total ",
-    "Resolving deltas",
-    ". Processing",
-    "Processing ",
-    "Processed ",
-];
-
-/// 远程有没有说进度以外的话（hook 的说明、合并请求的链接）：有就在成功的通知里给「查看输出」。
-fn remote_said(text: &str) -> bool {
-    remote_lines(text).any(|line| {
-        let said = line.trim_start().trim_start_matches("remote:").trim();
-        !said.is_empty() && !ROUTINE.iter().any(|routine| said.starts_with(routine))
-    })
-}
-
 impl RepoView {
     /// 操作开始时（`run_steps`）调。
     pub(super) fn output_start(&mut self, label: SharedString, net: bool, push: bool) {
@@ -164,69 +141,6 @@ impl RepoView {
             view.update(cx, |this, cx| this.open_output(Some(op.clone()), cx))
                 .ok();
         }))
-    }
-
-    /// 联网的操作成功了：弹通知；远程说了话（hook 的说明、合并请求的链接）时带「查看输出」，点了
-    /// 打开底部的输出、收起这条通知。
-    pub(super) fn notify_net(
-        &self,
-        note: Notification,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let said = self
-            .output
-            .recent
-            .front()
-            .filter(|op| op.net)
-            .and_then(|op| self.op_text(op))
-            .is_some_and(|text| remote_said(&text));
-        let note = match (said, self.output_opener(cx)) {
-            (true, Some(open)) => note.action(move |_, _, cx| {
-                let (open, me) = (open.clone(), cx.entity().downgrade());
-                Button::new("view-output")
-                    .small()
-                    .label(tr("查看输出"))
-                    .on_click(move |_, window, cx| {
-                        open(window, cx);
-                        me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                    })
-            }),
-            _ => note,
-        };
-        window.push_notification(note, cx);
-    }
-
-    /// 刚做完的那个操作的全部输出。
-    pub(super) fn last_output_text(&self) -> Option<String> {
-        self.output.recent.front().and_then(|op| self.op_text(op))
-    }
-
-    /// 刚做完的操作里远程说了话（钩子的说明、合并请求的链接）时，打开底部输出的回调。
-    pub(super) fn output_opener_if_said(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<super::ops::OpenOutput> {
-        let said = self
-            .last_output_text()
-            .is_some_and(|text| remote_said(&text));
-        said.then(|| self.output_opener(cx)).flatten()
-    }
-
-    /// 操作的全部输出（几步连在一起）；记录都被挤掉了是 None。
-    fn op_text(&self, op: &Op) -> Option<String> {
-        let entries: Vec<&Entry> = op
-            .ids
-            .iter()
-            .filter_map(|id| self.activity.get(*id))
-            .collect();
-        (!entries.is_empty()).then(|| {
-            entries
-                .iter()
-                .map(|entry| entry.output.as_ref())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
     }
 
     /// 底部的输出；关着时没有。
@@ -457,19 +371,12 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Output, remote_lines, remote_said};
+    use super::{Output, remote_lines};
 
     #[test]
     fn 远程说的话() {
-        let github = "Enumerating objects: 5, done.\nremote: Resolving deltas: 100% (2/2), completed with 2 local objects.\nTo github.com:a/b.git\n   1234..5678  main -> main";
-        assert!(!remote_said(github));
         let new_branch = "remote: \nremote: Create a pull request for 'x' on GitHub by visiting:\nremote:      https://github.com/a/b/pull/new/x\nremote: ";
-        assert!(remote_said(new_branch));
         assert_eq!(remote_lines(new_branch).count(), 4);
-        let gitea = "remote: . Processing 1 references\nremote: Processed 1 references in total";
-        assert!(!remote_said(gitea));
-        let hook = "remote: error: GH006: Protected branch update failed for refs/heads/main.";
-        assert!(remote_said(hook));
     }
 
     #[test]

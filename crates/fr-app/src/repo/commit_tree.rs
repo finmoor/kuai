@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -395,30 +395,12 @@ impl RepoView {
                 .await
                 .and_then(|out| out.ok())
                 .and_then(|bytes| std::fs::write(&dest, bytes).map_err(anyhow::Error::from));
+            let Err(err) = result else {
+                return;
+            };
             cx.update(|window, cx| {
-                let note = match result {
-                    Ok(()) => {
-                        let shown = dest.to_string_lossy().into_owned();
-                        ui::action_note(
-                            NotificationType::Success,
-                            tf!("已保存到 {path}", path = shown.clone()),
-                            move |_, _, _| {
-                                let shown = shown.clone();
-                                Button::new("tree-reveal")
-                                    .small()
-                                    .label(crate::shell::reveal_label())
-                                    .on_click(move |_, window, cx| {
-                                        let result = crate::shell::reveal_in_explorer(&shown);
-                                        crate::shell::report(result, window, cx);
-                                    })
-                            },
-                        )
-                    }
-                    Err(err) => {
-                        Notification::error(tf!("保存失败：{err}", err = format!("{err:#}")))
-                            .autohide(false)
-                    }
-                };
+                let note = Notification::error(tf!("保存失败：{err}", err = format!("{err:#}")))
+                    .autohide(false);
                 window.push_notification(note, cx);
             })
             .ok();

@@ -93,9 +93,9 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 没有可撤销的（位置没记到）就不提示：只为说「做完了」不弹
         let text: SharedString = text.into();
         let (Some(point), Some(channel)) = (point, self.channel.clone()) else {
-            window.push_notification(Notification::success(text), cx);
             return;
         };
         let read = channel.git(
@@ -138,7 +138,6 @@ impl RepoView {
                 .collect();
             this.update_in(cx, |_, window, cx| {
                 let Some(after) = after.filter(|after| *after != point.before) else {
-                    window.push_notification(Notification::success(text), cx);
                     return;
                 };
                 let view = cx.entity().downgrade();
@@ -216,29 +215,8 @@ impl RepoView {
                 Step::local(args(&["update-ref", name, before, after]))
             }),
         );
-        let count = moved.len();
         self.verify_then(checks, window, cx, move |this, window, cx| {
-            let point = point.clone();
-            this.run_seq(
-                tr("撤销"),
-                steps.clone(),
-                window,
-                cx,
-                move |_, _, window, cx| {
-                    let id = short(&point.before);
-                    let text = match (&point.branch, count) {
-                        (Some(branch), 0) => tf!("已撤销：{branch} 回到 {id}", branch, id),
-                        (Some(branch), n) => tf!(
-                            "已撤销：{branch} 回到 {id}，一并移动的 {n} 个分支也已退回",
-                            branch,
-                            id,
-                            n
-                        ),
-                        (None, _) => tf!("已撤销：HEAD 回到 {id}", id),
-                    };
-                    window.push_notification(Notification::success(text), cx);
-                },
-            );
+            this.run_seq(tr("撤销"), steps.clone(), window, cx, |_, _, _, _| {});
         });
     }
 
@@ -303,14 +281,9 @@ impl RepoView {
                     None,
                     window,
                     cx,
-                    move |this, _, window, cx| {
+                    move |this, _, _, cx| {
                         this.show_changes(cx);
                         this.select_change(&path, cx);
-                        let text = tf!(
-                            "{path} 已恢复为冲突状态，请重新解决。",
-                            path = path.as_str()
-                        );
-                        window.push_notification(Notification::info(text), cx);
                     },
                 );
             },
