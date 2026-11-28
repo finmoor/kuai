@@ -1012,8 +1012,19 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id() as i32;
+        // 换成新程序时进程名先变，命令行要等内核把参数摆好才读得出来，中间有一小段读到的是空的
+        // （多核的机器上 spawn 一返回就去读，常落在这一段里）：两样都好了再认
+        let ready = || {
+            let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            comm(pid).as_deref() == Some("node")
+                && args
+                    .split(|byte| *byte == 0)
+                    .filter(|arg| !arg.is_empty())
+                    .count()
+                    >= 2
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while comm(pid).as_deref() != Some("node") && Instant::now() < deadline {
+        while !ready() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         let name = npm_name(pid, "node".into());
