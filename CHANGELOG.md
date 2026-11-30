@@ -2,6 +2,12 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 1.31.0
+
+- 新增试验功能「Claude Code 对话视图」（设置 → 终端 → 试验功能）：运行 Claude Code 的终端可切换成对话显示
+- 对话视图显示 Markdown 回复、图片、工具调用和文件改动，Claude Code 请求确认时显示为按钮
+- 在对话视图中可直接发送消息和图片，Claude Code 工作时可停止
+
 ## 1.30.0
 
 - 在终端中手动启动的 Codex 等经 npm 安装的 AI 助手也能识别，停下时同样提醒
