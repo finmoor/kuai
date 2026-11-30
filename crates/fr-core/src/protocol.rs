@@ -157,10 +157,16 @@ use serde_json::Value;
 /// 19：`task_apply` 认 [`crate::tasks::TaskOp::Detach`]（把一次运行的会话转成普通会话）；任务多了
 /// `custom`（命令是自定义的），运行记录多了 `detached`。旧的 kuaid 不认 `detach`，存任务时也会丢掉
 /// `custom`。终端列表多了 [`TermInfo::work_ms`]（多久没干活了，见 [`WORK_SINCE`]）。
+/// 20：对话视图（见 [`crate::chat`]）：`chat_watch`，订阅终端里在跑的 Claude Code 的会话记录；
+/// `chat_image`，取记录里的一张图。见 [`CHAT_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
+
+/// kuaid 的协议从这一版起有 `chat_watch`、`chat_image`（对话视图）。更旧的 kuaid 回「未知方法」，
+/// 客户端不显示「终端 / 对话」切换。
+pub const CHAT_SINCE: u32 = 20;
 
 /// kuaid 的协议从这一版起，终端列表带 [`TermInfo::work_ms`]：空着就是还没干过活。更旧的 kuaid 不带，
 /// 客户端只能按 `idle_ms`（屏幕上的字随便变一下都算）来算。

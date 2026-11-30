@@ -115,40 +115,14 @@ fn data_image(rest: &str) -> Option<(ImageFormat, Vec<u8>)> {
     let base64 = meta.to_ascii_lowercase().ends_with(";base64");
     let mime = meta.split(';').next().unwrap_or_default();
     let bytes = match base64 {
-        true => decode_base64(data)?,
+        true => fr_core::chat::decode_base64(data)?,
         false => crate::web_serve::decode_path(data)?.into_bytes(),
     };
     Some((image_format(mime, &bytes)?, bytes))
 }
 
-/// Base64（标准的和网址用的两种字母表都认；空白跳过，结尾的 `=` 可有可无）。
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let value = |byte: u8| match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' | b'-' => Some(62),
-        b'/' | b'_' => Some(63),
-        _ => None,
-    };
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut bits, mut count) = (0u32, 0u32);
-    for byte in text.bytes() {
-        if byte.is_ascii_whitespace() || byte == b'=' {
-            continue;
-        }
-        bits = (bits << 6) | u32::from(value(byte)?);
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-        }
-    }
-    Some(out)
-}
-
-/// 图片的格式：先看给的类型（`image/png`），认不出再看开头几个字节。
-fn image_format(mime: &str, bytes: &[u8]) -> Option<ImageFormat> {
+/// 图片的格式：先看给的类型（`image/png`），认不出再看开头几个字节。对话视图（`chat/`）的图也用它。
+pub(crate) fn image_format(mime: &str, bytes: &[u8]) -> Option<ImageFormat> {
     let mime = mime.split(';').next().unwrap_or_default().trim();
     let by_type = match mime.to_ascii_lowercase().as_str() {
         "image/png" => Some(ImageFormat::Png),
@@ -388,7 +362,8 @@ impl MdImages {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageFormat, data_image, decode_base64, resolve_link, sniff_image, web_image};
+    use super::{ImageFormat, data_image, resolve_link, sniff_image, web_image};
+    use fr_core::chat::decode_base64;
 
     #[test]
     fn 网址上的图片和_data_图片() {

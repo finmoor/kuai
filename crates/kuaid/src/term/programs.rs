@@ -117,6 +117,67 @@ pub fn children(procs: &Procs, shell: u32) -> Vec<String> {
     pick(&procs.all, shell, win::created, win::image, win::command)
 }
 
+/// 往上最多数几层父进程（[`descends`]）：Claude Code 经 npm 的包装起是 pwsh → cmd → node 三四层。
+const ANCESTRY: usize = 12;
+
+/// `pid` 是不是 `shell` 起的（它自己、它的父进程……往上数到 `shell`，最多 [`ANCESTRY`] 层）。对话视图
+/// 用它认出 Claude Code 登记的会话是哪个终端里的（`chat.rs`）。查不到的（进程已经退出、读不了）不算。
+pub fn descends(procs: &Procs, pid: u32, shell: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let parent = |pid: u32| procs.all.iter().find(|p| p.pid == pid).map(|p| p.ppid);
+        ancestry(pid, shell, parent, win::created)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = procs;
+        let parent = |pid: u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            parse_ppid(&stat)
+        };
+        ancestry(pid, shell, parent, |_| None)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (procs, pid, shell);
+        false
+    }
+}
+
+/// 从 `pid` 往上数父进程，数到 `shell` 是真。`created` 查启动时间（查不到是 None）：父进程比子进程晚
+/// 启动，说明原来的父进程退了、号被别的进程用了，不再往上数。
+#[cfg(any(windows, target_os = "linux", test))]
+fn ancestry(
+    pid: u32,
+    shell: u32,
+    parent: impl Fn(u32) -> Option<u32>,
+    created: impl Fn(u32) -> Option<u64>,
+) -> bool {
+    let mut at = pid;
+    for _ in 0..ANCESTRY {
+        if at == shell {
+            return true;
+        }
+        let Some(up) = parent(at).filter(|up| *up != at && *up != 0) else {
+            return false;
+        };
+        if let (Some(child), Some(born)) = (created(at), created(up))
+            && born > child
+        {
+            return false;
+        }
+        at = up;
+    }
+    at == shell
+}
+
+/// `/proc/<pid>/stat` 里的父进程号（名字后面：状态、父进程号）。
+#[cfg(any(target_os = "linux", test))]
+fn parse_ppid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// 列进程时的一项。
 #[cfg(any(windows, test))]
 pub struct Proc {
@@ -578,6 +639,22 @@ mod win {
 mod tests {
     use super::*;
     use crate::files::tests::TempDir;
+
+    #[test]
+    fn 往上数父进程认出是哪个终端起的() {
+        // shell 10 → cmd 11 → node 12 → claude 13；20 是别的终端里的
+        let tree = [(11, 10), (12, 11), (13, 12), (21, 20)];
+        let parent = |pid: u32| tree.iter().find(|(p, _)| *p == pid).map(|(_, up)| *up);
+        let born = |pid: u32| Some(u64::from(pid));
+        assert!(ancestry(13, 10, parent, born));
+        assert!(ancestry(10, 10, parent, born));
+        assert!(!ancestry(21, 10, parent, born));
+        assert!(!ancestry(99, 10, parent, born));
+        // 父进程比子进程晚启动：号被重用了，不算
+        let reused = |pid: u32| Some(if pid == 10 { 100 } else { u64::from(pid) });
+        assert!(!ancestry(13, 10, parent, reused));
+        assert_eq!(parse_ppid("123 (my (odd) prog) S 77 123 123 0"), Some(77));
+    }
 
     #[test]
     fn 进程组号从最后一个括号往后数() {

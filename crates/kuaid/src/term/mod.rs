@@ -28,6 +28,7 @@ use fr_core::protocol::{
 use serde_json::json;
 
 use crate::out::Outbox;
+pub use programs::{Procs, descends};
 use screen::Screen;
 pub use screen::Size;
 
@@ -563,6 +564,15 @@ impl Session {
 
     fn is_alive(&self) -> bool {
         self.state.lock().unwrap().exit.is_none()
+    }
+
+    /// shell 的进程号：程序已经结束、查不到时是 None。对话视图靠它认出终端里的 Claude Code（`chat.rs`）。
+    pub fn shell_pid(&self) -> Option<u32> {
+        if !self.is_alive() {
+            return None;
+        }
+        let (_, pid) = self.backend.handle()?;
+        u32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
 
     /// 除了 shell 还有哪些程序在跑；程序已经结束的是空的。Windows 上只看得到 shell 起的子进程，

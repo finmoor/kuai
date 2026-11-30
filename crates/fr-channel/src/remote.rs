@@ -43,9 +43,10 @@ use serde_json::{Value, json};
 
 use crate::binaries::{Binaries, Os};
 use crate::{
-    Backlog, ChangeStream, GitCancel, GitOutput, GitStream, StateStream, StreamItem, TaskStream,
-    TermItem, TermListStream, TermStream, UploadItem, UploadSource, UploadStream,
+    Backlog, ChangeStream, ChatStream, GitCancel, GitOutput, GitStream, StateStream, StreamItem,
+    TaskStream, TermItem, TermListStream, TermStream, UploadItem, UploadSource, UploadStream,
 };
+use fr_core::chat::{ChatImageReply, ChatPush};
 
 /// 启动脚本找到 kuaid 时先打这一行；前面的输出（比如 `.bashrc` 打印的东西）都跳过
 const START_MARKER: &str = "KUAID-START";
@@ -100,6 +101,8 @@ enum Pending {
     TermList(mpsc::UnboundedSender<Result<Vec<TermInfo>>>),
     /// `task_watch`：每次推来的整份定时任务
     Tasks(mpsc::UnboundedSender<Result<TaskFile>>),
+    /// `chat_watch`：对话视图推来的一块块
+    Chat(mpsc::UnboundedSender<Result<ChatPush>>),
     /// `relay_open`：经这条连接连的另一台服务器，ssh 的输出交给那条连接
     Relay(RelaySink),
 }
@@ -1219,6 +1222,54 @@ impl Connection {
         }
     }
 
+    /// 订阅终端 `term` 里在跑的 Claude Code 的会话记录（对话视图，协议 20，见 [`fr_core::chat`]）。
+    /// 先来一块 `reset` 说现在是哪个会话（没有在跑的就是空的），再是已有的记录，`loaded` 以后是新写的。
+    /// kuaid 比 20 旧时流以一个错误结束。
+    pub fn chat_watch(&self, term: &str) -> ChatStream {
+        let (tx, rx) = mpsc::unbounded();
+        let id = self.inner.next_id();
+        self.inner
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, Pending::Chat(tx.clone()));
+        let request = Request {
+            id,
+            method: "chat_watch".into(),
+            params: json!({ "term": term }),
+            bytes: 0,
+        };
+        if let Err(err) = self.inner.send(request, Vec::new()) {
+            self.inner.pending.lock().unwrap().remove(&id);
+            let _ = tx.unbounded_send(Err(err));
+        }
+        ChatStream {
+            rx,
+            _cancel: Box::new(CancelOnDrop {
+                inner: Arc::downgrade(&self.inner),
+                id,
+            }),
+        }
+    }
+
+    /// 会话 `session` 的记录里的一张图（位置见 [`fr_core::chat::ChatImage`]）：类型和内容。
+    pub fn chat_image(
+        &self,
+        session: &str,
+        at: u64,
+        index: u32,
+    ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
+        let params = json!({ "session": session, "at": at, "index": index });
+        let call = self.call("chat_image", params, Vec::new());
+        async move {
+            let (result, bytes) = call.await?;
+            let reply: ChatImageReply =
+                serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+            Ok((reply.media, bytes))
+        }
+        .boxed()
+    }
+
     fn term_stream(&self, method: &str, params: Value) -> TermStream {
         let (tx, rx) = mpsc::unbounded();
         let backlog = Arc::new(Backlog::default());
@@ -1832,6 +1883,11 @@ impl Inner {
                         let _ = tx.unbounded_send(parsed(file));
                     }
                 }
+                Some(Pending::Chat(tx)) => {
+                    if let Some(push) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(push));
+                    }
+                }
                 Some(Pending::Relay(sink)) => sink.chunk(response.err, payload),
                 _ => {}
             }
@@ -1894,6 +1950,12 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
+            // 终端结束了（回个空的）流就结束；出错（旧的 kuaid 不认这个方法）给一个错误
+            Pending::Chat(tx) => {
+                if let Err(err) = outcome {
+                    let _ = tx.unbounded_send(Err(err));
+                }
+            }
             Pending::Relay(sink) => sink.finish(outcome),
         }
     }
@@ -1929,6 +1991,9 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Tasks(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
+                Pending::Chat(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Relay(sink) => sink.finish(Err(anyhow!(message.clone()))),
