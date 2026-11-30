@@ -2,8 +2,9 @@
 //!
 //! 每个仓库分 Git、终端两页（侧栏里仓库名下面的切换，或者 Ctrl+`），各记各的。终端页的侧栏里
 //! 一个终端一行：新开、切换、结束都在这里，右键还有发文件、重开。右边上面一条工具栏，写着选中的
-//! 终端叫什么、开在哪，右边是发文件、重开；下面是选中的终端，占满。只画选中的那个，没选中的
-//! 照样收输出，只是不画、不跟着改大小。
+//! 终端叫什么、开在哪，右边是发文件、重开（跑着 Claude Code、试验功能开着时前面还有「终端 /
+//! 对话」，见 [`crate::chat`]）；下面是选中的终端，占满。只画选中的那个，没选中的照样收输出，
+//! 只是不画、不跟着改大小。
 //!
 //! 终端不跟着标签页结束：
 //!
@@ -39,9 +40,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Page, RepoView, TOOLBAR_HEIGHT, tool_button, tool_menu_button};
+use crate::chat::ChatSlot;
 use crate::presets::{self, Start};
 use crate::settings::{RepoEntry, TermSlot};
-use crate::term_board::{BoardHandle, Row as TermRow, TermBoard, free_number};
+use crate::term_board::{BoardHandle, Row as TermRow, TermBoard, TermId, free_number};
 use crate::term_overview::TermOverview;
 use crate::term_split::{self, Handler};
 use crate::terminal::{self, Closing, TerminalEvent, TerminalView};
@@ -111,6 +113,10 @@ pub(super) struct Terminals {
     split: Vec<u32>,
     /// 放大着的那一格（序号）
     zoom: Option<u32>,
+    /// 选中的终端的对话视图（试验功能「Claude Code 对话视图」，见 [`crate::chat`]）：看对话时才建
+    chat: Option<ChatSlot>,
+    /// 刚切到对话：建好以后光标进它的输入框
+    chat_focus: bool,
 }
 
 impl Terminals {
@@ -1020,8 +1026,13 @@ impl RepoView {
     }
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_terminal() {
-            view.focus_handle(cx).focus(window, cx);
+        let Some(view) = self.active_terminal() else {
+            return;
+        };
+        // 看着对话：光标进对话的输入框
+        match &self.terminals.chat {
+            Some(slot) if slot.shows(view) => slot.chat.focus_handle(cx).focus(window, cx),
+            _ => view.focus_handle(cx).focus(window, cx),
         }
     }
 
@@ -1032,9 +1043,15 @@ impl RepoView {
         }
     }
 
+    /// 焦点在选中的终端里（看着对话时是对话视图里）。
     fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
         self.active_terminal()
             .is_some_and(|view| view.focus_handle(cx).is_focused(window))
+            || self
+                .terminals
+                .chat
+                .as_ref()
+                .is_some_and(|slot| slot.chat.read(cx).contains_focus(window, cx))
     }
 
     /// 第 `index` 个终端在实时列表里的那一行。
@@ -1584,6 +1601,13 @@ impl RepoView {
             return;
         };
         self.select_terminal(index, window, cx);
+        // 看着对话：附到对话的输入框里，和消息一起发
+        if let Some(slot) = &self.terminals.chat
+            && slot.shows(&view)
+        {
+            slot.chat.update(cx, |chat, cx| chat.pick_files(cx));
+            return;
+        }
         view.update(cx, |view, cx| view.pick_files(cx));
     }
 
@@ -2018,6 +2042,74 @@ impl RepoView {
         items
     }
 
+    // ---------- 对话视图（试验功能，见 `chat/`） ----------
+
+    /// 选中的终端（不并排时）能看对话的话：它在实时列表里的那一行、画面接着的连接，和现在看的是不是
+    /// 对话。
+    fn shown_chat(&self, cx: &App) -> Option<(TermRow, Arc<Connection>, bool)> {
+        if self.terminals.split.len() >= term_split::MIN_CELLS {
+            return None;
+        }
+        let view = self.active_terminal()?;
+        let row = self.board_row(self.terminals.active, cx)?;
+        let settings = &self.app.read(cx).settings.terminal;
+        let conn = crate::chat::available(&row, view, settings, cx)?;
+        let chat = crate::chat::showing_chat(&row.id, settings, cx);
+        Some((row, conn, chat))
+    }
+
+    /// 每帧画之前：选中的终端要看对话就建好对话视图（换了终端、重建了画面就重建），不看了就放掉。
+    pub(super) fn sync_terminal_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.shown_chat(cx).filter(|(_, _, chat)| *chat);
+        let (Some((row, conn, _)), Some(view)) = (wanted, self.active_terminal().cloned()) else {
+            self.terminals.chat = None;
+            self.terminals.chat_focus = false;
+            return;
+        };
+        if self
+            .terminals
+            .chat
+            .as_ref()
+            .is_some_and(|slot| slot.shows(&view))
+        {
+            return;
+        }
+        // 刚切过来的、焦点本来在终端里的：光标进对话的输入框
+        let focus = std::mem::take(&mut self.terminals.chat_focus)
+            || view.focus_handle(cx).is_focused(window);
+        let id = row.id.clone();
+        self.terminals.chat = Some(ChatSlot::new(
+            &view,
+            conn,
+            &row.id.term,
+            focus,
+            window,
+            cx,
+            move |this: &mut Self, window, cx| this.set_terminal_chat(&id, false, window, cx),
+        ));
+    }
+
+    /// 切到对话、切回终端（工具栏的「终端 / 对话」，对话里的「切换到终端」），焦点跟过去。
+    fn set_terminal_chat(
+        &mut self,
+        id: &TermId,
+        chat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("终端页：切到{}", if chat { "对话" } else { "终端" });
+        crate::chat::set_showing_chat(id, chat, cx);
+        match chat {
+            // 下一帧建好对话视图，光标进它的输入框
+            true => self.terminals.chat_focus = true,
+            false => {
+                self.terminals.chat = None;
+                self.focus_terminal(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// 终端页的右边：上面一条工具栏，下面是选中的终端，占满；一个都没有时是空的样子。
     pub(super) fn render_terminal_page(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.terminals.split.len() >= term_split::MIN_CELLS {
@@ -2027,7 +2119,11 @@ impl RepoView {
             Some(view) => div()
                 .flex_1()
                 .min_h_0()
-                .child(view.clone())
+                // 看着对话（试验功能）：画对话视图，终端的画面不画（它照样收输出）
+                .child(match &self.terminals.chat {
+                    Some(slot) if slot.shows(view) => slot.chat.clone().into_any_element(),
+                    _ => view.clone().into_any_element(),
+                })
                 .into_any_element(),
             None => self.render_no_terminal(cx),
         };
@@ -2218,6 +2314,20 @@ impl RepoView {
         let shown = title.is_some();
         let view = cx.entity().downgrade();
         let can_split = self.terminals.tabs.len() >= term_split::MIN_CELLS;
+        // 能看对话时（试验功能）：「终端 / 对话」，后面一道分隔线
+        let toggle = self.shown_chat(cx).map(|(row, _, chat)| {
+            let view = view.clone();
+            let id = row.id.clone();
+            h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .mr(px(4.))
+                .child(crate::chat::toggle(chat, cx, move |chat, window, cx| {
+                    view.update(cx, |this, cx| this.set_terminal_chat(&id, chat, window, cx))
+                        .ok();
+                }))
+                .child(div().w(px(1.)).h(px(18.)).bg(border))
+        });
         h_flex()
             .h(px(TOOLBAR_HEIGHT))
             .px(px(10.))
@@ -2258,6 +2368,7 @@ impl RepoView {
                     .text_color(muted),
             )
             .child(div().flex_1().min_w(px(4.)))
+            .children(toggle)
             .when(shown, |bar| {
                 bar.child(
                     tool_menu_button(

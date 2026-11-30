@@ -45,9 +45,10 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use fr_channel::Channel;
+use fr_channel::{Channel, Connection};
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -62,6 +63,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::chat::ChatSlot;
 use crate::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
 use crate::presets;
 use crate::repo::{tool_button, tool_menu_button};
@@ -251,6 +253,10 @@ pub struct TermOverview {
     picks: Vec<TermSlot>,
     /// 正并排查看着
     split: Option<Split>,
+    /// 显示着的终端的对话视图（试验功能「Claude Code 对话视图」，见 [`crate::chat`]）：看对话时才建
+    chat: Option<ChatSlot>,
+    /// 刚切到对话：建好以后光标进它的输入框
+    chat_focus: bool,
     focus: FocusHandle,
     _observe: Subscription,
 }
@@ -694,6 +700,8 @@ impl TermOverview {
             renaming: None,
             picks: Vec::new(),
             split: None,
+            chat: None,
+            chat_focus: false,
             focus: cx.focus_handle(),
             _observe: observe,
         }
@@ -1089,7 +1097,13 @@ impl TermOverview {
                 .cells
                 .iter()
                 .any(|cell| cell.peek.as_ref().is_some_and(focused)),
-            None => self.peek.as_ref().is_some_and(focused),
+            None => {
+                self.peek.as_ref().is_some_and(focused)
+                    || self
+                        .chat
+                        .as_ref()
+                        .is_some_and(|slot| slot.chat.read(cx).contains_focus(window, cx))
+            }
         }
     }
 
@@ -1412,6 +1426,14 @@ impl TermOverview {
 
     /// 焦点放到右边的终端里，开始输入（后退回到这一页时，离开前就在输入的也放回去）。
     pub fn type_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 看着对话：光标进对话的输入框
+        if self.split.is_none()
+            && let Some(slot) = &self.chat
+        {
+            slot.chat.focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
         let peek = match &self.split {
             Some(split) => split
                 .cells
@@ -1943,6 +1965,11 @@ impl TermOverview {
     /// 给一个终端选图片、文件发进去，并显示它。
     fn attach(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.select_term(slot.clone(), window, cx);
+        // 看着对话：附到对话的输入框里，和消息一起发
+        if let Some(chat) = &self.chat {
+            chat.chat.update(cx, |chat, cx| chat.pick_files(cx));
+            return;
+        }
         if let Some(peek) = &self.peek {
             peek.view.update(cx, |view, cx| view.pick_files(cx));
         }
@@ -2199,6 +2226,83 @@ impl TermOverview {
                 .child(Input::new(&renaming.input).small())
                 .into_any_element(),
         )
+    }
+
+    // ---------- 对话视图（试验功能，见 `chat/`） ----------
+
+    /// 右边显示着的终端（不并排时）能看对话的话：它那一行、画面接着的连接，和现在看的是不是对话。
+    fn shown_chat(&self, hub: &[RepoGroup], cx: &App) -> Option<(Row, Arc<Connection>, bool)> {
+        if self.split.is_some() {
+            return None;
+        }
+        let peek = self.peek.as_ref()?;
+        let row = self.shown.as_ref().and_then(|slot| row_in(hub, slot))?;
+        let settings = &self.app.read(cx).settings.terminal;
+        let conn = crate::chat::available(row, &peek.view, settings, cx)?;
+        let chat = crate::chat::showing_chat(&row.id, settings, cx);
+        Some((row.clone(), conn, chat))
+    }
+
+    /// 每帧画之前：要看对话就建好对话视图（右边的画面换了就重建），不看了就放掉。
+    fn sync_chat(&mut self, hub: &[RepoGroup], window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.shown_chat(hub, cx).filter(|(_, _, chat)| *chat);
+        let (Some((row, conn, _)), Some(peek)) = (wanted, &self.peek) else {
+            self.chat = None;
+            self.chat_focus = false;
+            return;
+        };
+        if self
+            .chat
+            .as_ref()
+            .is_some_and(|slot| slot.shows(&peek.view))
+        {
+            return;
+        }
+        // 刚切过来的、焦点本来在终端里的：光标进对话的输入框
+        let focus =
+            std::mem::take(&mut self.chat_focus) || peek.view.focus_handle(cx).is_focused(window);
+        let terminal = peek.view.clone();
+        let id = row.id.clone();
+        self.chat = Some(ChatSlot::new(
+            &terminal,
+            conn,
+            &row.id.term,
+            focus,
+            window,
+            cx,
+            move |this: &mut Self, window, cx| this.set_chat_mode(&id, false, window, cx),
+        ));
+    }
+
+    /// 切到对话、切回终端（标签栏右侧的「终端 / 对话」，对话里的「切换到终端」），焦点跟过去。
+    fn set_chat_mode(
+        &mut self,
+        id: &TermId,
+        chat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("会话页：切到{}", if chat { "对话" } else { "终端" });
+        crate::chat::set_showing_chat(id, chat, cx);
+        match chat {
+            // 下一帧建好对话视图，光标进它的输入框
+            true => self.chat_focus = true,
+            false => {
+                self.chat = None;
+                self.type_in(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 标签栏右侧的「终端 / 对话」。
+    fn render_chat_toggle(&self, id: &TermId, chat: bool, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let id = id.clone();
+        crate::chat::toggle(chat, cx, move |chat, window, cx| {
+            view.update(cx, |this, cx| this.set_chat_mode(&id, chat, window, cx))
+                .ok();
+        })
     }
 
     // ---------- 并排查看 ----------
@@ -4601,16 +4705,26 @@ impl TermOverview {
                         .dropdown_menu(presets::menu_builder(repo_name, on_start_in(&view, entry))),
                 )
         });
-        // 怎么开始往终端里输入、怎么回到侧栏（键照设置里改过的写）
+        // 能看对话时（试验功能）：「终端 / 对话」，后面一道分隔线
+        let chat = self.shown_chat(hub, cx);
+        let chat_on = chat.as_ref().is_some_and(|(_, _, on)| *on);
+        let toggle = chat.map(|(row, _, on)| {
+            h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .mr(px(2.))
+                .child(self.render_chat_toggle(&row.id, on, cx))
+                .child(div().w(px(1.)).h(px(18.)).bg(border))
+        });
+        // 怎么开始往终端里输入、怎么回到侧栏（键照设置里改过的写）；看着对话时不用说
         let focus_key = crate::keymap::label("hub.focus", cx).unwrap_or_else(|| "F6".into());
-        let hint: Option<SharedString> =
-            shown
-                .as_ref()
-                .filter(|row| row.alive && row.online)
-                .map(|_| match typing {
-                    true => tf!("输入中 · {key} 回到侧栏", key = focus_key).into(),
-                    false => tf!("点击画面或按 {key} 输入", key = focus_key).into(),
-                });
+        let hint: Option<SharedString> = shown
+            .as_ref()
+            .filter(|row| row.alive && row.online && !chat_on)
+            .map(|_| match typing {
+                true => tf!("输入中 · {key} 回到侧栏", key = focus_key).into(),
+                false => tf!("点击画面或按 {key} 输入", key = focus_key).into(),
+            });
         let primary = cx.theme().primary;
         let can_split = self.has_split_choice(hub);
         let slot = shown.as_ref().map(Row::slot);
@@ -4652,6 +4766,7 @@ impl TermOverview {
                     .text_xs()
                     .text_color(if typing { primary } else { muted })
             }))
+            .children(toggle)
             .when(shown.is_some(), |bar| {
                 bar.child(
                     tool_menu_button(
@@ -4776,7 +4891,11 @@ impl TermOverview {
                 // 点进终端里焦点就换了（终端自己接的）：这一页和主窗口跟着重画，顶上的细线、
                 // 提示、「看没看过」才跟得上
                 .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
-                .child(peek.view.clone())
+                // 看着对话（试验功能）：画对话视图，终端的画面不画（它照样收输出）
+                .child(match &self.chat {
+                    Some(slot) if slot.shows(&peek.view) => slot.chat.clone().into_any_element(),
+                    _ => peek.view.clone().into_any_element(),
+                })
                 // 正在输入：画面顶上一条主色细线，和别处表示选中的线一样 2 宽（原来是一圈边框，
                 // 太显眼）。盖在终端顶上的留白里画，不占地方、不挡字
                 .when(typing, |el| {
@@ -4870,6 +4989,7 @@ impl Render for TermOverview {
         let viewport = f32::from(window.viewport_size().width);
         let width = crate::repo::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let hub = self.hub(cx);
+        self.sync_chat(&hub, window, cx);
         let side = self.side(&hub, cx);
         let sig = Self::layout_sig(&side);
         if std::mem::replace(&mut self.layout_sig, sig) != sig {

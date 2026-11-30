@@ -16,8 +16,8 @@ use gpui_kit::component::setting::{
     NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size as ControlSize, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size as ControlSize,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -25,7 +25,7 @@ use gpui_kit::*;
 use crate::app_state::AppState;
 use crate::palette::PALETTES;
 use crate::settings::{
-    AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
+    AUTO_FETCH_CHOICES, ChatDefault, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
 };
 use crate::update::{self, Updater};
 
@@ -1009,10 +1009,72 @@ impl SettingsPage {
                 ),
             })
         };
+        // 试验功能：Claude Code 的对话视图（`chat/`）。第二项在开关关着时变灰
+        let chat_view = SettingItem::new(
+            tr("Claude Code 对话视图"),
+            SettingField::switch(
+                get(&app, |t| t.chat_view),
+                set(&app, |t, on: bool| t.chat_view = on),
+            )
+            .default_value(defaults.chat_view),
+        )
+        .description(tr(
+            "在 Claude Code 的终端中提供对话视图，显示图片、改动和确认按钮。内容取自 Claude Code 的会话记录，与终端为同一会话。",
+        ));
+        let chat_default = {
+            let (read, write) = (app.clone(), app.clone());
+            let (dirty, reset) = (app.clone(), app.clone());
+            SettingItem::new(
+                tr("Claude Code 终端默认显示"),
+                SettingField::render(move |options, _, cx| {
+                    let terminal = &read.read(cx).settings.terminal;
+                    let (current, on) = (terminal.chat_default, terminal.chat_view);
+                    // 组上的 disabled 管不到 children() 加的按钮，逐个设
+                    ButtonGroup::new("terminal-chat-default")
+                        .outline()
+                        .with_size(options.size())
+                        .children(ChatDefault::ALL.into_iter().map(|choice| {
+                            let write = write.clone();
+                            Button::new(choice.label())
+                                .label(choice.label())
+                                .selected(choice == current)
+                                .disabled(!on)
+                                .on_click(move |_, _, cx| {
+                                    write.update(cx, |app, cx| {
+                                        app.update_settings(cx, |s| {
+                                            s.terminal.chat_default = choice
+                                        })
+                                    })
+                                })
+                        }))
+                })
+                .on_reset(
+                    move |cx| {
+                        dirty.read(cx).settings.terminal.chat_default != ChatDefault::default()
+                    },
+                    move |_, cx| {
+                        reset.update(cx, |app, cx| {
+                            app.update_settings(cx, |s| {
+                                s.terminal.chat_default = ChatDefault::default()
+                            })
+                        })
+                    },
+                ),
+            )
+            .description(tr(
+                "新打开的 Claude Code 终端先显示哪一个；之后在标签栏右侧切换。",
+            ))
+        };
         SettingPage::new(tr("终端"))
             .icon(Icon::new(IconName::SquareTerminal))
             .default_open(true)
             .group(crate::presets::settings_group(&self.app, cx))
+            .group(
+                SettingGroup::new()
+                    .title(tr("试验功能"))
+                    .item(chat_view)
+                    .item(chat_default),
+            )
             .group(SettingGroup::new().item(preview))
             .group(
                 SettingGroup::new()

@@ -5,6 +5,7 @@ mod app_state;
 mod appearance;
 mod autostart;
 mod browser;
+mod chat;
 mod clone;
 mod command_palette;
 mod desktop;

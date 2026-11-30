@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::VERSION;
+use crate::chat::Chats;
 use crate::files::{self, Uploads};
 use crate::out::Outbox;
 use crate::relay::Relays;
@@ -55,6 +56,8 @@ pub struct Shared {
     pub workspaces: Workspaces,
     /// 定时任务（协议 18），存在仓库列表旁边
     pub tasks: Tasks,
+    /// 对话视图的订阅（协议 20）
+    pub chats: Chats,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的
@@ -90,6 +93,7 @@ impl Shared {
             drop_dir,
             workspaces,
             tasks,
+            chats: Chats::default(),
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
         })
@@ -395,6 +399,7 @@ pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send 
     shared.tasks.unwatch(conn.id, None);
     shared.terms.unwatch(conn.id, None);
     shared.terms.detach(conn.id, None);
+    shared.chats.unwatch(conn.id, None);
     conn.asks.lock().unwrap().clear();
     shared.conns.lock().unwrap().remove(&conn.id);
     *shared.last_busy.lock().unwrap() = Instant::now();
@@ -423,8 +428,41 @@ fn handle(
                 shared.tasks.unwatch(conn.id, Some(target));
                 shared.terms.unwatch(conn.id, Some(target));
                 shared.terms.detach(conn.id, Some(target));
+                shared.chats.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
             }
+        }
+        // 对话视图（协议 20）
+        "chat_watch" => {
+            let term = param("term").and_then(Value::as_str).unwrap_or_default();
+            shared
+                .chats
+                .watch(shared, conn.id, id, term.to_string(), &conn.out);
+        }
+        // 读记录、解开图片放到自己的线程里
+        "chat_image" => {
+            let session = param("session")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let at = param("at").and_then(Value::as_u64).unwrap_or_default();
+            let index = param("index").and_then(Value::as_u64).unwrap_or_default();
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
+                match crate::chat::image(&session, at, index) {
+                    Ok((media, bytes)) => {
+                        let response = Response {
+                            id,
+                            result: Some(json!({ "media": media })),
+                            bytes: bytes.len() as u64,
+                            ..Default::default()
+                        };
+                        conn.send(&response, &bytes);
+                    }
+                    Err(err) => conn.reply(id, Err(err)),
+                }
+            });
         }
         "relay_open" => {
             let opened = serde_json::from_value::<RelayOpen>(request.params)

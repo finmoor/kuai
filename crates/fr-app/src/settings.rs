@@ -675,6 +675,30 @@ pub struct TerminalSettings {
     /// 终端获得焦点时把中文输入法切到英文模式（只 Windows）。默认关：在终端里用中文和 AI 对话的
     /// 人多，每次点进终端都被切成英文反而碍事
     pub ime_english: bool,
+    /// 试验功能：Claude Code 的终端能切到对话视图（读它的会话记录画成对话，见 `chat/`）。默认关
+    pub chat_view: bool,
+    /// Claude Code 的终端先显示终端还是对话；`chat_view` 关着时不起作用
+    pub chat_default: ChatDefault,
+}
+
+/// Claude Code 的终端先显示哪一个（对话视图开着时）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatDefault {
+    #[default]
+    Terminal,
+    Chat,
+}
+
+impl ChatDefault {
+    pub const ALL: [ChatDefault; 2] = [ChatDefault::Terminal, ChatDefault::Chat];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatDefault::Terminal => tr("终端"),
+            ChatDefault::Chat => tr("对话"),
+        }
+    }
 }
 
 /// 光标的样子。
@@ -786,6 +810,8 @@ impl Default for TerminalSettings {
             right_click: RightClick::Paste,
             ctrl_v_to_program: false,
             ime_english: false,
+            chat_view: false,
+            chat_default: ChatDefault::Terminal,
         }
     }
 }

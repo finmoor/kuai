@@ -67,6 +67,7 @@ mod worktrees;
 pub(crate) use files::{local_file_name, same_version};
 pub(crate) use files_ops::new_copy_dir;
 pub(crate) use layout::sidebar_open;
+pub(crate) use markdown::image_format;
 pub(crate) use ops::explain;
 pub(crate) use palette::{
     FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands,
@@ -1786,6 +1787,7 @@ impl Render for RepoView {
         self.history.set_layout(self.content_viewport(), sizes);
         self.focus_blame_if_new(window, cx);
         self.sync_terminals(window, cx);
+        self.sync_terminal_chat(window, cx);
         self.sync_files(window, cx);
         self.sync_commit_placeholder(window, cx);
         let right = match self.page {

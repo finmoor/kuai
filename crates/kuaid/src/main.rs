@@ -21,6 +21,7 @@
 
 mod autostart;
 mod bridge;
+mod chat;
 mod clock;
 mod conn;
 #[cfg(unix)]

@@ -566,12 +566,411 @@ pub fn reply_after(rows: &[Row], at: usize, end: usize, count: usize) -> Vec<Str
         .collect()
 }
 
+/// Claude Code 在终端里问的确认（对话视图画成按钮，见 `docs/design/chat-view/`）。2.1.332 的样子：
+///
+/// ```text
+///  Do you want to proceed?
+///  ❯ 1. Yes
+///    2. Yes, and always allow access to C:\work\repo
+///       from this project
+///    3. No
+///
+///  Esc to cancel · Tab to amend
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    /// 问的那一句
+    pub question: String,
+    /// 选项，按编号的先后；按编号那个数字键就是选它并确认
+    pub options: Vec<PromptOption>,
+    /// 底下写着「Tab to amend」：选项可以补一句说明
+    pub amend: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptOption {
+    pub key: u32,
+    /// 选项的字（折行的接起来）
+    pub label: String,
+    /// 现在指着的（`❯`）
+    pub selected: bool,
+}
+
+/// 确认框最多这么多个选项（再多不像确认框）
+const PROMPT_OPTIONS: usize = 9;
+
+/// 屏幕上（最下面那一截）Claude Code 问的确认：一句问话，下面 `1.`、`2.`……连着编号的选项，再往下
+/// 不远是「Esc to cancel」。认不出是 `None`，宁可不认：对话里正好有编号列表的不能当成确认框。
+pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
+    let rows = above_blank(rows);
+    // 从下往上找「Esc to cancel」，它上面最近的几行是选项
+    let bottom = rows.len().saturating_sub(rows.len() / 2 + 8);
+    let footer = (bottom..rows.len())
+        .rev()
+        .find(|&at| rows[at].text.to_lowercase().contains("esc to cancel"))?;
+    let amend = rows[footer].text.to_lowercase().contains("tab to amend");
+    // 选项的最后一行：往上跳过空行，最多隔两行
+    let mut end = footer;
+    for _ in 0..3 {
+        end = end.checked_sub(1)?;
+        if !rows[end].text.trim().is_empty() {
+            break;
+        }
+    }
+    // 往上收选项：编号的行是一个选项的开头；不带编号、比编号缩进得深的行是上面那个选项折下来的字，
+    // 先攒着，见到它上面的编号再接上
+    let mut options: Vec<(u32, bool, usize, String)> = Vec::new();
+    let mut pending: Vec<&str> = Vec::new();
+    let mut at = end + 1;
+    let question = loop {
+        at = at.checked_sub(1)?;
+        let text = rows[at].text.trim_end();
+        if let Some((key, selected, column, label)) = numbered_option(text) {
+            let mut label = label.to_string();
+            for more in pending.drain(..).rev() {
+                label.push(' ');
+                label.push_str(more.trim());
+            }
+            options.push((key, selected, column, label));
+            if options.len() > PROMPT_OPTIONS {
+                return None;
+            }
+            continue;
+        }
+        let indent = text.len() - text.trim_start().len();
+        // 还没见到编号时不知道它在第几列：缩进至少 4 格才像折下来的
+        let deeper = match options.last() {
+            Some(&(_, _, column, _)) => indent > column,
+            None => indent >= 4,
+        };
+        if !text.trim().is_empty() && deeper && pending.len() < 4 {
+            pending.push(text);
+            continue;
+        }
+        // 折下来的字上面不是编号：不是确认框
+        if !pending.is_empty() {
+            return None;
+        }
+        break text.trim().to_string();
+    };
+    options.reverse();
+    // 1、2、3……连着，至少两个
+    let ordered = options.len() >= 2
+        && options
+            .iter()
+            .enumerate()
+            .all(|(index, (key, ..))| *key as usize == index + 1);
+    if !ordered || !(question.ends_with('?') || question.ends_with('？')) {
+        return None;
+    }
+    Some(Prompt {
+        question,
+        options: options
+            .into_iter()
+            .map(|(key, selected, _, label)| PromptOption {
+                key,
+                label,
+                selected,
+            })
+            .collect(),
+        amend,
+    })
+}
+
+/// `❯ 1. Yes`、`  2. No` 这样的一行：编号、指着没有、编号在第几列（按字算，指着的那一行前面多一个
+/// `❯`）、后面的字。
+fn numbered_option(text: &str) -> Option<(u32, bool, usize, &str)> {
+    let mut rest = text.trim_start();
+    let selected = rest.starts_with('❯') || rest.starts_with('›');
+    if selected {
+        rest = rest[rest.chars().next()?.len_utf8()..].trim_start();
+    }
+    let column = text[..text.len() - rest.len()].chars().count();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 || digits > 2 {
+        return None;
+    }
+    let key: u32 = rest[..digits].parse().ok()?;
+    let label = rest[digits..].strip_prefix(". ")?.trim();
+    (!label.is_empty()).then_some((key, selected, column, label))
+}
+
+/// Claude Code 干活时转圈的那一行（`✻ Creating… (5s · ↓ 231 tokens)`）：已经干了几秒、收了多少 token
+/// （认不出是 None）。2.1.332 不在屏幕上逐字显示回复，写完一段才画出来，所以干活时能看的只有它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spinner {
+    pub secs: u64,
+    pub tokens: Option<u64>,
+}
+
+pub fn claude_spinner(rows: &[Row]) -> Option<Spinner> {
+    let rows = above_blank(rows);
+    let bottom = rows.len().saturating_sub(24);
+    rows[bottom..]
+        .iter()
+        .rev()
+        .find_map(|row| spinner_line(&row.text))
+}
+
+fn spinner_line(text: &str) -> Option<Spinner> {
+    let text = text.trim();
+    // 开头一个转圈的符号（不是回复、工具调用的「●」），接着一个英文的动词和「…」
+    let first = text.chars().next()?;
+    if first.is_alphanumeric() || first.is_whitespace() || matches!(first, '●' | '⎿') {
+        return None;
+    }
+    let rest = text[first.len_utf8()..].trim_start();
+    let open = rest.find("… (")?;
+    let verb = &rest[..open];
+    if verb.is_empty() || !verb.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+        return None;
+    }
+    let inside = rest[open + "… (".len()..].strip_suffix(')')?;
+    let mut parts = inside.split(" · ");
+    let secs = duration_secs(parts.next()?)?;
+    let tokens = parts.find_map(|part| {
+        let part = part.trim_start_matches(['↓', '↑', ' ']);
+        let number = part.strip_suffix(" tokens")?;
+        let (number, scale) = match number.strip_suffix('k') {
+            Some(number) => (number, 1000.),
+            None => (number, 1.),
+        };
+        Some((number.parse::<f64>().ok()? * scale) as u64)
+    });
+    Some(Spinner { secs, tokens })
+}
+
+/// 屏幕底下 Claude Code 的输入框里的字（一条横线下面 `❯` 开头的那一行，到下一条横线为止，几行用
+/// 换行连起来）；没有输入框是 `None`。确认框、`/model` 这类菜单、信任目录的询问出来时没有：对话视图
+/// 拿它看终端里是不是有要在终端里操作的界面，发图时数里面有几个 `[Image #`。输入框里写了好几行时
+/// 横线往上挪，所以看最下面 20 行（下面空着的行不算，见 [`above_blank`]）。
+pub fn claude_input_text(rows: &[Row]) -> Option<String> {
+    let rows = above_blank(rows);
+    let bottom = rows.len().saturating_sub(20).max(1);
+    let start =
+        (bottom..rows.len()).find(|&at| starts_input(&rows[at]) && is_rule(&rows[at - 1].text))?;
+    let end = (start + 1..rows.len())
+        .find(|&at| is_rule(&rows[at].text))
+        .unwrap_or(rows.len());
+    Some(
+        rows[start..end]
+            .iter()
+            .map(|row| row.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// 去掉最下面空着的行。Claude Code 的画面变矮以后（关掉 `/model` 这类菜单、改了窗口大小）下面
+/// 留着空行，输入框、确认框、转圈的那一行都在空行上面，按「最下面几行」找要从有字的地方算。
+fn above_blank(rows: &[Row]) -> &[Row] {
+    let end = rows
+        .iter()
+        .rposition(|row| !row.text.trim().is_empty())
+        .map_or(0, |last| last + 1);
+    &rows[..end]
+}
+
+/// 屏幕底下有没有 Claude Code 的输入框（见 [`claude_input_text`]）。
+pub fn claude_input_box(rows: &[Row]) -> bool {
+    claude_input_text(rows).is_some()
+}
+
+/// `5s`、`1m 5s`、`1h 2m 3s` 这样的时长。
+fn duration_secs(text: &str) -> Option<u64> {
+    let mut total = 0;
+    for part in text.split_whitespace() {
+        let (number, unit) = part.split_at(part.len().checked_sub(1)?);
+        let number: u64 = number.parse().ok()?;
+        total += number
+            * match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3600,
+                _ => return None,
+            };
+    }
+    Some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rows(lines: &[&str]) -> Vec<Row> {
         lines.iter().map(|line| Row::new(*line)).collect()
+    }
+
+    #[test]
+    fn claude_code_的确认框() {
+        // 2.1.332 实测：运行命令，第 2 项折行
+        let screen = rows(&[
+            "● Bash(echo kuai > out.txt)",
+            "  ⎿  Waiting…",
+            "",
+            "────────────────────────────────────────────────────────────",
+            " Bash command",
+            " Write \"kuai\" into out.txt in the working directory",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " echo kuai > out.txt",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. Yes, and always allow access to C:\\work\\repo",
+            "      from this project",
+            "   3. Yes, and switch to auto mode · auto mode handles these prompts for you",
+            "   4. No",
+            "",
+            " Esc to cancel · Tab to amend",
+            "",
+        ]);
+        let prompt = claude_prompt(&screen).unwrap();
+        assert_eq!(prompt.question, "Do you want to proceed?");
+        assert!(prompt.amend);
+        let labels: Vec<&str> = prompt.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Yes",
+                "Yes, and always allow access to C:\\work\\repo from this project",
+                "Yes, and switch to auto mode · auto mode handles these prompts for you",
+                "No",
+            ]
+        );
+        assert!(prompt.options[0].selected && !prompt.options[1].selected);
+        assert_eq!(prompt.options[3].key, 4);
+        // 新建文件的：选项折了好几行也认
+        let create = rows(&[
+            " Do you want to create note.txt?",
+            " ❯ 1. Yes",
+            "   2. Yes, and switch to accept edits (auto-approve file edits and common file",
+            "      commands) for this session (shift+tab)",
+            "   3. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        let prompt = claude_prompt(&create).unwrap();
+        assert_eq!(prompt.question, "Do you want to create note.txt?");
+        assert_eq!(prompt.options.len(), 3);
+        assert!(
+            prompt.options[1]
+                .label
+                .ends_with("for this session (shift+tab)")
+        );
+    }
+
+    #[test]
+    fn 不是确认框的不认() {
+        // 回复里的编号列表，下面是输入框
+        let reply = rows(&[
+            "● 步骤如下：",
+            "  1. 安装",
+            "  2. 运行",
+            "",
+            "────────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────────",
+            "  ⏸ manual mode on · ? for shortcuts",
+        ]);
+        assert!(claude_prompt(&reply).is_none());
+        // 信任目录的框：选项没有编号
+        let trust = rows(&[
+            " Quick safety check: Is this a project you created or one you trust?",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " Enter to confirm · Esc to cancel",
+        ]);
+        assert!(claude_prompt(&trust).is_none());
+        // 编号不连着
+        let gap = rows(&[" Pick one?", " ❯ 1. A", "   3. C", "", " Esc to cancel"]);
+        assert!(claude_prompt(&gap).is_none());
+    }
+
+    #[test]
+    fn claude_code_干活时转圈的那一行() {
+        let screen = rows(&[
+            "● Bash(echo kuai > out.txt)",
+            "  ⎿  (No output)",
+            "",
+            "· Creating… (3s · ↓ 172 tokens)",
+            "  ⎿  Tip: Use alt+v to paste images from your clipboard",
+            "",
+            "────────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────────",
+            "  ⏸ manual mode on · esc to interrupt",
+        ]);
+        assert_eq!(
+            claude_spinner(&screen),
+            Some(Spinner {
+                secs: 3,
+                tokens: Some(172)
+            })
+        );
+        assert_eq!(
+            spinner_line("✶ Pondering… (1m 5s · ↑ 1.2k tokens · thinking)"),
+            Some(Spinner {
+                secs: 65,
+                tokens: Some(1200)
+            })
+        );
+        assert_eq!(
+            spinner_line("✻ Cooking… (12s)"),
+            Some(Spinner {
+                secs: 12,
+                tokens: None
+            })
+        );
+        // 干完以后的那一行不是
+        assert!(spinner_line("✻ Cogitated for 6s · done 2:03 PM").is_none());
+        assert!(spinner_line("● 回复里写着 Creating… (3s)").is_none());
+    }
+
+    #[test]
+    fn claude_code_的输入框在不在() {
+        // 2.1.332 闲着时的最下面几行
+        let idle = rows(&[
+            "  类错误无法通过编译。",
+            "",
+            "✻ Cogitated for 5s · done 2:05 PM",
+            "",
+            RULE,
+            "❯",
+            RULE,
+            "  ⏸ manual mode on · ? for shortcuts                       /rc",
+            "",
+        ]);
+        assert!(claude_input_box(&idle));
+        // 关掉 /model 的菜单以后画面变矮，输入框下面空着二十多行
+        let mut shrunk = idle.clone();
+        shrunk.extend((0..26).map(|_| Row::new("")));
+        assert!(claude_input_box(&shrunk));
+        // 输入框里写了几行、贴了图
+        let mut typed = rows(&[RULE, "❯ [Image #1] 第一行", "  第二行", "  第三行", RULE]);
+        typed.push(Row::new("  ⏸ manual mode on · ? for shortcuts"));
+        assert_eq!(
+            claude_input_text(&typed).as_deref(),
+            Some("❯ [Image #1] 第一行\n  第二行\n  第三行")
+        );
+        // 确认框、信任目录的询问出来时没有输入框
+        let prompt = rows(&[
+            "────────────────────────────────────────────────────────────",
+            " Do you want to create note.txt?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        assert!(!claude_input_box(&prompt));
+        let trust = rows(&[
+            " Quick safety check: Is this a project you created or one you trust?",
+            " ❯ 1. Yes, I trust this folder",
+            "   2. No, exit",
+            "",
+            " Enter to confirm · Esc to cancel",
+        ]);
+        assert!(!claude_input_box(&trust));
     }
 
     const RULE: &str = "────────────────────────────────────────────────";
