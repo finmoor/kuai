@@ -1625,8 +1625,7 @@ impl TerminalView {
                 let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
                 self.input(keys::paste(&text, bracketed), cx);
                 if mixed {
-                    self.flash =
-                        Some(tr("已粘贴文字。剪贴板中还有图片或文件，按 Alt+V 发送。").into());
+                    self.flash = Some(tr("已粘贴文字。按 Alt+V 发送剪贴板中的图片或文件。").into());
                 }
             }
             Some(attach::Pasted::Send(files)) => self.send(files, cx),
@@ -1681,7 +1680,7 @@ impl TerminalView {
         let refuse = if !self.is_alive() {
             Some(tr("终端未运行，无法发送。"))
         } else if self.sending.is_some() {
-            Some(tr("上一批文件尚未发送完成。"))
+            Some(tr("上一批文件仍在发送。"))
         } else {
             None
         };
@@ -1771,7 +1770,7 @@ impl TerminalView {
                             Some(path) => paths.push(path),
                             None => {
                                 failed.get_or_insert_with(|| {
-                                    tf!("{name} 上传失败：与主机的连接已断开", name).into()
+                                    tf!("{name} 上传失败：主机连接中断", name).into()
                                 });
                                 break;
                             }
@@ -1846,7 +1845,7 @@ impl TerminalView {
             .cloned()
             .collect();
         if usable.len() != paths.len() {
-            self.flash = Some(tr("已跳过名称中含有控制字符的文件。").into());
+            self.flash = Some(tr("已跳过名称含控制字符的文件。").into());
             cx.notify();
         }
         let paths = usable.as_slice();
@@ -2309,9 +2308,7 @@ impl TerminalView {
         // 只看的不能在这里重新开、重新接，只说一声
         if self.watch.is_some() && (self.lost || self.exited.is_some()) {
             return Some(match self.exited {
-                Some(Some(code)) => {
-                    tf!("程序已结束（退出码 {code}）", code = code.to_string()).into()
-                }
+                Some(Some(code)) => tf!("退出码 {code}", code = code.to_string()).into(),
                 Some(None) => tr("程序已结束").into(),
                 None => tr("连接已断开").into(),
             });
@@ -2327,14 +2324,14 @@ impl TerminalView {
         }
         if self.lost && self.exited.is_none() {
             return Some(match self.local {
-                true => tr("与 kuaid 的连接已断开，程序仍在运行。按 Enter 重新连接。").into(),
-                false => tr("与主机的连接已断开，程序仍在运行。按 Enter 重新连接。").into(),
+                true => tr("kuaid 连接已断开，程序仍在运行。按 Enter 重新连接。").into(),
+                false => tr("主机连接已断开，程序仍在运行。按 Enter 重新连接。").into(),
             });
         }
         match self.exited {
-            Some(Some(0) | None) => return Some(tr("进程已结束。按 Enter 重新启动。").into()),
+            Some(Some(0) | None) => return Some(tr("程序已结束。按 Enter 重启。").into()),
             Some(Some(code)) => {
-                return Some(tf!("进程已结束（退出码 {code}）。按 Enter 重新启动。", code).into());
+                return Some(tf!("退出码 {code}。按 Enter 重启。", code).into());
             }
             None => {}
         }
@@ -2413,7 +2410,7 @@ fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) -> MissingT
     if word == "claude" && !remote && windows && claude_off_path() {
         return MissingTool {
             text: tr(
-                "Claude Code 已安装在 %USERPROFILE%\\.local\\bin，但该目录不在 PATH 中。可运行以下命令将它加入 PATH，然后新开终端：",
+                "Claude Code 所在的 %USERPROFILE%\\.local\\bin 不在 PATH 中。请运行下方命令，再打开新终端：",
             )
             .into(),
             install: Some(ADD_LOCAL_BIN),
@@ -2421,16 +2418,13 @@ fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) -> MissingT
     }
     let install = install_command(word, windows);
     let missing = match remote {
-        true => tf!("主机上未找到 {word}，{name} 可能尚未安装。", word, name),
-        false => tf!("本机未找到 {word}，{name} 可能尚未安装。", word, name),
+        true => tf!("主机上未找到 {word}（{name} 可能未安装）。", word, name),
+        false => tf!("本机未找到 {word}（{name} 可能未安装）。", word, name),
     };
     let then = match install {
-        Some((_, false)) => tf!(
-            "可运行以下命令安装，安装后再运行 {word} 并按提示登录：",
-            word
-        ),
+        Some((_, false)) => tf!("请用下方命令安装，再运行 {word} 登录：", word),
         Some((_, true)) => tf!(
-            "可运行以下命令安装（需要 Node.js 和 npm），安装后再运行 {word} 并按提示登录：",
+            "请用下方命令安装（需 Node.js 和 npm），再运行 {word} 登录：",
             word
         ),
         None => tr("请先安装。").to_string(),
@@ -2546,7 +2540,7 @@ impl Sending {
         if self.count > 1 {
             let (index, count) = (self.index + 1, self.count);
             tf!(
-                "正在上传第 {index}/{count} 个文件 {name}{progress}。按 Esc 取消。",
+                "正在上传 {index}/{count} · {name}{progress}。按 Esc 取消。",
                 index,
                 count,
                 name,

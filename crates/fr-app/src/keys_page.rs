@@ -411,7 +411,7 @@ impl KeysPage {
         let (app, page) = (self.app.clone(), cx.entity().downgrade());
         crate::manager::confirm_in(
             tf!("将 {count} 项快捷键恢复为默认？", count),
-            tr("修改过的快捷键将全部恢复为默认设置，此操作无法撤销。").to_string(),
+            tr("此操作无法撤销。").to_string(),
             tr("全部恢复默认"),
             true,
             window,
@@ -651,7 +651,7 @@ impl KeysPage {
                         .child(caps(keys, false, cx))
                         .child(tr("Esc 退出按键搜索"))
                         .into_any_element(),
-                    None => div().child(tr("按下要查询的组合键…")).into_any_element(),
+                    None => div().child(tr("按组合键查询…")).into_any_element(),
                 })
                 .into_any_element(),
         };
@@ -664,7 +664,7 @@ impl KeysPage {
                     .icon(ui::icon_small(IconName::Keyboard))
                     .label(tr("按键搜索"))
                     .selected(self.key_search)
-                    .tooltip(tr("按下组合键，查看其用途"))
+                    .tooltip(tr("按组合键查询用途"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.key_search = !this.key_search;
                         this.key_query = None;
@@ -815,7 +815,7 @@ impl KeysPage {
                         .text_xs()
                         .font_weight(FontWeight::NORMAL)
                         .text_color(muted)
-                        .child(tr("展开查看未使用的键")),
+                        .child(tr("查看未使用的键")),
                 )
             })
             .on_click(cx.listener(|this, _, _, cx| {
@@ -996,7 +996,7 @@ impl KeysPage {
             let (note, tone): (SharedString, Hsla) = match keymap::terminal_use(free) {
                 Some(what) => (
                     tf!(
-                        "终端程序会用到此键（{what}），分配后在终端中也会触发该操作。",
+                        "终端常用此键（{what}）。分配后也会在终端中触发此操作。",
                         what
                     )
                     .into(),
@@ -1100,7 +1100,7 @@ impl KeysPage {
                 });
             let text = match off_map {
                 true => tf!(
-                    "{keys} · {name}（键盘图中未显示此键）",
+                    "{keys} · {name}（键盘图未列出）",
                     keys = keymap::display(keys),
                     name = entry.name.clone()
                 ),
@@ -1109,7 +1109,7 @@ impl KeysPage {
             return line(text.into(), muted);
         }
         line(
-            tr("单击已使用的键跳到对应操作，单击未使用的键可直接分配。").into(),
+            tr("点击已使用的键定位操作，点击未使用的键分配。").into(),
             muted,
         )
     }
@@ -1326,19 +1326,19 @@ impl KeysPage {
         let (text, tone, primary): (SharedString, Hsla, Option<(&'static str, bool)>) =
             match &recording.keys {
                 None => (
-                    tr("请按下新的组合键：Enter 确定，Esc 取消，Backspace 清除。").into(),
+                    tr("Enter 确定 · Esc 取消 · Backspace 清除").into(),
                     muted,
                     None,
                 ),
                 Some(keys) => match keymap::check(&entry.id, keys, entries, keymap) {
                     Check::Ok => (
-                        tr("按 Enter 确定，Esc 取消。").into(),
+                        tr("Enter 确定 · Esc 取消").into(),
                         success,
                         Some((tr("确定"), false)),
                     ),
                     Check::TerminalUses(what) => (
                         tf!(
-                            "终端程序会用到 {keys}（{what}），改用后在终端中也会触发此操作。",
+                            "{keys} 为终端常用键（{what}）。改用后也会在终端中触发此操作。",
                             keys = keymap::display(keys),
                             what
                         )
@@ -1354,7 +1354,7 @@ impl KeysPage {
                             .unwrap_or_default();
                         // 能替换，所以是黄字；红字只给不让用的
                         (
-                            tf!("此键已用于「{name}」，替换后将从该操作中移除。", name).into(),
+                            tf!("替换后，「{name}」将失去此快捷键。", name).into(),
                             warning,
                             Some((tr("替换"), true)),
                         )
@@ -1366,7 +1366,7 @@ impl KeysPage {
                             .map(|e| e.name.clone())
                             .unwrap_or_default();
                         (
-                            tf!("此键已用于「{name}」，不可占用。", name).into(),
+                            tf!("「{name}」已占用此键，无法替换。", name).into(),
                             danger,
                             None,
                         )
@@ -1503,7 +1503,7 @@ impl Render for KeysPage {
                     .py(px(24.))
                     .text_sm()
                     .text_color(muted)
-                    .child(tr("没有符合条件的快捷键"))
+                    .child(tr("无匹配的快捷键"))
                     .into_any_element(),
             );
         }

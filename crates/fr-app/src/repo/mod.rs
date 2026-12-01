@@ -544,7 +544,7 @@ impl RepoView {
             let need = format!("{major}.{minor}");
             let place = self.place(cx);
             let text = tf!(
-                "{place}上的 git 是 {have}，Kuai 需要 {need} 或更新的版本。升级 git 后重新打开 Kuai。",
+                "{place} · Git {have}（最低 {need}）。请升级 Git 后重启 Kuai。",
                 place,
                 have,
                 need
@@ -821,63 +821,65 @@ impl RepoView {
                     .flex_shrink(1.)
                     .gap(px(1.))
                     .child(
-                h_flex()
-                    .id("current-branch")
-                    .h(px(chip_height))
-                    .min_w(px(30.))
-                    .flex_shrink(1.)
-                    .px(px(10.))
-                    // 侧栏里的分支拖到这里：合并或变基
-                    .drag_over::<sidebar::DraggedRef>(move |style, _, _, _| {
-                        style.bg(accent.opacity(0.22))
-                    })
-                    .on_drop(cx.listener(|this, dragged: &sidebar::DraggedRef, window, cx| {
-                        this.drop_ref(dragged.clone(), window, cx)
-                    }))
-                    .gap(px(6.))
-                    .rounded(px(ui::RADIUS))
-                    .bg(chip)
-                    .overflow_hidden()
-                    .child(
-                        ui::icon(IconName::GitBranch)
-                            .flex_none()
-                            .text_color(if on_branch { accent } else { muted }),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(branch.clone()),
-                    )
-                    .when(ahead > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(format!("↑{ahead}")),
-                        )
-                    })
-                    .when(behind > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(format!("↓{behind}")),
-                        )
-                    })
-                    // 分支名长了会被截掉：提示里有全名
-                    .tooltip(move |window, cx| {
-                        ui::two_line_tip(
-                            branch.clone(),
-                            tr("↑ 待推送，↓ 待拉取").into(),
-                            window,
-                            cx,
-                        )
-                    }),
+                        h_flex()
+                            .id("current-branch")
+                            .h(px(chip_height))
+                            .min_w(px(30.))
+                            .flex_shrink(1.)
+                            .px(px(10.))
+                            // 侧栏里的分支拖到这里：合并或变基
+                            .drag_over::<sidebar::DraggedRef>(move |style, _, _, _| {
+                                style.bg(accent.opacity(0.22))
+                            })
+                            .on_drop(cx.listener(
+                                |this, dragged: &sidebar::DraggedRef, window, cx| {
+                                    this.drop_ref(dragged.clone(), window, cx)
+                                },
+                            ))
+                            .gap(px(6.))
+                            .rounded(px(ui::RADIUS))
+                            .bg(chip)
+                            .overflow_hidden()
+                            .child(
+                                ui::icon(IconName::GitBranch)
+                                    .flex_none()
+                                    .text_color(if on_branch { accent } else { muted }),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(branch.clone()),
+                            )
+                            .when(ahead > 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(format!("↑{ahead}")),
+                                )
+                            })
+                            .when(behind > 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(format!("↓{behind}")),
+                                )
+                            })
+                            // 分支名长了会被截掉：提示里有全名
+                            .tooltip(move |window, cx| {
+                                ui::two_line_tip(
+                                    branch.clone(),
+                                    tr("↑ 待推送，↓ 待拉取").into(),
+                                    window,
+                                    cx,
+                                )
+                            }),
                     )
                     .children(fetch_line),
             )
@@ -914,7 +916,7 @@ impl RepoView {
                         .tooltip(move |window, cx| {
                             ui::two_line_tip(
                                 text.clone().into(),
-                                tr("点击查看完整输出").into(),
+                                tr("查看完整输出").into(),
                                 window,
                                 cx,
                             )
@@ -942,7 +944,6 @@ impl RepoView {
                                 Button::new("cancel-op")
                                     .xsmall()
                                     .label(tr("取消"))
-                                    .tooltip(tr("中止此操作"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.cancel_op(cx)
@@ -969,7 +970,7 @@ impl RepoView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))),
-                tr("获取的更多选项"),
+                tr("获取选项"),
                 idle,
                 self.fetch_menu(cx),
                 self.fetch_menu(cx),
@@ -982,7 +983,7 @@ impl RepoView {
                     IconName::ArrowDownToLine,
                     tr("拉取"),
                     crate::keymap::with_key(
-                        tr("获取上游的新提交，并合并到当前分支（Ctrl+Shift+L）"),
+                        tr("获取上游新提交并合并到当前分支（Ctrl+Shift+L）"),
                         "git.pull",
                         cx,
                     ),
@@ -991,10 +992,12 @@ impl RepoView {
                     behind,
                     cx,
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.pull(ops::PullMode::Default, window, cx)
-                })),
-                tr("拉取的更多选项"),
+                .on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.pull(ops::PullMode::Default, window, cx)
+                    }),
+                ),
+                tr("拉取选项"),
                 idle,
                 self.pull_menu(cx),
                 self.pull_menu(cx),
@@ -1017,7 +1020,7 @@ impl RepoView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.push(window, cx))),
-                tr("推送的更多选项"),
+                tr("推送选项"),
                 idle,
                 self.push_menu(cx),
                 self.push_menu(cx),
@@ -1033,7 +1036,7 @@ impl RepoView {
                     tr("贮藏"),
                     if has_changes {
                         crate::keymap::with_key(
-                            tr("将未提交的改动暂时收起，工作区恢复干净；之后可点击「弹出」恢复（Ctrl+Shift+S）"),
+                            tr("贮藏未提交的改动，可用「弹出」恢复（Ctrl+Shift+S）"),
                             "git.stash",
                             cx,
                         )
@@ -1046,7 +1049,7 @@ impl RepoView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.stash_dialog(window, cx))),
-                tr("贮藏的更多选项"),
+                tr("贮藏选项"),
                 idle,
                 self.stash_menu(cx),
                 self.stash_menu(cx),
@@ -1057,11 +1060,7 @@ impl RepoView {
                     "pop",
                     IconName::ArchiveRestore,
                     tr("弹出"),
-                    crate::keymap::with_key(
-                        tr("恢复最近一次贮藏的改动，并删除该贮藏"),
-                        "git.pop",
-                        cx,
-                    ),
+                    crate::keymap::with_key(tr("恢复并删除最近一次贮藏"), "git.pop", cx),
                     running(tr("弹出贮藏")),
                     idle && has_stash,
                     0,
@@ -1074,7 +1073,11 @@ impl RepoView {
                     "branch",
                     IconName::GitBranchPlus,
                     tr("分支"),
-                    crate::keymap::with_key(tr("新建分支并切换过去；在提交列表中选中了提交时从该提交新建"), "git.branch", cx),
+                    crate::keymap::with_key(
+                        tr("新建并切换分支；选中提交时以该提交为起点"),
+                        "git.branch",
+                        cx,
+                    ),
                     running(tr("新建分支")),
                     idle,
                     0,
@@ -1102,7 +1105,7 @@ impl RepoView {
                     "activity",
                     IconName::Activity,
                     tr("活动"),
-                    tr("已执行的 git 命令及输出"),
+                    tr("git 命令和输出"),
                     false,
                     true,
                     self.activity_running(),
@@ -1234,7 +1237,7 @@ fn open_in_items(
                                 ),
                             )
                             .item(
-                                PopupMenuItem::new(tr("在本机的 VS Code 中打开")).on_click(
+                                PopupMenuItem::new(tr("用本机 VS Code 打开")).on_click(
                                     move |_, window, cx| {
                                         let result = crate::shell::open_vscode(&code);
                                         crate::shell::report(result, window, cx)
@@ -1358,30 +1361,27 @@ impl RepoView {
             ),
             // 还没读到变基目录：认不出是不是整理，不写操作名
             Stop::Reading => tr("已暂停，正在读取状态…").into(),
-            Stop::SplitPending => tf!(
-                "整理已暂停：正在将 {id} 的改动放回「本地修改」…",
-                id = stopped
-            ),
+            Stop::SplitPending => tf!("整理已暂停：正在恢复 {id} 的改动…", id = stopped),
             Stop::Split => {
                 more = Some(match (left, unstaged > 0 || staged) {
-                    (0, false) => tr("改动已全部提交，可以继续。").into(),
+                    (0, false) => tr("改动已全部提交。").into(),
                     (0, true) => tr("还有改动未提交。").into(),
-                    (left, _) => tf!("还有 {left} 个文件的改动未提交。", left),
+                    (left, _) => tf!("{left} 个文件有未提交改动。", left),
                 });
                 tf!(
-                    "整理已暂停：{id} 的改动已放回「本地修改」。分几次提交后点击「继续」。",
+                    "整理已暂停：{id} 的改动已恢复至「本地修改」。请分批提交后继续。",
                     id = stopped
                 )
             }
             Stop::Edit => {
                 if unstaged > 0 {
                     more = Some(tf!(
-                        "还有 {unstaged} 个文件的改动未暂存，请先暂存或丢弃。",
+                        "{unstaged} 个文件有未暂存改动。请暂存或丢弃。",
                         unstaged
                     ));
                 }
                 tf!(
-                    "{name}已暂停：停在 {id}。修改并暂存后点击「继续」，已暂存的改动将并入该提交。",
+                    "{name}已暂停于 {id}。暂存改动后点击「继续」，即可并入该提交。",
                     name,
                     id = stopped
                 )
@@ -1389,21 +1389,17 @@ impl RepoView {
             Stop::Listed => {
                 if unstaged > 0 {
                     more = Some(tf!(
-                        "还有 {unstaged} 个文件的改动未暂存，请先暂存或丢弃。",
+                        "{unstaged} 个文件有未暂存改动。请暂存或丢弃。",
                         unstaged
                     ));
                 }
-                tf!("{name}已按清单暂停。处理完成后点击「继续」。", name)
+                tf!("{name}已按清单暂停，处理后点击「继续」。", name)
             }
-            Stop::Empty => tf!(
-                "{name}已暂停：此提交没有改动（内容已存在）。请点击「跳过此提交」。",
-                name
-            ),
+            Stop::Empty => tf!("{name}已暂停：提交内容已存在。请跳过此提交。", name),
             Stop::Resolved if state == InProgress::Merge => {
-                tr("合并尚未完成：冲突已全部解决，请点击「提交合并」。说明留空则使用默认说明。")
-                    .into()
+                tr("冲突已全部解决。请提交合并；说明留空时使用默认说明。").into()
             }
-            Stop::Resolved => tf!("{name}已暂停：冲突已全部解决，请点击「继续」。", name),
+            Stop::Resolved => tf!("{name}已暂停：冲突已全部解决。", name),
         };
         let can_go = idle
             && match stop {
@@ -1437,7 +1433,7 @@ impl RepoView {
                         .rounded(px(10.))
                         .bg(chip)
                         .text_xs()
-                        .child(tf!("第 {done} 步，共 {total} 步", done, total)),
+                        .child(tf!("步骤 {done}/{total}", done, total)),
                 )
             })
             // 窗口窄的时候折成几行：这里写的是下一步该做什么，不能用省略号截掉
@@ -1644,11 +1640,10 @@ pub(crate) fn tool_button(
 }
 
 /// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
-/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`ui::two_line_tip`]：
+/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`ui::tip`]：
 /// 菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
 pub(crate) fn more_tools(
     id: &'static str,
-    tip: &'static str,
     menu: impl Fn(
         gpui_kit::component::menu::PopupMenu,
         &mut Window,
@@ -1659,7 +1654,7 @@ pub(crate) fn more_tools(
     div()
         .id(SharedString::from(format!("{id}-tip")))
         .flex_none()
-        .tooltip(move |window, cx| ui::two_line_tip(tr("更多").into(), tip.into(), window, cx))
+        .tooltip(|window, cx| ui::tip(tr("更多"), window, cx))
         .child(
             Button::new(id)
                 .ghost()

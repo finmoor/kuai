@@ -89,7 +89,7 @@ pub(super) fn find_row() -> Row {
         Tone::Good,
         IconName::ArchiveRestore,
         "怎么找回",
-        tr("提交可在侧栏的「找回提交」中找到，保留 30 天。"),
+        tr("提交在侧栏「找回提交」中保留 30 天。"),
     )
 }
 
@@ -107,7 +107,7 @@ impl Listed {
         let (total, pushed) = (self.total, self.pushed);
         match pushed {
             0 => tf!("{total} 个提交", total),
-            _ => tf!("{total} 个提交，其中 {pushed} 个已推送", total, pushed),
+            _ => tf!("{total} 个提交 · {pushed} 个已推送", total, pushed),
         }
     }
 }
@@ -498,7 +498,7 @@ mod tests {
             total: 4,
             pushed: 1,
         };
-        assert_eq!(listed.count_text(), "4 个提交，其中 1 个已推送");
+        assert_eq!(listed.count_text(), "4 个提交 · 1 个已推送");
         let none = Listed {
             total: 1,
             ..Listed::default()

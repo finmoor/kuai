@@ -187,7 +187,7 @@ impl Tasks {
             bail!(tr("运行记录不存在"));
         }
         std::fs::read(self.screens.join(format!("{run}.bin")))
-            .map_err(|_| anyhow::anyhow!(tr("未保存此次运行的画面")))
+            .map_err(|_| anyhow::anyhow!(tr("未保存终端画面")))
     }
 
     /// 删掉运行记录里已经没有了的画面。
@@ -625,7 +625,7 @@ fn run_dir(repo: &str, dir: &str) -> Result<PathBuf> {
         (true, false) if tasks::dir_name_ok(dir) => {
             Ok(crate::dirs::kuai_root().join("tasks").join(dir))
         }
-        _ => bail!("{}", tf!("任务目录的名字无效：{dir}", dir)),
+        _ => bail!("{}", tf!("任务目录名称无效：{dir}", dir)),
     }
 }
 

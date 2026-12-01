@@ -130,10 +130,8 @@ impl RepoView {
     ) {
         let choose = super::dialogs::Choose {
             title: tf!("{host} 使用哪种托管平台？", host = web.host.as_str()).into(),
-            description: tr(
-                "各平台网页的地址写法不同。选择后按主机记住，可在「设置 → Git」中更改。选「其他」时只能打开仓库首页。",
-            )
-            .into(),
+            description: tr("每台主机的选择可在「设置 → Git」中更改。「其他」仅支持打开仓库首页。")
+                .into(),
             options: Flavor::ALL
                 .iter()
                 .map(|flavor| (flavor.label().into(), SharedString::default()))
@@ -203,7 +201,7 @@ impl RepoView {
                     Some(url) => open(&url, window, cx),
                     None => {
                         open(&web.base, window, cx);
-                        let text = tr("无法生成创建合并请求的地址，已打开仓库首页。");
+                        let text = tr("无法打开合并请求创建页，已打开仓库首页。");
                         window.push_notification(Notification::info(text), cx);
                     }
                 },
@@ -312,8 +310,8 @@ pub(super) fn commit_items(
     let link = flavor.and_then(|flavor| web.commit(flavor, id));
     let (view, remote, commit) = (view.clone(), remote.to_string(), id.to_string());
     let open = PopupMenuItem::new(match unpushed {
-        true => tr("在网页上查看此提交（尚未推送）"),
-        false => tr("在网页上查看此提交"),
+        true => tr("在网页查看提交（尚未推送）"),
+        false => tr("在网页查看提交"),
     })
     .disabled(unpushed)
     .on_click(move |_, window, cx| {

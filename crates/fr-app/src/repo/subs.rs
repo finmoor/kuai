@@ -763,14 +763,14 @@ impl RepoView {
                 let key = super::ops::writing_key(server.as_deref(), &path);
                 move |outer: Option<String>| async move {
                     if !own_repo(&channel, &path, outer.as_deref()).await {
-                        let why = tr("不是独立的仓库（可能已删除或未初始化），已跳过。");
+                        let why = tr("并非独立仓库，已跳过。");
                         return (relative, Outcome::Skipped(why.to_string()));
                     }
                     // 这个子仓库正在别的页面里写：跳过，不和它撞
                     let _writing = match super::ops::Writing::take(key, label.into()) {
                         Ok(writing) => writing,
                         Err(running) => {
-                            let why = tf!("正在另一个页面中执行「{running}」，已跳过。", running);
+                            let why = tf!("其他页面正在执行「{running}」，已跳过。", running);
                             return (relative, Outcome::Skipped(why));
                         }
                     };
@@ -888,7 +888,7 @@ impl RepoView {
             .as_ref()
             .map(|bulk| {
                 tf!(
-                    "正在{label}：{done}/{total}",
+                    "{label}：{done}/{total}",
                     label = bulk.label,
                     done = bulk.done,
                     total = bulk.total
@@ -954,7 +954,7 @@ impl RepoView {
                     .flex_none()
                     .icon(ui::icon(IconName::ArrowDownToDot))
                     .label(tr("全部获取"))
-                    .tooltip(tr("对每个子仓库执行 git fetch --all"))
+                    .tooltip(tr("各子仓库：git fetch --all"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.bulk_subs(false, window, cx))),
             )
@@ -964,7 +964,7 @@ impl RepoView {
                     .flex_none()
                     .icon(ui::icon(IconName::ArrowDownToLine))
                     .label(tr("全部拉取"))
-                    .tooltip(tr("对每个子仓库执行 git pull --ff-only：仅快进，不合并"))
+                    .tooltip(tr("仅快进（git pull --ff-only）"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.bulk_subs(true, window, cx))),
             )
@@ -1002,7 +1002,7 @@ impl RepoView {
             let text = match (total, self.subs.scanning) {
                 (0, true) => tr("正在查找子仓库…"),
                 (0, false) => tr("未找到子仓库"),
-                _ => tr("没有符合条件的子仓库"),
+                _ => tr("无匹配的子仓库"),
             };
             div()
                 .flex_1()

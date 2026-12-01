@@ -902,7 +902,7 @@ impl RepoView {
                 "page-terminal",
                 IconName::SquareTerminal,
                 tr("终端"),
-                tr("此仓库的终端（Ctrl+`）"),
+                tr("终端页（Ctrl+`）"),
                 if running > 0 {
                     Mark::Count(running)
                 } else {
@@ -914,7 +914,7 @@ impl RepoView {
                 "page-files",
                 IconName::Files,
                 tr("文件"),
-                tr("浏览和编辑仓库中的文件（Ctrl+Shift+E）"),
+                tr("文件页（Ctrl+Shift+E）"),
                 if unsaved > 0 { Mark::Dot } else { Mark::None },
             ),
         ];
@@ -1099,7 +1099,7 @@ impl RepoView {
                             })),
                         Button::new("branch-delete")
                             .label(tr("删除…"))
-                            .tooltip(tr("git branch -d：删除此本地分支"))
+                            .tooltip(tr("git branch -d"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_branch(delete.clone(), window, cx)
                             })),
@@ -1131,7 +1131,7 @@ impl RepoView {
                             })),
                         Button::new("stash-drop")
                             .label(tr("删除…"))
-                            .tooltip(tr("git stash drop：删除此贮藏，不恢复改动"))
+                            .tooltip(tr("git stash drop：不恢复改动"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.stash_drop(drop.0.clone(), drop.1.clone(), window, cx)
                             })),
@@ -1569,16 +1569,27 @@ impl RepoView {
         let cur = self.current_label();
         let name = dragged.name.clone();
         let choose = super::dialogs::Choose {
-            title: tf!("把 {name} 拖到了 {cur}", name = name.as_str(), cur = cur.as_str()).into(),
-            description: tr("选择怎么把它的提交放进当前分支：").into(),
+            title: tf!("{name} → {cur}", name = name.as_str(), cur = cur.as_str()).into(),
+            description: tr("选择并入方式：").into(),
             options: vec![
                 (
-                    tf!("合并 {name} 到 {cur}", name = name.as_str(), cur = cur.as_str()).into(),
-                    tr("保留两边的历史；能快进时直接快进，否则生成一个合并提交。").into(),
+                    tf!(
+                        "合并 {name} 到 {cur}",
+                        name = name.as_str(),
+                        cur = cur.as_str()
+                    )
+                    .into(),
+                    tr("保留双方历史；无法快进时生成合并提交。").into(),
                 ),
                 (
-                    tf!("将 {cur} 变基到 {name}", cur = cur.as_str(), name = name.as_str()).into(),
-                    tr("把当前分支上新的提交挪到它后面重新生成，历史成一条线；已推送的需强制推送。").into(),
+                    tf!(
+                        "将 {cur} 变基到 {name}",
+                        cur = cur.as_str(),
+                        name = name.as_str()
+                    )
+                    .into(),
+                    tr("在其之上重新生成当前分支的新提交，历史保持线性；已推送的须强制推送。")
+                        .into(),
                 ),
             ],
             selected: 0,

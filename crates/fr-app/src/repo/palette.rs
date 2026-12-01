@@ -68,7 +68,7 @@ type Run = fn(&mut RepoView, &mut Window, &mut Context<RepoView>);
 
 /// 命令的清单：（id，名字，现在用不了的原因，做什么）。`view` 没有（当前不在仓库页）时全都用不了。
 pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
-    let off_page: SharedString = tr("当前不在仓库页").into();
+    let off_page: SharedString = tr("不在仓库页").into();
     // 各种「现在不行」
     let not_ready = view.is_none_or(|v| v.channel.is_none() || v.status.is_none());
     let reason = |extra: Option<&'static str>| -> Option<SharedString> {
@@ -141,14 +141,14 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         ),
         (
             "git.stash.keep",
-            tr("贮藏，并保留已暂存的改动…").into(),
+            tr("贮藏并保留已暂存改动…").into(),
             need(has_changes, tr("没有可贮藏的改动")),
             |this, w, cx| this.stash_mode_dialog(fr_core::stash::Mode::KeepIndex, w, cx),
         ),
         (
             "git.fetch.prune",
             tr("获取并清理已删除的远程分支").into(),
-            need(has_remote, tr("此仓库尚无远程")),
+            need(has_remote, tr("未配置远程")),
             |this, w, cx| this.fetch_prune(w, cx),
         ),
         (
@@ -217,7 +217,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         (
             "git.graph.stashes",
             match stashes_on {
-                true => tr("提交图：不显示贮藏").into(),
+                true => tr("提交图：隐藏贮藏").into(),
                 false => tr("提交图：显示贮藏").into(),
             },
             None,
@@ -227,7 +227,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
             "git.graph.first_parent",
             match first_parent_on {
                 true => tr("提交图：显示全部提交").into(),
-                false => tr("提交图：只走第一父提交").into(),
+                false => tr("提交图：仅第一父提交").into(),
             },
             None,
             |this, _, cx| this.toggle_graph_option(false, cx),
@@ -235,7 +235,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         (
             "git.web.repo",
             tr("在浏览器中打开仓库").into(),
-            need(has_web, tr("远程地址不是托管平台的地址")),
+            need(has_web, tr("远程地址不属于托管平台")),
             |this, w, cx| {
                 let remote = this.web_remote();
                 let remote = match this.web_of(&remote) {
@@ -251,7 +251,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         (
             "git.web.request",
             tf!("创建{request}…", request).into(),
-            need(has_web && on_branch, tr("远程地址不是托管平台的地址")),
+            need(has_web && on_branch, tr("远程地址不属于托管平台")),
             |this, w, cx| {
                 let Some(branch) = this.status.as_ref().and_then(|s| s.branch.clone()) else {
                     return;
@@ -271,7 +271,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         ),
         (
             "git.activity",
-            tr("活动：已执行的 git 命令").into(),
+            tr("活动：git 命令").into(),
             None,
             |this, w, cx| this.show_activity(w, cx),
         ),
@@ -450,7 +450,7 @@ impl RepoView {
     pub fn palette_file_actions() -> Vec<(SharedString, FileAction)> {
         vec![
             (tr("文件历史").into(), FileAction::History),
-            (tr("逐行追溯（blame）").into(), FileAction::Blame),
+            (tr("逐行追溯").into(), FileAction::Blame),
             (tr("在文件页中打开").into(), FileAction::Open),
             (tr("复制路径").into(), FileAction::CopyPath),
         ]

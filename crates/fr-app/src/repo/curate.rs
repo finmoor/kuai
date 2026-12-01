@@ -80,12 +80,12 @@ impl Kind {
     /// 菜单里的说明。
     fn detail(self) -> &'static str {
         tr(match self {
-            Kind::Pick => tr_key("保留（pick）：保持原样"),
-            Kind::Reword => tr_key("修改说明（reword）：改动不变，仅修改提交说明"),
+            Kind::Pick => tr_key("保留（pick）"),
+            Kind::Reword => tr_key("修改说明（reword）"),
             Kind::Squash => tr_key("并入下方提交（squash）：保留两者的说明"),
-            Kind::Fixup => tr_key("并入下方提交并丢弃说明（fixup）：仅保留下方提交的说明"),
-            Kind::Edit => tr_key("停下修改（edit）：整理到此提交时暂停，修改内容后继续"),
-            Kind::Split => tr_key("拆分：整理到此提交时暂停，改动放回「本地修改」，分几次重新提交"),
+            Kind::Fixup => tr_key("并入下方提交并丢弃说明（fixup）"),
+            Kind::Edit => tr_key("停下修改（edit）：修改此提交后继续"),
+            Kind::Split => tr_key("拆分：暂停并将改动移至「本地修改」，分多次提交"),
             Kind::Drop => tr_key("丢弃（drop）：删除此提交及其改动"),
         })
     }
@@ -250,7 +250,7 @@ impl RepoView {
                 self.open_curate(format!("refs/remotes/{upstream}"), Preset::None, window, cx)
             }
             None => {
-                let text = tr("当前分支未设置上游。请右键起点提交，选择「整理此后的提交…」。");
+                let text = tr("当前分支无上游。请右键起点提交，选择「整理此后的提交…」。");
                 window.push_notification(Notification::info(text), cx);
             }
         }
@@ -344,7 +344,7 @@ impl RepoView {
                     return;
                 };
                 if commits.is_empty() {
-                    let text = tr("此提交之后没有其他提交。");
+                    let text = tr("此提交之后无其他提交。");
                     window.push_notification(Notification::info(text), cx);
                     return;
                 }
@@ -354,7 +354,7 @@ impl RepoView {
                 }
                 if commits.len() > MAX_COMMITS {
                     let text = tf!(
-                        "一次最多整理 {max} 个提交，此提交之后有 {n} 个。",
+                        "此后有 {n} 个提交，单次整理上限 {max} 个。",
                         n = commits.len(),
                         max = MAX_COMMITS
                     );
@@ -442,7 +442,7 @@ impl RepoView {
     ) {
         // 新的在前：第一个合并提交前面的那些，就是最后一次合并之后的
         let after = commits.iter().position(|c| c.parents > 1).unwrap_or(0);
-        let text = tf!("此范围内有 {merges} 个合并提交，无法保留合并关系。", merges);
+        let text = tf!("有 {merges} 个合并提交，无法保留合并关系。", merges);
         if after == 0 {
             let text = format!("{text}{}", tr("请从最后一次合并之后开始。"));
             window.push_notification(Notification::warning(text), cx);
@@ -608,11 +608,9 @@ impl RepoView {
         if let Err(problem) = rebase::check(&items) {
             curate.problem = Some(
                 match problem {
-                    Problem::NothingLeft => tr("不能丢弃全部提交，至少保留一个。"),
-                    Problem::NothingToMeldInto => {
-                        tr("最早的提交无法「并入下方提交」：下方没有提交。")
-                    }
-                    Problem::EmptyMessage => tr("有提交选择了「修改说明」，但说明为空。"),
+                    Problem::NothingLeft => tr("至少保留一个提交。"),
+                    Problem::NothingToMeldInto => tr("最早的提交下方没有可并入的提交。"),
+                    Problem::EmptyMessage => tr("「修改说明」的提交说明不能为空。"),
                 }
                 .into(),
             );
@@ -669,7 +667,7 @@ impl RepoView {
                 window,
                 cx,
                 move |this, _, window, cx| {
-                    let text = tf!("整理完成，该范围现有 {kept} 个提交", kept);
+                    let text = tf!("整理完成 · {kept} 个提交", kept);
                     this.notify_undoable(text, point, window, cx);
                 },
             );
@@ -1064,10 +1062,9 @@ impl RepoView {
                         tr("整理到此提交时暂停：修改并暂存后继续，改动并入此提交").into(),
                         muted,
                     )),
-                    Kind::Split => Some((
-                        tr("整理到此提交时暂停：改动放回「本地修改」，分几次重新提交").into(),
-                        muted,
-                    )),
+                    Kind::Split => {
+                        Some((tr("暂停并将改动移至「本地修改」，分多次提交").into(), muted))
+                    }
                     _ => None,
                 };
                 let note = note.map(|(text, color)| {
@@ -1182,13 +1179,13 @@ impl RepoView {
             0 => line(
                 IconName::CircleCheck,
                 success,
-                tf!("这 {count} 个提交均未推送，整理后照常推送。", count).into(),
+                tf!("{count} 个提交均未推送。", count).into(),
             )
             .into_any_element(),
             _ => line(
                 IconName::TriangleAlert,
                 warning,
-                tf!("其中 {pushed} 个已推送，整理后需要强制推送。", pushed).into(),
+                tf!("已推送 {pushed} 个提交，整理后须强制推送。", pushed).into(),
             )
             .into_any_element(),
         });
@@ -1198,7 +1195,7 @@ impl RepoView {
                     IconName::CirclePause,
                     muted,
                     tf!(
-                        "整理将暂停 {pauses} 次，每次回到「本地修改」，处理完点击「继续」。",
+                        "将暂停 {pauses} 次；每次在「本地修改」处理后点击「继续」。",
                         pauses
                     )
                     .into(),
@@ -1219,10 +1216,7 @@ impl RepoView {
                     .child(
                         Checkbox::new("curate-move-others")
                             .checked(curate.move_others)
-                            .label(tf!(
-                                "一并移动指向其中提交的分支 {names}（--update-refs）",
-                                names
-                            ))
+                            .label(tf!("同步更新分支指向：{names}（--update-refs）", names))
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 if let Some(curate) = &mut this.curate {
                                     curate.move_others = *on;
@@ -1234,11 +1228,7 @@ impl RepoView {
                 false => line(
                     IconName::TriangleAlert,
                     warning,
-                    tf!(
-                        "这些分支将留在旧提交上：{names}（主机上的 git 低于 2.38，无法一并移动）",
-                        names
-                    )
-                    .into(),
+                    tf!("{names} 将留在旧提交上（主机 Git 低于 2.38）。", names).into(),
                 )
                 .into_any_element(),
             });
@@ -1248,7 +1238,7 @@ impl RepoView {
                 line(
                     IconName::Archive,
                     muted,
-                    tr("未提交的改动将先贮藏，整理完成后自动恢复（--autostash）。").into(),
+                    tr("整理前贮藏未提交改动，完成后自动恢复（--autostash）。").into(),
                 )
                 .into_any_element(),
             );
@@ -1257,7 +1247,7 @@ impl RepoView {
             line(
                 IconName::ArchiveRestore,
                 muted,
-                tr("整理前的位置记在侧栏的「找回提交」中，完成后的通知里可直接撤销。").into(),
+                tr("整理前的位置见侧栏「找回提交」；可在通知中撤销。").into(),
             )
             .into_any_element(),
         );
@@ -1294,7 +1284,7 @@ impl RepoView {
                     ));
                 }
                 menu.separator()
-                    .label(tr("也可在提交列表中右键任一提交，选择「整理此后的提交…」"))
+                    .label(tr("右键任一提交，选择「整理此后的提交…」"))
             }
         };
 
@@ -1378,7 +1368,7 @@ impl RepoView {
                     .text_color(muted)
                     .child(ui::clipped(
                         "curate-hint",
-                        tr("较新的提交在上。拖动调整顺序（Alt+↑↓），点击左侧按钮更改处理方式。"),
+                        tr("较新提交在上；拖动或按 Alt+↑↓ 排序，点击左侧按钮选择处理方式。"),
                     )),
             )
             .child(

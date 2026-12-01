@@ -669,7 +669,7 @@ impl Connection {
             bail!(
                 "{}",
                 tf!(
-                    "{destination} 上的 kuaid 过旧，无法经它连接其他主机",
+                    "{destination} 上的 kuaid 过旧，无法转发连接",
                     destination = via.destination
                 )
             );
@@ -822,10 +822,7 @@ impl Connection {
                             windows = true;
                             continue;
                         }
-                        None => bail!(
-                            "{}",
-                            tf!("目前仅支持 Linux 和 Windows 主机，该主机为 {os}", os)
-                        ),
+                        None => bail!("{}", tf!("不支持 {os}，仅支持 Linux 和 Windows 主机", os)),
                     }
                     installed = true;
                 }
@@ -1495,7 +1492,7 @@ impl Connection {
                 let changed =
                     first.is_some_and(|was| was.size != stat.size || was.mtime != stat.mtime);
                 if changed || (bytes.is_empty() && sent < total) {
-                    bail!(tr("下载期间文件被改动了，请重试。"));
+                    bail!(tr("下载期间文件已更改，请重试。"));
                 }
                 part.write(&bytes)?;
                 sent += bytes.len() as u64;
@@ -1791,7 +1788,7 @@ impl Inner {
         let call = async move {
             let result = rx.await;
             drop(guard);
-            result.unwrap_or_else(|_| Err(anyhow!(tr("与主机的连接已断开"))))
+            result.unwrap_or_else(|_| Err(anyhow!(tr("主机连接已断开"))))
         };
         (id, call.boxed())
     }
@@ -1801,7 +1798,7 @@ impl Inner {
         let sender = outgoing.as_ref().context(tr("连接已关闭"))?;
         sender
             .send((request, payload))
-            .map_err(|_| anyhow!(tr("与主机的连接已断开")))
+            .map_err(|_| anyhow!(tr("主机连接已断开")))
     }
 
     /// 请 kuaid 停下编号是 `id` 的请求（流不要了）。
@@ -2127,11 +2124,8 @@ fn start(
             let _ = link.wait();
             let said = stderr.tail.lock().unwrap().trim().to_string();
             match said.is_empty() {
-                true => bail!("{}", tr("主机上的 kuaid 已启动，但没有完成握手")),
-                false => bail!(
-                    "{}",
-                    tf!("主机上的 kuaid 已启动，但没有完成握手：{said}", said)
-                ),
+                true => bail!("{}", tr("主机上的 kuaid 已启动，握手未完成")),
+                false => bail!("{}", tf!("主机上的 kuaid 已启动，握手未完成：{said}", said)),
             }
         }
         // 读到头了，或者期限到了、ssh 被结束了：按连接失败报
@@ -2153,7 +2147,7 @@ fn start(
         bail!(
             "{}",
             tf!(
-                "主机上的 kuaid 过旧（协议 {protocol}，客户端 {PROTOCOL_VERSION}），无法自动替换。请在主机上运行 ~/.kuai/*/kuaid --stop 后重新连接",
+                "kuaid 过旧，无法自动替换（协议 {protocol}，客户端 {PROTOCOL_VERSION}）。请在主机上运行 ~/.kuai/*/kuaid --stop 后重连。",
                 protocol,
                 PROTOCOL_VERSION
             )
@@ -2179,7 +2173,7 @@ fn start(
                 if protocol::write_message(&mut writer, &request, &payload).is_err() {
                     // 写不进去了：在等回答的、之后要发的都不会有结果，一起结束，不等读的那头发现
                     if let Some(inner) = writer_inner.upgrade() {
-                        inner.fail_all(tr("与主机的连接已断开").to_string());
+                        inner.fail_all(tr("主机连接已断开").to_string());
                     }
                     break;
                 }
@@ -2200,8 +2194,8 @@ fn read_loop(inner: Weak<Inner>, mut reader: BufReader<Box<dyn Read + Send>>) {
                 Some(inner) => inner.dispatch(response, payload),
                 None => return,
             },
-            Ok(None) => break tr("与主机的连接已断开").to_string(),
-            Err(err) => break tf!("与主机的连接出错：{err}", err = format!("{:#}", err)),
+            Ok(None) => break tr("主机连接已断开").to_string(),
+            Err(err) => break tf!("主机连接出错：{err}", err = format!("{:#}", err)),
         }
     };
     if let Some(inner) = inner.upgrade() {
@@ -2509,7 +2503,7 @@ fn connect_error(
             hint = login_hint(&stderr, timed_out)
         ),
         Trouble::Beyond(index) => tf!(
-            "已连接跳板机 {name}，但它无法连接 {next}：{hint}。请确认跳板机能访问该主机地址。",
+            "跳板机 {name} 无法连接 {next}：{hint}。请确认该主机地址可从跳板机访问。",
             name = jumps[index].name,
             next = jumps
                 .get(index + 1)
@@ -2549,7 +2543,7 @@ fn without_banner(stderr: &str) -> String {
 /// 连不上、登录不了一台服务器的原因。
 fn login_hint(stderr: &str, timed_out: bool) -> &'static str {
     if stderr.contains("Too many authentication failures") {
-        tr("登录被拒绝：尝试的密钥过多，超过了服务器的上限，请在主机设置中指定私钥文件")
+        tr("登录被拒绝：尝试的密钥过多。请在主机设置中指定私钥文件。")
     } else if auth_refused(stderr) {
         tr("登录被拒绝：密钥或密码错误，或已取消输入")
     } else if stderr.contains("Could not resolve hostname") {
@@ -2559,10 +2553,10 @@ fn login_hint(stderr: &str, timed_out: bool) -> &'static str {
     } else if stderr.contains("Connection refused") {
         tr("连接被拒绝，请检查 SSH 服务和端口")
     } else if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        tr("主机密钥与 known_hosts 中的记录不一致，请先在终端中用 ssh 确认")
+        tr("主机密钥与 known_hosts 记录不符。请用终端中的 ssh 确认。")
     } else if stderr.contains("Host key verification failed") {
         // 没见过的主机：确认框里点了取消，或者这次连接不许弹窗
-        tr("尚未信任此主机的密钥")
+        tr("主机密钥未受信任")
     } else {
         tr("连接失败")
     }
@@ -3079,7 +3073,7 @@ mod tests {
         assert!(login_hint(&changed, false).contains("known_hosts"));
         // 没见过的主机：确认框里点了取消，或者这次连接不许弹窗
         let untrusted = "Host key verification failed.";
-        assert_eq!(login_hint(untrusted, false), tr("尚未信任此主机的密钥"));
+        assert_eq!(login_hint(untrusted, false), tr("主机密钥未受信任"));
         assert_eq!(
             without_banner(&changed).lines().collect::<Vec<_>>(),
             [
@@ -3458,15 +3452,11 @@ mod tests {
         let failure = connect_error("me@10.20.1.15", &log, &[], &jumps, false);
         assert_eq!(failure.trouble, Trouble::Beyond(0));
         assert!(failure.ssh.starts_with("channel 0: open failed"));
-        assert!(
-            failure
-                .reason
-                .starts_with("已连接跳板机 bastion，但它无法连接")
-        );
+        assert!(failure.reason.starts_with("跳板机 bastion 无法连接"));
         assert!(!failure.reason.contains("ssh"));
         assert_eq!(
             failure.message,
-            "已连接跳板机 bastion，但它无法连接 me@10.20.1.15：连接被拒绝。请确认跳板机能访问该主机地址。\
+            "跳板机 bastion 无法连接 me@10.20.1.15：连接被拒绝。请确认该主机地址可从跳板机访问。\
              （ssh：channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed）"
         );
     }

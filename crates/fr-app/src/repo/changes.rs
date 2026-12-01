@@ -323,7 +323,7 @@ fn nul_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
 fn name_list(entries: &[Entry]) -> String {
     let mut names: Vec<&str> = entries.iter().take(8).map(|e| e.path.as_str()).collect();
     let more = entries.len().saturating_sub(names.len());
-    let tail = tf!("……共 {entries} 个文件", entries = entries.len());
+    let tail = tf!("等 {entries} 个文件", entries = entries.len());
     if more > 0 {
         names.push(&tail);
     }
@@ -979,7 +979,7 @@ impl RepoView {
             .cloned()
             .partition(|e| e.unstaged == Some(Kind::Untracked));
         let description = tf!(
-            "{entries} 个文件未暂存的改动将被丢弃，其中 {untracked} 个未跟踪的文件将被删除。丢弃后可在提示中撤销。\n\n{entries2}",
+            "将丢弃 {entries} 个文件的未暂存改动，并删除其中 {untracked} 个未跟踪文件。可在通知中撤销。\n\n{entries2}",
             entries = entries.len(),
             untracked = untracked.len(),
             entries2 = name_list(&entries)
@@ -1302,7 +1302,7 @@ impl RepoView {
         let view = cx.entity().downgrade();
         crate::ui::cancel_pending_tip(window, cx);
         let text = tf!(
-            "{path} 中仍有冲突标记（<<<<<<<、=======、>>>>>>>）。标记为已解决后，这些标记会随提交进入仓库。",
+            "{path} 标记为已解决后，冲突标记（<<<<<<<、=======、>>>>>>>）将随提交进入仓库。",
             path = path.as_str()
         );
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -1379,12 +1379,12 @@ impl RepoView {
         args.push(entry.path.clone());
         let description = if untracked {
             tf!(
-                "未跟踪的文件 {path} 将被删除，删除后可在提示中撤销。",
+                "未跟踪文件 {path} 将被删除。可在通知中撤销。",
                 path = entry.path
             )
         } else {
             tf!(
-                "{path} 在工作区中未暂存的改动将被丢弃，丢弃后可在提示中撤销。",
+                "将丢弃 {path} 在工作区的未暂存改动。可在通知中撤销。",
                 path = entry.path
             )
         };
@@ -1549,7 +1549,7 @@ impl RepoView {
             None => diff.selected_count(),
         };
         let description = tf!(
-            "{path} 中的 {count} 行改动将从工作区丢弃，丢弃后可在提示中撤销。",
+            "将从工作区丢弃 {path} 的 {count} 行改动。可在通知中撤销。",
             path = diff.entry.path,
             count
         );
@@ -1759,7 +1759,7 @@ impl RepoView {
             this.update_in(cx, |this, window, cx| match now {
                 // 读不到（连接断了）也照常往下走，失败时 git 会报
                 Some(now) if now != shown => {
-                    let text = tr("已暂存的改动有变化，未提交。请查看后重试。");
+                    let text = tr("暂存内容有变，未提交。请检查后重试。");
                     window.push_notification(Notification::warning(text), cx);
                     this.refresh(cx);
                 }
@@ -1903,7 +1903,7 @@ impl RepoView {
             this.update_in(cx, |this, window, cx| {
                 if missing {
                     this.changes.author = Some(None);
-                    let note = tr("提交失败：未设置提交作者。请填写名称和邮箱，提交说明已保留。");
+                    let note = tr("提交失败：未设置作者。请填写名称和邮箱；提交说明已保留。");
                     this.author_dialog(Some(note), window, cx);
                 } else if !hooks.is_empty() {
                     this.hook_failed(hooks, commit, window, cx);
@@ -2002,9 +2002,7 @@ impl RepoView {
             second: Some(tr("邮箱").into()),
             second_value: email,
             hint: note
-                .unwrap_or(tr(
-                    "勾选时写入该主机的全局配置，用于主机上的所有仓库；不勾选则只用于此仓库。",
-                ))
+                .unwrap_or(tr("勾选后写入主机全局配置，否则仅用于此仓库。"))
                 .into(),
             ok: tr("保存"),
             checks: vec![(tr("用于该主机上的所有仓库").into(), unset)],
@@ -2645,17 +2643,19 @@ impl RepoView {
                 .and_then(|status| status.head.as_deref())
                 .unwrap_or_default();
             let text = tf!(
-                "当前不在任何分支上（分离的 HEAD，位于 {head}）。在这里提交后切换到别的分支，新提交就不在任何分支上了。",
+                "分离的 HEAD（{head}）。在此提交后切换分支，新提交将不属于任何分支。",
                 head = &head[..head.len().min(8)]
             );
             let button = Button::new("detached-new-branch")
                 .xsmall()
                 .label(tr("新建分支…"))
                 .on_click(cx.listener(|this, _, window, cx| this.new_branch_dialog(window, cx)));
-            let action = h_flex()
-                .gap_2()
-                .child(button)
-                .child(div().text_xs().text_color(c.muted).child(tr("新建后提交到新分支上")));
+            let action = h_flex().gap_2().child(button).child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted)
+                    .child(tr("提交到新分支")),
+            );
             super::impact::note(text.into(), Some(action.into_any_element()), cx)
         });
         let pushed_note = (amend && !self.changes.amend_pushed.is_empty()).then(|| {
@@ -2678,11 +2678,9 @@ impl RepoView {
         let single = self.single_list_on(cx);
         let hint: Option<SharedString> = match (amend, staged, unstaged) {
             (_, _, 0) => None,
-            (false, 0, _) if single => {
-                Some(tr("请先暂存要提交的改动：勾选文件前的方框，或勾选「更改」全部暂存").into())
-            }
-            (false, 0, _) => Some(tr("请先暂存要提交的改动：双击文件，或点击「全部暂存」").into()),
-            (_, _, n) => Some(tf!("另有 {n} 个文件的改动未暂存，不会提交", n).into()),
+            (false, 0, _) if single => Some(tr("请勾选文件以暂存，或勾选「更改」全部暂存").into()),
+            (false, 0, _) => Some(tr("请双击文件暂存，或点击「全部暂存」").into()),
+            (_, _, n) => Some(tf!("{n} 个文件的改动未暂存，不会提交", n).into()),
         };
         let title_len = self
             .changes
@@ -2718,11 +2716,7 @@ impl RepoView {
                             .text_color(title_color)
                             .child(tf!("首行 {n}/50", n = title_len))
                             .tooltip(|window, cx| {
-                                ui::tip(
-                                    tr("提交说明的首行建议不超过 50 个字符，最多 72 个"),
-                                    window,
-                                    cx,
-                                )
+                                ui::tip(tr("首行建议不超过 50 字符，最多 72 字符"), window, cx)
                             }),
                     )
                 })
@@ -2769,9 +2763,7 @@ impl RepoView {
                                 .ghost()
                                 .small()
                                 .icon(crate::ui::icon(IconName::ChevronUp))
-                                .tooltip(tr(
-                                    "展开提交框（作者、最近使用、修改上次提交、提交并推送）",
-                                ))
+                                .tooltip(tr("展开提交框"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.changes.commit_expanded = true;
                                     cx.notify();
@@ -2840,8 +2832,7 @@ impl RepoView {
                             .dropdown_menu(move |mut menu, _, _| {
                                 if recent.is_empty() {
                                     return menu.item(
-                                        PopupMenuItem::new(tr("暂无；提交后，说明将记录在此处"))
-                                            .disabled(true),
+                                        PopupMenuItem::new(tr("暂无最近的说明")).disabled(true),
                                     );
                                 }
                                 for message in &recent {
@@ -2963,7 +2954,7 @@ impl RepoView {
             let text = if self.changes.unstaged.is_empty() && self.changes.staged.is_empty() {
                 // 新仓库落在这里（还没有提交）：说下一步
                 match unborn {
-                    true => tr("尚无提交。新建或修改文件后，在此暂存并提交。"),
+                    true => tr("暂无提交。新建或修改文件后，暂存并提交。"),
                     false => tr("工作区和暂存区均无改动"),
                 }
             } else if self.changes.selected.is_some() {
@@ -3038,7 +3029,7 @@ impl RepoView {
         let ws_empty = ws && !diff.editable() && image.is_none() && rows == 0 && error.is_none();
         let notice = match notice {
             Some(text) if ws_empty && text == tr("没有内容改动") => {
-                Some(tr("忽略空白后，此文件没有差异").into())
+                Some(tr("忽略空白后无差异").into())
             }
             other => other,
         };
@@ -3063,7 +3054,7 @@ impl RepoView {
                     .ghost()
                     .icon(crate::ui::icon(IconName::Columns2))
                     .selected(self.split_mode(cx))
-                    .tooltip(tr("并排显示：左侧为旧版本，右侧为新版本"))
+                    .tooltip(tr("并排显示：旧版在左，新版在右"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             );
 
@@ -3113,21 +3104,19 @@ impl RepoView {
                 });
             if count == 0 {
                 let hint = match (area, split) {
-                    _ if ws => tr("已忽略空白：只能对整个文件操作，不能按块或按行操作"),
-                    (Area::Unstaged, false) => {
-                        tr("点击选择行，按住 Shift 连选；空格暂存，Delete 丢弃")
-                    }
-                    (Area::Staged, false) => tr("点击选择行，按住 Shift 连选；空格取消暂存"),
+                    _ if ws => tr("忽略空白时仅支持整文件操作"),
+                    (Area::Unstaged, false) => tr("点击选行 · Shift 连选 · 空格暂存 · Delete 丢弃"),
+                    (Area::Staged, false) => tr("点击选行 · Shift 连选 · 空格取消暂存"),
                     (Area::Unstaged, true) => {
-                        tr("在行号上拖动或按上下键选行，按住 Shift 连选；空格暂存，Delete 丢弃")
+                        tr("拖动行号或按上下键选行 · Shift 连选 · 空格暂存 · Delete 丢弃")
                     }
                     (Area::Staged, true) => {
-                        tr("在行号上拖动或按上下键选行，按住 Shift 连选；空格取消暂存")
+                        tr("拖动行号或按上下键选行 · Shift 连选 · 空格取消暂存")
                     }
                 };
                 // 改动区窄了换短写，再窄只剩一个问号；悬停都是全文
                 let short = match (area, split) {
-                    _ if ws => tr("已忽略空白：只能整个文件操作"),
+                    _ if ws => tr("忽略空白：仅限整文件"),
                     (Area::Unstaged, false) => tr("点击选行 · Shift 连选 · 空格暂存"),
                     (Area::Staged, false) => tr("点击选行 · Shift 连选 · 空格取消暂存"),
                     (Area::Unstaged, true) => tr("拖动行号或上下键选行 · 空格暂存"),

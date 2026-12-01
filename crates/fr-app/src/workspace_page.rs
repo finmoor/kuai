@@ -488,8 +488,8 @@ impl WorkspacePage {
         };
         if count <= 1 {
             let text = match key.is_local() {
-                true => tr("这是最后一个工作区，无法删除。").to_string(),
-                false => tf!("这是 {machine} 上的最后一个工作区，无法删除。", machine),
+                true => tr("无法删除最后一个工作区。").to_string(),
+                false => tf!("无法删除 {machine} 上的最后一个工作区。", machine),
             };
             window.push_notification(Notification::warning(text), cx);
             return;
@@ -498,11 +498,11 @@ impl WorkspacePage {
         // 服务器上的工作区：别的电脑上也跟着没了
         if !key.is_local() {
             description.push_str(&tf!(
-                "此工作区保存在 {machine} 上，所有电脑将同步删除。",
+                "工作区保存在 {machine}，所有电脑将同步删除。",
                 machine
             ));
         }
-        description.push_str(tr("仓库仍保留在列表中，已打开的标签页不受影响。"));
+        description.push_str(tr("仓库仍在列表中，已打开的标签页不受影响。"));
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, key) = (this.clone(), key.clone());
@@ -560,11 +560,11 @@ impl WorkspacePage {
         // 服务器上的工作区：别的电脑上也跟着变
         if let Some(machine) = machine {
             description.push_str(&tf!(
-                "此工作区保存在 {machine} 上，所有电脑将同步移除。",
+                "工作区保存在 {machine}，所有电脑将同步移除。",
                 machine
             ));
         }
-        description.push_str(tr("仓库仍保留在列表中，已打开的标签页不受影响。"));
+        description.push_str(tr("仓库仍在列表中，已打开的标签页不受影响。"));
         let app = self.app.clone();
         crate::manager::confirm(
             tf!("将 {name} 移出工作区「{workspace}」？", name, workspace),
@@ -714,7 +714,7 @@ impl WorkspacePage {
                     .text_xs()
                     .text_color(muted)
                     .text_center()
-                    .child(tr("这台主机上没有工作区。"))
+                    .child(tr("此主机暂无工作区"))
                     .into_any_element(),
             ),
             Some(_) => None,
@@ -850,7 +850,7 @@ impl WorkspacePage {
                     .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot))),
             )
             .dropdown_caret(true)
-            .tooltip(tr("列出所选主机上的工作区"))
+            .tooltip(tr("按主机筛选工作区"))
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.min_w(px(232.));
                 for (id, icon, name, note) in &choices {
@@ -921,7 +921,7 @@ impl WorkspacePage {
             .items_center()
             .text_xs()
             .text_color(muted)
-            .child(tr("尚未连接此主机，连接后显示其中的工作区。"))
+            .child(tr("主机未连接，连接后显示工作区。"))
             .children(failed.map(|err| {
                 v_flex()
                     .w_full()
@@ -961,7 +961,7 @@ impl WorkspacePage {
         let app = self.app.read(cx);
         let Some(key) = key else {
             if app.workspaces_on(machine).is_none() {
-                return blank(IconName::Plug, tr("尚未连接此主机"), cx).into_any_element();
+                return blank(IconName::Plug, tr("主机未连接"), cx).into_any_element();
             }
             // 这台上一个工作区都没有：说一句工作区是什么，给「新建工作区…」（默认建在这台上）
             let writable = app.writable(machine);
@@ -969,7 +969,7 @@ impl WorkspacePage {
                 true => tr("本机").into(),
                 false => app.machine_name(machine),
             };
-            return blank(IconName::Layers, tr("这台主机上没有工作区"), cx)
+            return blank(IconName::Layers, tr("此主机暂无工作区"), cx)
                 .px(px(24.))
                 .child(
                     div()
@@ -978,7 +978,7 @@ impl WorkspacePage {
                         .text_center()
                         .whitespace_normal()
                         .child(tf!(
-                            "工作区是可选的分组，用来把常用仓库放在一起，保存在 {place} 上，不影响已打开的标签页。",
+                            "工作区用于分组管理仓库，保存在 {place}，不影响已打开的标签页。",
                             place
                         )),
                 )
@@ -989,7 +989,9 @@ impl WorkspacePage {
                         .icon(ui::icon(IconName::Plus))
                         .label(tr("新建工作区…"))
                         .disabled(!writable)
-                        .on_click(cx.listener(|this, _, window, cx| this.new_workspace(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_workspace(window, cx)),
+                        ),
                 )
                 .into_any_element();
         };
@@ -1043,7 +1045,7 @@ impl WorkspacePage {
                         .text_color(warning),
                 )
                 .child(div().flex_1().min_w_0().text_sm().child(tf!(
-                    "与 {name} 的连接已断开，暂时无法修改。",
+                    "{name} 已断开连接，暂无法修改。",
                     name = app.machine_name(&key.machine)
                 )))
                 .child(
@@ -1065,7 +1067,7 @@ impl WorkspacePage {
                         .small()
                         .icon(ui::icon(IconName::SquareStack))
                         .label(tr("全部打开"))
-                        .tooltip(tr("把此工作区中的仓库和子仓库都在标签页中打开"))
+                        .tooltip(tr("在标签页中打开所有仓库和子仓库"))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_all(&all_key, cx))),
                 )
             })
@@ -1141,10 +1143,14 @@ impl WorkspacePage {
         };
         let blocks = self.render_blocks(&key, &members, open, writable, compact, cx);
         // 工作区是什么、存在哪
-        let concept = div().text_xs().text_color(muted).whitespace_normal().child(tf!(
-            "工作区是可选的分组，用来把常用仓库放在一起，保存在 {place} 上，不影响已打开的标签页。",
-            place = place.clone()
-        ));
+        let concept = div()
+            .text_xs()
+            .text_color(muted)
+            .whitespace_normal()
+            .child(tf!(
+                "工作区用于分组管理仓库，保存在 {place}，不影响已打开的标签页。",
+                place = place.clone()
+            ));
         let unjoined = self.unjoined(&key, cx);
         let empty = blocks.is_empty();
         let join = empty.then(|| self.render_join(&key, &name, &unjoined, writable, cx));
@@ -1157,7 +1163,7 @@ impl WorkspacePage {
                 .text_xs()
                 .text_color(muted)
                 .child(tf!(
-                    "另有 {n} 个仓库未加入工作区",
+                    "{n} 个仓库未加入工作区",
                     n = unjoined.len().to_string()
                 ))
                 .child("·")
@@ -1324,7 +1330,7 @@ impl WorkspacePage {
                             .flex_1()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("此工作区中暂无仓库。勾选要加入的仓库：")),
+                            .child(tr("勾选要加入的仓库：")),
                     )
                     .child(
                         Button::new("ws-join-go")
@@ -1694,7 +1700,7 @@ impl Render for AddRepos {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("勾选即加入此工作区；新仓库请先在主机页中添加。")),
+                    .child(tr("勾选仓库即可加入；新仓库请先在主机页添加。")),
             )
     }
 }

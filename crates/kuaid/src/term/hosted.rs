@@ -39,7 +39,7 @@ pub struct Hosted {
 impl Hosted {
     /// 起一个托管进程，在里面开终端。`token` 是连它要交的口令。
     pub fn spawn(spawn: &Spawn, token: &str) -> Result<Hosted> {
-        let exe = std::env::current_exe().context("无法确定 kuaid 的安装位置")?;
+        let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
         let launch = Launch {
             token: token.to_string(),
             program: match spawn.shell.is_empty() {
@@ -63,7 +63,7 @@ impl Hosted {
         let answer = answer_path(&launch_path);
         let _ = std::fs::remove_file(&answer);
         std::fs::write(&launch_path, serde_json::to_string(&launch)?)
-            .context("无法把启动参数交给托管进程")?;
+            .context("写入启动参数失败")?;
         let launched =
             crate::win::spawn_detached(&exe, &["--pty-host", &launch_path.to_string_lossy()])
                 .with_context(|| format!("无法启动 {}", exe.display()))
@@ -80,7 +80,7 @@ impl Hosted {
                             bail!("终端托管进程启动失败，详见 ~/.kuai/run/kuaid.log");
                         }
                         if Instant::now() >= deadline {
-                            bail!("终端托管进程没有回答");
+                            bail!("终端托管进程无响应");
                         }
                         std::thread::sleep(Duration::from_millis(10));
                     }

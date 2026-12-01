@@ -35,7 +35,7 @@ static CACHE: Mutex<Option<HashMap<Key, (Instant, ModelList)>>> = Mutex::new(Non
 /// 所选程序在这台主机上能用的模型。
 pub fn list(ask: &ModelAsk) -> Result<ModelList> {
     let prefix = task::program_prefix(&ask.command)
-        .context(tr("终端预设的命令为空"))?
+        .context(tr("预设命令为空"))?
         .to_string();
     let key = (ask.style, prefix);
     if !ask.refresh
@@ -78,9 +78,7 @@ fn codex(command: &str) -> Result<ModelList> {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            bail!(tr(
-                "没有找到 Codex 记下的模型（还没在这台主机上登录过 Codex）"
-            ))
+            bail!(tr("未找到 Codex 的模型记录，请先在此主机上登录 Codex"))
         }
         Err(err) => return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display())),
     };
@@ -92,7 +90,7 @@ fn codex(command: &str) -> Result<ModelList> {
     let models =
         parse_codex(&text).with_context(|| tf!("{path} 格式错误", path = path.display()))?;
     if models.is_empty() {
-        bail!(tr("没有读到模型"));
+        bail!(tr("未找到模型"));
     }
     Ok(ModelList { models, fetched })
 }
@@ -143,12 +141,12 @@ fn run_models(command: &str, parse: fn(&str) -> Vec<ModelInfo>) -> Result<ModelL
     if matches!(out.code, Some(127 | 9009)) {
         bail!(
             "{}",
-            tf!("找不到 {program} 命令", program = program.as_str())
+            tf!("未找到 {program} 命令", program = program.as_str())
         );
     }
     if models.is_empty() {
         match out.stderr.is_empty() {
-            true => bail!(tr("没有读到模型")),
+            true => bail!(tr("未找到模型")),
             false => bail!(
                 "{}",
                 tf!(

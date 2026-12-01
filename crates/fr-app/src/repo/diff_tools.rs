@@ -33,7 +33,7 @@ pub(super) type Plain = Option<BoxFuture<'static, anyhow::Result<GitOutput>>>;
 
 /// 忽略空白时不能按块、按行操作，按钮上的提示。
 pub(super) fn ws_blocked() -> &'static str {
-    tr("已忽略空白，无法按块或按行操作")
+    tr("忽略空白：不支持块或行操作")
 }
 
 /// 等不忽略空白的那份读回来。读不出来就当没有：只是少写一句话。
@@ -49,12 +49,7 @@ pub(super) fn ws_note(plain: &[u8], ignored: &[u8]) -> SharedString {
     let (added, removed) = hidden_lines(plain, ignored);
     match added + removed {
         0 => tr("没有仅空白不同的改动").into(),
-        _ => tf!(
-            "已忽略仅空白不同的改动（+{added} −{removed}）",
-            added,
-            removed
-        )
-        .into(),
+        _ => tf!("已忽略纯空白改动（+{added} −{removed}）", added, removed).into(),
     }
 }
 
@@ -150,9 +145,7 @@ impl RepoView {
                     .flex_none()
                     .text_color(theme.warning),
             )
-            .child(
-                ui::clipped(id, tr("改动区不够宽，暂以上下排显示；加宽窗口后恢复并排。")).flex_1(),
-            )
+            .child(ui::clipped(id, tr("改动区过窄，暂用上下排列。加宽窗口可恢复并排。")).flex_1())
             .child(
                 Button::new((id, 1usize))
                     .xsmall()

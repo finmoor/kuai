@@ -103,18 +103,18 @@ impl RepoView {
         let dirty = entry.is_some();
         let version = match (before, &target) {
             (false, _) => tf!(
-                "{id}「{subject}」中的版本",
+                "{id}「{subject}」",
                 id = short(&commit),
                 subject = subject.as_str()
             ),
             (true, Some(parent)) => tf!(
-                "{id}「{subject}」之前的版本（{parent}）",
+                "{id}「{subject}」之前（{parent}）",
                 id = short(&commit),
                 subject = subject.as_str(),
                 parent = short(parent)
             ),
             (true, None) => tf!(
-                "{id}「{subject}」之前（它是最早的提交，之前没有任何文件）",
+                "{id}「{subject}」之前（首个提交前无文件）",
                 id = short(&commit),
                 subject = subject.as_str()
             ),
@@ -128,7 +128,7 @@ impl RepoView {
                 Tone::Warn,
                 IconName::CircleMinus,
                 "结果",
-                tr("此版本中没有这个文件：将从工作区删除。"),
+                tr("目标版本无此文件，将从工作区删除。"),
             ));
         }
         if dirty {
@@ -136,14 +136,11 @@ impl RepoView {
                 Tone::Warn,
                 IconName::TriangleAlert,
                 "未提交的改动",
-                tr("该文件有未提交的改动，将被覆盖；完成后的通知里可撤销。"),
+                tr("将被覆盖，可在通知中撤销。"),
             ));
         }
         let impact = Impact {
-            description: tr(
-                "只改写工作区中的这一个文件，不暂存、不提交。结果在「本地修改」中查看。",
-            )
-            .into(),
+            description: tr("仅改写工作区中的此文件，不暂存、不提交。结果见「本地修改」。").into(),
             rows,
         };
         let title = tf!("恢复 {name}？", name = name.as_str());
@@ -195,7 +192,7 @@ impl RepoView {
                 };
                 match guard.clone() {
                     Some(guard) => {
-                        let changed = tr("文件在确认期间又被修改，未恢复。请查看最新内容后重试。");
+                        let changed = tr("文件在确认期间已修改，未恢复。请核对后重试。");
                         this.verify_content_then(guard, changed, window, cx, run)
                     }
                     None => run(this, window, cx),

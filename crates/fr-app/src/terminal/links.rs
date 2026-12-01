@@ -1349,9 +1349,7 @@ pub(super) fn fill_menu(
         };
         menu = match state {
             MenuState::Asking(..) => menu.item(PopupMenuItem::new(tr("正在查找…")).disabled(true)),
-            MenuState::Missing => {
-                menu.item(PopupMenuItem::new(tr("找不到这个路径")).disabled(true))
-            }
+            MenuState::Missing => menu.item(PopupMenuItem::new(tr("未找到路径")).disabled(true)),
             MenuState::Ready(Open::Url(url)) => menu
                 .item(first(tr("在浏览器中打开"), MenuAction::Url(url.clone())))
                 .item(act(tr("复制链接"), MenuAction::CopyText(url))),

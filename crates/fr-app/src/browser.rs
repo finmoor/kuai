@@ -128,7 +128,7 @@ impl RemoteBrowser {
         let mut starts = starts.into_iter();
         let start = starts.next().unwrap_or_default();
         let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("主机上的路径，按 Enter 前往")));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("主机路径 · Enter 前往")));
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -328,7 +328,7 @@ impl RemoteBrowser {
                     }
                     Ok((_, Found::NotRepo)) => {
                         let text = tf!(
-                            "{dir} 不是 Git 仓库。请进入含有仓库的目录；要在此新建仓库，点「初始化仓库…」。",
+                            "{dir} 不是 Git 仓库。请进入仓库目录，或选择「初始化仓库…」。",
                             dir = path
                         );
                         this.status = Some((text.into(), true));
@@ -460,7 +460,7 @@ impl RemoteBrowser {
 
     /// 「新建文件夹」：列表顶上出一行输入框，Enter 建好并进去，Esc 不建。
     fn start_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("新文件夹的名称")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("文件夹名称")));
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -718,7 +718,7 @@ impl Render for RemoteBrowser {
         let root_name = |root: &str| crate::settings::base_name(root).to_string();
         let hint: SharedString = match (&self.status, &kind) {
             (Some((text, _)), _) => text.clone(),
-            (None, _) if pick_dir => tr("点击目录进入；仓库将克隆到所选目录下").into(),
+            (None, _) if pick_dir => tr("点击目录进入").into(),
             // 勾的可能在别的目录里，列出名字免得忘了
             (None, _) if picked > 0 => {
                 let names = self
@@ -727,19 +727,17 @@ impl Render for RemoteBrowser {
                     .map(|path| crate::settings::base_name(path))
                     .collect::<Vec<_>>()
                     .join(tr("、"));
-                tf!("已选 {n} 个仓库：{names}", n = picked, names).into()
+                tf!("已选 {n} 个：{names}", n = picked, names).into()
             }
-            (None, DirKind::Repo) => tr("此目录是仓库，可以打开").into(),
-            (None, DirKind::Inside(root)) => tf!(
-                "当前目录在仓库「{name}」中，将打开其根目录",
-                name = root_name(root)
-            )
-            .into(),
+            (None, DirKind::Repo) => tr("此目录是 Git 仓库").into(),
+            (None, DirKind::Inside(root)) => {
+                tf!("将打开「{name}」的根目录", name = root_name(root)).into()
+            }
             (None, DirKind::Home | DirKind::Plain) if !repos_here.is_empty() => {
-                tr("此目录不是 Git 仓库。进入标有「仓库」的目录，或勾选后一次打开多个。").into()
+                tr("此目录不是 Git 仓库。请进入或勾选标有「仓库」的目录。").into()
             }
             (None, DirKind::Home | DirKind::Plain) => {
-                tr("此目录不是 Git 仓库。请进入含有仓库的目录，或新建文件夹。").into()
+                tr("此目录不是 Git 仓库。请进入仓库目录或新建文件夹。").into()
             }
             (None, DirKind::Unknown) => SharedString::default(),
         };
@@ -852,7 +850,6 @@ impl Render for RemoteBrowser {
                             Button::new("init")
                                 .outline()
                                 .label(tr("初始化仓库…"))
-                                .tooltip(tr("在此目录中创建新的 Git 仓库"))
                                 .disabled(self.busy)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.init_here(window, cx)),

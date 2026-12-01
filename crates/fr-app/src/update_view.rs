@@ -111,7 +111,7 @@ fn popover_body(
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("更新需要重启 Kuai，远程主机上的终端不受影响。")),
+                            .child(tr("需重启 Kuai，远程主机上的终端不受影响。")),
                     ),
             )
             .child(
@@ -164,12 +164,6 @@ fn popover_body(
                 cx,
             ))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("重启 Kuai 后生效。")),
-            )
-            .child(
                 h_flex()
                     .justify_end()
                     .child(restart_button(updater, Some(popover), false)),
@@ -188,8 +182,8 @@ fn popover_body(
                     .text_color(muted)
                     // .deb 的启动时不会自己装（要管理员授权），还得点这个按钮
                     .child(match crate::packaging::deb() {
-                        true => tr("安装时需要管理员授权；也可以稍后再装。"),
-                        false => tr("也可稍后重启，下次启动时生效。"),
+                        true => tr("安装需管理员授权。"),
+                        false => tr("下次启动 Kuai 时生效。"),
                     }),
             )
             .child(h_flex().justify_end().child(restart_button(
@@ -255,9 +249,9 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
         }
         Stage::Available(release) => {
             let text = if this.skipped(release, cx) {
-                tf!("发现新版本 {version}（已跳过）", version = release.version)
+                tf!("新版本 {version} · 已跳过", version = release.version)
             } else {
-                tf!("发现新版本 {version}", version = release.version)
+                tf!("新版本 {version}", version = release.version)
             };
             right
                 .child(
@@ -352,7 +346,7 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
                                 .child(tf!("版本 {version}", version = env!("CARGO_PKG_VERSION"))),
                         )
                         .child(div().text_xs().text_color(muted).child(tr(
-                            "远程开发工具：在同一界面中管理本机和远程主机上仓库的 Git、终端和文件。",
+                            "远程开发工具：管理本机和远程主机上仓库的 Git、终端和文件。",
                         ))),
                 )
                 .child(right),
@@ -508,7 +502,7 @@ fn notes(release: &Release, cx: &App) -> Div {
 fn release_meta(release: &Release) -> SharedString {
     let size = human_size(release.asset.size);
     match &release.date {
-        Some(date) => tf!("{date} 发布 · {size}", date = date.as_str(), size).into(),
+        Some(date) => tf!("{date} · {size}", date = date.as_str(), size).into(),
         None => size.into(),
     }
 }
@@ -519,9 +513,9 @@ fn problem_text(problem: &Problem) -> (SharedString, SharedString) {
         Problem::Download(err) => (tr("下载失败"), err.clone()),
         Problem::Digest => (
             tr("校验失败"),
-            tr("下载文件的校验值与 GitHub 记录的不一致").into(),
+            tr("下载文件校验值与 GitHub 记录不符").into(),
         ),
-        Problem::NotWritable(_) => (tr("无法安装"), tr("Kuai 所在的文件夹没有写入权限").into()),
+        Problem::NotWritable(_) => (tr("无法安装"), tr("Kuai 所在目录不可写").into()),
         Problem::DevBuild => (
             tr("开发版不支持自动更新"),
             tf!("当前程序不是发布版的 {exe}", exe = crate::update::EXE),
@@ -546,9 +540,11 @@ fn problem_hint(problem: &Problem, muted: Hsla) -> Option<Div> {
                     .font_family(crate::fonts::mono())
                     .child(dir.to_string_lossy().to_string()),
             )
-            .child(div().whitespace_normal().child(tr(
-                "请前往下载页手动下载，或将 Kuai 移至有写入权限的文件夹后重试。",
-            ))),
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child(tr("请在下载页手动下载，或将 Kuai 移至可写目录后重试。")),
+            ),
     )
 }
 

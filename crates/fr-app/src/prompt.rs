@@ -80,8 +80,7 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
         reply,
     } = request;
     // 跳板机在问：写明是哪一台，不然用户会当成是目标服务器的密码
-    let jump: Option<SharedString> =
-        jump.map(|name| fr_core::tf!("此为跳板机 {name} 的登录提示。", name).into());
+    let jump: Option<SharedString> = jump.map(|name| fr_core::tf!("跳板机：{name}", name).into());
     if fr_core::askpass::is_confirm(&prompt) {
         return open_host_key(&prompt, jump, reply, window, cx);
     }
@@ -93,8 +92,8 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
     // ssh 答错了会再问：说一声上次不对（ssh 自己的那句 Permission denied 只在它的输出里）
     let wrong: Option<SharedString> = retry.then(|| {
         match fr_core::askpass::prompt_kind(&prompt) {
-            fr_core::askpass::PromptKind::Passphrase => tr("口令不正确，请重新输入。"),
-            _ => tr("密码不正确，请重新输入。"),
+            fr_core::askpass::PromptKind::Passphrase => tr("口令错误，请重试。"),
+            _ => tr("密码错误，请重试。"),
         }
         .into()
     });
@@ -153,7 +152,7 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("此为 git 或 ssh 的原始提示，输入的内容不保存。")),
+                            .child(tr("上方是 Git 或 SSH 的原始提示。输入不保存。")),
                     ),
             )
             .footer(
@@ -190,9 +189,7 @@ fn verify_hint(key_type: &str, muted: Hsla, border: Hsla) -> impl IntoElement {
         .gap_1()
         .text_xs()
         .text_color(muted)
-        .child(tr(
-            "核对方法：在主机上运行以下命令，或查看云服务商控制台中显示的主机密钥指纹。",
-        ))
+        .child(tr("请在主机上运行下方命令，或在云服务商控制台核对指纹。"))
         .child(
             h_flex()
                 .gap_2()
@@ -244,7 +241,7 @@ fn classify(prompt: &str, secret: bool) -> (&'static str, Option<SharedString>) 
         let key = quoted().unwrap_or_default();
         return (
             tr("解锁私钥"),
-            Some(fr_core::tf!("请输入私钥 {key} 的口令，不是主机的登录密码。", key).into()),
+            Some(fr_core::tf!("请输入私钥 {key} 的口令，而非主机密码。", key).into()),
         );
     }
     if lower.starts_with("username for") || lower.starts_with("password for") {
@@ -254,11 +251,7 @@ fn classify(prompt: &str, secret: bool) -> (&'static str, Option<SharedString>) 
             true => fr_core::i18n::trc("句中", "用户名"),
             false => tr("密码或访问令牌"),
         };
-        let mut explain = fr_core::tf!(
-            "远程仓库 {url} 要求登录，请输入代码托管平台的{what}。",
-            url,
-            what
-        );
+        let mut explain = fr_core::tf!("{url}：请输入代码托管平台的{what}。", url, what);
         // GitHub 不收账号密码：不说的话，新手照常填密码，然后认证失败
         if github(&url) {
             let gap = match fr_core::i18n::lang() {
@@ -267,17 +260,14 @@ fn classify(prompt: &str, secret: bool) -> (&'static str, Option<SharedString>) 
             };
             explain.push_str(gap);
             explain.push_str(tr(
-                "GitHub 不接受账号密码，密码处请填写个人访问令牌（在 GitHub 的 Settings → Developer settings 中创建）。",
+                "密码处请填写 GitHub 的个人访问令牌（在 Settings → Developer settings 中创建）。",
             ));
         }
         return (tr("远程仓库要求登录"), Some(explain.into()));
     }
     // ssh 的登录密码：`user@host's password:`，或 `(user@host) Password:`
     if secret && lower.contains("password") {
-        return (
-            tr("主机登录密码"),
-            Some(tr("请输入 SSH 登录主机用的密码。").into()),
-        );
+        return (tr("主机登录密码"), None);
     }
     match secret {
         true => (tr("需要密码"), None),
@@ -374,7 +364,7 @@ fn open_host_key(
             // 和按钮对不上，不显示
             None => body
                 .child(div().text_sm().child(tr(
-                    "首次连接此主机。ssh 的提示如下，请核对其中的密钥指纹。",
+                    "首次连接此主机，请核对下方的密钥指纹。",
                 )))
                 .child(
                     v_flex()
@@ -388,7 +378,7 @@ fn open_host_key(
                         .children(raw.iter().map(|line| div().child(line.clone()))),
                 )
                 .child(div().text_xs().text_color(muted).child(tr(
-                    "核对方法：在主机上运行 ssh-keygen -lf 查看主机密钥的指纹，或查看云服务商控制台。无法核对时，请确认主机地址填写正确后再信任。",
+                    "请在主机上运行 ssh-keygen -lf 或在云服务商控制台核对指纹。无法核对时，请确认主机地址无误后再信任。",
                 ))),
         };
         dialog

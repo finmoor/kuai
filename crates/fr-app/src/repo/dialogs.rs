@@ -388,13 +388,9 @@ impl RepoView {
     ) {
         let hint = match &start {
             Some((id, subject)) => {
-                tf!(
-                    "从选中的提交 {id} {subject} 创建",
-                    id = &id[..id.len().min(8)],
-                    subject
-                )
+                tf!("起点：{id} {subject}", id = &id[..id.len().min(8)], subject)
             }
-            None => tr("从当前 HEAD 创建").into(),
+            None => tr("起点：当前 HEAD").into(),
         };
         let ask = Ask {
             title: tr("新建分支").into(),
@@ -494,7 +490,7 @@ impl RepoView {
                 |this, w, cx| this.stash_mode_dialog(fr_core::stash::Mode::Staged, w, cx),
             ))
             .item(item(
-                tr("贮藏，并保留已暂存的改动…").into(),
+                tr("贮藏并保留已暂存改动…").into(),
                 has_staged,
                 |this, w, cx| this.stash_mode_dialog(fr_core::stash::Mode::KeepIndex, w, cx),
             ))
@@ -518,14 +514,12 @@ impl RepoView {
         let (title, hint, checks) = match mode {
             Mode::Staged => (
                 tr("仅贮藏已暂存的改动"),
-                tr("只收起已暂存的改动，未暂存的改动留在工作区。"),
+                tr("未暂存的改动保留在工作区。"),
                 Vec::new(),
             ),
             Mode::KeepIndex => (
-                tr("贮藏，并保留已暂存的改动"),
-                tr(
-                    "全部改动存进贮藏；已暂存的改动同时留在工作区和暂存区，便于只对它们测试、提交。",
-                ),
+                tr("贮藏并保留已暂存改动"),
+                tr("贮藏全部改动；已暂存的改动仍保留在工作区和暂存区。"),
                 vec![(tr("包含未跟踪的文件").into(), false)],
             ),
         };
@@ -615,10 +609,7 @@ impl RepoView {
         let ask = Ask {
             title: tr("将贮藏转为分支").into(),
             placeholder: tr("分支名称，例如 feature/login").into(),
-            hint: tr(
-                "从贮藏时所在的提交新建分支并切换过去，再放回贮藏中的改动；成功后该贮藏删除。",
-            )
-            .into(),
+            hint: tr("从贮藏的基准提交新建分支并切换，恢复改动后删除贮藏。").into(),
             ok: tr("创建"),
             validate: Some(Box::new(|this, answer| {
                 ref_name_error(&answer.text).or_else(|| this.branch_exists_error(&answer.text))
@@ -667,10 +658,8 @@ impl RepoView {
             // 第二个勾选项「仅贮藏选中的 N 个文件」勾着时说明换成只贮藏一部分的
             hint: Hint::ByChecks(Box::new(move |checks| {
                 match only_picked && checks.get(1).copied().unwrap_or(false) {
-                    true => {
-                        tr("仅贮藏选中的文件时，其中未跟踪的文件会一并贮藏；其余改动保留在工作区。")
-                    }
-                    false => tr("贮藏改动，使工作区恢复干净；可在侧栏的「贮藏」中恢复。"),
+                    true => tr("仅贮藏所选文件时，未跟踪文件一并贮藏，其余改动保留在工作区。"),
+                    false => tr("可在侧栏「贮藏」中恢复改动。"),
                 }
                 .into()
             })),
@@ -691,7 +680,7 @@ impl RepoView {
                         .iter()
                         .all(|e| e.unstaged == Some(Kind::Untracked) && e.staged.is_none())
                 {
-                    Some(tr("只有未跟踪的文件，需勾选「包含未跟踪的文件」才能贮藏").into())
+                    Some(tr("仅有未跟踪文件，请勾选「包含未跟踪的文件」").into())
                 } else {
                     None
                 }

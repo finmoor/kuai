@@ -16,7 +16,7 @@ pub fn args(path: &str) -> Vec<String> {
         ALIAS.into(),
         "fr-ignore".into(),
         pattern(path),
-        crate::i18n::tr(".gitignore 是符号链接或不是普通文件，没有修改。").into(),
+        crate::i18n::tr(".gitignore 非普通文件或为符号链接，未修改。").into(),
     ]
 }
 

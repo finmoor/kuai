@@ -203,9 +203,9 @@ impl Target {
     /// 登录用的是什么（给人看）。
     fn auth_text(&self) -> String {
         match (self.auth, &self.identity_file) {
-            (Auth::Password, _) => tr("用的是密码").into(),
-            (Auth::Key, Some(file)) => tf!("用的是密钥 {file}", file),
-            (Auth::Key, None) => tr("用的是 ssh 默认的密钥（~/.ssh、ssh-agent）").into(),
+            (Auth::Password, _) => tr("密码").into(),
+            (Auth::Key, Some(file)) => tf!("密钥 {file}", file),
+            (Auth::Key, None) => tr("SSH 默认密钥（~/.ssh、ssh-agent）").into(),
         }
     }
 }
@@ -235,16 +235,16 @@ impl Layout {
 }
 
 fn initial_steps(target: &Target) -> Vec<Step> {
-    let mut steps = vec![Step::new(tr("本机的 ssh"))];
+    let mut steps = vec![Step::new(tr("本机 ssh"))];
     for (name, _) in &target.jumps {
         steps.push(Step::new(tf!("跳板机 {name}", name)));
     }
     steps.push(Step::new(match &target.via {
-        Some(via) => tf!("经 {via} 连接 {name}", via, name = &target.name),
+        Some(via) => tf!("{via} → {name}", via, name = &target.name),
         None => tf!("登录 {name}", name = &target.name),
     }));
     steps.push(Step::new("kuaid"));
-    steps.push(Step::new(tr("主机上的 git")));
+    steps.push(Step::new(tr("主机 git")));
     steps.push(Step::new(match cfg!(windows) {
         true => tr("映射（WinFsp）"),
         false => tr("映射（fuse3）"),
@@ -338,25 +338,21 @@ fn fill_failure(
     let denied = failure.is_some_and(LoginFailure::denied);
     let note = match (bad_at == layout.login(), denied, target.auth) {
         (true, true, Auth::Password) => {
-            format!(
-                "{}{}",
-                target.auth_text(),
-                tr("。可以在主机设置里重新填写密码。")
-            )
+            format!("{}{}", target.auth_text(), tr("。请在主机设置中重填密码。"))
         }
         (true, true, Auth::Key) => format!(
             "{}{}",
             target.auth_text(),
-            tr("。可以在主机设置里换密钥，或改用密码登录。")
+            tr("。请在主机设置中更换密钥或改用密码。")
         ),
         _ => String::new(),
     };
     steps[bad_at].set(State::Bad, text, note);
     steps[bad_at].raw = raw;
     let why = match bad_at {
-        at if at == layout.kuaid() => tr("kuaid 没有启动"),
-        at if at >= layout.login() => tr("登录没有成功"),
-        _ => tr("跳板机没有连上"),
+        at if at == layout.kuaid() => tr("kuaid 未启动"),
+        at if at >= layout.login() => tr("登录失败"),
+        _ => tr("跳板机连接失败"),
     };
     for step in steps.iter_mut().take(layout.git() + 1).skip(bad_at + 1) {
         step.skip(why);
@@ -388,7 +384,7 @@ fn fill_connected(
         note.push(tf!("{n} 个终端", n = terms));
     }
     if conn.installed {
-        note.push(tr("这次连接时刚装上").to_string());
+        note.push(tr("本次连接时安装").to_string());
     }
     steps[layout.kuaid()].set(
         State::Ok,
@@ -411,7 +407,7 @@ fn fill_git(step: &mut Step, raw: &str) {
     match fr_core::git::parse_version(raw) {
         Some(version) => match fr_core::git::too_old(Some(version)) {
             Some(old) => {
-                let note = tf!("{minimum} · Ubuntu 可运行以下命令升级：", minimum);
+                let note = tf!("{minimum} · Ubuntu 升级命令：", minimum);
                 step.set(State::Bad, tf!("{old}，版本过低", old), note);
                 step.raw = "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git".into();
             }
@@ -423,8 +419,8 @@ fn fill_git(step: &mut Step, raw: &str) {
         None => {
             step.set(
                 State::Bad,
-                tr("主机上没有找到 git"),
-                tr("Debian、Ubuntu 可运行以下命令安装："),
+                tr("主机上未找到 git"),
+                tr("Debian、Ubuntu 安装命令："),
             );
             step.raw = "sudo apt update && sudo apt install -y git".into();
         }
@@ -443,23 +439,20 @@ fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Prob
     if !probe.supported {
         kuaid.set(
             State::Bad,
-            tf!(
-                "目前仅支持 Linux 和 Windows 主机，该主机为 {os}",
-                os = &probe.os
-            ),
+            tf!("不支持 {os}，仅支持 Linux 和 Windows 主机", os = &probe.os),
             "",
         );
-        steps[layout.git()].skip(tr("该主机上无法运行 kuaid"));
+        steps[layout.git()].skip(tr("主机无法运行 kuaid"));
         return;
     }
     // 系统对、CPU 架构这一版不支持（ARM 的主机）：不再说「首次连接时自动安装」
     if !probe.arch_supported {
         kuaid.set(
             State::Bad,
-            tf!("当前版本不支持 {arch} 架构的主机", arch = &probe.arch),
+            tf!("不支持 {arch} 架构的主机", arch = &probe.arch),
             tf!("{system} · 请改用 x86_64（amd64）的主机", system),
         );
-        steps[layout.git()].skip(tr("该主机上无法运行 kuaid"));
+        steps[layout.git()].skip(tr("主机无法运行 kuaid"));
         return;
     }
     match probe.kuaid {
@@ -483,8 +476,8 @@ fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Prob
 
 fn fill_winfsp(step: &mut Step) {
     match fr_mount::installed() {
-        true => step.set(State::Ok, tr("本机已安装"), tr("只有映射用得到")),
-        false => step.set(State::Note, tr("本机未安装"), tr("只有映射用得到")),
+        true => step.set(State::Ok, tr("本机已安装"), tr("仅映射需要")),
+        false => step.set(State::Note, tr("本机未安装"), tr("仅映射需要")),
     }
 }
 
@@ -680,7 +673,7 @@ fn state_text(state: State) -> &'static str {
 fn steps_text(target: &Target, steps: &[Step]) -> String {
     let mut place = target.destination.clone();
     if let Some(via) = &target.via {
-        place = tf!("经 {via} 转接", via);
+        place = tf!("经 {via}", via);
     }
     if !target.jumps.is_empty() {
         let jumps: Vec<&str> = target.jumps.iter().map(|(_, d)| d.as_str()).collect();
@@ -916,7 +909,7 @@ impl Diagnose {
                 match &outcome {
                     Outcome::NoSsh => {
                         for step in this.steps.iter_mut().take(layout.git() + 1).skip(1) {
-                            step.skip(tr("本机没有可用的 ssh"));
+                            step.skip(tr("本机无可用的 ssh"));
                         }
                     }
                     Outcome::Connected(conn, terms) => {
@@ -982,7 +975,7 @@ impl Render for Diagnose {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let mut intro = match &self.target.via {
-            Some(via) => tf!("经 {via} 转接", via),
+            Some(via) => tf!("经 {via}", via),
             None => self.target.destination.clone(),
         };
         if !self.target.jumps.is_empty() {
@@ -994,9 +987,9 @@ impl Render for Diagnose {
             );
         }
         let intro = match self.source {
-            Source::Saved => tf!("{intro}。逐步检查，哪一步失败就停在哪。", intro),
+            Source::Saved => intro,
             Source::Form(_) => tf!(
-                "{intro}。按表单中的设置逐步检查；不保存设置，也不在主机上安装或启动 kuaid。",
+                "{intro}。按表单设置测试，不保存设置，不安装或启动 kuaid。",
                 intro
             ),
         };
@@ -1052,7 +1045,7 @@ impl Render for Diagnose {
                         .label(if self.preview {
                             tr("返回检查结果")
                         } else {
-                            tr("查看要复制的内容")
+                            tr("预览复制内容")
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.preview = !this.preview;
@@ -1266,7 +1259,7 @@ impl Summary {
         let text = format!(
             "{}\n{}\n{}{}\n{}",
             header(self.at),
-            tr("各主机最近一次的连接结果"),
+            tr("各主机最新连接结果"),
             hosts,
             String::new(),
             errors_section()
@@ -1284,15 +1277,6 @@ impl Render for Summary {
         let text = self.report(cx);
         v_flex()
             .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .whitespace_normal()
-                    .child(tr(
-                        "版本、系统、各主机最近一次的连接结果、最近的错误。复制前可以先看内容。",
-                    )),
-            )
             .child(report_box(text, cx))
             .child(
                 v_flex()

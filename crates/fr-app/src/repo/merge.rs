@@ -2,7 +2,7 @@
 //! narrow-and-changes/` 方向 ③ A「上对照下结果」）。
 //!
 //! - 上半是对照：「当前｜传入」两栏，勾「显示共同祖先」变三栏；每一处冲突头上有「采纳当前」
-//!   「采纳传入」「两者都要」，选过的可以「重置」；采纳以后跳到下一处没解决的。没有冲突的地方只留
+//!   「采纳传入」「采纳两者」，选过的可以「重置」；采纳以后跳到下一处没解决的。没有冲突的地方只留
 //!   前后几行，中间折起来（点开看全部）。窗口窄的时候一次看一边。
 //! - 下半是结果，可以直接改。每一处在结果里的位置跟着编辑挪（见 [`transform`]），所以改过别处以后
 //!   按钮照样能用；在某一处里面手动改过的算「已手动修改」。
@@ -430,7 +430,7 @@ impl RepoView {
                         return;
                     }
                     let text = tf!(
-                        "{path} 在此期间已被修改，之前未保存的合并编辑已作废。",
+                        "{path} 已修改，未保存的合并编辑已作废。",
                         path = draft.path
                     );
                     window.push_notification(Notification::warning(text), cx);
@@ -451,7 +451,7 @@ impl RepoView {
                 let Some((text, crlf, charset)) = decoded else {
                     // 说清在哪解决：「外部编辑器」在远程主机上指的就是终端里的编辑器
                     view.error = Some(
-                        tr("此文件不是 UTF-8 或 GBK 编码，无法在此编辑。请在此仓库的终端中编辑解决冲突后运行 git add，或用 git checkout --ours 或 --theirs -- 文件名 整个采用一方，再回到「本地修改」。")
+                        tr("仅支持编辑 UTF-8 或 GBK 文件。请在仓库终端编辑文件或检出一方的版本，再运行 git add 并返回「本地修改」。")
                             .into(),
                     );
                     cx.notify();
@@ -803,13 +803,13 @@ impl RepoView {
         match count_conflicts(&view.path, &text) {
             Some(0) if !has_marker(&text) => {}
             Some(0) | None => {
-                let note = tr("结果中仍有冲突标记，请删除后保存。");
+                let note = tr("仍有冲突标记，请删除后保存。");
                 window.push_notification(Notification::warning(note), cx);
                 return;
             }
             Some(left) => {
                 let note = tf!(
-                    "还有 {left} 处冲突未解决：请在上方选择版本，或直接在结果中修改后保存。",
+                    "{left} 处冲突未解决。请在上方选择版本或编辑结果，再保存。",
                     left
                 );
                 window.push_notification(Notification::warning(note), cx);
@@ -819,7 +819,7 @@ impl RepoView {
         let path = view.path.clone();
         let bytes = encode(&text, view.crlf, view.charset);
         // 打开以后文件被别的程序改过（外部编辑器、终端里的 git）：不写，编辑的内容留在编辑器里
-        let changed = tr("文件在编辑期间已被其他程序修改，未保存。");
+        let changed = tr("文件已被其他程序修改，未保存。");
         let steps = vec![
             Step::input(workfile::write_args(&path, &view.hash, changed), bytes)
                 .shown(workfile::write_shown(&path)),
@@ -875,14 +875,13 @@ impl RepoView {
         } else if total == 0 {
             match stray {
                 true => {
-                    tr("冲突标记不完整，无法逐处对照。请直接在下方修改，删除所有冲突标记后保存。")
-                        .into()
+                    tr("冲突标记不完整，无法对照。请编辑下方结果，删除所有冲突标记后保存。").into()
                 }
-                false => tr("文件里没有冲突标记。确认内容后点击「保存并标记为已解决」。").into(),
+                false => tr("无冲突标记。请核对内容后保存。").into(),
             }
         } else {
             tf!(
-                "共 {total} 处冲突，第 {at} 处 · 还有 {left} 处未解决",
+                "冲突 {at}/{total} · {left} 处未解决",
                 total,
                 at = view.focus + 1,
                 left
@@ -890,8 +889,8 @@ impl RepoView {
             .into()
         };
         let base_tip: SharedString = match view.has_base {
-            true => tr("对照共同祖先：双方都改之前的样子").into(),
-            false => tr("此文件已在冲突后被修改，或合并时用了特殊选项，无法对照共同祖先").into(),
+            true => tr("冲突双方修改前的共同版本").into(),
+            false => tr("冲突后文件有改动或合并选项不兼容，无法对照共同祖先").into(),
         };
         let compare = if let Some(error) = view.error.clone() {
             div()
@@ -925,9 +924,9 @@ impl RepoView {
                 .into_any_element()
         };
         let result_head: SharedString = match (total, left) {
-            (0, _) => tr("结果 · 可直接编辑").into(),
-            (_, 0) => tr("结果 · 已全部解决，可直接编辑").into(),
-            (_, left) => tf!("结果 · 还有 {left} 处未解决，可直接编辑", left).into(),
+            (0, _) => tr("结果 · 可编辑").into(),
+            (_, 0) => tr("结果 · 全部已解决 · 可编辑").into(),
+            (_, left) => tf!("结果 · {left} 处未解决 · 可编辑", left).into(),
         };
         let tip = path.clone();
         let side = view.side;
@@ -973,7 +972,8 @@ impl RepoView {
                             .tooltip(ext_tip)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(path) = this.merge.as_ref().map(|view| view.path.clone()) else {
+                                let Some(path) = this.merge.as_ref().map(|view| view.path.clone())
+                                else {
                                     return;
                                 };
                                 // 交给外部工具：这里没保存的选择留着（关掉合并编辑器时照样保留）
@@ -996,7 +996,7 @@ impl RepoView {
                             .small()
                             .ghost()
                             .label(tr("关闭"))
-                            .tooltip(tr("返回「本地修改」。未保存的选择和编辑将保留，重新打开此文件可继续。"))
+                            .tooltip(tr("返回「本地修改」，保留未保存的选择和编辑。"))
                             .on_click(cx.listener(|this, _, _, cx| this.close_merge_editor(cx))),
                     ),
             )
@@ -1015,7 +1015,11 @@ impl RepoView {
                             .flex_1()
                             .min_w(px(160.))
                             .text_xs()
-                            .text_color(if left > 0 && total > 0 { warning } else { muted })
+                            .text_color(if left > 0 && total > 0 {
+                                warning
+                            } else {
+                                muted
+                            })
                             .whitespace_normal()
                             .child(status),
                     )
@@ -1145,7 +1149,11 @@ impl RepoView {
                             div()
                                 .size(px(7.))
                                 .rounded_full()
-                                .bg(if left > 0 && total > 0 { warning } else { success }),
+                                .bg(if left > 0 && total > 0 {
+                                    warning
+                                } else {
+                                    success
+                                }),
                         )
                         .child(div().text_color(muted).child(result_head)),
                 )
@@ -1254,7 +1262,7 @@ impl RepoView {
                         .cursor_pointer()
                         .hover(|s| s.bg(hover))
                         .child(ui::icon_small(IconName::ChevronsUpDown))
-                        .child(tf!("{n} 行相同，点击展开", n = to - from))
+                        .child(tf!("展开 {n} 行相同内容", n = to - from))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(view) = &mut this.merge {
                                 view.unfolded.insert(key);
@@ -1274,7 +1282,7 @@ impl RepoView {
                             (true, _) => (tr("未解决").into(), warning),
                             (false, Some(Choice::Current)) => (tr("已采纳当前").into(), success),
                             (false, Some(Choice::Incoming)) => (tr("已采纳传入").into(), success),
-                            (false, Some(Choice::Both)) => (tr("两者都要").into(), success),
+                            (false, Some(Choice::Both)) => (tr("已采纳两者").into(), success),
                             (false, _) => (tr("已手动修改").into(), success),
                         };
                         let resettable = choice.is_some();
@@ -1359,7 +1367,7 @@ impl RepoView {
                                     .child(
                                         Button::new(("merge-take-both", block))
                                             .xsmall()
-                                            .label(tr("两者都要"))
+                                            .label(tr("采纳两者"))
                                             .tooltip(tr("先当前、后传入"))
                                             .selected(choice == Some(Choice::Both) && !unresolved)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1378,7 +1386,7 @@ impl RepoView {
                                                 .xsmall()
                                                 .ghost()
                                                 .icon(ui::icon_small(IconName::RotateCcw))
-                                                .tooltip(tr("重置：恢复成带冲突标记的原样"))
+                                                .tooltip(tr("恢复带冲突标记的原文"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
@@ -1456,7 +1464,7 @@ impl RepoView {
                                         Button::new(("merge-take-both", block))
                                             .xsmall()
                                             .label(tr("两者"))
-                                            .tooltip(tr("两者都要：先当前、后传入"))
+                                            .tooltip(tr("采纳两者：先当前、后传入"))
                                             .selected(choice == Some(Choice::Both) && !unresolved)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
@@ -1474,7 +1482,7 @@ impl RepoView {
                                                 .xsmall()
                                                 .ghost()
                                                 .icon(ui::icon_small(IconName::RotateCcw))
-                                                .tooltip(tr("重置：恢复成带冲突标记的原样"))
+                                                .tooltip(tr("恢复带冲突标记的原文"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();

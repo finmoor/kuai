@@ -246,7 +246,7 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
     if timed_out.load(Ordering::SeqCst) {
         bail!(
             "{}",
-            tf!("超过 {n} 秒没有结束", n = wait.as_secs().to_string())
+            tf!("命令超时（{n} 秒）", n = wait.as_secs().to_string())
         );
     }
     let stderr = String::from_utf8_lossy(&stderr);

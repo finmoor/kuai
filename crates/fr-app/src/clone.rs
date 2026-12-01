@@ -71,8 +71,7 @@ impl CloneView {
         cx: &mut Context<Self>,
     ) -> Self {
         let url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr("仓库地址，例如 git@example.com:team/project.git"))
+            InputState::new(window, cx).placeholder(tr("例如 git@example.com:team/project.git"))
         });
         let parent = cx.new(|cx| InputState::new(window, cx).placeholder(tr("存放位置")));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("根据地址自动填写")));
@@ -229,12 +228,7 @@ impl CloneView {
         // 本机可以先看一眼：目标已经有东西就不用等 git 报错了
         let problem = problem
             .or_else(|| {
-                cleaning.then(|| {
-                    tf!(
-                        "正在清理上次未完成的 {target}，请稍后再试。",
-                        target = &target
-                    )
-                })
+                cleaning.then(|| tf!("正在清理未完成的 {target}，请稍后重试。", target = &target))
             })
             .or_else(|| (local && dir_not_empty(Path::new(&target))).then(|| exists_text(&target)));
         if let Some(problem) = problem {
@@ -330,7 +324,7 @@ impl CloneView {
         if self.server.is_some() {
             self.status = Some((
                 tf!(
-                    "克隆已中止。主机上的 {target} 可能有残留内容，请删除该目录或更换名称后重试。",
+                    "克隆已中止。主机上的 {target} 可能有残留，请清理或更换名称后重试。",
                     target
                 )
                 .into(),
@@ -339,7 +333,7 @@ impl CloneView {
         } else if created || was_empty {
             let status = match created {
                 true => tr("克隆已中止，正在删除未完成的目录…"),
-                false => tr("克隆已中止，正在清理目录中未完成的内容…"),
+                false => tr("克隆已中止，正在清理目录残留…"),
             };
             self.status = Some((status.into(), false));
             let path = target.clone();
@@ -379,21 +373,28 @@ impl CloneView {
                     // 这期间又开始了新的克隆就不动它的进度
                     if this.running.is_none() {
                         this.status = Some(match (result, created) {
-                            (Ok(()), true) => (
-                                tf!("克隆已中止，未完成的 {target} 已删除。", target).into(),
-                                false,
-                            ),
+                            (Ok(()), true) => {
+                                (tf!("克隆已中止，已删除 {target}。", target).into(), false)
+                            }
                             (Ok(()), false) => (
-                                tf!("克隆已中止，{target} 中未完成的内容已清除。", target).into(),
+                                tf!("克隆已中止，已清理 {target} 中的残留。", target).into(),
                                 false,
                             ),
                             (Err(err), true) => (
-                                tf!("克隆已中止，但未能删除未完成的 {target}（{err}），请手动删除。", target, err)
+                                tf!(
+                                    "克隆已中止。删除 {target} 失败：{err}。请手动删除。",
+                                    target,
+                                    err
+                                )
                                 .into(),
                                 true,
                             ),
                             (Err(err), false) => (
-                                tf!("克隆已中止，但未能清除 {target} 中未完成的内容（{err}），请手动删除。", target, err)
+                                tf!(
+                                    "克隆已中止。清理 {target} 失败：{err}。请手动清理残留。",
+                                    target,
+                                    err
+                                )
                                 .into(),
                                 true,
                             ),
@@ -529,7 +530,7 @@ fn name_error(name: &str) -> Option<String> {
         || name == ".."
         || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
     {
-        Some(tr("文件夹名称不能包含 / \\ : * ? \" < > |。存放位置请在上方填写。").into())
+        Some(tr("名称不能包含 / \\ : * ? \" < > |。路径请填在「存放位置」。").into())
     } else {
         None
     }
@@ -540,10 +541,7 @@ fn dir_not_empty(path: &Path) -> bool {
 }
 
 fn exists_text(target: &str) -> String {
-    tf!(
-        "{target} 已存在且不为空。请更换文件夹名称，或先删除该目录。",
-        target
-    )
+    tf!("{target} 不为空。请更换名称或删除该目录。", target)
 }
 
 /// 克隆失败的中文说明，后面附上 git 的原话。
@@ -555,10 +553,10 @@ fn explain(err: &str, target: &str) -> String {
         || lower.contains("does not appear to be a git repository")
         || lower.contains("does not exist")
     {
-        Some(tr("未找到仓库。请检查地址及账号的访问权限。").to_string())
+        Some(tr("未找到仓库。请检查地址和访问权限。").to_string())
     } else if lower.contains("no such file or directory") || lower.contains("cannot find the path")
     {
-        Some(tr("存放位置不存在。请先在主机上创建该目录，或点击「浏览…」选择。").to_string())
+        Some(tr("存放位置不存在。请在主机上创建目录，或用「浏览…」选择。").to_string())
     } else {
         crate::repo::explain(err).map(str::to_string)
     };
@@ -602,9 +600,9 @@ impl Render for CloneView {
         let label = move |text: &'static str| div().text_xs().text_color(muted).child(text);
         // 私有仓库在哪一端认证要说清：克隆到主机时是主机去连，用的是主机上的密钥、凭据
         let hint = match &self.server {
-            None => tr("克隆到本机。目录不存在时将自动创建。"),
+            None => tr("目录不存在时自动创建。"),
             Some(_) => tr(
-                "由主机连接远程仓库，存放位置须已存在。私有仓库在主机上认证：SSH 地址需要主机上的密钥，HTTPS 地址将提示输入用户名和访问令牌。",
+                "存放位置须已存在。私有仓库在主机上认证：SSH 使用主机上的密钥，HTTPS 提示输入用户名和访问令牌。",
             ),
         };
         // 实际会克隆到哪里：克隆期间显示的是开始时定下来的
@@ -667,9 +665,12 @@ impl Render for CloneView {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(h_flex().gap_2().child(label(tr("地址"))).child(label(tr(
-                        "在托管网站仓库页的「Code」（克隆）按钮中复制，HTTPS、SSH 地址均可",
-                    ))))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(label(tr("地址")))
+                            .child(label(tr("从仓库页的「Code」按钮复制 HTTPS 或 SSH 地址"))),
+                    )
                     .child(Input::new(&self.url).disabled(busy)),
             )
             .child(
@@ -788,7 +789,7 @@ mod tests {
             "fatal: destination path 'app' already exists and is not an empty directory.",
             "/home/me/app",
         );
-        assert!(text.starts_with("/home/me/app 已存在"), "{text}");
+        assert!(text.starts_with("/home/me/app 不为空"), "{text}");
         assert!(text.contains("destination path"), "{text}");
         // 认不出来的原样显示
         assert_eq!(explain("fatal: 奇怪的错误", "/x"), "fatal: 奇怪的错误");

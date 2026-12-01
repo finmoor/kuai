@@ -80,7 +80,7 @@ impl Uploads {
         let upload = self
             .open
             .get_mut(&id)
-            .context("上传会话不存在（连接曾断开，或已上传完成）")?;
+            .context("上传会话不存在（连接断开或上传完成）")?;
         if let Err(err) = upload.file.write_all(bytes) {
             // 多半是盘满了：已经收到的不留
             self.open.remove(&id);
@@ -168,7 +168,7 @@ fn create_part(dir: &Path, options: &OpenOptions) -> Result<(PathBuf, File)> {
             Err(err) => return Err(err).with_context(|| format!("无法创建 {}", part.display())),
         }
     }
-    bail!("无法在 {} 里建临时文件", dir.display())
+    bail!("无法在 {} 中创建临时文件", dir.display())
 }
 
 impl Upload {
@@ -208,7 +208,7 @@ impl Upload {
                 }
             }
         }
-        bail!("名为 {} 的文件过多", self.name)
+        bail!("同名文件过多：{}", self.name)
     }
 }
 

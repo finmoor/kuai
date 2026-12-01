@@ -241,7 +241,7 @@ pub fn cell(
             tr("从并排中移除"),
             on_close,
         ))
-        .tooltip(|window, cx| ui::tip(tr("单击选择此格，双击放大或还原"), window, cx))
+        .tooltip(|window, cx| ui::tip(tr("单击选中，双击放大或还原"), window, cx))
         .on_click(
             move |event: &ClickEvent, window, cx| match event.click_count() >= 2 {
                 true => zoom_head(window, cx),
@@ -311,7 +311,7 @@ pub fn foot(target: Option<SharedString>, size: Option<(f32, f32)>, cx: &App) ->
         .overflow_hidden()
         .text_size(px(11.))
         .text_color(muted)
-        .child(keys("F6", tr("在侧栏和格子之间切换")))
+        .child(keys("F6", tr("在侧栏和窗格之间切换")))
         .child(keys("Ctrl+Alt+←→", tr("换格子")))
         .child(keys(tr("双击格头"), tr("放大")))
         .when(small, |el| {
@@ -319,7 +319,7 @@ pub fn foot(target: Option<SharedString>, size: Option<(f32, f32)>, cx: &App) ->
                 div()
                     .flex_none()
                     .text_color(warning)
-                    .child(tr("格子较小，建议放大后操作")),
+                    .child(tr("窗格较小，建议放大")),
             )
         })
         .child(div().flex_1())
@@ -330,7 +330,7 @@ pub fn foot(target: Option<SharedString>, size: Option<(f32, f32)>, cx: &App) ->
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
-                .child(tf!("输入进入：{name}", name))
+                .child(tf!("输入目标：{name}", name))
         }))
 }
 

@@ -91,7 +91,7 @@ impl Binaries {
         }
         if found.is_empty() {
             bail!(tr(
-                "未找到 kuaid。开发环境请先运行 `cargo build-kuaid`，或用环境变量 FR_KUAID_DIR 指定目录"
+                "未找到 kuaid。开发时请运行 `cargo build-kuaid` 或用 FR_KUAID_DIR 指定目录。"
             ));
         }
         Ok(Binaries { found, build })
@@ -138,7 +138,7 @@ impl Binaries {
             bail!(
                 "{}",
                 tf!(
-                    "该主机为 {system}（{arch}），当前版本不支持此 CPU 架构。支持的架构：{list}。",
+                    "此版本不支持 {system}（{arch}）的 CPU 架构。支持：{list}。",
                     system,
                     arch,
                     list

@@ -76,8 +76,7 @@ impl RepoView {
                     .map(|commit| branch_name_from(&commit.subject, &commit.id))
                     .unwrap_or_default();
                 let impact = Impact {
-                    description: tr("你在分离的 HEAD 上提交过，切换后这些提交就不在任何分支上了。")
-                        .into(),
+                    description: tr("切换后，分离的 HEAD 上的新提交将不属于任何分支。").into(),
                     rows: vec![
                         Row::new(
                             Tone::Warn,
@@ -90,7 +89,7 @@ impl RepoView {
                             Tone::Good,
                             IconName::ArchiveRestore,
                             "怎么找回",
-                            tr("直接切换的话，提交可在侧栏的「找回提交」中找到，保留 30 天。"),
+                            tr("切换后，侧栏「找回提交」保留这些提交 30 天。"),
                         ),
                     ],
                 };
@@ -136,11 +135,11 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let ask = Ask {
-            title: tr("新建分支，留住这些提交").into(),
+            title: tr("新建分支以保留提交").into(),
             placeholder: tr("分支名称，例如 feature/login").into(),
             value: name,
             hint: tf!(
-                "在当前的 HEAD 上新建分支，然后切换到 {target}。",
+                "从当前 HEAD 新建分支，再切换到 {target}。",
                 target = &target
             )
             .into(),

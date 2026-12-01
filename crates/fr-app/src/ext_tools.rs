@@ -281,7 +281,7 @@ pub fn command(kind: Kind, tool: &str, custom: &str, files: &Files) -> Result<Co
         CUSTOM => {
             let mut parts = split_command(custom).into_iter();
             let Some(program) = parts.next().filter(|p| !p.is_empty()) else {
-                return Err(tr("自定义命令是空的。请在「设置 → 外部工具」中填写。").into());
+                return Err(tr("请在「设置 → 外部工具」中填写自定义命令。").into());
             };
             let found =
                 crate::shell::find_program(&program).unwrap_or_else(|| PathBuf::from(&program));
@@ -289,11 +289,11 @@ pub fn command(kind: Kind, tool: &str, custom: &str, files: &Files) -> Result<Co
         }
         id => {
             let Some(preset) = PRESETS.iter().find(|p| p.id == id) else {
-                return Err(tf!("不认识的工具：{id}", id));
+                return Err(tf!("未知工具：{id}", id));
             };
             let Some(program) = locate(preset) else {
                 return Err(tf!(
-                    "找不到 {name}。请确认已安装并在 PATH 中，或在「设置 → 外部工具」中改用自定义命令。",
+                    "未找到 {name}。请检查安装和 PATH，或在「设置 → 外部工具」中改用自定义命令。",
                     name = preset.name
                 ));
             };

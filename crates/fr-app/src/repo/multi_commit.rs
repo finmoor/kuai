@@ -46,17 +46,17 @@ pub(super) fn squash_base(
         return Err(tr("请至少选中两个提交"));
     }
     if picked.iter().any(|p| p.merge) {
-        return Err(tr("选中的提交里有合并提交，无法压缩"));
+        return Err(tr("无法压缩：所选提交含合并提交"));
     }
     for pair in picked.windows(2) {
         let (newer, older) = (&pair[0], &pair[1]);
         let first = parents(newer.ix).first().copied();
         if older.ix != newer.ix + 1 || first != Some(older.ix as u32) {
-            return Err(tr("只能压缩一个接一个的提交（中间不能隔着别的提交）"));
+            return Err(tr("仅能压缩连续的提交"));
         }
     }
     if parents(oldest.ix).is_empty() {
-        return Err(tr("最早的提交是第一个提交，无法压缩到它之前"));
+        return Err(tr("无法压缩：所选提交含根提交"));
     }
     let _ = newest;
     Ok(format!("{}^", oldest.id))
@@ -178,7 +178,7 @@ impl RepoView {
         revert.extend(picked.iter().map(|p| p.id.clone()));
         let count = picked.len();
         let description = tf!(
-            "将按从新到旧的顺序为这 {count} 个提交各新建一个还原提交，撤销它们的改动。",
+            "将为 {count} 个提交各创建一个还原提交，顺序从新到旧。",
             count
         );
         self.confirm_plain(
@@ -334,7 +334,7 @@ impl RepoView {
             .collect();
         let more = count.saturating_sub(12);
         let squash_tip: SharedString = match &squash {
-            Ok(_) => tr("进入「整理提交」：最早的提交保留，其余并入它，开始前还可以调整").into(),
+            Ok(_) => tr("其余提交将并入最早的提交，可在「整理提交」中调整").into(),
             Err(reason) => (*reason).into(),
         };
         Some(
@@ -352,13 +352,13 @@ impl RepoView {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(tf!("已选中 {count} 个提交", count)),
+                                .child(tf!("已选 {count} 个提交", count)),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(tr("Ctrl 加点击增减，Shift 加点击连选，Esc 取消多选")),
+                                .child(tr("Ctrl+点击增减，Shift+点击连选，Esc 取消多选")),
                         ),
                 )
                 .child(
@@ -381,7 +381,7 @@ impl RepoView {
                             Button::new("multi-pick")
                                 .small()
                                 .label(tf!("挑拣到当前分支（{count}）", count))
-                                .tooltip(tr("按从旧到新的顺序挑拣到当前分支"))
+                                .tooltip(tr("按从旧到新的顺序"))
                                 .disabled(busy || detached)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cherry_pick_picked(window, cx)
@@ -391,7 +391,7 @@ impl RepoView {
                             Button::new("multi-revert")
                                 .small()
                                 .label(tr("还原…"))
-                                .tooltip(tr("按从新到旧的顺序各新建一个还原提交"))
+                                .tooltip(tr("从新到旧，各创建一个还原提交"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.revert_picked(window, cx)
@@ -424,7 +424,7 @@ impl RepoView {
                                 .small()
                                 .ghost()
                                 .icon(ui::icon(IconName::FileDown))
-                                .label(tr("导出为补丁文件…"))
+                                .label(tr("导出为补丁…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.export_picked_patches(window, cx)
                                 })),
@@ -445,7 +445,7 @@ impl RepoView {
                                 div()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(tf!("……另有 {more} 个", more)),
+                                    .child(tf!("另有 {more} 个", more)),
                             )
                         }),
                 )

@@ -147,9 +147,9 @@ fn default_folder(server: &str, remote: &str) -> String {
 fn need_install_text() -> &'static str {
     match cfg!(windows) {
         true => tr("映射需要 WinFsp，安装时需管理员权限（仅一次）。"),
-        false => tr(
-            "映射需要 fuse3，请先安装：sudo apt install fuse3（Fedora 为 sudo dnf install fuse3）。",
-        ),
+        false => {
+            tr("映射需 fuse3。请安装：sudo apt install fuse3（Fedora：sudo dnf install fuse3）。")
+        }
     }
 }
 
@@ -873,15 +873,15 @@ pub fn map_dialog(
         }
         state
     };
-    let remote_input = input(old.remote.clone(), tr("主机上的目录，例如 /data/project"));
+    let remote_input = input(old.remote.clone(), tr("例如 /data/project"));
     let folder_input = input(
         match old.is_drive() || !editing {
             true => default_folder(&server_entry.name, &old.remote),
             false => old.local.clone(),
         },
-        tr("本机上尚不存在的文件夹"),
+        tr("空文件夹或新文件夹"),
     );
-    let name_input = input(old.name.clone(), tr("留空则按主机名和目录名显示"));
+    let name_input = input(old.name.clone(), tr("留空使用主机名和目录名"));
     // 打字时预览跟着变
     let subscriptions = Rc::new([
         cx.subscribe(&remote_input, |_, _: &InputEvent, cx| cx.refresh_windows()),
@@ -934,7 +934,7 @@ pub fn map_dialog(
                 if local.is_empty() {
                     return fail(
                         match use_drive.get() {
-                            true => tr("没有可用的盘符，请改用文件夹").into(),
+                            true => tr("无可用盘符，请改用文件夹").into(),
                             false => tr("请填写本机文件夹").into(),
                         },
                         window,
@@ -951,10 +951,7 @@ pub fn map_dialog(
                         && std::fs::read_dir(folder)
                             .map_or(true, |mut inside| inside.next().is_some());
                     if occupied && !own {
-                        return fail(
-                            tr("该文件夹不为空，请选择空文件夹或新文件夹").into(),
-                            window,
-                        );
+                        return fail(tr("文件夹非空，请选择空文件夹或新文件夹").into(), window);
                     }
                 }
                 let clash = app.read(cx).settings.servers.iter().any(|s| {
@@ -1016,7 +1013,7 @@ pub fn map_dialog(
                 window.open_dialog(cx, move |dialog, _, _| {
                     let _keep = &picked;
                     dialog
-                        .title(tr("选择要映射的目录"))
+                        .title(tr("选择映射目录"))
                         .w(px(680.))
                         .on_ok(|_, _, _| false)
                         .child(browser.clone())
@@ -1275,7 +1272,7 @@ pub fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Window, cx:
         return run(cx);
     }
     let description = tf!(
-        "其他程序在此映射中打开了 {n} 个文件，取消映射后将无法继续读写。",
+        "取消映射后，其他程序打开的 {n} 个文件将无法读写。",
         n = open
     );
     let run = Rc::new(run);
@@ -1600,12 +1597,15 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
                         .on_click(add),
                 ),
         )
-        .child(div().text_xs().text_color(muted).child(match cfg!(windows) {
-            true => tr(
-                "将远程主机上的目录映射为本机的盘符或文件夹，供本机程序直接打开。仅在 Kuai 运行时可用。",
-            ),
-            false => tr("将远程主机上的目录映射为本机的文件夹，供本机程序直接打开。仅在 Kuai 运行时可用。"),
-        }))
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(match cfg!(windows) {
+                    true => tr("将远程主机目录映射到本机盘符或文件夹。仅在 Kuai 运行时可用。"),
+                    false => tr("将远程主机目录映射到本机文件夹。仅在 Kuai 运行时可用。"),
+                }),
+        )
         .children(winfsp_banner(app, cx))
         .child(list)
         .into_any_element()

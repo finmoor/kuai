@@ -184,7 +184,7 @@ impl Render for FixupPicker {
                 IconName::GitCommitHorizontal,
                 "重新生成",
                 tf!(
-                    "{id} 及其之后共 {rewritten} 个提交将重新生成，不新增提交。",
+                    "从 {id} 起的 {rewritten} 个提交，不新增提交。",
                     id = short(&self.rows[ix].id),
                     rewritten
                 ),
@@ -194,20 +194,20 @@ impl Render for FixupPicker {
                     Tone::Warn,
                     IconName::ArrowUp,
                     "已推送",
-                    tf!("其中 {pushed} 个已推送，完成后推送要强制推送。", pushed),
+                    tf!("{pushed} 个提交 · 并入后须强制推送。", pushed),
                 ));
             }
             impact.push(ImpactRow::new(
                 Tone::Good,
                 IconName::ArchiveRestore,
                 "怎么找回",
-                tr("完成后的通知里可撤销；之前的位置也记在侧栏的「找回提交」里。"),
+                tr("可在完成通知中撤销，也可在侧栏「找回提交」中找回原位置。"),
             ));
         }
         v_flex()
             .gap_3()
             .child(div().text_sm().whitespace_normal().child(tf!(
-                "把已暂存的 {staged} 个文件的改动补进所选的提交。",
+                "将 {staged} 个文件的暂存改动并入所选提交。",
                 staged = self.staged
             )))
             .child(
@@ -231,7 +231,7 @@ impl Render for FixupPicker {
                             .min_w_0()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("未暂存的改动不受影响（先贮藏，完成后恢复）。")),
+                            .child(tr("未暂存的改动不受影响。")),
                     )
                     .child(
                         Button::new("fixup-cancel")
@@ -345,8 +345,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let description =
-            tr("本次推送不运行 pre-push 钩子（--no-verify）。仅此一次，之后的推送照常运行钩子。");
+        let description = tr("仅本次推送跳过 pre-push 钩子（--no-verify）。");
         self.confirm_plain(
             tr("跳过钩子并推送？"),
             description,
@@ -413,10 +412,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let description = tf!(
-            "本次提交不运行 {names} 钩子（--no-verify）。仅此一次，之后的提交照常运行钩子。",
-            names
-        );
+        let description = tf!("仅本次提交跳过 {names} 钩子（--no-verify）。", names);
         self.confirm_plain(
             tr("跳过钩子并提交？"),
             description,
@@ -454,7 +450,7 @@ impl RepoView {
             s.entries.iter().filter(|e| e.staged.is_some()).count()
         });
         if staged == 0 {
-            let text = tr("没有已暂存的改动。");
+            let text = tr("无暂存改动。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -497,7 +493,7 @@ impl RepoView {
                 .unwrap_or_default();
             cx.update(|window, cx| {
                 if rows.is_empty() {
-                    let text = tr("读取提交失败，无法选择要并入的提交。");
+                    let text = tr("读取提交失败。");
                     window.push_notification(Notification::warning(text), cx);
                     return;
                 }
@@ -610,7 +606,7 @@ fn parse_fix_rows(out: &[u8], unpushed: &HashSet<String>) -> Vec<FixRow> {
             let time: i64 = fields.next()?.parse().unwrap_or(0);
             let subject = fields.next().unwrap_or("").to_string();
             if parents > 1 && blocked.is_none() {
-                blocked = Some(tr("合并提交之前的提交无法并入"));
+                blocked = Some(tr("无法并入：其后有合并提交"));
             }
             Some(FixRow {
                 unpushed: unpushed.contains(&id),
@@ -657,7 +653,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(rows[0].blocked.is_none() && rows[0].unpushed);
         assert_eq!(rows[1].blocked, Some("合并提交"));
-        assert_eq!(rows[2].blocked, Some("合并提交之前的提交无法并入"));
+        assert_eq!(rows[2].blocked, Some("无法并入：其后有合并提交"));
         assert!(!rows[2].unpushed);
         assert_eq!(rows[2].subject, "最早的");
     }

@@ -98,7 +98,7 @@ impl RepoView {
                             h_flex().flex_1().child(
                                 Checkbox::new("discard-quiet")
                                     .label(tr("不再询问"))
-                                    .tooltip(tr("以后丢弃时不再确认，可在提示里撤销。在「设置 → Git」中可恢复确认。"))
+                                    .tooltip(tr("可在通知中撤销，在「设置 → Git」中恢复确认。"))
                                     .checked(checked.get())
                                     .on_click(move |on, window, _| {
                                         checked.set(*on);
@@ -212,7 +212,7 @@ impl RepoView {
                     Ok(before) => before,
                     Err(err) => {
                         let text = tf!(
-                            "无法在{label}前保存文件内容，未执行：{err}",
+                            "未执行「{label}」：保存文件内容失败（{err}）",
                             label,
                             err = format!("{err:#}")
                         );
@@ -292,7 +292,7 @@ impl RepoView {
                     (true, _) => tf!("{done}，部分文件有冲突。", done = done.as_str()),
                     (false, 0) => done.clone(),
                     (false, lost) => tf!(
-                        "{done}（其中 {lost} 个是链接或目录，无法撤销）",
+                        "{done}（{lost} 个链接或目录无法撤销）",
                         done = done.as_str(),
                         lost
                     ),
@@ -310,7 +310,7 @@ impl RepoView {
                     let undo = Button::new("undo-discard")
                         .small()
                         .label(tr("撤销"))
-                        .tooltip(tf!("放回{label}前的内容（Ctrl+Z）", label))
+                        .tooltip(tf!("撤销「{label}」（Ctrl+Z）", label))
                         .on_click(move |_, window, cx| {
                             undo_view
                                 .update(cx, |this, cx| this.undo_discard(window, cx))

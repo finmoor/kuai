@@ -649,5 +649,5 @@ pub fn new_task_id(file: &TaskFile) -> String {
 
 /// 「未运行」「运行失败」这些说法在没有连上时用的：主机未连接。
 pub fn offline_text() -> &'static str {
-    tr("主机未连接，显示的是断开前的内容。")
+    tr("主机未连接，显示断开前的内容。")
 }

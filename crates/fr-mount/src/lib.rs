@@ -160,7 +160,7 @@ mod imp {
             }
             // 空的文件夹先删掉（删不掉就是里面有东西）；上一级没有就建出来
             if folder.exists() && std::fs::remove_dir(folder).is_err() {
-                bail!("{}", tf!("文件夹 {path} 已存在且不为空", path = &place));
+                bail!("{}", tf!("文件夹 {path} 不为空", path = &place));
             }
             if let Some(parent) = folder.parent() {
                 std::fs::create_dir_all(parent)
@@ -404,7 +404,7 @@ mod linux {
         let created = match std::fs::read_dir(folder) {
             Ok(mut entries) => {
                 if entries.next().is_some() {
-                    bail!("{}", tf!("文件夹 {path} 已存在且不为空", path = &place));
+                    bail!("{}", tf!("文件夹 {path} 不为空", path = &place));
                 }
                 false
             }

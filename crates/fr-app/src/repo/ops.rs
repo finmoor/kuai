@@ -342,7 +342,7 @@ impl RepoView {
                 // 「Committer identity unknown」，提交那条路径早就会弹框了）
                 Err(text) if identity_missing(&text) => {
                     this.changes.author = Some(None);
-                    let note = tr("操作失败：未设置提交作者。请填写名称和邮箱，保存后重新操作。");
+                    let note = tr("未设置提交作者。请填写名称和邮箱，保存后重试。");
                     this.author_dialog(Some(note), window, cx);
                 }
                 Err(text) => this.failure(&name, text, window, cx),
@@ -418,7 +418,7 @@ impl RepoView {
             return;
         };
         if steps.iter().any(Step::lossy_path) {
-            let text = tr("文件名不是 UTF-8 编码，无法操作，请在终端中处理。");
+            let text = tr("文件名不是 UTF-8 编码，请在终端中处理。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -427,7 +427,7 @@ impl RepoView {
         let writing = match Writing::take(key, label.clone()) {
             Ok(writing) => writing,
             Err(running) => {
-                let text = tf!("此仓库正在另一个页面中执行「{running}」", running);
+                let text = tf!("仓库正在另一页面执行「{running}」", running);
                 window.push_notification(Notification::warning(text), cx);
                 return;
             }
@@ -523,8 +523,7 @@ impl RepoView {
                 };
                 arrival = None;
                 result = if step.net || step.live {
-                    let mut stream =
-                        channel.git_progress_with_input(&repo, step.args, step.stdin);
+                    let mut stream = channel.git_progress_with_input(&repo, step.args, step.stdin);
                     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
                     // 底部的输出显示的：标准错误和标准输出按到达的先后合在一起。提交的钩子 git 都并进
                     // 标准错误，pre-push 的不并，只显示标准错误就看不到它写到标准输出的话
@@ -574,7 +573,8 @@ impl RepoView {
                                 if live {
                                     shown_at = Some(std::time::Instant::now());
                                 }
-                                let text = live.then(|| String::from_utf8_lossy(&said).into_owned());
+                                let text =
+                                    live.then(|| String::from_utf8_lossy(&said).into_owned());
                                 let shown = this.update(cx, |this, cx| {
                                     match net {
                                         true => this.op_progress = Some(line.into()),
@@ -691,7 +691,7 @@ impl RepoView {
                         let paused = paused.as_ref().or(this.rebase.as_ref());
                         let name = super::curate::op_name_of(state, paused);
                         // 怎么接着做，横幅里写着
-                        let title = tf!("{name}尚未完成，已再次暂停", name);
+                        let title = tf!("{name}已再次暂停", name);
                         let note = Notification::warning(title.clone());
                         let note = with_detail(note, &title, &text).id::<StoppedNote>();
                         window.push_notification(note, cx);
@@ -715,13 +715,17 @@ impl RepoView {
                     // 说结果未知，请重新连上以后获取、核对远程分支
                     (_, Err(text)) if push_unknown => {
                         let note = Notification::warning(tr(
-                            "连接中断，提交可能已推送。重新连接后请先获取，核对远程分支。",
+                            "连接中断，提交可能已推送。重连后请先获取并核对远程分支。",
                         ))
                         .title(tr("推送结果未知"))
                         .autohide(false);
                         // 断开前远程说过的话（hook 的输出）在「查看输出」里
-                        let note =
-                            with_detail_and(note, tr("推送结果未知"), &text, this.output_opener(cx));
+                        let note = with_detail_and(
+                            note,
+                            tr("推送结果未知"),
+                            &text,
+                            this.output_opener(cx),
+                        );
                         window.push_notification(note, cx);
                     }
                     // 没出错，变基却还没完：按清单停下了（停下修改、拆分）。不算完成，不调 `on_done`
@@ -740,7 +744,13 @@ impl RepoView {
                         // 多步操作：说清楚前面哪几步已经做完了，免得用户以为什么都没做
                         let result = result.map_err(|text| {
                             if total > 1 && !done.is_empty() {
-                                tf!("前 {done} 步已完成：{join}\n失败的步骤：{failed_step}\n\n{text}", done = done.len(), join = done.join(tr("；")), failed_step, text)
+                                tf!(
+                                    "已完成前 {done} 步：{join}\n失败：{failed_step}\n\n{text}",
+                                    done = done.len(),
+                                    join = done.join(tr("；")),
+                                    failed_step,
+                                    text
+                                )
                             } else {
                                 text
                             }
@@ -751,9 +761,9 @@ impl RepoView {
                 if kept {
                     this.show_changes(cx);
                     let note = Notification::warning(tr(
-                        "改动仍在贮藏「autostash」中，处理完冲突并确认无遗漏后再删除。",
+                        "改动仍在贮藏「autostash」中。请解决冲突并核对改动后再删除。",
                     ))
-                    .title(tr("自动贮藏的改动未能完整恢复"))
+                    .title(tr("自动贮藏未完整恢复"))
                     .autohide(false);
                     window.push_notification(note, cx);
                 }
@@ -907,7 +917,7 @@ impl RepoView {
                 },
             );
         } else {
-            let text = tf!("{branch} 未设置上游，远程也没有同名分支。", branch);
+            let text = tf!("{branch} 未设置上游，远程无同名分支。", branch);
             window.push_notification(Notification::warning(text), cx);
         }
     }
@@ -969,7 +979,7 @@ impl RepoView {
             };
             this.update_in(cx, |this, window, cx| {
                 steps.push(Step::net(pull::fetch_args()));
-                let missing = tr("远程上找不到上游分支（可能已被删除），未合并。");
+                let missing = tr("未找到远程的上游分支，未合并。");
                 let merge = Step::local(pull::finish_args(finish, autostash, missing));
                 steps.push(merge.shown(pull::finish_shown(finish, autostash)));
                 this.run_seq(tr("拉取"), steps, window, cx, |_, _, _, _| {});
@@ -1052,7 +1062,7 @@ impl RepoView {
             let view = cx.entity().downgrade();
             let note = crate::ui::action_note(
                 NotificationType::Warning,
-                tr("此仓库尚无远程。"),
+                tr("未配置远程。"),
                 move |_, _, cx| {
                     let (view, note) = (view.clone(), cx.entity().downgrade());
                     Button::new("no-remote-add")
@@ -1107,14 +1117,14 @@ impl RepoView {
                     true => (
                         tf!("推送新分支 {branch}？", branch = branch.as_str()),
                         tf!(
-                            "{branch} 尚未推送过，将在所选远程上创建同名分支。",
+                            "将在所选远程创建与 {branch} 同名的分支。",
                             branch = branch.as_str()
                         ),
                     ),
                     false => (
                         tf!("推送 {branch} 并设置上游", branch = branch.as_str()),
                         tf!(
-                            "将 {branch} 推送到所选远程的同名分支，并设为它的上游。",
+                            "将 {branch} 推送到所选远程的同名分支，并设为上游。",
                             branch = branch.as_str()
                         ),
                     ),
@@ -1124,7 +1134,7 @@ impl RepoView {
                     description: description.into(),
                     options,
                     selected,
-                    checks: vec![(tr("设为上游（以后直接推送、拉取此分支）"), true)],
+                    checks: vec![(tr("设为上游"), true)],
                     ok: tr("推送"),
                 };
                 this.choose(choose, window, cx, move |this, ix, checks, window, cx| {
@@ -1229,7 +1239,7 @@ impl RepoView {
         let choose = super::dialogs::Choose {
             title: tr("工作区有未提交的改动").into(),
             description: tf!(
-                "{count} 个文件有未提交的改动。执行「{what}」前如何处理？",
+                "执行「{what}」前，如何处理这 {count} 个文件的改动？",
                 count,
                 what
             )
@@ -1237,11 +1247,12 @@ impl RepoView {
             options: vec![
                 (
                     keep.into(),
-                    tr("git 的默认方式：改动与要检出的内容冲突时拒绝执行，不做任何更改。").into(),
+                    tr("改动与检出目标冲突时不执行，原改动保留。").into(),
                 ),
                 (
                     tr("先贮藏，完成后恢复").into(),
-                    tr("先贮藏改动（含未跟踪的文件），完成后自动恢复；恢复时如有冲突，贮藏保留在侧栏中。").into(),
+                    tr("贮藏改动（含未跟踪文件），完成后自动恢复；恢复有冲突时贮藏保留在侧栏中。")
+                        .into(),
                 ),
             ],
             selected: usize::from(self.app.read(cx).settings.stash_before_switch),
@@ -1279,11 +1290,7 @@ impl RepoView {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let marker = format!("kuai-{millis}");
-        let message = tf!(
-            "{label}前自动贮藏的改动（{marker}）",
-            label,
-            marker = &marker
-        );
+        let message = tf!("{label}前自动贮藏（{marker}）", label, marker = &marker);
         let push = fr_core::stash::push_args(Some(&message), true);
         self.run_op_with(label, push, window, cx, move |this, result, window, cx| {
             if let Err(text) = result {
@@ -1365,7 +1372,7 @@ impl RepoView {
                                         label, result, applied, on_success, window, cx,
                                     );
                                     if restored {
-                                        let text = tr("原来暂存的改动已恢复到工作区，未保持暂存。");
+                                        let text = tr("原暂存改动已恢复到工作区，未重新暂存。");
                                         window.push_notification(Notification::warning(text), cx);
                                     }
                                 },
@@ -1395,7 +1402,7 @@ impl RepoView {
                 return;
             }
             this.update_in(cx, |this, window, cx| {
-                let text = tr("改动已恢复，自动贮藏未能删除，可在侧栏中删除。");
+                let text = tr("改动已恢复，自动贮藏删除失败。请在侧栏删除。");
                 window.push_notification(Notification::warning(text), cx);
                 this.refresh(cx);
             })
@@ -1418,9 +1425,9 @@ impl RepoView {
             (Ok(out), Ok(_)) => on_success(self, &out, window, cx),
             (Ok(_), Err(text)) => {
                 self.show_changes(cx);
-                let title = tf!("{label}已完成，但恢复改动时发生冲突", label);
+                let title = tf!("{label}已完成，恢复改动遇到冲突", label);
                 let note = Notification::warning(tr(
-                    "请解决冲突并暂存。自动贮藏仍在侧栏中，确认无遗漏后再删除。",
+                    "请解决冲突并暂存；确认无遗漏后再删除侧栏中的自动贮藏。",
                 ))
                 .title(title.clone())
                 .autohide(false);
@@ -1432,7 +1439,7 @@ impl RepoView {
             }
             (Err(text), Err(pop)) => {
                 let text = tf!(
-                    "{text}\n\n恢复改动也失败，改动仍在侧栏的「贮藏」中：\n{pop}",
+                    "{text}\n\n恢复改动失败，仍保留在侧栏「贮藏」中：\n{pop}",
                     text,
                     pop
                 );
@@ -1473,7 +1480,7 @@ impl RepoView {
                     title: tf!("本地分支 {local} 已存在", local).into(),
                     placeholder: tr("新本地分支名称").into(),
                     value: format!("{local}-{remote_name}"),
-                    hint: tf!("本地分支 {local} {tracking}，而非 {remote}。请输入新名称新建分支，或取消后在侧栏中双击该分支。", local, tracking, remote)
+                    hint: tf!("{local} {tracking}，未跟踪 {remote}。请另填名称，或取消后在侧栏双击该分支。", local, tracking, remote)
                     .into(),
                     ok: tr("新建并切换"),
                     validate: Some(Box::new(|this, answer| {
@@ -1620,14 +1627,14 @@ impl RepoView {
                         name = &name,
                         text = git_said.trim()
                     ),
-                    _ => tr("这条分支有没合并到其他分支的提交。").to_string(),
+                    _ => tr("此分支有未合并到其他分支的提交。").to_string(),
                 };
                 let mut rows = vec![match only.total {
                     0 => Row::new(
                         Tone::Plain,
                         IconName::GitCommitHorizontal,
                         "只在此分支",
-                        tr("没有只在这条分支上的提交，别的分支上都有。"),
+                        tr("无"),
                     ),
                     _ => Row::new(
                         Tone::Warn,
@@ -1642,11 +1649,8 @@ impl RepoView {
                     IconName::Cloud,
                     "远程",
                     match remote_same.is_empty() {
-                        true => tr("远程上没有同名分支。").to_string(),
-                        false => tf!(
-                            "远程上有 {names}，删除本地分支不影响它。",
-                            names = remote_same.join(tr("、"))
-                        ),
+                        true => tr("无同名分支。").to_string(),
+                        false => tf!("{names} · 不受影响", names = remote_same.join(tr("、"))),
                     },
                 ));
                 if let (Some(tip), true) = (&tip, only.total > 0) {
@@ -1655,7 +1659,7 @@ impl RepoView {
                         IconName::ArchiveRestore,
                         "怎么找回",
                         tf!(
-                            "Kuai 会记下它指向 {id}，在侧栏的「找回提交」里可以按原名恢复。",
+                            "可在侧栏「找回提交」中从 {id} 按原名恢复分支。",
                             id = &tip[..tip.len().min(8)]
                         ),
                     ));
@@ -1685,7 +1689,7 @@ impl RepoView {
             return;
         };
         let description = tf!(
-            "恢复贮藏「{message}」（{selector}）并从列表中删除。如需保留，请在侧栏中对其使用「应用」。",
+            "将应用并删除贮藏「{message}」（{selector}）。保留贮藏请用侧栏的「应用」。",
             message = stash.message,
             selector = stash.selector
         );
@@ -1774,7 +1778,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let description = tf!(
-            "{selector}（{message}）将被删除，此操作无法撤销。",
+            "将删除 {selector}（{message}），无法撤销。",
             selector,
             message
         );
@@ -1908,15 +1912,11 @@ pub(crate) fn explain(detail: &str) -> Option<&'static str> {
         "gh006",
         "[remote rejected]",
     ]) {
-        Some(tr(
-            "远程拒绝了这次推送（服务器上的检查未通过，例如受保护的分支）。原因见输出中 remote: 开头的行。",
-        ))
+        Some(tr("远程拒绝推送。请查看输出中以 remote: 开头的行。"))
     } else if has(&["not possible to fast-forward", "can't be fast-forwarded"]) {
-        Some(tr(
-            "双方都有新提交，无法快进，未执行任何操作。请选择其他合并方式。",
-        ))
+        Some(tr("双方都有新提交，无法快进。请选择其他合并方式。"))
     } else if has(&["non-fast-forward", "fetch first", "stale info"]) {
-        Some(tr("推送被拒绝：远程有本地没有的提交。请先拉取。"))
+        Some(tr("推送被拒绝：本地缺少远程提交。请先拉取。"))
     } else if has(&["unable to read askpass response"]) {
         // 要用户名、密码的框没得到回答：用户点了取消，或者在后台、弹不出框。说「认证失败、检查密码」
         // 不对，根本没输
@@ -1942,27 +1942,23 @@ pub(crate) fn explain(detail: &str) -> Option<&'static str> {
         "would be overwritten",
         "please commit your changes or stash them",
     ]) {
-        Some(tr(
-            "本地改动将被覆盖，操作未执行。请先提交或贮藏改动后重试。",
-        ))
+        Some(tr("本地改动将被覆盖，操作未执行。请先提交或贮藏改动。"))
     } else if has(&["index.lock", "another git process"]) {
         Some(tr(
-            "仓库已锁定：其他 git 进程正在使用，或上次操作未正常结束。请稍后重试；如仍锁定，请删除 .git/index.lock。",
+            "仓库已锁定。请稍后重试；若仍锁定，请确认无 git 进程使用此仓库后再删除 .git/index.lock。",
         ))
     } else if has(&["not fully merged"]) {
-        Some(tr("此分支包含尚未合并的提交。"))
+        Some(tr("此分支有未合并的提交。"))
     } else if has(&["no upstream", "has no upstream branch"]) {
-        Some(tr("此分支未设置上游，推送后将自动设置。"))
+        Some(tr("未设置上游，推送后将自动设置。"))
     } else if has(&["unmerged files", "unresolved conflict", "fix conflicts"]) {
-        Some(tr("存在未解决的冲突。请在「本地修改」中解决后重试。"))
+        Some(tr("尚有冲突。请在「本地修改」中解决后重试。"))
     } else if has(&["not concluded your merge", "merge_head exists"]) {
-        Some(tr(
-            "上一次合并尚未提交。请先点击上方的「提交合并」或「中止」。",
-        ))
+        Some(tr("合并尚未提交。请点击上方的「提交合并」或「中止」。"))
     } else if has(&["nothing to commit", "no changes added to commit"]) {
         Some(tr("没有可提交的改动。"))
     } else if has(&["already exists"]) {
-        Some(tr("此名称已被使用。"))
+        Some(tr("名称已占用。"))
     } else if has(&[
         "not a valid",
         "invalid refspec",
@@ -2065,7 +2061,7 @@ fn tail(text: &str, n: usize) -> String {
         return lines.join("\n");
     }
     tf!(
-        "…（已省略前 {n} 行，「复制全部」可获取完整内容）\n{n2}",
+        "…（省略前 {n} 行，请用「复制全部」）\n{n2}",
         n = lines.len() - n,
         n2 = lines[lines.len() - n..].join("\n")
     )
@@ -2387,7 +2383,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let shown = tail(&text, 12);
-        assert!(shown.starts_with("…（已省略前 8 行"));
+        assert!(shown.starts_with("…（省略前 8 行"));
         assert!(shown.ends_with("第 20 行"));
         assert_eq!(tail("一行", 12), "一行");
     }

@@ -825,8 +825,8 @@ impl RepoView {
                             Err(note) => this.clear_compare_diff(Some(note), cx),
                             Ok(files) if files.is_empty() => {
                                 let note = match ws_note {
-                                    Some(_) => tr("忽略空白后，此文件在两端没有差异"),
-                                    None => tr("此文件在两端没有差异"),
+                                    Some(_) => tr("忽略空白后，两端无差异"),
+                                    None => tr("两端无差异"),
                                 };
                                 this.clear_compare_diff(Some(note.into()), cx);
                             }
@@ -939,8 +939,8 @@ impl RepoView {
     /// 填一个哈希或者引用名当一端：先让 git 认一下是不是提交。
     fn ask_compare_rev(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let ask = Ask {
-            title: tr("输入提交的哈希").into(),
-            placeholder: tr("提交的哈希，或分支、标签的名称").into(),
+            title: tr("指定提交").into(),
+            placeholder: tr("提交哈希或分支、标签名称").into(),
             ok: tr("确定"),
             validate: Some(Box::new(|_, answer| {
                 answer
@@ -1130,7 +1130,7 @@ impl RepoView {
                 // 鼠标停上去：领先、落后说的是什么；写的是短的时，先写全的那句
                 let tip = totals.map(|_| {
                     SharedString::from(tf!(
-                        "{other} 相对 {base}：领先、落后的是提交数",
+                        "{other} 相对 {base}：领先／落后提交数",
                         other = self.end_commit_name(other),
                         base = self.end_commit_name(base)
                     ))
@@ -1249,7 +1249,7 @@ impl RepoView {
                     .flex_none()
                     .icon(ui::icon(IconName::X))
                     .label(close)
-                    .tooltip(tr("结束比较，回到所有提交"))
+                    .tooltip(tr("返回「所有提交」"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_compare(cx))),
             )
             .into_any_element()
@@ -1356,8 +1356,8 @@ impl RepoView {
                     + tags.len().saturating_sub(MENU_MAX);
                 let view = view.clone();
                 let label = match hidden {
-                    0 => tr("输入提交的哈希…").to_string(),
-                    n => tf!("输入提交的哈希或名称（另有 {n} 项未列出）…", n),
+                    0 => tr("指定提交…").to_string(),
+                    n => tf!("指定提交（{n} 项未列出）…", n),
                 };
                 menu.separator()
                     .item(PopupMenuItem::new(label).icon(IconName::Search).on_click(
@@ -1500,7 +1500,7 @@ impl RepoView {
         let list: AnyElement = match &self.compare.load {
             Load::Failed(err) => note(err.clone(), danger),
             Load::Loading if self.compare.files.is_empty() => note(tr("正在读取…").into(), muted),
-            _ if both_worktree => note(tr("两端均为本地修改，没有可比较的内容。").into(), muted),
+            _ if both_worktree => note(tr("两端均为本地修改，无法比较。").into(), muted),
             _ if self.compare.files.is_empty() => note(tr("两端没有差异。").into(), muted),
             _ if rows.is_empty() => note(tr("没有匹配的文件").into(), muted),
             _ => {
@@ -2003,7 +2003,7 @@ impl RepoView {
                     .ghost()
                     .icon(ui::icon(IconName::Columns2))
                     .selected(split_wanted)
-                    .tooltip(tr("并排显示：左侧为旧版本，右侧为新版本"))
+                    .tooltip(tr("并排显示：旧版在左，新版在右"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             );
         let note = match (&self.compare.diff_note, item.is_some()) {
@@ -2011,7 +2011,7 @@ impl RepoView {
             (None, false) if matches!(self.compare.load, Load::Ready) => {
                 Some(match self.compare.files.is_empty() {
                     true => SharedString::default(),
-                    false => tr("选择一个文件以查看改动").into(),
+                    false => tr("选择文件以查看改动").into(),
                 })
             }
             (None, false) => Some(SharedString::default()),

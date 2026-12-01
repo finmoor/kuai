@@ -105,9 +105,9 @@ impl SearchBy {
     fn placeholder(self) -> &'static str {
         match self {
             SearchBy::Text => tr("搜索提交…"),
-            SearchBy::Path => tr("输入路径中的文字，按 Enter 搜索"),
-            SearchBy::Content => tr("输入增加或删除的行中的文字，按 Enter 搜索"),
-            SearchBy::Occurrence => tr("输入文字，查找其出现次数有变化的提交，按 Enter 搜索"),
+            SearchBy::Path => tr("路径关键字 · Enter 搜索"),
+            SearchBy::Content => tr("增删行中的文字 · Enter 搜索"),
+            SearchBy::Occurrence => tr("查找文字出现次数的变化 · Enter 搜索"),
         }
     }
 
@@ -353,7 +353,7 @@ impl History {
             preview: None,
             diff: cx.new(|cx| DiffState::new(Vec::new(), cx)),
             diff_text: SharedString::default(),
-            diff_info: tr("选择一个提交以查看改动").into(),
+            diff_info: tr("选择提交以查看改动").into(),
             ws_note: None,
             image: None,
             diff_task: None,
@@ -631,7 +631,7 @@ impl RepoView {
         self.history.diff_task = None;
         self.history.ws_note = None;
         self.history.image = None;
-        self.history.diff_info = tr("选择一个提交以查看改动").into();
+        self.history.diff_info = tr("选择提交以查看改动").into();
         self.history.diff_text = SharedString::default();
         self.history
             .diff
@@ -1042,7 +1042,7 @@ impl RepoView {
                         })
                 };
                 menu.item(toggle(tr("贮藏"), stashes, true)).item(toggle(
-                    tr("只走第一父提交（只看主线）"),
+                    tr("仅沿第一父提交（主线）"),
                     first_parent,
                     false,
                 ))
@@ -1139,7 +1139,7 @@ impl RepoView {
                 menu = menu
                     .item(pick(tr("所有分支").into(), Scope::All, scope == Scope::All))
                     .item(pick(
-                        tr("仅当前分支（及其上游）").into(),
+                        tr("当前分支及其上游").into(),
                         Scope::Current,
                         scope == Scope::Current,
                     ));
@@ -1316,7 +1316,7 @@ impl RepoView {
             .filter(|(found, needle)| *found == find && *needle == typed)
         else {
             // 搜索框里的字还没找过
-            return (!typed.is_empty()).then(|| tr("按 Enter 开始搜索").into());
+            return (!typed.is_empty()).then(|| tr("按 Enter 搜索").into());
         };
         let (count, reading) = match &self.history.load {
             Load::Idle | Load::Loading => (0, true),
@@ -1326,28 +1326,28 @@ impl RepoView {
         };
         let text = match (find, reading || self.history.reloading, count) {
             (_, true, 0) => tr("正在查找…").into(),
-            (_, true, n) => tf!("正在查找，已找到 {n} 个提交…", n),
+            (_, true, n) => tf!("{n} 个提交 · 正在查找…", n),
             (gitlog::Find::Path, false, 0) => {
-                tf!("没有改动过路径中含「{needle}」的文件的提交", needle)
+                tf!("无提交改动路径含「{needle}」的文件", needle)
             }
             (gitlog::Find::Path, false, n) => {
-                tf!("改动过路径中含「{needle}」的文件的提交：{n} 个", needle, n)
+                tf!("路径含「{needle}」的文件改动 · {n} 个提交", needle, n)
             }
             (gitlog::Find::Content, false, 0) => {
-                tf!("没有增删的行中含「{needle}」的提交", needle)
+                tf!("无提交增删含「{needle}」的行", needle)
             }
             (gitlog::Find::Content, false, n) => {
-                tf!("增删的行中含「{needle}」的提交：{n} 个", needle, n)
+                tf!("增删含「{needle}」的行 · {n} 个提交", needle, n)
             }
             // 没找到时提一句另一种找法：只改了同一行别处的提交出现次数不变
             (gitlog::Find::Occurrence, false, 0) => {
                 tf!(
-                    "没有「{needle}」出现次数有变化的提交。只改动所在行其他部分的提交，可改用「改动内容」查找。",
+                    "无提交改变「{needle}」的出现次数。查找所在行的改动，请用「改动内容」。",
                     needle
                 )
             }
             (gitlog::Find::Occurrence, false, n) => {
-                tf!("「{needle}」出现次数有变化的提交：{n} 个", needle, n)
+                tf!("「{needle}」出现次数变化 · {n} 个提交", needle, n)
             }
         };
         Some(text.into())
@@ -1365,8 +1365,8 @@ impl RepoView {
         let words = room >= PENDING_WORDS_FROM;
         let part = |id: &'static str, arrow: &'static str, n: usize, color: Hsla| {
             let (word, tip): (&str, String) = match arrow {
-                "↑" => (tr("待推送"), tf!("{n} 个提交待推送：上游分支还没有", n)),
-                _ => (tr("待拉取"), tf!("{n} 个提交待拉取：当前分支还没有", n)),
+                "↑" => (tr("待推送"), tf!("{n} 个提交待推送", n)),
+                _ => (tr("待拉取"), tf!("{n} 个提交待拉取", n)),
             };
             h_flex()
                 .id(id)
@@ -1553,9 +1553,9 @@ impl RepoView {
             if in_file && let Ok(bytes) = &out {
                 let patch = show::parse(bytes).1;
                 if patch.iter().all(u8::is_ascii_whitespace) {
-                    whole = tr("该文件在此提交中使用其他名称，以下为全部改动 · ");
+                    whole = tr("此提交中文件名称不同，显示全部改动 · ");
                 } else if has_older && is_new_file_patch(patch) {
-                    whole = tr("该文件在此提交中被重命名，以下为全部改动 · ");
+                    whole = tr("文件在此提交中重命名，显示全部改动 · ");
                 }
                 if !whole.is_empty() {
                     let mut args = show::args(&id);
@@ -1764,7 +1764,7 @@ impl RepoView {
             state.set_placeholder(tr("过滤文件…"), window, cx)
         });
         if self.history.selected.is_none() {
-            self.history.diff_info = tr("选择一个提交以查看改动").into();
+            self.history.diff_info = tr("选择提交以查看改动").into();
         }
     }
 
@@ -1881,8 +1881,8 @@ impl RepoView {
                     )
                     .when(marks, |line| {
                         let (arrow, color, tip) = match (unpushed, unpulled) {
-                            (true, _) => ("↑", colors.head, tr("待推送：上游分支还没有这个提交")),
-                            (_, true) => ("↓", colors.muted, tr("待拉取：当前分支还没有这个提交")),
+                            (true, _) => ("↑", colors.head, tr("待推送：上游分支不含此提交")),
+                            (_, true) => ("↓", colors.muted, tr("待拉取：当前分支不含此提交")),
                             _ => ("", colors.muted, ""),
                         };
                         line.child(
@@ -2237,7 +2237,7 @@ impl RepoView {
             ));
         }
         let parents = if d.parents.is_empty() {
-            tr("无（这是第一个提交）").to_string()
+            tr("无").to_string()
         } else {
             d.parents.iter().map(short).collect::<Vec<_>>().join("  ")
         };
@@ -2276,7 +2276,7 @@ impl RepoView {
                                     .child(
                                         Button::new("details-files-all")
                                             .label(tr("全部文件"))
-                                            .tooltip(tr("此提交时仓库里的全部文件：点击查看当时的内容，可另存"))
+                                            .tooltip(tr("查看或另存此提交中的文件"))
                                             .selected(all_files)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.set_all_files(true, cx)
@@ -2359,63 +2359,58 @@ impl RepoView {
         };
         // 状态行上写的，和鼠标停在上面时显示的细节（读取、解析各花了多久）
         let mut status_detail: Option<SharedString> = None;
-        let (status, status_color, list): (SharedString, Hsla, AnyElement) = match &self
-            .history
-            .load
-        {
-            Load::Idle | Load::Loading => (
-                tr("正在读取提交历史…").into(),
-                muted,
-                div().into_any_element(),
-            ),
-            Load::Empty => (tr("暂无提交").into(), muted, div().into_any_element()),
-            Load::Failed(err) => (err.clone(), danger, div().into_any_element()),
-            Load::Ready { data, partial } => {
-                let (build, rows) = self.history.last_rows_build;
-                status_detail = Some(
-                    tf!(
-                        "{stats} · 构建 {rows} 行 {as_micros} µs",
-                        stats = data.stats,
-                        rows,
-                        as_micros = build.as_micros()
-                    )
-                    .into(),
-                );
-                let mut text = if *partial {
-                    tf!(
-                        "已显示前 {n} 个提交，正在加载其余提交…",
-                        n = data.commits.len()
-                    )
-                } else {
-                    tf!("{n} 个提交", n = data.commits.len())
-                };
-                if self.history.reloading && !partial {
-                    text.push_str(tr(" · 正在刷新…"));
-                }
-                if data.graph.max_lanes > graph_paint::MAX_LANES {
-                    text = tf!(
-                        "提交图共 {lanes} 条线，仅绘制前 {max} 条（带 ··· 的行不完整） · {text}",
-                        lanes = data.graph.max_lanes,
-                        max = graph_paint::MAX_LANES,
-                        text = text
-                    );
-                }
-                (
-                    text.into(),
+        let (status, status_color, list): (SharedString, Hsla, AnyElement) =
+            match &self.history.load {
+                Load::Idle | Load::Loading => (
+                    tr("正在读取提交历史…").into(),
                     muted,
-                    uniform_list(
-                        "commits",
-                        data.commits.len(),
-                        cx.processor(move |this, range: Range<usize>, _window, cx| {
-                            this.render_commit_rows(range, colors, cx)
-                        }),
+                    div().into_any_element(),
+                ),
+                Load::Empty => (tr("暂无提交").into(), muted, div().into_any_element()),
+                Load::Failed(err) => (err.clone(), danger, div().into_any_element()),
+                Load::Ready { data, partial } => {
+                    let (build, rows) = self.history.last_rows_build;
+                    status_detail = Some(
+                        tf!(
+                            "{stats} · 构建 {rows} 行 {as_micros} µs",
+                            stats = data.stats,
+                            rows,
+                            as_micros = build.as_micros()
+                        )
+                        .into(),
+                    );
+                    let mut text = if *partial {
+                        tf!("前 {n} 个提交 · 正在加载…", n = data.commits.len())
+                    } else {
+                        tf!("{n} 个提交", n = data.commits.len())
+                    };
+                    if self.history.reloading && !partial {
+                        text.push_str(tr(" · 正在刷新…"));
+                    }
+                    if data.graph.max_lanes > graph_paint::MAX_LANES {
+                        text = tf!(
+                            "提交图显示前 {max}/{lanes} 条线（··· 标记不完整的行） · {text}",
+                            lanes = data.graph.max_lanes,
+                            max = graph_paint::MAX_LANES,
+                            text = text
+                        );
+                    }
+                    (
+                        text.into(),
+                        muted,
+                        uniform_list(
+                            "commits",
+                            data.commits.len(),
+                            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                                this.render_commit_rows(range, colors, cx)
+                            }),
+                        )
+                        .track_scroll(&self.history.scroll)
+                        .size_full()
+                        .into_any_element(),
                     )
-                    .track_scroll(&self.history.scroll)
-                    .size_full()
-                    .into_any_element(),
-                )
-            }
-        };
+                }
+            };
 
         // 还没读完时不能说「没有匹配」：只是还没读到
         let still_reading = matches!(
@@ -2426,7 +2421,7 @@ impl RepoView {
             "".into()
         } else if self.history.matches.is_empty() {
             if still_reading {
-                tr("提交尚未加载完，已加载的提交中没有匹配项").into()
+                tr("仍在加载提交，暂未找到匹配项").into()
             } else {
                 tr("没有匹配的提交").into()
             }
@@ -2436,7 +2431,7 @@ impl RepoView {
                 // 原来的整句（「…个匹配项，按 Enter 跳转到第一个」）窄时被截掉一半：写短句，截掉时
                 // 悬停提示里是整句
                 None => tf!(
-                    "{matches} 个匹配，按 Enter 跳转",
+                    "{matches} 项匹配 · Enter 跳转",
                     matches = self.history.matches.len()
                 )
                 .into(),
@@ -2444,7 +2439,7 @@ impl RepoView {
         };
         let match_tip: SharedString = match (self.history.match_pos, self.history.matches.len()) {
             (None, matches) if matches > 0 => {
-                tf!("{matches} 个匹配项，按 Enter 跳转到第一个", matches).into()
+                tf!("{matches} 项匹配 · Enter 跳至首项", matches).into()
             }
             _ => match_info.clone(),
         };
@@ -2604,7 +2599,7 @@ impl RepoView {
                                 .ghost()
                                 .icon(ui::icon(IconName::FileClock))
                                 .label(tr("文件历史…"))
-                                .tooltip(tr("选择文件以查看其历史或逐行追溯"))
+                                .tooltip(tr("查看文件历史或逐行追溯"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.pick_file(window, cx)),
                                 ),
@@ -2691,7 +2686,6 @@ impl RepoView {
                                 } else {
                                     tr("收起详情")
                                 })
-                                .tooltip(tr("收起或展开提交详情"))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_history_details(cx)),
                                 ),
@@ -2800,9 +2794,7 @@ impl RepoView {
                                                     .ghost()
                                                     .icon(ui::icon(IconName::Columns2))
                                                     .selected(split_wanted)
-                                                    .tooltip(tr(
-                                                        "并排显示：左侧为旧版本，右侧为新版本",
-                                                    ))
+                                                    .tooltip(tr("并排显示：旧版在左，新版在右"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.toggle_split(cx)
                                                     })),
@@ -3132,7 +3124,7 @@ fn build_loaded(
             t1 = (t2 - t1).as_millis()
         ),
         None => tf!(
-            "已显示前 {commits} 个提交（{fetch_time} ms），正在加载其余提交…",
+            "前 {commits} 个提交（{fetch_time} ms） · 正在加载…",
             commits = commits.len(),
             fetch_time = fetch_time.as_millis()
         ),
@@ -3368,15 +3360,12 @@ fn ref_badges(
         .collect();
     if shown < labels.len() {
         // 收起来的那些：鼠标停在「+N」上能看到名字
-        let hidden: SharedString = tf!(
-            "另有：{join}",
-            join = labels[shown..]
-                .iter()
-                .map(|l| l.name.as_str())
-                .collect::<Vec<_>>()
-                .join(tr("、"))
-        )
-        .into();
+        let hidden: SharedString = labels[shown..]
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join(tr("、"))
+            .into();
         badges.push(
             div()
                 .id(("more-refs", row))

@@ -265,7 +265,7 @@ impl RepoView {
                     if remote {
                         tr("上传文件…")
                     } else {
-                        tr("复制文件到此处…")
+                        tr("复制到此处…")
                     },
                     Box::new(move |this, window, cx| this.pick_upload(upload.clone(), window, cx)),
                 ))
@@ -538,7 +538,7 @@ impl RepoView {
         vec![
             rail_button("rail-tree", IconName::FolderTree, false)
                 .tooltip(crate::keymap::with_key(
-                    tr("展开侧栏以查看目录树（Ctrl+Shift+B）"),
+                    tr("展开目录树侧栏（Ctrl+Shift+B）"),
                     "sidebar",
                     cx,
                 ))
@@ -555,7 +555,7 @@ impl RepoView {
                 .tooltip(if remote {
                     tr("上传文件…")
                 } else {
-                    tr("复制文件到此处…")
+                    tr("复制到此处…")
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     let dir = this.target_dir();
@@ -762,9 +762,9 @@ impl RepoView {
                     IconName::FileDiff,
                     tr("改动"),
                     if changed {
-                        tr("在「本地修改」中查看此文件的改动")
+                        tr("在「本地修改」中查看改动")
                     } else {
-                        tr("此文件没有未提交的改动")
+                        tr("无未提交的改动")
                     },
                     false,
                     changed,
@@ -801,7 +801,7 @@ impl RepoView {
                     "file-terminal",
                     IconName::SquareTerminal,
                     tr("终端"),
-                    tr("在此文件所在目录新建终端"),
+                    tr("在文件所在目录新建终端"),
                     false,
                     true,
                     0,
@@ -823,7 +823,7 @@ impl RepoView {
                         "file-browser",
                         IconName::Globe,
                         tr("浏览器"),
-                        tr("在浏览器中打开（同目录的样式、脚本、图片都能加载）"),
+                        tr("在浏览器中打开"),
                         false,
                         true,
                         0,
@@ -905,7 +905,7 @@ impl RepoView {
                 let server = server.clone();
                 let mut menu = menu
                     .item(item(
-                        tr("逐行追溯（blame）"),
+                        tr("逐行追溯"),
                         Box::new(move |this, window, cx| {
                             this.show_page(Page::Git, window, cx);
                             this.show_blame(blame.clone(), cx);
@@ -1011,7 +1011,7 @@ impl RepoView {
                 true => format!(
                     "{}\n{}",
                     tab.path,
-                    tr("预览：单击其他文件时此标签页将被替换。双击标签或修改文件即可保留。")
+                    tr("预览：单击其他文件将替换此标签页。双击标签或编辑文件可保留。")
                 )
                 .into(),
                 false => tab.path.clone().into(),
@@ -1133,15 +1133,15 @@ impl RepoView {
         };
         if doc.is_some_and(|doc| doc.conflict) {
             let text = match tab.deleted {
-                true => tr("此文件已在磁盘上被删除，但有未保存的修改。"),
-                false => tr("此文件已在磁盘上被其他程序修改，与未保存的修改冲突。"),
+                true => tr("磁盘文件已删除，仍有未保存的修改。"),
+                false => tr("其他程序已修改磁盘文件，与未保存的修改冲突。"),
             };
             return Some(
                 bar(warning, IconName::TriangleAlert, text.into())
                     .child(
                         Button::new("conflict-reload")
                             .small()
-                            .label(tr("使用磁盘上的版本"))
+                            .label(tr("使用磁盘版本"))
                             .disabled(tab.deleted)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.reload_file(id, window, cx)
@@ -1151,7 +1151,7 @@ impl RepoView {
                         Button::new("conflict-keep")
                             .small()
                             .label(tr("保留我的修改"))
-                            .tooltip(tr("关闭此提示；保存时将覆盖磁盘上的文件"))
+                            .tooltip(tr("保存时将覆盖磁盘文件"))
                             .on_click(cx.listener(move |this, _, _, cx| this.keep_mine(id, cx))),
                     )
                     .child(
@@ -1168,8 +1168,8 @@ impl RepoView {
         }
         if tab.deleted {
             let text = match doc.is_some() {
-                true => tr("此文件已在磁盘上被删除。保存将重新创建它。"),
-                false => tr("此文件已在磁盘上被删除。"),
+                true => tr("磁盘文件已删除，保存时将重新创建。"),
+                false => tr("磁盘文件已删除。"),
             };
             return Some(
                 bar(warning, IconName::TriangleAlert, text.into())
@@ -1249,25 +1249,19 @@ impl RepoView {
         let id = tab.id;
         let remote = self.entry.server.is_some();
         let path = tab.path.clone();
-        let (kind, why): (SharedString, SharedString) = match doc.reason {
-            Opaque::Kind(kind) => (
-                kind.into(),
-                tr("Kuai 不显示此类文件，可用默认程序打开。").into(),
-            ),
-            Opaque::Binary => (
-                tr("二进制文件").into(),
-                tr("此文件的内容不是文本，无法在编辑器中显示。").into(),
-            ),
+        // 类型和「二进制文件」不另外解释（下面就是「用默认程序打开」）；大文件写上限
+        let (kind, why): (SharedString, Option<String>) = match doc.reason {
+            Opaque::Kind(kind) => (kind.into(), None),
+            Opaque::Binary => (tr("二进制文件").into(), None),
             Opaque::Large => (
                 tr("大文件").into(),
-                tf!(
-                    "超过 {limit} 的文件不在编辑器中打开。",
+                Some(tf!(
+                    "编辑器文件大小上限：{limit}。",
                     limit = human_size(match super::files::classify(&tab.path) {
                         super::files::Class::Image(_) => super::files::IMAGE_LIMIT,
                         _ => super::files::TEXT_LIMIT,
                     })
-                )
-                .into(),
+                )),
             ),
         };
         let busy = doc.busy.clone();
@@ -1371,7 +1365,7 @@ impl RepoView {
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()
-                            .child(tr("本机副本已修改，远程主机上的文件尚未更新。")),
+                            .child(tr("本机副本已修改，尚未上传至远程主机。")),
                     )
                     .child(
                         Button::new("opaque-upload-back")
@@ -1444,15 +1438,23 @@ impl RepoView {
                                     ),
                             ),
                     )
-                    .child(div().text_xs().text_color(muted).whitespace_normal().child(
+                    .children(
                         match remote {
-                            true => SharedString::from(format!(
-                                "{why}{}",
-                                tr("远程主机上的文件将先下载到本机的临时目录。")
+                            true => Some(format!(
+                                "{}{}",
+                                why.unwrap_or_default(),
+                                tr("打开时将下载到本机临时目录。")
                             )),
                             false => why,
-                        },
-                    ))
+                        }
+                        .map(|note| {
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .whitespace_normal()
+                                .child(note)
+                        }),
+                    )
                     .children(upload_back)
                     .children(progress)
                     .child(actions)
@@ -1540,9 +1542,9 @@ impl RepoView {
                     .text_color(muted)
                     .whitespace_normal()
                     .child(if remote {
-                        tr("单击预览，双击保持打开。将本机文件拖到目录树上即可上传。")
+                        tr("单击预览，双击保持打开。拖入目录树可上传本机文件。")
                     } else {
-                        tr("单击预览，双击保持打开。将文件拖到目录树上即可复制。")
+                        tr("单击预览，双击保持打开。拖入目录树可复制文件。")
                     }),
             )
             .child(
@@ -1684,7 +1686,7 @@ impl RepoView {
                 link("file-map")
                     .child(drive())
                     .child(tr("映射到本机…"))
-                    .tooltip(|window, cx| ui::tip(tr("映射后可用本机程序直接打开"), window, cx))
+                    .tooltip(|window, cx| ui::tip(tr("映射后可用本机程序打开"), window, cx))
                     .on_click(move |_, window, cx| {
                         crate::mapping::map_dialog(
                             app.clone(),
@@ -1704,7 +1706,7 @@ impl RepoView {
                 let wrap = doc.wrap;
                 bar = bar
                     .child(cell(tf!(
-                        "第 {line} 行，第 {column} 列",
+                        "行 {line}，列 {column}",
                         line = position.line + 1,
                         column = position.character + 1
                     )))

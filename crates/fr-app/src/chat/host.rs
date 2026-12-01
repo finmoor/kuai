@@ -124,16 +124,12 @@ pub fn toggle(
             "chat-toggle-terminal",
             IconName::SquareTerminal,
             tr("终端"),
-            None,
         ),
         (
             true,
             "chat-toggle-chat",
             IconName::MessageSquare,
-            tr("对话"),
-            Some(tr(
-                "试验功能：以对话形式查看 Claude Code，内容取自其会话记录",
-            )),
+            tr("对话（试验功能）"),
         ),
     ];
     h_flex()
@@ -142,7 +138,7 @@ pub fn toggle(
         .gap(px(2.))
         .rounded(px(7.))
         .bg(track)
-        .children(items.into_iter().map(|(this, element, icon, label, more)| {
+        .children(items.into_iter().map(|(this, element, icon, label)| {
             let picked = this == chat;
             let pick = pick.clone();
             h_flex()
@@ -157,10 +153,7 @@ pub fn toggle(
                     el.cursor_pointer().hover(|s| s.text_color(fg))
                 })
                 .child(ui::icon(icon))
-                .tooltip(move |window, cx| match more {
-                    Some(more) => ui::two_line_tip(label.into(), more.into(), window, cx),
-                    None => ui::tip(label, window, cx),
-                })
+                .tooltip(move |window, cx| ui::tip(label, window, cx))
                 .on_click(move |_, window, cx| {
                     if !picked {
                         pick(this, window, cx);

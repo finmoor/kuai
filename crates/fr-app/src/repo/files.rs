@@ -93,7 +93,7 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Decoded> {
             };
             let (text, _) = decoder.decode_without_bom_handling(body);
             // 编码库写不出 UTF-16
-            readonly = Some(tr("UTF-16 编码的文件只能查看。"));
+            readonly = Some(tr("UTF-16 文件只读。"));
             (text.into_owned(), encoding)
         }
         _ => {
@@ -107,7 +107,7 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Decoded> {
                     // 解出来再编回去和原来一样才让改：不然没动过的地方也会被写坏
                     let (back, _, lossy) = encoding_rs::GB18030.encode(&text);
                     if bad || lossy || back.as_ref() != body {
-                        readonly = Some(tr("无法识别此文件的编码，只能查看。"));
+                        readonly = Some(tr("无法识别文件编码，文件只读。"));
                     }
                     (text.into_owned(), Encoding::Gb18030)
                 }
@@ -1702,7 +1702,7 @@ impl RepoView {
         let name = tab.name().to_string();
         self.confirm(
             tf!("放弃对 {name} 的修改？", name),
-            tr("此文件有未保存的修改，关闭后将丢失。"),
+            tr("关闭将丢失未保存的修改。"),
             tr("放弃修改"),
             window,
             cx,

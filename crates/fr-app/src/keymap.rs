@@ -67,7 +67,7 @@ impl Group {
     /// 写在组标题后面的一句（没有是 None）
     pub fn lead(self) -> Option<&'static str> {
         match self {
-            Group::NewTerminal => Some(tr("在当前仓库新建终端并运行对应程序")),
+            Group::NewTerminal => Some(tr("在当前仓库中运行对应程序")),
             Group::Terminal => Some(tr("由终端处理，不可修改")),
             _ => None,
         }
@@ -151,35 +151,35 @@ fn rows() -> Vec<Row> {
         // （往回、往后一个词），输入框那边见 main.rs
         ("back", Window, tr_key("后退"), "", &["alt-left"], Pass, Some(|| Box::new(crate::GoBack))),
         ("forward", Window, tr_key("前进"), "", &["alt-right"], Pass, Some(|| Box::new(crate::GoForward))),
-        ("refresh", Window, tr_key("刷新"), tr_key("刷新当前仓库的状态和提交历史"), &["f5"], Pass, Some(|| Box::new(crate::Refresh))),
-        ("page.changes", Page, tr_key("本地修改"), tr_key("切换到 Git 页的本地修改"), &["ctrl-1"], Keep, Some(|| Box::new(crate::ShowChanges))),
-        ("page.history", Page, tr_key("所有提交"), tr_key("切换到 Git 页的所有提交"), &["ctrl-2"], Keep, Some(|| Box::new(crate::ShowHistory))),
+        ("refresh", Window, tr_key("刷新"), tr_key("刷新仓库状态和提交历史"), &["f5"], Pass, Some(|| Box::new(crate::Refresh))),
+        ("page.changes", Page, tr_key("本地修改"), tr_key("Git 页"), &["ctrl-1"], Keep, Some(|| Box::new(crate::ShowChanges))),
+        ("page.history", Page, tr_key("所有提交"), tr_key("Git 页"), &["ctrl-2"], Keep, Some(|| Box::new(crate::ShowHistory))),
         ("page.head", Page, tr_key("回到 HEAD"), "", &["ctrl-0"], Keep, Some(|| Box::new(crate::GoToHead))),
         // 和 VS Code 的资源管理器一样
         ("page.files", Page, tr_key("文件页"), "", &["ctrl-shift-e"], Keep, Some(|| Box::new(crate::ShowFiles))),
         ("page.terminal", Page, tr_key("终端页"), tr_key("在终端页和之前的页面之间切换"), &["ctrl-`"], Keep, Some(|| Box::new(crate::OpenTerminal))),
         // 终端里的程序分不出 Ctrl+Shift+A 和 Ctrl+A，留给 Kuai；Ctrl+Shift+N 同理
         ("page.hub", Page, tr_key("会话页"), "", &["ctrl-shift-a"], Keep, Some(|| Box::new(crate::ShowTerminals))),
-        ("new.default", NewTerminal, tr_key("新建终端"), tr_key("运行设为默认的预设"), &["ctrl-shift-`"], Keep, Some(|| Box::new(crate::NewTerminal))),
+        ("new.default", NewTerminal, tr_key("新建终端"), tr_key("运行默认预设"), &["ctrl-shift-`"], Keep, Some(|| Box::new(crate::NewTerminal))),
         ("new.pick", NewTerminal, tr_key("选择仓库新建终端"), tr_key("在会话页中打开"), &["ctrl-shift-n"], Keep, Some(|| Box::new(crate::PickNewTerminal))),
         ("hub.prev", Hub, tr_key("上一个终端"), tr_key("焦点在终端中时也可用"), &["ctrl-shift-up"], Fixed, None),
         ("hub.next", Hub, tr_key("下一个终端"), tr_key("焦点在终端中时也可用"), &["ctrl-shift-down"], Fixed, None),
         // 会话页、仓库终端页：F6 是 Windows 上在窗格之间切换的通行键；Esc 留给
         // Claude Code 这些程序。这几个动作只有会话页、仓库终端页接，别处按了照常交给原来的处理
-        ("hub.focus", Hub, tr_key("在侧栏和终端之间切换"), tr_key("会话页、仓库终端页；焦点在终端中时也可用"), &["f6"], Keep, Some(|| Box::new(crate::FocusSwitch))),
+        ("hub.focus", Hub, tr_key("切换侧栏与终端焦点"), tr_key("会话页、仓库终端页"), &["f6"], Keep, Some(|| Box::new(crate::FocusSwitch))),
         ("hub.focus_back", Hub, tr_key("反向切换焦点"), tr_key("焦点在终端中时也可用"), &["shift-f6"], Keep, Some(|| Box::new(crate::FocusSwitchBack))),
         ("hub.input", Hub, tr_key("进入输入"), tr_key("焦点在会话页侧栏中时"), &["enter"], Fixed, None),
         ("hub.open_repo", Hub, tr_key("打开所在仓库"), tr_key("焦点在会话页侧栏中时"), &["ctrl-enter"], Pass, Some(|| Box::new(crate::OpenTerminalRepo))),
-        ("hub.rename", Hub, tr_key("重命名终端"), tr_key("焦点在侧栏中时；终端中的 F2 交给程序"), &["f2"], Pass, Some(|| Box::new(crate::RenameTerminal))),
-        ("hub.cell", Hub, tr_key("并排查看时换格子"), tr_key("焦点在终端中时也可用"), &["ctrl-alt-left", "ctrl-alt-right"], Fixed, None),
+        ("hub.rename", Hub, tr_key("重命名终端"), tr_key("焦点在侧栏中时"), &["f2"], Pass, Some(|| Box::new(crate::RenameTerminal))),
+        ("hub.cell", Hub, tr_key("并排查看时切换窗格"), tr_key("焦点在终端中时也可用"), &["ctrl-alt-left", "ctrl-alt-right"], Fixed, None),
         ("git.commit", Git, tr_key("提交"), tr_key("焦点在提交说明、文件列表或改动中时"), &["ctrl-enter"], Fixed, None),
         // 工具栏上的几个操作，默认的键和 Fork 一样。焦点在终端里时交给程序（它们收到的是 Ctrl+F、
         // Ctrl+L 这些）：联网、改仓库的操作不该在终端里打字时被误触
-        ("git.fetch", Git, tr_key("获取"), tr_key("从远程下载新的提交和分支，不改动当前分支"), &["ctrl-shift-f"], Pass, Some(|| Box::new(crate::Fetch))),
-        ("git.pull", Git, tr_key("拉取"), tr_key("获取远程的新提交，并合并到当前分支"), &["ctrl-shift-l"], Pass, Some(|| Box::new(crate::Pull))),
+        ("git.fetch", Git, tr_key("获取"), tr_key("下载远程提交和分支，不改动当前分支"), &["ctrl-shift-f"], Pass, Some(|| Box::new(crate::Fetch))),
+        ("git.pull", Git, tr_key("拉取"), tr_key("将远程提交合并到当前分支"), &["ctrl-shift-l"], Pass, Some(|| Box::new(crate::Pull))),
         ("git.push", Git, tr_key("推送"), tr_key("将当前分支的新提交上传到远程"), &["ctrl-shift-p"], Pass, Some(|| Box::new(crate::Push))),
         ("git.stash", Git, tr_key("贮藏"), tr_key("将未提交的改动暂时收起"), &["ctrl-shift-s"], Pass, Some(|| Box::new(crate::StashChanges))),
-        ("git.pop", Git, tr_key("弹出贮藏"), tr_key("恢复最近一次贮藏的改动，并删除该贮藏"), &[], Pass, Some(|| Box::new(crate::PopStash))),
+        ("git.pop", Git, tr_key("弹出贮藏"), tr_key("恢复并删除最近一次贮藏"), &[], Pass, Some(|| Box::new(crate::PopStash))),
         ("git.branch", Git, tr_key("新建分支"), "", &[], Pass, Some(|| Box::new(crate::NewBranch))),
         ("git.find", Git, tr_key("查找"), tr_key("Git 页中搜索提交，文件页中查找打开的文件"), &["ctrl-f"], Pass, Some(|| Box::new(crate::FindCommit))),
         ("file.save", File, tr_key("保存文件"), "", &["ctrl-s"], Pass, Some(|| Box::new(crate::SaveFile))),
@@ -187,7 +187,7 @@ fn rows() -> Vec<Row> {
         ("file.preview", File, tr_key("切换 Markdown 预览"), "", &["ctrl-shift-v"], Pass, Some(|| Box::new(crate::TogglePreview))),
         ("term.interrupt", Terminal, tr_key("中断"), tr_key("选中文字时为复制"), &["ctrl-c"], Fixed, None),
         ("term.copy", Terminal, tr_key("复制"), "", &["ctrl-shift-c"], Fixed, None),
-        ("term.paste", Terminal, tr_key("粘贴"), tr_key("剪贴板中为图片或文件时粘贴其路径"), &["ctrl-v", "shift-insert"], Fixed, None),
+        ("term.paste", Terminal, tr_key("粘贴"), tr_key("粘贴剪贴板中图片或文件的路径"), &["ctrl-v", "shift-insert"], Fixed, None),
         ("term.scroll", Terminal, tr_key("向上、向下翻页"), "", &["shift-pageup", "shift-pagedown"], Fixed, None),
     ]
 }
@@ -214,7 +214,7 @@ pub fn entries(cx: &App) -> Vec<Entry> {
                 id: "new.shell".to_string(),
                 group: Group::NewTerminal,
                 name: tr("终端").into(),
-                desc: tr("只开 shell").into(),
+                desc: tr("仅 shell").into(),
                 defaults: Vec::new(),
                 scope: InTerminal::Keep,
                 preset: Some(String::new()),
@@ -807,7 +807,7 @@ pub fn terminal_use(keys: &str) -> Option<&'static str> {
     }
     Some(match key.as_str() {
         "a" => tr("移到行首"),
-        "b" => tr("后退一个字符，也是 tmux 的前缀键"),
+        "b" => tr("后退一个字符 · tmux 前缀键"),
         "c" => tr("中断"),
         "d" => tr("退出"),
         "e" => tr("移到行尾"),
@@ -825,7 +825,7 @@ pub fn terminal_use(keys: &str) -> Option<&'static str> {
         "t" => tr("交换字符"),
         "u" => tr("删除到行首"),
         "w" => tr("删除一个词"),
-        "x" => tr("Emacs 的前缀键、nano 的退出键"),
+        "x" => tr("Emacs 前缀键 · nano 退出键"),
         "y" => tr("粘贴删除的内容"),
         "z" => tr("挂起"),
         "\\" => tr("强制退出程序"),

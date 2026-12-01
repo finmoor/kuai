@@ -1573,21 +1573,21 @@ impl LoadIssue {
     pub fn text(&self) -> String {
         match self {
             LoadIssue::Unreadable { path, err } => tf!(
-                "无法读取设置文件 {path}（{err}），现在用的是默认设置。这次运行中的改动不会保存，以免覆盖原文件。",
+                "无法读取设置文件 {path}（{err}）。本次使用默认设置，改动不保存。",
                 path = path.display(),
                 err
             ),
             LoadIssue::Partial { items, backup } => tf!(
-                "设置文件中有几项无法读取（{items}），已改用默认值，其余设置照常读取。原文件另存为 {backup}。",
+                "无法读取的设置项已使用默认值：{items}。原文件另存为 {backup}。",
                 items = items.join(", "),
                 backup = backup.display()
             ),
             LoadIssue::Broken { backup } => tf!(
-                "设置文件无法读取，现在用的是默认设置。原文件另存为 {backup}。",
+                "无法读取设置文件，已使用默认设置。原文件另存为 {backup}。",
                 backup = backup.display()
             ),
             LoadIssue::Kept { path, err } => tf!(
-                "设置文件 {path} 无法读取，也无法另存备份（{err}），现在用的是默认设置。这次运行中的改动不会保存，以免覆盖原文件。",
+                "无法读取或备份设置文件 {path}（{err}）。本次使用默认设置，改动不保存。",
                 path = path.display(),
                 err
             ),
@@ -1640,7 +1640,7 @@ pub fn load() -> (Settings, Option<LoadIssue>) {
         Err(err) => return unreadable(err.to_string()),
     };
     let Ok(text) = String::from_utf8(bytes) else {
-        return unreadable(tr("不是 UTF-8 编码的文本").to_string());
+        return unreadable(tr("非 UTF-8 文本").to_string());
     };
     let err = match parse(&text) {
         Ok(settings) => return (settings, None),
@@ -1737,13 +1737,10 @@ fn parse_lenient(text: &str) -> Option<(Settings, Vec<String>)> {
 /// 返回出错。
 pub fn save(settings: &Settings) -> Result<()> {
     if READ_ONLY.load(Ordering::Relaxed) {
-        anyhow::bail!(tr("设置文件读取失败，这次运行中的改动不会保存。"));
+        anyhow::bail!(tr("设置文件读取失败，本次改动不保存。"));
     }
     if let Some(err) = UNLOCKED.get() {
-        anyhow::bail!(tf!(
-            "无法锁定设置文件（{err}），这次运行中的改动不会保存。",
-            err
-        ));
+        anyhow::bail!(tf!("无法锁定设置文件（{err}），本次改动不保存。", err));
     }
     let path = file();
     if let Some(dir) = path.parent() {

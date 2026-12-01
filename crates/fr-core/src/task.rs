@@ -78,7 +78,7 @@ pub fn model_problem(model: &str) -> Option<&'static str> {
         .trim()
         .chars()
         .any(|c| c.is_whitespace() || UNQUOTABLE.contains(&c))
-        .then(|| crate::i18n::tr("模型名不能含空格或引号等符号，请填写程序使用的名称或别名。"))
+        .then(|| crate::i18n::tr("请填写模型名称或别名，不含空格、引号等字符。"))
 }
 
 /// 拼进命令的一个参数：只有字母、数字和 `-_./:@+=#` 的原样，别的加双引号，双引号在 bash、zsh、

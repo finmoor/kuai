@@ -226,10 +226,7 @@ fn tell_settings_problems(
         window.push_notification(Notification::error(issue.text()).autohide(false), cx);
     }
     if let Some(err) = unlocked {
-        let text = fr_core::tf!(
-            "无法锁定设置文件（{err}），本次运行中的设置改动不会保存。",
-            err
-        );
+        let text = fr_core::tf!("设置文件锁定失败：{err}。本次设置改动不会保存。", err);
         window.push_notification(Notification::error(text).autohide(false), cx);
     }
     let mut failures = app_state::save_failures();
