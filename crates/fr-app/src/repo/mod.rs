@@ -1643,20 +1643,30 @@ pub(crate) fn tool_button(
         .disabled(!enabled)
 }
 
-/// 点开是菜单的工具栏按钮：图标旁边多一个小 ⌄。点得了时不加悬停提示（提示也出现在按钮下面，会把弹出
-/// 的菜单第一项盖住）；点不了时用 `why_not` 说为什么。
-pub(crate) fn tool_menu_button(
+/// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
+/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`ui::two_line_tip`]：
+/// 菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
+pub(crate) fn more_tools(
     id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    why_not: Option<&'static str>,
-    cx: &App,
-) -> Button {
-    let button = tool_button_with(id, icon, label, false, 0, true, cx);
-    match why_not {
-        Some(why) => button.tooltip(why).disabled(true),
-        None => button,
-    }
+    tip: &'static str,
+    menu: impl Fn(
+        gpui_kit::component::menu::PopupMenu,
+        &mut Window,
+        &mut Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu
+    + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("{id}-tip")))
+        .flex_none()
+        .tooltip(move |window, cx| ui::two_line_tip(tr("更多").into(), tip.into(), window, cx))
+        .child(
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(ui::icon(IconName::Ellipsis))
+                .dropdown_menu_with_anchor(Anchor::TopRight, menu),
+        )
 }
 
 thread_local! {

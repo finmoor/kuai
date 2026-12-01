@@ -570,6 +570,10 @@ pub struct TermHub {
     /// 固定的终端，按固定的先后
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_terms: Vec<TermSlot>,
+    /// 拖动排过的没固定的终端：同一个仓库的按这里的先后排，没排过的（新开的）跟在后面、按编号排。
+    /// 各个仓库的混在一起记，只看同一个仓库的前后；终端结束了就去掉
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<TermSlot>,
     /// 固定的仓库，按固定的先后
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_repos: Vec<RepoEntry>,
@@ -590,6 +594,7 @@ pub struct TermHub {
 impl TermHub {
     fn is_empty(&self) -> bool {
         self.pinned_terms.is_empty()
+            && self.order.is_empty()
             && self.pinned_repos.is_empty()
             && self.collapsed.is_empty()
             && self.collapsed_repos.is_empty()
@@ -2441,6 +2446,14 @@ mod tests {
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(
             super::parse(&text).unwrap().term_hub.pinned_terms,
+            vec![slot.clone()]
+        );
+        // 只拖动排过顺序也要存下来
+        let mut settings = Settings::default();
+        settings.term_hub.order.push(slot.clone());
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            super::parse(&text).unwrap().term_hub.order,
             vec![slot.clone()]
         );
         // 只收起了一个仓库也要存下来

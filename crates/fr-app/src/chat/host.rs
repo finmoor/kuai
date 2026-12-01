@@ -72,18 +72,18 @@ impl ChatSlot {
         self.view == terminal.entity_id()
     }
 
-    /// 给 `terminal`（kuaid 里的编号 `term`，经 `conn`）建对话视图。`focus` 时光标进它的输入框；
-    /// 点了里面的「切换到终端」时调 `show_terminal`。
+    /// 给终端 `id` 的画面 `terminal`（经 `conn`）建对话视图。`focus` 时光标进它的输入框；点了里面的
+    /// 「切换到终端」时调 `show_terminal`。
     pub fn new<V: 'static>(
         terminal: &Entity<TerminalView>,
         conn: Arc<Connection>,
-        term: &str,
+        id: &TermId,
         focus: bool,
         window: &mut Window,
         cx: &mut Context<V>,
         show_terminal: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> ChatSlot {
-        let chat = cx.new(|cx| ChatView::new(terminal.clone(), conn, term, window, cx));
+        let chat = cx.new(|cx| ChatView::new(terminal.clone(), conn, id, window, cx));
         let events = cx.subscribe_in(
             &chat,
             window,
@@ -103,6 +103,8 @@ impl ChatSlot {
 }
 
 /// 标签栏右侧的「终端 / 对话」：`chat` 是现在看着对话；点了另一边调 `pick`（参数是要不要看对话）。
+/// 只有图标，名字写在悬停提示里：原来带字，和并排、发送文件、重启几个按钮一起占掉了标签栏一大截
+/// （`docs/design/session-tabs/`，方案 B）。
 pub fn toggle(
     chat: bool,
     cx: &App,
@@ -122,12 +124,16 @@ pub fn toggle(
             "chat-toggle-terminal",
             IconName::SquareTerminal,
             tr("终端"),
+            None,
         ),
         (
             true,
             "chat-toggle-chat",
             IconName::MessageSquare,
             tr("对话"),
+            Some(tr(
+                "试验功能：以对话形式查看 Claude Code，内容取自其会话记录",
+            )),
         ),
     ];
     h_flex()
@@ -136,31 +142,24 @@ pub fn toggle(
         .gap(px(2.))
         .rounded(px(7.))
         .bg(track)
-        .children(items.into_iter().map(|(this, element, icon, label)| {
+        .children(items.into_iter().map(|(this, element, icon, label, more)| {
             let picked = this == chat;
             let pick = pick.clone();
             h_flex()
                 .id(element)
                 .h(px(22.))
-                .px(px(8.))
-                .gap(px(5.))
+                .w(px(28.))
+                .justify_center()
                 .rounded(px(5.))
-                .text_size(px(12.))
                 .text_color(if picked { fg } else { muted })
                 .when(picked, |el| el.bg(on_bg).when(!dark, |el| el.shadow_xs()))
                 .when(!picked, |el| {
                     el.cursor_pointer().hover(|s| s.text_color(fg))
                 })
                 .child(ui::icon(icon))
-                .child(label)
-                .when(this, |el| {
-                    el.tooltip(|window, cx| {
-                        ui::tip(
-                            tr("试验功能：以对话形式查看 Claude Code，内容取自其会话记录"),
-                            window,
-                            cx,
-                        )
-                    })
+                .tooltip(move |window, cx| match more {
+                    Some(more) => ui::two_line_tip(label.into(), more.into(), window, cx),
+                    None => ui::tip(label, window, cx),
                 })
                 .on_click(move |_, window, cx| {
                     if !picked {

@@ -7,8 +7,14 @@
 //! 工作区和仓库都可以收起（收着时写里面有几个终端停下了、在跑、空着）。终端的图标看里面跑的程序、
 //! 颜色看状态。侧栏的设计见 `docs/design/terminal-sidebar/`（方向 C，2026-11-20）。
 //! 右边顶上是选中的仓库的终端，排成标签，下面是选中那个的画面。新建、
-//! 重启、结束都在这一页：行尾的按钮、标签栏上的 +、标签上的 ×、工具栏的「重启」、右键菜单。里面还在
-//! 输出的终端，结束、重启前先问一句。
+//! 重启、结束都在这一页：行尾的按钮、标签栏上的 +、标签上的 ×、工具栏「⋯」里的「重启」、右键菜单。
+//! 里面还在输出的终端，结束、重启前先问一句。
+//!
+//! 标签栏（`docs/design/session-tabs/`，方案 B）：放不下时先把宽的压窄（最窄 [`tab_fit::TERM_MIN`]），
+//! 还放不下的收进「⌄ N」，点开列出这个仓库的全部终端；正在看的总露在外面。右边只留「终端 / 对话」、
+//! 「⋯」（并排查看、发送文件、重启、打开工作区）和「打开仓库」。标签、侧栏里终端的那一行都能拖着
+//! 排顺序（[`DragTerm`]）：拖过固定的分隔线、拖进「已固定」就是固定 / 取消固定；没固定的终端排出来的
+//! 先后记在本机（`TermHub::order`），标签栏和侧栏是同一个顺序。
 //!
 //! 固定（只记在这台电脑上）：
 //!
@@ -29,7 +35,8 @@
 //! 焦点（`docs/design/sessions-status/` 第 7 节）：打开这一页、点侧栏里的终端、点标签、
 //! 新开一个终端时进到终端里，之后的键都归里面的程序，只留 F6（Shift+F6）回到侧栏、Ctrl+Shift+↑、↓
 //! 沿着侧栏换终端。侧栏上 ↑↓ 选一行，Enter、→ 进到终端里输入，Ctrl+Enter 打开它的仓库（显示 Git 页），
-//! F2 改名，空格勾上并排查看。输入时画面顶上一条主色细线，工具栏写「输入中」。
+//! F2 改名，空格勾上并排查看。输入时画面顶上一条主色细线，侧栏底下的按键提示写「F6 回到侧栏」
+//! （原来工具栏上还有一句「点击画面或按 F6 输入」，占标签栏的地方，去掉了）。
 //!
 //! 状态（运行中、静默、待查看、空闲、已退出、状态未知）见 [`TermBoard`]；主机断开时它的终端留在侧栏里
 //! 灰掉，分节头写「未连接」带「重新连接」。终端可以改名（右键「重命名…」、双击名字、F2），同一个仓库
@@ -66,8 +73,8 @@ use crate::app_state::AppState;
 use crate::chat::ChatSlot;
 use crate::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
 use crate::presets;
-use crate::repo::{tool_button, tool_menu_button};
 use crate::settings::{RepoEntry, TermSlot};
+use crate::tab_fit::{self, Segment};
 use crate::term_board::{
     GroupKey, Program, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
     state_words,
@@ -89,6 +96,16 @@ const GROUP_HEAD: f32 = 28.;
 const GROUP_GAP: f32 = 8.;
 /// 固定的终端不在列表里了，等这么久还不在才取消固定：重启时列表里会空一下
 const UNPIN_AFTER: Duration = Duration::from_secs(3);
+/// 标签栏上标签之间的间隔
+const TAB_GAP: f32 = 2.;
+/// 标签不挤时最宽这么宽，名字再长就截断（悬停看全名）
+const TAB_MAX: f32 = 220.;
+/// 「⌄ N」的宽度
+const MORE_WIDTH: f32 = 40.;
+/// 「+ ⌄」那一组的宽度：+ 24、分隔线 1、⌄ 20
+const PLUS_WIDTH: f32 = 45.;
+/// 固定的和没固定的标签之间那道分隔线占的宽度（线 1，两边各空 4）
+const DIVIDER_WIDTH: f32 = 9.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -167,6 +184,124 @@ enum Cursor {
 }
 
 type Repo = (RepoEntry, Vec<Row>);
+
+/// 拖着终端排顺序时，放下会落在哪一处。
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Spot {
+    /// 标签栏上的标签（左右拖）
+    Tab,
+    /// 侧栏里仓库下面的终端（上下拖）
+    Row,
+    /// 侧栏「已固定」里的终端
+    Pinned,
+}
+
+/// 拖着终端排顺序时鼠标正对着的终端：放下会排到它前面还是后面，固定与否会不会跟着变。
+#[derive(Clone, PartialEq)]
+struct Aim {
+    spot: Spot,
+    target: TermSlot,
+    after: bool,
+    /// 放下会改顺序（落回原处、拖到别的仓库的不算）：画位置线
+    moves: bool,
+    /// 放下以后固定（Some(true)）、取消固定（Some(false)）：跟着鼠标的那一块上写一句
+    pin: Option<bool>,
+    /// 目标在窗口里的范围：鼠标在同一个目标的同一边挪动时不用重算
+    bounds: Bounds<Pixels>,
+}
+
+/// 拖着终端排顺序时跟着鼠标的那一块（标签、侧栏里终端的那一行拖的都是它）。
+#[derive(Clone)]
+struct DragTerm {
+    row: Row,
+    pinned: bool,
+    /// 这一页：放下会固定、取消固定时，这一块上写一句（见 [`Aim::pin`]）
+    view: WeakEntity<TermOverview>,
+    /// 按下时鼠标在标签（那一行）里的位置：这一块画在鼠标的下面，不挡着标签和位置线
+    grab: Point<Pixels>,
+}
+
+impl DragTerm {
+    fn new(row: &Row, pinned: bool, view: WeakEntity<TermOverview>) -> Self {
+        Self {
+            row: row.clone(),
+            pinned,
+            view,
+            grab: Point::default(),
+        }
+    }
+
+    fn slot(&self) -> TermSlot {
+        self.row.slot()
+    }
+
+    /// 给 `on_drag` 的：记下按在哪，建出跟着鼠标的那一块。
+    fn start(&self, grab: Point<Pixels>, cx: &mut App) -> Entity<Self> {
+        let mut drag = self.clone();
+        drag.grab = grab;
+        cx.new(|_| drag)
+    }
+}
+
+impl Render for DragTerm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 放下以后固定与否会变：写在这一块上（原型里写在位置线旁边，会被这一块挡住）
+        let pin = self.view.upgrade().and_then(|view| {
+            let aim = view.read(cx).aim.as_ref()?;
+            aim.pin.filter(|_| aim.moves)
+        });
+        let theme = cx.theme();
+        let card = h_flex()
+            .h(px(30.))
+            .max_w(px(320.))
+            .pl(px(10.))
+            .pr(px(if pin.is_some() { 4. } else { 10. }))
+            .gap(px(7.))
+            .rounded(px(ui::RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_md()
+            .text_size(px(13.))
+            .text_color(theme.foreground)
+            .when(self.pinned, |el| {
+                el.child(
+                    Icon::new(IconName::Pin)
+                        .size(px(11.))
+                        .flex_none()
+                        .text_color(theme.muted_foreground),
+                )
+            })
+            .child(TermOverview::term_icon(&self.row, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(TermOverview::term_name(&self.row, cx)),
+            )
+            .children(pin.map(|pin| {
+                h_flex()
+                    .flex_none()
+                    .h(px(22.))
+                    .px(px(7.))
+                    .gap(px(4.))
+                    .rounded(px(ui::RADIUS - 2.))
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .text_size(px(12.))
+                    .child(Icon::new(IconName::Pin).size(px(11.)))
+                    .child(match pin {
+                        true => tr("放下后固定"),
+                        false => tr("放下后取消固定"),
+                    })
+            }));
+        // 这一块的左上角在「鼠标减去按下的位置」：挪到鼠标左下方一点
+        div()
+            .pl((self.grab.x - px(12.)).max(px(0.)))
+            .pt(self.grab.y + px(20.))
+            .child(card)
+    }
+}
 
 /// 侧栏里的一个仓库。
 struct SideRepo {
@@ -257,6 +392,17 @@ pub struct TermOverview {
     chat: Option<ChatSlot>,
     /// 刚切到对话：建好以后光标进它的输入框
     chat_focus: bool,
+    /// 标签栏放标签的那一块有多宽：排完版才知道，这一帧按上一帧量到的排（和标题栏的标签页一样）
+    tab_room: Rc<std::cell::Cell<f32>>,
+    /// 这一帧排标签用的宽度：和量到的不一样就再画一次
+    tab_room_used: f32,
+    /// 正拖着排顺序的终端：它的标签、侧栏里那一行画淡
+    dragging: Option<TermSlot>,
+    /// 拖着时鼠标对着的终端
+    aim: Option<Aim>,
+    /// 拖着时侧栏「已固定」、下面那棵树露出来的范围（见 [`Self::aim_at`]）
+    pinned_clip: Option<Bounds<Pixels>>,
+    tree_clip: Option<Bounds<Pixels>>,
     focus: FocusHandle,
     _observe: Subscription,
 }
@@ -286,7 +432,6 @@ fn row_in<'a>(hub: &'a [RepoGroup], slot: &TermSlot) -> Option<&'a Row> {
     rows.iter().find(|row| row.number == slot.number)
 }
 
-/// 一个仓库的终端分成两段：固定的（按固定的先后）、没固定的。标签栏和侧栏都是这个顺序。
 /// 仓库在不在 `scope` 那台电脑上。经别的电脑连的算那台电脑的：经 A 连的 B 上的仓库是 A 的。
 fn on_machine(scope: &str, entry: &RepoEntry) -> bool {
     home_machine(entry) == scope
@@ -313,15 +458,73 @@ fn listed_in(hub: &[RepoGroup], entry: &RepoEntry) -> Option<WorkspaceKey> {
     })
 }
 
-fn ordered(rows: &[Row], pins: &[TermSlot]) -> (Vec<Row>, Vec<Row>) {
+/// 一个仓库的终端分成两段：固定的（按固定的先后）、没固定的（拖动排过的按 `order` 的先后，没排过的
+/// 跟在后面、按列表里的顺序）。标签栏和侧栏都是这个顺序。
+fn ordered(rows: &[Row], pins: &[TermSlot], order: &[TermSlot]) -> (Vec<Row>, Vec<Row>) {
     let slots: Vec<TermSlot> = rows.iter().map(Row::slot).collect();
     let at = |slot: &TermSlot| slots.iter().position(|other| other == slot);
     let pinned = pins.iter().filter_map(at).map(|at| rows[at].clone());
-    let own = rows
+    let mut own: Vec<(usize, usize)> = slots
         .iter()
-        .zip(&slots)
-        .filter(|(_, slot)| !pins.contains(slot));
-    (pinned.collect(), own.map(|(row, _)| row.clone()).collect())
+        .enumerate()
+        .filter(|(_, slot)| !pins.contains(slot))
+        .map(|(at, slot)| {
+            let rank = order.iter().position(|other| other == slot);
+            (rank.unwrap_or(usize::MAX), at)
+        })
+        .collect();
+    own.sort();
+    let own = own.into_iter().map(|(_, at)| rows[at].clone());
+    (pinned.collect(), own.collect())
+}
+
+/// 拖动排序：把 `dragged` 放到 `target` 的前面（`after` 是后面）。`into_pinned`：落进固定的那一组
+/// （目标是固定的），放下以后固定；不然落进目标所在仓库没固定的那一组（`own` 是那一组现在的先后），
+/// 固定着的取消固定。返回新的固定的先后、排序（[`TermHub`] 的 `pinned_terms`、`order`）；拖到别的
+/// 仓库没固定的那一组里、落回原处的是 None。
+///
+/// [`TermHub`]: crate::settings::TermHub
+fn rearrange(
+    pins: &[TermSlot],
+    order: &[TermSlot],
+    own: &[TermSlot],
+    dragged: &TermSlot,
+    target: &TermSlot,
+    into_pinned: bool,
+    after: bool,
+) -> Option<(Vec<TermSlot>, Vec<TermSlot>)> {
+    if dragged == target {
+        return None;
+    }
+    let without = |list: &[TermSlot]| -> Vec<TermSlot> {
+        list.iter()
+            .filter(|slot| *slot != dragged)
+            .cloned()
+            .collect()
+    };
+    let mut new_pins = without(pins);
+    if into_pinned {
+        let at = new_pins.iter().position(|slot| slot == target)? + usize::from(after);
+        new_pins.insert(at, dragged.clone());
+        return (new_pins != pins).then(|| (new_pins, order.to_vec()));
+    }
+    if dragged.entry != target.entry {
+        return None;
+    }
+    let mut list = without(own);
+    let at = list.iter().position(|slot| slot == target)? + usize::from(after);
+    list.insert(at, dragged.clone());
+    if new_pins == pins && list == own {
+        return None;
+    }
+    // 这个仓库的整段换成新的先后，别的仓库的不动
+    let mut new_order: Vec<TermSlot> = order
+        .iter()
+        .filter(|slot| slot.entry != target.entry)
+        .cloned()
+        .collect();
+    new_order.extend(list);
+    Some((new_pins, new_order))
 }
 
 /// 终端的右键菜单（标签上、侧栏里终端的那一行上）。
@@ -496,7 +699,7 @@ fn split_menu(
             let this = this.read(cx);
             let hub = this.hub(cx);
             let app = this.app.read(cx);
-            this.split_choices(&hub, base.as_ref())
+            this.split_choices(&hub, base.as_ref(), cx)
                 .iter()
                 .map(|(_, rows)| {
                     let place = rows
@@ -543,6 +746,59 @@ fn split_menu(
             }
         }
         menu
+    }
+}
+
+/// 标签栏「⋯」里的（`docs/design/session-tabs/`，方案 B）：显示着终端时先是并排查看 ▸、发送图片或
+/// 文件…、重启，一道分隔线；后面是打开工作区那几项（和仓库行的右键菜单一样，见 `ws_links`）。
+fn hub_tools(
+    view: WeakEntity<TermOverview>,
+    slot: Option<TermSlot>,
+    entry: RepoEntry,
+    can_split: bool,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    move |mut menu, window, cx| {
+        if let Some(slot) = &slot {
+            menu = match can_split {
+                true => menu.submenu_with_icon(
+                    Some(Icon::new(IconName::Columns2)),
+                    tr("并排查看"),
+                    window,
+                    cx,
+                    split_menu(view.clone(), None),
+                ),
+                false => menu.item(
+                    PopupMenuItem::new(tr("并排查看"))
+                        .icon(IconName::Columns2)
+                        .disabled(true),
+                ),
+            };
+            let at = |view: &WeakEntity<TermOverview>| (view.clone(), slot.clone());
+            let (attach, restart) = (at(&view), at(&view));
+            menu = menu
+                .item(
+                    PopupMenuItem::new(tr("发送图片或文件…"))
+                        .icon(IconName::Paperclip)
+                        .on_click(move |_, window, cx| {
+                            attach
+                                .0
+                                .update(cx, |this, cx| this.attach(&attach.1, window, cx))
+                                .ok();
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(tr("重启"))
+                        .icon(IconName::RotateCw)
+                        .on_click(move |_, window, cx| {
+                            restart
+                                .0
+                                .update(cx, |this, cx| this.restart(&restart.1, window, cx))
+                                .ok();
+                        }),
+                )
+                .separator();
+        }
+        workspace_items(menu, &view, &entry, true, window, cx)
     }
 }
 
@@ -702,6 +958,12 @@ impl TermOverview {
             split: None,
             chat: None,
             chat_focus: false,
+            tab_room: Rc::new(std::cell::Cell::new(0.)),
+            tab_room_used: 0.,
+            dragging: None,
+            aim: None,
+            pinned_clip: None,
+            tree_clip: None,
             focus: cx.focus_handle(),
             _observe: observe,
         }
@@ -865,7 +1127,7 @@ impl TermOverview {
         let wanted =
             |rows: &[Row]| self.filter == Filter::All || rows.iter().any(|row| self.matches(row));
         let repo = |(entry, rows): &Repo| {
-            let (pinned, own) = ordered(rows, &pins.pinned_terms);
+            let (pinned, own) = ordered(rows, &pins.pinned_terms, &pins.order);
             let all: Vec<Row> = pinned.into_iter().chain(own).collect();
             let listed: Vec<Row> = all
                 .iter()
@@ -973,11 +1235,11 @@ impl TermOverview {
         on.or(self.repo.clone().map(Pick::Repo))
     }
 
-    /// 标签栏：选中的仓库的终端，固定的在前，后面是没固定的。
+    /// 标签栏：选中的仓库的终端，固定的在前，后面是没固定的（见 [`ordered`]）。
     fn tabs(&self, hub: &[RepoGroup], cx: &App) -> (Vec<Row>, Vec<Row>) {
-        let pins = &self.app.read(cx).settings.term_hub.pinned_terms;
+        let pins = &self.app.read(cx).settings.term_hub;
         let repo = self.repo.as_ref().and_then(|entry| repo_in(hub, entry));
-        repo.map(|(_, rows)| ordered(rows, pins))
+        repo.map(|(_, rows)| ordered(rows, &pins.pinned_terms, &pins.order))
             .unwrap_or_default()
     }
 
@@ -1561,12 +1823,14 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 固定的终端里，哪些已经不在了：那台电脑的终端列表读到了，里面却没有它。没连着的电脑上的
-    /// 不算（连上以后回来）。
+    /// 固定的、拖动排过的终端里，哪些已经不在了：那台电脑的终端列表读到了，里面却没有它。没连着的
+    /// 电脑上的不算（连上以后回来）。
     fn missing_pins(&self, cx: &App) -> Vec<TermSlot> {
         let board = self.board.read(cx);
-        let pins = &self.app.read(cx).settings.term_hub.pinned_terms;
-        pins.iter()
+        let hub = &self.app.read(cx).settings.term_hub;
+        hub.pinned_terms
+            .iter()
+            .chain(&hub.order)
             .filter(|slot| self.opening.as_ref() != Some(*slot))
             .filter(|slot| {
                 board
@@ -1577,7 +1841,8 @@ impl TermOverview {
             .collect()
     }
 
-    /// 固定的终端结束了就不再固定。重启时列表里会空一下，所以等一会儿再看一遍。
+    /// 固定的终端结束了就不再固定，拖动排过的也不再记它的位置。重启时列表里会空一下，所以等一会儿
+    /// 再看一遍。
     fn check_pins(&mut self, cx: &mut Context<Self>) {
         if self.unpin.is_some() || self.missing_pins(cx).is_empty() {
             return;
@@ -1592,13 +1857,179 @@ impl TermOverview {
                 }
                 this.app.update(cx, |app, cx| {
                     app.edit_term_hub(cx, |hub| {
-                        hub.pinned_terms.retain(|slot| !gone.contains(slot))
+                        hub.pinned_terms.retain(|slot| !gone.contains(slot));
+                        hub.order.retain(|slot| !gone.contains(slot));
                     })
                 });
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// 结束一个终端时不再记它排在哪；返回它原来在 `TermHub::order` 里的位置（没排过是 None）。
+    fn forget_rank(&mut self, slot: &TermSlot, cx: &mut Context<Self>) -> Option<usize> {
+        let hub = &self.app.read(cx).settings.term_hub;
+        let at = hub.order.iter().position(|other| other == slot)?;
+        self.app.update(cx, |app, cx| {
+            app.edit_term_hub(cx, |hub| {
+                hub.order.remove(at);
+            })
+        });
+        Some(at)
+    }
+
+    /// 拖着 `dragged` 放到 `target`（`spot` 那一处）的前面或后面会排成什么样（见 [`rearrange`]）。
+    /// 别的仓库的终端只能在「已固定」里排。
+    fn plan_drop(
+        &self,
+        dragged: &TermSlot,
+        spot: Spot,
+        target: &TermSlot,
+        after: bool,
+        cx: &App,
+    ) -> Option<(Vec<TermSlot>, Vec<TermSlot>)> {
+        if spot != Spot::Pinned && dragged.entry != target.entry {
+            return None;
+        }
+        let hub = &self.app.read(cx).settings.term_hub;
+        let into_pinned = spot == Spot::Pinned || hub.pinned_terms.contains(target);
+        let own: Vec<TermSlot> = match into_pinned {
+            true => Vec::new(),
+            false => {
+                let rows: Vec<Row> = self
+                    .board
+                    .read(cx)
+                    .terms_of(&target.entry)?
+                    .into_iter()
+                    .filter(|row| !self.ending.contains(&row.id))
+                    .collect();
+                let (_, own) = ordered(&rows, &hub.pinned_terms, &hub.order);
+                own.iter().map(Row::slot).collect()
+            }
+        };
+        rearrange(
+            &hub.pinned_terms,
+            &hub.order,
+            &own,
+            dragged,
+            target,
+            into_pinned,
+            after,
+        )
+    }
+
+    /// 拖着终端经过 `target`（`spot` 那一处）：鼠标在它上面就记下放下会排到它前面还是后面，画位置线；
+    /// 移开了就不记。滚动区里滚出去的行位置还在，鼠标得在露出来的范围里才算。
+    fn aim_at(
+        &mut self,
+        spot: Spot,
+        target: &TermSlot,
+        event: &DragMoveEvent<DragTerm>,
+        cx: &mut Context<Self>,
+    ) {
+        let at = event.event.position;
+        let clip = match spot {
+            Spot::Tab => None,
+            Spot::Row => self.tree_clip,
+            Spot::Pinned => self.pinned_clip,
+        };
+        let here = |aim: &Aim| aim.spot == spot && aim.target == *target;
+        if !event.bounds.contains(&at) || clip.is_some_and(|clip| !clip.contains(&at)) {
+            if self.aim.as_ref().is_some_and(here) {
+                self.aim = None;
+                cx.notify();
+            }
+            return;
+        }
+        let middle = event.bounds.center();
+        let after = match spot {
+            Spot::Tab => at.x > middle.x,
+            Spot::Row | Spot::Pinned => at.y > middle.y,
+        };
+        let same = |aim: &Aim| here(aim) && aim.after == after && aim.bounds == event.bounds;
+        if self.aim.as_ref().is_some_and(same) {
+            return;
+        }
+        let dragged = event.drag(cx).slot();
+        let plan = self.plan_drop(&dragged, spot, target, after, cx);
+        let was = self.pinned_term(&dragged, cx);
+        let pin = plan
+            .as_ref()
+            .map(|(pins, _)| pins.contains(&dragged))
+            .filter(|now| *now != was);
+        self.aim = Some(Aim {
+            spot,
+            target: target.clone(),
+            after,
+            moves: plan.is_some(),
+            pin,
+            bounds: event.bounds,
+        });
+        cx.notify();
+    }
+
+    /// 拖着的终端在 `target` 上放下：按刚才记下的前后排进去（见 [`rearrange`]）。
+    ///
+    /// 放下时取消排着队的悬停提示：拖的时候鼠标停过的那个标签（行）排了提示，半秒后在放下的
+    /// 地方弹出来；标签按位置编号，排过以后那个位置换了一个终端，提示上写的却是原来那个的名字。
+    fn drop_on(
+        &mut self,
+        spot: Spot,
+        target: &TermSlot,
+        drag: &DragTerm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        ui::cancel_pending_tip(window, cx);
+        let after = self
+            .aim
+            .take()
+            .filter(|aim| aim.spot == spot && aim.target == *target)
+            .is_some_and(|aim| aim.after);
+        self.dragging = None;
+        let dragged = drag.slot();
+        if let Some((pins, order)) = self.plan_drop(&dragged, spot, target, after, cx) {
+            log::info!(
+                "会话页拖动排序：{} 的第 {} 个放到第 {} 个{}",
+                dragged.entry.path,
+                dragged.number,
+                target.number,
+                if after { "后面" } else { "前面" }
+            );
+            self.app.update(cx, |app, cx| {
+                app.edit_term_hub(cx, |hub| {
+                    hub.pinned_terms = pins;
+                    hub.order = order;
+                })
+            });
+        }
+        cx.notify();
+    }
+
+    /// 拖动排序的位置线：`after` 为真画在后面（标签的右边、行的下边）。
+    fn aim_line(&self, spot: Spot, slot: &TermSlot, cx: &App) -> Option<Div> {
+        let aim = self
+            .aim
+            .as_ref()
+            .filter(|aim| aim.moves && aim.spot == spot && aim.target == *slot)?;
+        let line = div().absolute().bg(cx.theme().primary).rounded_full();
+        Some(match (spot, aim.after) {
+            (Spot::Tab, after) => {
+                let line = line.top(px(3.)).bottom(px(3.)).w(px(2.));
+                match after {
+                    true => line.right(px(-2.)),
+                    false => line.left(px(-2.)),
+                }
+            }
+            (Spot::Row | Spot::Pinned, after) => {
+                let line = line.left(px(10.)).right(px(10.)).h(px(2.));
+                match after {
+                    true => line.bottom(px(-1.)),
+                    false => line.top(px(-1.)),
+                }
+            }
+        })
     }
 
     /// 在一个仓库里新开一个终端，运行「默认运行」的那个预设。
@@ -1848,8 +2279,8 @@ impl TermOverview {
         // 显示的是它：换到同一个仓库里旁边那个（按标签栏的顺序）
         let next = (self.shown.as_ref() == Some(slot)).then(|| {
             let (_, rows) = repo_in(&hub, &slot.entry)?;
-            let pins = &self.app.read(cx).settings.term_hub.pinned_terms;
-            let (pinned, own) = ordered(rows, pins);
+            let pins = &self.app.read(cx).settings.term_hub;
+            let (pinned, own) = ordered(rows, &pins.pinned_terms, &pins.order);
             let rows: Vec<Row> = pinned.into_iter().chain(own).collect();
             let at = rows.iter().position(|other| other.number == slot.number)?;
             let beside = rows
@@ -1876,8 +2307,11 @@ impl TermOverview {
         if pinned {
             self.toggle_pin_term(slot, cx);
         }
-        // 没结束掉（连接断了）：不再藏着它，固定也还回去，说一声。原来只记日志，终端在主机上接着跑，
-        // 这一页却一直不列它
+        // 拖动排过它的位置：也马上去掉。下一个新开的终端会用回这个编号（见 `free_number`），不该
+        // 排到它这里
+        let ranked = self.forget_rank(slot, cx);
+        // 没结束掉（连接断了）：不再藏着它，固定、位置也还回去，说一声。原来只记日志，终端在主机上
+        // 接着跑，这一页却一直不列它
         let (id, slot) = (row.id, slot.clone());
         cx.spawn_in(window, async move |this, cx| {
             let Err(err) = closing.await else {
@@ -1887,6 +2321,15 @@ impl TermOverview {
                 this.ending.retain(|other| *other != id);
                 if pinned && !this.pinned_term(&slot, cx) {
                     this.toggle_pin_term(&slot, cx);
+                }
+                if let Some(at) = ranked {
+                    this.app.update(cx, |app, cx| {
+                        app.edit_term_hub(cx, |hub| {
+                            if !hub.order.contains(&slot) {
+                                hub.order.insert(at.min(hub.order.len()), slot.clone());
+                            }
+                        })
+                    });
                 }
                 Self::failed(false, &format!("{err:#}"), window, cx);
                 this.sync(window, cx);
@@ -1981,6 +2424,15 @@ impl TermOverview {
     fn on_key_first(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = &event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        // 拖着终端排顺序时按 Esc：不排了（不交给终端里的程序）
+        if key == "escape" && self.dragging.is_some() && cx.has_active_drag() {
+            cx.stop_active_drag(window);
+            self.dragging = None;
+            self.aim = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(split) = &self.split {
             let cells = mods.control && mods.alt && !mods.shift && !mods.platform;
             let hop = mods.control && mods.shift && !mods.alt && !mods.platform;
@@ -2266,7 +2718,7 @@ impl TermOverview {
         self.chat = Some(ChatSlot::new(
             &terminal,
             conn,
-            &row.id.term,
+            &row.id,
             focus,
             window,
             cx,
@@ -2384,29 +2836,32 @@ impl TermOverview {
                 base: row.slot(),
                 name: term_split::menu_name(&Self::term_name(row, cx)),
             },
-            None if self.split_choices(&hub, Some(slot)).is_empty() => SplitEntry::Nothing,
+            None if self.split_choices(&hub, Some(slot), cx).is_empty() => SplitEntry::Nothing,
             None => SplitEntry::Choose,
         }
     }
 
-    /// 能拿来并排的终端，按仓库分组，现在看着的那个仓库排在前面。`base`：要和它并排的那个（不列它），
-    /// 没有时是显示着的那个。并排着时列的是还没在并排里的。
-    fn split_choices(&self, hub: &[RepoGroup], base: Option<&TermSlot>) -> Vec<Repo> {
+    /// 能拿来并排的终端，按仓库分组，现在看着的那个仓库排在前面；仓库里和标签栏一个顺序（见
+    /// [`ordered`]）。`base`：要和它并排的那个（不列它），没有时是显示着的那个。并排着时列的是还没在
+    /// 并排里的。
+    fn split_choices(&self, hub: &[RepoGroup], base: Option<&TermSlot>, cx: &App) -> Vec<Repo> {
         let taken: Vec<&TermSlot> = match &self.split {
             Some(split) => split.cells.iter().map(|cell| &cell.slot).collect(),
             None => base.or(self.shown.as_ref()).into_iter().collect(),
         };
+        let pins = &self.app.read(cx).settings.term_hub;
         // 一个仓库在几个工作区里时列了几遍：只要第一遍
         let mut seen: Vec<TermSlot> = Vec::new();
         let mut groups: Vec<Repo> = Vec::new();
         for (entry, rows) in hub.iter().flat_map(|group| &group.repos) {
-            let rows: Vec<Row> = rows
-                .iter()
+            let (pinned, own) = ordered(rows, &pins.pinned_terms, &pins.order);
+            let rows: Vec<Row> = pinned
+                .into_iter()
+                .chain(own)
                 .filter(|row| {
                     let slot = row.slot();
                     !taken.contains(&&slot) && !seen.contains(&slot)
                 })
-                .cloned()
                 .collect();
             seen.extend(rows.iter().map(Row::slot));
             if !rows.is_empty() {
@@ -3128,6 +3583,34 @@ impl TermOverview {
         (outer, inner)
     }
 
+    /// 侧栏里终端的那一行能拖着排顺序（`spot`：仓库下面的、「已固定」里的）：拖的那一行画淡。对着的
+    /// 那一行表示放在哪的横线（[`Self::aim_line`]）由各行画在最后，免得被选中的底色盖住。
+    fn drag_row(
+        &self,
+        outer: Stateful<Div>,
+        spot: Spot,
+        row: &Row,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let slot = row.slot();
+        let drag = DragTerm::new(row, pinned, cx.entity().downgrade());
+        let dragging = self.dragging.as_ref() == Some(&slot);
+        let for_drop = slot.clone();
+        outer
+            .relative()
+            .when(dragging, |el| el.opacity(0.4))
+            .on_drag(drag, |drag, grab, _, cx| drag.start(grab, cx))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DragTerm>, _, cx| {
+                    this.aim_at(spot, &slot, event, cx)
+                }),
+            )
+            .on_drop(cx.listener(move |this, drag: &DragTerm, window, cx| {
+                this.drop_on(spot, &for_drop, drag, window, cx)
+            }))
+    }
+
     /// 定宽的一块空白：行里的各列靠它对齐。
     fn space(width: f32) -> Div {
         div().flex_none().w(px(width))
@@ -3322,6 +3805,7 @@ impl TermOverview {
         let second = self.last_line(row, 20., cx);
         let tall = second.is_some();
         let (outer, inner) = Self::row_shell(("hub-pinned-term", index), on, tall, cx);
+        let outer = self.drag_row(outer, Spot::Pinned, row, true, cx);
         let line = h_flex()
             .w_full()
             .h(px(ROW_HEIGHT - 2.))
@@ -3362,6 +3846,7 @@ impl TermOverview {
                     .child(v_flex().flex_1().min_w_0().child(line).children(second))
                     .child(Self::row_actions().child(unpin)),
             )
+            .children(self.aim_line(Spot::Pinned, &slot, cx))
             .context_menu(term_menu(
                 cx.entity().downgrade(),
                 slot,
@@ -3432,6 +3917,7 @@ impl TermOverview {
         let second = self.last_line(row, 20., cx);
         let tall = second.is_some();
         let (outer, inner) = Self::row_shell(("hub-term", index), on, tall, cx);
+        let outer = self.drag_row(outer, Spot::Row, row, pinned, cx);
         // 固定着的终端在「已固定」那一行里改名，这里只显示
         let line = h_flex()
             .w_full()
@@ -3469,6 +3955,7 @@ impl TermOverview {
                     .child(v_flex().flex_1().min_w_0().child(line).children(second))
                     .child(Self::row_actions().child(pin).child(end)),
             )
+            .children(self.aim_line(Spot::Row, &slot, cx))
             .context_menu(term_menu(
                 cx.entity().downgrade(),
                 slot,
@@ -4326,7 +4813,9 @@ impl TermOverview {
                 .child(text)
         };
         // 底下一行按键提示：哪一条放不下就整条不显示，不截成半截。左边留 14，右边不够时可以占掉
-        // 一些、至少离边 4。改过的键照改过的写
+        // 一些、至少离边 4。改过的键照改过的写。正往终端里输入时 F6 是回到侧栏（原来写在工具栏上，
+        // 占标签栏的地方）
+        let typing = self.typing(window, cx);
         let hints = {
             let mut room = width - 1. - 14. - 4.;
             let mut shown = Vec::new();
@@ -4335,13 +4824,18 @@ impl TermOverview {
                     .map(SharedString::from)
                     .unwrap_or_else(|| default.to_string().into())
             };
+            // F6 排在「打开仓库」前面：侧栏默认宽度只放得下三条，工具栏上已经没有那句提示，
+            // 「打开仓库」还有按钮。输入时用主色，和画面顶上那条线一个颜色
             let all = [
-                (SharedString::from("↑ ↓"), tr("选择")),
-                ("Enter".into(), tr("输入")),
-                (key("hub.open_repo", "Ctrl+Enter"), tr("打开仓库")),
-                (key("hub.focus", "F6"), tr("到终端")),
+                (SharedString::from("↑ ↓"), tr("选择"), false),
+                ("Enter".into(), tr("输入"), false),
+                match typing {
+                    true => (key("hub.focus", "F6"), tr("回到侧栏"), true),
+                    false => (key("hub.focus", "F6"), tr("到终端"), false),
+                },
+                (key("hub.open_repo", "Ctrl+Enter"), tr("打开仓库"), false),
             ];
-            for (keys, text) in all {
+            for (keys, text, lit) in all {
                 let gap = if shown.is_empty() { 0. } else { 10. };
                 let need = gap
                     + ui::text_width(window, &keys, 11., None, FontWeight::MEDIUM)
@@ -4349,7 +4843,7 @@ impl TermOverview {
                     + ui::text_width(window, text, 11., None, FontWeight::NORMAL);
                 if need <= room {
                     room -= need;
-                    shown.push(hint(keys, text));
+                    shown.push(hint(keys, text).when(lit, |el| el.text_color(accent)));
                 }
             }
             shown
@@ -4437,6 +4931,10 @@ impl TermOverview {
                         .border_b_1()
                         .border_color(border)
                         .overflow_y_scroll()
+                        // 拖着终端排顺序时：露出来的范围（见 `aim_at`）
+                        .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragTerm>, _, _| {
+                            this.pinned_clip = Some(event.bounds)
+                        }))
                         .children(pinned),
                 )
             })
@@ -4453,6 +4951,11 @@ impl TermOverview {
                             .pb(px(10.))
                             .overflow_y_scroll()
                             .track_scroll(&self.rows_scroll)
+                            .on_drag_move(cx.listener(
+                                |this, event: &DragMoveEvent<DragTerm>, _, _| {
+                                    this.tree_clip = Some(event.bounds)
+                                },
+                            ))
                             .children(items)
                             .children(connect)
                             .when(empty, |list| {
@@ -4499,12 +5002,30 @@ impl TermOverview {
             .child(crate::side_split::handle("hub-side-split", &self.app))
     }
 
-    /// 标签栏上的一个终端：固定的前面有图钉；显示着的、鼠标移上去的有结束的 ×。
+    /// 标签不挤时多宽：和 [`Self::render_tab`] 画的一样算（左右的内边距、图钉、程序的图标、名字、
+    /// 显示着的那个排在后面的 ×），最宽 [`TAB_MAX`]。
+    fn tab_natural(row: &Row, pinned: bool, on: bool, window: &Window, cx: &App) -> f32 {
+        let weight = match on {
+            true => FontWeight::MEDIUM,
+            false => FontWeight::NORMAL,
+        };
+        let name = ui::text_width(window, &Self::term_name(row, cx), 13., None, weight);
+        let lead = if pinned { 8. + 11. + 7. } else { 10. };
+        let close = if on { 7. + 18. } else { 0. };
+        // 多留 1：量出来的宽度带小数，差一点名字就被截成「…」
+        (lead + 14. + 7. + name + close + 6. + 1.)
+            .ceil()
+            .min(TAB_MAX)
+    }
+
+    /// 标签栏上的一个终端，`width` 宽（见 `tab_fit`）：固定的前面有图钉；显示着的、鼠标移上去的有
+    /// 结束的 ×。按住可以拖着排顺序（见 [`Self::aim_at`]）。
     fn render_tab(
         &self,
         index: usize,
         row: &Row,
         pinned: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -4548,14 +5069,17 @@ impl TermOverview {
                 cx.stop_propagation();
                 this.end(&for_end, window, cx);
             }));
+        let drag = DragTerm::new(row, pinned, cx.entity().downgrade());
+        let (for_aim, for_drop) = (slot.clone(), slot.clone());
+        let dragging = self.dragging.as_ref() == Some(&slot);
+        let line = self.aim_line(Spot::Tab, &slot, cx);
         h_flex()
             .id(("hub-tab", index))
             .group("hub-tab")
             .relative()
+            .flex_none()
+            .w(px(width))
             .h(px(30.))
-            .min_w(px(60.))
-            .max_w(px(220.))
-            .flex_shrink(1.)
             .pl(px(if pinned { 8. } else { 10. }))
             .pr(px(6.))
             .gap(px(7.))
@@ -4563,12 +5087,22 @@ impl TermOverview {
             .text_size(px(13.))
             .text_color(if on { fg } else { muted })
             .cursor_pointer()
-            // 正在看的那个不跟着缩，名字写全（最宽 220）；挤的是别的标签。原来一起缩，终端一多，
-            // 正看着的那个也只剩图标和「..」
-            .when(on, |el| {
-                el.bg(on_bg).font_weight(FontWeight::MEDIUM).flex_shrink_0()
-            })
+            // 正在看的那个名字写全（`tab_fit` 不压它）；原来一起缩，终端一多，正看着的那个也只剩
+            // 图标和「..」
+            .when(on, |el| el.bg(on_bg).font_weight(FontWeight::MEDIUM))
             .when(!on, |el| el.hover(|s| s.bg(hover)))
+            // 拖着排顺序：拖的那个画淡，对着的那个画一道竖线表示放在哪
+            .when(dragging, |el| el.opacity(0.4))
+            .on_drag(drag, |drag, grab, _, cx| drag.start(grab, cx))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DragTerm>, _, cx| {
+                    this.aim_at(Spot::Tab, &for_aim, event, cx)
+                }),
+            )
+            .on_drop(cx.listener(move |this, drag: &DragTerm, window, cx| {
+                this.drop_on(Spot::Tab, &for_drop, drag, window, cx)
+            }))
+            .children(line)
             .when(pinned, |el| {
                 el.child(
                     Icon::new(IconName::Pin)
@@ -4600,11 +5134,16 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 右边上面那一条：标签栏、+，右边是怎么输入的提示、发送文件、重启、前往。
+    /// 右边上面那一条（`docs/design/session-tabs/`，方案 B）：左边是标签、「⌄ N」、「+ ⌄」；右边是
+    /// 「终端 / 对话」、「⋯」（并排查看、发送文件、重启、打开工作区）、「打开仓库」。原来右边还有
+    /// 「点击画面或按 F6 输入」和带字的工具按钮，标签被挤到最窄 60，再放不下的直接被截掉。
+    ///
+    /// 标签放不下时先把宽的压窄，再放不下的收进「⌄ N」（见 `tab_fit`）。放标签的那一块有多宽要等
+    /// 排完版才知道：按上一帧量到的排（[`Self::tab_room`]），和标题栏的标签页一样。
     fn render_toolbar(
         &self,
         hub: &[RepoGroup],
-        typing: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -4615,25 +5154,63 @@ impl TermOverview {
             theme.foreground,
         );
         let (pinned, own) = self.tabs(hub, cx);
-        let split = !pinned.is_empty() && !own.is_empty();
+        let divider = !pinned.is_empty() && !own.is_empty();
+        let rows: Vec<(Row, bool)> = pinned
+            .into_iter()
+            .map(|row| (row, true))
+            .chain(own.into_iter().map(|row| (row, false)))
+            .collect();
+        let active = rows
+            .iter()
+            .position(|(row, _)| self.shown.as_ref() == Some(&row.slot()));
+        let naturals: Vec<f32> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, (row, pinned))| {
+                Self::tab_natural(row, *pinned, active == Some(at), window, cx)
+            })
+            .collect();
+        // 放标签的那一块里除了标签还有「+ ⌄」、固定的和没固定的之间的分隔线，和它们前面的间隔
+        let room = self.tab_room_used
+            - (PLUS_WIDTH + TAB_GAP)
+            - if divider { DIVIDER_WIDTH + TAB_GAP } else { 0. };
+        let fit = tab_fit::fit(
+            &Segment {
+                natural: &naturals,
+                min: tab_fit::TERM_MIN,
+                active,
+            },
+            room,
+            TAB_GAP,
+            MORE_WIDTH + TAB_GAP,
+        );
         let mut tabs: Vec<AnyElement> = Vec::new();
-        for (index, row) in pinned.iter().enumerate() {
-            tabs.push(self.render_tab(index, row, true, cx));
+        let mut last_pinned = None;
+        for (at, width) in &fit.shown {
+            let (row, pinned) = &rows[*at];
+            if last_pinned == Some(true) && !pinned {
+                tabs.push(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(18.))
+                        .mx(px(4.))
+                        .bg(border)
+                        .into_any_element(),
+                );
+            }
+            last_pinned = Some(*pinned);
+            tabs.push(self.render_tab(*at, row, *pinned, *width, cx));
         }
-        if split {
-            tabs.push(
-                div()
-                    .flex_none()
-                    .w(px(1.))
-                    .h(px(18.))
-                    .mx(px(4.))
-                    .bg(border)
-                    .into_any_element(),
-            );
-        }
-        for (index, row) in own.iter().enumerate() {
-            tabs.push(self.render_tab(pinned.len() + index, row, false, cx));
-        }
+        let more = fit.overflow.then(|| {
+            let hidden: Vec<&Row> = rows
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| fit.shown.iter().all(|(shown, _)| shown != at))
+                .map(|(_, (row, _))| row)
+                .collect();
+            self.render_more(&rows, &hidden, cx)
+        });
         let app = self.app.read(cx);
         let repo = self.repo.clone();
         let repo_name = repo.as_ref().map(|entry| app.repo_name(entry));
@@ -4642,7 +5219,7 @@ impl TermOverview {
             .as_ref()
             .and_then(|slot| row_in(hub, slot))
             .cloned();
-        // 没有显示着的终端时，右边写选中的是哪个仓库、在哪
+        // 没有显示着的终端时，「+」后面写选中的是哪个仓库、在哪
         let place = repo
             .as_ref()
             .filter(|_| shown.is_none())
@@ -4667,6 +5244,7 @@ impl TermOverview {
             h_flex()
                 .id("hub-new-split")
                 .flex_none()
+                .w(px(PLUS_WIDTH))
                 .h(px(24.))
                 .rounded(px(ui::RADIUS))
                 .group("hub-new-split")
@@ -4705,36 +5283,51 @@ impl TermOverview {
                         .dropdown_menu(presets::menu_builder(repo_name, on_start_in(&view, entry))),
                 )
         });
-        // 能看对话时（试验功能）：「终端 / 对话」，后面一道分隔线
-        let chat = self.shown_chat(hub, cx);
-        let chat_on = chat.as_ref().is_some_and(|(_, _, on)| *on);
-        let toggle = chat.map(|(row, _, on)| {
-            h_flex()
-                .flex_none()
-                .gap(px(6.))
-                .mr(px(2.))
-                .child(self.render_chat_toggle(&row.id, on, cx))
-                .child(div().w(px(1.)).h(px(18.)).bg(border))
-        });
-        // 怎么开始往终端里输入、怎么回到侧栏（键照设置里改过的写）；看着对话时不用说
-        let focus_key = crate::keymap::label("hub.focus", cx).unwrap_or_else(|| "F6".into());
-        let hint: Option<SharedString> = shown
-            .as_ref()
-            .filter(|row| row.alive && row.online && !chat_on)
-            .map(|_| match typing {
-                true => tf!("输入中 · {key} 回到侧栏", key = focus_key).into(),
-                false => tf!("点击画面或按 {key} 输入", key = focus_key).into(),
-            });
-        let primary = cx.theme().primary;
+        // 能看对话时（试验功能）：「终端 / 对话」
+        let toggle = self
+            .shown_chat(hub, cx)
+            .map(|(row, _, on)| self.render_chat_toggle(&row.id, on, cx));
         let can_split = self.has_split_choice(hub);
         let slot = shown.as_ref().map(Row::slot);
-        let (for_attach, for_restart) = (slot.clone(), slot);
-        // 两个按钮对着哪个仓库（和 `go` 一样）、它在侧栏里列在哪个工作区下面
-        let go_to = shown.as_ref().map(|row| row.entry.clone()).or(repo.clone());
-        let target = go_to.clone().map(|entry| {
-            let home = listed_in(hub, &entry);
-            (entry, home)
+        // 「⋯」「打开仓库」对着哪个仓库（和 `go` 一样）：显示着的终端所在的，没有就是选中的
+        let go_to = shown.as_ref().map(|row| row.entry.clone()).or(repo);
+        let tools = go_to.clone().map(|entry| {
+            let tip = match slot.is_some() {
+                true => tr("并排查看、发送文件、重启、打开工作区"),
+                false => tr("打开工作区、添加到工作区"),
+            };
+            crate::repo::more_tools(
+                "hub-more",
+                tip,
+                hub_tools(view.clone(), slot, entry, can_split),
+            )
         });
+        let measure = {
+            let cell = self.tab_room.clone();
+            canvas(
+                move |bounds, _, _| cell.set(bounds.size.width.as_f32()),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
+        // 标签、「⌄ N」、「+ ⌄」排在这一块里面（绝对定位）：直接排在这一行里的话，标签多了会把整行
+        // 撑宽，右边的按钮被挤出去
+        let strip = h_flex()
+            .absolute()
+            .inset_0()
+            .gap(px(TAB_GAP))
+            .children(tabs)
+            .children(more)
+            .children(plus)
+            .children(place.map(|place| {
+                ui::clipped("hub-place", place)
+                    .flex_1()
+                    .min_w_0()
+                    .ml(px(6.))
+                    .text_xs()
+                    .text_color(muted)
+            }));
         h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
@@ -4743,111 +5336,23 @@ impl TermOverview {
             .border_b_1()
             .border_color(border)
             .child(
-                h_flex()
-                    .flex_shrink(1.)
+                div()
+                    .relative()
+                    .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
-                    .overflow_hidden()
-                    .children(tabs),
+                    .h_full()
+                    .child(measure)
+                    .child(strip),
             )
-            .children(plus)
-            .child(div().flex_1().min_w(px(4.)))
-            .children(place.map(|place| {
-                ui::clipped("hub-place", place)
-                    .flex_shrink(100.)
-                    .text_xs()
-                    .text_color(muted)
-            }))
-            // 地方不够时先省略这一句，标签留着
-            .children(hint.map(|text| {
-                ui::clipped("hub-hint", text)
-                    .flex_shrink(100.)
-                    .mr(px(6.))
-                    .text_xs()
-                    .text_color(if typing { primary } else { muted })
-            }))
-            .children(toggle)
-            .when(shown.is_some(), |bar| {
-                bar.child(
-                    tool_menu_button(
-                        "hub-split",
-                        IconName::Columns2,
-                        tr("并排"),
-                        (!can_split).then(|| tr("没有其他终端可并排查看")),
-                        cx,
-                    )
-                    .dropdown_menu(split_menu(view.clone(), None)),
-                )
-                .child(
-                    tool_button(
-                        "hub-attach",
-                        IconName::Paperclip,
-                        tr("发送文件"),
-                        tr("发送图片或文件（也可拖放，或按 Ctrl+V 粘贴）"),
-                        false,
-                        true,
-                        0,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(slot) = &for_attach {
-                            this.attach(slot, window, cx);
-                        }
-                    })),
-                )
-                .child(
-                    tool_button(
-                        "hub-restart",
-                        IconName::RotateCw,
-                        tr("重启"),
-                        tr("结束当前程序并重新启动"),
-                        false,
-                        true,
-                        0,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(slot) = &for_restart {
-                            this.restart(slot, window, cx);
-                        }
-                    })),
-                )
-            })
-            // 打开工作区、打开仓库：显示着的终端所在的仓库，没有显示着的终端时是选中的仓库
-            .children(target.map(|(entry, home)| {
-                let app = self.app.read(cx);
-                let homes = crate::ws_links::homes(app, &entry, home.as_ref()).len();
-                let tip = crate::ws_links::tip(app, &entry, home.as_ref());
-                let label = match homes {
-                    0 => tr("添加到工作区"),
-                    _ => tr("打开工作区"),
-                };
-                let button = Button::new("overview-workspace")
-                    .small()
-                    .flex_none()
-                    .ml(px(6.))
-                    .icon(ui::icon(IconName::Layers))
-                    .label(label)
-                    .tooltip(tip);
-                let add = add_here(&cx.entity().downgrade());
-                crate::ws_links::button(
-                    button,
-                    &self.app,
-                    &entry,
-                    home,
-                    add,
-                    Anchor::TopRight,
-                    true,
-                    cx,
-                )
-            }))
+            .children(toggle.map(|toggle| div().flex_none().ml(px(4.)).child(toggle)))
+            .children(tools)
             .when(go_to.is_some(), |bar| {
                 bar.child(
                     Button::new("overview-go")
                         .primary()
                         .small()
                         .flex_none()
-                        .ml(px(6.))
+                        .ml(px(4.))
                         .label(tr("打开仓库"))
                         .tooltip(crate::keymap::with_key(
                             match shown.is_some() {
@@ -4860,6 +5365,111 @@ impl TermOverview {
                         .on_click(cx.listener(|this, _, _, cx| this.go(cx))),
                 )
             })
+    }
+
+    /// 「⌄ N」：收起来了几个。收起的里面有待查看的，右上角一个警示色的点。点开列出这个仓库的全部
+    /// 终端（固定的一组在前），显示着的打勾，点了切过去。
+    fn render_more(
+        &self,
+        rows: &[(Row, bool)],
+        hidden: &[&Row],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let warning = cx.theme().warning;
+        let look = hidden.iter().any(|row| row.wants_look());
+        let n = hidden.len();
+        let tip: SharedString = match look {
+            true => tf!("另有 {n} 个终端未显示（其中有待查看的），点击列出全部", n).into(),
+            false => tf!("另有 {n} 个终端未显示，点击列出全部", n).into(),
+        };
+        let items: Vec<(Row, bool, bool)> = rows
+            .iter()
+            .map(|(row, pinned)| {
+                let on = self.shown.as_ref() == Some(&row.slot());
+                (row.clone(), *pinned, on)
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        div()
+            .id("hub-tab-more-tip")
+            .relative()
+            .flex_none()
+            .w(px(MORE_WIDTH))
+            .flex()
+            .justify_center()
+            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            .child(
+                Button::new("hub-tab-more")
+                    .ghost()
+                    .xsmall()
+                    .icon(ui::icon(IconName::ChevronDown))
+                    .label(n.to_string())
+                    .dropdown_menu(move |mut menu, _, _| {
+                        menu = menu.min_w(px(300.)).max_w(px(480.));
+                        if items.len() > 14 {
+                            menu = menu.max_h(px(520.)).scrollable(true);
+                        }
+                        let mut last_pinned = None;
+                        for (row, pinned, on) in &items {
+                            if last_pinned == Some(true) && !pinned {
+                                menu = menu.separator();
+                            }
+                            last_pinned = Some(*pinned);
+                            let (view, slot) = (view.clone(), row.slot());
+                            let (row, pinned) = (row.clone(), *pinned);
+                            let item = PopupMenuItem::element(move |_, cx| {
+                                let muted = cx.theme().muted_foreground;
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(8.))
+                                    .child(TermOverview::term_icon(&row, cx))
+                                    .child(
+                                        div()
+                                            .flex_shrink(1.)
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(TermOverview::term_name(&row, cx)),
+                                    )
+                                    .when(pinned, |el| {
+                                        el.child(
+                                            Icon::new(IconName::Pin)
+                                                .size(px(11.))
+                                                .flex_none()
+                                                .text_color(muted),
+                                        )
+                                    })
+                                    .child(div().flex_1().min_w(px(12.)))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(TermOverview::state_color(&row, cx))
+                                            .child(TermOverview::state_text(&row)),
+                                    )
+                            });
+                            menu = menu.item(item.checked(*on).on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.select_term(slot.clone(), window, cx);
+                                    this.type_in(window, cx);
+                                })
+                                .ok();
+                            }));
+                        }
+                        menu
+                    }),
+            )
+            .when(look, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .right(px(5.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(warning),
+                )
+            })
+            .into_any_element()
     }
 
     /// 右边：上面是标签栏，下面是显示着的终端的画面，占满；选中的仓库没有终端时是空的样子。
@@ -4977,7 +5587,7 @@ impl TermOverview {
             .min_w_0()
             .h_full()
             .bg(bg)
-            .child(self.render_toolbar(hub, typing, cx))
+            .child(self.render_toolbar(hub, window, cx))
             .child(body)
             .into_any_element()
     }
@@ -4994,6 +5604,26 @@ impl Render for TermOverview {
         let sig = Self::layout_sig(&side);
         if std::mem::replace(&mut self.layout_sig, sig) != sig {
             window.request_animation_frame();
+        }
+        // 标签栏放标签的那一块：按上一帧量到的宽度排，量到的变了（拉窗口、拖侧栏）下一帧再排一次。
+        // 还没量过时先估一个
+        let measured = self.tab_room.get();
+        self.tab_room_used = match measured > 0. {
+            true => measured,
+            false => (viewport - width - 320.).max(200.),
+        };
+        {
+            let cell = self.tab_room.clone();
+            cx.on_next_frame(window, move |this, _, cx| {
+                if (cell.get() - this.tab_room_used).abs() > 0.5 {
+                    cx.notify();
+                }
+            });
+        }
+        // 拖动排序结束了（放下了，或者放在了别处）：不再画淡、不再画位置线
+        if !cx.has_active_drag() && (self.dragging.is_some() || self.aim.is_some()) {
+            self.dragging = None;
+            self.aim = None;
         }
         h_flex()
             .id("term-overview")
@@ -5020,6 +5650,14 @@ impl Render for TermOverview {
                     cx.notify();
                 },
             ))
+            // 拖着终端排顺序：记下拖的是哪个（它的标签、那一行画淡）
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragTerm>, _, cx| {
+                let slot = event.drag(cx).slot();
+                if this.dragging.as_ref() != Some(&slot) {
+                    this.dragging = Some(slot);
+                    cx.notify();
+                }
+            }))
             .child(self.render_side(width, &side, window, cx))
             .child(self.render_main(&hub, window, cx))
     }
@@ -5029,7 +5667,7 @@ impl Render for TermOverview {
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
     use super::{RepoEntry, Row, TermId, TermSlot};
-    use super::{on_machine, ordered};
+    use super::{on_machine, ordered, rearrange};
 
     fn row(number: u32) -> Row {
         let id = TermId {
@@ -5056,13 +5694,70 @@ mod tests {
         };
         // 按固定的先后排，不是按序号；别的仓库里固定着的「终端 1」不影响这个仓库
         let pins = [rows[2].slot(), other, rows[1].slot()];
-        let (pinned, own) = ordered(&rows, &pins);
+        let (pinned, own) = ordered(&rows, &pins, &[]);
         assert_eq!(numbers(pinned), [3, 2]);
         assert_eq!(numbers(own), [1]);
         // 固定的终端不在了（列表里没有它）：不出现
-        let (pinned, own) = ordered(&rows[..1], &pins);
+        let (pinned, own) = ordered(&rows[..1], &pins, &[]);
         assert!(pinned.is_empty());
         assert_eq!(numbers(own), [1]);
+    }
+
+    #[test]
+    fn 拖动排过的按排的先后_新开的跟在后面() {
+        let rows = [row(1), row(2), row(3), row(4)];
+        let numbers = |rows: Vec<Row>| rows.iter().map(|row| row.number).collect::<Vec<_>>();
+        // 排过 3、1；4 是后来新开的，没排过；2 固定着，排序里有它也不管
+        let order = [rows[2].slot(), rows[1].slot(), rows[0].slot()];
+        let (pinned, own) = ordered(&rows, &[rows[1].slot()], &order);
+        assert_eq!(numbers(pinned), [2]);
+        assert_eq!(numbers(own), [3, 1, 4]);
+    }
+
+    #[test]
+    fn 拖动排序_同组里换位置_拖过分隔线就固定或取消固定() {
+        let slot = |number: u32| row(number).slot();
+        let (s1, s2, s3, s4) = (slot(1), slot(2), slot(3), slot(4));
+        let pins = vec![s1.clone()];
+        let own = vec![s2.clone(), s3.clone(), s4.clone()];
+        // 4 放到 2 前面：这个仓库没固定的整段写进排序
+        let (new_pins, order) = rearrange(&pins, &[], &own, &s4, &s2, false, false).unwrap();
+        assert_eq!(new_pins, pins);
+        assert_eq!(order, [s4.clone(), s2.clone(), s3.clone()]);
+        // 放回原处、放在自己身上：不算
+        assert!(rearrange(&pins, &[], &own, &s2, &s3, false, false).is_none());
+        assert!(rearrange(&pins, &[], &own, &s3, &s3, false, true).is_none());
+        // 3 放到固定的 1 后面：固定，排在 1 后面
+        let (new_pins, order) = rearrange(&pins, &[], &own, &s3, &s1, true, true).unwrap();
+        assert_eq!(new_pins, [s1.clone(), s3.clone()]);
+        assert!(order.is_empty());
+        // 固定的 1 放到 3 后面：取消固定，排在 3 后面
+        let (new_pins, order) = rearrange(&pins, &[], &own, &s1, &s3, false, true).unwrap();
+        assert!(new_pins.is_empty());
+        assert_eq!(order, [s2.clone(), s3.clone(), s1.clone(), s4.clone()]);
+    }
+
+    #[test]
+    fn 拖动排序_别的仓库的只在固定的里排_别的仓库排过的不动() {
+        let slot = |number: u32| row(number).slot();
+        let (s1, s2, s3, s4) = (slot(1), slot(2), slot(3), slot(4));
+        let other = TermSlot {
+            entry: RepoEntry {
+                server: None,
+                path: "/other".into(),
+            },
+            number: 1,
+        };
+        let own = vec![s2.clone(), s3.clone(), s4.clone()];
+        assert!(rearrange(&[], &[], &own, &other, &s2, false, false).is_none());
+        let pins = vec![s1.clone(), other.clone()];
+        let (new_pins, _) = rearrange(&pins, &[], &own, &other, &s1, true, false).unwrap();
+        assert_eq!(new_pins, [other.clone(), s1.clone()]);
+        // 排序里已有别的仓库的、这个仓库的 3：只换这个仓库的那一段
+        let order = vec![other.clone(), s3.clone()];
+        let own = vec![s3.clone(), s2.clone(), s4.clone()];
+        let (_, order) = rearrange(&[], &order, &own, &s4, &s2, false, false).unwrap();
+        assert_eq!(order, [other, s3, s4, s2]);
     }
     #[test]
     fn 不在工作区里的仓库_按它自己在哪台电脑算() {

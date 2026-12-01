@@ -1294,7 +1294,7 @@ impl SettingsPage {
             }),
         )
         .description(format!(
-            "Copyright © 2026 Feng\n{}",
+            "Copyright © 2026 Finn\n{}",
             tr("按 GNU GPL 3.0 或更高版本发布，可自由使用、修改和再分发，不提供任何担保。")
         ));
         // 把服务器目录映射到本机用的是 WinFsp：不随 Kuai 分发，用的时候才装。照它的许可写明出处
