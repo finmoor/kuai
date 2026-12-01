@@ -210,7 +210,11 @@ impl Row {
 impl ChatView {
     fn is_assistant(&self, row: Option<ListRow>) -> bool {
         match row {
-            Some(ListRow::Item(at)) => self.items.get(at).is_some_and(|item| item.row.assistant()),
+            Some(ListRow::Item(at)) => self
+                .chat
+                .shown()
+                .get(at)
+                .is_some_and(|item| item.row.assistant()),
             Some(ListRow::Working | ListRow::Confirm) => true,
             _ => false,
         }
@@ -330,7 +334,7 @@ impl ChatView {
     // ---------- 记录里的 ----------
 
     fn render_item(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.items.get(at).cloned() else {
+        let Some(item) = self.chat.shown().get(at).cloned() else {
             return div().into_any_element();
         };
         let key = item.key;

@@ -138,8 +138,8 @@ enum Banner {
 pub struct ChatView {
     terminal: Entity<TerminalView>,
     conn: Arc<Connection>,
+    /// 收到的条目和排好的一行行（`shown()`）
     chat: model::Chat,
-    items: Vec<model::Item>,
     /// 列表现在的一行行，和每行的 key、sig（按它算 `splice`）
     rows: Vec<ListRow>,
     shown: Vec<(String, u64)>,
@@ -250,7 +250,6 @@ impl ChatView {
             terminal,
             conn,
             chat: model::Chat::default(),
-            items: Vec::new(),
             rows: Vec::new(),
             shown: Vec::new(),
             list,
@@ -294,8 +293,10 @@ impl ChatView {
         if applied.user {
             self.pending = None;
         }
-        if applied.entries || applied.reset {
-            self.items = self.chat.items();
+        // 打开时已有的记录读完以前不排（那时只显示「正在读取」）：很长的记录分几十块推来，每块都排
+        // 一遍太慢。换了会话时排好的跟着清掉了
+        if (applied.entries || applied.loaded) && self.chat.loaded {
+            self.chat.relayout();
         }
         if applied.status {
             self.status_changed(cx);
@@ -392,7 +393,8 @@ impl ChatView {
         if self.chat.loaded {
             let skip = waiting.as_ref().map(|call| call.uuid.as_str());
             rows.extend(
-                self.items
+                self.chat
+                    .shown()
                     .iter()
                     .enumerate()
                     .filter(|(_, item)| skip.is_none() || item.row.single_call() != skip)
@@ -428,7 +430,7 @@ impl ChatView {
         if self.screen.input.is_none() && !self.screen.blank && status != "busy" && !answering {
             return Some(Banner::Menu);
         }
-        if !session.found && self.items.is_empty() && self.pending.is_none() {
+        if !session.found && self.chat.shown().is_empty() && self.pending.is_none() {
             return Some(Banner::Empty);
         }
         None
@@ -450,7 +452,10 @@ impl ChatView {
                 });
                 ("~head".into(), sig)
             }
-            ListRow::Item(at) => (self.items[at].key.clone(), self.items[at].sig),
+            ListRow::Item(at) => {
+                let item = &self.chat.shown()[at];
+                (item.key.clone(), item.sig)
+            }
             ListRow::Pending => {
                 let pending = self.pending.as_ref();
                 let sig = hash(&|h| pending.map(|p| (&p.text, p.images.len(), p.queued)).hash(h));

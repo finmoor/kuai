@@ -4,12 +4,14 @@
 //! 文件、往它的交互界面里打字。
 //!
 //! 记录的格式是 Claude Code 自己的，没有文档，随版本会变（2.1.332 实测，见 `product-facts.md`）。只认
-//! 用得上的几类：用户消息、回复的文字和工具调用、工具结果、一轮的用时、斜杠命令和它的输出、几种提示；
-//! 别的跳过，认不出的字段不算错。
+//! 用得上的几类：用户消息（连同干活时发、中途吸收的）、回复的文字和工具调用、工具结果、一轮的用时、
+//! 斜杠命令和它的输出、几种提示；别的跳过，认不出的字段不算错。
 //!
 //! - 一行一条，同一条回复的思考、文字、每次工具调用各占一行。每行有 `uuid` 和上一行的 `parentUuid`：
 //!   回退、改写过的消息在记录里另起一支。跳过的行（附件、元数据）也在这条链上，[`Reader`] 记着它们，
-//!   发出去的条目的 `parent` 指到最近一个也发了的祖先；客户端从最后一条顺着往回走，只画这一支。
+//!   发出去的条目的 `parent` 指到最近一个也发了的祖先；压缩、重写过的地方怎么接见 [`Reader`]。
+//!   客户端从最后一条不是工具结果的往回走，只画这一支：一条回复里并行的几次调用串成一串，结果却各自
+//!   接在自己那次调用后面，不在这一支上，客户端按调用的 `id` 配。
 //! - 长的东西截断（文件内容、命令输出），图片不发内容，换成 [`ChatImage`]，客户端要看时用
 //!   `chat_image` 按位置取（[`image_at`]）。
 
@@ -209,51 +211,81 @@ struct Head {
     logical_parent: Option<String>,
     #[serde(rename = "isSidechain", default)]
     sidechain: bool,
+    #[serde(default)]
+    attachment: Option<AttachmentHead>,
 }
 
-/// 一行读成什么。
+#[derive(Deserialize)]
+struct AttachmentHead {
+    #[serde(rename = "type", default)]
+    kind: String,
+}
+
+/// 一行在消息链上的位置，和读成了什么。
+#[derive(Debug, PartialEq)]
+struct Line {
+    /// 没有的（不在消息链上）是空的
+    uuid: String,
+    /// `parentUuid`
+    parent: Option<String>,
+    /// `logicalParentUuid`：压缩边界没有 `parentUuid`，用这个指压缩前的；实测常指向记录里没有的、
+    /// 甚至压缩以后的一条，见 [`Reader`]
+    logical: Option<String>,
+    parsed: Parsed,
+}
+
 #[derive(Debug, PartialEq)]
 enum Parsed {
-    Entries(Vec<ChatEntry>),
-    /// 不发，但在消息链上：记下它的上一条
-    Skip {
-        uuid: String,
-        parent: Option<String>,
-    },
+    /// 要发的几条（还没编号、没接上一条）和这一行的时间
+    Entries(Vec<ChatBody>, String),
+    /// 不发，但在消息链上
+    Skip,
     /// 不在消息链上的元数据、读不了的行
     Nothing,
 }
 
-/// 一行记录读成哪几条（`at` 是这一行从第几个字节开始，图的位置用它）。
-fn parse_line(line: &str, at: u64) -> Parsed {
+/// 一行记录读成什么（`at` 是这一行从第几个字节开始，图的位置用它）。
+fn parse_line(line: &str, at: u64) -> Line {
     let Ok(head) = serde_json::from_str::<Head>(line) else {
-        return Parsed::Nothing;
+        return Line {
+            uuid: String::new(),
+            parent: None,
+            logical: None,
+            parsed: Parsed::Nothing,
+        };
     };
-    let uuid = head.uuid.unwrap_or_default();
-    // 压缩对话后的第一条 `parentUuid` 是空的，`logicalParentUuid` 接着压缩前的
-    let parent = head.parent.or(head.logical_parent);
-    let skip = |uuid: String, parent: Option<String>| match uuid.is_empty() {
-        true => Parsed::Nothing,
-        false => Parsed::Skip { uuid, parent },
+    let mut out = Line {
+        uuid: head.uuid.unwrap_or_default(),
+        parent: head.parent,
+        logical: head.logical_parent,
+        parsed: Parsed::Skip,
     };
+    if out.uuid.is_empty() {
+        out.parsed = Parsed::Nothing;
+    }
     // 子任务（Task、Agent 工具）自己的对话
     if head.sidechain {
-        return skip(uuid, parent);
+        return out;
     }
-    let wanted = matches!(
-        head.kind.as_str(),
-        "user" | "assistant" | "system" | "permission-mode"
-    );
+    // 附件里只要中途吸收进对话的消息（见 `attachment_bodies`），别的附件不整行解析
+    let wanted = match head.kind.as_str() {
+        "user" | "assistant" | "system" | "permission-mode" => true,
+        "attachment" => head
+            .attachment
+            .is_some_and(|attachment| attachment.kind == "queued_command"),
+        _ => false,
+    };
     if !wanted {
-        return skip(uuid, parent);
+        return out;
     }
     let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return skip(uuid, parent);
+        return out;
     };
     let bodies = match head.kind.as_str() {
         "user" => user_bodies(&value, at),
         "assistant" => assistant_bodies(&value),
         "system" => system_bodies(&value),
+        "attachment" => attachment_bodies(&value, at),
         _ => match value["permissionMode"].as_str() {
             Some(mode) => vec![ChatBody::Mode {
                 mode: mode.to_string(),
@@ -261,11 +293,11 @@ fn parse_line(line: &str, at: u64) -> Parsed {
             None => Vec::new(),
         },
     };
-    if bodies.is_empty() {
-        return skip(uuid, parent);
+    if !bodies.is_empty() {
+        let time = value["timestamp"].as_str().unwrap_or_default().to_string();
+        out.parsed = Parsed::Entries(bodies, time);
     }
-    let time = value["timestamp"].as_str().unwrap_or_default().to_string();
-    Parsed::Entries(chain(uuid, parent, time, bodies))
+    out
 }
 
 /// 一行拆成几条时串起来：最后一条用这一行的 uuid（后面的行接在它后面），前面的加 `#序号`。
@@ -301,58 +333,101 @@ fn chain(
     entries
 }
 
-/// 从头读一份记录：记着跳过的行在消息链上的位置，发出去的条目的 `parent` 指到最近一个发了的祖先。
+/// 从头读一份记录，给每条定好编号和上一条：
+///
+/// - 跳过的行也在消息链上：记着它们，发出去的条目的 `parent` 指到最近一个发了的祖先。
+/// - 上一条只会是前面读过的（编号不重复，所以链上不会有环）：
+///   - 同一个 uuid 又写了一遍（压缩、恢复时 Claude Code 会把几条原样重写，上一条却换了），后写的
+///     另起编号（`<uuid>~2`），之后提到这个 uuid 的指向后写的那份；
+///   - 压缩边界没有 `parentUuid`，`logicalParentUuid` 实测常指向记录里没有的、甚至压缩以后的一条：
+///     指向读过的才用，不然接在压缩前最后发的那条后面，压缩前的对话照样显示；
+///   - `parentUuid` 是没读过的（另一份记录里的、坏了的）也这样接。
 #[derive(Default)]
 pub struct Reader {
-    /// 跳过的行：uuid → 它最近一个发了的祖先
+    /// 记录里的 uuid → 现在用的编号
+    ids: HashMap<String, String>,
+    /// 跳过的行（编号）→ 它最近一个发了的祖先
     skipped: HashMap<String, Option<String>>,
+    /// 最近发的、不是工具结果的一条
+    tip: Option<String>,
 }
 
 impl Reader {
     /// 读一行（不带换行），`at` 是它从第几个字节开始。
     pub fn line(&mut self, line: &str, at: u64) -> Vec<ChatEntry> {
-        match parse_line(line, at) {
-            Parsed::Entries(mut entries) => {
-                // 一行拆成几条时只有第一条的 parent 是记录里的
-                if let Some(first) = entries.first_mut() {
-                    first.parent = self.resolve(first.parent.take());
+        let Line {
+            uuid,
+            parent,
+            logical,
+            parsed,
+        } = parse_line(line, at);
+        // 不在消息链上的（权限模式）
+        if uuid.is_empty() {
+            return match parsed {
+                Parsed::Entries(bodies, time) => chain(String::new(), None, time, bodies),
+                _ => Vec::new(),
+            };
+        }
+        // 先找上一条，再记下这一行的编号：坏了的记录里指着自己的也不会成环
+        let parent = match (parent, logical) {
+            (Some(parent), _) => self.known(&parent).unwrap_or_else(|| self.tip.clone()),
+            (None, Some(logical)) => self.known(&logical).unwrap_or_else(|| self.tip.clone()),
+            (None, None) => None,
+        };
+        let id = match self.ids.get(&uuid) {
+            None => uuid.clone(),
+            Some(old) => {
+                let copies = old
+                    .rsplit_once('~')
+                    .and_then(|(_, n)| n.parse::<u32>().ok())
+                    .unwrap_or(1);
+                format!("{uuid}~{}", copies + 1)
+            }
+        };
+        self.ids.insert(uuid, id.clone());
+        match parsed {
+            Parsed::Entries(bodies, time) => {
+                let entries = chain(id, parent, time, bodies);
+                if let Some(entry) = entries
+                    .iter()
+                    .rev()
+                    .find(|entry| !matches!(entry.body, ChatBody::Result { .. }))
+                {
+                    self.tip = Some(entry.uuid.clone());
                 }
                 entries
             }
-            Parsed::Skip { uuid, parent } => {
-                let parent = self.resolve(parent);
-                self.skipped.insert(uuid, parent);
+            Parsed::Skip | Parsed::Nothing => {
+                self.skipped.insert(id, parent);
                 Vec::new()
             }
-            Parsed::Nothing => Vec::new(),
         }
     }
 
-    /// 跳过的行换成它最近一个发了的祖先（记下时已经换好了，查一次就够）。
-    fn resolve(&self, parent: Option<String>) -> Option<String> {
-        match parent {
-            Some(uuid) => match self.skipped.get(&uuid) {
-                Some(up) => up.clone(),
-                None => Some(uuid),
-            },
-            None => None,
-        }
+    /// 读过的 uuid 换成它最近一个发了的祖先（自己发了就是自己）；没读过是 None。
+    fn known(&self, uuid: &str) -> Option<Option<String>> {
+        let id = self.ids.get(uuid)?;
+        Some(match self.skipped.get(id) {
+            Some(up) => up.clone(),
+            None => Some(id.clone()),
+        })
     }
 }
 
 fn user_bodies(value: &Value, at: u64) -> Vec<ChatBody> {
+    let content = &value["message"]["content"];
+    // 压缩的摘要（也标着只在记录模式里显示，要先认）
+    if value["isCompactSummary"] == Value::Bool(true) {
+        return vec![ChatBody::Note {
+            tag: "compact".into(),
+            text: clip(&drop_reminders(&plain_text(content)), TEXT_MAX),
+        }];
+    }
     // 元数据：图片原来的路径、提醒、命令的说明……；只在记录模式里显示的也不要
     if value["isMeta"] == Value::Bool(true)
         || value["isVisibleInTranscriptOnly"] == Value::Bool(true)
     {
         return Vec::new();
-    }
-    let content = &value["message"]["content"];
-    if value["isCompactSummary"] == Value::Bool(true) {
-        return vec![ChatBody::Note {
-            tag: "compact".into(),
-            text: clip(&plain_text(content), TEXT_MAX),
-        }];
     }
     let mut bodies = Vec::new();
     let mut texts = Vec::new();
@@ -381,6 +456,73 @@ fn user_bodies(value: &Value, at: u64) -> Vec<ChatBody> {
         bodies.extend(said(&text, images));
     }
     bodies
+}
+
+/// 去掉压缩的摘要里 Claude Code 自己夹的提醒（`<system-reminder>` 到 `</system-reminder>` 独占几行，
+/// 里面是压缩前用过的工具），换成一个空行：它后面紧跟着正文，不去掉的话按 Markdown 画，后面的
+/// 「Summary:」和列表都并进它那一段。只认开标签在行首、闭标签在行尾的；在一行中间提到这个标签的、
+/// 往下几行都没关上的照留。
+fn drop_reminders(text: &str) -> String {
+    const OPEN: &str = "<system-reminder>";
+    const CLOSE: &str = "</system-reminder>";
+    /// 提醒只有几行（用过的工具写在一行里）：最多往下找这么多行
+    const LINES_MAX: usize = 20;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut kept = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    while at < lines.len() {
+        if lines[at].trim_start().starts_with(OPEN)
+            && let Some(end) = (at..lines.len().min(at + LINES_MAX))
+                .find(|&line| lines[line].trim_end().ends_with(CLOSE))
+        {
+            kept.push("");
+            at = end + 1;
+            continue;
+        }
+        kept.push(lines[at]);
+        at += 1;
+    }
+    kept.join("\n")
+}
+
+/// Claude Code 干活时收到、中途吸收进这一轮的消息：记成附件（`queued_command`），不另记用户消息。
+/// 用户发的（`prompt`，可以带图）画成用户的消息，后台任务的通知（`task-notification`）画成提示；
+/// 元数据和别的不要。
+fn attachment_bodies(value: &Value, at: u64) -> Vec<ChatBody> {
+    let attachment = &value["attachment"];
+    let meta = attachment["isMeta"] == Value::Bool(true) || value["isMeta"] == Value::Bool(true);
+    let mode = attachment["commandMode"].as_str().unwrap_or_default();
+    if attachment["type"].as_str() != Some("queued_command")
+        || meta
+        || !matches!(mode, "prompt" | "task-notification")
+    {
+        return Vec::new();
+    }
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    let mut counter = 0;
+    match &attachment["prompt"] {
+        Value::String(text) => texts.push(text.clone()),
+        Value::Array(blocks) => {
+            for block in blocks {
+                match block["type"].as_str() {
+                    Some("text") => texts.push(block["text"].as_str().unwrap_or_default().into()),
+                    Some("image") => {
+                        if let Some(image) = image_ref(block, at, &mut counter) {
+                            images.push(image);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    let text = texts.join("\n");
+    if text.trim().is_empty() && images.is_empty() {
+        return Vec::new();
+    }
+    said(&text, images)
 }
 
 /// 用户这一侧的一段字是什么：Claude Code 把斜杠命令、命令的输出、打断、后台任务的通知也记成用户消息，
@@ -586,10 +728,18 @@ fn image_ref(block: &Value, at: u64, counter: &mut u32) -> Option<ChatImage> {
 }
 
 /// 一行记录里的第 `index` 张图（顺序同 [`image_ref`]：消息内容里的图，和工具结果里的图，按出现的
-/// 先后）：类型和解开的内容。
+/// 先后；中途吸收的消息是附件里的图）：类型和解开的内容。
 pub fn image_at(line: &str, index: u32) -> Option<(String, Vec<u8>)> {
     let value: Value = serde_json::from_str(line).ok()?;
     let mut found = Vec::new();
+    if let Value::Array(blocks) = &value["attachment"]["prompt"] {
+        found.extend(
+            blocks
+                .iter()
+                .filter(|block| block["type"].as_str() == Some("image"))
+                .map(|block| &block["source"]),
+        );
+    }
     if let Value::Array(blocks) = &value["message"]["content"] {
         for block in blocks {
             match block["type"].as_str() {
@@ -971,9 +1121,11 @@ mod tests {
             "message": {"role": "user", "content": [{"type": "text", "text": "[Image: source: C:\\a.png]"}]}});
         assert_eq!(
             parse_line(&meta.to_string(), 0),
-            Parsed::Skip {
+            Line {
                 uuid: "m".into(),
-                parent: Some("u".into())
+                parent: Some("u".into()),
+                logical: None,
+                parsed: Parsed::Skip
             }
         );
     }
@@ -981,38 +1133,173 @@ mod tests {
     #[test]
     fn 系统条目_用时_压缩_出错() {
         let entries = read(&[
+            user("u", None, json!("hi")),
             json!({"type": "system", "subtype": "compact_boundary", "uuid": "b", "parentUuid": null,
-                   "logicalParentUuid": "old", "content": "Conversation compacted"}),
+                   "logicalParentUuid": "u", "content": "Conversation compacted"}),
             json!({"type": "system", "subtype": "api_error", "uuid": "e", "parentUuid": "b",
                    "error": {"error": {"error": {"message": "Overloaded"}}}}),
             json!({"type": "system", "subtype": "stop_hook_summary", "uuid": "h", "parentUuid": "e"}),
             assistant("x", "h", json!([{"type": "text", "text": "好"}])),
         ]);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         // 压缩以后接着压缩前的
-        assert_eq!(entries[0].parent.as_deref(), Some("old"));
+        assert_eq!(entries[1].parent.as_deref(), Some("u"));
         assert_eq!(
-            entries[1].body,
+            entries[2].body,
             ChatBody::Note {
                 tag: "error".into(),
                 text: "Overloaded".into()
             }
         );
         // 钩子的汇总跳过，回复接在出错后面
-        assert_eq!(entries[2].parent.as_deref(), Some("e"));
+        assert_eq!(entries[3].parent.as_deref(), Some("e"));
+    }
+
+    /// 照真记录里的样子：压缩边界的 `logicalParentUuid` 指向记录里没有的、压缩以后的一条，压缩的摘要
+    /// 标着只在记录模式里显示，压缩后把压缩前的几条用同样的 uuid 重写一遍、上一条换了。
+    #[test]
+    fn 压缩_接不上的接在压缩前最后一条后面_重写的行另起编号() {
+        let boundary = |uuid: &str, logical: &str| {
+            json!({"type": "system", "subtype": "compact_boundary", "uuid": uuid, "parentUuid": null,
+                   "logicalParentUuid": logical})
+        };
+        let entries = read(&[
+            user("u1", None, json!("开始")),
+            assistant("a1", "u1", json!([{"type": "text", "text": "一"}])),
+            json!({"type": "system", "subtype": "stop_hook_summary", "uuid": "h1", "parentUuid": "a1"}),
+            // 记录里没有的
+            boundary("b1", "missing"),
+            json!({"type": "user", "uuid": "s1", "parentUuid": "b1", "isCompactSummary": true,
+                   "isVisibleInTranscriptOnly": true, "message": {"role": "user", "content": "摘要"}}),
+            assistant("a2", "s1", json!([{"type": "text", "text": "二"}])),
+            // 压缩以后的一条
+            boundary("b2", "x2"),
+            json!({"type": "attachment", "uuid": "x2", "parentUuid": "b2", "attachment": {"type": "date"}}),
+            assistant("a3", "x2", json!([{"type": "text", "text": "三"}])),
+            // 重写：同一个 uuid，上一条换成了压缩边界
+            assistant("a2", "b2", json!([{"type": "text", "text": "二"}])),
+            assistant("a4", "a2", json!([{"type": "text", "text": "四"}])),
+        ]);
+        let by = |id: &str| entries.iter().find(|e| e.uuid == id).unwrap();
+        assert_eq!(by("b1").parent.as_deref(), Some("a1"));
+        assert_eq!(
+            by("s1").body,
+            ChatBody::Note {
+                tag: "compact".into(),
+                text: "摘要".into()
+            }
+        );
+        assert_eq!(by("b2").parent.as_deref(), Some("a2"));
+        assert_eq!(by("a3").parent.as_deref(), Some("b2"));
+        assert_eq!(by("a2~2").parent.as_deref(), Some("b2"));
+        assert_eq!(by("a4").parent.as_deref(), Some("a2~2"));
+        // 从最后一条往回走到头，没有环
+        let mut walked = Vec::new();
+        let mut at = Some("a4".to_string());
+        while let Some(id) = at {
+            walked.push(id.clone());
+            at = by(&id).parent.clone();
+        }
+        assert_eq!(walked, ["a4", "a2~2", "b2", "a2", "s1", "b1", "a1", "u1"]);
+    }
+
+    /// 照真记录里的样子：摘要开头一句、空行，Claude Code 夹的提醒独占几行，后面紧跟「Summary:」和列表。
+    #[test]
+    fn 压缩的摘要去掉夹着的提醒_提到这个标签的照留() {
+        let summary = |text: &str| {
+            let entries = read(&[json!({"type": "user", "uuid": "s", "parentUuid": null,
+                "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+                "message": {"role": "user", "content": text}})]);
+            match &entries[0].body {
+                ChatBody::Note { text, .. } => text.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            summary(
+                "Continued.\n\n<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. **Request**"
+            ),
+            "Continued.\n\n\nSummary:\n1. **Request**"
+        );
+        // 一行里开了又关的
+        assert_eq!(
+            summary("a\n<system-reminder>x</system-reminder>\nb"),
+            "a\n\nb"
+        );
+        // 正文里提到这个标签的、没关上的照留
+        let mention = "去掉 `<system-reminder>` 那一段\n<system-reminder>没关上\nb";
+        assert_eq!(summary(mention), mention);
+    }
+
+    #[test]
+    fn 中途吸收的消息_用户发的和后台任务的通知() {
+        let png = "iVBORw0KGgo=";
+        let queued = |uuid: &str, mode: &str, prompt: Value, meta: bool| {
+            json!({"type": "attachment", "uuid": uuid, "parentUuid": "u", "timestamp": "t",
+                   "attachment": {"type": "queued_command", "commandMode": mode, "prompt": prompt,
+                                  "isMeta": meta, "origin": {"kind": "user"}}})
+        };
+        let with_image = queued(
+            "q2",
+            "prompt",
+            json!([{"type": "text", "text": "看这个"},
+                   {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}]),
+            false,
+        );
+        let lines = [
+            user("u", None, json!("开始")),
+            queued("q1", "prompt", json!("顺便把测试也跑一下"), false),
+            with_image.clone(),
+            queued(
+                "q3",
+                "task-notification",
+                json!(
+                    "<task-notification>\n<summary>Background command \"npm test\" completed</summary>\n</task-notification>"
+                ),
+                false,
+            ),
+            queued("q4", "prompt", json!("元数据"), true),
+            json!({"type": "attachment", "uuid": "f", "parentUuid": "q3",
+                   "attachment": {"type": "file", "content": "大文件"}}),
+            assistant("a", "f", json!([{"type": "text", "text": "好"}])),
+        ];
+        let entries = read(&lines);
+        let bodies: Vec<&ChatBody> = entries.iter().map(|e| &e.body).collect();
+        assert_eq!(bodies.len(), 5);
+        assert_eq!(
+            bodies[1],
+            &ChatBody::User {
+                text: "顺便把测试也跑一下".into(),
+                images: Vec::new()
+            }
+        );
+        let ChatBody::User { text, images } = bodies[2] else {
+            panic!()
+        };
+        assert_eq!(text, "看这个");
+        assert_eq!(images[0].index, 0);
+        let (media, bytes) = image_at(&with_image.to_string(), 0).unwrap();
+        assert_eq!(media, "image/png");
+        assert_eq!(&bytes[..4], b"\x89PNG");
+        assert_eq!(
+            bodies[3],
+            &ChatBody::Note {
+                tag: "task".into(),
+                text: "Background command \"npm test\" completed".into()
+            }
+        );
+        // 元数据、别的附件不发，链照样接上
+        assert_eq!(entries[4].parent.as_deref(), Some("q3"));
     }
 
     #[test]
     fn 子任务的对话和别的元数据不发() {
         let side = json!({"type": "assistant", "uuid": "s", "parentUuid": "p", "isSidechain": true,
             "message": {"content": [{"type": "text", "text": "子任务"}]}});
-        assert!(matches!(
-            parse_line(&side.to_string(), 0),
-            Parsed::Skip { .. }
-        ));
+        assert_eq!(parse_line(&side.to_string(), 0).parsed, Parsed::Skip);
         let blob = json!({"type": "api-request-blob", "message": {"role": "user", "content": "x"}});
-        assert_eq!(parse_line(&blob.to_string(), 0), Parsed::Nothing);
-        assert_eq!(parse_line("{不是 JSON", 0), Parsed::Nothing);
+        assert_eq!(parse_line(&blob.to_string(), 0).parsed, Parsed::Nothing);
+        assert_eq!(parse_line("{不是 JSON", 0).parsed, Parsed::Nothing);
     }
 
     #[test]

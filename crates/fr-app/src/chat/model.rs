@@ -1,9 +1,11 @@
 //! 对话视图的数据：收 kuaid 推来的条目（[`fr_core::chat`]），排成要画的一行行（[`Item`]）。不碰界面，
 //! 单独测。
 //!
-//! - 条目按记录里的先后收着。要画的是当前这一支：从最后一条顺着 `parent` 往回走（回退、改写过的旧
-//!   分支不画）。
-//! - 工具调用和它的结果合成一行（按工具调用的 `id` 对上）；连着的几次读取、搜索合成一行。
+//! - 条目按记录里的先后收着。要画的是当前这一支：从最后一条不是工具结果的顺着 `parent` 往回走（回退、
+//!   改写过的旧分支不画）。一条回复里并行的几次工具调用串成一串，结果却各自接在自己那次调用后面：
+//!   最后一条是结果时它多半在旁支上，所以不从它起。
+//! - 工具调用和它的结果合成一行（按工具调用的 `id` 在收到的全部条目里找，结果不一定在这一支上）；
+//!   连着的几次读取、搜索合成一行；压缩的边界和摘要合成一行。
 //! - 每一行有个 `key`（组成它的第一条的 uuid）和 `sig`（组成它的所有条目的 uuid 算出来的数）：记录里
 //!   的条目写下就不变，组成一样内容就一样。界面按它们只换变了的那几行（`ListState::splice`）。
 
@@ -28,7 +30,7 @@ const READS: [&str; 8] = [
 /// 拒绝以后工具结果里写的话（按 Esc 拒绝时记录里没有 `permissionDecision`，只有这句）
 const REJECTED: &str = "The user doesn't want to proceed";
 
-/// 一个会话收到的全部条目。
+/// 一个会话收到的全部条目，和排好的一行行。
 #[derive(Default)]
 pub struct Chat {
     /// 终端里现在在跑的 Claude Code 的会话；`None` 是还没认出来（没起、停在信任目录的询问上）
@@ -44,8 +46,28 @@ pub struct Chat {
     entries: Vec<ChatEntry>,
     /// uuid → 在 `entries` 里第几条
     index: HashMap<String, usize>,
+    /// 工具调用的 `id` → 它的结果在 `entries` 里第几条（全部条目里的，见模块说明）
+    results: HashMap<String, usize>,
     /// 最后收到的、在消息链上的一条
     last: Option<usize>,
+    /// 最后收到的、在消息链上、不是工具结果的一条：当前这一支从它往回走
+    tip: Option<usize>,
+    layout: Layout,
+}
+
+/// 排好的一行行，和排的时候记下的：再来新条目时只从变了的那一行往后重排（[`Chat::relayout`]）。
+/// 很长的会话有几千行，每来一条都从头排要几十上百毫秒。
+#[derive(Default)]
+struct Layout {
+    items: Vec<Item>,
+    /// 排的时候的这一支（`entries` 里第几条）
+    branch: Vec<usize>,
+    /// 每一行从这一支的第几条起
+    starts: Vec<usize>,
+    /// 工具调用的 `id` → 画在第几行
+    tools: HashMap<String, usize>,
+    /// `entries` 里前这么多条排的时候已经有了（后来的结果要重画它的调用那一行）
+    seen: usize,
 }
 
 /// 收一块以后变了什么。
@@ -55,6 +77,8 @@ pub struct Applied {
     pub reset: bool,
     /// 有新条目
     pub entries: bool,
+    /// 打开时已有的记录这一块读完了
+    pub loaded: bool,
     /// 用户发了新消息、斜杠命令（刚发出去、还没出现在记录里的那条可以不显示了）
     pub user: bool,
     /// 状态、模式、会话的信息变了
@@ -82,6 +106,7 @@ impl Chat {
         }
         if push.loaded && !self.loaded {
             self.loaded = true;
+            applied.loaded = true;
             applied.status = true;
         }
         for entry in push.entries {
@@ -107,6 +132,14 @@ impl Chat {
             }
             let at = self.entries.len();
             self.index.insert(entry.uuid.clone(), at);
+            match &entry.body {
+                ChatBody::Result { id, .. } => {
+                    if !id.is_empty() {
+                        self.results.insert(id.clone(), at);
+                    }
+                }
+                _ => self.tip = Some(at),
+            }
             self.entries.push(entry);
             self.last = Some(at);
             applied.entries = true;
@@ -114,18 +147,17 @@ impl Chat {
         applied
     }
 
-    /// 当前这一支，从早到晚。
-    fn branch(&self) -> Vec<&ChatEntry> {
+    /// 当前这一支（`entries` 里第几条），从早到晚。
+    fn branch(&self) -> Vec<usize> {
         let mut out = Vec::new();
-        let mut at = self.last;
+        let mut at = self.tip.or(self.last);
         while let Some(index) = at {
-            let entry = &self.entries[index];
-            out.push(entry);
+            out.push(index);
             // 链上有环（记录坏了）也不会一直走下去
             if out.len() > self.entries.len() {
                 break;
             }
-            at = entry
+            at = self.entries[index]
                 .parent
                 .as_ref()
                 .and_then(|parent| self.index.get(parent))
@@ -135,58 +167,113 @@ impl Chat {
         out
     }
 
-    /// 要画的一行行。
-    pub fn items(&self) -> Vec<Item> {
+    /// 这次工具调用的结果。
+    fn result(&self, id: &str) -> Option<&ChatEntry> {
+        self.results.get(id).map(|&at| &self.entries[at])
+    }
+
+    /// 排好的一行行（[`Chat::relayout`] 排的）。
+    pub fn shown(&self) -> &[Item] {
+        &self.layout.items
+    }
+
+    /// 把要画的一行行排成现在的样子：变了的那一行以前的照旧，只从它往后重排（新的几乎都加在最后；
+    /// 回退了、新来的结果配上了前面的调用时从那里起）。和 [`Chat::items`] 从头排的一样。
+    pub fn relayout(&mut self) {
         let branch = self.branch();
-        let results: HashMap<&str, &ChatEntry> = branch
+        let mut layout = std::mem::take(&mut self.layout);
+        let same = layout
+            .branch
             .iter()
-            .filter_map(|entry| match &entry.body {
-                ChatBody::Result { id, .. } => Some((id.as_str(), *entry)),
-                _ => None,
-            })
-            .collect();
-        let mut items: Vec<Item> = Vec::new();
-        for entry in branch {
-            match &entry.body {
-                ChatBody::User { text, images } => {
-                    let text = strip_image_marks(text, !images.is_empty());
-                    if text.is_empty() && images.is_empty() {
-                        continue;
-                    }
-                    items.push(Item::new(
-                        entry,
-                        Row::User {
-                            text,
-                            images: images.clone(),
-                        },
-                    ));
+            .zip(&branch)
+            .take_while(|(old, new)| old == new)
+            .count();
+        // 从变了的那一条以前的最后一行起：后面的条目可能并进它（连着的读取、命令的输出、压缩的摘要）
+        let mut dirty = layout
+            .starts
+            .partition_point(|start| *start < same)
+            .saturating_sub(1);
+        // 新来的结果配上了前面的调用
+        for entry in &self.entries[layout.seen.min(self.entries.len())..] {
+            if let ChatBody::Result { id, .. } = &entry.body
+                && let Some(&row) = layout.tools.get(id)
+            {
+                dirty = dirty.min(row);
+            }
+        }
+        let from = layout.starts.get(dirty).copied().unwrap_or(0);
+        layout.items.truncate(dirty);
+        layout.starts.truncate(dirty);
+        layout.tools.retain(|_, row| *row < dirty);
+        self.build(&branch, from, &mut layout);
+        layout.branch = branch;
+        layout.seen = self.entries.len();
+        self.layout = layout;
+    }
+
+    /// 要画的一行行，从头排：[`Chat::relayout`] 排出来的得和它一样（测试，和拿真实记录对照的探针用）。
+    #[allow(dead_code)]
+    pub fn items(&self) -> Vec<Item> {
+        let mut layout = Layout::default();
+        self.build(&self.branch(), 0, &mut layout);
+        layout.items
+    }
+
+    /// 从这一支的第 `from` 条起排，接在 `layout` 已有的行后面。
+    fn build(&self, branch: &[usize], from: usize, layout: &mut Layout) {
+        for (position, &index) in branch.iter().enumerate().skip(from) {
+            let entry = &self.entries[index];
+            let rows = layout.items.len();
+            self.place(entry, layout);
+            if layout.items.len() > rows {
+                layout.starts.push(position);
+            }
+        }
+    }
+
+    /// 一条画成新的一行，或者并进最后一行（最多加一行）。
+    fn place(&self, entry: &ChatEntry, layout: &mut Layout) {
+        let items = &mut layout.items;
+        match &entry.body {
+            ChatBody::User { text, images } => {
+                let text = strip_image_marks(text, !images.is_empty());
+                if text.is_empty() && images.is_empty() {
+                    return;
                 }
-                ChatBody::Text { text, .. } => {
-                    if !text.trim().is_empty() {
-                        items.push(Item::new(entry, Row::Text { text: text.clone() }));
-                    }
+                items.push(Item::new(
+                    entry,
+                    Row::User {
+                        text,
+                        images: images.clone(),
+                    },
+                ));
+            }
+            ChatBody::Text { text, .. } => {
+                if !text.trim().is_empty() {
+                    items.push(Item::new(entry, Row::Text { text: text.clone() }));
                 }
-                ChatBody::Tool {
-                    id, name, input, ..
-                } => {
-                    let result = results.get(id.as_str()).copied();
-                    let call = Call {
-                        uuid: entry.uuid.clone(),
-                        id: id.clone(),
-                        name: name.clone(),
-                        input: input.clone(),
-                        result: result.and_then(outcome),
-                    };
-                    let parts = [Some(entry), result];
-                    if READS.contains(&name.as_str())
-                        && let Some(last) = items.last_mut()
-                        && let Row::Reads { calls } = &mut last.row
-                    {
-                        calls.push(call);
-                        last.mix(parts.iter().flatten().copied());
-                        continue;
-                    }
-                    let row = match READS.contains(&name.as_str()) {
+            }
+            ChatBody::Tool {
+                id, name, input, ..
+            } => {
+                let result = self.result(id);
+                let call = Call {
+                    uuid: entry.uuid.clone(),
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: input.clone(),
+                    result: result.and_then(outcome),
+                };
+                let parts = [Some(entry), result];
+                let read = READS.contains(&name.as_str());
+                if read
+                    && let Some(last) = items.last_mut()
+                    && let Row::Reads { calls } = &mut last.row
+                {
+                    calls.push(call);
+                    last.mix(parts.iter().flatten().copied());
+                } else {
+                    let row = match read {
                         true => Row::Reads { calls: vec![call] },
                         false => Row::Tool {
                             call: Box::new(call),
@@ -196,68 +283,96 @@ impl Chat {
                     item.mix(result);
                     items.push(item);
                 }
-                // 和它的工具调用画在一起
-                ChatBody::Result { .. } => {}
-                ChatBody::Turn { ms } => items.push(Item::new(entry, Row::Turn { ms: *ms })),
-                ChatBody::Command { name, args } => items.push(Item::new(
-                    entry,
-                    Row::Command {
-                        name: name.clone(),
-                        args: args.clone(),
-                        output: Vec::new(),
-                    },
-                )),
-                ChatBody::Output { text } => {
-                    // 接在它的命令后面
-                    if let Some(last) = items.last_mut()
-                        && let Row::Command { output, .. } = &mut last.row
-                    {
-                        output.push(text.clone());
-                        last.mix([entry]);
-                        continue;
-                    }
-                    items.push(Item::new(
-                        entry,
-                        Row::Note {
-                            tag: "output".into(),
-                            text: text.clone(),
-                        },
-                    ));
+                layout.tools.insert(id.clone(), items.len() - 1);
+            }
+            // 和它的工具调用画在一起
+            ChatBody::Result { .. } => {}
+            ChatBody::Turn { ms } => items.push(Item::new(entry, Row::Turn { ms: *ms })),
+            ChatBody::Command { name, args } => items.push(Item::new(
+                entry,
+                Row::Command {
+                    name: name.clone(),
+                    args: args.clone(),
+                    output: Vec::new(),
+                },
+            )),
+            ChatBody::Output { text } => {
+                // 接在它的命令后面
+                if let Some(last) = items.last_mut()
+                    && let Row::Command { output, .. } = &mut last.row
+                {
+                    output.push(text.clone());
+                    last.mix([entry]);
+                    return;
                 }
-                ChatBody::Note { tag, text } => items.push(Item::new(
+                items.push(Item::new(
+                    entry,
+                    Row::Note {
+                        tag: "output".into(),
+                        text: text.clone(),
+                    },
+                ));
+            }
+            ChatBody::Note { tag, text } => {
+                // 压缩的边界（没有字）和摘要连着来，合成一行
+                if tag == "compact"
+                    && let Some(last) = items.last_mut()
+                    && let Row::Note {
+                        tag: last_tag,
+                        text: last_text,
+                    } = &mut last.row
+                    && last_tag == "compact"
+                {
+                    if last_text.is_empty() {
+                        *last_text = text.clone();
+                    }
+                    last.mix([entry]);
+                    return;
+                }
+                items.push(Item::new(
                     entry,
                     Row::Note {
                         tag: tag.clone(),
                         text: text.clone(),
                     },
-                )),
-                ChatBody::Mode { .. } | ChatBody::Unknown => {}
+                ))
             }
+            ChatBody::Mode { .. } | ChatBody::Unknown => {}
         }
-        items
     }
 
-    /// 等确认的那次工具调用：当前这一支上最后一次还没有结果的（状态是 `waiting` 时才有意义）。
+    /// 等确认的那次工具调用（状态是 `waiting` 时才有意义）：当前这一支最后那一组调用（一条回复里
+    /// 连着的几次）里第一个还没有结果的。Claude Code 按顺序一个个问，后面的还没轮到。这一组里都有
+    /// 结果了，就是这一支上最后一次还没有结果的。
     pub fn waiting_call(&self) -> Option<Call> {
-        let branch = self.branch();
-        let done: Vec<&str> = branch
+        let branch: Vec<&ChatEntry> = self.branch().iter().map(|&at| &self.entries[at]).collect();
+        let open = |entry: &&&ChatEntry| match &entry.body {
+            ChatBody::Tool { id, .. } => self.result(id).is_none(),
+            _ => false,
+        };
+        let group = branch
             .iter()
-            .filter_map(|entry| match &entry.body {
-                ChatBody::Result { id, .. } => Some(id.as_str()),
-                _ => None,
+            .rev()
+            .take_while(|entry| {
+                matches!(entry.body, ChatBody::Tool { .. } | ChatBody::Result { .. })
             })
-            .collect();
-        branch.iter().rev().find_map(|entry| match &entry.body {
-            ChatBody::Tool {
-                id, name, input, ..
-            } if !done.contains(&id.as_str()) => Some(Call {
-                uuid: entry.uuid.clone(),
-                id: id.clone(),
-                name: name.clone(),
-                input: input.clone(),
-                result: None,
-            }),
-            _ => None,
+            .count();
+        let entry = branch[branch.len() - group..]
+            .iter()
+            .find(open)
+            .or_else(|| branch.iter().rev().find(open))?;
+        let ChatBody::Tool {
+            id, name, input, ..
+        } = &entry.body
+        else {
+            return None;
+        };
+        Some(Call {
+            uuid: entry.uuid.clone(),
+            id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+            result: None,
         })
     }
 }
@@ -707,6 +822,129 @@ mod tests {
         assert_ne!(before[1].sig, after[1].sig);
         assert_eq!(before[0], after[0]);
         assert!(waiting.waiting_call().is_none());
+    }
+
+    /// 照真记录里的样子：一条回复里并行的几次调用串成一串，结果各自接在自己那次调用后面。
+    #[test]
+    fn 并行的调用_结果在旁支上也配得上_等确认的是这一组里第一个没结果的() {
+        let mut chat = Chat::default();
+        let edit = |id: &str, file: &str| tool(id, "Edit", json!({"file_path": file}));
+        chat.apply(push(vec![
+            entry("u1", None, user("改三个文件")),
+            entry("t1", Some("u1"), edit("a", "a.rs")),
+            entry("t2", Some("t1"), edit("b", "b.rs")),
+            entry("t3", Some("t2"), edit("c", "c.rs")),
+            // 第一个改完了（结果接在 t1 后面），第二个在等确认
+            entry("r1", Some("t1"), result("a", "ok")),
+        ]));
+        // 最后一条是旁支上的结果，还是从 t3 往回走：三次调用都在
+        assert_eq!(kinds(&chat), ["user", "tool", "tool", "tool"]);
+        assert_eq!(chat.waiting_call().unwrap().id, "b");
+        chat.apply(push(vec![
+            entry("r2", Some("t2"), result("b", "ok")),
+            entry("r3", Some("t3"), result("c", "ok")),
+            entry("x1", Some("r3"), text("改好了")),
+        ]));
+        assert_eq!(kinds(&chat), ["user", "tool", "tool", "tool", "text"]);
+        for item in &chat.items()[1..4] {
+            let Row::Tool { call } = &item.row else {
+                panic!("不是工具");
+            };
+            assert!(call.result.is_some(), "{} 没配上结果", call.id);
+        }
+        assert!(chat.waiting_call().is_none());
+    }
+
+    #[test]
+    fn 压缩的边界和摘要合成一行() {
+        let mut chat = Chat::default();
+        let compact = |text: &str| ChatBody::Note {
+            tag: "compact".into(),
+            text: text.into(),
+        };
+        chat.apply(push(vec![
+            entry("x1", None, text("压缩前")),
+            entry("b1", Some("x1"), compact("")),
+            entry("s1", Some("b1"), compact("摘要")),
+            entry("x2", Some("s1"), text("压缩后")),
+        ]));
+        let items = chat.items();
+        assert_eq!(kinds(&chat), ["text", "note", "text"]);
+        assert_eq!(
+            items[1].row,
+            Row::Note {
+                tag: "compact".into(),
+                text: "摘要".into()
+            }
+        );
+    }
+
+    /// 一条条收（像会话进行中那样），每次只重排变了的部分，都和从头排的一样：并进最后一行的
+    /// （读取、命令的输出、压缩的摘要），晚到的结果，回退另起一支。
+    #[test]
+    fn 只重排变了的部分_和从头排的一样() {
+        let compact = |text: &str| ChatBody::Note {
+            tag: "compact".into(),
+            text: text.into(),
+        };
+        let all = vec![
+            entry("u1", None, user("看看")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Read", json!({"file_path": "a.rs"})),
+            ),
+            entry("t2", Some("t1"), tool("b", "Grep", json!({"pattern": "x"}))),
+            entry("r1", Some("t1"), result("a", "1")),
+            entry("r2", Some("t2"), result("b", "2")),
+            entry(
+                "c1",
+                Some("r2"),
+                ChatBody::Command {
+                    name: "/model".into(),
+                    args: String::new(),
+                },
+            ),
+            entry("o1", Some("c1"), ChatBody::Output { text: "ok".into() }),
+            entry("b1", Some("o1"), compact("")),
+            entry("s1", Some("b1"), compact("摘要")),
+            entry(
+                "e1",
+                Some("s1"),
+                tool("c", "Edit", json!({"file_path": "c.rs"})),
+            ),
+            entry(
+                "e2",
+                Some("e1"),
+                tool("d", "Bash", json!({"command": "ls"})),
+            ),
+            entry("r4", Some("e2"), result("d", "a.rs")),
+            entry("x1", Some("r4"), text("好了")),
+            // 回退：从 u1 另起一支
+            entry("u2", Some("u1"), user("换个说法")),
+            entry("x2", Some("u2"), text("好")),
+            // 旧分支上那次调用的结果后来才到
+            entry("r3", Some("e1"), result("c", "ok")),
+            entry(
+                "t3",
+                Some("x2"),
+                tool("e", "Read", json!({"file_path": "b.rs"})),
+            ),
+            entry("r5", Some("t3"), result("e", "2")),
+        ];
+        let mut chat = Chat::default();
+        chat.apply(ChatPush {
+            loaded: true,
+            ..ChatPush::default()
+        });
+        for entry in all {
+            let uuid = entry.uuid.clone();
+            chat.apply(push(vec![entry]));
+            chat.relayout();
+            assert_eq!(chat.shown(), chat.items().as_slice(), "收到 {uuid} 以后");
+        }
+        // 回退后的那一支：u1 → u2 → x2 → t3
+        assert_eq!(kinds(&chat), ["user", "user", "text", "reads"]);
     }
 
     #[test]
