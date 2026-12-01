@@ -141,7 +141,7 @@ pub fn text_width(
 
 /// 显示全文的提示：太长就折行，不撑出窗口。
 pub fn full_text_tip(text: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
-    if menu_is_open(window) {
+    if hold_tip(window, cx) {
         return no_tip(cx);
     }
     Tooltip::element(move |_, _| {
@@ -161,7 +161,7 @@ pub fn two_line_tip(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    if menu_is_open(window) {
+    if hold_tip(window, cx) {
         return no_tip(cx);
     }
     let muted = cx.theme().muted_foreground;
@@ -222,6 +222,12 @@ pub fn cancel_pending_tip(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// 这时不弹悬停提示：有菜单开着（见 [`menu_is_open`]），或者正拖着东西。gpui 拖动时照样给
+/// 鼠标下面的元素排提示，半秒后弹出来挡住要放的地方。
+fn hold_tip(window: &Window, cx: &App) -> bool {
+    menu_is_open(window) || cx.has_active_drag()
+}
+
 /// 有弹出菜单开着（右键菜单、下拉菜单）。这时不弹悬停提示：菜单贴着鼠标弹出来，鼠标稍微一动
 /// 又回到下面的元素上，提示就会盖住菜单最上面几项。菜单开着时焦点在它身上，看焦点一路上的
 /// 键位上下文里有没有组件库菜单的那个名字。
@@ -232,15 +238,15 @@ fn menu_is_open(window: &Window) -> bool {
         .any(|context| context.contains("PopupMenu"))
 }
 
-/// 什么都不画的提示：该弹的时候发现不用弹（文字没被截掉、有菜单开着）。
+/// 什么都不画的提示：该弹的时候发现不用弹（文字没被截掉、有菜单开着、正拖着东西）。
 fn no_tip(cx: &mut App) -> AnyView {
     cx.new(|_| Empty).into()
 }
 
 /// 一行字的提示。自己写 `.tooltip(闭包)` 的地方都用 [`tip`]、[`full_text_tip`]、[`two_line_tip`]，
-/// 不直接用 `Tooltip::new`：这三个在有菜单开着时不弹。
+/// 不直接用 `Tooltip::new`：这三个在有菜单开着、正拖着东西时不弹。
 pub fn tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
-    if menu_is_open(window) {
+    if hold_tip(window, cx) {
         return no_tip(cx);
     }
     Tooltip::new(text.into()).build(window, cx)

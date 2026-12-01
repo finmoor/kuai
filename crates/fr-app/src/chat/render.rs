@@ -1235,11 +1235,17 @@ impl ChatView {
         let can_send = has && blocked.is_none();
         let focused = self.input.focus_handle(cx).is_focused(window);
         let view = cx.entity().downgrade();
-        let drafts: Vec<AnyElement> = self
+        let drafts: Vec<(SharedString, Option<ImageSource>)> = self
             .drafts
+            .read(cx)
+            .0
             .iter()
+            .map(|draft| (draft.name.clone(), draft.preview.clone()))
+            .collect();
+        let drafts: Vec<AnyElement> = drafts
+            .into_iter()
             .enumerate()
-            .map(|(at, draft)| {
+            .map(|(at, (name, preview))| {
                 let remove = div()
                     .id(("chat-draft-remove", at))
                     .absolute()
@@ -1255,14 +1261,14 @@ impl ChatView {
                     .cursor_pointer()
                     .child(Icon::new(IconName::X).size(px(10.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_draft(at, cx)));
-                let body = match &draft.preview {
+                let body = match preview {
                     Some(source) => div()
                         .size(px(56.))
                         .rounded(px(8.))
                         .overflow_hidden()
                         .border_1()
                         .border_color(border)
-                        .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover))
+                        .child(img(source).size_full().object_fit(ObjectFit::Cover))
                         .into_any_element(),
                     None => h_flex()
                         .h(px(56.))
@@ -1274,7 +1280,7 @@ impl ChatView {
                         .border_color(border)
                         .text_xs()
                         .child(ui::icon(IconName::FileText).text_color(muted))
-                        .child(ui::clipped(("chat-draft-name", at), draft.name.clone()).flex_1())
+                        .child(ui::clipped(("chat-draft-name", at), name).flex_1())
                         .into_any_element(),
                 };
                 div()

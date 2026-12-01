@@ -35,6 +35,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
+use crate::term_board::TermId;
 use crate::terminal::{Attachment, Pasted, TerminalView};
 
 /// 终端有新输出时，屏幕最多隔这么久读一次
@@ -84,6 +85,25 @@ struct Draft {
     /// 图片的预览；不是图片是 None
     preview: Option<ImageSource>,
 }
+
+/// 输入框下面附着的图片、文件。
+#[derive(Default)]
+struct Drafts(Vec<Draft>);
+
+/// 一个终端的对话视图里还没发出去的：输入框（连同里面的字、光标）和附上的图片、文件。
+#[derive(Clone)]
+struct Composer {
+    input: Entity<TextareaState>,
+    drafts: Entity<Drafts>,
+}
+
+/// 各终端的 [`Composer`]。对话视图只给显示着的那个终端建，切到别的终端、别的页，或者切回终端画面时
+/// 就丢掉，回来再建：没发出去的字和图放在这里，重建的对话视图接着用同一份。空着的在对话视图丢掉时
+/// 去掉（[`ChatView::park_composer`]）。
+#[derive(Default)]
+struct Composers(HashMap<TermId, Composer>);
+
+impl Global for Composers {}
 
 /// 发出去了、记录里还没出现的消息。
 struct Pending {
@@ -136,6 +156,8 @@ enum Banner {
 }
 
 pub struct ChatView {
+    /// 哪个终端（没发出去的字和图按它存，见 [`Composers`]）
+    id: TermId,
     terminal: Entity<TerminalView>,
     conn: Arc<Connection>,
     /// 收到的条目和排好的一行行（`shown()`）
@@ -146,10 +168,11 @@ pub struct ChatView {
     list: ListState,
     /// 正在等确认的那次工具调用（确认框显示着时）：画在确认框里，它自己那一行不画
     confirm_call: Option<model::Call>,
+    /// 输入框和附上的图片、文件：这个终端的对话视图重建时接着用（见 [`Composers`]）
     input: Entity<TextareaState>,
+    drafts: Entity<Drafts>,
     /// 「拒绝并说明」的输入框
     amend: Option<(Entity<InputState>, Subscription)>,
-    drafts: Vec<Draft>,
     pictures: HashMap<(u64, u32), Picture>,
     /// 换了会话加一：之前起的取图结果不要了
     generation: u64,
@@ -187,21 +210,37 @@ impl Focusable for ChatView {
 }
 
 impl ChatView {
-    /// 对话视图接着 `conn` 那台电脑上编号是 `term` 的终端；`terminal` 是会话页里它的画面，往里输入、
-    /// 读屏幕都经它。
+    /// 对话视图接着终端 `id`（经 `conn`）；`terminal` 是会话页里它的画面，往里输入、读屏幕都经它。
+    /// 这个终端之前的对话视图里没发出去的字和图接着用。
     pub fn new(
         terminal: Entity<TerminalView>,
         conn: Arc<Connection>,
-        term: &str,
+        id: &TermId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(tr("输入消息，Enter 发送，Shift+Enter 换行"))
-                .submit_on_enter(true)
-                .auto_grow(1, 8)
-        });
+        let saved = cx
+            .try_global::<Composers>()
+            .and_then(|composers| composers.0.get(id).cloned());
+        let Composer { input, drafts } = match saved {
+            Some(composer) => composer,
+            None => {
+                let composer = Composer {
+                    input: cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .placeholder(tr("输入消息，Enter 发送，Shift+Enter 换行"))
+                            .submit_on_enter(true)
+                            .auto_grow(1, 8)
+                    }),
+                    drafts: cx.new(|_| Drafts::default()),
+                };
+                cx.default_global::<Composers>()
+                    .0
+                    .insert(id.clone(), composer.clone());
+                composer
+            }
+        };
+        cx.on_release(|this, cx| this.park_composer(cx)).detach();
         let focus = cx.focus_handle();
         let subscriptions = vec![
             cx.on_focus(&focus, window, |this, window, cx| {
@@ -218,7 +257,7 @@ impl ChatView {
             // 终端有新输出：看一眼屏幕（确认框、转圈的那一行、输入框）
             cx.observe(&terminal, |this, _, cx| this.screen_changed(cx)),
         ];
-        let mut stream = conn.chat_watch(term);
+        let mut stream = conn.chat_watch(&id.term);
         let watch = cx.spawn(async move |this, cx| {
             while let Some(item) = stream.next().await {
                 let alive = this.update(cx, |this, cx| match item {
@@ -247,6 +286,7 @@ impl ChatView {
         let list = ListState::new(0, ListAlignment::Top, px(800.));
         list.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
+            id: id.clone(),
             terminal,
             conn,
             chat: model::Chat::default(),
@@ -255,8 +295,8 @@ impl ChatView {
             list,
             confirm_call: None,
             input,
+            drafts,
             amend: None,
-            drafts: Vec::new(),
             pictures: HashMap::new(),
             generation: 0,
             toggled: HashSet::new(),
@@ -643,7 +683,25 @@ impl ChatView {
 
     /// 输入框里有字或者附了东西。
     fn has_draft(&self, cx: &App) -> bool {
-        !self.drafts.is_empty() || !self.input.read(cx).value().trim().is_empty()
+        !self.drafts.read(cx).0.is_empty() || !self.input.read(cx).value().trim().is_empty()
+    }
+
+    /// 对话视图丢掉时：没发出去的留着给这个终端下次的对话视图，空着的去掉（见 [`Composers`]）。新的
+    /// 对话视图可能已经建好、拿着同一份了：去掉的只是表里的这一项，它照样用；它丢掉时有东西就再放回来。
+    fn park_composer(&mut self, cx: &mut App) {
+        let keep = self.has_draft(cx);
+        let composers = &mut cx.default_global::<Composers>().0;
+        if keep {
+            composers.insert(
+                self.id.clone(),
+                Composer {
+                    input: self.input.clone(),
+                    drafts: self.drafts.clone(),
+                },
+            );
+        } else {
+            composers.remove(&self.id);
+        }
     }
 
     /// 按了 Enter、点了发送。
@@ -657,7 +715,9 @@ impl ChatView {
             return;
         }
         let text = self.input.read(cx).value().trim().to_string();
-        let drafts = std::mem::take(&mut self.drafts);
+        let drafts = self
+            .drafts
+            .update(cx, |drafts, _| std::mem::take(&mut drafts.0));
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.notice = None;
@@ -856,7 +916,7 @@ impl ChatView {
     // ---------- 附件 ----------
 
     fn add_attachments(&mut self, items: Vec<Attachment>, cx: &mut Context<Self>) {
-        for attachment in items {
+        let added = items.into_iter().map(|attachment| {
             let (name, preview) = match &attachment {
                 Attachment::File(path) => (
                     SharedString::from(attachment.name()),
@@ -867,12 +927,13 @@ impl ChatView {
                     Some(ImageSource::from(Arc::new(image.clone()))),
                 ),
             };
-            self.drafts.push(Draft {
+            Draft {
                 attachment,
                 name,
                 preview,
-            });
-        }
+            }
+        });
+        self.drafts.update(cx, |drafts, _| drafts.0.extend(added));
         self.notice = None;
         cx.notify();
     }
@@ -915,8 +976,10 @@ impl ChatView {
     }
 
     fn remove_draft(&mut self, at: usize, cx: &mut Context<Self>) {
-        if at < self.drafts.len() {
-            self.drafts.remove(at);
+        let removed = self.drafts.update(cx, |drafts, _| {
+            (at < drafts.0.len()).then(|| drafts.0.remove(at))
+        });
+        if removed.is_some() {
             cx.notify();
         }
     }

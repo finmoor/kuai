@@ -39,7 +39,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Page, RepoView, TOOLBAR_HEIGHT, tool_button, tool_menu_button};
+use super::{Page, RepoView, TOOLBAR_HEIGHT};
 use crate::chat::ChatSlot;
 use crate::presets::{self, Start};
 use crate::settings::{RepoEntry, TermSlot};
@@ -358,6 +358,49 @@ fn terminal_split_menu(
             ));
         }
         menu
+    }
+}
+
+/// 工具栏「⋯」里的：并排查看 ▸、发送图片或文件…、重启（第 `index` 个终端，即显示着的那个）。
+fn terminal_tools(
+    view: WeakEntity<RepoView>,
+    index: usize,
+    can_split: bool,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    move |menu, window, cx| {
+        let menu = match can_split {
+            true => menu.submenu_with_icon(
+                Some(Icon::new(IconName::Columns2)),
+                tr("并排查看"),
+                window,
+                cx,
+                terminal_split_menu(view.clone(), None),
+            ),
+            false => menu.item(
+                PopupMenuItem::new(tr("并排查看"))
+                    .icon(IconName::Columns2)
+                    .disabled(true),
+            ),
+        };
+        let (attach, restart) = (view.clone(), view.clone());
+        menu.item(
+            PopupMenuItem::new(tr("发送图片或文件…"))
+                .icon(IconName::Paperclip)
+                .on_click(move |_, window, cx| {
+                    attach
+                        .update(cx, |this, cx| this.attach_to_terminal(index, window, cx))
+                        .ok();
+                }),
+        )
+        .item(
+            PopupMenuItem::new(tr("重启"))
+                .icon(IconName::RotateCw)
+                .on_click(move |_, window, cx| {
+                    restart
+                        .update(cx, |this, cx| this.restart_terminal(index, window, cx))
+                        .ok();
+                }),
+        )
     }
 }
 
@@ -2081,7 +2124,7 @@ impl RepoView {
         self.terminals.chat = Some(ChatSlot::new(
             &view,
             conn,
-            &row.id.term,
+            &row.id,
             focus,
             window,
             cx,
@@ -2282,7 +2325,8 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 终端页的工具栏，和 Git 页的一样高：左边是选中的终端叫什么、开在哪，右边是发文件、重开。
+    /// 终端页的工具栏，和 Git 页的一样高：左边是选中的终端叫什么、开在哪，右边是「终端 / 对话」和
+    /// 「⋯」（并排查看、发送文件、重启，和会话页一样，见 `docs/design/session-tabs/` 方案 B）。
     /// 结束在侧栏那一行上，这里不重复。
     fn render_terminal_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -2314,19 +2358,18 @@ impl RepoView {
         let shown = title.is_some();
         let view = cx.entity().downgrade();
         let can_split = self.terminals.tabs.len() >= term_split::MIN_CELLS;
-        // 能看对话时（试验功能）：「终端 / 对话」，后面一道分隔线
+        // 能看对话时（试验功能）：「终端 / 对话」
         let toggle = self.shown_chat(cx).map(|(row, _, chat)| {
             let view = view.clone();
             let id = row.id.clone();
-            h_flex()
-                .flex_none()
-                .gap(px(6.))
-                .mr(px(4.))
-                .child(crate::chat::toggle(chat, cx, move |chat, window, cx| {
+            div().flex_none().mr(px(4.)).child(crate::chat::toggle(
+                chat,
+                cx,
+                move |chat, window, cx| {
                     view.update(cx, |this, cx| this.set_terminal_chat(&id, chat, window, cx))
                         .ok();
-                }))
-                .child(div().w(px(1.)).h(px(18.)).bg(border))
+                },
+            ))
         });
         h_flex()
             .h(px(TOOLBAR_HEIGHT))
@@ -2370,46 +2413,11 @@ impl RepoView {
             .child(div().flex_1().min_w(px(4.)))
             .children(toggle)
             .when(shown, |bar| {
-                bar.child(
-                    tool_menu_button(
-                        "terminal-split",
-                        IconName::Columns2,
-                        tr("并排"),
-                        (!can_split).then(|| tr("没有其他终端可并排查看")),
-                        cx,
-                    )
-                    .dropdown_menu(terminal_split_menu(view.clone(), None)),
-                )
-                .child(
-                    tool_button(
-                        "terminal-attach",
-                        IconName::Paperclip,
-                        tr("发送文件"),
-                        tr("发送图片或文件（也可拖放，或按 Ctrl+V 粘贴）"),
-                        false,
-                        true,
-                        0,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.attach_to_terminal(index, window, cx)
-                    })),
-                )
-                .child(
-                    tool_button(
-                        "terminal-restart",
-                        IconName::RotateCw,
-                        tr("重启"),
-                        tr("结束当前程序并重新启动"),
-                        false,
-                        true,
-                        0,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.restart_terminal(index, window, cx)
-                    })),
-                )
+                bar.child(super::more_tools(
+                    "terminal-more",
+                    tr("并排查看、发送文件、重启"),
+                    terminal_tools(view.clone(), index, can_split),
+                ))
             })
     }
 
