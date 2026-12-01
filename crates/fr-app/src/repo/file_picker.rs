@@ -45,8 +45,7 @@ impl FilePicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("文件名或路径中的关键字")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("文件名或路径关键字")));
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.selected = 0;
@@ -232,7 +231,7 @@ impl Render for FilePicker {
             Files::Ready(_) if total == 0 => Some((tr("没有匹配的文件").into(), muted)),
             Files::Ready(_) if total > shown => Some((
                 tf!(
-                    "共 {total} 个匹配项，仅显示前 {shown} 个，请输入更多字符",
+                    "{total} 个匹配项 · 显示前 {shown} 个 · 继续输入以缩小范围",
                     total,
                     shown
                 )
@@ -256,7 +255,7 @@ impl Render for FilePicker {
                 note.map(|(text, color)| div().px_2().text_xs().text_color(color).child(text)),
             )
             .child(div().px_2().text_xs().text_color(muted).child(tr(
-                "按 Enter 或点击查看文件或目录的历史；右侧的「逐行追溯」显示每行的修改者。",
+                "按 Enter 或点击查看历史；「逐行追溯」显示每行的修改者。",
             )))
     }
 }

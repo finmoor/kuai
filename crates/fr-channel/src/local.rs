@@ -236,11 +236,7 @@ pub(crate) fn blocking<T: Send + 'static>(
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
-    async move {
-        rx.await
-            .map_err(|_| anyhow!(tr("读取目录的线程意外退出")))?
-    }
-    .boxed()
+    async move { rx.await.map_err(|_| anyhow!(tr("读取目录意外中断")))? }.boxed()
 }
 
 /// 复制时一块读这么多，每块报一次进度
@@ -391,7 +387,7 @@ fn recycle(path: &Path) -> Result<()> {
     // SAFETY: op 和它指着的 from 在调用期间都活着，结构的布局和系统头文件里的一致（64 位）
     let code = unsafe { SHFileOperationW(&mut op) };
     if code != 0 || op.aborted != 0 {
-        bail!("{}", tf!("系统返回错误 {code}", code));
+        bail!("{}", tf!("系统错误 {code}", code));
     }
     Ok(())
 }

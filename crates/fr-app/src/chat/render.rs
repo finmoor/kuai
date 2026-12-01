@@ -66,7 +66,7 @@ fn option_label(label: &str) -> String {
     let pick = if lower == "yes" {
         tr("允许")
     } else if lower.starts_with("yes, and switch to auto mode") {
-        tr("允许，并切换到自动模式")
+        tr("允许并启用自动模式")
     } else if lower.starts_with("yes, and switch to accept edits")
         || lower.starts_with("yes, allow all edits")
         || lower.contains("auto-accept edits")
@@ -311,9 +311,12 @@ impl ChatView {
                 .border_1()
                 .border_color(primary.opacity(0.22))
                 .child(ui::icon(IconName::Info).text_color(primary))
-                .child(div().flex_1().min_w_0().child(tr(
-                    "试验功能。内容取自 Claude Code 的会话记录，与终端为同一会话。",
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(tr("试验功能。与终端共用 Claude Code 会话。")),
+                )
                 .child(
                     Button::new("chat-hint-close")
                         .ghost()
@@ -947,7 +950,7 @@ impl ChatView {
                     .when(!text.is_empty(), |el| el.child(bubble(&text, cx))),
             )
             .child(div().text_xs().text_color(muted).child(match queued {
-                true => tr("已加入队列，将在 Claude Code 完成当前一轮后发送"),
+                true => tr("已排队，Claude Code 本轮结束后发送"),
                 false => tr("正在发送…"),
             }))
             .into_any_element()
@@ -1121,7 +1124,7 @@ impl ChatView {
                         .on_click(cx.listener(|this, _, window, cx| this.start_amend(window, cx))),
                 )
             })
-            .child(tr("也可以在终端中回答"))
+            .child(tr("也可在终端中回答"))
             .child(
                 link("chat-to-terminal", tr("切换到终端"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::ShowTerminal))),
@@ -1167,18 +1170,13 @@ impl ChatView {
             Banner::Loading => (None, tr("正在读取会话记录…").into(), false),
             Banner::NoSession => (
                 Some(IconName::SquareTerminal),
-                tr("终端中未运行 Claude Code。如果终端中正在询问是否信任此目录，请切换到终端回答。")
-                    .into(),
+                tr("终端中未运行 Claude Code。如有目录信任提示，请在终端处理。").into(),
                 true,
             ),
-            Banner::Empty => (
-                Some(IconName::MessageSquare),
-                tr("暂无消息。发送第一条消息后，对话显示在此处。").into(),
-                false,
-            ),
+            Banner::Empty => (Some(IconName::MessageSquare), tr("暂无消息").into(), false),
             Banner::Menu => (
                 Some(IconName::SquareTerminal),
-                tr("终端中有需要操作的界面（例如选择菜单），请切换到终端操作。").into(),
+                tr("终端等待操作").into(),
                 true,
             ),
             Banner::Ended => (
@@ -1305,7 +1303,7 @@ impl ChatView {
             });
         let hint: SharedString = match &blocked {
             Some(why) if has => why.clone(),
-            _ => tr("输入 / 使用 Claude Code 命令").into(),
+            _ => tr("输入 / 查看命令").into(),
         };
         let chip_el = |text: String| {
             div()
@@ -1337,7 +1335,7 @@ impl ChatView {
                 .justify_center()
                 .cursor_pointer()
                 .child(Icon::new(IconName::Square).size(px(13.)))
-                .tooltip(|window, cx| ui::tip(tr("停止（向终端发送 Esc）"), window, cx))
+                .tooltip(|window, cx| ui::tip(tr("停止"), window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             false => div()
                 .id("chat-send")
@@ -1415,7 +1413,7 @@ impl ChatView {
                                         .ghost()
                                         .small()
                                         .icon(ui::icon(IconName::Paperclip))
-                                        .tooltip(tr("添加图片或文件（也可拖放，或按 Ctrl+V 粘贴）"))
+                                        .tooltip(tr("添加图片或文件（拖放或 Ctrl+V 粘贴）"))
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.pick_files(cx)),
                                         ),
@@ -1531,10 +1529,10 @@ fn confirm_title(call: Option<&Call>, prompt: &Prompt, cwd: &str) -> String {
             cwd,
         );
         match call.name.as_str() {
-            "Bash" | "PowerShell" => return tr("允许运行以下命令？").into(),
+            "Bash" | "PowerShell" => return tr("允许运行命令？").into(),
             "Write" => return tf!("允许新建 {path}？", path),
             "Edit" | "MultiEdit" | "NotebookEdit" => return tf!("允许修改 {path}？", path),
-            "WebFetch" => return tr("允许访问以下网址？").into(),
+            "WebFetch" => return tr("允许访问网址？").into(),
             "ExitPlanMode" => return tr("执行此计划？").into(),
             _ => {}
         }
@@ -1696,7 +1694,7 @@ fn code_block(text: &str, cx: &App) -> AnyElement {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(tf!("还有 {n} 行未显示", n = cut.to_string())),
+                    .child(tf!("{n} 行未显示", n = cut.to_string())),
             )
         })
         .into_any_element()
@@ -1855,7 +1853,7 @@ fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
                     .py(px(4.))
                     .text_xs()
                     .text_color(muted)
-                    .child(tf!("还有 {n} 行未显示", n = (total - shown).to_string())),
+                    .child(tf!("{n} 行未显示", n = (total - shown).to_string())),
             )
         })
         .into_any_element()

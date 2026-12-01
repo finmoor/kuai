@@ -335,7 +335,7 @@ impl RepoView {
                             .text_color(muted)
                             .child(match &view.rev {
                                 Some(rev) => SharedString::from(tf!(
-                                    "提交 {rev} 中的版本",
+                                    "提交 {rev}",
                                     rev = &rev[..rev.len().min(8)]
                                 )),
                                 None => tr("当前版本").into(),
@@ -347,7 +347,7 @@ impl RepoView {
                                 .flex_none()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(tf!("已往前追 {steps} 步", steps)),
+                                .child(tf!("已追溯 {steps} 步", steps)),
                         )
                     })
                     .child(
@@ -355,7 +355,7 @@ impl RepoView {
                             .xsmall()
                             .label(tr("更早的版本"))
                             .tooltip(tr(
-                                "追溯选中行更早的修改；未选中行时，回到最近一次修改此文件之前的版本",
+                                "追溯选中行的上一次修改；未选中时，查看文件上次修改前的版本",
                             ))
                             .disabled(!loaded)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -366,7 +366,7 @@ impl RepoView {
                         Button::new("blame-newer")
                             .xsmall()
                             .label(tr("较新的版本"))
-                            .tooltip(tr("回到上一步查看的版本"))
+                            .tooltip(tr("返回上一步"))
                             .disabled(steps == 0)
                             .on_click(cx.listener(|this, _, _, cx| this.blame_newer(cx))),
                     )
@@ -457,16 +457,12 @@ impl RepoView {
                                     return menu;
                                 }
                                 let id = id.clone();
-                                menu.item(
-                                    PopupMenuItem::new(tr("在提交历史中查看此提交")).on_click(
-                                        move |_, window, cx| {
-                                            jump.update(cx, |this, cx| {
-                                                this.blame_jump(ix, window, cx)
-                                            })
+                                menu.item(PopupMenuItem::new(tr("在提交历史中查看")).on_click(
+                                    move |_, window, cx| {
+                                        jump.update(cx, |this, cx| this.blame_jump(ix, window, cx))
                                             .ok();
-                                        },
-                                    ),
-                                )
+                                    },
+                                ))
                                 .separator()
                                 .item(
                                     PopupMenuItem::new(tr("复制哈希")).on_click(move |_, _, cx| {

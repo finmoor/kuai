@@ -468,7 +468,7 @@ fn handle(
             let opened = serde_json::from_value::<RelayOpen>(request.params)
                 .context("relay_open 参数无效")
                 .and_then(|params| {
-                    let helper = std::env::current_exe().context("无法确定 kuaid 的安装位置")?;
+                    let helper = std::env::current_exe().context("无法获取 kuaid 路径")?;
                     let store = shared.workspaces.get();
                     let cmd = crate::relay::command(
                         &store,
@@ -824,7 +824,7 @@ fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec<u8>)> {
             done(serde_json::to_value(stat)?)
         }
         "fs_chmod" => {
-            let mode = number("mode").context("fs_chmod 没有给权限")?;
+            let mode = number("mode").context("fs_chmod 未指定权限")?;
             done(serde_json::to_value(files::set_mode(
                 repo,
                 path,
@@ -832,7 +832,7 @@ fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec<u8>)> {
             )?)?)
         }
         "fs_resize" => {
-            let size = number("size").context("fs_resize 没有给大小")?;
+            let size = number("size").context("fs_resize 未指定大小")?;
             done(serde_json::to_value(files::resize(
                 repo,
                 path,
@@ -841,7 +841,7 @@ fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec<u8>)> {
             )?)?)
         }
         "fs_touch" => {
-            let mtime = number("mtime").context("fs_touch 没有给时间")?;
+            let mtime = number("mtime").context("fs_touch 未指定时间")?;
             done(serde_json::to_value(files::set_mtime(repo, path, mtime)?)?)
         }
         "fs_space" => done(serde_json::to_value(files::space(repo)?)?),

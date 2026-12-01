@@ -323,7 +323,7 @@ pub fn run(launch_path: &str) -> Result<()> {
         }
     };
     let prepared = (|| -> Result<_> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).context("无法在本机打开监听端口")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).context("无法打开监听端口")?;
         let port = listener.local_addr()?.port();
         let size = Size::new(launch.cols, launch.rows);
         let (console, output, input) =

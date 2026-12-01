@@ -111,9 +111,12 @@ fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
         .w_full()
         .gap_1()
         .child(div().text_sm().child(tr("托管平台")))
-        .child(div().text_xs().text_color(muted).child(tr(
-            "在网页上查看提交、分支，创建合并请求时，按主机使用的平台拼出网址。",
-        )))
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("用于打开提交、分支和合并请求创建页，按主机区分。")),
+        )
         .children(rows)
         .into_any_element()
 }
@@ -153,7 +156,7 @@ impl SettingsPage {
             .icon(Icon::new(IconName::Keyboard))
             .resettable(false)
             .description(tr(
-                "焦点在终端中时，只有终端中可用的快捷键由 Kuai 处理，其余按键交给终端中的程序。",
+                "终端有焦点时，Kuai 只处理终端快捷键，其余按键交给终端程序。",
             ))
             .group(
                 SettingGroup::new()
@@ -202,10 +205,10 @@ impl SettingsPage {
             ),
         )
         .description(match (cfg!(windows), tray, can_hide) {
-            (true, ..) => tr("登录 Windows 后自动启动；开启托盘选项时直接进入托盘。"),
-            (false, true, true) => tr("登录桌面后自动启动；开启托盘选项时直接进入托盘。"),
-            (false, true, false) => tr("登录桌面后自动启动；开启托盘选项时启动后最小化。"),
-            (false, false, _) => tr("登录桌面后自动启动。"),
+            (true, ..) => tr("登录 Windows 时启动；启用托盘时直接进入托盘。"),
+            (false, true, true) => tr("登录桌面时启动；启用托盘时直接进入托盘。"),
+            (false, true, false) => tr("登录桌面时启动；启用托盘时最小化。"),
+            (false, false, _) => tr("登录桌面时启动。"),
         });
         let minimize = {
             let (get, set) = (app.clone(), app.clone());
@@ -220,7 +223,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("最小化按钮将窗口收进托盘，点击托盘图标恢复。"))
+            .description(tr("点击托盘图标恢复窗口。"))
         };
         let close = {
             let (get, set) = (app.clone(), app.clone());
@@ -236,8 +239,8 @@ impl SettingsPage {
                 ),
             )
             .description(match can_hide {
-                true => tr("点击关闭按钮仅隐藏窗口，从托盘图标的右键菜单退出。"),
-                false => tr("点击关闭按钮仅最小化窗口，从托盘图标的右键菜单退出。"),
+                true => tr("关闭时仅隐藏窗口；从托盘图标的右键菜单退出。"),
+                false => tr("关闭时仅最小化；从托盘图标的右键菜单退出。"),
             })
         };
         let auto_fetch = {
@@ -259,7 +262,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "定时在后台获取当前仓库（git fetch --all），需要密码时跳过。",
+                "定时后台获取当前仓库（git fetch --all），需密码时跳过。",
             ))
         };
         let changes_view = {
@@ -284,7 +287,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "分栏将未暂存和已暂存的文件分开列出，单列表列在一起、勾选方框暂存。各仓库可在本地修改中单独切换。",
+                "「分栏」区分已暂存和未暂存文件；「单列表」勾选即暂存。各仓库可在「本地修改」中单独切换。",
             ))
         };
         let code_size = {
@@ -305,7 +308,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "改动、合并编辑器和文件页里代码的字号。在改动上按住 Ctrl 滚动滚轮也可调整。",
+                "适用于改动、合并编辑器和文件页。改动中可用 Ctrl+滚轮调整。",
             ))
         };
         let tab_width = {
@@ -331,7 +334,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("显示改动时一个 Tab 占几个空格的宽度。"))
+            .description(tr("用于改动视图。"))
         };
         // 外部比较、合并工具：选一个认得的，或者自定义命令
         let tool_choices = |kind: crate::ext_tools::Kind| {
@@ -372,7 +375,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "在文件的右键菜单里「用外部工具比较」。服务器上的仓库会先把要比较的版本取到本机。",
+                "在文件右键菜单中选择「用外部工具比较」。远程主机上的文件版本将复制到本机。",
             ))
         };
         let diff_cmd = {
@@ -388,7 +391,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("外部比较工具选「自定义命令」时使用：$LOCAL 左侧、$REMOTE 右侧，例如 code --wait --diff $LOCAL $REMOTE。"))
+            .description(tr("选用「自定义命令」时：$LOCAL 为左侧，$REMOTE 为右侧。例如 code --wait --diff $LOCAL $REMOTE。"))
         };
         let merge_tool = {
             let (get, set) = (app.clone(), app.clone());
@@ -404,9 +407,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr(
-                "解决冲突时「用外部工具合并」。工具关闭后若已无冲突标记，可标记为已解决。",
-            ))
+            .description(tr("用于「用外部工具合并」解决冲突。"))
         };
         let merge_cmd = {
             let (get, set) = (app.clone(), app.clone());
@@ -421,7 +422,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("外部合并工具选「自定义命令」时使用：$LOCAL 当前、$REMOTE 传入、$BASE 共同祖先、$MERGED 结果文件。"))
+            .description(tr("选用「自定义命令」时：$LOCAL 当前版本、$REMOTE 传入的版本、$BASE 共同祖先、$MERGED 结果文件。"))
         };
         let confirm_discard = {
             let (get, set) = (app.clone(), app.clone());
@@ -437,7 +438,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "丢弃文件、块或行之前先确认。关闭后直接丢弃；丢弃后均可在提示中撤销（Ctrl+Z）。",
+                "适用于文件、块和行；关闭确认后直接丢弃。可在通知中撤销（Ctrl+Z）。",
             ))
         };
         let stash = {
@@ -453,7 +454,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("切换分支、检出或拉取时，对未提交改动的默认处理方式。"))
+            .description(tr("适用于切换分支、检出或拉取。"))
         };
         let tab_close = {
             let (get, set) = (app.clone(), app.clone());
@@ -475,23 +476,17 @@ impl SettingsPage {
                     crate::keymap::label("tab.reopen", cx),
                 ) {
                     (Some(close), Some(reopen)) => tf!(
-                        "关闭可避免误关；仍可用中键、{close} 或右键菜单关闭，{reopen} 恢复。",
+                        "用中键、{close} 或右键菜单关闭标签页，按 {reopen} 恢复。",
                         close,
                         reopen
                     ),
                     (None, Some(reopen)) => {
-                        tf!(
-                            "关闭可避免误关；仍可用中键或右键菜单关闭，{reopen} 恢复。",
-                            reopen
-                        )
+                        tf!("用中键或右键菜单关闭标签页，按 {reopen} 恢复。", reopen)
                     }
                     (Some(close), None) => {
-                        tf!(
-                            "关闭可避免误关；仍可用中键、{close} 或右键菜单关闭。",
-                            close
-                        )
+                        tf!("用中键、{close} 或右键菜单关闭标签页。", close)
                     }
-                    (None, None) => tr("关闭可避免误关；仍可用中键或右键菜单关闭。").to_string(),
+                    (None, None) => tr("用中键或右键菜单关闭标签页。").to_string(),
                 },
             )
         };
@@ -667,9 +662,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr(
-                "上方字体中缺少的中文用此字体显示，固定占两格，不影响对齐。",
-            ))
+            .description(tr("此字体补充主字体缺少的中文字符，每字占两格。"))
         };
         let font_size = SettingItem::new(
             tr("字号"),
@@ -684,9 +677,7 @@ impl SettingsPage {
             )
             .default_value(f64::from(defaults.font_size)),
         )
-        .description(tr(
-            "终端中也可按 Ctrl+加号、Ctrl+减号调整，Ctrl+0 恢复默认。",
-        ));
+        .description(tr("终端内：Ctrl+加号或 Ctrl+减号调整，Ctrl+0 恢复默认。"));
         let line_height = {
             let key = |height: f32| SharedString::from(format!("{height}"));
             let label = |height: f32| -> SharedString {
@@ -746,7 +737,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("终端中的程序（例如 vim）可临时改为其他样式。"))
+            .description(tr("终端程序可临时更改光标样式。"))
         };
         let blink = SettingItem::new(
             tr("光标闪烁"),
@@ -780,7 +771,7 @@ impl SettingsPage {
                 .default_value(key(defaults.scrollback)),
             )
             .description(tr(
-                "每个终端保留的输出行数。远程主机上的终端重新连接后可回看最近 2,000 行。",
+                "每个终端保留的输出行数。远程主机重连后可查看最近 2,000 行。",
             ))
         };
         let copy_on_select = SettingItem::new(
@@ -790,8 +781,7 @@ impl SettingsPage {
                 set(&app, |t, on: bool| t.copy_on_select = on),
             )
             .default_value(defaults.copy_on_select),
-        )
-        .description(tr("选中文字后自动复制。"));
+        );
         let ctrl_v = SettingItem::new(
             tr("Ctrl+V 交给程序"),
             SettingField::switch(
@@ -800,21 +790,17 @@ impl SettingsPage {
             )
             .default_value(defaults.ctrl_v_to_program),
         )
-        .description(tr(
-            "打开后 Ctrl+V 发给终端中的程序，粘贴改用 Ctrl+Shift+V 或 Shift+Insert。",
-        ));
+        .description(tr("启用后，使用 Ctrl+Shift+V 或 Shift+Insert 粘贴。"));
         // 中文输入法挡住敲命令（「git log」打成「给i他log」）：点进终端时切到英文。只 Windows 有
         let ime_english = SettingItem::new(
-            tr("点进终端时切换到英文输入"),
+            tr("终端聚焦时切换英文输入"),
             SettingField::switch(
                 get(&app, |t| t.ime_english),
                 set(&app, |t, on: bool| t.ime_english = on),
             )
             .default_value(defaults.ime_english),
         )
-        .description(tr(
-            "终端获得焦点时把中文输入法切到英文模式，敲命令不必先按 Shift。在终端中用中文和 AI 对话时需再切回中文。",
-        ));
+        .description(tr("仅切换中文输入法的模式。输入中文时请手动切回。"));
         let right_click = {
             let key = |choice: RightClick| -> SharedString {
                 match choice {
@@ -870,9 +856,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr(
-                "对新打开的终端生效。远程主机上的仓库使用该主机的登录 shell。",
-            ))
+            .description(tr("仅对新终端生效。远程主机上的仓库使用其登录 shell。"))
         };
         let notify = {
             let (get, set) = (app.clone(), app.clone());
@@ -888,7 +872,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "未显示的 AI 终端静默超过下面所设的时长、且尚未查看时提醒；Kuai 不在前台时任务栏按钮闪烁。shell 和普通命令不提醒。",
+                "未显示且尚未查看的 AI 终端静默超时后提醒。Kuai 不在前台时，任务栏按钮闪烁。",
             ))
         };
         // AI 程序静默多久算待查看：各家分开设
@@ -925,25 +909,23 @@ impl SettingsPage {
         };
         let defaults_alerts = crate::settings::TermAlerts::default();
         let wait_claude = wait(
-            tr("Claude Code 静默多久算待查看"),
+            tr("Claude Code 静默超时"),
             |a| &mut a.claude,
             defaults_alerts.claude,
         )
-        .description(tr(
-            "AI 程序思考、执行不输出内容的命令时也会静默；时长设短了容易误报。",
-        ));
+        .description(tr("静默时长过短可能误报。"));
         let wait_codex = wait(
-            tr("Codex 静默多久算待查看"),
+            tr("Codex 静默超时"),
             |a| &mut a.codex,
             defaults_alerts.codex,
         );
         let wait_opencode = wait(
-            tr("OpenCode 静默多久算待查看"),
+            tr("OpenCode 静默超时"),
             |a| &mut a.opencode,
             defaults_alerts.opencode,
         );
         let wait_other = wait(
-            tr("其他 AI 程序静默多久算待查看"),
+            tr("其他 AI 程序静默超时"),
             |a| &mut a.other,
             defaults_alerts.other,
         )
@@ -963,7 +945,7 @@ impl SettingsPage {
                 .default_value(defaults_alerts.away),
             )
             .description(tr(
-                "重新打开 Kuai 或重新连接主机后，在会话页标出离开期间有新输出的 AI 终端，并合并为一条提醒。",
+                "重开 Kuai 或重连主机后，在会话页标记有新输出的 AI 终端，并发送一条汇总提醒。",
             ))
         };
         let last_line = {
@@ -981,7 +963,7 @@ impl SettingsPage {
                 .default_value(defaults_alerts.last_line),
             )
             .description(tr(
-                "会话页和仓库终端页的终端名称下面多一行屏幕上的最后一行文字；同屏能列出的终端会少一些。",
+                "在会话页和仓库终端页的终端名称下显示。同屏显示的终端将减少。",
             ))
         };
         let notify_system = {
@@ -1001,12 +983,8 @@ impl SettingsPage {
                 ),
             )
             .description(match cfg!(windows) {
-                true => tr(
-                    "Kuai 不在前台时，终端待查看同时发送 Windows 通知；点击通知前往该终端。需开启上一项。",
-                ),
-                false => tr(
-                    "Kuai 不在前台时，终端待查看同时发送系统通知；点击通知前往该终端。需开启上一项。",
-                ),
+                true => tr("Kuai 不在前台时发送。点击通知前往终端。须开启「终端待查看时提醒」。"),
+                false => tr("Kuai 不在前台时发送。点击通知前往终端。须开启「终端待查看时提醒」。"),
             })
         };
         // 试验功能：Claude Code 的对话视图（`chat/`）。第二项在开关关着时变灰
@@ -1018,9 +996,7 @@ impl SettingsPage {
             )
             .default_value(defaults.chat_view),
         )
-        .description(tr(
-            "在 Claude Code 的终端中提供对话视图，显示图片、改动和确认按钮。内容取自 Claude Code 的会话记录，与终端为同一会话。",
-        ));
+        .description(tr("显示图片、改动和确认按钮，与终端为同一会话。"));
         let chat_default = {
             let (read, write) = (app.clone(), app.clone());
             let (dirty, reset) = (app.clone(), app.clone());
@@ -1061,9 +1037,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr(
-                "新打开的 Claude Code 终端先显示哪一个；之后在标签栏右侧切换。",
-            ))
+            .description(tr("可在标签栏右侧切换视图。"))
         };
         SettingPage::new(tr("终端"))
             .icon(Icon::new(IconName::SquareTerminal))
@@ -1138,10 +1112,6 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(match cfg!(windows) {
-                true => tr("「跟随系统」使用 Windows 的深色或浅色设置。"),
-                false => tr("「跟随系统」使用系统的深色或浅色设置。"),
-            })
         };
         let palette_item = |dark: bool| {
             let (get, set) = (app.clone(), app.clone());
@@ -1223,7 +1193,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("启动时及每 6 小时检查一次新版本。"))
+            .description(tr("启动时及每 6 小时检查。"))
         };
         let source = SettingItem::new(
             tr("源代码"),
@@ -1257,8 +1227,7 @@ impl SettingsPage {
                         crate::shell::report(result, window, cx);
                     })
             }),
-        )
-        .description(tr("各版本的新功能和修复。"));
+        );
         // 报告问题：开 GitHub 的新建 Issue 页；附诊断信息的话先在下面「复制诊断信息…」里看过再贴
         let issues = SettingItem::new(
             tr("报告问题"),
@@ -1275,7 +1244,7 @@ impl SettingsPage {
             }),
         )
         .description(tr(
-            "在 GitHub 上新建 Issue。可先用下方的「复制诊断信息…」复制版本和连接情况，一并贴上。安全问题请经仓库 Security 页的「Report a vulnerability」私下报告，不要公开提 Issue。",
+            "在 GitHub 新建 Issue，可附上「复制诊断信息…」中的内容。安全问题请通过仓库 Security 页的「Report a vulnerability」私下报告，勿公开提 Issue。",
         ));
         // GPL-3.0 要求的「适当的法律声明」：版权、不提供担保、可以按 GPL 再分发、在哪看全文。
         // 原版界面上显示了，改版也必须保留（第 5 条 d 款）
@@ -1313,7 +1282,7 @@ impl SettingsPage {
         )
         .description(format!(
             "{}\n{}",
-            tr("映射主机上的目录需要 WinFsp，须单独安装。"),
+            tr("映射主机目录须单独安装 WinFsp。"),
             fr_mount::WINFSP_NOTICE
         ));
         // 诊断信息：版本、系统、各主机的连接情况、最近的错误，复制前可以先看
@@ -1332,7 +1301,7 @@ impl SettingsPage {
                 }),
             )
             .description(tr(
-                "版本、系统、各主机最近一次的连接结果、最近的错误。复制前可以先看内容，密码、口令和令牌不会复制。",
+                "含版本、系统、各主机上次连接结果和近期错误。可预览，不含密码、口令和令牌。",
             ))
         };
         let file = crate::settings::file();
@@ -1374,7 +1343,7 @@ impl SettingsPage {
                                 h_flex().child(
                                     Button::new("open-settings-folder")
                                         .small()
-                                        .label(tr("打开所在文件夹"))
+                                        .label(tr("打开文件夹"))
                                         .on_click(move |_, window, cx| {
                                             if let Some(folder) = &folder {
                                                 let result = crate::shell::open_folder(folder);

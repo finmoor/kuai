@@ -100,7 +100,7 @@ pub fn open_copy(channel: Channel, repo: &str, path: &str, window: &mut Window, 
             let stat = match stat.await {
                 Ok(stat) if stat.exists && !stat.dir => stat,
                 Ok(_) => {
-                    let text = tf!("找不到 {path}", path);
+                    let text = tf!("未找到 {path}", path);
                     cx.update(|window, cx| crate::shell::report(Err(text), window, cx))
                         .ok();
                     return;
@@ -134,7 +134,7 @@ pub fn open_copy(channel: Channel, repo: &str, path: &str, window: &mut Window, 
                     return download_and_open(channel, (repo, path), stat, window, cx);
                 }
                 let description = tf!(
-                    "此文件大小为 {size}，需先下载到本机再打开。",
+                    "文件大小：{size}。须下载到本机后打开。",
                     size = crate::text::human_size(stat.size)
                 );
                 crate::shell::ask(

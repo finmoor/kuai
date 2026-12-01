@@ -558,9 +558,9 @@ impl RepoView {
             .into_any_element()
         };
         let all_tip: SharedString = match (all_state, filtering) {
-            (Staged::All, false) => tr("取消暂存全部文件").into(),
+            (Staged::All, false) => tr("全部取消暂存").into(),
             (Staged::All, true) => tr("取消暂存匹配的文件").into(),
-            (_, false) => tr("暂存全部文件").into(),
+            (_, false) => tr("全部暂存").into(),
             (_, true) => tr("暂存匹配的文件").into(),
         };
         let hidden_note = (hidden > 0).then(|| {
@@ -745,7 +745,7 @@ impl RepoView {
                             (
                                 format!("{staged}/{total}"),
                                 tf!(
-                                    "已暂存 {staged} / {total} 行改动，点击复选框暂存其余的改动",
+                                    "已暂存 {staged}/{total} 行，点击复选框暂存其余改动",
                                     staged,
                                     total
                                 ),
@@ -753,7 +753,7 @@ impl RepoView {
                         }
                         _ => (
                             tr("部分").to_string(),
-                            tr("部分改动已暂存，点击复选框暂存其余的改动").to_string(),
+                            tr("点击复选框暂存其余改动").to_string(),
                         ),
                     });
                 let check_tip: SharedString = match state {

@@ -245,7 +245,7 @@ impl ImageDiff {
             }
         };
         let info: SharedString = match (describe(&self.old), describe(&self.new)) {
-            (Some(old), Some(new)) if old == new => tf!("两边都是 {size}", size = old).into(),
+            (Some(old), Some(new)) if old == new => tf!("同为 {size}", size = old).into(),
             (Some(old), Some(new)) => format!("{old}  →  {new}").into(),
             (Some(old), None) => tf!("旧：{size}", size = old).into(),
             (None, Some(new)) => tf!("新：{size}", size = new).into(),
@@ -269,19 +269,19 @@ impl ImageDiff {
                     "image-side",
                     Layout::SideBySide,
                     tr("并排"),
-                    tr("并排：左侧为旧图，右侧为新图"),
+                    tr("左侧旧图，右侧新图"),
                 ))
                 .child(pick(
                     "image-swipe",
                     Layout::Swipe,
                     tr("滑动"),
-                    tr("滑动：分界线左侧为旧图，右侧为新图"),
+                    tr("分界线左侧旧图，右侧新图"),
                 ))
                 .child(pick(
                     "image-onion",
                     Layout::Onion,
                     tr("叠加"),
-                    tr("叠加：两张图重叠，拖动滑块调整透明度"),
+                    tr("拖动滑块调整透明度"),
                 ))
         });
         h_flex()
@@ -341,7 +341,7 @@ impl ImageDiff {
     fn too_large(&self, label: &'static str, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let text = tf!(
-            "图片超过 {limit}，不在此处显示",
+            "图片超过 {limit}，无法显示",
             limit = human_size(IMAGE_LIMIT)
         );
         v_flex()
@@ -527,7 +527,7 @@ impl Render for ImageDiff {
                 .p(px(16.))
                 .child(self.framed(new, tr("新增的图片"), cx))
                 .into_any_element(),
-            (Side::Absent, Side::Absent) => message(tr("没有可显示的图片").into(), muted),
+            (Side::Absent, Side::Absent) => message(tr("暂无图片").into(), muted),
             // 有一边超过上限（另一边是图、也超过上限，或者没有）：能显示的照常显示
             (old, new) => {
                 let mut row = h_flex().size_full().p(px(16.)).gap(px(16.));

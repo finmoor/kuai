@@ -165,7 +165,7 @@ fn add_items(
     muted: Hsla,
 ) -> PopupMenu {
     let menu = match rows.is_empty() {
-        true => menu.label(tr("没有可添加到的工作区")),
+        true => menu.label(tr("暂无可加入的工作区")),
         false => rows.into_iter().fold(menu, |menu, row| {
             let (entry, add) = (entry.clone(), add.clone());
             menu.item(item(row, muted, move |key, window, cx| {
@@ -179,7 +179,7 @@ fn add_items(
             PopupMenuItem::new(tr("新建工作区并添加…"))
                 .on_click(move |_, window, cx| new_and_add(&app, &entry, &add, window, cx)),
         )
-        .label(tr("工作区是可选的分组，不影响已打开的标签页"))
+        .label(tr("添加仓库不影响已打开的标签页"))
 }
 
 /// 「新建工作区并添加…」：起名字、选保存在哪（本机，或仓库所在的那台主机），建好放进去。
@@ -238,15 +238,14 @@ fn dropdown(
     if homes.is_empty() {
         return add_items(menu.label(tr("添加到工作区")), app, more, entry, add, muted);
     }
-    let menu = homes.into_iter().fold(
-        menu.label(tr("选择要打开的工作区")),
-        |menu, row| {
+    let menu = homes
+        .into_iter()
+        .fold(menu.label(tr("打开工作区")), |menu, row| {
             let entry = entry.clone();
             menu.item(item(row, muted, move |key, window, cx| {
                 open(key, entry.clone(), window, cx)
             }))
-        },
-    );
+        });
     if more.is_empty() {
         return menu;
     }
@@ -293,18 +292,15 @@ pub(crate) fn button(
 pub(crate) fn tip(app: &AppState, entry: &RepoEntry, first: Option<&WorkspaceKey>) -> String {
     let homes = homes(app, entry, first);
     match homes.as_slice() {
-        [] => {
-            tr("未加入工作区。工作区是可选的分组，用来把常用仓库放在一起，不影响已打开的标签页。")
-                .to_string()
-        }
-        [key] => tf!("在工作区页中打开「{name}」", name = app.workspace_name(key)),
+        [] => tr("未加入工作区").to_string(),
+        [key] => tf!("打开工作区「{name}」", name = app.workspace_name(key)),
         _ => {
             let names: Vec<String> = homes
                 .iter()
                 .map(|key| app.workspace_name(key).to_string())
                 .collect();
             tf!(
-                "在 {n} 个工作区中：{names}",
+                "{n} 个工作区：{names}",
                 n = homes.len(),
                 names = names.join(tr("、"))
             )

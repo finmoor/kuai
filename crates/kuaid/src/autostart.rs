@@ -37,7 +37,7 @@ fn isolated_home() -> Option<String> {
 
 fn current_exe() -> Result<String> {
     use anyhow::Context as _;
-    let exe = std::env::current_exe().context("无法确定 kuaid 的安装位置")?;
+    let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
     let exe = exe.to_string_lossy();
     Ok(exe.strip_prefix(r"\\?\").unwrap_or(&exe).to_string())
 }
@@ -79,7 +79,7 @@ mod imp {
         let path = path.to_string_lossy();
         // crontab 里的 % 是换行，路径里有就写不对
         if path.contains(['%', '\n']) {
-            bail!(tr("主目录的路径中有 % 或换行符，无法写入 crontab"));
+            bail!(tr("主目录路径含 % 或换行符，无法写入 crontab"));
         }
         Ok(quote(&path))
     }
@@ -131,7 +131,7 @@ mod imp {
             .output();
         let out = match out {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                bail!(tr("这台主机没有 crontab 命令，无法设置开机时启动"))
+                bail!(tr("未找到 crontab 命令，无法设置开机时启动"))
             }
             Err(err) => return Err(err).context(tr("无法运行 crontab")),
             Ok(out) => out,

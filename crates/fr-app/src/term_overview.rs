@@ -2054,7 +2054,7 @@ impl TermOverview {
             None => Some(app.connect_local(cx)),
         });
         let Some(connecting) = connecting else {
-            let text = tf!("终端启动失败：{err}", err = tr("未找到该主机的设置"));
+            let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
             window.push_notification(Notification::error(text).autohide(false), cx);
             return;
         };
@@ -2246,7 +2246,7 @@ impl TermOverview {
     fn changed(row: Option<&Row>, id: &TermId, window: &mut Window, cx: &mut App) -> bool {
         let changed = row.is_some_and(|row| row.id != *id);
         if changed {
-            let text = tr("终端已发生变化，操作已取消。");
+            let text = tr("终端已变化，操作已取消。");
             window.push_notification(Notification::warning(text), cx);
         }
         changed
@@ -2599,7 +2599,7 @@ impl TermOverview {
         {
             self.toggle_group(group.key.clone(), cx);
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("留空则使用默认名称")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("留空使用默认名称")));
         input.update(cx, |state, cx| {
             state.set_value(row.label.to_string(), window, cx);
             state.select_all(window, cx);
@@ -3199,7 +3199,7 @@ impl TermOverview {
                         .into_any_element(),
                     (None, Some(row)) if !row.online => term_split::placeholder(
                         tf!(
-                            "{host} 未连接，此终端的状态未知。终端仍在主机上运行。",
+                            "{host} 未连接，终端状态未知。终端仍在主机上运行。",
                             host = app.machine_name(&row.id.machine)
                         )
                         .into(),
@@ -3286,7 +3286,7 @@ impl TermOverview {
                     .flex_none()
                     .icon(ui::icon(IconName::Square))
                     .label(tr("退出并排"))
-                    .tooltip(tr("回到单个终端，显示焦点格中的终端"))
+                    .tooltip(tr("仅显示焦点终端"))
                     .on_click(cx.listener(|this, _, window, cx| this.exit_split(window, cx))),
             );
         v_flex()
@@ -3437,28 +3437,25 @@ impl TermOverview {
                 .filter(|name| !name.is_empty())
                 .collect();
             lines.push(match names.is_empty() {
-                true => tr("有程序正在运行").to_string(),
+                true => tr("程序运行中").to_string(),
                 false => tf!("正在运行：{names}", names = names.join(tr("、"))),
             });
         }
         let agent = matches!(row.kind, crate::term_board::Kind::Agent(_));
         if !row.online {
             lines.push(tf!(
-                "{host} 未连接，无法得知此终端的状态。终端仍在主机上运行。",
+                "{host} 未连接，终端仍在主机上运行。",
                 host = app.machine_name(&row.id.machine)
             ));
         } else if row.away {
-            lines.push(tr("离开期间有新输出，选中后清除标记。").to_string());
+            lines.push(tr("选中终端即清除标记。").to_string());
         } else if row.alive && agent && matches!(row.state, TermState::Quiet | TermState::Waiting) {
-            lines.push(
-                tr("没有新输出：可能在等你确认，也可能在思考或执行不输出内容的命令。").to_string(),
-            );
+            lines.push(tr("无新输出，可能在等待确认或仍在执行。").to_string());
         } else if row.alive && row.state == TermState::Quiet {
-            lines
-                .push(tr("普通命令可能长时间不输出（编译、下载、开发服务），不提醒。").to_string());
+            lines.push(tr("普通命令静默时不提醒。").to_string());
         }
         if row.named {
-            lines.push(tr("名称是起的，右键「重命名…」留空可恢复默认名称").to_string());
+            lines.push(tr("自定义名称；右键「重命名…」并留空可恢复默认").to_string());
         }
         lines.join("\n")
     }
@@ -3892,7 +3889,7 @@ impl TermOverview {
                 this.toggle_pin_term(&for_pin, cx);
             }));
         let end = Self::row_button(("hub-end-term", index), IconName::X, cx)
-            .tooltip(|window, cx| ui::tip(tr("结束此终端"), window, cx))
+            .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.end(&for_end, window, cx);
@@ -4570,7 +4567,7 @@ impl TermOverview {
             .items_center()
             .text_size(px(12.))
             .text_color(muted)
-            .child(tr("尚未连接此主机，连接后显示其终端。"))
+            .child(tr("主机未连接，连接后显示终端。"))
             .children(failed.map(|err| {
                 v_flex()
                     .w_full()
@@ -4799,12 +4796,8 @@ impl TermOverview {
                 .map(|server| server.name.clone())
                 .collect()
         };
-        let offline = (!offline.is_empty()).then(|| {
-            tf!(
-                "未连接的主机：{names}。连接后显示其终端。",
-                names = offline.join(tr("、"))
-            )
-        });
+        let offline = (!offline.is_empty())
+            .then(|| tf!("未连接的主机：{names}", names = offline.join(tr("、"))));
         let hint = |keys: SharedString, text: &'static str| {
             h_flex()
                 .flex_none()
@@ -5064,7 +5057,7 @@ impl TermOverview {
             })
             .hover(|s| s.bg(close_hover).text_color(fg))
             .child(ui::icon_small(IconName::X))
-            .tooltip(|window, cx| ui::tip(tr("结束此终端"), window, cx))
+            .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.end(&for_end, window, cx);
@@ -5292,15 +5285,7 @@ impl TermOverview {
         // 「⋯」「打开仓库」对着哪个仓库（和 `go` 一样）：显示着的终端所在的，没有就是选中的
         let go_to = shown.as_ref().map(|row| row.entry.clone()).or(repo);
         let tools = go_to.clone().map(|entry| {
-            let tip = match slot.is_some() {
-                true => tr("并排查看、发送文件、重启、打开工作区"),
-                false => tr("打开工作区、添加到工作区"),
-            };
-            crate::repo::more_tools(
-                "hub-more",
-                tip,
-                hub_tools(view.clone(), slot, entry, can_split),
-            )
+            crate::repo::more_tools("hub-more", hub_tools(view.clone(), slot, entry, can_split))
         });
         let measure = {
             let cell = self.tab_room.clone();
@@ -5378,9 +5363,10 @@ impl TermOverview {
         let warning = cx.theme().warning;
         let look = hidden.iter().any(|row| row.wants_look());
         let n = hidden.len();
+        // 收起了几个按钮上写着，提示只说点开是什么
         let tip: SharedString = match look {
-            true => tf!("另有 {n} 个终端未显示（其中有待查看的），点击列出全部", n).into(),
-            false => tf!("另有 {n} 个终端未显示，点击列出全部", n).into(),
+            true => tr("全部终端（含待查看的）").into(),
+            false => tr("全部终端").into(),
         };
         let items: Vec<(Row, bool, bool)> = rows
             .iter()
@@ -5531,13 +5517,9 @@ impl TermOverview {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .child(tf!("{host} 未连接，此终端的状态未知。", host)),
+                            .child(tf!("{host} 未连接，终端状态未知。", host)),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .child(tr("终端仍在主机上运行，重新连接后可继续查看和输入。")),
-                    )
+                    .child(div().text_size(px(12.)).child(tr("终端仍在主机上运行。")))
                     .child(
                         Button::new("hub-reconnect-main")
                             .small()
@@ -5567,7 +5549,7 @@ impl TermOverview {
                         div()
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("此仓库没有打开的终端")),
+                            .child(tr("此仓库暂无终端")),
                     )
                     .child(presets::first_buttons(
                         self.app.read(cx).repo_name(&entry),

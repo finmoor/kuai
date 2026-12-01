@@ -294,7 +294,7 @@ impl ManagerView {
         let old_auth = old.auth;
         let secret_hint = move |auth: Auth| {
             if had_secret && auth == old_auth {
-                tr("已保存，如不修改请留空")
+                tr("留空保留原值")
             } else {
                 tr("留空则在连接时输入")
             }
@@ -323,7 +323,7 @@ impl ManagerView {
         let local_user = fr_core::ssh::local_user();
         let user_hint: SharedString = match local_user.is_empty() {
             true => tr("留空则使用 ssh 默认值").into(),
-            false => tf!("例如 root；留空则使用本机用户名 {user}", user = local_user).into(),
+            false => tf!("留空使用本机用户名 {user}", user = local_user).into(),
         };
         let user = input(&target.user, user_hint, false);
         // ~/.ssh/config 里配好的主机：主机地址一栏可以直接选（U08）
@@ -437,12 +437,12 @@ impl ManagerView {
                         return Err(tr("请填写主机"));
                     }
                     if !target.port.is_empty() && !target.port_ok() {
-                        return Err(tr("端口须为 1～65535 之间的数字"));
+                        return Err(tr("端口须为 1～65535 的整数"));
                     }
                     let key = key.trim();
                     if auth == Auth::Key && !key.is_empty() {
                         if key.to_lowercase().ends_with(".pub") {
-                            return Err(tr("这是公钥文件，请选择不带 .pub 后缀的私钥文件"));
+                            return Err(tr("请选择无 .pub 后缀的私钥文件"));
                         }
                         // ~ 开头的由 ssh 自己展开，这里不查
                         if !key.starts_with('~') && !std::path::Path::new(key).is_file() {
@@ -548,7 +548,7 @@ impl ManagerView {
                                     if editing {
                                         window.push_notification(
                                             Notification::info(tr(
-                                                "已打开的标签页重新打开后才使用新设置。",
+                                                "重新打开标签页后，新设置生效。",
                                             )),
                                             cx,
                                         );
@@ -700,14 +700,14 @@ impl ManagerView {
                         .dropdown_menu(move |menu, _, cx| {
                             let muted = cx.theme().muted_foreground;
                             let mut menu = menu.min_w(px(512.)).item(
-                                PopupMenuItem::new(tr("不使用（直接连接）"))
+                                PopupMenuItem::new(tr("直接连接"))
                                     .checked(jump_now.is_none())
                                     .on_click(pick_jump(None)),
                             );
                             if candidates.is_empty() {
-                                return menu.separator().label(tr("暂无其他已配置的主机"));
+                                return menu.separator().label(tr("暂无可选主机"));
                             }
-                            menu = menu.separator().label(tr("经由已配置的主机"));
+                            menu = menu.separator().label(tr("已配置主机"));
                             for choice in candidates.iter() {
                                 let (name, destination) =
                                     (choice.name.clone(), choice.destination.clone());
@@ -778,7 +778,7 @@ impl ManagerView {
             let advanced_summary: Option<SharedString> = {
                 let mut parts: Vec<String> = Vec::new();
                 if let Some(choice) = &chosen {
-                    parts.push(tf!("经 {name} 连接", name = choice.name));
+                    parts.push(tf!("经 {name}", name = choice.name));
                 }
                 let dir = start_dir.read(cx).value().trim().to_string();
                 if !dir.is_empty() {
@@ -863,7 +863,7 @@ impl ManagerView {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(tr("支持 x86_64（amd64）的 Linux、Windows 主机，主机上需装有 git 2.31 或更高版本。")),
+                                .child(tr("主机要求：x86_64（amd64）的 Linux 或 Windows，Git 2.31 及以上。")),
                         )
                         .child(
                             h_flex()
@@ -877,7 +877,7 @@ impl ManagerView {
                                         true => div()
                                             .text_xs()
                                             .text_color(muted)
-                                            .child(tr("填写 VPS 控制台中的公网 IP"))
+                                            .child(tr("VPS 控制台中的公网 IP"))
                                             .into_any_element(),
                                         false => {
                                             let (hosts, host) = (config_hosts.clone(), host.clone());
@@ -963,7 +963,7 @@ impl ManagerView {
                                     .child(
                                         Checkbox::new("forward-agent")
                                             .label(tr(
-                                                "转发本机的 ssh-agent（仅对受信任的主机启用）",
+                                                "转发本机 ssh-agent（仅限受信任的主机）",
                                             ))
                                             .checked(forward_agent.get())
                                             .on_click({
@@ -995,16 +995,16 @@ impl ManagerView {
                         .child(div().text_xs().text_color(muted).child(
                             match (cfg!(windows), jump_now.is_some()) {
                                 (true, true) => tr(
-                                    "密码和私钥口令保存在 Windows 凭据管理器中。首次连接时在主机的 ~/.kuai/ 中安装 kuaid，跳板机上不安装。",
+                                    "密码和私钥口令存入 Windows 凭据管理器。首次连接时在主机的 ~/.kuai/ 安装 kuaid，跳板机不安装。",
                                 ),
                                 (true, false) => tr(
-                                    "密码和私钥口令保存在 Windows 凭据管理器中。首次连接时在主机的 ~/.kuai/ 中安装 kuaid。",
+                                    "密码和私钥口令存入 Windows 凭据管理器。首次连接时在主机的 ~/.kuai/ 安装 kuaid。",
                                 ),
                                 (false, true) => tr(
-                                    "密码和私钥口令保存在系统钥匙圈中。首次连接时在主机的 ~/.kuai/ 中安装 kuaid，跳板机上不安装。",
+                                    "密码和私钥口令存入系统钥匙圈。首次连接时在主机的 ~/.kuai/ 安装 kuaid，跳板机不安装。",
                                 ),
                                 (false, false) => tr(
-                                    "密码和私钥口令保存在系统钥匙圈中。首次连接时在主机的 ~/.kuai/ 中安装 kuaid。",
+                                    "密码和私钥口令存入系统钥匙圈。首次连接时在主机的 ~/.kuai/ 安装 kuaid。",
                                 ),
                             },
                         ))
@@ -1157,7 +1157,7 @@ impl SecretJob {
         match self {
             Self::Keep => Ok(()),
             Self::Save(secret) => crate::secrets::set(server, &secret)
-                .map_err(|err| tf!("密码保存失败，连接时需重新输入：{err}", err)),
+                .map_err(|err| tf!("密码保存失败：{err}。连接时请重新输入。", err)),
             Self::Forget => crate::secrets::forget(&server.id)
                 .map_err(|err| tf!("未能清除保存的密码：{err}", err)),
             Self::Drop => {
@@ -1235,7 +1235,7 @@ fn git_notice(raw: &str) -> Option<Notice> {
         // Ubuntu 20.04 这类旧系统自带的 git 低于要求，要从 git 官方的 PPA 装
         Some(version) => fr_core::git::too_old(Some(version)).map(|old| Notice {
             text: tf!(
-                "主机上的 git 为 {old}，低于要求的 {minimum}，无法打开仓库。请升级 git 后重新连接，Ubuntu 可运行以下命令：",
+                "主机 Git {old}（最低 {minimum}），无法打开仓库。请升级 Git 后重新连接。Ubuntu 升级命令：",
                 old,
                 minimum
             )
@@ -1247,7 +1247,7 @@ fn git_notice(raw: &str) -> Option<Notice> {
             diagnose: false,
         }),
         None => Some(Notice {
-            text: tr("主机上没有找到 git，无法打开仓库。请安装 git 后重新连接，Debian、Ubuntu 可运行以下命令：").into(),
+            text: tr("主机上未找到 Git，无法打开仓库。请安装 Git 后重新连接。Debian、Ubuntu 安装命令：").into(),
             warning: true,
             command: Some("sudo apt update && sudo apt install -y git"),
             diagnose: false,
@@ -1462,24 +1462,18 @@ impl ManagerView {
                 .map(|server| state.machine_name(server));
             (state.repo_name(&entry), shared_on)
         };
-        let mut description = tf!(
-            "{path}\n仅从列表中移除，仓库本身不受影响。",
-            path = entry.path
-        );
+        let mut description = tf!("{path}\n仓库不受影响。", path = entry.path);
         if let Some(machine) = &shared_on {
             description.push('\n');
             description.push_str(&tf!(
-                "此列表保存在 {machine} 上，所有电脑将同步移除。",
+                "列表保存在 {machine}，所有电脑将同步移除。",
                 machine = machine
             ));
         }
         let terminals = crate::repo::parked_terminals_of(&entry, cx);
         if terminals > 0 {
             description.push('\n');
-            description.push_str(&tf!(
-                "此仓库有 {n} 个终端正在后台运行，将一并结束。",
-                n = terminals
-            ));
+            description.push_str(&tf!("{n} 个后台终端将一并结束。", n = terminals));
         }
         confirm(
             tf!("从列表中移除 {name}？", name = &name),
@@ -1781,7 +1775,7 @@ impl ManagerView {
         let summary = {
             let app = self.app.read(cx);
             let live = keys.iter().filter(|key| app.writable(key)).count();
-            tf!("{n} 台，{m} 台已连接", n = keys.len(), m = live)
+            tf!("已连接 {m}/{n} 台", n = keys.len(), m = live)
         };
         let rows: Vec<AnyElement> = keys
             .iter()
@@ -1901,12 +1895,13 @@ impl ManagerView {
             );
         }
         if !route.is_empty() {
-            let path = route.join(" → ");
+            // 悬停看全文（标签窄时会截断）
+            let via: SharedString = tf!("经由 {path}", path = route.join(" → ")).into();
             tags.push(name_tag(
                 format!("tag-via:{key}"),
                 Some(IconName::CornerDownRight),
-                tf!("经由 {path}", path = &path).into(),
-                tf!("连接时依次经过：{path}", path = &path).into(),
+                via.clone(),
+                via,
                 true,
                 colors,
             ));
@@ -2207,7 +2202,7 @@ impl ManagerView {
                 "next-add-local",
                 IconName::FolderGit2,
                 tr("添加本机仓库…"),
-                tr("选择本机上已有的仓库，可以一次选几个。"),
+                tr("可一次选择多个仓库。"),
                 true,
             )
             .on_click(cx.listener(|this, _, window, cx| this.add_local(window, cx))),
@@ -2215,7 +2210,7 @@ impl ManagerView {
                 "next-open",
                 IconName::FolderGit2,
                 tr("打开仓库…"),
-                tr("选择主机上已有的仓库，例如 Claude Code 工作的目录。"),
+                tr("选择主机上的仓库。"),
                 true,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2241,7 +2236,7 @@ impl ManagerView {
             "next-new",
             IconName::FolderPlus,
             tr("新建项目…"),
-            tr("没有现成代码？新建文件夹并初始化为仓库。"),
+            tr("新建文件夹并初始化为 Git 仓库。"),
             false,
         )
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2301,8 +2296,8 @@ impl ManagerView {
                     .text_xs()
                     .text_color(colors.muted)
                     .child(match found.failed {
-                        true => tr("无法查找主目录下的仓库，请使用「打开仓库…」浏览。"),
-                        false => tr("主目录下没有找到仓库。可以「克隆到此主机…」或「新建项目…」。"),
+                        true => tr("无法查找主目录中的仓库。请使用「打开仓库…」。"),
+                        false => tr("主目录中未找到仓库。"),
                     })
                     .into_any_element(),
                 Some(repos) => {
@@ -2317,8 +2312,8 @@ impl ManagerView {
                         })
                         .collect();
                     let title: SharedString = match found.truncated {
-                        true => tf!("在主目录下发现 {n} 个以上的仓库", n = repos.len()).into(),
-                        false => tf!("在主目录下发现 {n} 个仓库", n = repos.len()).into(),
+                        true => tf!("主目录：{n}+ 个仓库", n = repos.len()).into(),
+                        false => tf!("主目录：{n} 个仓库", n = repos.len()).into(),
                     };
                     let mut list = box_.child(
                         head(title).child(
@@ -2369,24 +2364,18 @@ impl ManagerView {
                                     ),
                             );
                     }
-                    let foot: SharedString = match more {
-                        0 => tr("没有想要的？使用「打开仓库…」浏览，或「新建项目…」。").into(),
-                        n => tf!(
-                            "另有 {n} 个未列出，可「全部打开」，或使用「打开仓库…」浏览。",
-                            n
+                    list.when(more > 0, |list| {
+                        list.child(
+                            div()
+                                .px(px(14.))
+                                .py(px(9.))
+                                .border_t_1()
+                                .border_color(colors.border)
+                                .text_xs()
+                                .text_color(colors.muted)
+                                .child(tf!("{n} 个仓库未列出", n = more)),
                         )
-                        .into(),
-                    };
-                    list.child(
-                        div()
-                            .px(px(14.))
-                            .py(px(9.))
-                            .border_t_1()
-                            .border_color(colors.border)
-                            .text_xs()
-                            .text_color(colors.muted)
-                            .child(foot),
-                    )
+                    })
                     .into_any_element()
                 }
             }
@@ -2494,9 +2483,9 @@ impl ManagerView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(tr("尚未连接此主机")),
+                    .child(tr("主机未连接")),
             )
-            .child(div().text_xs().child(tr("连接后显示其中的仓库和工作区。")))
+            .child(div().text_xs().child(tr("连接后显示仓库和工作区。")))
             .child(
                 Button::new("server-connect-blank")
                     .small()
@@ -2731,7 +2720,7 @@ impl ManagerView {
                 .py(px(14.))
                 .text_sm()
                 .text_color(colors.muted)
-                .child(tr("仅用作跳板机，暂无此主机上的仓库。"))
+                .child(tr("仅用作跳板机，暂无仓库。"))
         });
         v_flex()
             .gap(px(8.))
@@ -2752,7 +2741,7 @@ impl ManagerView {
             .small()
             .ghost()
             .icon(ui::icon(IconName::Ellipsis))
-            .tooltip(tr("映射、端口转发或移除此主机"))
+            .tooltip(tr("更多"))
             .dropdown_menu(move |menu, _, cx| {
                 let (app, remove) = (menu_app.clone(), server.clone());
                 let removal_note = removal_note.clone();
@@ -2777,7 +2766,7 @@ impl ManagerView {
                         let id = server.id.clone();
                         menu = menu.item(
                             PopupMenuItem::new(tf!(
-                                "停止转发端口 {port}（本机 localhost:{local}）",
+                                "停止转发 {port}（localhost:{local}）",
                                 port,
                                 local
                             ))
@@ -2791,10 +2780,9 @@ impl ManagerView {
                             let (app, id) = (app.clone(), remove.id.clone());
                             // 仓库列表保存在服务器上，不跟着没；这里只是不再连它
                             let repos = match repo_count {
-                                Some(n) if n > 0 => tf!(
-                                    "该主机上的 {n} 个仓库将不再列出，已打开的标签页将关闭。",
-                                    n = n
-                                ),
+                                Some(n) if n > 0 => {
+                                    tf!("{n} 个仓库将从列表移除，已打开的标签页将关闭。", n = n)
+                                }
                                 _ => String::new(),
                             };
                             confirm(

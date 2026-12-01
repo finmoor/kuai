@@ -179,33 +179,33 @@ impl Losses {
         let (n, m, k) = (self.unsaved, self.terminals, self.mapped);
         let mapped = match restart {
             false => tf!(
-                "其他程序在映射的目录中打开了 {n} 个文件，退出后将无法继续读写。",
+                "其他程序在映射目录中打开的 {n} 个文件，退出后将无法读写。",
                 n = k
             ),
             true => tf!(
-                "其他程序在映射的目录中打开了 {n} 个文件，重启后将无法继续读写。",
+                "其他程序在映射目录中打开的 {n} 个文件，重启后将无法读写。",
                 n = k
             ),
         };
         let main = match (m, n, restart) {
             (0, 0, _) => return mapped,
             (_, 0, false) => tf!(
-                "有 {n} 个本机终端正在运行，退出将结束其中的程序。远程主机上的终端不受影响。",
+                "{n} 个本机终端正在运行，退出将终止其程序。远程主机上的终端不受影响。",
                 n = m
             ),
             (_, 0, true) => tf!(
-                "有 {n} 个本机终端正在运行，重启将结束其中的程序。远程主机上的终端不受影响。",
+                "{n} 个本机终端正在运行，重启将终止其程序。远程主机上的终端不受影响。",
                 n = m
             ),
-            (0, _, false) => tf!("有 {n} 个文件尚未保存，退出后修改将丢失。", n),
-            (0, _, true) => tf!("有 {n} 个文件尚未保存，重启后修改将丢失。", n),
+            (0, _, false) => tf!("{n} 个文件未保存，退出后修改将丢失。", n),
+            (0, _, true) => tf!("{n} 个文件未保存，重启后修改将丢失。", n),
             (_, _, false) => tf!(
-                "有 {n} 个文件尚未保存，退出后修改将丢失。另有 {m} 个本机终端正在运行，退出将结束其中的程序。",
+                "退出后，{n} 个文件的未保存修改将丢失，{m} 个本机终端中运行的程序将终止。",
                 n,
                 m
             ),
             (_, _, true) => tf!(
-                "有 {n} 个文件尚未保存，重启后修改将丢失。另有 {m} 个本机终端正在运行，重启将结束其中的程序。",
+                "重启后，{n} 个文件的未保存修改将丢失，{m} 个本机终端中运行的程序将终止。",
                 n,
                 m
             ),
@@ -459,8 +459,8 @@ impl Workspace {
                 |_, app, typed: &crate::app_state::SecretTyped, window, cx| {
                     let name = app.read(cx).machine_name(&typed.id).to_string();
                     let text = match typed.passphrase {
-                        true => tf!("是否保存 {name} 的私钥口令？", name),
-                        false => tf!("是否保存 {name} 的登录密码？", name),
+                        true => tf!("保存 {name} 的私钥口令？", name),
+                        false => tf!("保存 {name} 的登录密码？", name),
                     };
                     let (app, id) = (app.clone(), typed.id.clone());
                     let note = ui::action_note(NotificationType::Info, text, move |_, _, cx| {
@@ -504,12 +504,12 @@ impl Workspace {
                         crate::mapping::Notice::Error(text) => Notification::error(text.clone()),
                         crate::mapping::Notice::NeedWinFsp if !cfg!(windows) => {
                             Notification::warning(tr(
-                                "映射需要 fuse3，请先安装：sudo apt install fuse3（Fedora 为 sudo dnf install fuse3）。",
+                                "映射需 fuse3。请安装：sudo apt install fuse3（Fedora：sudo dnf install fuse3）。",
                             ))
                         }
                         crate::mapping::Notice::NeedWinFsp => {
                             let app = app.clone();
-                            let text = tr("映射需要先安装 WinFsp。");
+                            let text = tr("映射需安装 WinFsp。");
                             ui::action_note(NotificationType::Warning, text, move |_, _, cx| {
                                 let (app, note) = (app.clone(), cx.entity().downgrade());
                                 Button::new("install-winfsp")
@@ -527,7 +527,7 @@ impl Workspace {
                         | crate::mapping::Notice::NoWinget => {
                             let text = match notice {
                                 crate::mapping::Notice::NoWinget => tr(
-                                    "未找到 winget，无法自动安装 WinFsp。请下载安装后重新映射。",
+                                    "未找到 winget。请手动安装 WinFsp 后重新映射。",
                                 ),
                                 _ => tr("WinFsp 安装未完成。"),
                             };
@@ -849,12 +849,12 @@ impl Workspace {
             app.update_settings(cx, |s| s.tray_tip_shown = true)
         });
         let body = match cfg!(windows) {
-            true => tr("点击任务栏右下角的 Kuai 图标即可恢复窗口，图标可能收在「^」中。"),
-            false => tr("点击系统托盘中的 Kuai 图标即可恢复窗口。"),
+            true => tr("点击任务栏右下角的 Kuai 图标恢复窗口。图标可能位于「^」中。"),
+            false => tr("点击托盘中的 Kuai 图标恢复窗口。"),
         };
         self.toast_job(ToastJob::Show {
             key: TRAY_TOAST.to_string(),
-            title: tr("Kuai 已收进托盘，仍在运行").to_string(),
+            title: tr("Kuai 在托盘中继续运行").to_string(),
             body: body.to_string(),
         });
     }
@@ -907,7 +907,7 @@ impl Workspace {
         let remember = Rc::new(Cell::new(false));
         let this = cx.entity().downgrade();
         let description = tf!(
-            "{n} 个 AI 终端正在运行。终端将继续在主机上运行，但退出后不再提醒它们停下。",
+            "退出后，{n} 个 AI 终端仍在主机上运行，但无待查看提醒。",
             n = agents.len().to_string()
         );
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -1678,7 +1678,7 @@ impl Workspace {
         let current = app.read(cx).repo_name(&entry).to_string();
         ask_name(
             tr("重命名仓库"),
-            tr("显示名称，留空则使用目录名"),
+            tr("留空使用目录名"),
             current,
             tr("重命名"),
             true,
@@ -1725,7 +1725,7 @@ impl Workspace {
             return;
         };
         if self.is_pinned(&tab.entry, cx) {
-            let text = tr("此标签页已固定，取消固定后才能关闭。");
+            let text = tr("标签页已固定，请先取消固定。");
             window.push_notification(Notification::info(text), cx);
             return;
         }
@@ -1736,7 +1736,7 @@ impl Workspace {
         let entry = tab.entry.clone();
         let unsaved = tab.view.read(cx).unsaved_with_subs(cx);
         if busy.is_none() && unsaved > 0 {
-            let text = tf!("有 {n} 个文件尚未保存，关闭后修改将丢失。", n = unsaved);
+            let text = tf!("{n} 个文件未保存，关闭后修改将丢失。", n = unsaved);
             self.confirm_close(entry, text, tr("放弃修改并关闭"), window, cx);
             return;
         }
@@ -1745,15 +1745,15 @@ impl Workspace {
             return;
         };
         if !cancellable {
-            let text = tf!("正在{op}，完成后才能关闭。", op);
+            let text = tf!("正在{op}，无法关闭。", op);
             window.push_notification(Notification::warning(text), cx);
             return;
         }
         // 同时有没保存的文件：一起写出来，原来只说要取消操作，确认以后修改也没了
         let text = match unsaved {
-            0 => tf!("此仓库正在{op}，关闭标签页将取消该操作。", op),
+            0 => tf!("关闭标签页将取消正在执行的「{op}」。", op),
             n => tf!(
-                "此仓库正在{op}，关闭标签页将取消该操作；另有 {n} 个文件尚未保存，修改将丢失。",
+                "关闭标签页将取消正在执行的「{op}」；{n} 个文件的未保存修改也将丢失。",
                 op,
                 n
             ),
@@ -2118,7 +2118,7 @@ impl Workspace {
             repo = repo.clone()
         );
         let line = tf!(
-            "{repo} · 静默超过 {span}，可能在等你确认",
+            "{repo} · 静默超过 {span}，可能在等待确认",
             repo,
             span = crate::term_board::span(wait)
         );
@@ -2479,7 +2479,7 @@ impl Workspace {
                 name,
                 group: entry.group.title().into(),
                 keys: keys.into(),
-                why_not: (needs_repo && repo.is_none()).then(|| tr("当前不在仓库页").into()),
+                why_not: (needs_repo && repo.is_none()).then(|| tr("不在仓库页").into()),
             });
             runners.insert(entry.id.clone(), PaletteRun::Action(action));
         }
@@ -2529,31 +2529,31 @@ impl Workspace {
             ),
             (
                 "settings.general",
-                tr("设置：常规"),
+                tr("常规"),
                 tr("设置"),
                 |this, window, cx| this.open_settings_at(0, window, cx),
             ),
             (
                 "settings.appearance",
-                tr("设置：外观"),
+                tr("外观"),
                 tr("设置"),
                 |this, window, cx| this.open_settings_at(1, window, cx),
             ),
             (
                 "settings.terminal",
-                tr("设置：终端"),
+                tr("终端"),
                 tr("设置"),
                 |this, window, cx| this.open_settings_at(2, window, cx),
             ),
             (
                 "settings.keys",
-                tr("设置：快捷键"),
+                tr("快捷键"),
                 tr("设置"),
                 |this, window, cx| this.open_settings_at(3, window, cx),
             ),
             (
                 "settings.about",
-                tr("设置：关于"),
+                tr("关于"),
                 tr("设置"),
                 |this, window, cx| this.open_settings_at(4, window, cx),
             ),
@@ -2859,7 +2859,7 @@ impl Workspace {
                     .xsmall()
                     .icon(ui::icon(IconName::ChevronDown))
                     .label(hidden.to_string())
-                    .tooltip(tf!("另有 {n} 个标签页未显示，点击列出全部", n = hidden))
+                    .tooltip(tr("全部标签页"))
                     .dropdown_menu(move |mut menu, _, _| {
                         menu = menu.min_w(px(300.)).max_h(px(520.)).scrollable(true);
                         for (ix, (glyph, name, aside, on)) in repos.iter().enumerate() {
@@ -3051,7 +3051,7 @@ impl Workspace {
                             .children(head(
                                 IconName::Server,
                                 tr("连接远程主机"),
-                                tr("通过 SSH 连接 VPS 或开发机，仓库和终端都在主机上。"),
+                                tr("通过 SSH 使用主机上的仓库和终端。"),
                                 true,
                             ))
                             .child(div().flex_1().min_h(px(14.)))
@@ -3075,7 +3075,7 @@ impl Workspace {
                             .children(head(
                                 IconName::Monitor,
                                 tr("在本机开始"),
-                                tr("不连接主机，使用本机上的 Git 仓库。"),
+                                tr("使用本机 Git 仓库。"),
                                 false,
                             ))
                             .child(
@@ -3230,7 +3230,7 @@ impl Workspace {
         };
         let offline_tip: Option<String> = (!offline.is_empty()).then(|| {
             tf!(
-                "{names} 未连接，其终端状态未知",
+                "{names} 未连接，终端状态未知",
                 names = offline
                     .iter()
                     .map(|name| name.to_string())
@@ -3350,7 +3350,7 @@ impl Workspace {
             })
             .tooltip(move |window, cx| {
                 let text = match (task_waiting, busy) {
-                    (0, true) => tr("定时任务：有任务正在运行").to_string(),
+                    (0, true) => tr("定时任务：运行中").to_string(),
                     (0, false) => tasks_label.to_string(),
                     (n, _) => tf!("定时任务：{n} 次运行待查看", n = n.to_string()),
                 };
@@ -3845,8 +3845,7 @@ pub(crate) fn new_workspace_dialog(
     cx: &mut App,
     on_ok: impl Fn(String, String, &mut Window, &mut App) + 'static,
 ) {
-    let input = cx
-        .new(|cx| InputState::new(window, cx).placeholder(tr("工作区名称，例如「公司」「个人」")));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("例如「公司」或「个人」")));
     let selected = Rc::new(RefCell::new(default));
     let submit: Submit = {
         let (input, selected) = (input.clone(), selected.clone());
@@ -3870,14 +3869,9 @@ pub(crate) fn new_workspace_dialog(
             .iter()
             .find(|(key, _)| *key == current)
             .map_or_else(|| tr("本机").into(), |(_, name)| name.clone());
-        let hint: SharedString = match current == LOCAL {
-            true => tr("只保存在本机。").into(),
-            false => tf!(
-                "保存在 {name} 上，连接它的电脑均可查看和修改。",
-                name = &current_name
-            )
-            .into(),
-        };
+        // 保存在本机的不用说明（上面就写着「本机」）
+        let hint: Option<SharedString> = (current != LOCAL)
+            .then(|| tf!("连接 {name} 的电脑均可查看和修改。", name = &current_name).into());
         let (menu_places, menu_selected) = (places.clone(), selected.clone());
         let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_sm().child(text);
@@ -3929,7 +3923,7 @@ pub(crate) fn new_workspace_dialog(
                                 }),
                         ),
                     )
-                    .child(div().text_xs().text_color(muted).child(hint)),
+                    .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint))),
             )
             .footer(
                 DialogFooter::new()
@@ -4182,7 +4176,7 @@ impl QuickOpen {
         cx: &mut Context<Self>,
     ) -> Self {
         let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("仓库名称或路径中的关键字")));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("按仓库名称或路径查找")));
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 // 筛选的字变了：回到第一个
@@ -4367,7 +4361,7 @@ impl QuickOpen {
                     .gap_2()
                     .text_xs()
                     .text_color(muted)
-                    .child(div().child(tr("Tab 切换要运行的程序")))
+                    .child(div().child(tr("Tab 切换程序")))
                     .child(div().flex_1())
                     .child(
                         div()

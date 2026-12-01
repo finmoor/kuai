@@ -649,7 +649,7 @@ fn settle(incoming: mpsc::Receiver<Pending>, sink: Arc<Sink>) {
                     (status_of(&message, sink.windows), message)
                 })
             }
-            None => Err((STATUS_IO_TIMEOUT, tr("主机长时间没有回应").to_string())),
+            None => Err((STATUS_IO_TIMEOUT, tr("主机响应超时").to_string())),
         };
         let mut state = lock(&pending.node.state);
         let (offset, len) = (pending.offset, pending.len);
@@ -703,10 +703,10 @@ fn failure(place: &str, path: &str, status: NTSTATUS, message: &str, deleting: b
         STATUS_DISK_FULL => tr("主机磁盘空间不足"),
         STATUS_ACCESS_DENIED if deleting => tr("没有删除权限"),
         STATUS_ACCESS_DENIED => tr("没有写入权限"),
-        STATUS_MEDIA_WRITE_PROTECTED => tr("主机上的目录是只读的"),
+        STATUS_MEDIA_WRITE_PROTECTED => tr("主机目录为只读"),
         STATUS_OBJECT_NAME_NOT_FOUND => tr("文件已被删除或移走"),
-        STATUS_CONNECTION_DISCONNECTED => tr("与主机的连接已断开"),
-        STATUS_IO_TIMEOUT => tr("主机长时间没有回应"),
+        STATUS_CONNECTION_DISCONNECTED => tr("主机连接已断开"),
+        STATUS_IO_TIMEOUT => tr("主机响应超时"),
         _ => message,
     };
     match deleting {
@@ -1481,7 +1481,7 @@ impl Mount {
                         let message = format!("{err:#}");
                         (status_of(&message, self.windows), message)
                     }),
-                    None => Err((STATUS_IO_TIMEOUT, tr("主机长时间没有回应").to_string())),
+                    None => Err((STATUS_IO_TIMEOUT, tr("主机响应超时").to_string())),
                 }
             }
             Err(status) => Err((status, String::new())),
@@ -1946,7 +1946,7 @@ mod tests {
         );
         assert_eq!(
             failure("N:", "a.txt", STATUS_CONNECTION_DISCONNECTED, "", true),
-            "无法删除 N:\\a.txt：与主机的连接已断开"
+            "无法删除 N:\\a.txt：主机连接已断开"
         );
     }
 

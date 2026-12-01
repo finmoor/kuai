@@ -55,7 +55,7 @@ pub(super) fn name_error(name: &str, nested: bool) -> Option<String> {
             return Some(tr("名称的首尾不能是空格，末尾不能是句点").into());
         }
         if fr_core::files::is_git_name(part) {
-            return Some(tr("不能使用 .git：这是 Git 存放仓库数据的目录").into());
+            return Some(tr("不能使用 Git 保留名称 .git").into());
         }
     }
     None
@@ -171,7 +171,7 @@ fn plan_upload(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>, String> {
         walk(path, name.into_owned(), &mut plan)?;
     }
     if plan.is_empty() && !paths.is_empty() {
-        return Err(tr("没有可传的文件（.git 目录不传）。").into());
+        return Err(tr("无可传输文件（不含 .git 目录）。").into());
     }
     Ok(plan)
 }
@@ -265,7 +265,7 @@ pub(super) fn tree_menu(
                     }),
                 ))
                 .item(item(
-                    tr("逐行追溯（blame）"),
+                    tr("逐行追溯"),
                     Box::new(move |this, window, cx| {
                         this.show_page(Page::Git, window, cx);
                         this.show_blame(blame.clone(), cx);
@@ -308,7 +308,7 @@ pub(super) fn tree_menu(
                 if remote {
                     tr("上传文件…")
                 } else {
-                    tr("复制文件到此处…")
+                    tr("复制到此处…")
                 },
                 Box::new(move |this, window, cx| this.pick_upload(upload.clone(), window, cx)),
             ));
@@ -575,9 +575,9 @@ impl RepoView {
         let name = split(&path).1.to_string();
         let dir = self.files.is_dir(&path);
         let description = match (self.entry.server.is_some(), dir) {
-            (true, true) => tr("将从主机上永久删除此目录及其中的全部内容，无法撤销。"),
+            (true, true) => tr("将从主机永久删除目录及全部内容，无法撤销。"),
             (true, false) => tr("将从主机上永久删除此文件，无法撤销。"),
-            (false, true) => tr("此目录及其中的全部内容将移到回收站。"),
+            (false, true) => tr("目录及其全部内容将移至回收站。"),
             (false, false) => tr("此文件将移到回收站。"),
         };
         self.confirm(
@@ -696,7 +696,7 @@ impl RepoView {
             list.push_str(&tf!("等 {count} 个文件", count = clash.len()));
         }
         let description = tf!(
-            "{place} 中已有以下 {count} 个同名文件，覆盖后无法恢复：\n\n{list}",
+            "覆盖 {place} 中以下 {count} 个同名文件后无法恢复：\n\n{list}",
             place,
             count = clash.len(),
             list
@@ -987,7 +987,7 @@ impl RepoView {
             .iter()
             .any(|tab| tab.path == path && tab.dirty())
         {
-            let text = tr("浏览器中显示的是已保存的内容。");
+            let text = tr("浏览器显示已保存版本。");
             window.push_notification(Notification::info(text), cx);
         }
         crate::open_with::open_in_browser(&self.entry, self.channel.clone(), &path, window, cx);
@@ -1053,7 +1053,7 @@ impl RepoView {
         self.confirm_plain(
             tr("下载后打开？"),
             tf!(
-                "此文件大小为 {size}，需先下载到本机再打开。",
+                "文件大小：{size}。须下载到本机后打开。",
                 size = human_size(tab.stat.size)
             ),
             tr("下载并打开"),
@@ -1199,7 +1199,7 @@ impl RepoView {
                     Ok(now) if !same_version(&now, &remote) => this.confirm(
                         tr("覆盖主机上的文件？"),
                         tf!(
-                            "主机上的 {name} 在下载之后被改过或删除了。上传会用本机的这份替换主机上现在的内容。",
+                            "主机上的 {name} 在下载后已修改或删除。上传将以本机副本覆盖或重建文件。",
                             name
                         ),
                         tr("上传并覆盖"),

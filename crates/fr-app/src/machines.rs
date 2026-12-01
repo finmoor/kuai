@@ -679,7 +679,7 @@ impl AppState {
             return;
         };
         let text = tf!(
-            "「{name}」与「{target}」是同一台电脑，已合并显示。",
+            "同一主机：已合并显示「{name}」和「{target}」。",
             name,
             target = self.machine_name(&target)
         );

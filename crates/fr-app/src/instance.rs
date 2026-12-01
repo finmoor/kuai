@@ -208,7 +208,7 @@ pub fn claim(request: &Request) -> Claim {
         }
         if Instant::now() >= deadline {
             imp::alert(fr_core::i18n::tr(
-                "Kuai 已在运行，但未响应。请稍后重试，或在任务管理器中结束 Kuai。",
+                "Kuai 未响应。请稍后重试，或在任务管理器中结束进程。",
             ));
             return Claim::Forwarded;
         }

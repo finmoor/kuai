@@ -269,9 +269,9 @@ impl Updater {
                 let problem = match kind() {
                     Kind::Installed => {
                         let log = own_dir().join(SETUP_LOG);
-                        Problem::Install(tf!("安装失败，日志位于 {path}", path = log.display()))
+                        Problem::Install(tf!("安装失败，日志：{path}", path = log.display()))
                     }
-                    _ => Problem::Install(tr("上次的更新没有完成，请重新下载").into()),
+                    _ => Problem::Install(tr("上次更新未完成，请重新下载").into()),
                 };
                 stage = Stage::Failed {
                     release: None,
@@ -624,7 +624,7 @@ impl Updater {
         let digest = release.asset.sha256.clone();
         let task = cx.background_executor().spawn(async move {
             verify_staged(&staging)?;
-            let digest = digest.context(tr("GitHub 未提供此文件的校验值"))?;
+            let digest = digest.context(tr("GitHub 未提供文件校验值"))?;
             install_deb(&staging.join(DEB_FILE), &digest)?;
             // 装好了才写：原来装之前就写，等认证时退出了 Kuai，下次启动当成「装了没换上」
             let _ = fs::write(own_dir().join(DONE_MARK), env!("CARGO_PKG_VERSION"));
@@ -761,7 +761,7 @@ fn fetch_latest() -> Result<Option<Release>> {
     let release: GhRelease = response
         .body_mut()
         .read_json()
-        .context(tr("无法解析 GitHub 返回的数据"))?;
+        .context(tr("无法解析 GitHub 响应"))?;
     Ok(parse_release(release, kind()))
 }
 
@@ -923,7 +923,7 @@ fn install_dir() -> Result<PathBuf, Problem> {
         Kind::AppImage => {
             let dir = crate::packaging::appimage()
                 .and_then(Path::parent)
-                .ok_or_else(|| Problem::Install(tr("未找到程序所在的文件夹").into()))?;
+                .ok_or_else(|| Problem::Install(tr("未找到程序目录").into()))?;
             return writable(dir);
         }
         Kind::Installed | Kind::Portable => {}
@@ -938,7 +938,7 @@ fn install_dir() -> Result<PathBuf, Problem> {
     }
     let dir = exe
         .parent()
-        .ok_or_else(|| Problem::Install(tr("未找到程序所在的文件夹").into()))?;
+        .ok_or_else(|| Problem::Install(tr("未找到程序目录").into()))?;
     writable(dir)
 }
 
@@ -996,7 +996,7 @@ fn write_new(from: &Path, to: &Path) -> Result<File> {
 /// 在下载线程里跑：下载、核对校验值、放进暂存目录（安装程序直接放，发布包解压）。
 fn fetch_and_stage(release: &Release, got: &AtomicU64, cancel: &AtomicBool) -> Result<(), Problem> {
     let Some(expected) = &release.asset.sha256 else {
-        return Err(Problem::Download(tr("GitHub 未提供此文件的校验值").into()));
+        return Err(Problem::Download(tr("GitHub 未提供文件校验值").into()));
     };
     // 这一次自己的工作目录：下载、核对、解压都在里面，做完整个目录一次改名放进暂存目录。原来
     // 几次下载共用同一个 .part、发布包和暂存目录，取消以后马上重下，旧线程还在写、删、解压同一份
@@ -1137,7 +1137,7 @@ fn verify_staged(staging: &Path) -> Result<()> {
     let recorded: Vec<&str> = mark.lines().filter(|line| !line.is_empty()).collect();
     let actual = staged_files(staging)?;
     if recorded.is_empty() || recorded != actual {
-        bail!(tr("暂存的新版本与下载时核对的不一致，请重新下载"));
+        bail!(tr("暂存版本校验未通过，请重新下载"));
     }
     Ok(())
 }
@@ -1203,7 +1203,7 @@ fn extract_zip(zip: &Path, out: &Path) -> Result<()> {
         let file = archive.by_index(i)?;
         let name = file
             .enclosed_name()
-            .ok_or_else(|| anyhow!(tr("发布包中包含不安全的路径")))?;
+            .ok_or_else(|| anyhow!(tr("发布包中有不安全的路径")))?;
         entries.push((name, file.is_dir()));
     }
     let top = common_top(&entries);
@@ -1272,14 +1272,14 @@ fn tar_entry<R: Read>(entry: &tar::Entry<R>) -> Result<Option<(PathBuf, bool)>> 
         EntryType::Regular | EntryType::Continuous => false,
         EntryType::Directory => true,
         EntryType::XGlobalHeader | EntryType::XHeader => return Ok(None),
-        _ => bail!(tr("发布包中包含不安全的路径")),
+        _ => bail!(tr("发布包中有不安全的路径")),
     };
     let mut clean = PathBuf::new();
     for part in entry.path()?.components() {
         match part {
             Component::Normal(part) => clean.push(part),
             Component::CurDir => {}
-            _ => bail!(tr("发布包中包含不安全的路径")),
+            _ => bail!(tr("发布包中有不安全的路径")),
         }
     }
     Ok((!clean.as_os_str().is_empty()).then_some((clean, is_dir)))
@@ -1343,7 +1343,7 @@ fi
 /// 是 GitHub 给这个附件记的 SHA-256。
 fn install_deb(deb: &Path, digest: &str) -> Result<()> {
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!(tr("GitHub 未提供此文件的校验值"));
+        bail!(tr("GitHub 未提供文件校验值"));
     }
     let output = std::process::Command::new("pkexec")
         .args(["/bin/sh", "-c", DEB_SCRIPT, "kuai-update"])
@@ -1355,7 +1355,7 @@ fn install_deb(deb: &Path, digest: &str) -> Result<()> {
     let output = match output {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             bail!(tr(
-                "未找到 pkexec，无法在 Kuai 中安装。请从发布页下载新的 .deb，用 sudo apt install 安装。"
+                "未找到 pkexec。请从下载页下载 .deb，再用 sudo apt install 安装。"
             ))
         }
         other => other.context(tr("无法启动 pkexec"))?,
@@ -1363,8 +1363,8 @@ fn install_deb(deb: &Path, digest: &str) -> Result<()> {
     match output.status.code() {
         Some(0) => Ok(()),
         // pkexec：126 是没授权（点了取消），127 是认证没通过
-        Some(126 | 127) => bail!(tr("未获得管理员授权，未安装")),
-        Some(3) => bail!(tr("暂存的新版本与下载时核对的不一致，请重新下载")),
+        Some(126 | 127) => bail!(tr("未获得管理员授权")),
+        Some(3) => bail!(tr("暂存版本校验未通过，请重新下载")),
         _ => {
             let text = String::from_utf8_lossy(&output.stderr);
             let last = text.lines().rev().find(|line| !line.trim().is_empty());
@@ -1377,9 +1377,9 @@ fn install_deb(deb: &Path, digest: &str) -> Result<()> {
 /// 已经挂出来了，盖掉不碍事）。返回那个文件。
 fn replace_appimage(staged: &Path) -> Result<PathBuf> {
     let file = crate::packaging::appimage()
-        .context(tr("未找到程序所在的文件夹"))?
+        .context(tr("未找到程序目录"))?
         .to_path_buf();
-    let name = file.file_name().context(tr("未找到程序所在的文件夹"))?;
+    let name = file.file_name().context(tr("未找到程序目录"))?;
     // 名字每次不一样、只新建（见 [`writable`]）：原来是固定的名字，已有的同名文件、链接会被盖掉、跟过去
     let partial = file.with_file_name(unique_name(&format!(
         ".{}.kuai-update",
@@ -1404,7 +1404,7 @@ fn replace_appimage(staged: &Path) -> Result<PathBuf> {
 /// 没装上的话新的 Kuai 不会打开；下次启动时读到记号里还是自己的版本号，就知道没装上。
 fn run_setup(setup: &Path) -> Result<()> {
     let exe = fr_core::exe::path()?;
-    let dir = exe.parent().context(tr("未找到程序所在的文件夹"))?;
+    let dir = exe.parent().context(tr("未找到程序目录"))?;
     let dir = dir.to_string_lossy();
     let dir = dir.strip_prefix(r"\\?\").unwrap_or(&dir);
     let _ = fs::write(own_dir().join(DONE_MARK), env!("CARGO_PKG_VERSION"));
@@ -1443,7 +1443,7 @@ fn raw_switch(command: &mut std::process::Command, name: &str, value: &str) {
 /// （[`verify_staged`]）。
 fn install(staging: &Path) -> Result<PathBuf> {
     let exe = fr_core::exe::path()?;
-    let dir = exe.parent().context(tr("未找到程序所在的文件夹"))?;
+    let dir = exe.parent().context(tr("未找到程序目录"))?;
     let swap = swap_in(staging, dir)?;
     if let Err(err) = self_replace::self_replace(staging.join(EXE)) {
         swap.undo();
@@ -1473,7 +1473,7 @@ impl Swap {
     fn put(&mut self, staging: &Path, rel: &Path) -> Result<()> {
         let target = self.dir.join(rel);
         let fail = || tf!("无法替换 {path}", path = target.display());
-        let parent = target.parent().context(tr("未找到程序所在的文件夹"))?;
+        let parent = target.parent().context(tr("未找到程序目录"))?;
         let mut missing = Vec::new();
         let mut at = Some(parent);
         while let Some(dir) = at.filter(|dir| !dir.exists()) {
@@ -1484,7 +1484,7 @@ impl Swap {
             fs::create_dir(&dir).with_context(fail)?;
             self.made.push(dir);
         }
-        let name = target.file_name().context(tr("未找到程序所在的文件夹"))?;
+        let name = target.file_name().context(tr("未找到程序目录"))?;
         let fresh = target.with_file_name(unique_name(&format!(
             ".{}.kuai-new",
             name.to_string_lossy()

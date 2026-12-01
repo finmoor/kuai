@@ -130,19 +130,16 @@ impl StageDiff {
             }
         }
         let notice: Option<SharedString> = if file.is_combined() {
-            Some(
-                tr("存在冲突：点击「解决冲突…」逐处选择；已在别处解决的，点击「标记为已解决」")
-                    .into(),
-            )
+            Some(tr("存在冲突。若已在外部解决，请点击「标记为已解决」。").into())
         } else if typechange {
-            Some(tr("文件类型改了（例如符号链接换成了普通文件），只能对整个文件操作").into())
+            Some(tr("文件类型已更改，仅支持整文件操作").into())
         } else if file.is_binary() {
             Some(tr("二进制文件，只能对整个文件操作").into())
         } else if file.hunks.is_empty() {
             Some(if out.is_empty() {
                 tr("没有内容改动").into()
             } else {
-                tr("没有文本改动（例如仅修改了权限），只能对整个文件操作").into()
+                tr("无文本改动，仅支持整文件操作").into()
             })
         } else {
             None

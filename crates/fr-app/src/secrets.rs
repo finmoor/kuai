@@ -482,7 +482,7 @@ mod imp {
     use super::{Entry, Unavailable};
 
     pub fn write(_: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
-        Err(fr_core::i18n::tr("当前系统不支持保存密码").into())
+        Err(fr_core::i18n::tr("系统不支持保存密码").into())
     }
     pub fn read(_: &str) -> Result<Vec<Entry>, Unavailable> {
         Ok(Vec::new())

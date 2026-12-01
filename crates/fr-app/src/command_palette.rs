@@ -459,9 +459,8 @@ impl Palette {
                 match &command.why_not {
                     // 用不了：不关面板，把原因写在下面
                     Some(why) => {
-                        self.hint = Some(
-                            tf!("「{name}」现在无法使用：{why}", name = command.name, why).into(),
-                        );
+                        self.hint =
+                            Some(tf!("「{name}」不可用：{why}", name = command.name, why).into());
                         cx.notify();
                     }
                     None => cx.emit(Chosen::Command(command.id.clone())),
@@ -510,10 +509,7 @@ impl Palette {
         };
         match self.sub_of(item, cx) {
             Some(sub) => self.sub = Some(sub),
-            None => {
-                self.hint =
-                    Some(tr("Tab 只对分支、标签和文件有用：列出对它能做的其他操作。").into())
-            }
+            None => self.hint = Some(tr("仅分支、标签和文件支持 Tab 查看更多操作。").into()),
         }
         cx.notify();
     }
@@ -866,10 +862,10 @@ impl Render for Palette {
             (true, Files::Loading, Some(Group::Files)) => Some(tr("正在读取文件列表…").into()),
             (true, Files::Failed(err), Some(Group::Files)) => Some(err.clone()),
             (true, _, Some(Group::Refs) | Some(Group::Files)) if self.repo.is_none() => {
-                Some(tr("当前不在仓库页，没有分支和文件可找。").into())
+                Some(tr("请打开仓库页以搜索分支或文件。").into())
             }
-            (true, ..) if query.is_empty() => Some(tr("没有可列出的项目").into()),
-            (true, ..) => Some(tr("没有匹配的结果").into()),
+            (true, ..) if query.is_empty() => Some(tr("暂无项目").into()),
+            (true, ..) => Some(tr("无匹配结果").into()),
         };
         let sub = self.sub.as_ref().map(|sub| self.render_sub(sub, cx));
         let hint = self.hint.clone();
@@ -890,9 +886,7 @@ impl Render for Palette {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .child(v_flex().children(rows))
-                    .children(empty.map(|text| {
-                        div().p_2().text_sm().text_color(muted).child(text)
-                    }))
+                    .children(empty.map(|text| div().p_2().text_sm().text_color(muted).child(text)))
                     .into_any_element(),
             })
             .children(hint.map(|hint| {
@@ -906,7 +900,7 @@ impl Render for Palette {
             .child(
                 ui::clipped(
                     "palette-keys",
-                    tr("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 开头输入 > 只看命令，@ 分支和标签，/ 文件"),
+                    tr("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件"),
                 )
                 .px_2()
                 .text_xs()

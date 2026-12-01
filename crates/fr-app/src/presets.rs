@@ -1029,7 +1029,7 @@ pub fn menu(
         // 让程序接着上次的对话（`claude --continue` 这类）
         menu = menu.separator().submenu_with_icon(
             Some(Icon::new(IconName::Undo2)),
-            tr("在新终端中继续上次的对话"),
+            tr("在新终端继续上次对话"),
             window,
             cx,
             move |mut sub, _, cx| {
@@ -1134,8 +1134,8 @@ pub fn first_buttons(place: SharedString, on_start: OnStart, cx: &App) -> impl I
         others.push((
             None,
             ui::icon(IconName::SquareTerminal).text_color(muted),
-            tr("只开 shell").into(),
-            Some(tr("新建终端，不运行程序").into()),
+            tr("仅 shell").into(),
+            None,
         ));
     }
     for preset in all(cx)
@@ -1198,7 +1198,7 @@ pub fn first_buttons(place: SharedString, on_start: OnStart, cx: &App) -> impl I
                     .gap_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(div().child(tr("或者直接运行：")))
+                    .child(div().child(tr("或运行：")))
                     .children(links),
             )
         })
@@ -1266,7 +1266,7 @@ pub fn run_dialog(place: SharedString, on_start: OnStart, window: &mut Window, c
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("新开一个终端，在仓库目录的 shell 里输入这条命令。")),
+                            .child(tr("在仓库目录的新终端中运行。")),
                     )
                     .child(
                         Checkbox::new("run-save")
@@ -1301,7 +1301,7 @@ pub fn run_dialog(place: SharedString, on_start: OnStart, window: &mut Window, c
 pub fn settings_group(app: &Entity<AppState>, cx: &App) -> SettingGroup {
     let presets = all(cx);
     let mut options: Vec<(SharedString, SharedString)> =
-        vec![("shell".into(), tr("终端（只开 shell）").into())];
+        vec![("shell".into(), tr("仅 shell").into())];
     options.extend(
         presets
             .iter()
@@ -1332,7 +1332,7 @@ pub fn settings_group(app: &Entity<AppState>, cx: &App) -> SettingGroup {
         ),
     )
     .description(crate::keymap::with_key(
-        tr("侧栏的「新终端」和会话页标签栏的 + 开的是它（Ctrl+Shift+`）。"),
+        tr("用于侧栏「新终端」和会话页标签栏「+」（Ctrl+Shift+`）。"),
         "new.default",
         cx,
     ));
@@ -1559,7 +1559,7 @@ fn table(cx: &mut App) -> AnyElement {
                         );
                     }
                     menu.separator().label(tr(
-                        "示例出现在提交、文件的右键菜单里，命令中的 $sha、$file 换成所点的对象。",
+                        "示例显示在提交和文件的右键菜单中。$sha 为提交哈希，$file 为文件路径。",
                     ))
                 }),
         )
@@ -1568,7 +1568,6 @@ fn table(cx: &mut App) -> AnyElement {
                 .small()
                 .label(tr("恢复内置预设"))
                 .disabled(!missing)
-                .tooltip(tr("恢复已删除的内置预设"))
                 .on_click(|_, _, cx| edit(cx, restore_builtins)),
         );
     v_flex()
@@ -1576,15 +1575,9 @@ fn table(cx: &mut App) -> AnyElement {
         .child(header)
         .children(rows)
         .child(footer)
-        .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(muted)
-                .child(tr(
-                    "在仓库目录里打开 shell 后输入这条命令；程序退出后终端留在 shell。远程主机上的仓库在那台主机上运行，命令以那台主机上装的版本为准。",
-                )),
-        )
+        .child(div().pt_2().text_xs().text_color(muted).child(tr(
+            "命令在仓库目录中运行，使用仓库所在主机的程序。程序退出后返回 shell。",
+        )))
         .into_any_element()
 }
 
@@ -1768,7 +1761,7 @@ fn edit_dialog(existing: Option<Preset>, window: &mut Window, cx: &mut App) {
                     .child(label(tr("命令")))
                     .child(Input::new(&command))
                     .child(div().text_xs().text_color(muted).child(tr(
-                        "在仓库目录里的 shell 中输入这条命令、回车。可以带参数，例如 claude --model opus。",
+                        "在仓库目录的 shell 中运行。例如 claude --model opus。",
                     ))),
             )
             .child(
@@ -1821,12 +1814,12 @@ fn edit_dialog(existing: Option<Preset>, window: &mut Window, cx: &mut App) {
                             .children(places),
                     )
                     .child(div().text_xs().text_color(muted).child(tr(
-                        "勾选提交、分支或文件后，命令出现在它们的右键菜单里，可用 $sha、$branch、$file、$repo、$remote 代表所点的对象。",
+                        "勾选项决定命令显示在哪些右键菜单中。用 $sha、$branch、$file、$repo、$remote 引用所选对象和仓库信息。",
                     )))
                     .when(!chosen.is_empty(), |d| {
                         d.child(
                             Checkbox::new("preset-background")
-                                .label(tr("从右键菜单运行时不开终端，在后台运行并显示输出"))
+                                .label(tr("右键菜单命令在后台运行并显示输出"))
                                 .checked(background.get())
                                 .on_click(move |on, window, _| {
                                     background.set(*on);

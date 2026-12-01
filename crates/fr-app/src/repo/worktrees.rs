@@ -192,7 +192,7 @@ impl RepoView {
             return;
         };
         if tree.prunable.is_some() {
-            let text = tr("此工作树的目录已不存在。");
+            let text = tr("工作树目录已不存在。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -231,14 +231,11 @@ impl RepoView {
             )
             .child(ui::count_pill(self.live_worktrees(), false, cx))
             .child(
-                ui::clipped(
-                    "worktrees-what",
-                    tr("同一仓库的另一份工作目录，可同时检出不同的分支。"),
-                )
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .text_color(muted),
+                ui::clipped("worktrees-what", tr("为同一仓库同时检出多个分支。"))
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(muted),
             )
             .when(stale > 0, |bar| {
                 bar.child(
@@ -247,7 +244,7 @@ impl RepoView {
                         .flex_none()
                         .icon(ui::icon(IconName::BrushCleaning))
                         .label(tr("清理…"))
-                        .tooltip(tr("移除目录已不存在的工作树的记录（git worktree prune）"))
+                        .tooltip(tr("移除目录缺失的工作树记录（git worktree prune）"))
                         .disabled(!idle)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prune_worktrees_dialog(window, cx)
@@ -354,7 +351,7 @@ impl RepoView {
                     .when(own, |row| row.child(tag(tr("当前"), true, cx)))
                     .when_some(tree.locked.clone(), |row, reason| {
                         let tip: SharedString = match reason.is_empty() {
-                            true => tr("已锁定：清理时不会移除").into(),
+                            true => tr("已锁定：清理时保留").into(),
                             false => tf!("已锁定：{reason}", reason).into(),
                         };
                         row.child(
@@ -643,7 +640,7 @@ impl RepoView {
         }
         let paths: Vec<String> = stale.iter().map(|path| self.tree_dir(path)).collect();
         let text = tf!(
-            "以下工作树的目录已不存在，将移除其记录：\n{paths}",
+            "将移除目录已不存在的工作树记录：\n{paths}",
             paths = paths.join("\n")
         );
         self.confirm_plain(
@@ -694,7 +691,7 @@ impl RepoView {
             return;
         };
         if tree.locked.is_some() {
-            let text = tr("此工作树已锁定，请先解除锁定。");
+            let text = tr("工作树已锁定，请先解锁。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -703,9 +700,9 @@ impl RepoView {
         if let Some(view) = self.child_view(&child) {
             let view = view.read(cx);
             let problem = if view.terminals_running(cx) > 0 {
-                Some(tr("此工作树中还有终端正在运行，请先结束。"))
+                Some(tr("工作树中有终端运行，请先结束。"))
             } else if view.unsaved_with_subs(cx) > 0 {
-                Some(tr("此工作树中有未保存的文件，请先保存或放弃修改。"))
+                Some(tr("工作树中有未保存的文件，请先保存或放弃修改。"))
             } else {
                 None
             };
@@ -740,10 +737,12 @@ impl RepoView {
                         .p_3()
                         .rounded(px(ui::RADIUS))
                         .bg(danger.opacity(0.1))
-                        .child(div().text_sm().whitespace_normal().child(tf!(
-                            "其中有 {n} 个未提交的改动，移除后无法恢复。",
-                            n = changes
-                        )))
+                        .child(
+                            div()
+                                .text_sm()
+                                .whitespace_normal()
+                                .child(tf!("{n} 个未提交的改动，移除后无法恢复。", n = changes)),
+                        )
                         .child(
                             Checkbox::new("remove-tree-force")
                                 .label(tr("仍然移除"))
@@ -909,7 +908,7 @@ impl RepoView {
                         return Some(problem);
                     }
                     if dir.is_empty() {
-                        return Some(tr("请填写工作树的位置").to_string());
+                        return Some(tr("请填写工作树路径").to_string());
                     }
                     let taken = this.worktree_paths();
                     taken
@@ -992,7 +991,7 @@ impl RepoView {
                 None => div()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("没有可选的分支：本地分支均已在工作树中检出。"))
+                    .child(tr("本地分支均已在工作树中检出。"))
                     .into_any_element(),
                 Some(chosen) => {
                     let (free, picked) = (free.clone(), picked.clone());
@@ -1062,7 +1061,7 @@ impl RepoView {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child(tr("同一仓库的另一份工作目录，可同时检出不同的分支。")),
+                        .child(tr("为同一仓库同时检出多个分支。")),
                 )
                 .child(new_group)
                 .child(existing_group)
@@ -1183,12 +1182,8 @@ impl RepoView {
         };
         let (path, name) = (tree.path.clone(), tree.name().to_string());
         let text = match tree.main {
-            true => tf!("分支 {branch} 已在主工作树中检出，无法在此检出。", branch),
-            false => tf!(
-                "分支 {branch} 已在工作树 {name} 中检出，无法在此检出。",
-                branch,
-                name
-            ),
+            true => tf!("分支 {branch} 已在主工作树中检出。", branch),
+            false => tf!("分支 {branch} 已在工作树 {name} 中检出。", branch, name),
         };
         // 从工作树总览进来的页面进不了别的工作树（那要先退回去）：只说明
         if !self.has_worktrees_item() {

@@ -226,7 +226,7 @@ pub fn prompt_chip(launch: &Launch) -> String {
 pub fn confirm(confirm: Confirm) -> &'static str {
     match confirm {
         Confirm::Default => tr("按程序设置"),
-        Confirm::ReadOnly => tr("只读，不修改文件"),
+        Confirm::ReadOnly => tr("只读"),
         Confirm::AcceptEdits => tr("自动接受文件修改"),
         Confirm::Auto => tr("自动处理"),
         Confirm::SkipAll => tr("全部跳过"),
@@ -239,16 +239,16 @@ pub fn confirm(confirm: Confirm) -> &'static str {
 pub fn confirm_tip(style: Option<ArgStyle>, confirm: Confirm, root: bool) -> &'static str {
     match (style, confirm) {
         (Some(ArgStyle::Claude), Confirm::SkipAll) if root => {
-            tr("以 root 用户运行时 Claude Code 不允许跳过全部确认，保存时改为「按程序设置」。")
+            tr("Claude Code 以 root 运行时不能跳过全部确认，保存时改为「按程序设置」。")
         }
-        (Some(ArgStyle::Codex), Confirm::AcceptEdits) => tr(
-            "在仓库里修改文件、运行命令都不再询问；在仓库以外写文件、联网会被沙箱拦下，不会停下来问。",
-        ),
-        (_, Confirm::Default) => tr("不加参数，按程序自己的设置；停下来问时等人处理。"),
-        (_, Confirm::ReadOnly) => tr("只看不改：程序不修改文件、不运行会改动东西的命令。"),
-        (_, Confirm::AcceptEdits) => tr("修改仓库里的文件不再询问，运行其他命令仍会停下来问。"),
-        (_, Confirm::Auto) => tr("由程序判断哪些可以直接做，拿不准的仍会停下来问。"),
-        (_, Confirm::SkipAll) => tr("不经确认执行任何命令。只在隔离的环境中使用。"),
+        (Some(ArgStyle::Codex), Confirm::AcceptEdits) => {
+            tr("仓库内修改文件和运行命令无需确认；仓库外写入和联网将被直接拦截。")
+        }
+        (_, Confirm::Default) => tr("沿用程序设置；需要确认时等待响应。"),
+        (_, Confirm::ReadOnly) => tr("不修改文件，不运行会造成改动的命令。"),
+        (_, Confirm::AcceptEdits) => tr("修改仓库内的文件无需确认，其他命令仍需确认。"),
+        (_, Confirm::Auto) => tr("程序自动判断是否需要确认。"),
+        (_, Confirm::SkipAll) => tr("不经确认执行任何命令。仅在隔离环境中使用。"),
     }
 }
 

@@ -212,8 +212,7 @@ impl PatchDialog {
                     Ok(out) if out.success() => this.files = patchfile::parse_list(&out.stdout),
                     Ok(out) => {
                         let said = out.stderr.trim().to_string();
-                        this.error =
-                            Some(tf!("这不是 git 能识别的补丁：{said}", said = said).into());
+                        this.error = Some(tf!("无法识别补丁：{said}", said = said).into());
                     }
                     Err(err) => {
                         this.error =
@@ -221,7 +220,7 @@ impl PatchDialog {
                     }
                 }
                 if this.error.is_none() && this.files.is_empty() {
-                    this.error = Some(tr("补丁里没有改动。").into());
+                    this.error = Some(tr("补丁无改动。").into());
                 }
                 let fits = |out: anyhow::Result<fr_channel::GitOutput>| -> HashMap<String, Fit> {
                     out.map(|out| patchfile::parse_check(out.stderr.as_bytes()))
@@ -271,7 +270,7 @@ impl PatchDialog {
         if hard > 0 {
             return Some(
                 tf!(
-                    "有 {hard} 个文件无法应用，三方合并也不行。补丁不会部分应用。",
+                    "{hard} 个文件无法应用（三方合并也失败）。补丁不会部分应用。",
                     hard
                 )
                 .into(),
@@ -279,20 +278,18 @@ impl PatchDialog {
         }
         if self.as_commits && self.staged {
             return Some(
-                tr("暂存区里有改动，无法作为提交应用。请先提交或取消暂存，或改为「仅应用改动」。")
-                    .into(),
+                tr("暂存区有改动，无法作为提交应用。请提交、取消暂存或改选「仅应用改动」。").into(),
             );
         }
         if self.as_commits && stuck > 0 {
             return Some(
-                tr("有文件与当前内容不一致，无法作为提交应用。请改为「仅应用改动」并勾选三方合并。")
-                    .into(),
+                tr("文件内容不匹配，无法作为提交应用。请改选「仅应用改动」并勾选三方合并。").into(),
             );
         }
         if stuck > 0 && !self.three_way {
             return Some(
                 tf!(
-                    "有 {stuck} 个文件无法直接应用。补丁不会部分应用；勾选三方合并后可以应用。",
+                    "{stuck} 个文件无法直接应用。补丁不会部分应用；请勾选三方合并。",
                     stuck
                 )
                 .into(),
@@ -394,14 +391,14 @@ impl Render for PatchDialog {
         let kind: SharedString = match (self.loading, self.commits.len()) {
             (true, _) => tr("正在检查补丁…").into(),
             (false, 0) => tf!(
-                "差异补丁：改动 {files} 个文件 +{adds} −{dels}",
+                "差异补丁 · {files} 个文件 · +{adds} −{dels}",
                 files = self.files.len(),
                 adds,
                 dels
             )
             .into(),
             (false, commits) => tf!(
-                "提交补丁：{commits} 个提交，改动 {files} 个文件 +{adds} −{dels}",
+                "提交补丁 · {commits} 个提交 · {files} 个文件 · +{adds} −{dels}",
                 commits,
                 files = self.files.len(),
                 adds,
@@ -552,7 +549,7 @@ impl Render for PatchDialog {
             if stuck > hard {
                 options = options.child(
                     Checkbox::new("patch-three-way")
-                        .label(tr("无法直接应用的文件改用三方合并，冲突留在文件中解决"))
+                        .label(tr("无法直接应用时使用三方合并，冲突保留在文件中"))
                         .checked(three_way)
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
                             this.three_way = *on;
@@ -762,7 +759,7 @@ impl RepoView {
                     .len();
                 if size > patchfile::MAX_BYTES {
                     return Err(tf!(
-                        "补丁文件有 {size} MB，超过 {max} MB 的上限。",
+                        "补丁文件 {size} MB，超过 {max} MB 上限。",
                         size = size / 1_048_576,
                         max = patchfile::MAX_BYTES / 1_048_576
                     ));
@@ -802,7 +799,7 @@ impl RepoView {
             .and_then(|item| item.text())
             .unwrap_or_default();
         if !looks_like_patch(&text) {
-            let note = tr("剪贴板中的内容不是补丁。");
+            let note = tr("剪贴板中无补丁。");
             window.push_notification(Notification::warning(note), cx);
             return;
         }
@@ -839,7 +836,7 @@ impl RepoView {
             return;
         };
         let target = tf!(
-            "应用到 {place} 上的 {repo} · {branch}",
+            "{place} · {repo} · {branch}",
             place = self.place(cx),
             repo = self.entry.name(),
             branch = self.current_label()
@@ -872,7 +869,7 @@ impl RepoView {
                 cx,
                 Box::new(move |this, result, window, cx| match result {
                     Ok(_) => {
-                        let text = tf!("已应用补丁：新增 {commits} 个提交", commits);
+                        let text = tf!("补丁已应用 · {commits} 个新提交", commits);
                         this.notify_undoable(text, point, window, cx);
                     }
                     Err(text) => this.abort_am(text, window, cx),
@@ -891,7 +888,7 @@ impl RepoView {
             label: tr("应用补丁"),
             files,
             steps: vec![step],
-            done: tf!("已应用补丁：{count} 个文件有改动", count),
+            done: tf!("补丁已应用 · {count} 个文件", count),
             look: None,
             conflicts_ok: job.three_way,
             staged: job.index || job.three_way,
@@ -910,11 +907,11 @@ impl RepoView {
             move |this, aborted, window, cx| {
                 let detail = match aborted {
                     Ok(_) => tf!(
-                        "{detail}\n\n已中止，仓库回到应用前的状态。",
+                        "{detail}\n\n已中止，仓库恢复原状。",
                         detail = detail.as_str()
                     ),
                     Err(abort) => tf!(
-                        "{detail}\n\n中止也失败，请在终端中执行 git am --abort：\n{abort}",
+                        "{detail}\n\n中止失败。请在终端执行 git am --abort：\n{abort}",
                         detail = detail.as_str(),
                         abort
                     ),

@@ -536,7 +536,7 @@ impl TaskPage {
         crate::manager::confirm_in(
             tf!("将「{name}」转为普通会话？", name = label.as_str()),
             tf!(
-                "终端将挪到会话页的「{repo}」下面，其中的程序继续运行，不再计入「保留会话」。此操作无法撤销。",
+                "终端将移至会话页的「{repo}」，程序继续运行，不再计入「保留会话」。此操作无法撤销。",
                 repo = repo.to_string()
             ),
             tr("转为普通会话"),
@@ -641,7 +641,7 @@ impl TaskPage {
         let page = cx.entity().downgrade();
         crate::manager::confirm(
             tf!("删除定时任务「{name}」？", name = task.name.as_str()),
-            tr("运行记录一起删除，已经打开的会话不受影响。").to_string(),
+            tr("将删除运行记录，不影响已打开的会话。").to_string(),
             tr("删除"),
             true,
             window,
@@ -1150,7 +1150,7 @@ impl TaskPage {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(tr("还没有定时任务")),
+                    .child(tr("暂无定时任务")),
             )
             .child(
                 div()
@@ -1158,9 +1158,7 @@ impl TaskPage {
                     .text_sm()
                     .text_center()
                     .whitespace_normal()
-                    .child(tr(
-                        "到点时在主机上打开终端，运行所选的程序并发出提示词，例如每天早上评审前一天的提交。由主机上的常驻进程按时运行，不需要开着 Kuai。",
-                    )),
+                    .child(tr("主机按计划在终端运行程序并发送提示词，无需打开 Kuai。")),
             )
             .child(
                 Button::new("task-new-empty")
@@ -1226,7 +1224,7 @@ impl TaskPage {
                         .text_color(warning),
                 )
                 .child(div().flex_1().min_w_0().whitespace_normal().child(tf!(
-                    "{program} 尚未信任 {repo}，运行会停在信任确认上。",
+                    "{program} 尚未信任 {repo}，运行将等待确认。",
                     program = text::program(key.style),
                     repo = repo.to_string()
                 )))
@@ -1555,7 +1553,7 @@ impl TaskPage {
             div()
                 .text_sm()
                 .text_color(muted)
-                .child(tr("写在命令里"))
+                .child(tr("由命令指定"))
                 .into_any_element()
         };
         let model = match (task.custom, task.model.is_empty()) {
@@ -1606,7 +1604,7 @@ impl TaskPage {
                     .text_color(accent)
                     .child(match task.launch.prompt {
                         PromptVia::Arg => text::prompt_chip(&task.launch),
-                        PromptVia::Paste => tr("提示词作为第一条消息粘贴").to_string(),
+                        PromptVia::Paste => tr("提示词粘贴为首条消息").to_string(),
                     }),
             )
             .when(task.launch.exits, |row| {
@@ -1675,24 +1673,25 @@ impl TaskPage {
                     .is_some_and(|daemon| daemon.status.autostart != Some(true)),
             };
             if autostart_off {
-                let (text, link): (String, Option<(&'static str, TaskPageEvent)>) =
-                    match machine == LOCAL {
-                        true => (
-                            tr("本机重启后，要等 Kuai 启动以后任务才会运行。可在设置中打开「开机时自动启动」。")
-                                .to_string(),
-                            None,
+                let (text, link): (String, Option<(&'static str, TaskPageEvent)>) = match machine
+                    == LOCAL
+                {
+                    true => (
+                        tr("本机重启后，任务须等 Kuai 启动。可在设置中开启「开机时自动启动」。")
+                            .to_string(),
+                        None,
+                    ),
+                    false => (
+                        tf!(
+                            "{host} 重启后，任务须等 Kuai 重连才能运行。",
+                            host = host.to_string()
                         ),
-                        false => (
-                            tf!(
-                                "{host} 重启后常驻进程不会自己启动，在下次连接之前任务不会运行。",
-                                host = host.to_string()
-                            ),
-                            Some((
-                                tr("设为开机时启动…"),
-                                TaskPageEvent::ShowHost(machine.to_string()),
-                            )),
-                        ),
-                    };
+                        Some((
+                            tr("设为开机时启动…"),
+                            TaskPageEvent::ShowHost(machine.to_string()),
+                        )),
+                    ),
+                };
                 notes.push(note_bar(warning, text.into(), link, cx));
             }
         }
@@ -1742,16 +1741,11 @@ impl TaskPage {
             .map(|book| book.file.runs_of(&task.id).cloned().collect())
             .unwrap_or_default();
         let explain = match (task.keep, task.worktree.is_some()) {
-            (0, false) => tr("每次运行是一个会话，全部保留。").to_string(),
-            (0, true) => {
-                tr("每次运行是一个会话，全部保留；没有改动的工作树随会话一起删除。").to_string()
-            }
-            (n, false) => tf!(
-                "每次运行是一个会话，保留最近 {n} 次，更早的只留最后的画面。",
-                n
-            ),
+            (0, false) => tr("保留全部运行会话。").to_string(),
+            (0, true) => tr("保留全部运行会话；删除会话时一并删除无改动的工作树。").to_string(),
+            (n, false) => tf!("保留最近 {n} 次运行的会话，更早的仅保留最终画面。", n),
             (n, true) => tf!(
-                "每次运行是一个会话，保留最近 {n} 次，更早的只留最后的画面；没有改动的工作树随会话一起删除。",
+                "保留最近 {n} 次运行的会话，更早的仅保留最终画面。删除会话时一并删除无改动的工作树。",
                 n
             ),
         };
@@ -1783,10 +1777,10 @@ impl TaskPage {
             let asks = task.style().is_some_and(|style| style.asks_trust())
                 && !app.task_dir_usable(machine);
             let empty = match asks {
-                true => tr(
-                    "还没有运行过。程序首次在这个仓库中运行时可能会询问是否信任该文件夹，建议先点「立即运行」试一次，并在会话中确认。",
-                ),
-                false => tr("还没有运行过。点「立即运行」试一次。"),
+                true => {
+                    tr("暂无运行记录。首次运行可能需要信任目录，请点击「立即运行」并在会话中确认。")
+                }
+                false => tr("暂无运行记录。"),
             };
             return v_flex()
                 .gap(px(8.))
@@ -1854,9 +1848,7 @@ impl TaskPage {
                             .text_color(accent)
                             .cursor_pointer()
                             .child(tf!("{n} 个文件有改动", n))
-                            .tooltip(|window, cx| {
-                                ui::tip(tr("在标签页中打开这个工作树"), window, cx)
-                            })
+                            .tooltip(|window, cx| ui::tip(tr("在标签页中打开工作树"), window, cx))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(TaskPageEvent::OpenRepo(entry.clone()))
                             }))
@@ -2093,7 +2085,7 @@ impl TaskPage {
             )
             .tooltip(|window, cx| ui::tip(tr("回到任务"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.close_run(window, cx)));
-        let title = tf!("{when} 的运行", when = text::when(&run.at, &now));
+        let title = text::when(&run.at, &now);
         let chip = h_flex()
             .flex_none()
             .gap(px(5.))
@@ -2132,7 +2124,7 @@ impl TaskPage {
                         .label(tr("转为普通会话"))
                         .disabled(!live || !detachable)
                         .when(live && !detachable, |b| {
-                            b.tooltip(tr("主机上的常驻进程版本较旧，升级后才能转为普通会话。"))
+                            b.tooltip(tr("请更新主机的常驻进程，再转为普通会话。"))
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.detach_run(window, cx))),
                 )
@@ -2157,9 +2149,9 @@ impl TaskPage {
             .text_color(muted)
             .child(Icon::new(IconName::Info).size(px(13.)))
             .child(div().min_w_0().whitespace_normal().child(match in_task_dir {
-                true => tr("可以在这里接着输入。这个任务没有仓库，运行只在任务页里查看。").to_string(),
+                true => tr("可继续输入。未关联仓库的任务仅在任务页查看运行。").to_string(),
                 false => tf!(
-                    "可以在这里接着输入。要长期接着用，转为普通会话：挪到会话页的「{repo}」下面，不再计入「保留会话」。",
+                    "可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再计入「保留会话」。",
                     repo = repo.to_string()
                 ),
             }));
@@ -2198,7 +2190,7 @@ impl TaskPage {
                 .into_any_element(),
             None if !live || state == RunState::Unknown => centered()
                 .child(Icon::new(IconName::Unplug).size(px(28.)))
-                .child(tf!("{host} 未连接，这次运行的终端状态未知。", host))
+                .child(tf!("{host} 未连接，终端状态未知。", host))
                 .into_any_element(),
             None => centered().child(tr("正在连接终端…")).into_any_element(),
         };

@@ -75,7 +75,7 @@ pub fn grant(style: ArgStyle, command: &str, dir: &Path) -> Result<Granted> {
     // 读回来核对：写进去的和程序认的是一回事
     match store.read()? {
         Some(back) if back.trusted(&dir) => Ok(Granted::Added),
-        _ => bail!(tr("写入后读回的信任记录不对")),
+        _ => bail!(tr("信任记录校验失败")),
     }
 }
 

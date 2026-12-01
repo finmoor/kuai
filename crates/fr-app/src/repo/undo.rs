@@ -148,13 +148,12 @@ impl RepoView {
                         .label(tr("撤销"))
                         .tooltip(match point.soft {
                             true => tf!(
-                                "回到操作前的位置 {id}；写进提交的改动放回暂存区",
+                                "恢复至 {id}；提交的改动恢复到暂存区",
                                 id = short(&point.before)
                             ),
-                            false => tf!(
-                                "回到操作前的位置 {id}；未提交的改动保留",
-                                id = short(&point.before)
-                            ),
+                            false => {
+                                tf!("恢复至 {id}；保留未提交的改动", id = short(&point.before))
+                            }
                         })
                         .on_click(move |_, window, cx| {
                             me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
@@ -263,7 +262,7 @@ impl RepoView {
     ) {
         let name = crate::settings::base_name(&path).to_string();
         let description = tf!(
-            "{path} 将恢复为冲突状态（带冲突标记），刚才的解决结果将被丢弃。",
+            "{path} 将恢复冲突标记，并丢弃解决结果。",
             path = path.as_str()
         );
         self.confirm(

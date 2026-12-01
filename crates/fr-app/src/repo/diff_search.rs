@@ -499,7 +499,7 @@ impl RepoView {
         };
         let scope = match at {
             Where::History => tr("搜索此提交的全部改动"),
-            _ => tr("仅搜索当前显示的文件"),
+            _ => tr("仅搜索此文件"),
         };
         let has_hits = !search.hits.is_empty();
         Some(

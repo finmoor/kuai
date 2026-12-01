@@ -248,10 +248,10 @@ impl Store {
             }
             Op::AddWorkspace { id, name } => {
                 if id.trim().is_empty() {
-                    bail!(tr("工作区的 id 不能为空"));
+                    bail!(tr("工作区 ID 为空"));
                 }
                 if self.workspaces.iter().any(|w| w.id == *id) {
-                    bail!("{}", tf!("已有 id 为 {id} 的工作区", id));
+                    bail!("{}", tf!("工作区 {id} 已存在", id));
                 }
                 self.workspaces.push(Workspace {
                     id: id.clone(),

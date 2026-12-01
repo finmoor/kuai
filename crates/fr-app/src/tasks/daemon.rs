@@ -83,14 +83,14 @@ pub fn render(
         facts.push(tf!("{n} 个启用的定时任务", n = status.tasks));
         let now = host_now(&status.clock);
         facts.push(tf!(
-            "时区 {zone}，现在 {now}",
+            "{now}（{zone}）",
             zone = status.clock.offset_text(),
             now = format!("{:02}:{:02}", now.hour, now.minute)
         ));
     }
     let (dot, state_text) = match restarting {
         true => (muted, tr("正在重启…")),
-        false => (success, tr("正在运行")),
+        false => (success, tr("运行中")),
     };
     let restart = {
         let (app, key, host) = (app.clone(), key.to_string(), host.clone());
@@ -105,21 +105,15 @@ pub fn render(
             .on_click(move |_, window, cx| {
                 let (app, key) = (app.clone(), key.clone());
                 let mut description = match (terms, task_terms) {
-                    (0, _) => tr("这台主机上现在没有终端。").to_string(),
-                    (n, 0) => tf!("将结束这台主机上的 {n} 个终端。", n),
-                    (n, m) => tf!(
-                        "将结束这台主机上的 {n} 个终端，其中 {m} 个是定时任务正在运行的。",
-                        n,
-                        m
-                    ),
+                    (0, _) => tr("此主机无终端。").to_string(),
+                    (n, 0) => tf!("将结束 {n} 个终端。", n),
+                    (n, m) => tf!("将结束 {n} 个终端，其中 {m} 个在运行定时任务。", n, m),
                 };
                 description.push_str(tr("定时任务、仓库列表和工作区不受影响。"));
                 description.push('\n');
-                description.push_str(tr(
-                    "一般不需要重启。只有这个用户加入了新的用户组（例如 docker）、改了只在登录时生效的环境，或者常驻进程无响应时才需要：新开的终端沿用常驻进程启动时的身份和环境。",
-                ));
+                description.push_str(tr("仅在用户组或登录环境变更、常驻进程无响应时重启。"));
                 let title = match key == LOCAL {
-                    true => tr("重启本机上的常驻进程？").to_string(),
+                    true => tr("重启本机常驻进程？").to_string(),
                     false => tf!("重启 {host} 上的常驻进程？", host = host.to_string()),
                 };
                 crate::manager::confirm(
@@ -156,7 +150,7 @@ pub fn render(
             true => (
                 tr("登录时启动"),
                 tr(
-                    "登录后自动启动 Kuai，本机的常驻进程随它启动，本机重启后定时任务才会继续运行。与设置中的「开机时自动启动」是同一项。",
+                    "本机重启后，登录时启动 Kuai 和常驻进程以恢复定时任务。与设置中的「开机时自动启动」同步。",
                 ),
                 crate::autostart::enabled(),
                 true,
@@ -164,12 +158,8 @@ pub fn render(
             ),
             false => {
                 let description = match windows {
-                    true => tr(
-                        "登录这台主机时自动启动常驻进程，定时任务才会继续运行。写入此用户的登录启动项。",
-                    ),
-                    false => tr(
-                        "主机重启后自动启动常驻进程，定时任务才会继续运行。写入此用户的 crontab（@reboot），不需要 root。",
-                    ),
+                    true => tr("登录主机时启动常驻进程，恢复定时任务。"),
+                    false => tr("主机开机时启动常驻进程，恢复定时任务。无需 root 权限。"),
                 };
                 match &status {
                     Some(status) => (
@@ -204,11 +194,11 @@ pub fn render(
     let tasks = status.as_ref().map_or(0, |status| status.tasks);
     let warn = (!on && tasks > 0 && error.is_none()).then(|| match local {
         true => tf!(
-            "未开启时，本机重启后要等 Kuai 启动，这期间的 {n} 个定时任务不会运行。",
+            "未开启时，本机重启后，{n} 个定时任务须等 Kuai 启动。",
             n = tasks
         ),
         false => tf!(
-            "未开启时，{host} 重启后要等下次连接，这期间的 {n} 个定时任务不会运行。",
+            "未开启时，{host} 重启后，{n} 个定时任务须等 Kuai 重连。",
             host = host.to_string(),
             n = tasks
         ),
@@ -269,7 +259,7 @@ pub fn render(
         .text_color(muted)
         .whitespace_normal()
         .child(tr(
-            "退出 Kuai 不会结束常驻进程。没有已连接的 Kuai、没有终端、也没有启用的定时任务时，10 分钟后自动退出，下次连接时再启动。升级 Kuai 时自动替换，终端不中断。",
+            "退出 Kuai 不结束常驻进程。无 Kuai 连接、终端及启用的定时任务时，常驻进程 10 分钟后退出，下次连接时启动。更新 Kuai 时自动替换，终端不中断。",
         ));
     Some(
         v_flex()
@@ -294,7 +284,7 @@ pub fn render(
                             .whitespace_normal()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("在此主机上管理终端和定时任务的后台程序（kuaid）")),
+                            .child(tr("kuaid · 管理终端和定时任务")),
                     ),
             )
             .child(

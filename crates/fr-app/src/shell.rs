@@ -258,7 +258,7 @@ pub fn terminal_launch(
     };
     // 经别的服务器连的（A>B）：连接设置在那台服务器上
     if !app.read(cx).knows_server(server) {
-        return Err(tr("未找到该主机的设置").into());
+        return Err(tr("未找到主机设置").into());
     }
     let connecting = app.update(cx, |app, cx| app.connect(server, cx));
     Ok(Launch {
@@ -430,10 +430,7 @@ pub fn open_file(path: &str, window: &mut Window, cx: &mut App) {
         let name = Path::new(&path)
             .file_name()
             .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-        let description = tf!(
-            "{name} 是程序或脚本，用默认程序打开会直接运行它。请只运行信任的文件。",
-            name
-        );
+        let description = tf!("{name} 是程序或脚本，打开即运行。请只运行可信文件。", name);
         return ask(
             (tr("运行此文件？"), description, tr("运行")),
             move |window, cx| launch_file(path, window, cx),
@@ -567,7 +564,7 @@ fn system_open(path: &str) -> Result<(), String> {
         .map_err(|err| err.to_string())?;
     match status.code() {
         Some(0) => Ok(()),
-        Some(3 | 4) => Err(tr("没有可以打开此类文件的程序").into()),
+        Some(3 | 4) => Err(tr("无程序可打开此类文件").into()),
         _ => Err(status.to_string()),
     }
 }
@@ -602,7 +599,7 @@ fn shell_open(path: &str) -> Result<(), String> {
     match code {
         33.. => Ok(()),
         // SE_ERR_ASSOCINCOMPLETE、SE_ERR_NOASSOC：错误号和系统的错误码对不上，自己说
-        27 | NO_ASSOC => Err(tr("没有可以打开此类文件的程序").into()),
+        27 | NO_ASSOC => Err(tr("无程序可打开此类文件").into()),
         code => Err(std::io::Error::from_raw_os_error(code as i32).to_string()),
     }
 }
@@ -610,7 +607,7 @@ fn shell_open(path: &str) -> Result<(), String> {
 /// 在默认浏览器里打开网址（只开 https 的）。不经 cmd：网址里的 `&` 会被 cmd 当成命令分隔。
 pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
-        return Err(tf!("不支持打开此网址：{url}", url));
+        return Err(tf!("不支持此网址：{url}", url));
     }
     browse(url)
 }
@@ -620,7 +617,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
 pub fn open_link(url: &str) -> Result<(), String> {
     let lower = url.to_ascii_lowercase();
     if !lower.starts_with("https://") && !lower.starts_with("http://") {
-        return Err(tf!("不支持打开此网址：{url}", url));
+        return Err(tf!("不支持此网址：{url}", url));
     }
     browse(url)
 }
@@ -757,7 +754,7 @@ fn ssh_in_terminal(ssh: &[&str]) -> Result<(), String> {
 
 fn no_code() -> &'static str {
     if cfg!(windows) {
-        tr("未找到 VS Code 命令行工具（code）。请安装 VS Code 时勾选「添加到 PATH」，并重启 Kuai。")
+        tr("未找到 VS Code 命令行工具（code）。安装时请勾选「添加到 PATH」，然后重启 Kuai。")
     } else {
         tr("未找到 VS Code 命令行工具（code）。请安装 VS Code，并确认 code 在 PATH 中。")
     }

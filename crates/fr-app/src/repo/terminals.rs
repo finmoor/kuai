@@ -1306,7 +1306,7 @@ impl RepoView {
             return;
         };
         let number = tab.number;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("留空则使用默认名称")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("留空使用默认名称")));
         input.update(cx, |state, cx| {
             state.set_value(row.label.to_string(), window, cx);
             state.select_all(window, cx);
@@ -1803,7 +1803,7 @@ impl RepoView {
                                 .py(px(4.))
                                 .text_xs()
                                 .text_color(muted)
-                                .child(tr("没有打开的终端")),
+                                .child(tr("暂无终端")),
                         )
                     }),
             )
@@ -1884,7 +1884,7 @@ impl RepoView {
                     .group_hover("terminal-row", |s| s.visible())
             })
             .child(ui::icon_small(IconName::X))
-            .tooltip(|window, cx| ui::tip(tr("结束此终端"), window, cx))
+            .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.end_terminal(index, window, cx);
@@ -2283,7 +2283,7 @@ impl RepoView {
                     .text_size(px(11.))
                     .line_height(px(18.))
                     .text_color(muted)
-                    .child(tf!("{n} 个", n = terms.split.len().to_string())),
+                    .child(terms.split.len().to_string()),
             )
             .child(div().flex_1())
             .child(
@@ -2302,7 +2302,7 @@ impl RepoView {
                     .small()
                     .icon(ui::icon(IconName::Square))
                     .label(tr("退出并排"))
-                    .tooltip(tr("回到单个终端，显示焦点格中的终端"))
+                    .tooltip(tr("仅显示焦点终端"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.exit_terminal_split(window, cx)),
                     ),
@@ -2337,19 +2337,15 @@ impl RepoView {
             theme.secondary,
         );
         let place: SharedString = match &self.entry.server {
-            Some(_) => tf!(
-                "运行在 {place} 上，关闭 Kuai 后继续运行",
-                place = self.place(cx)
-            )
-            .into(),
+            Some(_) => tf!("{place} · 关闭 Kuai 后继续运行", place = self.place(cx)).into(),
             // 退回到开在 Kuai 进程里的：退出 Kuai 就结束
             None if self
                 .active_terminal()
                 .is_some_and(|view| view.read(cx).in_process()) =>
             {
-                tr("运行在本机，关闭标签页后继续运行").into()
+                tr("本机 · 关闭标签页后继续运行").into()
             }
-            None => tr("运行在本机，关闭 Kuai 后继续运行").into(),
+            None => tr("本机 · 关闭 Kuai 后继续运行").into(),
         };
         let index = self.terminals.active;
         let title = self
@@ -2415,7 +2411,6 @@ impl RepoView {
             .when(shown, |bar| {
                 bar.child(super::more_tools(
                     "terminal-more",
-                    tr("并排查看、发送文件、重启"),
                     terminal_tools(view.clone(), index, can_split),
                 ))
             })
@@ -2458,7 +2453,7 @@ impl RepoView {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("此仓库没有打开的终端")),
+                    .child(tr("此仓库暂无终端")),
             )
             .child(self.render_first_terminal(cx))
             .into_any_element()

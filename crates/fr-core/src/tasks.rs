@@ -368,7 +368,7 @@ impl TaskFile {
                         continue;
                     }
                     if run.term.is_none() || run.ended.is_some() {
-                        bail!(tr("这次运行没有开着的会话"));
+                        bail!(tr("本次运行无活动会话"));
                     }
                     let now = now_secs();
                     run.detached = true;
@@ -478,7 +478,7 @@ fn now_secs() -> u64 {
 /// 检查一个任务能不能存：名字、提示词、仓库、命令不能空，表达式不能写错。
 pub fn check(task: &Task) -> Result<()> {
     if task.id.trim().is_empty() {
-        bail!(tr("任务的 id 不能为空"));
+        bail!(tr("任务 ID 为空"));
     }
     if task.name.trim().is_empty() {
         bail!(tr("请填写名称"));
@@ -488,22 +488,22 @@ pub fn check(task: &Task) -> Result<()> {
     }
     match (task.repo.trim().is_empty(), task.dir.is_empty()) {
         (true, true) => bail!(tr("请选择仓库")),
-        (false, false) => bail!(tr("选了仓库的任务没有任务目录")),
+        (false, false) => bail!(tr("指定仓库后不能设置任务目录")),
         (false, true) => {}
         (true, false) => {
             if !dir_name_ok(&task.dir) {
                 bail!(
                     "{}",
-                    tf!("任务目录的名字无效：{dir}", dir = task.dir.as_str())
+                    tf!("任务目录名称无效：{dir}", dir = task.dir.as_str())
                 );
             }
             if task.worktree.is_some() {
-                bail!(tr("没有仓库的任务不能在新的工作树中运行"));
+                bail!(tr("无仓库的任务不能在新工作树中运行"));
             }
         }
     }
     if task.launch.command.trim().is_empty() {
-        bail!(tr("终端预设的命令为空"));
+        bail!(tr("预设命令为空"));
     }
     // 自定义的命令里不加模型，填着也不用
     if let Some(problem) = (!task.custom)
@@ -867,7 +867,7 @@ mod tests {
         });
         for run in [ended, skipped] {
             let err = file.apply(&[TaskOp::Detach { run }]).unwrap_err();
-            assert_eq!(err.to_string(), "这次运行没有开着的会话");
+            assert_eq!(err.to_string(), "本次运行无活动会话");
         }
         let err = file
             .apply(&[TaskOp::Detach { run: "r99".into() }])

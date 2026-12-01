@@ -252,21 +252,21 @@ impl RepoView {
                     tf!("{ago}获取", ago = ago(now - at)),
                     ago(now - at),
                     tf!("上次获取：{when}", when = when(at)),
-                    tr("点击立即获取（git fetch --all）。").into(),
+                    tr("点击获取。").into(),
                 ),
                 (None, Some(at)) => (
                     theme.warning,
                     tf!("{ago}获取 · 数字可能过期", ago = ago(now - at)),
                     ago(now - at),
                     tf!("上次获取：{when}", when = when(at)),
-                    tr("已有一段时间未获取，待拉取、待推送的数字可能过期。点击立即获取。").into(),
+                    tr("待拉取、待推送的数量可能过期。点击获取。").into(),
                 ),
                 (None, None) => (
                     theme.warning,
                     tr("尚未获取 · 点击获取").into(),
                     tr("未获取").into(),
-                    tr("尚未获取过远程").into(),
-                    tr("待拉取、待推送的数字以上次获取为准。点击立即获取。").into(),
+                    tr("从未获取").into(),
+                    tr("点击获取待拉取、待推送的数量。").into(),
                 ),
             };
         let text = match (fetching, compact) {

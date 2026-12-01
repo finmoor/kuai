@@ -332,7 +332,7 @@ impl RepoView {
                 }
                 Ok(stat) if stat.exists => this.show_file(path, window, cx),
                 _ => {
-                    let text = fr_core::tf!("找不到 {path}", path);
+                    let text = fr_core::tf!("未找到 {path}", path);
                     crate::shell::report(Err(text), window, cx);
                 }
             })

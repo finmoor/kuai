@@ -133,7 +133,7 @@ fn section_menu(
     if total > MENU_MAX {
         let view = view.clone();
         menu = menu.separator().item(
-            PopupMenuItem::new(tf!("展开侧栏以查看全部 {n} 项", n = total)).on_click(
+            PopupMenuItem::new(tf!("展开侧栏 · 全部 {n} 项", n = total)).on_click(
                 move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         this.toggle_sidebar(window, cx);

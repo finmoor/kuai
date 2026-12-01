@@ -250,7 +250,7 @@ impl RepoView {
                     .text_xs()
                     .text_color(muted)
                     .child(tf!(
-                        "还有 {n} 项未列出，请用上面的过滤框查找。",
+                        "另有 {n} 项未显示。请用过滤框查找。",
                         n = total - MAX_ROWS
                     ))
                     .into_any_element(),
@@ -289,7 +289,7 @@ impl RepoView {
             };
             let (view, path) = (view.clone(), path.clone());
             menu.separator().item(
-                gpui_kit::component::menu::PopupMenuItem::new(tr("将此版本另存为…")).on_click(
+                gpui_kit::component::menu::PopupMenuItem::new(tr("另存此版本…")).on_click(
                     move |_, window, cx| {
                         view.update(cx, |this, cx| this.save_tree_file(path.clone(), window, cx))
                             .ok();
@@ -329,14 +329,14 @@ impl RepoView {
                     Ok(bytes) if bytes.len() > MAX_PREVIEW => {
                         preview.note = Some(
                             tf!(
-                                "文件太大（{size}），请另存到本机后查看。",
+                                "文件过大（{size}），请另存后查看。",
                                 size = crate::text::human_size(bytes.len() as u64)
                             )
                             .into(),
                         )
                     }
                     Ok(bytes) if bytes[..bytes.len().min(8000)].contains(&0) => {
-                        preview.note = Some(tr("二进制文件，请另存到本机后查看。").into())
+                        preview.note = Some(tr("二进制文件，请另存后查看。").into())
                     }
                     Ok(bytes) => {
                         let text = crate::text::decode(&bytes).replace("\r\n", "\n");
@@ -476,7 +476,7 @@ impl RepoView {
                                 .xsmall()
                                 .ghost()
                                 .icon(ui::icon_small(IconName::X))
-                                .tooltip(tr("关闭预览，回到改动"))
+                                .tooltip(tr("关闭预览"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.history.preview = None;
                                     cx.notify();

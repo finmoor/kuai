@@ -87,7 +87,7 @@ pub fn open_dir<T: 'static>(
             Ok((_, Found::Repo(root))) => on_open(this, entry(server, &root), window, cx),
             // 主目录不给初始化：多半是选错了，整个主目录变成仓库很难收拾
             Ok((channel, Found::NotRepo)) if is_home(&channel, &dir) => {
-                let text = tf!("{dir} 是主目录，请选择其中的项目目录。", dir);
+                let text = tf!("请在主目录 {dir} 中选择项目目录。", dir);
                 window.push_notification(Notification::warning(text), cx);
             }
             Ok((channel, Found::NotRepo)) => ask_init(channel, server, dir, on_open, window, cx),
@@ -227,10 +227,7 @@ pub fn ask_init<T: 'static>(
 ) {
     let on_open: OnOpen<T> = Box::new(on_open);
     let target = cx.entity().downgrade();
-    let description = tf!(
-        "{dir} 不是 Git 仓库。将在此目录中创建新仓库，现有文件不受影响。如只是选错了目录，请取消后继续浏览。",
-        dir
-    );
+    let description = tf!("{dir} 不是 Git 仓库。初始化不影响现有文件。", dir);
     // 对话框每次重画都会调一遍下面的闭包，要做的事只能取走一次
     let job = Rc::new(Cell::new(Some((channel, server, dir, on_open))));
     window.open_alert_dialog(cx, move |alert, _, _| {

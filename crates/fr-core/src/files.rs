@@ -32,10 +32,7 @@ pub fn resolve(repo: &str, path: &str) -> Result<PathBuf> {
     // 名字里有认不出的字节（不是 UTF-8 的文件名，列目录时换成了 U+FFFD）：照这个名字找不到真的
     // 那个，碰巧和别的文件同名还会改错
     if path.contains(char::REPLACEMENT_CHARACTER) {
-        bail!(
-            "{}",
-            tf!("文件名里有无法识别的字符（不是 UTF-8 编码）：{path}", path)
-        );
+        bail!("{}", tf!("文件名不是 UTF-8 编码：{path}", path));
     }
     let mut full = PathBuf::from(repo);
     for part in path.split('/').filter(|part| !part.is_empty()) {
@@ -198,7 +195,7 @@ pub fn read_confined(
         bail!("{}", tf!("路径无效：{path}", path));
     }
     let Some(real) = confined(repo, path)? else {
-        bail!("{}", tf!("找不到 {path}", path));
+        bail!("{}", tf!("未找到 {path}", path));
     };
     let meta =
         fs::metadata(&real).with_context(|| tf!("无法读取 {path}", path = real.display()))?;
@@ -215,7 +212,7 @@ pub fn read_confined(
 /// 不说指向的东西有多大、什么时候改的（当成指向的东西不在了）。
 pub fn list_confined(repo: &str, dir: &str) -> Result<Vec<FsEntry>> {
     let Some(real) = confined(repo, dir)? else {
-        bail!("{}", tf!("找不到 {path}", path = dir));
+        bail!("{}", tf!("未找到 {path}", path = dir));
     };
     let root = fs::canonicalize(repo).with_context(|| tf!("无法读取 {path}", path = repo))?;
     list_at(&real, false, Some(&root))

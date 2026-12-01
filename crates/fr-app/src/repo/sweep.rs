@@ -95,7 +95,7 @@ async fn inspect(
             };
             (true, detail)
         }
-        Some(n) => (false, tf!("{n} 个提交未并入任何远程分支", n)),
+        Some(n) => (false, tf!("{n} 个提交未并入远程分支", n)),
         None => (false, tr("无法确认是否已并入远程分支").to_string()),
     };
     Gone {
@@ -143,7 +143,7 @@ impl RepoView {
             this.update_in(cx, |this, window, cx| {
                 let dialog = Sweep {
                     title: tr("清理上游已删除的分支").into(),
-                    note: tr("仅删除本地分支。未并入远程分支的提交，删除后难以找回。").into(),
+                    note: tr("仅删除本地分支。未并入远程分支的提交难以恢复。").into(),
                     label: tr("清理分支"),
                 };
                 this.sweep_dialog_with(list, dialog, window, cx)
@@ -319,20 +319,20 @@ impl RepoView {
             let menu = match tags {
                 true => menu
                     .item(item(
-                        tf!("推送选中的 {count} 个标签到 {remote}", count, remote),
+                        tf!("推送 {count} 个标签到 {remote}", count, remote),
                         |this, names, w, cx| this.push_tags(names, w, cx),
                     ))
                     .item(item(
-                        tf!("删除选中的 {count} 个本地标签…", count),
+                        tf!("删除 {count} 个本地标签…", count),
                         |this, names, w, cx| this.delete_tags(names, w, cx),
                     )),
                 false => menu
                     .item(item(
-                        tf!("推送选中的 {count} 个分支…", count),
+                        tf!("推送 {count} 个分支…", count),
                         |this, names, w, cx| this.push_branches(names, w, cx),
                     ))
                     .item(item(
-                        tf!("删除选中的 {count} 个分支…", count),
+                        tf!("删除 {count} 个分支…", count),
                         |this, names, w, cx| this.delete_branches(names, w, cx),
                     )),
             };
@@ -379,8 +379,8 @@ impl RepoView {
             let list = futures::future::join_all(checks).await;
             this.update_in(cx, |this, window, cx| {
                 let note = match skipped {
-                    0 => tr("仅删除本地分支。未并入远程分支的提交，删除后难以找回。").to_string(),
-                    _ => tr("仅删除本地分支；当前分支不能删除，未列出。未并入远程分支的提交，删除后难以找回。")
+                    0 => tr("仅删除本地分支。未并入远程分支的提交难以恢复。").to_string(),
+                    _ => tr("仅删除本地分支；当前分支已排除。未并入远程分支的提交难以恢复。")
                         .to_string(),
                 };
                 let dialog = Sweep {
@@ -400,7 +400,7 @@ impl RepoView {
     fn push_branches(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         use std::collections::BTreeMap;
         if self.remote_names.is_empty() {
-            let text = tr("此仓库尚无远程。");
+            let text = tr("未配置远程。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -471,7 +471,7 @@ impl RepoView {
         let count = names.len();
         let shown = names.join(tr("、"));
         let description = tf!(
-            "删除 {count} 个本地标签：{shown}。远程上的同名标签不受影响。",
+            "本地标签（{count} 个）：{shown}。远程同名标签不受影响。",
             count,
             shown
         );
@@ -499,7 +499,7 @@ impl RepoView {
     /// 把选中的几个标签推送到默认远程。
     fn push_tags(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote_names.is_empty() {
-            let text = tr("此仓库尚无远程。");
+            let text = tr("未配置远程。");
             window.push_notification(Notification::warning(text), cx);
             return;
         }

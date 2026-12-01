@@ -59,22 +59,22 @@ struct MergeMode {
 const MERGE_MODES: [MergeMode; 4] = [
     MergeMode {
         label: tr_key("默认"),
-        detail: tr_key("可以快进时快进，否则生成合并提交。"),
+        detail: tr_key("优先快进，否则生成合并提交。"),
         flag: None,
     },
     MergeMode {
         label: tr_key("始终生成合并提交（--no-ff）"),
-        detail: tr_key("始终生成合并提交，在历史中保留合并记录。"),
+        detail: tr_key("在提交历史中保留合并记录。"),
         flag: Some("--no-ff"),
     },
     MergeMode {
         label: tr_key("仅快进（--ff-only）"),
-        detail: tr_key("无法快进时不执行任何操作。"),
+        detail: tr_key("无法快进则不合并。"),
         flag: Some("--ff-only"),
     },
     MergeMode {
         label: tr_key("压缩合并（--squash）"),
-        detail: tr_key("将要合并的改动压缩后放入暂存区，不记录合并关系，需自行填写说明并提交。"),
+        detail: tr_key("改动压缩后放入暂存区，不记录合并关系，需自行提交。"),
         flag: Some("--squash"),
     },
 ];
@@ -196,7 +196,7 @@ fn scope_items(
     let menu = menu.item(
         item(
             view,
-            tr("在提交列表中仅显示此项"),
+            tr("提交列表仅显示此项"),
             move |this, w, cx| this.set_scope(to.clone(), w, cx),
         )
         .checked(only),
@@ -259,9 +259,9 @@ impl RepoView {
     /// theirs 才是自己分支上正在重放的那个提交。
     pub(super) fn side_labels(&self) -> (&'static str, &'static str) {
         match self.in_progress {
-            Some(InProgress::Merge) => (tr("当前分支的版本"), tr("被合并分支的版本")),
-            Some(InProgress::Rebase) => (tr("变基目标的版本"), tr("正在重放的提交的版本")),
-            Some(InProgress::CherryPick) => (tr("当前分支的版本"), tr("被挑拣的提交的版本")),
+            Some(InProgress::Merge) => (tr("当前分支的版本"), tr("传入的版本")),
+            Some(InProgress::Rebase) => (tr("变基目标的版本"), tr("重放提交的版本")),
+            Some(InProgress::CherryPick) => (tr("当前分支的版本"), tr("挑拣提交的版本")),
             Some(InProgress::Revert) => (tr("当前分支的版本"), tr("还原后的版本")),
             None => (tr("当前分支的版本"), tr("传入的版本")),
         }
@@ -407,7 +407,7 @@ impl RepoView {
                 let target = id.clone();
                 menu = menu.item(item(
                     &view,
-                    tr("将已暂存的改动并入此提交…"),
+                    tr("将暂存改动并入此提交…"),
                     move |this, w, cx| this.fixup_dialog(Some(target.clone()), w, cx),
                 ));
             }
@@ -430,7 +430,7 @@ impl RepoView {
                 let this_one = id.clone();
                 menu = menu.item(item(
                     &view,
-                    tf!("与刚才选中的提交（{id}）比较", id = short(&marked)),
+                    tf!("与提交 {id} 比较", id = short(&marked)),
                     move |this, w, cx| {
                         this.compare_commits(marked.clone(), this_one.clone(), w, cx)
                     },
@@ -1125,11 +1125,9 @@ impl RepoView {
                     .item(item(&view, tr("文件历史"), move |this, w, cx| {
                         this.show_file_history(path.clone(), w, cx)
                     }))
-                    .item(item(
-                        &view,
-                        tr("逐行追溯（blame）"),
-                        move |this, _, cx| this.show_blame(blame.clone(), cx),
-                    ));
+                    .item(item(&view, tr("逐行追溯"), move |this, _, cx| {
+                        this.show_blame(blame.clone(), cx)
+                    }));
             }
             if local {
                 let file = format!("{full_path}/{}", entry.path);
@@ -1194,11 +1192,9 @@ impl RepoView {
                         )),
                     }
                 }
-                None => menu.item(item(
-                    &view,
-                    tr("逐行追溯（blame）"),
-                    move |this, _, cx| this.show_blame(b.clone(), cx),
-                )),
+                None => menu.item(item(&view, tr("逐行追溯"), move |this, _, cx| {
+                    this.show_blame(b.clone(), cx)
+                })),
             };
             let menu = menu
                 .separator()
@@ -1227,23 +1223,23 @@ impl RepoView {
                 Area::Unstaged => menu
                     .item(item(
                         &view,
-                        tf!("暂存选中的 {count} 个文件", count),
+                        tf!("暂存 {count} 个文件", count),
                         move |this, w, cx| this.stage_files(a.clone(), w, cx),
                     ))
                     .item(item(
                         &view,
-                        tf!("丢弃选中的 {count} 个文件的改动…", count),
+                        tf!("丢弃 {count} 个文件的改动…", count),
                         move |this, w, cx| this.discard_files(b.clone(), w, cx),
                     )),
                 Area::Staged => menu.item(item(
                     &view,
-                    tf!("取消暂存选中的 {count} 个文件", count),
+                    tf!("取消暂存 {count} 个文件", count),
                     move |this, w, cx| this.unstage_files(a.clone(), w, cx),
                 )),
             };
             let menu = menu.separator().item(item(
                 &view,
-                tf!("贮藏选中的 {count} 个文件…", count),
+                tf!("贮藏 {count} 个文件…", count),
                 move |this, w, cx| this.stash_entries_dialog(c.clone(), w, cx),
             ));
             let source = super::patch_io::entry_source(area, &entries);
@@ -1300,7 +1296,7 @@ impl RepoView {
             }))
             .item(item(
                 &view,
-                tr("拉取，以变基代替合并（--rebase）"),
+                tr("拉取并变基（--rebase）"),
                 |this, w, cx| this.pull(super::ops::PullMode::Rebase, w, cx),
             ))
             .item(item(
@@ -1522,7 +1518,7 @@ impl RepoView {
                 if leaving.total > 0 {
                     let mut text = leaving.count_text();
                     if leaving.pushed > 0 {
-                        text.push_str(tr("（重置后推送要强制推送）"));
+                        text.push_str(tr("（重置后须强制推送）"));
                     }
                     rows.push(
                         Row::new(Tone::Warn, IconName::GitCommitHorizontal, "离开此分支", text)
@@ -1536,31 +1532,31 @@ impl RepoView {
                                 Tone::Plain,
                                 IconName::CircleMinus,
                                 "丢弃的改动",
-                                tr("没有未提交的改动。"),
+                                tr("无"),
                             ),
                             _ => Row::new(
                                 Tone::Bad,
                                 IconName::CircleMinus,
                                 "丢弃的改动",
                                 tf!(
-                                    "工作区 {worktree} 个文件、暂存区 {staged} 个文件。没有提交过的改动无法找回。",
+                                    "工作区 {worktree} 个文件 · 暂存区 {staged} 个文件。未提交的改动无法找回。",
                                     worktree,
                                     staged
                                 ),
                             ),
                         };
                         rows.push(lost);
-                        let description = tr("工作区和暂存区的改动会被丢弃（--hard），没有跟踪的文件不动。");
-                        (description, tf!("把 {cur} 重置到 {target}？", cur, target), true)
+                        let description = tr("将丢弃工作区和暂存区改动（--hard），保留未跟踪文件。");
+                        (description, tf!("将 {cur} 重置到 {target}？", cur, target), true)
                     }
                     "--soft" => (
-                        tr("离开此分支的提交的改动保留在暂存区，工作区不变（--soft）。"),
-                        tf!("把 {cur} 重置到 {target}（soft）？", cur, target),
+                        tr("移出分支的提交改动将保留在暂存区，工作区不变（--soft）。"),
+                        tf!("将 {cur} 重置到 {target}（soft）？", cur, target),
                         false,
                     ),
                     _ => (
                         tr("改动保留在工作区，暂存区清空（--mixed）。"),
-                        tf!("把 {cur} 重置到 {target}（mixed）？", cur, target),
+                        tf!("将 {cur} 重置到 {target}（mixed）？", cur, target),
                         false,
                     ),
                 };
@@ -1622,7 +1618,7 @@ impl RepoView {
                 .map(|mode| (tr(mode.label).into(), tr(mode.detail).into()))
                 .collect(),
             selected: 0,
-            checks: vec![(tr("合并后暂不提交，以便检查（--no-commit）"), false)],
+            checks: vec![(tr("合并后暂不提交（--no-commit）"), false)],
             ok: tr("合并"),
         };
         self.choose(
@@ -1710,7 +1706,7 @@ impl RepoView {
                 IconName::ArrowUp,
                 "已推送",
                 tf!(
-                    "其中 {pushed} 个已推送，变基后推送要强制推送。",
+                    "{pushed} 个提交 · 变基后须强制推送。",
                     pushed = moved.pushed
                 ),
             ));
@@ -1720,7 +1716,7 @@ impl RepoView {
                 Tone::Good,
                 IconName::ArchiveRestore,
                 "怎么找回",
-                tr("变基前的位置记在侧栏的「找回提交」里。"),
+                tr("侧栏「找回提交」保留变基前的位置。"),
             ));
         }
         // 工作区有改动时 git 不肯变基：和交互式变基一样带上 --autostash，先贮藏、完成后恢复
@@ -1729,7 +1725,7 @@ impl RepoView {
                 Tone::Plain,
                 IconName::Archive,
                 "本地修改",
-                tr("未提交的改动将先贮藏，完成后自动恢复（--autostash）。"),
+                tr("自动贮藏和恢复未提交的改动（--autostash）。"),
             ));
         }
         let impact = Impact {
@@ -1939,35 +1935,26 @@ impl RepoView {
         let mut description = match &expect {
             Some(_) => tf!("用本地的 {name} 覆盖 {to}。", name = &name, to = &to),
             None => tf!(
-                "把本地的 {name} 推送到 {to}，远程上还没有这个分支。",
+                "将本地 {name} 推送到 {to}，新建远程分支。",
                 name = &name,
                 to = &to
             ),
         };
         match &fetch_error {
-            None => description.push_str(tr("刚才取过一次远程。")),
+            None => description.push_str(tr("已获取远程最新状态。")),
             Some(err) => {
-                description.push_str(&tf!("没能取到远程（{err}），下面按上次取到的远程算。", err))
+                description.push_str(&tf!("获取远程失败：{err}。以下基于上次获取的状态。", err))
             }
         }
         let mut rows = Vec::new();
         if expect.is_some() {
             rows.push(match lost.total {
-                0 => Row::new(
-                    Tone::Plain,
-                    IconName::Cloud,
-                    "远程会丢",
-                    tr("远程上没有会丢的提交。"),
-                ),
+                0 => Row::new(Tone::Plain, IconName::Cloud, "远程会丢", tr("无")),
                 total => Row::new(
                     Tone::Bad,
                     IconName::Cloud,
                     "远程会丢",
-                    tf!(
-                        "{total} 个提交只在远程上，推送后从 {to} 移除：",
-                        total,
-                        to = &to
-                    ),
+                    tf!("将从 {to} 移除 {total} 个远程独有提交：", total, to = &to),
                 )
                 .listed(&lost),
             });
@@ -1987,7 +1974,7 @@ impl RepoView {
             Tone::Plain,
             IconName::Info,
             "保护",
-            tr("推送时远程若又有了新提交，则不推送（--force-with-lease）。"),
+            tr("远程有新提交时拒绝推送（--force-with-lease）。"),
         ));
         if lost.total > 0 {
             rows.push(Row::new(
@@ -1995,7 +1982,7 @@ impl RepoView {
                 IconName::ArchiveRestore,
                 "怎么找回",
                 tf!(
-                    "远程上被移除的提交，本机在 {to} 的记录里还能找到；别人电脑上的要他们自己找回。",
+                    "移除的提交可从本地 {to} 的记录找回，其他协作者须自行恢复。",
                     to = &to
                 ),
             ));
@@ -2060,7 +2047,7 @@ impl RepoView {
             format!("refs/heads/{branch}"),
         ];
         let description = tf!(
-            "将删除 {remote} 上的分支 {branch}，其他协作者也将无法访问。本地分支不受影响。",
+            "将删除 {remote} 的分支 {branch}，协作者将无法访问；本地分支不受影响。",
             remote,
             branch
         );
@@ -2095,10 +2082,10 @@ impl RepoView {
             placeholder: tr("标签名称，例如 v1.0.0").into(),
             value: String::new(),
             // 填了说明就是带说明的标签（annotated），留空是轻量标签
-            second: Some(tr("说明（可选）：填写后创建带说明的标签").into()),
+            second: Some(tr("说明（可选，留空为轻量标签）").into()),
             hint: tf!("目标提交：{id} {subject}", id = short(&id), subject).into(),
             ok: tr("创建"),
-            checks: vec![(tr("创建后推送到远程").into(), false)],
+            checks: vec![(tr("创建后推送").into(), false)],
             validate: Some(Box::new(|this, answer| {
                 ref_name_error(&answer.text).or_else(|| {
                     this.refs
@@ -2223,7 +2210,7 @@ impl RepoView {
         let (ours, theirs) = self.side_labels();
         let which = if side == "--ours" { ours } else { theirs };
         let description = tf!(
-            "{path} 中的所有冲突将采用此版本并标记为已解决，另一方的改动和手动编辑的内容将被覆盖。",
+            "将用所选版本覆盖 {path} 并标记为已解决，另一方的改动及手动编辑将丢失。",
             path
         );
         // 确认框开着时文件又被编辑过（合并编辑器之外、agent 在改），覆盖前先核对
@@ -2248,7 +2235,7 @@ impl RepoView {
                     ];
                     this.run_seq(tr("解决冲突"), steps, window, cx, |_, _, _, _| {});
                 };
-                let changed = tr("文件在确认期间有新的改动，未覆盖。请查看最新改动后重试。");
+                let changed = tr("确认期间文件有改动，未覆盖。请核对后重试。");
                 match guard.clone() {
                     Some(guard) => this.verify_content_then(guard, changed, window, cx, run),
                     None => run(this, window, cx),
@@ -2269,7 +2256,7 @@ impl RepoView {
             title: tr("添加远程").into(),
             placeholder: tr("名称，例如 upstream").into(),
             second: Some(tr("地址，例如 https://example.com/team/project.git").into()),
-            hint: tr("添加后立即获取；获取失败时远程仍保留，可在右键菜单中修改或删除。").into(),
+            hint: tr("添加后自动获取；获取失败仍保留远程。").into(),
             ok: tr("添加"),
             validate: Some(Box::new(|this, answer| {
                 if answer.second.is_empty() {
@@ -2346,11 +2333,8 @@ impl RepoView {
             // 勾上「推送也改用此地址」时说明跟着变
             let hint = Hint::ByChecks(Box::new(move |checks| {
                 match checks.first().copied().unwrap_or(false) {
-                    true => tf!(
-                        "将删除另行配置的推送地址 {push}，获取和推送均使用此地址。",
-                        push
-                    ),
-                    false => tf!("推送另行配置了地址 {push}，不随此处修改。", push),
+                    true => tf!("将删除单独的推送地址 {push}，获取和推送共用此地址。", push),
+                    false => tf!("推送地址 {push} 不变。", push),
                 }
                 .into()
             }));
@@ -2392,7 +2376,7 @@ impl RepoView {
 
     fn remove_remote(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
         let description = tf!(
-            "仅删除本地记录的 {remote} 及其远程分支，远程仓库本身不受影响。",
+            "删除 {remote} 的本地配置和跟踪分支，远程仓库不受影响。",
             remote
         );
         self.confirm(
@@ -2463,7 +2447,7 @@ impl RepoView {
                     return;
                 }
                 let description = tf!(
-                    "子模块 {path} 尚未初始化。初始化将从远程获取其内容（git submodule update --init），完成后可再打开。",
+                    "子模块 {path} 尚未初始化。初始化将从远程获取内容。",
                     path = &path
                 );
                 this.confirm_plain(
@@ -2531,10 +2515,10 @@ impl RepoView {
     ) {
         let description = match state {
             InProgress::Rebase => tf!(
-                "跳过正在重放的提交：其改动（含已解决的冲突）将被丢弃，{name}继续处理后续提交。",
+                "将丢弃此提交的改动（含已解决的冲突），{name}继续处理后续提交。",
                 name = self.op_name(state)
             ),
-            _ => tr("放弃当前正在处理的提交，已解决的冲突将丢失。").to_string(),
+            _ => tr("将丢弃此提交的改动和冲突解决结果。").to_string(),
         };
         self.confirm(
             tr("跳过此提交？"),

@@ -546,7 +546,7 @@ fn serve(mut stream: TcpStream, port: u16, state: &Mutex<State>) {
             .as_deref()
             .is_some_and(|host| local_host(host, port)) =>
         {
-            Reply::page("403 Forbidden", "403", tr("只接受本机的访问。"))
+            Reply::page("403 Forbidden", "403", tr("仅限本机访问。"))
         }
         _ => answer(&request, port, state, head_only),
     };
@@ -581,7 +581,7 @@ fn from_page(request: &Request, port: u16, state: &Mutex<State>) -> Option<Strin
 
 /// 按网址找文件，读出来。
 fn answer(request: &Request, port: u16, state: &Mutex<State>, head_only: bool) -> Reply {
-    let not_found = || Reply::page("404 Not Found", "404", tr("没有这个文件。"));
+    let not_found = || Reply::page("404 Not Found", "404", tr("未找到文件。"));
     let expired = || {
         Reply::page(
             "404 Not Found",
@@ -674,7 +674,7 @@ fn file(channel: &Channel, root: &str, path: &str, head_only: bool) -> Found {
             "413 Content Too Large",
             "413",
             &tf!(
-                "文件太大（{size}），不经本机网页服务打开。",
+                "文件过大（{size}），无法打开。",
                 size = crate::text::human_size(size)
             ),
         ))

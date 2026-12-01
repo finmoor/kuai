@@ -240,7 +240,7 @@ impl RepoView {
                         ..Default::default()
                     },
                     (Err(err), _) | (_, Err(err)) => {
-                        let text = tf!("无法取出要比较的文件：{err}", err = format!("{err:#}"));
+                        let text = tf!("无法读取待比较文件：{err}", err = format!("{err:#}"));
                         window.push_notification(Notification::error(text).autohide(false), cx);
                         return;
                     }
@@ -344,7 +344,7 @@ impl RepoView {
                 ),
                 (Err(err), ..) | (_, Err(err), ..) | (_, _, Err(err), _) | (.., Err(err)) => {
                     cx.update(|window, cx| {
-                        let text = tf!("无法取出要合并的文件：{err}", err = format!("{err:#}"));
+                        let text = tf!("无法读取待合并文件：{err}", err = format!("{err:#}"));
                         window.push_notification(Notification::error(text).autohide(false), cx);
                     })
                     .ok();
@@ -378,7 +378,7 @@ impl RepoView {
             // 服务器上的：内容变了才写回，写之前核对主机上的文件没被别的程序改过
             let written: Result<bool, String> = match &remote {
                 Some((hash, before)) if *before != result => {
-                    let changed = tr("文件在合并期间已被其他程序修改，未写回。");
+                    let changed = tr("其他程序在合并期间修改文件，未写回结果。");
                     let args = workfile::write_args(&path, hash, changed);
                     match channel
                         .git_with_input(&repo, args, Some(result.clone()))
@@ -403,8 +403,7 @@ impl RepoView {
                     Err(err) => {
                         // 合并结果只剩临时目录里那一份：写明在哪
                         let text = tf!(
-                            "合并结果未写回：{err}
-合并结果保存在 {file}",
+                            "合并结果未写回：{err}\n已保存至 {file}",
                             err,
                             file = merged_file.display()
                         );

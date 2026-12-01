@@ -91,18 +91,18 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
     let Some(server) = app.read(cx).server(&host).cloned() else {
         // 经由别的主机连接的：这边没有能用的 ssh
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        let text = tr("经跳板机连接的主机暂不支持端口转发，已复制地址。");
+        let text = tr("经跳板机连接时暂不支持端口转发，已复制地址。");
         window.push_notification(Notification::warning(text), cx);
         return;
     };
     let name = server.name.clone();
     let description = tf!(
-        "该地址在主机 {name} 上，直接在本机打开连不到。将经 SSH 把主机上的端口 {port} 转发到本机，再在浏览器中打开。转发在退出 Kuai 时结束。",
+        "将通过 SSH 把 {name} 的端口 {port} 转发到本机，再在浏览器中打开地址。退出 Kuai 时停止转发。",
         name = &name,
         port
     );
     crate::manager::confirm_in(
-        tf!("转发主机上的端口 {port}？", port),
+        tf!("转发主机端口 {port}？", port),
         description,
         tr("转发并打开"),
         false,
@@ -150,7 +150,7 @@ fn start(
                 return Ok(process);
             }
             if started.elapsed() > READY_WAIT {
-                return Err(tr("等待转发就绪超时").to_string());
+                return Err(tr("等待转发超时").to_string());
             }
             std::thread::sleep(Duration::from_millis(200));
         }

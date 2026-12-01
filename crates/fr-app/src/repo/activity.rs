@@ -304,11 +304,13 @@ impl Render for ActivityPanel {
             .map(|repo| repo.read(cx).activity.entries.iter().cloned().collect())
             .unwrap_or_default();
         if entries.is_empty() {
-            return v_flex()
-                .gap_2()
-                .child(div().py_6().text_sm().text_color(muted).child(tr(
-                    "暂无记录。提交、切换分支、获取、推送等操作将记录在此处。",
-                )));
+            return v_flex().gap_2().child(
+                div()
+                    .py_6()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(tr("暂无记录")),
+            );
         }
         let rows: Vec<AnyElement> = entries
             .into_iter()
@@ -459,7 +461,7 @@ impl Render for ActivityPanel {
                             .text_xs()
                             .text_color(muted)
                             .child(tr(
-                                "点击一行查看 git 输出。仅记录修改仓库或访问网络的命令，关闭标签页后清空。",
+                                "点击记录查看 Git 输出。仅记录修改仓库或联网的命令，关闭标签页后清空。",
                             )),
                     )
                     .child(

@@ -430,7 +430,7 @@ impl AppState {
                 cx.background_executor()
                     .spawn(async move {
                         let server =
-                            server.ok_or_else(|| SharedString::from(tr("未找到该主机的设置")))?;
+                            server.ok_or_else(|| SharedString::from(tr("未找到主机设置")))?;
                         let mut options = connect_options(&server);
                         options.jumps = route.iter().map(jump_options).collect();
                         options.on_stage = (!route.is_empty()).then_some(on_stage);

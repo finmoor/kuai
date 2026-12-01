@@ -280,7 +280,7 @@ impl Control for Daemon {
 
 /// `kuaid --spawn-daemon`：用这个程序再起一个常驻进程（`args` 是给它的参数），自己马上退出。
 pub fn spawn(args: &[&str]) -> Result<()> {
-    let exe = std::env::current_exe().context("无法确定 kuaid 的安装位置")?;
+    let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
     crate::win::spawn_detached(&exe, args)
         .map(drop)
         .context("无法启动常驻进程")
@@ -332,7 +332,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         None => 0,
     };
 
-    let listener = TcpListener::bind(("127.0.0.1", 0)).context("无法在本机打开监听端口")?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).context("无法打开监听端口")?;
     let token = fr_core::askpass::random_token();
     write_port(&paths, listener.local_addr()?.port(), &token)?;
     let build = crate::build();

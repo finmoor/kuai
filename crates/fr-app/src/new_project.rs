@@ -139,7 +139,7 @@ impl NewProjectView {
             return Some(tr("名称不能是 . 或 .."));
         }
         if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
-            return Some(tr("名称中不能有斜杠、冒号、问号、引号等特殊字符"));
+            return Some(tr("名称不能包含 / \\ : * ? \" < > |"));
         }
         None
     }
@@ -252,7 +252,7 @@ async fn make(channel: &Channel, parent: &str, name: &str, target: &str) -> Resu
     channel
         .list_dir(parent)
         .await
-        .map_err(|err| tf!("位置不存在或无法访问：{err}", err = format!("{err:#}")))?;
+        .map_err(|err| tf!("无法访问位置：{err}", err = format!("{err:#}")))?;
     if let Ok(listing) = channel.list_dir_with(parent, true).await
         && listing
             .entries
@@ -334,7 +334,7 @@ impl Render for NewProjectView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("将在位置下新建同名文件夹，并初始化为 Git 仓库。")),
+                    .child(tr("新建同名文件夹并初始化为 Git 仓库。")),
             )
             .child(
                 h_flex()

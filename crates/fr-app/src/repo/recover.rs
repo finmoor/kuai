@@ -80,7 +80,7 @@ impl Op {
             Op::Pull => tr("拉取"),
             Op::Fetch => tr("获取"),
             Op::NewBranch => tr("新建分支"),
-            Op::Rename => tr("改名"),
+            Op::Rename => tr("重命名"),
             Op::Deleted => tr("删除分支"),
             Op::Loose => tr("零散的提交"),
             Op::Stash => tr("丢弃的贮藏"),
@@ -203,18 +203,18 @@ impl Step {
             Op::Reset => match &self.old {
                 Some((old, _)) => (
                     tf!(
-                        "{branch} 从 {old} 移到 {new}",
+                        "{branch}：{old} → {new}",
                         branch = MARK,
                         old = short(old),
                         new
                     ),
                     Some(branch),
                 ),
-                None => (tf!("{branch} 移到 {new}", branch = MARK, new), Some(branch)),
+                None => (tf!("{branch} → {new}", branch = MARK, new), Some(branch)),
             },
             Op::Checkout => match checkout_ends(&self.message) {
                 Some((from, to)) => (
-                    tf!("从 {from} 切换到 {to}", from = short_name(from), to = MARK),
+                    tf!("{from} → {to}", from = short_name(from), to = MARK),
                     Some(short_name(to)),
                 ),
                 None => (self.message.clone(), None),
@@ -224,7 +224,7 @@ impl Step {
                 Some(branch),
             ),
             Op::Rebase | Op::Pull if self.message.contains("abort") => {
-                (tf!("放弃变基，回到 {branch}", branch = MARK), Some(branch))
+                (tf!("中止变基 → {branch}", branch = MARK), Some(branch))
             }
             Op::Rebase | Op::Pull if self.message.contains("finish") => {
                 match self.branch_message.as_deref().and_then(onto) {
@@ -233,24 +233,21 @@ impl Step {
                         Some(branch),
                     ),
                     None => (
-                        tf!("{branch} 变基完成，位于 {new}", branch = MARK, new),
+                        tf!("{branch} 已变基 · {new}", branch = MARK, new),
                         Some(branch),
                     ),
                 }
             }
-            Op::NewBranch => (
-                tf!("新建 {branch}，指向 {new}", branch = MARK, new),
-                Some(branch),
-            ),
+            Op::NewBranch => (tf!("{branch} → {new}", branch = MARK, new), Some(branch)),
             Op::Rename => match rename_from(&self.message) {
                 Some(from) => (
-                    tf!("{old} 改名为 {branch}", old = from, branch = MARK),
+                    tf!("{old} → {branch}", old = from, branch = MARK),
                     Some(branch),
                 ),
                 None => (self.message.clone(), None),
             },
             Op::Deleted => (
-                tf!("{branch}（删除时指向 {id}）", branch = MARK, id = new),
+                tf!("{branch}（{id}）", branch = MARK, id = new),
                 Some(branch),
             ),
             Op::Stash => (stash_label(&self.subject), None),
@@ -262,12 +259,12 @@ impl Step {
     /// 选中时横幅上的说明。
     fn explain(&self, now: i64) -> String {
         if self.gone {
-            return tr("这个提交已被 git 清理，无法找回。").into();
+            return tr("提交已被 Git 清理，无法找回。").into();
         }
         match self.op {
-            Op::Loose => return tr("没有任何记录指向这个提交，git 约两周后会清理它。").into(),
+            Op::Loose => return tr("无记录指向此提交，Git 约两周后将清理。").into(),
             Op::Stash => {
-                return tr("这是丢弃的贮藏，没有任何记录指向它，git 约两周后会清理它。").into();
+                return tr("贮藏已丢弃且无记录指向，Git 约两周后将清理。").into();
             }
             _ => {}
         }
@@ -279,7 +276,7 @@ impl Step {
         let branch = self.branch_label();
         let mut text = match (self.op, self.before()) {
             (Op::Reset, Some((old, _))) => tf!(
-                "{time} 的重置把 {branch} 从 {old} 移到了 {new}，重置前的 {old} {state}。",
+                "{branch} 重置至 {new} · {time}。原提交 {old} {state}。",
                 time,
                 branch,
                 old = short(old),
@@ -287,13 +284,13 @@ impl Step {
                 state
             ),
             (Op::Amend, Some((old, _))) => tf!(
-                "{time} 修改了提交，修改前的 {old} {state}。",
+                "修改提交 · {time}。原提交 {old} {state}。",
                 time,
                 old = short(old),
                 state
             ),
             (Op::Rebase | Op::Pull, Some((old, _))) => tf!(
-                "{time} 的变基把 {branch} 移到了 {new}，变基前的 {old} {state}。",
+                "{branch} 变基后位于 {new} · {time}。原提交 {old} {state}。",
                 time,
                 branch,
                 new = short(&self.id),
@@ -301,13 +298,13 @@ impl Step {
                 state
             ),
             (Op::Checkout, Some((old, _))) => tf!(
-                "{time} 离开了分离的 HEAD，离开前的 {old} {state}。",
+                "离开分离的 HEAD · {time}。原提交 {old} {state}。",
                 time,
                 old = short(old),
                 state
             ),
             (Op::Deleted, _) => tf!(
-                "{time} 在 Kuai 里删除了分支 {branch}，它当时指向 {id}，{state}。",
+                "在 Kuai 中删除分支 {branch} · {time}。原提交 {id} {state}。",
                 time,
                 branch,
                 id = short(&self.id),
@@ -316,7 +313,7 @@ impl Step {
             _ => tf!("{id} {state}。", id = short(&self.id), state),
         };
         if self.off {
-            text.push_str(tr("不在分支上的提交在记录里保留 30 天。"));
+            text.push_str(tr("不在分支上的提交记录保留 30 天。"));
         }
         text
     }
@@ -844,7 +841,7 @@ impl RepoView {
             .child(
                 ui::clipped(
                     "recover-intro",
-                    tr("HEAD 和各分支移动过的记录（reflog），包括在终端里做的"),
+                    tr("HEAD 和分支的变动记录（reflog），含终端操作"),
                 )
                 .flex_1()
                 .text_xs()
@@ -915,7 +912,7 @@ impl RepoView {
             Load::Ready(_) if self.recover.lines.is_empty() => {
                 let text = match self.recover.needle.is_empty() && !only_off {
                     true => tr("没有记录"),
-                    false => tr("没有匹配的记录"),
+                    false => tr("无匹配记录"),
                 };
                 empty(text.into(), muted)
             }
@@ -948,9 +945,7 @@ impl RepoView {
                     .ghost()
                     .icon(ui::icon(IconName::Search))
                     .label(tr("查找零散的提交"))
-                    .tooltip(tr(
-                        "用 git fsck 找出没有任何记录指向的提交（丢弃的贮藏、在终端里删掉的分支），大仓库要等一会",
-                    ))
+                    .tooltip(tr("查找无引用的提交，大型仓库耗时较长"))
                     .on_click(cx.listener(|this, _, _, cx| this.find_loose(cx))),
             ),
             _ => None,
@@ -991,7 +986,6 @@ impl RepoView {
                     } else {
                         tr("收起详情")
                     })
-                    .tooltip(tr("收起或展开提交详情"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_history_details(cx))),
             );
         v_flex()
@@ -1051,7 +1045,7 @@ impl RepoView {
                             )
                             .child(ui::clipped(
                                 ("recover-loose-intro", ix),
-                                tr("没有任何记录指向它们，git 约两周后会清理"),
+                                tr("无引用，Git 约两周后将清理"),
                             ))
                             .into_any_element(),
                     );
@@ -1243,7 +1237,7 @@ impl RepoView {
                                 .small()
                                 .ghost()
                                 .icon(ui::icon(IconName::Ellipsis))
-                                .tooltip(tr("比较、检出、打标签、重置到这里、复制哈希"))
+                                .tooltip(tr("更多"))
                                 .dropdown_menu(menu),
                         )
                 })
@@ -1605,10 +1599,10 @@ mod tests {
         assert_eq!(steps[2].branch, None);
         assert_eq!(steps[3].branch.as_deref(), Some("feature"));
         let (text, bold) = steps[0].content();
-        assert_eq!(text, format!("{MARK} 从 c2c2c2c 移到 c3c3c3c"));
+        assert_eq!(text, format!("{MARK}：c2c2c2c → c3c3c3c"));
         assert_eq!(bold.as_deref(), Some("feature"));
         let (text, bold) = steps[2].content();
-        assert_eq!(text, format!("从 main 切换到 {MARK}"));
+        assert_eq!(text, format!("main → {MARK}"));
         assert_eq!(bold.as_deref(), Some("feature"));
     }
 
@@ -1664,7 +1658,7 @@ mod tests {
         let steps = merge(parse_reflog(&log));
         assert_eq!(steps[0].target(), id);
         assert_eq!(steps[0].default_name(), "keep-me");
-        assert_eq!(steps[0].content().0, format!("从 44444444 切换到 {MARK}"));
+        assert_eq!(steps[0].content().0, format!("44444444 → {MARK}"));
     }
 
     #[test]

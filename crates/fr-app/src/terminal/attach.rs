@@ -133,7 +133,7 @@ pub fn uploads(items: Vec<Attachment>) -> Result<Uploads, String> {
 }
 
 fn to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let failed = |err: image::ImageError| tf!("无法读取剪贴板中的图片：{err}", err);
+    let failed = |err: image::ImageError| tf!("无法读取剪贴板图片：{err}", err);
     let decoded = image::load_from_memory(bytes).map_err(failed)?;
     let mut png = Vec::new();
     decoded

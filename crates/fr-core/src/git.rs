@@ -69,11 +69,11 @@ pub fn missing() -> String {
     let min = format!("{major}.{minor}");
     if cfg!(windows) {
         tf!(
-            "找不到 git。请安装 Git for Windows {min} 或更高版本（git-scm.com），然后重新打开 Kuai。",
+            "未找到 git。请安装 Git for Windows {min} 或更高版本（git-scm.com），再重启 Kuai。",
             min
         )
     } else {
-        tf!("找不到 git。请安装 git {min} 或更高版本。", min)
+        tf!("未找到 git。请安装 git {min} 或更高版本。", min)
     }
 }
 

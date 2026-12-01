@@ -276,7 +276,7 @@ impl ChatView {
             }
             this.update(cx, |this, cx| {
                 if this.ended.is_none() {
-                    this.ended = Some(tr("终端已关闭，或与主机的连接已断开。").into());
+                    this.ended = Some(tr("终端已关闭或主机连接已断开。").into());
                 }
                 this.sync_list();
                 cx.notify();
@@ -676,7 +676,7 @@ impl ChatView {
             return Some(tr("请先处理上面的确认。").into());
         }
         if self.screen.input.is_none() && !self.screen.blank {
-            return Some(tr("终端中有需要操作的界面，请切换到终端。").into());
+            return Some(tr("终端等待操作，请切换到终端。").into());
         }
         None
     }
@@ -870,8 +870,7 @@ impl ChatView {
 
     /// 点了「拒绝并说明…」：确认框里出一个输入框。
     fn start_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(tr("说明希望 Claude Code 如何处理")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("说明应如何处理")));
         let subscription =
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {

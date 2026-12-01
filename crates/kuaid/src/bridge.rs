@@ -67,7 +67,7 @@ pub fn connect() -> Result<()> {
     #[cfg(windows)]
     let _ = std::env::set_current_dir(crate::dirs::home_dir());
     let mine = crate::build();
-    let exe = std::env::current_exe().context("无法确定 kuaid 的安装位置")?;
+    let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
     let deadline = Instant::now() + WAIT;
     let mut started: Option<Child> = None;
     let mut asked_upgrade = false;
@@ -270,7 +270,7 @@ fn send(stream: &mut Stream, method: &str, params: Value) -> Result<()> {
         params,
         bytes: 0,
     };
-    protocol::write_message(stream, &request, &[]).context("与常驻进程的连接已断开")
+    protocol::write_message(stream, &request, &[]).context("常驻进程连接已断开")
 }
 
 /// 发一个请求，等它的响应。只在开始搬字节之前用：这时连接上没有别的消息。
