@@ -38,11 +38,20 @@ pub struct Task {
     pub name: String,
     /// 每次运行时发给程序的第一条消息
     pub prompt: String,
-    /// 仓库（这台主机上的路径，客户端看到的写法）
+    /// 仓库（这台主机上的路径，客户端看到的写法）；空着是没选仓库（协议 21 起），在 `dir` 里运行
     pub repo: String,
+    /// 没选仓库时运行的目录（协议 21 起）：kuaid 的 `~/.kuai/tasks/` 下的这个名字（[`task_dir_name`]），
+    /// 第一次运行时新建。选了仓库的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
     /// 每次运行新建一个工作树；None 是直接在仓库里运行
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeBase>,
+    /// 替程序信任运行的目录（协议 21 起）：每次运行前 kuaid 看程序信任了没有，没有就写进它自己记
+    /// 信任的地方（Claude Code 的 `~/.claude.json` 这些），和在它的确认框上选「信任」一样；新建的
+    /// 工作树也先信任。不然没人在场时程序停在确认上
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust: bool,
     pub preset: PresetRef,
     /// 模型；空着是按程序自己的设置
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -90,6 +99,11 @@ impl Task {
             true => &self.launch.command,
             false => &self.preset.command,
         }
+    }
+
+    /// 没选仓库，在任务自己的目录里运行（协议 21 起）。
+    pub fn in_task_dir(&self) -> bool {
+        self.repo.is_empty()
     }
 }
 
@@ -224,6 +238,9 @@ pub struct Run {
     /// None 是还没结束或者没有工作树
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<u32>,
+    /// 运行前替程序信任了新建的工作树（协议 21 起）：删工作树时把这条信任一起删掉
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
     /// 会话转成了普通会话（协议 19 起，[`TaskOp::Detach`]）：会话照常开着、列在会话页里，不再算这个
     /// 任务的。`ended` 记的是转的时候，所以「保留会话」、跟着会话记最后一行这些都不再管它
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -337,6 +354,15 @@ impl TaskFile {
                         .enabled = *enabled;
                 }
                 TaskOp::Detach { run } => {
+                    // 没选仓库的任务：会话页按仓库分组，放不进去，运行只在任务页里看
+                    let task = next
+                        .runs
+                        .iter()
+                        .find(|r| r.id == *run)
+                        .and_then(|r| next.task(&r.task));
+                    if task.is_some_and(Task::in_task_dir) {
+                        bail!(tr("没有仓库的任务，运行不能转为普通会话"));
+                    }
                     let run = next.run_mut(run).context(tr("运行记录不存在"))?;
                     if run.detached {
                         continue;
@@ -387,6 +413,61 @@ impl TaskFile {
     }
 }
 
+/// `task_models` 的参数（协议 21 起）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelAsk {
+    pub style: ArgStyle,
+    /// 预设的命令：运行哪个程序、前面设的环境变量
+    pub command: String,
+    /// 不用存着的，重新读
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
+}
+
+/// `task_models` 的回答：一个程序在主机上能用的模型，按程序列的先后。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelList {
+    pub models: Vec<ModelInfo>,
+    /// 什么时候读的（1970 年以来的秒数）：Codex 是它自己记下模型的时候
+    #[serde(default)]
+    pub fetched: u64,
+}
+
+/// 一个模型。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// 填进命令的名字（`gpt-6.2-sol`、`openai/gpt-6.2-sol`、`gemini-4-hydrogen-high`）
+    pub id: String,
+    /// 程序显示的名字（`GPT-6.2-Sol`、`Gemini 4 Hydrogen (High)`）；没有是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// `task_trust` 的参数（协议 21 起）：`repo` 和 `dir` 只给一个，和 [`Task`] 一样。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustAsk {
+    pub style: ArgStyle,
+    /// 预设的命令：前面设的环境变量（`CLAUDE_CONFIG_DIR=…`）决定信任记在哪
+    pub command: String,
+    #[serde(default)]
+    pub repo: String,
+    /// 任务目录的名字
+    #[serde(default)]
+    pub dir: String,
+    /// 没信任就替它信任
+    #[serde(default)]
+    pub grant: bool,
+}
+
+/// `task_trust` 的回答。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustState {
+    /// 程序信任了这个目录没有；None 是看不出来：程序的配置文件还没有（还没在这台主机上运行过，
+    /// 第一次运行先要登录），或者这个程序不问
+    #[serde(default)]
+    pub trusted: Option<bool>,
+}
+
 /// 现在是 1970 年以来的第几秒。
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -405,11 +486,31 @@ pub fn check(task: &Task) -> Result<()> {
     if task.prompt.trim().is_empty() {
         bail!(tr("请填写提示词"));
     }
-    if task.repo.trim().is_empty() {
-        bail!(tr("请选择仓库"));
+    match (task.repo.trim().is_empty(), task.dir.is_empty()) {
+        (true, true) => bail!(tr("请选择仓库")),
+        (false, false) => bail!(tr("选了仓库的任务没有任务目录")),
+        (false, true) => {}
+        (true, false) => {
+            if !dir_name_ok(&task.dir) {
+                bail!(
+                    "{}",
+                    tf!("任务目录的名字无效：{dir}", dir = task.dir.as_str())
+                );
+            }
+            if task.worktree.is_some() {
+                bail!(tr("没有仓库的任务不能在新的工作树中运行"));
+            }
+        }
     }
     if task.launch.command.trim().is_empty() {
         bail!(tr("终端预设的命令为空"));
+    }
+    // 自定义的命令里不加模型，填着也不用
+    if let Some(problem) = (!task.custom)
+        .then(|| crate::task::model_problem(&task.model))
+        .flatten()
+    {
+        bail!(problem);
     }
     if let Err(err) = task.schedule.check() {
         bail!("{}", cron_error_text(&err));
@@ -483,6 +584,58 @@ pub fn save(path: &Path, file: &TaskFile) -> Result<()> {
 /// 工作树的目录名和分支名：任务名里路径和分支名用不了的字符换成横线，后面加运行的月日和时分
 /// （`夜间测试与修复-1127-0200`）。
 pub fn worktree_name(task_name: &str, at: &Wall) -> String {
+    format!(
+        "{}-{:02}{:02}-{:02}{:02}",
+        safe_name(task_name),
+        at.month,
+        at.day,
+        at.hour,
+        at.minute
+    )
+}
+
+/// 没选仓库的任务运行的目录名（kuaid 的 `~/.kuai/tasks/` 下的，协议 21 起）：和工作树一样把任务名
+/// 里路径用不了的字符换成横线，不加时间；和 `taken`（这台主机上别的任务的）重了的加 `-2`、`-3`
+/// （不分大小写，Windows 上是同一个目录）。Windows 的设备名（`con`、`nul` 这些）后面加 `-task`。
+pub fn task_dir_name(task_name: &str, taken: &[&str]) -> String {
+    let mut base = safe_name(task_name);
+    if is_device_name(&base) {
+        base.push_str("-task");
+    }
+    (1..)
+        .map(|n| match n {
+            1 => base.clone(),
+            n => format!("{base}-{n}"),
+        })
+        .find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name)))
+        .unwrap_or(base)
+}
+
+/// 任务目录的名字能不能用：只有一层、不以点开头、没有路径里用不了的字符、不是 Windows 的设备名。
+pub fn dir_name_ok(dir: &str) -> bool {
+    let bad = |c: char| {
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    };
+    !dir.is_empty()
+        && dir.chars().count() <= 80
+        && !dir.starts_with('.')
+        && !dir.ends_with([' ', '.'])
+        && !dir.chars().any(bad)
+        && !is_device_name(dir)
+}
+
+/// Windows 上不能当文件名的设备名（不分大小写，带后缀的也不行：`nul.txt`）。
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    let numbered = stem.len() == 4
+        && (stem.starts_with("com") || stem.starts_with("lpt"))
+        && matches!(stem.as_bytes()[3], b'1'..=b'9');
+    numbered || matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+}
+
+/// 任务名里路径和分支名用不了的字符换成横线（连着的算一个，头尾的去掉），最多 40 个字；剩下空的
+/// 是 `task`。
+fn safe_name(task_name: &str) -> String {
     let mut name = String::new();
     for c in task_name.trim().chars() {
         let bad = c.is_whitespace()
@@ -513,15 +666,16 @@ pub fn worktree_name(task_name: &str, at: &Wall) -> String {
         name.push(c);
     }
     let name = name.trim_end_matches('-');
-    let name = match name.chars().count() {
+    match name.chars().count() {
         0 => "task".to_string(),
-        n if n > 40 => name.chars().take(40).collect(),
+        n if n > 40 => name
+            .chars()
+            .take(40)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_string(),
         _ => name.to_string(),
-    };
-    format!(
-        "{name}-{:02}{:02}-{:02}{:02}",
-        at.month, at.day, at.hour, at.minute
-    )
+    }
 }
 
 #[cfg(test)]
@@ -536,7 +690,9 @@ mod tests {
             name: "每日提交评审".into(),
             prompt: "评审昨天合并到 main 的提交".into(),
             repo: "/home/me/mochi-api".into(),
+            dir: String::new(),
             worktree: None,
+            trust: false,
             preset: PresetRef {
                 id: "claude".into(),
                 name: "Claude Code".into(),
@@ -798,6 +954,16 @@ mod tests {
     }
 
     #[test]
+    fn 模型名有空格的保存不了_自定义命令的不管() {
+        let mut bad = task("a");
+        bad.model = "Haiku 5.5".into();
+        assert!(check(&task("a")).is_ok());
+        assert!(check(&bad).is_err());
+        bad.custom = true;
+        assert!(check(&bad).is_ok());
+    }
+
+    #[test]
     fn 时区写成_utc_加几() {
         let clock = |offset| Clock {
             offset,
@@ -830,5 +996,75 @@ mod tests {
             worktree_name(&long, &at).chars().count(),
             40 + "-1127-0200".len()
         );
+    }
+
+    #[test]
+    fn 任务目录的名字_和工作树一样去掉符号_重了加序号() {
+        assert_eq!(
+            task_dir_name("额度窗口 15:15 启动", &[]),
+            "额度窗口-15-15-启动"
+        );
+        assert_eq!(
+            task_dir_name(" fix: api/usage v2 ", &[]),
+            "fix-api-usage-v2"
+        );
+        assert_eq!(task_dir_name("...", &[]), "task");
+        // 别的任务用着的（不分大小写）
+        assert_eq!(task_dir_name("Report", &["report"]), "Report-2");
+        assert_eq!(task_dir_name("report", &["report", "report-2"]), "report-3");
+        // Windows 的设备名
+        assert_eq!(task_dir_name("NUL", &[]), "NUL-task");
+        assert_eq!(task_dir_name("com3", &[]), "com3-task");
+        assert_eq!(task_dir_name("com0", &[]), "com0");
+        // 截到 40 个字以后不留结尾的横线
+        let name = format!("{}-b", "a".repeat(39));
+        assert_eq!(task_dir_name(&name, &[]), "a".repeat(39));
+        // 起出来的都能存
+        for name in ["额度窗口 15:15 启动", "...", "NUL", "a/b\\c"] {
+            assert!(dir_name_ok(&task_dir_name(name, &[])), "{name}");
+        }
+    }
+
+    #[test]
+    fn 没选仓库的任务_在任务目录里运行() {
+        let mut free = task("a");
+        free.repo = String::new();
+        // 仓库、任务目录都没有
+        assert!(check(&free).is_err());
+        free.dir = "每日提交评审".into();
+        assert!(check(&free).is_ok());
+        for bad in ["", "..", ".hidden", "a/b", "a\\b", "c:", "nul", "x."] {
+            free.dir = bad.into();
+            assert!(check(&free).is_err(), "{bad}");
+        }
+        free.dir = "ok".into();
+        // 没有仓库就没有工作树
+        free.worktree = Some(WorktreeBase::Head);
+        assert!(check(&free).is_err());
+        free.worktree = None;
+        // 选了仓库的不带任务目录
+        let mut both = task("b");
+        both.dir = "ok".into();
+        assert!(check(&both).is_err());
+        // 运行不能转为普通会话
+        let mut file = TaskFile::default();
+        file.apply(&[TaskOp::Set {
+            task: Box::new(free),
+        }])
+        .unwrap();
+        let run = file.add_run(Run {
+            task: "a".into(),
+            term: Some("7".into()),
+            ..Default::default()
+        });
+        assert!(file.apply(&[TaskOp::Detach { run }]).is_err());
+    }
+
+    #[test]
+    fn 旧版存的任务读出来_没有任务目录_不替程序信任() {
+        let json = serde_json::to_value(task("a")).unwrap();
+        assert!(json.get("dir").is_none() && json.get("trust").is_none());
+        let back: Task = serde_json::from_value(json).unwrap();
+        assert!(back.dir.is_empty() && !back.trust);
     }
 }

@@ -510,6 +510,26 @@ fn handle(
                 conn.reply(id, run.and_then(|run| Ok(serde_json::to_value(run)?)));
             });
         }
+        // 读模型列表要运行程序（OpenCode、Antigravity CLI 要好几秒），放到自己的线程里
+        "task_models" => {
+            let asked = serde_json::from_value::<fr_core::tasks::ModelAsk>(request.params)
+                .context("task_models 参数无效");
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                let list = asked.and_then(|ask| crate::models::list(&ask));
+                conn.reply(id, list.and_then(|list| Ok(serde_json::to_value(list)?)));
+            });
+        }
+        // 查、写信任：Linux 上头一次要问登录 shell 的环境变量，也放到自己的线程里
+        "task_trust" => {
+            let asked = serde_json::from_value::<fr_core::tasks::TrustAsk>(request.params)
+                .context("task_trust 参数无效");
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                let state = asked.and_then(|ask| crate::tasks::trust(&ask));
+                conn.reply(id, state.and_then(|state| Ok(serde_json::to_value(state)?)));
+            });
+        }
         "task_screen" => {
             let run = param("run").and_then(Value::as_str).unwrap_or_default();
             match shared.tasks.screen(run) {

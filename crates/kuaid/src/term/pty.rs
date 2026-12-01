@@ -423,7 +423,7 @@ pub fn set_cloexec(fd: RawFd, on: bool) {
 }
 
 /// 用户的登录 shell：环境变量里的（sshd 按账号设的），没有就用 sh。
-fn login_shell() -> String {
+pub(crate) fn login_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|shell| shell.starts_with('/'))
@@ -460,7 +460,7 @@ pub fn passwd_shell() -> Option<String> {
 
 /// shell 的环境变量：kuaid 自己的那些，去掉只属于某一条 ssh 连接的和 kuaid 内部用的，
 /// 再加上终端的类型和调用方给的。
-fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String, String)> {
+pub(crate) fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String, String)> {
     let internal = |key: &str| {
         key.starts_with("SSH_")
             || key.starts_with("FR_")

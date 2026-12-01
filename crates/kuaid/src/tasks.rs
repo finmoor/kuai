@@ -21,9 +21,10 @@ use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
 use fr_core::protocol::Response;
 use fr_core::schedule::{Schedule, Wall};
-use fr_core::task::{self, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
+use fr_core::task::{self, ArgStyle, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
 use fr_core::tasks::{
-    self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, WorktreeBase,
+    self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, TrustAsk, TrustState,
+    WorktreeBase,
 };
 use fr_core::tf;
 
@@ -32,6 +33,7 @@ use crate::conn::Shared;
 use crate::out::Outbox;
 use crate::term::screen::is_reply;
 use crate::term::{Session, Size, session_key};
+use crate::trust::Granted;
 
 /// 隔这么久看一次时间（`FR_KUAID_TASK_TICK` 毫秒可以改，测试用）
 const TICK: Duration = Duration::from_secs(5);
@@ -312,21 +314,36 @@ impl Tasks {
         self.record(shared, task, run)
     }
 
-    /// 新建工作树（需要的话）、开终端、等提示符输入命令。失败时建了的工作树删掉。
+    /// 新建工作树（需要的话）、替程序信任运行的目录（需要的话）、开终端、等提示符输入命令。失败时
+    /// 建了的工作树删掉。没选仓库的在任务目录里运行，没有就新建。
     fn launch(&self, shared: &Shared, task: &Task, at: &Wall, run: &mut Run) -> Result<()> {
         let repo = Path::new(&task.repo);
-        if !repo.is_dir() {
-            bail!("{}", tf!("仓库不存在：{path}", path = task.repo.as_str()));
-        }
-        let mut cwd = task.repo.clone();
-        if let Some(base) = task.worktree {
+        // 终端会话按这个目录起名（`目录␟序号`）
+        let mut cwd = match task.in_task_dir() {
+            true => {
+                let dir = run_dir("", &task.dir)?;
+                std::fs::create_dir_all(&dir)
+                    .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
+                crate::dirs::shown(&dir.to_string_lossy())
+            }
+            false if !repo.is_dir() => {
+                bail!("{}", tf!("仓库不存在：{path}", path = task.repo.as_str()))
+            }
+            false => task.repo.clone(),
+        };
+        let key_base = cwd.clone();
+        if let Some(base) = task.worktree.filter(|_| !task.in_task_dir()) {
             let made = make_worktree(task, at, base)?;
             cwd = made.path.clone();
             run.worktree = Some(made.path);
             run.branch = Some(made.branch);
             run.base = Some(made.base);
         }
-        let key = free_key(&shared.terms.keys(), &task.repo);
+        // 任务目录是 Kuai 建的，一律信任
+        if task.trust || task.in_task_dir() {
+            ensure_trust(task, &cwd, run);
+        }
+        let key = free_key(&shared.terms.keys(), &key_base);
         let env = vec![
             (PROMPT_ENV.to_string(), task.prompt.clone()),
             (TASK_ENV.to_string(), task.id.clone()),
@@ -340,8 +357,14 @@ impl Tasks {
             Err(err) => {
                 if let Some(path) = &run.worktree {
                     remove_worktree(repo, path, run.branch.as_deref());
+                    if run.trusted
+                        && let Some(style) = task.style()
+                    {
+                        untrust(style, task.program_command(), path);
+                    }
                     run.worktree = None;
                     run.branch = None;
+                    run.trusted = false;
                 }
                 return Err(err);
             }
@@ -463,6 +486,9 @@ impl Tasks {
             .and_then(|run| file.task(&run.task));
         let repo = task.map(|task| task.repo.clone());
         let replies = task.is_some_and(replies);
+        // 替程序信任过工作树的：删工作树时把那条信任一起删掉
+        let program =
+            task.and_then(|task| Some((task.style()?, task.program_command().to_string())));
         let term = file.runs.iter().find(|run| run.id == id)?.term.clone();
         let session = term
             .as_deref()
@@ -494,12 +520,16 @@ impl Tasks {
         }
         // 终端里的 shell 刚结束：Windows 上它还没退出时目录删不掉，放到后台多试几次
         let branch = run.branch.clone();
+        let program = program.filter(|_| run.trusted);
         Some(std::thread::spawn(move || {
             for attempt in 0..20 {
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 if try_remove_worktree(Path::new(&repo), &path, branch.as_deref(), attempt == 19) {
+                    if let Some((style, command)) = &program {
+                        untrust(*style, command, &path);
+                    }
                     return;
                 }
             }
@@ -572,6 +602,53 @@ fn schedule_loop(shared: Weak<Shared>, tick: Duration) {
             return;
         };
         shared.tasks.tick(&shared);
+    }
+}
+
+/// `task_trust`（协议 21）：所选程序信任了任务运行的目录没有，`grant` 时没信任就替它信任。
+pub fn trust(ask: &TrustAsk) -> Result<TrustState> {
+    let dir = run_dir(&ask.repo, &ask.dir)?;
+    let trusted = match ask.grant {
+        true => match crate::trust::grant(ask.style, &ask.command, &dir)? {
+            Granted::NoConfig => None,
+            Granted::Already | Granted::Added => Some(true),
+        },
+        false => crate::trust::check(ask.style, &ask.command, &dir)?,
+    };
+    Ok(TrustState { trusted })
+}
+
+/// 任务运行的目录：选了仓库是仓库，没选是 `~/.kuai/tasks/<dir>`。
+fn run_dir(repo: &str, dir: &str) -> Result<PathBuf> {
+    match (repo.is_empty(), dir.is_empty()) {
+        (false, _) => Ok(PathBuf::from(repo)),
+        (true, false) if tasks::dir_name_ok(dir) => {
+            Ok(crate::dirs::kuai_root().join("tasks").join(dir))
+        }
+        _ => bail!("{}", tf!("任务目录的名字无效：{dir}", dir)),
+    }
+}
+
+/// 每次运行前（[`Task::trust`]）：程序没信任运行的目录就替它信任。新建的工作树是这次信任的，记在
+/// 运行记录里（[`Run::trusted`]），删工作树时一起删掉。写不了只记日志：照样运行，会停在程序的确认上。
+fn ensure_trust(task: &Task, dir: &str, run: &mut Run) {
+    let Some(style) = task.style().filter(|style| style.asks_trust()) else {
+        return;
+    };
+    match crate::trust::grant(style, task.program_command(), Path::new(dir)) {
+        Ok(Granted::Added) => run.trusted = run.worktree.is_some(),
+        Ok(_) => {}
+        Err(err) => crate::daemon::log(&format!(
+            "定时任务「{}」无法替程序信任 {dir}：{err:#}",
+            task.name
+        )),
+    }
+}
+
+/// 删掉替程序写的对 `dir` 的信任（工作树删掉了）。删不了记日志。
+fn untrust(style: ArgStyle, command: &str, dir: &str) {
+    if let Err(err) = crate::trust::revoke(style, command, Path::new(dir)) {
+        crate::daemon::log(&format!("无法删除对 {dir} 的信任记录：{err:#}"));
     }
 }
 

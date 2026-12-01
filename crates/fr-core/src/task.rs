@@ -68,6 +68,35 @@ impl Confirm {
 /// `model_reasoning_effort`、OpenCode 模型名后面的档位各家模型认的不全一样，原样传过去。
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// 加了双引号也会被 bash、PowerShell、cmd 改写的符号。
+const UNQUOTABLE: [char; 6] = ['"', '`', '$', '%', '!', '\\'];
+
+/// 模型名有没有问题，有的是说明。四个程序的模型名、别名都不含空格：有空格的多半是照着程序显示的
+/// 名字填的（「Haiku 5.5」），程序认不出；[`UNQUOTABLE`] 里的符号拼进命令会被 shell 改写。
+pub fn model_problem(model: &str) -> Option<&'static str> {
+    model
+        .trim()
+        .chars()
+        .any(|c| c.is_whitespace() || UNQUOTABLE.contains(&c))
+        .then(|| crate::i18n::tr("模型名不能含空格或引号等符号，请填写程序使用的名称或别名。"))
+}
+
+/// 拼进命令的一个参数：只有字母、数字和 `-_./:@+=#` 的原样，别的加双引号，双引号在 bash、zsh、
+/// PowerShell、cmd 里都认。不加引号时有空格的会拆成几段（「Haiku 5.5」的「5.5」被 Claude Code
+/// 当成第一条消息，提示词丢了），`sonnet[1m]` 在 zsh 里被当成通配符报错。[`UNQUOTABLE`] 里的
+/// 符号加了引号也不行，保存前由 [`model_problem`] 拦下。
+fn shell_word(value: &str) -> String {
+    let plain = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_./:@+=#".contains(c))
+        && !value.starts_with(['#', '@', '='])
+        && !value.is_empty();
+    match plain {
+        true => value.to_string(),
+        false => format!("\"{value}\""),
+    }
+}
+
 impl ArgStyle {
     /// 看命令运行的是哪个程序：跳过前面的 `名字=值`、`env`，取第一个词，去掉目录和 `.exe`
     /// `.cmd` 这类后缀，不分大小写。`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 是 Claude Code。
@@ -116,6 +145,32 @@ impl ArgStyle {
     pub fn effort_needs_model(self) -> bool {
         self == ArgStyle::OpenCode
     }
+
+    /// 第一次在一个目录里运行时会不会问信任不信任它（没人在场就停在那里）：Claude Code、Codex、
+    /// Antigravity CLI 会问，OpenCode 不问（见 product-facts.md）。
+    pub fn asks_trust(self) -> bool {
+        self != ArgStyle::OpenCode
+    }
+
+    /// 能不能去主机上读它的模型列表（协议 21 起的 `task_models`）：Codex 读它自己记下的模型，
+    /// OpenCode、Antigravity CLI 运行 `models`。Claude Code 没有列模型的命令，客户端列它内置的别名。
+    pub fn lists_models(self) -> bool {
+        self != ArgStyle::Claude
+    }
+
+    /// 模型名里已经带着的思考深度。Antigravity CLI 的模型一档一个名字（`agy models` 列的是
+    /// `gemini-4-hydrogen-high`、`-low` 这样的），选了这种模型就不再单独加 `--effort`，免得两个说法
+    /// 对不上（`--model gemini-4-hydrogen-high --effort low`）。别的程序没有这种写法，是 None。
+    pub fn effort_in_model(self, model: &str) -> Option<&'static str> {
+        if self != ArgStyle::Antigravity {
+            return None;
+        }
+        let (_, tail) = model.trim().rsplit_once('-')?;
+        EFFORTS
+            .iter()
+            .copied()
+            .find(|effort| tail.eq_ignore_ascii_case(effort))
+    }
 }
 
 /// 命令里程序那个词从哪到哪（字节位置）：跳过前面的环境变量赋值和 `env`。带引号的路径连引号一起算。
@@ -141,6 +196,66 @@ fn program_span(command: &str) -> Option<(usize, usize)> {
         }
         return Some((start, end));
     }
+}
+
+/// 命令里的程序那个词（`CLAUDE_CONFIG_DIR=~/x claude --x` 的 `claude`），带引号的连引号。
+pub fn program_word(command: &str) -> Option<&str> {
+    let (start, end) = program_span(command)?;
+    Some(&command[start..end])
+}
+
+/// 命令到程序那个词为止（连同前面的环境变量）：后面跟别的参数就是运行同一个程序的另一条命令
+/// （`CLAUDE_CONFIG_DIR=~/x claude --x` 是 `CLAUDE_CONFIG_DIR=~/x claude`）。
+pub fn program_prefix(command: &str) -> Option<&str> {
+    let (_, end) = program_span(command)?;
+    Some(command[..end].trim_start())
+}
+
+/// 命令前面给程序设的环境变量（`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 的那一段），值去掉外面的
+/// 引号，`~` 不展开。kuaid 看它找程序的配置目录（信任记在哪），在 Windows 上读模型列表时设上它们
+/// （shell 不认这种写法）。
+pub fn command_env(command: &str) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    let mut at = 0;
+    loop {
+        let rest = &command[at..];
+        let start = at + (rest.len() - rest.trim_start().len());
+        let word = &command[start..];
+        if word.is_empty() {
+            return env;
+        }
+        let end = start + word_len(word);
+        let text = &command[start..end];
+        if text == "env" {
+            at = end;
+            continue;
+        }
+        let Some((name, value)) = text.split_once('=') else {
+            return env;
+        };
+        let assignment = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !assignment {
+            return env;
+        }
+        env.push((name.to_string(), unquote(value)));
+        at = end;
+    }
+}
+
+/// 去掉引号：`"x y"`、`'x y'`，也认 `a"b c"` 这种中间带引号的（照 shell 的规矩拼起来）。
+fn unquote(text: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), c) if c == open => quote = None,
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// 开头这个词有多长：到下一个空白为止，引号里的空白不算。
@@ -266,31 +381,26 @@ pub fn compose(
         }
     }
     match style {
-        ArgStyle::Claude => {
+        ArgStyle::Claude | ArgStyle::Antigravity => {
             if !model.is_empty() {
-                add(&mut command, &format!("--model {model}"));
+                add(&mut command, &format!("--model {}", shell_word(model)));
             }
-            if !effort.is_empty() {
-                add(&mut command, &format!("--effort {effort}"));
+            if !effort.is_empty() && style.effort_in_model(model).is_none() {
+                add(&mut command, &format!("--effort {}", shell_word(effort)));
+            }
+            if style == ArgStyle::Antigravity {
+                // 交互运行第一条消息、之后留在会话里
+                prompt_flag = "-i";
             }
         }
         ArgStyle::Codex => {
             if !model.is_empty() {
-                add(&mut command, &format!("-m {model}"));
+                add(&mut command, &format!("-m {}", shell_word(model)));
             }
             if !effort.is_empty() {
-                add(&mut command, &format!("-c model_reasoning_effort={effort}"));
+                let config = format!("model_reasoning_effort={effort}");
+                add(&mut command, &format!("-c {}", shell_word(&config)));
             }
-        }
-        ArgStyle::Antigravity => {
-            if !model.is_empty() {
-                add(&mut command, &format!("--model {model}"));
-            }
-            if !effort.is_empty() {
-                add(&mut command, &format!("--effort {effort}"));
-            }
-            // 交互运行第一条消息、之后留在会话里
-            prompt_flag = "-i";
         }
         // 交互界面没有模型参数：指定了模型只能用 `run`（运行结束即退出），思考深度写在模型名后面。
         // 预设的命令里程序名后面的参数是给交互界面的，`run` 不一定认，不带过去
@@ -301,7 +411,8 @@ pub fn compose(
                 true => String::new(),
                 false => format!("#{effort}"),
             };
-            add(&mut command, &format!("run -m {model}{variant}"));
+            let model = shell_word(&format!("{model}{variant}"));
+            add(&mut command, &format!("run -m {model}"));
             exits = true;
         }
         ArgStyle::OpenCode => prompt_flag = "--prompt",
@@ -399,6 +510,34 @@ mod tests {
     }
 
     #[test]
+    fn 命令前面的环境变量和程序那个词() {
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(
+            command_env("CLAUDE_CONFIG_DIR=~/.claude-finn claude --x"),
+            vec![pair("CLAUDE_CONFIG_DIR", "~/.claude-finn")]
+        );
+        assert_eq!(
+            command_env("env A=1 B=\"x y\" C='z' codex A=2"),
+            vec![pair("A", "1"), pair("B", "x y"), pair("C", "z")]
+        );
+        assert_eq!(command_env("claude --settings '{\"env\":{}}'"), vec![]);
+        assert_eq!(command_env(""), vec![]);
+        assert_eq!(program_word("A=1 env opencode --x"), Some("opencode"));
+        assert_eq!(
+            program_word(r#""C:\Program Files\agy\agy.exe" -i"#),
+            Some(r#""C:\Program Files\agy\agy.exe""#)
+        );
+        assert_eq!(program_word("A=1"), None);
+        assert_eq!(
+            program_prefix(" A=1 env opencode --x"),
+            Some("A=1 env opencode")
+        );
+        // 会问信任的、能读模型列表的
+        assert!(ArgStyle::Claude.asks_trust() && !ArgStyle::OpenCode.asks_trust());
+        assert!(!ArgStyle::Claude.lists_models() && ArgStyle::Antigravity.lists_models());
+    }
+
+    #[test]
     fn 各个工具的写法() {
         // 和原型里「将运行」那一行一样
         assert_eq!(
@@ -419,8 +558,8 @@ mod tests {
             r#"agy --mode accept-edits -i "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
-            line("agy", "gemini-4-hydrogen-high", "max", Confirm::Auto),
-            r#"agy --model gemini-4-hydrogen-high --effort max --mode auto -i "$KUAI_TASK_PROMPT""#
+            line("agy", "gemini-4", "max", Confirm::Auto),
+            r#"agy --model gemini-4 --effort max --mode auto -i "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line(
@@ -440,6 +579,114 @@ mod tests {
             line("codex --no-alt-screen", " ", "", Confirm::SkipAll),
             r#"codex --no-alt-screen --dangerously-bypass-approvals-and-sandbox "$KUAI_TASK_PROMPT""#
         );
+    }
+
+    #[test]
+    fn 参数里有空格和特殊符号时加引号() {
+        // 模型填成「Haiku 5.5」时拼成 `--model Haiku 5.5`，Claude Code 把「5.5」当成第一条消息，
+        // 提示词没送到。加了引号是一个参数（程序认不认这个名字另说）
+        assert_eq!(
+            line("claude", "Haiku 5.5", "low", Confirm::Default),
+            r#"claude --model "Haiku 5.5" --effort low "$KUAI_TASK_PROMPT""#
+        );
+        assert_eq!(
+            compose(
+                "claude",
+                Some(ArgStyle::Claude),
+                "Haiku 5.5",
+                "low",
+                Confirm::Default
+            )
+            .line(Shell::PowerShell),
+            r#"claude --model "Haiku 5.5" --effort low $env:KUAI_TASK_PROMPT"#
+        );
+        // zsh 里不加引号是通配符；别的少见符号也一律加引号
+        assert_eq!(
+            line("claude", "sonnet[1m]", "", Confirm::Default),
+            r#"claude --model "sonnet[1m]" "$KUAI_TASK_PROMPT""#
+        );
+        assert_eq!(
+            line("codex", "a,b", "", Confirm::Default),
+            r#"codex -m "a,b" "$KUAI_TASK_PROMPT""#
+        );
+        assert_eq!(
+            line("agy", "Gemini 4", "max", Confirm::Default),
+            r#"agy --model "Gemini 4" --effort max -i "$KUAI_TASK_PROMPT""#
+        );
+        assert_eq!(
+            line("opencode", "openai/gpt 6", "high", Confirm::Default),
+            r#"opencode run -m "openai/gpt 6#high" "$KUAI_TASK_PROMPT""#
+        );
+        // 常见的名字原样
+        for model in [
+            "haiku",
+            "claude-haiku-5-5",
+            "gpt-6.2-sol",
+            "openai/gpt-6.2-sol#xhigh",
+            "provider/@cf/model:free",
+        ] {
+            assert_eq!(shell_word(model), model);
+        }
+        // 开头是注释、展开符号的加引号
+        assert_eq!(shell_word("#x"), r##""#x""##);
+        assert_eq!(shell_word("@x"), r#""@x""#);
+        assert_eq!(shell_word("~/x"), r#""~/x""#);
+    }
+
+    #[test]
+    fn antigravity_模型名里带了思考深度就不再加_effort() {
+        // 选了 gemini-4-hydrogen-high、思考深度「低」时，原来拼出两个对不上的说法
+        assert_eq!(
+            line("agy", "gemini-4-hydrogen-high", "low", Confirm::Default),
+            r#"agy --model gemini-4-hydrogen-high -i "$KUAI_TASK_PROMPT""#
+        );
+        let agy = ArgStyle::Antigravity;
+        assert_eq!(agy.effort_in_model("gemini-4-hydrogen-high"), Some("high"));
+        assert_eq!(
+            agy.effort_in_model("gemini-4-hydrogen-xhigh"),
+            Some("xhigh")
+        );
+        assert_eq!(agy.effort_in_model(" claude-sonnet-5-5-MAX "), Some("max"));
+        assert_eq!(agy.effort_in_model("gemini-4-hydrogen"), None);
+        assert_eq!(agy.effort_in_model("highest"), None);
+        assert_eq!(agy.effort_in_model(""), None);
+        // 没选模型、模型名不带档位：照常加 --effort
+        assert_eq!(
+            line("agy", "", "low", Confirm::Default),
+            r#"agy --effort low -i "$KUAI_TASK_PROMPT""#
+        );
+        // 别的程序不按名字认
+        assert_eq!(ArgStyle::Claude.effort_in_model("claude-opus-high"), None);
+        assert_eq!(
+            line("claude", "x-high", "low", Confirm::Default),
+            r#"claude --model x-high --effort low "$KUAI_TASK_PROMPT""#
+        );
+    }
+
+    #[test]
+    fn 模型名不能有空格和改写的符号() {
+        for model in [
+            "",
+            "haiku",
+            "claude-haiku-5-5",
+            "sonnet[1m]",
+            "  opus  ",
+            "it's",
+        ] {
+            assert_eq!(model_problem(model), None, "{model}");
+        }
+        for model in [
+            "Haiku 5.5",
+            "a\tb",
+            "\"opus\"",
+            "$MODEL",
+            "%M%",
+            "a!b",
+            "a\\b",
+            "`x`",
+        ] {
+            assert!(model_problem(model).is_some(), "{model}");
+        }
     }
 
     #[test]

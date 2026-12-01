@@ -35,7 +35,7 @@ use fr_core::ssh::{
     ACCEPT_NEW_HOSTS, KEEP_OPTIONS, STAGE_OPTIONS, no_window, program as ssh_program,
 };
 use fr_core::store::{Op, Store};
-use fr_core::tasks::{Run, TaskFile, TaskOp};
+use fr_core::tasks::{ModelAsk, ModelList, Run, TaskFile, TaskOp, TrustAsk, TrustState};
 use futures::FutureExt as _;
 use futures::channel::{mpsc, oneshot};
 use futures::future::{self, BoxFuture};
@@ -1011,6 +1011,18 @@ impl Connection {
     pub fn task_screen(&self, run: &str) -> BoxFuture<'static, Result<Vec<u8>>> {
         let call = self.call("task_screen", json!({ "run": run }), Vec::new());
         async move { Ok(call.await?.1) }.boxed()
+    }
+
+    /// 所选程序在这台主机上能用的模型（协议 21）。读不到回错误。
+    pub fn task_models(&self, ask: &ModelAsk) -> BoxFuture<'static, Result<ModelList>> {
+        let call = self.call("task_models", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 所选程序信任了任务运行的目录没有；`grant` 时替它信任（协议 21）。
+    pub fn task_trust(&self, ask: &TrustAsk) -> BoxFuture<'static, Result<TrustState>> {
+        let call = self.call("task_trust", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 常驻进程的情况：运行了多久、时区、开机时启动开没开（协议 18）。

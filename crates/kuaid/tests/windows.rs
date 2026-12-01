@@ -1358,6 +1358,283 @@ fn 定时任务_转为普通会话以后不算进保留会话_结束时不存画
 }
 
 #[test]
+fn 定时任务_没选仓库的在任务目录里运行_不能转为普通会话() {
+    let mut home = Home::new();
+    home.env = vec![("FR_KUAID_TASK_TICK".into(), "300".into())];
+    let exe = home.install("1.0.0-taskdir");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let task = echo_task(
+        Path::new(""),
+        json!({ "repo": "", "dir": "夜间-测试", "schedule": { "kind": "manual" } }),
+    );
+    client.call("task_apply", task);
+    let run = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    // 第一次运行时新建 `~/.kuai/tasks/夜间-测试`，终端开在里面，叫它的第 2 个终端
+    let dir = home.dir.join(".kuai").join("tasks").join("夜间-测试");
+    assert!(dir.is_dir(), "任务目录没建：{dir:?}");
+    let term = run["term"].as_str().unwrap().to_string();
+    let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
+    assert_eq!(PathBuf::from(&info.cwd), dir);
+    assert!(info.key.ends_with("夜间-测试\u{1f}2"), "{:?}", info.key);
+    let stream = client.send(
+        "term_attach",
+        json!({ "term": term, "cols": 120, "rows": 36, "watch": true }),
+        &[],
+    );
+    client.output_until(stream, "kuai-task-hello");
+    client.send("cancel", json!({ "id": stream }), &[]);
+    // 会话页按仓库分组，放不进去：不能转为普通会话
+    let id = client.send(
+        "task_apply",
+        json!({ "ops": [{ "op": "detach", "run": run["id"] }] }),
+        &[],
+    );
+    let (response, _) = client.reply(id, "转为普通会话的回答");
+    assert!(response.error.is_some(), "{response:?}");
+    client.call("term_close", json!({ "term": term }));
+    // 名字不对的任务目录存不进去
+    let id = client.send(
+        "task_apply",
+        echo_task(Path::new(""), json!({ "repo": "", "dir": "../x" })),
+        &[],
+    );
+    let (response, _) = client.reply(id, "任务目录名字不对的回答");
+    assert!(response.error.is_some(), "{response:?}");
+}
+
+#[test]
+fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() {
+    let mut home = Home::new();
+    // 程序的配置放在测试自己的目录里，不碰真的
+    let codex = home.dir.join("codex-home");
+    let claude = home.dir.join("claude-home");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join(".claude.json"), "{\n  \"numStartups\": 1\n}").unwrap();
+    home.env = vec![
+        ("FR_KUAID_TASK_TICK".into(), "300".into()),
+        ("CODEX_HOME".into(), codex.to_string_lossy().into_owned()),
+        (
+            "CLAUDE_CONFIG_DIR".into(),
+            claude.to_string_lossy().into_owned(),
+        ),
+    ];
+    let exe = home.install("1.0.0-trust");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let mut client = home.connect(&exe);
+    client.hello();
+    let ask = |style: &str, grant: bool| json!({ "style": style, "command": style, "repo": repo, "grant": grant });
+    // Claude Code：记在 `.claude.json` 的 projects 里，原来的设置留着
+    assert_eq!(
+        client.call("task_trust", ask("claude", false))["trusted"],
+        false
+    );
+    assert_eq!(
+        client.call("task_trust", ask("claude", true))["trusted"],
+        true
+    );
+    assert_eq!(
+        client.call("task_trust", ask("claude", false))["trusted"],
+        true
+    );
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["numStartups"], 1);
+    let key = repo.to_string_lossy().replace('\\', "/");
+    assert_eq!(
+        saved["projects"][&key]["hasTrustDialogAccepted"], true,
+        "{saved}"
+    );
+    // Codex：配置目录在、config.toml 还没有：看不出来，信任时新建
+    assert_eq!(
+        client.call("task_trust", ask("codex", false))["trusted"],
+        Value::Null
+    );
+    assert_eq!(
+        client.call("task_trust", ask("codex", true))["trusted"],
+        true
+    );
+    let toml = std::fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(toml.contains("trust_level = \"trusted\""), "{toml}");
+    // OpenCode 不问
+    assert_eq!(
+        client.call("task_trust", ask("opencode", true))["trusted"],
+        Value::Null
+    );
+
+    // 运行时：新建的工作树先信任，删工作树时那条一起删掉（命令只是打出提示词，不真的运行程序）。
+    // Claude Code 在工作树里不看主仓库，要写一条
+    let task = |style: &str| {
+        echo_task(
+            &repo,
+            json!({
+                "worktree": "head",
+                "trust": true,
+                "schedule": { "kind": "manual" },
+                "preset": { "name": style, "command": style, "style": style },
+            }),
+        )
+    };
+    client.call("task_apply", task("claude"));
+    let run = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    assert_eq!(run["trusted"], true, "{run}");
+    let worktree = run["worktree"].as_str().unwrap().to_string();
+    let entry = worktree.replace('\\', "/");
+    let projects = || -> Value {
+        let text = std::fs::read_to_string(claude.join(".claude.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["projects"].clone()
+    };
+    assert_eq!(projects()[&entry]["hasTrustDialogAccepted"], true);
+    client.call("term_close", json!({ "term": run["term"] }));
+    wait_until("工作树删掉、信任记录一起删掉", || {
+        !Path::new(&worktree).exists() && projects().get(&entry).is_none()
+    });
+    // 仓库自己那条留着
+    assert_eq!(projects()[&key]["hasTrustDialogAccepted"], true);
+    // Codex 在工作树里看主仓库：仓库信任了，就不再写
+    client.call("task_apply", task("codex"));
+    let run = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    assert!(run.get("trusted").is_none(), "{run}");
+    client.call("term_close", json!({ "term": run["term"] }));
+}
+
+/// 真的 Claude Code、Codex、Antigravity CLI：没信任的目录里启动会问，替它信任以后不再问（新目录、
+/// git 工作树各一个）。要这台电脑上装着、登录过这几个程序；只启动、不发消息。会改真的配置
+/// （`~/.claude.json` 这些），写进去的是临时目录下 `kuai-real-` 开头的几条，测完由人删掉。
+/// `cargo test -p kuaid --test windows -- --ignored --nocapture 真程序`
+#[test]
+#[ignore]
+fn 真程序_替它信任以后不再问() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-real-trust");
+    let mut client = home.connect(&exe);
+    client.hello();
+    // 放在系统的临时目录下：不在哪个 git 仓库里（`target` 在 Kuai 的仓库里）
+    let base = std::env::temp_dir().join(format!("kuai-real-{}", std::process::id()));
+    let repo = base.join("repo");
+    make_repo(&repo);
+    let worktree = base.join("repo.worktrees").join("wt");
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["worktree", "add", "-q", "-b", "wt"])
+        .arg(&worktree)
+        .output()
+        .unwrap();
+    assert!(added.status.success());
+    let mut report = Vec::new();
+    for (style, command) in [
+        ("claude", "claude"),
+        ("codex", "codex --no-alt-screen"),
+        ("antigravity", "agy"),
+    ] {
+        let plain = base.join(format!("plain-{style}"));
+        std::fs::create_dir_all(&plain).unwrap();
+        for (what, dir) in [("新目录", &plain), ("工作树", &worktree)] {
+            let ask = |grant: bool| json!({ "style": style, "command": command, "repo": dir, "grant": grant });
+            let before = client.call("task_trust", ask(false))["trusted"].clone();
+            let asked_before = screen_after(&mut client, dir, command);
+            let granted = client.call("task_trust", ask(true))["trusted"].clone();
+            let asked_after = screen_after(&mut client, dir, command);
+            let line = format!(
+                "{style} {what}：信任前 {before}，{}；信任后 {granted}，{}",
+                verdict(&asked_before),
+                verdict(&asked_after)
+            );
+            eprintln!(
+                "{line}\n----- 信任前 -----\n{}\n----- 信任后 -----\n{}\n-----",
+                asked_before.trim_end(),
+                asked_after.trim_end()
+            );
+            report.push((line, asks(&asked_before), asks(&asked_after)));
+        }
+        let _ = std::fs::remove_dir_all(&plain);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    for (line, ..) in &report {
+        eprintln!("{line}");
+    }
+    // Codex 不在 git 仓库里的目录不问
+    assert!(
+        report
+            .iter()
+            .all(|(line, before, _)| *before || line.starts_with("codex 新目录")),
+        "没信任时没有问"
+    );
+    assert!(report.iter().all(|(.., after)| !after), "信任以后还在问");
+}
+
+/// 在 `dir` 里开个终端运行 `command`，等 12 秒，返回那时屏幕上的字。
+fn screen_after(client: &mut Client, dir: &Path, command: &str) -> String {
+    let key = format!("{}\u{1f}9", dir.display());
+    let (stream, opened) = client.open(&key, dir);
+    client.line(&opened.term, command);
+    std::thread::sleep(Duration::from_secs(12));
+    client.send("cancel", json!({ "id": stream }), &[]);
+    let (again, opened_again) = client.open(&key, dir);
+    let screen = client.restored(again, &opened_again);
+    client.send("cancel", json!({ "id": again }), &[]);
+    client.call("term_close", json!({ "term": opened.term }));
+    strip_escapes(&screen)
+}
+
+/// 屏幕上是不是程序问信任的那一页（三家的原话）。
+fn asks(screen: &str) -> bool {
+    let screen = screen.to_lowercase();
+    [
+        "quick safety check",
+        "do you trust",
+        "trust this folder",
+        "trust the contents",
+    ]
+    .iter()
+    .any(|words| screen.contains(words))
+}
+
+fn verdict(screen: &str) -> &'static str {
+    match asks(screen) {
+        true => "问了",
+        false => "没问",
+    }
+}
+
+/// 去掉控制序列，只留字。
+fn strip_escapes(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    for c in chars.by_ref() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[test]
 fn 开机时启动_写进启动项_启动项拉起常驻进程() {
     let mut home = Home::new();
     // 不往真的启动项里写

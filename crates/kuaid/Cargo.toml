@@ -12,7 +12,10 @@ repository.workspace = true
 fr-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# 改 Claude Code、Antigravity CLI 的配置（替定时任务信任目录）时不打乱原来的键的先后
+serde_json = { workspace = true, features = ["preserve_order"] }
+# 改 Codex 的 config.toml（同上），留着原来的注释和排版
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # 终端仿真：记住每个终端会话的屏幕，客户端重新接上时还原。和客户端画终端用的是同一个库、
 # 同一个版本，两边对同一串输出的理解才一样
 alacritty_terminal = "0.26"

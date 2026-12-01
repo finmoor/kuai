@@ -1,0 +1,621 @@
+//! 替定时任务运行的程序信任目录（协议 21 起：`task_trust`，每次运行前）。
+//!
+//! Claude Code、Codex、Antigravity CLI 第一次在一个目录里运行时问信任不信任它，没人在场就停在那里。
+//! 信任就是写进程序自己记信任的地方，和在它的确认框上选「信任」一样（Claude Code 报缺信任时给的
+//! 办法也是这个）。各家记在哪、怎么认（见
+//! `docs/design/scheduled-tasks/product-facts.md`）：
+//!
+//! - Claude Code：`~/.claude.json`（设了 `CLAUDE_CONFIG_DIR` 的在那个目录里）的
+//!   `projects["<路径>"].hasTrustDialogAccepted`，Windows 上路径用正斜杠。从当前目录往上找：在 git
+//!   仓库里找到仓库根为止，不在仓库里一直找到根目录。
+//! - Codex：`~/.codex/config.toml`（设了 `CODEX_HOME` 的在那里）里 `[projects.'<路径>']` 的
+//!   `trust_level = "trusted"`，Windows 上路径小写、用反斜杠。当前目录、它所在的仓库根信任了就算，
+//!   工作树还看主仓库。不在 git 仓库里的目录它不问。
+//! - Antigravity CLI：`~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces`（路径的数组）。
+//!   上级目录信任了不算（记录里上级、下级可以各有一条）。
+//!
+//! 用三家的真程序试过（`tests/windows.rs` 的 `真程序_替它信任以后不再问`）：新目录、git 工作树
+//! 在信任前都问，写进去以后都不问。
+//!
+//! 认的时候宁可少算：Claude Code 在工作树里不看主仓库，Codex、Antigravity CLI 的路径不按上级算。
+//! 多写一条不碍事，少写一条运行就停在确认上。配置文件还没有的看不出来（程序没在这台主机上运行过，第一次
+//! 运行先要登录），也不写；Codex 的配置目录在、`config.toml` 还没有时新建（它没改过设置、没信任过
+//! 目录时就没有这个文件）。写之前把原来的存一份到 `~/.kuai/backups/`，先写临时文件再换上去（跟着
+//! 符号链接写到真的文件上），写完读回来核对。
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use fr_core::i18n::tr;
+use fr_core::task::ArgStyle;
+use fr_core::tf;
+use serde_json::{Map, Value, json};
+
+use crate::launch_env::Env;
+
+/// [`grant`] 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Granted {
+    /// 本来就信任
+    Already,
+    /// 这次写进去的
+    Added,
+    /// 程序的配置还没有，没写（见模块说明）
+    NoConfig,
+}
+
+/// 程序信任了 `dir` 没有；看不出来（这个程序不问、配置文件还没有）是 None。
+pub fn check(style: ArgStyle, command: &str, dir: &Path) -> Result<Option<bool>> {
+    let Some(store) = Store::find(style, command) else {
+        return Ok(None);
+    };
+    let Some(config) = store.read()? else {
+        return Ok(None);
+    };
+    Ok(Some(config.trusted(&native(dir))))
+}
+
+/// 程序没信任 `dir` 就替它信任。
+pub fn grant(style: ArgStyle, command: &str, dir: &Path) -> Result<Granted> {
+    let Some(store) = Store::find(style, command) else {
+        return Ok(Granted::NoConfig);
+    };
+    let dir = native(dir);
+    let mut config = match store.read()? {
+        Some(config) => config,
+        None if store.creatable() => store.empty(),
+        None => return Ok(Granted::NoConfig),
+    };
+    if config.trusted(&dir) {
+        return Ok(Granted::Already);
+    }
+    config.add(&dir);
+    store.write(&config)?;
+    // 读回来核对：写进去的和程序认的是一回事
+    match store.read()? {
+        Some(back) if back.trusted(&dir) => Ok(Granted::Added),
+        _ => bail!(tr("写入后读回的信任记录不对")),
+    }
+}
+
+/// 删掉 [`grant`] 替 `dir` 写的那条（工作树删掉了）。没有那条、配置文件没有的不动。
+pub fn revoke(style: ArgStyle, command: &str, dir: &Path) -> Result<()> {
+    let Some(store) = Store::find(style, command) else {
+        return Ok(());
+    };
+    let Some(mut config) = store.read()? else {
+        return Ok(());
+    };
+    if config.remove(&native(dir)) {
+        store.write(&config)?;
+    }
+    Ok(())
+}
+
+/// 系统写法的路径：Windows 上反斜杠、去掉 `\\?\`；去掉结尾的分隔符（根目录除外）。
+fn native(dir: &Path) -> String {
+    let text = dir.to_string_lossy();
+    let mut text = match cfg!(windows) {
+        true => text
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&text)
+            .replace('/', "\\"),
+        false => text.into_owned(),
+    };
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    while text.ends_with(sep) && !is_root(&text) {
+        text.pop();
+    }
+    text
+}
+
+/// `/`、`C:\` 这种根目录。
+fn is_root(text: &str) -> bool {
+    match cfg!(windows) {
+        true => text.len() == 3 && text.ends_with(":\\"),
+        false => text == "/",
+    }
+}
+
+/// 从 `dir` 往上第一个有 `.git` 的目录（含它自己），就是它所在的仓库的根（工作树就是工作树自己）。
+fn git_root(dir: &str) -> Option<String> {
+    Path::new(dir)
+        .ancestors()
+        .find(|path| path.join(".git").exists())
+        .map(native)
+}
+
+/// 工作树所属的主仓库的根：工作树的 `.git` 是个文件，写着 `gitdir: <主仓库>/.git/worktrees/<名字>`。
+/// 不是工作树是 None。
+fn main_repo(root: &str) -> Option<String> {
+    let text = std::fs::read_to_string(Path::new(root).join(".git")).ok()?;
+    let gitdir = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?;
+    let gitdir = Path::new(root).join(gitdir.trim());
+    let worktrees = gitdir.parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    Some(native(worktrees.parent()?.parent()?))
+}
+
+/// 一个程序的信任记在哪个文件里。
+struct Store {
+    style: ArgStyle,
+    path: PathBuf,
+}
+
+impl Store {
+    /// 预设的命令 `command` 运行的程序把信任记在哪；不问信任的程序是 None。
+    fn find(style: ArgStyle, command: &str) -> Option<Store> {
+        let env = Env::for_command(command);
+        let path = match style {
+            ArgStyle::Claude => env
+                .dir("CLAUDE_CONFIG_DIR")
+                .map(|dir| dir.join(".claude.json"))
+                .unwrap_or_else(|| env.home().join(".claude.json")),
+            ArgStyle::Codex => env
+                .dir("CODEX_HOME")
+                .unwrap_or_else(|| env.home().join(".codex"))
+                .join("config.toml"),
+            ArgStyle::Antigravity => env
+                .home()
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("settings.json"),
+            ArgStyle::OpenCode => return None,
+        };
+        Some(Store { style, path })
+    }
+
+    /// 文件没有时能不能新建：只有 Codex，而且它的配置目录在（见模块说明）。
+    fn creatable(&self) -> bool {
+        self.style == ArgStyle::Codex && self.path.parent().is_some_and(Path::is_dir)
+    }
+
+    fn empty(&self) -> Config {
+        Config::Toml(toml_edit::DocumentMut::new())
+    }
+
+    /// 读出来；文件没有是 None，读不了、格式不对报错（不写，免得弄坏）。
+    fn read(&self) -> Result<Option<Config>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| tf!("无法读取 {path}", path = self.path.display()));
+            }
+        };
+        let bad = || tf!("{path} 格式错误", path = self.path.display());
+        let config = match self.style {
+            ArgStyle::Codex => Config::Toml(text.parse().with_context(bad)?),
+            ArgStyle::Claude => Config::Claude(serde_json::from_str(&text).with_context(bad)?),
+            _ => Config::Agy(serde_json::from_str(&text).with_context(bad)?),
+        };
+        Ok(Some(config))
+    }
+
+    fn write(&self, config: &Config) -> Result<()> {
+        let text = match config {
+            Config::Toml(doc) => doc.to_string(),
+            Config::Claude(value) | Config::Agy(value) => serde_json::to_string_pretty(value)?,
+        };
+        replace_file(&self.path, &text, Some(&backup_path(self.style)))
+    }
+}
+
+/// 读出来的配置。
+enum Config {
+    /// `~/.claude.json`
+    Claude(Value),
+    /// Codex 的 `config.toml`
+    Toml(toml_edit::DocumentMut),
+    /// Antigravity CLI 的 `settings.json`
+    Agy(Value),
+}
+
+impl Config {
+    fn trusted(&self, dir: &str) -> bool {
+        match self {
+            Config::Claude(value) => {
+                let projects = value.get("projects").and_then(Value::as_object);
+                claude_walk(dir).iter().any(|key| {
+                    projects
+                        .and_then(|projects| projects.get(key))
+                        .and_then(|project| project.get("hasTrustDialogAccepted"))
+                        == Some(&Value::Bool(true))
+                })
+            }
+            Config::Toml(doc) => {
+                // 当前目录、它所在的仓库根；工作树还看主仓库（实测：在工作树里问信任时，
+                // Codex 写的是主仓库的路径）
+                let mut wanted = vec![codex_key(dir)];
+                if let Some(root) = git_root(dir) {
+                    wanted.extend(main_repo(&root).map(|main| codex_key(&main)));
+                    wanted.push(codex_key(&root));
+                }
+                codex_projects(doc).any(|(key, item)| {
+                    wanted.contains(&codex_key(key))
+                        && item.get("trust_level").and_then(|level| level.as_str())
+                            == Some("trusted")
+                })
+            }
+            Config::Agy(value) => value
+                .get("trustedWorkspaces")
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(dir))),
+        }
+    }
+
+    fn add(&mut self, dir: &str) {
+        match self {
+            Config::Claude(value) => {
+                let key = claude_key(dir);
+                let Some(root) = value.as_object_mut() else {
+                    return;
+                };
+                let projects = root
+                    .entry("projects")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !projects.is_object() {
+                    *projects = Value::Object(Map::new());
+                }
+                let projects = projects.as_object_mut().expect("上面刚设成对象");
+                // 新的一项照 Claude Code 自己建的样子（它别处要这几个数组、对象）
+                let project = projects.entry(key).or_insert_with(|| {
+                    json!({
+                        "allowedTools": [],
+                        "mcpContextUris": [],
+                        "mcpServers": {},
+                        "enabledMcpjsonServers": [],
+                        "disabledMcpjsonServers": [],
+                        "hasTrustDialogAccepted": false,
+                        "hasClaudeMdExternalIncludesApproved": false,
+                        "hasClaudeMdExternalIncludesWarningShown": false
+                    })
+                });
+                match project.as_object_mut() {
+                    Some(project) => {
+                        project.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+                    }
+                    None => *project = json!({ "hasTrustDialogAccepted": true }),
+                }
+            }
+            Config::Toml(doc) => {
+                let key = codex_key(dir);
+                // 原来有这一项（写法不同、`untrusted`）的改它，没有的新加一个 `[projects.'路径']`
+                let existing = codex_projects(doc)
+                    .find(|(name, _)| codex_key(name) == key)
+                    .map(|(name, _)| name.to_string());
+                if !doc.contains_key("projects") {
+                    let mut table = toml_edit::Table::new();
+                    table.set_implicit(true);
+                    doc.insert("projects", toml_edit::Item::Table(table));
+                }
+                let Some(projects) = doc["projects"].as_table_like_mut() else {
+                    return;
+                };
+                let name = existing.unwrap_or(key);
+                if projects.get(&name).is_none_or(|item| !item.is_table_like()) {
+                    projects.insert(&name, toml_edit::Item::Table(toml_edit::Table::new()));
+                }
+                if let Some(project) = projects.get_mut(&name).and_then(|i| i.as_table_like_mut()) {
+                    project.insert("trust_level", toml_edit::value("trusted"));
+                }
+            }
+            Config::Agy(value) => {
+                let Some(root) = value.as_object_mut() else {
+                    return;
+                };
+                let list = root
+                    .entry("trustedWorkspaces")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if !list.is_array() {
+                    *list = Value::Array(Vec::new());
+                }
+                if let Some(list) = list.as_array_mut() {
+                    list.push(Value::String(dir.to_string()));
+                }
+            }
+        }
+    }
+
+    /// 删掉 `dir` 自己那一条（上级、仓库根的不动），删了返回 true。
+    fn remove(&mut self, dir: &str) -> bool {
+        match self {
+            Config::Claude(value) => value
+                .get_mut("projects")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|projects| projects.shift_remove(&claude_key(dir)).is_some()),
+            Config::Toml(doc) => {
+                let key = codex_key(dir);
+                let found = codex_projects(doc)
+                    .find(|(name, _)| codex_key(name) == key)
+                    .map(|(name, _)| name.to_string());
+                match (
+                    found,
+                    doc.get_mut("projects").and_then(|p| p.as_table_like_mut()),
+                ) {
+                    (Some(name), Some(projects)) => projects.remove(&name).is_some(),
+                    _ => false,
+                }
+            }
+            Config::Agy(value) => {
+                let Some(list) = value
+                    .get_mut("trustedWorkspaces")
+                    .and_then(Value::as_array_mut)
+                else {
+                    return false;
+                };
+                let before = list.len();
+                list.retain(|entry| entry.as_str() != Some(dir));
+                list.len() != before
+            }
+        }
+    }
+}
+
+/// Claude Code 记信任用的路径：Windows 上用正斜杠（`C:/Users/x/repo`）。
+fn claude_key(dir: &str) -> String {
+    match cfg!(windows) {
+        true => dir.replace('\\', "/"),
+        false => dir.to_string(),
+    }
+}
+
+/// Claude Code 认信任时看的几个目录：从 `dir` 往上，在 git 仓库里到仓库根为止，不在仓库里到根目录。
+fn claude_walk(dir: &str) -> Vec<String> {
+    let root = git_root(dir);
+    let mut keys = Vec::new();
+    for path in Path::new(dir).ancestors() {
+        let path = native(path);
+        keys.push(claude_key(&path));
+        if root.as_deref() == Some(path.as_str()) {
+            break;
+        }
+    }
+    keys
+}
+
+/// Codex 记信任用的路径：Windows 上小写、反斜杠（它自己新写的就是这样，比的时候也不分大小写）。
+fn codex_key(dir: &str) -> String {
+    match cfg!(windows) {
+        true => native(Path::new(&dir.to_lowercase())),
+        false => native(Path::new(dir)),
+    }
+}
+
+/// `config.toml` 里 `[projects.…]` 的各项。
+fn codex_projects(
+    doc: &toml_edit::DocumentMut,
+) -> Box<dyn Iterator<Item = (&str, &toml_edit::Item)> + '_> {
+    match doc.get("projects").and_then(|item| item.as_table_like()) {
+        Some(projects) => Box::new(projects.iter()),
+        None => Box::new(std::iter::empty()),
+    }
+}
+
+/// 换上新的内容：跟着符号链接找到真的文件，原来的存一份到 `backup`（存不了不拦着改），先写临时
+/// 文件再改名换上去。Windows 上程序正读着时改名会失败，隔一会儿再试。
+fn replace_file(path: &Path, text: &str, backup: Option<&Path>) -> Result<()> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(backup) = backup
+        && real.is_file()
+    {
+        if let Some(dir) = backup.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::copy(&real, backup);
+    }
+    let name = real
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = real.with_file_name(format!("{name}.kuai-{}.tmp", std::process::id()));
+    std::fs::write(&temp, text).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
+    // 权限照原来的（`~/.claude.json` 只许自己读写）
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(&real) {
+        let _ = std::fs::set_permissions(&temp, meta.permissions());
+    }
+    let mut last = None;
+    for attempt in 0..20 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        match std::fs::rename(&temp, &real) {
+            Ok(()) => return Ok(()),
+            Err(err) => last = Some(err),
+        }
+    }
+    let _ = std::fs::remove_file(&temp);
+    Err(last.expect("至少试过一次")).with_context(|| tf!("无法写入 {path}", path = real.display()))
+}
+
+/// 改之前把原来的存到哪：`~/.kuai/backups/` 下，每个程序只留最近的一份。
+fn backup_path(style: ArgStyle) -> PathBuf {
+    let name = match style {
+        ArgStyle::Claude => "claude.json",
+        ArgStyle::Codex => "codex-config.toml",
+        _ => "antigravity-settings.json",
+    };
+    crate::dirs::kuai_root().join("backups").join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试用的一套路径：Windows 上是 `C:\…`，别的是 `/…`。
+    fn path(parts: &[&str]) -> String {
+        match cfg!(windows) {
+            true => format!("C:\\{}", parts.join("\\")),
+            false => format!("/{}", parts.join("/")),
+        }
+    }
+
+    #[test]
+    fn claude_往上找_找到仓库根为止() {
+        let temp = std::env::temp_dir().join(format!("kuaid-trust-{}", std::process::id()));
+        let repo = temp.join("repo");
+        let deep = repo.join("src").join("a");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let walk = claude_walk(&native(&deep));
+        assert_eq!(walk.len(), 3, "{walk:?}");
+        assert_eq!(walk[2], claude_key(&native(&repo)));
+        // 不在仓库里：一直到根目录
+        let outside = temp.join("plain");
+        std::fs::create_dir_all(&outside).unwrap();
+        let walk = claude_walk(&native(&outside));
+        assert_eq!(walk.len(), Path::new(&native(&outside)).ancestors().count());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn claude_记成_projects_里的一项_原来的不动() {
+        let dir = path(&["work", "app"]);
+        let mut config = Config::Claude(json!({
+            "numStartups": 3,
+            "projects": { claude_key(&path(&["work", "other"])): { "hasTrustDialogAccepted": true, "lastCost": 1 } }
+        }));
+        assert!(!config.trusted(&dir));
+        config.add(&dir);
+        assert!(config.trusted(&dir));
+        let Config::Claude(value) = &config else {
+            unreachable!()
+        };
+        let project = &value["projects"][claude_key(&dir)];
+        assert_eq!(project["hasTrustDialogAccepted"], json!(true));
+        assert_eq!(project["allowedTools"], json!([]));
+        // 键的先后不变：原来的在前，新加的在后
+        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["numStartups", "projects"]);
+        assert!(config.remove(&dir));
+        assert!(!config.trusted(&dir));
+        assert!(config.trusted(&path(&["work", "other"])));
+        assert!(!config.remove(&dir));
+    }
+
+    #[test]
+    fn codex_加一个表_注释和别的设置照旧() {
+        let dir = path(&["Work", "App"]);
+        let text =
+            "# 我的设置\nmodel = \"gpt-6.2-sol\"\n\n[projects.'/old']\ntrust_level = \"trusted\"\n";
+        let mut config = Config::Toml(text.parse().unwrap());
+        assert!(!config.trusted(&dir));
+        config.add(&dir);
+        assert!(config.trusted(&dir));
+        let Config::Toml(doc) = &config else {
+            unreachable!()
+        };
+        let out = doc.to_string();
+        assert!(out.starts_with(text), "{out}");
+        assert!(out.contains("trust_level = \"trusted\""));
+        // Windows 上新写的是小写；大小写不同也认
+        if cfg!(windows) {
+            assert!(out.contains(r"'c:\work\app'"), "{out}");
+            assert!(config.trusted(&path(&["work", "APP"])));
+        }
+        // 读回来一样
+        let back = Config::Toml(out.parse().unwrap());
+        assert!(back.trusted(&dir));
+        assert!(config.remove(&dir));
+        assert!(!config.trusted(&dir));
+        let Config::Toml(doc) = &config else {
+            unreachable!()
+        };
+        assert!(doc.to_string().starts_with(text));
+    }
+
+    #[test]
+    fn codex_工作树看主仓库信任了没有() {
+        let temp = std::env::temp_dir().join(format!("kuaid-trust-wt-{}", std::process::id()));
+        let main = temp.join("app");
+        let worktree = temp.join("app.worktrees").join("wt");
+        std::fs::create_dir_all(main.join(".git").join("worktrees").join("wt")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        // git 写的是正斜杠的绝对路径
+        let gitdir = main.join(".git").join("worktrees").join("wt");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", gitdir.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        assert_eq!(main_repo(&native(&worktree)), Some(native(&main)));
+        assert_eq!(main_repo(&native(&main)), None);
+        let mut config = Config::Toml(toml_edit::DocumentMut::new());
+        config.add(&native(&main));
+        assert!(config.trusted(&native(&worktree)));
+        // Claude Code 不看主仓库
+        let mut claude = Config::Claude(json!({}));
+        claude.add(&native(&main));
+        assert!(!claude.trusted(&native(&worktree)));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn codex_原来标着不信任的改成信任() {
+        let dir = path(&["w"]);
+        let text = format!(
+            "[projects.{}]\ntrust_level = \"untrusted\"\n",
+            toml_edit::Key::new(codex_key(&dir)).display_repr()
+        );
+        let mut config = Config::Toml(text.parse().unwrap());
+        assert!(!config.trusted(&dir));
+        config.add(&dir);
+        assert!(config.trusted(&dir));
+        let Config::Toml(doc) = &config else {
+            unreachable!()
+        };
+        assert_eq!(doc.to_string().matches("[projects.").count(), 1);
+    }
+
+    #[test]
+    fn antigravity_只认这一个目录() {
+        let dir = path(&["work", "app"]);
+        let mut config =
+            Config::Agy(json!({ "model": "x", "trustedWorkspaces": [path(&["work"])] }));
+        // 上级目录信任了不算
+        assert!(!config.trusted(&dir));
+        config.add(&dir);
+        assert!(config.trusted(&dir));
+        assert!(config.remove(&dir));
+        assert!(!config.trusted(&dir));
+        let Config::Agy(value) = &config else {
+            unreachable!()
+        };
+        assert_eq!(value["trustedWorkspaces"], json!([path(&["work"])]));
+    }
+
+    #[test]
+    fn 换文件_原来的存一份_读回来是新的() {
+        let temp = std::env::temp_dir().join(format!("kuaid-trust-file-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let file = temp.join("settings.json");
+        let saved = temp.join("backups").join("agy.json");
+        std::fs::write(&file, "{}").unwrap();
+        replace_file(&file, "{\n  \"a\": 1\n}", Some(&saved)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"a\": 1\n}");
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "{}");
+        // 临时文件不留（剩下的是文件和放备份的目录）
+        let left: Vec<_> = std::fs::read_dir(&temp).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn 路径统一成系统的写法() {
+        if cfg!(windows) {
+            assert_eq!(native(Path::new("C:/Users/x/")), r"C:\Users\x");
+            assert_eq!(native(Path::new(r"\\?\C:\Users\x")), r"C:\Users\x");
+            assert_eq!(native(Path::new("C:/")), r"C:\");
+            assert_eq!(claude_key(r"C:\Users\x"), "C:/Users/x");
+            assert_eq!(codex_key("C:/Users/X"), r"c:\users\x");
+        } else {
+            assert_eq!(native(Path::new("/home/x/")), "/home/x");
+            assert_eq!(native(Path::new("/")), "/");
+        }
+    }
+}

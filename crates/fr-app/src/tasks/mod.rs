@@ -23,7 +23,8 @@ use std::time::Instant;
 use fr_channel::{Connection, DaemonStatus};
 use fr_core::i18n::tr;
 use fr_core::schedule::Wall;
-use fr_core::tasks::{Clock, Run, TaskFile, TaskOp};
+use fr_core::task::ArgStyle;
+use fr_core::tasks::{Clock, ModelAsk, ModelList, Run, TaskFile, TaskOp, TrustAsk};
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -44,6 +45,85 @@ pub struct Daemon {
     pub at: Instant,
 }
 
+/// 主机上读到的一个程序的模型列表（协议 21，`task_models`）。
+pub enum Models {
+    Loading,
+    Ready(ModelList),
+    /// 「重新读取」：读着的时候照旧列上次读到的
+    Refreshing(ModelList),
+    /// 读不到：原因
+    Failed(String),
+}
+
+/// 模型列表按主机、程序、命令里到程序名为止的那段分开存（同一个程序的几个预设共用）。
+type ModelKey = (String, ArgStyle, String);
+
+/// 问程序信任了一个目录没有（协议 21，`task_trust`）：按主机、程序、命令里到程序名为止的那段
+/// （前面设的 `CLAUDE_CONFIG_DIR` 决定信任记在哪）、仓库或任务目录分开存。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrustKey {
+    pub machine: String,
+    pub style: ArgStyle,
+    pub command: String,
+    pub repo: String,
+    pub dir: String,
+}
+
+impl TrustKey {
+    /// 任务 `task`（在主机 `machine` 上）的；运行的程序不问信任的是 None。
+    pub fn of(machine: &str, task: &fr_core::tasks::Task) -> Option<TrustKey> {
+        TrustKey::new(
+            machine,
+            task.style()?,
+            task.program_command(),
+            &task.repo,
+            &task.dir,
+        )
+    }
+
+    pub fn new(
+        machine: &str,
+        style: ArgStyle,
+        command: &str,
+        repo: &str,
+        dir: &str,
+    ) -> Option<TrustKey> {
+        if !style.asks_trust() || (repo.is_empty() && dir.is_empty()) {
+            return None;
+        }
+        Some(TrustKey {
+            machine: machine.to_string(),
+            style,
+            command: fr_core::task::program_prefix(command)?.to_string(),
+            repo: repo.to_string(),
+            dir: dir.to_string(),
+        })
+    }
+
+    fn ask(&self, grant: bool) -> TrustAsk {
+        TrustAsk {
+            style: self.style,
+            command: self.command.clone(),
+            repo: self.repo.clone(),
+            dir: self.dir.clone(),
+            grant,
+        }
+    }
+}
+
+/// 问到的信任。
+pub struct TrustLook {
+    /// 信任了没有；看不出来（配置文件还没有）、还没问到、问不到的是 None
+    pub trusted: Option<bool>,
+    /// 正在问
+    asking: bool,
+    /// 上次问到的时刻：问过一阵了的再问一遍（可能在别处信任了）
+    at: Option<Instant>,
+}
+
+/// 问过多久以后再问
+const TRUST_STALE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// 各台主机的任务和常驻进程，键和 `AppState::machines` 一样。
 #[derive(Default)]
 pub struct TaskState {
@@ -54,6 +134,9 @@ pub struct TaskState {
     asking: HashSet<String>,
     /// 正在重启常驻进程的（等它断开、重连上）
     restarting: HashSet<String>,
+    /// 读到的模型列表，这次运行里一直留着，「重新读取」时再读
+    models: HashMap<ModelKey, Models>,
+    trust: HashMap<TrustKey, TrustLook>,
 }
 
 impl TaskState {
@@ -64,6 +147,8 @@ impl TaskState {
         self.daemons.retain(|key, _| !gone(key));
         self.asking.retain(|key| !gone(key));
         self.restarting.retain(|key| !gone(key));
+        self.models.retain(|(key, ..), _| !gone(key));
+        self.trust.retain(|key, _| !gone(&key.machine));
     }
 }
 
@@ -259,6 +344,154 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    /// 主机 `key` 的常驻进程认得协议 21 的：不选仓库、替程序信任目录、主机上的模型列表。
+    pub fn task_dir_usable(&self, key: &str) -> bool {
+        self.task_protocol(key)
+            .is_some_and(|protocol| protocol >= fr_core::protocol::TASK_DIR_SINCE)
+    }
+
+    /// 主机 `machine` 上程序 `style`（预设的命令是 `command`）的模型列表；还没去读过是 None。
+    pub fn task_models(&self, machine: &str, style: ArgStyle, command: &str) -> Option<&Models> {
+        let prefix = fr_core::task::program_prefix(command)?;
+        self.tasks
+            .models
+            .get(&(machine.to_string(), style, prefix.to_string()))
+    }
+
+    /// 去主机上读模型列表：没读过的读，`refresh` 时读过的也重新读（正在读的不重复读）。
+    pub fn load_task_models(
+        &mut self,
+        machine: &str,
+        style: ArgStyle,
+        command: &str,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prefix) = fr_core::task::program_prefix(command) else {
+            return;
+        };
+        let key = (machine.to_string(), style, prefix.to_string());
+        let skip = match self.tasks.models.get(&key) {
+            Some(Models::Loading | Models::Refreshing(_)) => true,
+            Some(_) => !refresh,
+            None => false,
+        };
+        if skip || !style.lists_models() || !self.task_dir_usable(machine) {
+            return;
+        }
+        let Some(conn) = self.links.get(machine).filter(|c| c.is_alive()).cloned() else {
+            return;
+        };
+        let read = conn.task_models(&ModelAsk {
+            style,
+            command: prefix.to_string(),
+            refresh,
+        });
+        let reading = match self.tasks.models.remove(&key) {
+            Some(Models::Ready(list)) => Models::Refreshing(list),
+            _ => Models::Loading,
+        };
+        self.tasks.models.insert(key.clone(), reading);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = read.await;
+            this.update(cx, |this, cx| {
+                let models = match result {
+                    Ok(list) => Models::Ready(list),
+                    Err(err) => Models::Failed(format!("{err:#}")),
+                };
+                this.tasks.models.insert(key, models);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 问到的信任；还没问过是 None。
+    pub fn task_trust(&self, key: &TrustKey) -> Option<&TrustLook> {
+        self.tasks.trust.get(key)
+    }
+
+    /// 问一下程序信任了没有：没问过的、问过一阵了的再问（问的时候照旧显示上次问到的）。
+    pub fn look_trust(&mut self, key: &TrustKey, cx: &mut Context<Self>) {
+        let fresh = self.tasks.trust.get(key).is_some_and(|look| {
+            look.asking || look.at.is_some_and(|at| at.elapsed() < TRUST_STALE)
+        });
+        if fresh || !self.task_dir_usable(&key.machine) {
+            return;
+        }
+        let Some(conn) = self
+            .links
+            .get(&key.machine)
+            .filter(|c| c.is_alive())
+            .cloned()
+        else {
+            return;
+        };
+        let ask = conn.task_trust(&key.ask(false));
+        let look = self.tasks.trust.entry(key.clone()).or_insert(TrustLook {
+            trusted: None,
+            asking: false,
+            at: None,
+        });
+        look.asking = true;
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = ask.await;
+            this.update(cx, |this, cx| {
+                let Some(look) = this.tasks.trust.get_mut(&key) else {
+                    return;
+                };
+                look.asking = false;
+                match result {
+                    Ok(state) => {
+                        look.trusted = state.trusted;
+                        look.at = Some(Instant::now());
+                    }
+                    Err(err) => log::warn!("问不到信任的情况：{err:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 替程序信任：返回信任了没有（看不出来是 None）；做不了是错误。问到的跟着改。
+    pub fn grant_trust(
+        &mut self,
+        key: &TrustKey,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<Option<bool>>> {
+        let Some(conn) = self
+            .links
+            .get(&key.machine)
+            .filter(|c| c.is_alive())
+            .cloned()
+        else {
+            return Task::ready(Err(anyhow::anyhow!(tr("主机未连接"))));
+        };
+        let grant = conn.task_trust(&key.ask(true));
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let state = grant.await?;
+            this.update(cx, |this, cx| {
+                this.tasks.trust.insert(
+                    key,
+                    TrustLook {
+                        trusted: state.trusted,
+                        asking: false,
+                        at: Some(Instant::now()),
+                    },
+                );
+                cx.notify();
+            })
+            .ok();
+            Ok(state.trusted)
+        })
     }
 
     /// 一次运行结束时存下的画面（还原屏幕用的输出）；没连着是 None。
