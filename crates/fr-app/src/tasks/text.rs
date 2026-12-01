@@ -145,6 +145,61 @@ pub fn uptime(seconds: u64) -> String {
     }
 }
 
+/// 程序的名字（信任的提示里用：写的是程序，不是预设的名字）。
+pub fn program(style: ArgStyle) -> &'static str {
+    match style {
+        ArgStyle::Claude => "Claude Code",
+        ArgStyle::Codex => "Codex",
+        ArgStyle::OpenCode => "OpenCode",
+        ArgStyle::Antigravity => "Antigravity CLI",
+    }
+}
+
+/// 没选仓库的任务运行的目录，给人看的写法（`~/.kuai/tasks/<dir>`，协议 21）。
+pub fn task_dir(dir: &str) -> String {
+    format!("~/.kuai/tasks/{dir}")
+}
+
+/// 多久以前（`seconds` 是 1970 年以来的秒数，`now` 同）：刚刚、5 分钟前、3 小时前、2 天前。
+pub fn ago(seconds: u64, now: u64) -> String {
+    let passed = now.saturating_sub(seconds);
+    match passed {
+        0..60 => tr("刚刚").to_string(),
+        60..3600 => tf!("{n} 分钟前", n = passed / 60),
+        3600..86400 => tf!("{n} 小时前", n = passed / 3600),
+        _ => tf!("{n} 天前", n = passed / 86400),
+    }
+}
+
+/// 句子里主机名两边的空格（「在 {host} 上」）按代入的名字定（界面文案规范「标点」）：名字的头、尾是
+/// 汉字（「本机」、起的中文名）时，挨着汉字的那一边不留空格。
+pub fn fit_host(text: String, host: &str) -> String {
+    let (Some(first), Some(last)) = (host.chars().next(), host.chars().last()) else {
+        return text;
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(host) {
+        let before = &rest[..at];
+        out.push_str(match before.strip_suffix(' ') {
+            Some(kept) if is_han(first) && kept.chars().last().is_some_and(is_han) => kept,
+            _ => before,
+        });
+        out.push_str(host);
+        let after = &rest[at + host.len()..];
+        rest = match after.strip_prefix(' ') {
+            Some(kept) if is_han(last) && kept.chars().next().is_some_and(is_han) => kept,
+            _ => after,
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
 /// 思考深度的说法；空着是「默认」。
 pub fn effort(effort: &str) -> String {
     match effort {
@@ -230,8 +285,36 @@ pub fn reason(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{duration, schedule, sorted_days, until, uptime, when};
+    use super::{duration, fit_host, schedule, sorted_days, until, uptime, when};
     use fr_core::schedule::{Date, Schedule, Time, Wall};
+
+    #[test]
+    fn 主机名两边的空格按名字定() {
+        let fit = |text: &str, host: &str| fit_host(text.to_string(), host);
+        assert_eq!(
+            fit("正在读取 本机 上的模型…", "本机"),
+            "正在读取本机上的模型…"
+        );
+        assert_eq!(fit("本机 上 Codex 记下的", "本机"), "本机上 Codex 记下的");
+        assert_eq!(
+            fit("在 本机 的 ~/.kuai/tasks/本机巡检 中运行", "本机"),
+            "在本机的 ~/.kuai/tasks/本机巡检 中运行"
+        );
+        assert_eq!(
+            fit("正在读取 build-01 上的模型…", "build-01"),
+            "正在读取 build-01 上的模型…"
+        );
+        // 头是汉字、尾是字母的：只去掉前面的
+        assert_eq!(
+            fit("在 构建机 ci 上运行", "构建机 ci"),
+            "在构建机 ci 上运行"
+        );
+        assert_eq!(
+            fit("Loading models on Local…", "Local"),
+            "Loading models on Local…"
+        );
+        assert_eq!(fit("没有主机", ""), "没有主机");
+    }
 
     #[test]
     fn 时间按今天明天星期几写() {

@@ -38,6 +38,8 @@ fn kuaid_bin() -> PathBuf {
 /// 一个临时的主目录，里面按客户端上传的样子装着 kuaid。丢弃时让常驻进程退出、删掉目录。
 struct Home {
     dir: PathBuf,
+    /// 另给 kuaid 的环境变量（常驻进程从转接程序那里带过去）
+    env: Vec<(String, String)>,
 }
 
 impl Home {
@@ -50,7 +52,10 @@ impl Home {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Home { dir }
+        Home {
+            dir,
+            env: Vec::new(),
+        }
     }
 
     /// 装一个版本：`~/.kuai/<build>/kuaid`。
@@ -75,6 +80,7 @@ impl Home {
             .env("SHELL", "/bin/sh")
             .env_remove("SSH_AUTH_SOCK")
             .env_remove("XDG_CONFIG_HOME")
+            .envs(self.env.iter().cloned())
             .current_dir(&self.dir);
         cmd
     }
@@ -1030,4 +1036,226 @@ fn 定时任务_sh_里提示词原样传进去_工作树用完删掉() {
     assert_eq!(response.error, None);
     let screen = String::from_utf8_lossy(&screen);
     assert!(screen.contains("$HOME 'x' `id`"), "{screen:?}");
+}
+
+/// 定时任务：每天 9 点用 `printf` 把提示词打出来。`extra` 盖在上面。
+fn printf_task(extra: Value) -> Value {
+    let mut task = json!({
+        "id": "t1",
+        "name": "夜间 测试",
+        "prompt": "kuai-task-hello",
+        "repo": "",
+        "preset": { "name": "echo", "command": "printf '%s\\n'" },
+        "launch": { "command": "printf '%s\\n'", "prompt": "arg" },
+        "schedule": { "kind": "manual" },
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        task[key] = value.clone();
+    }
+    json!({ "ops": [{ "op": "set", "task": task }] })
+}
+
+#[test]
+fn 定时任务_没选仓库的在任务目录里运行_不能转为普通会话() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-taskdir");
+    let mut client = home.connect(&exe);
+    client.hello();
+    client.call("task_apply", printf_task(json!({ "dir": "夜间-测试" })));
+    let run = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    // 第一次运行时新建 `~/.kuai/tasks/夜间-测试`，终端开在里面
+    let dir = home.dir.join(".kuai").join("tasks").join("夜间-测试");
+    assert!(dir.is_dir(), "任务目录没建：{dir:?}");
+    let term = run["term"].as_str().unwrap().to_string();
+    let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
+    assert_eq!(PathBuf::from(&info.cwd), dir);
+    let stream = client.send(
+        "term_attach",
+        json!({ "term": term, "cols": 120, "rows": 36, "watch": true }),
+        &[],
+    );
+    client.output_until(stream, "kuai-task-hello");
+    client.send("cancel", json!({ "id": stream }), &[]);
+    // 会话页按仓库分组，放不进去：不能转为普通会话
+    let id = client.send(
+        "task_apply",
+        json!({ "ops": [{ "op": "detach", "run": run["id"] }] }),
+        &[],
+    );
+    let (response, _) = client.reply(id, "转为普通会话的回答");
+    assert!(response.error.is_some(), "{response:?}");
+    client.call("term_close", json!({ "term": term }));
+    // 名字不对的任务目录存不进去
+    let id = client.send("task_apply", printf_task(json!({ "dir": "../x" })), &[]);
+    let (response, _) = client.reply(id, "任务目录名字不对的回答");
+    assert!(response.error.is_some(), "{response:?}");
+}
+
+#[test]
+fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() {
+    let mut home = Home::new();
+    // 程序的配置放在测试自己的目录里
+    let codex = home.dir.join("codex-home");
+    let claude = home.dir.join("claude-home");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join(".claude.json"), "{\n  \"numStartups\": 1\n}").unwrap();
+    home.env = vec![
+        ("CODEX_HOME".into(), codex.to_string_lossy().into_owned()),
+        (
+            "CLAUDE_CONFIG_DIR".into(),
+            claude.to_string_lossy().into_owned(),
+        ),
+    ];
+    let exe = home.install("1.0.0-trust");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let mut client = home.connect(&exe);
+    client.hello();
+    let ask = |style: &str, grant: bool| json!({ "style": style, "command": style, "repo": repo, "grant": grant });
+    // Claude Code：记在 `.claude.json` 的 projects 里，原来的设置留着
+    let trusted = |client: &mut Client, style: &str, grant: bool| {
+        client.call("task_trust", ask(style, grant))["trusted"].clone()
+    };
+    assert_eq!(trusted(&mut client, "claude", false), false);
+    assert_eq!(trusted(&mut client, "claude", true), true);
+    assert_eq!(trusted(&mut client, "claude", false), true);
+    let projects = || -> Value {
+        let text = std::fs::read_to_string(claude.join(".claude.json")).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["numStartups"], 1, "{saved}");
+        saved["projects"].clone()
+    };
+    let key = repo.to_string_lossy().into_owned();
+    assert_eq!(projects()[&key]["hasTrustDialogAccepted"], true);
+    // Codex：配置目录在、config.toml 还没有：看不出来，信任时新建
+    assert_eq!(trusted(&mut client, "codex", false), Value::Null);
+    assert_eq!(trusted(&mut client, "codex", true), true);
+    let toml = std::fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(toml.contains(&format!("[projects.\"{key}\"]")), "{toml}");
+    assert!(toml.contains("trust_level = \"trusted\""), "{toml}");
+    // OpenCode 不问
+    assert_eq!(trusted(&mut client, "opencode", true), Value::Null);
+
+    // 运行时：新建的工作树先信任，删工作树时那条一起删掉（命令只是打出提示词，不真的运行程序）。
+    // Claude Code 在工作树里不看主仓库，要写一条
+    let task = |style: &str| {
+        printf_task(json!({
+            "repo": repo,
+            "worktree": "head",
+            "trust": true,
+            "preset": { "name": style, "command": style, "style": style },
+        }))
+    };
+    client.call("task_apply", task("claude"));
+    let run = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    assert_eq!(run["trusted"], true, "{run}");
+    let worktree = run["worktree"].as_str().unwrap().to_string();
+    assert_eq!(projects()[&worktree]["hasTrustDialogAccepted"], true);
+    client.call("term_close", json!({ "term": run["term"] }));
+    wait_until("工作树删掉、信任记录一起删掉", || {
+        !Path::new(&worktree).exists() && projects().get(&worktree).is_none()
+    });
+    // 仓库自己那条留着
+    assert_eq!(projects()[&key]["hasTrustDialogAccepted"], true);
+    // Codex 在工作树里看主仓库：仓库信任了，就不再写
+    client.call("task_apply", task("codex"));
+    let run = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    assert!(run.get("trusted").is_none(), "{run}");
+    client.call("term_close", json!({ "term": run["term"] }));
+}
+
+/// 写一个可执行的 sh 脚本。
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
+    let home = Home::new();
+    // 程序装在只有 `~/.profile` 加进 PATH 的目录里（nvm 装的 opencode 就是这样）：常驻进程自己的
+    // PATH 里没有，要像终端那样在登录 shell 里运行才找得到
+    std::fs::write(
+        home.dir.join(".profile"),
+        "PATH=\"$HOME/kbin:$PATH\"\nexport PATH\n",
+    )
+    .unwrap();
+    script(
+        &home.dir.join("kbin").join("opencode"),
+        "[ \"$1\" = models ] || exit 2\necho 'Some notice line'\nprintf 'openai/gpt-x\\nopencode/big-pickle\\n'",
+    );
+    script(
+        &home.dir.join("kbin").join("agy"),
+        "[ \"$1\" = models ] || exit 2\necho 'Fetching available models...'\nprintf 'gem-x-high\\tGem X (High)\\n'",
+    );
+    // Codex 读它记下的，按 priority 排，hide 的不列
+    let cache = json!({ "models": [
+        { "slug": "b", "display_name": "B", "visibility": "list", "priority": 2 },
+        { "slug": "a", "display_name": "A", "visibility": "list", "priority": 1 },
+        { "slug": "h", "display_name": "H", "visibility": "hide", "priority": 0 },
+    ] });
+    std::fs::create_dir_all(home.dir.join(".codex")).unwrap();
+    std::fs::write(
+        home.dir.join(".codex").join("models_cache.json"),
+        cache.to_string(),
+    )
+    .unwrap();
+    // 预设命令前面写的 `CODEX_HOME=…` 盖过去
+    let other = home.dir.join("codex-other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("models_cache.json"),
+        json!({ "models": [{ "slug": "z", "display_name": "Z" }] }).to_string(),
+    )
+    .unwrap();
+    let exe = home.install("1.0.0-models");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let ids = |list: &Value| -> Vec<String> {
+        list["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let models = |client: &mut Client, style: &str, command: &str| {
+        client.call(
+            "task_models",
+            json!({ "style": style, "command": command, "refresh": true }),
+        )
+    };
+    let list = models(&mut client, "opencode", "opencode");
+    assert_eq!(
+        ids(&list),
+        ["openai/gpt-x", "opencode/big-pickle"],
+        "{list}"
+    );
+    assert!(list["fetched"].as_u64().unwrap() > 0, "{list}");
+    let list = models(&mut client, "antigravity", "agy");
+    assert_eq!(ids(&list), ["gem-x-high"], "{list}");
+    assert_eq!(list["models"][0]["name"], "Gem X (High)", "{list}");
+    let list = models(&mut client, "codex", "codex");
+    assert_eq!(ids(&list), ["a", "b"], "{list}");
+    let list = models(
+        &mut client,
+        "codex",
+        &format!("CODEX_HOME={} codex", other.display()),
+    );
+    assert_eq!(ids(&list), ["z"], "{list}");
+    // 没装的程序：说找不到
+    let id = client.send(
+        "task_models",
+        json!({ "style": "opencode", "command": "kuai-no-such-opencode", "refresh": true }),
+        &[],
+    );
+    let (response, _) = client.reply(id, "没装的程序的回答");
+    let error = response.error.unwrap_or_default();
+    assert!(error.contains("kuai-no-such-opencode"), "{error}");
 }

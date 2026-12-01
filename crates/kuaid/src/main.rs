@@ -31,10 +31,13 @@ mod daemon;
 mod daemon;
 mod dirs;
 mod files;
+mod launch_env;
+mod models;
 mod out;
 mod relay;
 mod tasks;
 mod term;
+mod trust;
 #[cfg(windows)]
 mod win;
 mod workspaces;

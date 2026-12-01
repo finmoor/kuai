@@ -618,7 +618,7 @@ mod tests {
         );
         // Windows 服务器的仓库根写成正斜杠
         assert_eq!(
-            resolve("C:/Users/bigno/proj", "", r"C:\Users\bigno\proj\a.txt"),
+            resolve("C:/Users/me/proj", "", r"C:\Users\me\proj\a.txt"),
             Some(Place::Repo("a.txt".into()))
         );
     }

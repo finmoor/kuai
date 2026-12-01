@@ -11,10 +11,15 @@
 //! 存的就是写的（`fr_core::task::custom_launch`），模型、思考深度、需要确认时灰着不加；提示词仍由
 //! Kuai 加在最后。切回自动按预设和选项重新拼，写过的不留；换预设不动写好的命令。
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use fr_core::i18n::{tr, trc};
 use fr_core::schedule::{Cron, CronError, Date, Schedule, Time};
 use fr_core::task::{self, ArgStyle, Confirm, EFFORTS, PromptVia};
-use fr_core::tasks::{self as model, Missed, Overlap, PresetRef, TaskOp, WorktreeBase};
+use fr_core::tasks::{
+    self as model, Missed, ModelInfo, ModelList, Overlap, PresetRef, TaskOp, WorktreeBase,
+};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,21 +27,28 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{host_now, local_now, text};
+use super::{Models, TrustKey, host_now, local_now, text};
 use crate::app_state::AppState;
 use crate::machines::LOCAL;
+use crate::mapping::Notice;
 use crate::presets::{self, Preset};
 use crate::settings::RepoEntry;
 use crate::ui;
 
 /// 平均每天超过这么多次时提醒一句额度
 const BUSY_PER_DAY: f64 = 24.;
+
+/// 模型多于这么多个时列表上面有搜索框
+const SEARCH_FROM: usize = 12;
 
 /// 对话框从哪开始。
 pub enum Start {
@@ -105,14 +117,65 @@ fn examples() -> [(&'static str, &'static str); 3] {
     ]
 }
 
-/// 各程序常用的几个模型，点了填进去（也可以自己输入）。
+/// 各程序常用的几个模型，点了填进去（也可以自己输入）。主机的常驻进程旧于协议 21 时只有这几个；
+/// 新的列主机上读到的，这几个在列表里有的排在前面。
 fn models(style: Option<ArgStyle>) -> &'static [&'static str] {
     match style {
-        Some(ArgStyle::Claude) => &["fable", "opus", "sonnet"],
+        Some(ArgStyle::Claude) => &["fable", "opus", "sonnet", "haiku"],
         Some(ArgStyle::Codex) => &["gpt-6.2-sol", "gpt-6-astra"],
         Some(ArgStyle::OpenCode) => &["openai/gpt-6.2-sol"],
         _ => &[],
     }
+}
+
+/// Claude Code 内置的别名（2.1.333 的程序里读到的，它没有列模型的命令）：(别名, 说明, 组名)。
+fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
+    let (latest, long) = (tr("别名，总是对应最新的版本"), tr("100 万上下文"));
+    [
+        ("fable", "Fable", latest),
+        ("opus", "Opus", latest),
+        ("sonnet", "Sonnet", latest),
+        ("haiku", "Haiku", latest),
+        ("best", tr("能用的最强模型"), latest),
+        ("opusplan", tr("计划时用 Opus，执行时用 Sonnet"), latest),
+        ("fable[1m]", "Fable", long),
+        ("opus[1m]", "Opus", long),
+        ("sonnet[1m]", "Sonnet", long),
+    ]
+}
+
+/// 模型列表对齐用的点：放在模型输入框的左下角，列表从这里往下展开、和输入框一样宽。开、关由输入框右边
+/// 的箭头和「全部 N 个」管，这个点本身点不到。
+#[derive(IntoElement)]
+struct ListAnchor;
+
+impl Selectable for ListAnchor {
+    fn selected(self, _: bool) -> Self {
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        false
+    }
+}
+
+impl RenderOnce for ListAnchor {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().size_0()
+    }
+}
+
+/// 模型能从哪儿列（[`TaskEditor::list_state`]）。
+enum ListState<'a> {
+    /// Claude Code：内置的别名
+    Aliases,
+    /// 认不出程序、主机的常驻进程旧于协议 21：只有几个常用的
+    Old,
+    /// 还没选主机
+    NoHost,
+    Loading,
+    Failed(&'a str),
+    Ready(&'a ModelList),
 }
 
 /// 打开对话框。
@@ -188,8 +251,6 @@ pub struct TaskEditor {
     /// 选的预设（编辑时预设已经删了的，是任务里存的那一份）
     preset: PresetRef,
     model: Entity<InputState>,
-    /// 换到另一个程序的预设时清掉了哪个模型（模型下面说一句；再改模型就不说了）
-    cleared_model: Option<String>,
     /// 「将运行」切到了「自定义」：运行 `command` 里写的，模型、思考深度、需要确认时不加进命令
     custom: bool,
     command: Entity<InputState>,
@@ -208,8 +269,24 @@ pub struct TaskEditor {
     notify: bool,
     problem: Option<SharedString>,
     saving: bool,
+    /// 没选仓库时运行的目录：编辑的任务本来就没选仓库的是它原来的（改了名称也不换），别的按名称起
+    /// （`model::task_dir_name`）
+    kept_dir: Option<String>,
+    /// 程序还没信任所选的仓库时，「保存时信任此目录」勾没勾
+    trust_on_save: bool,
+    /// 模型的列表开着
+    models_open: bool,
+    /// 模型列表里的搜索框
+    model_query: Entity<InputState>,
+    /// 模型输入框的宽（画的时候量的）：列表和输入框一样宽
+    model_width: Rc<Cell<Pixels>>,
+    /// 上次去问的信任、读的模型列表：变了再问
+    looked: Option<(Option<TrustKey>, Option<ModelsAt>)>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// 模型列表在哪：主机、程序、预设的命令。
+type ModelsAt = (String, ArgStyle, String);
 
 fn preset_ref(preset: &Preset) -> PresetRef {
     PresetRef {
@@ -265,13 +342,14 @@ impl TaskEditor {
                 preset,
                 prompt,
             ),
+            // 没选仓库的任务（协议 21）：仓库空着
             Start::Edit { machine, task } => {
-                let repo = Some(task.repo.clone());
+                let repo = (!task.repo.is_empty()).then(|| task.repo.clone());
                 let prompt = task.prompt.clone();
                 (Some(machine), Some(task), false, repo, None, prompt)
             }
             Start::Copy { machine, task } => {
-                let repo = Some(task.repo.clone());
+                let repo = (!task.repo.is_empty()).then(|| task.repo.clone());
                 let prompt = task.prompt.clone();
                 (Some(machine), Some(task), true, repo, None, prompt)
             }
@@ -413,16 +491,6 @@ impl TaskEditor {
                 },
             ));
         }
-        // 自己改了模型：「已清空模型」那句不再说
-        subscriptions.push(cx.subscribe_in(
-            &model,
-            window,
-            |this: &mut Self, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) && !state.read(cx).value().is_empty() {
-                    this.cleared_model = None;
-                }
-            },
-        ));
         subscriptions.push(cx.subscribe_in(
             &prompt,
             window,
@@ -433,12 +501,33 @@ impl TaskEditor {
                 }
             },
         ));
+        // 模型列表里的搜索：边打边筛，回车选第一个
+        let model_query = input("", tr("搜索模型"), window, cx);
+        subscriptions.push(cx.subscribe_in(
+            &model_query,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    if let Some(first) = this.listed_models(cx).into_iter().next() {
+                        this.pick_model(first.id, window, cx);
+                    }
+                }
+                _ => {}
+            },
+        ));
+        let kept_dir = existing
+            .as_ref()
+            .filter(|task| !copy && task.repo.is_empty() && !task.dir.is_empty())
+            .map(|task| task.dir.clone());
         let defaults = model::Task {
             id: String::new(),
             name: String::new(),
             prompt: String::new(),
             repo: String::new(),
+            dir: String::new(),
             worktree: None,
+            trust: false,
             preset: PresetRef::default(),
             model: String::new(),
             effort: String::new(),
@@ -466,7 +555,6 @@ impl TaskEditor {
             base: base.worktree.unwrap_or_default(),
             preset,
             model,
-            cleared_model: None,
             custom,
             command,
             effort: base.effort.clone(),
@@ -484,6 +572,12 @@ impl TaskEditor {
             notify: base.notify,
             problem: None,
             saving: false,
+            kept_dir,
+            trust_on_save: true,
+            models_open: false,
+            model_query,
+            model_width: Rc::new(Cell::new(px(0.))),
+            looked: None,
             _subscriptions: subscriptions,
         };
         this.fix_repo(cx);
@@ -527,12 +621,283 @@ impl TaskEditor {
         self.model.read(cx).value().trim().to_string()
     }
 
-    /// 思考深度能不能选：认得出程序；OpenCode 要先选模型。
+    /// 思考深度能不能选：认得出程序；OpenCode 要先选模型；Antigravity CLI 的模型名里带了档位的不能
+    /// 再选（[`ArgStyle::effort_in_model`]）。
     fn effort_usable(&self, cx: &App) -> bool {
+        let model = self.model_text(cx);
         match self.style() {
             None => false,
-            Some(style) => !style.effort_needs_model() || !self.model_text(cx).is_empty(),
+            Some(style) => {
+                (!style.effort_needs_model() || !model.is_empty())
+                    && style.effort_in_model(&model).is_none()
+            }
         }
+    }
+
+    /// 模型名里带着的思考深度（Antigravity CLI 的 `gemini-4-hydrogen-high` 这种）。
+    fn effort_in_model(&self, cx: &App) -> Option<&'static str> {
+        self.style()
+            .and_then(|style| style.effort_in_model(&self.model_text(cx)))
+    }
+
+    /// 所选主机的常驻进程认得协议 21：仓库可以不选、提示信任、列主机上的模型。
+    fn new_protocol(&self, cx: &App) -> bool {
+        self.machine
+            .as_deref()
+            .is_some_and(|machine| self.app.read(cx).task_dir_usable(machine))
+    }
+
+    /// 没选仓库时运行的目录名：编辑的任务原来就没选仓库的用原来的，别的按名称起，和这台主机上别的
+    /// 任务的不重。
+    fn dir_name(&self, cx: &App) -> String {
+        if let Some(dir) = &self.kept_dir {
+            return dir.clone();
+        }
+        let editing = self.editing.as_ref().map(|task| task.id.as_str());
+        let taken: Vec<String> = self
+            .book(cx)
+            .map(|book| {
+                book.file
+                    .tasks
+                    .iter()
+                    .filter(|task| Some(task.id.as_str()) != editing && !task.dir.is_empty())
+                    .map(|task| task.dir.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        model::task_dir_name(&self.name.read(cx).value(), &taken)
+    }
+
+    /// 实际运行的程序和它的命令：自定义的看写的命令，不然看预设。
+    fn run_program(&self, cx: &App) -> (Option<ArgStyle>, String) {
+        match self.custom {
+            true => {
+                let command = self.command.read(cx).value().to_string();
+                (ArgStyle::detect(&command), command)
+            }
+            false => (self.style(), self.preset.command.clone()),
+        }
+    }
+
+    /// 要问程序信任了没有的：选了仓库、程序会问信任（没选仓库的任务目录是 Kuai 建的，直接信任）。
+    fn trust_key(&self, cx: &App) -> Option<TrustKey> {
+        let machine = self.machine.as_deref()?;
+        let repo = self.repo.as_deref()?;
+        let (style, command) = self.run_program(cx);
+        TrustKey::new(machine, style?, &command, repo, "")
+    }
+
+    /// 问到了：程序还没信任所选的仓库（位置下面提示，「保存时信任此目录」）。
+    fn untrusted(&self, cx: &App) -> bool {
+        self.trust_key(cx).is_some_and(|key| {
+            self.app
+                .read(cx)
+                .task_trust(&key)
+                .is_some_and(|look| look.trusted == Some(false))
+        })
+    }
+
+    /// 模型列表在哪读：选了主机、认得出程序、不是 Claude Code（它的是内置的别名）。
+    fn models_at(&self) -> Option<ModelsAt> {
+        let style = self.style().filter(|style| style.lists_models())?;
+        Some((self.machine.clone()?, style, self.preset.command.clone()))
+    }
+
+    /// 去问信任、读模型列表：要问的变了才问。画的时候看，推到这一轮之后去做。
+    fn sync_lookups(&mut self, cx: &mut Context<Self>) {
+        if !self.new_protocol(cx) {
+            return;
+        }
+        let now = Some((self.trust_key(cx), self.models_at()));
+        if self.looked == now {
+            return;
+        }
+        self.looked = now.clone();
+        let app = self.app.clone();
+        cx.defer(move |cx| {
+            let Some((trust, models)) = now else {
+                return;
+            };
+            app.update(cx, |app, cx| {
+                if let Some(key) = &trust {
+                    app.look_trust(key, cx);
+                }
+                if let Some((machine, style, command)) = &models {
+                    app.load_task_models(machine, *style, command, false, cx);
+                }
+            });
+        });
+    }
+
+    /// 模型能从哪儿列。
+    fn list_state<'a>(&self, cx: &'a App) -> ListState<'a> {
+        let Some(style) = self.style() else {
+            return ListState::Old;
+        };
+        if style == ArgStyle::Claude {
+            return ListState::Aliases;
+        }
+        let Some(machine) = self.machine.as_deref() else {
+            return ListState::NoHost;
+        };
+        if !self.new_protocol(cx) {
+            return ListState::Old;
+        }
+        match self
+            .app
+            .read(cx)
+            .task_models(machine, style, &self.preset.command)
+        {
+            None | Some(Models::Loading) => ListState::Loading,
+            Some(Models::Failed(err)) => ListState::Failed(err),
+            Some(Models::Ready(list) | Models::Refreshing(list)) => ListState::Ready(list),
+        }
+    }
+
+    /// 点了「重新读取」、还在读（列表照旧显示上次读到的）。
+    fn refreshing(&self, cx: &App) -> bool {
+        let (Some(machine), Some(style)) = (self.machine.as_deref(), self.style()) else {
+            return false;
+        };
+        matches!(
+            self.app
+                .read(cx)
+                .task_models(machine, style, &self.preset.command),
+            Some(Models::Refreshing(_))
+        )
+    }
+
+    /// 列表里的模型，按搜索框里的筛过，分好组：（组名, 模型）。
+    fn model_groups(&self, cx: &App) -> Vec<(String, Vec<ModelInfo>)> {
+        let query = self.model_query.read(cx).value().trim().to_lowercase();
+        let hit = |model: &ModelInfo| {
+            query.is_empty()
+                || model.id.to_lowercase().contains(&query)
+                || model.name.to_lowercase().contains(&query)
+        };
+        let mut groups: Vec<(String, Vec<ModelInfo>)> = Vec::new();
+        let mut add = |group: String, model: ModelInfo| match groups.last_mut() {
+            Some((name, models)) if *name == group => models.push(model),
+            _ => groups.push((group, vec![model])),
+        };
+        match self.list_state(cx) {
+            ListState::Aliases => {
+                for (id, name, group) in claude_aliases() {
+                    let model = ModelInfo {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                    };
+                    if hit(&model) {
+                        add(group.to_string(), model);
+                    }
+                }
+            }
+            ListState::Ready(list) => {
+                // OpenCode 的按提供方分组（`openai/…`），别的不分
+                let by_provider = self.style() == Some(ArgStyle::OpenCode);
+                for model in list.models.iter().filter(|model| hit(model)) {
+                    let group = match by_provider {
+                        true => model.id.split('/').next().unwrap_or_default().to_string(),
+                        false => String::new(),
+                    };
+                    add(group, model.clone());
+                }
+            }
+            _ => {}
+        }
+        groups
+    }
+
+    /// 筛过的模型，从上到下（搜索框里回车选第一个）。
+    fn listed_models(&self, cx: &App) -> Vec<ModelInfo> {
+        self.model_groups(cx)
+            .into_iter()
+            .flat_map(|(_, models)| models)
+            .collect()
+    }
+
+    /// 列表一共几个（不筛）。
+    fn models_total(&self, cx: &App) -> usize {
+        match self.list_state(cx) {
+            ListState::Aliases => claude_aliases().len(),
+            ListState::Ready(list) => list.models.len(),
+            _ => 0,
+        }
+    }
+
+    /// 模型下面直接点的几个：这台主机上别的任务用这个程序时填过的，加上常用的（主机上有的），
+    /// Codex、Antigravity CLI 不够三个时补上列表里排在前面的（OpenCode 的列表按名字排，不补）。
+    fn model_chips(&self, cx: &App) -> Vec<String> {
+        let style = self.style();
+        let mut chips: Vec<String> = Vec::new();
+        let push = |chips: &mut Vec<String>, id: &str| {
+            if !id.is_empty() && !chips.iter().any(|c| c == id) && chips.len() < 4 {
+                chips.push(id.to_string());
+            }
+        };
+        match self.list_state(cx) {
+            ListState::Aliases | ListState::Old => {
+                for id in models(style) {
+                    push(&mut chips, id);
+                }
+            }
+            ListState::Ready(list) => {
+                let listed = |id: &str| list.models.iter().any(|model| model.id == id);
+                let used: Vec<String> = self
+                    .book(cx)
+                    .map(|book| {
+                        book.file
+                            .tasks
+                            .iter()
+                            .filter(|task| task.preset.style == style && !task.custom)
+                            .map(|task| task.model.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for id in used
+                    .iter()
+                    .map(String::as_str)
+                    .chain(models(style).iter().copied())
+                {
+                    if listed(id) && chips.len() < 3 {
+                        push(&mut chips, id);
+                    }
+                }
+                if style != Some(ArgStyle::OpenCode) {
+                    for model in &list.models {
+                        if chips.len() >= 3 {
+                            break;
+                        }
+                        push(&mut chips, &model.id);
+                    }
+                }
+            }
+            _ => {}
+        }
+        chips
+    }
+
+    /// 选了列表里的一个：填进模型，关上列表。
+    fn pick_model(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |state, cx| state.set_value(id, window, cx));
+        self.set_models_open(false, window, cx);
+    }
+
+    /// 开、关模型的列表：开的时候有搜索框的焦点放进去，关的时候清掉搜索。
+    fn set_models_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.models_open = open;
+        match open {
+            true if self.models_total(cx) > SEARCH_FROM => self
+                .model_query
+                .update(cx, |state, cx| state.focus(window, cx)),
+            true => {}
+            false => self
+                .model_query
+                .update(cx, |state, cx| state.set_value("", window, cx)),
+        }
+        cx.notify();
     }
 
     /// 所选主机的常驻进程以 root 运行（不知道的、没选主机的算不是）。
@@ -667,10 +1032,14 @@ impl TaskEditor {
             return Err(tr("请填写提示词").into());
         }
         let Some(machine) = self.machine.clone() else {
-            return Err(tr("请选择主机和仓库").into());
+            return Err(tr("请选择主机").into());
         };
-        let Some(repo) = self.repo.clone() else {
-            return Err(tr("请选择仓库").into());
+        // 常驻进程认得协议 21 的，仓库可以不选：在任务目录里运行
+        let optional = self.new_protocol(cx);
+        let (repo, dir) = match (&self.repo, optional) {
+            (Some(repo), _) => (repo.clone(), String::new()),
+            (None, true) => (String::new(), self.dir_name(cx)),
+            (None, false) => return Err(tr("请选择仓库").into()),
         };
         if self.preset.command.trim().is_empty() {
             return Err(tr("请选择终端预设").into());
@@ -702,12 +1071,26 @@ impl TaskEditor {
                 .unwrap_or_else(|| super::new_task_id(&Default::default())),
         };
         let enabled = self.editing.as_ref().is_none_or(|task| task.enabled);
+        // 替程序信任运行的目录：程序会问信任时都替它记着（新建的工作树也先信任），除非提示了「尚未
+        // 信任」又把「保存时信任此目录」取消了。任务目录一律信任
+        let asks = self
+            .run_program(cx)
+            .0
+            .is_some_and(|style| style.asks_trust());
+        let trust =
+            optional && asks && (repo.is_empty() || !self.untrusted(cx) || self.trust_on_save);
+        let worktree = self
+            .worktree
+            .then_some(self.base)
+            .filter(|_| !repo.is_empty());
         let task = model::Task {
             id,
             name,
             prompt,
             repo,
-            worktree: self.worktree.then_some(self.base),
+            dir,
+            worktree,
+            trust,
             preset: self.preset.clone(),
             model,
             effort,
@@ -741,6 +1124,10 @@ impl TaskEditor {
         self.saving = true;
         cx.notify();
         let id = task.id.clone();
+        // 提示了「尚未信任」、勾着「保存时信任此目录」：存好就信任，不等运行前
+        let grant = (self.untrusted(cx) && self.trust_on_save)
+            .then(|| self.trust_key(cx))
+            .flatten();
         let ops = vec![TaskOp::Set {
             task: Box::new(task),
         }];
@@ -750,6 +1137,24 @@ impl TaskEditor {
         let window_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let saved = done.await.is_some();
+            if saved && let Some(key) = grant {
+                let granting = this
+                    .update(cx, |this, cx| {
+                        this.app.update(cx, |app, cx| app.grant_trust(&key, cx))
+                    })
+                    .ok();
+                if let Some(granting) = granting
+                    && let Err(err) = granting.await
+                {
+                    // 存好了、没信任成：说一声（运行前常驻进程还会再试）
+                    let text = tf!("已保存，但无法信任此目录：{err}", err = format!("{err:#}"));
+                    this.update(cx, |this, cx| {
+                        this.app
+                            .update(cx, |_, cx| cx.emit(Notice::Error(text.into())));
+                    })
+                    .ok();
+                }
+            }
             let updated = this.update(cx, |this, cx| {
                 this.saving = false;
                 cx.notify();
@@ -878,6 +1283,8 @@ impl TaskEditor {
             .iter()
             .map(|entry| (entry.path.clone(), app.repo_name(entry).to_string()))
             .collect();
+        // 常驻进程认得协议 21 的，仓库可以不选（在任务目录里运行）
+        let optional = self.new_protocol(cx);
         let current_repo = self
             .repo
             .as_ref()
@@ -887,7 +1294,10 @@ impl TaskEditor {
                     .find(|(p, _)| p == path)
                     .map_or_else(|| path.clone(), |(_, name)| name.clone())
             })
-            .unwrap_or_else(|| tr("选择仓库").to_string());
+            .unwrap_or_else(|| match optional {
+                true => tr("仓库（可选）").to_string(),
+                false => tr("选择仓库").to_string(),
+            });
         let editing = self.editing.is_some();
         let (host_pick, repo_pick) = (this.clone(), this.clone());
         let (host_now, repo_now) = (self.machine.clone(), self.repo.clone());
@@ -923,7 +1333,9 @@ impl TaskEditor {
                 menu
             });
         let chosen = self.machine.is_some();
-        let no_repos = chosen && repo_items.is_empty();
+        let no_repos = chosen && repo_items.is_empty() && !optional;
+        let muted = cx.theme().muted_foreground;
+        let none_pick = this.clone();
         let repo_button = Button::new("task-repo")
             .small()
             .label(current_repo)
@@ -931,6 +1343,33 @@ impl TaskEditor {
             .disabled(!chosen || no_repos)
             .when(!chosen, |button| button.tooltip(tr("先选择主机")))
             .dropdown_menu(move |mut menu, _, _| {
+                // 第一项「不选仓库」：在任务自己的目录里运行
+                if optional {
+                    let pick = none_pick.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            h_flex().gap(px(10.)).child(tr("不选仓库")).child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(tr("在任务自己的目录中运行")),
+                            )
+                        })
+                        .checked(repo_now.is_none())
+                        .on_click(move |_, _, cx| {
+                            pick.update(cx, |this, cx| {
+                                this.repo = None;
+                                this.worktree = false;
+                                this.problem = None;
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                    );
+                    if !repo_items.is_empty() {
+                        menu = menu.separator();
+                    }
+                }
                 for (path, label) in repo_items.clone() {
                     let pick = repo_pick.clone();
                     let checked = repo_now.as_deref() == Some(path.as_str());
@@ -948,7 +1387,6 @@ impl TaskEditor {
                 }
                 menu.max_h(px(360.)).scrollable(true)
             });
-        let muted = cx.theme().muted_foreground;
         let base_pick = this.clone();
         let base_now = self.base;
         let base_label = match self.base {
@@ -964,6 +1402,8 @@ impl TaskEditor {
             "每次运行新建 {repo}.worktrees/任务名-月日-时分 和同名分支，不动仓库里未提交的改动。会话结束时，没有改动的工作树自动删除，有改动的保留。",
             repo = repo_name
         );
+        // 没选仓库就没有工作树
+        let no_worktree = optional && self.repo.is_none();
         v_flex()
             .gap(px(6.))
             .child(Self::label(tr("位置"), cx))
@@ -983,16 +1423,21 @@ impl TaskEditor {
                         .child(tr("这台主机的仓库列表是空的，请先在主机页打开仓库。")),
                 )
             })
+            .children(self.render_place_note(cx))
             .child(
                 Checkbox::new("task-worktree")
-                    .label(tr("在新的工作树中运行"))
-                    .checked(self.worktree)
+                    .label(match no_worktree {
+                        true => tr("在新的工作树中运行（选了仓库才能用）"),
+                        false => tr("在新的工作树中运行"),
+                    })
+                    .checked(self.worktree && !no_worktree)
+                    .disabled(no_worktree)
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                         this.worktree = *on;
                         cx.notify();
                     })),
             )
-            .when(self.worktree, |col| {
+            .when(self.worktree && !no_worktree, |col| {
                 col.child(
                     h_flex()
                         .gap(px(8.))
@@ -1040,6 +1485,97 @@ impl TaskEditor {
             .into_any_element()
     }
 
+    /// 位置下面：没选仓库时说在哪运行；选了仓库、程序还没信任它时提示，「保存时信任此目录」。
+    fn render_place_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let machine = self.machine.as_deref()?;
+        if !self.new_protocol(cx) {
+            return None;
+        }
+        let theme = cx.theme();
+        let (muted, warning, fg) = (theme.muted_foreground, theme.warning, theme.foreground);
+        let app = self.app.read(cx);
+        let host = app.machine_name(machine).to_string();
+        let Some(repo) = self.repo.as_deref() else {
+            let text = text::fit_host(
+                tf!(
+                    "不选仓库时，在 {host} 的 {dir} 中运行，第一次运行时新建。",
+                    host = host.as_str(),
+                    dir = text::task_dir(&self.dir_name(cx))
+                ),
+                &host,
+            );
+            return Some(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .child(text)
+                    .into_any_element(),
+            );
+        };
+        if !self.untrusted(cx) {
+            return None;
+        }
+        let style = self.run_program(cx).0?;
+        let windows = app.machine(machine).is_some_and(|m| m.windows);
+        let name = app
+            .repo_name(&crate::machines::own_entry(machine, windows, repo))
+            .to_string();
+        let program = text::program(style);
+        let mut after = tr("信任后，此目录的项目设置（钩子、MCP 服务器等）将生效。").to_string();
+        if self.worktree {
+            after.push_str(tr("每次运行新建的工作树也先信任。"));
+        }
+        Some(
+            v_flex()
+                .gap(px(6.))
+                .mt(px(2.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(ui::RADIUS))
+                .border_1()
+                .border_color(warning.opacity(0.45))
+                .bg(warning.opacity(0.07))
+                .text_xs()
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap(px(7.))
+                        .text_color(fg)
+                        .child(
+                            ui::icon(IconName::ShieldAlert)
+                                .size(px(14.))
+                                .flex_none()
+                                .text_color(warning),
+                        )
+                        .child(div().min_w_0().whitespace_normal().child(tf!(
+                            "{program} 尚未信任 {repo}，无人在场时运行会停在信任确认上。",
+                            program,
+                            repo = name
+                        ))),
+                )
+                .child(
+                    div().pl(px(21.)).child(
+                        Checkbox::new("task-trust")
+                            .label(tr("保存时信任此目录"))
+                            .checked(self.trust_on_save)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.trust_on_save = *on;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .pl(px(45.))
+                        .text_color(muted)
+                        .whitespace_normal()
+                        .child(after),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_presets(&self, cx: &mut Context<Self>) -> AnyElement {
         let all = choices(cx);
         let mut chips: Vec<AnyElement> = all
@@ -1058,12 +1594,11 @@ impl TaskEditor {
                     .child(icon)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // 换到另一个程序：模型是各家自己的名字（Claude Code 的 sonnet 给 Antigravity CLI
-                        // 不认），清掉；同一种写法的（Claude Code 和自己加的 Claude）留着
-                        let model = this.model_text(cx);
-                        if picked.style != this.preset.style && !model.is_empty() {
+                        // 不认），悄悄清掉，不另外提示；同一种写法的
+                        // （Claude Code 和自己加的 Claude）留着
+                        if picked.style != this.preset.style && !this.model_text(cx).is_empty() {
                             this.model
                                 .update(cx, |state, cx| state.set_value("", window, cx));
-                            this.cleared_model = Some(model);
                         }
                         this.preset = picked.clone();
                         this.problem = None;
@@ -1132,36 +1667,79 @@ impl TaskEditor {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.model
                     .update(cx, |state, cx| state.set_value("", window, cx));
-                this.cleared_model = None;
                 cx.notify();
             }))
             .into_any_element(),
         ];
-        for (ix, name) in models(style).iter().enumerate() {
-            let value = name.to_string();
+        // 读主机上的模型列表时：读着、读不到、没选主机的写一句，读到了的列常用的几个和「全部 N 个」
+        let host = self
+            .machine
+            .as_deref()
+            .map(|machine| self.app.read(cx).machine_name(machine).to_string())
+            .unwrap_or_default();
+        let status: Option<AnyElement> = match self.list_state(cx) {
+            ListState::NoHost => Some(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("选择主机后，列出那台主机上的模型"))
+                    .into_any_element(),
+            ),
+            ListState::Loading => Some(
+                h_flex()
+                    .gap(px(5.))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(
+                        Spinner::new()
+                            .icon(Icon::new(IconName::LoaderCircle))
+                            .with_size(px(12.)),
+                    )
+                    .child(text::fit_host(
+                        tf!("正在读取 {host} 上的模型…", host = host.as_str()),
+                        &host,
+                    ))
+                    .into_any_element(),
+            ),
+            ListState::Failed(_) => Some(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("读不到模型列表，可以直接输入"))
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+        for (ix, value) in self.model_chips(cx).into_iter().enumerate() {
+            let on = current == value;
+            chips.push(
+                Self::chip(("task-model", ix), value.clone(), on, true, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let value = value.clone();
+                        this.model
+                            .update(cx, |state, cx| state.set_value(value, window, cx));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let total = self.models_total(cx);
+        let open = self.models_open;
+        if total > 0 {
             chips.push(
                 Self::chip(
-                    ("task-model", ix),
-                    value.clone(),
-                    current == *name,
-                    true,
+                    "task-model-all",
+                    tf!("全部 {n} 个", n = total),
+                    false,
+                    false,
                     cx,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let value = value.clone();
-                    this.model
-                        .update(cx, |state, cx| state.set_value(value, window, cx));
-                    this.cleared_model = None;
-                    cx.notify();
-                }))
+                .border_dashed()
+                .on_mouse_down(MouseButton::Left, Self::toggle_models(open, cx))
                 .into_any_element(),
             );
         }
-        let cleared = self
-            .cleared_model
-            .as_deref()
-            .filter(|_| style.is_some())
-            .map(|model| tf!("换了程序，已清空模型「{model}」。", model));
+        chips.extend(status);
         let note: Option<&'static str> = match style {
             // 命令是自定义的：灰着，说明写在思考深度下面
             _ if self.custom => None,
@@ -1173,27 +1751,77 @@ impl TaskEditor {
             )),
             _ => None,
         };
-        let cleared = cleared.filter(|_| !self.custom);
+        // 填错了的模型名边填边说（保存时 `model::check` 也拦）
+        let problem = task::model_problem(&current).filter(|_| style.is_some() && !self.custom);
+        let danger = cx.theme().danger;
+        let listed = total > 0 && !self.custom;
+        let width = self.model_width.clone();
         v_flex()
             .gap(px(6.))
             .child(Self::label(tr("模型"), cx))
-            // 自定义时只把输入框淡下去（里面可能还留着模型名），标签和思考深度那一栏一样不变
+            // 自定义时只把输入框淡下去（里面可能还留着模型名），标签和思考深度那一栏一样不变。
+            // 有列表可看的，输入框右边是打开列表的小箭头，列表从输入框左下角展开、和它一样宽
             .child(
-                div().when(self.custom, |d| d.opacity(0.5)).child(
-                    Input::new(&self.model)
-                        .small()
-                        .disabled(style.is_none() || self.custom),
-                ),
+                div()
+                    .relative()
+                    .when(self.custom, |d| d.opacity(0.5))
+                    .child(
+                        Input::new(&self.model)
+                            .small()
+                            .disabled(style.is_none() || self.custom)
+                            .when(listed, |input| {
+                                input.suffix(
+                                    div()
+                                        .id("task-models-toggle")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            Self::toggle_models(open, cx),
+                                        )
+                                        .child(
+                                            Button::new("task-models-arrow")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(ui::icon(IconName::ChevronDown))
+                                                .tooltip(tr("全部模型")),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let was = width.replace(bounds.size.width);
+                                // 列表开着时宽变了（拉窗口）：下一帧按新的宽画列表
+                                if open
+                                    && (f32::from(was) - f32::from(bounds.size.width)).abs() >= 1.
+                                {
+                                    window.request_animation_frame();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .when(listed, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .bottom_0()
+                                .child(self.models_popover(cx)),
+                        )
+                    }),
             )
             .when(style.is_some() && !self.custom, |col| {
                 col.child(h_flex().flex_wrap().gap(px(6.)).children(chips))
             })
-            .children(cleared.map(|text| {
+            .children(problem.map(|problem| {
                 div()
                     .text_xs()
-                    .text_color(muted)
+                    .text_color(danger)
                     .whitespace_normal()
-                    .child(text)
+                    .child(problem)
             }))
             .children(note.map(|note| {
                 div()
@@ -1205,21 +1833,286 @@ impl TaskEditor {
             .into_any_element()
     }
 
+    /// 输入框右边的箭头、「全部 N 个」按下时开、关列表。`open` 是画的时候列表开没开：列表开着时按下，
+    /// 列表先当作点在外面关上，这里再按画的时候的样子切换，还是关上（和 Popover 自己的触发一样）。
+    fn toggle_models(
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.set_models_open(!open, window, cx);
+        })
+    }
+
+    /// 全部模型的列表（搜索框、分组、底下写列表从哪来），挂在模型输入框的左下角。
+    fn models_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = cx.entity();
+        let toggle = editor.clone();
+        let search = self.models_total(cx) > SEARCH_FROM;
+        Popover::new("task-models")
+            .anchor(Anchor::TopLeft)
+            .p_0()
+            .open(self.models_open)
+            .on_open_change(move |open, window, cx| {
+                toggle.update(cx, |this, cx| this.set_models_open(*open, window, cx));
+            })
+            .when(search, |popover| {
+                popover.track_focus(&self.model_query.focus_handle(cx))
+            })
+            .trigger(ListAnchor)
+            .content(move |_, _, cx| Self::model_list(&editor, cx))
+            .into_any_element()
+    }
+
+    /// 全部模型的列表（[`Self::models_popover`] 里的）。
+    fn model_list(editor: &Entity<Self>, cx: &mut App) -> AnyElement {
+        let this = editor.read(cx);
+        let theme = cx.theme();
+        let (muted, primary, hover, border) = (
+            theme.muted_foreground,
+            theme.primary,
+            theme.secondary,
+            theme.border,
+        );
+        let current = this.model_text(cx);
+        let host = this
+            .machine
+            .as_deref()
+            .map(|machine| this.app.read(cx).machine_name(machine).to_string())
+            .unwrap_or_default();
+        let program = task::program_word(&this.preset.command)
+            .map(task::program_name)
+            .unwrap_or_default();
+        let total = this.models_total(cx);
+        let query = this.model_query.read(cx).value().trim().to_string();
+        let groups = this.model_groups(cx);
+        let mut body = v_flex().px(px(4.)).pb(px(4.));
+        let empty = |text: String| {
+            div()
+                .px(px(10.))
+                .py(px(14.))
+                .text_xs()
+                .text_color(muted)
+                .whitespace_normal()
+                .child(text)
+        };
+        let mut source: Option<String> = None;
+        let mut reload = false;
+        let at_host = |text: String| text::fit_host(text, &host);
+        match this.list_state(cx) {
+            ListState::Loading => {
+                body = body.child(empty(at_host(match this.style() {
+                    Some(ArgStyle::Codex) => {
+                        tf!("正在 {host} 上读取 Codex 记下的模型…", host = host.as_str())
+                    }
+                    _ => tf!(
+                        "正在 {host} 上运行 {command}…",
+                        host = host.as_str(),
+                        command = format!("{program} models")
+                    ),
+                })))
+            }
+            ListState::Failed(err) => {
+                body = body.child(empty(at_host(tf!(
+                    "读不到 {host} 上的模型列表：{err}。可以直接在上面输入模型名。",
+                    host = host.as_str(),
+                    err
+                ))));
+                reload = true;
+            }
+            state => {
+                match state {
+                    ListState::Aliases => source = Some(
+                        tr("Claude Code 内置的别名。也可以填完整的模型名，例如 claude-haiku-5-5。")
+                            .to_string(),
+                    ),
+                    ListState::Ready(list) => {
+                        let ago = text::ago(list.fetched, super::now_secs());
+                        source = Some(at_host(match this.style() {
+                            Some(ArgStyle::Codex) => tf!(
+                                "{host} 上 Codex 记下的账号可用模型，{ago}更新",
+                                host = host.as_str(),
+                                ago
+                            ),
+                            _ => tf!(
+                                "{ago}在 {host} 上运行 {command}，读到 {n} 个",
+                                host = host.as_str(),
+                                command = format!("{program} models"),
+                                n = list.models.len(),
+                                ago
+                            ),
+                        }));
+                        reload = true;
+                    }
+                    _ => {}
+                }
+                if groups.is_empty() {
+                    body = body.child(empty(tf!(
+                        "没有包含「{query}」的模型。也可以直接在上面输入。",
+                        query = query.as_str()
+                    )));
+                }
+                for (group, models) in groups {
+                    if !group.is_empty() {
+                        body = body.child(
+                            div()
+                                .px(px(8.))
+                                .pt(px(6.))
+                                .pb(px(2.))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(group),
+                        );
+                    }
+                    for model in models {
+                        let on = model.id == current;
+                        let pick = editor.clone();
+                        let id = model.id.clone();
+                        body = body.child(
+                            h_flex()
+                                .id(SharedString::from(format!("task-model-item-{}", model.id)))
+                                .gap(px(10.))
+                                .min_h(px(28.))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hover))
+                                .when(on, |row| row.text_color(primary))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(crate::fonts::mono())
+                                        .text_xs()
+                                        .child(model.id.clone()),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(model.name.clone()),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    let id = id.clone();
+                                    pick.update(cx, |this, cx| this.pick_model(id, window, cx));
+                                }),
+                        );
+                    }
+                }
+            }
+        }
+        let refresh = editor.clone();
+        // 和模型输入框一样宽；还没量到时（刚打开对话框的第一帧）先按 400
+        let measured = this.model_width.get();
+        let width = match measured > px(0.) {
+            true => measured,
+            false => px(400.),
+        };
+        let refreshing = this.refreshing(cx);
+        v_flex()
+            .w(width)
+            .max_h(px(340.))
+            .when(total > SEARCH_FROM, |col| {
+                col.child(
+                    div()
+                        .p(px(6.))
+                        .child(Input::new(&this.model_query).small().cleanable(true)),
+                )
+            })
+            .child(
+                div()
+                    .id("task-model-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(total <= SEARCH_FROM, |list| list.pt(px(4.)))
+                    .child(body),
+            )
+            .when(source.is_some() || reload, |col| {
+                col.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(border)
+                        .text_xs()
+                        .text_color(muted)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(source.unwrap_or_default()),
+                        )
+                        .child(div().flex_1())
+                        // 重新读取时照旧列着上次读到的，这里转圈
+                        .when(reload && refreshing, |row| {
+                            row.child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap(px(5.))
+                                    .child(
+                                        Spinner::new()
+                                            .icon(Icon::new(IconName::LoaderCircle))
+                                            .with_size(px(12.)),
+                                    )
+                                    .child(tr("正在读取…")),
+                            )
+                        })
+                        .when(reload && !refreshing, |row| {
+                            row.child(
+                                div()
+                                    .id("task-models-reload")
+                                    .flex_none()
+                                    .text_color(primary)
+                                    .cursor_pointer()
+                                    .hover(|s| s.underline())
+                                    .child(tr("重新读取"))
+                                    .on_click(move |_, _, cx| {
+                                        refresh.update(cx, |this, cx| this.reload_models(cx));
+                                    }),
+                            )
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 「重新读取」：去主机上重新读模型列表。
+    fn reload_models(&mut self, cx: &mut Context<Self>) {
+        let Some((machine, style, command)) = self.models_at() else {
+            return;
+        };
+        self.app.update(cx, |app, cx| {
+            app.load_task_models(&machine, style, &command, true, cx)
+        });
+        cx.notify();
+    }
+
     fn render_effort(&self, cx: &mut Context<Self>) -> AnyElement {
         let usable = self.effort_usable(cx) && !self.custom;
         let items: Vec<(String, String)> = std::iter::once(String::new())
             .chain(EFFORTS.iter().map(|e| e.to_string()))
             .map(|e| (e.clone(), text::effort(&e)))
             .collect();
-        // 自定义时照样显示选的那一档（切回自动还是它），只是灰着
-        let current = match self.effort_usable(cx) {
-            true => self.effort.clone(),
-            false => String::new(),
+        // 自定义时照样显示选的那一档（切回自动还是它），只是灰着；模型名里带了档位的，灰着显示那一档
+        let in_model = self.effort_in_model(cx);
+        let current = match (in_model, self.effort_usable(cx)) {
+            (Some(effort), _) => effort.to_string(),
+            (None, true) => self.effort.clone(),
+            (None, false) => String::new(),
         };
         let tip = match self.style() {
             _ if self.custom => Some(tr(
                 "命令已自定义：模型、思考深度、需要确认时不再加进命令，需要时写在命令里。",
             )),
+            _ if in_model.is_some() => Some(tr("模型名中已含思考深度，不再单独指定。")),
             Some(ArgStyle::OpenCode) if !usable => {
                 Some(tr("OpenCode 的思考深度写在模型名后面，先选模型"))
             }
@@ -1793,6 +2686,7 @@ fn cron_problem(err: &CronError) -> String {
 
 impl Render for TaskEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_lookups(cx);
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let left = v_flex()

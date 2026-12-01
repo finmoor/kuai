@@ -298,7 +298,7 @@ fn sshd_default_shell() -> Option<String> {
 /// shell 的环境变量：kuaid 自己的那些，去掉只属于某一条 ssh 连接的和 kuaid 内部用的，
 /// 换上系统里现在的值（常驻进程启动以后改的 PATH 之类，新开的终端看得到），再加上终端的类型和
 /// 调用方给的。
-fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, String)> {
+pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, String)> {
     let internal = |key: &str| {
         let key = key.to_uppercase();
         key.starts_with("SSH_")

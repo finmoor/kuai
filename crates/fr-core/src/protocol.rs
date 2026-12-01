@@ -108,6 +108,11 @@
 //!   `outcome` 写着，不回 `error`）。
 //! - `task_screen`：参数 `{run}`，返回 `{}`，后面跟着这次运行结束时存下的画面（还原屏幕用的输出）。
 //! - `term_close` 结束的是定时任务开出来的终端时，先存下画面，工作树里没有改动的连同分支删除。
+//! - `task_models`（协议 21 起）：参数 [`crate::tasks::ModelAsk`]，返回 [`crate::tasks::ModelList`]：
+//!   所选程序在这台主机上能用的模型（Codex 读它记下的，OpenCode、Antigravity CLI 运行 `models`，
+//!   读到的存 10 分钟，`refresh` 时重新读）。读不到回 `error`。
+//! - `task_trust`（协议 21 起）：参数 [`crate::tasks::TrustAsk`]，返回 [`crate::tasks::TrustState`]：
+//!   所选程序信任了运行的目录没有，`grant` 时没信任就写进它自己记信任的地方。
 //!
 //! 常驻进程本身（协议 18 起，主机页「常驻进程」一栏用）：
 //! - `daemon_status`：返回 [`DaemonStatus`]：运行了多久、时区、开机时启动开没开、几个定时任务。
@@ -159,10 +164,18 @@ use serde_json::Value;
 /// `custom`。终端列表多了 [`TermInfo::work_ms`]（多久没干活了，见 [`WORK_SINCE`]）。
 /// 20：对话视图（见 [`crate::chat`]）：`chat_watch`，订阅终端里在跑的 Claude Code 的会话记录；
 /// `chat_image`，取记录里的一张图。见 [`CHAT_SINCE`]。
+/// 21：定时任务可以不选仓库，在任务自己的目录里运行（[`crate::tasks::Task::dir`]）；保存时替程序
+/// 信任运行的目录（[`crate::tasks::Task::trust`]）；`task_models` 读主机上的模型列表，`task_trust`
+/// 查、写程序的信任。见 [`TASK_DIR_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
+
+/// kuaid 的协议从这一版起，定时任务可以不选仓库、替程序信任目录，有 `task_models`、`task_trust`。
+/// 更旧的 kuaid 存任务时要仓库、会丢掉 `dir`、`trust`，客户端只许选仓库、不提示信任、不列主机上的
+/// 模型。
+pub const TASK_DIR_SINCE: u32 = 21;
 
 /// kuaid 的协议从这一版起有 `chat_watch`、`chat_image`（对话视图）。更旧的 kuaid 回「未知方法」，
 /// 客户端不显示「终端 / 对话」切换。

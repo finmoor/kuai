@@ -106,13 +106,52 @@ fn confirm<V: 'static>(
     );
 }
 
-/// 确认框的标题、说明、按钮。`programs` 是写进说明里的程序名，不知道是 None。
+/// 确认框的标题、说明、按钮。`programs` 是写进说明里的程序名，不知道是 None；`repo` 空着的（没选
+/// 仓库的定时任务的运行）不写在哪个仓库。
 fn texts(
     repo: &str,
     name: &str,
     restart: bool,
     programs: Option<String>,
 ) -> (&'static str, String, &'static str) {
+    if repo.is_empty() {
+        return match (restart, programs) {
+            (true, None) => (
+                tr("重启终端？"),
+                tf!(
+                    "将终止终端「{name}」里正在运行的程序，并重新启动。此操作无法撤销。",
+                    name
+                ),
+                tr("重启"),
+            ),
+            (true, Some(programs)) => (
+                tr("重启终端？"),
+                tf!(
+                    "将终止终端「{name}」里正在运行的 {programs}，并重新启动。此操作无法撤销。",
+                    name,
+                    programs
+                ),
+                tr("重启"),
+            ),
+            (false, None) => (
+                tr("结束终端？"),
+                tf!(
+                    "将结束终端「{name}」，其中正在运行的程序将终止。此操作无法撤销。",
+                    name
+                ),
+                tr("结束"),
+            ),
+            (false, Some(programs)) => (
+                tr("结束终端？"),
+                tf!(
+                    "将结束终端「{name}」，其中正在运行的 {programs} 将终止。此操作无法撤销。",
+                    name,
+                    programs
+                ),
+                tr("结束"),
+            ),
+        };
+    }
     match (restart, programs) {
         (true, None) => (
             tr("重启终端？"),
@@ -202,5 +241,18 @@ mod tests {
             "{text}"
         );
         assert_eq!(ok, tr("重启"));
+    }
+
+    #[test]
+    fn 没有仓库的不写在哪个仓库() {
+        for restart in [false, true] {
+            for programs in [None, Some("claude".to_string())] {
+                let (_, text, _) = texts("", "夜间自检", restart, programs);
+                assert!(
+                    text.contains("终端「夜间自检」") && !text.contains("  "),
+                    "{text}"
+                );
+            }
+        }
     }
 }

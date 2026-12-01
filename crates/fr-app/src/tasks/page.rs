@@ -29,7 +29,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{host_now, local_now, text};
+use super::{TrustKey, host_now, local_now, text};
 use crate::app_state::AppState;
 use crate::machines::{LOCAL, machine_of, own_entry};
 use crate::settings::RepoEntry;
@@ -92,6 +92,8 @@ pub struct TaskPage {
     /// 关掉终端画面时焦点放回这里，不然键盘没人接
     focus: FocusHandle,
     tick: Option<Task<()>>,
+    /// 上次去问信任的（选中的任务的仓库，协议 21）：换了任务、重新显示时再问
+    looked_trust: Option<TrustKey>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -229,6 +231,7 @@ impl TaskPage {
             visible: false,
             focus: cx.focus_handle(),
             tick: None,
+            looked_trust: None,
             _subscriptions: subscriptions,
         }
     }
@@ -237,6 +240,7 @@ impl TaskPage {
     /// 接上它的终端，焦点进去。
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
+        self.looked_trust = None;
         self.app.update(cx, |app, cx| {
             for key in app.task_hosts() {
                 app.refresh_daemon(&key, cx);
@@ -392,8 +396,14 @@ impl TaskPage {
         }
         let same = self.peek.as_ref().is_some_and(|peek| peek.id == id);
         let view = cx.new(|cx| TerminalView::watch(&conn, &id.term, cols, rows, window, cx));
-        let entry = self.run_entry(&machine, &task, &run, cx);
-        let events = self.link_view(&view, entry, cx);
+        // 没选仓库的：终端里的路径不认（文件页是按仓库打开的）
+        let events = match task.in_task_dir() {
+            true => cx.subscribe(&view, |_, _, _: &TerminalEvent, _| {}),
+            false => {
+                let entry = self.run_entry(&machine, &task, &run, cx);
+                self.link_view(&view, entry, cx)
+            }
+        };
         // 正往里输入时它改了大小（别处要过去了）、被别处重启了：换上新建的那个，焦点跟过去；大小跟着
         // 别处，这边打字、点画面时再要回来（见 `TerminalView::wants_size`）
         if typing {
@@ -1048,7 +1058,7 @@ impl TaskPage {
         let book = app.task_book(machine);
         let live = book.is_some_and(|book| book.live);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
-        let repo = app.repo_name(&own_entry(machine, windows, &task.repo));
+        let repo = place_name(app, machine, windows, task);
         let line = format!("{} · {repo}", text::schedule(&task.schedule));
         // 右边：在运行、待查看的写状态，暂停的写「已暂停」，别的写下次运行在多久以后
         let board = self.board.read(cx);
@@ -1166,6 +1176,119 @@ impl TaskPage {
             .into_any_element()
     }
 
+    /// 选中的任务（选了仓库、运行的程序会问信任的）：问一下程序信任了它的仓库没有，详情上面提示
+    /// （协议 21）。换了任务、重新显示这一页时再问。没选仓库的任务目录每次运行前都会信任，不问。
+    fn sync_trust(&mut self, current: Option<&(String, TaskDef)>, cx: &mut Context<Self>) {
+        let key = current
+            .filter(|(_, task)| !task.in_task_dir())
+            .and_then(|(machine, task)| TrustKey::of(machine, task));
+        if self.looked_trust == key {
+            return;
+        }
+        self.looked_trust = key.clone();
+        if let Some(key) = key {
+            let app = self.app.clone();
+            cx.defer(move |cx| app.update(cx, |app, cx| app.look_trust(&key, cx)));
+        }
+    }
+
+    /// 详情上面：程序还没信任任务的仓库，运行会停在信任确认上（以前建的任务）。
+    fn render_trust_bar(
+        &self,
+        machine: &str,
+        task: &TaskDef,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = TrustKey::of(machine, task).filter(|_| live && !task.in_task_dir())?;
+        let app = self.app.read(cx);
+        let look = app.task_trust(&key)?;
+        if look.trusted != Some(false) {
+            return None;
+        }
+        let windows = app.machine(machine).is_some_and(|m| m.windows);
+        let repo = app.repo_name(&own_entry(machine, windows, &task.repo));
+        let warning = cx.theme().warning;
+        let (machine, id) = (machine.to_string(), task.id.clone());
+        Some(
+            h_flex()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(warning.opacity(0.45))
+                .bg(warning.opacity(0.07))
+                .text_sm()
+                .child(
+                    ui::icon(IconName::ShieldAlert)
+                        .flex_none()
+                        .text_color(warning),
+                )
+                .child(div().flex_1().min_w_0().whitespace_normal().child(tf!(
+                    "{program} 尚未信任 {repo}，运行会停在信任确认上。",
+                    program = text::program(key.style),
+                    repo = repo.to_string()
+                )))
+                .child(
+                    Button::new("task-trust-now")
+                        .small()
+                        .flex_none()
+                        .label(tr("信任此目录"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.trust_now(machine.clone(), id.clone(), window, cx)
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 「信任此目录」：替程序信任任务的仓库。任务还没记着「替程序信任」的记上，新建的工作树以后
+    /// 也先信任、被改回去的运行前补上。信任好了提示自己消失，不另说一声。
+    fn trust_now(
+        &mut self,
+        machine: String,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self
+            .app
+            .read(cx)
+            .task_book(&machine)
+            .and_then(|book| book.file.task(&id))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(key) = TrustKey::of(&machine, &task) else {
+            return;
+        };
+        let granting = self.app.update(cx, |app, cx| app.grant_trust(&key, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = granting.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(_) if !task.trust => {
+                    let mut task = task;
+                    task.trust = true;
+                    let ops = vec![TaskOp::Set {
+                        task: Box::new(task),
+                    }];
+                    this.app
+                        .update(cx, |app, cx| app.apply_tasks(&machine, ops, cx))
+                        .detach();
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let text = tf!("无法信任此目录：{err}", err = format!("{err:#}"));
+                    window.push_notification(Notification::error(text).autohide(false), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn render_detail(
         &self,
         machine: &str,
@@ -1188,8 +1311,11 @@ impl TaskPage {
         let clock = book.and_then(|book| book.file.clock.clone());
         let host = app.machine_name(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
-        let entry = own_entry(machine, windows, &task.repo);
-        let repo = app.repo_name(&entry);
+        // 没选仓库的写任务目录（`~/.kuai/tasks/…`）
+        let repo = match task.in_task_dir() {
+            true => text::task_dir(&task.dir).into(),
+            false => app.repo_name(&own_entry(machine, windows, &task.repo)),
+        };
         // 标题下面那一行：什么时候运行（哪台的时间），下次在什么时候
         let mut when = text::schedule(&task.schedule);
         if let Some(clock) = &clock
@@ -1440,9 +1566,17 @@ impl TaskPage {
                 .font_family(crate::fonts::mono())
                 .into_any_element(),
         };
+        // Antigravity CLI 的模型名里带了档位的，写那一档（任务里存的思考深度是空的）
+        let in_model = task
+            .preset
+            .style
+            .and_then(|style| style.effort_in_model(&task.model));
         let effort = match task.custom {
             true => in_command(),
-            false => value("task-effort", text::effort(&task.effort).into()),
+            false => value(
+                "task-effort",
+                text::effort(in_model.unwrap_or(&task.effort)).into(),
+            ),
         };
         let confirm = match task.custom {
             true => in_command(),
@@ -1563,6 +1697,7 @@ impl TaskPage {
             }
         }
         let runs = self.render_runs(machine, task, live, window, cx);
+        let trust = self.render_trust_bar(machine, task, live, cx);
         v_flex()
             .w_full()
             .max_w(px(1000.))
@@ -1571,6 +1706,7 @@ impl TaskPage {
             .py(px(22.))
             .gap(px(16.))
             .child(head)
+            .children(trust)
             .child(info)
             .child(prompt)
             .children(notes)
@@ -1641,13 +1777,16 @@ impl TaskPage {
                     .child(explain),
             );
         if runs.is_empty() {
-            // AI 程序第一次在一个仓库里运行时先问信任不信任这个文件夹（Claude Code、Codex 都是，确认
-            // 一次以后这个仓库和它的工作树都不再问）：没人在场的运行会停在那里，先试一次
-            let empty = match task.style() {
-                Some(_) => tr(
+            // AI 程序第一次在一个仓库里运行时先问信任不信任这个文件夹（OpenCode 不问）：没人在场的运行
+            // 会停在那里。常驻进程认得协议 21 的替程序信任（选了仓库又没信任的，上面有一条提示），不用
+            // 再说；旧的常驻进程先试一次
+            let asks = task.style().is_some_and(|style| style.asks_trust())
+                && !app.task_dir_usable(machine);
+            let empty = match asks {
+                true => tr(
                     "还没有运行过。程序首次在这个仓库中运行时可能会询问是否信任该文件夹，建议先点「立即运行」试一次，并在会话中确认。",
                 ),
-                None => tr("还没有运行过。点「立即运行」试一次。"),
+                false => tr("还没有运行过。点「立即运行」试一次。"),
             };
             return v_flex()
                 .gap(px(8.))
@@ -1912,10 +2051,16 @@ impl TaskPage {
             .unwrap_or_default();
         let host = app.machine_name(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
-        let repo = app.repo_name(&own_entry(machine, windows, &task.repo));
+        let repo = place_name(app, machine, windows, task);
         let detachable = app
             .task_protocol(machine)
             .is_some_and(|protocol| protocol >= DETACH_SINCE);
+        // 没选仓库的：会话页按仓库分组，放不进去，运行只在这里看
+        let in_task_dir = task.in_task_dir();
+        let meta_place = match in_task_dir {
+            true => text::task_dir(&task.dir).into(),
+            false => repo.clone(),
+        };
         let state = run_state(run, machine, live, board);
         let color = state.color(cx);
         // 停下过就是记下的用时；还在干的写已经运行了多久
@@ -1926,7 +2071,7 @@ impl TaskPage {
                 took = text::duration(super::now_secs().saturating_sub(run.started))
             ),
         };
-        let meta = format!("{took} · {host} / {repo}");
+        let meta = format!("{took} · {host} / {meta_place}");
         let back = h_flex()
             .id("task-run-back")
             .flex_shrink(1.)
@@ -1979,17 +2124,19 @@ impl TaskPage {
                     .text_xs()
                     .text_color(muted),
             )
-            .child(
-                Button::new("task-run-detach")
-                    .small()
-                    .icon(ui::icon(IconName::SquareArrowOutUpRight))
-                    .label(tr("转为普通会话"))
-                    .disabled(!live || !detachable)
-                    .when(live && !detachable, |b| {
-                        b.tooltip(tr("主机上的常驻进程版本较旧，升级后才能转为普通会话。"))
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.detach_run(window, cx))),
-            )
+            .when(!in_task_dir, |head| {
+                head.child(
+                    Button::new("task-run-detach")
+                        .small()
+                        .icon(ui::icon(IconName::SquareArrowOutUpRight))
+                        .label(tr("转为普通会话"))
+                        .disabled(!live || !detachable)
+                        .when(live && !detachable, |b| {
+                            b.tooltip(tr("主机上的常驻进程版本较旧，升级后才能转为普通会话。"))
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.detach_run(window, cx))),
+                )
+            })
             .child(
                 Button::new("task-run-end")
                     .small()
@@ -2009,10 +2156,13 @@ impl TaskPage {
             .text_xs()
             .text_color(muted)
             .child(Icon::new(IconName::Info).size(px(13.)))
-            .child(div().min_w_0().whitespace_normal().child(tf!(
-                "可以在这里接着输入。要长期接着用，转为普通会话：挪到会话页的「{repo}」下面，不再计入「保留会话」。",
-                repo = repo.to_string()
-            )));
+            .child(div().min_w_0().whitespace_normal().child(match in_task_dir {
+                true => tr("可以在这里接着输入。这个任务没有仓库，运行只在任务页里查看。").to_string(),
+                false => tf!(
+                    "可以在这里接着输入。要长期接着用，转为普通会话：挪到会话页的「{repo}」下面，不再计入「保留会话」。",
+                    repo = repo.to_string()
+                ),
+            }));
         let typing = self.typing(window, cx);
         let centered = || {
             v_flex()
@@ -2063,6 +2213,14 @@ impl TaskPage {
 }
 
 /// 一行提醒：灰色（没连着）或黄色（主机重启后不运行），后面可以跟一个链接。
+/// 任务在哪运行的简称（侧栏、运行的说明里）：仓库名；没选仓库的是「任务目录」。
+fn place_name(app: &AppState, machine: &str, windows: bool, task: &TaskDef) -> SharedString {
+    match task.in_task_dir() {
+        true => tr("任务目录").into(),
+        false => app.repo_name(&own_entry(machine, windows, &task.repo)),
+    }
+}
+
 fn note_bar(
     color: Hsla,
     text: SharedString,
@@ -2213,6 +2371,7 @@ impl Render for TaskPage {
         if let Some((machine, task)) = &current {
             self.selected = Some((machine.clone(), task.id.clone()));
         }
+        self.sync_trust(current.as_ref(), cx);
         let side = self.render_side(width, &tasks, cx);
         // 打开着的那次运行（是选中的任务的、会话还开着）：右边是它的终端，不滚动
         let opened = self.opened(cx).filter(|(machine, task, run)| {
