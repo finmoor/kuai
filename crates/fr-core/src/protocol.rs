@@ -113,6 +113,9 @@
 //!   读到的存 10 分钟，`refresh` 时重新读）。读不到回 `error`。
 //! - `task_trust`（协议 21 起）：参数 [`crate::tasks::TrustAsk`]，返回 [`crate::tasks::TrustState`]：
 //!   所选程序信任了运行的目录没有，`grant` 时没信任就写进它自己记信任的地方。
+//! - `session_dir`（协议 22 起）：参数 [`crate::tasks::SessionDirAsk`]，返回
+//!   [`crate::tasks::SessionDir`]：给一个不绑仓库的会话新建目录（`~/.kuai/sessions/<名字>`），要运行的
+//!   程序会问信任的就替它信任。会话照常用 `term_open` 开在这个目录里，键也按它算。
 //!
 //! 常驻进程本身（协议 18 起，主机页「常驻进程」一栏用）：
 //! - `daemon_status`：返回 [`DaemonStatus`]：运行了多久、时区、开机时启动开没开、几个定时任务。
@@ -168,9 +171,26 @@ use serde_json::Value;
 /// 信任运行的目录（[`crate::tasks::Task::trust`]）；`task_models` 读主机上的模型列表，`task_trust`
 /// 查、写程序的信任。见 [`TASK_DIR_SINCE`]。
 ///
+/// 22：`session_dir`，给不绑仓库的会话建目录（[`SESSION_DIR`]）。见 [`SESSION_DIR_SINCE`]。
+///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
+
+/// kuaid 的协议从这一版起有 `session_dir`（不绑仓库的会话）。
+pub const SESSION_DIR_SINCE: u32 = 22;
+
+/// 不绑仓库的会话的目录都在 `~/.kuai` 下面的这个目录里；客户端按路径里有没有这一段认出它们
+/// （[`is_session_dir`]）。
+pub const SESSION_DIR: &str = "sessions";
+
+/// 这个路径是不是不绑仓库的会话的目录（或者在它里面）：`…/.kuai/sessions/<名字>`。两种斜杠都认。
+pub fn is_session_dir(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    let marker = format!("/.kuai/{SESSION_DIR}/");
+    path.split_once(marker.as_str())
+        .is_some_and(|(_, name)| !name.trim_matches('/').is_empty())
+}
 
 /// kuaid 的协议从这一版起，定时任务可以不选仓库、替程序信任目录，有 `task_models`、`task_trust`。
 /// 更旧的 kuaid 存任务时要仓库、会丢掉 `dir`、`trust`，客户端只许选仓库、不提示信任、不列主机上的
@@ -667,6 +687,21 @@ pub fn read_message<R: BufRead, T: DeserializeOwned + Frame>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 认出不绑仓库的会话的目录() {
+        assert!(is_session_dir("/home/a/.kuai/sessions/20261201-2315"));
+        assert!(is_session_dir("/home/a/.kuai/sessions/20261201-2315/sub"));
+        assert!(is_session_dir(
+            "C:\\Users\\a\\.kuai\\sessions\\20261201-2315"
+        ));
+        assert!(is_session_dir("c:/users/a/.kuai/sessions/x"));
+        // 目录本身、别的目录不算
+        assert!(!is_session_dir("/home/a/.kuai/sessions"));
+        assert!(!is_session_dir("/home/a/.kuai/sessions/"));
+        assert!(!is_session_dir("/home/a/.kuai/tasks/daily"));
+        assert!(!is_session_dir("/home/a/sessions/x"));
+    }
 
     #[test]
     fn 消息和原始字节可以往返() {

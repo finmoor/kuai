@@ -530,6 +530,16 @@ fn handle(
                 conn.reply(id, state.and_then(|state| Ok(serde_json::to_value(state)?)));
             });
         }
+        // 给不绑仓库的会话建目录、替程序信任它：和 `task_trust` 一样放到自己的线程里
+        "session_dir" => {
+            let asked = serde_json::from_value::<fr_core::tasks::SessionDirAsk>(request.params)
+                .context("session_dir 参数无效");
+            let conn = conn.clone();
+            std::thread::spawn(move || {
+                let made = asked.and_then(|ask| crate::tasks::session_dir(&ask));
+                conn.reply(id, made.and_then(|made| Ok(serde_json::to_value(made)?)));
+            });
+        }
         "task_screen" => {
             let run = param("run").and_then(Value::as_str).unwrap_or_default();
             match shared.tasks.screen(run) {

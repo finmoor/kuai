@@ -423,6 +423,17 @@ impl RepoView {
 
     /// 这个仓库有几个终端里有东西在跑：这次打开的，加上服务器上留着、还没接上的，
     /// 和关掉的标签页留下、还没接回来的本机终端。
+    /// 这个仓库里有几个会话（会话页里列的；定时任务开出来的不算）。
+    pub(super) fn session_count(&self, cx: &App) -> usize {
+        self.terminals
+            .board
+            .as_ref()
+            .and_then(|board| board.read(cx).terms_of(&self.entry))
+            .map_or(0, |rows| {
+                rows.iter().filter(|row| row.task.is_none()).count()
+            })
+    }
+
     pub(super) fn terminals_running(&self, cx: &App) -> usize {
         let opened = self
             .terminals
@@ -872,15 +883,6 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Ctrl+`：在终端页和刚才那一页（Git 或者文件）之间来回切。
-    pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let page = match self.page {
-            Page::Terminal => self.back_page,
-            Page::Git | Page::Files => Page::Terminal,
-        };
-        self.show_page(page, window, cx);
-    }
-
     /// Ctrl+Shift+E：切到文件页；已经在文件页就把焦点放到目录树上。
     pub fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Files {
@@ -904,77 +906,13 @@ impl RepoView {
     ) {
         // 预设的命令里用了 `$branch` 这类变量：按当前的分支、HEAD 换（右键菜单里点的已经换过了）
         let start = start.map(|start| self.expand_start(start, cx));
-        if self.terminals.listed || self.board_rows(cx).is_some() {
-            return self.open_new_terminal(dir, start, window, cx);
-        }
-        // 去哪问：开终端时连的那一台（见 [`crate::shell::terminal_launch`]），还在连就等连上。
-        // 本机的问这台电脑在跑的 kuaid，没在跑就没有留着的
-        let server = self.entry.server.clone();
-        let connecting = self.app.update(cx, |app, cx| match &server {
-            Some(server) if app.knows_server(server) => Some(app.connect(server, cx)),
-            Some(_) => None,
-            None if Connection::local_daemon_running() => Some(app.connect_local(cx)),
-            None => None,
-        });
-        let Some(connecting) = connecting else {
-            return self.open_new_terminal(dir, start, window, cx);
-        };
-        // 连得慢时点了也看得出在开：先到终端页
-        self.terminals.asking += 1;
-        self.show_page(Page::Terminal, window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let found = match connecting.await {
-                Ok(conn) => match this.update(cx, |this, _| this.waiting_list(&conn)) {
-                    Ok(listing) => Ok(listing.await),
-                    Err(_) => return,
-                },
-                Err(err) => Err(err),
-            };
-            this.update_in(cx, |this, window, cx| {
-                this.terminals.asking -= 1;
-                match found {
-                    Ok(found) => {
-                        if let Some(found) = found {
-                            this.set_waiting(found, cx);
-                        }
-                        this.open_new_terminal(dir, start, window, cx);
-                    }
-                    // 本机的 kuaid 连不上：开终端时退回到 Kuai 进程里
-                    Err(_) if server.is_none() => this.open_new_terminal(dir, start, window, cx),
-                    Err(err) => {
-                        let text = tf!("终端启动失败：{err}", err);
-                        window.push_notification(Notification::error(text).autohide(false), cx);
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn open_new_terminal(
-        &mut self,
-        dir: String,
-        start: Option<Start>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // 留着的先接回来，新的排在它们后面
-        self.adopt_waiting(window, cx);
-        let mut used: Vec<u32> = self.terminals.tabs.iter().map(|tab| tab.number).collect();
-        // 定时任务开出来的终端不在这一页，序号照样占着：同名的会话开出来只是接上它
-        if let Some(board) = &self.terminals.board {
-            used.extend(board.read(cx).taken_numbers(&self.entry));
-        }
-        let number = free_number(&used);
-        let slot = TermSlot {
+        // 会话都在会话页里：交给主窗口到那里开
+        let _ = window;
+        cx.emit(super::RepoEvent::NewTerminal {
             entry: self.entry.clone(),
-            number,
-        };
-        presets::remember(slot, start, cx);
-        self.terminals.active = self.add_terminal_in(number, false, dir, None, window, cx);
-        self.show_page(Page::Terminal, window, cx);
+            dir,
+            start,
+        });
     }
 
     /// 再开一个终端（侧栏的「新终端」、Ctrl+Shift+`），切到终端页显示它。运行「默认运行」的那个预设。

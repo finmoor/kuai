@@ -52,20 +52,23 @@ pub fn init() -> Prompts {
     rx
 }
 
-/// 在这个窗口里依次弹出收到的密码请求。返回的任务要留着，丢弃就不再弹。
-pub fn show_in<T: 'static>(
-    mut prompts: Prompts,
-    window: &mut Window,
-    cx: &mut Context<T>,
-) -> Task<()> {
-    cx.spawn_in(window, async move |_, cx| {
+/// 在最前面的窗口里依次弹出收到的密码请求（开着几个窗口时，主窗口可能藏着）。返回的任务要留着，
+/// 丢弃就不再弹。
+pub fn show_in_front(mut prompts: Prompts, cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
         while let Some(request) = prompts.next().await {
-            let shown = cx.update(|window, cx| {
-                // 窗口在后面时提到前面，不然用户不知道在等他
-                window.activate_window();
-                open(request, window, cx);
+            let shown = cx.update(|cx| {
+                let front = crate::windows::front(cx)?;
+                front
+                    .handle
+                    .update(cx, |_, window, cx| {
+                        // 窗口在后面时提到前面，不然用户不知道在等他
+                        window.activate_window();
+                        open(request, window, cx);
+                    })
+                    .ok()
             });
-            if shown.is_err() {
+            if shown.is_none() {
                 return;
             }
         }

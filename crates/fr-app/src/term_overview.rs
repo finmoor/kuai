@@ -90,8 +90,6 @@ const HEAD_HEIGHT: f32 = 52.;
 const ROW_HEIGHT: f32 = 28.;
 /// 终端行下面多一行最后一行字时的高度
 const TALL_ROW: f32 = 44.;
-/// 工作区分节标题的高度（下面 26 是能点的那一块）
-const GROUP_HEAD: f32 = 28.;
 /// 两个工作区之间空着的高度
 const GROUP_GAP: f32 = 8.;
 /// 固定的终端不在列表里了，等这么久还不在才取消固定：重启时列表里会空一下
@@ -107,14 +105,6 @@ const PLUS_WIDTH: f32 = 45.;
 /// 固定的和没固定的标签之间那道分隔线占的宽度（线 1，两边各空 4）
 const DIVIDER_WIDTH: f32 = 9.;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    All,
-    /// 待查看、离开期间有更新的
-    Waiting,
-    Running,
-}
-
 /// 要离开会话页去的地方。
 pub enum Go {
     /// 打开这个仓库的标签页，显示 Git 页
@@ -129,6 +119,10 @@ pub enum Go {
     },
     /// 到任务页看这个定时任务（「设为定时任务…」「新建定时任务…」存好以后）
     Task { machine: String, id: String },
+    /// 左边一栏的「定时任务」：右边换成任务卡片
+    Tasks,
+    /// 右边显示着定时任务时，在左边一栏选了会话、新建了会话：右边换回会话
+    Sessions,
 }
 
 /// 右边的画面。
@@ -320,7 +314,6 @@ struct SideGroup {
     key: GroupKey,
     collapsed: bool,
     repos: Vec<SideRepo>,
-    hue: Option<usize>,
 }
 
 /// 侧栏里要画的东西（筛过了）。
@@ -334,11 +327,8 @@ struct Side {
     scope: Option<String>,
     /// 选的那台服务器这次还没连上
     offline: bool,
-    /// 没筛「待查看」「运行中」之前，侧栏里看得到的（选的那台电脑上的，加上固定的）：一共几个
-    /// 终端，几个待查看（含离开期间有更新的），几个运行中
-    total: usize,
+    /// 侧栏里看得到的会话里有几个待查看（含离开期间有更新的）
     waiting: usize,
-    running: usize,
 }
 
 impl Side {
@@ -356,13 +346,18 @@ impl Side {
 pub struct TermOverview {
     app: Entity<AppState>,
     board: Entity<TermBoard>,
+    /// 这一页只列这台主机上的会话（主机的键，本机是空串）：一个窗口只属于一台主机
+    host: String,
+    /// 右边不显示会话、换成这个页面（定时任务）：左边一栏照旧
+    aside: Option<AnyView>,
+    /// 刚新建、还没开出来的会话要开在仓库里的哪个目录
+    start_dirs: Vec<(TermSlot, String)>,
     /// 侧栏里选中的仓库：标签栏后半截是它的终端，新终端开在它里面
     repo: Option<RepoEntry>,
     /// 右边显示的终端
     shown: Option<TermSlot>,
     /// 侧栏里上一次选的是哪种行：高亮落在哪一行靠它定
     cursor: Cursor,
-    filter: Filter,
     peek: Option<Peek>,
     /// 换了终端、离开这一页时还在忙的画面（正在往里传文件、预设的命令还没输入）：先留着，忙完再放；
     /// 切回那个终端时接着用它，看得到传到哪了（见 [`Self::set_peek`]）
@@ -430,6 +425,11 @@ fn repo_in<'a>(hub: &'a [RepoGroup], entry: &RepoEntry) -> Option<&'a Repo> {
 fn row_in<'a>(hub: &'a [RepoGroup], slot: &TermSlot) -> Option<&'a Row> {
     let (_, rows) = repo_in(hub, &slot.entry)?;
     rows.iter().find(|row| row.number == slot.number)
+}
+
+/// 侧栏里这一项是不绑仓库的会话、而且有会话列着：不画目录那一行，直接列会话。
+fn bare_session(repo: &SideRepo) -> bool {
+    fr_core::protocol::is_session_dir(&repo.entry.path) && !repo.listed.is_empty()
 }
 
 /// 仓库在不在 `scope` 那台电脑上。经别的电脑连的算那台电脑的：经 A 连的 B 上的仓库是 A 的。
@@ -864,39 +864,6 @@ fn repo_menu(
     }
 }
 
-/// 一节的标题（工作区名、未加入工作区）的右键菜单：打开工作区（到工作区页选中它）、收起或展开。
-fn group_menu(
-    view: WeakEntity<TermOverview>,
-    key: GroupKey,
-    collapsed: bool,
-) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    move |menu, _, _| {
-        let menu = match &key {
-            GroupKey::Workspace(workspace) => {
-                let workspace = workspace.clone();
-                menu.item(
-                    PopupMenuItem::new(tr("打开工作区")).on_click(move |_, window, cx| {
-                        crate::workspace::go_to_workspace(workspace.clone(), None, window, cx)
-                    }),
-                )
-            }
-            GroupKey::Unbound(_) => menu,
-        };
-        let (view, key) = (view.clone(), key.clone());
-        menu.item(
-            PopupMenuItem::new(if collapsed {
-                tr("展开")
-            } else {
-                tr("收起")
-            })
-            .on_click(move |_, _, cx| {
-                view.update(cx, |this, cx| this.toggle_group(key.clone(), cx))
-                    .ok();
-            }),
-        )
-    }
-}
-
 /// 右键菜单里的「打开工作区」（在几个工作区里是子菜单）；`more` 时后面跟「添加到其他工作区 ▸」，
 /// 一个都不在时是「添加到工作区 ▸」（见 `ws_links`）。放进去以后挪到那个工作区那一节、选中它。
 fn workspace_items(
@@ -929,6 +896,7 @@ impl TermOverview {
     pub fn new(
         app: Entity<AppState>,
         board: Entity<TermBoard>,
+        host: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -939,10 +907,12 @@ impl TermOverview {
         Self {
             app,
             board,
+            host,
+            aside: None,
+            start_dirs: Vec::new(),
             repo: None,
             shown: None,
             cursor: Cursor::Term,
-            filter: Filter::All,
             peek: None,
             parked: Vec::new(),
             parked_task: None,
@@ -969,31 +939,69 @@ impl TermOverview {
         }
     }
 
-    /// 全部工作区里的仓库和各自的终端，后面是各台主机上未加入工作区的仓库。这一页说了要结束的
-    /// 不算。
+    /// 这台主机上有会话的仓库和各自的终端，不分工作区，排成一组（没有会话的仓库不列；刚选中、
+    /// 正在里面新开终端的仓库先列着，终端出现以前也找得到它）。这一页说了要结束的不算。
+    /// 经这台主机连的别的主机上的也算这台的。
     fn hub(&self, cx: &App) -> Vec<RepoGroup> {
-        let mut groups = self.board.read(cx).repos(cx);
-        if self.ending.is_empty() {
-            return groups;
-        }
-        let app = self.app.read(cx);
-        // 主机仓库列表里没有、因为开着终端才列着的（子仓库），终端都结束了就不列
-        let listed = |entry: &RepoEntry| {
-            app.repos_on(machine_of(entry))
-                .is_some_and(|repos| repos.contains(entry))
+        let groups = self.board.read(cx).repos(cx);
+        let keep = |entry: &RepoEntry| {
+            self.repo.as_ref() == Some(entry)
+                || self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|slot| slot.entry == *entry)
         };
-        for group in &mut groups {
-            for (_, rows) in &mut group.repos {
-                rows.retain(|row| !self.ending.contains(&row.id));
+        let mut repos: Vec<Repo> = Vec::new();
+        for (entry, mut rows) in groups.into_iter().flat_map(|group| group.repos) {
+            if !on_machine(&self.host, &entry) {
+                continue;
             }
-            if let GroupKey::Unbound(_) = group.key {
-                group
-                    .repos
-                    .retain(|(entry, rows)| !rows.is_empty() || listed(entry));
+            rows.retain(|row| !self.ending.contains(&row.id));
+            if (rows.is_empty() && !keep(&entry)) || repos.iter().any(|(other, _)| *other == entry)
+            {
+                continue;
             }
+            repos.push((entry, rows));
         }
-        groups.retain(|group| !group.repos.is_empty());
-        groups
+        // 不绑仓库的会话排在最下面（单独一节）
+        repos.sort_by_key(|(entry, _)| fr_core::protocol::is_session_dir(&entry.path));
+        match repos.is_empty() {
+            true => Vec::new(),
+            false => vec![RepoGroup {
+                key: GroupKey::Unbound(self.host.clone()),
+                repos,
+            }],
+        }
+    }
+
+    /// 窗口换到另一台主机：列那台的会话，原来显示的画面放掉。
+    pub fn set_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host == host {
+            return;
+        }
+        self.host = host;
+        self.repo = None;
+        self.shown = None;
+        self.opening = None;
+        self.picks.clear();
+        self.split = None;
+        self.sync(window, cx);
+        cx.notify();
+    }
+
+    /// 右边换成别的页面（定时任务），None 是换回会话。左边一栏不变。
+    pub fn set_aside(&mut self, aside: Option<AnyView>, cx: &mut Context<Self>) {
+        self.aside = aside;
+        cx.notify();
+    }
+
+    /// 右边显示着的会话所在的仓库（没有显示着的就是选中的仓库）：标题栏的「Git」「文件」打开它。
+    pub fn current_repo(&self) -> Option<RepoEntry> {
+        let shown = self.shown.as_ref().map(|slot| slot.entry.clone());
+        shown
+            .or_else(|| self.repo.clone())
+            // 不绑仓库的会话没有仓库
+            .filter(|entry| !fr_core::protocol::is_session_dir(&entry.path))
     }
 
     fn find(&self, slot: &TermSlot, cx: &App) -> Option<Row> {
@@ -1007,14 +1015,6 @@ impl TermOverview {
         let rows = self.board.read(cx).terms_of(&slot.entry)?;
         let row = rows.into_iter().find(|row| row.number == slot.number)?;
         (!self.ending.contains(&row.id)).then_some(row.id)
-    }
-
-    fn matches(&self, row: &Row) -> bool {
-        match self.filter {
-            Filter::All => true,
-            Filter::Waiting => row.wants_look(),
-            Filter::Running => row.online && row.state == TermState::Running,
-        }
     }
 
     fn pinned_term(&self, slot: &TermSlot, cx: &App) -> bool {
@@ -1041,11 +1041,9 @@ impl TermOverview {
     }
 
     /// 侧栏只列哪台电脑上的工作区：没有是全部，空的是本机。选的服务器已经移除了就当没选。
-    fn scope(&self, cx: &App) -> Option<String> {
-        let app = self.app.read(cx);
-        let scope = app.settings.term_hub.scope.clone()?;
-        let known = scope == LOCAL || app.settings.servers.iter().any(|server| server.id == scope);
-        known.then_some(scope)
+    fn scope(&self, _: &App) -> Option<String> {
+        // 一个窗口只属于一台主机（[`Self::hub`] 已经只列那台的），侧栏里不再有换主机的下拉
+        None
     }
 
     /// 只看一台电脑时树里列的：那台上的工作区（只在它们之间去重，见 [`TermBoard::repos_on`]），
@@ -1124,16 +1122,23 @@ impl TermOverview {
                 hues.entry(entry.clone()).or_insert(hue);
             }
         }
-        let wanted =
-            |rows: &[Row]| self.filter == Filter::All || rows.iter().any(|row| self.matches(row));
+        // 不分工作区列着的仓库：图标的颜色照它所在的工作区
+        for (entry, _) in hub.iter().flat_map(|group| &group.repos) {
+            if hues.contains_key(entry) {
+                continue;
+            }
+            if let Some(key) = app.workspace_of(entry) {
+                let hue = workspace_hues
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| ui::name_slot(&app.workspace_name(&key), ui::HUES));
+                hues.insert(entry.clone(), hue);
+            }
+        }
         let repo = |(entry, rows): &Repo| {
             let (pinned, own) = ordered(rows, &pins.pinned_terms, &pins.order);
             let all: Vec<Row> = pinned.into_iter().chain(own).collect();
-            let listed: Vec<Row> = all
-                .iter()
-                .filter(|row| self.matches(row))
-                .cloned()
-                .collect();
+            let listed: Vec<Row> = all.clone();
             SideRepo {
                 entry: entry.clone(),
                 listed,
@@ -1146,14 +1151,12 @@ impl TermOverview {
             .pinned_terms
             .iter()
             .filter_map(|slot| row_in(hub, slot))
-            .filter(|row| self.matches(row))
             .cloned()
             .collect();
         let pinned_repos = pins
             .pinned_repos
             .iter()
             .filter_map(|entry| repo_in(hub, entry))
-            .filter(|(_, rows)| wanted(rows))
             .map(repo)
             .collect();
         let groups = tree
@@ -1163,7 +1166,7 @@ impl TermOverview {
                 let repos: Vec<SideRepo> = group
                     .repos
                     .iter()
-                    .filter(|(entry, rows)| !pins.pinned_repos.contains(entry) && wanted(rows))
+                    .filter(|(entry, _)| !pins.pinned_repos.contains(entry))
                     .map(repo)
                     .collect();
                 let collapsed = match &group.key {
@@ -1174,16 +1177,11 @@ impl TermOverview {
                     key: group.key.clone(),
                     collapsed,
                     repos,
-                    hue: group_hue(group),
                 })
             })
             .collect();
         let seen = self.seen(hub, cx);
         let waiting = seen.iter().filter(|row| row.wants_look()).count();
-        let running = seen
-            .iter()
-            .filter(|row| row.online && row.state == TermState::Running)
-            .count();
         let offline = here.is_some_and(|id| {
             let board = self.board.read(cx);
             id != LOCAL && !board.watching(id) && !board.is_offline(id)
@@ -1194,9 +1192,7 @@ impl TermOverview {
             groups,
             hues,
             offline,
-            total: seen.len(),
             waiting,
-            running,
             scope,
         }
     }
@@ -1206,8 +1202,12 @@ impl TermOverview {
         let pinned = side.pinned_terms.iter();
         let mut picks: Vec<Pick> = pinned.map(|row| Pick::Pinned(row.slot())).collect();
         for (_, repo) in side.repos().filter(|(seen, _)| *seen) {
-            picks.push(Pick::Repo(repo.entry.clone()));
-            if !repo.collapsed {
+            // 不绑仓库的会话不列目录那一行，直接列会话（见 `push_repo`）
+            let bare = bare_session(repo);
+            if !bare {
+                picks.push(Pick::Repo(repo.entry.clone()));
+            }
+            if bare || !repo.collapsed {
                 picks.extend(repo.listed.iter().map(|row| Pick::Term(row.slot())));
             }
         }
@@ -1601,6 +1601,7 @@ impl TermOverview {
             self.shown = self.first_in_repo(&hub, cx);
         }
         self.sync(window, cx);
+        self.leave_aside(cx);
         cx.notify();
     }
 
@@ -1663,7 +1664,15 @@ impl TermOverview {
         self.cursor = Cursor::Term;
         self.shown = Some(slot);
         self.sync(window, cx);
+        self.leave_aside(cx);
         cx.notify();
+    }
+
+    /// 右边显示着定时任务时在左边选了会话、仓库，新开了会话：请主窗口把右边换回会话。
+    fn leave_aside(&mut self, cx: &mut Context<Self>) {
+        if self.aside.is_some() {
+            cx.emit(Go::Sessions);
+        }
     }
 
     /// 显示一个固定的终端（点「已固定」里它那一行）：高亮留在那一行上。
@@ -1718,11 +1727,6 @@ impl TermOverview {
             (None, None) => return,
         };
         cx.emit(Go::Repo(entry));
-    }
-
-    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
-        self.filter = filter;
-        cx.notify();
     }
 
     /// 换一台服务器看（没有是全部）。右边显示着的终端不动。
@@ -2048,6 +2052,19 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_terminal_in(entry, String::new(), start, window, cx);
+    }
+
+    /// 同 [`Self::new_terminal_with`]，开在仓库里的 `dir` 目录（相对仓库根，空的是仓库根；文件页的
+    /// 「终端」、目录树的「在此新建终端」）。
+    pub fn new_terminal_in(
+        &mut self,
+        entry: RepoEntry,
+        dir: String,
+        start: Option<presets::Start>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let connecting = self.app.update(cx, |app, cx| match &entry.server {
             Some(server) if !app.knows_server(server) => None,
             Some(server) => Some(app.connect(server, cx)),
@@ -2081,6 +2098,9 @@ impl TermOverview {
                         number: free_number(&used),
                     };
                     presets::remember(slot.clone(), start, cx);
+                    if !dir.is_empty() {
+                        this.start_dirs.push((slot.clone(), dir));
+                    }
                     this.open(slot, window, cx);
                 }
                 Err(err) => {
@@ -2093,11 +2113,69 @@ impl TermOverview {
         .detach();
     }
 
-    /// 选一个仓库，在里面新建终端（侧栏标题行的 +、Ctrl+Shift+N）。各台主机列表里的仓库都能选，
-    /// 不管在不在工作区里。
+    /// 新建一个不绑仓库的会话（对话框里的「不选仓库」）：请主机建一个临时目录（协议 22，要运行的
+    /// 程序会问信任的由主机替它信任），会话开在里面。
+    pub fn new_bare_session(
+        &mut self,
+        start: Option<presets::Start>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.clone();
+        let connecting = self.app.update(cx, |app, cx| match host.as_str() {
+            crate::machines::LOCAL => Some(app.connect_local(cx)),
+            host if app.knows_server(host) => Some(app.connect(host, cx)),
+            _ => None,
+        });
+        let Some(connecting) = connecting else {
+            let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
+            window.push_notification(Notification::error(text).autohide(false), cx);
+            return;
+        };
+        let ask = fr_core::tasks::SessionDirAsk {
+            command: start
+                .as_ref()
+                .map(|start| start.command.clone())
+                .unwrap_or_default(),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let made = match connecting.await {
+                Ok(conn) => match conn.hello.protocol >= fr_core::protocol::SESSION_DIR_SINCE {
+                    true => conn
+                        .session_dir(&ask)
+                        .await
+                        .map_err(|err| format!("{err:#}")),
+                    false => Err(tr("主机上的 kuaid 版本较旧，不支持不选仓库的会话。").to_string()),
+                },
+                Err(err) => Err(err.to_string()),
+            };
+            this.update_in(cx, |this, window, cx| match made {
+                Ok(dir) => {
+                    // 目录照主机报的写（Windows 上也是正斜杠），终端列表里按同样的写法归到它
+                    // （见 `term_board::owner`）
+                    let entry = RepoEntry {
+                        server: (host != crate::machines::LOCAL).then(|| host.clone()),
+                        path: dir.path.replace('\\', "/"),
+                    };
+                    let slot = TermSlot { entry, number: 1 };
+                    presets::remember(slot.clone(), start, cx);
+                    this.open(slot, window, cx);
+                }
+                Err(err) => {
+                    let text = tf!("终端启动失败：{err}", err);
+                    window.push_notification(Notification::error(text).autohide(false), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 选一个仓库，在里面新建会话（侧栏顶上的「新建」、Ctrl+Shift+N）。这台主机列表里的仓库都能选，
+    /// 不管在不在工作区里；可以按工作区筛。
     pub fn pick_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
-        let picker = cx.new(|cx| QuickOpen::new(app, PickFor::Terminal, window, cx));
+        let (app, host) = (self.app.clone(), self.host.clone());
+        let picker = cx.new(|cx| QuickOpen::new(app, PickFor::Terminal, host, window, cx));
         cx.subscribe_in(
             &picker,
             window,
@@ -2105,11 +2183,14 @@ impl TermOverview {
                 // 框上面那一排选的要运行的程序
                 let start = picker.read(cx).chosen_start(cx);
                 window.close_dialog(cx);
-                this.new_terminal_with(event.0.clone(), start, window, cx);
+                match event.0.path.is_empty() {
+                    true => this.new_bare_session(start, window, cx),
+                    false => this.new_terminal_with(event.0.clone(), start, window, cx),
+                }
             },
         )
         .detach();
-        show_picker(picker, tr("新建终端").into(), window, cx);
+        show_picker(picker, tr("新建会话").into(), window, cx);
     }
 
     /// 在选中的仓库里新开一个终端，输入 `start`（Ctrl+Shift+`、给预设设的快捷键）。
@@ -2148,6 +2229,7 @@ impl TermOverview {
         if self.visible {
             self.open_view(slot, window, cx);
         }
+        self.leave_aside(cx);
         cx.notify();
     }
 
@@ -2156,10 +2238,15 @@ impl TermOverview {
         let (entry, app, number) = (slot.entry.clone(), self.app.clone(), slot.number);
         // 从预设开的（新建、重启）：新开出来的 shell 里替用户输入命令
         let start = presets::started(&slot, None, cx);
+        // 要开在仓库里的哪个目录（只在新开时有）
+        let dir = match self.start_dirs.iter().position(|(at, _)| *at == slot) {
+            Some(at) => self.start_dirs.remove(at).1,
+            None => String::new(),
+        };
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
                 move |cx| {
-                    let mut launch = crate::shell::terminal_launch(&entry, &app, number, "", cx)?;
+                    let mut launch = crate::shell::terminal_launch(&entry, &app, number, &dir, cx)?;
                     // 退回到开在 Kuai 进程里的终端跟着画面走，这一页换一个终端它就结束了：不退
                     launch.fallback = None;
                     Ok(launch)
@@ -2585,9 +2672,6 @@ impl TermOverview {
         let Some(row) = self.find(slot, cx) else {
             return;
         };
-        if !self.matches(&row) {
-            self.filter = Filter::All;
-        }
         if self.collapsed_repo(&slot.entry, cx) {
             self.toggle_repo(&slot.entry, cx);
         }
@@ -3613,6 +3697,118 @@ impl TermOverview {
         div().flex_none().w(px(width))
     }
 
+    /// 侧栏顶上的一行（「新建」「定时任务」）：图标加名字，`on` 是右边正显示着它。
+    fn nav_row(
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        on: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (fg, strong, selected, hover) = (
+            theme.sidebar_foreground,
+            theme.foreground,
+            theme.sidebar_accent,
+            theme.list_hover,
+        );
+        h_flex()
+            .id(id)
+            .h(px(32.))
+            .px(px(9.))
+            .gap(px(9.))
+            .rounded(px(ui::RADIUS))
+            .cursor_pointer()
+            .text_size(px(13.5))
+            .text_color(fg)
+            .when(on, |row| {
+                row.bg(selected)
+                    .text_color(strong)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!on, |row| row.hover(|s| s.bg(hover)))
+            .child(ui::icon(icon).flex_none())
+            .child(div().flex_1().min_w_0().truncate().child(label))
+    }
+
+    /// 左边一栏收起时的一条：新建、定时任务、展开会话列表（有待查看的带一个点）。
+    fn render_rail(&self, side: &Side, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (panel, border, muted, fg, hover, selected, warning) = (
+            theme.sidebar,
+            theme.sidebar_border,
+            theme.muted_foreground,
+            theme.sidebar_foreground,
+            theme.secondary,
+            theme.sidebar_accent,
+            theme.warning,
+        );
+        let button = |id: &'static str, icon: IconName, on: bool| {
+            div()
+                .id(id)
+                .relative()
+                .flex_none()
+                .size(px(34.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(muted)
+                .when(on, |el| el.bg(selected).text_color(fg))
+                .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))
+                .child(ui::icon(icon))
+        };
+        let waiting = side.waiting;
+        let list_tip: SharedString = match waiting {
+            0 => tr("展开会话列表").into(),
+            n => tf!("展开会话列表：{n} 个待查看", n = n.to_string()).into(),
+        };
+        v_flex()
+            .w(px(crate::repo::RAIL_WIDTH))
+            .flex_none()
+            .h_full()
+            .items_center()
+            .pt(px(8.))
+            .gap(px(4.))
+            .bg(panel)
+            .border_r_1()
+            .border_color(border)
+            .child(
+                button("rail-new", IconName::Plus, false)
+                    .tooltip(|window, cx| ui::tip(tr("新建"), window, cx))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.pick_new_terminal(window, cx)),
+                    ),
+            )
+            .child(
+                button("rail-tasks", IconName::Clock, self.aside.is_some())
+                    .tooltip(|window, cx| ui::tip(tr("定时任务"), window, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Tasks))),
+            )
+            .child(
+                button("rail-list", IconName::SquareTerminal, false)
+                    .when(waiting > 0, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(warning),
+                        )
+                    })
+                    .tooltip(move |window, cx| ui::tip(list_tip.clone(), window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.app.update(cx, |app, cx| {
+                            app.edit_layout(cx, |layout| layout.sidebar_collapsed = false)
+                        });
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// 工作区的颜色；不在工作区里的（「其他」）是 None，用次要文字的灰。
     fn hue_color(hue: Option<usize>, cx: &App) -> Hsla {
         match hue {
@@ -4140,205 +4336,6 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 一节的标题：色块（未加入工作区的是空心的灰框）、名字（主机上的在列着全部主机时带主机名）、
-    /// 一条细线、几个终端（收着时写几个停下、在跑、空着）、箭头。点一下收起、展开。
-    /// `sticky` 是吸在树顶上的那一份（滚动时盖在树上面，见 [`Self::sticky_group`]）。
-    fn render_group_head(
-        &self,
-        index: usize,
-        group: &SideGroup,
-        scope: Option<&str>,
-        sticky: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let (fg, muted, border) = (
-            theme.sidebar_foreground,
-            theme.muted_foreground,
-            theme.sidebar_border,
-        );
-        let (chip_bg, hover, panel) = (theme.secondary, theme.list_hover, theme.sidebar);
-        let app = self.app.read(cx);
-        // 未加入工作区的那一节名字淡一档，和工作区分开
-        let (name, soft): (SharedString, bool) = match &group.key {
-            GroupKey::Workspace(key) => (app.workspace_name(key), false),
-            GroupKey::Unbound(_) => (tr("未加入工作区").into(), true),
-        };
-        // 主机上的标出是哪台；只看一台时，那台自己的不用标（经它连的别台照样标，不然几节都叫
-        // 「未加入工作区」，分不出是哪台）。断开了的总标，写「未连接」，后面跟「重新连接」
-        let at = group.key.machine().to_string();
-        let offline = self.board.read(cx).is_offline(&at);
-        // 心跳超时（还没断开，多半不通了）：先标出来，不用等 ssh 半分钟后才认定断开
-        let unstable = self.board.read(cx).is_unstable(&at);
-        let named = at != LOCAL && scope != Some(at.as_str());
-        let machine: Option<SharedString> = match (offline, unstable, named) {
-            (true, _, false) => Some(tr("未连接").into()),
-            (false, true, false) => Some(tr("连接不稳").into()),
-            // 状态写在前面：侧栏窄，截掉的是主机名
-            (false, true, true) => {
-                Some(tf!("连接不稳 · {name}", name = app.machine_name(&at)).into())
-            }
-            (_, _, true) => Some(app.machine_name(&at)),
-            (false, false, false) => None,
-        };
-        let chip = |text: SharedString| {
-            h_flex()
-                .flex_shrink(1.)
-                .min_w_0()
-                .h(px(16.))
-                .ml(px(6.))
-                .px(px(6.))
-                .gap(px(3.))
-                .rounded_full()
-                .bg(chip_bg)
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(muted)
-                .when(offline || unstable, |el| {
-                    el.child(Icon::new(IconName::Unplug).size(px(10.)))
-                })
-                .child(div().min_w_0().truncate().child(text))
-        };
-        let all: Vec<Row> = group
-            .repos
-            .iter()
-            .flat_map(|repo| repo.all.iter().cloned())
-            .collect();
-        // 收着时分状态写（几个停下、在跑、空着）；展开着、或者一个终端都没有时写总数（没有就是 0）
-        let count = match group.collapsed && !all.is_empty() {
-            true => Self::counts(&all, cx),
-            false => h_flex()
-                .flex_none()
-                .text_size(px(11.))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(muted)
-                .child(all.len().to_string()),
-        };
-        let arrow = match group.collapsed {
-            true => IconName::ChevronRight,
-            false => IconName::ChevronDown,
-        };
-        let (id, name_id, reconnect_id) = match sticky {
-            true => (
-                "hub-group-sticky",
-                "hub-group-sticky-name",
-                "hub-reconnect-sticky",
-            ),
-            false => ("hub-group", "hub-group-name", "hub-reconnect"),
-        };
-        let primary = cx.theme().primary;
-        // 「重新连接」做成图标（悬停写字）：写成字时侧栏窄的话工作区名、主机名都挤成一个字加省略号
-        let reconnect = offline.then(|| {
-            let machine = at.clone();
-            div()
-                .id((reconnect_id, index))
-                .flex_none()
-                .mr(px(4.))
-                .size(px(20.))
-                .rounded(px(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(primary)
-                .hover(|s| s.bg(hover))
-                .child(Icon::new(IconName::Plug).size(px(13.)))
-                .tooltip(|window, cx| ui::tip(tr("重新连接"), window, cx))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.reconnect(&machine, cx);
-                }))
-        });
-        let key = group.key.clone();
-        let mark = match group.key {
-            GroupKey::Workspace(_) => ui::hue_mark(Self::hue_color(group.hue, cx), 8.),
-            GroupKey::Unbound(_) => div()
-                .flex_none()
-                .size(px(8.))
-                .rounded(px(2.))
-                .border(px(1.5))
-                .border_color(muted),
-        };
-        let head = h_flex()
-            .id((id, index))
-            .h(px(26.))
-            .flex_1()
-            .min_w_0()
-            .pl(px(7.))
-            .pr(px(2.))
-            .rounded(px(ui::RADIUS))
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg)
-            .child(mark)
-            .child(Self::space(8.))
-            .child(
-                ui::clipped((name_id, index), name)
-                    .flex_shrink(1.)
-                    .when(soft || offline, |el| el.text_color(muted)),
-            )
-            .children(machine.map(chip))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(12.))
-                    .h(px(1.))
-                    .mx(px(8.))
-                    .bg(border),
-            )
-            .children(reconnect)
-            .child(count)
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .w(px(16.))
-                    .ml(px(4.))
-                    .justify_center()
-                    .text_color(muted)
-                    .child(Icon::new(arrow).size(px(12.))),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.toggle_group(key.clone(), cx);
-            }))
-            .context_menu(group_menu(
-                cx.entity().downgrade(),
-                group.key.clone(),
-                group.collapsed,
-            ));
-        h_flex()
-            .h(px(GROUP_HEAD))
-            .px(px(6.))
-            .items_end()
-            .bg(panel)
-            .child(head)
-            .into_any_element()
-    }
-
-    /// 吸在树顶上的是哪个工作区的标题、往上推了多少（下一个工作区顶上来时跟着往上走）。按上一帧
-    /// 排好的位置算：树里每个工作区是滚动区域里的一个孩子，上面空着 [`GROUP_GAP`]（第一个除外）。
-    fn sticky_group(&self, side: &Side) -> Option<(usize, f32)> {
-        let handle = &self.rows_scroll;
-        // 树的可见部分的顶，在没滚动时的坐标里
-        let top = f32::from(handle.bounds().top() - handle.offset().y);
-        for at in 0..side.groups.len() {
-            let bounds = handle.bounds_for_item(at)?;
-            let (start, end) = (f32::from(bounds.top()), f32::from(bounds.bottom()));
-            if end <= top {
-                continue;
-            }
-            let gap = if at == 0 { 0. } else { GROUP_GAP };
-            if start + gap >= top {
-                return None;
-            }
-            return Some((at, (end - top - GROUP_HEAD).min(0.)));
-        }
-        None
-    }
-
     /// 树的样子变了（工作区、仓库收起展开，多了少了几行）：滚动区域里各个孩子的位置要等这一帧排完
     /// 才知道，吸顶的标题按的是上一帧的，所以变了就多画一帧。
     fn layout_sig(side: &Side) -> u64 {
@@ -4351,199 +4348,6 @@ impl TermOverview {
             }
         }
         hasher.finish()
-    }
-
-    /// 只看哪些：样子和仓库页侧栏顶上切页面的那一条一样，占满一行。
-    /// 全部、已停下、运行中三格，各带个数。侧栏窄了先不写个数，还放不下再省略字，鼠标停上去看全名。
-    fn render_filter(
-        &self,
-        side: &Side,
-        width: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-        let (track, fg, muted) = (theme.secondary, theme.foreground, theme.muted_foreground);
-        let dark = theme.is_dark();
-        // 选中的那一格：浅色主题是白底加一点影子，深色主题比底下亮一档
-        let on_bg = if dark {
-            track.blend(fg.opacity(0.12))
-        } else {
-            theme.background
-        };
-        let items = [
-            (Filter::All, "overview-all", tr("全部"), side.total, ""),
-            (
-                Filter::Waiting,
-                "overview-waiting",
-                // 三格平分侧栏：英文用短的写法（Needs attention 放不下，被截成 Needs att…）
-                fr_core::i18n::trc("筛选", "待查看"),
-                side.waiting,
-                tr("静默超过所设时长且尚未查看的 AI 终端，以及离开期间有新输出的"),
-            ),
-            (
-                Filter::Running,
-                "overview-running",
-                tr("运行中"),
-                side.running,
-                tr("10 秒内有新输出"),
-            ),
-        ];
-        // 一格多宽：侧栏减去底板两边的外边距（10）、内边距（2）和格子之间的空（2）；字离格子两边各留 4
-        let room = (width - 2. * 10. - 2. * 2. - 2. * 2.) / 3. - 2. * 4.;
-        // 都按选中时的粗细量：换一格选中，个数不会忽有忽无
-        let label_width =
-            |label: &str| ui::text_width(window, label, 12., None, FontWeight::SEMIBOLD);
-        let counts = items.iter().all(|&(_, _, label, count, _)| {
-            let count = ui::text_width(window, &count.to_string(), 11., None, FontWeight::NORMAL);
-            label_width(label) + 5. + count <= room
-        });
-        h_flex()
-            .flex_none()
-            .mx(px(10.))
-            .mt(px(8.))
-            .mb(px(2.))
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(7.))
-            .bg(track)
-            .children(items.into_iter().map(|(filter, id, label, count, tip)| {
-                let on = self.filter == filter;
-                let cut = label_width(label) > room;
-                h_flex()
-                    .id(id)
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(26.))
-                    .gap(px(5.))
-                    .justify_center()
-                    .rounded(px(5.))
-                    .text_size(px(12.))
-                    .text_color(if on { fg } else { muted })
-                    .when(on, |el| {
-                        el.bg(on_bg)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(!dark, |el| el.shadow_xs())
-                    })
-                    .when(!on, |el| el.cursor_pointer().hover(|s| s.text_color(fg)))
-                    .child(div().min_w_0().truncate().child(label))
-                    .when(counts, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(muted)
-                                .child(count.to_string()),
-                        )
-                    })
-                    // 名字被省略了，提示里先写全名
-                    .when(cut || !tip.is_empty(), |el| {
-                        el.tooltip(move |window, cx| match (cut, tip.is_empty()) {
-                            (true, true) => ui::tip(label, window, cx),
-                            (true, false) => ui::two_line_tip(label.into(), tip.into(), window, cx),
-                            (false, _) => ui::tip(tip, window, cx),
-                        })
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
-            }))
-    }
-
-    /// 「已固定」下面的那个下拉：只列哪台服务器上的工作区。没有配置服务器时不显示。
-    fn render_scope(&self, side: &Side, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let app = self.app.read(cx);
-        if app.settings.servers.is_empty() {
-            return None;
-        }
-        let muted = cx.theme().muted_foreground;
-        // 右边那一句：连着的写有几个工作区，没连着的写状态
-        let note = |machine: &str| -> SharedString {
-            match app.workspaces_on(machine) {
-                Some(list) => tf!("{n} 个工作区", n = list.len()).into(),
-                None => match app.status(machine) {
-                    crate::app_state::ConnStatus::Connecting => tr("正在连接…").into(),
-                    _ => tr("未连接").into(),
-                },
-            }
-        };
-        let mut choices: Vec<(Option<String>, IconName, SharedString, SharedString)> = vec![
-            (None, IconName::Layers, tr("全部").into(), "".into()),
-            (
-                Some(LOCAL.to_string()),
-                IconName::Monitor,
-                app.machine_name(LOCAL),
-                note(LOCAL),
-            ),
-        ];
-        for server in &app.settings.servers {
-            choices.push((
-                Some(server.id.clone()),
-                IconName::Server,
-                app.machine_name(&server.id),
-                note(&server.id),
-            ));
-        }
-        let now = side.scope.clone();
-        let (icon, name) = choices
-            .iter()
-            .find(|choice| choice.0 == now)
-            .map(|choice| (choice.1, choice.2.clone()))?;
-        let this = cx.entity().downgrade();
-        let button = Button::new("hub-scope")
-            .outline()
-            .small()
-            .w_full()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(6.))
-                    .child(ui::icon_small(icon).flex_none().text_color(muted))
-                    .child(ui::clipped("hub-scope-name", name).flex_shrink(1.)),
-            )
-            .dropdown_caret(true)
-            .tooltip(tr("只列出所选主机上的工作区；已固定的不受影响"))
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.min_w(px(232.));
-                for (at, (scope, icon, name, note)) in choices.iter().enumerate() {
-                    // 「全部」和各台电脑之间隔一条线
-                    if at == 1 {
-                        menu = menu.separator();
-                    }
-                    let (this, to) = (this.clone(), scope.clone());
-                    let (icon, name, note) = (*icon, name.clone(), note.clone());
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            h_flex()
-                                .w_full()
-                                .gap(px(8.))
-                                .child(ui::icon_small(icon).flex_none())
-                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(note.clone()),
-                                )
-                        })
-                        .checked(*scope == now)
-                        .on_click(move |_, _, cx| {
-                            let to = to.clone();
-                            this.update(cx, |this, cx| this.set_scope(to, cx)).ok();
-                        }),
-                    );
-                }
-                menu
-            });
-        Some(
-            div()
-                .flex_none()
-                .mx(px(10.))
-                .mt(px(8.))
-                .child(button)
-                .into_any_element(),
-        )
     }
 
     /// 选的那台服务器还没连上：说一声，给一个「连接」。
@@ -4601,11 +4405,14 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         let is_on = |pick: Pick| on.as_ref() == Some(&pick);
-        let lit = is_on(Pick::Repo(repo.entry.clone()));
-        items.push(self.render_repo(*index, repo, lit, cx));
-        *index += 1;
-        if repo.collapsed {
-            return;
+        // 不绑仓库的会话：不画目录那一行，直接列会话
+        if !bare_session(repo) {
+            let lit = is_on(Pick::Repo(repo.entry.clone()));
+            items.push(self.render_repo(*index, repo, lit, cx));
+            *index += 1;
+            if repo.collapsed {
+                return;
+            }
         }
         for row in &repo.listed {
             let lit = is_on(Pick::Term(row.slot()));
@@ -4629,15 +4436,6 @@ impl TermOverview {
             theme.muted_foreground,
             theme.primary,
         );
-        let (head_fg, head_hover) = (theme.sidebar_foreground, theme.secondary);
-        let summary = match side.waiting {
-            0 => tf!("{n} 个终端", n = side.total.to_string()),
-            _ => tf!(
-                "{n} 个终端，{m} 个待查看",
-                n = side.total.to_string(),
-                m = side.waiting.to_string()
-            ),
-        };
         // 重开 Kuai、重连以后离开期间有新输出的：顶上一条，可以全部标为已看
         let away = self.board.read(cx).away_count();
         let away = (away > 0).then(|| {
@@ -4713,7 +4511,8 @@ impl TermOverview {
                             })),
                     )
             });
-        let on = self.highlight(side);
+        // 右边显示着定时任务时不高亮会话
+        let on = self.highlight(side).filter(|_| self.aside.is_none());
         let is_on = |pick: Pick| on.as_ref() == Some(&pick);
         // 「已固定」单独一块，不跟着下面的树滚动，也不受换服务器影响
         let mut pinned: Vec<AnyElement> = Vec::new();
@@ -4759,11 +4558,26 @@ impl TermOverview {
         let scope = side.scope.as_deref();
         // 一个工作区是滚动区域里的一个孩子（标题和它下面的行），吸顶的标题按孩子的位置算
         for (at, group) in side.groups.iter().enumerate() {
-            let mut rows = vec![self.render_group_head(at, group, scope, false, cx)];
-            if !group.collapsed {
-                for repo in &group.repos {
-                    self.push_repo(repo, &on, &mut index, &mut rows, cx);
+            // 这台主机上有会话的仓库排成一组，不分工作区，没有分节标题
+            let mut rows = Vec::new();
+            let mut headed = false;
+            for repo in &group.repos {
+                // 不绑仓库的会话前面一行小标题
+                if !headed && fr_core::protocol::is_session_dir(&repo.entry.path) {
+                    headed = true;
+                    rows.push(
+                        div()
+                            .flex_none()
+                            .px(px(16.))
+                            .pt(px(12.))
+                            .pb(px(4.))
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .child(tr("临时会话"))
+                            .into_any_element(),
+                    );
                 }
+                self.push_repo(repo, &on, &mut index, &mut rows, cx);
             }
             items.push(
                 v_flex()
@@ -4773,17 +4587,11 @@ impl TermOverview {
                     .into_any_element(),
             );
         }
-        let sticky = self.sticky_group(side).map(|(at, push)| {
-            div()
-                .absolute()
-                .top(px(push))
-                .left_0()
-                .right_0()
-                .child(self.render_group_head(at, &side.groups[at], scope, true, cx))
-        });
+        let _ = scope;
+        let sticky: Option<Div> = None;
         // 树是空的：列着全部电脑、上面又有固定的时候不用说（没有的已经在上面了）
         let empty = side.groups.is_empty() && !side.offline && (scoped || !has_pinned);
-        let switcher = self.render_scope(side, cx);
+        let switcher: Option<AnyElement> = None;
         let connect = side.offline.then(|| self.render_connect(side, cx));
         // 没连着的服务器上的终端不知道，也不为了看它去连：说一声。只看一台的时候不用说别的
         let offline: Vec<String> = {
@@ -4849,69 +4657,47 @@ impl TermOverview {
             .bg(panel)
             .border_r_1()
             .border_color(border)
-            // 顶上那一条和仓库页侧栏的一样：图标、名字、一行小字；行尾是「新建终端…」
+            // 顶上两行：「新建」「定时任务」（像 Claude Desktop 的侧栏），下面接着是会话列表
             .child(
-                h_flex()
-                    .h(px(HEAD_HEIGHT))
+                v_flex()
                     .flex_none()
-                    .pl(px(12.))
-                    .pr(px(8.))
-                    .gap(px(10.))
+                    .px(px(6.))
+                    .pt(px(8.))
+                    .pb(px(7.))
+                    .gap(px(2.))
                     .border_b_1()
                     .border_color(border)
                     .child(
-                        div()
-                            .flex_none()
-                            .size(px(28.))
-                            .rounded(px(7.))
-                            .bg(accent.opacity(0.14))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(ui::icon(IconName::SquareTerminal).text_color(accent)),
+                        Self::nav_row(
+                            "overview-new",
+                            IconName::Plus,
+                            trc("会话", "新建"),
+                            false,
+                            cx,
+                        )
+                        .tooltip(|window, cx| {
+                            let tip = crate::keymap::with_key(
+                                tr("新建会话…（Ctrl+Shift+N）"),
+                                "new.pick",
+                                cx,
+                            );
+                            ui::tip(tip, window, cx)
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.pick_new_terminal(window, cx)),
+                        ),
                     )
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                ui::clipped("overview-title", trc("页面", "会话"))
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                ui::clipped("overview-summary", summary)
-                                    .text_size(px(11.))
-                                    .text_color(muted),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("overview-new")
-                            .flex_none()
-                            .size(px(26.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(muted)
-                            .hover(|s| s.bg(head_hover).text_color(head_fg))
-                            .child(ui::icon(IconName::Plus))
-                            .tooltip(|window, cx| {
-                                let tip = crate::keymap::with_key(
-                                    tr("新建终端…（Ctrl+Shift+N）"),
-                                    "new.pick",
-                                    cx,
-                                );
-                                ui::tip(tip, window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.pick_new_terminal(window, cx)
-                            })),
+                        Self::nav_row(
+                            "overview-tasks",
+                            IconName::Clock,
+                            tr("定时任务"),
+                            self.aside.is_some(),
+                            cx,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Tasks))),
                     ),
             )
-            .child(self.render_filter(side, width, window, cx))
             .children(away)
             .when(has_pinned, |side| {
                 side.child(
@@ -4959,11 +4745,7 @@ impl TermOverview {
                                         .text_size(px(12.))
                                         .text_color(muted)
                                         .text_center()
-                                        .child(match self.filter {
-                                            Filter::All => tr("没有仓库"),
-                                            Filter::Waiting => tr("没有待查看的终端"),
-                                            Filter::Running => tr("没有运行中的终端"),
-                                        }),
+                                        .child(tr("暂无会话")),
                                 )
                             })
                             .children(offline.map(|text| {
@@ -5331,25 +5113,6 @@ impl TermOverview {
             )
             .children(toggle.map(|toggle| div().flex_none().ml(px(4.)).child(toggle)))
             .children(tools)
-            .when(go_to.is_some(), |bar| {
-                bar.child(
-                    Button::new("overview-go")
-                        .primary()
-                        .small()
-                        .flex_none()
-                        .ml(px(4.))
-                        .label(tr("打开仓库"))
-                        .tooltip(crate::keymap::with_key(
-                            match shown.is_some() {
-                                true => tr("打开此终端所在的仓库（Ctrl+Enter）"),
-                                false => tr("打开此仓库（Ctrl+Enter）"),
-                            },
-                            "hub.open_repo",
-                            cx,
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| this.go(cx))),
-                )
-            })
     }
 
     /// 「⌄ N」：收起来了几个。收起的里面有待查看的，右上角一个警示色的点。点开列出这个仓库的全部
@@ -5558,18 +5321,37 @@ impl TermOverview {
                     ))
                     .into_any_element()
             }
+            // 这台主机上一个会话都没有（或者没选中）：说明，和「新建会话」
             (None, None, None) => centered()
                 .text_color(muted)
                 .child(Icon::new(IconName::SquareTerminal).size(px(28.)))
-                .child(div().text_size(px(13.)).child(tr("选择左侧的仓库")))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .child(tr("选择左侧的会话，或新建一个。")),
+                )
+                .child(
+                    Button::new("overview-new-empty")
+                        .primary()
+                        .icon(ui::icon(IconName::Plus))
+                        .label(tr("新建会话"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.pick_new_terminal(window, cx)),
+                        ),
+                )
                 .into_any_element(),
         };
+        // 没选中仓库时上面那一条是空的：不画
+        let toolbar = self
+            .repo
+            .is_some()
+            .then(|| self.render_toolbar(hub, window, cx));
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .bg(bg)
-            .child(self.render_toolbar(hub, window, cx))
+            .children(toolbar)
             .child(body)
             .into_any_element()
     }
@@ -5640,8 +5422,21 @@ impl Render for TermOverview {
                     cx.notify();
                 }
             }))
-            .child(self.render_side(width, &side, window, cx))
-            .child(self.render_main(&hub, window, cx))
+            .child(match self.app.read(cx).settings.layout.sidebar_collapsed {
+                true => self.render_rail(&side, cx),
+                false => self
+                    .render_side(width, &side, window, cx)
+                    .into_any_element(),
+            })
+            .child(match &self.aside {
+                Some(aside) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(aside.clone())
+                    .into_any_element(),
+                None => self.render_main(&hub, window, cx),
+            })
     }
 }
 

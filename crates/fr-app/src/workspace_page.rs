@@ -502,7 +502,7 @@ impl WorkspacePage {
                 machine
             ));
         }
-        description.push_str(tr("仓库仍在列表中，已打开的标签页不受影响。"));
+        description.push_str(tr("仓库仍在列表中。"));
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, key) = (this.clone(), key.clone());
@@ -564,7 +564,7 @@ impl WorkspacePage {
                 machine
             ));
         }
-        description.push_str(tr("仓库仍在列表中，已打开的标签页不受影响。"));
+        description.push_str(tr("仓库仍在列表中。"));
         let app = self.app.clone();
         crate::manager::confirm(
             tf!("将 {name} 移出工作区「{workspace}」？", name, workspace),
@@ -977,10 +977,7 @@ impl WorkspacePage {
                         .text_xs()
                         .text_center()
                         .whitespace_normal()
-                        .child(tf!(
-                            "工作区用于分组管理仓库，保存在 {place}，不影响已打开的标签页。",
-                            place
-                        )),
+                        .child(tf!("工作区用于分组管理仓库，保存在 {place}。", place)),
                 )
                 .child(
                     Button::new("ws-new-empty")
@@ -1065,9 +1062,8 @@ impl WorkspacePage {
                 row.child(
                     Button::new("ws-open-all")
                         .small()
-                        .icon(ui::icon(IconName::SquareStack))
-                        .label(tr("全部打开"))
-                        .tooltip(tr("在标签页中打开所有仓库和子仓库"))
+                        .icon(ui::icon(IconName::GitBranch))
+                        .label(tr("在 Git 中查看"))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_all(&all_key, cx))),
                 )
             })
@@ -1148,7 +1144,7 @@ impl WorkspacePage {
             .text_color(muted)
             .whitespace_normal()
             .child(tf!(
-                "工作区用于分组管理仓库，保存在 {place}，不影响已打开的标签页。",
+                "工作区用于分组管理仓库，保存在 {place}。",
                 place = place.clone()
             ));
         let unjoined = self.unjoined(&key, cx);
@@ -1240,13 +1236,13 @@ impl WorkspacePage {
                 .child(
                     div()
                         .text_xs()
-                        .child(tr("请先在主机页中打开、克隆或新建仓库。")),
+                        .child(tr("请先在「管理主机」中打开、克隆或新建仓库。")),
                 )
                 .child(
                     Button::new("ws-go-hosts")
                         .small()
                         .icon(ui::icon(IconName::Server))
-                        .label(tr("前往主机页"))
+                        .label(tr("管理主机…"))
                         .on_click(|_, window, cx| crate::workspace::go_to_hosts(window, cx)),
                 )
                 .into_any_element();
@@ -1364,13 +1360,11 @@ impl WorkspacePage {
                 let at = |this: &WeakEntity<WorkspacePage>| (this.clone(), entry.clone());
                 let (open, term, leave, rename) = (at(&this), at(&this), at(&this), at(&this));
                 let path = entry.path.clone();
-                let menu = menu.item(PopupMenuItem::new(tr("在标签页中打开")).on_click(
-                    move |_, _, cx| {
-                        open.0
-                            .update(cx, |_, cx| cx.emit(PageEvent::Open(open.1.clone())))
-                            .ok();
-                    },
-                ));
+                let menu = menu.item(PopupMenuItem::new(tr("打开")).on_click(move |_, _, cx| {
+                    open.0
+                        .update(cx, |_, cx| cx.emit(PageEvent::Open(open.1.clone())))
+                        .ok();
+                }));
                 // 新建终端：子仓库的行也有（开在子仓库里）
                 let place = term
                     .0
@@ -1700,7 +1694,7 @@ impl Render for AddRepos {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("勾选仓库即可加入；新仓库请先在主机页添加。")),
+                    .child(tr("勾选仓库即可加入；新仓库请先在「管理主机」中添加。")),
             )
     }
 }

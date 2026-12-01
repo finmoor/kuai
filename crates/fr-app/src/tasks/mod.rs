@@ -614,18 +614,6 @@ impl AppState {
     }
 }
 
-/// 有没有正在运行的定时任务（标题栏「任务」后面的小点）。
-pub fn busy(app: &AppState, board: &crate::term_board::TermBoard) -> bool {
-    app.tasks.books.iter().any(|(machine, book)| {
-        book.live
-            && book
-                .file
-                .runs
-                .iter()
-                .any(|run| page::run_state(run, machine, true, board) == page::RunState::Running)
-    })
-}
-
 /// 现在是 1970 年以来的第几秒（算还在运行的那一次已经运行了多久）。
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()

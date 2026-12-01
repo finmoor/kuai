@@ -293,13 +293,6 @@ impl RepoView {
             .or_else(|| subs.find_map(|(_, view)| view.read(cx).busy_with_subs(cx)))
     }
 
-    /// 正在做的写操作是不是都能取消。
-    pub fn cancellable_with_subs(&self, cx: &App) -> bool {
-        let own = self.busy().is_none() || self.cancellable();
-        let mut subs = self.subs.views.iter();
-        own && subs.all(|(_, view)| view.read(cx).cancellable_with_subs(cx))
-    }
-
     /// 根仓库和进过的子仓库里一共有几个文件没保存（合并编辑器里没保存的也算）。
     pub fn unsaved_with_subs(&self, cx: &App) -> usize {
         let subs = self.subs.views.iter();
@@ -522,10 +515,17 @@ impl RepoView {
                 };
                 let view = cx.new(|cx| RepoView::new_sub(entry, app, of, window, cx));
                 // 子仓库里要求在新标签页里打开别的仓库（它的子模块）：转给工作区
-                cx.subscribe(&view, |_, _, event: &RepoEvent, cx| {
-                    if let RepoEvent::Open(entry) = event {
-                        cx.emit(RepoEvent::Open(entry.clone()));
+                cx.subscribe(&view, |_, _, event: &RepoEvent, cx| match event {
+                    RepoEvent::Open(entry) => cx.emit(RepoEvent::Open(entry.clone())),
+                    RepoEvent::Sessions(entry) => cx.emit(RepoEvent::Sessions(entry.clone())),
+                    RepoEvent::NewTerminal { entry, dir, start } => {
+                        cx.emit(RepoEvent::NewTerminal {
+                            entry: entry.clone(),
+                            dir: dir.clone(),
+                            start: start.clone(),
+                        })
                     }
+                    RepoEvent::Rename(_) => {}
                 })
                 .detach();
                 // 标签上的「正在做」、标题跟着它变
@@ -1261,12 +1261,10 @@ impl RepoView {
                 .submenu(tr("在此新建终端"), window, cx, launch)
                 .item(go(tr("在文件页中打开"), Then::Files))
                 .separator()
-                .item(
-                    PopupMenuItem::new(tr("在新标签页中打开")).on_click(move |_, _, cx| {
-                        view.update(cx, |_, cx| cx.emit(RepoEvent::Open(entry.clone())))
-                            .ok();
-                    }),
-                )
+                .item(PopupMenuItem::new(tr("打开")).on_click(move |_, _, cx| {
+                    view.update(cx, |_, cx| cx.emit(RepoEvent::Open(entry.clone())))
+                        .ok();
+                }))
                 .separator()
                 .item(
                     PopupMenuItem::new(tr("复制路径")).on_click(move |_, _, cx| {

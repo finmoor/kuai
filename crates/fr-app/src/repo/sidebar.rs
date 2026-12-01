@@ -863,155 +863,64 @@ impl RepoView {
         )
     }
 
-    /// Git、终端、文件三页的切换：仓库名下面、过滤框上面，三页里都在这个位置。终端那一格标出
-    /// 有几个终端在跑（服务器上留着、还没接上的也算），文件那一格有没保存的文件时带个圆点。
-    ///
-    /// 三格一样宽放得下就一样宽；放不下（英文的「Terminal 2」，原来被右边一格盖住半截）就按
-    /// 各格要的宽度分，多出来的平分；还放不下去掉图标；再放不下才一样宽、省略字，鼠标停上去
-    /// 看名字。见 [`page_switch_fit`]。
-    fn render_page_switch(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        /// 名字后面跟的：在跑的终端个数，或者有没保存的文件的圆点
-        enum Mark {
-            None,
-            Count(usize),
-            Dot,
-        }
+    /// 仓库名下面的一行：这个仓库的会话（点了到会话页看），右边的「+」在这个仓库里新建会话。
+    /// Git、文件两页里都在这个位置；页面在标题栏上换。
+    fn render_sessions_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (track, fg, muted) = (theme.secondary, theme.foreground, theme.muted_foreground);
-        let dark = theme.is_dark();
-        // 选中的那一格：浅色主题是白底加一点影子，深色主题比底下亮一档
-        let on_bg = if dark {
-            track.blend(fg.opacity(0.12))
-        } else {
-            theme.background
-        };
-        let accent = theme.primary;
-        let running = self.terminals_running(cx);
-        let unsaved = self.unsaved_files();
-        let cells = [
-            (
-                Page::Git,
-                "page-git",
-                IconName::GitBranch,
-                "Git",
-                tr("提交历史和本地修改（Ctrl+1、Ctrl+2）"),
-                Mark::None,
-            ),
-            (
-                Page::Terminal,
-                "page-terminal",
-                IconName::SquareTerminal,
-                tr("终端"),
-                tr("终端页（Ctrl+`）"),
-                if running > 0 {
-                    Mark::Count(running)
-                } else {
-                    Mark::None
-                },
-            ),
-            (
-                Page::Files,
-                "page-files",
-                IconName::Files,
-                tr("文件"),
-                tr("文件页（Ctrl+Shift+E）"),
-                if unsaved > 0 { Mark::Dot } else { Mark::None },
-            ),
-        ];
-        // 一格要多宽（带图标、不带图标）：名字都按选中时的粗细量，换一格选中，宽度不跟着变
-        let needs = cells.each_ref().map(|(_, _, _, label, _, mark)| {
-            let label = ui::text_width(window, label, 13., None, FontWeight::SEMIBOLD);
-            let mark = match mark {
-                Mark::None => 0.,
-                Mark::Count(n) => {
-                    PAGE_GAP + ui::text_width(window, &n.to_string(), 11., None, FontWeight::NORMAL)
-                }
-                Mark::Dot => PAGE_GAP + 6.,
-            };
-            let bare = 2. * PAGE_PAD + label + mark;
-            (bare + PAGE_ICON + PAGE_GAP, bare)
-        });
-        // 三格能用的宽度：侧栏减去底板两边的外边距（10）、内边距（2）和格子之间的空（2）
-        let inner = self.sizes(cx).sidebar - 2. * 10. - 2. * 2. - 2. * 2.;
-        let fit = page_switch_fit(inner, needs.map(|n| n.0), needs.map(|n| n.1));
-        let cell = |(page, id, icon, label, tip, mark): (
-            Page,
-            &'static str,
-            IconName,
-            &'static str,
-            &'static str,
-            Mark,
-        ),
-                    (with_icon, bare): (f32, f32)| {
-            let on = self.page == page;
-            let need = if fit.icons { with_icon } else { bare };
-            // 一样宽又放不下：名字会被省略，提示里先写名字
-            let cut = !fit.natural && need > inner / 3.;
-            h_flex()
-                .id(id)
-                .min_w_0()
-                .map(|cell| match fit.natural {
-                    true => cell.flex_grow(1.).flex_shrink_0().flex_basis(px(need)),
-                    false => cell.flex_1().px(px(PAGE_PAD)),
-                })
-                .h(px(26.))
-                .gap(px(PAGE_GAP))
-                .justify_center()
-                .rounded(px(5.))
-                .text_size(px(13.))
-                .text_color(if on { fg } else { muted })
-                .when(on, |cell| {
-                    cell.bg(on_bg)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(!dark, |cell| cell.shadow_xs())
-                })
-                .when(!on, |cell| {
-                    cell.cursor_pointer().hover(|s| s.text_color(fg))
-                })
-                .when(fit.icons, |cell| cell.child(ui::icon(icon).flex_none()))
-                .child(div().min_w_0().truncate().child(label))
-                .map(|cell| match mark {
-                    Mark::None => cell,
-                    Mark::Count(n) => cell.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(muted)
-                            .child(n.to_string()),
-                    ),
-                    Mark::Dot => {
-                        cell.child(div().flex_none().size(px(6.)).rounded_full().bg(accent))
-                    }
-                })
-                .tooltip(move |window, cx| {
-                    // 快捷键写现在的（设置 → 快捷键里改过的跟着变）
-                    let keys: &[&str] = match page {
-                        Page::Git => &["page.changes", "page.history"],
-                        Page::Terminal => &["page.terminal"],
-                        Page::Files => &["page.files"],
-                    };
-                    let tip = crate::keymap::with_keys(tip, keys, cx);
-                    match cut {
-                        true => ui::two_line_tip(label.into(), tip, window, cx),
-                        false => ui::tip(tip, window, cx),
-                    }
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.page != page {
-                        this.show_page(page, window, cx);
-                    }
-                }))
-        };
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.secondary);
+        let count = self.session_count(cx);
         h_flex()
             .flex_none()
             .mx(px(10.))
             .mt(px(8.))
-            .p(px(2.))
             .gap(px(2.))
-            .rounded(px(7.))
-            .bg(track)
-            .children(cells.into_iter().zip(needs).map(|(c, need)| cell(c, need)))
+            .child(
+                h_flex()
+                    .id("side-sessions")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(ui::RADIUS))
+                    .text_size(px(13.))
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .child(ui::icon(IconName::SquareTerminal).flex_none())
+                    .child(div().flex_1().min_w_0().truncate().child(tr("会话")))
+                    .when(count > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .child(count.to_string()),
+                        )
+                    })
+                    .tooltip(move |window, cx| {
+                        let tip = crate::keymap::with_key(
+                            tr("此仓库的会话（Ctrl+`）"),
+                            "page.terminal",
+                            cx,
+                        );
+                        ui::tip(tip, window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.emit(super::RepoEvent::Sessions(this.entry.clone()))
+                    })),
+            )
+            .child(
+                Button::new("side-new-session")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Plus))
+                    .tooltip(crate::keymap::with_key(
+                        tr("在此仓库中新建会话（Ctrl+Shift+`）"),
+                        "new.default",
+                        cx,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
+            )
     }
 
     pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1030,7 +939,8 @@ impl RepoView {
             .child(self.render_side_header(cx))
             // 子仓库的页面：仓库名下面一个整行的「返回 <根仓库>」
             .children(self.render_back(cx))
-            .child(self.render_page_switch(window, cx));
+            .child(self.render_sessions_row(cx));
+        let _ = window;
         let side = match self.page {
             Page::Terminal => side.child(self.render_terminal_side(cx)),
             Page::Files => side.child(self.render_files_side(cx)),
@@ -1883,77 +1793,9 @@ pub(super) fn stash_label(message: &str) -> String {
     }
 }
 
-/// 切页面那一条：格子里图标的大小、图标和字之间的空、字离格子两边至少留的空。
-const PAGE_ICON: f32 = 14.;
-const PAGE_GAP: f32 = 5.;
-const PAGE_PAD: f32 = 4.;
-
-/// 切页面那一条的三格怎么排。
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct PageFit {
-    /// 带不带图标
-    icons: bool,
-    /// 按各格要的宽度分，多的平分（否则三格一样宽）
-    natural: bool,
-}
-
-/// `inner` 是三格加起来能用的宽度，`with`、`without` 是各格带图标、不带图标要的宽度（含两边
-/// 留的空）。先试一样宽，再试按各格要的分，都带图标；还不行就去掉图标再试一遍；都不行就一样
-/// 宽、不带图标，放不下的名字省略。
-fn page_switch_fit(inner: f32, with: [f32; 3], without: [f32; 3]) -> PageFit {
-    for (icons, need) in [(true, with), (false, without)] {
-        if need.iter().all(|w| *w <= inner / 3.) {
-            return PageFit {
-                icons,
-                natural: false,
-            };
-        }
-        if need.iter().sum::<f32>() <= inner {
-            return PageFit {
-                icons,
-                natural: true,
-            };
-        }
-    }
-    PageFit {
-        icons: false,
-        natural: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{PageFit, TreeRow, page_switch_fit, stash_label, tree_rows};
-
-    #[test]
-    fn 切页面的三格怎么排() {
-        let fit = |icons, natural| PageFit { icons, natural };
-        // 中文：三格都放得下，一样宽
-        assert_eq!(
-            page_switch_fit(212., [48., 64., 53.], [29., 45., 34.]),
-            fit(true, false)
-        );
-        // 英文的「Terminal 2」一样宽放不下，按各格要的分
-        assert_eq!(
-            page_switch_fit(212., [48., 94., 57.], [29., 75., 38.]),
-            fit(true, true)
-        );
-        // 侧栏再窄：去掉图标
-        assert_eq!(
-            page_switch_fit(150., [48., 94., 57.], [29., 75., 38.]),
-            fit(false, true)
-        );
-        // 怎么都放不下：一样宽，省略名字
-        assert_eq!(
-            page_switch_fit(120., [48., 94., 57.], [29., 75., 38.]),
-            fit(false, false)
-        );
-        // 刚好放下也算放得下
-        assert_eq!(
-            page_switch_fit(150., [50., 50., 50.], [31., 31., 31.]),
-            fit(true, false)
-        );
-    }
+    use super::{TreeRow, stash_label, tree_rows};
 
     #[test]
     fn 贮藏说明去掉前缀() {

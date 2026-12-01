@@ -456,45 +456,10 @@ impl SettingsPage {
             )
             .description(tr("适用于切换分支、检出或拉取。"))
         };
-        let tab_close = {
-            let (get, set) = (app.clone(), app.clone());
-            SettingItem::new(
-                tr("标签页上显示关闭按钮"),
-                SettingField::switch(
-                    move |cx| get.read(cx).settings.tab_close_button,
-                    move |on, cx| {
-                        set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.tab_close_button = on)
-                        })
-                    },
-                ),
-            )
-            // 键写现在的。键夹在句子中间，去掉了不能只删键（会剩「， 恢复」），按有没有键换整句
-            .description(
-                match (
-                    crate::keymap::label("tab.close", cx),
-                    crate::keymap::label("tab.reopen", cx),
-                ) {
-                    (Some(close), Some(reopen)) => tf!(
-                        "用中键、{close} 或右键菜单关闭标签页，按 {reopen} 恢复。",
-                        close,
-                        reopen
-                    ),
-                    (None, Some(reopen)) => {
-                        tf!("用中键或右键菜单关闭标签页，按 {reopen} 恢复。", reopen)
-                    }
-                    (Some(close), None) => {
-                        tf!("用中键、{close} 或右键菜单关闭标签页。", close)
-                    }
-                    (None, None) => tr("用中键或右键菜单关闭标签页。").to_string(),
-                },
-            )
-        };
         SettingPage::new(tr("常规"))
             .icon(Icon::new(IconName::Settings2))
             .default_open(true)
             .group(SettingGroup::new().title(tr("语言")).item(language))
-            .group(SettingGroup::new().title(tr("标签页")).item(tab_close))
             .group({
                 let group = SettingGroup::new().title(tr("启动和关闭")).item(autostart);
                 // 没有托盘：两个托盘选项都不显示；藏不起来（Wayland）：没有「最小化到托盘」
@@ -962,9 +927,7 @@ impl SettingsPage {
                 )
                 .default_value(defaults_alerts.last_line),
             )
-            .description(tr(
-                "在会话页和仓库终端页的终端名称下显示。同屏显示的终端将减少。",
-            ))
+            .description(tr("在会话页的终端名称下显示。同屏显示的终端将减少。"))
         };
         let notify_system = {
             let (get, set) = (app.clone(), app.clone());

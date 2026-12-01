@@ -468,6 +468,22 @@ pub struct TrustState {
     pub trusted: Option<bool>,
 }
 
+/// `session_dir` 的参数（协议 22 起）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDirAsk {
+    /// 会话里要运行的命令（预设的）；只开 shell 是空的。认得出是哪家 AI 助手、它会问信任的，就替它
+    /// 信任新建的目录
+    #[serde(default)]
+    pub command: String,
+}
+
+/// `session_dir` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDir {
+    /// 新建的目录（主机上的写法，和握手时报的主目录一样）
+    pub path: String,
+}
+
 /// 现在是 1970 年以来的第几秒。
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
