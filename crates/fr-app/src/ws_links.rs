@@ -174,12 +174,10 @@ fn add_items(
         }),
     };
     let (app, entry, add) = (app.clone(), entry.clone(), add.clone());
-    menu.separator()
-        .item(
-            PopupMenuItem::new(tr("新建工作区并添加…"))
-                .on_click(move |_, window, cx| new_and_add(&app, &entry, &add, window, cx)),
-        )
-        .label(tr("添加仓库不影响已打开的标签页"))
+    menu.separator().item(
+        PopupMenuItem::new(tr("新建工作区并添加…"))
+            .on_click(move |_, window, cx| new_and_add(&app, &entry, &add, window, cx)),
+    )
 }
 
 /// 「新建工作区并添加…」：起名字、选保存在哪（本机，或仓库所在的那台主机），建好放进去。

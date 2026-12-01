@@ -35,7 +35,9 @@ use fr_core::ssh::{
     ACCEPT_NEW_HOSTS, KEEP_OPTIONS, STAGE_OPTIONS, no_window, program as ssh_program,
 };
 use fr_core::store::{Op, Store};
-use fr_core::tasks::{ModelAsk, ModelList, Run, TaskFile, TaskOp, TrustAsk, TrustState};
+use fr_core::tasks::{
+    ModelAsk, ModelList, Run, SessionDir, SessionDirAsk, TaskFile, TaskOp, TrustAsk, TrustState,
+};
 use futures::FutureExt as _;
 use futures::channel::{mpsc, oneshot};
 use futures::future::{self, BoxFuture};
@@ -1019,6 +1021,12 @@ impl Connection {
     /// 所选程序信任了任务运行的目录没有；`grant` 时替它信任（协议 21）。
     pub fn task_trust(&self, ask: &TrustAsk) -> BoxFuture<'static, Result<TrustState>> {
         let call = self.call("task_trust", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 给一个不绑仓库的会话新建目录（协议 22）。
+    pub fn session_dir(&self, ask: &SessionDirAsk) -> BoxFuture<'static, Result<SessionDir>> {
+        let call = self.call("session_dir", json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 

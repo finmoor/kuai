@@ -56,6 +56,7 @@ mod update;
 mod update_view;
 mod web_serve;
 mod win;
+mod windows;
 mod workspace;
 mod workspace_page;
 mod ws_links;
@@ -83,7 +84,6 @@ gpui_kit::actions!(
         ShowChanges,
         ShowHistory,
         OpenSettings,
-        ReopenTab,
         OpenTerminal,
         NewTerminal,
         ToggleSidebar,
@@ -167,49 +167,41 @@ fn release_keys_to_terminal(cx: &mut App) {
     cx.bind_keys(masks);
 }
 
-/// 主窗口里的工作区，全局的快捷键靠它找到要操作的对象。
-struct MainWorkspace(WeakEntity<Workspace>, AnyWindowHandle);
-
-impl Global for MainWorkspace {}
-
-/// 登记一个全局快捷键动作：在工作区上执行 `f`。
+/// 登记一个全局快捷键动作：在激活的那个窗口的工作区上执行 `f`。
 /// 动作是在窗口处理按键的过程中触发的，这时窗口正被占用，所以推迟到这一轮处理完再执行。
 fn workspace_action<A: Action>(
     cx: &mut App,
     f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Copy + 'static,
 ) {
     cx.on_action(move |_: &A, cx: &mut App| {
-        cx.defer(move |cx| {
-            let Some(MainWorkspace(workspace, handle)) = cx.try_global::<MainWorkspace>() else {
-                return;
-            };
-            let (workspace, handle) = (workspace.clone(), *handle);
-            handle
-                .update(cx, |_, window, cx| {
-                    workspace.update(cx, |ws, cx| f(ws, window, cx)).ok();
-                })
-                .ok();
-        });
+        windows::with_front(cx, move |ws, window, cx| f(ws, window, cx));
     });
 }
 
 /// 一个 Git 操作的快捷键：交给当前仓库，和点工具栏上的按钮一样。
 fn git_action<A: Action>(cx: &mut App, op: repo::GitShortcut) {
     cx.on_action(move |_: &A, cx: &mut App| {
-        cx.defer(move |cx| {
-            let Some(MainWorkspace(workspace, handle)) = cx.try_global::<MainWorkspace>() else {
-                return;
-            };
-            let (workspace, handle) = (workspace.clone(), *handle);
-            handle
-                .update(cx, |_, window, cx| {
-                    workspace
-                        .update(cx, |ws, cx| ws.git_in_active(op, window, cx))
-                        .ok();
-                })
-                .ok();
-        });
+        windows::with_front(cx, move |ws, window, cx| ws.git_in_active(op, window, cx));
     });
+}
+
+/// 开窗口用的选项：标题栏自己画，所以用组件库配套的窗口选项。`place` 是上次记下的位置。
+pub(crate) fn window_options(place: Option<settings::WindowState>, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(appearance::initial_bounds(place, cx)),
+        window_min_size: Some(size(px(appearance::MIN_SIZE.0), px(appearance::MIN_SIZE.1))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Kuai".into()),
+            ..gpui_kit::component::TitleBar::title_bar_options()
+        }),
+        // Linux 上也自己画标题栏和最小化、最大化、关闭（阴影、拖边改大小由组件库的窗口边框
+        // 来做）；不要的话窗口管理器在上面再加一条自己的标题栏。桌面不支持时（没有合成器的
+        // X11）窗口管理器照样加，组件库那时不画按钮。
+        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+        // Linux 上窗口的 WM_CLASS / app_id：桌面靠它对上 kuai.desktop，任务栏才显示 Kuai 的图标
+        app_id: cfg!(target_os = "linux").then(|| "kuai".to_string()),
+        ..gpui_kit::component::TitleBar::window_options()
+    }
 }
 
 /// 设置文件的问题在主窗口上说：启动时读它出了问题（见 [`settings::LoadIssue`]）、锁不上它
@@ -276,33 +268,18 @@ impl log::Log for StderrLogger {
 
 static LOGGER: StderrLogger = StderrLogger;
 
-/// 在主窗口上做一件事（设置页里出了错要弹通知之类）。推迟到这一轮处理完再做。
+/// 在最前面的窗口上做一件事（设置页里出了错要弹通知之类）。推迟到这一轮处理完再做。
 pub(crate) fn with_main_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
-    cx.defer(move |cx| {
-        let Some(MainWorkspace(_, handle)) = cx.try_global::<MainWorkspace>() else {
-            return;
-        };
-        let handle = *handle;
-        handle.update(cx, |_, window, cx| f(window, cx)).ok();
-    });
+    windows::with_front_window(cx, f);
 }
 
-/// 在主窗口的工作区上做一件事（菜单里点了「管理预设…」要打开设置页之类）。推迟到这一轮处理完再做。
+/// 在最前面的窗口的工作区上做一件事（菜单里点了「管理预设…」要打开设置页之类）。推迟到这一轮
+/// 处理完再做。
 pub(crate) fn with_main_workspace(
     cx: &mut App,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) {
-    cx.defer(move |cx| {
-        let Some(MainWorkspace(workspace, handle)) = cx.try_global::<MainWorkspace>() else {
-            return;
-        };
-        let (workspace, handle) = (workspace.clone(), *handle);
-        handle
-            .update(cx, |_, window, cx| {
-                workspace.update(cx, |ws, cx| f(ws, window, cx)).ok();
-            })
-            .ok();
-    });
+    windows::with_front(cx, f);
 }
 
 /// 安装版的卸载程序在删文件之前调用（`tools/installer/kuai.iss`），不开窗口：
@@ -592,7 +569,6 @@ fn main() {
             workspace_action::<PrevTab>(cx, |ws, window, cx| ws.cycle_tab(-1, window, cx));
             workspace_action::<FindCommit>(cx, |ws, window, cx| ws.find_commit(window, cx));
             workspace_action::<QuickOpen>(cx, |ws, window, cx| ws.quick_open(window, cx));
-            workspace_action::<ReopenTab>(cx, |ws, window, cx| ws.reopen_closed(window, cx));
             workspace_action::<OpenTerminal>(cx, |ws, window, cx| {
                 ws.terminal_in_active(window, cx)
             });
@@ -600,7 +576,7 @@ fn main() {
                 ws.new_terminal_in_active(window, cx)
             });
             workspace_action::<ToggleSidebar>(cx, |ws, window, cx| {
-                ws.toggle_sidebar_in_active(window, cx)
+                ws.toggle_side_panel(window, cx)
             });
             workspace_action::<ShowFiles>(cx, |ws, window, cx| ws.files_in_active(window, cx));
             workspace_action::<SaveFile>(cx, |ws, window, cx| ws.save_in_active(window, cx));
@@ -612,19 +588,8 @@ fn main() {
             // 新建终端并运行某个预设（设置 → 快捷键里给预设设的键）。和上面一样推迟到这一轮处理完
             cx.on_action(|action: &keymap::RunPreset, cx: &mut App| {
                 let preset = action.preset.clone();
-                cx.defer(move |cx| {
-                    let Some(MainWorkspace(workspace, handle)) = cx.try_global::<MainWorkspace>()
-                    else {
-                        return;
-                    };
-                    let (workspace, handle) = (workspace.clone(), *handle);
-                    handle
-                        .update(cx, |_, window, cx| {
-                            workspace
-                                .update(cx, |ws, cx| ws.run_preset_in_active(&preset, window, cx))
-                                .ok();
-                        })
-                        .ok();
+                windows::with_front(cx, move |ws, window, cx| {
+                    ws.run_preset_in_active(&preset, window, cx)
                 });
             });
             cx.on_action(|_: &ToggleFrameOverlay, cx: &mut App| {
@@ -636,6 +601,7 @@ fn main() {
             });
 
             let saved_window = settings.window;
+            let saved_extra = settings.windows.clone();
             terminal::set_prefs(&settings.terminal, cx);
             let app = cx.new(|cx| AppState::new(settings, load_issue.clone(), cx));
             presets::init(&app, cx);
@@ -649,29 +615,23 @@ fn main() {
                 }
             });
             let updater = cx.new(|cx| update::Updater::new(app.clone(), cx));
-            // 标题栏自己画（标签页放在里面），所以用组件库配套的窗口选项
-            let options = WindowOptions {
-                window_bounds: Some(appearance::initial_bounds(saved_window, cx)),
-                window_min_size: Some(size(px(appearance::MIN_SIZE.0), px(appearance::MIN_SIZE.1))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Kuai".into()),
-                    ..gpui_kit::component::TitleBar::title_bar_options()
-                }),
-                // Linux 上也自己画标题栏和最小化、最大化、关闭（阴影、拖边改大小由组件库的窗口边框
-                // 来做）；不要的话窗口管理器在上面再加一条自己的标题栏。桌面不支持时（没有合成器的
-                // X11）窗口管理器照样加，组件库那时不画按钮。
-                window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
-                // Linux 上窗口的 WM_CLASS / app_id：桌面靠它对上 kuai.desktop，任务栏才显示 Kuai 的图标
-                app_id: cfg!(target_os = "linux").then(|| "kuai".to_string()),
-                ..gpui_kit::component::TitleBar::window_options()
-            };
+            // 各个窗口共用的：终端现在怎么样、应用状态、升级
+            let board = cx.new(|cx| term_board::TermBoard::new(app.clone(), cx));
+            cx.set_global(term_board::BoardHandle(board.clone()));
+            cx.set_global(windows::Shared {
+                app: app.clone(),
+                updater: updater.clone(),
+                board: board.clone(),
+            });
+            let options = window_options(saved_window, cx);
             gpui_kit::open_window(options, cx, |window, cx| {
                 if std::env::var("FR_M0_OVERLAY").is_ok_and(|v| v == "1") {
                     window.set_debug_frame_overlay_mode(DebugFrameOverlayMode::Minimal);
                 }
                 // 主题、语言、托盘都由工作区按设置应用
-                let workspace = cx.new(|cx| Workspace::new(app, updater, prompts, window, cx));
-                cx.set_global(MainWorkspace(workspace.downgrade(), window.window_handle()));
+                let role = workspace::Role::Primary(prompts);
+                let workspace = cx.new(|cx| Workspace::new(app, updater, board, role, window, cx));
+                windows::register(&workspace, window.window_handle(), cx);
                 if start_minimized {
                     workspace.update(cx, |ws, cx| ws.start_in_tray(window, cx));
                 }
@@ -689,24 +649,21 @@ fn main() {
                 workspace
             })
             .expect("打开窗口失败");
+            // 上次除了主窗口还开着的窗口
+            windows::restore(saved_extra, start_minimized, cx);
             cx.activate(true);
             // 再次启动 Kuai 时交过来的请求：显示窗口、打开目录
             let mut incoming = incoming;
             cx.spawn(async move |cx| {
                 while let Some(instance::Incoming { request, done }) = incoming.next().await {
                     let handled = cx.update(|cx| {
-                        let Some(MainWorkspace(workspace, handle)) =
-                            cx.try_global::<MainWorkspace>()
-                        else {
+                        let Some(primary) = windows::primary(cx) else {
                             return false;
                         };
-                        let (workspace, handle) = (workspace.clone(), *handle);
-                        handle
-                            .update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |ws, cx| ws.on_launch_again(request, window, cx))
-                            })
-                            .is_ok_and(|updated| updated.is_ok())
+                        windows::on(&primary, cx, |ws, window, cx| {
+                            ws.on_launch_again(request, window, cx)
+                        });
+                        true
                     });
                     if handled {
                         let _ = done.send(());

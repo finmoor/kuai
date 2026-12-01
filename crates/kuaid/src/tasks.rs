@@ -618,6 +618,36 @@ pub fn trust(ask: &TrustAsk) -> Result<TrustState> {
     Ok(TrustState { trusted })
 }
 
+/// `session_dir`（协议 22）：给一个不绑仓库的会话新建目录 `~/.kuai/sessions/<日期-时间>`（重名就在
+/// 后面加序号），要运行的程序会问信任的就替它信任（信任不了只记日志，会停在程序的确认上）。
+pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks::SessionDir> {
+    let root = crate::dirs::kuai_root().join(fr_core::protocol::SESSION_DIR);
+    std::fs::create_dir_all(&root).with_context(|| format!("无法新建 {}", root.display()))?;
+    let now = clock::now().wall;
+    let base = format!(
+        "{:04}{:02}{:02}-{:02}{:02}",
+        now.year, now.month, now.day, now.hour, now.minute
+    );
+    let dir = (1..1000)
+        .map(|n| match n {
+            1 => root.join(&base),
+            n => root.join(format!("{base}-{n}")),
+        })
+        .find(|dir| std::fs::create_dir(dir).is_ok())
+        .with_context(|| format!("无法在 {} 中新建目录", root.display()))?;
+    if let Some(style) = ArgStyle::detect(&ask.command).filter(|style| style.asks_trust())
+        && let Err(err) = crate::trust::grant(style, &ask.command, &dir)
+    {
+        crate::daemon::log(&format!(
+            "无法替程序信任会话目录 {}：{err:#}",
+            dir.display()
+        ));
+    }
+    Ok(fr_core::tasks::SessionDir {
+        path: crate::dirs::shown(&dir.to_string_lossy()),
+    })
+}
+
 /// 任务运行的目录：选了仓库是仓库，没选是 `~/.kuai/tasks/<dir>`。
 fn run_dir(repo: &str, dir: &str) -> Result<PathBuf> {
     match (repo.is_empty(), dir.is_empty()) {

@@ -1,29 +1,26 @@
-//! 主窗口：标题栏（三个页面、标签页、设置）和下面的内容。
+//! 主窗口：标题栏和下面的内容。一个窗口只属于一台主机（设计见 `docs/design/multi-window/`，第四版）。
 //!
-//! 标题栏是自己画的，标签页直接放在里面，不另占一行。最左边是三个页面：服务器、终端、工作区，
-//! 长得一样，名字固定不变；后面是标签页：仓库（和子仓库）一个一个排（设计见
-//! `design/server-workspace/`，第二版）。设置页打开时也是一个标签页。1.17 右边还有一段终端的标签页
-//! （T3），2026-11-20 去掉了：终端在会话页里看，那里的「打开仓库」打开它所在的仓库。
+//! 标题栏是自己画的（`workspace/bar.rs`）：主机按钮（换主机、管理主机）、左边一栏的总开关、后退
+//! 前进、「会话、Git、文件」三个并排。左边一栏只有一个，跟着三页换内容：会话页是「新建」「定时
+//! 任务」加会话列表，Git 是仓库的那一栏，文件是目录树；收起、展开是总开关。定时任务算在会话页
+//! 里（右边换成任务卡片）。Git、文件上面多一行：工作区下拉，后面是这个工作区里的仓库。设置、
+//! 管理主机（原主机页）、管理工作区（原工作区页）开着时标题栏上多一个能关的标签。
 //!
-//! 标签页全局一份，像 VS Code 的编辑器标签：打开哪个就是哪个，和选了哪台服务器、哪个工作区都
-//! 无关。从哪里打开（工作区页、服务器页、会话页、快速打开）都是往这一排里加，
-//! 已经开着的切过去。工作区只是「一组常一起看的仓库」，在工作区页里一次全部打开。开着哪些标签页
-//! 只记在这台电脑上。
+//! 看过的仓库页留着几个（`tabs`，再看时不用重读），不画成标签；太多了放掉最久没看的。窗口看的
+//! 是哪台主机、各台主机看的工作区和仓库只记在这台电脑上（`settings.host`、`host_views`）。
 //!
-//! 快捷键：F5 刷新、Ctrl+W 关标签页、Ctrl+Tab 切标签页、Ctrl+F 查找（在哪一页就找哪一页的）、Ctrl+P 快速打开仓库、
-//! Ctrl+1 本地修改、Ctrl+2 所有提交、Ctrl+, 设置、Ctrl+Shift+T 重新打开刚关掉的标签页、
-//! Ctrl+` 当前仓库在 Git、终端两页之间切换、Ctrl+Shift+B 收起、展开侧栏。
+//! 快捷键：F5 刷新、Ctrl+W 关设置和管理页（文件页上关文件）、Ctrl+Tab 换仓库、Ctrl+F 查找、
+//! Ctrl+P 命令面板、Ctrl+1 本地修改、Ctrl+2 所有提交、Ctrl+, 设置、Ctrl+` 到当前仓库的会话、
+//! Ctrl+Shift+B 收起、展开左边一栏。
 //!
 //! 有新版本时标题栏上齿轮左边多一个小牌（`update_view.rs`），点「重启完成升级」后这里先问一下
 //! 本机终端，再换上新版本、拉起新的 Kuai、自己退出。
 //!
-//! 本机终端活在 Kuai 进程里，关标签页不结束（留到再打开这个仓库时接回，见 `repo/terminals.rs`），
-//! 退出 Kuai 才结束：关窗口真要退出、托盘菜单的「退出」、重启以完成更新，都先数一下还有几个
-//! 本机终端在运行，有就问一下；有托盘时可以改为最小化到托盘，终端接着运行。
-//!
-//! 关标签页时：有写操作在做就先拦一下；提交说明框里没提交的内容记下来，再打开这个仓库时放回去。
-//! 关掉的标签页记最近 10 个（存在设置里），手滑关错了能找回来；
-//! 设置里还可以把标签页上的关闭按钮藏起来。
+//! 本机终端活在 Kuai 进程里，退出 Kuai 才结束：关窗口真要退出、托盘菜单的「退出」、重启以完成
+//! 更新，都先数一下还有几个本机终端在运行，有就问一下；有托盘时可以改为最小化到托盘。
+
+mod bar;
+mod scope;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -49,16 +46,15 @@ use gpui_kit::*;
 
 use crate::app_state::AppState;
 use crate::history::History;
-use crate::machines::{LOCAL, WorkspaceKey, machine_of};
+use crate::machines::{LOCAL, WorkspaceKey};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
 use crate::repo::{RepoEvent, RepoView};
 use crate::repo_scan::RepoScan;
 use crate::settings::{Front, RepoEntry};
 use crate::settings_page::SettingsPage;
-use crate::tab_fit::{self, Segment};
 use crate::tasks::page::{TaskPage, TaskPageEvent};
-use crate::term_board::{BoardHandle, Row as TermRow, Shown, TermBoard, TermId, Waiting};
+use crate::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use crate::term_overview::{Go, TermOverview};
 use crate::toast::Toasts;
 use crate::tray::{Tray, TrayAction};
@@ -69,20 +65,16 @@ use crate::workspace_page::{PageEvent, WorkspacePage};
 
 /// 标题栏的高度。标签页 28 高，上下各留 5。
 const TITLE_HEIGHT: f32 = 38.;
-/// 标题栏上标签之间的间隔
-const TAB_GAP: f32 = 4.;
-/// 「⌄ N」按钮的宽度（排标签页时先留出来）
-const MORE_WIDTH: f32 = 44.;
-/// 仓库标签页最宽这么宽，名字再长就省略
-const REPO_TAB_MAX: f32 = 240.;
-/// 标签上名字后面那一截淡淡的字（同名的说明）至少放得下这么宽（连前面的间隔）才画
-const ASIDE_MIN: f32 = 6. + 24.;
-/// 窗口比这窄时，标题栏上的三个页面只留图标
-const NARROW_WIDTH: f32 = 1100.;
+/// 窗口比这窄时，标题栏上的主机按钮和三个页面只留图标
+const NARROW_WIDTH: f32 = 760.;
+/// 看过的仓库页最多留这么多个，再多就放掉最久没看的
+const KEEP_REPOS: usize = 8;
 
 struct RepoTab {
     entry: RepoEntry,
     view: Entity<RepoView>,
+    /// 上次显示它是第几次换页（放掉最久没看的时候用）
+    seen: u64,
     _observe: Subscription,
 }
 
@@ -103,10 +95,12 @@ enum Page {
     Servers,
     Terms,
     Workspaces,
-    /// 定时任务（协议 18，见 `tasks`）
+    /// 定时任务（协议 18，见 `tasks`）：算在会话页里，右边换成任务卡片
     Tasks,
     /// `tabs` 里的第几个
     Repo(usize),
+    /// Git、文件，但是没有仓库可看
+    Empty,
 }
 
 /// 后退、前进记下的一步：在哪一页。仓库按它本身记（标签页的位置会变），工作区页记着列的是哪台
@@ -122,12 +116,19 @@ enum Nav {
         key: Option<WorkspaceKey>,
     },
     Repo(RepoEntry),
+    Empty,
 }
 
-/// 还回得去：仓库的标签页关了、工作区删了、主机移除了就回不去，后退、前进时跳过（提示里也不写）。
+/// 还回得去：工作区删了、主机移除了就回不去，后退、前进时跳过（提示里也不写）。
 fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
     match nav {
-        Nav::Repo(entry) => tabs.iter().any(|tab| tab.entry.same_repo(entry)),
+        Nav::Repo(entry) => {
+            let known = entry.server.as_deref().is_none_or(|id| {
+                let direct = crate::machines::split_relay(id).map_or(id, |(via, _)| via);
+                app.server(direct).is_some()
+            });
+            known || tabs.iter().any(|tab| tab.entry.same_repo(entry))
+        }
         Nav::Workspaces { machine, key } => {
             let known = machine == LOCAL || app.settings.servers.iter().any(|s| s.id == *machine);
             known && key.as_ref().is_none_or(|key| app.workspace(key).is_some())
@@ -136,10 +137,23 @@ fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
     }
 }
 
-/// 主窗口的工作区：别的页面要换页（打开工作区）时经它找过来。
-pub(crate) struct Navigator(WeakEntity<Workspace>);
+/// 窗口是主窗口还是再开的（见 `windows.rs`）。
+pub(crate) enum Role {
+    /// 主窗口：管托盘、系统通知、升级后重启、退出时的清理；`Prompts` 是连接时要问的密码
+    Primary(Prompts),
+    /// 再开的窗口，看主机 `host`
+    Extra { host: String },
+}
 
-impl Global for Navigator {}
+/// 各个窗口发系统通知都交给主窗口的那个任务（见 `Workspace::toasts`）。
+struct ToastSender(mpsc::UnboundedSender<ToastJob>);
+
+impl Global for ToastSender {}
+
+/// 正在退出（各个窗口共用）：关窗口时不再问、不再收进托盘。
+struct Quitting(Rc<Cell<bool>>);
+
+impl Global for Quitting {}
 
 /// 到工作区页，选中工作区 `key`，`entry` 那一行标出来（会话页、仓库页、标签页右键的「打开工作区」，
 /// 见 `ws_links`）。推迟到这一轮事件处理完再做：点的那个页面这时正被占用，换页要告诉它不显示了。
@@ -149,9 +163,10 @@ pub(crate) fn go_to_workspace(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(this) = cx.try_global::<Navigator>().map(|nav| nav.0.clone()) else {
+    let Some(open) = crate::windows::of(window.window_handle(), cx) else {
         return;
     };
+    let this = open.workspace;
     window.defer(cx, move |window, cx| {
         this.update(cx, |this, cx| this.open_workspace(key, entry, window, cx))
             .ok();
@@ -230,15 +245,32 @@ struct Applied {
 pub struct Workspace {
     app: Entity<AppState>,
     updater: Entity<Updater>,
-    /// 服务器页（标题栏上的「服务器」）
+    /// 主窗口（第一个窗口）：托盘、系统通知、升级后重启、退出时的清理归它管
+    primary: bool,
+    /// 主窗口藏着：点了关闭、还有别的窗口开着（见 [`Self::park`]）
+    parked: Cell<bool>,
+    /// 这个窗口，和它的 `Workspace` 是哪个实体（在别的窗口里找自己时用）
+    handle: AnyWindowHandle,
+    me: EntityId,
+    /// 这个窗口看的是哪台主机（主机的键，本机是空串）
+    host: String,
+    /// 仓库那一行选的是哪一组（各个窗口各选各的；新窗口从这台主机上次选的开始）
+    group: crate::settings::WsPick,
+    /// 标题栏上选的是「文件」还是「Git」：换仓库时照它显示，没有仓库可看时照它亮
+    want_files: bool,
+    /// 各个仓库的子仓库（仓库那一行的「⌄」里列）
+    scan: Entity<RepoScan>,
+    /// 管理主机页（主机按钮菜单里的「管理主机…」）
     manager: Entity<ManagerView>,
-    /// 工作区页（标题栏上的「工作区」）
+    /// 管理工作区页（工作区下拉里的「管理工作区…」）
     workspaces: Entity<WorkspacePage>,
-    /// 任务页（标题栏上的「任务」）
+    /// 定时任务（会话页左边的「定时任务」）
     tasks_page: Entity<TaskPage>,
     settings_page: Entity<SettingsPage>,
-    /// 仓库（和子仓库）的标签页，全局一份
+    /// 看过的仓库（和子仓库）页，留着再看时不用重读；不画成标签
     tabs: Vec<RepoTab>,
+    /// 换到仓库页的次数（见 [`RepoTab::seen`]）
+    clock: u64,
     /// 显示着的那一页
     page: Page,
     /// 按 Ctrl+Shift+A 打开会话页之前在哪一页：再按一次回去
@@ -267,12 +299,8 @@ pub struct Workspace {
     /// 处理界面更新的半路上做（做了日志里就是几条 `RefCell already borrowed`，少画一帧；1.15 起
     /// 就有，2026-11-18 查到）：都经 `toast_jobs` 交给主线程上的一个任务，一件一件做。这里留着的
     /// 这一份只在退出时用
-    toasts: Rc<RefCell<Toasts>>,
+    toasts: Option<Rc<RefCell<Toasts>>>,
     toast_jobs: mpsc::UnboundedSender<ToastJob>,
-    /// 标题栏上标签页那一块有多宽（画的时候量，下一帧排标签页用）
-    tab_region: Rc<Cell<f32>>,
-    /// 这一帧排标签页用的是多宽：和量到的不一样就再排一次
-    tab_region_used: f32,
     /// 关掉的标签页里没提交的说明，再打开同一个仓库时放回去（只在这次运行期间记着）
     drafts: Vec<(RepoEntry, String)>,
     tray: Option<Tray>,
@@ -290,20 +318,47 @@ impl Workspace {
     pub fn new(
         app: Entity<AppState>,
         updater: Entity<Updater>,
-        prompts: Prompts,
+        board: Entity<TermBoard>,
+        role: Role,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let board = cx.new(|cx| TermBoard::new(app.clone(), cx));
-        cx.set_global(BoardHandle(board.clone()));
+        let (primary, prompts, role_host) = match role {
+            Role::Primary(prompts) => (true, Some(prompts), None),
+            Role::Extra { host } => (false, None, Some(host)),
+        };
         let scan = cx.new(|cx| RepoScan::new(app.clone(), cx));
+        // 仓库那一行上的子仓库跟着读到的变
+        let scan_watch = cx.observe(&scan, |_, _, cx| cx.notify());
         let manager = cx.new(|cx| ManagerView::new(app.clone(), scan.clone(), board.clone(), cx));
         let workspaces =
             cx.new(|cx| WorkspacePage::new(app.clone(), board.clone(), scan.clone(), window, cx));
         let settings_page = cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), cx));
-        let overview = cx.new(|cx| TermOverview::new(app.clone(), board.clone(), window, cx));
-        let tasks_page = cx.new(|cx| TaskPage::new(app.clone(), board.clone(), window, cx));
-        let quitting = Rc::new(Cell::new(false));
+        // 主窗口：上次看的那台主机；再开的窗口：要它看的那台。已经移除了就是本机
+        let host = {
+            let app = app.read(cx);
+            let host = role_host.unwrap_or_else(|| app.settings.host.clone());
+            match host == LOCAL || app.server(&host).is_some() {
+                true => host,
+                false => LOCAL.to_string(),
+            }
+        };
+        let overview =
+            cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
+        let tasks_page =
+            cx.new(|cx| TaskPage::new(app.clone(), board.clone(), host.clone(), window, cx));
+        let quitting = match primary {
+            true => {
+                let quitting = Rc::new(Cell::new(false));
+                cx.set_global(Quitting(quitting.clone()));
+                quitting
+            }
+            false => cx
+                .try_global::<Quitting>()
+                .map(|shared| shared.0.clone())
+                .unwrap_or_default(),
+        };
+        let group = app.read(cx).host_view(&host).group;
         let subscriptions = vec![
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 ManagerEvent::Open(entry) => this.open(entry.clone(), window, cx),
@@ -354,7 +409,7 @@ impl Workspace {
                         this.manager
                             .update(cx, |manager, cx| manager.select(machine, cx));
                     }
-                    TaskPageEvent::OpenRepo(entry) => this.open(entry.clone(), window, cx),
+                    TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
                     TaskPageEvent::OpenFile {
                         entry,
                         path,
@@ -367,6 +422,7 @@ impl Workspace {
             // 经别的电脑连的那台认出来是哪一台了，它上面的标签页换过去；
             // 主题、语言、托盘的选项变了就应用到窗口上
             cx.observe_in(&app, window, |this, _, window, cx| {
+                this.leave_removed_host(window, cx);
                 this.drop_tabs_of_removed_servers(window, cx);
                 this.remap_duplicate_tabs(window, cx);
                 this.apply_settings(window, cx);
@@ -375,8 +431,12 @@ impl Workspace {
             // 记住窗口的位置和大小
             cx.observe_window_bounds(window, |this, window, cx| {
                 let state = crate::appearance::window_state(window);
-                this.app
-                    .update(cx, |app, cx| app.set_window_state(state, cx));
+                match this.primary {
+                    true => this
+                        .app
+                        .update(cx, |app, cx| app.set_window_state(state, cx)),
+                    false => crate::windows::note_place(this.handle, &this.host, state, cx),
+                }
             }),
             // 主题设成「跟随系统」时，Windows 切换深浅色就跟着换
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -423,6 +483,12 @@ impl Workspace {
                         this.tasks_page
                             .update(cx, |page, cx| page.select(&machine, &id, cx));
                     }
+                    Go::Tasks => {
+                        this.tasks_page
+                            .update(cx, |page, cx| page.show_cards(window, cx));
+                        this.show_page(Page::Tasks, window, cx);
+                    }
+                    Go::Sessions => this.show_terms(window, cx),
                 },
             ),
             cx.subscribe_in(&board, window, |this, _, event: &Waiting, window, cx| {
@@ -430,33 +496,51 @@ impl Workspace {
             }),
             // 升级：小牌跟着检查、下载的进度变；点了「重启完成升级」先问一下再重启
             cx.observe(&updater, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&updater, window, |this, _, event, window, cx| match event {
-                UpdateEvent::Restart => this.restart_for_update(window, cx),
-                // .deb 的新版本在后台装好了：问过再重启。原来装好就直接退出，等认证的那几分钟里
-                // 改了没保存的、新开的终端都没了
-                UpdateEvent::Installed => this.restart_for_update(window, cx),
+            cx.subscribe_in(&updater, window, |this, _, event, window, cx| {
+                // 重启在点了的那个窗口里问（主窗口可能藏着）
+                let here = crate::windows::front(cx)
+                    .is_none_or(|front| front.workspace.entity_id() == this.me);
+                if !here {
+                    return;
+                }
+                match event {
+                    UpdateEvent::Restart => this.restart_for_update(window, cx),
+                    // .deb 的新版本在后台装好了：问过再重启。原来装好就直接退出，等认证的那几分钟里
+                    // 改了没保存的、新开的终端都没了
+                    UpdateEvent::Installed => this.restart_for_update(window, cx),
+                }
             }),
             // 退出时先撤掉托盘图标：进程退出前没撤的话，托盘里会留一个点不开的图标，鼠标移过去才消失
             cx.on_app_quit(|this, cx| {
-                this.tray = None;
-                // 退出以后系统通知点不动了，都收回。排队的任务这时不会再跑了，当场做；它正做到一半
-                // 就借不到，那一条留着也无妨
-                if let Ok(mut toasts) = this.toasts.try_borrow_mut() {
-                    toasts.clear();
+                // 程序级的清理只由主窗口做一遍
+                if this.primary {
+                    this.tray = None;
+                    // 退出以后系统通知点不动了，都收回。排队的任务这时不会再跑了，当场做；它正做到
+                    // 一半就借不到，那一条留着也无妨
+                    if let Some(toasts) = &this.toasts
+                        && let Ok(mut toasts) = toasts.try_borrow_mut()
+                    {
+                        toasts.clear();
+                    }
+                    // 映射到本机的目录都断开（等在路上的写入落到服务器）
+                    this.app.update(cx, |app, _| app.unmount_all());
+                    // 端口转发的 ssh 都结束，不留在后台
+                    crate::port_forward::stop_all(cx);
+                    // 终端看过的时刻、各台主机最后一次连着的时刻存盘：下次启动认得出离开期间的新输出
+                    this.board.update(cx, |board, _| board.save_memory());
+                    // 等着稍后存的设置（窗口位置、开着哪些窗口）这就存：退出以后那个任务不会再跑
+                    this.app.read(cx).save();
                 }
-                // 映射到本机的目录都断开（等在路上的写入落到服务器）
-                this.app.update(cx, |app, _| app.unmount_all());
-                // 端口转发的 ssh 都结束，不留在后台
-                crate::port_forward::stop_all(cx);
-                // 终端看过的时刻、各台主机最后一次连着的时刻存盘：下次启动认得出离开期间的新输出
-                this.board.update(cx, |board, _| board.save_memory());
                 async {}
             }),
             // 连上时用的是在弹窗里输入的密码、口令：问要不要存下来，以后连接不再问
             cx.subscribe_in(
                 &app,
                 window,
-                |_, app, typed: &crate::app_state::SecretTyped, window, cx| {
+                |this, app, typed: &crate::app_state::SecretTyped, _, cx| {
+                    if !this.primary {
+                        return;
+                    }
                     let name = app.read(cx).machine_name(&typed.id).to_string();
                     let text = match typed.passphrase {
                         true => tf!("保存 {name} 的私钥口令？", name),
@@ -488,14 +572,20 @@ impl Workspace {
                                     .detach();
                             })
                     });
-                    window.push_notification(note, cx);
+                    // 主窗口可能藏着：弹在最前面的窗口上
+                    crate::windows::with_front_window(cx, move |window, cx| {
+                        window.push_notification(note, cx)
+                    });
                 },
             ),
             // 映射那边要说的话（映射上了、没成、写入落不到服务器）
             cx.subscribe_in(
                 &app,
                 window,
-                |_, app, notice: &crate::mapping::Notice, window, cx| {
+                |this, app, notice: &crate::mapping::Notice, _, cx| {
+                    if !this.primary {
+                        return;
+                    }
                     let note = match notice {
                         crate::mapping::Notice::Info(text) => Notification::info(text.clone()),
                         crate::mapping::Notice::Warning(text) => {
@@ -544,7 +634,9 @@ impl Workspace {
                             })
                         }
                     };
-                    window.push_notification(note, cx);
+                    crate::windows::with_front_window(cx, move |window, cx| {
+                        window.push_notification(note, cx)
+                    });
                 },
             ),
         ];
@@ -559,7 +651,7 @@ impl Workspace {
         }
         // Linux：注销桌面、kill、在终端里按 Ctrl+C 时照常退出（映射断开、托盘图标撤掉），见 signals.rs
         #[cfg(target_os = "linux")]
-        if let Some(mut signals) = crate::signals::listen() {
+        if primary && let Some(mut signals) = crate::signals::listen() {
             use futures::StreamExt as _;
             cx.spawn(async move |this, cx| {
                 if let Some(signal) = signals.next().await {
@@ -573,37 +665,53 @@ impl Workspace {
             })
             .detach();
         }
-        // 点了系统通知：回到 Kuai，前往那个终端
-        let (toasts, mut clicks) = Toasts::new();
-        let toasts = Rc::new(RefCell::new(toasts));
-        let (toast_jobs, mut jobs) = mpsc::unbounded();
-        cx.spawn({
-            let toasts = toasts.clone();
-            async move |_, _| {
-                while let Some(job) = jobs.next().await {
-                    let Ok(mut toasts) = toasts.try_borrow_mut() else {
-                        continue;
-                    };
-                    match job {
-                        ToastJob::Show { key, title, body } => toasts.show(&key, &title, &body),
-                        ToastJob::Remove(key) => toasts.remove(&key),
-                        ToastJob::Clear => toasts.clear(),
+        // 系统通知只由主窗口发、收：别的窗口把要发的交给它的那个任务
+        let (toasts, toast_jobs) = match primary {
+            true => {
+                // 点了系统通知：回到 Kuai，前往那个终端
+                let (toasts, mut clicks) = Toasts::new();
+                let toasts = Rc::new(RefCell::new(toasts));
+                let (toast_jobs, mut jobs) = mpsc::unbounded();
+                cx.set_global(ToastSender(toast_jobs.clone()));
+                cx.spawn({
+                    let toasts = toasts.clone();
+                    async move |_, _| {
+                        while let Some(job) = jobs.next().await {
+                            let Ok(mut toasts) = toasts.try_borrow_mut() else {
+                                continue;
+                            };
+                            match job {
+                                ToastJob::Show { key, title, body } => {
+                                    toasts.show(&key, &title, &body)
+                                }
+                                ToastJob::Remove(key) => toasts.remove(&key),
+                                ToastJob::Clear => toasts.clear(),
+                            }
+                        }
                     }
-                }
+                })
+                .detach();
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Some(click) = clicks.next().await {
+                        let alive = this.update_in(cx, |this, window, cx| {
+                            this.toast_clicked(&click, window, cx);
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                (Some(toasts), toast_jobs)
             }
-        })
-        .detach();
-        cx.spawn_in(window, async move |this, cx| {
-            while let Some(click) = clicks.next().await {
-                let alive = this.update_in(cx, |this, window, cx| {
-                    this.toast_clicked(&click, window, cx);
-                });
-                if alive.is_err() {
-                    break;
-                }
+            false => {
+                let jobs = cx
+                    .try_global::<ToastSender>()
+                    .map(|sender| sender.0.clone())
+                    .unwrap_or_else(|| mpsc::unbounded().0);
+                (None, jobs)
             }
-        })
-        .detach();
+        };
         // 还不知道有没有托盘（Linux 上启动时还在问）：问完了重画一遍，设置页里的托盘选项跟着出来
         if crate::tray::unknown() {
             cx.spawn(async move |_, cx| {
@@ -620,13 +728,22 @@ impl Workspace {
         let mut this = Self {
             app: app.clone(),
             updater,
+            primary,
+            parked: Cell::new(false),
+            handle: window.window_handle(),
+            me: cx.entity_id(),
+            host,
+            group,
+            want_files: false,
+            scan,
             manager,
             workspaces,
             tasks_page,
             settings_page,
             tabs: Vec::new(),
-            page: Page::Workspaces,
-            before_terms: Page::Workspaces,
+            clock: 0,
+            page: Page::Terms,
+            before_terms: Page::Terms,
             before_terms_repo: None,
             history: History::default(),
             traveling: false,
@@ -638,8 +755,6 @@ impl Workspace {
             told_shown: None,
             toasts,
             toast_jobs,
-            tab_region: Rc::new(Cell::new(0.)),
-            tab_region_used: 0.,
             drafts: Vec::new(),
             tray: None,
             hwnd: win::hwnd(window),
@@ -647,24 +762,33 @@ impl Workspace {
             applied: None,
             quitting,
             _subscriptions: subscriptions,
-            _prompts: prompt::show_in(prompts, window, cx),
+            _prompts: match prompts {
+                Some(prompts) => prompt::show_in_front(prompts, cx),
+                None => Task::ready(()),
+            },
         };
-        cx.set_global(Navigator(cx.weak_entity()));
-        // 恢复上次开着的标签页和显示着的那一页
-        let saved = app.read(cx).tabs().clone();
-        for entry in saved.repos {
-            let tab = this.build_tab(entry, window, cx);
-            this.tabs.push(tab);
+        this._subscriptions.push(scan_watch);
+        cx.defer_in(window, |this, window, cx| this.sync_title(window, cx));
+        // 再开的窗口：记下位置（下次启动还原），从会话页开始
+        if !primary {
+            cx.defer_in(window, |this, window, cx| {
+                let state = crate::appearance::window_state(window);
+                crate::windows::note_place(this.handle, &this.host, state, cx);
+            });
         }
-        this.page = match &saved.front {
-            Front::Servers => Page::Servers,
+        // 主窗口恢复上次显示着的那一页：看着仓库的回到那个仓库，别的回到会话页（管理页不恢复）
+        let front = match primary {
+            true => app.read(cx).tabs().front.clone(),
+            false => Front::Terms,
+        };
+        this.page = match front {
             Front::Tasks => Page::Tasks,
-            Front::Workspaces | Front::Terms => Page::Workspaces,
-            Front::Repo(entry) => this
-                .tabs
-                .iter()
-                .position(|tab| tab.entry == *entry)
-                .map_or(Page::Workspaces, Page::Repo),
+            Front::Repo(entry) => {
+                let tab = this.build_tab(entry, window, cx);
+                this.tabs.push(tab);
+                Page::Repo(0)
+            }
+            Front::Servers | Front::Workspaces | Front::Terms => Page::Terms,
         };
         this.update_visibility(cx);
         this.apply_settings(window, cx);
@@ -722,7 +846,7 @@ impl Workspace {
         }
         // 托盘：开关变了，或者语言变了（菜单上的字要换）就重建
         let rebuild_tray = before.as_ref().map(|a| (a.tray, a.lang)) != Some((wanted.tray, lang));
-        if rebuild_tray {
+        if rebuild_tray && self.primary {
             self.tray = None;
             if wanted.tray {
                 self.tray = Tray::new(cx, |this, action, cx| this.on_tray(action, cx));
@@ -782,11 +906,250 @@ impl Workspace {
 
     /// 退出、重启会丢掉的（见 [`Losses`]）。
     fn losses(&self, cx: &App) -> Losses {
+        // 别的窗口里没保存的文件也算（读不了正在更新的自己，按实体跳过）
+        let elsewhere: usize = crate::windows::all(cx)
+            .into_iter()
+            .filter(|open| open.workspace.entity_id() != self.me)
+            .filter_map(|open| open.workspace.upgrade())
+            .map(|ws| ws.read(cx).unsaved_files(cx))
+            .sum();
         Losses {
             terminals: self.live_terminals(cx),
-            unsaved: self.unsaved_files(cx),
+            unsaved: self.unsaved_files(cx) + elsewhere,
             mapped: self.app.read(cx).mapped_open_files(),
         }
+    }
+
+    /// 在这个窗口上做一件事，推迟到这一轮处理完再做。
+    fn in_own_window(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let handle = self.handle;
+        cx.defer(move |cx| {
+            handle.update(cx, |_, window, cx| f(window, cx)).ok();
+        });
+    }
+
+    /// 主窗口藏不藏着（同时记到窗口登记表里：找最前面的窗口时要知道）。
+    fn set_parked(&self, parked: bool) {
+        self.parked.set(parked);
+        crate::windows::set_parked(parked);
+    }
+
+    /// 把最前面的那个窗口叫到前面（主窗口藏着时点了托盘、又启动了一次 Kuai）。
+    fn activate_front(cx: &mut Context<Self>) {
+        cx.defer(|cx| {
+            if let Some(open) = crate::windows::front(cx) {
+                open.handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .ok();
+            }
+        });
+    }
+
+    /// 关主窗口时还有别的窗口开着：只把它藏起来，程序接着运行（别的窗口照常用）。里面有没保存的
+    /// 文件先问。最后一个窗口也关了再决定收进托盘还是退出（[`Self::last_extra_closed`]）。
+    fn park(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.unsaved_files(cx);
+        if unsaved == 0 {
+            self.park_now(window, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        self.confirm_discard(unsaved, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.park_now(window, cx)).ok();
+        });
+    }
+
+    fn park_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("主窗口藏起来：还有别的窗口开着");
+        self.set_parked(true);
+        // 留着的仓库页都放掉，回到会话页（再拿出来用时从那里开始）
+        let was = (!self.showing_settings).then_some(self.page);
+        self.showing_settings = false;
+        self.tabs.clear();
+        self.page = Page::Terms;
+        self.page_changed(was, window, cx);
+        self.overview.update(cx, |overview, cx| overview.hidden(cx));
+        match self.hwnd {
+            Some(hwnd) => cx.spawn(async move |_, _| win::hide(hwnd)).detach(),
+            None => window.minimize_window(),
+        }
+        cx.notify();
+    }
+
+    /// 把藏着的主窗口拿出来用（要开新窗口、打开目录）：看主机 `host`（没给就还是原来那台），到会话页。
+    pub(crate) fn unpark(
+        &mut self,
+        host: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_parked(false);
+        if let Some(host) = host
+            && host != self.host
+        {
+            self.adopt_host(host, window, cx);
+        }
+        self.show_page(Page::Terms, window, cx);
+        self.overview
+            .update(cx, |overview, cx| overview.shown(window, cx));
+        self.show_window(cx);
+        if self.hwnd.is_none() {
+            window.activate_window();
+        }
+    }
+
+    /// 别的窗口都关了，主窗口还藏着：这才算关掉了 Kuai 的最后一个窗口。设了关闭到托盘就留在托盘里
+    /// （它已经藏着了）；要退出而有东西会丢、有 AI 终端在跑，把它拿出来问；不然直接退出。
+    /// `last` 是刚关掉的那个窗口看的主机和它的位置：下次启动回到它那里（用户最后看着的是它）。
+    pub(crate) fn last_extra_closed(
+        &mut self,
+        last: (String, crate::settings::WindowState),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.parked.get() {
+            return;
+        }
+        let (host, place) = last;
+        if host != self.host {
+            self.adopt_host(host, window, cx);
+        }
+        self.app
+            .update(cx, |app, cx| app.set_window_state(place, cx));
+        if self.app.read(cx).settings.close_to_tray && self.in_tray() {
+            self.set_parked(false);
+            self.tucked.set(true);
+            self.tray_tip_once(cx);
+            return;
+        }
+        let must_ask = !self.board.read(cx).agents().is_empty() || !self.losses(cx).none();
+        if !must_ask {
+            self.quitting.set(true);
+            cx.quit();
+            return;
+        }
+        self.unpark(None, window, cx);
+        cx.defer_in(window, |this, window, cx| {
+            if this.close_requested(window, cx) {
+                this.quitting.set(true);
+                cx.quit();
+            }
+        });
+    }
+
+    /// 关再开的窗口：里面有没保存的文件先问；关掉以后别的窗口都没了、主窗口还藏着，轮到主窗口
+    /// 决定收进托盘还是退出。返回要不要现在就关。
+    fn close_extra(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.unsaved_files(cx);
+        if unsaved > 0 {
+            let this = cx.entity().downgrade();
+            self.confirm_discard(unsaved, window, cx, move |window, cx| {
+                this.update(cx, |this, cx| this.extra_closed(window, cx))
+                    .ok();
+                window.remove_window();
+            });
+            return false;
+        }
+        self.extra_closed(window, cx);
+        true
+    }
+
+    fn extra_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.handle;
+        let last = (self.host.clone(), crate::appearance::window_state(window));
+        cx.defer(move |cx| {
+            crate::windows::forget(handle, cx);
+            if crate::windows::parked()
+                && crate::windows::extras(cx) == 0
+                && let Some(primary) = crate::windows::primary(cx)
+            {
+                crate::windows::on(&primary, cx, |ws, window, cx| {
+                    ws.last_extra_closed(last, window, cx)
+                });
+            }
+        });
+    }
+
+    /// 关窗口前问一下：`unsaved` 个文件没保存，关掉修改就丢了。点了「放弃修改并关闭」做 `then`。
+    fn confirm_discard(
+        &mut self,
+        unsaved: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let description = tf!("{n} 个文件未保存，关闭后修改将丢失。", n = unsaved);
+        let then = Rc::new(then);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let then = then.clone();
+            alert
+                .title(tr("关闭此窗口？"))
+                .description(description.clone())
+                // 回车不执行，要明确点按钮
+                .on_ok(|_, _, _| false)
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(tr("取消"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("ok")
+                                .label(tr("放弃修改并关闭"))
+                                .with_variant(ButtonVariant::Danger)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    then(window, cx);
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// 这个终端的提醒归不归这个窗口弹：归它所在主机的第一个窗口；那台主机没有窗口就归主窗口。
+    fn alerts_here(&self, row: &TermRow, cx: &App) -> bool {
+        let host = scope::host_of(&row.entry);
+        let shows = |ws: &Workspace| ws.host == host && !ws.parked.get();
+        let owner = crate::windows::all(cx).into_iter().find(|open| {
+            match open.workspace.entity_id() == self.me {
+                true => shows(self),
+                false => open
+                    .workspace
+                    .upgrade()
+                    .is_some_and(|ws| shows(ws.read(cx))),
+            }
+        });
+        match owner {
+            Some(open) => open.workspace.entity_id() == self.me,
+            None => self.primary,
+        }
+    }
+
+    /// 在新窗口里打开主机 `host`；`repo` 有值时新窗口一开始显示这个仓库。
+    pub(crate) fn open_window(
+        &self,
+        host: String,
+        repo: Option<(RepoEntry, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.defer(move |cx| crate::windows::open(host, repo, None, cx));
+    }
+
+    /// 新窗口一开始显示仓库 `entry`（`files` 为真是文件页，不然是 Git 页）。
+    pub(crate) fn show_repo(
+        &mut self,
+        entry: RepoEntry,
+        files: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.want_files = files;
+        self.open_in_side(entry, window, cx);
     }
 
     /// 把藏到托盘、最小化或者被挡住的窗口叫到最前面。
@@ -795,6 +1158,7 @@ impl Workspace {
     /// 在更新里直接调会撞上正借着的 App（日志里的 `RefCell already borrowed`，这一帧可能不重画）。
     fn show_window(&self, cx: &mut Context<Self>) {
         self.tucked.set(false);
+        self.set_parked(false);
         if let Some(hwnd) = self.hwnd {
             cx.spawn(async move |_, _| win::show(hwnd)).detach();
         }
@@ -812,6 +1176,7 @@ impl Workspace {
             return;
         }
         self.tucked.set(false);
+        self.set_parked(false);
         self.updater
             .update(cx, |updater, cx| updater.window_shown(cx));
         win::activate(window, token.as_deref());
@@ -865,6 +1230,14 @@ impl Workspace {
     fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.quitting.get() {
             return true;
+        }
+        if !self.primary {
+            return self.close_extra(window, cx);
+        }
+        // 还有别的窗口开着：主窗口只是藏起来，最后一个窗口关了才算关掉 Kuai
+        if crate::windows::extras(cx) > 0 {
+            self.park(window, cx);
+            return false;
         }
         if self.app.read(cx).settings.close_to_tray && self.in_tray() {
             self.hide_window(window, cx);
@@ -1053,10 +1426,12 @@ impl Workspace {
 
     fn on_tray(&mut self, action: TrayAction, cx: &mut Context<Self>) {
         match action {
+            // 主窗口藏着、别的窗口开着：把最前面的那个叫出来
+            TrayAction::Show { .. } if self.parked.get() => Self::activate_front(cx),
             TrayAction::Show { .. } if cfg!(windows) => self.show_window(cx),
             TrayAction::Show { token } => {
                 let this = cx.entity().downgrade();
-                crate::with_main_window(cx, move |window, cx| {
+                self.in_own_window(cx, move |window, cx| {
                     this.update(cx, |this, cx| this.bring_to_front(token, window, cx))
                         .ok();
                 });
@@ -1080,7 +1455,7 @@ impl Workspace {
             return;
         }
         let this = cx.entity().downgrade();
-        crate::with_main_window(cx, move |window, cx| {
+        self.in_own_window(cx, move |window, cx| {
             this.update(cx, |this, cx| {
                 this.bring_to_front(None, window, cx);
                 this.confirm_quit(window, cx)
@@ -1146,6 +1521,10 @@ impl Workspace {
     /// 点任务栏上的按钮最小化的不藏：留在任务栏上，再点一下就回来（Linux 上分不出来，都藏）。
     /// Wayland 上藏不起来，什么都不做（设置里也没有这一项）。
     fn hide_if_minimized(&mut self, cx: &mut Context<Self>) {
+        // 只有主窗口收得进托盘
+        if !self.primary {
+            return;
+        }
         let on = self.app.read(cx).settings.minimize_to_tray && self.in_tray();
         if let (true, Some(hwnd)) = (on, self.hwnd)
             && win::is_minimized(hwnd)
@@ -1220,8 +1599,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 主窗口藏着：要打开目录就把它拿出来（本机的目录在本机的窗口里看），只是显示就把最前面的
+        // 那个窗口叫出来
+        if self.parked.get() && request.open.is_some() {
+            self.unpark(Some(LOCAL.to_string()), window, cx);
+        }
         if request.show {
-            self.bring_to_front(request.activation, window, cx);
+            match self.parked.get() {
+                true => Self::activate_front(cx),
+                false => self.bring_to_front(request.activation, window, cx),
+            }
         }
         if let Some(dir) = request.open {
             self.open_local_dir(dir, window, cx);
@@ -1295,8 +1682,8 @@ impl Workspace {
             let was = (!self.showing_settings).then_some(self.page);
             let front = self.front_repo();
             self.tabs.retain(|tab| !closing.contains(&tab.entry));
-            // 原来显示的标签页还在就留在它上面，不在了回到服务器页
-            self.refocus(front, Page::Servers);
+            // 原来显示的仓库还在就留在它上面，不在了回到会话页
+            self.refocus(front, Page::Terms);
             self.page_changed(was, window, cx);
             self.persist(cx);
         }
@@ -1305,7 +1692,7 @@ impl Workspace {
             .any(|entry| !self.kept_on_removal.contains(entry));
         if fresh {
             let text = tf!(
-                "{n} 个标签页有未保存的文件或正在执行操作，未关闭。",
+                "{n} 个仓库有未保存的文件或正在执行操作，未关闭。",
                 n = kept.len()
             );
             window.push_notification(Notification::warning(text).autohide(false), cx);
@@ -1362,7 +1749,7 @@ impl Workspace {
                 .tabs
                 .iter()
                 .position(|tab| tab.entry == entry)
-                .map_or(Page::Servers, Page::Repo);
+                .map_or(Page::Terms, Page::Repo);
         }
         self.page_changed(was, window, cx);
         self.persist(cx);
@@ -1381,8 +1768,50 @@ impl Workspace {
     /// 打开仓库（或子仓库）：已经开着就切过去，没开着就在最后加一个标签页。只是开标签页，不放进
     /// 哪个工作区，也不进列表（新加仓库的地方自己先加进列表）。
     pub fn open(&mut self, entry: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_elsewhere(&entry, cx) {
+            return;
+        }
         let ix = self.ensure_tab(entry, window, cx);
         self.show_page(Page::Repo(ix), window, cx);
+    }
+
+    /// 要打开的仓库是别的主机上的（也不在这台主机的工作区里），那台主机又开着窗口：交给那个窗口
+    /// 打开，这个窗口不动。那台主机没有窗口时不管（这个窗口会换到那台主机，见 [`Self::note_repo`]）。
+    fn send_elsewhere(&self, entry: &RepoEntry, cx: &mut Context<Self>) -> bool {
+        let home = scope::host_of(entry);
+        if home == self.host {
+            return false;
+        }
+        let listed = scope::candidates(self.app.read(cx), &self.host)
+            .iter()
+            .any(|repo| repo.same_repo(entry) || repo.contains(entry));
+        if listed {
+            return false;
+        }
+        let other = crate::windows::all(cx).into_iter().find(|open| {
+            open.workspace.entity_id() != self.me
+                && open.workspace.upgrade().is_some_and(|ws| {
+                    let ws = ws.read(cx);
+                    ws.host == home && !ws.parked.get()
+                })
+        });
+        let Some(open) = other else {
+            return false;
+        };
+        let (entry, files) = (entry.clone(), self.want_files);
+        cx.defer(move |cx| {
+            crate::windows::on(&open, cx, |ws, window, cx| {
+                window.activate_window();
+                ws.show_repo(entry, files, window, cx);
+            });
+        });
+        true
+    }
+
+    /// 窗口的标题（任务栏、切换窗口时看的）：主机名在前，开着几个窗口时分得清。
+    pub(crate) fn sync_title(&self, window: &mut Window, cx: &App) {
+        let name = self.app.read(cx).machine_name(&self.host);
+        window.set_window_title(&format!("{name} - Kuai"));
     }
 
     /// 一次打开几个（工作区页的「全部打开」）：按给的先后，没开着的加在最后；`show` 时显示第一个。
@@ -1437,6 +1866,7 @@ impl Workspace {
         if let Some(ix) = self.tabs.iter().position(|t| t.entry.same_repo(&entry)) {
             return ix;
         }
+        self.evict_idle(cx);
         let tab = self.build_tab(entry, window, cx);
         self.tabs.push(tab);
         self.tabs.len() - 1
@@ -1448,15 +1878,40 @@ impl Workspace {
         self.show_page_from(from, page, window, cx);
     }
 
-    /// 点了标题栏的「工作区」：从仓库标签页过来的，左边的主机跟着这个仓库所在的主机。
-    /// 后退、前进回到工作区页的不跟（回到的是当时看的那台）。
-    fn show_workspaces_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.active_repo().map(|tab| tab.entry.clone()) {
-            let machine = machine_of(&entry).to_string();
-            self.workspaces
-                .update(cx, |page, cx| page.follow(machine, cx));
+    /// 留着的仓库页太多了：最久没看的、现在放得掉的（没有没保存的文件、没在做操作）先放掉。
+    fn evict_idle(&mut self, cx: &mut Context<Self>) {
+        while self.tabs.len() >= KEEP_REPOS {
+            let front = match self.page {
+                Page::Repo(ix) => Some(ix),
+                _ => None,
+            };
+            let oldest = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(ix, tab)| Some(*ix) != front && !Self::unsafe_to_drop(tab, cx))
+                .min_by_key(|(_, tab)| tab.seen)
+                .map(|(ix, _)| ix);
+            let Some(ix) = oldest else {
+                break;
+            };
+            self.drop_tab(ix, cx);
         }
-        self.show_page(Page::Workspaces, window, cx);
+    }
+
+    /// 放掉第 `ix` 个留着的仓库页（不是显示着的那个）；说明框里没提交的内容记着，再打开时放回去。
+    fn drop_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let tab = self.tabs.remove(ix);
+        let draft = tab.view.read(cx).draft(cx);
+        self.drafts.retain(|(entry, _)| *entry != tab.entry);
+        if !draft.trim().is_empty() {
+            self.drafts.push((tab.entry.clone(), draft));
+        }
+        if let Page::Repo(at) = self.page
+            && at > ix
+        {
+            self.page = Page::Repo(at - 1);
+        }
     }
 
     /// 同 [`Self::show_page`]。`from` 是换页之前在哪：换页前已经改了要去的那一页的样子（选中了别的
@@ -1476,6 +1931,13 @@ impl Workspace {
         let was = (!self.showing_settings).then_some(self.page);
         self.showing_settings = false;
         self.page = page;
+        if let Page::Repo(ix) = page {
+            self.clock += 1;
+            if let Some(tab) = self.tabs.get_mut(ix) {
+                tab.seen = self.clock;
+            }
+            self.note_repo(window, cx);
+        }
         self.page_changed(was, window, cx);
         self.persist(cx);
         if !self.traveling && self.here(cx) != from {
@@ -1498,11 +1960,9 @@ impl Workspace {
             }
             Page::Repo(ix) => match self.tabs.get(ix) {
                 Some(tab) => Nav::Repo(tab.entry.clone()),
-                None => Nav::Workspaces {
-                    machine: LOCAL.to_string(),
-                    key: None,
-                },
+                None => Nav::Terms,
             },
+            Page::Empty => Nav::Empty,
         }
     }
 
@@ -1510,9 +1970,10 @@ impl Workspace {
     fn nav_label(&self, nav: &Nav, cx: &App) -> SharedString {
         let app = self.app.read(cx);
         match nav {
-            Nav::Servers => trc("页面", "主机").into(),
+            Nav::Servers => tr("管理主机").into(),
             Nav::Terms => trc("页面", "会话").into(),
-            Nav::Tasks => trc("页面", "任务").into(),
+            Nav::Tasks => tr("定时任务").into(),
+            Nav::Empty => "Git".into(),
             Nav::Workspaces { key: Some(key), .. } => {
                 tf!("工作区「{name}」", name = app.workspace_name(key)).into()
             }
@@ -1601,12 +2062,8 @@ impl Workspace {
                 }
                 self.show_page(Page::Workspaces, window, cx);
             }
-            Nav::Repo(entry) => {
-                let at = self.tabs.iter().position(|tab| tab.entry.same_repo(&entry));
-                if let Some(ix) = at {
-                    self.show_page(Page::Repo(ix), window, cx);
-                }
-            }
+            Nav::Repo(entry) => self.open(entry, window, cx),
+            Nav::Empty => self.show_page(Page::Empty, window, cx),
         }
     }
 
@@ -1651,7 +2108,15 @@ impl Workspace {
         if was == Some(Page::Tasks) {
             self.tasks_page.update(cx, |page, cx| page.hidden(cx));
         }
+        // 定时任务算在会话页里：左边一栏照旧，右边换成任务卡片
+        if was == Some(Page::Tasks) && now != Some(Page::Tasks) {
+            self.overview
+                .update(cx, |overview, cx| overview.set_aside(None, cx));
+        }
         if now == Some(Page::Tasks) {
+            let aside: AnyView = self.tasks_page.clone().into();
+            self.overview
+                .update(cx, |overview, cx| overview.set_aside(Some(aside), cx));
             self.tasks_page
                 .update(cx, |page, cx| page.shown(window, cx));
         }
@@ -1699,8 +2164,16 @@ impl Workspace {
         let view = cx.new(|cx| RepoView::new(entry.clone(), app, window, cx));
         // 仓库页要求打开另一个仓库（子模块）
         cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            RepoEvent::Open(entry) => this.open(entry.clone(), window, cx),
+            RepoEvent::Open(entry) => this.open_in_side(entry.clone(), window, cx),
             RepoEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
+            RepoEvent::Sessions(entry) => this.show_terminals_of(entry, window, cx),
+            RepoEvent::NewTerminal { entry, dir, start } => {
+                this.show_terms(window, cx);
+                let (entry, dir, start) = (entry.clone(), dir.clone(), start.clone());
+                this.overview.update(cx, |overview, cx| {
+                    overview.new_terminal_in(entry, dir, start, window, cx)
+                });
+            }
         })
         .detach();
         // 上次关这个仓库的标签页时说明框里还有没提交的内容：放回去
@@ -1713,218 +2186,9 @@ impl Workspace {
         RepoTab {
             entry,
             view,
+            seen: 0,
             _observe: observe,
         }
-    }
-
-    /// 关标签页。固定着的不关。这一页有写操作在做时不直接关：联网的操作问一下要不要取消，
-    /// 改工作区、暂存区的操作（提交、变基）等它做完，中途杀掉会把仓库留在半截状态。
-    /// 终端里的程序不用管：关掉以后接着运行，再打开这个仓库时接回来。
-    fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(ix) else {
-            return;
-        };
-        if self.is_pinned(&tab.entry, cx) {
-            let text = tr("标签页已固定，请先取消固定。");
-            window.push_notification(Notification::info(text), cx);
-            return;
-        }
-        let (busy, cancellable) = {
-            let view = tab.view.read(cx);
-            (view.busy_with_subs(cx), view.cancellable_with_subs(cx))
-        };
-        let entry = tab.entry.clone();
-        let unsaved = tab.view.read(cx).unsaved_with_subs(cx);
-        if busy.is_none() && unsaved > 0 {
-            let text = tf!("{n} 个文件未保存，关闭后修改将丢失。", n = unsaved);
-            self.confirm_close(entry, text, tr("放弃修改并关闭"), window, cx);
-            return;
-        }
-        let Some(op) = busy else {
-            self.close_now(ix, window, cx);
-            return;
-        };
-        if !cancellable {
-            let text = tf!("正在{op}，无法关闭。", op);
-            window.push_notification(Notification::warning(text), cx);
-            return;
-        }
-        // 同时有没保存的文件：一起写出来，原来只说要取消操作，确认以后修改也没了
-        let text = match unsaved {
-            0 => tf!("关闭标签页将取消正在执行的「{op}」。", op),
-            n => tf!(
-                "关闭标签页将取消正在执行的「{op}」；{n} 个文件的未保存修改也将丢失。",
-                op,
-                n
-            ),
-        };
-        self.confirm_close(entry, text, tr("取消操作并关闭"), window, cx);
-    }
-
-    /// 关标签页前问一下：`description` 说关掉会怎样，`ok` 是确认按钮上的字。
-    fn confirm_close(
-        &mut self,
-        entry: RepoEntry,
-        description: String,
-        ok: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let workspace = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (workspace, entry) = (workspace.clone(), entry.clone());
-            alert
-                .title(tr("关闭此标签页？"))
-                .description(description.clone())
-                // 回车不执行，要明确点按钮
-                .on_ok(|_, _, _| false)
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("ok")
-                                .label(ok)
-                                .with_variant(ButtonVariant::Danger)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    workspace
-                                        .update(cx, |this, cx| {
-                                            let at =
-                                                this.tabs.iter().position(|t| t.entry == entry);
-                                            if let Some(at) = at {
-                                                this.close_now(at, window, cx);
-                                            }
-                                        })
-                                        .ok();
-                                }),
-                        ),
-                )
-        });
-    }
-
-    fn close_now(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.tabs.len() {
-            return;
-        }
-        let tab = self.tabs.remove(ix);
-        let draft = tab.view.read(cx).draft(cx);
-        self.drafts.retain(|(e, _)| *e != tab.entry);
-        if !draft.trim().is_empty() {
-            self.drafts.push((tab.entry.clone(), draft));
-        }
-        let entry = tab.entry.clone();
-        self.app.update(cx, |app, _| app.note_closed_tab(entry));
-        // 关掉的是当前页：留在同一个位置（原来右边那一页），右边没有了才往左，一个都不剩了回到
-        // 工作区页；关掉的是它前面的页，选中位置跟着前移
-        let was = (!self.showing_settings).then_some(self.page);
-        match self.page {
-            Page::Repo(at) if at == ix => {
-                self.page = match self.tabs.len() {
-                    0 => Page::Workspaces,
-                    n => Page::Repo(ix.min(n - 1)),
-                };
-            }
-            Page::Repo(at) if at > ix => self.page = Page::Repo(at - 1),
-            _ => {}
-        }
-        self.page_changed(was, window, cx);
-        self.persist(cx);
-        cx.notify();
-    }
-
-    /// 固定、取消固定第 `ix` 个标签页。固定的排到最前面，选中的还是原来那一页。
-    fn toggle_pin(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(entry) = self.tabs.get(ix).map(|tab| tab.entry.clone()) else {
-            return;
-        };
-        let front = self.front_repo();
-        self.app.update(cx, |app, cx| app.toggle_pinned(&entry, cx));
-        let pinned = self.app.read(cx).tabs().pinned.clone();
-        self.tabs.sort_by_key(|tab| !pinned.contains(&tab.entry));
-        self.refocus(front, Page::Workspaces);
-        self.persist(cx);
-        cx.notify();
-    }
-
-    fn is_pinned(&self, entry: &RepoEntry, cx: &App) -> bool {
-        self.app.read(cx).tabs().is_pinned(entry)
-    }
-
-    /// 把第 `from` 个标签页拖到第 `to` 个的位置上（往后拖排到它后面，往前拖排到它前面）。固定的只能
-    /// 在固定的之间挪，没固定的也一样：固定的总排在最前面。显示着的还是原来那个仓库。
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
-            return;
-        }
-        let pinned = |ix: usize| self.is_pinned(&self.tabs[ix].entry, cx);
-        if pinned(from) != pinned(to) {
-            return;
-        }
-        let front = self.front_repo();
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.refocus(front, Page::Workspaces);
-        self.persist(cx);
-        cx.notify();
-    }
-
-    /// 关掉一批标签页：`which` 挑出要关的（参数是下标和仓库）。固定的不关；正在做操作的、有没保存
-    /// 的文件的也留着（原来没保存的照关，修改就丢了），并说一声。显示着的那一页没被关掉就还留在它上面。
-    fn close_many(
-        &mut self,
-        which: impl Fn(usize, &RepoEntry) -> bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pinned = self.app.read(cx).tabs().pinned.clone();
-        let mut skipped = 0;
-        let targets: Vec<RepoEntry> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(ix, tab)| which(*ix, &tab.entry) && !pinned.contains(&tab.entry))
-            .filter(|(_, tab)| {
-                let kept = Self::unsafe_to_drop(tab, cx);
-                skipped += kept as usize;
-                !kept
-            })
-            .map(|(_, tab)| tab.entry.clone())
-            .collect();
-        for entry in targets {
-            if let Some(at) = self.tabs.iter().position(|t| t.entry == entry) {
-                self.close_now(at, window, cx);
-            }
-        }
-        if skipped > 0 {
-            let text = tf!(
-                "{n} 个标签页有未保存的文件或正在执行操作，未关闭。",
-                n = skipped
-            );
-            window.push_notification(Notification::warning(text), cx);
-        }
-        cx.notify();
-    }
-
-    /// 关掉除了第 `keep` 个以外的标签页（`None` 是全关），关完显示留下的那一个。
-    fn close_others(&mut self, keep: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let keep_entry = keep
-            .and_then(|ix| self.tabs.get(ix))
-            .map(|tab| tab.entry.clone());
-        self.close_many(|_, entry| Some(entry) != keep_entry.as_ref(), window, cx);
-        if let Some(ix) =
-            keep_entry.and_then(|entry| self.tabs.iter().position(|t| t.entry == entry))
-        {
-            self.show_page(Page::Repo(ix), window, cx);
-        }
-    }
-
-    /// 关掉第 `ix` 个右边的标签页。
-    fn close_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_many(|at, _| at > ix, window, cx);
     }
 
     /// 服务器页上点了一台服务器的「N 个工作区」：到工作区页看那台的。
@@ -1941,7 +2205,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_page(Page::Terms, window, cx);
+        self.show_terms(window, cx);
         self.overview
             .update(cx, |overview, cx| overview.reveal_repo(entry, window, cx));
     }
@@ -1972,7 +2236,7 @@ impl Workspace {
                     .before_terms_repo
                     .as_ref()
                     .and_then(|entry| self.tabs.iter().position(|tab| tab.entry == *entry))
-                    .map_or(Page::Workspaces, Page::Repo),
+                    .map_or(Page::Terms, Page::Repo),
                 page => page,
             };
             self.show_page(back, window, cx);
@@ -2025,6 +2289,11 @@ impl Workspace {
     /// 从会话页打开一个仓库（工具栏的「打开仓库」、右键菜单、Enter、双击）：打开它的标签页，显示
     /// Git 页。
     fn open_repo_git(&mut self, entry: &RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        // 不绑仓库的会话没有 Git 可看
+        if fr_core::protocol::is_session_dir(&entry.path) {
+            return;
+        }
+        self.want_files = false;
         let home = self.overview.read(cx).listed_under(entry, cx);
         self.open(entry.clone(), window, cx);
         self.hint_home(home, cx);
@@ -2053,6 +2322,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if fr_core::protocol::is_session_dir(&entry.path) {
+            return;
+        }
+        self.want_files = true;
         self.open(entry.clone(), window, cx);
         let Some(view) = self.active_repo().map(|tab| tab.view.clone()) else {
             return;
@@ -2077,7 +2350,6 @@ impl Workspace {
     ) {
         let tag = click.tag.as_str();
         log::info!("点了系统通知：{tag}（激活令牌：{}）", click.token.is_some());
-        self.bring_to_front(click.token.clone(), window, cx);
         let row = tag.rsplit_once('/').and_then(|(machine, term)| {
             let id = TermId {
                 machine: machine.to_string(),
@@ -2085,15 +2357,47 @@ impl Workspace {
             };
             self.board.read(cx).row(&id)
         });
-        if let Some(row) = row {
-            self.go_to_terminal(&row, window, cx);
+        let Some(row) = row else {
+            match self.parked.get() {
+                true => Self::activate_front(cx),
+                false => self.bring_to_front(click.token.clone(), window, cx),
+            }
+            return;
+        };
+        // 那台主机有别的窗口：到那个窗口里看
+        let host = scope::host_of(&row.entry);
+        let here = self.host == host && !self.parked.get();
+        let other = crate::windows::all(cx).into_iter().find(|open| {
+            open.workspace.entity_id() != self.me
+                && open
+                    .workspace
+                    .upgrade()
+                    .is_some_and(|ws| ws.read(cx).host == host)
+        });
+        if let Some(open) = other.filter(|_| !here) {
+            cx.defer(move |cx| {
+                crate::windows::on(&open, cx, |ws, window, cx| {
+                    window.activate_window();
+                    ws.go_to_terminal(&row, window, cx);
+                });
+            });
+            return;
         }
+        if self.host != host {
+            self.adopt_host(host, window, cx);
+        }
+        self.bring_to_front(click.token.clone(), window, cx);
+        self.go_to_terminal(&row, window, cx);
     }
 
     /// 一个不在眼前的 AI 终端静默久了（待查看）：右下角说一声，带「前往」；Kuai 不在前台时任务栏上的
     /// 按钮闪，再发一条系统通知（设置里可以关）。
     fn terminal_waiting(&mut self, row: &TermRow, window: &mut Window, cx: &mut Context<Self>) {
         if !self.app.read(cx).settings.notify_terminal_stopped {
+            return;
+        }
+        // 开着几个窗口时只在一个窗口里提醒
+        if !self.alerts_here(row, cx) {
             return;
         }
         // 定时任务关了「停下时通知」：标题栏上照样计数，不弹通知
@@ -2195,8 +2499,8 @@ impl Workspace {
         let shown = self.shown_terminal(window, cx);
         if shown != self.told_shown {
             self.told_shown = shown.clone();
-            let board = self.board.clone();
-            cx.defer(move |cx| board.update(cx, |board, cx| board.set_shown(shown, cx)));
+            let (board, me) = (self.board.clone(), self.me);
+            cx.defer(move |cx| board.update(cx, |board, cx| board.set_shown(me, shown, cx)));
         }
     }
 
@@ -2264,30 +2568,22 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+W：关掉当前的标签页（设置页开着就关设置页）。
+    /// Ctrl+W：关掉设置页、管理页；文件页上关掉打开的文件。
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_settings {
             self.toggle_settings(window, cx);
-        } else if self.page == Page::Terms {
-            self.toggle_terms(window, cx);
-        } else if let Page::Repo(ix) = self.page {
-            // 在文件页上、有打开的文件：Ctrl+W 关的是那个文件，不是整个仓库标签页
-            let closed_file = self.tabs.get(ix).is_some_and(|tab| {
-                tab.shown(cx)
-                    .update(cx, |view, cx| view.close_active_file(window, cx))
+        } else if matches!(self.page, Page::Servers | Page::Workspaces) {
+            self.close_admin(window, cx);
+        } else if let Some(tab) = self.active_repo() {
+            tab.shown(cx).update(cx, |view, cx| {
+                view.close_active_file(window, cx);
             });
-            if !closed_file {
-                self.close(ix, window, cx);
-            }
         }
     }
 
-    /// Ctrl+Shift+E：当前仓库切到文件页。
+    /// Ctrl+Shift+E：到文件页（同标题栏的「文件」）。
     pub fn files_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_repo() {
-            tab.shown(cx)
-                .update(cx, |view, cx| view.show_files(window, cx));
-        }
+        self.show_side(true, window, cx);
     }
 
     /// Ctrl+S：保存当前仓库文件页上显示着的文件。
@@ -2303,13 +2599,6 @@ impl Workspace {
         if let Some(tab) = self.active_repo() {
             tab.shown(cx)
                 .update(cx, |view, cx| view.toggle_markdown_preview(window, cx));
-        }
-    }
-
-    /// Ctrl+Shift+T：重新打开最近关掉的标签页（没有就不动）。
-    pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.app.read(cx).closed_tabs().into_iter().next() {
-            self.open(entry, window, cx);
         }
     }
 
@@ -2345,36 +2634,35 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.page == Page::Terms && !self.showing_settings {
-            self.overview.update(cx, |overview, cx| {
-                overview.new_terminal_here(start, window, cx)
-            });
-            return;
-        }
+        // 在仓库上：开在这个仓库里（仓库页把预设里的变量换好，再交回来到会话页开）
         if let Some(tab) = self.active_repo() {
             tab.shown(cx)
                 .update(cx, |view, cx| view.new_terminal_running(start, window, cx));
+            return;
         }
+        self.show_terms(window, cx);
+        self.overview.update(cx, |overview, cx| {
+            overview.new_terminal_here(start, window, cx)
+        });
     }
 
-    /// Ctrl+Shift+B：收起、展开仓库页的侧栏（所有标签页一起变）。
-    pub fn toggle_sidebar_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_repo() {
-            tab.shown(cx)
-                .update(cx, |view, cx| view.toggle_sidebar(window, cx));
-        }
-    }
-
-    /// Ctrl+`：当前仓库在 Git、终端两页之间来回切。
+    /// Ctrl+`：到当前仓库的会话；已经在会话页上就回到刚才那一页。
     pub fn terminal_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_repo() {
-            tab.shown(cx)
-                .update(cx, |view, cx| view.toggle_terminal(window, cx));
+        let entry = self
+            .active_repo()
+            .map(|tab| tab.shown(cx).read(cx).entry().clone());
+        match entry {
+            Some(entry) => self.show_terminals_of(&entry, window, cx),
+            None => self.toggle_terms(window, cx),
         }
     }
 
     /// Ctrl+1、Ctrl+2：当前仓库切到本地修改、所有提交。
     pub fn show_in_active(&mut self, changes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // 不在仓库上（会话页）、在文件页上：先到 Git
+        if self.side(cx) != Some(bar::Side::Git) {
+            self.show_side(false, window, cx);
+        }
         if let Some(tab) = self.active_repo() {
             tab.shown(cx).update(cx, |view, cx| {
                 if changes {
@@ -2392,22 +2680,6 @@ impl Workspace {
             tab.shown(cx)
                 .update(cx, |view, cx| view.go_to_head(window, cx));
         }
-    }
-
-    /// Ctrl+Tab、Ctrl+Shift+Tab：切到下一个、上一个标签页，到头绕回去。在三个页面上时从第一个
-    /// （往回是最后一个）开始。
-    pub fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let order: Vec<Page> = (0..self.tabs.len()).map(Page::Repo).collect();
-        let count = order.len() as isize;
-        if count == 0 {
-            return;
-        }
-        let next = match order.iter().position(|page| *page == self.page) {
-            Some(at) => (at as isize + step).rem_euclid(count),
-            None if step > 0 => 0,
-            None => count - 1,
-        };
-        self.show_page(order[next as usize], window, cx);
     }
 
     /// Ctrl+F：在当前仓库页正看着的东西里找（文件、改动、提交……见 `RepoView::find`）。
@@ -2517,15 +2789,15 @@ impl Workspace {
             ),
             (
                 "app.hosts",
-                tr("主机页"),
+                tr("管理主机"),
                 tr("页面"),
-                |this, window, cx| this.show_page(Page::Servers, window, cx),
+                |this, window, cx| this.manage_hosts(window, cx),
             ),
             (
                 "app.workspaces",
-                tr("工作区页"),
+                tr("管理工作区"),
                 tr("页面"),
-                |this, window, cx| this.show_page(Page::Workspaces, window, cx),
+                |this, window, cx| this.manage_workspaces(window, cx),
             ),
             (
                 "settings.general",
@@ -2643,269 +2915,24 @@ impl Workspace {
     /// 告诉各个标签页显不显示，把开着的标签页和显示着的那一页记进设置。
     fn persist(&self, cx: &mut Context<Self>) {
         self.update_visibility(cx);
-        let repos: Vec<RepoEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
+        // 设置里只记主窗口在哪一页（再开的窗口记的是主机和位置，见 `windows.rs`）
+        if !self.primary {
+            return;
+        }
+        // 只记显示着的那个仓库：留着的别的仓库页下次启动不重建
+        let repos: Vec<RepoEntry> = self.front_repo().into_iter().collect();
         let front = match self.page {
             Page::Servers => Front::Servers,
-            Page::Terms => Front::Terms,
+            Page::Terms | Page::Empty => Front::Terms,
             Page::Workspaces => Front::Workspaces,
             Page::Tasks => Front::Tasks,
-            Page::Repo(ix) => repos
-                .get(ix)
-                .cloned()
-                .map_or(Front::Workspaces, Front::Repo),
+            Page::Repo(_) => repos.first().cloned().map_or(Front::Terms, Front::Repo),
         };
         self.app.update(cx, |app, _| app.set_tabs(repos, front));
     }
 
     // ---- 标题栏 ----
 
-    /// 每个仓库标签页名字后面要不要带一截说明：开着的标签页里有同名的才带（像 VS Code 的同名文件），
-    /// 子仓库带它所在的仓库的名字，别的带是哪台电脑。
-    fn tab_hints(&self, cx: &App) -> Vec<Option<SharedString>> {
-        let app = self.app.read(cx);
-        let names: Vec<SharedString> = self
-            .tabs
-            .iter()
-            .map(|tab| app.repo_name(&tab.entry))
-            .collect();
-        self.tabs
-            .iter()
-            .enumerate()
-            .map(|(ix, tab)| {
-                let twin = names
-                    .iter()
-                    .enumerate()
-                    .any(|(other, name)| other != ix && *name == names[ix]);
-                twin.then(|| match app.root_of(&tab.entry) {
-                    Some(root) => app.repo_name(&root),
-                    None => app.machine_name(crate::machines::machine_of(&tab.entry)),
-                })
-            })
-            .collect()
-    }
-
-    /// 第 `ix` 个仓库标签页上要画的东西。`hint` 见 [`Self::tab_hints`]。
-    fn repo_tab_look(&self, ix: usize, hint: Option<SharedString>, cx: &App) -> RepoTabLook {
-        let tab = &self.tabs[ix];
-        let app = self.app.read(cx);
-        let name = app.repo_name(&tab.entry);
-        let view = tab.view.read(cx);
-        let inner = view.sub_title(cx);
-        // 在这个标签页里进到了子仓库、别的工作树：名字后面带上它的名字
-        let title: SharedString = match &inner {
-            Some(sub) => format!("{name} / {sub}").into(),
-            None => name,
-        };
-        let glyph = if view.busy_with_subs(cx).is_some() {
-            IconName::LoaderCircle
-        } else if app.root_of(&tab.entry).is_some() {
-            IconName::FolderTree
-        } else if tab.entry.server.is_some() {
-            IconName::Server
-        } else {
-            IconName::FolderGit2
-        };
-        let pinned = app.tabs().is_pinned(&tab.entry);
-        // 停上去显示完整的名字、哪台电脑和路径；经服务器连的写明经由哪台
-        let tip_title: SharedString = match &inner {
-            Some(sub) => format!("{} / {sub}", app.repo_tip(&tab.entry)).into(),
-            None => app.repo_tip(&tab.entry),
-        };
-        RepoTabLook {
-            title,
-            hint,
-            glyph,
-            changes: view.change_count_with_subs() > 0,
-            pinned,
-            show_close: app.settings.tab_close_button && !pinned,
-            selected: self.page == Page::Repo(ix) && !self.showing_settings,
-            tip_title,
-        }
-    }
-
-    /// 一个仓库标签页：图标、名字、关闭按钮（固定着的是一个图钉），`width` 宽（见 `tab_fit`）。
-    ///
-    /// 标签上只写名字（子仓库也只写子仓库的名字，靠图标区分），全名、哪台电脑、路径在悬停提示里。
-    /// 1.16 以前写「名字 · 服务器」，子仓库写「根 / 子」，几个一起开时前半截都一样，挤一点就分不清。
-    fn render_repo_tab(
-        &self,
-        ix: usize,
-        look: &RepoTabLook,
-        width: f32,
-        with_hint: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tab = &self.tabs[ix];
-        let (accent, muted) = (cx.theme().primary, cx.theme().muted_foreground);
-        let app = self.app.read(cx);
-        let can_reopen = !app.closed_tabs().is_empty();
-        let close = tab_close(("close-tab", ix), look.selected, cx).on_click(cx.listener(
-            move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.close(ix, window, cx);
-            },
-        ));
-        let (menu_this, menu_app, entry) =
-            (cx.entity().downgrade(), self.app.clone(), tab.entry.clone());
-        let tip_title = look.tip_title.clone();
-        let tip_path = SharedString::from(tab.entry.path.clone());
-        let drag = DragTab {
-            index: ix,
-            title: look.title.clone(),
-        };
-        tab_shell(("tab", ix), look.selected, cx)
-            .flex_none()
-            .w(px(width))
-            // 拖动改顺序：拖到另一个标签页上放下
-            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-            .drag_over::<DragTab>(move |style, _, _, _| style.border_color(accent))
-            .on_drop(
-                cx.listener(move |this, drag: &DragTab, _, cx| this.move_tab(drag.index, ix, cx)),
-            )
-            .tooltip(move |window, cx| {
-                ui::two_line_tip(tip_title.clone(), tip_path.clone(), window, cx)
-            })
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.show_page(Page::Repo(ix), window, cx)),
-            )
-            // 中键关标签页
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close(ix, window, cx)),
-            )
-            .child(ui::icon(look.glyph).flex_none())
-            .child(
-                div()
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .truncate()
-                    .child(look.title.clone()),
-            )
-            .when_some(look.hint.clone().filter(|_| with_hint), |tab, hint| {
-                tab.child(
-                    div()
-                        .flex_shrink(4.)
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(hint),
-                )
-            })
-            // 有没提交的改动：名字后面一个小点
-            .when(look.changes, |tab| {
-                tab.child(div().flex_none().size(px(6.)).rounded_full().bg(accent))
-            })
-            // 固定着的没有关闭按钮，那个位置是一个图钉
-            .when(look.pinned, |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .size(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(muted)
-                        .child(ui::icon_small(IconName::Pin)),
-                )
-            })
-            .when(look.show_close, |tab| tab.child(close))
-            .context_menu(move |menu, window, cx| {
-                tab_menu(
-                    menu,
-                    ix,
-                    entry.clone(),
-                    can_reopen,
-                    &menu_app,
-                    &menu_this,
-                    window,
-                    cx,
-                )
-            })
-            .into_any_element()
-    }
-
-    /// 「⌄ N」：放不下收起来了几个。点开列出全部开着的标签页，后面淡淡写在哪台（子仓库写它所在的
-    /// 仓库），当前的打勾；点了切过去。
-    fn render_more_button(&self, hidden: usize, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let app = self.app.read(cx);
-        let repos: Vec<(IconName, SharedString, SharedString, bool)> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(ix, tab)| {
-                let root = app.root_of(&tab.entry);
-                let glyph = match (&root, &tab.entry.server) {
-                    (Some(_), _) => IconName::FolderTree,
-                    (None, Some(_)) => IconName::Server,
-                    (None, None) => IconName::FolderGit2,
-                };
-                let aside = match &root {
-                    Some(root) => app.repo_name(root),
-                    None => app.machine_name(crate::machines::machine_of(&tab.entry)),
-                };
-                let on = self.page == Page::Repo(ix) && !self.showing_settings;
-                (glyph, app.repo_name(&tab.entry), aside, on)
-            })
-            .collect();
-        let this = cx.entity().downgrade();
-        div()
-            .occlude()
-            .flex_none()
-            .child(
-                Button::new("tab-more")
-                    .ghost()
-                    .xsmall()
-                    .icon(ui::icon(IconName::ChevronDown))
-                    .label(hidden.to_string())
-                    .tooltip(tr("全部标签页"))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        menu = menu.min_w(px(300.)).max_h(px(520.)).scrollable(true);
-                        for (ix, (glyph, name, aside, on)) in repos.iter().enumerate() {
-                            let this = this.clone();
-                            let (glyph, name, aside) = (*glyph, name.clone(), aside.clone());
-                            menu = menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    h_flex()
-                                        .w_full()
-                                        .gap(px(8.))
-                                        .child(ui::icon(glyph).flex_none())
-                                        .child(
-                                            div()
-                                                .flex_shrink(1.)
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink(4.)
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child(aside.clone()),
-                                        )
-                                })
-                                .checked(*on)
-                                .on_click(move |_, window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.show_page(Page::Repo(ix), window, cx)
-                                    })
-                                    .ok();
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            )
-            .into_any_element()
-    }
-
-    /// 标题栏最左边的一个页面入口（服务器、终端、工作区）：长得和标签页一样，名字固定，不跟着选了
-    /// 哪台服务器、哪个工作区变。窗口窄时
-    /// 只留图标，悬停看名字。
     /// 第一次用（`docs/design/first-run/` 方向 B）：没有远程主机、本机也没有仓库、没开
     /// 标签页，也没点过「暂时跳过」时，整个窗口是欢迎页。本机的仓库列表还没读到时不算（不然老用户
     /// 启动的那一下会闪出欢迎页）。添加了主机、打开了仓库，它就不再出现。
@@ -3153,450 +3180,6 @@ impl Workspace {
             )
             .into_any_element()
     }
-
-    fn render_page_entry(
-        &self,
-        page: Page,
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let selected = self.page == page && !self.showing_settings;
-        tab_shell(id, selected, cx)
-            .flex_none()
-            .when(narrow, |tab| tab.px(px(8.)))
-            .on_click(cx.listener(move |this, _, window, cx| match page {
-                Page::Terms => this.show_terms(window, cx),
-                Page::Workspaces => this.show_workspaces_page(window, cx),
-                _ => this.show_page(page, window, cx),
-            }))
-            .child(ui::icon(icon).flex_none())
-            .when(!narrow, |tab| tab.child(label))
-    }
-
-    fn render_title_bar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        // 标签页那一块有多宽要等排完版才知道：按上一帧量到的排，宽度变了（拉窗口、设置页开关、
-        // 升级的小牌出来）下一帧再排一次
-        let viewport = window.viewport_size().width.as_f32();
-        let measured = self.tab_region.get();
-        let region = if measured > 0. {
-            measured
-        } else {
-            (viewport - 480.).max(200.)
-        };
-        self.tab_region_used = region;
-        {
-            let cell = self.tab_region.clone();
-            cx.on_next_frame(window, move |this, _, cx| {
-                if (cell.get() - this.tab_region_used).abs() > 0.5 {
-                    cx.notify();
-                }
-            });
-        }
-        let welcome = self.welcome(cx);
-        let theme = cx.theme();
-        let (border, muted, warning) = (theme.border, theme.muted_foreground, theme.warning);
-        // 窗口窄的时候三个页面只留图标，给标签页腾地方
-        let narrow = viewport < NARROW_WIDTH;
-        let servers_label = trc("页面", "主机");
-        let servers = self
-            .render_page_entry(
-                Page::Servers,
-                "page-servers",
-                IconName::Server,
-                servers_label,
-                narrow,
-                cx,
-            )
-            // 写着字时提示只是把字再说一遍：只留图标时才要
-            .when(narrow, |tab| {
-                tab.tooltip(move |window, cx| ui::tip(servers_label, window, cx))
-            });
-        // 所有电脑上的终端：待查看、离开期间有更新的有几个就标几个；断开了的主机另标「N 台未连接」
-        let waiting = self.board.read(cx).attention();
-        let offline: Vec<SharedString> = {
-            let (board, app) = (self.board.read(cx), self.app.read(cx));
-            board
-                .offline_machines()
-                .iter()
-                .map(|key| app.machine_name(key))
-                .collect()
-        };
-        let offline_tip: Option<String> = (!offline.is_empty()).then(|| {
-            tf!(
-                "{names} 未连接，终端状态未知",
-                names = offline
-                    .iter()
-                    .map(|name| name.to_string())
-                    .collect::<Vec<_>>()
-                    .join(tr("、"))
-            )
-        });
-        let terms = self
-            .render_page_entry(
-                Page::Terms,
-                "page-terms",
-                IconName::SquareTerminal,
-                trc("页面", "会话"),
-                narrow,
-                cx,
-            )
-            .when(waiting > 0, |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .px(px(5.))
-                        .h(px(16.))
-                        .min_w(px(16.))
-                        .rounded_full()
-                        .bg(warning)
-                        .text_color(gpui_kit::black())
-                        .text_size(px(10.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_center()
-                        .child(waiting.to_string()),
-                )
-            })
-            .when(!offline.is_empty(), |tab| {
-                let label = match narrow {
-                    true => offline.len().to_string(),
-                    false => tf!("{n} 台未连接", n = offline.len().to_string()),
-                };
-                tab.child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(16.))
-                        .px(px(5.))
-                        .gap(px(3.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(10.5))
-                        .text_color(muted)
-                        .child(Icon::new(IconName::Unplug).size(px(10.)))
-                        .child(label),
-                )
-            })
-            .tooltip(move |window, cx| {
-                let text = match waiting {
-                    0 => tr("会话（Ctrl+Shift+A）").to_string(),
-                    n => tf!("会话（Ctrl+Shift+A）：{n} 个终端待查看", n = n.to_string()),
-                };
-                let text = crate::keymap::with_key(&text, "page.hub", cx);
-                match &offline_tip {
-                    Some(offline) => ui::two_line_tip(text, offline.clone().into(), window, cx),
-                    None => ui::tip(text, window, cx),
-                }
-            });
-        let workspaces_label = trc("页面", "工作区");
-        let workspaces = self
-            .render_page_entry(
-                Page::Workspaces,
-                "page-workspaces",
-                IconName::Layers,
-                workspaces_label,
-                narrow,
-                cx,
-            )
-            .when(narrow, |tab| {
-                tab.tooltip(move |window, cx| ui::tip(workspaces_label, window, cx))
-            });
-        // 定时任务：运行出来的终端有几次待查看就标几（它们不在会话页里，不算进「会话」上的数）；
-        // 没有待查看的、有任务正在运行时标一个点
-        let tasks_label = trc("页面", "任务");
-        let task_waiting = self.board.read(cx).task_attention();
-        let busy = task_waiting == 0 && crate::tasks::busy(self.app.read(cx), self.board.read(cx));
-        let tasks = self
-            .render_page_entry(
-                Page::Tasks,
-                "page-tasks",
-                IconName::Clock,
-                tasks_label,
-                narrow,
-                cx,
-            )
-            .when(task_waiting > 0, |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .px(px(5.))
-                        .h(px(16.))
-                        .min_w(px(16.))
-                        .rounded_full()
-                        .bg(warning)
-                        .text_color(gpui_kit::black())
-                        .text_size(px(10.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_center()
-                        .child(task_waiting.to_string()),
-                )
-            })
-            .when(busy, |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(cx.theme().primary),
-                )
-            })
-            .tooltip(move |window, cx| {
-                let text = match (task_waiting, busy) {
-                    (0, true) => tr("定时任务：运行中").to_string(),
-                    (0, false) => tasks_label.to_string(),
-                    (n, _) => tf!("定时任务：{n} 次运行待查看", n = n.to_string()),
-                };
-                ui::tip(text, window, cx)
-            });
-        // 最左边的后退、前进：提示里写会回到哪
-        let travel = |back: bool, cx: &mut Context<Self>| {
-            let target = self.travel_target(back, cx);
-            let tip: SharedString = match (&target, back) {
-                (Some(to), true) => {
-                    let tip = tf!("返回：{to}（Alt+←）", to = to.clone());
-                    crate::keymap::with_key(&tip, "back", cx)
-                }
-                (Some(to), false) => {
-                    let tip = tf!("前进：{to}（Alt+→）", to = to.clone());
-                    crate::keymap::with_key(&tip, "forward", cx)
-                }
-                (None, true) => tr("没有可返回的页面").into(),
-                (None, false) => tr("没有可前进的页面").into(),
-            };
-            let (id, icon) = match back {
-                true => ("nav-back", IconName::ArrowLeft),
-                false => ("nav-forward", IconName::ArrowRight),
-            };
-            div().occlude().flex_none().child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .icon(ui::icon(icon))
-                    .disabled(target.is_none())
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, window, cx| match back {
-                        true => this.go_back(window, cx),
-                        false => this.go_forward(window, cx),
-                    })),
-            )
-        };
-        let back = travel(true, cx);
-        let forward = travel(false, cx);
-        // 先量出每个标签不挤时多宽，再决定怎么缩、哪些收进「⌄」（见 `tab_fit`）
-        let hints = self.tab_hints(cx);
-        let looks: Vec<RepoTabLook> = hints
-            .into_iter()
-            .enumerate()
-            .map(|(ix, hint)| self.repo_tab_look(ix, hint, cx))
-            .collect();
-        let naturals: Vec<f32> = looks
-            .iter()
-            .map(|look| repo_tab_natural(look, window))
-            .collect();
-        let bases: Vec<f32> = looks
-            .iter()
-            .map(|look| repo_tab_base(look, window))
-            .collect();
-        // 标签页那一块里除了标签还有：「+」、拖窗口的空白、设置页开着时它的标签，和它们之间的间隔
-        let settings_width = match self.showing_settings {
-            true => {
-                let label = ui::text_width(window, tr("设置"), 13., None, FontWeight::NORMAL);
-                22. + 14. + 6. + label + 6. + 16. + TAB_GAP
-            }
-            false => 0.,
-        };
-        let room = region - (20. + TAB_GAP) - (24. + TAB_GAP) - settings_width;
-        let active =
-            (0..self.tabs.len()).find(|ix| !self.showing_settings && self.page == Page::Repo(*ix));
-        let fit = tab_fit::fit(
-            &Segment {
-                natural: &naturals,
-                min: tab_fit::REPO_MIN,
-                active,
-            },
-            room,
-            TAB_GAP,
-            MORE_WIDTH + TAB_GAP,
-        );
-        let hidden = fit.hidden(naturals.len());
-        // 名字后面那一截淡淡的字（同名的说明）压得只剩一点时不画，免得只剩一个省略号
-        let repo_tabs: Vec<AnyElement> = fit
-            .shown
-            .iter()
-            .map(|(ix, width)| {
-                let aside = *width >= bases[*ix] + ASIDE_MIN;
-                self.render_repo_tab(*ix, &looks[*ix], *width, aside, cx)
-            })
-            .collect();
-        let more = fit.overflow.then(|| self.render_more_button(hidden, cx));
-        let settings_tab =
-            self.showing_settings.then(|| {
-                tab_shell("tab-settings", true, cx)
-                    .flex_none()
-                    .child(ui::icon(IconName::Settings).flex_none())
-                    .child(tr("设置"))
-                    .child(tab_close("close-settings", true, cx).on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)),
-                    ))
-            });
-        let measure = {
-            let cell = self.tab_region.clone();
-            canvas(
-                move |bounds, _, _| cell.set(bounds.size.width.as_f32()),
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0()
-        };
-        // 标签页这一块：仓库标签、「⌄ N」、「+」、拖窗口的空白
-        let strip = h_flex()
-            .absolute()
-            .inset_0()
-            .gap(px(TAB_GAP))
-            .children(repo_tabs)
-            .children(settings_tab)
-            .children(more)
-            .child(
-                div().occlude().flex_none().child(
-                    Button::new("tab-add")
-                        .ghost()
-                        .xsmall()
-                        .icon(ui::icon(IconName::Plus))
-                        .tooltip(crate::keymap::with_key(
-                            tr("打开仓库（Ctrl+P）"),
-                            "quick",
-                            cx,
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| this.quick_open(window, cx))),
-                ),
-            )
-            // 这一段是空的：按住可以拖窗口
-            .child(div().flex_1().min_w(px(24.)).h_full());
-        // Linux 上标题栏是自己画的，关闭按钮默认直接关窗口，不经 `on_window_should_close`：
-        // 关闭到托盘、退出前问一下都要走一遍
-        let this = cx.entity().downgrade();
-        let close = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            let close = this
-                .update(cx, |this, cx| this.close_requested(window, cx))
-                .unwrap_or(true);
-            if close {
-                window.remove_window();
-            }
-        };
-        TitleBar::new()
-            .h(px(TITLE_HEIGHT))
-            .on_close_window(close)
-            .child(
-                h_flex()
-                    .h_full()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.))
-                    // 欢迎页：只有「开始使用」
-                    .when(welcome, |bar| {
-                        bar.child(
-                            tab_shell("page-welcome", true, cx)
-                                .flex_none()
-                                .ml(px(8.))
-                                .child(ui::icon(IconName::Sparkles).flex_none())
-                                .child(tr("开始使用")),
-                        )
-                    })
-                    // 最前面是后退、前进，然后是三个页面，后面是标签页
-                    .when(!welcome, |bar| {
-                        bar.child(back)
-                            .child(forward)
-                            .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(2.)).bg(border))
-                            .child(servers)
-                            .child(terms)
-                            .child(workspaces)
-                            .child(tasks)
-                            .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(border))
-                    })
-                    // 标签页那一块画在这个占位的块里面（绝对定位）。标题栏的宽度按里面内容的
-                    // 最小宽度算，直接把标签页排在这一行里的话，开多了会把整行撑宽，
-                    // 右边的设置和窗口按钮被挤出窗口
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            // 欢迎页没有标签页，也不给「打开仓库」：这一块只是拖窗口的空白
-                            .when(!welcome, |region| region.child(measure).child(strip)),
-                    )
-                    // 有新版本、正在下、下好了：齿轮左边一个小牌，点开看说明、升级
-                    .children(
-                        crate::update_view::title_pill(&self.updater, cx)
-                            .map(|pill| div().occlude().flex_none().child(pill)),
-                    )
-                    .child(
-                        div().occlude().mr(px(4.)).text_color(muted).child(
-                            Button::new("open-settings")
-                                .ghost()
-                                .small()
-                                .icon(ui::icon(IconName::Settings))
-                                .tooltip(crate::keymap::with_key(
-                                    tr("设置（Ctrl+,）"),
-                                    "settings",
-                                    cx,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_settings(window, cx)
-                                })),
-                        ),
-                    ),
-            )
-    }
-}
-
-/// 一个仓库标签页上要画的东西：量宽度和画的时候用同一份（见 [`repo_tab_natural`]）。
-struct RepoTabLook {
-    title: SharedString,
-    /// 开着的标签页里有同名的时候，名字后面淡淡写的那一截
-    hint: Option<SharedString>,
-    glyph: IconName,
-    /// 有没提交的改动：名字后面一个小点
-    changes: bool,
-    pinned: bool,
-    /// 有关闭按钮（设置里没藏起来、没固定）。选中的排在名字后面；没选中的鼠标移上去才浮出来，不占地方
-    show_close: bool,
-    selected: bool,
-    tip_title: SharedString,
-}
-
-/// 仓库标签页不挤时多宽：和 `render_repo_tab` 画的一样算（边框、内边距、图标、名字、说明、改动的
-/// 小点、图钉、选中时排在后面的关闭按钮），最宽 [`REPO_TAB_MAX`]。
-fn repo_tab_natural(look: &RepoTabLook, window: &Window) -> f32 {
-    let mut width = repo_tab_base(look, window);
-    if let Some(hint) = &look.hint {
-        width += 6. + ui::text_width(window, hint, 12., None, FontWeight::NORMAL);
-    }
-    width.ceil().min(REPO_TAB_MAX)
-}
-
-/// 仓库标签页不算同名说明那一截时多宽。
-fn repo_tab_base(look: &RepoTabLook, window: &Window) -> f32 {
-    let mut width =
-        2. + 20. + 14. + 6. + ui::text_width(window, &look.title, 13., None, FontWeight::NORMAL);
-    if look.changes {
-        width += 6. + 6.;
-    }
-    if look.pinned {
-        width += 6. + 16.;
-    }
-    if look.selected && look.show_close {
-        width += 6. + 16.;
-    }
-    width
 }
 
 /// 标签页的外形。选中的是一块浮起来的底，没选中的只有字。
@@ -3675,97 +3258,6 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
             _ => (tr("未连接").into(), theme.muted_foreground),
         },
     }
-}
-
-/// 仓库标签页的右键菜单。
-#[allow(clippy::too_many_arguments)]
-fn tab_menu(
-    menu: PopupMenu,
-    ix: usize,
-    entry: RepoEntry,
-    can_reopen: bool,
-    app: &Entity<AppState>,
-    this: &WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let (close, others, right, all) = (this.clone(), this.clone(), this.clone(), this.clone());
-    let (reopen, pin, rename) = (this.clone(), this.clone(), this.clone());
-    let path = entry.path.clone();
-    let pinned = app.read(cx).tabs().is_pinned(&entry);
-    // 这个标签页的工作区按钮先写哪个（从哪个工作区打开的）
-    let home = this
-        .upgrade()
-        .and_then(|this| this.read(cx).tabs.get(ix).map(|tab| tab.view.clone()))
-        .and_then(|view| view.read(cx).home_hint());
-    let menu = menu
-        .item(
-            PopupMenuItem::new(if pinned {
-                tr("取消固定")
-            } else {
-                tr("固定标签页")
-            })
-            .on_click(move |_, _, cx| {
-                pin.update(cx, |this, cx| this.toggle_pin(ix, cx)).ok();
-            }),
-        )
-        .separator()
-        .item(
-            PopupMenuItem::new(tr("关闭"))
-                .disabled(pinned)
-                .on_click(move |_, window, cx| {
-                    close.update(cx, |this, cx| this.close(ix, window, cx)).ok();
-                }),
-        )
-        .item(
-            PopupMenuItem::new(tr("关闭其他标签页")).on_click(move |_, window, cx| {
-                others
-                    .update(cx, |this, cx| this.close_others(Some(ix), window, cx))
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(tr("关闭右侧标签页")).on_click(move |_, window, cx| {
-                right
-                    .update(cx, |this, cx| this.close_right(ix, window, cx))
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(tr("全部关闭")).on_click(move |_, window, cx| {
-                all.update(cx, |this, cx| this.close_others(None, window, cx))
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(crate::keymap::with_key(
-                tr("重新打开已关闭的标签页（Ctrl+Shift+T）"),
-                "tab.reopen",
-                cx,
-            ))
-            .disabled(!can_reopen)
-            .on_click(move |_, window, cx| {
-                reopen
-                    .update(cx, |this, cx| this.reopen_closed(window, cx))
-                    .ok();
-            }),
-        )
-        .separator();
-    let add = crate::ws_links::plain_add(app);
-    crate::ws_links::context_items(menu, app, &entry, home.as_ref(), true, &add, window, cx)
-        .separator()
-        .item(
-            PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
-                rename
-                    .update(cx, |this, cx| this.rename_repo(entry.clone(), window, cx))
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(tr("复制仓库路径")).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-            }),
-        )
 }
 
 /// 对话框里「确定」要做的事：回车和点按钮共用。
@@ -4021,20 +3513,25 @@ impl Render for Workspace {
         self.sync_shown(window, cx);
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
-        let content = if self.welcome(cx) {
+        let welcome = self.welcome(cx);
+        // Git、文件上面的一行：工作区下拉和它的仓库
+        let on_repo = matches!(self.page, Page::Repo(_) | Page::Empty);
+        let row = (!welcome && !self.showing_settings && on_repo).then(|| self.render_repo_row(cx));
+        let content = if welcome {
             self.render_welcome(cx)
         } else if self.showing_settings {
             self.settings_page.clone().into_any_element()
         } else {
             match self.page {
                 Page::Servers => self.manager.clone().into_any_element(),
-                Page::Terms => self.overview.clone().into_any_element(),
+                // 定时任务画在会话页里（右边那一块），见 `page_changed`
+                Page::Terms | Page::Tasks => self.overview.clone().into_any_element(),
                 Page::Workspaces => self.workspaces.clone().into_any_element(),
-                Page::Tasks => self.tasks_page.clone().into_any_element(),
                 Page::Repo(ix) => match self.tabs.get(ix) {
                     Some(tab) => tab.view.clone().into_any_element(),
-                    None => self.workspaces.clone().into_any_element(),
+                    None => self.render_no_repo(cx),
                 },
+                Page::Empty => self.render_no_repo(cx),
             }
         };
         v_flex()
@@ -4052,45 +3549,21 @@ impl Render for Workspace {
             )
             .child(ui::tooltip_guard())
             .child(title_bar)
+            .children(row)
             .child(div().flex_1().min_h_0().child(content))
     }
 }
 
 /// 到主机页（工作区页空状态的「前往主机页」）。
 pub(crate) fn go_to_hosts(window: &mut Window, cx: &mut App) {
-    let Some(this) = cx.try_global::<Navigator>().map(|nav| nav.0.clone()) else {
+    let Some(open) = crate::windows::of(window.window_handle(), cx) else {
         return;
     };
+    let this = open.workspace;
     window.defer(cx, move |window, cx| {
-        this.update(cx, |this, cx| this.show_page(Page::Servers, window, cx))
+        this.update(cx, |this, cx| this.manage_hosts(window, cx))
             .ok();
     });
-}
-
-/// 拖着标签页排序时跟着鼠标的那一块。
-#[derive(Clone)]
-struct DragTab {
-    index: usize,
-    title: SharedString,
-}
-
-impl Render for DragTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px(px(10.))
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .max_w(px(240.))
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .text_size(px(13.))
-            .truncate()
-            .child(self.title.clone())
-    }
 }
 
 /// 命令面板里记几条最近用过的命令
@@ -4108,8 +3581,16 @@ enum PaletteRun {
     App(PaletteAppRun),
 }
 
-/// 选仓库的框里选中了一个仓库。
+/// 选仓库的框里选中了一个仓库；路径是空的是「不选仓库」（[`no_repo`]）。
 pub(crate) struct Picked(pub RepoEntry);
+
+/// 新建会话的对话框里的「不选仓库」：会话开在主机上新建的临时目录里。
+pub(crate) fn no_repo() -> RepoEntry {
+    RepoEntry {
+        server: None,
+        path: String::new(),
+    }
+}
 
 /// 选仓库干什么。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4133,6 +3614,10 @@ pub(crate) struct QuickOpen {
     /// 新建终端：框上面那一排要运行的程序选的是第几个（0 是只开 shell，往后是菜单里列的预设，见
     /// [`Self::programs`]）。开始时是「默认运行」的那个，Tab、Shift+Tab 换
     program: usize,
+    /// 只列这台主机上的仓库（一个窗口只属于一台主机）
+    host: String,
+    /// 按工作区筛：空的是全部，`-` 是未加入工作区的，别的是工作区的 id。这台主机的窗口记着上次选的
+    filter: String,
     _subscription: Subscription,
 }
 
@@ -4172,9 +3657,11 @@ impl QuickOpen {
     pub(crate) fn new(
         app: Entity<AppState>,
         purpose: PickFor,
+        host: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let filter = app.read(cx).host_view(&host).pick;
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("按仓库名称或路径查找")));
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -4195,8 +3682,52 @@ impl QuickOpen {
             purpose,
             selected: None,
             program,
+            host,
+            filter,
             _subscription: subscription,
         }
+    }
+
+    /// 这台主机上能选的仓库。
+    fn candidates(&self, app: &AppState) -> Vec<RepoEntry> {
+        scope::candidates(app, &self.host)
+    }
+
+    /// 仓库在不在筛的那个工作区里（子仓库跟着它所在的仓库算）。
+    fn in_filter(&self, app: &AppState, entry: &RepoEntry, filter: &str) -> bool {
+        use crate::settings::WsPick;
+        match filter {
+            "" => true,
+            "-" => scope::in_group(app, &self.host, entry, &WsPick::Unbound),
+            id => scope::in_group(app, &self.host, entry, &WsPick::Workspace(id.to_string())),
+        }
+    }
+
+    /// 筛的那个工作区还在不在：不在了（删了）当作没筛。
+    fn filter(&self, app: &AppState) -> String {
+        let known = match self.filter.as_str() {
+            "" | "-" => true,
+            id => app
+                .workspaces_on(&self.host)
+                .unwrap_or_default()
+                .iter()
+                .any(|(key, ..)| key.id == id),
+        };
+        if known {
+            self.filter.clone()
+        } else {
+            String::new()
+        }
+    }
+
+    fn set_filter(&mut self, filter: String, cx: &mut Context<Self>) {
+        self.filter = filter.clone();
+        self.selected = None;
+        let host = self.host.clone();
+        self.app.update(cx, |app, cx| {
+            app.edit_host_view(&host, cx, |view| view.pick = filter)
+        });
+        cx.notify();
     }
 
     /// 新建终端时可以选的程序：只开 shell（None），再是菜单里列的预设（id 和要输入的）。「默认运行」
@@ -4233,17 +3764,27 @@ impl QuickOpen {
                 || title.to_lowercase().contains(&needle)
                 || entry.path.to_lowercase().contains(&needle)
         };
-        app.all_repos()
-            .into_iter()
-            .map(|entry| {
-                let place = match app.workspace_of(&entry) {
-                    Some(key) => app.workspace_name(&key),
-                    None => tr("未加入工作区").into(),
-                };
-                let title = app.repo_title(&entry);
-                (entry, title, Some(place))
-            })
-            .filter(wanted)
+        let filter = self.filter(app);
+        // 最前面一行「不选仓库」（筛了工作区也在；输入的字对不上时不列）
+        let bare: SharedString = tr("不选仓库").into();
+        let bare = (needle.is_empty() || bare.to_lowercase().contains(&needle))
+            .then(|| (no_repo(), bare, Some(tr("在临时目录中").into())));
+        bare.into_iter()
+            .chain(
+                self.candidates(app)
+                    .into_iter()
+                    .filter(|entry| self.in_filter(app, entry, &filter))
+                    .map(|entry| {
+                        let place = match app.workspace_of(&entry) {
+                            Some(key) => app.workspace_name(&key),
+                            None => tr("未加入工作区").into(),
+                        };
+                        // 列的都是这台主机的，名字后面不用再写主机
+                        let title = app.repo_name(&entry);
+                        (entry, title, Some(place))
+                    })
+                    .filter(wanted),
+            )
             .collect()
     }
 
@@ -4381,6 +3922,103 @@ impl QuickOpen {
     }
 }
 
+impl QuickOpen {
+    /// 搜索框下面一行：按工作区筛（全部、这台主机上的各个工作区、未加入工作区的），后面写个数。
+    /// 这台主机上一个工作区都没有就不画。
+    fn render_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let app = self.app.read(cx);
+        let workspaces = app.workspaces_on(&self.host).unwrap_or_default();
+        if workspaces.is_empty() {
+            return None;
+        }
+        let all = self.candidates(app);
+        let count = |filter: &str| {
+            all.iter()
+                .filter(|entry| self.in_filter(app, entry, filter))
+                .count()
+        };
+        let hues = app.workspace_hues();
+        let mut chips: Vec<(String, SharedString, Option<Hsla>, usize)> =
+            vec![(String::new(), tr("全部").into(), None, all.len())];
+        for (key, name, _) in &workspaces {
+            let slot = hues
+                .get(key)
+                .copied()
+                .unwrap_or_else(|| ui::name_slot(name, ui::HUES));
+            chips.push((
+                key.id.clone(),
+                name.clone().into(),
+                Some(ui::hue(slot, cx)),
+                count(&key.id),
+            ));
+        }
+        let unbound = count("-");
+        if unbound > 0 {
+            chips.push(("-".into(), tr("未加入").into(), None, unbound));
+        }
+        let on = self.filter(app);
+        let theme = cx.theme();
+        let (muted, border, primary, hover, active, foreground) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.primary,
+            theme.list_hover,
+            theme.list_active,
+            theme.foreground,
+        );
+        let chips: Vec<AnyElement> = chips
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (id, name, hue, n))| {
+                let lit = id == on;
+                h_flex()
+                    .id(("pick-workspace", ix))
+                    .h(px(24.))
+                    .px(px(9.))
+                    .gap(px(6.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if lit { primary } else { border })
+                    .when(lit, |chip| chip.bg(active))
+                    .when(!lit, |chip| chip.hover(|s| s.bg(hover)))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(foreground)
+                    .children(hue.map(|hue| div().flex_none().size(px(8.)).rounded(px(2.)).bg(hue)))
+                    .when(id == "-", |chip| {
+                        chip.child(
+                            div()
+                                .flex_none()
+                                .size(px(8.))
+                                .rounded(px(2.))
+                                .border_1()
+                                .border_color(muted),
+                        )
+                    })
+                    .child(name)
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .child(n.to_string()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(id.clone(), cx)))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(muted)
+                .child(div().flex_none().mr(px(2.)).child(tr("工作区")))
+                .children(chips)
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for QuickOpen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_height = (window.viewport_size().height - px(240.)).clamp(px(120.), px(360.));
@@ -4404,7 +4042,9 @@ impl Render for QuickOpen {
             .enumerate()
             .map(|(ix, (entry, title, mark))| {
                 let path = entry.path.clone();
-                let glyph = if entry.server.is_some() {
+                let glyph = if entry.path.is_empty() {
+                    IconName::MessageSquare
+                } else if entry.server.is_some() {
                     IconName::Server
                 } else {
                     IconName::FolderGit2
@@ -4425,11 +4065,14 @@ impl Render for QuickOpen {
                         v_flex()
                             .min_w_0()
                             .child(ui::clipped(("quick-title", ix), title).text_sm())
-                            .child(
-                                ui::clipped(("quick-path", ix), path)
-                                    .text_xs()
-                                    .text_color(muted),
-                            ),
+                            // 「不选仓库」那一行没有路径
+                            .when(!path.is_empty(), |cell| {
+                                cell.child(
+                                    ui::clipped(("quick-path", ix), path)
+                                        .text_xs()
+                                        .text_color(muted),
+                                )
+                            }),
                     )
                     .when_some(mark, |row, mark| {
                         row.child(div().flex_1())
@@ -4440,6 +4083,7 @@ impl Render for QuickOpen {
             .collect();
         let empty = rows.is_empty();
         let programs = (self.purpose == PickFor::Terminal).then(|| self.render_programs(cx));
+        let filter = self.render_filter(cx);
         v_flex()
             .gap_2()
             .key_context(QUICK_OPEN_CONTEXT)
@@ -4452,6 +4096,7 @@ impl Render for QuickOpen {
             )
             .children(programs)
             .child(Input::new(&self.input))
+            .children(filter)
             .child(
                 div()
                     .id("quick-open-list")

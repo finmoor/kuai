@@ -70,18 +70,12 @@ struct RunPeek {
     _events: Subscription,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    All,
-    Enabled,
-    Paused,
-}
-
 pub struct TaskPage {
     app: Entity<AppState>,
     board: Entity<TermBoard>,
-    filter: Filter,
-    /// 选中的：哪台主机上的哪个任务
+    /// 只列这台主机上的任务（经它连的主机上的也算）：一个窗口只属于一台主机
+    host: String,
+    /// 打开着详情的：哪台主机上的哪个任务。没有时是任务卡片
     selected: Option<(String, String)>,
     /// 打开着的一次运行：哪台主机上的哪一次（运行记录的编号）。右边是它的终端，不是任务的详情
     open_run: Option<(String, String)>,
@@ -207,6 +201,7 @@ impl TaskPage {
     pub fn new(
         app: Entity<AppState>,
         board: Entity<TermBoard>,
+        host: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -224,7 +219,7 @@ impl TaskPage {
         Self {
             app,
             board,
-            filter: Filter::All,
+            host,
             selected: None,
             open_run: None,
             peek: None,
@@ -266,13 +261,43 @@ impl TaskPage {
         cx.notify();
     }
 
-    /// 选中主机 `machine` 上的任务 `id`（新建、编辑、「设为定时任务…」存好以后）。打开着的运行收起：
-    /// 存的时候对话框开着，焦点不在终端里。
+    /// 窗口换到另一台主机：只列它的任务，回到卡片。
+    pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
+        if self.host != host {
+            self.host = host;
+            self.selected = None;
+            self.open_run = None;
+            self.peek = None;
+            cx.notify();
+        }
+    }
+
+    /// 回到任务卡片（左边的「定时任务」、详情上面的「← 定时任务」）。
+    pub fn show_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_run(window, cx);
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// 这台主机上有任务的主机（它自己，和经它连的）。
+    fn machines(&self, cx: &App) -> Vec<String> {
+        self.app
+            .read(cx)
+            .task_machines()
+            .into_iter()
+            .filter(|machine| {
+                crate::machines::split_relay(machine).map_or(machine.as_str(), |(via, _)| via)
+                    == self.host
+            })
+            .collect()
+    }
+
+    /// 打开主机 `machine` 上任务 `id` 的详情（点了卡片；新建、编辑、「设为定时任务…」存好以后）。
+    /// 打开着的运行收起：存的时候对话框开着，焦点不在终端里。
     pub fn select(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
         self.open_run = None;
         self.peek = None;
         self.selected = Some((machine.to_string(), id.to_string()));
-        self.filter = Filter::All;
         cx.notify();
     }
 
@@ -287,7 +312,6 @@ impl TaskPage {
         cx: &mut Context<Self>,
     ) {
         self.selected = Some((machine.to_string(), task.to_string()));
-        self.filter = Filter::All;
         self.open_run = Some((machine.to_string(), run.to_string()));
         self.sync_run(window, cx);
         self.focus_run(window, cx);
@@ -585,13 +609,19 @@ impl TaskPage {
         .detach();
     }
 
-    /// 「新建任务」：主机、仓库都不替人填（选中的任务在哪台不代表新任务也放那台），要自己选。
+    /// 「新建任务」：主机填这个窗口的那台（它能建任务时），仓库不替人填。
     pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
+        let machine = self
+            .app
+            .read(cx)
+            .task_hosts()
+            .contains(&self.host)
+            .then(|| self.host.clone());
         super::editor::open(
             self.app.clone(),
             super::editor::Start::New {
-                machine: None,
+                machine,
                 repo: None,
                 preset: None,
                 prompt: String::new(),
@@ -751,218 +781,109 @@ impl TaskPage {
 
     // ---- 画 ----
 
-    fn render_side(
-        &self,
-        width: f32,
-        tasks: &[(String, TaskDef)],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// 任务卡片：上面一行标题、几个任务、「新建任务」，下面按主机列卡片。点卡片进详情。
+    fn render_cards(&self, tasks: &[(String, TaskDef)], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (panel, border, muted, accent, secondary, background, head_fg) = (
-            theme.sidebar,
-            theme.sidebar_border,
-            theme.muted_foreground,
-            theme.primary,
-            theme.secondary,
-            theme.background,
-            theme.sidebar_foreground,
-        );
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let total = tasks.len();
-        let enabled = tasks.iter().filter(|(_, task)| task.enabled).count();
         // 待查看的是几次运行，正在运行的是几个任务
         let (waiting, running, can_add) = {
             let app = self.app.read(cx);
             let board = self.board.read(cx);
-            let states = |machine: &str, task: &TaskDef| -> Vec<RunState> {
-                app.task_book(machine)
+            let (mut waiting, mut running) = (0, 0);
+            for (machine, task) in tasks {
+                let states: Vec<RunState> = app
+                    .task_book(machine)
                     .map(|book| {
                         book.file
                             .runs_of(&task.id)
                             .map(|run| run_state(run, machine, book.live, board))
                             .collect()
                     })
-                    .unwrap_or_default()
-            };
-            let (mut waiting, mut running) = (0, 0);
-            for (machine, task) in tasks {
-                let states = states(machine, task);
+                    .unwrap_or_default();
                 waiting += states.iter().filter(|s| **s == RunState::Waiting).count();
                 running += usize::from(states.contains(&RunState::Running));
             }
-            (waiting, running, !app.task_hosts().is_empty())
+            let can_add = app
+                .task_hosts()
+                .iter()
+                .any(|machine| self.machines(cx).contains(machine) || *machine == self.host);
+            (waiting, running, can_add)
         };
         let summary = match (waiting, running) {
             (0, 0) => tf!("{n} 个任务", n = total),
             (0, _) => tf!("{n} 个任务，{m} 个正在运行", n = total, m = running),
             _ => tf!("{n} 个任务，{m} 次运行待查看", n = total, m = waiting),
         };
-        let filter_button =
-            |id: &'static str, filter: Filter, label: String, cx: &Context<Self>| {
-                let on = self.filter == filter;
-                div()
-                    .id(id)
-                    .flex_1()
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(on, |b| {
-                        b.bg(background).shadow_xs().font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!on, |b| b.text_color(muted))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter = filter;
-                        cx.notify();
-                    }))
-            };
-        let filters = h_flex()
-            .mx(px(12.))
-            .mt(px(10.))
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(ui::RADIUS))
-            .bg(secondary)
-            .child(filter_button(
-                "task-filter-all",
-                Filter::All,
-                tf!("全部 {n}", n = total),
-                cx,
-            ))
-            .child(filter_button(
-                "task-filter-enabled",
-                Filter::Enabled,
-                tf!("已启用 {n}", n = enabled),
-                cx,
-            ))
-            .child(filter_button(
-                "task-filter-paused",
-                Filter::Paused,
-                tf!("已暂停 {n}", n = total - enabled),
-                cx,
-            ));
-        let mut list = v_flex()
-            .id("task-rows")
-            .flex_1()
-            .min_h_0()
-            .pt(px(8.))
-            .pb(px(10.))
-            .gap(px(2.))
-            .overflow_y_scroll();
-        let machines = self.app.read(cx).task_machines();
+        let mut list = v_flex().gap(px(6.));
         let mut ix = 0;
-        for machine in machines {
-            let shown: Vec<&TaskDef> = tasks
+        for machine in self.machines(cx) {
+            let own: Vec<&TaskDef> = tasks
                 .iter()
                 .filter(|(m, _)| *m == machine)
                 .map(|(_, task)| task)
-                .filter(|task| match self.filter {
-                    Filter::All => true,
-                    Filter::Enabled => task.enabled,
-                    Filter::Paused => !task.enabled,
-                })
                 .collect();
-            if shown.is_empty() {
+            if own.is_empty() {
                 continue;
             }
-            list = list.child(self.render_host_head(&machine, cx));
-            for task in shown {
-                list = list.child(self.render_task_row(ix, &machine, task, cx));
+            let mut grid = h_flex().flex_wrap().items_stretch().gap(px(12.));
+            for task in own {
+                grid = grid.child(self.render_card(ix, &machine, task, cx));
                 ix += 1;
             }
-        }
-        if ix == 0 && total > 0 {
-            list = list.child(
-                div()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .text_xs()
-                    .text_color(muted)
-                    .child(match self.filter {
-                        Filter::Paused => tr("没有暂停的任务"),
-                        _ => tr("没有启用的任务"),
-                    }),
-            );
+            list = list.child(self.render_host_head(&machine, cx)).child(grid);
         }
         v_flex()
-            .w(px(width))
-            .flex_none()
-            .relative()
-            .h_full()
-            .bg(panel)
-            .border_r_1()
-            .border_color(border)
+            .size_full()
             .child(
                 h_flex()
-                    .h(px(HEAD_HEIGHT))
                     .flex_none()
-                    .px(px(12.))
-                    .gap(px(10.))
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(28.))
-                            .rounded(px(7.))
-                            .bg(accent.opacity(0.14))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(ui::icon(IconName::Clock).text_color(accent)),
-                    )
+                    .px(px(28.))
+                    .pt(px(22.))
+                    .pb(px(10.))
+                    .gap(px(12.))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .gap(px(2.))
                             .child(
-                                ui::clipped("tasks-title", trc("页面", "任务"))
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                div()
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(tr("定时任务")),
                             )
                             .child(
                                 ui::clipped("tasks-summary", summary)
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(muted),
                             ),
                     )
-                    // 和会话页一样只放一个加号：侧栏窄，带字的按钮把「几个任务」挤没了
                     .child(
-                        div()
-                            .id("task-new")
-                            .flex_none()
-                            .size(px(26.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted)
-                            .when(can_add, |b| {
-                                b.cursor_pointer()
-                                    .hover(|s| s.bg(secondary).text_color(head_fg))
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.new_task(window, cx)
-                                        }),
-                                    )
+                        Button::new("task-new")
+                            .primary()
+                            .small()
+                            .icon(ui::icon(IconName::Plus))
+                            .label(tr("新建任务"))
+                            .disabled(!can_add)
+                            .tooltip(match can_add {
+                                true => tr("新建任务"),
+                                false => tr("连接主机后才能新建任务。"),
                             })
-                            .when(!can_add, |b| b.opacity(0.5))
-                            .child(ui::icon(IconName::Plus))
-                            .tooltip(move |window, cx| {
-                                let tip = match can_add {
-                                    true => tr("新建任务"),
-                                    false => tr("连接主机后才能新建任务。"),
-                                };
-                                ui::tip(tip, window, cx)
-                            }),
+                            .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx))),
                     ),
             )
-            .when(total > 0, |side| side.child(filters))
-            .child(list)
-            .child(crate::side_split::handle("tasks-side-split", &self.app))
+            .child(
+                div()
+                    .id("task-cards")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(22.))
+                    .pb(px(24.))
+                    .child(list),
+            )
             .into_any_element()
     }
 
@@ -1036,7 +957,9 @@ impl TaskPage {
             .into_any_element()
     }
 
-    fn render_task_row(
+    /// 一张任务卡片：程序图标和名字，什么时候运行，在哪个仓库；右上角是状态（运行中、待查看、
+    /// 已暂停，别的写下次运行在多久以后）。
+    fn render_card(
         &self,
         ix: usize,
         machine: &str,
@@ -1044,23 +967,20 @@ impl TaskPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (selected_bg, hover, muted, fg) = (
-            theme.sidebar_accent,
+        let (border, hover, muted, fg, bg, accent) = (
+            theme.border,
             theme.list_hover,
             theme.muted_foreground,
-            theme.sidebar_foreground,
+            theme.foreground,
+            theme.background,
+            theme.primary,
         );
-        let on = self
-            .selected
-            .as_ref()
-            .is_some_and(|(m, id)| m == machine && *id == task.id);
         let app = self.app.read(cx);
         let book = app.task_book(machine);
         let live = book.is_some_and(|book| book.live);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
-        let repo = place_name(app, machine, windows, task);
-        let line = format!("{} · {repo}", text::schedule(&task.schedule));
-        // 右边：在运行、待查看的写状态，暂停的写「已暂停」，别的写下次运行在多久以后
+        let place = place_name(app, machine, windows, task);
+        let bound = !task.in_task_dir();
         let board = self.board.read(cx);
         let latest = book.and_then(|book| {
             book.file
@@ -1086,50 +1006,69 @@ impl TaskPage {
                     cx,
                 ));
         let (target_machine, target_id) = (machine.to_string(), task.id.clone());
-        h_flex()
-            .id(("task-row", ix))
-            .min_h(px(44.))
-            .mx(px(6.))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(ui::RADIUS))
+        v_flex()
+            .id(("task-card", ix))
+            .w(px(300.))
+            .p(px(14.))
+            .gap(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
             .cursor_pointer()
             .text_color(fg)
-            .when(on, |row| row.bg(selected_bg))
-            .when(!on, |row| row.hover(|s| s.bg(hover)))
-            .when(!task.enabled, |row| row.opacity(0.7))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.close_run(window, cx);
-                this.selected = Some((target_machine.clone(), target_id.clone()));
-                cx.notify();
+            .hover(|s| s.bg(hover).border_color(accent.opacity(0.5)))
+            .when(!task.enabled, |card| card.opacity(0.75))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select(&target_machine, &target_id, cx);
             }))
-            .child(div().flex_none().child(icon))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().flex_none().child(icon))
                     .child(
                         ui::clipped(("task-name", ix), task.name.clone())
+                            .flex_1()
                             .text_sm()
-                            .font_weight(FontWeight::MEDIUM),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(
-                        ui::clipped(("task-line", ix), line)
+                    .children(right.map(|right| {
+                        h_flex()
+                            .flex_none()
+                            .gap(px(4.))
                             .text_xs()
-                            .text_color(muted),
-                    ),
+                            .text_color(color)
+                            .when(latest.is_some(), |r| {
+                                r.child(div().size(px(6.)).rounded_full().bg(color))
+                            })
+                            .child(right)
+                    })),
             )
-            .children(right.map(|right| {
+            .child(
                 h_flex()
-                    .flex_none()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .text_xs()
-                    .text_color(color)
-                    .when(latest.is_some(), |r| {
-                        r.child(div().size(px(6.)).rounded_full().bg(color))
-                    })
-                    .child(right)
-            }))
+                    .text_color(muted)
+                    .child(ui::icon_small(IconName::Clock).flex_none())
+                    .child(ui::clipped(
+                        ("task-when", ix),
+                        text::schedule(&task.schedule),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(
+                        ui::icon_small(match bound {
+                            true => IconName::FolderGit2,
+                            false => IconName::Folder,
+                        })
+                        .flex_none(),
+                    )
+                    .child(ui::clipped(("task-place", ix), place)),
+            )
             .into_any_element()
     }
 
@@ -1848,7 +1787,7 @@ impl TaskPage {
                             .text_color(accent)
                             .cursor_pointer()
                             .child(tf!("{n} 个文件有改动", n))
-                            .tooltip(|window, cx| ui::tip(tr("在标签页中打开工作树"), window, cx))
+                            .tooltip(|window, cx| ui::tip(tr("打开工作树"), window, cx))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(TaskPageEvent::OpenRepo(entry.clone()))
                             }))
@@ -2149,7 +2088,7 @@ impl TaskPage {
             .text_color(muted)
             .child(Icon::new(IconName::Info).size(px(13.)))
             .child(div().min_w_0().whitespace_normal().child(match in_task_dir {
-                true => tr("可继续输入。未关联仓库的任务仅在任务页查看运行。").to_string(),
+                true => tr("可继续输入。未关联仓库的任务仅在定时任务中查看运行。").to_string(),
                 false => tf!(
                     "可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再计入「保留会话」。",
                     repo = repo.to_string()
@@ -2330,13 +2269,14 @@ pub fn screen_lines(bytes: &[u8]) -> Vec<String> {
 
 impl Render for TaskPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = cx.theme().background;
-        let viewport = window.viewport_size().width.as_f32();
-        let width = crate::repo::sidebar_open(&self.app.read(cx).settings.layout, viewport);
-        // 全部任务：(主机, 任务)
+        let (background, muted, fg) = {
+            let theme = cx.theme();
+            (theme.background, theme.muted_foreground, theme.foreground)
+        };
+        // 这台主机上的任务：(主机, 任务)
         let tasks: Vec<(String, TaskDef)> = {
             let app = self.app.read(cx);
-            app.task_machines()
+            self.machines(cx)
                 .into_iter()
                 .flat_map(|machine| {
                     let list: Vec<TaskDef> = app
@@ -2347,25 +2287,18 @@ impl Render for TaskPage {
                 })
                 .collect()
         };
-        // 选中的不在了（删了、主机移除了）：选第一个看得到的
-        let visible = |(_, task): &&(String, TaskDef)| match self.filter {
-            Filter::All => true,
-            Filter::Enabled => task.enabled,
-            Filter::Paused => !task.enabled,
-        };
-        let found = self.selected.as_ref().and_then(|(machine, id)| {
+        // 打开着详情的不在了（删了、主机移除了）：回到卡片
+        let current = self.selected.as_ref().and_then(|(machine, id)| {
             tasks
                 .iter()
                 .find(|(m, task)| m == machine && task.id == *id)
                 .cloned()
         });
-        let current = found.or_else(|| tasks.iter().find(visible).cloned());
-        if let Some((machine, task)) = &current {
-            self.selected = Some((machine.clone(), task.id.clone()));
+        if current.is_none() {
+            self.selected = None;
         }
         self.sync_trust(current.as_ref(), cx);
-        let side = self.render_side(width, &tasks, cx);
-        // 打开着的那次运行（是选中的任务的、会话还开着）：右边是它的终端，不滚动
+        // 打开着的那次运行（是这个任务的、会话还开着）：整块是它的终端，不滚动
         let opened = self.opened(cx).filter(|(machine, task, run)| {
             run.ended.is_none()
                 && current
@@ -2375,32 +2308,52 @@ impl Render for TaskPage {
         let main = match (opened, &current) {
             (Some((machine, task, run)), _) => div()
                 .id("task-main")
-                .flex_1()
-                .min_w_0()
-                .h_full()
+                .size_full()
                 .child(self.render_run(&machine, &task, &run, window, cx)),
-            (None, current) => div()
+            (None, Some((machine, task))) => v_flex()
                 .id("task-main")
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_y_scroll()
-                .child(match current {
-                    Some((machine, task)) => self.render_detail(machine, task, window, cx),
-                    None => self.render_empty(cx),
-                }),
+                .size_full()
+                // 回到卡片
+                .child(
+                    h_flex().flex_none().px(px(20.)).pt(px(12.)).child(
+                        h_flex()
+                            .id("task-back")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .gap(px(5.))
+                            .rounded(px(ui::RADIUS))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(muted)
+                            .hover(|s| s.text_color(fg))
+                            .child(ui::icon_small(IconName::ArrowLeft))
+                            .child(tr("定时任务"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_cards(window, cx)),
+                            ),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("task-detail")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(self.render_detail(machine, task, window, cx)),
+                ),
+            (None, None) if tasks.is_empty() => div()
+                .id("task-main")
+                .size_full()
+                .child(self.render_empty(cx)),
+            (None, None) => div()
+                .id("task-main")
+                .size_full()
+                .child(self.render_cards(&tasks, cx)),
         };
-        h_flex()
+        div()
             .size_full()
             .bg(background)
             .track_focus(&self.focus)
-            .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
-                    crate::side_split::drag(&this.app, event, window, cx);
-                    cx.notify();
-                },
-            ))
-            .child(side)
             .child(main)
     }
 }

@@ -66,7 +66,7 @@ mod worktrees;
 
 pub(crate) use files::{local_file_name, same_version};
 pub(crate) use files_ops::new_copy_dir;
-pub(crate) use layout::sidebar_open;
+pub(crate) use layout::{RAIL_WIDTH, sidebar_open};
 pub(crate) use markdown::image_format;
 pub(crate) use ops::explain;
 pub(crate) use palette::{
@@ -141,6 +141,14 @@ pub enum RepoEvent {
     Open(RepoEntry),
     /// 给这个仓库改名（对话框由主窗口开）
     Rename(RepoEntry),
+    /// 到会话页看这个仓库的会话
+    Sessions(RepoEntry),
+    /// 在这个仓库里新建会话（到会话页开）：开在仓库里的 `dir` 目录，输入 `start`
+    NewTerminal {
+        entry: RepoEntry,
+        dir: String,
+        start: Option<crate::presets::Start>,
+    },
 }
 
 impl EventEmitter<RepoEvent> for RepoView {}
@@ -519,6 +527,16 @@ impl RepoView {
 
     /// 切换标签页时由工作区调用；切到这个标签页时刷新。
     /// 进到了子仓库里时，可见的是那个子仓库的页面，根仓库自己不算。
+    /// 这一页是哪个仓库。
+    pub fn entry(&self) -> &RepoEntry {
+        &self.entry
+    }
+
+    /// 显示着的是文件页（不是 Git 页）。
+    pub fn on_files(&self) -> bool {
+        self.page == Page::Files
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.subs.tab_visible = visible;
         self.apply_visibility(cx);

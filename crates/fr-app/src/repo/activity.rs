@@ -461,7 +461,7 @@ impl Render for ActivityPanel {
                             .text_xs()
                             .text_color(muted)
                             .child(tr(
-                                "点击记录查看 Git 输出。仅记录修改仓库或联网的命令，关闭标签页后清空。",
+                                "点击记录查看 Git 输出。仅记录修改仓库或联网的命令，不长期保存。",
                             )),
                     )
                     .child(

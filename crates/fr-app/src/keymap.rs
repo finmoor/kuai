@@ -54,7 +54,7 @@ impl Group {
 
     pub fn title(self) -> &'static str {
         match self {
-            Group::Window => tr("标签页与窗口"),
+            Group::Window => tr("窗口"),
             Group::Page => tr("页面"),
             Group::NewTerminal => tr("新建终端"),
             Group::Hub => tr("会话页"),
@@ -139,10 +139,9 @@ fn rows() -> Vec<Row> {
     use Group::{File, Git, Hub, NewTerminal, Page, Terminal, Window};
     use InTerminal::{Fixed, Keep, Pass};
     vec![
-        ("tab.close", Window, tr_key("关闭标签页"), tr_key("有操作正在执行时会先提示"), &["ctrl-w"], Pass, Some(|| Box::new(crate::CloseTab))),
-        ("tab.next", Window, tr_key("下一个标签页"), "", &["ctrl-tab"], Keep, Some(|| Box::new(crate::NextTab))),
-        ("tab.prev", Window, tr_key("上一个标签页"), "", &["ctrl-shift-tab"], Keep, Some(|| Box::new(crate::PrevTab))),
-        ("tab.reopen", Window, tr_key("重新打开关闭的标签页"), "", &["ctrl-shift-t"], Keep, Some(|| Box::new(crate::ReopenTab))),
+        ("tab.close", Window, tr_key("关闭"), tr_key("关闭设置或管理页；文件页中关闭当前文件"), &["ctrl-w"], Pass, Some(|| Box::new(crate::CloseTab))),
+        ("tab.next", Window, tr_key("下一个仓库"), tr_key("Git 页、文件页"), &["ctrl-tab"], Keep, Some(|| Box::new(crate::NextTab))),
+        ("tab.prev", Window, tr_key("上一个仓库"), tr_key("Git 页、文件页"), &["ctrl-shift-tab"], Keep, Some(|| Box::new(crate::PrevTab))),
         ("quick", Window, tr_key("快速打开"), tr_key("搜索仓库、命令、分支和文件"), &["ctrl-p"], Pass, Some(|| Box::new(crate::QuickOpen))),
         ("settings", Window, tr_key("打开设置"), "", &["ctrl-,"], Keep, Some(|| Box::new(crate::OpenSettings))),
         // 不用 Ctrl+B：焦点在终端里时它归里面的程序（Claude Code 把命令转到后台、tmux 的前缀键）
@@ -157,16 +156,16 @@ fn rows() -> Vec<Row> {
         ("page.head", Page, tr_key("回到 HEAD"), "", &["ctrl-0"], Keep, Some(|| Box::new(crate::GoToHead))),
         // 和 VS Code 的资源管理器一样
         ("page.files", Page, tr_key("文件页"), "", &["ctrl-shift-e"], Keep, Some(|| Box::new(crate::ShowFiles))),
-        ("page.terminal", Page, tr_key("终端页"), tr_key("在终端页和之前的页面之间切换"), &["ctrl-`"], Keep, Some(|| Box::new(crate::OpenTerminal))),
+        ("page.terminal", Page, tr_key("当前仓库的会话"), tr_key("在会话页和之前的页面之间切换"), &["ctrl-`"], Keep, Some(|| Box::new(crate::OpenTerminal))),
         // 终端里的程序分不出 Ctrl+Shift+A 和 Ctrl+A，留给 Kuai；Ctrl+Shift+N 同理
         ("page.hub", Page, tr_key("会话页"), "", &["ctrl-shift-a"], Keep, Some(|| Box::new(crate::ShowTerminals))),
-        ("new.default", NewTerminal, tr_key("新建终端"), tr_key("运行默认预设"), &["ctrl-shift-`"], Keep, Some(|| Box::new(crate::NewTerminal))),
-        ("new.pick", NewTerminal, tr_key("选择仓库新建终端"), tr_key("在会话页中打开"), &["ctrl-shift-n"], Keep, Some(|| Box::new(crate::PickNewTerminal))),
+        ("new.default", NewTerminal, tr_key("新建会话"), tr_key("在当前仓库中运行默认预设"), &["ctrl-shift-`"], Keep, Some(|| Box::new(crate::NewTerminal))),
+        ("new.pick", NewTerminal, tr_key("选择仓库新建会话"), "", &["ctrl-shift-n"], Keep, Some(|| Box::new(crate::PickNewTerminal))),
         ("hub.prev", Hub, tr_key("上一个终端"), tr_key("焦点在终端中时也可用"), &["ctrl-shift-up"], Fixed, None),
         ("hub.next", Hub, tr_key("下一个终端"), tr_key("焦点在终端中时也可用"), &["ctrl-shift-down"], Fixed, None),
         // 会话页、仓库终端页：F6 是 Windows 上在窗格之间切换的通行键；Esc 留给
         // Claude Code 这些程序。这几个动作只有会话页、仓库终端页接，别处按了照常交给原来的处理
-        ("hub.focus", Hub, tr_key("切换侧栏与终端焦点"), tr_key("会话页、仓库终端页"), &["f6"], Keep, Some(|| Box::new(crate::FocusSwitch))),
+        ("hub.focus", Hub, tr_key("切换侧栏与终端焦点"), tr_key("会话页"), &["f6"], Keep, Some(|| Box::new(crate::FocusSwitch))),
         ("hub.focus_back", Hub, tr_key("反向切换焦点"), tr_key("焦点在终端中时也可用"), &["shift-f6"], Keep, Some(|| Box::new(crate::FocusSwitchBack))),
         ("hub.input", Hub, tr_key("进入输入"), tr_key("焦点在会话页侧栏中时"), &["enter"], Fixed, None),
         ("hub.open_repo", Hub, tr_key("打开所在仓库"), tr_key("焦点在会话页侧栏中时"), &["ctrl-enter"], Pass, Some(|| Box::new(crate::OpenTerminalRepo))),
@@ -614,14 +613,6 @@ pub fn with_key(text: &str, id: &str, cx: &App) -> SharedString {
         Some(now) => text.replace(&default, &now).into(),
         None => without(text, &default).into(),
     }
-}
-
-/// 一句提示里写着几个默认快捷键（`提交历史和本地修改（Ctrl+1、Ctrl+2）`）：逐个换成现在的。
-pub fn with_keys(text: &str, ids: &[&str], cx: &App) -> SharedString {
-    ids.iter()
-        .fold(SharedString::from(text.to_string()), |text, id| {
-            with_key(&text, id, cx)
-        })
 }
 
 /// 从提示里去掉一个键：先找整个括号，再找带顿号、逗号的，最后只去掉键本身。

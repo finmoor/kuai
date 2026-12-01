@@ -740,6 +740,53 @@ impl AppState {
         }
     }
 
+    /// 一台主机的窗口记着的东西（没记过是默认的）。
+    pub fn host_view(&self, host: &str) -> crate::settings::HostView {
+        self.settings
+            .host_views
+            .get(host)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// 改一台主机的窗口记着的东西，稍后存盘。
+    pub fn edit_host_view(
+        &mut self,
+        host: &str,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut crate::settings::HostView),
+    ) {
+        let mut view = self.host_view(host);
+        let before = view.clone();
+        edit(&mut view);
+        if view != before {
+            self.settings.host_views.insert(host.to_string(), view);
+            self.save_soon(cx);
+            cx.notify();
+        }
+    }
+
+    /// 记下主窗口以外开着的窗口，稍后存盘。
+    pub fn set_extra_windows(
+        &mut self,
+        windows: Vec<crate::settings::SavedWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.windows != windows {
+            self.settings.windows = windows;
+            self.save_soon(cx);
+        }
+    }
+
+    /// 主窗口换到另一台主机，稍后存盘。
+    pub fn set_window_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        if self.settings.host != host {
+            self.settings.host = host.to_string();
+            self.save_soon(cx);
+            cx.notify();
+        }
+    }
+
     /// 改一个仓库记的东西（隐藏的分支、最近的提交说明）并存盘。
     pub fn edit_memo(
         &mut self,

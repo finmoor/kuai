@@ -284,14 +284,6 @@ static NO_TABS: Tabs = Tabs {
 };
 
 impl Tabs {
-    /// 记下刚关掉的仓库标签页。
-    pub fn note_closed(&mut self, entry: RepoEntry) {
-        self.closed.retain(|e| *e != entry);
-        self.closed.push(entry);
-        let extra = self.closed.len().saturating_sub(TabGroup::MAX_CLOSED);
-        self.closed.drain(..extra);
-    }
-
     pub fn is_pinned(&self, entry: &RepoEntry) -> bool {
         self.pinned.contains(entry)
     }
@@ -548,12 +540,61 @@ pub struct Settings {
     /// 上次关闭时窗口的位置和大小
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    /// 窗口看的是哪台主机：空的是本机，别的是主机的 id（一个窗口只属于一台主机）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// 主窗口以外再开的窗口（哪台主机、位置），下次启动时还原
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
+    /// 各台主机的窗口记着的：在哪一页、Git 和文件看的是哪个工作区的哪个仓库（按主机的键）
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub host_views: std::collections::BTreeMap<String, HostView>,
     /// 启动时和之后每 6 小时问一次 GitHub 有没有新版本（见 `update.rs`）
     #[serde(default = "default_true")]
     pub check_updates: bool,
     /// 点过「跳过这一版」的版本号：标题栏上不再提示它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
+}
+
+/// 主窗口以外再开的一个窗口。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    /// 看的是哪台主机（空的是本机）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
+}
+
+/// Git、文件上面那一行选的是哪一组仓库。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WsPick {
+    /// 还没选过：有工作区就是第一个，没有就是「未加入工作区」
+    #[default]
+    Auto,
+    /// 这台主机上的一个工作区（工作区的 id）
+    Workspace(String),
+    /// 这台主机上没加入任何工作区的仓库
+    Unbound,
+}
+
+/// 一台主机的窗口在这台电脑上记的东西。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostView {
+    /// Git、文件上面那一行选的工作区
+    #[serde(default)]
+    pub group: WsPick,
+    /// Git、文件看的仓库
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoEntry>,
+    /// 各个工作区上次看的仓库（换回那个工作区时回到它）；键是工作区的 id，「未加入工作区」是空串
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub last: std::collections::BTreeMap<String, RepoEntry>,
+    /// 新建会话的对话框里筛的工作区；空的是全部，`-` 是未加入工作区
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pick: String,
 }
 
 /// 一个仓库的第几个终端（会话页里固定的终端按它认：终端重启以后编号换了，位置还是这个）。
@@ -904,6 +945,9 @@ impl Default for Settings {
             unfolded_subs: Vec::new(),
             repo_memos: Vec::new(),
             term_hub: TermHub::default(),
+            host: String::new(),
+            windows: Vec::new(),
+            host_views: std::collections::BTreeMap::new(),
             window: None,
             check_updates: true,
             skipped_version: None,

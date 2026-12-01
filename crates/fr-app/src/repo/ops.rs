@@ -392,11 +392,6 @@ impl RepoView {
         self.op.clone()
     }
 
-    /// 正在做的写操作能不能取消（联网的那一步才能）。
-    pub fn cancellable(&self) -> bool {
-        self.op_progress.is_some() && self.op_cancel.is_some()
-    }
-
     /// 写操作的实现：依次执行 `steps`，有一步失败就停。
     pub(super) fn run_steps(
         &mut self,

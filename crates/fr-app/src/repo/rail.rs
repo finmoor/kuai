@@ -187,7 +187,7 @@ impl RepoView {
                     .pb(px(4.))
                     .gap(px(4.))
                     .overflow_y_scroll()
-                    .child(self.render_rail_pages(cx))
+                    .child(self.render_rail_sessions(cx))
                     .child(separator(cx))
                     .children(items),
             )
@@ -299,81 +299,21 @@ impl RepoView {
             })
     }
 
-    /// Git、终端、文件三页的切换，竖着放，样子和侧栏里横着的那个一样；终端上标出有几个在跑，
-    /// 文件上标出有几个没保存。
-    fn render_rail_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (track, fg, muted) = (theme.secondary, theme.foreground, theme.muted_foreground);
-        let dark = theme.is_dark();
-        let on_bg = if dark {
-            track.blend(fg.opacity(0.12))
-        } else {
-            theme.background
-        };
-        let running = self.terminals_running(cx);
-        let unsaved = self.unsaved_files();
-        // 提示里的快捷键写现在的（设置 → 快捷键里改过的跟着变）
-        let half = |id: &'static str, page: Page, icon: IconName, tip: &'static str| {
-            let key = match page {
-                Page::Terminal => Some("page.terminal"),
-                Page::Files => Some("page.files"),
-                _ => None,
-            };
-            let on = self.page == page;
-            div()
-                .id(id)
-                .relative()
-                .size(px(30.))
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(if on { fg } else { muted })
-                .when(on, |half| {
-                    half.bg(on_bg).when(!dark, |half| half.shadow_xs())
-                })
-                .when(!on, |half| {
-                    half.cursor_pointer().hover(|s| s.text_color(fg))
-                })
-                .child(Icon::new(icon).size_4())
-                .tooltip(move |window, cx| {
-                    let tip = match key {
-                        Some(key) => crate::keymap::with_key(tip, key, cx),
-                        None => tip.into(),
-                    };
-                    ui::tip(tip, window, cx)
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.page != page {
-                        this.show_page(page, window, cx);
-                    }
-                }))
-        };
-        v_flex()
-            .flex_none()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(7.))
-            .bg(track)
-            .child(half("rail-git", Page::Git, IconName::GitBranch, "Git"))
-            .child(
-                half(
-                    "rail-terminal",
-                    Page::Terminal,
-                    IconName::SquareTerminal,
-                    tr("终端（Ctrl+`）"),
-                )
-                .when(running > 0, |half| half.child(badge(running, false, cx))),
+    /// 这个仓库的会话：点了到会话页看，标出有几个。
+    fn render_rail_sessions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.session_count(cx);
+        rail_button("rail-sessions", IconName::SquareTerminal, false)
+            .tooltip(crate::keymap::with_key(
+                tr("此仓库的会话（Ctrl+`）"),
+                "page.terminal",
+                cx,
+            ))
+            .on_click(
+                cx.listener(|this, _, _, cx| {
+                    cx.emit(super::RepoEvent::Sessions(this.entry.clone()))
+                }),
             )
-            .child(
-                half(
-                    "rail-files",
-                    Page::Files,
-                    IconName::Files,
-                    tr("文件（Ctrl+Shift+E）"),
-                )
-                .when(unsaved > 0, |half| half.child(badge(unsaved, true, cx))),
-            )
+            .when(count > 0, |button| button.child(badge(count, false, cx)))
     }
 
     /// Git 页的那几项：本地修改、所有提交，和分支、远程、标签、贮藏、子模块的弹出列表。

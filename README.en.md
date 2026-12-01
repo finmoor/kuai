@@ -61,11 +61,11 @@ Kuai installs a small resident program, `kuaid` (about 3 MB, no root, no open po
 
 ## Three jobs, one window
 
-Every repository has three pages: Terminal, Git and Files. Let it run, review what it changed, fix two lines yourself, all without leaving the window.
+Sessions, Git and Files sit side by side in the title bar, and each window shows one host. Let it run, review what it changed, fix two lines yourself, all without leaving the window.
 
 ### ① Run: close the laptop, it keeps working
 
-Every repository has its own terminals, running on the host the repository lives on. Close the tab, quit Kuai, lose the network or close the laptop: Claude Code inside keeps running. Open the repository again and you are back where you left, screen contents intact. No tmux needed.
+Sessions run on the host: inside a repository, or without one, in a scratch directory on the host. Close the window, quit Kuai, lose the network or close the laptop: Claude Code inside keeps running. Open Kuai again and you are back where you left, screen contents intact. No tmux needed.
 
 ![The Sessions page: terminals of each repository grouped by workspace on the left, a Claude Code session on the right](assets/screenshots/en/terminals.png)
 
@@ -132,9 +132,9 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Git**: see the changes to the file you are editing, and the commits that touched it
 - **Git → Files**: right-click a changed file and open it on the Files page
 - **Files → Terminal**: open a new terminal in the file's directory
-- <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the Terminal page and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
+- <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
-Also: Chinese and English UI, 13 color themes, system tray and start at sign-in, tabs you can pin, reorder and reopen, customizable shortcuts, and one-click updates verified by SHA-256.
+Also: Chinese and English UI, 13 color themes, system tray and start at sign-in, several windows per host, customizable shortcuts, and one-click updates verified by SHA-256.
 
 ## Leave the heavy lifting to the server
 
@@ -149,13 +149,13 @@ Running Claude Code on your own computer takes more than a terminal window: each
 ## Up and running in five minutes
 
 1. [Download](#download) and open Kuai.
-2. On the Hosts page click "Add host…" and enter the address and user name of your VPS (or choose a host alias from `~/.ssh/config`), then choose key or password sign-in. Click "Test connection" if you are not sure it will connect.
+2. Click the host button in the top-left corner, choose "Manage hosts…", then click "Add host…" and enter the address and user name of your VPS (or choose a host alias from `~/.ssh/config`), then choose key or password sign-in. Click "Test connection" if you are not sure it will connect.
 3. On first connection Kuai shows the host key fingerprint for you to verify (the dialog explains how); after you confirm, it installs `kuaid` under `~/.kuai` on the host and starts it: **no root, no port open to the network**, and the host does not need Internet access.
 4. Once connected, click "Open repository…" and pick the repository's directory on the host. With no repository yet, use "Clone…" or "New project…".
-5. On the repository's Terminal page, click the ⌄ next to "New terminal" and choose Claude Code. If it is not installed on the host yet, the terminal shows the install command at the top and "Run" installs it (Claude Code uses the official installer and needs no Node.js; Codex and OpenCode install through npm); then sign in as prompted.
-6. When it is done, press <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> to return to the Git page, review the changes, stage by line, commit and push.
+5. On the Sessions page click "New" and choose Claude Code and the repository. If it is not installed on the host yet, the terminal shows the install command at the top and "Run" installs it (Claude Code uses the official installer and needs no Node.js; Codex and OpenCode install through npm); then sign in as prompted.
+6. When it is done, press <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> to go to the repository's Git page (or click Git in the title bar), review the changes, stage by line, commit and push.
 
-For a repository on this computer: select "This computer" on the Hosts page and click "Add local repository…", or run `kuai <path>` from a command line.
+For a repository on this computer: select "This computer" on the "Manage hosts" page and click "Add local repository…", or run `kuai <path>` from a command line.
 
 <details>
 <summary><b>Before you start, and common situations</b></summary>
@@ -227,7 +227,7 @@ flowchart LR
 ```
 
 - **git runs on the host.** The client only receives the output and draws it; the code that parses it and lays out the commit graph (`fr-core`) is shared by the client and `kuaid`.
-- **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot on the Hosts page (on Linux through the user's crontab, no root needed).
+- **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot on the "Manage hosts" page (on Linux through the user's crontab, no root needed).
 - **All traffic goes through the stdin and stdout of SSH**, using the keys and configuration you already have: no port to open in a firewall, no extra account.
 - **A native UI.** The client is written in Rust with [GPUI](https://www.gpui.rs/) (via [gpui-kit](https://github.com/longbridge/gpui-kit)) and drawn on the GPU. In the feasibility test, on a repository with 200,000 commits and up to 13 parallel lanes, parsing the history took 79 ms, laying out the lanes 14 ms, and a frame while scrolling 2.7 ms on average.
 
@@ -259,7 +259,7 @@ Found a bug or have a suggestion? Please open an [issue](https://github.com/finm
 
 ## Keyboard shortcuts
 
-The ones you will use most: <kbd>Ctrl</kbd>+<kbd>P</kbd> quick open (repositories, commands, branches and files), <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switch between the Terminal page and the previous page, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> the Sessions page, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> commit, and Space on a changed line to stage it.
+The ones you will use most: <kbd>Ctrl</kbd>+<kbd>P</kbd> quick open (repositories, commands, branches and files), <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switch between the current repository's sessions and the previous page, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> the Sessions page, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> commit, and Space on a changed line to stage it.
 
 You can change shortcuts in Settings → Shortcuts, and give each new-terminal preset its own shortcut; the table below lists the defaults.
 
@@ -277,18 +277,17 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+F | Find in the current page: search commits on the Git page (or within the diff you are viewing), find in the open file on the Files page, find text in the merge editor |
 | Ctrl+P | Quick open: find repositories, commands, branches and tags, files (Up/Down to select, Enter to open or run; start with `>`, `@` or `/` to see only commands, branches or files; Tab on a branch or file lists more actions) |
 | Ctrl+, | Open or close Settings |
-| Ctrl+W | Close the current tab (asks first if an operation is running); on the Files page, closes the open file first |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+Shift+T | Reopen the most recently closed tab |
-| Ctrl+` | Switch to the repository's Terminal page; press again to return to the previous page (Git or Files) |
-| Ctrl+Shift+` | Open a new terminal for the current repository and switch to the Terminal page |
-| Ctrl+Shift+B | Collapse or expand the sidebar (collapsed, it becomes a strip of icons; shared by all tabs) |
+| Ctrl+W | Close Settings or a management page; on the Files page, closes the open file |
+| Ctrl+Tab, Ctrl+Shift+Tab | On the Git and Files pages, next / previous repository of the current workspace |
+| Ctrl+` | Show the current repository's sessions on the Sessions page; press again to return to the previous page |
+| Ctrl+Shift+` | Start a new session in the current repository |
+| Ctrl+Shift+B | Collapse or expand the sidebar (collapsed, it becomes a strip of icons; shared by the Sessions, Git and Files pages) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
-| Ctrl+Shift+A | Open the Sessions page (terminals of every repository on every host) |
-| Ctrl+Shift+N | Pick a repository and open a new terminal in it on the Sessions page |
+| Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
+| Ctrl+Shift+N | New session: pick a repository, or none |
 | Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (a thin line along the top of the terminal shows that it has the input) |
-| F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page and a repository's Terminal page |
-| F2 | Rename the selected terminal while the sidebar of the Sessions page or Terminal page has focus |
+| F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page |
+| F2 | Rename the selected terminal while the sidebar of the Sessions page has focus |
 | Ctrl+Alt+←, Ctrl+Alt+→ | Move to the pane on the left / right when viewing terminals side by side |
 | Ctrl+mouse wheel | Change the code font size over a diff or the merge editor |
 | Alt+←, Alt+→ | Go back / forward (same as the two buttons at the far left of the title bar; the mouse side buttons work too); inside a sub-repository or a worktree, Back first returns to the root repository's overview. Not while focus is in a terminal or a text field |
@@ -306,7 +305,7 @@ Keys in lists (click the list first, or move focus there with Ctrl+1 / Ctrl+2):
 | Blame | Up, Down, PageUp, PageDown, Home, End to select a line; Enter jumps to the commit that changed it; Esc closes |
 | File tree on the Files page | Up/Down to move, Left/Right to collapse or expand a folder, Enter to open and keep the file, Space to preview; F2 to rename, Delete to delete (asks first) |
 
-While focus is in a terminal, Kuai handles only these shortcuts (the ones marked "Available in the terminal" on the Shortcuts settings page): Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+1, Ctrl+2, Ctrl+Shift+E, Ctrl+\`, Ctrl+Shift+\`, Ctrl+,, Ctrl+Shift+B, Ctrl+Shift+A, Ctrl+Shift+N, and Ctrl+Shift+↑ / Ctrl+Shift+↓ on the Sessions page. Every other key (Tab, Shift+Tab, Esc, F5, Ctrl+W, Ctrl+F, Ctrl+P, Ctrl+S, function keys, Alt combinations and so on) goes to the program in the terminal (see below for Alt+V). In a terminal: Ctrl+C interrupts (copies when text is selected), Ctrl+Shift+C copies (after you drag to select inside a program that uses the mouse, such as opencode, the program does the copying), Ctrl+V and Shift+Insert paste (an image or a file on the clipboard is pasted as its path; in Settings → Terminal you can send Ctrl+V to the program instead and paste with Ctrl+Shift+V); when the clipboard holds an image or a file, Alt+V (the key Claude Code uses on Windows to paste an image) makes Kuai send it, even if there is also text on the clipboard, and goes to the program otherwise; right-click on a URL or a file path opens a menu (open on the Files page, open in the browser, open in the default program, copy the path and so on), and elsewhere copies when text is selected and pastes otherwise; Shift+PageUp, Shift+PageDown, the mouse wheel and the scrollbar on the right show earlier output. While you are scrolled back, the input area stays pinned at the bottom, typing does not move the view, and Enter returns to the bottom; the marks on the left are the messages you sent: hover to preview, click to jump. Ctrl+click a URL or a file path to open it (rest the mouse on one for a moment to see a dashed underline and a hint): URLs open in the browser (a `localhost` address printed in a terminal on a remote host is forwarded to this computer over SSH first, after you confirm), files in the repository open on the Files page at that line, and other files open in their default program (on a remote host, a copy is opened). When the program in the terminal uses the mouse (opencode, or Claude Code in fullscreen mode), clicks, drags, right-clicks and the wheel go to the program; hold Shift to let Kuai handle them instead: drag to select text, right-click for the menu or to copy and paste, scroll through the terminal's history.
+While focus is in a terminal, Kuai handles only these shortcuts (the ones marked "Available in the terminal" on the Shortcuts settings page): Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1, Ctrl+2, Ctrl+Shift+E, Ctrl+\`, Ctrl+Shift+\`, Ctrl+,, Ctrl+Shift+B, Ctrl+Shift+A, Ctrl+Shift+N, and Ctrl+Shift+↑ / Ctrl+Shift+↓ on the Sessions page. Every other key (Tab, Shift+Tab, Esc, F5, Ctrl+W, Ctrl+F, Ctrl+P, Ctrl+S, function keys, Alt combinations and so on) goes to the program in the terminal (see below for Alt+V). In a terminal: Ctrl+C interrupts (copies when text is selected), Ctrl+Shift+C copies (after you drag to select inside a program that uses the mouse, such as opencode, the program does the copying), Ctrl+V and Shift+Insert paste (an image or a file on the clipboard is pasted as its path; in Settings → Terminal you can send Ctrl+V to the program instead and paste with Ctrl+Shift+V); when the clipboard holds an image or a file, Alt+V (the key Claude Code uses on Windows to paste an image) makes Kuai send it, even if there is also text on the clipboard, and goes to the program otherwise; right-click on a URL or a file path opens a menu (open on the Files page, open in the browser, open in the default program, copy the path and so on), and elsewhere copies when text is selected and pastes otherwise; Shift+PageUp, Shift+PageDown, the mouse wheel and the scrollbar on the right show earlier output. While you are scrolled back, the input area stays pinned at the bottom, typing does not move the view, and Enter returns to the bottom; the marks on the left are the messages you sent: hover to preview, click to jump. Ctrl+click a URL or a file path to open it (rest the mouse on one for a moment to see a dashed underline and a hint): URLs open in the browser (a `localhost` address printed in a terminal on a remote host is forwarded to this computer over SSH first, after you confirm), files in the repository open on the Files page at that line, and other files open in their default program (on a remote host, a copy is opened). When the program in the terminal uses the mouse (opencode, or Claude Code in fullscreen mode), clicks, drags, right-clicks and the wheel go to the program; hold Shift to let Kuai handle them instead: drag to select text, right-click for the menu or to copy and paste, scroll through the terminal's history.
 
 </details>
 

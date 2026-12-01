@@ -86,6 +86,35 @@ impl Machine {
     }
 }
 
+/// 不绑仓库的会话的目录是什么时候建的：目录名 `20261201-2315`（重名的后面带 `-2`）写成
+/// `12-01 23:15`（`12-01 23:15 #2`）；不是这个样子的原样写目录名。
+pub fn session_dir_when(path: &str) -> String {
+    let name = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path);
+    let mut parts = name.splitn(3, '-');
+    let (day, time, more) = (parts.next(), parts.next(), parts.next());
+    let digits = |text: &str, n: usize| text.len() == n && text.bytes().all(|b| b.is_ascii_digit());
+    match (day, time) {
+        (Some(day), Some(time)) if digits(day, 8) && digits(time, 4) => {
+            let base = format!(
+                "{}-{} {}:{}",
+                &day[4..6],
+                &day[6..8],
+                &time[..2],
+                &time[2..]
+            );
+            match more {
+                Some(n) => format!("{base} #{n}"),
+                None => base,
+            }
+        }
+        _ => name.to_string(),
+    }
+}
+
 /// 仓库在哪台电脑的列表里：本机为空串，服务器是 `server`（经别的电脑连的是 `那台>它`）。
 pub fn machine_of(entry: &RepoEntry) -> &str {
     entry.server.as_deref().unwrap_or(LOCAL)
@@ -1094,6 +1123,10 @@ impl AppState {
 
     /// 仓库显示的名字：它所在的电脑上给它起的名字；没起、或者那台还没连上，是目录名。
     pub fn repo_name(&self, entry: &RepoEntry) -> SharedString {
+        // 不绑仓库的会话的目录：不是仓库，写「临时会话」和建它的时间
+        if fr_core::protocol::is_session_dir(&entry.path) {
+            return tf!("临时会话 {when}", when = session_dir_when(&entry.path)).into();
+        }
         self.machines
             .get(machine_of(entry))
             .and_then(|machine| machine.store.name_of(&entry.path, machine.windows))
@@ -1519,31 +1552,12 @@ impl AppState {
         }
     }
 
-    /// 固定、取消固定一个仓库标签页；返回现在是不是固定的。
-    pub fn toggle_pinned(&mut self, entry: &RepoEntry, cx: &mut Context<Self>) -> bool {
-        let tabs = self.settings.tabs_mut();
-        let pinned = !tabs.is_pinned(entry);
-        tabs.pinned.retain(|e| e != entry);
-        if pinned {
-            tabs.pinned.push(entry.clone());
-        }
-        tabs.pinned_first();
-        self.save();
-        cx.notify();
-        pinned
-    }
-
     /// 标签页换了一种写法（经别的电脑连的那台认出来是哪一台了）：固定着的照样固定。
     pub fn repin(&mut self, from: &RepoEntry, to: &RepoEntry) {
         let tabs = self.settings.tabs_mut();
         if tabs.is_pinned(from) && !tabs.is_pinned(to) {
             tabs.pinned.push(to.clone());
         }
-    }
-
-    /// 记下刚关掉的一个仓库标签页（Ctrl+Shift+T 和快速打开里能找回来）。
-    pub fn note_closed_tab(&mut self, entry: RepoEntry) {
-        self.settings.tabs_mut().note_closed(entry);
     }
 
     /// 最近关掉的仓库标签页，最近的在前。
@@ -1598,6 +1612,20 @@ mod tests {
     use crate::settings::{Front, RepoEntry, Settings};
     use fr_core::store::{Op, RepoRef, Store, Workspace};
     use std::collections::HashMap;
+
+    #[test]
+    fn 临时会话的目录名写成时间() {
+        use super::session_dir_when as when;
+        assert_eq!(when("/home/a/.kuai/sessions/20261201-2315"), "12-01 23:15");
+        assert_eq!(
+            when("C:\\Users\\a\\.kuai\\sessions\\20261201-0905-2"),
+            "12-01 09:05 #2"
+        );
+        assert_eq!(when("/home/a/.kuai/sessions/20261201-2315/"), "12-01 23:15");
+        // 不是这个样子的原样写
+        assert_eq!(when("/home/a/.kuai/sessions/notes"), "notes");
+        assert_eq!(when("/home/a/.kuai/sessions/2026-12-01"), "2026-12-01");
+    }
 
     #[test]
     fn 经由的那台改了谁的路() {

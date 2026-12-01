@@ -548,7 +548,7 @@ impl ManagerView {
                                     if editing {
                                         window.push_notification(
                                             Notification::info(tr(
-                                                "重新打开标签页后，新设置生效。",
+                                                "重新打开仓库后，新设置生效。",
                                             )),
                                             cx,
                                         );
@@ -2431,7 +2431,7 @@ impl ManagerView {
                         .truncate()
                         .text_xs()
                         .text_color(muted)
-                        .child(tr("点击仓库在标签页中打开")),
+                        .child(tr("点击仓库打开")),
                 )
             })
             .child(div().flex_1())
@@ -2542,13 +2542,11 @@ impl ManagerView {
                 let at = |this: &WeakEntity<ManagerView>| (this.clone(), entry.clone());
                 let (open, rename, remove, term) = (at(&this), at(&this), at(&this), at(&this));
                 let path = entry.path.clone();
-                let menu = menu.item(PopupMenuItem::new(tr("在标签页中打开")).on_click(
-                    move |_, _, cx| {
-                        open.0
-                            .update(cx, |_, cx| cx.emit(ManagerEvent::Open(open.1.clone())))
-                            .ok();
-                    },
-                ));
+                let menu = menu.item(PopupMenuItem::new(tr("打开")).on_click(move |_, _, cx| {
+                    open.0
+                        .update(cx, |_, cx| cx.emit(ManagerEvent::Open(open.1.clone())))
+                        .ok();
+                }));
                 // 新建终端（和工作区页、会话页的仓库右键一样）：到会话页显示
                 let place = menu_app.read(cx).repo_name(&entry);
                 let on_start: crate::presets::OnStart = Rc::new(move |start, _, cx| {
@@ -2781,7 +2779,7 @@ impl ManagerView {
                             // 仓库列表保存在服务器上，不跟着没；这里只是不再连它
                             let repos = match repo_count {
                                 Some(n) if n > 0 => {
-                                    tf!("{n} 个仓库将从列表移除，已打开的标签页将关闭。", n = n)
+                                    tf!("{n} 个仓库将从列表移除。", n = n)
                                 }
                                 _ => String::new(),
                             };

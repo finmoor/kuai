@@ -6,7 +6,9 @@ param(
     [int]$X, [int]$Y, [int]$X2, [int]$Y2,
     [string]$Text,
     # 按住的修饰键：ctrl、shift、alt，可以用加号连起来（ctrl+shift）。对 click、dblclick、key 有效。
-    [string]$Mods = ''
+    [string]$Mods = '',
+    # 投给这个窗口句柄（进程开着几个窗口时用），不给就是进程的主窗口
+    [long]$Hwnd = 0
 )
 # 直接往测试窗口投递鼠标、字符消息，不移动真实鼠标、不抢焦点，不打扰正在用电脑的人。
 # 修饰键（Shift、Ctrl、Alt）gpui 用 GetKeyState 读，读的是窗口线程自己的那份按键状态，不是真实键盘。
@@ -49,7 +51,7 @@ public static class PostIn {
 }
 "@
 [PostIn]::SetProcessDPIAware() | Out-Null
-$h = (Get-Process -Id $ProcessId).MainWindowHandle
+$h = if ($Hwnd) { [IntPtr]$Hwnd } else { (Get-Process -Id $ProcessId).MainWindowHandle }
 if ($h -eq 0) { throw "没有窗口" }
 $r = New-Object PostIn+RECT
 [PostIn]::GetWindowRect($h, [ref]$r) | Out-Null

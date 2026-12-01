@@ -582,12 +582,10 @@ impl RepoView {
                 false => {
                     let (view, entry) = (view.clone(), entry.clone());
                     menu.separator()
-                        .item(PopupMenuItem::new(tr("在新标签页中打开")).on_click(
-                            move |_, _, cx| {
-                                view.update(cx, |_, cx| cx.emit(RepoEvent::Open(entry.clone())))
-                                    .ok();
-                            },
-                        ))
+                        .item(PopupMenuItem::new(tr("打开")).on_click(move |_, _, cx| {
+                            view.update(cx, |_, cx| cx.emit(RepoEvent::Open(entry.clone())))
+                                .ok();
+                        }))
                 }
             };
             // 服务器上的工作树：映射到本机了就有本机路径

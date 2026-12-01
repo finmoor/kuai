@@ -62,7 +62,7 @@ pub(super) const SPLIT_RAIL_BELOW: f32 = 680.;
 /// 并排对比时改动区不足这么宽（每侧不到一半），暂以上下排显示
 pub(super) const SPLIT_MIN: f32 = 560.;
 /// 侧栏收起后图标栏的宽度
-pub(super) const RAIL_WIDTH: f32 = 48.;
+pub(crate) const RAIL_WIDTH: f32 = 48.;
 /// 拖侧栏的分隔条：离左边不到这么远就收成图标栏，收着时拖过这么远就展开
 const COLLAPSE_AT: f32 = 100.;
 pub(super) const CHANGES_LIST_DEFAULT: f32 = 340.;

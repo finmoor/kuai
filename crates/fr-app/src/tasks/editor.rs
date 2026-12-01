@@ -1420,7 +1420,7 @@ impl TaskEditor {
                         .text_xs()
                         .text_color(muted)
                         .whitespace_normal()
-                        .child(tr("此主机无仓库。请先在主机页打开仓库。")),
+                        .child(tr("此主机无仓库。请先在「管理主机」中添加仓库。")),
                 )
             })
             .children(self.render_place_note(cx))

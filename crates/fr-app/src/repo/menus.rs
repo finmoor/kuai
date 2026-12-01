@@ -912,11 +912,9 @@ impl RepoView {
                 Some(Box::new(move |menu, _, _| {
                     let (a, b) = (path.clone(), path.clone());
                     let c = path.clone();
-                    menu.item(item(
-                        &view,
-                        tr("在新标签页中打开"),
-                        move |this, w, cx| this.open_submodule(c.clone(), w, cx),
-                    ))
+                    menu.item(item(&view, tr("打开"), move |this, w, cx| {
+                        this.open_submodule(c.clone(), w, cx)
+                    }))
                     .item(item(&view, tr("更新此子模块"), move |this, w, cx| {
                         this.update_submodules(Some(a.clone()), w, cx)
                     }))

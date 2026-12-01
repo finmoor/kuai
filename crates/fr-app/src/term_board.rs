@@ -425,14 +425,6 @@ impl GroupKey {
             GroupKey::Unbound(_) => None,
         }
     }
-
-    /// 这一节在哪台主机上
-    pub fn machine(&self) -> &str {
-        match self {
-            GroupKey::Workspace(key) => &key.machine,
-            GroupKey::Unbound(machine) => machine,
-        }
-    }
 }
 
 /// 一节里的仓库和各自的终端（会话页的侧栏按它画）。
@@ -470,6 +462,8 @@ pub struct TermBoard {
     /// 定时任务开出来的终端（见 [`TaskMark`]）
     task_marks: HashMap<TermId, TaskMark>,
     shown: Option<Shown>,
+    /// `shown` 是哪个窗口说的
+    shown_by: Option<EntityId>,
     /// 上次运行（和这次断开过的主机）存下的看过的时刻、离开的时刻
     memory: Memory,
     /// `seen`、`until` 变了，还没存
@@ -532,6 +526,7 @@ impl TermBoard {
             labels: HashMap::new(),
             task_marks: HashMap::new(),
             shown: None,
+            shown_by: None,
             memory: term_memory::load(),
             dirty: false,
             _observe: observe,
@@ -627,7 +622,7 @@ impl TermBoard {
         let mut changed = false;
         for (machine, list) in &mut self.lists {
             for listed in list {
-                let owner = owner(app, machine, &listed.info.key);
+                let owner = owner(app, machine, &listed.info.key, &listed.info.cwd);
                 if listed.owner != owner {
                     listed.owner = owner;
                     changed = true;
@@ -719,7 +714,7 @@ impl TermBoard {
                     let born = before
                         .map(|listed| listed.born)
                         .unwrap_or_else(|| secs.saturating_sub(info.age));
-                    let owner = owner(app, machine, &info.key);
+                    let owner = owner(app, machine, &info.key, &info.cwd);
                     Listed {
                         info,
                         last_output,
@@ -950,6 +945,22 @@ impl TermBoard {
                     }
                     None => tf!("终端 {n}", n = listed.owner.1.to_string()).into(),
                 };
+                // 不绑仓库的会话：各在各的目录里，名字后面写建它的时间才分得清；shell 把标题设成
+                // 当前目录时（一长串临时目录的路径）不用它
+                let label = match fr_core::protocol::is_session_dir(&listed.owner.0.path) {
+                    true => {
+                        let when = crate::machines::session_dir_when(&listed.owner.0.path);
+                        let name: SharedString = match base {
+                            Some(base) if !base.contains(['/', '\\', '~']) => base.clone(),
+                            _ => tr("终端").into(),
+                        };
+                        match listed.owner.1 {
+                            0 | 1 => format!("{name} {when}").into(),
+                            n => format!("{name} {when} ({n})").into(),
+                        }
+                    }
+                    false => label,
+                };
                 self.labels.insert(id.clone(), (label, false));
             }
         }
@@ -1037,7 +1048,14 @@ impl TermBoard {
     }
 
     /// 正显示在窗口里的是哪个终端（窗口不在前台、显示的不是终端时是 None）。
-    pub fn set_shown(&mut self, shown: Option<Shown>, cx: &mut Context<Self>) {
+    ///
+    /// `by` 是哪个窗口说的（开着几个窗口时各说各的）：一个窗口说「没有」时，正显示着的是别的窗口
+    /// 说的就不理（它只是自己不在前台了）。
+    pub fn set_shown(&mut self, by: EntityId, shown: Option<Shown>, cx: &mut Context<Self>) {
+        if shown.is_none() && self.shown_by.is_some_and(|owner| owner != by) {
+            return;
+        }
+        self.shown_by = shown.is_some().then_some(by);
         if self.shown != shown {
             let now = Instant::now();
             // 会话页里刚才选中的那个：看过了
@@ -1130,21 +1148,9 @@ impl TermBoard {
         self.watches.contains_key(machine)
     }
 
-    /// 断开了、列表还留着的主机（按名字排好的键）。
-    pub fn offline_machines(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.offline.iter().cloned().collect();
-        keys.sort();
-        keys
-    }
-
     /// 这台主机断开了、列表还留着（上面的终端状态未知）。
     pub fn is_offline(&self, machine: &str) -> bool {
         self.offline.contains(machine)
-    }
-
-    /// 这台主机的心跳超时了：还连着，但多半不通（见 [`Self::heartbeat`]）。
-    pub fn is_unstable(&self, machine: &str) -> bool {
-        self.unstable.contains(machine) && !self.offline.contains(machine)
     }
 
     /// 心跳：每秒看一眼发出去的有没有超时（超时的标成连接不稳），`send` 时给没在等的主机各发一个。
@@ -1213,18 +1219,23 @@ impl TermBoard {
         self.watches.get(machine).map(|(conn, _)| conn.clone())
     }
 
-    /// 会话页里要人看一眼的有几个（标题栏「会话」上的数）：待查看、离开期间有更新（正显示着的不算：
-    /// 正看着它）。定时任务开出来的另算（[`Self::task_attention`]）。
-    pub fn attention(&self) -> usize {
-        self.wanting_look(false)
+    /// 主机 `host` 上（经它连的也算）要人看一眼的会话有几个：它的窗口标题栏「会话」上的数。
+    pub fn attention_on(&self, host: &str) -> usize {
+        self.wanting_look(false, Some(host))
     }
 
-    /// 定时任务开出来的终端里要人看一眼的有几个（标题栏「任务」上的数）。
-    pub fn task_attention(&self) -> usize {
-        self.wanting_look(true)
+    /// 主机 `host` 上定时任务开出来的终端里要人看一眼的有几个。
+    pub fn task_attention_on(&self, host: &str) -> usize {
+        self.wanting_look(true, Some(host))
     }
 
-    fn wanting_look(&self, tasks: bool) -> usize {
+    fn wanting_look(&self, tasks: bool, host: Option<&str>) -> usize {
+        let on_host = |id: &TermId| {
+            host.is_none_or(|host| {
+                let machine = id.machine.as_str();
+                crate::machines::split_relay(machine).map_or(machine, |(via, _)| via) == host
+            })
+        };
         let shown = self.shown_ids();
         let mut ids: HashSet<&TermId> = self
             .states
@@ -1237,7 +1248,7 @@ impl TermBoard {
                 .iter()
                 .filter(|id| !self.offline.contains(&id.machine)),
         );
-        ids.retain(|id| !shown.contains(id) && self.is_task(id) == tasks);
+        ids.retain(|id| !shown.contains(id) && self.is_task(id) == tasks && on_host(id));
         ids.len()
     }
 
@@ -1408,17 +1419,6 @@ impl TermBoard {
             .collect();
         rows.sort_by_key(|row| row.number);
         Some(rows)
-    }
-
-    /// 这个仓库里已经用掉的终端序号，定时任务开出来的也算：新开终端要避开它们，同名的 `term_open`
-    /// 只是接上那个会话。
-    pub fn taken_numbers(&self, entry: &RepoEntry) -> Vec<u32> {
-        let lists = self.lists.get(machine_of(entry));
-        lists
-            .into_iter()
-            .flatten()
-            .filter_map(|listed| terminal::session_number(&entry.path, &listed.info.key))
-            .collect()
     }
 
     /// 全部工作区里的仓库和各自的终端，后面是各台主机上未加入工作区的仓库（主机仓库列表里不在
@@ -1592,7 +1592,7 @@ fn workspace_order(app: &AppState) -> Vec<WorkspaceKey> {
 
 /// 这个终端是哪个仓库的第几个：会话的名字是仓库路径加序号（见 [`terminal::session_key`]）。
 /// Windows 上的 kuaid 把名字统一成了小写、正斜杠，所以先拿知道的仓库去对；对不上就用名字里的路径。
-fn owner(app: &AppState, machine: &str, key: &str) -> (RepoEntry, u32) {
+fn owner(app: &AppState, machine: &str, key: &str, cwd: &str) -> (RepoEntry, u32) {
     let known = app
         .machines
         .keys()
@@ -1606,6 +1606,16 @@ fn owner(app: &AppState, machine: &str, key: &str) -> (RepoEntry, u32) {
         });
     known.unwrap_or_else(|| {
         let (path, number) = terminal::split_session_key(key);
+        // 不绑仓库的会话：按开它时的目录写，和新建时记的一样（Windows 上键是小写、正斜杠的，
+        // 照键写就和新建时记的对不上，侧栏里选不中、标签栏里没有它）
+        if fr_core::protocol::is_session_dir(path) && !cwd.is_empty() {
+            // 一律写成正斜杠（kuaid 报的就是这样；本机开终端时会换成反斜杠再交过去）
+            let entry = RepoEntry {
+                server: (machine != LOCAL).then(|| machine.to_string()),
+                path: cwd.replace('\\', "/"),
+            };
+            return (entry, number);
+        }
         let entry = RepoEntry {
             server: (machine != LOCAL).then(|| machine.to_string()),
             path: path.to_string(),
