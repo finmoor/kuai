@@ -693,6 +693,15 @@ impl AppState {
         cx.notify();
     }
 
+    /// 断开这台（和经它连的那几台）再连：打开着的仓库、终端看到断开，跟着接到新连接上。
+    pub fn reconnect_server(&mut self, id: &str, cx: &mut Context<Self>) {
+        let relayed = format!("{id}>");
+        let gone = |key: &String| key == id || key.starts_with(&relayed);
+        self.drop_conns(gone, cx);
+        drop(self.connect(id, cx));
+        cx.notify();
+    }
+
     /// 从列表里去掉服务器；服务器上的东西不动。本机工作区里它上面的仓库跟着去掉，
     /// 用过的它上面的工作区不再列出。
     pub fn remove_server(&mut self, id: &str, cx: &mut Context<Self>) {

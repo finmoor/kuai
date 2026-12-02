@@ -3525,7 +3525,7 @@ impl Render for QuickOpen {
                             .small()
                             .icon(ui::icon(IconName::FolderOpen))
                             .label(tr("其他目录…"))
-                            .tooltip(tr("在不是仓库的目录中新建会话"))
+                            .tooltip(tr("在非仓库目录中新建会话"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
                     ),
             )

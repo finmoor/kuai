@@ -339,7 +339,7 @@ impl NewSession {
             .icon(ui::icon(icon))
             .label(label)
             .dropdown_caret(true)
-            .tooltip(tr("会话开在哪个仓库"))
+            .tooltip(tr("仓库或目录"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::PickRepo)))
             .into_any_element()
     }
@@ -366,7 +366,7 @@ impl NewSession {
         button
             .outline()
             .dropdown_caret(true)
-            .tooltip(tr("会话里运行的程序"))
+            .tooltip(tr("运行的程序"))
             .dropdown_menu(move |mut menu, _, cx| {
                 let pick = |id: Option<String>| {
                     let this = this.clone();
@@ -622,11 +622,8 @@ impl Render for NewSession {
         let app = self.app.read(cx);
         let repo_name = self.repo.as_ref().map(|entry| app.repo_name(entry));
         let top: AnyElement = match (&chosen, takes_prompt) {
-            (Some(preset), true) => {
-                let hint = tf!(
-                    "给 {name} 的第一句话（可留空）。Enter 开始，Shift+Enter 换行",
-                    name = preset.name.as_str()
-                );
+            (Some(_), true) => {
+                let hint = tr("首条消息可留空，Enter 开始，Shift+Enter 换行");
                 v_flex()
                     .rounded(px(10.))
                     .border_1()
@@ -658,7 +655,7 @@ impl Render for NewSession {
                 .text_sm()
                 .text_color(muted)
                 .child(tf!(
-                    "将运行 {name}。主机上的 kuaid 版本较旧，暂不支持填写第一句话。",
+                    "将运行 {name}。主机上的 kuaid 版本过旧，不支持首条消息。",
                     name = preset.name.as_str()
                 ))
                 .into_any_element(),

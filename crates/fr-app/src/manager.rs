@@ -8,19 +8,17 @@
 //! 本机、从列表中移除。子仓库默认收着（列的是整台的仓库，全展开太长）。点仓库只开标签页，不碰工作区。
 //! 行的样子和工作区页一样，见 `repo_rows`。设计见 `docs/design/server-workspace/`（第二版）。
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::radio::Radio;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -30,12 +28,12 @@ use gpui_kit::*;
 use crate::app_state::{AppState, ConnStatus};
 use crate::browser::{BrowserEvent, RemoteBrowser};
 use crate::clone::{CloneEvent, CloneView};
+use crate::host_form::{HostForm, Mode};
 use crate::machines::LOCAL;
 use crate::new_project::{NewProjectEvent, NewProjectView};
 use crate::repo_rows::{Block, Columns, Handlers, MenuFor, render_block};
 use crate::repo_scan::RepoScan;
-use crate::secrets::Saved;
-use crate::settings::{Auth, RepoEntry, Server, Target};
+use crate::settings::RepoEntry;
 use crate::term_board::TermBoard;
 use crate::ui;
 
@@ -76,6 +74,8 @@ pub struct ManagerView {
     me: WeakEntity<Self>,
     /// 添加主机页开着（见 `host_add`）：盖住这一页，加完、取消了才回来
     adding: Option<Entity<crate::host_add::HostAdd>>,
+    /// 「连接」里的表单：哪台主机的、表单（见 [`Self::conn_form`]）
+    conn_form: Option<(String, Entity<HostForm>)>,
     /// 主机主目录下找到的仓库（连上、列表还空着时找一次，见 [`Self::discover`]）
     discovered: std::collections::HashMap<String, Discovered>,
     _subscriptions: Vec<Subscription>,
@@ -98,6 +98,18 @@ pub enum Section {
     Conn,
     Daemon,
     Maps,
+}
+
+/// 这台电脑的名称（本机那一页上写的）：Windows 取 `COMPUTERNAME`，别的系统读内核记的主机名。
+fn computer_name() -> Option<String> {
+    let name = match cfg!(windows) {
+        true => std::env::var("COMPUTERNAME").ok(),
+        false => std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .or_else(|| std::env::var("HOSTNAME").ok()),
+    };
+    name.map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// 未加入工作区的仓库在筛选里记成这个。
@@ -173,6 +185,7 @@ impl ManagerView {
             visible: false,
             me: cx.weak_entity(),
             adding: None,
+            conn_form: None,
             discovered: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         }
@@ -384,803 +397,6 @@ impl ManagerView {
         .detach();
     }
 
-    /// 添加服务器；`edit` 有值时是改一台已有的：id 和它名下登记的仓库都留着。
-    ///
-    /// 主机、端口、用户名分开填，存的时候拼成 ssh 的目标；登录方式选密钥或密码。
-    /// 填了的密码、私钥口令存进系统的凭据管理器（见 `secrets`），不进设置文件。
-    ///
-    /// 「测试连接」拿表单里现在填的打开诊断对话框（[`crate::diagnose::Diagnose::open_form`]）：
-    /// 逐步登录一次，不保存，不装、不启动 kuaid。
-    fn server_dialog(&mut self, edit: Option<Server>, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = edit.is_some();
-        let me = cx.entity().downgrade();
-        let old = edit.unwrap_or_default();
-        let target = Target::parse(&old.destination);
-        // 这台服务器存着的密码或口令（是哪一种，看它原来的登录方式）
-        let saved = match editing {
-            true => crate::secrets::saved_for(&old),
-            false => Saved::Absent,
-        };
-        // 存着、连接时在用：提示「已保存」，可以点「清除」
-        let had_secret = saved == Saved::Usable;
-        let old_auth = old.auth;
-        let secret_hint = move |auth: Auth| {
-            if had_secret && auth == old_auth {
-                tr("留空保留原值")
-            } else {
-                tr("留空则在连接时输入")
-            }
-        };
-        let mut input = |value: &str, placeholder: SharedString, masked: bool| {
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .masked(masked)
-            });
-            if !value.is_empty() {
-                state.update(cx, |state, cx| {
-                    state.set_value(value.to_string(), window, cx)
-                });
-            }
-            state
-        };
-        let host = input(
-            &target.host,
-            tr("主机名、IP 或 ~/.ssh/config 中的别名").into(),
-            false,
-        );
-        let port = input(&target.port, "22".into(), false);
-        // 留空时 ssh 用本机的用户名（~/.ssh/config 里给了的除外）：写出来是谁，免得拿本机的
-        // 用户名去登录 VPS 还不知道
-        let local_user = fr_core::ssh::local_user();
-        let user_hint: SharedString = match local_user.is_empty() {
-            true => tr("留空则使用 ssh 默认值").into(),
-            false => tf!("留空使用本机用户名 {user}", user = local_user).into(),
-        };
-        let user = input(&target.user, user_hint, false);
-        // ~/.ssh/config 里配好的主机：主机地址一栏可以直接选（U08）
-        let config_hosts: Rc<Vec<String>> = Rc::new(fr_core::ssh::user_config_hosts());
-        let key = input(
-            old.identity_file.as_deref().unwrap_or_default(),
-            tr("留空则使用默认密钥和 ssh-agent").into(),
-            false,
-        );
-        let passphrase = input("", secret_hint(Auth::Key).into(), true);
-        let password = input("", secret_hint(Auth::Password).into(), true);
-        // 提示起个名字（几台 VPS 都显示成 IP 时分不清）。框只有 190 宽，写短；留空用的是主机地址，
-        // 原来写「默认使用主机名」不对
-        let name = input(&old.name, tr("例如 生产服务器").into(), false);
-        let start_dir = input(
-            old.start_dir.as_deref().unwrap_or_default(),
-            tr("留空则为主目录").into(),
-            false,
-        );
-        // 能选作跳板机的：别的已配置的服务器，而且不经这台连接（不然绕圈）。
-        // 每项是 id、名字、ssh 目标、从本机到它要经过的跳板机的名字
-        let candidates: Rc<Vec<JumpChoice>> = {
-            let settings = &self.app.read(cx).settings;
-            Rc::new(
-                settings
-                    .servers
-                    .iter()
-                    .filter(|server| settings.can_jump(&old.id, &server.id))
-                    .map(|server| JumpChoice {
-                        id: server.id.clone(),
-                        name: server.name.clone().into(),
-                        destination: server.destination.clone().into(),
-                        via: settings
-                            .route(&server.id)
-                            .iter()
-                            .map(|jump| jump.name.clone().into())
-                            .collect(),
-                    })
-                    .collect(),
-            )
-        };
-        let jump: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
-            old.jump
-                .clone()
-                .filter(|id| candidates.iter().any(|choice| choice.id == *id)),
-        ));
-        if jump.borrow().is_some() {
-            host.update(cx, |state, cx| {
-                state.set_placeholder(tr(HOST_VIA_JUMP), window, cx)
-            });
-        }
-
-        let app = self.app.clone();
-        let view = cx.entity().downgrade();
-        let first_build = Cell::new(true);
-        let auth = Rc::new(Cell::new(old.auth));
-        let forward_agent = Rc::new(Cell::new(old.forward_agent));
-        // 新加的默认勾着
-        let auto_connect = Rc::new(Cell::new(!old.manual_connect));
-        // 「高级选项」（跳板机、初始目录、转发 ssh-agent、启动时自动连接）平时收着；改一台这几项
-        // 不是默认值的主机时展开着，免得看不到它设了什么（`docs/design/sandbox-1126/` 第 4 题方向 A）
-        let advanced = Rc::new(Cell::new(
-            editing
-                && (jump.borrow().is_some()
-                    || old.start_dir.as_deref().is_some_and(|dir| !dir.is_empty())
-                    || old.forward_agent
-                    || old.manual_connect),
-        ));
-        // 点了「清除」：存着的密码、口令不要了
-        let forget = Rc::new(Cell::new(false));
-        // 没填对时的提示，显示在对话框里
-        let problem: Rc<RefCell<Option<SharedString>>> = Rc::default();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first_build.replace(false) {
-                host.focus_handle(cx).focus(window, cx);
-            }
-            let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
-            // 把表单里填的读成一台服务器，连同这次填的密码或口令；没填对就是该提示的那句话
-            let collect = {
-                let (host, port, user, key) =
-                    (host.clone(), port.clone(), user.clone(), key.clone());
-                let (passphrase, password, name) =
-                    (passphrase.clone(), password.clone(), name.clone());
-                let start_dir = start_dir.clone();
-                let (auth, forward_agent) = (auth.clone(), forward_agent.clone());
-                let (auto_connect, jump, id) = (auto_connect.clone(), jump.clone(), old.id.clone());
-                move |cx: &App| -> Result<(Server, String), &'static str> {
-                    let read = |input: &Entity<InputState>| input.read(cx).value().to_string();
-                    let (host, user, port) = (read(&host), read(&user), read(&port));
-                    let (key, name) = (read(&key), read(&name));
-                    let start_dir = read(&start_dir);
-                    let auth = auth.get();
-                    // 密码原样用，不去掉两头的空格
-                    let secret = match auth {
-                        Auth::Key => read(&passphrase),
-                        Auth::Password => read(&password),
-                    };
-                    // 主机那一格里贴进整个 user@host:端口 的也认；单独填了的用户名、端口优先。
-                    // 解释不了的部分不悄悄丢掉，让用户改
-                    if !host.trim().is_empty() && !Target::well_formed(&host) {
-                        return Err(tr("主机地址格式不正确"));
-                    }
-                    let mut target = Target::parse(&host);
-                    if !user.trim().is_empty() {
-                        target.user = user.trim().to_string();
-                    }
-                    if !port.trim().is_empty() {
-                        target.port = port.trim().to_string();
-                    }
-                    if target.host.is_empty() {
-                        return Err(tr("请填写主机"));
-                    }
-                    if !target.port.is_empty() && !target.port_ok() {
-                        return Err(tr("端口须为 1～65535 的整数"));
-                    }
-                    let key = key.trim();
-                    if auth == Auth::Key && !key.is_empty() {
-                        if key.to_lowercase().ends_with(".pub") {
-                            return Err(tr("请选择无 .pub 后缀的私钥文件"));
-                        }
-                        // ~ 开头的由 ssh 自己展开，这里不查
-                        if !key.starts_with('~') && !std::path::Path::new(key).is_file() {
-                            return Err(tr("未找到私钥文件"));
-                        }
-                    }
-                    let mut label = name.trim().to_string();
-                    if label.is_empty() {
-                        label = target.host.clone();
-                    }
-                    let server = Server {
-                        id: id.clone(),
-                        name: label,
-                        destination: target.compose(),
-                        forward_agent: forward_agent.get(),
-                        auth,
-                        // 换成密码登录时填过的私钥文件留着，换回来还在
-                        identity_file: (!key.is_empty()).then(|| key.to_string()),
-                        jump: jump.borrow().clone(),
-                        start_dir: Some(start_dir.trim().to_string()).filter(|dir| !dir.is_empty()),
-                        // 上次打开的目录留不留由 `update_server` 定
-                        last_dir: None,
-                        // 映射、它是哪台电脑不在这张表单里，`update_server` 留着原来的
-                        mappings: Vec::new(),
-                        manual_connect: !auto_connect.get(),
-                        // 停用不在这张表单里，`update_server` 留着原来的
-                        disabled: false,
-                        machine: None,
-                    };
-                    Ok((server, secret))
-                }
-            };
-            let submit = {
-                let (collect, app) = (collect.clone(), app.clone());
-                let (forget, problem, old) = (forget.clone(), problem.clone(), old.clone());
-                let me = me.clone();
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    let (server, secret) = match collect(cx) {
-                        Ok(read) => read,
-                        Err(message) => {
-                            *problem.borrow_mut() = Some(message.into());
-                            window.refresh();
-                            return;
-                        }
-                    };
-                    let auth = server.auth;
-                    // 存着的密码、口令：填了新的就换；没填、登录方式没变、也没点清除，就留着（钥匙圈锁着
-                    // 读不出来的也留着）。密码只对原来的地址作数，口令只对原来的私钥文件作数：改了就不留，
-                    // 不然旧密码会自动交给新地址；存着的对不上现在这种登录的（见 secrets::binding）也删掉
-                    let bound = same_secret_binding(&old, &server);
-                    let keep = matches!(saved, Saved::Usable | Saved::Unknown)
-                        && auth == old.auth
-                        && bound
-                        && !forget.get();
-                    let secret_changed = !secret.is_empty() || (had_secret && !keep);
-                    let unbound = had_secret && secret.is_empty() && auth == old.auth && !bound;
-                    let job = if !secret.is_empty() {
-                        SecretJob::Save(secret)
-                    } else if forget.get() {
-                        SecretJob::Forget
-                    } else if saved != Saved::Absent && !keep {
-                        SecretJob::Drop
-                    } else {
-                        SecretJob::Keep
-                    };
-                    let mut stored = server.clone();
-                    window.close_dialog(cx);
-                    let (id, reconnect) = app.update(cx, |app, cx| {
-                        if editing {
-                            let id = server.id.clone();
-                            (id, app.update_server(server, secret_changed, cx))
-                        } else {
-                            (app.add_server(server, cx), true)
-                        }
-                    });
-                    stored.id = id.clone();
-                    // 新加的：窗口换到它（连上以后是它的下一步、主目录下找到的仓库）
-                    if !editing {
-                        me.update(cx, |_, cx| cx.emit(ManagerEvent::HostAdded(id.clone())))
-                            .ok();
-                    }
-                    // 存、删可能要等（Linux 上钥匙圈锁着、还没有时弹系统的框等用户），放到后台做，不卡
-                    // 界面；做完再连，连接时要读存着的
-                    let done = cx.background_executor().spawn(async move { job.run(&stored) });
-                    let (app, forgot) = (app.clone(), forget.get());
-                    window
-                        .spawn(cx, async move |cx| {
-                            let done = done.await;
-                            cx.update(|window, cx| {
-                                match done {
-                                    Err(text) => {
-                                        window.push_notification(Notification::error(text).autohide(false), cx)
-                                    }
-                                    Ok(()) if unbound && !forgot => {
-                                        let text = match auth {
-                                            Auth::Password => tr("地址已修改，保存的密码已清除。"),
-                                            Auth::Key => tr("私钥文件已修改，保存的口令已清除。"),
-                                        };
-                                        window.push_notification(Notification::info(text), cx);
-                                    }
-                                    Ok(()) => {}
-                                }
-                                if reconnect {
-                                    // 马上开始连接，结果显示在列表上
-                                    app.update(cx, |app, cx| drop(app.connect(&id, cx)));
-                                    if editing {
-                                        window.push_notification(
-                                            Notification::info(tr(
-                                                "重新打开仓库后，新设置生效。",
-                                            )),
-                                            cx,
-                                        );
-                                    }
-                                }
-                            })
-                            .ok();
-                        })
-                        .detach();
-                }
-            };
-            // 测试连接：拿表单里现在填的打开诊断对话框，逐步登录一次，不保存。密码、口令用这次填的；
-            // 没填、存着的又还作数就用存着的；都没有就照常弹窗问。跳板机照它们自己存着的设置登录
-            let run_test = {
-                let (collect, app, forget) = (collect.clone(), app.clone(), forget.clone());
-                let old = old.clone();
-                let problem = problem.clone();
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    let (server, secret) = match collect(cx) {
-                        Ok(read) => read,
-                        Err(message) => {
-                            *problem.borrow_mut() = Some(message.into());
-                            window.refresh();
-                            return;
-                        }
-                    };
-                    *problem.borrow_mut() = None;
-                    let bound = same_secret_binding(&old, &server);
-                    let keep = had_secret && server.auth == old_auth && bound && !forget.get();
-                    let mut options = crate::app_state::connect_options(&server);
-                    options.forward_agent = false;
-                    options.secret = match secret.is_empty() {
-                        false => Some(secret),
-                        true => options.secret.filter(|_| keep),
-                    };
-                    // 依次经过的跳板机：连接选项，和对话框里显示的名字、地址
-                    let jumps: Vec<(String, String)> = {
-                        let settings = &app.read(cx).settings;
-                        let last = server.jump.as_deref().and_then(|id| settings.server(id));
-                        let before = last.map(|jump| settings.route(&jump.id));
-                        let route: Vec<&Server> = before.into_iter().flatten().chain(last).collect();
-                        options.jumps = route
-                            .iter()
-                            .map(|jump| crate::app_state::jump_options(jump))
-                            .collect();
-                        route
-                            .iter()
-                            .map(|jump| (jump.name.clone(), jump.destination.clone()))
-                            .collect()
-                    };
-                    window.refresh();
-                    crate::diagnose::Diagnose::open_form(
-                        app.clone(),
-                        &server,
-                        jumps,
-                        options,
-                        window,
-                        cx,
-                    );
-                }
-            };
-            let auth_now = auth.get();
-            let pick_auth = |to: Auth| {
-                let auth = auth.clone();
-                move |_: &bool, window: &mut Window, _: &mut App| {
-                    auth.set(to);
-                    window.refresh();
-                }
-            };
-            let browse = {
-                let (view, key) = (view.clone(), key.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    view.update(cx, |this, cx| this.pick_key_file(key.clone(), window, cx))
-                        .ok();
-                }
-            };
-            // 密码、口令那一格；存着的可以点「清除」
-            let secret_field = |label: &'static str, input: &Entity<InputState>| {
-                let shown = had_secret && auth_now == old_auth && !forget.get();
-                let clear = shown.then(|| {
-                    let (forget, input) = (forget.clone(), input.clone());
-                    Button::new("forget-secret")
-                        .ghost()
-                        .xsmall()
-                        .label(tr("清除"))
-                        .on_click(move |_, window, cx| {
-                            forget.set(true);
-                            input.update(cx, |state, cx| {
-                                state.set_placeholder(tr("留空则在连接时输入"), window, cx)
-                            });
-                            window.refresh();
-                        })
-                        .into_any_element()
-                });
-                field_with(label, clear, Input::new(input).mask_toggle())
-            };
-            let jump_now = jump.borrow().clone();
-            let chosen = jump_now
-                .as_deref()
-                .and_then(|id| candidates.iter().find(|choice| choice.id == id))
-                .cloned();
-            // 选一台：记下来，主机那一格的提示跟着换
-            let pick_jump = {
-                let (jump, host) = (jump.clone(), host.clone());
-                move |to: Option<String>| {
-                    let (jump, host) = (jump.clone(), host.clone());
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    let hint = if to.is_some() {
-                        tr(HOST_VIA_JUMP)
-                    } else {
-                        tr("主机名、IP 或 ~/.ssh/config 中的别名")
-                    };
-                        host.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
-                        *jump.borrow_mut() = to.clone();
-                        window.refresh();
-                    }
-                }
-            };
-            let jump_field = {
-                let candidates = candidates.clone();
-                let pick_jump = pick_jump.clone();
-                let jump_now = jump_now.clone();
-                let shown = match &chosen {
-                    Some(choice) => h_flex()
-                        .gap_2()
-                        .min_w_0()
-                        .child(div().flex_none().child(choice.name.clone()))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(crate::fonts::mono())
-                                .text_xs()
-                                .text_color(muted)
-                                .child(choice.destination.clone()),
-                        ),
-                    None => h_flex()
-                        .gap_2()
-                        .child(tr("不使用"))
-                        .child(div().text_xs().text_color(muted).child(tr("直接连接"))),
-                };
-                field(
-                    tr("跳板机"),
-                    Button::new("jump")
-                        .outline()
-                        .w_full()
-                        .child(shown)
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, cx| {
-                            let muted = cx.theme().muted_foreground;
-                            let mut menu = menu.min_w(px(512.)).item(
-                                PopupMenuItem::new(tr("直接连接"))
-                                    .checked(jump_now.is_none())
-                                    .on_click(pick_jump(None)),
-                            );
-                            if candidates.is_empty() {
-                                return menu.separator().label(tr("暂无可选主机"));
-                            }
-                            menu = menu.separator().label(tr("已配置主机"));
-                            for choice in candidates.iter() {
-                                let (name, destination) =
-                                    (choice.name.clone(), choice.destination.clone());
-                                menu = menu.item(
-                                    PopupMenuItem::element(move |_, _| {
-                                        h_flex()
-                                            .gap_3()
-                                            .child(name.clone())
-                                            .child(
-                                                div()
-                                                    .font_family(crate::fonts::mono())
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(destination.clone()),
-                                            )
-                                    })
-                                    .checked(jump_now.as_deref() == Some(&choice.id))
-                                    .on_click(pick_jump(Some(choice.id.clone()))),
-                                );
-                            }
-                            menu
-                        }),
-                )
-            };
-            // 选了跳板机：把从本机到目标要经过的几台画出来
-            let route_line = chosen.as_ref().map(|choice| {
-                let typed = Target::parse(host.read(cx).value().as_ref()).host;
-                let target: SharedString = if typed.is_empty() {
-                    tr("目标主机").into()
-                } else {
-                    typed.into()
-                };
-                let mut stops: Vec<(SharedString, bool)> = vec![(tr("本机").into(), false)];
-                stops.extend(choice.via.iter().cloned().map(|name| (name, false)));
-                stops.push((choice.name.clone(), false));
-                stops.push((target, true));
-                let accent = cx.theme().primary;
-                let chip_bg = cx.theme().secondary;
-                let mut line = h_flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(div().text_xs().text_color(muted).child(tr("连接路径")));
-                for (index, (name, last)) in stops.into_iter().enumerate() {
-                    if index > 0 {
-                        line = line.child(ui::icon_small(IconName::ArrowRight).text_color(muted));
-                    }
-                    line = line.child(
-                        div()
-                            .px(px(8.))
-                            .h(px(22.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(11.))
-                            .text_xs()
-                            .max_w(px(200.))
-                            .truncate()
-                            .map(|chip| match last {
-                                true => chip.bg(accent.opacity(0.16)).text_color(accent),
-                                false => chip.bg(chip_bg),
-                            })
-                            .child(name),
-                    );
-                }
-                line
-            });
-            // 高级选项：收着时在那一行上写出改过的几项，都没改就列出里面有什么
-            let advanced_now = advanced.get();
-            let advanced_summary: Option<SharedString> = {
-                let mut parts: Vec<String> = Vec::new();
-                if let Some(choice) = &chosen {
-                    parts.push(tf!("经 {name}", name = choice.name));
-                }
-                let dir = start_dir.read(cx).value().trim().to_string();
-                if !dir.is_empty() {
-                    parts.push(tf!("初始目录 {dir}", dir));
-                }
-                if forward_agent.get() {
-                    parts.push(tr("转发 ssh-agent").to_string());
-                }
-                if !auto_connect.get() {
-                    parts.push(tr("启动时不自动连接").to_string());
-                }
-                (!parts.is_empty()).then(|| parts.join(tr("，")).into())
-            };
-            let advanced_toggle = {
-                let advanced = advanced.clone();
-                let primary = cx.theme().primary;
-                h_flex()
-                    .gap_2()
-                    // 按钮自己有内边距：往左挪一点，字和上面各格的标题对齐
-                    .ml(px(-8.))
-                    .child(
-                        Button::new("advanced")
-                            .ghost()
-                            .small()
-                            .icon(ui::icon(match advanced_now {
-                                true => IconName::ChevronDown,
-                                false => IconName::ChevronRight,
-                            }))
-                            .label(tr("高级选项"))
-                            .on_click(move |_, window, _| {
-                                advanced.set(!advanced.get());
-                                window.refresh();
-                            }),
-                    )
-                    .when(!advanced_now, |row| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(match advanced_summary {
-                                    Some(_) => primary,
-                                    None => muted,
-                                })
-                                .child(advanced_summary.clone().unwrap_or_else(|| {
-                                    tr("跳板机、初始目录、ssh-agent 转发、启动时自动连接").into()
-                                })),
-                        )
-                    })
-            };
-            // 映射到本机：已经添加的服务器才有（映射是挂在服务器的 id 上的）
-            let mapping_section = editing.then(|| crate::mapping::section(&app, &old, cx));
-            dialog
-                .title(if editing {
-                    tr("编辑主机")
-                } else {
-                    tr("添加主机")
-                })
-                // 回车等于点确定；关不关对话框由 submit 自己决定
-                .on_ok({
-                    let submit = submit.clone();
-                    move |event, window, cx| {
-                        submit(event, window, cx);
-                        false
-                    }
-                })
-                .w(px(560.))
-                // 矮的屏幕（150% 缩放的 13 寸笔记本只有 700 来高）上表单放不下：内容区按窗口高度
-                // 限高、可以滚动，按钮一直在下面。原来最后一行被按钮切掉一半
-                .child(
-                    div()
-                        .id("host-form-scroll")
-                        .max_h((window.viewport_size().height - px(230.)).max(px(240.)))
-                        .overflow_y_scroll()
-                        .pr(px(4.))
-                        .child(
-                    v_flex()
-                        .gap_3()
-                        // 主机要满足的条件先说：ARM 的主机、git 太旧的主机连上了也用不了
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(tr("主机要求：x86_64（amd64）的 Linux 或 Windows，Git 2.31 及以上。")),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .items_start()
-                                .child(div().flex_1().min_w_0().child(field_with(
-                                    tr("主机地址"),
-                                    // ~/.ssh/config 里有配好的主机：可以直接选一个；没有就写一句
-                                    // VPS 控制台里哪一项填在这里
-                                    Some(match config_hosts.is_empty() {
-                                        true => div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(tr("VPS 控制台中的公网 IP"))
-                                            .into_any_element(),
-                                        false => {
-                                            let (hosts, host) = (config_hosts.clone(), host.clone());
-                                            Button::new("ssh-config-hosts")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(ui::icon_small(IconName::ChevronDown))
-                                                .label(tr("选择 ~/.ssh/config 中的主机"))
-                                                .dropdown_menu(move |mut menu, _, _| {
-                                                    for name in hosts.iter() {
-                                                        let (name, host) = (name.clone(), host.clone());
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new(name.clone()).on_click(
-                                                                move |_, window, cx| {
-                                                                    host.update(cx, |state, cx| {
-                                                                        state.set_value(name.clone(), window, cx)
-                                                                    });
-                                                                },
-                                                            ),
-                                                        );
-                                                    }
-                                                    menu
-                                                })
-                                                .into_any_element()
-                                        }
-                                    }),
-                                    Input::new(&host),
-                                )))
-                                .child(
-                                    div()
-                                        .w(px(96.))
-                                        .flex_none()
-                                        .child(field(tr("端口"), Input::new(&port))),
-                                ),
-                        )
-                        .child(field(tr("用户名"), Input::new(&user)))
-                        .child(
-                            h_flex()
-                                .gap_4()
-                                .child(div().text_sm().child(tr("登录方式")))
-                                .child(
-                                    Radio::new("auth-key")
-                                        .label(tr("密钥"))
-                                        .checked(auth_now == Auth::Key)
-                                        .on_click(pick_auth(Auth::Key)),
-                                )
-                                .child(
-                                    Radio::new("auth-password")
-                                        .label(tr("密码"))
-                                        .checked(auth_now == Auth::Password)
-                                        .on_click(pick_auth(Auth::Password)),
-                                ),
-                        )
-                        .map(|body| match auth_now {
-                            Auth::Key => body
-                                .child(field_with(
-                                    tr("私钥文件"),
-                                    None,
-                                    h_flex()
-                                        .gap_2()
-                                        .child(div().flex_1().min_w_0().child(Input::new(&key)))
-                                        .child(
-                                            Button::new("browse")
-                                                .label(tr("浏览…"))
-                                                .on_click(browse),
-                                        ),
-                                ))
-                                .child(secret_field(tr("私钥口令"), &passphrase)),
-                            Auth::Password => body.child(secret_field(tr("密码"), &password)),
-                        })
-                        .child(field(tr("名称"), Input::new(&name)))
-                        .child(advanced_toggle)
-                        .when(advanced_now, |body| {
-                            body.child(
-                                v_flex()
-                                    .gap_3()
-                                    .p_3()
-                                    .rounded(px(crate::ui::RADIUS))
-                                    .border_1()
-                                    .border_color(cx.theme().border)
-                                    .child(v_flex().gap_2().child(jump_field).children(route_line))
-                                    .child(field(tr("初始目录"), Input::new(&start_dir)))
-                                    .child(
-                                        Checkbox::new("forward-agent")
-                                            .label(tr(
-                                                "转发本机 ssh-agent（仅限受信任的主机）",
-                                            ))
-                                            .checked(forward_agent.get())
-                                            .on_click({
-                                                let forward_agent = forward_agent.clone();
-                                                move |checked, window, _| {
-                                                    forward_agent.set(*checked);
-                                                    window.refresh();
-                                                }
-                                            }),
-                                    )
-                                    .child(
-                                        Checkbox::new("auto-connect")
-                                            .label(tr("启动时自动连接"))
-                                            .checked(auto_connect.get())
-                                            .on_click({
-                                                let auto_connect = auto_connect.clone();
-                                                move |checked, window, _| {
-                                                    auto_connect.set(*checked);
-                                                    window.refresh();
-                                                }
-                                            }),
-                                    ),
-                            )
-                        })
-                        .when_some(problem.borrow().clone(), |body, found| {
-                            body.child(div().text_sm().text_color(danger).child(found))
-                        })
-                        // 这句说的是上面的登录信息，紧跟着它们；映射是单独的一节，放在最后
-                        .child(div().text_xs().text_color(muted).child(
-                            match (cfg!(windows), jump_now.is_some()) {
-                                (true, true) => tr(
-                                    "密码和私钥口令存入 Windows 凭据管理器。首次连接时在主机的 ~/.kuai/ 安装 kuaid，跳板机不安装。",
-                                ),
-                                (true, false) => tr(
-                                    "密码和私钥口令存入 Windows 凭据管理器。首次连接时在主机的 ~/.kuai/ 安装 kuaid。",
-                                ),
-                                (false, true) => tr(
-                                    "密码和私钥口令存入系统钥匙圈。首次连接时在主机的 ~/.kuai/ 安装 kuaid，跳板机不安装。",
-                                ),
-                                (false, false) => tr(
-                                    "密码和私钥口令存入系统钥匙圈。首次连接时在主机的 ~/.kuai/ 安装 kuaid。",
-                                ),
-                            },
-                        ))
-                        .children(mapping_section),
-                        ),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("test")
-                                .label(tr("测试连接"))
-                                .on_click(run_test),
-                        )
-                        .child(
-                            Button::new("cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("ok")
-                                .primary()
-                                .label(if editing {
-                                    tr("保存")
-                                } else {
-                                    tr("添加并连接")
-                                })
-                                .on_click(submit),
-                        ),
-                )
-        });
-    }
-
-    /// 选一个私钥文件，填进对话框的那一格。
-    fn pick_key_file(
-        &mut self,
-        input: Entity<InputState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr("选择私钥文件").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let path = path.to_string_lossy().into_owned();
-            this.update_in(cx, |_, window, cx| {
-                input.update(cx, |state, cx| state.set_value(path, window, cx));
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// 克隆仓库到本机（`server` 为空）或者某台服务器上，克隆完打开。
     fn clone_dialog(
         &mut self,
@@ -1252,44 +468,6 @@ impl ManagerView {
 }
 
 /// 经服务器连的（服务器页上它的名字后面）：「经由 A」。
-/// 存着的密码、口令还能不能给改过的设置用：密码只对原来的地址（用户、主机、端口）作数，私钥口令
-/// 只对原来的私钥文件作数。
-/// 主机表单保存时对存着的密码、口令做什么。
-enum SecretJob {
-    /// 不用动
-    Keep,
-    /// 存下这次填的
-    Save(String),
-    /// 用户点了「清除」：删掉，钥匙圈锁着就弹框要解锁
-    Forget,
-    /// 已经不作数了（登录方式、地址、私钥文件改了）：删掉，钥匙圈锁着就算了（留着也不会交错）
-    Drop,
-}
-
-impl SecretJob {
-    /// 做完；出错时是给用户看的那句话。可能要等（见 [`crate::secrets::set`]），在后台线程上跑。
-    fn run(self, server: &Server) -> Result<(), String> {
-        match self {
-            Self::Keep => Ok(()),
-            Self::Save(secret) => crate::secrets::set(server, &secret)
-                .map_err(|err| tf!("密码保存失败：{err}。连接时请重新输入。", err)),
-            Self::Forget => crate::secrets::forget(&server.id)
-                .map_err(|err| tf!("未能清除保存的密码：{err}", err)),
-            Self::Drop => {
-                crate::secrets::delete(&server.id);
-                Ok(())
-            }
-        }
-    }
-}
-
-fn same_secret_binding(old: &Server, new: &Server) -> bool {
-    match new.auth {
-        Auth::Password => new.destination == old.destination,
-        Auth::Key => new.identity_file == old.identity_file,
-    }
-}
-
 fn relay_tag(key: &str, via: SharedString, tip: SharedString, colors: Colors) -> AnyElement {
     name_tag(
         format!("relay:{key}"),
@@ -1445,23 +623,6 @@ pub(crate) fn confirm_in(
     });
 }
 
-fn field(label: &'static str, input: impl IntoElement) -> impl IntoElement {
-    field_with(label, None, input)
-}
-
-/// 选了跳板机以后，主机那一格的提示
-const HOST_VIA_JUMP: &str = "跳板机能访问到的地址，例如内网 IP";
-
-/// 「跳板机」下拉里的一项。
-#[derive(Clone)]
-struct JumpChoice {
-    id: String,
-    name: SharedString,
-    destination: SharedString,
-    /// 从本机到这台要先经过的跳板机的名字（它自己也经跳板机连接时才有）
-    via: Vec<SharedString>,
-}
-
 /// 名字后面的小标签：`accent` 时用强调色（「经由 …」），否则是灰的（「跳板机」）。
 fn name_tag(
     key: String,
@@ -1488,24 +649,6 @@ fn name_tag(
         .child(text)
         .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
         .into_any_element()
-}
-
-/// 一格：上面是名字（右边可以带个小按钮），下面是填的地方。
-fn field_with(
-    label: &'static str,
-    aside: Option<AnyElement>,
-    body: impl IntoElement,
-) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .child(
-            h_flex()
-                .h(px(20.))
-                .justify_between()
-                .child(div().text_sm().child(label))
-                .children(aside),
-        )
-        .child(body)
 }
 
 impl ManagerView {
@@ -1554,6 +697,7 @@ impl ManagerView {
         if self.host != host {
             self.host = host;
             self.adding = None;
+            self.conn_form = None;
             self.selected = None;
             self.section = Section::Repos;
             self.filter.clear();
@@ -2059,7 +1203,7 @@ impl ManagerView {
         let app = self.app.read(cx);
         let name = app.machine_name(&host);
         let summary: SharedString = match local {
-            true => tr("这台电脑").into(),
+            true => computer_name().unwrap_or_default().into(),
             false => crate::workspace::machine_status(app, &host, cx).0,
         };
         let repo_count = app.repos_on(&host).map(|repos| repos.len());
@@ -2216,102 +1360,22 @@ impl ManagerView {
             .into_any_element()
     }
 
-    /// 本机配置的服务器名字后面的小标签：是不是别的服务器的跳板机、经由哪几台连接、映射到本机的
-    /// 目录。另外返回移除它时要多说的一句（有别的服务器经它连接）。
-    fn server_tags(
-        &self,
-        key: &str,
-        colors: Colors,
-        cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, String) {
-        let app = self.app.read(cx);
-        let mut tags: Vec<AnyElement> = Vec::new();
-        let route: Vec<String> = app
-            .settings
-            .route(key)
-            .iter()
-            .map(|jump| jump.name.clone())
-            .collect();
-        let users: Vec<String> = app
-            .settings
-            .jump_users(key)
-            .iter()
-            .map(|user| user.name.clone())
-            .collect();
-        let mut removal_note = String::new();
-        if !users.is_empty() {
-            tags.push(name_tag(
-                format!("tag-jump:{key}"),
-                None,
-                tr("跳板机").into(),
-                tf!("经此主机连接：{names}", names = users.join(tr("、"))).into(),
-                false,
-                colors,
-            ));
-            removal_note = tf!(
-                "{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n",
-                names = users.join(tr("、"))
-            );
-        }
-        if !route.is_empty() {
-            // 悬停看全文（标签窄时会截断）
-            let via: SharedString = tf!("经由 {path}", path = route.join(" → ")).into();
-            tags.push(name_tag(
-                format!("tag-via:{key}"),
-                Some(IconName::CornerDownRight),
-                via.clone(),
-                via,
-                true,
-                colors,
-            ));
-        }
-        if let Some(server) = app.server(key).cloned() {
-            for mapping in &server.mappings {
-                tags.push(crate::mapping::chip(&self.app, &server, mapping, cx));
-            }
-        }
-        (tags, removal_note)
-    }
-
-    /// 右边顶上：图标、名字和小标签，下面是状态（点「N 个工作区」到工作区页看那台的）、登录信息；
-    /// 右边「连接」「编辑…」「⋯」。另外返回连不上的原因（单放一块，整段显示）。
+    /// 经这台连的另一台主机的顶上：图标、名字和「经由 …」，下面是状态、登录地址；没连着时右边
+    /// 「连接」。另外返回连不上的原因（单放一块，整段显示）。它的连接设置保存在转接的那台上，这里
+    /// 不能改。
     fn render_head(
         &self,
         key: &str,
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<Notice>) {
-        let local = key == LOCAL;
-        let relay = crate::machines::split_relay(key).map(|(via, _)| via.to_string());
-        let (dot, text, retry, failure) = match local {
-            true => {
-                // 本机：电脑名，本机的终端开在本机的 kuaid 里，连上了写上它的版本
-                let mut parts: Vec<String> = std::env::var("COMPUTERNAME").into_iter().collect();
-                if let ConnStatus::Ready(conn) = self.app.read(cx).status(LOCAL) {
-                    parts.push(format!("kuaid {}", conn.hello.version));
-                }
-                (None, SharedString::from(parts.join(" · ")), false, None)
-            }
-            false => {
-                let (dot, text, retry, failure) = self.conn_state(key, colors, cx);
-                (Some(dot), text, retry, failure)
-            }
-        };
+        let (dot, text, retry, failure) = self.conn_state(key, colors, cx);
         let (name, login, via_name) = {
             let app = self.app.read(cx);
-            let login: Option<SharedString> = match &relay {
-                Some(_) => app
-                    .relayed_server(key)
-                    .map(|server| server.destination.clone().into()),
-                None => app.server(key).map(|server| {
-                    let auto = match server.manual_connect {
-                        true => tr("手动连接"),
-                        false => tr("启动时自动连接"),
-                    };
-                    format!("{} · {auto}", server.destination).into()
-                }),
-            };
-            let via_name = relay.as_deref().map(|via| app.machine_name(via));
+            let login: Option<SharedString> = app
+                .relayed_server(key)
+                .map(|server| server.destination.clone().into());
+            let via_name = crate::machines::split_relay(key).map(|(via, _)| app.machine_name(via));
             (app.machine_name(key), login, via_name)
         };
         let status = h_flex()
@@ -2319,65 +1383,21 @@ impl ManagerView {
             .min_w_0()
             .text_xs()
             .text_color(colors.muted)
-            .children(dot.map(|dot| div().flex_none().size(px(7.)).rounded_full().bg(dot)))
+            .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
             .child(ui::clipped("server-status", text).flex_shrink(1.));
-        let (tags, removal_note) = match (&via_name, local) {
-            (Some(via), _) => {
-                let tip = tf!("由 {via} 连接，连接设置需在 {via} 上修改。", via = via);
-                (
-                    vec![relay_tag(key, via.clone(), tip.into(), colors)],
-                    String::new(),
-                )
-            }
-            (None, true) => (Vec::new(), String::new()),
-            (None, false) => self.server_tags(key, colors, cx),
-        };
-        let mut actions: Vec<AnyElement> = Vec::new();
-        if retry {
+        let tags = via_name.map(|via| {
+            let tip = tf!("由 {via} 连接，连接设置需在 {via} 上修改。", via = via);
+            relay_tag(key, via, tip.into(), colors)
+        });
+        let connect = retry.then(|| {
             let id = key.to_string();
-            actions.push(
-                Button::new("server-connect")
-                    .small()
-                    .primary()
-                    .icon(ui::icon(IconName::Plug))
-                    .label(tr("连接"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx)))
-                    .into_any_element(),
-            );
-        }
-        // 本机配置的服务器才能在这里编辑、移除；经由别的服务器连的，设置保存在那台上
-        if let Some(server) = self.app.read(cx).server(key).cloned() {
-            if server.disabled {
-                let (app, id) = (self.app.clone(), server.id.clone());
-                actions.push(
-                    Button::new("server-enable")
-                        .small()
-                        .primary()
-                        .label(tr("启用"))
-                        .on_click(move |_, _, cx| {
-                            app.update(cx, |app, cx| app.set_server_disabled(&id, false, cx))
-                        })
-                        .into_any_element(),
-                );
-            }
-            let edit = server.clone();
-            actions.push(
-                Button::new("server-edit")
-                    .small()
-                    .label(tr("编辑…"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.server_dialog(Some(edit.clone()), window, cx)
-                    }))
-                    .into_any_element(),
-            );
-            let repo_count = self.app.read(cx).repos_on(key).map(|repos| repos.len());
-            actions.push(self.server_menu(server, repo_count, removal_note));
-        }
-        let icon = if local {
-            IconName::Monitor
-        } else {
-            IconName::Server
-        };
+            Button::new("server-connect")
+                .small()
+                .primary()
+                .icon(ui::icon(IconName::Plug))
+                .label(tr("连接"))
+                .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx)))
+        });
         let head = h_flex()
             .items_start()
             .gap(px(12.))
@@ -2390,7 +1410,11 @@ impl ManagerView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icon).size_4().text_color(colors.accent)),
+                    .child(
+                        Icon::new(IconName::Server)
+                            .size_4()
+                            .text_color(colors.accent),
+                    ),
             )
             .child(
                 v_flex()
@@ -2416,9 +1440,164 @@ impl ManagerView {
                             .text_color(colors.muted)
                     })),
             )
-            .child(h_flex().flex_none().gap(px(6.)).children(actions))
+            .child(h_flex().flex_none().children(connect))
             .into_any_element();
         (head, failure)
+    }
+
+    /// 这台主机的连接表单（和添加主机页是同一张，见 `host_form`）：第一次看「连接」时建，换了主机
+    /// 重建。没保存的修改切到别的项再回来还在。
+    fn conn_form(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<HostForm>> {
+        self.app.read(cx).server(key)?;
+        if self.conn_form.as_ref().is_none_or(|(id, _)| id != key) {
+            let app = self.app.clone();
+            let form = cx.new(|cx| HostForm::new(app, Mode::Edit(key.to_string()), window, cx));
+            self.conn_form = Some((key.to_string(), form));
+        }
+        self.conn_form.as_ref().map(|(_, form)| form.clone())
+    }
+
+    /// 「连接」右边的卡片：连没连上（版本、用时），连不上的原因，正在转发的端口；下面「连接」或
+    /// 「重新连接」「诊断…」「停用」，停用着的只有「启用」。
+    fn render_conn_card(&self, key: &str, colors: Colors, cx: &mut Context<Self>) -> AnyElement {
+        let (dot, text, retry, notice) = self.conn_state(key, colors, cx);
+        let (disabled, status) = {
+            let app = self.app.read(cx);
+            (app.server_disabled(key), app.status(key))
+        };
+        let connecting = !disabled && matches!(status, ConnStatus::Connecting);
+        let connected = !disabled && !retry && matches!(status, ConnStatus::Ready(_));
+        // 状态那句话是「已连接 · kuaid … · git … · 连接用时 …」：第一段当标题，后面的写在下面
+        let (title, detail): (SharedString, Option<SharedString>) = match text.split_once(" · ") {
+            Some((title, detail)) => (title.to_string().into(), Some(detail.to_string().into())),
+            None => (text.clone(), None),
+        };
+        let detail = match disabled {
+            true => Some(tr("主机上的终端和定时任务不受影响。").into()),
+            false => detail,
+        };
+        let mark = match connecting {
+            true => Spinner::new().small().into_any_element(),
+            false => div().size(px(8.)).rounded_full().bg(dot).into_any_element(),
+        };
+        // 正在转发的端口（终端里点了主机上的 localhost 网址转过来的）：列出来，可以停掉
+        let forwards: Vec<AnyElement> = crate::port_forward::active(key, cx)
+            .into_iter()
+            .map(|(port, local)| {
+                let id = key.to_string();
+                h_flex()
+                    .child(
+                        Button::new(SharedString::from(format!("stop-forward-{port}")))
+                            .xsmall()
+                            .ghost()
+                            .label(tf!("停止转发 {port}（localhost:{local}）", port, local))
+                            .on_click(move |_, _, cx| crate::port_forward::stop(&id, port, cx)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let toggle = |id: &'static str, to: bool| {
+            let (app, key) = (self.app.clone(), key.to_string());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                app.update(cx, |app, cx| app.set_server_disabled(&key, to, cx));
+                let _ = id;
+            }
+        };
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        if disabled {
+            buttons.push(
+                Button::new("server-enable")
+                    .small()
+                    .primary()
+                    .label(tr("启用"))
+                    .on_click(toggle("enable", false))
+                    .into_any_element(),
+            );
+        } else {
+            if retry {
+                let id = key.to_string();
+                buttons.push(
+                    Button::new("server-connect")
+                        .small()
+                        .primary()
+                        .icon(ui::icon(IconName::Plug))
+                        .label(tr("连接"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx)))
+                        .into_any_element(),
+                );
+            }
+            if connected {
+                let (app, id) = (self.app.clone(), key.to_string());
+                buttons.push(
+                    Button::new("server-reconnect")
+                        .small()
+                        .label(tr("重新连接"))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |app, cx| app.reconnect_server(&id, cx))
+                        })
+                        .into_any_element(),
+                );
+            }
+            // 提示框里已经有「诊断…」的不重复
+            if !notice.as_ref().is_some_and(|notice| notice.diagnose) {
+                let id = key.to_string();
+                buttons.push(
+                    Button::new("server-diagnose")
+                        .small()
+                        .label(tr("诊断…"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            crate::diagnose::Diagnose::open(this.app.clone(), &id, None, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            buttons.push(div().flex_1().into_any_element());
+            buttons.push(
+                Button::new("server-disable")
+                    .small()
+                    .ghost()
+                    .label(tr("停用"))
+                    .on_click(toggle("disable", true))
+                    .into_any_element(),
+            );
+        }
+        let notice = notice.map(|notice| self.render_notice(key, notice, colors, cx));
+        v_flex()
+            .flex_1()
+            .min_w(px(260.))
+            // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
+            .pt(px(25.))
+            .child(
+                v_flex()
+                    .gap(px(10.))
+                    .p(px(18.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel)
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .child(mark)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+                    )
+                    .children(detail.map(|detail| {
+                        div()
+                            .text_sm()
+                            .text_color(colors.muted)
+                            .whitespace_normal()
+                            .child(detail)
+                    }))
+                    .children(notice)
+                    .children(forwards)
+                    .child(h_flex().gap(px(8.)).pt(px(4.)).children(buttons)),
+            )
+            .into_any_element()
     }
 
     /// 仓库放在哪些工作区的菜单（点行上的工作区标记弹出来）：这台主机上的工作区一行一个，勾着的是
@@ -2435,7 +1614,7 @@ impl ManagerView {
             let hues = state.workspace_hues();
             let writable = state.writable(&machine);
             let list = state.workspaces_on(&machine).unwrap_or_default();
-            menu = menu.min_w(px(200.)).label(tr("放在哪些工作区"));
+            menu = menu.min_w(px(200.)).label(tr("所属工作区"));
             for (key, name, _) in list {
                 let held = holds(state, &key, &entry);
                 let hue = hues
@@ -2552,7 +1731,7 @@ impl ManagerView {
                             .child(ui::icon_small(IconName::Plus))
                             .child(tr("工作区")),
                     )
-                    .tooltip(tr("放进工作区"))
+                    .tooltip(tr("添加到工作区"))
                     .dropdown_menu(self.ws_menu(entry))
                     .into_any_element(),
             ));
@@ -3045,15 +2224,7 @@ impl ManagerView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(colors.muted)
-                        .child(tr("工作区只是标签，删除后仓库仍在列表中。")),
-                )
+                .child(div().flex_1())
                 .child(
                     Button::new("ws-rename")
                         .ghost()
@@ -3328,7 +2499,7 @@ impl ManagerView {
                 .text_color(colors.muted)
                 .child(match total {
                     0 => tr("仅用作跳板机，暂无仓库。"),
-                    _ => tr("没有符合筛选的仓库。"),
+                    _ => tr("没有匹配的仓库"),
                 })
         });
         v_flex()
@@ -3336,95 +2507,6 @@ impl ManagerView {
             .child(bar)
             .children(filters)
             .child(card.children(empty).children(blocks))
-            .into_any_element()
-    }
-
-    /// 本机配置的服务器右上角的 ⋯：映射目录到本机、移除。
-    fn server_menu(
-        &self,
-        server: Server,
-        repo_count: Option<usize>,
-        removal_note: String,
-    ) -> AnyElement {
-        let menu_app = self.app.clone();
-        Button::new(SharedString::from(format!("more-{}", server.id)))
-            .small()
-            .ghost()
-            .icon(ui::icon(IconName::Ellipsis))
-            .tooltip(tr("更多"))
-            .dropdown_menu(move |menu, _, cx| {
-                let (app, remove) = (menu_app.clone(), server.clone());
-                let removal_note = removal_note.clone();
-                let (map_app, map_server) = (menu_app.clone(), server.clone());
-                let mut menu = menu.item(PopupMenuItem::new(tr("映射目录到本机…")).on_click(
-                    move |_, window, cx| {
-                        crate::mapping::map_dialog(
-                            map_app.clone(),
-                            map_server.id.clone(),
-                            map_server.start_dir.clone().unwrap_or_default(),
-                            None,
-                            window,
-                            cx,
-                        )
-                    },
-                ));
-                // 正在转发的端口（终端里点了主机上的 localhost 网址转过来的）：列出来，可以停掉
-                let forwards = crate::port_forward::active(&server.id, cx);
-                if !forwards.is_empty() {
-                    menu = menu.separator();
-                    for (port, local) in forwards {
-                        let id = server.id.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(tf!(
-                                "停止转发 {port}（localhost:{local}）",
-                                port,
-                                local
-                            ))
-                            .on_click(move |_, _, cx| crate::port_forward::stop(&id, port, cx)),
-                        );
-                    }
-                }
-                // 停用：配置留着、不再连它；主机上的终端和定时任务照常
-                let (toggle_app, toggle_id, off) =
-                    (menu_app.clone(), server.id.clone(), server.disabled);
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(match off {
-                            true => tr("启用主机"),
-                            false => tr("停用主机"),
-                        })
-                        .on_click(move |_, _, cx| {
-                            toggle_app
-                                .update(cx, |app, cx| app.set_server_disabled(&toggle_id, !off, cx))
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new(tr("移除…")).on_click(move |_, window, cx| {
-                            let (app, id) = (app.clone(), remove.id.clone());
-                            // 仓库列表保存在服务器上，不跟着没；这里只是不再连它
-                            let repos = match repo_count {
-                                Some(n) if n > 0 => {
-                                    tf!("{n} 个仓库将从列表移除。", n = n)
-                                }
-                                _ => String::new(),
-                            };
-                            confirm(
-                                tf!("移除主机 {name}？", name = remove.name),
-                                tf!(
-                                    "{destination}\n{jump}{repos}主机上的内容不受影响。",
-                                    destination = remove.destination,
-                                    jump = &removal_note,
-                                    repos = repos
-                                ),
-                                tr("移除主机"),
-                                true,
-                                window,
-                                cx,
-                                move |cx| app.update(cx, |app, cx| app.remove_server(&id, cx)),
-                            );
-                        }),
-                    )
-            })
             .into_any_element()
     }
 }
@@ -3453,10 +2535,22 @@ impl Render for ManagerView {
         // 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）；这台自己按左边选的那一项
         let relay = selected != self.host_key(cx);
         let mut parts: Vec<AnyElement> = Vec::new();
-        if relay || self.section == Section::Conn {
+        if relay {
             let (head, failure) = self.render_head(&selected, colors, cx);
             parts.push(head);
             parts.extend(failure.map(|notice| self.render_notice(&selected, notice, colors, cx)));
+        } else if self.section == Section::Conn {
+            // 表单在左（和添加主机页是同一张），状态在右
+            let form = self.conn_form(&selected, window, cx);
+            let card = self.render_conn_card(&selected, colors, cx);
+            parts.push(
+                h_flex()
+                    .items_start()
+                    .gap(px(30.))
+                    .children(form)
+                    .child(card)
+                    .into_any_element(),
+            );
         }
         if relay || self.section == Section::Daemon {
             // 在运行多久、开机时启动、重启（定时任务要它在）
