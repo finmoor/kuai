@@ -14,6 +14,7 @@ mod ext_tools;
 mod fonts;
 mod graph_paint;
 mod history;
+mod host_add;
 mod instance;
 mod keymap;
 mod keys_page;
@@ -33,6 +34,7 @@ mod repo;
 mod repo_rows;
 mod repo_scan;
 mod secrets;
+mod session_new;
 mod settings;
 mod settings_page;
 mod shell;
@@ -50,7 +52,6 @@ mod term_split;
 mod terminal;
 mod text;
 mod toast;
-mod tray;
 mod ui;
 mod update;
 mod update_view;
@@ -58,7 +59,6 @@ mod web_serve;
 mod win;
 mod windows;
 mod workspace;
-mod workspace_page;
 mod ws_links;
 mod zoom;
 
@@ -237,13 +237,13 @@ fn tell_settings_problems(
         .detach();
 }
 
-/// 设置 FR_LOG=1 时把日志打到标准错误，比如 GPUI 选用了哪块显卡。zbus、ksni 这些经 D-Bus 的库
+/// 设置 FR_LOG=1 时把日志打到标准错误，比如 GPUI 选用了哪块显卡。zbus 这些经 D-Bus 的库
 /// 每条消息记一行，只要它们的警告和错误。
 struct StderrLogger;
 
 impl log::Log for StderrLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        let chatty = ["zbus", "ksni", "tracing", "fuser"]
+        let chatty = ["zbus", "tracing", "fuser"]
             .iter()
             .any(|name| metadata.target().starts_with(name));
         match chatty {
@@ -438,7 +438,7 @@ fn main() {
     if std::env::var_os("FR_LOG").is_some() {
         let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Info));
     }
-    // 开机自启带的参数：有托盘就直接收进托盘
+    // 开机自启带的参数：窗口最小化着开
     let start_minimized = std::env::args().any(|arg| arg == autostart::MINIMIZED_FLAG);
     // 命令行给了目录：打开它（不是仓库先问是否初始化），和 Fork 的 `fork <路径>` 一样。
     // 相对路径按这个进程的当前目录算，交给已经运行的 Kuai 之前先换成绝对路径
@@ -472,8 +472,6 @@ fn main() {
     if update::apply_staged_at_startup() {
         return;
     }
-    // Linux：在后台问一下这个桌面有没有托盘，建托盘、设置页显示托盘选项时要用
-    tray::probe();
     // Linux：应用菜单里的 Kuai 和图标（解压即用，没有安装程序）
     desktop::integrate();
 
@@ -628,17 +626,18 @@ fn main() {
                 if std::env::var("FR_M0_OVERLAY").is_ok_and(|v| v == "1") {
                     window.set_debug_frame_overlay_mode(DebugFrameOverlayMode::Minimal);
                 }
-                // 主题、语言、托盘都由工作区按设置应用
+                // 主题、语言都由工作区按设置应用
                 let role = workspace::Role::Primary(prompts);
                 let workspace = cx.new(|cx| Workspace::new(app, updater, board, role, window, cx));
                 windows::register(&workspace, window.window_handle(), cx);
-                if start_minimized {
-                    workspace.update(cx, |ws, cx| ws.start_in_tray(window, cx));
-                }
                 // 通知、对话框要等组件库给窗口装上它那一层（open_window 在这个闭包返回以后才装），
                 // 在这里直接推会 panic：原来设置文件读不出来、命令行给的目录不存在时一启动就崩
                 let opener = workspace.downgrade();
                 window.defer(cx, move |window, cx| {
+                    // 开机自启：窗口最小化着开，不一登录就弹到眼前
+                    if start_minimized {
+                        window.minimize_window();
+                    }
                     if let Some(dir) = open_arg {
                         opener
                             .update(cx, |ws, cx| ws.open_local_dir(dir, window, cx))

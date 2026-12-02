@@ -500,7 +500,7 @@ fn terminal(
 ) -> Result<()> {
     use std::io::Write as _;
     const KEYS_AFTER: Duration = Duration::from_secs(2);
-    let mut stream = conn.term_open(repo, repo, &[], cols, rows);
+    let mut stream = conn.term_open(repo, repo, &[], None, cols, rows);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         block_on(async {

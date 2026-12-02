@@ -1,4 +1,4 @@
-//! GPUI 没有包的几个窗口操作：把窗口藏起来、再叫出来、问它是不是最小化了、让系统画的边框跟着
+//! GPUI 没有包的几个窗口操作：把窗口藏起来、再叫出来、让任务栏上的按钮闪、让系统画的边框跟着
 //! 深色主题。Windows 上对着自己窗口的句柄调 user32、dwmapi；Linux 上 X11 用窗口号（x11rb），
 //! Wayland 上只做得到「带着激活令牌叫到前面」（[`activate`]）。
 
@@ -14,12 +14,6 @@ mod imp {
     use core::ffi::c_void;
     use gpui_kit::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    #[repr(C)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
 
     /// `FLASHWINFO`
     #[repr(C)]
@@ -40,13 +34,8 @@ mod imp {
         fn IsIconic(hwnd: isize) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn FlashWindowEx(info: *const FlashInfo) -> i32;
-        fn GetCursorPos(point: *mut Point) -> i32;
-        fn WindowFromPoint(point: Point) -> isize;
-        fn GetAncestor(hwnd: isize, flags: u32) -> isize;
-        fn GetClassNameW(hwnd: isize, name: *mut u16, len: i32) -> i32;
         fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, ini: u32) -> i32;
     }
-    const GA_ROOT: u32 = 2;
     const SPI_GETWHEELSCROLLLINES: u32 = 0x0068;
     #[link(name = "dwmapi")]
     unsafe extern "system" {
@@ -101,10 +90,6 @@ mod imp {
         }
     }
 
-    pub fn is_minimized(hwnd: Hwnd) -> bool {
-        unsafe { IsIconic(hwnd.0) != 0 }
-    }
-
     pub fn flash(hwnd: Hwnd) {
         let info = FlashInfo {
             size: size_of::<FlashInfo>() as u32,
@@ -114,27 +99,6 @@ mod imp {
             timeout: 0,
         };
         unsafe { FlashWindowEx(&info) };
-    }
-
-    pub fn cursor_on_taskbar() -> bool {
-        let mut point = Point { x: 0, y: 0 };
-        // SAFETY：只读鼠标位置和那里的窗口的类名，缓冲区长度照实给
-        unsafe {
-            if GetCursorPos(&mut point) == 0 {
-                return false;
-            }
-            let root = GetAncestor(WindowFromPoint(point), GA_ROOT);
-            if root == 0 {
-                return false;
-            }
-            let mut name = [0u16; 64];
-            let len = GetClassNameW(root, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
-            // 主屏的任务栏、别的屏上的任务栏
-            matches!(
-                String::from_utf16_lossy(&name[..len]).as_str(),
-                "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
-        }
     }
 
     pub fn wheel_lines() -> f32 {
@@ -184,14 +148,14 @@ mod imp {
 }
 
 /// Linux：X11 上用窗口号做这几件事（x11rb，另开一条连接，不碰 GPUI 的）；Wayland 上没有窗口号
-/// （[`hwnd`] 是 None），藏不起来，调用的地方各自退而求其次（见 workspace 的托盘）。
+/// （[`hwnd`] 是 None），藏不起来，调用的地方改成最小化（见 workspace 的 `park_now`）。
 #[cfg(target_os = "linux")]
 mod imp {
     use super::Hwnd;
     use gpui_kit::Window;
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
-        AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, PropMode, UNMAP_NOTIFY_EVENT,
+        ClientMessageEvent, ConnectionExt as _, EventMask, PropMode, UNMAP_NOTIFY_EVENT,
         UnmapNotifyEvent,
     };
     use x11rb::rust_connection::RustConnection;
@@ -284,27 +248,9 @@ mod imp {
         activate_x11(hwnd.0 as u32, None);
     }
 
-    /// 窗口管理器把它最小化了（`_NET_WM_STATE` 里有 `_NET_WM_STATE_HIDDEN`）。
-    pub fn is_minimized(hwnd: Hwnd) -> bool {
-        let check = || -> Result<bool> {
-            let (conn, _) = connect()?;
-            let (state, hidden) = (
-                atom(&conn, "_NET_WM_STATE")?,
-                atom(&conn, "_NET_WM_STATE_HIDDEN")?,
-            );
-            let reply = conn
-                .get_property(false, hwnd.0 as u32, state, AtomEnum::ATOM, 0, 64)?
-                .reply()?;
-            Ok(reply
-                .value32()
-                .is_some_and(|mut atoms| atoms.any(|a| a == hidden)))
-        };
-        check().unwrap_or(false)
-    }
-
     /// X11 上把窗口叫到最前，最小化的、藏起来的也还原。
     ///
-    /// 带着令牌（startup id，通知服务、托盘、启动器给的）：写进窗口的 `_NET_STARTUP_ID`，窗口管理器
+    /// 带着令牌（startup id，通知服务、启动器给的）：写进窗口的 `_NET_STARTUP_ID`，窗口管理器
     /// 按这次启动、点击的时间戳激活它（mutter、KWin 都看这个属性的变化）；再以应用的身份（source=1）
     /// 带上令牌里的时间戳发 `_NET_ACTIVE_WINDOW`。没有令牌：以任务栏、窗口切换器的身份（source=2）
     /// 发。GPUI 的 `activate_window` 发的是 source=1、时间戳为 0，mutter 防抢焦点，只让 Dock 上的
@@ -340,9 +286,6 @@ mod imp {
 
     /// 不闪：要提醒时由 GPUI 的 `request_attention` 设 `_NET_WM_STATE_DEMANDS_ATTENTION`（见 workspace）。
     pub fn flash(_: Hwnd) {}
-    pub fn cursor_on_taskbar() -> bool {
-        false
-    }
     pub fn wheel_lines() -> f32 {
         3.
     }
@@ -461,13 +404,7 @@ mod imp {
     }
     pub fn hide(_: Hwnd) {}
     pub fn show(_: Hwnd) {}
-    pub fn is_minimized(_: Hwnd) -> bool {
-        false
-    }
     pub fn flash(_: Hwnd) {}
-    pub fn cursor_on_taskbar() -> bool {
-        false
-    }
     pub fn wheel_lines() -> f32 {
         3.
     }
@@ -487,8 +424,8 @@ fn startup_time(token: &str) -> Option<u32> {
 }
 
 /// Linux 上把窗口叫到最前，最小化的（X11 上藏起来的）也还原。`token` 是别人给的激活令牌：点系统
-/// 通知时通知服务给的、点托盘图标时托盘给的、再次启动时启动器给的（X11 上是 startup id，Wayland
-/// 上是 xdg-activation 令牌）。窗口不在前台时，带着它窗口管理器才肯把焦点交过来。
+/// 通知时通知服务给的、再次启动时启动器给的（X11 上是 startup id，Wayland 上是 xdg-activation
+/// 令牌）。窗口不在前台时，带着它窗口管理器才肯把焦点交过来。
 /// Windows 上用 [`show`]。
 #[cfg(target_os = "linux")]
 pub fn activate(window: &mut Window, token: Option<&str>) {
@@ -511,7 +448,7 @@ pub fn activate(window: &mut Window, token: Option<&str>) {
 #[cfg(not(target_os = "linux"))]
 pub fn activate(_: &mut Window, _: Option<&str>) {}
 
-/// 把窗口藏起来（任务栏上的按钮也没了），只能从托盘叫回来。
+/// 把窗口藏起来（任务栏上的按钮也没了）。
 pub fn hide(hwnd: Hwnd) {
     imp::hide(hwnd)
 }
@@ -520,18 +457,9 @@ pub fn show(hwnd: Hwnd) {
     imp::show(hwnd)
 }
 
-pub fn is_minimized(hwnd: Hwnd) -> bool {
-    imp::is_minimized(hwnd)
-}
-
 /// 让任务栏上的按钮闪，到窗口回到前台为止（窗口不在前台时有事要说）。
 pub fn flash(hwnd: Hwnd) {
     imp::flash(hwnd)
-}
-
-/// 鼠标在任务栏上：刚才的最小化是点了任务栏上的按钮（系统把在前面的窗口最小化了）。
-pub fn cursor_on_taskbar() -> bool {
-    imp::cursor_on_taskbar()
 }
 
 /// 滚轮滚一格走几行（系统设置里的，默认 3）。GPUI 报的滚动量已经乘过它。

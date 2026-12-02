@@ -47,8 +47,10 @@ pub enum ManagerEvent {
     Open(RepoEntry),
     /// 给这个仓库改名（对话框由主窗口开）
     Rename(RepoEntry),
-    /// 到工作区页看这台电脑上的工作区（服务器上的「3 个工作区」）
-    ShowWorkspaces(String),
+    /// 新加了一台主机：窗口换到它
+    HostAdded(String),
+    /// 添加主机页关了（不加了，或者加好了在别的窗口看）：回到来的那一页
+    AddClosed,
     /// 到会话页看这个仓库的终端（点了仓库那一行的终端个数）
     Terminals(RepoEntry),
     /// 在这个仓库里新开一个终端，运行选的这个（None 是只开 shell），到会话页显示
@@ -60,13 +62,74 @@ pub struct ManagerView {
     /// 子仓库、分支、改动数（和工作区页共用一份）
     scan: Entity<RepoScan>,
     board: Entity<TermBoard>,
-    /// 左边选中的那台（这次运行里记着；没选过是本机）
+    /// 窗口看的那台主机：这一页管的就是它
+    host: String,
+    /// 左边选的是哪一项
+    section: Section,
+    /// 仓库列表按工作区筛：空的是全部，`-` 是未加入工作区的，别的是工作区的 id
+    filter: String,
+    /// 左边选了经这台主机连的另一台（「经此主机连接」下面的）：右边看它
     selected: Option<String>,
     /// 这一页显示着
     visible: bool,
+    /// 自己（菜单里的事要回到这里做）
+    me: WeakEntity<Self>,
+    /// 添加主机页开着（见 `host_add`）：盖住这一页，加完、取消了才回来
+    adding: Option<Entity<crate::host_add::HostAdd>>,
     /// 主机主目录下找到的仓库（连上、列表还空着时找一次，见 [`Self::discover`]）
     discovered: std::collections::HashMap<String, Discovered>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// 添加仓库的三种办法（仓库那一行末尾的「+」）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AddRepo {
+    /// 主机上已有的仓库
+    Open,
+    Clone,
+    /// 新建文件夹并初始化
+    New,
+}
+
+/// 左边的几项（原型 `docs/design/host-pages/design-demos/host-pages-v2.html` 的「管理此主机」）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Repos,
+    Conn,
+    Daemon,
+    Maps,
+}
+
+/// 未加入工作区的仓库在筛选里记成这个。
+const UNBOUND: &str = "-";
+
+/// 一个仓库的终端：几个还在的，和最要紧的那个的状态（待查看比运行中要紧，运行中比静默、空闲要紧；
+/// 离开期间有更新的算待查看）。
+pub(crate) fn terminal_summary(
+    board: &TermBoard,
+    entry: &RepoEntry,
+) -> Option<(usize, crate::term_board::TermState)> {
+    use crate::term_board::TermState;
+    let rows = board.terms_of(entry)?;
+    let alive: Vec<_> = rows.iter().filter(|row| row.alive).collect();
+    let rank = |state: TermState| match state {
+        TermState::Waiting => 0,
+        TermState::Running => 1,
+        TermState::Quiet => 2,
+        TermState::Idle => 3,
+        TermState::Unknown => 4,
+    };
+    let state = |row: &&crate::term_board::Row| match row.wants_look() {
+        true => TermState::Waiting,
+        false => row.state,
+    };
+    let worst = alive.iter().map(state).min_by_key(|s| rank(*s))?;
+    Some((alive.len(), worst))
+}
+
+/// 工作区 `key` 里有没有这个仓库。
+fn holds(app: &AppState, key: &crate::machines::WorkspaceKey, entry: &RepoEntry) -> bool {
+    app.members(key).iter().any(|member| member == entry)
 }
 
 /// 一台主机主目录下找到的仓库。
@@ -103,8 +166,13 @@ impl ManagerView {
             app,
             scan,
             board,
+            host: LOCAL.to_string(),
+            section: Section::Repos,
+            filter: String::new(),
             selected: None,
             visible: false,
+            me: cx.weak_entity(),
+            adding: None,
             discovered: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         }
@@ -215,9 +283,53 @@ impl ManagerView {
         }
     }
 
-    /// 欢迎页的「连接远程主机」：打开添加主机的对话框。
+    /// 「添加主机…」、欢迎页的「连接远程主机」：这一页换成添加主机页（见 `host_add`）。
     pub fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.server_dialog(None, window, cx);
+        use crate::host_add::{HostAdd, HostAddEvent};
+        if let Some(page) = self.adding.clone() {
+            page.update(cx, |page, cx| page.focus_address(window, cx));
+            return;
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| HostAdd::new(app, window, cx));
+        cx.subscribe(&page, |this, _, event: &HostAddEvent, cx| {
+            this.adding = None;
+            match event {
+                // 在这个窗口看：窗口换到它，这一页就是它的「仓库」（主目录下找到的仓库在这里）
+                HostAddEvent::Open { id, fresh: false } => {
+                    cx.emit(ManagerEvent::HostAdded(id.clone()))
+                }
+                HostAddEvent::Open { id, fresh: true } => {
+                    crate::windows::open(id.clone(), None, None, cx);
+                    cx.emit(ManagerEvent::AddClosed);
+                }
+                HostAddEvent::Close => cx.emit(ManagerEvent::AddClosed),
+            }
+            cx.notify();
+        })
+        .detach();
+        page.update(cx, |page, cx| page.focus_address(window, cx));
+        self.adding = Some(page);
+        cx.notify();
+    }
+
+    /// 添加主机页开着。
+    pub fn adding(&self) -> bool {
+        self.adding.is_some()
+    }
+
+    /// 关掉添加主机页（标签上的 ×、Ctrl+W）：没连上的那台不留，关完发 [`ManagerEvent::AddClosed`]。
+    pub fn close_adding(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.adding.clone() {
+            page.update(cx, |page, cx| page.close(cx));
+        }
+    }
+
+    /// 不看添加主机页了（要看这台主机自己的那几项）。填了一半的不留；已经存下的那台留着。
+    pub fn stop_adding(&mut self, cx: &mut Context<Self>) {
+        if self.adding.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// 欢迎页「在本机开始」的「打开仓库…」：选本机的目录（同「添加本机仓库…」）。
@@ -468,6 +580,8 @@ impl ManagerView {
                         // 映射、它是哪台电脑不在这张表单里，`update_server` 留着原来的
                         mappings: Vec::new(),
                         manual_connect: !auto_connect.get(),
+                        // 停用不在这张表单里，`update_server` 留着原来的
+                        disabled: false,
                         machine: None,
                     };
                     Ok((server, secret))
@@ -517,9 +631,10 @@ impl ManagerView {
                         }
                     });
                     stored.id = id.clone();
-                    // 新加的：右边换成它（连上以后是它的下一步、主目录下找到的仓库）
+                    // 新加的：窗口换到它（连上以后是它的下一步、主目录下找到的仓库）
                     if !editing {
-                        me.update(cx, |this, cx| this.select(id.clone(), cx)).ok();
+                        me.update(cx, |_, cx| cx.emit(ManagerEvent::HostAdded(id.clone())))
+                            .ok();
                     }
                     // 存、删可能要等（Linux 上钥匙圈锁着、还没有时弹系统的框等用户），放到后台做，不卡
                     // 界面；做完再连，连接时要读存着的
@@ -1205,7 +1320,6 @@ fn local_badge(local: String, colors: Colors) -> Div {
 #[derive(Clone, Copy)]
 struct Colors {
     muted: Hsla,
-    hover: Hsla,
     border: Hsla,
     danger: Hsla,
     warning: Hsla,
@@ -1395,18 +1509,279 @@ fn field_with(
 }
 
 impl ManagerView {
-    /// 左边列的电脑：本机、本机配置的各台服务器；连着的服务器上配置的服务器（经由它连接）跟在
-    /// 它下面，认出来是本机、是它自己或者本机直接配置了的那台的不重复列（见 `machines::Identities`）。
-    fn machine_keys(&self, cx: &App) -> Vec<String> {
-        self.app.read(cx).machine_keys()
+    /// 这一页管的主机：窗口看的那台（已经移除了就是本机）。
+    fn host_key(&self, cx: &App) -> String {
+        match self.host == LOCAL || self.app.read(cx).server(&self.host).is_some() {
+            true => self.host.clone(),
+            false => LOCAL.to_string(),
+        }
     }
 
-    /// 选中的那台：没选过、选的那台不在了（移除了，经由的那台断开了）是本机。
+    /// 经这台主机连的别的主机（它上面配置的服务器）：左边列在「经此主机连接」下面。认出来是本机、
+    /// 是它自己或者本机直接配置了的那台的不重复列（见 `machines::Identities`）。
+    fn relay_keys(&self, cx: &App) -> Vec<String> {
+        let host = self.host_key(cx);
+        self.app
+            .read(cx)
+            .machine_keys()
+            .into_iter()
+            .filter(|key| crate::machines::split_relay(key).is_some_and(|(via, _)| via == host))
+            .collect()
+    }
+
+    /// 右边看的是哪台：这台主机，或者左边选的经它连的那台（那台不在了就回到这台）。
     fn selected(&self, cx: &App) -> String {
         match &self.selected {
-            Some(id) if self.machine_keys(cx).contains(id) => id.clone(),
-            _ => LOCAL.to_string(),
+            Some(id) if self.relay_keys(cx).contains(id) => id.clone(),
+            _ => self.host_key(cx),
         }
+    }
+
+    /// 往这台主机加一个仓库（Git、文件上面那一行末尾的「+」）：对话框和这一页上的按钮是同一个。
+    pub fn add_repo(&mut self, what: AddRepo, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.host_key(cx);
+        let server = (key != LOCAL).then(|| key.clone());
+        match (what, server) {
+            (AddRepo::Open, None) => self.add_local(window, cx),
+            (AddRepo::Open, Some(server)) => self.open_remote_dialog(server, window, cx),
+            (AddRepo::Clone, server) => self.clone_dialog(server, window, cx),
+            (AddRepo::New, server) => self.new_project_dialog(server, window, cx),
+        }
+    }
+
+    /// 窗口换了主机：这一页跟着管那台，回到「仓库」。
+    pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
+        if self.host != host {
+            self.host = host;
+            self.adding = None;
+            self.selected = None;
+            self.section = Section::Repos;
+            self.filter.clear();
+            if self.visible {
+                self.want_scan(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// 到左边的某一项；`filter` 是仓库列表先筛哪个工作区（工作区的 id，None 不动）。
+    pub fn show_section(
+        &mut self,
+        section: Section,
+        filter: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.adding = None;
+        self.selected = None;
+        self.section = section;
+        if let Some(filter) = filter {
+            self.filter = filter;
+        }
+        cx.notify();
+    }
+
+    /// 筛选现在算哪个：选的工作区已经删了就是全部。
+    fn filter_now(&self, key: &str, cx: &App) -> String {
+        let known = self.filter.is_empty()
+            || self.filter == UNBOUND
+            || self
+                .app
+                .read(cx)
+                .workspaces_on(key)
+                .unwrap_or_default()
+                .iter()
+                .any(|(ws, ..)| ws.id == self.filter);
+        match known {
+            true => self.filter.clone(),
+            false => String::new(),
+        }
+    }
+
+    /// 新建工作区（筛选那一排的「+」、行上工作区菜单里的「新建工作区…」）：存在这台主机上，建好了
+    /// 筛到它；`entry` 有值时顺手把这个仓库放进去。
+    fn new_workspace(
+        &mut self,
+        machine: String,
+        entry: Option<RepoEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_writable(&machine, window, cx) {
+            return;
+        }
+        let place = (machine.clone(), self.app.read(cx).machine_name(&machine));
+        let this = cx.entity().downgrade();
+        crate::workspace::new_workspace_dialog(place, window, cx, move |name, machine, _, cx| {
+            this.update(cx, |this, cx| {
+                let key = this
+                    .app
+                    .update(cx, |app, cx| app.add_workspace(&machine, &name, cx));
+                let Some(key) = key else {
+                    return;
+                };
+                match &entry {
+                    Some(entry) => {
+                        this.app.update(cx, |app, cx| {
+                            app.add_to_workspace(&key, entry, cx);
+                        });
+                    }
+                    None => this.filter = key.id.clone(),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn check_writable(&self, machine: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let app = self.app.read(cx);
+        if app.writable(machine) {
+            return true;
+        }
+        let text = tf!(
+            "{name} 未连接，无法修改。",
+            name = app.machine_name(machine)
+        );
+        window.push_notification(Notification::warning(text), cx);
+        false
+    }
+
+    fn rename_workspace(
+        &mut self,
+        key: crate::machines::WorkspaceKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_writable(&key.machine, window, cx) {
+            return;
+        }
+        let old = self.app.read(cx).workspace_name(&key).to_string();
+        let app = self.app.clone();
+        crate::workspace::ask_name(
+            tr("重命名工作区"),
+            tr("新名称"),
+            old,
+            tr("重命名"),
+            false,
+            None,
+            window,
+            cx,
+            move |name, _, cx| app.update(cx, |app, cx| app.rename_workspace(&key, &name, cx)),
+        );
+    }
+
+    /// 删掉一个工作区（先问一下）。每台电脑至少留一个。仓库还在列表里。
+    fn delete_workspace(
+        &mut self,
+        key: crate::machines::WorkspaceKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_writable(&key.machine, window, cx) {
+            return;
+        }
+        let (name, machine, count) = {
+            let app = self.app.read(cx);
+            (
+                app.workspace_name(&key),
+                app.machine_name(&key.machine),
+                app.workspace_count(&key.machine),
+            )
+        };
+        if count <= 1 {
+            let text = match key.is_local() {
+                true => tr("无法删除最后一个工作区。").to_string(),
+                false => tf!("无法删除 {machine} 上的最后一个工作区。", machine),
+            };
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        }
+        let mut description = String::new();
+        // 服务器上的工作区：别的电脑上也跟着没了
+        if !key.is_local() {
+            description.push_str(&tf!(
+                "工作区保存在 {machine}，所有电脑将同步删除。",
+                machine
+            ));
+        }
+        description.push_str(tr("仓库仍在列表中。"));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, key) = (this.clone(), key.clone());
+            alert
+                .title(tf!("删除工作区「{name}」？", name))
+                .description(description.clone())
+                .on_ok(|_, _, _| false)
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(tr("取消"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("ok")
+                                .label(tr("删除工作区"))
+                                .with_variant(ButtonVariant::Danger)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let key = key.clone();
+                                    this.update(cx, |this, cx| {
+                                        this.filter.clear();
+                                        this.app.update(cx, |app, cx| {
+                                            app.remove_workspace(&key, cx);
+                                            app.resolve_current(cx);
+                                        });
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// 移除这台主机（先问一下；左下角的「移除主机…」）。
+    fn remove_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.host_key(cx);
+        let Some(server) = self.app.read(cx).server(&key).cloned() else {
+            return;
+        };
+        let users: Vec<String> = self
+            .app
+            .read(cx)
+            .settings
+            .jump_users(&key)
+            .iter()
+            .map(|user| user.name.clone())
+            .collect();
+        let jump = match users.is_empty() {
+            true => String::new(),
+            false => tf!(
+                "{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n",
+                names = users.join(tr("、"))
+            ),
+        };
+        // 仓库列表保存在服务器上，不跟着没；这里只是不再连它
+        let repos = match self.app.read(cx).repos_on(&key).map(|repos| repos.len()) {
+            Some(n) if n > 0 => tf!("{n} 个仓库将从列表移除。", n = n),
+            _ => String::new(),
+        };
+        let (app, id) = (self.app.clone(), server.id.clone());
+        confirm(
+            tf!("移除主机 {name}？", name = server.name),
+            tf!(
+                "{destination}\n{jump}{repos}主机上的内容不受影响。",
+                destination = server.destination,
+                jump = &jump,
+                repos = repos
+            ),
+            tr("移除主机"),
+            true,
+            window,
+            cx,
+            move |cx| app.update(cx, |app, cx| app.remove_server(&id, cx)),
+        );
     }
 
     /// 这一页显示出来了：读一遍选中那台上各个仓库的子仓库、分支、改动数。
@@ -1425,12 +1800,6 @@ impl ManagerView {
         let machine = self.selected(cx);
         let repos = self.app.read(cx).repos_on(&machine).unwrap_or_default();
         self.scan.update(cx, |scan, cx| scan.want(&repos, cx));
-    }
-
-    pub fn select(&mut self, machine: String, cx: &mut Context<Self>) {
-        self.selected = Some(machine);
-        self.want_scan(cx);
-        cx.notify();
     }
 
     /// 展开、收起一个仓库下面的子仓库（这一页默认收着，列的是整台的仓库，全展开太长）。
@@ -1576,6 +1945,9 @@ impl ManagerView {
         let app = self.app.read(cx);
         let loaded = app.machine(key).map(|m| m.live);
         let off = colors.muted.opacity(0.6);
+        if app.server_disabled(key) {
+            return (off, tr("已停用").into(), false, None);
+        }
         match app.status(key) {
             ConnStatus::Idle => (off, tr("未连接").into(), true, None),
             // 后台重连的这一轮还没连上：上次失败的原因和「诊断…」留着
@@ -1636,132 +2008,42 @@ impl ManagerView {
         }
     }
 
-    /// 左边列表里的一台：图标、名字，下面一行是连没连上、几个仓库。经由别的服务器连的缩进一格，
-    /// 挂在那台下面。
-    fn render_machine_row(
-        &self,
-        ix: usize,
-        key: &str,
+    /// 左边的一行：图标、名字、右边的个数。
+    fn nav_row(
+        id: impl Into<ElementId>,
+        icon: IconName,
+        label: SharedString,
+        count: Option<usize>,
         on: bool,
-        colors: Colors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        cx: &App,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
-        let (selected_bg, secondary, fg) = (
-            theme.sidebar_accent,
-            theme.secondary,
-            theme.sidebar_foreground,
-        );
-        let local = key == LOCAL;
-        let relay = crate::machines::split_relay(key).map(|(via, _)| via.to_string());
-        let (name, via, dot, line) = {
-            let app = self.app.read(cx);
-            let count = app.repos_on(key).map(|repos| repos.len());
-            let name = app.machine_name(key);
-            // 经由哪台：淡淡写在名字后面，下面那一行和直接连的一样（写在下面那行太长，几个仓库被截掉）
-            let via: Option<SharedString> = relay
-                .as_ref()
-                .map(|via| tf!("经由 {path}", path = app.machine_name(via)).into());
-            match local {
-                true => (
-                    name,
-                    via,
-                    None,
-                    SharedString::from(tf!("{n} 个仓库", n = count.unwrap_or(0))),
-                ),
-                false => {
-                    let (dot, text, ..) = self.conn_state(key, colors, cx);
-                    // 连着时那一句很长（版本、延迟），列表里只写有几个仓库
-                    let line: SharedString = match (app.writable(key), count) {
-                        (true, Some(n)) => tf!("已连接 · {n} 个仓库", n = n).into(),
-                        _ => text,
-                    };
-                    (name, via, Some(dot), line)
-                }
-            }
-        };
-        let icon = if local {
-            IconName::Monitor
-        } else {
-            IconName::Server
-        };
-        let id = key.to_string();
+        let (selected, hover, muted) =
+            (theme.list_active, theme.list_hover, theme.muted_foreground);
         h_flex()
-            .id(("server-row", ix))
-            .min_h(px(46.))
+            .id(id)
+            .h(px(32.))
             .mx(px(6.))
-            .when(relay.is_some(), |row| row.ml(px(24.)))
-            .px(px(8.))
-            .gap(px(10.))
+            .px(px(10.))
+            .gap(px(9.))
             .rounded(px(ui::RADIUS))
             .cursor_pointer()
-            .text_color(fg)
-            .when(on, |row| row.bg(selected_bg))
-            .when(!on, |row| row.hover(|s| s.bg(colors.hover)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
-            .child(
+            .text_sm()
+            .when(on, |row| row.bg(selected))
+            .when(!on, |row| row.hover(|s| s.bg(hover)))
+            .child(ui::icon(icon).flex_none().text_color(muted))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(count.map(|n| {
                 div()
                     .flex_none()
-                    .size(px(28.))
-                    .rounded(px(7.))
-                    .bg(if on {
-                        colors.accent.opacity(0.22)
-                    } else {
-                        secondary
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::icon(icon).text_color(if on {
-                        colors.accent
-                    } else {
-                        colors.muted
-                    })),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(px(6.))
-                            .child(
-                                ui::clipped(("server-name", ix), name)
-                                    .flex_shrink(1.)
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .children(via.map(|via| {
-                                div()
-                                    .flex_shrink(2.)
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(colors.muted)
-                                    .child(via)
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(px(5.))
-                            .children(
-                                dot.map(|dot| {
-                                    div().flex_none().size(px(6.)).rounded_full().bg(dot)
-                                }),
-                            )
-                            .child(
-                                ui::clipped(("server-line", ix), line)
-                                    .text_xs()
-                                    .text_color(colors.muted),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(n.to_string())
+            }))
     }
 
-    /// 左边：顶上一条（几台、几台连着），本机和各台服务器，最下面「添加服务器…」。
+    /// 左边：顶上是这台主机，下面是仓库、连接、常驻进程、目录映射；经它连的别的主机列在后面；
+    /// 最下面「移除主机…」。别的主机不在这一页出现（在标题栏的主机菜单里）。
     fn render_side(
         &self,
         selected: &str,
@@ -1771,17 +2053,104 @@ impl ManagerView {
     ) -> AnyElement {
         let theme = cx.theme();
         let (panel, border) = (theme.sidebar, theme.sidebar_border);
-        let keys = self.machine_keys(cx);
-        let summary = {
-            let app = self.app.read(cx);
-            let live = keys.iter().filter(|key| app.writable(key)).count();
-            tf!("已连接 {m}/{n} 台", n = keys.len(), m = live)
+        let host = self.host_key(cx);
+        let local = host == LOCAL;
+        let on_host = selected == host;
+        let app = self.app.read(cx);
+        let name = app.machine_name(&host);
+        let summary: SharedString = match local {
+            true => tr("这台电脑").into(),
+            false => crate::workspace::machine_status(app, &host, cx).0,
         };
-        let rows: Vec<AnyElement> = keys
-            .iter()
-            .enumerate()
-            .map(|(ix, key)| self.render_machine_row(ix, key, key == selected, colors, cx))
-            .collect();
+        let repo_count = app.repos_on(&host).map(|repos| repos.len());
+        let server = app.server(&host).cloned();
+        let map_count = server.as_ref().map(|server| server.mappings.len());
+        let relays = self.relay_keys(cx);
+        let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
+            Self::nav_row(
+                label,
+                icon,
+                label.into(),
+                count,
+                on_host && self.section == section,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_section(section, None, cx);
+                this.want_scan(cx);
+            }))
+        };
+        let mut rows: Vec<AnyElement> = vec![
+            item(
+                Section::Repos,
+                IconName::FolderGit2,
+                trc("列表", "仓库"),
+                repo_count,
+            )
+            .into_any_element(),
+        ];
+        if !local {
+            rows.push(item(Section::Conn, IconName::Plug, tr("连接"), None).into_any_element());
+        }
+        rows.push(item(Section::Daemon, IconName::Cpu, tr("常驻进程"), None).into_any_element());
+        if server.is_some() {
+            rows.push(
+                item(
+                    Section::Maps,
+                    IconName::Link,
+                    tr("目录映射"),
+                    map_count.filter(|n| *n > 0),
+                )
+                .into_any_element(),
+            );
+        }
+        if !relays.is_empty() {
+            rows.push(
+                div()
+                    .px(px(16.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .text_color(colors.muted)
+                    .child(tr("经此主机连接"))
+                    .into_any_element(),
+            );
+            for (ix, key) in relays.iter().enumerate() {
+                let (to, label) = (key.clone(), app.machine_name(key));
+                rows.push(
+                    Self::nav_row(
+                        ("relay-host", ix),
+                        IconName::CornerDownRight,
+                        label,
+                        None,
+                        selected == key,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(to.clone());
+                        this.want_scan(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        let remove = server.is_some().then(|| {
+            div()
+                .flex_none()
+                .p(px(8.))
+                .border_t_1()
+                .border_color(border)
+                .child(
+                    Button::new("remove-host")
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .label(tr("移除主机…"))
+                        .text_color(colors.danger)
+                        .on_click(cx.listener(|this, _, window, cx| this.remove_host(window, cx))),
+                )
+        });
         v_flex()
             .w(px(width))
             .flex_none()
@@ -1807,14 +2176,20 @@ impl ManagerView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(ui::icon(IconName::Server).text_color(colors.accent)),
+                            .child(
+                                ui::icon(match local {
+                                    true => IconName::Monitor,
+                                    false => IconName::Server,
+                                })
+                                .text_color(colors.accent),
+                            ),
                     )
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .child(
-                                ui::clipped("servers-title", trc("页面", "主机"))
+                                ui::clipped("servers-title", name)
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
@@ -1830,29 +2205,13 @@ impl ManagerView {
                     .id("server-rows")
                     .flex_1()
                     .min_h_0()
-                    .pt(px(6.))
+                    .pt(px(8.))
                     .pb(px(10.))
                     .gap(px(2.))
                     .overflow_y_scroll()
                     .children(rows),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .p(px(8.))
-                    .border_t_1()
-                    .border_color(border)
-                    .child(
-                        Button::new("add-server")
-                            .small()
-                            .w_full()
-                            .icon(ui::icon(IconName::Plus))
-                            .label(tr("添加主机…"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.server_dialog(None, window, cx)
-                            })),
-                    ),
-            )
+            .children(remove)
             .child(crate::side_split::handle("servers-side-split", &self.app))
             .into_any_element()
     }
@@ -1938,13 +2297,8 @@ impl ManagerView {
                 (Some(dot), text, retry, failure)
             }
         };
-        let (name, workspaces, login, via_name) = {
+        let (name, login, via_name) = {
             let app = self.app.read(cx);
-            // 经由别的服务器连的：工作区页的下拉里没有它，不给链接
-            let workspaces = match relay {
-                Some(_) => None,
-                None => app.workspaces_on(key).map(|list| list.len()),
-            };
             let login: Option<SharedString> = match &relay {
                 Some(_) => app
                     .relayed_server(key)
@@ -1958,29 +2312,15 @@ impl ManagerView {
                 }),
             };
             let via_name = relay.as_deref().map(|via| app.machine_name(via));
-            (app.machine_name(key), workspaces, login, via_name)
+            (app.machine_name(key), login, via_name)
         };
-        let machine = key.to_string();
-        let link = workspaces.map(|n| {
-            div()
-                .id("server-workspaces")
-                .flex_none()
-                .text_color(colors.accent)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(tf!("{n} 个工作区", n = n))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(ManagerEvent::ShowWorkspaces(machine.clone()))
-                }))
-        });
         let status = h_flex()
             .gap(px(6.))
             .min_w_0()
             .text_xs()
             .text_color(colors.muted)
             .children(dot.map(|dot| div().flex_none().size(px(7.)).rounded_full().bg(dot)))
-            .child(ui::clipped("server-status", text).flex_shrink(1.))
-            .when_some(link, |row, link| row.child("·").child(link));
+            .child(ui::clipped("server-status", text).flex_shrink(1.));
         let (tags, removal_note) = match (&via_name, local) {
             (Some(via), _) => {
                 let tip = tf!("由 {via} 连接，连接设置需在 {via} 上修改。", via = via);
@@ -2007,6 +2347,19 @@ impl ManagerView {
         }
         // 本机配置的服务器才能在这里编辑、移除；经由别的服务器连的，设置保存在那台上
         if let Some(server) = self.app.read(cx).server(key).cloned() {
+            if server.disabled {
+                let (app, id) = (self.app.clone(), server.id.clone());
+                actions.push(
+                    Button::new("server-enable")
+                        .small()
+                        .primary()
+                        .label(tr("启用"))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |app, cx| app.set_server_disabled(&id, false, cx))
+                        })
+                        .into_any_element(),
+                );
+            }
             let edit = server.clone();
             actions.push(
                 Button::new("server-edit")
@@ -2068,12 +2421,73 @@ impl ManagerView {
         (head, failure)
     }
 
-    /// 仓库那一行名字后面的小标签：它在哪些工作区里（只显示，不在这里改），映射到本机的目录。
+    /// 仓库放在哪些工作区的菜单（点行上的工作区标记弹出来）：这台主机上的工作区一行一个，勾着的是
+    /// 放在里面的，点一下放进去、拿出来；最下面「新建工作区…」（建好顺手放进去）。
+    fn ws_menu(
+        &self,
+        entry: &RepoEntry,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (app, entry, me) = (self.app.clone(), entry.clone(), self.me.clone());
+        move |mut menu, _, cx| {
+            // 经别的主机连的那台上的仓库，放的是那台主机的工作区
+            let machine = crate::workspace::scope::host_of(&entry);
+            let state = app.read(cx);
+            let hues = state.workspace_hues();
+            let writable = state.writable(&machine);
+            let list = state.workspaces_on(&machine).unwrap_or_default();
+            menu = menu.min_w(px(200.)).label(tr("放在哪些工作区"));
+            for (key, name, _) in list {
+                let held = holds(state, &key, &entry);
+                let hue = hues
+                    .get(&key)
+                    .map_or(cx.theme().muted_foreground, |slot| ui::hue(*slot, cx));
+                let (app, entry) = (app.clone(), entry.clone());
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        h_flex()
+                            .gap(px(8.))
+                            .child(ui::hue_mark(hue, 8.))
+                            .child(name.clone())
+                    })
+                    .checked(held)
+                    .disabled(!writable)
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |app, cx| match held {
+                            true => drop(app.remove_from_workspace(&key, &entry, cx)),
+                            false => drop(app.add_to_workspace(&key, &entry, cx)),
+                        });
+                    }),
+                );
+            }
+            let (machine, entry, me) = (machine.clone(), entry.clone(), me.clone());
+            menu.separator()
+                .item(
+                    PopupMenuItem::new(tr("新建工作区…")).on_click(move |_, window, cx| {
+                        let (machine, entry) = (machine.clone(), entry.clone());
+                        me.update(cx, |this, cx| {
+                            this.new_workspace(machine, Some(entry), window, cx)
+                        })
+                        .ok();
+                    }),
+                )
+        }
+    }
+
+    /// 仓库那一行名字后面的小标签：它在哪些工作区里（点开改，没有的是「+ 工作区」），映射到本机的
+    /// 目录。
     fn repo_chips(&self, entry: &RepoEntry, colors: Colors, cx: &App) -> Vec<AnyElement> {
         let app = self.app.read(cx);
         let secondary = cx.theme().secondary;
         let hues = app.workspace_hues();
         let mut chips: Vec<AnyElement> = Vec::new();
+        // 标记在行里，行本身点了是打开仓库：按下的事件到这里为止
+        let stop = |chip: AnyElement| {
+            div()
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(chip)
+                .into_any_element()
+        };
         let mut machines: Vec<&String> = app.machines.keys().collect();
         machines.sort_by_key(|key| (key.as_str() != LOCAL, key.as_str()));
         for machine in machines {
@@ -2082,9 +2496,9 @@ impl ManagerView {
                     continue;
                 }
                 let tip: SharedString = match key.is_local() {
-                    true => tf!("工作区「{name}」，保存在本机", name = &name).into(),
+                    true => tf!("工作区「{name}」，保存在本机。点击更改", name = &name).into(),
                     false => tf!(
-                        "工作区「{name}」，保存在 {machine}",
+                        "工作区「{name}」，保存在 {machine}。点击更改",
                         name = &name,
                         machine = app.machine_name(&key.machine)
                     )
@@ -2094,25 +2508,54 @@ impl ManagerView {
                 let hue = hues
                     .get(&key)
                     .map_or(colors.muted, |slot| ui::hue(*slot, cx));
-                chips.push(
-                    h_flex()
-                        .id(ElementId::Name(id.into()))
-                        .flex_none()
-                        .max_w(px(140.))
-                        .h(px(20.))
-                        .px(px(7.))
-                        .gap(px(4.))
-                        .rounded(px(10.))
-                        .bg(secondary)
-                        .text_size(px(11.))
-                        .text_color(colors.muted)
-                        // 工作区的色块：和工作区页、会话页同一个颜色
-                        .child(ui::hue_mark(hue, 6.))
-                        .child(div().min_w_0().truncate().child(name))
-                        .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                chips.push(stop(
+                    Button::new(ElementId::Name(id.into()))
+                        .ghost()
+                        .xsmall()
+                        .child(
+                            h_flex()
+                                .max_w(px(140.))
+                                .h(px(20.))
+                                .px(px(7.))
+                                .gap(px(4.))
+                                .rounded(px(10.))
+                                .bg(secondary)
+                                .text_size(px(11.))
+                                .text_color(colors.muted)
+                                // 工作区的色块：和会话页同一个颜色
+                                .child(ui::hue_mark(hue, 6.))
+                                .child(div().min_w_0().truncate().child(name)),
+                        )
+                        .tooltip(tip)
+                        .dropdown_menu(self.ws_menu(entry))
                         .into_any_element(),
-                );
+                ));
             }
+        }
+        if chips.is_empty() {
+            let id = format!("ws-chip-add:{}", entry.path);
+            chips.push(stop(
+                Button::new(ElementId::Name(id.into()))
+                    .ghost()
+                    .xsmall()
+                    .child(
+                        h_flex()
+                            .h(px(20.))
+                            .px(px(7.))
+                            .gap(px(3.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(colors.border)
+                            .text_size(px(11.))
+                            .text_color(colors.muted)
+                            .child(ui::icon_small(IconName::Plus))
+                            .child(tr("工作区")),
+                    )
+                    .tooltip(tr("放进工作区"))
+                    .dropdown_menu(self.ws_menu(entry))
+                    .into_any_element(),
+            ));
         }
         // 服务器上的仓库：有映射包含它的话，写出它在本机的路径
         if let Some(local) = entry
@@ -2499,12 +2942,153 @@ impl ManagerView {
             .into_any_element()
     }
 
-    /// 选中那台上的仓库：上面一行是「仓库」和按钮，下面是仓库和它们的子仓库（默认收着）。
+    /// 筛选那一排：全部、各个工作区、未加入，最后「+」新建工作区；选着一个工作区时下面多一条
+    /// （重命名、删除）。工作区只是标签：删了它仓库还在。
+    fn render_filters(
+        &self,
+        key: &str,
+        filter: &str,
+        counts: (usize, usize),
+        colors: Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let app = self.app.read(cx);
+        let hues = app.workspace_hues();
+        let workspaces = app.workspaces_on(key).unwrap_or_default();
+        let theme = cx.theme();
+        let (primary, hover) = (theme.primary, theme.secondary);
+        let chip =
+            |id: SharedString, mark: Option<Hsla>, label: SharedString, n: usize, to: String| {
+                let on = filter == to;
+                h_flex()
+                    .id(ElementId::Name(id))
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if on { primary } else { colors.border })
+                    .when(on, |chip| {
+                        chip.bg(primary.opacity(0.10)).text_color(primary)
+                    })
+                    .when(!on, |chip| chip.hover(|s| s.bg(hover)))
+                    .cursor_pointer()
+                    .text_sm()
+                    .children(mark.map(|color| ui::hue_mark(color, 8.)))
+                    .child(label)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.muted)
+                            .child(n.to_string()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter = to.clone();
+                        cx.notify();
+                    }))
+            };
+        let mut row = h_flex().flex_wrap().gap(px(6.)).child(chip(
+            "ws-filter-all".into(),
+            None,
+            tr("全部").into(),
+            counts.0,
+            String::new(),
+        ));
+        let mut chosen = None;
+        for (ws, name, n) in &workspaces {
+            let hue = hues.get(ws).map_or(colors.muted, |slot| ui::hue(*slot, cx));
+            if ws.id == filter {
+                chosen = Some((ws.clone(), name.clone(), hue));
+            }
+            row = row.child(chip(
+                format!("ws-filter:{}", ws.id).into(),
+                Some(hue),
+                name.clone().into(),
+                *n,
+                ws.id.clone(),
+            ));
+        }
+        if !workspaces.is_empty() {
+            row = row.child(chip(
+                "ws-filter-none".into(),
+                None,
+                tr("未加入").into(),
+                counts.1,
+                UNBOUND.to_string(),
+            ));
+        }
+        let machine = key.to_string();
+        row = row.child(
+            Button::new("ws-filter-new")
+                .ghost()
+                .small()
+                .icon(ui::icon(IconName::Plus))
+                .tooltip(tr("新建工作区"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.new_workspace(machine.clone(), None, window, cx)
+                })),
+        );
+        let bar = chosen.map(|(ws, name, hue)| {
+            let (rename, delete) = (ws.clone(), ws);
+            h_flex()
+                .h(px(34.))
+                .px(px(12.))
+                .gap(px(10.))
+                .rounded(px(7.))
+                .bg(hover.opacity(0.6))
+                .text_sm()
+                .child(ui::hue_mark(hue, 8.))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(colors.muted)
+                        .child(tr("工作区只是标签，删除后仓库仍在列表中。")),
+                )
+                .child(
+                    Button::new("ws-rename")
+                        .ghost()
+                        .xsmall()
+                        .label(tr("重命名…"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.rename_workspace(rename.clone(), window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("ws-delete")
+                        .ghost()
+                        .xsmall()
+                        .label(tr("删除工作区…"))
+                        .text_color(colors.danger)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_workspace(delete.clone(), window, cx)
+                        })),
+                )
+        });
+        v_flex()
+            .gap(px(8.))
+            .child(row)
+            .children(bar)
+            .into_any_element()
+    }
+
+    /// 选中那台上的仓库：上面一行是「仓库」和按钮，下面是仓库和它们的子仓库（默认收着）。`filtered`：
+    /// 这台主机自己的列表可以按工作区筛（经它连的别的主机的不筛）。
     fn render_repos(
         &self,
         key: &str,
         colors: Colors,
         compact: bool,
+        filtered: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let local = key == LOCAL;
@@ -2535,6 +3119,30 @@ impl ManagerView {
                 .child(card.child(blank))
                 .into_any_element();
         };
+        // 按工作区筛：全部、某个工作区里的、哪个工作区都不在的
+        let filter = match filtered {
+            true => self.filter_now(key, cx),
+            false => String::new(),
+        };
+        let (repos, filters, total) = {
+            let app = self.app.read(cx);
+            let workspaces = app.workspaces_on(key).unwrap_or_default();
+            let bound = |entry: &RepoEntry| workspaces.iter().any(|(ws, ..)| holds(app, ws, entry));
+            let total = repos.len();
+            let unbound = repos.iter().filter(|entry| !bound(entry)).count();
+            let chosen = crate::machines::WorkspaceKey::new(key, &filter);
+            let repos: Vec<RepoEntry> = repos
+                .into_iter()
+                .filter(|entry| match filter.as_str() {
+                    "" => true,
+                    UNBOUND => !bound(entry),
+                    _ => holds(app, &chosen, entry),
+                })
+                .collect();
+            (repos, (total, unbound), total)
+        };
+        let filters = (filtered && live && total > 0)
+            .then(|| self.render_filters(key, &filter, filters, colors, cx));
         let this = cx.entity().downgrade();
         let menu_app = self.app.clone();
         let menu: MenuFor = Rc::new(
@@ -2636,7 +3244,7 @@ impl ManagerView {
                     offline: !live,
                     folded: !app.settings.unfolded_subs.contains(entry),
                     open: open.clone(),
-                    terms: crate::workspace_page::terminal_summary(board, entry),
+                    terms: terminal_summary(board, entry),
                     chips: self.repo_chips(entry, colors, cx),
                     hit: None,
                     hit_at: None,
@@ -2705,7 +3313,7 @@ impl ManagerView {
             .collect();
         // 一个仓库都没有（刚连上的主机、刚装好的 Kuai）：下一步的三张卡片，主机上的再列出主目录下
         // 找到的仓库。只用作跳板机的照旧一句话
-        if blocks.is_empty() && !jump_only {
+        if total == 0 && !jump_only {
             return v_flex()
                 .gap(px(10.))
                 .child(bar)
@@ -2718,11 +3326,15 @@ impl ManagerView {
                 .py(px(14.))
                 .text_sm()
                 .text_color(colors.muted)
-                .child(tr("仅用作跳板机，暂无仓库。"))
+                .child(match total {
+                    0 => tr("仅用作跳板机，暂无仓库。"),
+                    _ => tr("没有符合筛选的仓库。"),
+                })
         });
         v_flex()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(bar)
+            .children(filters)
             .child(card.children(empty).children(blocks))
             .into_any_element()
     }
@@ -2772,7 +3384,20 @@ impl ManagerView {
                         );
                     }
                 }
+                // 停用：配置留着、不再连它；主机上的终端和定时任务照常
+                let (toggle_app, toggle_id, off) =
+                    (menu_app.clone(), server.id.clone(), server.disabled);
                 menu.separator()
+                    .item(
+                        PopupMenuItem::new(match off {
+                            true => tr("启用主机"),
+                            false => tr("停用主机"),
+                        })
+                        .on_click(move |_, _, cx| {
+                            toggle_app
+                                .update(cx, |app, cx| app.set_server_disabled(&toggle_id, !off, cx))
+                        }),
+                    )
                     .item(
                         PopupMenuItem::new(tr("移除…")).on_click(move |_, window, cx| {
                             let (app, id) = (app.clone(), remove.id.clone());
@@ -2806,10 +3431,12 @@ impl ManagerView {
 
 impl Render for ManagerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(page) = &self.adding {
+            return page.clone().into_any_element();
+        }
         let theme = cx.theme();
         let colors = Colors {
             muted: theme.muted_foreground,
-            hover: theme.list_hover,
             border: theme.border,
             danger: theme.danger,
             warning: theme.warning,
@@ -2822,15 +3449,38 @@ impl Render for ManagerView {
         let width = crate::repo::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let selected = self.selected(cx);
         let side = self.render_side(&selected, width, colors, cx);
-        let (head, failure) = self.render_head(&selected, colors, cx);
-        let repos = self.render_repos(
-            &selected,
-            colors,
-            viewport < crate::repo_rows::COMPACT_BELOW,
-            cx,
-        );
-        // 常驻进程：在运行多久、开机时启动、重启（定时任务要它在）
-        let daemon = crate::tasks::daemon::render(&self.app, &selected, window, cx);
+        let compact = viewport < crate::repo_rows::COMPACT_BELOW;
+        // 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）；这台自己按左边选的那一项
+        let relay = selected != self.host_key(cx);
+        let mut parts: Vec<AnyElement> = Vec::new();
+        if relay || self.section == Section::Conn {
+            let (head, failure) = self.render_head(&selected, colors, cx);
+            parts.push(head);
+            parts.extend(failure.map(|notice| self.render_notice(&selected, notice, colors, cx)));
+        }
+        if relay || self.section == Section::Daemon {
+            // 在运行多久、开机时启动、重启（定时任务要它在）
+            match crate::tasks::daemon::render(&self.app, &selected, window, cx) {
+                Some(daemon) => parts.push(daemon),
+                None if !relay => parts.push(
+                    div()
+                        .text_sm()
+                        .text_color(colors.muted)
+                        .child(tr("主机未连接"))
+                        .into_any_element(),
+                ),
+                None => {}
+            }
+        }
+        if relay || self.section == Section::Repos {
+            parts.push(self.render_repos(&selected, colors, compact, !relay, cx));
+        }
+        // 目录映射那一栏自己带标题
+        if !relay && self.section == Section::Maps {
+            if let Some(server) = self.app.read(cx).server(&selected).cloned() {
+                parts.push(crate::mapping::section(&self.app, &server, cx));
+            }
+        }
         h_flex()
             .size_full()
             .bg(background)
@@ -2858,15 +3508,9 @@ impl Render for ManagerView {
                             .px(px(28.))
                             .py(px(24.))
                             .gap(px(16.))
-                            .child(head)
-                            .children(
-                                failure.map(|notice| {
-                                    self.render_notice(&selected, notice, colors, cx)
-                                }),
-                            )
-                            .children(daemon)
-                            .child(repos),
+                            .children(parts),
                     ),
             )
+            .into_any_element()
     }
 }

@@ -254,6 +254,7 @@ pub fn terminal_launch(
             cwd: native_path(&cwd),
             shell: command,
             fallback: Some(local),
+            first: None,
         });
     };
     // 经别的服务器连的（A>B）：连接设置在那台服务器上
@@ -267,6 +268,7 @@ pub fn terminal_launch(
         cwd,
         shell: Vec::new(),
         fallback: None,
+        first: None,
     })
 }
 

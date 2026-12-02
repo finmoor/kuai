@@ -180,7 +180,7 @@ fn add_items(
     )
 }
 
-/// 「新建工作区并添加…」：起名字、选保存在哪（本机，或仓库所在的那台主机），建好放进去。
+/// 「新建工作区并添加…」：起名字，存在仓库所在的那台主机上（它不能改时存在本机），建好放进去。
 fn new_and_add(
     app: &Entity<AppState>,
     entry: &RepoEntry,
@@ -191,28 +191,18 @@ fn new_and_add(
     let app = app.clone();
     let state = app.read(cx);
     let machine = crate::machines::machine_of(entry).to_string();
-    let mut places: Vec<(String, SharedString)> =
-        vec![(crate::machines::LOCAL.to_string(), tr("本机").into())];
-    if machine != crate::machines::LOCAL && state.writable(&machine) {
-        places.push((machine.clone(), state.machine_name(&machine)));
-    }
-    let default = match places.len() {
-        2 => machine,
-        _ => crate::machines::LOCAL.to_string(),
+    let machine = match state.writable(&machine) {
+        true => machine,
+        false => crate::machines::LOCAL.to_string(),
     };
+    let place = (machine.clone(), state.machine_name(&machine));
     let (entry, add) = (entry.clone(), add.clone());
-    crate::workspace::new_workspace_dialog(
-        places,
-        default,
-        window,
-        cx,
-        move |name, machine, window, cx| {
-            let key = app.update(cx, |app, cx| app.add_workspace(&machine, &name, cx));
-            if let Some(key) = key {
-                add(key, entry.clone(), window, cx);
-            }
-        },
-    );
+    crate::workspace::new_workspace_dialog(place, window, cx, move |name, machine, window, cx| {
+        let key = app.update(cx, |app, cx| app.add_workspace(&machine, &name, cx));
+        if let Some(key) = key {
+            add(key, entry.clone(), window, cx);
+        }
+    });
 }
 
 /// 「打开工作区」按钮点开的菜单：在几个工作区里时一行一个、下面「添加到其他工作区 ▸」；一个都不在

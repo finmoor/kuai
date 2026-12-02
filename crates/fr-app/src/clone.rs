@@ -441,8 +441,10 @@ impl CloneView {
             Some(server) => {
                 let app = self.app.clone();
                 let start = self.parent.read(cx).value().trim().to_string();
-                let browser =
-                    cx.new(|cx| RemoteBrowser::new_dir_picker(app, server, start, window, cx));
+                let browser = cx.new(|cx| {
+                    RemoteBrowser::new_dir_picker(app, server, start, window, cx)
+                        .pick_label(tr("克隆到此目录"))
+                });
                 cx.subscribe_in(&browser, window, |this, _, event, window, cx| {
                     if let BrowserEvent::Dir(path) = event {
                         // 关掉的是叠在上面的目录浏览器，克隆对话框还在

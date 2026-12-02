@@ -1183,6 +1183,7 @@ impl Connection {
         key: &str,
         cwd: &str,
         shell: &[String],
+        launch: Option<fr_core::protocol::TermLaunch>,
         cols: u16,
         rows: u16,
     ) -> TermStream {
@@ -1192,6 +1193,8 @@ impl Connection {
             cols,
             rows,
             shell: shell.to_vec(),
+            // 旧的 kuaid 不认这一项：不带（调用的地方自己输入命令）
+            launch: launch.filter(|_| self.hello.protocol >= fr_core::protocol::TERM_LAUNCH_SINCE),
         };
         self.term_stream("term_open", json!(params))
     }

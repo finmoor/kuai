@@ -66,6 +66,7 @@ pub(crate) fn group_of(app: &AppState, host: &str, entry: &RepoEntry) -> WsPick 
 /// 仓库在不在这一组里。
 pub(crate) fn in_group(app: &AppState, host: &str, entry: &RepoEntry, pick: &WsPick) -> bool {
     match resolve(app, host, pick) {
+        WsPick::All => true,
         WsPick::Workspace(id) => inside(app, &WorkspaceKey::new(host, &id), entry),
         _ => !groups(app, host)
             .iter()
@@ -80,6 +81,7 @@ pub(crate) fn resolve(app: &AppState, host: &str, pick: &WsPick) -> WsPick {
     match pick {
         WsPick::Workspace(id) if groups.iter().any(|(key, _)| key.id == *id) => pick.clone(),
         WsPick::Unbound => WsPick::Unbound,
+        WsPick::All => WsPick::All,
         _ => groups.first().map_or(WsPick::Unbound, |(key, _)| {
             WsPick::Workspace(key.id.clone())
         }),
@@ -90,6 +92,7 @@ pub(crate) fn resolve(app: &AppState, host: &str, pick: &WsPick) -> WsPick {
 /// 的是这台主机上哪个工作区都不在的。
 pub(crate) fn repos_of(app: &AppState, host: &str, pick: &WsPick) -> Vec<RepoEntry> {
     match resolve(app, host, pick) {
+        WsPick::All => candidates(app, host),
         WsPick::Workspace(id) => app.members(&WorkspaceKey::new(host, &id)),
         _ => unbound(app, host),
     }
@@ -104,10 +107,11 @@ pub(crate) fn unbound(app: &AppState, host: &str) -> Vec<RepoEntry> {
         .collect()
 }
 
-/// 各组上次看的仓库记在哪个键下面：工作区是它的 id，「未加入工作区」是空串。
+/// 各组上次看的仓库记在哪个键下面：工作区是它的 id，「未加入工作区」是空串，「全部仓库」是 `*`。
 pub(crate) fn last_key(pick: &WsPick) -> String {
     match pick {
         WsPick::Workspace(id) => id.clone(),
+        WsPick::All => "*".to_string(),
         _ => String::new(),
     }
 }

@@ -802,6 +802,19 @@ fn shell_kind(shell: &[String]) -> Shell {
     }
 }
 
+/// 新建会话页开的会话（协议 23 起的 `term_open` 的 `launch`）：和任务的运行一样替用户输入命令和
+/// 第一句话。
+pub(crate) fn type_first(
+    session: Arc<Session>,
+    first: fr_core::protocol::TermLaunch,
+    shell: &[String],
+) {
+    let line = first.launch.line(shell_kind(shell));
+    let paste = (first.launch.prompt == PromptVia::Paste && !first.prompt.trim().is_empty())
+        .then_some(first.prompt);
+    std::thread::spawn(move || type_when_ready(session, line, paste));
+}
+
 /// 等提示符出来（屏幕安静了、光标不在行首），输入命令、回车；等不到也照样输入。提示词要粘贴的，
 /// 等程序起来（屏幕又安静下来）再粘贴、回车。
 fn type_when_ready(session: Arc<Session>, line: String, paste: Option<String>) {
@@ -834,6 +847,10 @@ fn type_when_ready(session: Arc<Session>, line: String, paste: Option<String>) {
         if settled || typed.elapsed() >= Duration::from_secs(60) {
             break;
         }
+    }
+    // 程序没起来（没装、马上退出了）：屏幕上是 shell 的提示符，粘贴进去会被当成命令执行，不粘贴
+    if !session.busy() {
+        return;
     }
     // 括号粘贴：多行的提示词不会被当成几次回车
     let mut bytes = b"\x1b[200~".to_vec();

@@ -1,9 +1,9 @@
 //! 开着的窗口。一个窗口只属于一台主机，一台主机可以开几个窗口（设计见 `docs/design/multi-window/`）。
 //!
-//! 第一个窗口是主窗口：托盘、系统通知、升级后重启、退出时的清理、再次启动时交过来的请求、连接
-//! 时问密码都由它管（这些原来就写在 `Workspace` 里）。再开的窗口是同一个 `Workspace`，只是不管
-//! 这些。用户看不出哪个是主窗口：关主窗口时还有别的窗口，它只是藏起来（[`Workspace::park`]），
-//! 最后一个窗口也关了才走「收进托盘或退出」；之后要开新窗口，先把藏着的主窗口拿出来用。
+//! 第一个窗口是主窗口：系统通知、升级后重启、退出时的清理、再次启动时交过来的请求、连接时问密码
+//! 都由它管（这些原来就写在 `Workspace` 里）。再开的窗口是同一个 `Workspace`，只是不管这些。
+//! 用户看不出哪个是主窗口，关哪个就只关哪个：关主窗口时还有别的窗口，它只是藏起来
+//! （[`Workspace::park`]），之后要开新窗口先把它拿出来用；关的是看得见的最后一个窗口才是退出。
 //!
 //! 全局快捷键发给激活的那个窗口；别处要弹通知、开对话框时用最前面的那个（[`front`]）。
 
@@ -86,22 +86,21 @@ pub(crate) fn of(handle: AnyWindowHandle, cx: &App) -> Option<Open> {
     all(cx).into_iter().find(|open| open.handle == handle)
 }
 
-/// 主窗口以外还有几个窗口。
-pub(crate) fn extras(cx: &App) -> usize {
-    all(cx).len().saturating_sub(1)
+/// 除了 `handle` 还有几个看得见的窗口（藏着的主窗口不算）：0 就是关它等于退出。
+pub(crate) fn others_shown(handle: AnyWindowHandle, cx: &App) -> usize {
+    let all = all(cx);
+    let hidden = parked() && all.first().is_some_and(|open| open.handle != handle);
+    all.len().saturating_sub(1 + usize::from(hidden))
 }
 
 /// 最前面的窗口：激活着的那个；Kuai 不在前台时是主窗口（它藏着就是别的窗口里的第一个）。
-/// `hidden` 说一个窗口是不是藏着（读 `Workspace` 要避开正在更新的那个，由调用的地方给）。
 pub(crate) fn front(cx: &App) -> Option<Open> {
     let all = all(cx);
     let active = cx.active_window();
     if let Some(open) = all.iter().find(|open| Some(open.handle) == active) {
         return Some(open.clone());
     }
-    // 主窗口藏着（还有别的窗口）时用别的窗口里的第一个
-    let parked = PARKED.with(|parked| parked.get());
-    match (parked, all.len()) {
+    match (parked(), all.len()) {
         (true, n) if n > 1 => all.get(1).cloned(),
         _ => all.first().cloned(),
     }
@@ -160,8 +159,14 @@ pub(crate) fn on(
 }
 
 /// 一个窗口记下自己的位置和主机（再开的窗口；主窗口的记在 `settings.window`、`settings.host`）。
+/// 已经关掉的不记：窗口关的时候还会报一次大小（是 0），原来会把关掉的窗口又记回去，下次启动多开
+/// 一个。
 pub(crate) fn note_place(handle: AnyWindowHandle, host: &str, state: WindowState, cx: &mut App) {
     let windows = cx.default_global::<Windows>();
+    let open = windows.list.iter().any(|open| open.handle == handle);
+    if !open || state.width <= 0. || state.height <= 0. {
+        return;
+    }
     let fresh = (handle, host.to_string(), state);
     match windows.places.iter_mut().find(|(at, ..)| *at == handle) {
         Some(place) if *place == fresh => return,
@@ -169,6 +174,18 @@ pub(crate) fn note_place(handle: AnyWindowHandle, host: &str, state: WindowState
         None => windows.places.push(fresh),
     }
     save_places(cx);
+}
+
+/// 退出时主窗口还藏着：再开的窗口里的第一个下次启动时当主窗口（取出它的主机和位置，从要还原的
+/// 窗口里去掉），不然下次多出一个用户已经关掉的窗口。
+pub(crate) fn take_first_place(cx: &mut App) -> Option<(String, WindowState)> {
+    let windows = cx.default_global::<Windows>();
+    if windows.places.is_empty() {
+        return None;
+    }
+    let (_, host, state) = windows.places.remove(0);
+    save_places(cx);
+    Some((host, state))
 }
 
 /// 把再开的窗口存进设置。
@@ -191,7 +208,7 @@ fn save_places(cx: &mut App) {
 }
 
 /// 再开一个窗口，看主机 `host`；`repo` 有值时一开始就显示这个仓库（`files` 为真是文件页，不然是
-/// Git 页）。主窗口藏着就先把它拿出来用。`near` 是从哪个窗口开的：新窗口比它偏一点，不叠在正上面。
+/// Git 页）。主窗口藏着就先把它拿出来用。新窗口比最前面的那个偏一点，不叠在正上面。
 pub(crate) fn open(
     host: String,
     repo: Option<(RepoEntry, bool)>,
@@ -247,11 +264,22 @@ pub(crate) fn open(
     }
 }
 
-/// 启动时还原上次再开的那些窗口。`minimized`：开机自启、收进托盘的那种启动，这些窗口最小化着开，
-/// 不一登录就弹到眼前。
+/// 启动时还原上次再开的那些窗口。`minimized`：开机自启的那种启动，这些窗口最小化着开，不一登录
+/// 就弹到眼前。
 pub(crate) fn restore(saved: Vec<crate::settings::SavedWindow>, minimized: bool, cx: &mut App) {
+    let mut stale = false;
     for window in saved {
-        open(window.host, None, window.window, cx);
+        // 1.33.0 把关掉的窗口记了回去（大小是 0 或负的）：不开，从设置里去掉
+        let closed = window
+            .window
+            .is_some_and(|state| state.width <= 0. || state.height <= 0.);
+        match closed {
+            true => stale = true,
+            false => open(window.host, None, window.window, cx),
+        }
+    }
+    if stale {
+        save_places(cx);
     }
     if minimized {
         for extra in all(cx).into_iter().skip(1) {

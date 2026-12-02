@@ -57,6 +57,8 @@ pub struct RemoteBrowser {
     server: String,
     /// 只选目录，不打开仓库
     pick_dir: bool,
+    /// 选目录时确定按钮上的字
+    pick_label: &'static str,
     input: Entity<InputState>,
     listing: Option<DirListing>,
     /// 一开始要去的目录进不去时，接着试的几个（最后一个是主目录）
@@ -117,6 +119,12 @@ impl RemoteBrowser {
         Self::build(app, server, starts, true, window, cx)
     }
 
+    /// 选目录时确定按钮上写什么（不设是「选择此目录」）。
+    pub fn pick_label(mut self, label: &'static str) -> Self {
+        self.pick_label = label;
+        self
+    }
+
     fn build(
         app: Entity<AppState>,
         server: String,
@@ -144,6 +152,7 @@ impl RemoteBrowser {
             app,
             server,
             pick_dir,
+            pick_label: tr("选择此目录"),
             input,
             listing: None,
             fallbacks: starts.collect(),
@@ -864,7 +873,7 @@ impl Render for RemoteBrowser {
                     .child(if pick_dir {
                         Button::new("pick")
                             .primary()
-                            .label(tr("克隆到此目录"))
+                            .label(self.pick_label)
                             .disabled(!has_target || self.busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.press_main(AfterNavigate::Pick, window, cx)

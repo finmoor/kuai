@@ -236,7 +236,7 @@ fn 线路断了_在路上的请求报错不卡住_之后的请求马上失败() 
 fn 线路断了再连上_终端还在_断线前的输出还原得出来() {
     let home = Home::new();
     let conn = home.connect();
-    let mut stream = conn.term_open("reconnect", &home.files(), &shell(), 100, 30);
+    let mut stream = conn.term_open("reconnect", &home.files(), &shell(), None, 100, 30);
     let (term, created, _) = opened(&mut stream);
     assert!(created);
     // 等 shell 起来，打一句话
@@ -274,6 +274,32 @@ fn 线路断了再连上_终端还在_断线前的输出还原得出来() {
     again.term_input(&term, b"echo ('after-' + 'reconnect')\r".to_vec());
     let (_stream, _) = read_until(stream, "after-reconnect");
     assert!(wait(again.term_close(&term), TIMEOUT).unwrap().is_ok());
+}
+
+#[test]
+fn 新开的会话带着要输入的命令_第一句话原样给到程序() {
+    let home = Home::new();
+    let conn = home.connect();
+    // 用 echo 当程序：屏幕上输入的那一行里只有变量名，输出里出现了原文才说明环境变量给到了
+    let prompt = "first words & \"quoted\" $notvar";
+    let launch = fr_core::protocol::TermLaunch {
+        launch: fr_core::task::Launch {
+            command: "echo".into(),
+            prompt: fr_core::task::PromptVia::Arg,
+            prompt_flag: String::new(),
+            exits: false,
+        },
+        prompt: prompt.into(),
+    };
+    let mut stream = conn.term_open("launch", &home.files(), &shell(), Some(launch), 100, 30);
+    let (term, created, _) = opened(&mut stream);
+    assert!(created);
+    let (_stream, got) = read_until(stream, prompt);
+    assert!(
+        got.contains("KUAI_TASK_PROMPT"),
+        "没看到输入的那一行：{got}"
+    );
+    assert!(wait(conn.term_close(&term), TIMEOUT).unwrap().is_ok());
 }
 
 #[test]
