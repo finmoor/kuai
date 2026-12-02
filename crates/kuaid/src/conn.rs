@@ -620,8 +620,18 @@ fn handle(
             let opened = serde_json::from_value::<TermOpen>(request.params)
                 .context("term_open 参数无效")
                 .and_then(|params| {
-                    let env = term_env(shared, conn);
-                    shared.terms.open(&params, env, conn.caller(id), &conn.out)
+                    let mut env = term_env(shared, conn);
+                    if let Some(first) = &params.launch {
+                        env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
+                    }
+                    let created = shared
+                        .terms
+                        .open(&params, env, conn.caller(id), &conn.out)?;
+                    // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
+                    if let (Some(session), Some(first)) = (created, params.launch) {
+                        crate::tasks::type_first(session, first, &params.shell);
+                    }
+                    Ok(())
                 });
             if let Err(err) = opened {
                 conn.reply(id, Err(err));

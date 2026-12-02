@@ -60,7 +60,7 @@ UninstallDisplayIcon={app}\kuai.exe
 UninstallDisplayName=Kuai
 ShowLanguageDialog=no
 LanguageDetectionMethod=uilanguage
-; Kuai 开着时（比如收在托盘里）先关掉它；装完由下面的 [Run] 打开，不用安装程序自己重开
+; Kuai 开着时先关掉它；装完由下面的 [Run] 打开，不用安装程序自己重开
 CloseApplications=force
 RestartApplications=no
 OutputDir={#OutputDir}
@@ -77,8 +77,8 @@ Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 [CustomMessages]
 en.ForgetPasswords=Also delete the host passwords and key passphrases saved in Windows Credential Manager?
 zh.ForgetPasswords=是否同时删除凭据管理器中保存的主机密码和私钥口令？
-en.CloseKuai=Kuai is running (possibly in the tray). Quit it, then click Retry.
-zh.CloseKuai=Kuai 正在运行（含托盘中的）。请退出后点击「重试」。
+en.CloseKuai=Kuai is running. Quit it, then click Retry.
+zh.CloseKuai=Kuai 正在运行。请退出后点击「重试」。
 en.RemoveKuaid=Also stop kuaid and delete %1? All terminals on this computer will close, including those opened from other computers.
 zh.RemoveKuaid=是否同时停止 kuaid 并删除 %1？本机的终端将全部关闭，包括从其他电脑打开的。
 

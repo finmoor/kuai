@@ -1219,39 +1219,6 @@ impl TermBoard {
         self.watches.get(machine).map(|(conn, _)| conn.clone())
     }
 
-    /// 主机 `host` 上（经它连的也算）要人看一眼的会话有几个：它的窗口标题栏「会话」上的数。
-    pub fn attention_on(&self, host: &str) -> usize {
-        self.wanting_look(false, Some(host))
-    }
-
-    /// 主机 `host` 上定时任务开出来的终端里要人看一眼的有几个。
-    pub fn task_attention_on(&self, host: &str) -> usize {
-        self.wanting_look(true, Some(host))
-    }
-
-    fn wanting_look(&self, tasks: bool, host: Option<&str>) -> usize {
-        let on_host = |id: &TermId| {
-            host.is_none_or(|host| {
-                let machine = id.machine.as_str();
-                crate::machines::split_relay(machine).map_or(machine, |(via, _)| via) == host
-            })
-        };
-        let shown = self.shown_ids();
-        let mut ids: HashSet<&TermId> = self
-            .states
-            .iter()
-            .filter(|(_, state)| **state == TermState::Waiting)
-            .map(|(id, _)| id)
-            .collect();
-        ids.extend(
-            self.away
-                .iter()
-                .filter(|id| !self.offline.contains(&id.machine)),
-        );
-        ids.retain(|id| !shown.contains(id) && self.is_task(id) == tasks && on_host(id));
-        ids.len()
-    }
-
     /// 给终端起名字（空的是去掉起的名字）。
     pub fn rename(&mut self, id: &TermId, name: &str, cx: &mut Context<Self>) {
         let Some(row) = self.row(id) else {
@@ -1616,9 +1583,19 @@ fn owner(app: &AppState, machine: &str, key: &str, cwd: &str) -> (RepoEntry, u32
             };
             return (entry, number);
         }
+        // 开在不是仓库的目录里的会话（新建会话页的「其他目录…」）：同上，按开它时的目录写。开它时的
+        // 目录和名字里的路径是同一个才这样（只是大小写、斜杠不一样）
+        let same = |a: &str, b: &str| {
+            a.replace('\\', "/")
+                .eq_ignore_ascii_case(&b.replace('\\', "/"))
+        };
+        let path = match !cwd.is_empty() && same(cwd, path) {
+            true => cwd.replace('\\', "/"),
+            false => path.to_string(),
+        };
         let entry = RepoEntry {
             server: (machine != LOCAL).then(|| machine.to_string()),
-            path: path.to_string(),
+            path,
         };
         (entry, number)
     })

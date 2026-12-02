@@ -172,13 +172,19 @@ use serde_json::Value;
 /// 查、写程序的信任。见 [`TASK_DIR_SINCE`]。
 ///
 /// 22：`session_dir`，给不绑仓库的会话建目录（[`SESSION_DIR`]）。见 [`SESSION_DIR_SINCE`]。
+/// 23：`term_open` 多了 [`TermOpen::launch`]，新开的会话里由 kuaid 输入命令和第一句话。见
+/// [`TERM_LAUNCH_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// kuaid 的协议从这一版起有 `session_dir`（不绑仓库的会话）。
 pub const SESSION_DIR_SINCE: u32 = 22;
+
+/// 从这一版起 `term_open` 认 [`TermOpen::launch`]（新建会话页写的第一句话）。旧的 kuaid 不认这一项，
+/// 客户端对它照旧自己输入命令，第一句话不发。
+pub const TERM_LAUNCH_SINCE: u32 = 23;
 
 /// 不绑仓库的会话的目录都在 `~/.kuai` 下面的这个目录里；客户端按路径里有没有这一段认出它们
 /// （[`is_session_dir`]）。
@@ -348,6 +354,20 @@ pub struct TermOpen {
     /// 现在只有 Windows 上的 kuaid 认：本机的 Kuai 经它开终端时带上设置里选的 shell
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell: Vec<String>,
+    /// 新开的会话里由 kuaid 替用户输入的命令和第一句话（协议 23 起，见 [`TermLaunch`]）。接上已有的
+    /// 会话时不管
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<TermLaunch>,
+}
+
+/// 新开的会话里由 kuaid 输入的那一行（协议 23 起）：和定时任务一样，提示词经环境变量
+/// [`crate::task::PROMPT_ENV`] 交给程序（认不出的程序等它起来以后粘贴），kuaid 知道开的是哪种
+/// shell、提示符什么时候出来。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermLaunch {
+    pub launch: crate::task::Launch,
+    /// 第一句话
+    pub prompt: String,
 }
 
 /// 终端流的第一条消息。

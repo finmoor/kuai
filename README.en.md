@@ -134,7 +134,7 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Terminal**: open a new terminal in the file's directory
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
-Also: Chinese and English UI, 13 color themes, system tray and start at sign-in, several windows per host, customizable shortcuts, and one-click updates verified by SHA-256.
+Also: Chinese and English UI, 13 color themes, start at sign-in, several windows per host, customizable shortcuts, and one-click updates verified by SHA-256.
 
 ## Leave the heavy lifting to the server
 
@@ -149,13 +149,13 @@ Running Claude Code on your own computer takes more than a terminal window: each
 ## Up and running in five minutes
 
 1. [Download](#download) and open Kuai.
-2. Click the host button in the top-left corner, choose "Manage hosts…", then click "Add host…" and enter the address and user name of your VPS (or choose a host alias from `~/.ssh/config`), then choose key or password sign-in. Click "Test connection" if you are not sure it will connect.
+2. Click the host button in the top-left corner, choose "Add host…" and enter `user@address` for your VPS (or pick a host alias from `~/.ssh/config`). Key sign-in is the default; switch to "Password" if you use one. Click "Connect". If it cannot connect, the reason shows on the right, with "Diagnose…" next to it.
 3. On first connection Kuai shows the host key fingerprint for you to verify (the dialog explains how); after you confirm, it installs `kuaid` under `~/.kuai` on the host and starts it: **no root, no port open to the network**, and the host does not need Internet access.
-4. Once connected, click "Open repository…" and pick the repository's directory on the host. With no repository yet, use "Clone…" or "New project…".
-5. On the Sessions page click "New" and choose Claude Code and the repository. If it is not installed on the host yet, the terminal shows the install command at the top and "Run" installs it (Claude Code uses the official installer and needs no Node.js; Codex and OpenCode install through npm); then sign in as prompted.
+4. Once connected, click "Open". The page lists the repositories found under your home directory; click "Open" on one. You can also use "Open repository…" to pick a directory yourself, or "Clone…" and "New project…".
+5. On the Sessions page click "New", choose the repository and Claude Code (model and reasoning effort are optional), write your first message and press Enter. A folder that is not a repository works too: click "Other folder…" when choosing the repository. If Claude Code is not installed on the host yet, the terminal shows the install command at the top and "Run" installs it (Claude Code uses the official installer and needs no Node.js; Codex and OpenCode install through npm); then sign in as prompted.
 6. When it is done, press <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> to go to the repository's Git page (or click Git in the title bar), review the changes, stage by line, commit and push.
 
-For a repository on this computer: select "This computer" on the "Manage hosts" page and click "Add local repository…", or run `kuai <path>` from a command line.
+For a repository on this computer: choose "Manage this computer…" from the host menu and click "Add local repository…", or run `kuai <path>` from a command line.
 
 <details>
 <summary><b>Before you start, and common situations</b></summary>
@@ -170,7 +170,7 @@ For a repository on this computer: select "This computer" on the "Manage hosts" 
 
 - **A host** can be a Linux (x86_64) VPS, cloud server or dev box, or a Windows computer with the OpenSSH server enabled; multi-level **jump hosts** are supported, and nothing is installed on the jump host.
 - **Connections** use the system OpenSSH client, along with your `~/.ssh/config`, keys and ssh-agent; passwords and key passphrases are kept in Windows Credential Manager or the Linux keyring.
-- **Workspaces** group repositories you use together and are stored on the host that holds them: connect from another computer and you see the same list.
+- **Workspaces** are labels on repositories, used to filter the ones you use together. They are stored on the host that holds the repositories: connect from another computer and you see the same list.
 - **Updates**: a newer Kuai updates `kuaid` on the host when it connects, without interrupting running terminals.
 - **Coming from tmux**: reattach existing tmux sessions on the host with `tmux attach` in a Kuai terminal as usual. Start new tasks directly in Kuai's terminal without another tmux layer: Kuai's terminals already live on the host, and a program inside tmux looks like just tmux to Kuai, so stop alerts and message marks on the Sessions page are not accurate for it.
 
@@ -202,7 +202,6 @@ The binaries are not code-signed: on first run Windows may show "Windows protect
 
 - The Windows installer puts Kuai in `%LOCALAPPDATA%\Programs\Kuai`; it starts from the Start menu and uninstalls from Settings → Apps. The portable Kuai folder can live anywhere.
 - On Linux the .deb installs into `/opt/kuai` and starts from the application menu or as `kuai`; the AppImage and the portable build add Kuai to the application menu on first run.
-- The tray icon needs a desktop with StatusNotifierItem support (built into KDE and Ubuntu's GNOME; other GNOME setups need the AppIndicator extension). On Wayland the window cannot be hidden to the tray, so "close to tray" minimizes it instead.
 - Updating: the installer build runs the new installer in the background and the portable build replaces its files; on Linux the .deb is installed by apt after the system asks for administrator authentication, and the AppImage replaces its own file. You can also check from Settings → About. Release notes are in [CHANGELOG.md](CHANGELOG.md) (in Chinese).
 
 </details>
@@ -284,7 +283,7 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Shift+B | Collapse or expand the sidebar (collapsed, it becomes a strip of icons; shared by the Sessions, Git and Files pages) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
 | Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
-| Ctrl+Shift+N | New session: pick a repository, or none |
+| Ctrl+Shift+N | New session: pick a repository (or a folder, or none) and a program, write the first message |
 | Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (a thin line along the top of the terminal shows that it has the input) |
 | F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page |
 | F2 | Rename the selected terminal while the sidebar of the Sessions page has focus |

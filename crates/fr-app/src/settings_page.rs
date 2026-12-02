@@ -1,8 +1,8 @@
-//! 设置页：常规（语言、开机自启、托盘）、外观（深色浅色、配色）、终端（新建终端的预设、字体、光标、
+//! 设置页：常规（语言、开机自启、退出前确认）、外观（深色浅色、配色）、终端（新建终端的预设、字体、光标、
 //! 滚动和复制）、快捷键（见 `keys_page.rs`）、关于（版本、检查更新、源代码）。
 //!
 //! 每一项改了马上生效、马上存盘，没有「确定」「应用」。这里只改 [`AppState`] 里的设置；
-//! 换主题、换语言、建托盘图标这些要动窗口的事，由主窗口（`workspace.rs`）看到设置变了再去做。
+//! 换主题、换语言这些要动窗口的事，由主窗口（`workspace.rs`）看到设置变了再去做。
 //! 开机自启不存在设置文件里，直接读写注册表（见 `autostart.rs`）。
 
 use fr_core::i18n::{Language, tr};
@@ -190,8 +190,6 @@ impl SettingsPage {
             )
             .description(tr("立即生效，已显示的通知不受影响。"))
         };
-        // 托盘：Windows 上总是有；Linux 上看桌面有没有，Wayland 上窗口藏不起来，只能最小化
-        let (tray, can_hide) = (crate::tray::available(), crate::tray::can_hide());
         let autostart = SettingItem::new(
             tr("开机时自动启动"),
             SettingField::switch(
@@ -204,44 +202,24 @@ impl SettingsPage {
                 },
             ),
         )
-        .description(match (cfg!(windows), tray, can_hide) {
-            (true, ..) => tr("登录 Windows 时启动；启用托盘时直接进入托盘。"),
-            (false, true, true) => tr("登录桌面时启动；启用托盘时直接进入托盘。"),
-            (false, true, false) => tr("登录桌面时启动；启用托盘时最小化。"),
-            (false, false, _) => tr("登录桌面时启动。"),
+        .description(match cfg!(windows) {
+            true => tr("登录 Windows 时启动，窗口最小化。"),
+            false => tr("登录桌面时启动，窗口最小化。"),
         });
-        let minimize = {
+        let confirm_quit = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
-                tr("最小化到托盘"),
+                tr("退出前确认"),
                 SettingField::switch(
-                    move |cx| get.read(cx).settings.minimize_to_tray,
+                    move |cx| get.read(cx).settings.confirm_quit,
                     move |on, cx| {
                         set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.minimize_to_tray = on)
+                            app.update_settings(cx, |s| s.confirm_quit = on)
                         })
                     },
                 ),
             )
-            .description(tr("点击托盘图标恢复窗口。"))
-        };
-        let close = {
-            let (get, set) = (app.clone(), app.clone());
-            SettingItem::new(
-                tr("关闭窗口时最小化到托盘"),
-                SettingField::switch(
-                    move |cx| get.read(cx).settings.close_to_tray,
-                    move |on, cx| {
-                        set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.close_to_tray = on)
-                        })
-                    },
-                ),
-            )
-            .description(match can_hide {
-                true => tr("关闭时仅隐藏窗口；从托盘图标的右键菜单退出。"),
-                false => tr("关闭时仅最小化；从托盘图标的右键菜单退出。"),
-            })
+            .description(tr("有未保存的修改或本机终端正在运行时始终确认。"))
         };
         let auto_fetch = {
             let (get, set) = (app.clone(), app.clone());
@@ -460,15 +438,12 @@ impl SettingsPage {
             .icon(Icon::new(IconName::Settings2))
             .default_open(true)
             .group(SettingGroup::new().title(tr("语言")).item(language))
-            .group({
-                let group = SettingGroup::new().title(tr("启动和关闭")).item(autostart);
-                // 没有托盘：两个托盘选项都不显示；藏不起来（Wayland）：没有「最小化到托盘」
-                match (tray, can_hide) {
-                    (true, true) => group.item(minimize).item(close),
-                    (true, false) => group.item(close),
-                    (false, _) => group,
-                }
-            })
+            .group(
+                SettingGroup::new()
+                    .title(tr("启动和关闭"))
+                    .item(autostart)
+                    .item(confirm_quit),
+            )
             .group(
                 SettingGroup::new()
                     .title(tr("代码"))

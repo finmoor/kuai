@@ -129,7 +129,7 @@ fn models(style: Option<ArgStyle>) -> &'static [&'static str] {
 }
 
 /// Claude Code 内置的别名（2.1.333 的程序里读到的，它没有列模型的命令）：(别名, 说明, 组名)。
-fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
+pub(crate) fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
     let (latest, long) = (tr("最新版别名"), tr("100 万上下文"));
     [
         ("fable", "Fable", latest),
@@ -187,6 +187,16 @@ pub fn open(
     cx: &mut App,
 ) {
     ui::cancel_pending_tip(window, cx);
+    // 主机不在这里选（窗口定了）：新建时那台建不了任务（没连着、常驻进程太旧）就说一声，不开对话框
+    if let Start::New { machine, .. } = &start {
+        let hosts = app.read(cx).task_hosts();
+        if !machine.as_ref().is_some_and(|m| hosts.contains(m)) {
+            let text = tr("主机未连接或 kuaid 版本过旧，无法新建定时任务。");
+            let note = gpui_kit::component::notification::Notification::warning(text);
+            window.push_notification(note, cx);
+            return;
+        }
+    }
     let title: SharedString = match &start {
         Start::Edit { .. } => tr("编辑定时任务").into(),
         _ => tr("新建定时任务").into(),
@@ -1261,7 +1271,6 @@ impl TaskEditor {
     fn render_location(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let app = self.app.read(cx);
-        let hosts = app.task_hosts();
         let host_label = |key: &str| -> String {
             let name = app.machine_name(key).to_string();
             match app.task_book(key).and_then(|book| book.file.clock.as_ref()) {
@@ -1269,10 +1278,6 @@ impl TaskEditor {
                 None => name,
             }
         };
-        let host_items: Vec<(String, String)> = hosts
-            .iter()
-            .map(|key| (key.clone(), host_label(key)))
-            .collect();
         let current_host = match &self.machine {
             Some(key) => host_label(key),
             None => tr("选择主机").to_string(),
@@ -1298,40 +1303,22 @@ impl TaskEditor {
                 true => tr("仓库（可选）").to_string(),
                 false => tr("选择仓库").to_string(),
             });
-        let editing = self.editing.is_some();
-        let (host_pick, repo_pick) = (this.clone(), this.clone());
-        let (host_now, repo_now) = (self.machine.clone(), self.repo.clone());
-        let host_button = Button::new("task-host")
-            .small()
-            .label(current_host)
-            .dropdown_caret(true)
-            .disabled(editing)
-            .tooltip(match editing {
-                true => tr("无法更换任务主机。请使用「复制为新任务…」。"),
-                false => tr("任务由此主机保存和运行"),
-            })
-            .dropdown_menu(move |mut menu, _, _| {
-                for (key, label) in host_items.clone() {
-                    let pick = host_pick.clone();
-                    let checked = host_now.as_ref() == Some(&key);
-                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                        move |_, _, cx| {
-                            let key = key.clone();
-                            pick.update(cx, |this, cx| {
-                                // 换了主机，仓库要重新选
-                                if this.machine.as_ref() != Some(&key) {
-                                    this.machine = Some(key);
-                                    this.repo = None;
-                                }
-                                this.problem = None;
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ));
-                }
-                menu
-            });
+        let repo_pick = this.clone();
+        let repo_now = self.repo.clone();
+        // 主机是窗口定的，这里只写出来，不选
+        let host_glyph = match self.machine.as_deref() == Some(LOCAL) {
+            true => IconName::Monitor,
+            false => IconName::Server,
+        };
+        let host_shown = h_flex()
+            .id("task-host")
+            .flex_none()
+            .gap(px(5.))
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(ui::icon_small(host_glyph).flex_none())
+            .child(current_host)
+            .tooltip(|window, cx| ui::tip(tr("任务由此主机保存和运行"), window, cx));
         let chosen = self.machine.is_some();
         let no_repos = chosen && repo_items.is_empty() && !optional;
         let muted = cx.theme().muted_foreground;
@@ -1410,7 +1397,7 @@ impl TaskEditor {
             .child(
                 h_flex()
                     .gap(px(6.))
-                    .child(div().flex_none().child(host_button))
+                    .child(host_shown)
                     .child(div().min_w_0().child(repo_button)),
             )
             // 仓库从这台主机的仓库列表里选：列表是空的时说一声，不然只看到一个点不了的按钮
@@ -1420,7 +1407,7 @@ impl TaskEditor {
                         .text_xs()
                         .text_color(muted)
                         .whitespace_normal()
-                        .child(tr("此主机无仓库。请先在「管理主机」中添加仓库。")),
+                        .child(tr("此主机暂无仓库，请先添加仓库。")),
                 )
             })
             .children(self.render_place_note(cx))

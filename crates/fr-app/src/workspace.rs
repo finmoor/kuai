@@ -16,11 +16,11 @@
 //! 有新版本时标题栏上齿轮左边多一个小牌（`update_view.rs`），点「重启完成升级」后这里先问一下
 //! 本机终端，再换上新版本、拉起新的 Kuai、自己退出。
 //!
-//! 本机终端活在 Kuai 进程里，退出 Kuai 才结束：关窗口真要退出、托盘菜单的「退出」、重启以完成
-//! 更新，都先数一下还有几个本机终端在运行，有就问一下；有托盘时可以改为最小化到托盘。
+//! 本机终端活在 Kuai 进程里，退出 Kuai 才结束：关主窗口（就是退出）、重启以完成更新，都先数
+//! 一下还有几个本机终端在运行，有就问一下。
 
 mod bar;
-mod scope;
+pub(crate) mod scope;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -57,11 +57,9 @@ use crate::tasks::page::{TaskPage, TaskPageEvent};
 use crate::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use crate::term_overview::{Go, TermOverview};
 use crate::toast::Toasts;
-use crate::tray::{Tray, TrayAction};
 use crate::ui;
 use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
-use crate::workspace_page::{PageEvent, WorkspacePage};
 
 /// 标题栏的高度。标签页 28 高，上下各留 5。
 const TITLE_HEIGHT: f32 = 38.;
@@ -94,7 +92,6 @@ impl RepoTab {
 enum Page {
     Servers,
     Terms,
-    Workspaces,
     /// 定时任务（协议 18，见 `tasks`）：算在会话页里，右边换成任务卡片
     Tasks,
     /// `tabs` 里的第几个
@@ -111,10 +108,6 @@ enum Nav {
     Servers,
     Terms,
     Tasks,
-    Workspaces {
-        machine: String,
-        key: Option<WorkspaceKey>,
-    },
     Repo(RepoEntry),
     Empty,
 }
@@ -129,17 +122,13 @@ fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
             });
             known || tabs.iter().any(|tab| tab.entry.same_repo(entry))
         }
-        Nav::Workspaces { machine, key } => {
-            let known = machine == LOCAL || app.settings.servers.iter().any(|s| s.id == *machine);
-            known && key.as_ref().is_none_or(|key| app.workspace(key).is_some())
-        }
         _ => true,
     }
 }
 
 /// 窗口是主窗口还是再开的（见 `windows.rs`）。
 pub(crate) enum Role {
-    /// 主窗口：管托盘、系统通知、升级后重启、退出时的清理；`Prompts` 是连接时要问的密码
+    /// 主窗口：管系统通知、升级后重启、退出时的清理；`Prompts` 是连接时要问的密码
     Primary(Prompts),
     /// 再开的窗口，看主机 `host`
     Extra { host: String },
@@ -150,7 +139,7 @@ struct ToastSender(mpsc::UnboundedSender<ToastJob>);
 
 impl Global for ToastSender {}
 
-/// 正在退出（各个窗口共用）：关窗口时不再问、不再收进托盘。
+/// 正在退出（各个窗口共用）：关窗口时不再问。
 struct Quitting(Rc<Cell<bool>>);
 
 impl Global for Quitting {}
@@ -172,9 +161,6 @@ pub(crate) fn go_to_workspace(
             .ok();
     });
 }
-
-/// 开机自启时等多久问出有没有托盘（桌面刚登录，会话总线、托盘可能还没起来）。
-const TRAY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 退出、重启以前要问的：会结束几个本机终端里的程序，丢掉几个没保存的文件，映射的目录里别的
 /// 程序开着的几个文件之后读写不了。
@@ -237,7 +223,6 @@ impl Losses {
 struct Applied {
     palette: &'static str,
     lang: i18n::Lang,
-    tray: bool,
     /// 代码字号、Tab 宽度
     code: (u8, u8),
 }
@@ -245,7 +230,7 @@ struct Applied {
 pub struct Workspace {
     app: Entity<AppState>,
     updater: Entity<Updater>,
-    /// 主窗口（第一个窗口）：托盘、系统通知、升级后重启、退出时的清理归它管
+    /// 主窗口（第一个窗口）：系统通知、升级后重启、退出时的清理归它管
     primary: bool,
     /// 主窗口藏着：点了关闭、还有别的窗口开着（见 [`Self::park`]）
     parked: Cell<bool>,
@@ -260,10 +245,8 @@ pub struct Workspace {
     want_files: bool,
     /// 各个仓库的子仓库（仓库那一行的「⌄」里列）
     scan: Entity<RepoScan>,
-    /// 管理主机页（主机按钮菜单里的「管理主机…」）
+    /// 「管理此主机」页（主机按钮菜单里的「管理 <主机>…」）
     manager: Entity<ManagerView>,
-    /// 管理工作区页（工作区下拉里的「管理工作区…」）
-    workspaces: Entity<WorkspacePage>,
     /// 定时任务（会话页左边的「定时任务」）
     tasks_page: Entity<TaskPage>,
     settings_page: Entity<SettingsPage>,
@@ -303,12 +286,9 @@ pub struct Workspace {
     toast_jobs: mpsc::UnboundedSender<ToastJob>,
     /// 关掉的标签页里没提交的说明，再打开同一个仓库时放回去（只在这次运行期间记着）
     drafts: Vec<(RepoEntry, String)>,
-    tray: Option<Tray>,
     hwnd: Option<Hwnd>,
-    /// 窗口收进了托盘（藏起来了）：托盘下线时要拿出来
-    tucked: Cell<bool>,
     applied: Option<Applied>,
-    /// 托盘菜单里点了「退出」：这次关闭不再收进托盘
+    /// 已经决定退出（问过了、升级重启、收到信号）：这次关闭不再问
     quitting: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
     _prompts: Task<()>,
@@ -331,8 +311,6 @@ impl Workspace {
         // 仓库那一行上的子仓库跟着读到的变
         let scan_watch = cx.observe(&scan, |_, _, cx| cx.notify());
         let manager = cx.new(|cx| ManagerView::new(app.clone(), scan.clone(), board.clone(), cx));
-        let workspaces =
-            cx.new(|cx| WorkspacePage::new(app.clone(), board.clone(), scan.clone(), window, cx));
         let settings_page = cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), cx));
         // 主窗口：上次看的那台主机；再开的窗口：要它看的那台。已经移除了就是本机
         let host = {
@@ -343,6 +321,7 @@ impl Workspace {
                 false => LOCAL.to_string(),
             }
         };
+        manager.update(cx, |page, cx| page.set_host(host.clone(), cx));
         let overview =
             cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
         let tasks_page =
@@ -363,36 +342,17 @@ impl Workspace {
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 ManagerEvent::Open(entry) => this.open(entry.clone(), window, cx),
                 ManagerEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
-                ManagerEvent::ShowWorkspaces(machine) => {
-                    this.show_workspaces_of(machine.clone(), window, cx)
+                ManagerEvent::HostAdded(id) => {
+                    if *id != this.host {
+                        this.adopt_host(id.clone(), window, cx);
+                    }
                 }
+                ManagerEvent::AddClosed => this.close_admin(window, cx),
                 ManagerEvent::Terminals(entry) => this.show_terminals_of(entry, window, cx),
                 ManagerEvent::RunInTerminal(entry, start) => {
                     this.new_terminal_for(entry.clone(), start.clone(), window, cx)
                 }
             }),
-            cx.subscribe_in(
-                &workspaces,
-                window,
-                |this, _, event, window, cx| match event {
-                    // 从哪个工作区打开的：仓库页的工作区按钮先写它
-                    PageEvent::Open(entry) => {
-                        let home = this.workspaces.read(cx).selected(cx);
-                        this.open(entry.clone(), window, cx);
-                        this.hint_home(home, cx);
-                    }
-                    PageEvent::OpenAll {
-                        entries,
-                        show,
-                        home,
-                    } => this.open_all(entries.clone(), *show, home.clone(), window, cx),
-                    PageEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
-                    PageEvent::Terminals(entry) => this.show_terminals_of(entry, window, cx),
-                    PageEvent::RunInTerminal(entry, start) => {
-                        this.new_terminal_for(entry.clone(), start.clone(), window, cx)
-                    }
-                },
-            ),
             cx.subscribe_in(
                 &tasks_page,
                 window,
@@ -403,11 +363,15 @@ impl Workspace {
                             this.go_to_terminal(&row, window, cx);
                         }
                     }
+                    // 任务页上点了主机的常驻进程：到「管理此主机」的常驻进程
                     TaskPageEvent::ShowHost(machine) => {
-                        let machine = machine.clone();
+                        if *machine != this.host {
+                            this.adopt_host(machine.clone(), window, cx);
+                        }
+                        this.manager.update(cx, |manager, cx| {
+                            manager.show_section(crate::manager::Section::Daemon, None, cx)
+                        });
                         this.show_page(Page::Servers, window, cx);
-                        this.manager
-                            .update(cx, |manager, cx| manager.select(machine, cx));
                     }
                     TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
                     TaskPageEvent::OpenFile {
@@ -420,7 +384,7 @@ impl Workspace {
             ),
             // 设置变了：服务器改名要刷新标签上的名字；服务器被移除了，它上面的仓库的标签页跟着关掉；
             // 经别的电脑连的那台认出来是哪一台了，它上面的标签页换过去；
-            // 主题、语言、托盘的选项变了就应用到窗口上
+            // 主题、语言的选项变了就应用到窗口上
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.leave_removed_host(window, cx);
                 this.drop_tabs_of_removed_servers(window, cx);
@@ -442,12 +406,9 @@ impl Workspace {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.apply_settings(window, cx);
             }),
-            // 最小化到托盘：窗口失去焦点时看一眼是不是最小化了。
             // 窗口不在前台时，显示着的终端不算「正看着」：当场告诉 `board`，不等重画（见 `sync_shown`）
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
-                    this.hide_if_minimized(cx);
-                } else {
+                if window.is_window_active() {
                     // 回到 Kuai 了：系统通知都收回，哪些停下了看标题栏上的个数
                     this.toast_job(ToastJob::Clear);
                     // 断网、睡眠后在等着重连的主机马上试一次，不用等到下一次（最多 30 秒）
@@ -510,11 +471,9 @@ impl Workspace {
                     UpdateEvent::Installed => this.restart_for_update(window, cx),
                 }
             }),
-            // 退出时先撤掉托盘图标：进程退出前没撤的话，托盘里会留一个点不开的图标，鼠标移过去才消失
             cx.on_app_quit(|this, cx| {
                 // 程序级的清理只由主窗口做一遍
                 if this.primary {
-                    this.tray = None;
                     // 退出以后系统通知点不动了，都收回。排队的任务这时不会再跑了，当场做；它正做到
                     // 一半就借不到，那一条留着也无妨
                     if let Some(toasts) = &this.toasts
@@ -528,6 +487,15 @@ impl Workspace {
                     crate::port_forward::stop_all(cx);
                     // 终端看过的时刻、各台主机最后一次连着的时刻存盘：下次启动认得出离开期间的新输出
                     this.board.update(cx, |board, _| board.save_memory());
+                    // 主窗口藏着：下次启动时别把它也开出来，让再开的窗口里的第一个当主窗口
+                    if this.parked.get()
+                        && let Some((host, place)) = crate::windows::take_first_place(cx)
+                    {
+                        this.app.update(cx, |app, cx| {
+                            app.set_window_host(&host, cx);
+                            app.set_window_state(place, cx);
+                        });
+                    }
                     // 等着稍后存的设置（窗口位置、开着哪些窗口）这就存：退出以后那个任务不会再跑
                     this.app.read(cx).save();
                 }
@@ -641,7 +609,6 @@ impl Workspace {
             ),
         ];
         // 点了关闭（系统的标题栏、Alt+F4；Linux 上自己画的关闭按钮另走 `close_requested`）
-        crate::tray::set_can_hide(win::hwnd(window).is_some());
         {
             let this = cx.entity().downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -649,7 +616,7 @@ impl Workspace {
                     .unwrap_or(true)
             });
         }
-        // Linux：注销桌面、kill、在终端里按 Ctrl+C 时照常退出（映射断开、托盘图标撤掉），见 signals.rs
+        // Linux：注销桌面、kill、在终端里按 Ctrl+C 时照常退出（映射断开），见 signals.rs
         #[cfg(target_os = "linux")]
         if primary && let Some(mut signals) = crate::signals::listen() {
             use futures::StreamExt as _;
@@ -712,19 +679,6 @@ impl Workspace {
                 (None, jobs)
             }
         };
-        // 还不知道有没有托盘（Linux 上启动时还在问）：问完了重画一遍，设置页里的托盘选项跟着出来
-        if crate::tray::unknown() {
-            cx.spawn(async move |_, cx| {
-                let started = std::time::Instant::now();
-                while crate::tray::unknown() && started.elapsed() < TRAY_WAIT {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(50))
-                        .await;
-                }
-                cx.update(|cx| cx.refresh_windows());
-            })
-            .detach();
-        }
         let mut this = Self {
             app: app.clone(),
             updater,
@@ -737,7 +691,6 @@ impl Workspace {
             want_files: false,
             scan,
             manager,
-            workspaces,
             tasks_page,
             settings_page,
             tabs: Vec::new(),
@@ -756,9 +709,7 @@ impl Workspace {
             toasts,
             toast_jobs,
             drafts: Vec::new(),
-            tray: None,
             hwnd: win::hwnd(window),
-            tucked: Cell::new(false),
             applied: None,
             quitting,
             _subscriptions: subscriptions,
@@ -799,7 +750,7 @@ impl Workspace {
         this
     }
 
-    /// 把设置里的主题、语言、托盘应用到窗口上；和上次一样就不动。
+    /// 把设置里的主题、语言应用到窗口上；和上次一样就不动。
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.app.read(cx).settings.clone();
         let palette = crate::appearance::current_palette(&settings, window);
@@ -807,9 +758,6 @@ impl Workspace {
         let wanted = Applied {
             palette: palette.id,
             lang,
-            // Wayland 上藏不起来，「最小化到托盘」不显示，存着的值（X11 上开的）也不算：不然设置页
-            // 上关不掉它，开机自启照样最小化
-            tray: (settings.minimize_to_tray && crate::tray::can_hide()) || settings.close_to_tray,
             code: (settings.code_font_size, settings.tab_width),
         };
         let before = self.applied.clone();
@@ -842,14 +790,6 @@ impl Workspace {
                 for view in views {
                     view.update(cx, |view, cx| view.tab_width_changed(cx));
                 }
-            }
-        }
-        // 托盘：开关变了，或者语言变了（菜单上的字要换）就重建
-        let rebuild_tray = before.as_ref().map(|a| (a.tray, a.lang)) != Some((wanted.tray, lang));
-        if rebuild_tray && self.primary {
-            self.tray = None;
-            if wanted.tray {
-                self.tray = Tray::new(cx, |this, action, cx| this.on_tray(action, cx));
             }
         }
         self.applied = Some(wanted);
@@ -920,25 +860,15 @@ impl Workspace {
         }
     }
 
-    /// 在这个窗口上做一件事，推迟到这一轮处理完再做。
-    fn in_own_window(
-        &self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut Window, &mut App) + 'static,
-    ) {
-        let handle = self.handle;
-        cx.defer(move |cx| {
-            handle.update(cx, |_, window, cx| f(window, cx)).ok();
-        });
-    }
-
     /// 主窗口藏不藏着（同时记到窗口登记表里：找最前面的窗口时要知道）。
     fn set_parked(&self, parked: bool) {
-        self.parked.set(parked);
-        crate::windows::set_parked(parked);
+        if self.primary {
+            self.parked.set(parked);
+            crate::windows::set_parked(parked);
+        }
     }
 
-    /// 把最前面的那个窗口叫到前面（主窗口藏着时点了托盘、又启动了一次 Kuai）。
+    /// 把最前面的那个窗口叫到前面（主窗口藏着时又启动了一次 Kuai）。
     fn activate_front(cx: &mut Context<Self>) {
         cx.defer(|cx| {
             if let Some(open) = crate::windows::front(cx) {
@@ -950,7 +880,7 @@ impl Workspace {
     }
 
     /// 关主窗口时还有别的窗口开着：只把它藏起来，程序接着运行（别的窗口照常用）。里面有没保存的
-    /// 文件先问。最后一个窗口也关了再决定收进托盘还是退出（[`Self::last_extra_closed`]）。
+    /// 文件先问。
     fn park(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let unsaved = self.unsaved_files(cx);
         if unsaved == 0 {
@@ -973,6 +903,7 @@ impl Workspace {
         self.page = Page::Terms;
         self.page_changed(was, window, cx);
         self.overview.update(cx, |overview, cx| overview.hidden(cx));
+        // Wayland 上藏不起来，最小化
         match self.hwnd {
             Some(hwnd) => cx.spawn(async move |_, _| win::hide(hwnd)).detach(),
             None => window.minimize_window(),
@@ -1002,76 +933,19 @@ impl Workspace {
         }
     }
 
-    /// 别的窗口都关了，主窗口还藏着：这才算关掉了 Kuai 的最后一个窗口。设了关闭到托盘就留在托盘里
-    /// （它已经藏着了）；要退出而有东西会丢、有 AI 终端在跑，把它拿出来问；不然直接退出。
-    /// `last` 是刚关掉的那个窗口看的主机和它的位置：下次启动回到它那里（用户最后看着的是它）。
-    pub(crate) fn last_extra_closed(
-        &mut self,
-        last: (String, crate::settings::WindowState),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.parked.get() {
-            return;
-        }
-        let (host, place) = last;
-        if host != self.host {
-            self.adopt_host(host, window, cx);
-        }
-        self.app
-            .update(cx, |app, cx| app.set_window_state(place, cx));
-        if self.app.read(cx).settings.close_to_tray && self.in_tray() {
-            self.set_parked(false);
-            self.tucked.set(true);
-            self.tray_tip_once(cx);
-            return;
-        }
-        let must_ask = !self.board.read(cx).agents().is_empty() || !self.losses(cx).none();
-        if !must_ask {
-            self.quitting.set(true);
-            cx.quit();
-            return;
-        }
-        self.unpark(None, window, cx);
-        cx.defer_in(window, |this, window, cx| {
-            if this.close_requested(window, cx) {
-                this.quitting.set(true);
-                cx.quit();
-            }
-        });
-    }
-
-    /// 关再开的窗口：里面有没保存的文件先问；关掉以后别的窗口都没了、主窗口还藏着，轮到主窗口
-    /// 决定收进托盘还是退出。返回要不要现在就关。
+    /// 关再开的窗口：只关它自己。里面有没保存的文件先问。返回要不要现在就关。
     fn close_extra(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let handle = self.handle;
         let unsaved = self.unsaved_files(cx);
         if unsaved > 0 {
-            let this = cx.entity().downgrade();
             self.confirm_discard(unsaved, window, cx, move |window, cx| {
-                this.update(cx, |this, cx| this.extra_closed(window, cx))
-                    .ok();
+                crate::windows::forget(handle, cx);
                 window.remove_window();
             });
             return false;
         }
-        self.extra_closed(window, cx);
+        cx.defer(move |cx| crate::windows::forget(handle, cx));
         true
-    }
-
-    fn extra_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = self.handle;
-        let last = (self.host.clone(), crate::appearance::window_state(window));
-        cx.defer(move |cx| {
-            crate::windows::forget(handle, cx);
-            if crate::windows::parked()
-                && crate::windows::extras(cx) == 0
-                && let Some(primary) = crate::windows::primary(cx)
-            {
-                crate::windows::on(&primary, cx, |ws, window, cx| {
-                    ws.last_extra_closed(last, window, cx)
-                });
-            }
-        });
     }
 
     /// 关窗口前问一下：`unsaved` 个文件没保存，关掉修改就丢了。点了「放弃修改并关闭」做 `then`。
@@ -1152,30 +1026,28 @@ impl Workspace {
         self.open_in_side(entry, window, cx);
     }
 
-    /// 把藏到托盘、最小化或者被挡住的窗口叫到最前面。
+    /// 把藏着的、最小化或者被挡住的窗口叫到最前面。
     ///
     /// 放到这一轮更新之后再做：`ShowWindow` 会同步调用窗口过程，GPUI 在那里还要借用整个 App，
     /// 在更新里直接调会撞上正借着的 App（日志里的 `RefCell already borrowed`，这一帧可能不重画）。
     fn show_window(&self, cx: &mut Context<Self>) {
-        self.tucked.set(false);
         self.set_parked(false);
         if let Some(hwnd) = self.hwnd {
             cx.spawn(async move |_, _| win::show(hwnd)).detach();
         }
-        // 常驻托盘时很少真的重启：再次启动、点托盘把窗口叫回来，就当作启动，顺便检查更新
+        // 再次启动把窗口叫回来，也当作启动，顺便检查更新
         self.updater
             .update(cx, |updater, cx| updater.window_shown(cx));
     }
 
-    /// 把窗口叫到前面（点了系统通知、托盘图标，又启动了一次 Kuai）。Windows 上 [`Self::show_window`]
-    /// 会从托盘、最小化里还原；Linux 上请窗口管理器激活它（藏起来的、最小化的也还原），`token` 是
-    /// 通知服务、托盘、启动器给的激活令牌（见 `win::activate`）。
+    /// 把窗口叫到前面（点了系统通知，又启动了一次 Kuai）。Windows 上 [`Self::show_window`] 会从
+    /// 最小化里还原；Linux 上请窗口管理器激活它（最小化的也还原），`token` 是通知服务、启动器给的
+    /// 激活令牌（见 `win::activate`）。
     fn bring_to_front(&self, token: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if cfg!(windows) {
             self.show_window(cx);
             return;
         }
-        self.tucked.set(false);
         self.set_parked(false);
         self.updater
             .update(cx, |updater, cx| updater.window_shown(cx));
@@ -1191,72 +1063,44 @@ impl Workspace {
         .detach();
     }
 
-    /// 把窗口藏到托盘。和 [`Self::show_window`] 一样放到这一轮更新之后再做。Wayland 上藏不起来
-    /// （没有窗口句柄），最小化。
-    fn hide_window(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.hwnd {
-            Some(hwnd) => {
-                self.tucked.set(true);
-                cx.spawn(async move |_, _| win::hide(hwnd)).detach();
-                self.tray_tip_once(cx);
-            }
-            None => window.minimize_window(),
-        }
-    }
-
-    /// 第一次收进托盘：发一条系统通知，说 Kuai 还在运行、怎么叫回来（只发一次，记在设置里）。
-    /// Windows 默认把托盘图标收在任务栏右下角的「^」里，第一次用的人以为程序没了。
-    fn tray_tip_once(&self, cx: &mut Context<Self>) {
-        if self.app.read(cx).settings.tray_tip_shown {
-            return;
-        }
-        self.app.update(cx, |app, cx| {
-            app.update_settings(cx, |s| s.tray_tip_shown = true)
-        });
-        let body = match cfg!(windows) {
-            true => tr("点击任务栏右下角的 Kuai 图标恢复窗口。图标可能位于「^」中。"),
-            false => tr("点击托盘中的 Kuai 图标恢复窗口。"),
-        };
-        self.toast_job(ToastJob::Show {
-            key: TRAY_TOAST.to_string(),
-            title: tr("Kuai 在托盘中继续运行").to_string(),
-            body: body.to_string(),
-        });
-    }
-
-    /// 点了关闭：返回要不要真的关（关了主窗口就退出）。设了关闭到托盘、托盘也在的，把窗口藏起来
-    /// （Wayland 上藏不起来，最小化）；要退出而本机终端里还有程序在运行，先问一下（问了就先不关，
-    /// 点「退出」时再退出）。
+    /// 点了关闭，返回要不要现在就关。还有别的窗口看得见：只关这一个（主窗口是藏起来）。这是看得见
+    /// 的最后一个：就是退出 Kuai，先问一下（见 [`Self::confirm_quit`]），不用问的当场退出；窗口
+    /// 不由这里关，等退出时一起关。
     fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.quitting.get() {
             return true;
         }
-        if !self.primary {
-            return self.close_extra(window, cx);
+        if crate::windows::others_shown(self.handle, cx) > 0 {
+            return match self.primary {
+                true => {
+                    self.park(window, cx);
+                    false
+                }
+                false => self.close_extra(window, cx),
+            };
         }
-        // 还有别的窗口开着：主窗口只是藏起来，最后一个窗口关了才算关掉 Kuai
-        if crate::windows::extras(cx) > 0 {
-            self.park(window, cx);
-            return false;
+        if !self.confirm_quit(window, cx) {
+            self.quitting.set(true);
+            cx.quit();
         }
-        if self.app.read(cx).settings.close_to_tray && self.in_tray() {
-            self.hide_window(window, cx);
-            return false;
-        }
-        if self.confirm_agents(window, cx) {
-            return false;
-        }
-        !self.confirm_quit(window, cx)
+        false
     }
 
-    /// 点了关闭、没设关闭到托盘，又有 AI 终端在跑：终端会接着在主机上跑，但退出以后它们
-    /// 停下了不会再提醒，先问一句。可以最小化到托盘（顺便记成以后关闭都这样）、取消、仍要退出。
-    /// 问了返回真（先不关，选了再说）。
-    fn confirm_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let agents = self.board.read(cx).agents();
-        if agents.is_empty() {
+    /// 退出前问一下，返回问了没有（没问的由调用的地方退出）。会丢东西时总是问（本机终端里有程序
+    /// 在运行、文件没保存、映射的目录里别的程序开着文件）；不丢东西的看设置里的「退出前确认」，
+    /// 这时可以勾「不再询问」，回车就退出。问的时候一并说：AI 终端接着在主机上跑，但停下了不再
+    /// 提醒。
+    fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let losses = self.losses(cx);
+        let optional = losses.none();
+        if optional && !self.app.read(cx).settings.confirm_quit {
             return false;
         }
+        // 最小化着被关的（任务栏上右键「关闭窗口」）：先拿出来，不然问的那一框看不见
+        if !window.is_window_active() {
+            self.bring_to_front(None, window, cx);
+        }
+        let agents = self.board.read(cx).agents();
         let app = self.app.read(cx);
         let lines: Vec<(SharedString, SharedString, Hsla)> = agents
             .iter()
@@ -1272,220 +1116,110 @@ impl Workspace {
             })
             .collect();
         let more = agents.len().saturating_sub(lines.len());
-        // 窗口藏得进托盘（Windows、X11 上有托盘）：给「最小化到托盘」，没开托盘的也给，点了再建托盘
-        // 图标（见 `ensure_tray`）。藏不起来（Wayland）或者没有托盘：给「最小化窗口」，Kuai 不退出，
-        // 终端停下了照样提醒（原来只剩「仍要退出」「取消」）
-        let tray = crate::tray::available();
-        let hide = tray && crate::tray::can_hide();
-        let remember = Rc::new(Cell::new(false));
-        let this = cx.entity().downgrade();
-        let description = tf!(
-            "退出后，{n} 个 AI 终端仍在主机上运行，但无待查看提醒。",
-            n = agents.len().to_string()
-        );
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-            let save = {
-                let (this, remember) = (this.clone(), remember.clone());
-                move |cx: &mut App| {
-                    if remember.get() {
-                        this.update(cx, |this, cx| {
-                            this.app.update(cx, |app, cx| {
-                                app.update_settings(cx, |s| s.close_to_tray = true)
-                            })
-                        })
-                        .ok();
-                    }
-                }
-            };
-            let (quit_save, tray_save) = (save.clone(), save);
-            let (quit_this, tray_this) = (this.clone(), this.clone());
-            let list = v_flex()
-                .gap(px(4.))
-                .p(px(8.))
-                .rounded(px(ui::RADIUS))
-                .border_1()
-                .border_color(border)
-                .children(lines.iter().map(|(name, place, color)| {
-                    h_flex()
-                        .gap(px(8.))
-                        .text_sm()
-                        .child(div().flex_none().size(px(7.)).rounded_full().bg(*color))
-                        .child(
-                            div()
-                                .flex_shrink(1.)
-                                .min_w_0()
-                                .truncate()
-                                .child(name.clone()),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .flex_shrink(10.)
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(place.clone()),
-                        )
-                }))
-                .when(more > 0, |list| {
-                    list.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tf!("另有 {n} 个", n = more.to_string())),
-                    )
-                });
-            // 「以后也这样」记成关闭到托盘：要有托盘才管用（Wayland 上是关闭时最小化）
-            let remember_box = tray.then(|| {
-                let remember = remember.clone();
-                Checkbox::new("close-remember")
-                    .label(match hide {
-                        true => tr("以后关闭窗口时最小化到托盘"),
-                        false => tr("以后关闭窗口时最小化"),
-                    })
-                    .checked(remember.get())
-                    .on_click(move |checked: &bool, window, _| {
-                        remember.set(*checked);
-                        window.refresh();
-                    })
-            });
-            dialog
-                .title(tr("退出 Kuai？"))
-                .w(px(460.))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .child(div().text_sm().child(description.clone()))
-                        .child(list)
-                        .children(remember_box),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("quit")
-                                .label(tr("仍要退出"))
-                                .with_variant(ButtonVariant::Danger)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    quit_save(cx);
-                                    quit_this
-                                        .update(cx, |this, cx| {
-                                            if !this.confirm_quit(window, cx) {
-                                                this.quitting.set(true);
-                                                cx.quit();
-                                            }
-                                        })
-                                        .ok();
-                                }),
-                        )
-                        .child(
-                            Button::new("cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("tray")
-                                .primary()
-                                .label(match hide {
-                                    true => tr("最小化到托盘"),
-                                    false => tr("最小化窗口"),
-                                })
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    tray_save(cx);
-                                    tray_this
-                                        .update(cx, |this, cx| {
-                                            // 藏不起来的 hide_window 就是最小化
-                                            if tray {
-                                                this.ensure_tray(cx);
-                                            }
-                                            this.hide_window(window, cx)
-                                        })
-                                        .ok();
-                                }),
-                        ),
-                )
-        });
-        true
-    }
-
-    /// 设置里没开托盘时也要收进托盘（关窗口的确认框里点了「最小化到托盘」）：先建托盘图标，之后照常
-    /// 由设置管（改了托盘、语言时重建）。
-    fn ensure_tray(&mut self, cx: &mut Context<Self>) {
-        if self.tray.is_none() {
-            self.tray = Tray::new(cx, |this, action, cx| this.on_tray(action, cx));
+        let mut notes: Vec<SharedString> = Vec::new();
+        if !optional {
+            notes.extend(
+                losses
+                    .describe(false)
+                    .lines()
+                    .map(|line| SharedString::from(line.to_string())),
+            );
         }
-    }
-
-    /// 托盘图标在，窗口可以收进去（Linux 上托盘可能还没起来，或者中途下线了）。
-    fn in_tray(&self) -> bool {
-        self.tray.is_some() && crate::tray::available()
-    }
-
-    fn on_tray(&mut self, action: TrayAction, cx: &mut Context<Self>) {
-        match action {
-            // 主窗口藏着、别的窗口开着：把最前面的那个叫出来
-            TrayAction::Show { .. } if self.parked.get() => Self::activate_front(cx),
-            TrayAction::Show { .. } if cfg!(windows) => self.show_window(cx),
-            TrayAction::Show { token } => {
-                let this = cx.entity().downgrade();
-                self.in_own_window(cx, move |window, cx| {
-                    this.update(cx, |this, cx| this.bring_to_front(token, window, cx))
-                        .ok();
-                });
-            }
-            TrayAction::Quit => self.quit_from_tray(cx),
-            // 托盘下线了（桌面重启了外壳、关了托盘扩展）：收在里面的窗口拿出来，不然任务栏上也
-            // 没有它，找不回来
-            TrayAction::Lost => {
-                if self.tucked.get() {
-                    self.show_window(cx);
-                }
-            }
+        if !agents.is_empty() {
+            let n = agents.len().to_string();
+            notes.push(tf!("退出后，{n} 个 AI 终端仍在主机上运行，但无待查看提醒。", n).into());
         }
-    }
-
-    /// 托盘菜单的「退出」：本机终端里没有程序在运行就直接退出；有就把窗口叫出来，问一下。
-    fn quit_from_tray(&mut self, cx: &mut Context<Self>) {
-        if self.losses(cx).none() {
-            self.quitting.set(true);
-            cx.quit();
-            return;
-        }
-        let this = cx.entity().downgrade();
-        self.in_own_window(cx, move |window, cx| {
-            this.update(cx, |this, cx| {
-                this.bring_to_front(None, window, cx);
-                this.confirm_quit(window, cx)
-            })
-            .ok();
-        });
-    }
-
-    /// 退出前问一下：本机终端里还有程序在运行，退出将结束它们（服务器上的终端不受影响）。
-    /// 有托盘时多一个「最小化到托盘」，窗口藏起来，终端接着运行。返回问了没有：一个都没有时
-    /// 不问，由调用的地方直接退出。
-    fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let losses = self.losses(cx);
-        if losses.none() {
-            return false;
-        }
-        let description = losses.describe(false);
         let ok = match (losses.terminals, losses.unsaved) {
             (0, 0) => tr("退出"),
             (0, _) => tr("放弃修改并退出"),
             _ => tr("结束并退出"),
         };
-        let quitting = self.quitting.clone();
-        let to_tray = self.in_tray().then(|| cx.entity().downgrade());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (quitting, to_tray) = (quitting.clone(), to_tray.clone());
-            alert
+        let variant = match optional {
+            true => ButtonVariant::Primary,
+            false => ButtonVariant::Danger,
+        };
+        let never = Rc::new(Cell::new(false));
+        let quit = {
+            let (never, quitting, app) = (never.clone(), self.quitting.clone(), self.app.clone());
+            Rc::new(move |cx: &mut App| {
+                if never.get() {
+                    app.update(cx, |app, cx| {
+                        app.update_settings(cx, |s| s.confirm_quit = false)
+                    });
+                }
+                quitting.set(true);
+                cx.quit();
+            })
+        };
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+            let list = (!lines.is_empty()).then(|| {
+                v_flex()
+                    .gap(px(4.))
+                    .p(px(8.))
+                    .rounded(px(ui::RADIUS))
+                    .border_1()
+                    .border_color(border)
+                    .children(lines.iter().map(|(name, place, color)| {
+                        h_flex()
+                            .gap(px(8.))
+                            .text_sm()
+                            .child(div().flex_none().size(px(7.)).rounded_full().bg(*color))
+                            .child(
+                                div()
+                                    .flex_shrink(1.)
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(name.clone()),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_shrink(10.)
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(place.clone()),
+                            )
+                    }))
+                    .when(more > 0, |list| {
+                        list.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(tf!("另有 {n} 个", n = more.to_string())),
+                        )
+                    })
+            });
+            let never_box = optional.then(|| {
+                let never = never.clone();
+                Checkbox::new("quit-never-ask")
+                    .label(tr("不再询问"))
+                    .checked(never.get())
+                    .on_click(move |checked: &bool, window, _| {
+                        never.set(*checked);
+                        window.refresh();
+                    })
+            });
+            let (by_enter, by_click) = (quit.clone(), quit.clone());
+            dialog
                 .title(tr("退出 Kuai？"))
-                .description(description.clone())
-                .on_ok(|_, _, _| false)
+                .w(px(460.))
+                // 会丢东西时回车不执行，要明确点按钮
+                .on_ok(move |_, _, cx| {
+                    if optional {
+                        by_enter(cx);
+                    }
+                    optional
+                })
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .children(notes.iter().map(|note| div().text_sm().child(note.clone())))
+                        .children(list)
+                        .children(never_box),
+                )
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -1493,85 +1227,15 @@ impl Workspace {
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .when_some(to_tray, |footer, this| {
-                            footer.child(Button::new("tray").label(tr("最小化到托盘")).on_click(
-                                move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    this.update(cx, |this, cx| this.hide_window(window, cx))
-                                        .ok();
-                                },
-                            ))
-                        })
-                        .child(
-                            Button::new("ok")
-                                .label(ok)
-                                .with_variant(ButtonVariant::Danger)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    quitting.set(true);
-                                    cx.quit();
-                                }),
-                        ),
+                        .child(Button::new("ok").label(ok).with_variant(variant).on_click(
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                by_click(cx);
+                            },
+                        )),
                 )
         });
         true
-    }
-
-    /// 最小化到托盘：窗口最小化了、设置里开着、托盘图标也在，就把窗口藏起来。
-    /// 点任务栏上的按钮最小化的不藏：留在任务栏上，再点一下就回来（Linux 上分不出来，都藏）。
-    /// Wayland 上藏不起来，什么都不做（设置里也没有这一项）。
-    fn hide_if_minimized(&mut self, cx: &mut Context<Self>) {
-        // 只有主窗口收得进托盘
-        if !self.primary {
-            return;
-        }
-        let on = self.app.read(cx).settings.minimize_to_tray && self.in_tray();
-        if let (true, Some(hwnd)) = (on, self.hwnd)
-            && win::is_minimized(hwnd)
-            && !win::cursor_on_taskbar()
-        {
-            self.tucked.set(true);
-            win::hide(hwnd);
-            self.tray_tip_once(cx);
-        }
-    }
-
-    /// 开机自启带 `--minimized` 启动：有托盘就直接收进托盘（Wayland 上最小化）。Linux 上还不知道
-    /// 有没有托盘（桌面刚起来，`tray::probe` 还在问）就在后台等它问完再定，不卡界面；一直问不到就
-    /// 不收。
-    pub fn start_in_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::tray::unknown() {
-            self.tuck_away(window);
-            return;
-        }
-        cx.spawn_in(window, async move |this, cx| {
-            let started = std::time::Instant::now();
-            while crate::tray::unknown() && started.elapsed() < TRAY_WAIT {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(50))
-                    .await;
-            }
-            this.update_in(cx, |this, window, cx| {
-                this.tuck_away(window);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// 有托盘就把窗口收进去（Wayland 上最小化）。
-    fn tuck_away(&mut self, window: &mut Window) {
-        if !self.in_tray() {
-            return;
-        }
-        match self.hwnd {
-            Some(hwnd) => {
-                self.tucked.set(true);
-                win::hide(hwnd);
-            }
-            None => window.minimize_window(),
-        }
     }
 
     /// 打开本机的目录（命令行给的、再次启动时交过来的）：在仓库中就打开仓库（也加进本机的列表），
@@ -1814,33 +1478,7 @@ impl Workspace {
         window.set_window_title(&format!("{name} - Kuai"));
     }
 
-    /// 一次打开几个（工作区页的「全部打开」）：按给的先后，没开着的加在最后；`show` 时显示第一个。
-    fn open_all(
-        &mut self,
-        entries: Vec<RepoEntry>,
-        show: bool,
-        home: WorkspaceKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut first = None;
-        for entry in entries {
-            let ix = self.ensure_tab(entry, window, cx);
-            // 和单个打开的一样：仓库页的工作区按钮先写是从哪个工作区开的
-            let view = self.tabs[ix].view.clone();
-            view.update(cx, |view, cx| view.set_home_hint(Some(home.clone()), cx));
-            first.get_or_insert(ix);
-        }
-        match first.filter(|_| show) {
-            Some(ix) => self.show_page(Page::Repo(ix), window, cx),
-            None => {
-                self.persist(cx);
-                cx.notify();
-            }
-        }
-    }
-
-    /// 工作区页、主机页上选了一个仓库的「新建终端」：到会话页，在这个仓库里新开一个，输入 `start`。
+    /// 「管理此主机」的仓库列表里选了一个仓库的「新建终端」：到会话页，在这个仓库里新开一个，输入 `start`。
     fn new_terminal_for(
         &mut self,
         entry: RepoEntry,
@@ -1949,15 +1587,11 @@ impl Workspace {
     // ---- 后退、前进 ----
 
     /// 现在在哪一页（设置页盖着时是下面那一页）。
-    fn here(&self, cx: &App) -> Nav {
+    fn here(&self, _: &App) -> Nav {
         match self.page {
             Page::Servers => Nav::Servers,
             Page::Terms => Nav::Terms,
             Page::Tasks => Nav::Tasks,
-            Page::Workspaces => {
-                let (machine, key) = self.workspaces.read(cx).selection(cx);
-                Nav::Workspaces { machine, key }
-            }
             Page::Repo(ix) => match self.tabs.get(ix) {
                 Some(tab) => Nav::Repo(tab.entry.clone()),
                 None => Nav::Terms,
@@ -1970,14 +1604,10 @@ impl Workspace {
     fn nav_label(&self, nav: &Nav, cx: &App) -> SharedString {
         let app = self.app.read(cx);
         match nav {
-            Nav::Servers => tr("管理主机").into(),
+            Nav::Servers => app.machine_name(&self.host),
             Nav::Terms => trc("页面", "会话").into(),
             Nav::Tasks => tr("定时任务").into(),
             Nav::Empty => "Git".into(),
-            Nav::Workspaces { key: Some(key), .. } => {
-                tf!("工作区「{name}」", name = app.workspace_name(key)).into()
-            }
-            Nav::Workspaces { key: None, .. } => trc("页面", "工作区").into(),
             Nav::Repo(entry) => app.repo_name(entry),
         }
     }
@@ -2051,34 +1681,24 @@ impl Workspace {
                         .update(cx, |overview, cx| overview.type_in(window, cx));
                 }
             }
-            Nav::Workspaces { machine, key } => {
-                let known = |key: &WorkspaceKey| self.app.read(cx).workspace(key).is_some();
-                match key.filter(known) {
-                    Some(key) => self.app.update(cx, |app, cx| app.set_current(key, cx)),
-                    // 那台上没有选中的工作区（还没有）：照旧列那台
-                    None => self
-                        .app
-                        .update(cx, |app, _| app.menu_machine = Some(machine)),
-                }
-                self.show_page(Page::Workspaces, window, cx);
-            }
             Nav::Repo(entry) => self.open(entry, window, cx),
             Nav::Empty => self.show_page(Page::Empty, window, cx),
         }
     }
 
-    /// 到工作区页，选中工作区 `key`，`entry` 那一行标出来（「打开工作区」，见 [`go_to_workspace`]）。
+    /// 到「管理此主机」的仓库列表，筛到工作区 `key`（「打开工作区」，见 [`go_to_workspace`]）。
     fn open_workspace(
         &mut self,
         key: WorkspaceKey,
-        entry: Option<RepoEntry>,
+        _entry: Option<RepoEntry>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let from = self.here(cx);
-        self.workspaces
-            .update(cx, |page, cx| page.reveal(key, entry, cx));
-        self.show_page_from(from, Page::Workspaces, window, cx);
+        self.manager.update(cx, |manager, cx| {
+            manager.show_section(crate::manager::Section::Repos, Some(key.id.clone()), cx)
+        });
+        self.show_page_from(from, Page::Servers, window, cx);
     }
 
     /// 刚打开的仓库标签页是从哪个工作区来的（工作区页上打开的、会话页里列在哪个工作区下面）：它的
@@ -2098,9 +1718,6 @@ impl Workspace {
         }
         if was == Some(Page::Terms) {
             self.overview.update(cx, |overview, cx| overview.hidden(cx));
-        }
-        if was == Some(Page::Workspaces) {
-            self.workspaces.update(cx, |page, _| page.hidden());
         }
         if was == Some(Page::Servers) {
             self.manager.update(cx, |page, _| page.hidden());
@@ -2123,10 +1740,6 @@ impl Workspace {
         if now == Some(Page::Terms) {
             self.overview
                 .update(cx, |overview, cx| overview.shown(window, cx));
-        }
-        if now == Some(Page::Workspaces) {
-            self.workspaces
-                .update(cx, |page, cx| page.shown(window, cx));
         }
         if now == Some(Page::Servers) {
             self.manager.update(cx, |page, cx| page.shown(window, cx));
@@ -2189,13 +1802,6 @@ impl Workspace {
             seen: 0,
             _observe: observe,
         }
-    }
-
-    /// 服务器页上点了一台服务器的「N 个工作区」：到工作区页看那台的。
-    fn show_workspaces_of(&mut self, machine: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.app
-            .update(cx, |app, _| app.menu_machine = Some(machine));
-        self.show_page(Page::Workspaces, window, cx);
     }
 
     /// 工作区页上点了一个仓库的终端个数：到会话页，选中它。
@@ -2492,9 +2098,9 @@ impl Workspace {
 
     /// 正显示着哪个终端变了：告诉 `board`（显示着的算看过，停下了不提醒）。
     ///
-    /// 平时在 `render` 里做；窗口失去焦点、藏起来、最小化时由窗口的回调当场做一次：最小化和藏进
-    /// 托盘以后窗口不再重画（GPUI 在最小化时收起重画的回调，藏起来的窗口收不到 `WM_PAINT`），
-    /// 只靠 `render` 的话会一直当作有人在看，停下了也不提醒。
+    /// 平时在 `render` 里做；窗口失去焦点、最小化时由窗口的回调当场做一次：最小化以后窗口不再
+    /// 重画（GPUI 在最小化时收起重画的回调），只靠 `render` 的话会一直当作有人在看，停下了也
+    /// 不提醒。
     fn sync_shown(&mut self, window: &Window, cx: &mut Context<Self>) {
         let shown = self.shown_terminal(window, cx);
         if shown != self.told_shown {
@@ -2572,7 +2178,7 @@ impl Workspace {
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_settings {
             self.toggle_settings(window, cx);
-        } else if matches!(self.page, Page::Servers | Page::Workspaces) {
+        } else if self.page == Page::Servers {
             self.close_admin(window, cx);
         } else if let Some(tab) = self.active_repo() {
             tab.shown(cx).update(cx, |view, cx| {
@@ -2766,7 +2372,7 @@ impl Workspace {
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
-        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 9] = [
+        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 8] = [
             (
                 "app.open_local",
                 tr("在本机打开仓库…"),
@@ -2789,15 +2395,9 @@ impl Workspace {
             ),
             (
                 "app.hosts",
-                tr("管理主机"),
+                tr("管理此主机"),
                 tr("页面"),
                 |this, window, cx| this.manage_hosts(window, cx),
-            ),
-            (
-                "app.workspaces",
-                tr("管理工作区"),
-                tr("页面"),
-                |this, window, cx| this.manage_workspaces(window, cx),
             ),
             (
                 "settings.general",
@@ -2924,7 +2524,6 @@ impl Workspace {
         let front = match self.page {
             Page::Servers => Front::Servers,
             Page::Terms | Page::Empty => Front::Terms,
-            Page::Workspaces => Front::Workspaces,
             Page::Tasks => Front::Tasks,
             Page::Repo(_) => repos.first().cloned().map_or(Front::Terms, Front::Repo),
         };
@@ -3248,6 +2847,9 @@ fn tab_close(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div
 /// 服务器连没连上：一句话和圆点的颜色。
 pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (SharedString, Hsla) {
     let theme = cx.theme();
+    if state.server_disabled(machine) {
+        return (tr("已停用").into(), theme.muted_foreground);
+    }
     match state.machine(machine) {
         Some(loaded) if loaded.live => (tr("已连接").into(), theme.success),
         Some(_) => (tr("已断开").into(), theme.muted_foreground),
@@ -3328,26 +2930,25 @@ pub(crate) fn ask_name<T: 'static>(
     });
 }
 
-/// 新建工作区的对话框：名称，和保存在哪台电脑上（`places` 是本机和各台服务器：键和名字，
-/// `default` 是一开始选中的）。点「新建」或回车时关掉并调用 `on_ok(名称, 电脑)`。
+/// 新建工作区的对话框：只填名称。存在哪台电脑由调用的地方定（`place`：键和名字；窗口看的那台
+/// 主机），不在这里选。点「新建」或回车时关掉并调用 `on_ok(名称, 电脑)`。
 pub(crate) fn new_workspace_dialog(
-    places: Vec<(String, SharedString)>,
-    default: String,
+    place: (String, SharedString),
     window: &mut Window,
     cx: &mut App,
     on_ok: impl Fn(String, String, &mut Window, &mut App) + 'static,
 ) {
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("例如「公司」或「个人」")));
-    let selected = Rc::new(RefCell::new(default));
+    let (machine, machine_name) = place;
     let submit: Submit = {
-        let (input, selected) = (input.clone(), selected.clone());
+        let (input, machine) = (input.clone(), machine.clone());
         Rc::new(move |window, cx| {
             let name = input.read(cx).value().trim().to_string();
             if name.is_empty() {
                 return;
             }
             window.close_dialog(cx);
-            on_ok(name, selected.borrow().clone(), window, cx);
+            on_ok(name, machine.clone(), window, cx);
         })
     };
     let first_build = Cell::new(true);
@@ -3356,15 +2957,9 @@ pub(crate) fn new_workspace_dialog(
             input.focus_handle(cx).focus(window, cx);
         }
         let (on_enter, on_click) = (submit.clone(), submit.clone());
-        let current = selected.borrow().clone();
-        let current_name = places
-            .iter()
-            .find(|(key, _)| *key == current)
-            .map_or_else(|| tr("本机").into(), |(_, name)| name.clone());
-        // 保存在本机的不用说明（上面就写着「本机」）
-        let hint: Option<SharedString> = (current != LOCAL)
-            .then(|| tf!("连接 {name} 的电脑均可查看和修改。", name = &current_name).into());
-        let (menu_places, menu_selected) = (places.clone(), selected.clone());
+        // 存在远程主机上的说一句：别的电脑也看得到
+        let hint: Option<SharedString> = (machine != LOCAL)
+            .then(|| tf!("连接 {name} 的电脑均可查看和修改。", name = &machine_name).into());
         let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_sm().child(text);
         dialog
@@ -3379,42 +2974,6 @@ pub(crate) fn new_workspace_dialog(
                     .gap_2()
                     .child(label(tr("名称")))
                     .child(Input::new(&input))
-                    .child(div().h(px(4.)))
-                    .child(label(tr("保存位置")))
-                    .child(
-                        h_flex().child(
-                            Button::new("place")
-                                .outline()
-                                .small()
-                                .icon(ui::icon(if current == LOCAL {
-                                    IconName::Monitor
-                                } else {
-                                    IconName::Server
-                                }))
-                                .label(current_name)
-                                .dropdown_caret(true)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    let chosen = menu_selected.borrow().clone();
-                                    for (key, name) in &menu_places {
-                                        let (key, selected) = (key.clone(), menu_selected.clone());
-                                        let icon = match key == LOCAL {
-                                            true => IconName::Monitor,
-                                            false => IconName::Server,
-                                        };
-                                        menu = menu.item(
-                                            PopupMenuItem::new(name.clone())
-                                                .icon(ui::icon(icon))
-                                                .checked(key == chosen)
-                                                .on_click(move |_, window, _| {
-                                                    *selected.borrow_mut() = key.clone();
-                                                    window.refresh();
-                                                }),
-                                        );
-                                    }
-                                    menu
-                                }),
-                        ),
-                    )
                     .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint))),
             )
             .footer(
@@ -3470,9 +3029,6 @@ fn path_row(path: SharedString, cx: &App) -> impl IntoElement {
 /// 「终端待查看」那条提醒的类别（同一个终端只留一条，前往以后去掉）。
 struct TerminalStopped;
 
-/// 第一次收进托盘时那条说明的标记（点了只把窗口叫回来）。
-const TRAY_TOAST: &str = "tray";
-
 /// 交给发系统通知的那个任务做的事（见 `Workspace::toasts`）。
 enum ToastJob {
     Show {
@@ -3497,8 +3053,8 @@ fn kuai_logo() -> Arc<Image> {
     .clone()
 }
 
-/// 窗口在用户眼前：激活着，而且看得见。最小化、藏进托盘的不算，哪怕还激活着（桌面上只剩它一个
-/// 窗口时最小化不一定失去激活）。
+/// 窗口在用户眼前：激活着，而且看得见。最小化的不算，哪怕还激活着（桌面上只剩它一个窗口时
+/// 最小化不一定失去激活）。
 fn in_front(window: &Window) -> bool {
     window.is_window_active() && window.visibility() != WindowVisibility::Hidden
 }
@@ -3526,7 +3082,6 @@ impl Render for Workspace {
                 Page::Servers => self.manager.clone().into_any_element(),
                 // 定时任务画在会话页里（右边那一块），见 `page_changed`
                 Page::Terms | Page::Tasks => self.overview.clone().into_any_element(),
-                Page::Workspaces => self.workspaces.clone().into_any_element(),
                 Page::Repo(ix) => match self.tabs.get(ix) {
                     Some(tab) => tab.view.clone().into_any_element(),
                     None => self.render_no_repo(cx),
@@ -3554,18 +3109,6 @@ impl Render for Workspace {
     }
 }
 
-/// 到主机页（工作区页空状态的「前往主机页」）。
-pub(crate) fn go_to_hosts(window: &mut Window, cx: &mut App) {
-    let Some(open) = crate::windows::of(window.window_handle(), cx) else {
-        return;
-    };
-    let this = open.workspace;
-    window.defer(cx, move |window, cx| {
-        this.update(cx, |this, cx| this.manage_hosts(window, cx))
-            .ok();
-    });
-}
-
 /// 命令面板里记几条最近用过的命令
 const PALETTE_RECENT: usize = 8;
 
@@ -3584,6 +3127,11 @@ enum PaletteRun {
 /// 选仓库的框里选中了一个仓库；路径是空的是「不选仓库」（[`no_repo`]）。
 pub(crate) struct Picked(pub RepoEntry);
 
+/// 选仓库的框最下面点了「其他目录…」：要在一个不是仓库的目录里开会话，由调用的地方去选目录。
+pub(crate) struct PickDir;
+
+impl EventEmitter<PickDir> for QuickOpen {}
+
 /// 新建会话的对话框里的「不选仓库」：会话开在主机上新建的临时目录里。
 pub(crate) fn no_repo() -> RepoEntry {
     RepoEntry {
@@ -3592,28 +3140,16 @@ pub(crate) fn no_repo() -> RepoEntry {
     }
 }
 
-/// 选仓库干什么。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PickFor {
-    /// 在里面新建终端（会话页的 +、Ctrl+Shift+N）：行尾写它在哪个工作区。快速打开（Ctrl+P）原来
-    /// 也用这个框，现在是命令面板（`command_palette.rs`）
-    Terminal,
-}
-
-/// 选仓库的框的按键上下文：新建终端时 Tab、Shift+Tab 换要运行的程序（见 `main.rs`）。
+/// 命令面板的按键上下文：Tab、Shift+Tab 在里面另有用处（见 `main.rs`）。
 pub(crate) const QUICK_OPEN_CONTEXT: &str = "QuickOpen";
 
-/// 选仓库的框：一个输入框加仓库列表，输入的字按名字和路径筛选。快速打开和新建终端共用。
+/// 选仓库的框：一个输入框加仓库列表，输入的字按名字和路径筛选。
 pub(crate) struct QuickOpen {
     app: Entity<AppState>,
     input: Entity<InputState>,
-    purpose: PickFor,
     /// 高亮的（回车会选的）是哪个仓库：按仓库记，不按第几行（列表会变：别的主机连上了，列表里多了
     /// 仓库）。None 是第一个；画的时候记成画出来高亮的那个，之后列表变了它也不跟着换
     selected: Option<RepoEntry>,
-    /// 新建终端：框上面那一排要运行的程序选的是第几个（0 是只开 shell，往后是菜单里列的预设，见
-    /// [`Self::programs`]）。开始时是「默认运行」的那个，Tab、Shift+Tab 换
-    program: usize,
     /// 只列这台主机上的仓库（一个窗口只属于一台主机）
     host: String,
     /// 按工作区筛：空的是全部，`-` 是未加入工作区的，别的是工作区的 id。这台主机的窗口记着上次选的
@@ -3656,7 +3192,6 @@ pub(crate) fn show_picker(
 impl QuickOpen {
     pub(crate) fn new(
         app: Entity<AppState>,
-        purpose: PickFor,
         host: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3671,17 +3206,10 @@ impl QuickOpen {
                 cx.notify();
             }
         });
-        let default = crate::presets::default_preset(cx).map(|preset| preset.id);
-        let program = Self::programs(cx)
-            .iter()
-            .position(|start| start.as_ref().map(|(id, _)| id) == default.as_ref())
-            .unwrap_or(0);
         Self {
             app,
             input,
-            purpose,
             selected: None,
-            program,
             host,
             filter,
             _subscription: subscription,
@@ -3728,30 +3256,6 @@ impl QuickOpen {
             app.edit_host_view(&host, cx, |view| view.pick = filter)
         });
         cx.notify();
-    }
-
-    /// 新建终端时可以选的程序：只开 shell（None），再是菜单里列的预设（id 和要输入的）。「默认运行」
-    /// 的那个设成不在菜单里显示也列上：侧栏的「新终端」、Ctrl+Shift+` 照样运行它，这里原来却退回
-    /// 只开 shell。
-    fn programs(cx: &App) -> Vec<Option<(String, crate::presets::Start)>> {
-        let default = crate::presets::default_preset(cx).map(|preset| preset.id);
-        std::iter::once(None)
-            .chain(
-                crate::presets::all(cx)
-                    .iter()
-                    .filter(|preset| preset.shown || default.as_ref() == Some(&preset.id))
-                    .map(|preset| Some((preset.id.clone(), crate::presets::Start::of(preset)))),
-            )
-            .collect()
-    }
-
-    /// 新建终端：上面那一排选的程序（None 是只开 shell）。
-    pub(crate) fn chosen_start(&self, cx: &App) -> Option<crate::presets::Start> {
-        Self::programs(cx)
-            .into_iter()
-            .nth(self.program)
-            .flatten()
-            .map(|(_, start)| start)
     }
 
     /// 匹配输入内容的仓库：名字、路径、服务器名里有这几个字（不分大小写）。各台电脑列表里的仓库，
@@ -3804,20 +3308,6 @@ impl QuickOpen {
         }
     }
 
-    /// 新建终端时 Tab、Shift+Tab：换要运行的程序，到头绕回去。快速打开时照旧切焦点。
-    fn next_program(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.purpose != PickFor::Terminal {
-            cx.propagate();
-            return;
-        }
-        let count = Self::programs(cx).len().max(1);
-        self.program = match forward {
-            true => (self.program + 1) % count,
-            false => (self.program + count - 1) % count,
-        };
-        cx.notify();
-    }
-
     /// 上下键：在匹配结果里移动，到头绕回去。
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let matches = self.matches(cx);
@@ -3838,87 +3328,6 @@ impl QuickOpen {
         self.selected = Some(matches[next].0.clone());
         cx.stop_propagation();
         cx.notify();
-    }
-}
-
-impl QuickOpen {
-    /// 新建终端的框上面那一排：要运行的程序（只开 shell、各个预设），选中的那个描边；行尾写怎么换、
-    /// 「管理预设…」。
-    fn render_programs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, primary, hover, active) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.list_hover,
-            theme.list_active,
-        );
-        let programs: Vec<(gpui_kit::component::Icon, SharedString)> = Self::programs(cx)
-            .iter()
-            .map(|program| match program {
-                Some((_, start)) => (
-                    crate::presets::icon(&start.icon)
-                        .size_3p5()
-                        .text_color(crate::presets::color(&start.icon, start.hue, cx)),
-                    SharedString::from(start.name.clone()),
-                ),
-                None => (
-                    ui::icon(IconName::SquareTerminal).text_color(muted),
-                    SharedString::from(tr("终端")),
-                ),
-            })
-            .collect();
-        let chosen = self.program.min(programs.len().saturating_sub(1));
-        let chips: Vec<AnyElement> = programs
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (icon, name))| {
-                h_flex()
-                    .id(("pick-program", ix))
-                    .h(px(26.))
-                    .px_2()
-                    .gap_1p5()
-                    .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(if ix == chosen { primary } else { border })
-                    .when(ix == chosen, |chip| chip.bg(active))
-                    .when(ix != chosen, |chip| chip.hover(|s| s.bg(hover)))
-                    .cursor_pointer()
-                    .text_sm()
-                    .child(icon)
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.program = ix;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .gap_1()
-            .child(h_flex().flex_wrap().gap_1().children(chips))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(div().child(tr("Tab 切换程序")))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("pick-manage")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(primary))
-                            .child(tr("管理预设…"))
-                            .on_click(|_, window, cx| {
-                                window.close_dialog(cx);
-                                crate::with_main_workspace(cx, |workspace, window, cx| {
-                                    workspace.open_terminal_settings(window, cx)
-                                });
-                            }),
-                    ),
-            )
-            .into_any_element()
     }
 }
 
@@ -4082,19 +3491,10 @@ impl Render for QuickOpen {
             })
             .collect();
         let empty = rows.is_empty();
-        let programs = (self.purpose == PickFor::Terminal).then(|| self.render_programs(cx));
         let filter = self.render_filter(cx);
         v_flex()
             .gap_2()
-            .key_context(QUICK_OPEN_CONTEXT)
             .capture_key_down(cx.listener(Self::on_key))
-            .on_action(
-                cx.listener(|this, _: &crate::NextProgram, _, cx| this.next_program(true, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::PrevProgram, _, cx| this.next_program(false, cx)),
-            )
-            .children(programs)
             .child(Input::new(&self.input))
             .children(filter)
             .child(
@@ -4112,6 +3512,22 @@ impl Render for QuickOpen {
                                 .child(tr("没有匹配的仓库")),
                         )
                     }),
+            )
+            // 不是仓库的目录也能开会话
+            .child(
+                h_flex()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("pick-other-dir")
+                            .ghost()
+                            .small()
+                            .icon(ui::icon(IconName::FolderOpen))
+                            .label(tr("其他目录…"))
+                            .tooltip(tr("在不是仓库的目录中新建会话"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
+                    ),
             )
     }
 }

@@ -172,6 +172,9 @@ pub struct Launch {
     pub shell: Vec<String>,
     /// 这是这台电脑上的终端：kuaid 用不了（找不到、被安全软件拦下）时改为开在 Kuai 进程里
     pub fallback: Option<LocalLaunch>,
+    /// 新开的会话里由 kuaid 输入的命令和第一句话（新建会话页写了第一句话的；协议 23 起）。kuaid 认
+    /// 的话这边就不再自己输入预设的命令
+    pub first: Option<fr_core::protocol::TermLaunch>,
 }
 
 /// 送回界面线程的事。
@@ -338,6 +341,7 @@ impl Session {
         cwd: &str,
         shell: &[String],
         id: Option<&str>,
+        first: Option<fr_core::protocol::TermLaunch>,
         grid: Grid,
         cell: Size<Pixels>,
         cx: &mut Context<TerminalView>,
@@ -345,7 +349,7 @@ impl Session {
         let (cols, rows) = (grid.cols as u16, grid.rows as u16);
         let stream = match id {
             Some(id) => conn.term_attach(id, cols, rows),
-            None => conn.term_open(key, cwd, shell, cols, rows),
+            None => conn.term_open(key, cwd, shell, first, cols, rows),
         };
         Self::remote(conn, stream, id.map(str::to_string), grid, cell, cx)
     }
@@ -727,6 +731,8 @@ pub struct TerminalView {
     /// 别处开着的）就不输入；断线重连后 kuaid 里那个会话没了、开了个新的也不输入（`npm run deploy`
     /// 这种命令不能自己再跑一遍）
     run_armed: bool,
+    /// `run` 交给主机上的 kuaid 输入了（带着第一句话，协议 23）：这边不输入，只看程序装了没有
+    run_remote: bool,
     /// 会话是新开的，`run` 还没输入：等 shell 的提示符出来（见 [`Self::run_output`]）
     run_due: bool,
     /// 有新输出以后等它停下来，再看提示符出来没有
@@ -930,6 +936,7 @@ impl TerminalView {
             links: links::LinkUi::default(),
             run: None,
             run_armed: false,
+            run_remote: false,
             run_due: false,
             run_check: None,
             missing: None,
@@ -1176,6 +1183,7 @@ impl TerminalView {
             cwd,
             shell,
             fallback,
+            first,
         } = launch;
         self.local = fallback.is_some();
         self.connecting = Some(cx.spawn(async move |this, cx| {
@@ -1188,12 +1196,22 @@ impl TerminalView {
                     (Ok(conn), _) => {
                         this.hosted |= conn.local;
                         let attach = this.attach.take();
+                        // 第一句话交给 kuaid 输入（它认的话）：这边不再输入预设的命令
+                        let first = first.filter(|_| {
+                            attach.is_none()
+                                && conn.hello.protocol >= fr_core::protocol::TERM_LAUNCH_SINCE
+                        });
+                        if first.is_some() {
+                            this.run_armed = false;
+                            this.run_remote = true;
+                        }
                         let session = Session::attach(
                             conn,
                             &key,
                             &cwd,
                             &shell,
                             attach.as_deref(),
+                            first,
                             grid,
                             cell,
                             cx,
@@ -1349,6 +1367,16 @@ impl TerminalView {
 
     /// 会话开好了：是新开的、要输入预设的命令，就开始等提示符。
     fn run_opened(&mut self, created: bool, cx: &mut Context<Self>) {
+        // 命令由 kuaid 输入的：程序没装时一样要说清楚（它等提示符出来才输入，多看一会儿）
+        if std::mem::take(&mut self.run_remote) && created {
+            if let Some(start) = &self.run
+                && let Some(word) = start.command.split_whitespace().next()
+            {
+                let until = Instant::now() + Duration::from_secs(30);
+                self.run_check = Some((word.to_string(), start.name.clone(), until));
+            }
+            return;
+        }
         if !std::mem::take(&mut self.run_armed) || !created || self.run.is_none() {
             return;
         }

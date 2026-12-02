@@ -82,7 +82,7 @@ use crate::term_board::{
 use crate::term_split::{self, Handler};
 use crate::terminal::{self, LinkBase, TerminalEvent, TerminalView};
 use crate::ui;
-use crate::workspace::{PickFor, Picked, QuickOpen, show_picker};
+use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
 /// 侧栏、画面上面那一条的高度（和仓库页的工具栏一样）
 const HEAD_HEIGHT: f32 = 52.;
@@ -352,6 +352,11 @@ pub struct TermOverview {
     aside: Option<AnyView>,
     /// 刚新建、还没开出来的会话要开在仓库里的哪个目录
     start_dirs: Vec<(TermSlot, String)>,
+    /// 新建会话页写了第一句话的：开出来时交给 kuaid 输入（只在新开的那一次用）
+    first_runs: Vec<(TermSlot, fr_core::protocol::TermLaunch)>,
+    /// 右边显示着新建会话页（左边的「新建」）
+    composer: Option<Entity<crate::session_new::NewSession>>,
+    _composer: Option<Subscription>,
     /// 侧栏里选中的仓库：标签栏后半截是它的终端，新终端开在它里面
     repo: Option<RepoEntry>,
     /// 右边显示的终端
@@ -910,6 +915,9 @@ impl TermOverview {
             host,
             aside: None,
             start_dirs: Vec::new(),
+            first_runs: Vec::new(),
+            composer: None,
+            _composer: None,
             repo: None,
             shown: None,
             cursor: Cursor::Term,
@@ -996,12 +1004,23 @@ impl TermOverview {
     }
 
     /// 右边显示着的会话所在的仓库（没有显示着的就是选中的仓库）：标题栏的「Git」「文件」打开它。
-    pub fn current_repo(&self) -> Option<RepoEntry> {
+    pub fn current_repo(&self, cx: &App) -> Option<RepoEntry> {
         let shown = self.shown.as_ref().map(|slot| slot.entry.clone());
         shown
             .or_else(|| self.repo.clone())
-            // 不绑仓库的会话没有仓库
+            // 不绑仓库的会话、开在不是仓库的目录里的会话没有仓库
             .filter(|entry| !fr_core::protocol::is_session_dir(&entry.path))
+            .filter(|entry| !self.plain_dir(entry, cx))
+    }
+
+    /// 这是新建会话页的「其他目录…」选的目录（不是仓库）：Git、文件不看它，列表里画文件夹。
+    fn plain_dir(&self, entry: &RepoEntry, cx: &App) -> bool {
+        self.app
+            .read(cx)
+            .settings
+            .host_views
+            .get(&self.host)
+            .is_some_and(|view| view.form.dirs.contains(&entry.path))
     }
 
     fn find(&self, slot: &TermSlot, cx: &App) -> Option<Row> {
@@ -1670,6 +1689,7 @@ impl TermOverview {
 
     /// 右边显示着定时任务时在左边选了会话、仓库，新开了会话：请主窗口把右边换回会话。
     fn leave_aside(&mut self, cx: &mut Context<Self>) {
+        self.close_composer(cx);
         if self.aside.is_some() {
             cx.emit(Go::Sessions);
         }
@@ -2065,6 +2085,19 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_terminal_first(entry, dir, start, None, window, cx);
+    }
+
+    /// 同 [`Self::new_terminal_in`]，`first` 是新建会话页写的第一句话（由 kuaid 输入）。
+    fn new_terminal_first(
+        &mut self,
+        entry: RepoEntry,
+        dir: String,
+        start: Option<presets::Start>,
+        first: Option<fr_core::protocol::TermLaunch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let connecting = self.app.update(cx, |app, cx| match &entry.server {
             Some(server) if !app.knows_server(server) => None,
             Some(server) => Some(app.connect(server, cx)),
@@ -2101,6 +2134,9 @@ impl TermOverview {
                     if !dir.is_empty() {
                         this.start_dirs.push((slot.clone(), dir));
                     }
+                    if let Some(first) = first {
+                        this.first_runs.push((slot.clone(), first));
+                    }
                     this.open(slot, window, cx);
                 }
                 Err(err) => {
@@ -2113,11 +2149,12 @@ impl TermOverview {
         .detach();
     }
 
-    /// 新建一个不绑仓库的会话（对话框里的「不选仓库」）：请主机建一个临时目录（协议 22，要运行的
-    /// 程序会问信任的由主机替它信任），会话开在里面。
-    pub fn new_bare_session(
+    /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机建一个临时目录（协议 22，要运行的
+    /// 程序会问信任的由主机替它信任），会话开在里面。`first` 是写的第一句话（由 kuaid 输入）。
+    fn new_bare_first(
         &mut self,
         start: Option<presets::Start>,
+        first: Option<fr_core::protocol::TermLaunch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2159,6 +2196,9 @@ impl TermOverview {
                     };
                     let slot = TermSlot { entry, number: 1 };
                     presets::remember(slot.clone(), start, cx);
+                    if let Some(first) = first {
+                        this.first_runs.push((slot.clone(), first));
+                    }
                     this.open(slot, window, cx);
                 }
                 Err(err) => {
@@ -2171,26 +2211,158 @@ impl TermOverview {
         .detach();
     }
 
-    /// 选一个仓库，在里面新建会话（侧栏顶上的「新建」、Ctrl+Shift+N）。这台主机列表里的仓库都能选，
-    /// 不管在不在工作区里；可以按工作区筛。
+    /// 「新建」（侧栏顶上的、Ctrl+Shift+N）：右边换成新建会话页，仓库先填选中的那个。
     pub fn pick_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = self.current_repo(cx);
+        self.compose(repo, window, cx);
+    }
+
+    /// 右边换成新建会话页；`repo` 是先填上的仓库（没有就是上次选的）。已经开着就只换仓库。
+    pub fn compose(
+        &mut self,
+        repo: Option<RepoEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::session_new::{NewSession, NewSessionEvent};
+        // 右边显示着定时任务：换回会话这一边
+        self.leave_aside(cx);
+        if let Some(composer) = &self.composer {
+            if let Some(entry) = repo {
+                composer.update(cx, |page, cx| page.set_repo(entry, cx));
+            }
+            composer.focus_handle(cx).focus(window, cx);
+            return;
+        }
         let (app, host) = (self.app.clone(), self.host.clone());
-        let picker = cx.new(|cx| QuickOpen::new(app, PickFor::Terminal, host, window, cx));
-        cx.subscribe_in(
-            &picker,
+        let composer = cx.new(|cx| NewSession::new(app, host, repo, window, cx));
+        self._composer = Some(cx.subscribe_in(
+            &composer,
             window,
-            |this, picker, event: &Picked, window, cx| {
-                // 框上面那一排选的要运行的程序
-                let start = picker.read(cx).chosen_start(cx);
-                window.close_dialog(cx);
-                match event.0.path.is_empty() {
-                    true => this.new_bare_session(start, window, cx),
-                    false => this.new_terminal_with(event.0.clone(), start, window, cx),
+            |this, _, event: &NewSessionEvent, window, cx| match event {
+                NewSessionEvent::Begin(begin) => {
+                    this.close_composer(cx);
+                    let (start, first) = (begin.start.clone(), begin.first.clone());
+                    match begin.repo.clone() {
+                        Some(entry) => {
+                            this.new_terminal_first(entry, String::new(), start, first, window, cx)
+                        }
+                        None => this.new_bare_first(start, first, window, cx),
+                    }
+                }
+                NewSessionEvent::PickRepo => this.pick_composer_repo(window, cx),
+                NewSessionEvent::Cancel => {
+                    this.close_composer(cx);
+                    this.focus.focus(window, cx);
+                }
+            },
+        ));
+        composer.focus_handle(cx).focus(window, cx);
+        self.composer = Some(composer);
+        cx.notify();
+    }
+
+    fn close_composer(&mut self, cx: &mut Context<Self>) {
+        if self.composer.take().is_some() {
+            self._composer = None;
+            cx.notify();
+        }
+    }
+
+    /// 新建会话页上点了仓库：弹选仓库的框（可按工作区筛，第一行「不选仓库」）。
+    fn pick_composer_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (app, host) = (self.app.clone(), self.host.clone());
+        let picker = cx.new(|cx| QuickOpen::new(app, host, window, cx));
+        cx.subscribe_in(&picker, window, |this, _, event: &Picked, window, cx| {
+            window.close_dialog(cx);
+            if let Some(composer) = &this.composer {
+                composer.update(cx, |page, cx| page.set_repo(event.0.clone(), cx));
+                composer.focus_handle(cx).focus(window, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, |this, _, _: &PickDir, window, cx| {
+            window.close_dialog(cx);
+            this.pick_composer_dir(window, cx);
+        })
+        .detach();
+        show_picker(picker, tr("选择仓库").into(), window, cx);
+    }
+
+    /// 选仓库的框里点了「其他目录…」：选这台主机上的一个目录（不必是仓库），会话开在里面。本机用
+    /// 系统的选文件夹框，远程主机用目录浏览框。
+    fn pick_composer_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        if host == crate::machines::LOCAL {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(tr("选择").into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let dir = dir.to_string_lossy().into_owned();
+                this.update_in(cx, |this, window, cx| {
+                    this.set_composer_dir(None, dir, window, cx)
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        use crate::browser::{BrowserEvent, RemoteBrowser};
+        let title = tf!(
+            "选择 {name} 上的目录",
+            name = self.app.read(cx).machine_name(&host)
+        );
+        let app = self.app.clone();
+        let server = host.clone();
+        let browser =
+            cx.new(|cx| RemoteBrowser::new_dir_picker(app, server, String::new(), window, cx));
+        cx.subscribe_in(
+            &browser,
+            window,
+            move |this, _, event: &BrowserEvent, window, cx| {
+                if let BrowserEvent::Dir(dir) = event {
+                    window.close_dialog(cx);
+                    this.set_composer_dir(Some(host.clone()), dir.clone(), window, cx);
                 }
             },
         )
         .detach();
-        show_picker(picker, tr("新建会话").into(), window, cx);
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(title.clone())
+                .w(px(680.))
+                // 回车是「前往」输入的路径，不是关掉对话框
+                .on_ok(|_, _, _| false)
+                .child(browser.clone())
+        });
+    }
+
+    /// 新建会话页的「仓库」换成一个目录。路径一律写成正斜杠、去掉末尾的斜杠：终端列表里按同样的
+    /// 写法归到它（见 `term_board::owner`）。
+    fn set_composer_dir(
+        &mut self,
+        server: Option<String>,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut path = dir.replace('\\', "/");
+        while path.len() > 1 && path.ends_with('/') && !path.ends_with(":/") {
+            path.pop();
+        }
+        if let Some(composer) = &self.composer {
+            composer.update(cx, |page, cx| page.set_repo(RepoEntry { server, path }, cx));
+            composer.focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// 在选中的仓库里新开一个终端，输入 `start`（Ctrl+Shift+`、给预设设的快捷键）。
@@ -2243,12 +2415,19 @@ impl TermOverview {
             Some(at) => self.start_dirs.remove(at).1,
             None => String::new(),
         };
+        // 第一句话只在新开的那一次交给 kuaid（重连、重启时不再带）
+        let first = match self.first_runs.iter().position(|(at, _)| *at == slot) {
+            Some(at) => Some(self.first_runs.remove(at).1),
+            None => None,
+        };
+        let first = std::cell::Cell::new(first);
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
                 move |cx| {
                     let mut launch = crate::shell::terminal_launch(&entry, &app, number, &dir, cx)?;
                     // 退回到开在 Kuai 进程里的终端跟着画面走，这一页换一个终端它就结束了：不退
                     launch.fallback = None;
+                    launch.first = first.take();
                     Ok(launch)
                 },
                 window,
@@ -3775,11 +3954,13 @@ impl TermOverview {
             .border_r_1()
             .border_color(border)
             .child(
-                button("rail-new", IconName::Plus, false)
-                    .tooltip(|window, cx| ui::tip(tr("新建"), window, cx))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.pick_new_terminal(window, cx)),
-                    ),
+                button(
+                    "rail-new",
+                    IconName::Plus,
+                    self.composer.is_some() && self.aside.is_none(),
+                )
+                .tooltip(|window, cx| ui::tip(tr("新建"), window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.pick_new_terminal(window, cx))),
             )
             .child(
                 button("rail-tasks", IconName::Clock, self.aside.is_some())
@@ -4280,9 +4461,10 @@ impl TermOverview {
                     .ok();
                 }
             });
-        let icon = match entry.server.is_some() {
-            true => IconName::Server,
-            false => IconName::FolderGit2,
+        let icon = match (self.plain_dir(entry, cx), entry.server.is_some()) {
+            (true, _) => IconName::Folder,
+            (false, true) => IconName::Server,
+            (false, false) => IconName::FolderGit2,
         };
         let icon_color = match empty {
             true => muted,
@@ -4511,8 +4693,10 @@ impl TermOverview {
                             })),
                     )
             });
-        // 右边显示着定时任务时不高亮会话
-        let on = self.highlight(side).filter(|_| self.aside.is_none());
+        // 右边显示着定时任务、新建会话页时不高亮会话
+        let on = self
+            .highlight(side)
+            .filter(|_| self.aside.is_none() && self.composer.is_none());
         let is_on = |pick: Pick| on.as_ref() == Some(&pick);
         // 「已固定」单独一块，不跟着下面的树滚动，也不受换服务器影响
         let mut pinned: Vec<AnyElement> = Vec::new();
@@ -4672,7 +4856,7 @@ impl TermOverview {
                             "overview-new",
                             IconName::Plus,
                             trc("会话", "新建"),
-                            false,
+                            self.composer.is_some() && self.aside.is_none(),
                             cx,
                         )
                         .tooltip(|window, cx| {
@@ -5428,14 +5612,20 @@ impl Render for TermOverview {
                     .render_side(width, &side, window, cx)
                     .into_any_element(),
             })
-            .child(match &self.aside {
-                Some(aside) => div()
+            .child(match (&self.aside, &self.composer) {
+                (Some(aside), _) => div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .child(aside.clone())
                     .into_any_element(),
-                None => self.render_main(&hub, window, cx),
+                (None, Some(composer)) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(composer.clone())
+                    .into_any_element(),
+                (None, None) => self.render_main(&hub, window, cx),
             })
     }
 }

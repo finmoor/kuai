@@ -13,7 +13,7 @@ use anyhow::Result;
 
 #[cfg_attr(not(windows), allow(dead_code))]
 const VALUE: &str = "Kuai";
-/// 开机自启带的参数：有托盘就直接收进托盘，不弹窗口。
+/// 开机自启带的参数：窗口最小化着开，不弹到眼前。
 pub const MINIMIZED_FLAG: &str = "--minimized";
 
 /// Run 键里该写的命令。

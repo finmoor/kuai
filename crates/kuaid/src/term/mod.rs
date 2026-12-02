@@ -575,6 +575,11 @@ impl Session {
         u32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
 
+    /// shell 里有程序在跑（见 [`Self::running`]）。
+    pub(crate) fn busy(&self) -> bool {
+        !self.running(&programs::Procs::take()).is_empty()
+    }
+
     /// 除了 shell 还有哪些程序在跑；程序已经结束的是空的。Windows 上只看得到 shell 起的子进程，
     /// PowerShell 自己执行的命令（`Start-Sleep`、不出声的 `Copy-Item`）不起子进程：敲过命令、光标停在
     /// 空行的行首（新的提示符还没出来）时算有程序在跑、不知道名字（一个空串），结束前照样先问。
@@ -853,7 +858,7 @@ impl Registry {
         env: Vec<(String, String)>,
         caller: Caller,
         out: &Outbox,
-    ) -> Result<()> {
+    ) -> Result<Option<Arc<Session>>> {
         let size = Size::new(params.cols, params.rows);
         let key = session_key(&params.key);
         // 两个客户端同时开同一个名字只开出一个：同名的正在开就等它开完再看。起伪终端不拿着
@@ -875,7 +880,7 @@ impl Registry {
             if let Some(session) = existing {
                 drop(opening);
                 session.attach(caller, out, size, false, false);
-                return Ok(());
+                return Ok(None);
             }
             if key.is_empty() || opening.keys.insert(key.clone()) {
                 opening.in_flight += 1;
@@ -891,7 +896,7 @@ impl Registry {
         // 先接上再开始读输出：第一个字也不会漏
         session.attach(caller, out, size, true, false);
         session.backend.start(session.clone());
-        Ok(())
+        Ok(Some(session))
     }
 
     /// 起伪终端、登记一个新会话，还没开始读输出。
@@ -1316,6 +1321,7 @@ pub(crate) mod tests {
             cols: 20,
             rows: 4,
             shell: Vec::new(),
+            launch: None,
         };
         registry
             .open(&params, Vec::new(), caller(conn, request), out)
@@ -1808,6 +1814,7 @@ pub(crate) mod tests {
             cols: 20,
             rows: 4,
             shell: Vec::new(),
+            launch: None,
         };
         let refused = registry.open(&params, Vec::new(), caller(1, 1), &out);
         assert!(refused.is_err());

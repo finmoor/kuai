@@ -558,7 +558,7 @@ impl AppState {
             .settings
             .servers
             .iter()
-            .filter(|server| !server.manual_connect)
+            .filter(|server| !server.manual_connect && !server.disabled)
             .filter(|server| {
                 server.auth != Auth::Password || crate::secrets::for_server(server).is_some()
             })
@@ -977,6 +977,9 @@ impl AppState {
         if key == LOCAL {
             return true;
         }
+        if self.server_disabled(key) {
+            return false;
+        }
         match split_relay(key) {
             // 经别的电脑连的：那台连不上、转接中途断了（没记登录失败）接着试；那边的 ssh 说登录
             // 被拒绝、主机密钥不对（后台重连时不许问，见 `connect_with`）要人来处理
@@ -1164,10 +1167,6 @@ impl AppState {
         }
     }
 
-    pub fn current(&self) -> &WorkspaceKey {
-        &self.settings.current
-    }
-
     /// 工作区（它所在的电脑上读到的）；没读到是 None。
     pub fn workspace(&self, key: &WorkspaceKey) -> Option<&Workspace> {
         self.machines
@@ -1273,36 +1272,6 @@ impl AppState {
         )
     }
 
-    /// 站在电脑 `machine` 上看得到的仓库：它自己的，和它配置的服务器上的（读到了的才有）。
-    /// 那台电脑的工作区能放的就是这些（工作区页的「添加仓库…」里列的）。它配置的服务器认出来是
-    /// 本机或者本机直接配置的一台时，列那一台的（同一台电脑只用一个键）；是它自己的不重复列。
-    pub fn perspective_repos(&self, machine: &str) -> Vec<RepoEntry> {
-        let mut keys: Vec<String> = vec![machine.to_string()];
-        match machine == LOCAL {
-            true => keys.extend(self.settings.servers.iter().map(|s| s.id.clone())),
-            false => {
-                let ids = self.ids();
-                if let Some(loaded) = self.machines.get(machine) {
-                    for server in &loaded.store.servers {
-                        let key = ids.canonical(&relay_key(machine, &server.id));
-                        if !keys.contains(&key) {
-                            keys.push(key);
-                        }
-                    }
-                }
-            }
-        }
-        let mut repos: Vec<RepoEntry> = Vec::new();
-        for key in keys {
-            for entry in self.repos_on(&key).unwrap_or_default() {
-                if !repos.contains(&entry) {
-                    repos.push(entry);
-                }
-            }
-        }
-        repos
-    }
-
     // ---- 工作区 ----
 
     /// 工作区页上选中一个工作区（下次打开这一页还是它）。只是选中，标签页不动。
@@ -1316,7 +1285,6 @@ impl AppState {
         if !key.is_local() && !self.settings.used_machines.contains(&key.machine) {
             self.settings.used_machines.push(key.machine.clone());
         }
-        self.menu_machine = Some(key.machine.clone());
         self.settings.current = key;
         self.save();
         cx.notify();

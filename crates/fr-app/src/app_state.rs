@@ -103,8 +103,6 @@ pub struct AppState {
     pub(crate) reconnects: HashMap<String, Task<()>>,
     /// 上一次因为窗口回到前台马上重连是什么时候（`AppState::retry_now`）
     pub(crate) reconnect_kicked: Option<Instant>,
-    /// 工作区页的下拉里选的是哪台电脑（没选过是选中的工作区所在的那台）。只在这次运行里记着
-    pub(crate) menu_machine: Option<String>,
     /// 本机的标识（`fr_core::store::machine_id`）：启动时读文件，本机的 kuaid 握手时报的为准
     pub(crate) local_machine: Option<String>,
     /// 这次运行里连上的各台电脑握手时报的标识（直接配置的、经别的电脑连的都记）
@@ -141,7 +139,6 @@ impl AppState {
             watches: HashMap::new(),
             reconnects: HashMap::new(),
             reconnect_kicked: None,
-            menu_machine: None,
             local_machine: None,
             machine_ids: HashMap::new(),
             typed_secrets: HashMap::new(),
@@ -327,6 +324,13 @@ impl AppState {
         no_prompt: bool,
         cx: &mut Context<Self>,
     ) -> Connecting {
+        // 停用着的不连（经它连的那几台也是）：不记成一次失败，状态还是「已停用」
+        if self.server_disabled(id) {
+            return cx
+                .background_executor()
+                .spawn(async { Err(SharedString::from(tr("主机已停用"))) })
+                .shared();
+        }
         if let Some(existing) = self.conns.get(id) {
             match existing.peek() {
                 None => return existing.clone(),
@@ -590,7 +594,10 @@ impl AppState {
         // 它是哪台电脑也不在表单里：地址、跳板机没改就还是那台，改了等下次连上再认
         let same_target = old.destination == server.destination && old.jump == server.jump;
         let machine = old.machine.take().filter(|_| same_target);
+        // 停用不在表单里，留着
+        let disabled = old.disabled;
         *old = server;
+        old.disabled = disabled;
         old.last_dir = last_dir;
         old.mappings = mappings;
         old.machine = machine;
@@ -657,6 +664,35 @@ impl AppState {
         }
     }
 
+    /// 这台主机停用着（经别的主机连的看那台）。
+    pub fn server_disabled(&self, key: &str) -> bool {
+        let direct = split_relay(key).map_or(key, |(via, _)| via);
+        self.server(direct).is_some_and(|server| server.disabled)
+    }
+
+    /// 停用、启用一台主机。停用：断开它和经它连的那几台、映射着的目录，不再重连；配置、仓库列表
+    /// 留着，主机上的终端和定时任务照常。启用：马上连。
+    pub fn set_server_disabled(&mut self, id: &str, disabled: bool, cx: &mut Context<Self>) {
+        let Some(server) = self.settings.servers.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        if server.disabled == disabled {
+            return;
+        }
+        server.disabled = disabled;
+        self.save();
+        if disabled {
+            self.unmount_server(id, cx);
+            let relayed = format!("{id}>");
+            let gone = |key: &String| key == id || key.starts_with(&relayed);
+            self.reconnects.retain(|key, _| !gone(key));
+            self.drop_conns(gone, cx);
+        } else {
+            drop(self.connect(id, cx));
+        }
+        cx.notify();
+    }
+
     /// 从列表里去掉服务器；服务器上的东西不动。本机工作区里它上面的仓库跟着去掉，
     /// 用过的它上面的工作区不再列出。
     pub fn remove_server(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -703,7 +739,7 @@ impl AppState {
         }
     }
 
-    /// 改设置里的几项（语言、主题、托盘……）并存盘。
+    /// 改设置里的几项（语言、主题……）并存盘。
     pub fn update_settings(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Settings)) {
         edit(&mut self.settings);
         self.settings.normalize();

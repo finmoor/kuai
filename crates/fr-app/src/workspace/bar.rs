@@ -6,6 +6,7 @@
 //! 这一组里的仓库，子仓库在当前仓库标签后面的「⌄」里。Git 和文件共用当前仓库。
 
 use super::*;
+use crate::manager::AddRepo;
 use crate::settings::WsPick;
 
 /// 标题栏上三个并排的页面。
@@ -41,7 +42,7 @@ impl Workspace {
                 true => Side::Files,
                 false => Side::Git,
             }),
-            Page::Servers | Page::Workspaces => None,
+            Page::Servers => None,
         }
     }
 
@@ -97,6 +98,8 @@ impl Workspace {
                 drop(app.connect(&host, cx));
             }
         });
+        self.manager
+            .update(cx, |page, cx| page.set_host(host.clone(), cx));
         self.overview.update(cx, |overview, cx| {
             overview.set_host(host.clone(), window, cx)
         });
@@ -138,7 +141,7 @@ impl Workspace {
         let app = self.app.read(cx);
         if self.page == Page::Terms
             && !self.showing_settings
-            && let Some(entry) = self.overview.read(cx).current_repo()
+            && let Some(entry) = self.overview.read(cx).current_repo(cx)
             && scope::on_host(&self.host, &entry)
         {
             return Some(entry);
@@ -287,39 +290,48 @@ impl Workspace {
         );
     }
 
-    /// 「管理工作区…」：打开工作区页，列这台主机的，选中仓库那一行看着的那个。
+    /// 「管理仓库…」：到「管理此主机」的仓库列表，先筛到仓库那一行看着的那个工作区。
     pub(super) fn manage_workspaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = self.host.clone();
-        let key = {
+        let filter = {
             let app = self.app.read(cx);
-            match scope::resolve(app, &host, &self.group) {
-                WsPick::Workspace(id) => Some(WorkspaceKey::new(&host, &id)),
-                _ => None,
+            match scope::resolve(app, &self.host, &self.group) {
+                WsPick::Workspace(id) => id,
+                WsPick::Unbound => "-".to_string(),
+                _ => String::new(),
             }
         };
-        match key {
-            Some(key) => self.open_workspace(key, None, window, cx),
-            None => {
-                self.workspaces.update(cx, |page, cx| page.follow(host, cx));
-                self.show_page(Page::Workspaces, window, cx);
-            }
-        }
+        self.manager.update(cx, |manager, cx| {
+            manager.show_section(crate::manager::Section::Repos, Some(filter), cx)
+        });
+        self.show_page(Page::Servers, window, cx);
     }
 
-    /// 「管理主机…」：打开主机页，选中这台。
+    /// 「管理 <主机>…」：打开这台主机的那一页。
     pub(super) fn manage_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = self.host.clone();
+        self.manager
+            .update(cx, |manager, cx| manager.stop_adding(cx));
+        self.show_page(Page::Servers, window, cx);
+    }
+
+    /// 「添加主机…」：添加主机页（盖在管理页上）。
+    pub(super) fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(Page::Servers, window, cx);
         self.manager
-            .update(cx, |manager, cx| manager.select(host, cx));
+            .update(cx, |manager, cx| manager.add_host(window, cx));
     }
 
     /// 关掉盖着的管理页（管理主机、管理工作区的标签上的 ×、Ctrl+W）：回到来的那一页，回不去就是
     /// 会话页。
     pub(super) fn close_admin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 添加主机页：先让它收尾（没连上的那台不留），它关了再回到这里
+        if self.page == Page::Servers && self.manager.read(cx).adding() {
+            self.manager
+                .update(cx, |manager, cx| manager.close_adding(cx));
+            return;
+        }
         let was = self.page;
         self.travel(true, window, cx);
-        if self.page == was || matches!(self.page, Page::Servers | Page::Workspaces) {
+        if self.page == was || self.page == Page::Servers {
             self.show_page(Page::Terms, window, cx);
         }
     }
@@ -407,7 +419,7 @@ impl Workspace {
         let files = self.render_side_entry(true, side == Some(Side::Files), narrow, cx);
         let admin = self.render_admin_tab(cx);
         // Linux 上标题栏是自己画的，关闭按钮默认直接关窗口，不经 `on_window_should_close`：
-        // 关闭到托盘、退出前问一下都要走一遍
+        // 退出前问一下要走一遍
         let this = cx.entity().downgrade();
         let close = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let close = this
@@ -485,29 +497,23 @@ impl Workspace {
             )
     }
 
-    /// 最左边的主机按钮：这个窗口看的是哪台主机。点开列出各台主机（换过去）和「管理主机…」；
-    /// 别的主机上有会话待查看时带一个点，菜单里写个数。
+    /// 最左边的主机按钮：这个窗口看的是哪台主机。点开列出各台主机（换过去）、「添加主机…」和
+    /// 「管理 <这台>…」。
+    /// 待查看的不在这里标，看会话列表。
     fn render_host_button(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let board = self.board.read(cx);
         let mut hosts: Vec<String> = vec![LOCAL.to_string()];
         hosts.extend(app.settings.servers.iter().map(|server| server.id.clone()));
-        let rows: Vec<(String, SharedString, SharedString, Hsla, usize)> = hosts
+        let rows: Vec<(String, SharedString, SharedString, Hsla)> = hosts
             .iter()
             .map(|host| {
                 let (status, color) = match host == LOCAL {
                     true => (SharedString::default(), cx.theme().success),
                     false => machine_status(app, host, cx),
                 };
-                let waiting = board.attention_on(host) + board.task_attention_on(host);
-                (host.clone(), app.machine_name(host), status, color, waiting)
+                (host.clone(), app.machine_name(host), status, color)
             })
             .collect();
-        let elsewhere: usize = rows
-            .iter()
-            .filter(|(host, ..)| *host != self.host)
-            .map(|(.., waiting)| waiting)
-            .sum();
         let name = app.machine_name(&self.host);
         let local = self.host == LOCAL;
         let live = local || app.machine(&self.host).is_some_and(|loaded| loaded.live);
@@ -515,20 +521,16 @@ impl Workspace {
             true => (SharedString::default(), cx.theme().success),
             false => machine_status(app, &self.host, cx),
         };
-        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        let muted = cx.theme().muted_foreground;
         let current = self.host.clone();
+        let menu_name = name.clone();
         let this = cx.entity().downgrade();
-        // 提示：哪台主机；没连着的写状态，别的主机上有待查看的写个数
+        // 提示：哪台主机；没连着的写状态
         let tip: SharedString = {
             let title = tf!("主机：{name}", name = name.clone());
-            match (elsewhere, status.is_empty()) {
-                (0, true) => title,
-                (0, false) => format!("{title}（{status}）"),
-                (n, _) => tf!(
-                    "{title}；其他主机上 {n} 个会话待查看",
-                    title,
-                    n = n.to_string()
-                ),
+            match status.is_empty() {
+                true => title,
+                false => format!("{title}（{status}）"),
             }
             .into()
         };
@@ -549,9 +551,9 @@ impl Workspace {
                     .tooltip(tip)
                     .dropdown_menu(move |mut menu, window, cx| {
                         menu = menu.min_w(px(260.));
-                        for (host, name, status, color, waiting) in rows.iter() {
+                        for (host, name, status, color) in rows.iter() {
                             let (host, name, status) = (host.clone(), name.clone(), status.clone());
-                            let (color, waiting) = (*color, *waiting);
+                            let color = *color;
                             let on = host == current;
                             let this = this.clone();
                             let glyph = match host == LOCAL {
@@ -567,23 +569,6 @@ impl Workspace {
                                         .child(
                                             div().flex_1().min_w_0().truncate().child(name.clone()),
                                         )
-                                        .when(waiting > 0, |row| {
-                                            row.child(
-                                                div()
-                                                    .flex_none()
-                                                    .px(px(5.))
-                                                    .h(px(16.))
-                                                    .min_w(px(16.))
-                                                    .rounded_full()
-                                                    .bg(warning)
-                                                    .text_color(gpui_kit::black())
-                                                    .text_size(px(10.5))
-                                                    .line_height(px(16.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_center()
-                                                    .child(waiting.to_string()),
-                                            )
-                                        })
                                         .when(!status.is_empty(), |row| {
                                             row.child(
                                                 h_flex()
@@ -645,17 +630,31 @@ impl Workspace {
                                 sub
                             },
                         );
+                        // 加一台，和管当前这台，是两件事
+                        let add = manage.clone();
                         menu.separator()
-                            .item(PopupMenuItem::new(tr("管理主机…")).on_click(
-                                move |_, window, cx| {
+                            .item(
+                                PopupMenuItem::new(tr("添加主机…"))
+                                    .icon(ui::icon(IconName::Plus))
+                                    .on_click(move |_, window, cx| {
+                                        add.update(cx, |this, cx| this.add_host(window, cx)).ok();
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(match current == LOCAL {
+                                    true => tr("管理本机…").to_string(),
+                                    false => tf!("管理 {name}…", name = menu_name.as_ref()),
+                                })
+                                .icon(ui::icon(IconName::Settings))
+                                .on_click(move |_, window, cx| {
                                     manage
                                         .update(cx, |this, cx| this.manage_hosts(window, cx))
                                         .ok();
-                                },
-                            ))
+                                }),
+                            )
                     }),
             )
-            // 没连着：名字后面一个点；别的主机上有待查看的：右上角一个点
+            // 没连着：名字后面一个点
             .when(!live, |host| {
                 host.child(
                     div()
@@ -665,17 +664,6 @@ impl Workspace {
                         .size(px(7.))
                         .rounded_full()
                         .bg(status_color),
-                )
-            })
-            .when(elsewhere > 0, |host| {
-                host.child(
-                    div()
-                        .absolute()
-                        .right(px(2.))
-                        .top(px(1.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(warning),
                 )
             })
             .relative()
@@ -715,45 +703,22 @@ impl Workspace {
         )
     }
 
-    /// 「会话」：这台主机上待查看的会话、定时任务的运行有几个就标几个。
+    /// 「会话」。待查看的不在这里标个数，看列表。
     fn render_sessions_entry(
         &self,
         selected: bool,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let board = self.board.read(cx);
-        let waiting = board.attention_on(&self.host) + board.task_attention_on(&self.host);
-        let warning = cx.theme().warning;
         tab_shell("page-terms", selected, cx)
             .flex_none()
             .when(narrow, |tab| tab.px(px(8.)))
             .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
             .child(ui::icon(IconName::SquareTerminal).flex_none())
             .when(!narrow, |tab| tab.child(trc("页面", "会话")))
-            .when(waiting > 0, |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .px(px(5.))
-                        .h(px(16.))
-                        .min_w(px(16.))
-                        .rounded_full()
-                        .bg(warning)
-                        .text_color(gpui_kit::black())
-                        .text_size(px(10.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_center()
-                        .child(waiting.to_string()),
-                )
-            })
             .tooltip(move |window, cx| {
-                let text = match waiting {
-                    0 => tr("会话（Ctrl+Shift+A）").to_string(),
-                    n => tf!("会话（Ctrl+Shift+A）：{n} 个待查看", n = n.to_string()),
-                };
-                ui::tip(crate::keymap::with_key(&text, "page.hub", cx), window, cx)
+                let text = tr("会话（Ctrl+Shift+A）");
+                ui::tip(crate::keymap::with_key(text, "page.hub", cx), window, cx)
             })
     }
 
@@ -787,9 +752,18 @@ impl Workspace {
     /// 设置、管理主机、管理工作区开着时，三个并排后面多一个能关的标签。
     fn render_admin_tab(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (icon, label) = match (self.showing_settings, self.page) {
-            (true, _) => (IconName::Settings, tr("设置")),
-            (false, Page::Servers) => (IconName::Server, tr("管理主机")),
-            (false, Page::Workspaces) => (IconName::Layers, tr("管理工作区")),
+            (true, _) => (IconName::Settings, SharedString::from(tr("设置"))),
+            (false, Page::Servers) if self.manager.read(cx).adding() => {
+                (IconName::Plus, SharedString::from(tr("添加主机")))
+            }
+            // 标签上写的就是这台主机
+            (false, Page::Servers) => {
+                let icon = match self.host == LOCAL {
+                    true => IconName::Monitor,
+                    false => IconName::Server,
+                };
+                (icon, self.app.read(cx).machine_name(&self.host))
+            }
             _ => return None,
         };
         Some(
@@ -846,8 +820,10 @@ impl Workspace {
                 .find(|(key, _)| key.id == *id)
                 .map(|(key, name)| (name.clone().into(), Some(hue_of(key, name))))
                 .unwrap_or_else(|| (tr("未加入工作区").into(), None)),
+            WsPick::All => (tr("全部仓库").into(), None),
             _ => (tr("未加入工作区").into(), None),
         };
+        let on_all = pick == WsPick::All;
         let menu_groups: Vec<(String, SharedString, bool)> = groups
             .iter()
             .map(|(key, name)| {
@@ -875,11 +851,22 @@ impl Workspace {
                     .small()
                     .label(group_name)
                     .dropdown_caret(true)
-                    .tooltip(tr("切换工作区"))
+                    .tooltip(tr("按工作区筛选仓库"))
                     .dropdown_menu({
                         let this = this.clone();
                         move |mut menu, _, _| {
-                            menu = menu.min_w(px(220.));
+                            // 工作区只是筛选：第一项是不筛
+                            let all = this.clone();
+                            menu = menu.min_w(px(220.)).item(
+                                PopupMenuItem::new(tr("全部仓库")).checked(on_all).on_click(
+                                    move |_, window, cx| {
+                                        all.update(cx, |this, cx| {
+                                            this.pick_group(WsPick::All, window, cx)
+                                        })
+                                        .ok();
+                                    },
+                                ),
+                            );
                             for (id, name, on) in menu_groups.iter() {
                                 let (this, id) = (this.clone(), id.clone());
                                 menu = menu.item(
@@ -916,7 +903,7 @@ impl Workspace {
                                             .ok();
                                     },
                                 ))
-                                .item(PopupMenuItem::new(tr("管理工作区…")).on_click(
+                                .item(PopupMenuItem::new(tr("管理仓库…")).on_click(
                                     move |_, window, cx| {
                                         manage
                                             .update(cx, |this, cx| {
@@ -1137,7 +1124,45 @@ impl Workspace {
                                 .text_color(muted)
                                 .child(tr("暂无仓库")),
                         )
-                    }),
+                    })
+                    // 就地添加仓库
+                    .child(
+                        Button::new("repo-add")
+                            .ghost()
+                            .small()
+                            .icon(ui::icon(IconName::Plus))
+                            .tooltip(tr("添加仓库"))
+                            .dropdown_menu({
+                                let this = this.clone();
+                                move |menu, _, _| {
+                                    let item =
+                                        |label: &'static str, icon: IconName, what: AddRepo| {
+                                            let this = this.clone();
+                                            PopupMenuItem::new(label).icon(ui::icon(icon)).on_click(
+                                                move |_, window, cx| {
+                                                    this.update(cx, |this, cx| {
+                                                        this.manager.update(cx, |manager, cx| {
+                                                            manager.add_repo(what, window, cx)
+                                                        })
+                                                    })
+                                                    .ok();
+                                                },
+                                            )
+                                        };
+                                    menu.item(item(
+                                        tr("添加主机上的仓库…"),
+                                        IconName::FolderSearch,
+                                        AddRepo::Open,
+                                    ))
+                                    .item(item(tr("克隆…"), IconName::Download, AddRepo::Clone))
+                                    .item(item(
+                                        tr("新建项目…"),
+                                        IconName::FolderPlus,
+                                        AddRepo::New,
+                                    ))
+                                }
+                            }),
+                    ),
             )
             .children(current.clone().map(|entry| {
                 Button::new("repo-new-window")
@@ -1190,7 +1215,7 @@ impl Workspace {
                         row.child(
                             Button::new("no-repo-workspaces")
                                 .small()
-                                .label(tr("管理工作区…"))
+                                .label(tr("管理仓库…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.manage_workspaces(window, cx)
                                 })),

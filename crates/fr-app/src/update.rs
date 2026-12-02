@@ -2,7 +2,7 @@
 //!
 //! 版本发在 GitHub Releases 上（仓库 [`REPO`]）。启动后过一会儿、之后每 6 小时问一次
 //! `releases/latest`（设置里能关，「设置 → 关于」里能手动问），比自己新就在标题栏上提示
-//! （没问成的过一会儿再试，见 [`wait_before_next`]；窗口从托盘叫回来、再次启动时也问，见
+//! （没问成的过一会儿再试，见 [`wait_before_next`]；再次启动时也问，见
 //! [`Updater::window_shown`]）
 //! （`update_view.rs`）。点「升级」才下载，下到 `%LOCALAPPDATA%\kuai\update\`（Linux 上是
 //! `~/.cache/kuai/update/`）里这一份 Kuai 自己的子目录（装法、装在哪不一样的各用各的，见
@@ -64,8 +64,8 @@ const RETRY_AFTER: [Duration; 4] = [
 ];
 /// 多久看一眼该不该问了
 const TICK: Duration = Duration::from_secs(30);
-/// 窗口被叫回来（再次启动、点托盘）时，离上次问成超过这么久就再问一次。
-/// 常驻托盘的 Kuai 很少真的重启，对用户来说这就是「启动」
+/// 窗口被叫回来（再次启动）时，离上次问成超过这么久就再问一次。
+/// 一直开着的 Kuai 很少真的重启，对用户来说这就是「启动」
 const RECHECK_ON_SHOW: Duration = Duration::from_secs(30 * 60);
 /// 发布说明里最多取几条要点
 const MAX_NOTES: usize = 6;
@@ -328,7 +328,7 @@ impl Updater {
         skipped.as_deref() == Some(release.version.to_string().as_str())
     }
 
-    /// 窗口被叫回来了（再次启动 Kuai、点托盘图标）：离上次问成有一阵了就再问一次。
+    /// 窗口被叫回来了（再次启动 Kuai）：离上次问成有一阵了就再问一次。
     pub fn window_shown(&mut self, cx: &mut Context<Self>) {
         let stale = self
             .checked_at
@@ -1576,7 +1576,7 @@ fn swap_in(staging: &Path, dir: &Path) -> Result<Swap> {
     Ok(swap)
 }
 
-/// 拉起新的 Kuai，参数照旧（开机自启带的「收进托盘」不带：人正看着呢）。
+/// 拉起新的 Kuai，参数照旧（开机自启带的「最小化」不带：人正看着呢）。
 /// 只运行一个 Kuai（`instance.rs`）：新的先等这个进程退出再启动，不然会把自己交给正在退出的这个。
 fn relaunch(exe: &Path) -> Result<()> {
     let args = std::env::args_os().skip(1).filter(|arg| {

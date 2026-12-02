@@ -1,4 +1,4 @@
-//! 设置：服务器列表、各个工作区开着的标签页、语言、主题、托盘和窗口位置。
+//! 设置：服务器列表、各个工作区开着的标签页、语言、主题和窗口位置。
 //!
 //! 存在 `%APPDATA%\kuai\settings.json`，不存密码（服务器的密码、私钥口令在系统的凭据管理器里，
 //! 见 `secrets`）。环境变量 FR_SETTINGS 可以指定别的文件（测试用）。
@@ -416,21 +416,15 @@ pub struct Settings {
     /// 深色时用哪套配色
     #[serde(default = "default_dark_theme")]
     pub dark_theme: String,
-    /// 最小化时收到托盘，任务栏上不留按钮
-    #[serde(default)]
-    pub minimize_to_tray: bool,
     /// 第一次启动的欢迎页点了「暂时跳过」（见 `workspace.rs` 的 `welcome`）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub welcome_skipped: bool,
     /// 打开仓库的对话框里也列以 `.` 开头的目录（「显示隐藏目录」）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browse_hidden: bool,
-    /// 第一次收进托盘时发过说明了（Windows 默认把托盘图标藏在「^」里，第一次用的人以为程序没了）
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tray_tip_shown: bool,
-    /// 点窗口的关闭按钮时不退出，收到托盘
-    #[serde(default)]
-    pub close_to_tray: bool,
+    /// 退出前问一下（关主窗口就是退出）。会丢东西时不看它，总是问
+    #[serde(default = "default_true")]
+    pub confirm_quit: bool,
     /// 每隔几分钟自动获取一次（只对正在看的那个仓库）；0 是不自动获取
     #[serde(default = "default_auto_fetch")]
     pub auto_fetch_minutes: u32,
@@ -578,6 +572,8 @@ pub enum WsPick {
     Workspace(String),
     /// 这台主机上没加入任何工作区的仓库
     Unbound,
+    /// 这台主机上的全部仓库（不按工作区筛）
+    All,
 }
 
 /// 一台主机的窗口在这台电脑上记的东西。
@@ -592,9 +588,38 @@ pub struct HostView {
     /// 各个工作区上次看的仓库（换回那个工作区时回到它）；键是工作区的 id，「未加入工作区」是空串
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub last: std::collections::BTreeMap<String, RepoEntry>,
-    /// 新建会话的对话框里筛的工作区；空的是全部，`-` 是未加入工作区
+    /// 选仓库的框里筛的工作区；空的是全部，`-` 是未加入工作区
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pick: String,
+    /// 新建会话页上次选的
+    #[serde(default, skip_serializing_if = "SessionForm::is_empty")]
+    pub form: SessionForm,
+}
+
+/// 新建会话页上次选的（各台主机各记各的）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionForm {
+    /// 仓库的路径；空串是「不选仓库」，None 是没选过
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// 预设的 id；空串是只开终端，None 是没选过（用设置里「默认运行」的）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// 各个预设上次选的（模型, 思考深度）；都是默认的不记
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub models: std::collections::BTreeMap<String, (String, String)>,
+    /// 最近用过的仓库的路径，新的在前
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<String>,
+    /// 开过会话的、不是仓库的目录（「其他目录…」选的）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<String>,
+}
+
+impl SessionForm {
+    fn is_empty(&self) -> bool {
+        *self == SessionForm::default()
+    }
 }
 
 /// 一个仓库的第几个终端（会话页里固定的终端按它认：终端重启以后编号换了，位置还是这个）。
@@ -906,11 +931,9 @@ impl Default for Settings {
             theme: ThemeChoice::Dark,
             light_theme: default_light_theme(),
             dark_theme: default_dark_theme(),
-            minimize_to_tray: false,
-            tray_tip_shown: false,
             browse_hidden: false,
             welcome_skipped: false,
-            close_to_tray: false,
+            confirm_quit: true,
             auto_fetch_minutes: default_auto_fetch(),
             diff_split: false,
             file_tree: false,
@@ -1296,6 +1319,10 @@ pub struct Server {
     /// 旧的设置文件里没有这一项，也就是自动连）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual_connect: bool,
+    /// 停用：配置留着，不连它（启动时不连、断了不重连、用到它时也不连），启用了才连。主机上的
+    /// 终端、定时任务不受影响。不在表单里
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     /// 它是哪台电脑：连上时它的 kuaid 报的标识（`fr_core::store::machine_id`），随服务器列表交给本机的
     /// kuaid，别的电脑经本机连它时也认得。不在表单里；改了地址、跳板机就清掉，下次连上再记
     #[serde(default, skip_serializing_if = "Option::is_none")]
