@@ -4,12 +4,13 @@
 //! 见 [`host`]）。Claude Code 照常在终端里跑（交互界面、用户自己的订阅），这里读它写在主机上的会话记录
 //! 画成对话，输入照旧送进终端：
 //!
-//! - 记录由 kuaid 读、精简后推过来（协议 20 的 `chat_watch`，格式见 [`fr_core::chat`]），排成一行行见
-//!   [`model`]，画见 [`render`]。图片按位置另取（`chat_image`）。
+//! - 记录由 kuaid 读、精简后推过来（协议 20 的 `chat_watch`，格式见 [`fr_core::chat`]），排成一行行、
+//!   按「轮」分见 [`model`]，画见 [`render`]。图片按位置另取（`chat_image`）。
 //! - 确认框、正在处理的秒数、输入框在不在，从终端画面上认（[`fr_core::term_text`]）。
 //! - 发消息：文字按括号粘贴，隔一下再单独发回车；附的图走终端现有的「传到主机、贴路径」
 //!   （[`TerminalView::send`]），等 Claude Code 把路径认成 `[Image #N]` 再贴字。确认框的按钮发数字键；
-//!   「拒绝并说明」先发 Esc（拒绝并打断），再把说明当一条消息发。干活时的停止按钮发 Esc。
+//!   弹着确认框时在输入框里发的话就是拒绝并说明：先发 Esc（拒绝并打断），再把它当一条消息发。干活时
+//!   的停止按钮发 Esc。
 //!
 //! 终端的画面（[`TerminalView`]）一直在：看对话时只是不画它，它照样收输出，切回去马上是最新的。
 
@@ -32,7 +33,7 @@ use fr_core::i18n::tr;
 use fr_core::term_text::{self, Prompt, Spinner};
 use fr_core::tf;
 use futures::StreamExt as _;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use crate::term_board::TermId;
@@ -48,6 +49,8 @@ const ENTER_DELAY: Duration = Duration::from_millis(80);
 const REJECT_WAIT: Duration = Duration::from_secs(3);
 /// 刚发出去的消息最多淡显这么久（排着队的、没发成的）
 const PENDING_MAX: Duration = Duration::from_secs(180);
+/// 点了复制以后图标换成对勾这么久
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 /// 试验功能的提示关掉了：这次运行里不再显示
 static HINT_CLOSED: AtomicBool = AtomicBool::new(false);
@@ -125,19 +128,60 @@ enum Picture {
     Failed,
 }
 
-/// 列表里的一行：记录里的（[`model::Item`]），或者按状态、屏幕现算的。
+/// 列表里的一行：记录里的（[`model::Item`]）摆在一轮的哪里，或者按一轮、状态、屏幕现算的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListRow {
     /// 最上面：版本、模型、模式、目录，试验功能的提示
     Head,
-    Item(usize),
+    /// `shown()` 里的一行
+    Item {
+        at: usize,
+        role: Role,
+    },
+    /// 结束了的一轮折起来的过程：用时、几步（`turns` 里第几轮）
+    Fold(usize),
+    /// 进行中的一轮里连着的几次工具调用（`runs` 里第几段）：只露最新的一步
+    Run(usize),
+    /// 回答下面的复制
+    Copy(usize),
+    /// 这一轮改了的文件
+    Changes(usize),
     /// 刚发出去的消息
     Pending,
-    /// Claude Code 在等确认
-    Confirm,
     /// 正在处理
     Working,
     Banner(Banner),
+}
+
+/// 记录里的一行在一轮里的位置：决定上面空多少、缩不缩进。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Role {
+    /// 带起一轮的：用户的消息、命令、后台任务的通知
+    Head,
+    /// 不属于哪一轮的：压缩、回顾
+    Plain,
+    /// 进行中的一轮的过程
+    Step,
+    /// 点开的过程（折起来的一轮、连着的几步）：缩进，左边一道竖线
+    Inner,
+    /// 最后的回答、计划
+    Answer,
+}
+
+/// 列表该有的一行行，和画它们要用的（[`ChatView::sync_list`] 存下）。
+struct Layout {
+    rows: Vec<ListRow>,
+    turns: Vec<model::Turn>,
+    runs: Vec<Vec<usize>>,
+    active_run: Option<usize>,
+    waiting: Option<model::Call>,
+}
+
+/// 现算的行（折叠行、复制、改动、连着的几步）的 key：它那一轮（那一段）第一行的 key 加上后缀。点开、
+/// 收起也按它记。
+fn derived_key(items: &[model::Item], first: Option<usize>, tail: &str) -> String {
+    let first = first.map_or("", |at| items[at].key.as_str());
+    format!("{first}~{tail}")
 }
 
 /// 对话里显示不了、要说一声的情况。
@@ -166,13 +210,21 @@ pub struct ChatView {
     rows: Vec<ListRow>,
     shown: Vec<(String, u64)>,
     list: ListState,
-    /// 正在等确认的那次工具调用（确认框显示着时）：画在确认框里，它自己那一行不画
+    /// 现在的一轮轮、进行中那一轮里连着的几段（`rows` 里的 `Fold`、`Run` 这些指着它们）
+    turns: Vec<model::Turn>,
+    runs: Vec<Vec<usize>>,
+    /// 进行中那一轮最后一段：只露最新的一步；之前的几段写做了什么
+    active_run: Option<usize>,
+    /// 正在等确认的那次工具调用（确认框显示着时）：过程里它那一行写「等待确认」
     confirm_call: Option<model::Call>,
     /// 输入框和附上的图片、文件：这个终端的对话视图重建时接着用（见 [`Composers`]）
     input: Entity<TextareaState>,
     drafts: Entity<Drafts>,
-    /// 「拒绝并说明」的输入框
-    amend: Option<(Entity<InputState>, Subscription)>,
+    /// 输入框现在的占位字是不是「发送即拒绝」那一句（弹着确认框时换）；还没设过是 None
+    placeholder_reject: Option<bool>,
+    /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
+    copied: Option<String>,
+    copy_task: Option<Task<()>>,
     pictures: HashMap<(u64, u32), Picture>,
     /// 换了会话加一：之前起的取图结果不要了
     generation: u64,
@@ -195,8 +247,6 @@ pub struct ChatView {
     /// 整个对话视图的焦点：看焦点在不在对话视图里、接住选着文字时打的字。点在不拿焦点的地方时
     /// 根节点按下鼠标就把焦点给输入框（见 render）；别的途径落到这里也马上转给输入框
     focus: FocusHandle,
-    /// 刚收起的「拒绝并说明」输入框的焦点（见 [`Self::drop_amend`]）
-    refocus: Option<FocusHandle>,
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -293,10 +343,15 @@ impl ChatView {
             rows: Vec::new(),
             shown: Vec::new(),
             list,
+            turns: Vec::new(),
+            runs: Vec::new(),
+            active_run: None,
             confirm_call: None,
             input,
             drafts,
-            amend: None,
+            placeholder_reject: None,
+            copied: None,
+            copy_task: None,
             pictures: HashMap::new(),
             generation: 0,
             toggled: HashSet::new(),
@@ -310,7 +365,6 @@ impl ChatView {
             screen_task: None,
             tick: None,
             focus,
-            refocus: None,
             _watch: watch,
             _subscriptions: subscriptions,
         };
@@ -412,9 +466,6 @@ impl ChatView {
         };
         if screen != self.screen {
             self.screen = screen;
-            if self.screen.prompt.is_none() {
-                self.drop_amend(cx);
-            }
             self.sync_list();
             cx.notify();
         }
@@ -422,36 +473,124 @@ impl ChatView {
 
     // ---------- 列表 ----------
 
-    /// 列表里该有哪几行，和确认框显示着时正在等确认的那次工具调用（画在确认框里，它自己那一行
-    /// 不列）。
-    fn layout_rows(&self) -> (Vec<ListRow>, Option<model::Call>) {
+    /// 终端里弹着确认框、认得出来：确认固定在输入框上方，输入框里发的话就是拒绝并说明。
+    fn confirm_visible(&self) -> bool {
+        self.ended.is_none()
+            && self.chat.loaded
+            && self.chat.session.is_some()
+            && self.chat.status == "waiting"
+            && self.screen.prompt.is_some()
+    }
+
+    /// 列表里该有哪几行（按「轮」摆，见 [`model::blocks`]）。
+    fn layout(&self) -> Layout {
         let banner = self.banner();
-        let confirm =
-            banner.is_none() && self.chat.status == "waiting" && self.screen.prompt.is_some();
-        let waiting = confirm.then(|| self.chat.waiting_call()).flatten();
-        let mut rows = vec![ListRow::Head];
-        if self.chat.loaded {
-            let skip = waiting.as_ref().map(|call| call.uuid.as_str());
-            rows.extend(
-                self.chat
-                    .shown()
+        let waiting = (banner.is_none() && self.confirm_visible())
+            .then(|| self.chat.waiting_call())
+            .flatten();
+        let live = matches!(self.chat.status.as_str(), "busy" | "waiting");
+        let items = self.chat.shown();
+        let mut out = Layout {
+            rows: vec![ListRow::Head],
+            turns: Vec::new(),
+            runs: Vec::new(),
+            active_run: None,
+            waiting,
+        };
+        let blocks = match self.chat.loaded {
+            true => model::blocks(items, live),
+            false => Vec::new(),
+        };
+        for block in blocks {
+            let turn = match block {
+                model::Block::Plain(at) => {
+                    out.rows.push(ListRow::Item {
+                        at,
+                        role: Role::Plain,
+                    });
+                    continue;
+                }
+                model::Block::Turn(turn) => turn,
+            };
+            let t = out.turns.len();
+            if let Some(head) = turn.head {
+                out.rows.push(ListRow::Item {
+                    at: head,
+                    role: Role::Head,
+                });
+            }
+            if turn.end == model::End::Running {
+                // 连着的几次工具调用只露最新的一步，点开才列出这一段
+                let steps = model::live_steps(items, &turn.steps);
+                let last = steps.len().checked_sub(1);
+                for (index, step) in steps.into_iter().enumerate() {
+                    match step {
+                        model::Live::One(at) => out.rows.push(ListRow::Item {
+                            at,
+                            role: Role::Step,
+                        }),
+                        model::Live::Run(run) => {
+                            let r = out.runs.len();
+                            if Some(index) == last {
+                                out.active_run = Some(r);
+                            }
+                            out.rows.push(ListRow::Run(r));
+                            let key = derived_key(items, run.first().copied(), "run");
+                            if self.is_open(&key, false) {
+                                out.rows.extend(run.iter().map(|&at| ListRow::Item {
+                                    at,
+                                    role: Role::Inner,
+                                }));
+                            }
+                            out.runs.push(run);
+                        }
+                    }
+                }
+            } else {
+                // 结束了：过程折成一行，计划和回答照常显示
+                let (plans, folded): (Vec<usize>, Vec<usize>) =
+                    turn.steps.iter().partition(|&&at| items[at].row.is_plan());
+                let body = !plans.is_empty() || !turn.answer.is_empty();
+                let fold = !folded.is_empty()
+                    || (body && matches!(turn.end, model::End::Done(Some(_))))
+                    || matches!(turn.end, model::End::Interrupted | model::End::Rejected);
+                if fold {
+                    out.rows.push(ListRow::Fold(t));
+                }
+                let key = derived_key(items, turn.first(), "fold");
+                if !folded.is_empty() && self.is_open(&key, false) {
+                    out.rows.extend(folded.iter().map(|&at| ListRow::Item {
+                        at,
+                        role: Role::Inner,
+                    }));
+                }
+                out.rows
+                    .extend(plans.iter().chain(&turn.answer).map(|&at| ListRow::Item {
+                        at,
+                        role: Role::Answer,
+                    }));
+                if turn
+                    .answer
                     .iter()
-                    .enumerate()
-                    .filter(|(_, item)| skip.is_none() || item.row.single_call() != skip)
-                    .map(|(at, _)| ListRow::Item(at)),
-            );
+                    .any(|&at| matches!(items[at].row, model::Row::Text { .. }))
+                {
+                    out.rows.push(ListRow::Copy(t));
+                }
+                if model::has_changes(items, &turn.steps) {
+                    out.rows.push(ListRow::Changes(t));
+                }
+            }
+            out.turns.push(turn);
         }
         if self.pending.is_some() {
-            rows.push(ListRow::Pending);
+            out.rows.push(ListRow::Pending);
         }
         if let Some(banner) = banner {
-            rows.push(ListRow::Banner(banner));
-        } else if confirm {
-            rows.push(ListRow::Confirm);
+            out.rows.push(ListRow::Banner(banner));
         } else if self.chat.status == "busy" {
-            rows.push(ListRow::Working);
+            out.rows.push(ListRow::Working);
         }
-        (rows, waiting)
+        out
     }
 
     /// 要说一声的情况（见 [`Banner`]）。
@@ -476,11 +615,19 @@ impl ChatView {
         None
     }
 
+    /// 一行的 key 和 sig：key 一样、sig 也一样的行不用重新量高度（每一帧照样重画，字、图标变了不用
+    /// 管它；高度会变的才算进 sig）。
     fn row_key(&self, row: ListRow) -> (String, u64) {
         let hash = |value: &dyn Fn(&mut DefaultHasher)| {
             let mut hasher = DefaultHasher::new();
             value(&mut hasher);
             hasher.finish()
+        };
+        let items = self.chat.shown();
+        let sigs = |rows: &[usize], h: &mut DefaultHasher| {
+            for &at in rows {
+                items[at].sig.hash(h);
+            }
         };
         match row {
             ListRow::Head => {
@@ -492,44 +639,74 @@ impl ChatView {
                 });
                 ("~head".into(), sig)
             }
-            ListRow::Item(at) => {
-                let item = &self.chat.shown()[at];
-                (item.key.clone(), item.sig)
+            // 同一行换了位置（一轮结束时最后那段话从过程变成回答）：上面空的不一样，要重新量
+            ListRow::Item { at, role } => {
+                let item = &items[at];
+                (item.key.clone(), hash(&|h| (item.sig, role).hash(h)))
+            }
+            ListRow::Fold(t) => {
+                let turn = &self.turns[t];
+                let key = derived_key(items, turn.first(), "fold");
+                let sig = hash(&|h| {
+                    (turn.end, model::step_count(items, &turn.steps)).hash(h);
+                    self.is_open(&key, false).hash(h);
+                });
+                (key, sig)
+            }
+            ListRow::Run(r) => {
+                let run = &self.runs[r];
+                let sig = hash(&|h| {
+                    sigs(run, h);
+                    (self.active_run == Some(r)).hash(h);
+                });
+                (derived_key(items, run.first().copied(), "run"), sig)
+            }
+            ListRow::Copy(t) => {
+                let turn = &self.turns[t];
+                let sig = hash(&|h| sigs(&turn.answer, h));
+                (derived_key(items, turn.first(), "copy"), sig)
+            }
+            ListRow::Changes(t) => {
+                let turn = &self.turns[t];
+                let sig = hash(&|h| sigs(&turn.steps, h));
+                (derived_key(items, turn.first(), "chg"), sig)
             }
             ListRow::Pending => {
                 let pending = self.pending.as_ref();
                 let sig = hash(&|h| pending.map(|p| (&p.text, p.images.len(), p.queued)).hash(h));
                 ("~pending".into(), sig)
             }
-            ListRow::Confirm => {
-                let sig = hash(&|h| {
-                    format!("{:?}", self.screen.prompt).hash(h);
-                    self.chat.waiting_call().map(|call| call.uuid).hash(h);
-                    self.amend.is_some().hash(h);
-                });
-                ("~confirm".into(), sig)
-            }
             ListRow::Working => ("~working".into(), 0),
             ListRow::Banner(banner) => ("~banner".into(), hash(&|h| banner.hash(h))),
         }
     }
 
-    /// 让列表跟上：只换变了的那几行（新的几乎都加在最后）。
+    /// 让列表跟上：只换变了的那一段（新的几乎都加在最后；点开、收起一轮时在中间）。
     fn sync_list(&mut self) {
-        let (rows, waiting) = self.layout_rows();
-        self.confirm_call = waiting;
-        let keys: Vec<(String, u64)> = rows.iter().map(|row| self.row_key(*row)).collect();
-        let same = self
+        let layout = self.layout();
+        self.rows = layout.rows;
+        self.turns = layout.turns;
+        self.runs = layout.runs;
+        self.active_run = layout.active_run;
+        self.confirm_call = layout.waiting;
+        let keys: Vec<(String, u64)> = self.rows.iter().map(|row| self.row_key(*row)).collect();
+        let (old, new) = (self.shown.len(), keys.len());
+        let head = self
             .shown
             .iter()
             .zip(&keys)
             .take_while(|(old, new)| old == new)
             .count();
-        if same < self.shown.len() || same < keys.len() {
-            self.list.splice(same..self.shown.len(), keys.len() - same);
+        let tail = self.shown[head..]
+            .iter()
+            .rev()
+            .zip(keys[head..].iter().rev())
+            .take_while(|(old, new)| old == new)
+            .count();
+        if head < old || head < new {
+            self.list.splice(head..old - tail, new - head - tail);
         }
         self.shown = keys;
-        self.rows = rows;
     }
 
     /// 这一行点开着没有（`default` 是默认的样子）。
@@ -537,14 +714,59 @@ impl ChatView {
         default != self.toggled.contains(key)
     }
 
+    /// 点开、收起：`key` 是一行的 key，或者一行里面的一块（`行的 key/几`，改动里的一个文件）。
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
         if !self.toggled.remove(key) {
             self.toggled.insert(key.to_string());
         }
-        // 高度变了：这一行重新量
-        if let Some(at) = self.shown.iter().position(|(shown, _)| shown == key) {
+        // 点开不是来了新内容：停在原处，不跟着滚到最下面（滚回最下面以后照旧跟着）
+        self.list.pause_following_tail();
+        self.sync_list();
+        // 一行里面点开的：那一行高了，重新量
+        let owner = self.shown.iter().position(|(shown, _)| {
+            key == shown
+                || key
+                    .strip_prefix(shown.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        });
+        if let Some(at) = owner {
             self.list.remeasure_items(at..at + 1);
         }
+        cx.notify();
+    }
+
+    /// 复制一轮的回答（`key` 是它复制按钮的 key）。
+    fn copy_answer(&mut self, key: &str, cx: &mut Context<Self>) {
+        let items = self.chat.shown();
+        let Some(turn) = self
+            .turns
+            .iter()
+            .find(|turn| derived_key(items, turn.first(), "copy") == key)
+        else {
+            return;
+        };
+        let text = turn
+            .answer
+            .iter()
+            .filter_map(|&at| match &items[at].row {
+                model::Row::Text { text } => Some(text.trim()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(key.to_string());
+        self.copy_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
@@ -615,12 +837,9 @@ impl ChatView {
         self.focus.contains_focused(window, cx)
     }
 
-    /// 光标回到输入框：「拒绝并说明」的输入框开着时回到它。
+    /// 光标回到输入框。
     fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.amend {
-            Some((amend, _)) => amend.update(cx, |input, cx| input.focus(window, cx)),
-            None => self.input.update(cx, |input, cx| input.focus(window, cx)),
-        }
+        self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// 焦点在别处（选着消息里的文字）时打字：转到输入框接着打，这个字也不丢。
@@ -642,25 +861,14 @@ impl ChatView {
         else {
             return;
         };
-        let typing = self.input.focus_handle(cx).is_focused(window)
-            || self
-                .amend
-                .as_ref()
-                .is_some_and(|(amend, _)| amend.focus_handle(cx).is_focused(window));
-        if typing || self.zoom.is_some() {
+        if self.input.focus_handle(cx).is_focused(window) || self.zoom.is_some() {
             return;
         }
         cx.stop_propagation();
-        match &self.amend {
-            Some((amend, _)) => amend.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.insert(text, window, cx);
-            }),
-            None => self.input.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.insert(text, window, cx);
-            }),
-        }
+        self.input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.insert(text, window, cx);
+        });
         cx.notify();
     }
 
@@ -672,13 +880,29 @@ impl ChatView {
         if self.sending.is_some() {
             return Some(tr("正在发送上一条消息。").into());
         }
-        if self.chat.status == "waiting" {
-            return Some(tr("请先处理上面的确认。").into());
+        // 弹着确认框时屏幕上没有输入框，照样能发：发出去就是拒绝并说明
+        if self.confirm_visible() {
+            return None;
         }
         if self.screen.input.is_none() && !self.screen.blank {
             return Some(tr("终端等待操作，请切换到终端。").into());
         }
         None
+    }
+
+    /// 弹着确认框时输入框里只打了一个选项的数字（终端里的习惯）：发送就是选它，不是拒绝。
+    fn typed_option(&self, cx: &App) -> Option<u32> {
+        if !self.confirm_visible() || !self.drafts.read(cx).0.is_empty() {
+            return None;
+        }
+        let text = self.input.read(cx).value();
+        let text = text.trim();
+        let prompt = self.screen.prompt.as_ref()?;
+        prompt
+            .options
+            .iter()
+            .find(|option| option.key.to_string() == text)
+            .map(|option| option.key)
     }
 
     /// 输入框里有字或者附了东西。
@@ -704,7 +928,7 @@ impl ChatView {
         }
     }
 
-    /// 按了 Enter、点了发送。
+    /// 按了 Enter、点了发送。弹着确认框时是拒绝并说明。
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_draft(cx) {
             return;
@@ -714,6 +938,14 @@ impl ChatView {
             cx.notify();
             return;
         }
+        if let Some(key) = self.typed_option(cx) {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.notice = None;
+            self.choose(key, cx);
+            return;
+        }
+        let reject = self.confirm_visible();
         let text = self.input.read(cx).value().trim().to_string();
         let drafts = self
             .drafts
@@ -729,7 +961,7 @@ impl ChatView {
             at: Instant::now(),
             queued: self.chat.status == "busy",
         });
-        self.send_message(text, drafts, false, cx);
+        self.send_message(text, drafts, reject, cx);
         self.sync_list();
         cx.notify();
     }
@@ -857,7 +1089,6 @@ impl ChatView {
     /// 确认框里点了一个选项：按它的数字键。
     fn choose(&mut self, key: u32, cx: &mut Context<Self>) {
         log::info!("对话视图：确认框选了第 {key} 项");
-        self.drop_amend(cx);
         self.press(key.to_string().as_bytes(), cx);
         cx.notify();
     }
@@ -866,50 +1097,6 @@ impl ChatView {
     fn stop(&mut self, cx: &mut Context<Self>) {
         log::info!("对话视图：停止");
         self.press(b"\x1b", cx);
-    }
-
-    /// 点了「拒绝并说明…」：确认框里出一个输入框。
-    fn start_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("说明应如何处理")));
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.send_amend(window, cx);
-                }
-            });
-        input.focus_handle(cx).focus(window, cx);
-        self.amend = Some((input, subscription));
-        self.sync_list();
-        cx.notify();
-    }
-
-    /// 收起「拒绝并说明」的输入框。光标在它里面的话，下次画的时候回到下面的输入框（不然没有地方
-    /// 有焦点，接着打的字就丢了）。
-    fn drop_amend(&mut self, cx: &App) {
-        if let Some((amend, _)) = self.amend.take() {
-            self.refocus = Some(amend.focus_handle(cx));
-        }
-    }
-
-    /// 拒绝并发送说明。
-    fn send_amend(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((input, _)) = &self.amend else {
-            return;
-        };
-        let text = input.read(cx).value().trim().to_string();
-        if text.is_empty() || self.sending.is_some() {
-            return;
-        }
-        self.drop_amend(cx);
-        self.pending = Some(Pending {
-            text: text.clone(),
-            images: Vec::new(),
-            at: Instant::now(),
-            queued: false,
-        });
-        self.send_message(text, Vec::new(), true, cx);
-        self.sync_list();
-        cx.notify();
     }
 
     // ---------- 附件 ----------

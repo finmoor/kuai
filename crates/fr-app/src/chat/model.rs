@@ -5,9 +5,11 @@
 //!   改写过的旧分支不画）。一条回复里并行的几次工具调用串成一串，结果却各自接在自己那次调用后面：
 //!   最后一条是结果时它多半在旁支上，所以不从它起。
 //! - 工具调用和它的结果合成一行（按工具调用的 `id` 在收到的全部条目里找，结果不一定在这一支上）；
-//!   连着的几次读取、搜索合成一行；压缩的边界和摘要合成一行。
+//!   连着的几次读取、搜索合成一行，连着的几次改文件也合成一行；压缩的边界和摘要合成一行。
 //! - 每一行有个 `key`（组成它的第一条的 uuid）和 `sig`（组成它的所有条目的 uuid 算出来的数）：记录里
 //!   的条目写下就不变，组成一样内容就一样。界面按它们只换变了的那几行（`ListState::splice`）。
+//! - 排好的一行行再按「轮」分（[`blocks`]，照 T3 Code）：用户的一句话带起的回复是一轮，结束了的一轮
+//!   分成过程（工具调用、中间说的话）和最后的回答。
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -26,6 +28,9 @@ const READS: [&str; 8] = [
     "ToolSearch",
     "NotebookRead",
 ];
+
+/// 改文件的工具：连着的几次也合成一行（「修改 3 个文件」）
+pub const EDITS: [&str; 4] = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
 
 /// 拒绝以后工具结果里写的话（按 Esc 拒绝时记录里没有 `permissionDecision`，只有这句）
 const REJECTED: &str = "The user doesn't want to proceed";
@@ -262,22 +267,31 @@ impl Chat {
                     id: id.clone(),
                     name: name.clone(),
                     input: input.clone(),
+                    at: entry.at.clone(),
                     result: result.and_then(outcome),
                 };
                 let parts = [Some(entry), result];
                 let read = READS.contains(&name.as_str());
-                if read
+                let edit = EDITS.contains(&name.as_str());
+                if (read || edit)
                     && let Some(last) = items.last_mut()
-                    && let Row::Reads { calls } = &mut last.row
+                    && let Some(calls) = match &mut last.row {
+                        Row::Reads { calls } if read => Some(calls),
+                        Row::Edits { calls } if edit => Some(calls),
+                        _ => None,
+                    }
                 {
                     calls.push(call);
                     last.mix(parts.iter().flatten().copied());
                 } else {
-                    let row = match read {
-                        true => Row::Reads { calls: vec![call] },
-                        false => Row::Tool {
+                    let row = if read {
+                        Row::Reads { calls: vec![call] }
+                    } else if edit {
+                        Row::Edits { calls: vec![call] }
+                    } else {
+                        Row::Tool {
                             call: Box::new(call),
-                        },
+                        }
                     };
                     let mut item = Item::new(entry, row);
                     item.mix(result);
@@ -343,7 +357,8 @@ impl Chat {
 
     /// 等确认的那次工具调用（状态是 `waiting` 时才有意义）：当前这一支最后那一组调用（一条回复里
     /// 连着的几次）里第一个还没有结果的。Claude Code 按顺序一个个问，后面的还没轮到。这一组里都有
-    /// 结果了，就是这一支上最后一次还没有结果的。
+    /// 结果了，就是这一轮里最后一次还没有结果的；这一轮里也没有就是 `None`：问的那次还没写进记录
+    /// （一条回复里几次调用时，2.1.334 问第一次时整条回复都还没写），以前的轮里没结果的（被打断的）不算。
     pub fn waiting_call(&self) -> Option<Call> {
         let branch: Vec<&ChatEntry> = self.branch().iter().map(|&at| &self.entries[at]).collect();
         let open = |entry: &&&ChatEntry| match &entry.body {
@@ -360,7 +375,15 @@ impl Chat {
         let entry = branch[branch.len() - group..]
             .iter()
             .find(open)
-            .or_else(|| branch.iter().rev().find(open))?;
+            .or_else(|| {
+                branch
+                    .iter()
+                    .rev()
+                    .take_while(|entry| {
+                        !matches!(entry.body, ChatBody::User { .. } | ChatBody::Command { .. })
+                    })
+                    .find(open)
+            })?;
         let ChatBody::Tool {
             id, name, input, ..
         } = &entry.body
@@ -372,6 +395,7 @@ impl Chat {
             id: id.clone(),
             name: name.clone(),
             input: input.clone(),
+            at: entry.at.clone(),
             result: None,
         })
     }
@@ -388,6 +412,7 @@ fn outcome(entry: &ChatEntry) -> Option<Outcome> {
             ..
         } => Some(Outcome {
             uuid: entry.uuid.clone(),
+            at: entry.at.clone(),
             error: *error,
             text: text.clone(),
             images: images.clone(),
@@ -430,6 +455,9 @@ pub struct Item {
     pub key: String,
     /// 组成它的条目算出来的数：一样就不用重画（见模块说明）
     pub sig: u64,
+    /// 组成它的第一条、最晚一条的时间（记录里的原样，ISO 8601）
+    pub at: String,
+    pub last: String,
     pub row: Row,
 }
 
@@ -438,6 +466,8 @@ impl Item {
         let mut item = Item {
             key: entry.uuid.clone(),
             sig: 0,
+            at: entry.at.clone(),
+            last: String::new(),
             row,
         };
         item.mix([entry]);
@@ -450,6 +480,10 @@ impl Item {
         self.sig.hash(&mut hasher);
         for entry in entries {
             entry.uuid.hash(&mut hasher);
+            // 时间是同一种写法（UTC，带毫秒），按字比就是按先后比
+            if entry.at > self.last {
+                self.last = entry.at.clone();
+            }
         }
         self.sig = hasher.finish();
     }
@@ -466,7 +500,9 @@ pub enum Row {
     Text { text: String },
     /// 连着的几次读取、搜索
     Reads { calls: Vec<Call> },
-    /// 一次别的工具调用：运行命令、改文件、子任务……（比别的行大得多，放到堆上）
+    /// 连着的几次改文件（`Edit`、`Write`……）
+    Edits { calls: Vec<Call> },
+    /// 一次别的工具调用：运行命令、子任务、计划……（比别的行大得多，放到堆上）
     Tool { call: Box<Call> },
     /// 斜杠命令、`!` 命令（`name` 是 `!`），带着它的输出
     Command {
@@ -481,13 +517,26 @@ pub enum Row {
 }
 
 impl Row {
-    /// 这一行只画了一次工具调用的话，是哪一次（它的 uuid）。
-    pub fn single_call(&self) -> Option<&str> {
+    /// 这一行画的几次工具调用。
+    pub fn calls(&self) -> &[Call] {
         match self {
-            Row::Tool { call } => Some(&call.uuid),
-            Row::Reads { calls } if calls.len() == 1 => Some(&calls[0].uuid),
-            _ => None,
+            Row::Reads { calls } | Row::Edits { calls } => calls,
+            Row::Tool { call } => std::slice::from_ref(&**call),
+            _ => &[],
         }
+    }
+
+    /// 计划（`ExitPlanMode`）：是回答一样的内容，不折进过程。
+    pub fn is_plan(&self) -> bool {
+        matches!(self, Row::Tool { call } if call.name == "ExitPlanMode")
+    }
+
+    /// 过程里的一步：工具调用（计划除外）。
+    pub fn is_step(&self) -> bool {
+        matches!(
+            self,
+            Row::Reads { .. } | Row::Edits { .. } | Row::Tool { .. }
+        ) && !self.is_plan()
     }
 }
 
@@ -498,12 +547,16 @@ pub struct Call {
     pub id: String,
     pub name: String,
     pub input: Value,
+    /// 调用的时间（记录里的原样）
+    pub at: String,
     pub result: Option<Outcome>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub uuid: String,
+    /// 结果写下的时间
+    pub at: String,
     pub error: bool,
     pub text: String,
     pub images: Vec<ChatImage>,
@@ -547,6 +600,333 @@ impl Call {
     pub fn arg(&self, name: &str) -> &str {
         self.input[name].as_str().unwrap_or_default()
     }
+
+    /// 改的哪个文件（改文件的工具；别的是空的）。
+    pub fn path(&self) -> &str {
+        match self.arg("file_path") {
+            "" => self.arg("notebook_path"),
+            path => path,
+        }
+    }
+
+    /// 从调用到结果用了多久（毫秒）：两个时间都是主机上 Claude Code 记的，不受两台电脑钟差的影响。
+    pub fn took(&self) -> Option<u64> {
+        let result = self.result.as_ref()?;
+        let ms = parse_at(&result.at)? - parse_at(&self.at)?;
+        u64::try_from(ms).ok()
+    }
+
+    /// 被拒绝了。
+    pub fn rejected(&self) -> bool {
+        self.result.as_ref().and_then(Outcome::approval) == Some(Approval::Rejected)
+    }
+}
+
+/// 记录里的时间（`2026-11-29T13:47:00.123Z`，也认 `+08:00` 这样的时区）换成毫秒数，只用来相减。
+/// 认不出是 None。
+pub fn parse_at(at: &str) -> Option<i64> {
+    let num = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = at.get(range)?;
+        part.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let bytes = at.as_bytes();
+    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut rest = &at[19..];
+    let mut ms = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        // 只要前三位（毫秒）
+        let head = &fraction[..digits.min(3)];
+        ms = format!("{head:0<3}").parse().ok()?;
+        rest = &fraction[digits..];
+    }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        zone => {
+            let sign = match zone.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let zone = zone[1..].replace(':', "");
+            let hours: i64 = zone.get(0..2)?.parse().ok()?;
+            let minutes: i64 = zone.get(2..4).unwrap_or("0").parse().ok()?;
+            sign * (hours * 60 + minutes)
+        }
+    };
+    // 公历日期换成天数（Howard Hinnant 的算法）
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset * 60;
+    Some(seconds * 1000 + ms)
+}
+
+// ---------- 按「轮」分 ----------
+
+/// 列表里的一块：单独的一行，或者一轮。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    /// 不属于哪一轮的：压缩的分隔、回顾……
+    Plain(usize),
+    Turn(Turn),
+}
+
+/// 一轮：用户的一句话（或者斜杠命令、后台任务的通知）带起的回复。下标都是 [`Chat::shown`] 里第几行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    /// 带起这一轮的那一行；接在压缩后面、没有带头的是 None
+    pub head: Option<usize>,
+    /// 过程：工具调用、中间说的话、出过的错
+    pub steps: Vec<usize>,
+    /// 最后的回答：结束了才分出来（过程最后连着的几段文字、错误）
+    pub answer: Vec<usize>,
+    pub end: End,
+}
+
+/// 一轮怎么结束的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum End {
+    /// 还在进行
+    Running,
+    /// 结束了，用了多久（毫秒）：记录里记的一轮用时；没记的按时间算，算不出是 None
+    Done(Option<u64>),
+    /// 用户打断了
+    Interrupted,
+    /// 用户拒绝了一次工具调用，这一轮就停在那里
+    Rejected,
+}
+
+impl Turn {
+    /// 这一轮的第一行（折叠行、改动这些现算的行，key 从它来）。
+    pub fn first(&self) -> Option<usize> {
+        self.head
+            .or_else(|| self.steps.first().copied())
+            .or_else(|| self.answer.first().copied())
+    }
+}
+
+/// 把排好的一行行分成一块块（照 T3 Code）。`live` 是 Claude Code 正在干活（`busy`、`waiting`）：最后
+/// 一轮还没结束就是进行中，不分回答。
+///
+/// - 用户的消息、斜杠命令带起一轮；干活时发的、中途吸收的消息也另起一轮（T3 Code 的 steer），前一段
+///   按结束了的画。后台任务的通知在一轮中间到就是过程里的一步，闲着时到的才带起一轮。
+/// - 一轮的用时（`turn_duration`）、打断了，这一轮就结束。
+/// - 压缩、回顾单独一行，不折进哪一轮（自动压缩发生在一轮中间时，前后分成两段）。
+pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
+    #[derive(Default)]
+    struct Open {
+        head: Option<usize>,
+        body: Vec<usize>,
+        ms: Option<u64>,
+        interrupted: bool,
+    }
+    let close = |open: Option<Open>, running: bool, out: &mut Vec<Block>| {
+        let Some(open) = open else {
+            return;
+        };
+        if running {
+            out.push(Block::Turn(Turn {
+                head: open.head,
+                steps: open.body,
+                answer: Vec::new(),
+                end: End::Running,
+            }));
+            return;
+        }
+        let answer_like = |at: &usize| match &items[*at].row {
+            Row::Text { .. } => true,
+            Row::Note { tag, .. } => tag == "error",
+            _ => false,
+        };
+        let split = open
+            .body
+            .iter()
+            .rposition(|at| !answer_like(at))
+            .map_or(0, |at| at + 1);
+        let (steps, answer) = (open.body[..split].to_vec(), open.body[split..].to_vec());
+        let end = if open.interrupted {
+            // 最后一次工具调用被拒绝了：是拒绝停下的
+            let last = steps
+                .iter()
+                .rev()
+                .map(|&at| items[at].row.calls())
+                .find(|calls| !calls.is_empty());
+            match last.is_some_and(|calls| calls.iter().any(Call::rejected)) {
+                true => End::Rejected,
+                false => End::Interrupted,
+            }
+        } else {
+            End::Done(open.ms.or_else(|| span(items, open.head, &open.body)))
+        };
+        out.push(Block::Turn(Turn {
+            head: open.head,
+            steps,
+            answer,
+            end,
+        }));
+    };
+    let mut out = Vec::new();
+    let mut open: Option<Open> = None;
+    for (at, item) in items.iter().enumerate() {
+        let tag = match &item.row {
+            Row::Note { tag, .. } => tag.as_str(),
+            _ => "",
+        };
+        match &item.row {
+            Row::User { .. } | Row::Command { .. } => {
+                close(open.take(), false, &mut out);
+                open = Some(Open {
+                    head: Some(at),
+                    ..Open::default()
+                });
+            }
+            // 后台任务的通知：多半在一轮中间到，那是这一轮过程里的一步，不另起一轮（不然一轮被切成
+            // 好几段）；闲着时到的，Claude Code 接着处理它，带起一轮
+            Row::Note { .. } if tag == "task" => match open.as_mut() {
+                Some(turn) => turn.body.push(at),
+                None => {
+                    open = Some(Open {
+                        head: Some(at),
+                        ..Open::default()
+                    })
+                }
+            },
+            Row::Turn { ms } => {
+                if let Some(mut turn) = open.take() {
+                    turn.ms = Some(*ms);
+                    close(Some(turn), false, &mut out);
+                }
+            }
+            Row::Note { .. } if tag == "interrupt" => {
+                if let Some(mut turn) = open.take() {
+                    turn.interrupted = true;
+                    close(Some(turn), false, &mut out);
+                }
+            }
+            Row::Note { .. } if tag == "compact" || tag == "recap" => {
+                close(open.take(), false, &mut out);
+                out.push(Block::Plain(at));
+            }
+            // 别的提示、没有命令的输出：在一轮里就算过程，不在就单独一行
+            Row::Note { .. } if tag != "error" => match open.as_mut() {
+                Some(turn) => turn.body.push(at),
+                None => out.push(Block::Plain(at)),
+            },
+            _ => open.get_or_insert_with(Open::default).body.push(at),
+        }
+    }
+    close(open.take(), live, &mut out);
+    out
+}
+
+/// 没记用时的一轮：从带起它的那一行到最后一条的时间差。
+fn span(items: &[Item], head: Option<usize>, body: &[usize]) -> Option<u64> {
+    let start = head.or_else(|| body.first().copied())?;
+    let from = parse_at(&items[start].at)?;
+    let to = body
+        .iter()
+        .filter_map(|&at| parse_at(&items[at].last))
+        .max()?;
+    u64::try_from(to - from).ok()
+}
+
+/// 结束了的一轮里过程有几步（工具调用的行数，计划不算）。
+pub fn step_count(items: &[Item], steps: &[usize]) -> usize {
+    steps.iter().filter(|&&at| items[at].row.is_step()).count()
+}
+
+/// 进行中的一轮的过程怎么摆：连着的几次工具调用只露最新的一步（照 T3 Code），点开才看这一段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Live {
+    /// 照常一行：中间说的话、计划、单独一次工具调用
+    One(usize),
+    /// 连着的几次工具调用
+    Run(Vec<usize>),
+}
+
+pub fn live_steps(items: &[Item], steps: &[usize]) -> Vec<Live> {
+    fn flush(run: &mut Vec<usize>, out: &mut Vec<Live>) {
+        match run.len() {
+            0 => {}
+            1 => out.push(Live::One(run[0])),
+            _ => out.push(Live::Run(std::mem::take(run))),
+        }
+        run.clear();
+    }
+    let mut out = Vec::new();
+    let mut run = Vec::new();
+    for &at in steps {
+        if items[at].row.is_step() {
+            run.push(at);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(Live::One(at));
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// 一轮里改了的一个文件：这一轮里改它的几次的对比连在一起。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    pub hunks: Vec<Hunk>,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// 这一轮有没有改成了的文件（不算对比：排列表时每次都要问）。
+pub fn has_changes(items: &[Item], steps: &[usize]) -> bool {
+    steps
+        .iter()
+        .flat_map(|&at| items[at].row.calls())
+        .any(|call| {
+            EDITS.contains(&call.name.as_str())
+                && call.result.as_ref().is_some_and(|result| !result.error)
+        })
+}
+
+/// 这一轮改了的文件（改成了的，出错、拒绝的不算），按头一次改它的先后。
+pub fn changes(items: &[Item], steps: &[usize]) -> Vec<FileChange> {
+    let mut out: Vec<FileChange> = Vec::new();
+    let edits = steps
+        .iter()
+        .flat_map(|&at| items[at].row.calls())
+        .filter(|call| EDITS.contains(&call.name.as_str()))
+        .filter(|call| call.result.as_ref().is_some_and(|result| !result.error));
+    for call in edits {
+        let Some(hunks) = edit_hunks(call).filter(|hunks| !hunks.is_empty()) else {
+            continue;
+        };
+        match out.iter_mut().find(|change| change.path == call.path()) {
+            Some(change) => change.hunks.extend(hunks),
+            None => out.push(FileChange {
+                path: call.path().to_string(),
+                hunks,
+                added: 0,
+                removed: 0,
+            }),
+        }
+    }
+    for change in &mut out {
+        (change.added, change.removed) = counts(&change.hunks);
+    }
+    out
 }
 
 /// 改文件的一段对比：每行带着是加的（`+`）、删的（`-`）还是没变的（空格）。
@@ -702,6 +1082,7 @@ impl Row {
             Row::User { .. } => "user",
             Row::Text { .. } => "text",
             Row::Reads { .. } => "reads",
+            Row::Edits { .. } => "edits",
             Row::Tool { .. } => "tool",
             Row::Command { .. } => "command",
             Row::Note { .. } => "note",
@@ -837,22 +1218,65 @@ mod tests {
             // 第一个改完了（结果接在 t1 后面），第二个在等确认
             entry("r1", Some("t1"), result("a", "ok")),
         ]));
-        // 最后一条是旁支上的结果，还是从 t3 往回走：三次调用都在
-        assert_eq!(kinds(&chat), ["user", "tool", "tool", "tool"]);
+        // 最后一条是旁支上的结果，还是从 t3 往回走：三次调用都在（连着的改文件合成一行）
+        assert_eq!(kinds(&chat), ["user", "edits"]);
+        assert_eq!(chat.items()[1].row.calls().len(), 3);
         assert_eq!(chat.waiting_call().unwrap().id, "b");
         chat.apply(push(vec![
             entry("r2", Some("t2"), result("b", "ok")),
             entry("r3", Some("t3"), result("c", "ok")),
             entry("x1", Some("r3"), text("改好了")),
         ]));
-        assert_eq!(kinds(&chat), ["user", "tool", "tool", "tool", "text"]);
-        for item in &chat.items()[1..4] {
-            let Row::Tool { call } = &item.row else {
-                panic!("不是工具");
-            };
+        assert_eq!(kinds(&chat), ["user", "edits", "text"]);
+        for call in chat.items()[1].row.calls() {
             assert!(call.result.is_some(), "{} 没配上结果", call.id);
         }
         assert!(chat.waiting_call().is_none());
+    }
+
+    /// 2.1.334：一条回复里有几次调用时，问第一次时整条回复还没写进记录。以前的轮里被打断、没有结果的
+    /// 调用不能当成在等确认的（确认框会显示成那次的命令）。
+    #[test]
+    fn 等确认的那次还没写进记录_不拿以前的轮里没结果的() {
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            entry("u1", None, user("跑测试")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Bash", json!({"command": "cargo test"})),
+            ),
+            entry(
+                "n1",
+                Some("t1"),
+                ChatBody::Note {
+                    tag: "interrupt".into(),
+                    text: String::new(),
+                },
+            ),
+            entry("u2", Some("n1"), user("修好 add")),
+            entry(
+                "t2",
+                Some("u2"),
+                tool("b", "Read", json!({"file_path": "calc.py"})),
+            ),
+            entry("r2", Some("t2"), result("b", "def add")),
+        ]));
+        assert!(chat.waiting_call().is_none());
+        // 回复写进来了：这一组里第一个没结果的
+        chat.apply(push(vec![
+            entry(
+                "t3",
+                Some("r2"),
+                tool("c", "Edit", json!({"file_path": "calc.py"})),
+            ),
+            entry(
+                "t4",
+                Some("t3"),
+                tool("d", "Bash", json!({"command": "python calc.py"})),
+            ),
+        ]));
+        assert_eq!(chat.waiting_call().unwrap().id, "c");
     }
 
     #[test]
@@ -1060,6 +1484,7 @@ mod tests {
             id: "a".into(),
             name: "Edit".into(),
             input: json!({"file_path": "a.rs", "old_string": "x\ny", "new_string": "z"}),
+            at: String::new(),
             result: None,
         };
         let hunks = edit_hunks(&waiting).unwrap();
@@ -1069,6 +1494,7 @@ mod tests {
         let done = Call {
             result: Some(Outcome {
                 uuid: "r".into(),
+                at: String::new(),
                 error: false,
                 text: "ok".into(),
                 images: Vec::new(),
@@ -1102,6 +1528,7 @@ mod tests {
         // 按 Esc 拒绝的：没有 permissionDecision，只有那句话
         let rejected = Outcome {
             uuid: "r".into(),
+            at: String::new(),
             error: true,
             text: "The user doesn't want to proceed with this tool use. The tool use was rejected"
                 .into(),
@@ -1125,8 +1552,10 @@ mod tests {
             id: "a".into(),
             name: "Bash".into(),
             input: json!({"command": "ls"}),
+            at: "2026-11-29T13:47:00.000Z".into(),
             result: Some(Outcome {
                 uuid: "r".into(),
+                at: "2026-11-29T13:47:02.450Z".into(),
                 error: false,
                 text: "a.rs".into(),
                 images: Vec::new(),
@@ -1135,6 +1564,7 @@ mod tests {
             }),
         };
         assert_eq!(command_output(&call), "a.rs");
+        assert_eq!(call.took(), Some(2450));
         assert_eq!(model_label("claude-haiku-5-5"), "Haiku 5.5");
         assert_eq!(model_label("claude-opus-5-5-20261101"), "Opus 5.5");
         assert_eq!(model_label("claude-fable-5-2"), "Fable 5.2");
@@ -1142,5 +1572,308 @@ mod tests {
         assert_eq!(duration_label(6201), "6.2 秒");
         assert_eq!(duration_label(42_000), "42 秒");
         assert_eq!(duration_label(65_000), "1 分 05 秒");
+    }
+
+    fn stamped(entry: ChatEntry, at: &str) -> ChatEntry {
+        ChatEntry {
+            at: at.into(),
+            ..entry
+        }
+    }
+
+    fn turns(chat: &Chat, live: bool) -> Vec<Turn> {
+        blocks(&chat.items(), live)
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Turn(turn) => Some(turn),
+                Block::Plain(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 一轮分成过程和回答_进行中的不分() {
+        let all = vec![
+            entry("u1", None, user("看看")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Read", json!({"file_path": "a.rs"})),
+            ),
+            entry("r1", Some("t1"), result("a", "1")),
+            entry("x1", Some("r1"), text("先跑一下测试")),
+            entry(
+                "t2",
+                Some("x1"),
+                tool("b", "Bash", json!({"command": "cargo test"})),
+            ),
+            entry("r2", Some("t2"), result("b", "ok")),
+            entry("x2", Some("r2"), text("都过了")),
+            entry("d1", Some("x2"), ChatBody::Turn { ms: 72_000 }),
+        ];
+        let mut chat = Chat::default();
+        chat.apply(push(all.clone()));
+        let items = chat.items();
+        // 行：用户、读取、文字、命令、文字、用时
+        assert_eq!(
+            blocks(&items, false),
+            [Block::Turn(Turn {
+                head: Some(0),
+                steps: vec![1, 2, 3],
+                answer: vec![4],
+                end: End::Done(Some(72_000)),
+            })]
+        );
+        assert_eq!(step_count(&items, &[1, 2, 3]), 2);
+        // 还在干活（用时还没写下）：过程摊开，最后那段话还不是回答
+        let mut running = Chat::default();
+        running.apply(push(all[..7].to_vec()));
+        let turns = turns(&running, true);
+        assert_eq!(turns[0].end, End::Running);
+        assert_eq!(turns[0].steps, [1, 2, 3, 4]);
+        assert!(turns[0].answer.is_empty());
+    }
+
+    #[test]
+    fn 拒绝_打断_没记用时的按时间算() {
+        let rejected = ChatBody::Result {
+            id: "b".into(),
+            error: true,
+            text: "The user doesn't want to proceed with this tool use.".into(),
+            images: Vec::new(),
+            detail: Value::Null,
+            decision: None,
+        };
+        let interrupt = || ChatBody::Note {
+            tag: "interrupt".into(),
+            text: String::new(),
+        };
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            stamped(
+                entry("u1", None, user("推上去")),
+                "2026-11-29T13:47:00.000Z",
+            ),
+            stamped(
+                entry(
+                    "t1",
+                    Some("u1"),
+                    tool("b", "Bash", json!({"command": "git push"})),
+                ),
+                "2026-11-29T13:47:05.000Z",
+            ),
+            stamped(
+                entry("r1", Some("t1"), rejected),
+                "2026-11-29T13:47:09.000Z",
+            ),
+            entry("i1", Some("r1"), interrupt()),
+            stamped(
+                entry("u2", Some("i1"), user("先别推")),
+                "2026-11-29T13:48:00.000Z",
+            ),
+            stamped(
+                entry("x1", Some("u2"), text("好")),
+                "2026-11-29T13:48:03.500Z",
+            ),
+            entry("i2", Some("x1"), interrupt()),
+            stamped(
+                entry("u3", Some("i2"), user("看看日志")),
+                "2026-11-29T13:49:00.000Z",
+            ),
+            stamped(
+                entry("x2", Some("u3"), text("我先看一下")),
+                "2026-11-29T13:49:02.000Z",
+            ),
+            // 干活时又发了一句（中途吸收的消息）：前一段按结束了的画，用时按时间算
+            stamped(
+                entry("u4", Some("x2"), user("顺便看下配置")),
+                "2026-11-29T13:49:10.000Z",
+            ),
+            stamped(
+                entry("x3", Some("u4"), text("好的")),
+                "2026-11-29T13:49:12.000Z",
+            ),
+        ]));
+        let turns = turns(&chat, true);
+        let ends: Vec<End> = turns.iter().map(|turn| turn.end).collect();
+        assert_eq!(
+            ends,
+            [
+                End::Rejected,
+                End::Interrupted,
+                End::Done(Some(2_000)),
+                End::Running
+            ]
+        );
+        // 打断以前说的话是回答
+        assert!(turns[1].steps.is_empty());
+        assert_eq!(turns[1].answer.len(), 1);
+    }
+
+    #[test]
+    fn 命令_压缩_回顾不折进过程() {
+        let note = |tag: &str, text: &str| ChatBody::Note {
+            tag: tag.into(),
+            text: text.into(),
+        };
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            entry(
+                "c1",
+                None,
+                ChatBody::Command {
+                    name: "/compact".into(),
+                    args: String::new(),
+                },
+            ),
+            entry("b1", Some("c1"), note("compact", "")),
+            entry("s1", Some("b1"), note("compact", "摘要")),
+            entry("u1", Some("s1"), user("接着做")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Bash", json!({"command": "ls"})),
+            ),
+            // 一轮中间自动压缩了：前后分成两段
+            entry("b2", Some("t1"), note("compact", "")),
+            entry("x1", Some("b2"), text("做完了")),
+            entry("d1", Some("x1"), ChatBody::Turn { ms: 5_000 }),
+            entry("p1", Some("d1"), note("recap", "回顾")),
+        ]));
+        let items = chat.items();
+        let shape: Vec<String> = blocks(&items, false)
+            .iter()
+            .map(|block| match block {
+                Block::Plain(at) => format!("plain:{}", items[*at].row.kind()),
+                Block::Turn(turn) => format!(
+                    "turn:{:?}:{}+{}",
+                    turn.head.map(|head| items[head].row.kind()),
+                    turn.steps.len(),
+                    turn.answer.len()
+                ),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "turn:Some(\"command\"):0+0",
+                "plain:note",
+                "turn:Some(\"user\"):1+0",
+                "plain:note",
+                "turn:None:0+1",
+                "plain:note"
+            ]
+        );
+    }
+
+    #[test]
+    fn 后台任务的通知在一轮中间是过程里的一步() {
+        let task = |text: &str| ChatBody::Note {
+            tag: "task".into(),
+            text: text.into(),
+        };
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            entry("u1", None, user("跑一下测试")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Bash", json!({"command": "cargo test"})),
+            ),
+            entry("n1", Some("t1"), task("构建完成")),
+            entry("x1", Some("n1"), text("测试过了")),
+            entry("d1", Some("x1"), ChatBody::Turn { ms: 9_000 }),
+            // 闲着时到的通知：带起一轮
+            entry("n2", Some("d1"), task("测试完成")),
+            entry("x2", Some("n2"), text("看了结果")),
+            entry("d2", Some("x2"), ChatBody::Turn { ms: 2_000 }),
+        ]));
+        // 行：用户、命令、通知、文字、用时、通知、文字、用时
+        let turns = turns(&chat, false);
+        assert_eq!(turns.len(), 2);
+        assert_eq!((turns[0].head, &turns[0].steps[..]), (Some(0), &[1, 2][..]));
+        assert_eq!(turns[0].answer, [3]);
+        assert_eq!(turns[1].head, Some(5));
+    }
+
+    #[test]
+    fn 进行中只露最新一步_一轮的改动按文件合起来() {
+        let patched = |id: &str, lines: &[&str]| ChatBody::Result {
+            id: id.into(),
+            error: false,
+            text: "ok".into(),
+            images: Vec::new(),
+            detail: json!({"structuredPatch": [{"oldStart": 1, "newStart": 1, "lines": lines}]}),
+            decision: None,
+        };
+        let edit = |id: &str, file: &str| tool(id, "Edit", json!({"file_path": file}));
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            entry("u1", None, user("改一下")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Read", json!({"file_path": "a.rs"})),
+            ),
+            entry("r1", Some("t1"), result("a", "1")),
+            entry("e1", Some("r1"), edit("b", "a.rs")),
+            entry("r2", Some("e1"), patched("b", &["-x", "+y"])),
+            entry("e2", Some("r2"), edit("c", "b.rs")),
+            entry("r3", Some("e2"), patched("c", &["+z"])),
+            entry("x1", Some("r3"), text("再改一处")),
+            entry("e3", Some("x1"), edit("d", "a.rs")),
+            entry("r4", Some("e3"), patched("d", &[" k", "+w"])),
+            entry(
+                "t2",
+                Some("r4"),
+                tool("e", "Bash", json!({"command": "cargo test"})),
+            ),
+        ]));
+        let items = chat.items();
+        assert_eq!(
+            kinds(&chat),
+            ["user", "reads", "edits", "text", "edits", "tool"]
+        );
+        let Block::Turn(turn) = &blocks(&items, true)[0] else {
+            panic!("不是一轮");
+        };
+        assert_eq!(
+            live_steps(&items, &turn.steps),
+            [Live::Run(vec![1, 2]), Live::One(3), Live::Run(vec![4, 5])]
+        );
+        let summary: Vec<(String, usize, usize, usize)> = changes(&items, &turn.steps)
+            .into_iter()
+            .map(|change| {
+                (
+                    change.path,
+                    change.hunks.len(),
+                    change.added,
+                    change.removed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [("a.rs".to_string(), 2, 2, 1), ("b.rs".to_string(), 1, 1, 0)]
+        );
+    }
+
+    #[test]
+    fn 记录里的时间() {
+        let a = parse_at("2026-11-29T13:47:00.000Z").unwrap();
+        assert_eq!(parse_at("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_at("2026-11-29T13:48:12.5Z").unwrap() - a, 72_500);
+        assert_eq!(parse_at("2026-11-29T21:47:00+08:00"), Some(a));
+        assert_eq!(
+            parse_at("2026-12-01T00:00:00Z").unwrap()
+                - parse_at("2026-11-30T23:59:59.999Z").unwrap(),
+            1
+        );
+        assert_eq!(
+            parse_at("2024-03-01T00:00:00Z").unwrap() - parse_at("2024-02-28T00:00:00Z").unwrap(),
+            2 * 86_400_000
+        );
+        assert!(parse_at("").is_none());
+        assert!(parse_at("yesterday").is_none());
     }
 }
