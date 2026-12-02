@@ -566,9 +566,17 @@ pub fn reply_after(rows: &[Row], at: usize, end: usize, count: usize) -> Vec<Str
         .collect()
 }
 
-/// Claude Code 在终端里问的确认（对话视图画成按钮，见 `docs/design/chat-view/`）。2.1.332 的样子：
+/// Claude Code 在终端里问的确认（对话视图画成按钮，见 `docs/design/chat-view/`）。2.1.334 的样子：
 ///
 /// ```text
+/// ────────────────────────────────
+///  Bash command
+///  Run calc.py to check the output
+/// ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+///  │ python calc.py
+/// ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+///  This command requires approval
+///
 ///  Do you want to proceed?
 ///  ❯ 1. Yes
 ///    2. Yes, and always allow access to C:\work\repo
@@ -585,6 +593,12 @@ pub struct Prompt {
     pub options: Vec<PromptOption>,
     /// 底下写着「Tab to amend」：选项可以补一句说明
     pub amend: bool,
+    /// 框顶上的实线到第一条虚线之间：第一行是做什么（`Bash command`、`Edit file`、`Create file`），下面是
+    /// 说明或文件名（`Tip:` 开头的提示不要）。顶上的实线不在屏幕上（框比屏幕高）时它和 `body` 都是空的
+    pub head: Vec<String>,
+    /// 两条虚线中间：要运行的命令（去掉了 `│`）、带行号的对比或新文件的内容，去掉了框的缩进。一条回复里
+    /// 有几次调用时，问第一次时记录里还没有这次调用，要做什么只能从这里看
+    pub body: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -663,6 +677,7 @@ pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
     if !ordered || !(question.ends_with('?') || question.ends_with('？')) {
         return None;
     }
+    let (head, body) = prompt_box(&rows[..at]);
     Some(Prompt {
         question,
         options: options
@@ -674,7 +689,78 @@ pub fn claude_prompt(rows: &[Row]) -> Option<Prompt> {
             })
             .collect(),
         amend,
+        head,
+        body,
     })
+}
+
+/// 确认框里问话上面那一截（`above` 是问话以上的行）：往上找到框顶上的实线，里面第一条虚线以上是
+/// [`Prompt::head`]，两条虚线中间是 [`Prompt::body`]。找不到实线（滚出屏幕了）就都不要，不拿半截。
+fn prompt_box(above: &[Row]) -> (Vec<String>, Vec<String>) {
+    let Some(top) = above.iter().rposition(|row| is_solid_rule(&row.text)) else {
+        return (Vec::new(), Vec::new());
+    };
+    let inside = &above[top + 1..];
+    let dashed: Vec<usize> = (0..inside.len())
+        .filter(|&at| is_dashed_rule(&inside[at].text))
+        .collect();
+    let (head, body) = match dashed.as_slice() {
+        [first, .., last] => (&inside[..*first], &inside[*first + 1..*last]),
+        [first] => (&inside[..*first], &inside[..0]),
+        [] => (inside, &inside[..0]),
+    };
+    let head = head
+        .iter()
+        .map(|row| row.text.trim().to_string())
+        .filter(|text| !text.is_empty() && !text.starts_with("Tip:"))
+        .collect();
+    (head, box_lines(body))
+}
+
+/// 框里的几行：去掉前后的空行和各行共有的缩进；每行都以 `│` 开头的（2.1.334 的命令）再去掉它和后面的一个空格。
+fn box_lines(rows: &[Row]) -> Vec<String> {
+    let texts: Vec<&str> = rows.iter().map(|row| row.text.trim_end()).collect();
+    let (Some(start), Some(last)) = (
+        texts.iter().position(|text| !text.trim().is_empty()),
+        texts.iter().rposition(|text| !text.trim().is_empty()),
+    ) else {
+        return Vec::new();
+    };
+    let texts = &texts[start..=last];
+    let indent = texts
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.len() - text.trim_start_matches(' ').len())
+        .min()
+        .unwrap_or(0);
+    let mut lines: Vec<String> = texts
+        .iter()
+        .map(|text| text.get(indent..).unwrap_or_default().to_string())
+        .collect();
+    if lines
+        .iter()
+        .filter(|line| !line.is_empty())
+        .all(|line| line.starts_with('│'))
+    {
+        for line in &mut lines {
+            if let Some(rest) = line.strip_prefix('│') {
+                *line = rest.strip_prefix(' ').unwrap_or(rest).to_string();
+            }
+        }
+    }
+    lines
+}
+
+/// 一整行实线（确认框的顶边），至少 8 个字。
+fn is_solid_rule(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().count() >= 8 && text.chars().all(|c| matches!(c, '─' | '━'))
+}
+
+/// 一整行虚线（确认框里框住要做的事的上下两条），至少 8 个字。
+fn is_dashed_rule(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().count() >= 8 && text.chars().all(|c| matches!(c, '╌' | '┄'))
 }
 
 /// `❯ 1. Yes`、`  2. No` 这样的一行：编号、指着没有、编号在第几列（按字算，指着的那一行前面多一个
@@ -839,6 +925,14 @@ mod tests {
         );
         assert!(prompt.options[0].selected && !prompt.options[1].selected);
         assert_eq!(prompt.options[3].key, 4);
+        assert_eq!(
+            prompt.head,
+            [
+                "Bash command",
+                "Write \"kuai\" into out.txt in the working directory"
+            ]
+        );
+        assert_eq!(prompt.body, ["echo kuai > out.txt"]);
         // 新建文件的：选项折了好几行也认
         let create = rows(&[
             " Do you want to create note.txt?",
@@ -857,6 +951,96 @@ mod tests {
                 .label
                 .ends_with("for this session (shift+tab)")
         );
+        // 框顶上的实线不在屏幕上：框里的字不拿
+        assert!(prompt.head.is_empty() && prompt.body.is_empty());
+    }
+
+    #[test]
+    fn claude_code_确认框里要做的事() {
+        // 2.1.334 实测（从 kuaid 还原的屏幕里读的）：改文件，两条虚线中间是带行号的对比
+        let edit = rows(&[
+            "● Update(calc.py)",
+            "",
+            "────────────────────────────────────────────────────────────",
+            " Edit file",
+            " calc.py",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " 1  def add(a, b):",
+            " 2 -    return a - b",
+            " 2 +    return a + b",
+            " 3",
+            " 4",
+            " 5  def mul(a, b):",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " Do you want to make this edit to calc.py?",
+            " ❯ 1. Yes",
+            "   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)",
+            "   3. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        let prompt = claude_prompt(&edit).unwrap();
+        assert_eq!(prompt.head, ["Edit file", "calc.py"]);
+        assert_eq!(
+            prompt.body,
+            [
+                "1  def add(a, b):",
+                "2 -    return a - b",
+                "2 +    return a + b",
+                "3",
+                "4",
+                "5  def mul(a, b):",
+            ]
+        );
+        // 运行命令：提示不要；命令带着 `│`；下面那条虚线和问话之间还有一句
+        let bash = rows(&[
+            "● Bash(python calc.py)",
+            "  ⎿  Waiting…",
+            "",
+            "────────────────────────────────────────────────────────────",
+            " Bash command",
+            " Tip: auto mode handles these prompts for you — choose \"switch to auto mode\" below",
+            " Run calc.py to check the output",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " │ cd \"C:/work/repo\" && python calc.py",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " This command requires approval",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. Yes, and don’t ask again for: python calc.py",
+            "   3. Yes, and switch to auto mode · auto mode handles these prompts for you",
+            "   4. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        let prompt = claude_prompt(&bash).unwrap();
+        assert_eq!(
+            prompt.head,
+            ["Bash command", "Run calc.py to check the output"]
+        );
+        assert_eq!(prompt.body, ["cd \"C:/work/repo\" && python calc.py"]);
+        assert_eq!(prompt.options.len(), 4);
+        // 新建文件：行号后面直接是内容
+        let create = rows(&[
+            "● Write(note.txt)",
+            "",
+            "────────────────────────────────────────────────────────────",
+            " Create file",
+            " note.txt",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            "  1 alpha",
+            "  2 beta",
+            "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+            " Do you want to create note.txt?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        let prompt = claude_prompt(&create).unwrap();
+        assert_eq!(prompt.head, ["Create file", "note.txt"]);
+        assert_eq!(prompt.body, ["1 alpha", "2 beta"]);
     }
 
     #[test]
