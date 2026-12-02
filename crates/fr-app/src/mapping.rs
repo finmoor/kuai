@@ -1421,8 +1421,7 @@ fn status_word(status: &MountStatus, installed: bool) -> Option<&'static str> {
     }
 }
 
-/// 服务器设置里「映射到本机」那一节：这台服务器的映射一条一行，能加、能改、能取消。
-/// 加、改、取消马上生效，不等服务器设置点「保存」。
+/// 「管理此主机 → 目录映射」：这台主机的映射一条一行，能加、能改、能取消，马上生效。
 pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (muted, border, accent, danger) = (
@@ -1496,14 +1495,8 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
                 .px_3()
                 .gap_3()
                 .when(index > 0, |row| row.border_t_1().border_color(border))
-                .child(
-                    ui::icon(match mapping.is_drive() {
-                        true => IconName::HardDrive,
-                        false => IconName::Folder,
-                    })
-                    .flex_none()
-                    .text_color(muted),
-                )
+                // 开头是它的标记：写本机的位置，点开是打开、复制路径、断开、立即映射这些
+                .child(chip(app, server, mapping, cx))
                 .child(
                     v_flex()
                         .flex_1()
@@ -1575,9 +1568,6 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
     }
     v_flex()
         .gap_2()
-        .pt_3()
-        .border_t_1()
-        .border_color(border)
         .child(
             h_flex()
                 .gap_2()
@@ -1611,7 +1601,7 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
         .into_any_element()
 }
 
-/// 服务器卡片上的标记：一条映射一个，写本机的位置，点开是它的菜单。没映射着的是灰的。
+/// 映射那一行开头的标记：写本机的位置，点开是它的菜单。没映射着的是灰的。
 pub fn chip(app: &Entity<AppState>, server: &Server, mapping: &Mapping, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let state = app.read(cx);

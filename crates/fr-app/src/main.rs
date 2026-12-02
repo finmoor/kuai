@@ -15,6 +15,7 @@ mod fonts;
 mod graph_paint;
 mod history;
 mod host_add;
+mod host_form;
 mod instance;
 mod keymap;
 mod keys_page;

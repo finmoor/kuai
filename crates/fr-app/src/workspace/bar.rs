@@ -1134,6 +1134,7 @@ impl Workspace {
                             .tooltip(tr("添加仓库"))
                             .dropdown_menu({
                                 let this = this.clone();
+                                let add_local = host == LOCAL;
                                 move |menu, _, _| {
                                     let item =
                                         |label: &'static str, icon: IconName, what: AddRepo| {
@@ -1150,7 +1151,10 @@ impl Workspace {
                                             )
                                         };
                                     menu.item(item(
-                                        tr("添加主机上的仓库…"),
+                                        match add_local {
+                                            true => tr("添加本机仓库…"),
+                                            false => tr("打开仓库…"),
+                                        },
                                         IconName::FolderSearch,
                                         AddRepo::Open,
                                     ))

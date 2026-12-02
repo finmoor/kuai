@@ -4777,19 +4777,8 @@ impl TermOverview {
         let empty = side.groups.is_empty() && !side.offline && (scoped || !has_pinned);
         let switcher: Option<AnyElement> = None;
         let connect = side.offline.then(|| self.render_connect(side, cx));
-        // 没连着的服务器上的终端不知道，也不为了看它去连：说一声。只看一台的时候不用说别的
-        let offline: Vec<String> = {
-            let (app, board) = (self.app.read(cx), self.board.read(cx));
-            let servers = app.settings.servers.iter();
-            servers
-                .filter(|server| {
-                    !scoped && !board.watching(&server.id) && !board.is_offline(&server.id)
-                })
-                .map(|server| server.name.clone())
-                .collect()
-        };
-        let offline = (!offline.is_empty())
-            .then(|| tf!("未连接的主机：{names}", names = offline.join(tr("、"))));
+        // 窗口只看一台主机：别的主机连没连着不在这里说（这台没连着时上面有「连接」）
+        let offline: Option<String> = None;
         let hint = |keys: SharedString, text: &'static str| {
             h_flex()
                 .flex_none()
