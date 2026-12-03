@@ -648,6 +648,8 @@ fn assistant_bodies(value: &Value) -> Vec<ChatBody> {
         Some(model) if model != "<synthetic>" => model.to_string(),
         _ => String::new(),
     };
+    // 干活途中说的话有的记成思考（`thinkingDisplay` 是 `updates`），终端里照常显示（后面标「summary」）
+    let updates = value["thinkingDisplay"].as_str() == Some("updates");
     match &message["content"] {
         Value::String(text) if !text.trim().is_empty() => vec![ChatBody::Text {
             text: clip(text, TEXT_MAX),
@@ -663,13 +665,20 @@ fn assistant_bodies(value: &Value) -> Vec<ChatBody> {
                         model: model.clone(),
                     })
                 }
+                "thinking" if updates => {
+                    let text = block["thinking"].as_str()?.trim();
+                    (!text.is_empty()).then(|| ChatBody::Text {
+                        text: clip(text, TEXT_MAX),
+                        model: model.clone(),
+                    })
+                }
                 "tool_use" | "server_tool_use" => Some(ChatBody::Tool {
                     id: block["id"].as_str().unwrap_or_default().to_string(),
                     name: block["name"].as_str().unwrap_or_default().to_string(),
                     input: slim(&block["input"], 0),
                     model: model.clone(),
                 }),
-                // 思考的正文是空的（只记了有过思考）
+                // 别的思考不显示（正文多半是空的，只记了有过思考）
                 _ => None,
             })
             .collect(),
@@ -1031,6 +1040,43 @@ mod tests {
         assert!(matches!(entries[5].body, ChatBody::Turn { ms: 8009 }));
         // 模式不在链上
         assert!(entries[0].uuid.is_empty() && entries[0].parent.is_none());
+    }
+
+    #[test]
+    fn 干活途中记成思考的话照常显示() {
+        let updates = |uuid: &str, parent: &str, thinking: &str| {
+            let mut line = assistant(
+                uuid,
+                parent,
+                json!([{"type": "thinking", "thinking": thinking, "signature": "x"}]),
+            );
+            line["thinkingDisplay"] = json!("updates");
+            line
+        };
+        let lines = [
+            user("u1", None, json!("为啥不能用")),
+            updates("n1", "u1", "找到原因了。\n\n"),
+            // 正文是空的、不是 updates 的思考照旧不显示
+            updates("n2", "n1", ""),
+            assistant(
+                "h1",
+                "n2",
+                json!([{"type": "thinking", "thinking": "想一想", "signature": "x"}]),
+            ),
+            assistant("x1", "h1", json!([{"type": "text", "text": "改好了。"}])),
+        ];
+        let entries = read(&lines);
+        let texts: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .filter_map(|e| match &e.body {
+                ChatBody::Text { text, .. } => Some((text.as_str(), e.parent.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [("找到原因了。", Some("u1")), ("改好了。", Some("n1"))]
+        );
     }
 
     #[test]
