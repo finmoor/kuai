@@ -2,6 +2,11 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 1.36.1
+
+- 修复对话视图认不出用 `--settings` 换了配置目录的 Claude Code，一直显示「终端中未运行 Claude Code」
+- 定时任务按 `--settings` 里设的配置目录替 Claude Code 信任目录
+
 ## 1.36.0
 
 - 对话视图（试验功能）按轮显示：一轮结束后过程折成一行，下面是回答和本轮改动的文件
