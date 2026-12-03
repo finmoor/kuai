@@ -28,7 +28,7 @@ use fr_core::protocol::{
 use serde_json::json;
 
 use crate::out::Outbox;
-pub use programs::{Procs, descends};
+pub use programs::{Procs, descendants, descends, process_args, process_env};
 use screen::Screen;
 pub use screen::Size;
 

@@ -65,15 +65,24 @@ fn npm_name(pid: i32, comm: String) -> String {
     if !SCRIPT_HOSTS.contains(&comm.as_str()) {
         return comm;
     }
-    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+    let args = cmdline(pid);
+    if args.is_empty() {
         return comm;
+    }
+    command_of(&args).unwrap_or(comm)
+}
+
+/// `/proc/<pid>/cmdline` 拆成的参数。读不出是空的。
+#[cfg(target_os = "linux")]
+fn cmdline(pid: i32) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return Vec::new();
     };
-    let args: Vec<String> = bytes
+    bytes
         .split(|byte| *byte == 0)
         .filter(|arg| !arg.is_empty())
         .map(|arg| String::from_utf8_lossy(arg).into_owned())
-        .collect();
-    command_of(&args).unwrap_or(comm)
+        .collect()
 }
 
 /// `/proc/<pid>/stat` 里的进程组号。名字在括号里、可能带空格和括号，从最后一个 `)` 往后数：
@@ -169,6 +178,103 @@ fn ancestry(
         at = up;
     }
     at == shell
+}
+
+/// `shell` 起的进程（子进程、孙进程……，往下最多 [`ANCESTRY`] 层，不含它自己）。对话视图在默认目录里
+/// 找不到 Claude Code 的登记时，挨个看它们用的配置目录（`chat.rs`）。
+pub fn descendants(procs: &Procs, shell: u32) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        let all: Vec<(u32, u32)> = procs.all.iter().map(|p| (p.pid, p.ppid)).collect();
+        subtree(&all, shell, win::created)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = procs;
+        // 父进程退了的会过继给别的进程，父进程号不会是别人用过的旧号，不用看启动时间
+        let all: Vec<(u32, u32)> = std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                Some((pid, parse_ppid(&stat)?))
+            })
+            .collect();
+        subtree(&all, shell, |_| None)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (procs, shell);
+        Vec::new()
+    }
+}
+
+/// 进程表 `all`（进程号、父进程号）里 `shell` 下面的进程。`created` 查启动时间：比父进程早启动的
+/// 不是它起的（父进程号是之前用过这个号的进程留下的）。
+#[cfg(any(windows, target_os = "linux", test))]
+fn subtree(all: &[(u32, u32)], shell: u32, created: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut level = vec![shell];
+    for _ in 0..ANCESTRY {
+        let mut next = Vec::new();
+        for parent in level {
+            let born = created(parent);
+            for &(pid, _) in all
+                .iter()
+                .filter(|(pid, ppid)| *ppid == parent && *pid != parent)
+            {
+                let early = born.zip(created(pid)).is_some_and(|(born, at)| at < born);
+                if !early && pid != shell && !found.contains(&pid) {
+                    found.push(pid);
+                    next.push(pid);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    found
+}
+
+/// 进程的命令行拆成的参数（第一个是程序）。读不出是空的。
+pub fn process_args(pid: u32) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::command_line(pid)
+            .map(|line| split_command_line(&line))
+            .unwrap_or_default()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        cmdline(pid as i32)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        Vec::new()
+    }
+}
+
+/// 进程启动时的环境变量 `name`。只有 Linux 读得到（`/proc/<pid>/environ`），别的系统是 None。
+pub fn process_env(pid: u32, name: &str) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let prefix = format!("{name}=");
+        bytes.split(|byte| *byte == 0).find_map(|item| {
+            let value = item.strip_prefix(prefix.as_bytes())?;
+            Some(String::from_utf8_lossy(value).into_owned())
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, name);
+        None
+    }
 }
 
 /// `/proc/<pid>/stat` 里的父进程号（名字后面：状态、父进程号）。
@@ -654,6 +760,24 @@ mod tests {
         let reused = |pid: u32| Some(if pid == 10 { 100 } else { u64::from(pid) });
         assert!(!ancestry(13, 10, parent, reused));
         assert_eq!(parse_ppid("123 (my (odd) prog) S 77 123 123 0"), Some(77));
+    }
+
+    #[test]
+    fn 往下找出终端起的所有进程() {
+        // shell 10 → cmd 11 → node 12 → mcp 14；10 还起了 15；21 是别的终端里的；5 比 10 早启动，
+        // 父进程号是之前用过 10 号的进程留下的
+        let tree = [(11, 10), (12, 11), (14, 12), (15, 10), (21, 20), (5, 10)];
+        let born = |pid: u32| Some(u64::from(pid));
+        let mut found = subtree(&tree, 10, born);
+        found.sort();
+        assert_eq!(found, [11, 12, 14, 15]);
+        // 查不到启动时间的照样算
+        let mut found = subtree(&tree, 10, |_| None);
+        found.sort();
+        assert_eq!(found, [5, 11, 12, 14, 15]);
+        assert!(subtree(&tree, 99, born).is_empty());
+        // 绕成圈的不会没完
+        assert_eq!(subtree(&[(1, 2), (2, 1)], 1, |_| None), [2]);
     }
 
     #[test]
