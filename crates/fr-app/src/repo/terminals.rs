@@ -905,7 +905,13 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         // 预设的命令里用了 `$branch` 这类变量：按当前的分支、HEAD 换（右键菜单里点的已经换过了）
-        let start = start.map(|start| self.expand_start(start, cx));
+        let start = match start.map(|start| self.expand_start(start, cx)).transpose() {
+            Ok(start) => start,
+            Err(text) => {
+                window.push_notification(Notification::error(text), cx);
+                return;
+            }
+        };
         // 会话都在会话页里：交给主窗口到那里开
         let _ = window;
         cx.emit(super::RepoEvent::NewTerminal {

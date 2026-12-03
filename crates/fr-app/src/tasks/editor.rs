@@ -284,6 +284,8 @@ pub struct TaskEditor {
     kept_dir: Option<String>,
     /// 程序还没信任所选的仓库时，「保存时信任此目录」勾没勾
     trust_on_save: bool,
+    /// 新任务的目录名后面的几位随机字符：删了再建同名任务、两台电脑同时建同名任务，目录不重
+    dir_tag: String,
     /// 模型的列表开着
     models_open: bool,
     /// 模型列表里的搜索框
@@ -293,6 +295,22 @@ pub struct TaskEditor {
     /// 上次去问的信任、读的模型列表：变了再问
     looked: Option<(Option<TrustKey>, Option<ModelsAt>)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// 新任务目录名后面的四位随机字符（小写字母和数字）。
+fn new_dir_tag() -> String {
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+        ^ u128::from(std::process::id()) << 64;
+    (0..4)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            char::from_digit(((seed >> 33) % 36) as u32, 36).unwrap_or('x')
+        })
+        .collect()
 }
 
 /// 模型列表在哪：主机、程序、预设的命令。
@@ -366,10 +384,16 @@ impl TaskEditor {
         };
         let all = choices(cx);
         let preset = match (&existing, &preset_id) {
-            // 编辑：预设还在用现在的（改过命令的跟着新的拼），删了用任务里存的
+            // 编辑：默认用任务里存的。自定义预设的 id 是各台电脑自己起的 `custom-N`，别的电脑上
+            // 同 id 的可能是另一个程序，只有内置的、或 id 连名称、命令都一致的才换成现在的
             (Some(task), _) => all
                 .iter()
-                .find(|preset| preset.id == task.preset.id)
+                .find(|preset| {
+                    preset.id == task.preset.id
+                        && (presets::builtins().iter().any(|b| b.id == preset.id)
+                            || (preset.name == task.preset.name
+                                && preset.command == task.preset.command))
+                })
                 .map(preset_ref)
                 .unwrap_or_else(|| task.preset.clone()),
             (None, Some(id)) => all
@@ -530,6 +554,11 @@ impl TaskEditor {
             .as_ref()
             .filter(|task| !copy && task.repo.is_empty() && !task.dir.is_empty())
             .map(|task| task.dir.clone());
+        // 编辑时沿用任务原来的授权，取消过信任的不因为改了时间又被默认勾上
+        let trust_on_save = existing
+            .as_ref()
+            .filter(|_| !copy)
+            .is_none_or(|task| task.trust);
         let defaults = model::Task {
             id: String::new(),
             name: String::new(),
@@ -551,6 +580,7 @@ impl TaskEditor {
             overlap: Overlap::default(),
             keep: 3,
             notify: true,
+            rev: 0,
         };
         let base = existing.clone().unwrap_or(defaults);
         let mut this = Self {
@@ -583,7 +613,8 @@ impl TaskEditor {
             problem: None,
             saving: false,
             kept_dir,
-            trust_on_save: true,
+            trust_on_save,
+            dir_tag: new_dir_tag(),
             models_open: false,
             model_query,
             model_width: Rc::new(Cell::new(px(0.))),
@@ -657,8 +688,8 @@ impl TaskEditor {
             .is_some_and(|machine| self.app.read(cx).task_dir_usable(machine))
     }
 
-    /// 没选仓库时运行的目录名：编辑的任务原来就没选仓库的用原来的，别的按名称起，和这台主机上别的
-    /// 任务的不重。
+    /// 没选仓库时运行的目录名：编辑的任务原来就没选仓库的用原来的，别的按名称起、后面加随机字符
+    /// （已删的任务留下的目录、同时新建的同名任务都不会被接管），和这台主机上别的任务的不重。
     fn dir_name(&self, cx: &App) -> String {
         if let Some(dir) = &self.kept_dir {
             return dir.clone();
@@ -676,7 +707,8 @@ impl TaskEditor {
             })
             .unwrap_or_default();
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        model::task_dir_name(&self.name.read(cx).value(), &taken)
+        let base = model::task_dir_name(&self.name.read(cx).value(), &[]);
+        model::task_dir_name(&format!("{base}-{}", self.dir_tag), &taken)
     }
 
     /// 实际运行的程序和它的命令：自定义的看写的命令，不然看预设。
@@ -992,10 +1024,25 @@ impl TaskEditor {
         })
     }
 
+    /// 所选主机的常驻进程认得协议 19 的自定义命令（旧的会丢掉 `custom`，之后按预设重拼、换掉原命令）。
+    /// 还没连上、不知道版本的不拦。
+    fn custom_supported(&self, cx: &App) -> bool {
+        self.machine
+            .as_deref()
+            .and_then(|machine| self.app.read(cx).task_protocol(machine))
+            .is_none_or(|protocol| protocol >= 19)
+    }
+
     /// 「将运行」在「自动」和「自定义」之间切。切到自定义时输入框里先放拼好的命令（每次都重新放：
     /// 切回自动时写过的不留），焦点进去。
     fn set_custom(&mut self, custom: bool, window: &mut Window, cx: &mut Context<Self>) {
         if custom == self.custom {
+            return;
+        }
+        if custom && !self.custom_supported(cx) {
+            self.problem =
+                Some(tr("该主机的常驻进程版本过旧，不支持自定义命令，请先更新。").into());
+            cx.notify();
             return;
         }
         if custom {
@@ -1055,6 +1102,9 @@ impl TaskEditor {
             return Err(tr("请选择终端预设").into());
         }
         let launch = self.launch(cx);
+        if self.custom && !self.custom_supported(cx) {
+            return Err(tr("该主机的常驻进程版本过旧，不支持自定义命令，请先更新。").into());
+        }
         if self.custom && launch.command.is_empty() {
             return Err(tr("请填写命令").into());
         }
@@ -1069,9 +1119,12 @@ impl TaskEditor {
         };
         let confirm = self.confirm_used(cx);
         // 本机是 Windows：用设置里给终端选的 shell（和手动开的终端一样）
-        let shell = match machine == LOCAL && cfg!(windows) {
-            true => crate::shell::local_shell_command(&self.app, cx),
-            false => Vec::new(),
+        // 编辑沿用任务已有的 shell：换了电脑设置里的 shell、或在另一台电脑上改名，都不该让原来
+        // 的命令换了解释器
+        let shell = match (&self.editing, machine == LOCAL && cfg!(windows)) {
+            (Some(task), _) => task.shell.clone(),
+            (None, true) => crate::shell::local_shell_command(&self.app, cx),
+            (None, false) => Vec::new(),
         };
         let id = match &self.editing {
             Some(task) => task.id.clone(),
@@ -1080,15 +1133,23 @@ impl TaskEditor {
                 .map(|book| super::new_task_id(&book.file))
                 .unwrap_or_else(|| super::new_task_id(&Default::default())),
         };
-        let enabled = self.editing.as_ref().is_none_or(|task| task.enabled);
+        // 仅一次的任务运行过就停用了：改了时间算重新安排，重新启用；没改时间保持原样（可能是人暂停的）
+        let enabled = self.editing.as_ref().is_none_or(|task| {
+            task.enabled || (matches!(schedule, Schedule::Once { .. }) && schedule != task.schedule)
+        });
         // 替程序信任运行的目录：程序会问信任时都替它记着（新建的工作树也先信任），除非提示了「尚未
         // 信任」又把「保存时信任此目录」取消了。任务目录一律信任
         let asks = self
             .run_program(cx)
             .0
             .is_some_and(|style| style.asks_trust());
-        let trust =
-            optional && asks && (repo.is_empty() || !self.untrusted(cx) || self.trust_on_save);
+        let trust = optional
+            && asks
+            && match &self.editing {
+                // 编辑：没提示「尚未信任」时保持原来的，提示了按勾的来
+                Some(old) if !repo.is_empty() && !self.untrusted(cx) => old.trust,
+                _ => repo.is_empty() || !self.untrusted(cx) || self.trust_on_save,
+            };
         let worktree = self
             .worktree
             .then_some(self.base)
@@ -1114,6 +1175,7 @@ impl TaskEditor {
             overlap: self.overlap,
             keep: self.keep,
             notify: self.notify,
+            rev: self.editing.as_ref().map_or(0, |old| old.rev),
         };
         model::check(&task).map_err(|err| format!("{err:#}"))?;
         Ok((machine, task))
@@ -2314,9 +2376,9 @@ impl TaskEditor {
                             when = text::when(&next, now),
                             until = text::until(&next, now)
                         ));
-                        let (local, offset) = local_now();
-                        if offset != clock.offset {
-                            let local_next = local.plus_minutes(next.minutes() - now.minutes());
+                        let (local, _) = local_now();
+                        let local_next = super::local_of(&next, clock);
+                        if local_next != next {
                             line.push_str(&tf!(
                                 "，本机时间 {when}",
                                 when = text::when(&local_next, &local)

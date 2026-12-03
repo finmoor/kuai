@@ -92,6 +92,20 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
     let (stashes_on, first_parent_on) = view.map_or((false, false), |v| v.graph_options(cx));
     let request = view.map_or(tr("合并请求"), |v| v.request_name(cx));
     let need = |ok: bool, why: &'static str| (!ok).then_some(why);
+    // 当前分支推送过：创建合并请求要有远程上的分支
+    let request_ready = view.is_some_and(|v| {
+        v.status
+            .as_ref()
+            .and_then(|s| s.branch.as_deref())
+            .is_some_and(|branch| v.request_source(branch).is_some())
+    });
+    // `stash push --staged` 要 git 2.35：和贮藏菜单同一个判断
+    let staged_ok = view.is_some_and(|v| {
+        v.channel
+            .as_ref()
+            .and_then(|channel| channel.git_version())
+            .is_some_and(|version| version >= fr_core::stash::STAGED_GIT)
+    });
     let table: Vec<(&'static str, SharedString, Option<&'static str>, Run)> = vec![
         (
             "git.curate",
@@ -136,7 +150,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         (
             "git.stash.staged",
             tr("仅贮藏已暂存的改动…").into(),
-            need(has_staged, tr("没有已暂存的改动")),
+            need(has_staged, tr("没有已暂存的改动")).or(need(staged_ok, tr("需要 git 2.35"))),
             |this, w, cx| this.stash_mode_dialog(fr_core::stash::Mode::Staged, w, cx),
         ),
         (
@@ -251,12 +265,17 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         (
             "git.web.request",
             tf!("创建{request}…", request).into(),
-            need(has_web && on_branch, tr("远程地址不属于托管平台")),
+            need(has_web && on_branch, tr("远程地址不属于托管平台"))
+                .or(need(request_ready, tr("当前分支尚未推送"))),
             |this, w, cx| {
-                let Some(branch) = this.status.as_ref().and_then(|s| s.branch.clone()) else {
+                let Some((remote, branch)) = this
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.branch.clone())
+                    .and_then(|branch| this.request_source(&branch))
+                else {
                     return;
                 };
-                let remote = this.web_remote();
                 this.open_web(remote, super::web::Page::NewRequest(branch), w, cx)
             },
         ),

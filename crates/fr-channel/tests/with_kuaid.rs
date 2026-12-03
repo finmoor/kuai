@@ -280,14 +280,15 @@ fn 线路断了再连上_终端还在_断线前的输出还原得出来() {
 fn 新开的会话带着要输入的命令_第一句话原样给到程序() {
     let home = Home::new();
     let conn = home.connect();
-    // 用 echo 当程序：屏幕上输入的那一行里只有变量名，输出里出现了原文才说明环境变量给到了
+    // 用 git 当程序（原生程序，经 PowerShell 的原生传参）：屏幕上输入的那一行里只有变量名，
+    // 输出里出现了原文（引号没被拆开）才说明给到了。PowerShell 里只有运行完就退出的程序作为参数传
     let prompt = "first words & \"quoted\" $notvar";
     let launch = fr_core::protocol::TermLaunch {
         launch: fr_core::task::Launch {
-            command: "echo".into(),
+            command: "git rev-parse --sq-quote".into(),
             prompt: fr_core::task::PromptVia::Arg,
             prompt_flag: String::new(),
-            exits: false,
+            exits: true,
         },
         prompt: prompt.into(),
     };

@@ -338,7 +338,7 @@ impl ManagerView {
         }
     }
 
-    /// 不看添加主机页了（要看这台主机自己的那几项）。填了一半的不留；已经存下的那台留着。
+    /// 不看添加主机页了（要看这台主机自己的那几项）。填了一半的、没连上的不留（见 `HostForm` 的释放）；连上的留着。
     pub fn stop_adding(&mut self, cx: &mut Context<Self>) {
         if self.adding.take().is_some() {
             cx.notify();
@@ -2570,10 +2570,11 @@ impl Render for ManagerView {
             parts.push(self.render_repos(&selected, colors, compact, !relay, cx));
         }
         // 目录映射那一栏自己带标题
-        if !relay && self.section == Section::Maps {
-            if let Some(server) = self.app.read(cx).server(&selected).cloned() {
-                parts.push(crate::mapping::section(&self.app, &server, cx));
-            }
+        if !relay
+            && self.section == Section::Maps
+            && let Some(server) = self.app.read(cx).server(&selected).cloned()
+        {
+            parts.push(crate::mapping::section(&self.app, &server, cx));
         }
         h_flex()
             .size_full()

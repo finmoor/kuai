@@ -16,8 +16,8 @@
 //! 有新版本时标题栏上齿轮左边多一个小牌（`update_view.rs`），点「重启完成升级」后这里先问一下
 //! 本机终端，再换上新版本、拉起新的 Kuai、自己退出。
 //!
-//! 本机终端活在 Kuai 进程里，退出 Kuai 才结束：关主窗口（就是退出）、重启以完成更新，都先数
-//! 一下还有几个本机终端在运行，有就问一下。
+//! 本机终端活在 Kuai 进程里，退出 Kuai 才结束：关最后一个窗口（就是退出）、重启以完成更新，都先数
+//! 一下还有几个本机终端在运行，有就问一下。还有别的窗口开着时，关主窗口只是把它藏起来（`park`）。
 
 mod bar;
 pub(crate) mod scope;
@@ -167,17 +167,19 @@ pub(crate) fn go_to_workspace(
 struct Losses {
     terminals: usize,
     unsaved: usize,
+    /// 正在做 Git 操作的仓库
+    busy: usize,
     mapped: usize,
 }
 
 impl Losses {
     fn none(&self) -> bool {
-        self.terminals == 0 && self.unsaved == 0 && self.mapped == 0
+        self.terminals == 0 && self.unsaved == 0 && self.busy == 0 && self.mapped == 0
     }
 
     /// 对话框里的说明。`restart`：是重启（升级），不是退出。
     fn describe(&self, restart: bool) -> String {
-        let (n, m, k) = (self.unsaved, self.terminals, self.mapped);
+        let (n, m, k, b) = (self.unsaved, self.terminals, self.mapped, self.busy);
         let mapped = match restart {
             false => tf!(
                 "其他程序在映射目录中打开的 {n} 个文件，退出后将无法读写。",
@@ -189,7 +191,7 @@ impl Losses {
             ),
         };
         let main = match (m, n, restart) {
-            (0, 0, _) => return mapped,
+            (0, 0, _) => String::new(),
             (_, 0, false) => tf!(
                 "{n} 个本机终端正在运行，退出将终止其程序。远程主机上的终端不受影响。",
                 n = m
@@ -211,11 +213,39 @@ impl Losses {
                 m
             ),
         };
-        match k {
-            0 => main,
-            _ => format!("{main}\n{mapped}"),
-        }
+        let busy = match restart {
+            false => tf!("{n} 个仓库正在执行 Git 操作，退出将中断。", n = b),
+            true => tf!("{n} 个仓库正在执行 Git 操作，重启将中断。", n = b),
+        };
+        [(main.is_empty(), main), (k == 0, mapped), (b == 0, busy)]
+            .into_iter()
+            .filter(|(skip, _)| !skip)
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
+}
+
+/// 关掉的标签页、窗口里没提交的说明，再打开同一个仓库时放回去（只在这次运行期间记着，各窗口共用）。
+#[derive(Default)]
+struct Drafts(Vec<(RepoEntry, String)>);
+
+impl Global for Drafts {}
+
+/// 记下标签页说明框里没提交的内容。
+fn save_draft(tab: &RepoTab, cx: &mut App) {
+    let draft = tab.view.read(cx).draft(cx);
+    let drafts = &mut cx.default_global::<Drafts>().0;
+    drafts.retain(|(entry, _)| *entry != tab.entry);
+    if !draft.trim().is_empty() {
+        drafts.push((tab.entry.clone(), draft));
+    }
+}
+
+fn take_draft(entry: &RepoEntry, cx: &mut App) -> Option<String> {
+    let drafts = &mut cx.default_global::<Drafts>().0;
+    let at = drafts.iter().position(|(e, _)| e == entry)?;
+    Some(drafts.remove(at).1)
 }
 
 /// 上一次应用到窗口上的外观设置；变了才重新应用。
@@ -234,6 +264,8 @@ pub struct Workspace {
     primary: bool,
     /// 主窗口藏着：点了关闭、还有别的窗口开着（见 [`Self::park`]）
     parked: Cell<bool>,
+    /// 主窗口藏起来的时刻（Wayland 上藏起来是最小化，见 [`Self::unpark_if_restored`]）
+    parked_at: Cell<Option<std::time::Instant>>,
     /// 这个窗口，和它的 `Workspace` 是哪个实体（在别的窗口里找自己时用）
     handle: AnyWindowHandle,
     me: EntityId,
@@ -284,8 +316,6 @@ pub struct Workspace {
     /// 这一份只在退出时用
     toasts: Option<Rc<RefCell<Toasts>>>,
     toast_jobs: mpsc::UnboundedSender<ToastJob>,
-    /// 关掉的标签页里没提交的说明，再打开同一个仓库时放回去（只在这次运行期间记着）
-    drafts: Vec<(RepoEntry, String)>,
     hwnd: Option<Hwnd>,
     applied: Option<Applied>,
     /// 已经决定退出（问过了、升级重启、收到信号）：这次关闭不再问
@@ -408,6 +438,7 @@ impl Workspace {
             }),
             // 窗口不在前台时，显示着的终端不算「正看着」：当场告诉 `board`，不等重画（见 `sync_shown`）
             cx.observe_window_activation(window, |this, window, cx| {
+                this.unpark_if_restored(window);
                 if window.is_window_active() {
                     // 回到 Kuai 了：系统通知都收回，哪些停下了看标题栏上的个数
                     this.toast_job(ToastJob::Clear);
@@ -419,6 +450,7 @@ impl Workspace {
             }),
             // 窗口藏起来、最小化了（没失去焦点也算，比如桌面上只剩它一个窗口）：同上
             cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.unpark_if_restored(window);
                 this.sync_shown(window, cx);
                 cx.notify();
             }),
@@ -494,6 +526,8 @@ impl Workspace {
                         this.app.update(cx, |app, cx| {
                             app.set_window_host(&host, cx);
                             app.set_window_state(place, cx);
+                            // 主窗口原来开的仓库页属于原来的主机：不跟着新的主窗口还原
+                            app.set_tabs(Vec::new(), Front::Terms);
                         });
                     }
                     // 等着稍后存的设置（窗口位置、开着哪些窗口）这就存：退出以后那个任务不会再跑
@@ -684,6 +718,7 @@ impl Workspace {
             updater,
             primary,
             parked: Cell::new(false),
+            parked_at: Cell::new(None),
             handle: window.window_handle(),
             me: cx.entity_id(),
             host,
@@ -708,7 +743,6 @@ impl Workspace {
             told_shown: None,
             toasts,
             toast_jobs,
-            drafts: Vec::new(),
             hwnd: win::hwnd(window),
             applied: None,
             quitting,
@@ -847,15 +881,18 @@ impl Workspace {
     /// 退出、重启会丢掉的（见 [`Losses`]）。
     fn losses(&self, cx: &App) -> Losses {
         // 别的窗口里没保存的文件也算（读不了正在更新的自己，按实体跳过）
-        let elsewhere: usize = crate::windows::all(cx)
+        let others: Vec<Entity<Workspace>> = crate::windows::all(cx)
             .into_iter()
             .filter(|open| open.workspace.entity_id() != self.me)
             .filter_map(|open| open.workspace.upgrade())
-            .map(|ws| ws.read(cx).unsaved_files(cx))
-            .sum();
+            .collect();
+        let sum = |count: fn(&Workspace, &App) -> usize| -> usize {
+            others.iter().map(|ws| count(ws.read(cx), cx)).sum()
+        };
         Losses {
-            terminals: self.live_terminals(cx),
-            unsaved: self.unsaved_files(cx) + elsewhere,
+            terminals: self.live_terminals(cx) + sum(Workspace::open_terminals),
+            unsaved: self.unsaved_files(cx) + sum(Workspace::unsaved_files),
+            busy: self.busy_repos(cx) + sum(Workspace::busy_repos),
             mapped: self.app.read(cx).mapped_open_files(),
         }
     }
@@ -880,17 +917,32 @@ impl Workspace {
     }
 
     /// 关主窗口时还有别的窗口开着：只把它藏起来，程序接着运行（别的窗口照常用）。里面有没保存的
-    /// 文件先问。
+    /// 文件、正在做的 Git 操作先问。
     fn park(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let unsaved = self.unsaved_files(cx);
-        if unsaved == 0 {
+        let (unsaved, busy) = (self.unsaved_files(cx), self.busy_repos(cx));
+        if unsaved + busy == 0 {
             self.park_now(window, cx);
             return;
         }
         let this = cx.entity().downgrade();
-        self.confirm_discard(unsaved, window, cx, move |window, cx| {
-            this.update(cx, |this, cx| this.park_now(window, cx)).ok();
+        self.confirm_discard(unsaved, busy, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                // 问的时候别的窗口可能已经关了：这个成了看得见的最后一个，就是退出
+                match crate::windows::others_shown(this.handle, cx) > 0 {
+                    true => this.park_now(window, cx),
+                    false => this.quit_or_ask(window, cx),
+                }
+            })
+            .ok();
         });
+    }
+
+    /// 要退出了：会丢东西或者设置里要确认的先问，不用问的当场退出。
+    fn quit_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.confirm_quit(window, cx) {
+            self.quitting.set(true);
+            cx.quit();
+        }
     }
 
     fn park_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -899,16 +951,35 @@ impl Workspace {
         // 留着的仓库页都放掉，回到会话页（再拿出来用时从那里开始）
         let was = (!self.showing_settings).then_some(self.page);
         self.showing_settings = false;
+        // 没提交的说明记下，再打开这个仓库时放回去
+        for tab in &self.tabs {
+            save_draft(tab, cx);
+        }
         self.tabs.clear();
         self.page = Page::Terms;
         self.page_changed(was, window, cx);
+        self.persist(cx);
         self.overview.update(cx, |overview, cx| overview.hidden(cx));
+        // Wayland 上「藏起来」是最小化：记下时刻，刚最小化时的回调不当成用户还原
+        self.parked_at.set(Some(std::time::Instant::now()));
         // Wayland 上藏不起来，最小化
         match self.hwnd {
             Some(hwnd) => cx.spawn(async move |_, _| win::hide(hwnd)).detach(),
             None => window.minimize_window(),
         }
         cx.notify();
+    }
+
+    /// Wayland 上藏不起来、只能最小化：用户从系统里把它还原了（激活着、看得见），就不再算藏着。
+    /// 刚最小化那一下的回调不算。
+    fn unpark_if_restored(&self, window: &Window) {
+        let settled = self
+            .parked_at
+            .get()
+            .is_none_or(|at| at.elapsed() > std::time::Duration::from_millis(800));
+        if self.primary && self.hwnd.is_none() && self.parked.get() && settled && in_front(window) {
+            self.set_parked(false);
+        }
     }
 
     /// 把藏着的主窗口拿出来用（要开新窗口、打开目录）：看主机 `host`（没给就还是原来那台），到会话页。
@@ -933,30 +1004,66 @@ impl Workspace {
         }
     }
 
-    /// 关再开的窗口：只关它自己。里面有没保存的文件先问。返回要不要现在就关。
+    /// 关再开的窗口：只关它自己。里面有没保存的文件、正在做的 Git 操作先问。返回要不要现在就关。
     fn close_extra(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let handle = self.handle;
-        let unsaved = self.unsaved_files(cx);
-        if unsaved > 0 {
-            self.confirm_discard(unsaved, window, cx, move |window, cx| {
-                crate::windows::forget(handle, cx);
-                window.remove_window();
+        let (unsaved, busy) = (self.unsaved_files(cx), self.busy_repos(cx));
+        if unsaved + busy > 0 {
+            let this = cx.entity().downgrade();
+            self.confirm_discard(unsaved, busy, window, cx, move |window, cx| {
+                this.update(cx, |this, cx| {
+                    // 问的时候别的窗口可能已经关了：这个成了看得见的最后一个，就是退出
+                    match crate::windows::others_shown(this.handle, cx) > 0 {
+                        true => {
+                            this.release_window(cx);
+                            window.remove_window();
+                        }
+                        false => this.quit_or_ask(window, cx),
+                    }
+                })
+                .ok();
             });
             return false;
         }
-        cx.defer(move |cx| crate::windows::forget(handle, cx));
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            this.update(cx, |this, cx| this.release_window(cx)).ok();
+        });
         true
     }
 
-    /// 关窗口前问一下：`unsaved` 个文件没保存，关掉修改就丢了。点了「放弃修改并关闭」做 `then`。
+    /// 窗口要关了：没提交的说明记下，正显示的终端不再算在看（不然别的窗口报「没有」时被当成这个
+    /// 窗口还在看），从窗口表里去掉。
+    fn release_window(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            save_draft(tab, cx);
+        }
+        let (board, me, handle) = (self.board.clone(), self.me, self.handle);
+        board.update(cx, |board, cx| board.set_shown(me, None, cx));
+        crate::windows::forget(handle, cx);
+    }
+
+    /// 关窗口前问一下：`unsaved` 个文件没保存，关掉修改就丢了；`busy` 个仓库正在做 Git 操作，关掉
+    /// 会中断。点了确认做 `then`。
     fn confirm_discard(
         &mut self,
         unsaved: usize,
+        busy: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl Fn(&mut Window, &mut App) + 'static,
     ) {
-        let description = tf!("{n} 个文件未保存，关闭后修改将丢失。", n = unsaved);
+        let mut lines = Vec::new();
+        if unsaved > 0 {
+            lines.push(tf!("{n} 个文件未保存，关闭后修改将丢失。", n = unsaved));
+        }
+        if busy > 0 {
+            lines.push(tf!("{n} 个仓库正在执行 Git 操作，关闭将中断。", n = busy));
+        }
+        let description = lines.join("\n");
+        let ok_label = match unsaved {
+            0 => tr("仍然关闭"),
+            _ => tr("放弃修改并关闭"),
+        };
         let then = Rc::new(then);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let then = then.clone();
@@ -974,7 +1081,7 @@ impl Workspace {
                         )
                         .child(
                             Button::new("ok")
-                                .label(tr("放弃修改并关闭"))
+                                .label(ok_label)
                                 .with_variant(ButtonVariant::Danger)
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
@@ -1000,7 +1107,11 @@ impl Workspace {
         });
         match owner {
             Some(open) => open.workspace.entity_id() == self.me,
-            None => self.primary,
+            // 那台主机没有窗口：弹在最前面的窗口（主窗口藏着时不弹进看不见的窗口）
+            None => match crate::windows::front(cx) {
+                Some(open) => open.workspace.entity_id() == self.me,
+                None => self.primary,
+            },
         }
     }
 
@@ -1063,6 +1174,11 @@ impl Workspace {
         .detach();
     }
 
+    /// 这个窗口看的主机（本机是空串）。
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
     /// 点了关闭，返回要不要现在就关。还有别的窗口看得见：只关这一个（主窗口是藏起来）。这是看得见
     /// 的最后一个：就是退出 Kuai，先问一下（见 [`Self::confirm_quit`]），不用问的当场退出；窗口
     /// 不由这里关，等退出时一起关。
@@ -1079,10 +1195,7 @@ impl Workspace {
                 false => self.close_extra(window, cx),
             };
         }
-        if !self.confirm_quit(window, cx) {
-            self.quitting.set(true);
-            cx.quit();
-        }
+        self.quit_or_ask(window, cx);
         false
     }
 
@@ -1097,7 +1210,7 @@ impl Workspace {
             return false;
         }
         // 最小化着被关的（任务栏上右键「关闭窗口」）：先拿出来，不然问的那一框看不见
-        if !window.is_window_active() {
+        if !in_front(window) {
             self.bring_to_front(None, window, cx);
         }
         let agents = self.board.read(cx).agents();
@@ -1279,6 +1392,14 @@ impl Workspace {
         }
     }
 
+    /// 打开的标签页中，有几个仓库正在做写操作（关窗口、退出前要问：关掉就中断了）。
+    fn busy_repos(&self, cx: &App) -> usize {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.view.read(cx).busy_with_subs(cx).is_some())
+            .count()
+    }
+
     /// 打开的标签页中，一共有几个文件没保存（退出 Kuai 前要问）。
     fn unsaved_files(&self, cx: &App) -> usize {
         self.tabs
@@ -1290,12 +1411,15 @@ impl Workspace {
     /// 一共有几个本机终端的程序正在运行（退出 Kuai 时将结束）：打开的标签页中的，加上关掉的标签页
     /// 留下的。
     fn live_terminals(&self, cx: &App) -> usize {
-        let open: usize = self
-            .tabs
+        self.open_terminals(cx) + crate::repo::parked_terminals_running(cx)
+    }
+
+    /// 这个窗口打开着的标签页里的本机终端（关掉的标签页留下的另算，各窗口共用）。
+    fn open_terminals(&self, cx: &App) -> usize {
+        self.tabs
             .iter()
             .map(|tab| tab.view.read(cx).local_terminals_with_subs(cx))
-            .sum();
-        open + crate::repo::parked_terminals_running(cx)
+            .sum()
     }
 
     /// 显示着的仓库标签页（设置页盖着时也算）。
@@ -1540,11 +1664,7 @@ impl Workspace {
     /// 放掉第 `ix` 个留着的仓库页（不是显示着的那个）；说明框里没提交的内容记着，再打开时放回去。
     fn drop_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         let tab = self.tabs.remove(ix);
-        let draft = tab.view.read(cx).draft(cx);
-        self.drafts.retain(|(entry, _)| *entry != tab.entry);
-        if !draft.trim().is_empty() {
-            self.drafts.push((tab.entry.clone(), draft));
-        }
+        save_draft(&tab, cx);
         if let Page::Repo(at) = self.page
             && at > ix
         {
@@ -1790,8 +1910,7 @@ impl Workspace {
         })
         .detach();
         // 上次关这个仓库的标签页时说明框里还有没提交的内容：放回去
-        if let Some(at) = self.drafts.iter().position(|(e, _)| *e == entry) {
-            let (_, draft) = self.drafts.remove(at);
+        if let Some(draft) = take_draft(&entry, cx) {
             view.update(cx, |view, cx| view.set_draft(draft, window, cx));
         }
         // 标签上的「有改动」「正在做」跟着仓库的状态变
@@ -1896,7 +2015,7 @@ impl Workspace {
     /// Git 页。
     fn open_repo_git(&mut self, entry: &RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
         // 不绑仓库的会话没有 Git 可看
-        if fr_core::protocol::is_session_dir(&entry.path) {
+        if !self.overview.read(cx).is_git_repo(entry, cx) {
             return;
         }
         self.want_files = false;
@@ -1928,7 +2047,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if fr_core::protocol::is_session_dir(&entry.path) {
+        if !self.overview.read(cx).is_git_repo(entry, cx) {
             return;
         }
         self.want_files = true;
@@ -1970,7 +2089,19 @@ impl Workspace {
             }
             return;
         };
-        // 那台主机有别的窗口：到那个窗口里看
+        self.go_to_terminal_anywhere(&row, click.token.clone(), window, cx);
+    }
+
+    /// 前往终端（点了系统通知、右下角提示里的「前往」）：它所在的主机有别的窗口就到那个窗口里看，
+    /// 没有就让这个窗口换成那台主机，再前往。
+    fn go_to_terminal_anywhere(
+        &mut self,
+        row: &TermRow,
+        token: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = row.clone();
         let host = scope::host_of(&row.entry);
         let here = self.host == host && !self.parked.get();
         let other = crate::windows::all(cx).into_iter().find(|open| {
@@ -1992,7 +2123,7 @@ impl Workspace {
         if self.host != host {
             self.adopt_host(host, window, cx);
         }
-        self.bring_to_front(click.token.clone(), window, cx);
+        self.bring_to_front(token, window, cx);
         self.go_to_terminal(&row, window, cx);
     }
 
@@ -2053,8 +2184,10 @@ impl Workspace {
                 .primary()
                 .label(tr("前往"))
                 .on_click(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.go_to_terminal(&row, window, cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.go_to_terminal_anywhere(&row, None, window, cx)
+                    })
+                    .ok();
                 })
         })
         .id1::<TerminalStopped>(key)
@@ -2538,6 +2671,8 @@ impl Workspace {
     fn welcome(&self, cx: &App) -> bool {
         let app = self.app.read(cx);
         !self.showing_settings
+            // 点「添加主机…」会切到主机页，不能再被欢迎页盖住
+            && self.page != Page::Servers
             && !app.settings.welcome_skipped
             && app.settings.servers.is_empty()
             && self.tabs.is_empty()
@@ -3529,5 +3664,37 @@ impl Render for QuickOpen {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::Losses;
+
+    #[test]
+    fn 只有进行中的操作也算会丢东西() {
+        let losses = Losses {
+            terminals: 0,
+            unsaved: 0,
+            busy: 2,
+            mapped: 0,
+        };
+        assert!(!losses.none());
+        let text = losses.describe(false);
+        assert!(!text.is_empty());
+        assert!(text.contains('2'));
+        // 没有映射文件时不带映射那一句
+        assert_eq!(text.lines().count(), 1);
+    }
+
+    #[test]
+    fn 什么都不丢时为空() {
+        let losses = Losses {
+            terminals: 0,
+            unsaved: 0,
+            busy: 0,
+            mapped: 0,
+        };
+        assert!(losses.none());
     }
 }

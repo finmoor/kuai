@@ -529,7 +529,11 @@ fn attachment_bodies(value: &Value, at: u64) -> Vec<ChatBody> {
 /// 用标签包着。
 fn said(text: &str, images: Vec<ChatImage>) -> Vec<ChatBody> {
     let trimmed = text.trim_start();
-    if trimmed.starts_with("<command-name>") || trimmed.starts_with("<command-message>") {
+    // 标签开头还要有对应的结束标签才算 Claude Code 的事件：用户自己打的、只是以标签开头的话照常显示
+    let has = |close: &str| trimmed.contains(close);
+    if (trimmed.starts_with("<command-name>") && has("</command-name>"))
+        || (trimmed.starts_with("<command-message>") && has("</command-message>"))
+    {
         let name = between(trimmed, "<command-name>", "</command-name>")
             .or_else(|| between(trimmed, "<command-message>", "</command-message>"))
             .unwrap_or_default();
@@ -539,7 +543,7 @@ fn said(text: &str, images: Vec<ChatImage>) -> Vec<ChatBody> {
             args: clip(args.trim(), STRING_MAX),
         }];
     }
-    if trimmed.starts_with("<bash-input>") {
+    if trimmed.starts_with("<bash-input>") && has("</bash-input>") {
         let args = between(trimmed, "<bash-input>", "</bash-input>").unwrap_or_default();
         return vec![ChatBody::Command {
             name: "!".into(),
@@ -558,7 +562,15 @@ fn said(text: &str, images: Vec<ChatImage>) -> Vec<ChatBody> {
     .collect();
     let tagged_output = ["<local-command-", "<bash-stdout>", "<bash-stderr>"]
         .iter()
-        .any(|tag| trimmed.starts_with(tag));
+        .any(|tag| trimmed.starts_with(tag))
+        && [
+            "</local-command-stdout>",
+            "</local-command-stderr>",
+            "</bash-stdout>",
+            "</bash-stderr>",
+        ]
+        .iter()
+        .any(|close| has(close));
     if tagged_output {
         if outputs.is_empty() {
             return Vec::new();
@@ -567,23 +579,33 @@ fn said(text: &str, images: Vec<ChatImage>) -> Vec<ChatBody> {
             text: clip(&strip_ansi(&outputs.join("\n")), TEXT_MAX),
         }];
     }
-    if trimmed.starts_with("<task-notification>") {
+    if trimmed.starts_with("<task-notification>") && has("</task-notification>") {
         let summary = between(trimmed, "<summary>", "</summary>").unwrap_or_default();
         return vec![ChatBody::Note {
             tag: "task".into(),
             text: clip(summary.trim(), STRING_MAX),
         }];
     }
+    // 别的 Claude 会话（子 agent）发来的消息：不是用户打的，画成提示
+    if (trimmed.starts_with(PEER_HEAD) || trimmed.starts_with(PEER_OPEN)) && has(PEER_CLOSE) {
+        return peer_notes(trimmed);
+    }
     // Claude Code 自己加的提醒、说明
     let quiet = [
-        "<system-reminder>",
-        "<local-command-caveat>",
-        "<fork-boilerplate>",
+        ("<system-reminder>", "</system-reminder>"),
+        ("<local-command-caveat>", "</local-command-caveat>"),
+        ("<fork-boilerplate>", "</fork-boilerplate>"),
     ];
-    if quiet.iter().any(|tag| trimmed.starts_with(tag)) {
+    if quiet
+        .iter()
+        .any(|(open, close)| trimmed.starts_with(open) && has(close))
+    {
         return Vec::new();
     }
-    if trimmed.starts_with("[Request interrupted by user") {
+    if trimmed.starts_with("[Request interrupted by user")
+        && trimmed.trim_end().ends_with(']')
+        && !trimmed.trim_end().contains('\n')
+    {
         return vec![ChatBody::Note {
             tag: "interrupt".into(),
             text: String::new(),
@@ -593,6 +615,61 @@ fn said(text: &str, images: Vec<ChatImage>) -> Vec<ChatBody> {
         text: clip(text, TEXT_MAX),
         images,
     }]
+}
+
+/// 别的会话发来的消息：开头一句、每条消息的标签。
+const PEER_HEAD: &str = "Another Claude session sent a message";
+const PEER_OPEN: &str = "<teammate-message";
+const PEER_CLOSE: &str = "</teammate-message>";
+
+/// 每条 `<teammate-message teammate_id="…" summary="…">正文</teammate-message>` 一个提示（`peer`），
+/// 文字是「发来的会话 `\n` 一行内容」：有 `summary` 用它，没有取正文第一行；正文是 JSON 的（空闲
+/// 通知）取里面的 `result`、`summary`、`message`、`content`。标签外面 Claude Code 加的说明不要。
+fn peer_notes(text: &str) -> Vec<ChatBody> {
+    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let at = tag.find(&format!("{name}=\""))? + name.len() + 2;
+        let rest = &tag[at..];
+        Some(&rest[..rest.find('"')?])
+    }
+    let mut notes = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(PEER_OPEN) {
+        let after = &rest[start..];
+        let (Some(head_end), Some(end)) = (after.find('>'), after.find(PEER_CLOSE)) else {
+            break;
+        };
+        rest = &after[end + PEER_CLOSE.len()..];
+        if head_end > end {
+            continue;
+        }
+        let tag = &after[..head_end];
+        let body = after[head_end + 1..end].trim();
+        let from = attr(tag, "teammate_id").unwrap_or_default();
+        let said = match serde_json::from_str::<Value>(body) {
+            Ok(Value::Object(json)) => ["result", "summary", "message", "content"]
+                .iter()
+                .find_map(|key| json.get(*key)?.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            _ => body.to_string(),
+        };
+        let line = attr(tag, "summary")
+            .filter(|summary| !summary.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                said.lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(str::to_string)
+            });
+        let Some(line) = line else {
+            continue;
+        };
+        notes.push(ChatBody::Note {
+            tag: "peer".into(),
+            text: clip(&format!("{from}\n{}", line.trim()), STRING_MAX),
+        });
+    }
+    notes
 }
 
 fn result_body(line: &Value, block: &Value, at: u64, counter: &mut u32) -> ChatBody {
@@ -1117,6 +1194,27 @@ mod tests {
         assert!(image_at(&read_image.to_string(), 1).is_none());
     }
 
+    /// 用户自己打的、只是以保留标签开头的话，原样显示。
+    #[test]
+    fn 以标签开头但格式不完整的话是普通消息() {
+        for text in [
+            "<command-name> 这个标签是干什么的？",
+            "<system-reminder> 怎么关",
+            "<bash-input>ls 是什么",
+            "<task-notification>是什么",
+            "[Request interrupted by user 这句话是什么意思",
+        ] {
+            assert_eq!(
+                said(text, Vec::new()),
+                [ChatBody::User {
+                    text: text.into(),
+                    images: Vec::new()
+                }],
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn 斜杠命令_命令输出_打断_通知_提醒() {
         let said_one = |text: &str| said(text, Vec::new());
@@ -1162,6 +1260,35 @@ mod tests {
             }]
         );
         assert!(said_one("<system-reminder>x</system-reminder>").is_empty());
+        // 别的会话发来的：每条一个提示，空闲通知取 result，有 summary 用它，外面的说明不要
+        let peer = concat!(
+            "Another Claude session sent a message:\n",
+            "<teammate-message teammate_id=\"fix-shell\" color=\"cyan\">\n",
+            "{\"type\":\"idle_notification\",\"from\":\"fix-shell\",\"result\":\"报告完了\\n第二行\"}\n",
+            "</teammate-message>\n\n",
+            "<teammate-message teammate_id=\"fix-cross\" color=\"purple\" summary=\"完整报告\">\n",
+            "正文很长\n</teammate-message>\n\n",
+            "<teammate-message teammate_id=\"idle\" color=\"red\">\n{\"type\":\"idle_notification\"}\n</teammate-message>\n\n",
+            "This came from another Claude session — not typed by your user."
+        );
+        assert_eq!(
+            said_one(peer),
+            [
+                ChatBody::Note {
+                    tag: "peer".into(),
+                    text: "fix-shell\n报告完了".into()
+                },
+                ChatBody::Note {
+                    tag: "peer".into(),
+                    text: "fix-cross\n完整报告".into()
+                }
+            ]
+        );
+        // 用户自己打的、提到这个标签的照常是用户的话
+        assert!(matches!(
+            said_one("<teammate-message 是什么")[..],
+            [ChatBody::User { .. }]
+        ));
         // 元数据整行不要
         let meta = json!({"type": "user", "uuid": "m", "parentUuid": "u", "isMeta": true,
             "message": {"role": "user", "content": [{"type": "text", "text": "[Image: source: C:\\a.png]"}]}});

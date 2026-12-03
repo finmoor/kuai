@@ -21,10 +21,13 @@
 //! 多写一条不碍事，少写一条运行就停在确认上。配置文件还没有的看不出来（程序没在这台主机上运行过，第一次
 //! 运行先要登录），也不写；Codex 的配置目录在、`config.toml` 还没有时新建（它没改过设置、没信任过
 //! 目录时就没有这个文件）。写之前把原来的存一份到 `~/.kuai/backups/`，先写临时文件再换上去（跟着
-//! 符号链接写到真的文件上），写完读回来核对。
+//! 符号链接写到真的文件上），写完读回来核对。同一进程里的读改写用一把锁串起来；换上去之前发现文件
+//! 被别的程序改过（程序自己正在更新它）就重读重改，几次都不行就报错，不覆盖。
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
@@ -47,7 +50,7 @@ pub enum Granted {
 
 /// 程序信任了 `dir` 没有；看不出来（这个程序不问、配置文件还没有）是 None。
 pub fn check(style: ArgStyle, command: &str, dir: &Path) -> Result<Option<bool>> {
-    let Some(store) = Store::find(style, command) else {
+    let Some(store) = Store::find(style, command)? else {
         return Ok(None);
     };
     let Some(config) = store.read()? else {
@@ -56,40 +59,109 @@ pub fn check(style: ArgStyle, command: &str, dir: &Path) -> Result<Option<bool>>
     Ok(Some(config.trusted(&native(dir))))
 }
 
+/// 同一进程里改信任配置的都排队：调度、`task_trust`、`session_dir`、清理工作树的线程会同时来
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 换上去之前文件被别人改过。
+#[derive(Debug)]
+struct Changed;
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(tr("配置文件正被程序更新，请稍后重试").as_ref())
+    }
+}
+
+impl std::error::Error for Changed {}
+
+/// 读改写，换上去前发现文件变了就重来（最多 4 次）。文件没有时用 `fresh` 给一份新的（给不了是
+/// None，返回 None）；`change` 改配置、返回有没有改动，没有改动不写。
+fn modify(
+    store: &Store,
+    fresh: impl Fn() -> Option<Config>,
+    change: impl Fn(&mut Config) -> bool,
+) -> Result<Option<bool>> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..4 {
+        // 先取文件的标记再读内容：读完以后文件再变，换上去之前对不上
+        let stamp = Stamp::of(&store.path);
+        let mut config = match store.read()? {
+            Some(config) => config,
+            None => match fresh() {
+                Some(config) => config,
+                None => return Ok(None),
+            },
+        };
+        if !change(&mut config) {
+            return Ok(Some(false));
+        }
+        match store.write(&config, stamp) {
+            Ok(()) => return Ok(Some(true)),
+            Err(err) if err.is::<Changed>() => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(Changed.into())
+}
+
 /// 程序没信任 `dir` 就替它信任。
 pub fn grant(style: ArgStyle, command: &str, dir: &Path) -> Result<Granted> {
-    let Some(store) = Store::find(style, command) else {
-        return Ok(Granted::NoConfig);
-    };
-    let dir = native(dir);
-    let mut config = match store.read()? {
-        Some(config) => config,
-        None if store.creatable() => store.empty(),
-        None => return Ok(Granted::NoConfig),
-    };
-    if config.trusted(&dir) {
-        return Ok(Granted::Already);
+    grant_at(style, command, dir).map(|(granted, _)| granted)
+}
+
+/// 同 [`grant`]，再带回写的是哪个配置文件（以后撤销用 [`revoke_file`] 去同一个文件）。
+pub fn grant_at(style: ArgStyle, command: &str, dir: &Path) -> Result<(Granted, Option<PathBuf>)> {
+    match Store::find(style, command)? {
+        Some(store) => Ok((grant_in(&store, dir)?, Some(store.path))),
+        None => Ok((Granted::NoConfig, None)),
     }
-    config.add(&dir);
-    store.write(&config)?;
-    // 读回来核对：写进去的和程序认的是一回事
-    match store.read()? {
-        Some(back) if back.trusted(&dir) => Ok(Granted::Added),
-        _ => bail!(tr("信任记录校验失败")),
+}
+
+fn grant_in(store: &Store, dir: &Path) -> Result<Granted> {
+    let dir = native(dir);
+    let added = modify(
+        store,
+        || store.creatable().then(|| store.empty()),
+        |config| match config.trusted(&dir) {
+            true => false,
+            false => {
+                config.add(&dir);
+                true
+            }
+        },
+    )?;
+    match added {
+        None => Ok(Granted::NoConfig),
+        Some(false) => Ok(Granted::Already),
+        // 读回来核对：写进去的和程序认的是一回事
+        Some(true) => match store.read()? {
+            Some(back) if back.trusted(&dir) => Ok(Granted::Added),
+            _ => bail!(tr("信任记录校验失败")),
+        },
     }
 }
 
 /// 删掉 [`grant`] 替 `dir` 写的那条（工作树删掉了）。没有那条、配置文件没有的不动。
 pub fn revoke(style: ArgStyle, command: &str, dir: &Path) -> Result<()> {
-    let Some(store) = Store::find(style, command) else {
-        return Ok(());
-    };
-    let Some(mut config) = store.read()? else {
-        return Ok(());
-    };
-    if config.remove(&native(dir)) {
-        store.write(&config)?;
+    match Store::find(style, command)? {
+        Some(store) => revoke_in(&store, dir),
+        None => Ok(()),
     }
+}
+
+/// 去 `file`（[`grant_at`] 记下的）里撤销，不重新推算配置在哪。
+pub fn revoke_file(style: ArgStyle, file: &Path, dir: &Path) -> Result<()> {
+    let store = Store {
+        style,
+        path: file.to_path_buf(),
+        backup: Some(backup_path(style)),
+    };
+    revoke_in(&store, dir)
+}
+
+fn revoke_in(store: &Store, dir: &Path) -> Result<()> {
+    let dir = native(dir);
+    modify(store, || None, |config| config.remove(&dir))?;
     Ok(())
 }
 
@@ -143,19 +215,23 @@ fn main_repo(root: &str) -> Option<String> {
 struct Store {
     style: ArgStyle,
     path: PathBuf,
+    /// 改之前把原来的存到哪
+    backup: Option<PathBuf>,
 }
 
 impl Store {
-    /// 预设的命令 `command` 运行的程序把信任记在哪；不问信任的程序是 None。
-    fn find(style: ArgStyle, command: &str) -> Option<Store> {
+    /// 预设的命令 `command` 运行的程序把信任记在哪；不问信任的程序是 None。配置位置确定不了
+    /// （没读到登录 shell 的环境、目录的写法展开不了）报错：不猜，不写。
+    fn find(style: ArgStyle, command: &str) -> Result<Option<Store>> {
         let env = Env::for_command(command);
+        env.check()?;
         let path = match style {
             ArgStyle::Claude => env
-                .dir("CLAUDE_CONFIG_DIR")
+                .dir("CLAUDE_CONFIG_DIR")?
                 .map(|dir| dir.join(".claude.json"))
                 .unwrap_or_else(|| env.home().join(".claude.json")),
             ArgStyle::Codex => env
-                .dir("CODEX_HOME")
+                .dir("CODEX_HOME")?
                 .unwrap_or_else(|| env.home().join(".codex"))
                 .join("config.toml"),
             ArgStyle::Antigravity => env
@@ -163,9 +239,13 @@ impl Store {
                 .join(".gemini")
                 .join("antigravity-cli")
                 .join("settings.json"),
-            ArgStyle::OpenCode => return None,
+            ArgStyle::OpenCode => return Ok(None),
         };
-        Some(Store { style, path })
+        Ok(Some(Store {
+            style,
+            path,
+            backup: Some(backup_path(style)),
+        }))
     }
 
     /// 文件没有时能不能新建：只有 Codex，而且它的配置目录在（见模块说明）。
@@ -196,12 +276,13 @@ impl Store {
         Ok(Some(config))
     }
 
-    fn write(&self, config: &Config) -> Result<()> {
+    /// 写回去；`stamp` 是读之前文件的标记，换上去时对不上说明被别人改过（[`Changed`]）。
+    fn write(&self, config: &Config, stamp: Stamp) -> Result<()> {
         let text = match config {
             Config::Toml(doc) => doc.to_string(),
             Config::Claude(value) | Config::Agy(value) => serde_json::to_string_pretty(value)?,
         };
-        replace_file(&self.path, &text, Some(&backup_path(self.style)))
+        replace_file(&self.path, &text, self.backup.as_deref(), Some(stamp))
     }
 }
 
@@ -263,18 +344,7 @@ impl Config {
                 }
                 let projects = projects.as_object_mut().expect("上面刚设成对象");
                 // 新的一项照 Claude Code 自己建的样子（它别处要这几个数组、对象）
-                let project = projects.entry(key).or_insert_with(|| {
-                    json!({
-                        "allowedTools": [],
-                        "mcpContextUris": [],
-                        "mcpServers": {},
-                        "enabledMcpjsonServers": [],
-                        "disabledMcpjsonServers": [],
-                        "hasTrustDialogAccepted": false,
-                        "hasClaudeMdExternalIncludesApproved": false,
-                        "hasClaudeMdExternalIncludesWarningShown": false
-                    })
-                });
+                let project = projects.entry(key).or_insert_with(|| claude_project(false));
                 match project.as_object_mut() {
                     Some(project) => {
                         project.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
@@ -321,25 +391,53 @@ impl Config {
         }
     }
 
-    /// 删掉 `dir` 自己那一条（上级、仓库根的不动），删了返回 true。
+    /// 撤销 [`Self::add`] 对 `dir` 自己那一项（上级、仓库根的不动），改了返回 true。那一项里有别的
+    /// 数据（程序后来加的字段、原来就有的）时只还原信任这一个字段，整项留着；整项恰是 `add` 新建的
+    /// 样子才删掉。
     fn remove(&mut self, dir: &str) -> bool {
         match self {
-            Config::Claude(value) => value
-                .get_mut("projects")
-                .and_then(Value::as_object_mut)
-                .is_some_and(|projects| projects.shift_remove(&claude_key(dir)).is_some()),
+            Config::Claude(value) => {
+                let key = claude_key(dir);
+                let Some(projects) = value.get_mut("projects").and_then(Value::as_object_mut)
+                else {
+                    return false;
+                };
+                let Some(project) = projects.get_mut(&key) else {
+                    return false;
+                };
+                if *project == claude_project(true) {
+                    return projects.shift_remove(&key).is_some();
+                }
+                match project.as_object_mut() {
+                    Some(project)
+                        if project.get("hasTrustDialogAccepted") == Some(&Value::Bool(true)) =>
+                    {
+                        project.insert("hasTrustDialogAccepted".into(), Value::Bool(false));
+                        true
+                    }
+                    _ => false,
+                }
+            }
             Config::Toml(doc) => {
                 let key = codex_key(dir);
                 let found = codex_projects(doc)
                     .find(|(name, _)| codex_key(name) == key)
                     .map(|(name, _)| name.to_string());
-                match (
+                let (Some(name), Some(projects)) = (
                     found,
                     doc.get_mut("projects").and_then(|p| p.as_table_like_mut()),
-                ) {
-                    (Some(name), Some(projects)) => projects.remove(&name).is_some(),
-                    _ => false,
+                ) else {
+                    return false;
+                };
+                let Some(project) = projects.get_mut(&name).and_then(|i| i.as_table_like_mut())
+                else {
+                    return false;
+                };
+                // 只有信任这一项：整项是 `add` 新建的，删掉；还有别的，只去掉信任
+                if project.len() <= 1 {
+                    return projects.remove(&name).is_some();
                 }
+                project.remove("trust_level").is_some()
             }
             Config::Agy(value) => {
                 let Some(list) = value
@@ -354,6 +452,20 @@ impl Config {
             }
         }
     }
+}
+
+/// Claude Code 自己建的一项的样子（它别处要这几个数组、对象）。
+fn claude_project(trusted: bool) -> Value {
+    json!({
+        "allowedTools": [],
+        "mcpContextUris": [],
+        "mcpServers": {},
+        "enabledMcpjsonServers": [],
+        "disabledMcpjsonServers": [],
+        "hasTrustDialogAccepted": trusted,
+        "hasClaudeMdExternalIncludesApproved": false,
+        "hasClaudeMdExternalIncludesWarningShown": false
+    })
 }
 
 /// Claude Code 记信任用的路径：Windows 上用正斜杠（`C:/Users/x/repo`）。
@@ -396,9 +508,35 @@ fn codex_projects(
     }
 }
 
-/// 换上新的内容：跟着符号链接找到真的文件，原来的存一份到 `backup`（存不了不拦着改），先写临时
-/// 文件再改名换上去。Windows 上程序正读着时改名会失败，隔一会儿再试。
-fn replace_file(path: &Path, text: &str, backup: Option<&Path>) -> Result<()> {
+/// 文件的标记（大小和修改时间）：读之前取一次，换上去之前再取，不一样就是被别人改过。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp(Option<(u64, SystemTime)>);
+
+impl Stamp {
+    /// 跟着符号链接看真的文件；没有文件也是一种标记。
+    fn of(path: &Path) -> Stamp {
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        Stamp(
+            std::fs::metadata(real)
+                .ok()
+                .and_then(|meta| Some((meta.len(), meta.modified().ok()?))),
+        )
+    }
+}
+
+/// 临时文件名里的序号：同一进程里的几个线程不共用一个临时文件
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 换上新的内容：跟着符号链接找到真的文件，原来的存一份到 `backup`（存不了不拦着改），先独占创建
+/// 临时文件（Unix 上一开始就是 0600，写完再照原文件的权限）、写好，再改名换上去。`expect` 是读之前
+/// 文件的标记，换上去前对不上返回 [`Changed`]。Windows 上程序正读着时改名会失败，隔一会儿再试。
+fn replace_file(
+    path: &Path,
+    text: &str,
+    backup: Option<&Path>,
+    expect: Option<Stamp>,
+) -> Result<()> {
+    use std::io::Write as _;
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(backup) = backup
         && real.is_file()
@@ -412,12 +550,37 @@ fn replace_file(path: &Path, text: &str, backup: Option<&Path>) -> Result<()> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temp = real.with_file_name(format!("{name}.kuai-{}.tmp", std::process::id()));
-    std::fs::write(&temp, text).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
-    // 权限照原来的（`~/.claude.json` 只许自己读写）
+    let temp = real.with_file_name(format!(
+        "{name}.kuai-{}-{}.tmp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    if let Ok(meta) = std::fs::metadata(&real) {
-        let _ = std::fs::set_permissions(&temp, meta.permissions());
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let written = options.open(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err).with_context(|| tf!("无法写入 {path}", path = temp.display()));
+    }
+    // 权限照原来的（`~/.claude.json` 只许自己读写）；设不了就不换，免得放宽了权限
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(&real)
+        && let Err(err) = std::fs::set_permissions(&temp, meta.permissions())
+    {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err).with_context(|| tf!("无法写入 {path}", path = temp.display()));
+    }
+    if expect.is_some_and(|stamp| stamp != Stamp::of(&real)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(Changed.into());
     }
     let mut last = None;
     for attempt in 0..20 {
@@ -478,11 +641,13 @@ mod tests {
         // `--settings` 设的 CLAUDE_CONFIG_DIR 只换会话登记、记录的目录，信任仍在原来的 .claude.json
         let dir = path(&["kuai-settings-only"]);
         let settings = json!({"env": {"CLAUDE_CONFIG_DIR": dir}}).to_string();
-        let store =
-            Store::find(ArgStyle::Claude, &format!("claude --settings '{settings}'")).unwrap();
+        let store = Store::find(ArgStyle::Claude, &format!("claude --settings '{settings}'"))
+            .unwrap()
+            .unwrap();
         assert!(!store.path.starts_with(&dir), "{}", store.path.display());
-        let store =
-            Store::find(ArgStyle::Claude, &format!("CLAUDE_CONFIG_DIR={dir} claude")).unwrap();
+        let store = Store::find(ArgStyle::Claude, &format!("CLAUDE_CONFIG_DIR={dir} claude"))
+            .unwrap()
+            .unwrap();
         assert_eq!(store.path, Path::new(&dir).join(".claude.json"));
     }
 
@@ -609,7 +774,7 @@ mod tests {
         let file = temp.join("settings.json");
         let saved = temp.join("backups").join("agy.json");
         std::fs::write(&file, "{}").unwrap();
-        replace_file(&file, "{\n  \"a\": 1\n}", Some(&saved)).unwrap();
+        replace_file(&file, "{\n  \"a\": 1\n}", Some(&saved), None).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"a\": 1\n}");
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "{}");
         // 临时文件不留（剩下的是文件和放备份的目录）
@@ -630,5 +795,113 @@ mod tests {
             assert_eq!(native(Path::new("/home/x/")), "/home/x");
             assert_eq!(native(Path::new("/")), "/");
         }
+    }
+
+    #[test]
+    fn 撤销只还原信任字段_整项有别的数据就留着() {
+        let dir = path(&["work", "app"]);
+        // 原来就有这一项、信任是 false、还有别的数据：授权改成 true，撤销只改回 false
+        let mut config = Config::Claude(json!({
+            "projects": { claude_key(&dir): { "hasTrustDialogAccepted": false, "lastCost": 1 } }
+        }));
+        config.add(&dir);
+        assert!(config.trusted(&dir));
+        assert!(config.remove(&dir));
+        assert!(!config.trusted(&dir));
+        let Config::Claude(value) = &config else {
+            unreachable!()
+        };
+        assert_eq!(value["projects"][claude_key(&dir)]["lastCost"], json!(1));
+        // Codex：项里还有别的设置，只去掉 trust_level
+        let key = toml_edit::Key::new(codex_key(&dir))
+            .display_repr()
+            .to_string();
+        let text = format!(
+            "[projects.{key}]
+trust_level = \"trusted\"
+note = \"x\"
+"
+        );
+        let mut config = Config::Toml(text.parse().unwrap());
+        assert!(config.remove(&dir));
+        let Config::Toml(doc) = &config else {
+            unreachable!()
+        };
+        assert!(doc.to_string().contains("note = \"x\""));
+        assert!(!doc.to_string().contains("trust_level"));
+    }
+
+    fn temp_store(name: &str, text: &str) -> (PathBuf, Store) {
+        let temp = std::env::temp_dir().join(format!("kuaid-trust-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let path = temp.join(".claude.json");
+        std::fs::write(&path, text).unwrap();
+        let store = Store {
+            style: ArgStyle::Claude,
+            path,
+            backup: None,
+        };
+        (temp, store)
+    }
+
+    #[test]
+    fn 几个线程同时授权_都落进文件_文件始终是完整的() {
+        let (temp, store) = temp_store("threads", "{\"numStartups\": 1}");
+        let store = std::sync::Arc::new(store);
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    let dir = PathBuf::from(path(&["work", &format!("app{n}")]));
+                    assert_eq!(grant_in(&store, &dir).unwrap(), Granted::Added);
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&store.path).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["numStartups"], json!(1));
+        for n in 0..8 {
+            let key = claude_key(&path(&["work", &format!("app{n}")]));
+            assert_eq!(
+                value["projects"][key]["hasTrustDialogAccepted"],
+                json!(true)
+            );
+        }
+        // 临时文件不留
+        let left: Vec<_> = std::fs::read_dir(&temp).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn 换上去之前文件被别人改了_不覆盖() {
+        let (temp, store) = temp_store("stamp", "{}");
+        let stamp = Stamp::of(&store.path);
+        std::fs::write(&store.path, "{\"other\": 1234567}").unwrap();
+        let err = replace_file(&store.path, "{\"a\":1}", None, Some(stamp)).unwrap_err();
+        assert!(err.is::<Changed>());
+        assert_eq!(
+            std::fs::read_to_string(&store.path).unwrap(),
+            "{\"other\": 1234567}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&temp).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "临时文件要删掉");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 临时文件一开始就是_0600() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (temp, store) = temp_store("mode", "{}");
+        std::fs::set_permissions(&store.path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        replace_file(&store.path, "{\"a\":1}", None, None).unwrap();
+        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

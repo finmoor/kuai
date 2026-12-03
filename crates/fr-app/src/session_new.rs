@@ -30,6 +30,35 @@ use crate::workspace::scope;
 /// 最近用过的仓库记几个。
 const RECENT: usize = 4;
 
+/// 记下的条目还认得：仓库得还在列表里；不是仓库的目录得是这台主机上开过会话的。
+fn restore_entry(
+    entry: &RepoEntry,
+    known: &[RepoEntry],
+    form: &crate::settings::SessionForm,
+) -> Option<RepoEntry> {
+    (known.contains(entry) || form.dirs.contains(&entry.path)).then(|| entry.clone())
+}
+
+/// 旧版只记了路径：仓库只在列表里恰好一个对得上时认（直连和转接的同路径分不清就不选）；别的照
+/// 目录还原。
+fn restore_path(
+    path: &str,
+    known: &[RepoEntry],
+    form: &crate::settings::SessionForm,
+    host: &str,
+) -> Option<RepoEntry> {
+    let mut found = known.iter().filter(|entry| entry.path == path);
+    match (found.next(), found.next()) {
+        (Some(entry), None) => return Some(entry.clone()),
+        (Some(_), Some(_)) => return None,
+        _ => {}
+    }
+    form.dirs.iter().any(|dir| dir == path).then(|| RepoEntry {
+        server: (host != crate::machines::LOCAL).then(|| host.to_string()),
+        path: path.to_string(),
+    })
+}
+
 /// 要开的会话。
 pub struct Begin {
     /// None 是不选仓库（开在主机的临时目录里）
@@ -41,7 +70,7 @@ pub struct Begin {
 }
 
 pub enum NewSessionEvent {
-    Begin(Begin),
+    Begin(Box<Begin>),
     /// 要选仓库：请会话页弹选仓库的框
     PickRepo,
     /// Esc：回到会话
@@ -88,16 +117,13 @@ impl NewSession {
         });
         let form = app.read(cx).host_view(&host).form;
         let known = scope::candidates(app.read(cx), &host);
-        // 上次选的：仓库按列表里的认；别的（不是仓库的目录）照路径还原
-        let repo = repo.or_else(|| {
-            let path = form.repo.as_ref().filter(|path| !path.is_empty())?;
-            let entry = known.iter().find(|entry| entry.path == *path).cloned();
-            entry.or_else(|| {
-                form.dirs.contains(path).then(|| RepoEntry {
-                    server: (host != crate::machines::LOCAL).then(|| host.clone()),
-                    path: path.clone(),
-                })
-            })
+        // 上次选的：记了完整条目的照它还原；旧版只记路径的，只在唯一对得上时认
+        let repo = repo.or_else(|| match &form.repo_entry {
+            Some(entry) => restore_entry(entry, &known, &form),
+            None => {
+                let path = form.repo.as_ref().filter(|path| !path.is_empty())?;
+                restore_path(path, &known, &form, &host)
+            }
         });
         // 没选过程序：设置里「默认运行」的那个
         let preset = match &form.preset {
@@ -151,6 +177,12 @@ impl NewSession {
         cx.notify();
     }
 
+    /// 把写好的第一句话放回输入框（启动失败后重开这一页时）。
+    pub fn set_prompt(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
     fn chosen(&self, cx: &App) -> Option<Preset> {
         let id = self.preset.as_ref()?;
         presets::all(cx).into_iter().find(|preset| preset.id == *id)
@@ -170,16 +202,37 @@ impl NewSession {
         )
     }
 
-    /// 能不能写第一句话：选了程序，主机上的 kuaid 认协议 23。
-    fn takes_prompt(&self, cx: &App) -> bool {
-        self.preset.is_some() && self.new_kuaid(cx)
+    /// 会话实际开在哪台电脑上：选了仓库按仓库，没选是窗口的主机。
+    fn target(&self) -> String {
+        match &self.repo {
+            Some(entry) => crate::machines::machine_of(entry).to_string(),
+            None => self.host.clone(),
+        }
     }
 
-    fn new_kuaid(&self, cx: &App) -> bool {
-        self.app
-            .read(cx)
-            .task_protocol(&self.host)
-            .is_some_and(|protocol| protocol >= TERM_LAUNCH_SINCE)
+    /// 能不能写第一句话：选了程序，实际开会话的那台的 kuaid 认协议 23。还没连上（不知道版本）的
+    /// 照样给输入框，写的字不丢。
+    fn takes_prompt(&self, cx: &App) -> bool {
+        self.preset.is_some()
+            && self
+                .app
+                .read(cx)
+                .task_protocol(&self.target())
+                .is_none_or(|protocol| protocol >= TERM_LAUNCH_SINCE)
+    }
+
+    /// 按快捷键带来的 `start` 选程序（没有是只开终端）。
+    pub fn pick_start(&mut self, start: Option<&Start>, cx: &mut Context<Self>) {
+        let id = start.and_then(|start| {
+            presets::all(cx)
+                .into_iter()
+                .find(|preset| preset.name == start.name && preset.command == start.command)
+                .map(|preset| preset.id)
+        });
+        // 认不出是哪个预设（改过了）就保持页面上选的
+        if id.is_some() || start.is_none() {
+            self.pick_preset(id, cx);
+        }
     }
 
     fn pick_preset(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -187,6 +240,8 @@ impl NewSession {
             return;
         }
         self.preset = id;
+        // 换了程序再读一次模型列表（上次失败的也借此重试）
+        self.looked = None;
         // 各个程序记各自上次选的模型、思考深度
         let form = self.app.read(cx).host_view(&self.host).form;
         (self.model, self.effort) = self
@@ -218,7 +273,7 @@ impl NewSession {
                     command: launch.command.clone(),
                     ..Start::of(preset)
                 };
-                let first = (!prompt.is_empty()).then(|| TermLaunch { launch, prompt });
+                let first = (!prompt.is_empty()).then_some(TermLaunch { launch, prompt });
                 (Some(start), first)
             }
         };
@@ -233,6 +288,7 @@ impl NewSession {
             app.edit_host_view(&self.host, cx, |view| {
                 let form = &mut view.form;
                 form.repo = Some(repo.as_ref().map(|r| r.path.clone()).unwrap_or_default());
+                form.repo_entry = repo.clone();
                 form.preset = Some(id.clone().unwrap_or_default());
                 if let Some(id) = id {
                     match model.is_empty() && effort.is_empty() {
@@ -248,14 +304,17 @@ impl NewSession {
                     form.recent.retain(|path| *path != repo.path);
                     form.recent.insert(0, repo.path.clone());
                     form.recent.truncate(RECENT + 1);
+                    form.recent_repos.retain(|entry| entry != repo);
+                    form.recent_repos.insert(0, repo.clone());
+                    form.recent_repos.truncate(RECENT + 1);
                 }
             })
         });
-        cx.emit(NewSessionEvent::Begin(Begin {
+        cx.emit(NewSessionEvent::Begin(Box::new(Begin {
             repo: self.repo.clone(),
             start,
             first,
-        }));
+        })));
     }
 
     /// 命令里带的思考深度：模型名里已经带了档位的（Antigravity CLI）不另加。
@@ -282,25 +341,27 @@ impl NewSession {
                     .collect(),
                 None,
             ),
-            Some(style) => match self
-                .app
-                .read(cx)
-                .task_models(&self.host, style, &preset.command)
-            {
-                Some(Models::Ready(list) | Models::Refreshing(list)) => (
-                    list.models
-                        .iter()
-                        .map(|m| (m.id.clone(), m.name.clone()))
-                        .collect(),
-                    None,
-                ),
-                Some(Models::Loading) => (Vec::new(), Some(tr("正在读取模型列表…").into())),
-                Some(Models::Failed(err)) => (
-                    Vec::new(),
-                    Some(tf!("模型列表读取失败：{err}", err = err.as_str()).into()),
-                ),
-                None => (Vec::new(), None),
-            },
+            Some(style) => {
+                match self
+                    .app
+                    .read(cx)
+                    .task_models(&self.target(), style, &preset.command)
+                {
+                    Some(Models::Ready(list) | Models::Refreshing(list)) => (
+                        list.models
+                            .iter()
+                            .map(|m| (m.id.clone(), m.name.clone()))
+                            .collect(),
+                        None,
+                    ),
+                    Some(Models::Loading) => (Vec::new(), Some(tr("正在读取模型列表…").into())),
+                    Some(Models::Failed(err)) => (
+                        Vec::new(),
+                        Some(tf!("模型列表读取失败：{err}", err = err.as_str()).into()),
+                    ),
+                    None => (Vec::new(), None),
+                }
+            }
             None => (Vec::new(), None),
         }
     }
@@ -314,12 +375,20 @@ impl NewSession {
         if self.looked == now || !self.takes_model(cx) {
             return;
         }
+        let (app, host) = (self.app.clone(), self.target());
+        // 连接还没就绪时读不了：不记成「读过」，连上后重画再来
+        if !app.read(cx).task_dir_usable(&host) {
+            return;
+        }
         self.looked = now.clone();
-        let (app, host) = (self.app.clone(), self.host.clone());
         cx.defer(move |cx| {
             if let Some((style, command)) = now {
                 app.update(cx, |app, cx| {
-                    app.load_task_models(&host, style, &command, false, cx)
+                    let failed = matches!(
+                        app.task_models(&host, style, &command),
+                        Some(Models::Failed(_))
+                    );
+                    app.load_task_models(&host, style, &command, failed, cx)
                 });
             }
         });
@@ -541,17 +610,22 @@ impl NewSession {
         let form = app.host_view(&self.host).form;
         let host = self.host.clone();
         let recent: Vec<RepoEntry> = form
-            .recent
+            .recent_repos
             .iter()
-            .filter_map(|path| {
-                let entry = known.iter().find(|entry| entry.path == *path).cloned();
-                entry.or_else(|| {
-                    form.dirs.contains(path).then(|| RepoEntry {
-                        server: (host != crate::machines::LOCAL).then(|| host.clone()),
-                        path: path.clone(),
-                    })
-                })
+            .filter_map(|entry| restore_entry(entry, &known, &form))
+            .chain(
+                // 旧版只记路径的，新记录里没有的才补
+                form.recent
+                    .iter()
+                    .filter_map(|path| restore_path(path, &known, &form, &host)),
+            )
+            .fold(Vec::<RepoEntry>::new(), |mut all, entry| {
+                if !all.contains(&entry) {
+                    all.push(entry);
+                }
+                all
             })
+            .into_iter()
             .filter(|entry| self.repo.as_ref() != Some(entry))
             .take(RECENT)
             .collect();
@@ -727,5 +801,51 @@ impl Render for NewSession {
                             .map(|row| div().pt(px(12.)).child(row)),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{restore_entry, restore_path};
+    use crate::settings::{RepoEntry, SessionForm};
+
+    fn entry(server: Option<&str>, path: &str) -> RepoEntry {
+        RepoEntry {
+            server: server.map(str::to_string),
+            path: path.to_string(),
+        }
+    }
+
+    #[test]
+    fn 旧记录同路径对上两个时不选() {
+        let direct = entry(Some("a"), "/work/app");
+        let relayed = entry(Some("a>b"), "/work/app");
+        let form = SessionForm::default();
+        let both = [direct.clone(), relayed.clone()];
+        assert_eq!(restore_path("/work/app", &both, &form, "a"), None);
+        // 唯一对得上才认
+        assert_eq!(
+            restore_path("/work/app", std::slice::from_ref(&relayed), &form, "a"),
+            Some(relayed)
+        );
+    }
+
+    #[test]
+    fn 完整条目按所在主机还原() {
+        let direct = entry(Some("a"), "/work/app");
+        let relayed = entry(Some("a>b"), "/work/app");
+        let form = SessionForm::default();
+        let both = [direct.clone(), relayed.clone()];
+        assert_eq!(restore_entry(&relayed, &both, &form), Some(relayed.clone()));
+        // 不在列表里、也不是开过会话的目录：不认
+        assert_eq!(restore_entry(&entry(Some("c"), "/x"), &both, &form), None);
+        let form = SessionForm {
+            dirs: vec!["/x".into()],
+            ..SessionForm::default()
+        };
+        assert_eq!(
+            restore_entry(&entry(Some("c"), "/x"), &both, &form),
+            Some(entry(Some("c"), "/x"))
+        );
     }
 }

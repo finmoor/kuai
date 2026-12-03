@@ -259,6 +259,19 @@ pub fn process_args(pid: u32) -> Vec<String> {
     }
 }
 
+/// 进程当前的工作目录。只有 Linux 读得到（`/proc/<pid>/cwd`），别的系统是 None。
+pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// 进程启动时的环境变量 `name`。只有 Linux 读得到（`/proc/<pid>/environ`），别的系统是 None。
 pub fn process_env(pid: u32, name: &str) -> Option<String> {
     #[cfg(target_os = "linux")]

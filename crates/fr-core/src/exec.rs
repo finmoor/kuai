@@ -142,6 +142,22 @@ impl Killer {
             std::thread::spawn(move || tree.kill_tree());
         }
     }
+
+    /// 强制结束（Unix 上是 SIGKILL，不给清理的机会）：[`Self::kill`] 之后还不退出时用。
+    pub fn force(&self) {
+        #[cfg(unix)]
+        {
+            let proc = self.0.proc();
+            if !proc.reaped {
+                // SAFETY: 同 `kill`
+                unsafe {
+                    libc::kill(-(proc.child.id() as libc::pid_t), libc::SIGKILL);
+                }
+            }
+        }
+        #[cfg(windows)]
+        self.kill();
+    }
 }
 
 #[cfg(windows)]

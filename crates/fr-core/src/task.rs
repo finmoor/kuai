@@ -7,6 +7,8 @@
 //! 命令里不直接写提示词：kuaid 开终端时把提示词放进环境变量 [`PROMPT_ENV`]，命令里引用它
 //! （[`Launch::line`]）。提示词里的引号、换行不会把命令行弄坏，往回翻时命令那一行也不会很长。
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 /// 提示词放在哪个环境变量里。
@@ -68,8 +70,10 @@ impl Confirm {
 /// `model_reasoning_effort`、OpenCode 模型名后面的档位各家模型认的不全一样，原样传过去。
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// 加了双引号也会被 bash、PowerShell、cmd 改写的符号。
-const UNQUOTABLE: [char; 6] = ['"', '`', '$', '%', '!', '\\'];
+/// 加了双引号也会被 bash、PowerShell、cmd 改写的符号。PowerShell 把弯双引号当成直双引号。
+const UNQUOTABLE: [char; 9] = [
+    '"', '`', '$', '%', '!', '\\', '\u{201c}', '\u{201d}', '\u{201e}',
+];
 
 /// 模型名有没有问题，有的是说明。四个程序的模型名、别名都不含空格：有空格的多半是照着程序显示的
 /// 名字填的（「Haiku 5.5」），程序认不出；[`UNQUOTABLE`] 里的符号拼进命令会被 shell 改写。
@@ -247,7 +251,10 @@ pub fn command_env(command: &str) -> Vec<(String, String)> {
 /// Claude Code 的 `--settings` 里设的环境变量（`--settings '{"env":{"CLAUDE_CONFIG_DIR":"…"}}'`：
 /// Windows 的 shell 不认 `名字=值 命令`，换配置目录常这样写）。值是 JSON 的直接解析，是文件的读文件；
 /// 写了几次取最后一次。`args` 是拆好的参数（kuaid 读进程的命令行）。没有、读不了、解析不了是空的。
-pub fn settings_env(args: &[String]) -> Vec<(String, String)> {
+///
+/// 文件路径是相对的按 `cwd`（那个进程的工作目录）解析；`cwd` 是 None（取不到）时不按 kuaid 自己的
+/// 目录猜，当作读不了。只读不超过 [`SETTINGS_MAX`] 字节的普通文件。
+pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)> {
     let value = args.iter().enumerate().rev().find_map(|(index, arg)| {
         match arg.strip_prefix("--settings")? {
             "" => args.get(index + 1).map(String::as_str),
@@ -259,10 +266,18 @@ pub fn settings_env(args: &[String]) -> Vec<(String, String)> {
     };
     let text = match value.starts_with('{') {
         true => value.to_string(),
-        false => match std::fs::read_to_string(value) {
-            Ok(text) => text,
-            Err(_) => return Vec::new(),
-        },
+        false => {
+            let path = Path::new(value);
+            let path = match (path.is_absolute(), cwd) {
+                (true, _) => path.to_path_buf(),
+                (false, Some(cwd)) => cwd.join(path),
+                (false, None) => return Vec::new(),
+            };
+            match read_small(&path) {
+                Some(text) => text,
+                None => return Vec::new(),
+            }
+        }
     };
     let Ok(settings) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
@@ -276,6 +291,22 @@ pub fn settings_env(args: &[String]) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `--settings` 文件最大读多少字节。
+const SETTINGS_MAX: u64 = 1 << 20;
+
+/// 读一个不超过 [`SETTINGS_MAX`] 字节的普通文件（不是目录、设备、管道）。
+fn read_small(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > SETTINGS_MAX {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(SETTINGS_MAX).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// 去掉引号：`"x y"`、`'x y'`，也认 `a"b c"` 这种中间带引号的（照 shell 的规矩拼起来）。
@@ -351,35 +382,63 @@ pub enum Shell {
     /// bash、zsh、sh、fish
     Posix,
     PowerShell,
-    /// `cmd.exe`：提示词里有双引号、换行时参数会坏，尽量不用
+    /// `cmd.exe`：先展开 `%变量%` 再解析，提示词里的引号、`&` 会被当成命令，不拼进命令行
     Cmd,
 }
 
 impl Shell {
-    /// 引用提示词的那一段。
+    /// 引用提示词的那一段（cmd 没有安全的写法，见 [`Launch::prompt_via`]，这里的只是占位）。
+    ///
+    /// PowerShell 传给原生程序：Windows PowerShell 5.1 和旧传参模式不转义内部的双引号，提示词会被
+    /// 拆开，这时按 CRT 规则自己转义；7.3 起的标准传参模式（`Standard`、`Windows`）会自己转义，
+    /// 不能再加一遍。
     pub fn prompt_ref(self) -> String {
         match self {
             Shell::Posix => format!("\"${PROMPT_ENV}\""),
-            Shell::PowerShell => format!("$env:{PROMPT_ENV}"),
+            Shell::PowerShell => format!(
+                r#"$(if($PSNativeCommandArgumentPassing -in 'Standard','Windows'){{$env:{PROMPT_ENV}}}else{{$env:{PROMPT_ENV} -replace '(\\*)"','$1$1\"' -replace '(\\+)$','$1$1'}})"#
+            ),
             Shell::Cmd => format!("\"%{PROMPT_ENV}%\""),
         }
     }
 }
 
 impl Launch {
-    /// 在 shell 里输入的整行。提示词是粘贴的就只有命令。
+    /// 提示词在这种 shell 里实际怎么交给程序：PowerShell、cmd 里作为参数传，要经过 PowerShell 的
+    /// 原生传参、`.cmd` 垫片的 cmd 解析，引号、`&`、`%` 没法保证原样到达，一律改成程序起来以后
+    /// 粘贴。只有运行结束即退出的 `opencode run`（必须带消息）在 PowerShell 里仍作为参数传。
+    pub fn prompt_via(&self, shell: Shell) -> PromptVia {
+        match (self.prompt, shell) {
+            (PromptVia::Arg, Shell::Cmd) => PromptVia::Paste,
+            (PromptVia::Arg, Shell::PowerShell) if !self.exits => PromptVia::Paste,
+            (via, _) => via,
+        }
+    }
+
+    /// 在 shell 里输入的整行。提示词是粘贴的（含 [`Launch::prompt_via`] 改成粘贴的）就只有命令。
+    ///
+    /// 提示词以 `-` 开头（Markdown 列表）时不能被程序当成选项：Claude Code、Codex 前面加 `--`，
+    /// `--prompt` 用等号连着，别的在前面补一个空格。
     pub fn line(&self, shell: Shell) -> String {
-        match self.prompt {
-            PromptVia::Paste => self.command.clone(),
-            PromptVia::Arg if self.prompt_flag.is_empty() => {
-                format!("{} {}", self.command, shell.prompt_ref())
-            }
-            PromptVia::Arg => format!(
-                "{} {} {}",
-                self.command,
-                self.prompt_flag,
-                shell.prompt_ref()
-            ),
+        if self.prompt_via(shell) == PromptVia::Paste {
+            return self.command.clone();
+        }
+        let reference = shell.prompt_ref();
+        // 前面补空格：包进一个双引号字符串里
+        let spaced = format!("\" {}\"", reference.trim_matches('"'));
+        let spaced = match shell {
+            Shell::PowerShell => format!("\" {reference}\""),
+            _ => spaced,
+        };
+        match self.prompt_flag.as_str() {
+            "" => match ArgStyle::detect(&self.command) {
+                Some(ArgStyle::Claude | ArgStyle::Codex) => {
+                    format!("{} -- {reference}", self.command)
+                }
+                _ => format!("{} {spaced}", self.command),
+            },
+            "--prompt" => format!("{} --prompt={reference}", self.command),
+            flag => format!("{} {flag} {spaced}", self.command),
         }
     }
 }
@@ -571,13 +630,52 @@ mod tests {
         assert!(!ArgStyle::Claude.lists_models() && ArgStyle::Antigravity.lists_models());
     }
 
+    fn settings_env_in(args: &[String]) -> Vec<(String, String)> {
+        settings_env(args, None)
+    }
+
+    #[test]
+    fn 相对路径的_settings_按进程的工作目录读() {
+        let dir = std::env::temp_dir().join(format!("fr-settings-rel-{}", std::process::id()));
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            dir.join("x.json"),
+            r#"{"env":{"CLAUDE_CONFIG_DIR":"/mine"}}"#,
+        )
+        .unwrap();
+        // kuaid 自己的目录里同名的别的文件不能被读到
+        std::fs::write(
+            other.join("x.json"),
+            r#"{"env":{"CLAUDE_CONFIG_DIR":"/wrong"}}"#,
+        )
+        .unwrap();
+        let args = ["claude", "--settings", "./x.json"].map(String::from);
+        let pair = ("CLAUDE_CONFIG_DIR".to_string(), "/mine".to_string());
+        assert_eq!(settings_env(&args, Some(&dir)), [pair]);
+        // 取不到工作目录：不猜
+        assert!(settings_env(&args, None).is_empty());
+        // 目录不是普通文件
+        let args = ["claude", "--settings", "other"].map(String::from);
+        assert!(settings_env(&args, Some(&dir)).is_empty());
+        // 太大的不读
+        let big = format!(
+            r#"{{"env":{{"A":"{}"}}}}"#,
+            "x".repeat(SETTINGS_MAX as usize)
+        );
+        std::fs::write(dir.join("big.json"), big).unwrap();
+        let args = ["claude", "--settings", "big.json"].map(String::from);
+        assert!(settings_env(&args, Some(&dir)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn claude_code_的_settings_里设的环境变量() {
         let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // 不是字符串的值不要
         assert_eq!(
-            settings_env(&args(&[
+            settings_env_in(&args(&[
                 "claude",
                 "--settings",
                 r#"{"env":{"CLAUDE_CONFIG_DIR":"C:\\Users\\u\\.claude-x","N":1}}"#,
@@ -586,7 +684,7 @@ mod tests {
             [pair("CLAUDE_CONFIG_DIR", r"C:\Users\u\.claude-x")]
         );
         assert_eq!(
-            settings_env(&args(&[
+            settings_env_in(&args(&[
                 "claude",
                 "--settings",
                 r#"{"env":{"A":"1"}}"#,
@@ -603,15 +701,17 @@ mod tests {
             r#"{"model":"opus","env":{"CLAUDE_CONFIG_DIR":"/c"}}"#,
         )
         .unwrap();
-        let found = settings_env(&args(&["claude", "--settings", &file.to_string_lossy()]));
+        let found = settings_env_in(&args(&["claude", "--settings", &file.to_string_lossy()]));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found, [pair("CLAUDE_CONFIG_DIR", "/c")]);
         // 没有、读不了、不是 JSON、没有值
-        assert!(settings_env(&args(&["claude", "-c"])).is_empty());
-        assert!(settings_env(&args(&["claude", "--settings", "/没有这个文件"])).is_empty());
-        assert!(settings_env(&args(&["claude", "--settings", "{x"])).is_empty());
-        assert!(settings_env(&args(&["claude", "--settings"])).is_empty());
-        assert!(settings_env(&args(&["claude", "--settingsx", r#"{"env":{"A":"1"}}"#])).is_empty());
+        assert!(settings_env_in(&args(&["claude", "-c"])).is_empty());
+        assert!(settings_env_in(&args(&["claude", "--settings", "/没有这个文件"])).is_empty());
+        assert!(settings_env_in(&args(&["claude", "--settings", "{x"])).is_empty());
+        assert!(settings_env_in(&args(&["claude", "--settings"])).is_empty());
+        assert!(
+            settings_env_in(&args(&["claude", "--settingsx", r#"{"env":{"A":"1"}}"#])).is_empty()
+        );
     }
 
     #[test]
@@ -619,7 +719,7 @@ mod tests {
         // 和原型里「将运行」那一行一样
         assert_eq!(
             line("claude", "fable", "high", Confirm::ReadOnly),
-            r#"claude --model fable --effort high --permission-mode plan "$KUAI_TASK_PROMPT""#
+            r#"claude --model fable --effort high --permission-mode plan -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line(
@@ -628,15 +728,15 @@ mod tests {
                 "xhigh",
                 Confirm::Default
             ),
-            r#"codex --no-alt-screen -m gpt-6.2-sol -c model_reasoning_effort=xhigh "$KUAI_TASK_PROMPT""#
+            r#"codex --no-alt-screen -m gpt-6.2-sol -c model_reasoning_effort=xhigh -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line("agy", "", "", Confirm::AcceptEdits),
-            r#"agy --mode accept-edits -i "$KUAI_TASK_PROMPT""#
+            r#"agy --mode accept-edits -i " $KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line("agy", "gemini-4", "max", Confirm::Auto),
-            r#"agy --model gemini-4 --effort max --mode auto -i "$KUAI_TASK_PROMPT""#
+            r#"agy --model gemini-4 --effort max --mode auto -i " $KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line(
@@ -645,16 +745,16 @@ mod tests {
                 "medium",
                 Confirm::AcceptEdits
             ),
-            r#"CLAUDE_CONFIG_DIR=~/.claude-finn claude --model opus --effort medium --permission-mode acceptEdits "$KUAI_TASK_PROMPT""#
+            r#"CLAUDE_CONFIG_DIR=~/.claude-finn claude --model opus --effort medium --permission-mode acceptEdits -- "$KUAI_TASK_PROMPT""#
         );
         // 什么都不指定：只多一个提示词
         assert_eq!(
             line("claude", "", "", Confirm::Default),
-            r#"claude "$KUAI_TASK_PROMPT""#
+            r#"claude -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line("codex --no-alt-screen", " ", "", Confirm::SkipAll),
-            r#"codex --no-alt-screen --dangerously-bypass-approvals-and-sandbox "$KUAI_TASK_PROMPT""#
+            r#"codex --no-alt-screen --dangerously-bypass-approvals-and-sandbox -- "$KUAI_TASK_PROMPT""#
         );
     }
 
@@ -664,7 +764,7 @@ mod tests {
         // 提示词没送到。加了引号是一个参数（程序认不认这个名字另说）
         assert_eq!(
             line("claude", "Haiku 5.5", "low", Confirm::Default),
-            r#"claude --model "Haiku 5.5" --effort low "$KUAI_TASK_PROMPT""#
+            r#"claude --model "Haiku 5.5" --effort low -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             compose(
@@ -675,24 +775,25 @@ mod tests {
                 Confirm::Default
             )
             .line(Shell::PowerShell),
-            r#"claude --model "Haiku 5.5" --effort low $env:KUAI_TASK_PROMPT"#
+            // PowerShell 里提示词起来以后粘贴
+            r#"claude --model "Haiku 5.5" --effort low"#
         );
         // zsh 里不加引号是通配符；别的少见符号也一律加引号
         assert_eq!(
             line("claude", "sonnet[1m]", "", Confirm::Default),
-            r#"claude --model "sonnet[1m]" "$KUAI_TASK_PROMPT""#
+            r#"claude --model "sonnet[1m]" -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line("codex", "a,b", "", Confirm::Default),
-            r#"codex -m "a,b" "$KUAI_TASK_PROMPT""#
+            r#"codex -m "a,b" -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line("agy", "Gemini 4", "max", Confirm::Default),
-            r#"agy --model "Gemini 4" --effort max -i "$KUAI_TASK_PROMPT""#
+            r#"agy --model "Gemini 4" --effort max -i " $KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             line("opencode", "openai/gpt 6", "high", Confirm::Default),
-            r#"opencode run -m "openai/gpt 6#high" "$KUAI_TASK_PROMPT""#
+            r#"opencode run -m "openai/gpt 6#high" " $KUAI_TASK_PROMPT""#
         );
         // 常见的名字原样
         for model in [
@@ -715,7 +816,7 @@ mod tests {
         // 选了 gemini-4-hydrogen-high、思考深度「低」时，原来拼出两个对不上的说法
         assert_eq!(
             line("agy", "gemini-4-hydrogen-high", "low", Confirm::Default),
-            r#"agy --model gemini-4-hydrogen-high -i "$KUAI_TASK_PROMPT""#
+            r#"agy --model gemini-4-hydrogen-high -i " $KUAI_TASK_PROMPT""#
         );
         let agy = ArgStyle::Antigravity;
         assert_eq!(agy.effort_in_model("gemini-4-hydrogen-high"), Some("high"));
@@ -730,13 +831,13 @@ mod tests {
         // 没选模型、模型名不带档位：照常加 --effort
         assert_eq!(
             line("agy", "", "low", Confirm::Default),
-            r#"agy --effort low -i "$KUAI_TASK_PROMPT""#
+            r#"agy --effort low -i " $KUAI_TASK_PROMPT""#
         );
         // 别的程序不按名字认
         assert_eq!(ArgStyle::Claude.effort_in_model("claude-opus-high"), None);
         assert_eq!(
             line("claude", "x-high", "low", Confirm::Default),
-            r#"claude --model x-high --effort low "$KUAI_TASK_PROMPT""#
+            r#"claude --model x-high --effort low -- "$KUAI_TASK_PROMPT""#
         );
     }
 
@@ -782,12 +883,12 @@ mod tests {
         assert!(launch.exits);
         assert_eq!(
             launch.line(Shell::Posix),
-            r#"opencode run -m openai/gpt-6-astra#high --auto "$KUAI_TASK_PROMPT""#
+            r#"opencode run -m openai/gpt-6-astra#high --auto " $KUAI_TASK_PROMPT""#
         );
         // 没选思考深度：模型名后面不带档位
         assert_eq!(
             line("opencode", "openai/gpt-6-astra", "", Confirm::Default),
-            r#"opencode run -m openai/gpt-6-astra "$KUAI_TASK_PROMPT""#
+            r#"opencode run -m openai/gpt-6-astra " $KUAI_TASK_PROMPT""#
         );
         // 没选模型：交互界面，提示词用 --prompt；思考深度指定不了，不写
         let launch = compose(
@@ -801,7 +902,7 @@ mod tests {
         assert!(!launch.exits);
         assert_eq!(
             launch.line(Shell::Posix),
-            r#"opencode --auto --prompt "$KUAI_TASK_PROMPT""#
+            r#"opencode --auto --prompt="$KUAI_TASK_PROMPT""#
         );
         // 预设里给交互界面的参数不带到 run 上
         assert_eq!(
@@ -811,7 +912,7 @@ mod tests {
                 "xhigh",
                 Confirm::Default
             ),
-            r#"XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh "$KUAI_TASK_PROMPT""#
+            r#"XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh " $KUAI_TASK_PROMPT""#
         );
         assert!(ArgStyle::OpenCode.effort_needs_model());
         assert!(!ArgStyle::Claude.effort_needs_model());
@@ -832,16 +933,16 @@ mod tests {
         // 不加任何参数，提示词跟在最后
         assert_eq!(
             posix("claude --model opus --add-dir ../shared"),
-            r#"claude --model opus --add-dir ../shared "$KUAI_TASK_PROMPT""#
+            r#"claude --model opus --add-dir ../shared -- "$KUAI_TASK_PROMPT""#
         );
         assert_eq!(
             posix("  CODEX_HOME=~/.codex-b codex --no-alt-screen  "),
-            r#"CODEX_HOME=~/.codex-b codex --no-alt-screen "$KUAI_TASK_PROMPT""#
+            r#"CODEX_HOME=~/.codex-b codex --no-alt-screen -- "$KUAI_TASK_PROMPT""#
         );
         // Antigravity CLI 跟在 -i 后面
         assert_eq!(
             posix("agy --model gemini-4-hydrogen-high"),
-            r#"agy --model gemini-4-hydrogen-high -i "$KUAI_TASK_PROMPT""#
+            r#"agy --model gemini-4-hydrogen-high -i " $KUAI_TASK_PROMPT""#
         );
         // OpenCode：交互界面用 --prompt；写了 run 的直接跟在最后，运行结束即退出
         let launch = custom_launch("opencode --standalone");
@@ -851,9 +952,13 @@ mod tests {
             custom_launch("XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh");
         assert_eq!(launch.prompt_flag, "");
         assert!(launch.exits);
+        // `opencode run` 必须带消息：PowerShell 里仍作为参数传，cmd 里改成粘贴
+        assert!(launch.line(Shell::PowerShell).starts_with(
+            "XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh \" $(if($PSNativeCommandArgumentPassing"
+        ));
         assert_eq!(
-            launch.line(Shell::PowerShell),
-            "XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh $env:KUAI_TASK_PROMPT"
+            launch.line(Shell::Cmd),
+            "XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh"
         );
         // 认不出的程序启动以后粘贴
         let launch = custom_launch("npx devbot@2 chat --fast");
@@ -876,7 +981,7 @@ mod tests {
         assert_eq!(ArgStyle::OpenCode.confirm_args(Confirm::Default), Some(""));
         assert_eq!(
             line("opencode", "", "", Confirm::ReadOnly),
-            r#"opencode --prompt "$KUAI_TASK_PROMPT""#
+            r#"opencode --prompt="$KUAI_TASK_PROMPT""#
         );
         // 别的三个工具四种都有
         for style in [ArgStyle::Claude, ArgStyle::Codex, ArgStyle::Antigravity] {
@@ -908,21 +1013,42 @@ mod tests {
         );
         assert_eq!(
             launch.line(Shell::Posix),
-            r#"claude --model fable "$KUAI_TASK_PROMPT""#
+            r#"claude --model fable -- "$KUAI_TASK_PROMPT""#
         );
-        assert_eq!(
-            launch.line(Shell::PowerShell),
-            "claude --model fable $env:KUAI_TASK_PROMPT"
-        );
-        assert_eq!(
-            launch.line(Shell::Cmd),
-            r#"claude --model fable "%KUAI_TASK_PROMPT%""#
-        );
+        // PowerShell、cmd：提示词不进命令行，起来以后粘贴（cmd 先展开 %变量% 再解析，引号和 &
+        // 会被当成命令；PowerShell 5.1 和 .cmd 垫片会拆开含引号的参数）
+        for shell in [Shell::PowerShell, Shell::Cmd] {
+            assert_eq!(launch.prompt_via(shell), PromptVia::Paste);
+            assert_eq!(launch.line(shell), "claude --model fable");
+        }
+        assert_eq!(launch.prompt_via(Shell::Posix), PromptVia::Arg);
         let launch = compose("agy", Some(ArgStyle::Antigravity), "", "", Confirm::Default);
+        assert_eq!(launch.line(Shell::PowerShell), "agy");
+        assert_eq!(launch.line(Shell::Cmd), "agy");
+    }
+
+    #[test]
+    fn 减号开头的提示词不会被当成选项() {
+        // 值在环境变量里，双引号引用不会再被解析；前面补 `--`、空格或等号
+        let posix = |base: &str| {
+            let launch = compose(base, ArgStyle::detect(base), "", "", Confirm::Default);
+            launch.line(Shell::Posix)
+        };
+        assert_eq!(posix("claude"), r#"claude -- "$KUAI_TASK_PROMPT""#);
+        assert_eq!(posix("codex"), r#"codex -- "$KUAI_TASK_PROMPT""#);
+        assert_eq!(posix("agy"), r#"agy -i " $KUAI_TASK_PROMPT""#);
         assert_eq!(
-            launch.line(Shell::PowerShell),
-            "agy -i $env:KUAI_TASK_PROMPT"
+            posix("opencode"),
+            r#"opencode --prompt="$KUAI_TASK_PROMPT""#
         );
+    }
+
+    #[test]
+    fn 弯双引号的模型名被拦下() {
+        for model in ["a\u{201c}b", "a\u{201d}", "\u{201e}x"] {
+            assert!(model_problem(model).is_some(), "{model}");
+        }
+        assert!(model_problem("sonnet[1m]").is_none());
     }
 
     #[test]

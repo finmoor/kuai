@@ -79,6 +79,11 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
     let Some((port, tail)) = loopback(&url) else {
         return crate::shell::report(crate::shell::open_link(&url), window, cx);
     };
+    if app.read(cx).server_disabled(&host) {
+        let text = tr("主机已停用");
+        window.push_notification(Notification::warning(text), cx);
+        return;
+    }
     // 已经转发着、ssh 还在：直接打开
     let existing = cx.try_global::<Forwards>().and_then(|forwards| {
         let (local, process) = forwards.0.get(&(host.clone(), port))?;
@@ -124,6 +129,9 @@ fn start(
     let Some(server) = app.read(cx).server(&host).cloned() else {
         return;
     };
+    if app.read(cx).server_disabled(&host) {
+        return;
+    }
     let route: Vec<crate::settings::Server> = app
         .read(cx)
         .settings
@@ -135,6 +143,7 @@ fn start(
     options.jumps = route.iter().map(jump_options).collect();
     let local = free_port(port);
     let destination = server.destination.clone();
+    let started_for = destination.clone();
 
     let task = cx.background_executor().spawn(async move {
         let mut process = fr_channel::forward(&destination, &options, local, port)
@@ -160,6 +169,13 @@ fn start(
         let result = task.await;
         handle
             .update(cx, |_, window, cx| match result {
+                // 等的时候主机停用、改了地址或移除了：这条转发通向旧目标，丢掉（ssh 随之结束）
+                Ok(_)
+                    if app.read(cx).server_disabled(&host)
+                        || app
+                            .read(cx)
+                            .server(&host)
+                            .is_none_or(|now| now.destination != started_for) => {}
                 Ok(process) => {
                     let forwards = cx.default_global::<Forwards>();
                     forwards
@@ -222,6 +238,15 @@ pub fn stop(host: &str, port: u16, cx: &mut App) {
         cx.global_mut::<Forwards>()
             .0
             .remove(&(host.to_string(), port));
+    }
+}
+
+/// 停掉这几台主机上的所有转发（停用、改地址、移除时）。
+pub fn stop_hosts(hosts: &[String], cx: &mut App) {
+    if cx.has_global::<Forwards>() {
+        cx.global_mut::<Forwards>()
+            .0
+            .retain(|(at, _), _| !hosts.contains(at));
     }
 }
 

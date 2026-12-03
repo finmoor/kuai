@@ -511,6 +511,17 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         use fr_core::stash::Mode;
+        // 入口（菜单、命令面板）已按版本置灰；这里再核一次，旧 git 不认 --staged
+        let too_old = self
+            .channel
+            .as_ref()
+            .and_then(|channel| channel.git_version())
+            .is_some_and(|version| version < fr_core::stash::STAGED_GIT);
+        if mode == Mode::Staged && too_old {
+            let text = tr("仅贮藏已暂存的改动需要 git 2.35");
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        }
         let (title, hint, checks) = match mode {
             Mode::Staged => (
                 tr("仅贮藏已暂存的改动"),
@@ -551,8 +562,7 @@ impl RepoView {
         });
     }
 
-    /// 给贮藏改名：git 没有这个命令，先从列表里拿掉、再按新的说明存回去（同一个提交）。存回去的
-    /// 排在最前面。
+    /// 给贮藏改名：git 没有这个命令，先按新的说明再存一份（同一个提交）、再删掉旧的。新的排在最前面。
     pub(super) fn rename_stash_dialog(
         &mut self,
         target: String,
@@ -579,8 +589,12 @@ impl RepoView {
                 super::ops::args(&["rev-parse", "-q", "--verify", &stash.selector]),
                 Some(stash.target.clone()),
             )];
+            // 先存新的、再删旧的：中途失败最多多出一份，不会让贮藏从列表里消失。新的压在最前面，
+            // 旧的往后挪一位
+            let Some(old) = shifted_selector(&stash.selector) else {
+                return;
+            };
             let steps = vec![
-                Step::local(super::ops::args(&["stash", "drop", "-q", &stash.selector])),
                 Step::local(super::ops::args(&[
                     "stash",
                     "store",
@@ -588,6 +602,7 @@ impl RepoView {
                     &message,
                     &stash.target,
                 ])),
+                Step::local(super::ops::args(&["stash", "drop", "-q", &old])),
             ];
             this.verify_then(checks, window, cx, move |this, window, cx| {
                 this.run_seq(tr("重命名贮藏"), steps, window, cx, |_, _, _, _| {});
@@ -721,9 +736,29 @@ impl RepoView {
     }
 }
 
+/// 最前面又存进一份以后，原来的 `stash@{n}` 变成 `stash@{n+1}`。
+fn shifted_selector(selector: &str) -> Option<String> {
+    let n: usize = selector
+        .strip_prefix("stash@{")?
+        .strip_suffix('}')?
+        .parse()
+        .ok()?;
+    Some(format!("stash@{{{}}}", n + 1))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ref_name_error;
+    use super::{ref_name_error, shifted_selector};
+
+    #[test]
+    fn 存了新的以后旧贮藏往后挪一位() {
+        assert_eq!(shifted_selector("stash@{0}").as_deref(), Some("stash@{1}"));
+        assert_eq!(
+            shifted_selector("stash@{12}").as_deref(),
+            Some("stash@{13}")
+        );
+        assert_eq!(shifted_selector("abc"), None);
+    }
 
     #[test]
     fn 分支名的规则() {

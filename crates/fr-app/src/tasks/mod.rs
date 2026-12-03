@@ -121,6 +121,9 @@ pub struct TrustLook {
     at: Option<Instant>,
 }
 
+/// 读模型列表失败以后多久再开编辑器会重新读。
+const MODELS_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// 问过多久以后再问
 const TRUST_STALE: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -136,6 +139,8 @@ pub struct TaskState {
     restarting: HashSet<String>,
     /// 读到的模型列表，这次运行里一直留着，「重新读取」时再读
     models: HashMap<ModelKey, Models>,
+    /// 读模型列表失败的时刻：过了 [`MODELS_RETRY`] 再开编辑器就重新读，不一直守着失败的缓存
+    models_failed: HashMap<ModelKey, Instant>,
     trust: HashMap<TrustKey, TrustLook>,
 }
 
@@ -148,6 +153,7 @@ impl TaskState {
         self.asking.retain(|key| !gone(key));
         self.restarting.retain(|key| !gone(key));
         self.models.retain(|(key, ..), _| !gone(key));
+        self.models_failed.retain(|(key, ..), _| !gone(key));
         self.trust.retain(|key, _| !gone(&key.machine));
     }
 }
@@ -157,9 +163,26 @@ fn utc_minutes() -> i64 {
     chrono::Utc::now().timestamp().div_euclid(60)
 }
 
-/// 主机现在几点：按它报的时区偏移从现在的 UTC 算（不用它推来时报的那一刻再往后数，那个只到分钟）。
+/// 主机现在几点：从它报的那一刻（精确到秒）按收到后流逝的时间往后数，不用这台电脑的钟。
 pub fn host_now(clock: &Clock) -> Wall {
-    Wall::from_minutes(utc_minutes() + i64::from(clock.offset))
+    clock.host_now()
+}
+
+/// 主机上的 `at`（本地时间）换成这台电脑的本地时间：先按主机现在的偏移换成 UTC，再按这台电脑在那一
+/// 刻的偏移（含夏令时）换回来。主机在那一刻前后换夏令时的，kuaid 没有报，偏移按现在的算。
+pub fn local_of(at: &Wall, clock: &Clock) -> Wall {
+    use chrono::{Datelike as _, TimeZone as _, Timelike as _};
+    let utc = (at.minutes() - i64::from(clock.offset)) * 60;
+    match chrono::Local.timestamp_opt(utc, 0).single() {
+        Some(time) => Wall::new(
+            time.year(),
+            time.month(),
+            time.day(),
+            time.hour(),
+            time.minute(),
+        ),
+        None => *at,
+    }
 }
 
 /// 这台电脑现在几点、比 UTC 快几分钟。
@@ -375,6 +398,15 @@ impl AppState {
         let key = (machine.to_string(), style, prefix.to_string());
         let skip = match self.tasks.models.get(&key) {
             Some(Models::Loading | Models::Refreshing(_)) => true,
+            // 失败的缓存过一阵就重读，编辑器里不必有「重新读取」也能再试
+            Some(Models::Failed(_)) => {
+                !refresh
+                    && self
+                        .tasks
+                        .models_failed
+                        .get(&key)
+                        .is_some_and(|at| at.elapsed() < MODELS_RETRY)
+            }
             Some(_) => !refresh,
             None => false,
         };
@@ -393,14 +425,27 @@ impl AppState {
             Some(Models::Ready(list)) => Models::Refreshing(list),
             _ => Models::Loading,
         };
+        // 重新读失败时保留上次读到的列表
+        let previous = match &reading {
+            Models::Refreshing(list) => Some(list.clone()),
+            _ => None,
+        };
         self.tasks.models.insert(key.clone(), reading);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |this, cx| {
-                let models = match result {
-                    Ok(list) => Models::Ready(list),
-                    Err(err) => Models::Failed(format!("{err:#}")),
+                let models = match (result, previous) {
+                    (Ok(list), _) => Models::Ready(list),
+                    (Err(err), Some(previous)) => {
+                        let text = tf!("无法重新读取模型列表：{err}", err = format!("{err:#}"));
+                        cx.emit(Notice::Error(text.into()));
+                        Models::Ready(previous)
+                    }
+                    (Err(err), None) => {
+                        this.tasks.models_failed.insert(key.clone(), Instant::now());
+                        Models::Failed(format!("{err:#}"))
+                    }
                 };
                 this.tasks.models.insert(key, models);
                 cx.notify();

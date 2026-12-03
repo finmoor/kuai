@@ -70,9 +70,55 @@ enum SecretJob {
     Drop,
 }
 
+/// 凭据的存、删按主机排队：同一时刻只做一件，后发起的作废先发起还没做的（旧值不覆盖新值，删了不再被
+/// 写回）。
+static SECRET_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SECRET_TICKETS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// 给这台主机的凭据变更领一个号；之后领的号比它大，它就作废。
+fn secret_ticket(id: &str) -> u64 {
+    let mut tickets = SECRET_TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+    match tickets.iter_mut().find(|(at, _)| at == id) {
+        Some((_, latest)) => {
+            *latest += 1;
+            *latest
+        }
+        None => {
+            tickets.push((id.to_string(), 1));
+            1
+        }
+    }
+}
+
+fn secret_current(id: &str, ticket: u64) -> bool {
+    let tickets = SECRET_TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+    tickets
+        .iter()
+        .find(|(at, _)| at == id)
+        .is_none_or(|(_, latest)| *latest == ticket)
+}
+
+/// 主机移除、取消添加了：存着的凭据在后台删掉，排在已发起的保存之后，没开始的保存作废。
+pub(crate) fn drop_secret(id: &str, cx: &App) {
+    let (id, ticket) = (id.to_string(), secret_ticket(id));
+    cx.background_executor()
+        .spawn(async move {
+            let _serial = SECRET_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            if secret_current(&id, ticket) {
+                crate::secrets::delete(&id);
+            }
+        })
+        .detach();
+}
+
 impl SecretJob {
     /// 做完；出错时是给用户看的那句话。可能要等（见 [`crate::secrets::set`]），在后台线程上跑。
-    fn run(self, server: &Server) -> Result<(), String> {
+    /// `ticket` 是发起时领的号（[`secret_ticket`]），排到时已经作废的不做。
+    fn run(self, server: &Server, ticket: u64) -> Result<(), String> {
+        let _serial = SECRET_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if !secret_current(&server.id, ticket) {
+            return Ok(());
+        }
         match self {
             Self::Keep => Ok(()),
             Self::Save(secret) => crate::secrets::set(server, &secret)
@@ -85,6 +131,30 @@ impl SecretJob {
             }
         }
     }
+}
+
+/// 保存改已有的主机：只把表单里改过的字段（和载入时的 `base` 比）套到现在的设置 `now` 上，没动的字段
+/// 保留另一个窗口刚改的值。
+fn merge_edit(base: &Server, mine: &Server, now: &Server) -> Server {
+    let mut merged = now.clone();
+    macro_rules! field {
+        ($($f:ident),*) => {$(
+            if mine.$f != base.$f {
+                merged.$f = mine.$f.clone();
+            }
+        )*};
+    }
+    field!(
+        name,
+        destination,
+        forward_agent,
+        auth,
+        identity_file,
+        jump,
+        start_dir,
+        manual_connect
+    );
+    merged
 }
 
 /// 存着的密码、口令还能不能给改过的设置用：密码只对原来的地址（用户、主机、端口）作数，私钥口令
@@ -157,6 +227,12 @@ pub struct HostForm {
     forward_agent: bool,
     auto_connect: bool,
     advanced: bool,
+    /// 改已有的：载入表单时那台的设置。多窗口里另一个窗口改了以后，保存只套本表单改过的字段
+    baseline: Option<Server>,
+    /// 每次载入加一：后台读到的存着的凭据状态只认最新一次载入的
+    load_gen: u64,
+    /// `~/.ssh/config` 里的主机别名，后台读
+    ssh_hosts: Vec<String>,
     /// 改已有的：它存着的密码或口令是什么情况
     saved: Saved,
     /// 点了「清除」：存着的密码、口令不要了
@@ -183,7 +259,19 @@ impl HostForm {
         let (address, port, user, name) = (input(false), input(false), input(false), input(false));
         let (key_file, start_dir) = (input(false), input(false));
         let (passphrase, password) = (input(true), input(true));
-        let mut subscriptions = vec![cx.observe(&app, |_, _, cx| cx.notify())];
+        let mut subscriptions = vec![cx.observe_in(&app, window, |this, _, window, cx| {
+            this.refresh(window, cx);
+            cx.notify();
+        })];
+        // 添加页被换走、窗口关了：没连上的那台不留（连得上才算添加）
+        subscriptions.push(cx.on_release(|this, cx| {
+            if matches!(this.mode, Mode::Add)
+                && !matches!(this.step(cx), Step::Ready(_))
+                && let Some(id) = this.added.take()
+            {
+                this.app.update(cx, |app, cx| app.remove_server(&id, cx));
+            }
+        }));
         for field in [
             &address,
             &port,
@@ -235,6 +323,9 @@ impl HostForm {
             forward_agent: false,
             auto_connect: true,
             advanced: false,
+            baseline: None,
+            load_gen: 0,
+            ssh_hosts: Vec::new(),
             saved: Saved::Absent,
             forget: false,
             problem: None,
@@ -243,17 +334,51 @@ impl HostForm {
             _subscriptions: subscriptions,
         };
         this.load(&old, window, cx);
+        let reading = cx
+            .background_executor()
+            .spawn(async { fr_core::ssh::user_config_hosts() });
+        cx.spawn(async move |this, cx| {
+            let hosts = reading.await;
+            this.update(cx, |this, cx| {
+                this.ssh_hosts = hosts;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         this
     }
 
     /// 表单填成 `old` 的样子（打开时、「放弃修改」、保存以后）。
     fn load(&mut self, old: &Server, window: &mut Window, cx: &mut Context<Self>) {
         let editing = matches!(self.mode, Mode::Edit(_));
+        self.baseline = editing.then(|| old.clone());
         let target = Target::parse(&old.destination);
+        // 钥匙圈在 Linux 上可能要等 D-Bus：后台读，读回来以前按「不知道」处理（保存时留着原值）
         self.saved = match editing {
-            true => crate::secrets::saved_for(old),
+            true => Saved::Unknown,
             false => Saved::Absent,
         };
+        self.load_gen += 1;
+        if editing {
+            let generation = self.load_gen;
+            let (server, shown) = (old.clone(), old.clone());
+            let reading = cx
+                .background_executor()
+                .spawn(async move { crate::secrets::saved_for(&server) });
+            cx.spawn_in(window, async move |this, cx| {
+                let saved = reading.await;
+                this.update_in(cx, |this, window, cx| {
+                    if this.load_gen == generation {
+                        this.saved = saved;
+                        this.set_secret_hints(&shown, window, cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         self.auth = old.auth;
         self.jump = old
             .jump
@@ -280,11 +405,6 @@ impl HostForm {
             true => tr("留空则使用 ssh 默认值").into(),
             false => tf!("留空使用本机用户名 {user}", user = local_user).into(),
         };
-        let had_secret = self.saved == Saved::Usable;
-        let secret_hint = |auth: Auth| match had_secret && auth == old.auth {
-            true => tr("留空保留原值"),
-            false => tr("留空则在连接时输入"),
-        };
         let address_hint = match self.jump.is_some() {
             true => tr(HOST_VIA_JUMP),
             false => tr("主机名、IP 或 ~/.ssh/config 中的别名"),
@@ -305,9 +425,48 @@ impl HostForm {
             tr("留空则使用默认密钥和 ssh-agent").into(),
         );
         set(&self.start_dir, &start_dir, tr("留空则为主目录").into());
-        set(&self.passphrase, "", secret_hint(Auth::Key).into());
-        set(&self.password, "", secret_hint(Auth::Password).into());
+        drop(set);
+        self.set_secret_hints(old, window, cx);
+        for field in [&self.passphrase, &self.password] {
+            field.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        }
         cx.notify();
+    }
+
+    /// 密码、口令两格的提示：存着可用的写「留空保留原值」。
+    fn set_secret_hints(&self, old: &Server, window: &mut Window, cx: &mut Context<Self>) {
+        let had_secret = self.saved == Saved::Usable;
+        let hint = |auth: Auth| -> SharedString {
+            match had_secret && auth == old.auth {
+                true => tr("留空保留原值"),
+                false => tr("留空则在连接时输入"),
+            }
+            .into()
+        };
+        for (field, auth) in [
+            (&self.passphrase, Auth::Key),
+            (&self.password, Auth::Password),
+        ] {
+            field.update(cx, |state, cx| {
+                state.set_placeholder(hint(auth), window, cx)
+            });
+        }
+    }
+
+    /// 设置在别处（另一个窗口）变了：表单没动过就重新载入，动过的保留，保存时只套改过的字段。
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Mode::Edit(id) = &self.mode else {
+            return;
+        };
+        let Some(now) = self.app.read(cx).server(id).cloned() else {
+            return;
+        };
+        let Some(base) = &self.baseline else {
+            return;
+        };
+        if *base != now && !self.differs(base, cx) {
+            self.load(&now, window, cx);
+        }
     }
 
     /// 改的是哪台（添加时是已经存下的那台，还没存是空的）。
@@ -440,6 +599,11 @@ impl HostForm {
         let Some(old) = self.app.read(cx).server(id) else {
             return false;
         };
+        self.differs(old, cx)
+    }
+
+    /// 表单和 `old` 不一样（密码、口令填了或点了清除也算）。
+    fn differs(&self, old: &Server, cx: &App) -> bool {
         if self.forget {
             return true;
         }
@@ -528,9 +692,10 @@ impl HostForm {
             (true, false) => SecretJob::Keep,
         };
         let app = self.app.clone();
+        let ticket = secret_ticket(&id);
         let saving = cx
             .background_executor()
-            .spawn(async move { job.run(&server) });
+            .spawn(async move { job.run(&server, ticket) });
         cx.spawn(async move |this, cx| {
             let failed = saving.await.err();
             this.update(cx, |this, cx| {
@@ -549,7 +714,7 @@ impl HostForm {
     /// 「取消」：已经存下的移除（连得上才算添加）。
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.added.take() {
-            crate::secrets::delete(&id);
+            // 删凭据在 remove_server 里排队做（保存还在后台时排在它后面）
             self.app.update(cx, |app, cx| app.remove_server(&id, cx));
         }
         cx.emit(HostFormEvent::Close);
@@ -575,6 +740,11 @@ impl HostForm {
         };
         let Some((server, secret)) = self.collect_or_show(cx) else {
             return;
+        };
+        // 另一个窗口改过的字段不被这张旧表单盖回去
+        let server = match &self.baseline {
+            Some(base) => merge_edit(base, &server, &old),
+            None => server,
         };
         let auth = server.auth;
         // 存着的密码、口令：填了新的就换；没填、登录方式没变、也没点清除，就留着（钥匙圈锁着读不出来
@@ -604,9 +774,10 @@ impl HostForm {
             .update(cx, |app, cx| app.update_server(server, secret_changed, cx));
         // 存、删可能要等（Linux 上钥匙圈锁着、还没有时弹系统的框等用户），放到后台做，不卡界面；做完
         // 再连，连接时要读存着的
+        let ticket = secret_ticket(&id);
         let done = cx
             .background_executor()
-            .spawn(async move { job.run(&stored) });
+            .spawn(async move { job.run(&stored, ticket) });
         let app = self.app.clone();
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
@@ -814,6 +985,8 @@ impl HostForm {
             .servers
             .iter()
             .filter(|server| settings.can_jump(&id, &server.id))
+            // 停用的主机不能新选作跳板机（已经选着的照列，免得下拉里找不到）
+            .filter(|server| !server.disabled || self.jump.as_deref() == Some(server.id.as_str()))
             .map(|server| JumpChoice {
                 id: server.id.clone(),
                 name: server.name.clone().into(),
@@ -1065,7 +1238,7 @@ impl Render for HostForm {
             Mode::Add => None,
         };
         // ~/.ssh/config 里有配好的主机：可以直接选一个；没有就写一句 VPS 控制台里哪一项填在这里
-        let hosts = fr_core::ssh::user_config_hosts();
+        let hosts = self.ssh_hosts.clone();
         let address_aside = match hosts.is_empty() {
             true => div()
                 .text_xs()
@@ -1244,7 +1417,37 @@ impl Render for HostForm {
 
 #[cfg(test)]
 mod tests {
-    use super::split_pasted;
+    use super::{merge_edit, split_pasted};
+    use crate::settings::Server;
+
+    #[test]
+    fn 保存只套表单改过的字段() {
+        let base = Server {
+            id: "a".into(),
+            name: "旧名".into(),
+            destination: "old.test".into(),
+            ..Server::default()
+        };
+        // 另一个窗口把地址改成了 new.test
+        let now = Server {
+            destination: "new.test".into(),
+            ..base.clone()
+        };
+        // 本表单只改了名字
+        let mine = Server {
+            name: "新名".into(),
+            ..base.clone()
+        };
+        let merged = merge_edit(&base, &mine, &now);
+        assert_eq!(merged.name, "新名");
+        assert_eq!(merged.destination, "new.test");
+        // 本表单也改了地址：以表单为准
+        let mine = Server {
+            destination: "mine.test".into(),
+            ..base.clone()
+        };
+        assert_eq!(merge_edit(&base, &mine, &now).destination, "mine.test");
+    }
 
     fn split(text: &str) -> Option<(String, String, String)> {
         split_pasted(text).map(|target| (target.host, target.user, target.port))

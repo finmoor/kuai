@@ -10,7 +10,7 @@
 //!
 //! Claude Code 的目录：环境变量 `CLAUDE_CONFIG_DIR`（Claude Code 自己认的），没有就是主目录下的 `.claude`。
 //! 终端里的 Claude Code 另设了的（命令行 `--settings` 里写的，Linux 上还有它启动时的环境变量）到它的
-//! 目录里找；找到过的目录记下来，取图时也找。
+//! 目录里找。取图只读订阅正在读的那份记录（[`Chats::bound`]），不另按会话号找。
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
@@ -44,12 +44,12 @@ const LINE_MAX: u64 = 64 << 20;
 #[derive(Default)]
 pub struct Chats {
     watchers: Mutex<Vec<Watcher>>,
-    /// 在默认目录以外找到过会话的 Claude Code 目录（取图时找记录）
-    dirs: Mutex<Vec<PathBuf>>,
+    /// 各订阅（连接号，请求编号）正在读的会话号和记录文件：取图只认这里的，不另按会话号找
+    files: Mutex<Vec<Bound>>,
 }
 
-/// 最多记几个别的目录
-const DIRS_MAX: usize = 16;
+/// （连接号，请求编号）、会话号、记录文件
+type Bound = ((u64, u64), String, PathBuf);
 
 struct Watcher {
     conn: u64,
@@ -68,7 +68,11 @@ impl Chats {
         });
         let (shared, out) = (shared.clone(), out.clone());
         std::thread::spawn(move || {
-            follow(&shared, &term, &out, id, &stop);
+            follow(&shared, &term, &out, (conn, id), &stop);
+            // 取消了的订阅，队列里还没写的不用再发
+            if stop.load(Ordering::Acquire) {
+                out.discard(id);
+            }
             shared.chats.forget(conn, id);
         });
     }
@@ -82,22 +86,28 @@ impl Chats {
         }
     }
 
-    /// 在默认目录以外找到过会话的目录。
-    pub fn dirs(&self) -> Vec<PathBuf> {
-        self.dirs.lock().unwrap().clone()
+    /// 连接 `conn` 上的订阅正在读的、会话 `session` 的记录文件；没有订阅在读它是 None。
+    pub fn bound(&self, conn: u64, session: &str) -> Option<PathBuf> {
+        self.files
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|((c, _), s, _)| *c == conn && s == session)
+            .map(|(_, _, path)| path.clone())
     }
 
-    fn remember(&self, dir: PathBuf) {
-        let mut dirs = self.dirs.lock().unwrap();
-        if !dirs.contains(&dir) {
-            if dirs.len() >= DIRS_MAX {
-                dirs.remove(0);
-            }
-            dirs.push(dir);
-        }
+    fn bind(&self, key: (u64, u64), session: String, path: PathBuf) {
+        let mut files = self.files.lock().unwrap();
+        files.retain(|(k, ..)| *k != key);
+        files.push((key, session, path));
     }
 
     fn forget(&self, conn: u64, id: u64) {
+        self.files
+            .lock()
+            .unwrap()
+            .retain(|(key, ..)| *key != (conn, id));
         self.watchers
             .lock()
             .unwrap()
@@ -114,7 +124,8 @@ fn claude_dir() -> PathBuf {
 }
 
 /// 订阅的线程：直到停下、连接断了、终端结束。
-fn follow(shared: &Shared, term: &str, out: &Outbox, id: u64, stop: &AtomicBool) {
+fn follow(shared: &Shared, term: &str, out: &Outbox, key: (u64, u64), stop: &AtomicBool) {
+    let id = key.1;
     let mut follow = Follow::new(claude_dir());
     loop {
         if stop.load(Ordering::Acquire) || out.is_closed() {
@@ -135,6 +146,7 @@ fn follow(shared: &Shared, term: &str, out: &Outbox, id: u64, stop: &AtomicBool)
                         loaded: true,
                         ..Default::default()
                     },
+                    stop,
                 );
             }
             out.push(
@@ -148,11 +160,13 @@ fn follow(shared: &Shared, term: &str, out: &Outbox, id: u64, stop: &AtomicBool)
             return;
         };
         let (pushes, more) = follow.step(shell);
-        if let Some(dir) = follow.other_dir.take() {
-            shared.chats.remember(dir);
+        if let Some((session, path)) = follow.bound.take() {
+            shared.chats.bind(key, session, path);
         }
         for push in &pushes {
-            send(out, id, push);
+            if !send(out, id, push, stop) {
+                return;
+            }
         }
         // 从头读一份长的记录时不歇
         if !more {
@@ -161,14 +175,15 @@ fn follow(shared: &Shared, term: &str, out: &Outbox, id: u64, stop: &AtomicBool)
     }
 }
 
-fn send(out: &Outbox, id: u64, push: &ChatPush) {
+/// 推一份；队列满了会等，等的时候取消（`stop`）了就放弃，返回 false。
+fn send(out: &Outbox, id: u64, push: &ChatPush, stop: &AtomicBool) -> bool {
     let response = Response {
         id,
         chunk: true,
         result: Some(json!(push)),
         ..Default::default()
     };
-    out.send(&response, &[]);
+    out.send_keyed(id, &response, &[], stop)
 }
 
 /// 跟着一个终端里的 Claude Code 走到哪了。
@@ -176,14 +191,16 @@ struct Follow {
     /// 默认的 Claude Code 目录（[`claude_dir`]）
     default: PathBuf,
     current: Option<Current>,
-    /// 刚在默认目录以外找到了会话：那个目录（交给 [`Chats::remember`]）
-    other_dir: Option<PathBuf>,
+    /// 刚打开了记录：会话号和文件（交给 [`Chats::bind`]）
+    bound: Option<(String, PathBuf)>,
     /// 上一次推的状态
     status: Option<String>,
     /// 上一次找 Claude Code 是什么时候
     scanned: Option<Instant>,
     /// 已经说过「没有会话」了
     told_none: bool,
+    /// 上一次核对认定的进程还在不在、有没有更新的
+    checked: Option<Instant>,
 }
 
 struct Current {
@@ -195,6 +212,8 @@ struct Current {
     looked: Option<Instant>,
     /// 已经说过「读完了」
     loaded: bool,
+    /// 打开过记录（之后再打开是重读）
+    had_tail: bool,
 }
 
 impl Follow {
@@ -202,16 +221,40 @@ impl Follow {
         Follow {
             default,
             current: None,
-            other_dir: None,
+            bound: None,
             status: None,
             scanned: None,
             told_none: false,
+            checked: None,
         }
     }
 
     /// 看一次：返回要推的，和是不是还有没读完的记录（有就别歇）。
     fn step(&mut self, shell: u32) -> (Vec<ChatPush>, bool) {
         let mut pushes = Vec::new();
+        // 认定的进程还在不在、是不是还在这个终端里、有没有后起的：强杀、崩溃时登记文件可能没删，Ctrl+Z
+        // 挂起后再开一个也一样；不核对就一直停在旧会话上
+        if let Some(pid) = self.current.as_ref().map(|c| c.session.pid)
+            && self.checked.is_none_or(|at| at.elapsed() >= SCAN_EVERY)
+        {
+            self.checked = Some(Instant::now());
+            let procs = crate::term::Procs::take();
+            if !crate::term::descends(&procs, pid, shell) {
+                self.current = None;
+                self.status = None;
+                self.told_none = true;
+                self.scanned = None;
+                pushes.push(ChatPush {
+                    reset: true,
+                    loaded: true,
+                    ..Default::default()
+                });
+            } else if let Some((dir, newer, registered)) = find(&self.default, shell)
+                && newer > pid
+            {
+                self.begin(dir, newer, registered, &mut pushes);
+            }
+        }
         // 登记的会话还在不在、换没换
         if let Some(current) = &self.current {
             match read_registered(&current.dir, current.session.pid) {
@@ -258,10 +301,18 @@ impl Follow {
             current.looked = Some(Instant::now());
             if let Some(path) = transcript(&current.dir, &current.session.cwd, &current.session.id)
             {
+                self.bound = Some((current.session.id.clone(), path.clone()));
                 current.tail = Some(Tail::new(path));
                 current.session.found = true;
+                // 读失败后又找到了：从头重读，客户端也要清掉已有的记录，不然重复追加
+                let reload = std::mem::replace(&mut current.had_tail, true);
+                if reload {
+                    current.loaded = false;
+                }
                 pushes.push(ChatPush {
+                    reset: reload,
                     session: Some(current.session.clone()),
+                    status: reload.then(|| self.status.clone()).flatten(),
                     ..Default::default()
                 });
             } else if !current.loaded {
@@ -336,18 +387,17 @@ impl Follow {
             version: registered.version.clone(),
             found: false,
         };
-        if dir != self.default {
-            self.other_dir = Some(dir.clone());
-        }
         self.current = Some(Current {
             dir,
             session: session.clone(),
             tail: None,
             looked: None,
             loaded: false,
+            had_tail: false,
         });
         self.status = Some(registered.status.clone());
         self.told_none = false;
+        self.checked = Some(Instant::now());
         pushes.push(ChatPush {
             reset: true,
             session: Some(session),
@@ -406,17 +456,24 @@ fn find_in(dir: &Path, procs: &crate::term::Procs, shell: u32) -> Option<(u32, R
 }
 
 /// 进程 `pid` 自己设的 Claude Code 目录：命令行 `--settings` 里的 `CLAUDE_CONFIG_DIR`，其次（Linux）
-/// 它启动时的环境变量。都没有是 None。
+/// 它启动时的环境变量。都没有是 None。相对路径按它的工作目录解析，取不到工作目录时不按 kuaid 的
+/// 目录猜。
 fn own_dir(pid: u32) -> Option<PathBuf> {
     const NAME: &str = "CLAUDE_CONFIG_DIR";
-    fr_core::task::settings_env(&crate::term::process_args(pid))
+    let cwd = crate::term::process_cwd(pid);
+    let dir = fr_core::task::settings_env(&crate::term::process_args(pid), cwd.as_deref())
         .into_iter()
         .rev()
         .find(|(name, _)| name == NAME)
         .map(|(_, value)| value)
         .or_else(|| crate::term::process_env(pid, NAME))
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+        .map(PathBuf::from)?;
+    match (dir.is_absolute(), cwd) {
+        (true, _) => Some(dir),
+        (false, Some(cwd)) => Some(cwd.join(dir)),
+        (false, None) => None,
+    }
 }
 
 /// 会话号是 `session` 的记录在哪：先看工作目录对应的那个目录，没有再到各个目录下找。
@@ -427,14 +484,24 @@ fn transcript(dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
     let projects = dir.join("projects");
     let name = format!("{session}.jsonl");
     let guess = projects.join(fr_core::chat::project_dir(cwd)).join(&name);
-    if guess.is_file() {
+    if plain_file(&projects, &guess) {
         return Some(guess);
     }
     std::fs::read_dir(&projects)
         .ok()?
         .flatten()
         .map(|entry| entry.path().join(&name))
-        .find(|path| path.is_file())
+        .find(|path| plain_file(&projects, path))
+}
+
+/// 是 `root` 里面的普通文件：链接不算，解开后也不能出了 `root`（链接指到别处的记录不读）。
+fn plain_file(root: &Path, path: &Path) -> bool {
+    let plain = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
+    plain
+        && match (root.canonicalize(), path.canonicalize()) {
+            (Ok(root), Ok(path)) => path.starts_with(root),
+            _ => false,
+        }
 }
 
 enum Read {
@@ -451,7 +518,36 @@ struct Tail {
     offset: u64,
     /// 读了、还没换行的半行
     partial: Vec<u8>,
+    /// 半行里前这么多字节已经扫过、没有换行
+    scanned: usize,
+    /// 正在跳过一行超长的（还没读到它的换行）
+    skipping: bool,
+    /// 打开时那份文件的身份（见 [`identity`]）
+    ident: Option<u128>,
     reader: Reader,
+}
+
+/// 一行记录最多缓存这么多：超了的整行跳过（不解析），免得一行没写完的超长内容一直占内存。
+const PARTIAL_MAX: usize = 64 << 20;
+
+/// 文件的身份：被换成了另一个文件（改名覆盖、重建）时和原来的不一样。Unix 是设备号加 inode，
+/// 别的系统看创建时间；读不到是 None（不判断）。
+fn identity(meta: &std::fs::Metadata) -> Option<u128> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some((u128::from(meta.dev()) << 64) | u128::from(meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let created = meta.created().ok()?;
+        Some(
+            created
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos(),
+        )
+    }
 }
 
 impl Tail {
@@ -460,12 +556,22 @@ impl Tail {
             path,
             offset: 0,
             partial: Vec::new(),
+            scanned: 0,
+            skipping: false,
+            ident: None,
             reader: Reader::default(),
         }
     }
 
     fn read(&mut self) -> Result<Read> {
-        let len = std::fs::metadata(&self.path)?.len();
+        let meta = std::fs::metadata(&self.path)?;
+        // 换了文件：旧的游标、半行都不能用，从头再来
+        let now = identity(&meta);
+        if self.ident.is_some() && now.is_some() && self.ident != now {
+            return Ok(Read::Shrunk);
+        }
+        self.ident = now;
+        let len = meta.len();
         let read_to = self.offset + self.partial.len() as u64;
         if len < read_to {
             return Ok(Read::Shrunk);
@@ -479,10 +585,29 @@ impl Tail {
         let mut chunk = Vec::with_capacity(want as usize);
         file.take(want).read_to_end(&mut chunk)?;
         let more = read_to + (chunk.len() as u64) < len;
+        // 正在跳过超长的一行：丢到换行为止，位置照样往前走
+        if self.skipping {
+            match chunk.iter().position(|byte| *byte == b'\n') {
+                Some(end) => {
+                    self.offset += end as u64 + 1;
+                    chunk.drain(..=end);
+                    self.skipping = false;
+                }
+                None => {
+                    self.offset += chunk.len() as u64;
+                    chunk.clear();
+                }
+            }
+        }
         self.partial.extend_from_slice(&chunk);
         let mut entries = Vec::new();
         let mut start = 0;
-        while let Some(end) = self.partial[start..].iter().position(|byte| *byte == b'\n') {
+        // 半行里已经扫过、没有换行的那一截不再扫
+        while let Some(end) = self.partial[start.max(self.scanned)..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|end| end + start.max(self.scanned) - start)
+        {
             let line = &self.partial[start..start + end];
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if !line.is_empty() {
@@ -495,20 +620,29 @@ impl Tail {
         }
         self.offset += start as u64;
         self.partial.drain(..start);
+        self.scanned = self.partial.len();
+        if self.partial.len() > PARTIAL_MAX {
+            eprintln!(
+                "kuaid: 对话记录里有超长的一行（超过 {} MB），已跳过",
+                PARTIAL_MAX >> 20
+            );
+            self.offset += self.partial.len() as u64;
+            self.partial.clear();
+            self.scanned = 0;
+            self.skipping = true;
+        }
         Ok(Read::Entries(entries, more))
     }
 }
 
-/// `chat_image {session, at, index}`：会话 `session` 的记录里，从第 `at` 字节开始的那一行的第 `index`
-/// 张图，记录先在默认目录里找，再到 `others`（[`Chats::dirs`]）里找。返回类型和内容。
-pub fn image(session: &str, at: u64, index: u32, others: &[PathBuf]) -> Result<(String, Vec<u8>)> {
-    let found = std::iter::once(claude_dir())
-        .chain(others.iter().cloned())
-        .find_map(|dir| transcript(&dir, "", session));
-    let Some(path) = found else {
-        bail!("找不到会话 {session} 的记录");
+/// `chat_image {session, at, index}`：这个连接上订阅正在读的记录（`path`，见 [`Chats::bound`]）里，
+/// 从第 `at` 字节开始的那一行的第 `index` 张图。不按会话号另找：同号的记录可能在别的目录里。
+/// 返回类型和内容。
+pub fn image(path: Option<&Path>, at: u64, index: u32) -> Result<(String, Vec<u8>)> {
+    let Some(path) = path else {
+        bail!("没有在读这个会话的记录");
     };
-    let mut file = File::open(&path).with_context(|| format!("无法打开 {}", path.display()))?;
+    let mut file = File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
     file.seek(SeekFrom::Start(at))?;
     let mut line = Vec::new();
     BufReader::new(file.take(LINE_MAX)).read_until(b'\n', &mut line)?;
@@ -638,6 +772,31 @@ mod tests {
         );
     }
 
+    /// 认定的进程没了（登记文件却还在）：丢掉重新找，不停在旧会话上。
+    #[test]
+    fn 认定的进程不在了就丢掉() {
+        let _scan = scan_lock();
+        let (_temp, dir) = temp();
+        let me = std::process::id();
+        let dead = 4_000_000_000;
+        register(&dir, dead, "s1", "idle");
+        let mut follow = Follow::new(dir.clone());
+        let mut pushes = Vec::new();
+        let registered = read_registered(&dir, dead).unwrap();
+        follow.begin(dir.clone(), dead, registered, &mut pushes);
+        follow.checked = None;
+        let (pushes, _) = follow.step(me);
+        assert!(follow.current.is_none());
+        assert_eq!(
+            pushes[0],
+            ChatPush {
+                reset: true,
+                loaded: true,
+                ..Default::default()
+            }
+        );
+    }
+
     #[test]
     fn 别的终端里的不认() {
         let _scan = scan_lock();
@@ -702,7 +861,7 @@ mod tests {
         line(&projects.join("s1.jsonl"), user("u1", None, "你好"));
         let mut follow = Follow::new(default.clone());
         let (pushes, _) = follow.step(std::process::id());
-        let other_dir = follow.other_dir.take();
+        let bound = follow.bound.take();
         register(&own, pid, "s1", "busy");
         let (later, _) = follow.step(std::process::id());
         // 默认目录里登记了的先认
@@ -728,13 +887,13 @@ mod tests {
         assert!(
             matches!(&entries[..], [entry] if matches!(&entry.body, ChatBody::User { text, .. } if text == "你好"))
         );
-        assert_eq!(other_dir.as_ref(), Some(&own));
-        // 取图时也到记下的目录里找记录
-        let missing = image("s1", 0, 0, &[]).unwrap_err().to_string();
-        let no_image = image("s1", 0, 0, std::slice::from_ref(&own))
-            .unwrap_err()
-            .to_string();
-        assert!(missing.contains("找不到会话"), "{missing}");
+        // 取图只读订阅正在读的那份记录，不按会话号另找
+        let (session, path) = bound.unwrap();
+        assert_eq!(session, "s1");
+        assert!(path.starts_with(&own));
+        let missing = image(None, 0, 0).unwrap_err().to_string();
+        let no_image = image(Some(&path), 0, 0).unwrap_err().to_string();
+        assert!(missing.contains("没有在读"), "{missing}");
         assert!(no_image.contains("没有这张图"), "{no_image}");
         assert_eq!(later[0].status.as_deref(), Some("busy"));
         assert!(!later[0].reset);
@@ -743,6 +902,64 @@ mod tests {
         assert_eq!(env_dir, Some(root.join("env")));
         #[cfg(windows)]
         assert_eq!(env_dir, None);
+    }
+
+    /// 一行分几次写出来：半行不解析，写完整了才出；已经扫过的半行不重扫但结果一样。
+    #[test]
+    fn 半行写完整了才解析() {
+        let (_temp, dir) = temp();
+        let file = dir.join("s.jsonl");
+        let text = user("u1", None, "你好，世界").to_string();
+        let (head, rest) = text.split_at(text.len() / 2);
+        let append = |bytes: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+                .unwrap();
+            f.write_all(bytes.as_bytes()).unwrap();
+        };
+        let mut tail = Tail::new(file.clone());
+        append(head);
+        let Read::Entries(entries, _) = tail.read().unwrap() else {
+            panic!()
+        };
+        assert!(entries.is_empty());
+        append(&rest[..rest.len() / 2]);
+        let Read::Entries(entries, _) = tail.read().unwrap() else {
+            panic!()
+        };
+        assert!(entries.is_empty());
+        append(&format!("{}\n", &rest[rest.len() / 2..]));
+        let Read::Entries(entries, _) = tail.read().unwrap() else {
+            panic!()
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(tail.offset, text.len() as u64 + 1);
+    }
+
+    /// 超长的一行跳过：位置照样往前走，下一行正常读。
+    #[test]
+    fn 超长的一行跳过_位置不乱() {
+        let (_temp, dir) = temp();
+        let file = dir.join("s.jsonl");
+        let mut tail = Tail::new(file.clone());
+        // 不用真写 64 MB：直接进入跳过状态
+        tail.skipping = true;
+        let long = "x".repeat(1000);
+        std::fs::write(&file, format!("{long}\n")).unwrap();
+        let next = user("u2", None, "下一行").to_string();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        writeln!(f, "{next}").unwrap();
+        let Read::Entries(entries, _) = tail.read().unwrap() else {
+            panic!()
+        };
+        assert_eq!(entries.len(), 1);
+        assert!(!tail.skipping);
+        assert_eq!(tail.offset, 1001 + next.len() as u64 + 1);
     }
 
     #[test]

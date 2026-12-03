@@ -30,6 +30,8 @@ pub(super) struct Discarded {
     unmerge: bool,
     /// 这个操作连暂存区一起改了：撤销时把这些文件在暂存区里的样子也放回去
     staged: bool,
+    /// 做完时这些文件在暂存区里的样子（`ls-files -s`）：撤销前核对没被动过；没读到是 None
+    index: Option<Vec<u8>>,
 }
 
 /// 「已丢弃」那条通知的标识：同一时间只留一条（撤销的总是最近一次）。
@@ -51,6 +53,22 @@ async fn snap(
         .await?
         .ok()?;
     workfile::parse_snap(files, &out).ok_or_else(|| anyhow::anyhow!(tr("无法识别读取结果")))
+}
+
+/// 几个文件在暂存区里现在的样子（模式、对象、阶段）。
+async fn index_state(
+    channel: &fr_channel::Channel,
+    repo: &str,
+    files: &[String],
+) -> anyhow::Result<Vec<u8>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut list: Vec<String> = ["--literal-pathspecs", "ls-files", "-s", "-z", "--"]
+        .map(String::from)
+        .to_vec();
+    list.extend(files.iter().cloned());
+    channel.git(repo, list).await?.ok()
 }
 
 impl RepoView {
@@ -266,6 +284,10 @@ impl RepoView {
         } = done;
         cx.spawn_in(window, async move |this, cx| {
             let after = snap(&channel, &repo, &files, false).await;
+            let index = match staged {
+                true => index_state(&channel, &repo, &files).await.ok(),
+                false => None,
+            };
             this.update_in(cx, |this, window, cx| {
                 let after = after.unwrap_or_else(|_| vec![Snap::Unknown; files.len()]);
                 // 最后一步说失败：文件一个都没变就是真的没做成；变了是带着冲突做上了
@@ -287,6 +309,7 @@ impl RepoView {
                     after,
                     unmerge,
                     staged,
+                    index,
                 });
                 let text = match (unmerge, lost) {
                     (true, _) => tf!("{done}，部分文件有冲突。", done = done.as_str()),
@@ -345,55 +368,104 @@ impl RepoView {
     }
 
     /// 撤销上一次丢弃（通知里的「撤销」、本地修改里的 Ctrl+Z）：丢弃后又被改过的文件不放回。
+    /// 动手前先把工作区和暂存区都核对完，有一处对不上就一样都不动。
     pub(super) fn undo_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(discarded) = self.discarded.take() else {
             return;
         };
+        let Some(channel) = self.channel.clone() else {
+            self.discarded = Some(discarded);
+            return;
+        };
+        let repo = self.entry.path.clone();
         let label = discarded.label;
         window.remove_notification::<DiscardNote>(cx);
-        let changed: Vec<(&String, (&Snap, &Snap))> = discarded
+        let changed: Vec<(String, Snap, Snap)> = discarded
             .files
             .iter()
             .zip(discarded.before.iter().zip(&discarded.after))
             .filter(|(_, (before, after))| {
                 before != after && **before != Snap::Unknown && **after != Snap::Unknown
             })
+            .map(|(file, (before, after))| (file.clone(), before.clone(), after.clone()))
             .collect();
-        let mut steps: Vec<Step> = Vec::new();
-        // 带着冲突应用上的：先把这些文件在暂存区里的冲突状态清掉，再放回内容
-        if discarded.unmerge && !changed.is_empty() {
-            let mut reset: Vec<String> = ["reset", "-q", "--"].map(String::from).to_vec();
-            reset.extend(changed.iter().map(|(file, _)| (*file).clone()));
-            steps.push(Step::local(reset));
-        }
-        steps.extend(changed.iter().map(|(file, (before, after))| {
-            let changed = tf!(
-                "{file} 在{label}后又被修改，未撤销。",
-                file = file.as_str(),
-                label
-            );
-            Step::local(workfile::unsnap_args(file, before, after, &changed))
-                .shown(format!("restore {}", fr_core::git::sh_quote(file)))
-        }));
-        // 连暂存区一起改了的（补丁应用到暂存区、三方合并）：git 要求这些文件应用前工作区和暂存区
-        // 一样，所以内容放回以后照着工作区更新暂存区，就是应用前的样子
-        if discarded.staged && !changed.is_empty() {
-            let mut index: Vec<String> = ["update-index", "--add", "--remove", "--"]
-                .map(String::from)
-                .to_vec();
-            index.extend(changed.iter().map(|(file, _)| (*file).clone()));
-            steps.push(Step::local(index));
-        }
-        if steps.is_empty() {
+        if changed.is_empty() {
             return;
         }
-        self.run_seq(
-            tf!("撤销{label}", label),
-            steps,
-            window,
-            cx,
-            |_, _, _, _| {},
-        );
+        cx.spawn_in(window, async move |this, cx| {
+            let names: Vec<String> = changed.iter().map(|(file, _, _)| file.clone()).collect();
+            let now = snap(&channel, &repo, &names, false).await;
+            let index = match discarded.staged {
+                true => Some(index_state(&channel, &repo, &discarded.files).await),
+                false => None,
+            };
+            this.update_in(cx, |this, window, cx| {
+                // 读不到现在的样子：不知道能不能放回，撤销记录留着，稍后还能再点
+                let (now, index) = match (now, index) {
+                    (Ok(now), None) => (now, None),
+                    (Ok(now), Some(Ok(index))) => (now, Some(index)),
+                    (Err(err), _) | (_, Some(Err(err))) => {
+                        let text = tf!("无法核对文件现状，未撤销：{err}", err = format!("{err:#}"));
+                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        this.discarded = Some(discarded);
+                        return;
+                    }
+                };
+                let stale = changed
+                    .iter()
+                    .zip(&now)
+                    .find(|((_, _, after), now)| after != *now);
+                if let Some(((file, _, _), _)) = stale {
+                    let text = tf!(
+                        "{file} 在{label}后又被修改，未撤销。",
+                        file = file.as_str(),
+                        label
+                    );
+                    window.push_notification(Notification::warning(text), cx);
+                    return;
+                }
+                // 暂存区也要和做完时一样：后来暂存的内容不能被盖掉
+                if discarded.staged && index != discarded.index {
+                    let text = tf!("{label}后暂存区又有变化，未撤销。", label);
+                    window.push_notification(Notification::warning(text), cx);
+                    return;
+                }
+                let mut steps: Vec<Step> = Vec::new();
+                // 带着冲突应用上的：先把这些文件在暂存区里的冲突状态清掉，再放回内容
+                if discarded.unmerge {
+                    let mut reset: Vec<String> = ["reset", "-q", "--"].map(String::from).to_vec();
+                    reset.extend(names.iter().cloned());
+                    steps.push(Step::local(reset));
+                }
+                steps.extend(changed.iter().map(|(file, before, after)| {
+                    let changed = tf!(
+                        "{file} 在{label}后又被修改，未撤销。",
+                        file = file.as_str(),
+                        label
+                    );
+                    Step::local(workfile::unsnap_args(file, before, after, &changed))
+                        .shown(format!("restore {}", fr_core::git::sh_quote(file)))
+                }));
+                // 连暂存区一起改了的（补丁应用到暂存区、三方合并）：git 要求这些文件应用前工作区和
+                // 暂存区一样，所以内容放回以后照着工作区更新暂存区，就是应用前的样子
+                if discarded.staged {
+                    let mut index: Vec<String> = ["update-index", "--add", "--remove", "--"]
+                        .map(String::from)
+                        .to_vec();
+                    index.extend(names.iter().cloned());
+                    steps.push(Step::local(index));
+                }
+                this.run_seq(
+                    tf!("撤销{label}", label),
+                    steps,
+                    window,
+                    cx,
+                    |_, _, _, _| {},
+                );
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

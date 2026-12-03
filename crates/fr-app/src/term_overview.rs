@@ -39,7 +39,7 @@
 //! （原来工具栏上还有一句「点击画面或按 F6 输入」，占标签栏的地方，去掉了）。
 //!
 //! 状态（运行中、静默、待查看、空闲、已退出、状态未知）见 [`TermBoard`]；主机断开时它的终端留在侧栏里
-//! 灰掉，分节头写「未连接」带「重新连接」。终端可以改名（右键「重命名…」、双击名字、F2），同一个仓库
+//! 灰掉，仓库行尾写「未连接」；主机没连着又没有会话可列时，侧栏里是「连接」。终端可以改名（右键「重命名…」、双击名字、F2），同一个仓库
 //! 里重名的自动加序号。侧栏里勾上 2～4 个可以并排查看（[`crate::term_split`]）；右键一个终端「与「…」
 //! 并排」、工具栏的「并排」是直接和显示着的那个并排，并排着时用「添加」、右键「加入并排」再加。
 //!
@@ -390,6 +390,8 @@ pub struct TermOverview {
     split: Option<Split>,
     /// 显示着的终端的对话视图（试验功能「Claude Code 对话视图」，见 [`crate::chat`]）：看对话时才建
     chat: Option<ChatSlot>,
+    /// 现在画的是对话。切到终端时 `chat` 留着（订阅、已读的记录不丢），只是不画
+    chat_shown: bool,
     /// 刚切到对话：建好以后光标进它的输入框
     chat_focus: bool,
     /// 标签栏放标签的那一块有多宽：排完版才知道，这一帧按上一帧量到的排（和标题栏的标签页一样）
@@ -569,21 +571,27 @@ fn term_menu(
                 .ok();
             })
         };
-        let menu = menu
-            .item(
+        // 不绑仓库的会话、不是仓库的目录没有 Git 可开
+        let is_repo = view
+            .upgrade()
+            .is_none_or(|view| view.read(cx).is_git_repo(&slot.entry, cx));
+        let menu = match is_repo {
+            true => menu.item(
                 PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
                     go.0.update(cx, |_, cx| cx.emit(Go::Repo(go.1.entry.clone())))
                         .ok();
                 }),
-            )
-            .item(
-                PopupMenuItem::new(rename_label).on_click(move |_, window, cx| {
-                    rename
-                        .0
-                        .update(cx, |this, cx| this.start_rename(&rename.1, window, cx))
-                        .ok();
-                }),
-            );
+            ),
+            false => menu,
+        };
+        let menu = menu.item(
+            PopupMenuItem::new(rename_label).on_click(move |_, window, cx| {
+                rename
+                    .0
+                    .update(cx, |this, cx| this.start_rename(&rename.1, window, cx))
+                    .ok();
+            }),
+        );
         let menu = split_item(menu, split, &view, &slot, window, cx);
         workspace_items(menu, &view, &slot.entry, false, window, cx)
             .item(
@@ -858,13 +866,19 @@ fn repo_menu(
                         .update(cx, |this, cx| this.new_task_in(&schedule.1, window, cx))
                         .ok();
                 }),
-            )
-            .item(
+            );
+        let menu = match view
+            .upgrade()
+            .is_none_or(|view| view.read(cx).is_git_repo(&entry, cx))
+        {
+            true => menu.item(
                 PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
                     go.0.update(cx, |_, cx| cx.emit(Go::Repo(go.1.clone())))
                         .ok();
                 }),
-            );
+            ),
+            false => menu,
+        };
         workspace_items(menu, &view, &entry, true, window, cx)
     }
 }
@@ -935,6 +949,7 @@ impl TermOverview {
             picks: Vec::new(),
             split: None,
             chat: None,
+            chat_shown: false,
             chat_focus: false,
             tab_room: Rc::new(std::cell::Cell::new(0.)),
             tab_room_used: 0.,
@@ -993,6 +1008,8 @@ impl TermOverview {
         self.opening = None;
         self.picks.clear();
         self.split = None;
+        // 新建会话页是按旧主机建的：换了主机就关掉，不然提交仍开到上一台
+        self.close_composer(cx);
         self.sync(window, cx);
         cx.notify();
     }
@@ -1005,12 +1022,25 @@ impl TermOverview {
 
     /// 右边显示着的会话所在的仓库（没有显示着的就是选中的仓库）：标题栏的「Git」「文件」打开它。
     pub fn current_repo(&self, cx: &App) -> Option<RepoEntry> {
-        let shown = self.shown.as_ref().map(|slot| slot.entry.clone());
+        let shown = self.focused_slot().map(|slot| slot.entry.clone());
         shown
             .or_else(|| self.repo.clone())
             // 不绑仓库的会话、开在不是仓库的目录里的会话没有仓库
             .filter(|entry| !fr_core::protocol::is_session_dir(&entry.path))
             .filter(|entry| !self.plain_dir(entry, cx))
+    }
+
+    /// 正在看的会话：并排时是焦点那一格（换格只改格子，不改 `shown`），否则是 `shown`。
+    fn focused_slot(&self) -> Option<&TermSlot> {
+        match &self.split {
+            Some(split) => split.cells.get(split.focus).map(|cell| &cell.slot),
+            None => self.shown.as_ref(),
+        }
+    }
+
+    /// 这个条目是仓库：不绑仓库的会话、不是仓库的目录没有 Git 可看。
+    pub(crate) fn is_git_repo(&self, entry: &RepoEntry, cx: &App) -> bool {
+        !fr_core::protocol::is_session_dir(&entry.path) && !self.plain_dir(entry, cx)
     }
 
     /// 这是新建会话页的「其他目录…」选的目录（不是仓库）：Git、文件不看它，列表里画文件夹。
@@ -1166,7 +1196,7 @@ impl TermOverview {
                 hue: hues.get(entry).copied(),
             }
         };
-        let pinned_terms = pins
+        let pinned_terms: Vec<Row> = pins
             .pinned_terms
             .iter()
             .filter_map(|slot| row_in(hub, slot))
@@ -1178,7 +1208,7 @@ impl TermOverview {
             .filter_map(|entry| repo_in(hub, entry))
             .map(repo)
             .collect();
-        let groups = tree
+        let groups: Vec<SideGroup> = tree
             .iter()
             .filter_map(|group| {
                 // 固定了的仓库已经在上面，这里不再列
@@ -1201,10 +1231,12 @@ impl TermOverview {
             .collect();
         let seen = self.seen(hub, cx);
         let waiting = seen.iter().filter(|row| row.wants_look()).count();
-        let offline = here.is_some_and(|id| {
+        // 窗口的主机没连着：没有终端可列时（断开后还留着列表的照常列）侧栏里给「连接」
+        let offline = self.host != LOCAL && {
             let board = self.board.read(cx);
-            id != LOCAL && !board.watching(id) && !board.is_offline(id)
-        });
+            !board.watching(&self.host)
+                && (!board.is_offline(&self.host) || (groups.is_empty() && pinned_terms.is_empty()))
+        };
         Side {
             pinned_terms,
             pinned_repos,
@@ -1719,7 +1751,7 @@ impl TermOverview {
     pub fn type_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 看着对话：光标进对话的输入框
         if self.split.is_none()
-            && let Some(slot) = &self.chat
+            && let Some(slot) = self.chat_on()
         {
             slot.chat.focus_handle(cx).focus(window, cx);
             cx.notify();
@@ -1741,11 +1773,14 @@ impl TermOverview {
     /// 打开显示着的终端所在的仓库；没有显示着的就打开选中的仓库（工具栏的「打开仓库」、Enter）。
     /// 1.17 是把终端开成标签页，2026-11-20 去掉了终端标签页。
     fn go(&mut self, cx: &mut Context<Self>) {
-        let entry = match (&self.shown, &self.repo) {
+        let entry = match (self.focused_slot(), &self.repo) {
             (Some(slot), _) => slot.entry.clone(),
             (None, Some(entry)) => entry.clone(),
             (None, None) => return,
         };
+        if !self.is_git_repo(&entry, cx) {
+            return;
+        }
         cx.emit(Go::Repo(entry));
     }
 
@@ -2106,6 +2141,9 @@ impl TermOverview {
         let Some(connecting) = connecting else {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
             window.push_notification(Notification::error(text).autohide(false), cx);
+            if let Some(first) = first {
+                self.restore_composer(Some(entry), first.prompt, window, cx);
+            }
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -2142,11 +2180,28 @@ impl TermOverview {
                 Err(err) => {
                     let text = tf!("终端启动失败：{err}", err);
                     window.push_notification(Notification::error(text).autohide(false), cx);
+                    if let Some(first) = first {
+                        this.restore_composer(Some(entry), first.prompt, window, cx);
+                    }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// 启动失败：新建会话页带着写好的第一句话重开，不让它丢掉。
+    fn restore_composer(
+        &mut self,
+        repo: Option<RepoEntry>,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.compose(repo, window, cx);
+        if let Some(composer) = &self.composer {
+            composer.update(cx, |page, cx| page.set_prompt(prompt, window, cx));
+        }
     }
 
     /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机建一个临时目录（协议 22，要运行的
@@ -2167,6 +2222,9 @@ impl TermOverview {
         let Some(connecting) = connecting else {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
             window.push_notification(Notification::error(text).autohide(false), cx);
+            if let Some(first) = first {
+                self.restore_composer(None, first.prompt, window, cx);
+            }
             return;
         };
         let ask = fr_core::tasks::SessionDirAsk {
@@ -2204,6 +2262,9 @@ impl TermOverview {
                 Err(err) => {
                     let text = tf!("终端启动失败：{err}", err);
                     window.push_notification(Notification::error(text).autohide(false), cx);
+                    if let Some(first) = first {
+                        this.restore_composer(None, first.prompt, window, cx);
+                    }
                 }
             })
             .ok();
@@ -2372,8 +2433,15 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(entry) = self.repo.clone() {
-            self.new_terminal_with(entry, start, window, cx);
+        match self.repo.clone() {
+            Some(entry) => self.new_terminal_with(entry, start, window, cx),
+            // 主机上还没有会话、没选仓库：打开新建会话页，带上所选的程序
+            None => {
+                self.compose(None, window, cx);
+                if let Some(composer) = &self.composer {
+                    composer.update(cx, |page, cx| page.pick_start(start.as_ref(), cx));
+                }
+            }
         }
     }
 
@@ -2675,7 +2743,7 @@ impl TermOverview {
     fn attach(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.select_term(slot.clone(), window, cx);
         // 看着对话：附到对话的输入框里，和消息一起发
-        if let Some(chat) = &self.chat {
+        if let Some(chat) = self.chat_on() {
             chat.chat.update(cx, |chat, cx| chat.pick_files(cx));
             return;
         }
@@ -2958,19 +3026,31 @@ impl TermOverview {
         Some((row.clone(), conn, chat))
     }
 
+    /// 现在画着的对话视图。
+    fn chat_on(&self) -> Option<&ChatSlot> {
+        self.chat.as_ref().filter(|_| self.chat_shown)
+    }
+
     /// 每帧画之前：要看对话就建好对话视图（右边的画面换了就重建），不看了就放掉。
     fn sync_chat(&mut self, hub: &[RepoGroup], window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.shown_chat(hub, cx).filter(|(_, _, chat)| *chat);
-        let (Some((row, conn, _)), Some(peek)) = (wanted, &self.peek) else {
+        let (Some((row, conn, chat)), Some(peek)) = (self.shown_chat(hub, cx), &self.peek) else {
             self.chat = None;
+            self.chat_shown = false;
             self.chat_focus = false;
             return;
         };
-        if self
-            .chat
-            .as_ref()
-            .is_some_and(|slot| slot.shows(&peek.view))
-        {
+        self.chat_shown = chat;
+        if let Some(slot) = self.chat.as_ref().filter(|slot| slot.shows(&peek.view)) {
+            // 留着的对话视图重新显示：光标进它的输入框
+            if chat && std::mem::take(&mut self.chat_focus) {
+                slot.chat.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        // 换了终端、又不看对话：旧的放掉
+        if !chat {
+            self.chat = None;
+            self.chat_focus = false;
             return;
         }
         // 刚切过来的、焦点本来在终端里的：光标进对话的输入框
@@ -3003,7 +3083,8 @@ impl TermOverview {
             // 下一帧建好对话视图，光标进它的输入框
             true => self.chat_focus = true,
             false => {
-                self.chat = None;
+                // 对话视图留着，切回来不用整份记录重读
+                self.chat_shown = false;
                 self.type_in(window, cx);
             }
         }
@@ -4480,7 +4561,8 @@ impl TermOverview {
                 }
                 // 并排着时右边不换：点仓库只收起、展开
                 match clicks >= 2 {
-                    true => cx.emit(Go::Repo(for_go.clone())),
+                    true if this.is_git_repo(&for_go, cx) => cx.emit(Go::Repo(for_go.clone())),
+                    true => {}
                     false if this.split.is_none() => {
                         this.select_repo(for_click.clone(), window, cx)
                     }
@@ -4532,11 +4614,11 @@ impl TermOverview {
         hasher.finish()
     }
 
-    /// 选的那台服务器还没连上：说一声，给一个「连接」。
-    fn render_connect(&self, side: &Side, cx: &mut Context<Self>) -> AnyElement {
+    /// 窗口的主机还没连上：说一声，给一个「连接」。
+    fn render_connect(&self, cx: &mut Context<Self>) -> AnyElement {
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let app = self.app.read(cx);
-        let id = side.scope.clone().unwrap_or_default();
+        let id = self.host.clone();
         let status = app.status(&id);
         let connecting = matches!(status, crate::app_state::ConnStatus::Connecting);
         // 刚才连过、没连上：把原因写出来，不然点了「连接」像没反应
@@ -4619,7 +4701,7 @@ impl TermOverview {
             theme.primary,
         );
         // 重开 Kuai、重连以后离开期间有新输出的：顶上一条，可以全部标为已看
-        let away = self.board.read(cx).away_count();
+        let away = self.board.read(cx).away_count(&self.host);
         let away = (away > 0).then(|| {
             h_flex()
                 .flex_none()
@@ -4647,7 +4729,9 @@ impl TermOverview {
                         .hover(|s| s.underline())
                         .child(tr("全部标为已看"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.board.update(cx, |board, cx| board.clear_away(cx));
+                            let host = this.host.clone();
+                            this.board
+                                .update(cx, |board, cx| board.clear_away(&host, cx));
                         })),
                 )
         });
@@ -4776,7 +4860,7 @@ impl TermOverview {
         // 树是空的：列着全部电脑、上面又有固定的时候不用说（没有的已经在上面了）
         let empty = side.groups.is_empty() && !side.offline && (scoped || !has_pinned);
         let switcher: Option<AnyElement> = None;
-        let connect = side.offline.then(|| self.render_connect(side, cx));
+        let connect = side.offline.then(|| self.render_connect(cx));
         // 窗口只看一台主机：别的主机连没连着不在这里说（这台没连着时上面有「连接」）
         let offline: Option<String> = None;
         let hint = |keys: SharedString, text: &'static str| {
@@ -5424,7 +5508,7 @@ impl TermOverview {
                 // 提示、「看没看过」才跟得上
                 .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
                 // 看着对话（试验功能）：画对话视图，终端的画面不画（它照样收输出）
-                .child(match &self.chat {
+                .child(match self.chat_on() {
                     Some(slot) if slot.shows(&peek.view) => slot.chat.clone().into_any_element(),
                     _ => peek.view.clone().into_any_element(),
                 })

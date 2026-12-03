@@ -40,19 +40,27 @@ pub fn base_args(path: &str, style: &str, labels: [&str; 3]) -> Vec<String> {
 /// 是什么样（`f` 普通文件、`-` 不存在、`?` 符号链接、目录这类存不了的），一行 `===` 以后是那些普通
 /// 文件的散列，顺序一样。第一个参数是 `w` 时内容写进对象库（`hash-object -w`，按原样字节、不过
 /// 过滤器），否则只算散列（丢弃以后记下来，撤销前核对）。散列一次算完，文件多也只起一个 git。
-const SNAP: &str = r#"alias.fr-snap=!f(){ w=; [ "$1" = w ] && w=-w; t=$(mktemp) || return 1; while IFS= read -r p; do if [ -L "$p" ] || [ -d "$p" ]; then echo '?'; elif [ -f "$p" ]; then echo f; printf '%s\n' "$p" >> "$t"; elif [ -e "$p" ]; then echo '?'; else echo -; fi; done; echo ===; git hash-object --no-filters $w --stdin-paths < "$t"; r=$?; rm -f "$t"; return $r; }; f"#;
+const SNAP: &str = r#"alias.fr-snap=!f(){ s(){ case "$1" in /*|[A-Za-z]:*|..|../*|*/..|*/../*) return 1;; esac; d=$(dirname -- "$1"); while [ "$d" != . ] && [ "$d" != / ]; do [ -L "$d" ] && return 1; n=$(dirname -- "$d"); [ "$n" = "$d" ] && break; d=$n; done; return 0; }; w=; [ "$1" = w ] && w=-w; t=$(mktemp) || return 1; while IFS= read -r p; do if ! s "$p" || [ -L "$p" ] || [ -d "$p" ]; then echo '?'; elif [ -f "$p" ]; then echo f; printf '%s\n' "$p" >> "$t"; elif [ -e "$p" ]; then echo '?'; else echo -; fi; done; echo ===; git hash-object --no-filters $w --stdin-paths < "$t"; r=$?; rm -f "$t"; return $r; }; f"#;
 
 /// 撤销丢弃时放回一个文件：先核对它现在还是丢弃后的样子（第三个参数：散列，或 `-` 表示不存在），
 /// 不是就把第四个参数（说明）写到标准错误、不动；是就放回丢弃前的样子（第二个参数：对象库里的
 /// 内容，或 `-` 表示原来没有这个文件，删掉）。
-const UNSNAP: &str = r#"alias.fr-unsnap=!f(){ c=-; if [ -L "$1" ] || [ -d "$1" ]; then c='?'; elif [ -f "$1" ]; then c=$(git hash-object --no-filters -- "$1") || c='?'; elif [ -e "$1" ]; then c='?'; fi; if [ "$c" != "$3" ]; then printf '%s\n' "$4" >&2; return 1; fi; if [ "$2" = - ]; then rm -f -- "$1"; else d=$(dirname -- "$1"); mkdir -p -- "$d" && git cat-file blob "$2" > "$1"; fi; }; f"#;
+const UNSNAP: &str = r#"alias.fr-unsnap=!f(){ s(){ case "$1" in /*|[A-Za-z]:*|..|../*|*/..|*/../*) return 1;; esac; d=$(dirname -- "$1"); while [ "$d" != . ] && [ "$d" != / ]; do [ -L "$d" ] && return 1; n=$(dirname -- "$d"); [ "$n" = "$d" ] && break; d=$n; done; return 0; }; s "$1" || { printf '%s\n' "$4" >&2; return 1; }; c=-; if [ -L "$1" ] || [ -d "$1" ]; then c='?'; elif [ -f "$1" ]; then c=$(git hash-object --no-filters -- "$1") || c='?'; elif [ -e "$1" ]; then c='?'; fi; if [ "$c" != "$3" ]; then printf '%s\n' "$4" >&2; return 1; fi; if [ "$2" = - ]; then rm -f -- "$1"; else d=$(dirname -- "$1"); mkdir -p -- "$d" && git cat-file blob "$2" > "$1"; fi; }; f"#;
 
-/// 从工作区删掉一个文件（不碰暂存区）：把文件恢复成某个版本、那个版本里又没有它时用。
-const REMOVE: &str = r#"alias.fr-rm=!f(){ rm -f -- "$1"; }; f"#;
+/// 从工作区删掉一个文件（不碰暂存区）：把文件恢复成某个版本、那个版本里又没有它时用。路径不在工作区
+/// 内（经符号链接目录、绝对路径、`..`）就拒绝；快照、撤销用同一段检查（`s`）。
+const REMOVE: &str = r#"alias.fr-rm=!f(){ s(){ case "$1" in /*|[A-Za-z]:*|..|../*|*/..|*/../*) return 1;; esac; d=$(dirname -- "$1"); while [ "$d" != . ] && [ "$d" != / ]; do [ -L "$d" ] && return 1; n=$(dirname -- "$d"); [ "$n" = "$d" ] && break; d=$n; done; return 0; }; s "$1" || { printf '%s\n' "$2" >&2; return 1; }; rm -f -- "$1"; }; f"#;
 
-/// 从工作区删掉 `path`（见 [`REMOVE`]）。
-pub fn remove_args(path: &str) -> Vec<String> {
-    vec!["-c".into(), REMOVE.into(), "fr-rm".into(), path.into()]
+/// 从工作区删掉 `path`（见 [`REMOVE`]）。路径经过符号链接目录、或写成绝对路径、带 `..` 时不删，
+/// 标准错误里是 `refused`；存快照、撤销放回也按同一条规则，不碰工作区以外的文件。
+pub fn remove_args(path: &str, refused: &str) -> Vec<String> {
+    vec![
+        "-c".into(),
+        REMOVE.into(),
+        "fr-rm".into(),
+        path.into(),
+        refused.into(),
+    ]
 }
 
 /// 一个文件在某一刻的样子（见 [`snap_args`]）。
@@ -420,5 +428,64 @@ tail
         assert!(split_read(b"not a hash\nx").is_none());
         assert!(split_read(b"\nx").is_none());
         assert!(split_read(b"abc").is_none());
+    }
+
+    /// 工作区以外的文件：`..`、绝对路径、经符号链接目录都不读、不删、不放回。
+    #[test]
+    fn 路径出了工作区就不碰() {
+        let base = std::env::temp_dir().join(format!("fr-workfile-escape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, outside) = (base.join("repo"), base.join("outside"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        crate::git::run(&dir, &["init", "-q"]).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"keep\n").unwrap();
+        std::fs::write(dir.join("ok.txt"), b"x\n").unwrap();
+        let mut paths: Vec<String> = vec!["ok.txt".into(), "../outside/secret.txt".into()];
+        paths.push(
+            outside
+                .join("secret.txt")
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
+        );
+        // 符号链接目录：建不了（Windows 没权限）就只测前两种
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, dir.join("link")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside, dir.join("link")).is_ok();
+        if linked {
+            paths.push("link/secret.txt".into());
+        }
+        for path in &paths[1..] {
+            let out = run(&dir, &remove_args(path, "refused"), None);
+            assert!(!out.status.success(), "{path}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("refused"));
+        }
+        assert_eq!(
+            std::fs::read(outside.join("secret.txt")).unwrap(),
+            b"keep\n"
+        );
+        // 快照：工作区外的一律当存不了，不读内容
+        let out = ok(run(&dir, &snap_args(true), Some(&snap_stdin(&paths))));
+        let snaps = parse_snap(&paths, &out).unwrap();
+        assert!(matches!(snaps[0], Snap::Blob(_)));
+        assert!(
+            snaps[1..].iter().all(|snap| *snap == Snap::Unknown),
+            "{snaps:?}"
+        );
+        // 撤销放回：同样不碰
+        for path in &paths[1..] {
+            let args = unsnap_args(path, &Snap::Absent, &Snap::Unknown, "changed");
+            let out = run(&dir, &args, None);
+            assert!(!out.status.success(), "{path}");
+        }
+        assert_eq!(
+            std::fs::read(outside.join("secret.txt")).unwrap(),
+            b"keep\n"
+        );
+        // 工作区里的正常文件照删
+        ok(run(&dir, &remove_args("ok.txt", "refused"), None));
+        assert!(!dir.join("ok.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

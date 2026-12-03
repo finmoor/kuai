@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,51 @@ impl Outbox {
             queue = self.0.room.wait(queue).unwrap();
         }
         self.enqueue(queue, None, frame);
+    }
+
+    /// 同 [`Self::send`]，但等空位时可以取消：`stop` 置了就放弃，返回 false。放进去的带 `key`，
+    /// 取消后 [`Self::discard`] 能把还没写的丢掉。对话订阅用。
+    pub fn send_keyed(
+        &self,
+        key: u64,
+        response: &Response,
+        payload: &[u8],
+        stop: &AtomicBool,
+    ) -> bool {
+        let frame = encode(response, payload);
+        let mut queue = self.0.queue.lock().unwrap();
+        while queue.bytes > HIGH_WATER && !queue.closed {
+            if stop.load(Ordering::Acquire) {
+                return false;
+            }
+            queue = self
+                .0
+                .room
+                .wait_timeout(queue, Duration::from_millis(200))
+                .unwrap()
+                .0;
+        }
+        if stop.load(Ordering::Acquire) {
+            return false;
+        }
+        self.enqueue(queue, Some(key), frame);
+        true
+    }
+
+    /// 丢掉队列里还没写的、带这个 `key` 的消息（已交给写线程那一批的不在内）。
+    pub fn discard(&self, key: u64) {
+        let mut queue = self.0.queue.lock().unwrap();
+        let mut freed = 0;
+        queue.frames.retain(|(k, frame)| {
+            let drop_it = *k == Some(key);
+            if drop_it {
+                freed += frame.len();
+            }
+            !drop_it
+        });
+        queue.bytes = queue.bytes.saturating_sub(freed);
+        drop(queue);
+        self.0.room.notify_all();
     }
 
     /// 放一条消息，不等；队列里积得太多时不放，返回 false。已经关了也返回 false。
@@ -364,6 +410,27 @@ mod tests {
         out.drain(Duration::from_secs(10));
         out.close();
         assert_eq!(reading.join().unwrap(), 1099);
+    }
+
+    #[test]
+    fn 取消的订阅不再卡在等空位上() {
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let out = Outbox::new(writer);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (out2, stop2) = (out.clone(), stop.clone());
+        let sender = std::thread::spawn(move || {
+            let (response, payload) = chunk(7, 1 << 20);
+            // 对方不读，积过上限后会卡住，直到取消
+            while out2.send_keyed(7, &response, &payload, &stop2) {}
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!sender.is_finished());
+        stop.store(true, Ordering::Release);
+        sender.join().unwrap();
+        let before = out.queued();
+        out.discard(7);
+        assert!(out.queued() < before || before == 0);
+        out.close();
     }
 
     #[test]

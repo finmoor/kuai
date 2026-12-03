@@ -28,21 +28,21 @@ pub(super) enum Page {
     NewRequest(String),
 }
 
-/// `git config --get-regexp ^remote\..*\.url$` 的输出：（远程名，地址）。远程名里可以有点。
+/// `git remote -v` 的输出：（远程名，抓取地址）。这条命令给的是展开了 `url.<base>.insteadOf` 的地址，
+/// 读 config 原始值得不到。
 pub(super) fn parse_remote_urls(out: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(out)
         .lines()
         .filter_map(|line| {
-            let (key, url) = line.split_once(' ')?;
-            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-            (!name.is_empty() && !url.trim().is_empty())
-                .then(|| (name.to_string(), url.trim().to_string()))
+            let (name, rest) = line.split_once('\t')?;
+            let url = rest.trim().strip_suffix("(fetch)")?.trim();
+            (!name.is_empty() && !url.is_empty()).then(|| (name.to_string(), url.to_string()))
         })
         .collect()
 }
 
 pub(super) fn remote_urls_args() -> Vec<String> {
-    args(&["config", "--get-regexp", r"^remote\..*\.url$"])
+    args(&["remote", "-v"])
 }
 
 impl RepoView {
@@ -79,6 +79,31 @@ impl RepoView {
     pub(super) fn web_remote(&self) -> String {
         self.upstream_remote()
             .unwrap_or_else(|| self.default_remote())
+    }
+
+    /// 创建合并请求的来源：本地分支 `branch` 推到了哪个远程的哪个分支（远程名，远程上的分支名）。
+    /// 先看上游，上游所在的远程没有网页就找有网页、又有同名分支的远程；没推过（没有上游或上游已
+    /// 删除、也没有同名的远程分支）是 None。各处入口都用它，分支名才一致。
+    pub(super) fn request_source(&self, branch: &str) -> Option<(String, String)> {
+        let upstream = self
+            .refs
+            .branches
+            .iter()
+            .find(|b| b.name == branch)
+            .filter(|b| !b.gone)
+            .and_then(|b| b.upstream.as_deref())
+            .and_then(|upstream| self.split_remote_ref(upstream))
+            .filter(|(remote, _)| self.web_of(remote).is_some());
+        upstream.or_else(|| {
+            self.web_remotes().into_iter().find_map(|(remote, _)| {
+                let full = format!("{remote}/{branch}");
+                self.refs
+                    .remotes
+                    .iter()
+                    .any(|b| b.name == full)
+                    .then(|| (remote, branch.to_string()))
+            })
+        })
     }
 
     /// 有网页可开的远程：（远程名，网页）。
@@ -256,7 +281,9 @@ impl RepoView {
         }
         let view = cx.entity().downgrade();
         let branch = self.status.as_ref().and_then(|s| s.branch.clone());
-        let remote = self.web_remote();
+        let source = branch
+            .as_deref()
+            .and_then(|branch| self.request_source(branch));
         let request = self.request_name(cx);
         Some(Box::new(move |mut menu, _, _| {
             menu = menu.separator().label(tr("在浏览器中打开"));
@@ -274,11 +301,18 @@ impl RepoView {
                     },
                 ));
             }
-            if let Some(branch) = &branch {
-                let (view, branch, remote) = (view.clone(), branch.clone(), remote.clone());
-                menu = menu.item(PopupMenuItem::new(tf!("创建{request}…", request)).on_click(
+            if branch.is_some() {
+                let view = view.clone();
+                let (label, disabled) = match source {
+                    Some(_) => (tf!("创建{request}…", request), false),
+                    None => (tf!("创建{request}（尚未推送）", request), true),
+                };
+                let source = source.clone();
+                menu = menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
                     move |_, window, cx| {
-                        let (branch, remote) = (branch.clone(), remote.clone());
+                        let Some((remote, branch)) = source.clone() else {
+                            return;
+                        };
                         view.update(cx, |this, cx| {
                             this.open_web(remote, Page::NewRequest(branch), window, cx)
                         })
@@ -341,7 +375,12 @@ mod tests {
 
     #[test]
     fn 读出各远程的地址() {
-        let out = "remote.origin.url git@github.com:o/r.git\nremote.up.stream.url https://h/o/r\nremote.x.pushurl nope\nremote..url bad\n";
+        let out = "origin\tgit@github.com:o/r.git (fetch)
+origin\tgit@github.com:o/r.git (push)
+up.stream\thttps://h/o/r (fetch)
+up.stream\thttps://h/o/r (push)
+bad\t (fetch)
+";
         assert_eq!(
             parse_remote_urls(out.as_bytes()),
             [

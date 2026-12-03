@@ -260,6 +260,14 @@ pub fn parse_list(out: &[u8]) -> Vec<PatchFile> {
     }
     for line in String::from_utf8_lossy(&summary).lines() {
         let line = line.trim();
+        // `numstat -z` 对改名只给新路径，原路径在摘要的 rename 行里
+        if let Some((from, to)) = line.strip_prefix("rename ").and_then(rename_paths)
+            && let Some(file) = files.iter_mut().find(|file| file.path == to)
+            && file.orig.is_none()
+        {
+            file.orig = Some(from);
+            continue;
+        }
         let created = line.strip_prefix("create mode ");
         let deleted = line.strip_prefix("delete mode ");
         let Some(rest) = created.or(deleted) else {
@@ -275,6 +283,28 @@ pub fn parse_list(out: &[u8]) -> Vec<PatchFile> {
         }
     }
     files
+}
+
+/// 解 `rename ` 后面的 `旧 => 新 (87%)`；公共的目录前缀、后缀写成 `前缀{旧 => 新}后缀`。
+fn rename_paths(rest: &str) -> Option<(String, String)> {
+    let rest = rest.rsplit_once(" (").map_or(rest, |(path, _)| path);
+    let join = |prefix: &str, mid: &str, suffix: &str| {
+        let joined = format!("{prefix}{mid}{suffix}");
+        // 一边为空时 git 写成 `a/{ => b}/c`，空的那边留下 `//`
+        match mid.is_empty() {
+            true => joined.replacen("//", "/", 1),
+            false => joined,
+        }
+    };
+    if let (Some(open), Some(close)) = (rest.find('{'), rest.rfind('}'))
+        && open < close
+    {
+        let (from, to) = rest[open + 1..close].split_once(" => ")?;
+        let (prefix, suffix) = (&rest[..open], &rest[close + 1..]);
+        return Some((join(prefix, from, suffix), join(prefix, to, suffix)));
+    }
+    let (from, to) = rest.split_once(" => ")?;
+    Some((from.to_string(), to.to_string()))
 }
 
 /// 一个文件预检的结果。
@@ -304,9 +334,16 @@ impl Fit {
 const CHECK: &str = r#"alias.fr-apply-check=!f(){ LC_ALL=C LANGUAGE=C LANG=C git apply --check --verbose "$@" -; }; f"#;
 
 pub fn check_args(three_way: bool) -> Vec<String> {
+    check_mode_args(three_way, false)
+}
+
+/// 按真正应用的方式预检：`index` 是应用到工作区并暂存（`--index`，工作区和暂存区不一致就应用不上）。
+pub fn check_mode_args(three_way: bool, index: bool) -> Vec<String> {
     let mut args = vec!["-c".to_string(), CHECK.into(), "fr-apply-check".into()];
     if three_way {
         args.push("--3way".into());
+    } else if index {
+        args.push("--index".into());
     }
     args
 }
@@ -349,7 +386,10 @@ pub fn parse_check(stderr: &[u8]) -> Vec<(String, Fit)> {
             Some(Fit::Missing)
         } else if line.contains("already exists in") {
             Some(Fit::Exists)
-        } else if line.contains("patch does not apply") || line.contains("patch failed") {
+        } else if line.contains("patch does not apply")
+            || line.contains("patch failed")
+            || line.contains("does not match index")
+        {
             Some(Fit::Mismatch)
         } else if line.starts_with("error: while searching for") {
             None
@@ -442,6 +482,23 @@ pub fn am_args(three_way: bool) -> Vec<String> {
 
 pub fn am_abort_args() -> Vec<String> {
     vec!["am".into(), "--abort".into()]
+}
+
+/// 应用前核对（和应用在同一个写操作里，持着写锁）：HEAD 还是 `head`（空表示还没有提交）、还在
+/// `branch`（空表示分离的 HEAD），没有停在一半的合并、挑拣、还原、变基、`git am`。对不上就把
+/// `message` 写到标准错误、失败。`git am` 的会话 git 的状态读不到，所以这里直接看目录。
+const GUARD: &str = r#"alias.fr-apply-guard=!f(){ [ "$(git rev-parse -q --verify HEAD 2>/dev/null)" = "$1" ] && [ "$(git symbolic-ref -q HEAD 2>/dev/null)" = "$2" ] || { printf '%s\n' "$3" >&2; return 1; }; for n in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD rebase-merge rebase-apply; do [ -e "$(git rev-parse --git-path "$n")" ] && { printf '%s\n' "$3" >&2; return 1; }; done; return 0; }; f"#;
+
+pub fn guard_args(head: &str, branch: Option<&str>, message: &str) -> Vec<String> {
+    let full = branch.map(|name| format!("refs/heads/{name}"));
+    vec![
+        "-c".into(),
+        GUARD.into(),
+        "fr-apply-guard".into(),
+        head.into(),
+        full.unwrap_or_default(),
+        message.into(),
+    ]
 }
 
 #[cfg(test)]
@@ -633,6 +690,112 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
         let log = String::from_utf8(git(&["log", "-1", "--format=%s"])).unwrap();
         assert_eq!(log.trim(), "改动：一");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 改名的原路径从摘要里取() {
+        assert_eq!(
+            rename_paths("a.txt => b.txt (100%)"),
+            Some(("a.txt".into(), "b.txt".into()))
+        );
+        assert_eq!(
+            rename_paths("d 1/{sub/old.txt => new sub.txt} (77%)"),
+            Some(("d 1/sub/old.txt".into(), "d 1/new sub.txt".into()))
+        );
+        assert_eq!(
+            rename_paths("a/{ => b}/c.txt (100%)"),
+            Some(("a/c.txt".into(), "a/b/c.txt".into()))
+        );
+        let out = b"0\t0\td 1/f2.txt\x001\t0\td 1/new sub.txt\x00 rename f2.txt => d 1/f2.txt (100%)\n rename d 1/{sub/old.txt => new sub.txt} (77%)\n";
+        let files = parse_list(out);
+        assert_eq!(files[0].orig.as_deref(), Some("f2.txt"));
+        assert_eq!(files[1].orig.as_deref(), Some("d 1/sub/old.txt"));
+    }
+
+    /// 真的 git：改名补丁列出原路径，`--index` 预检认得出工作区和暂存区不一致。
+    #[test]
+    fn 对着真仓库列改名和按暂存区预检() {
+        let dir = std::env::temp_dir().join(format!("fr-patchfile-rn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("d 1/sub")).unwrap();
+        let git = |args: &[&str]| crate::git::run(&dir, args).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        write("d 1/sub/old.txt", "one\ntwo\nthree\nfour\n");
+        write("top.txt", "x\ny\nz\n");
+        write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        write("a.txt", "1\ntwo\n3\n4\n5\n6\n7\n8\n9\n");
+        git(&["mv", "d 1/sub/old.txt", "d 1/new sub.txt"]);
+        git(&["mv", "top.txt", "moved.txt"]);
+        write("d 1/new sub.txt", "one\ntwo\nthree\nfour\nfive\n");
+        git(&["add", "-A"]);
+        let diff = git(&["diff", "--cached", "-M"]);
+        git(&["reset", "-q", "--hard", "HEAD"]);
+
+        let run = |args: Vec<String>, stdin: &[u8]| {
+            let (running, _) = crate::exec::spawn(&dir, &args, Some(stdin.to_vec())).unwrap();
+            running.collect().unwrap()
+        };
+        let (out, finished) = run(list_args(), &diff);
+        assert_eq!(finished.code, Some(0), "{}", finished.stderr);
+        let files = parse_list(&out);
+        let orig = |path: &str| {
+            files
+                .iter()
+                .find(|file| file.path == path)
+                .and_then(|file| file.orig.clone())
+        };
+        assert_eq!(orig("d 1/new sub.txt").as_deref(), Some("d 1/sub/old.txt"));
+        assert_eq!(orig("moved.txt").as_deref(), Some("top.txt"));
+
+        // 工作区里改了远处的一行、没暂存：直接应用能行，`--index` 不行
+        write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+        let (_, plain) = run(check_mode_args(false, false), &diff);
+        assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+        let (_, indexed) = run(check_mode_args(false, true), &diff);
+        assert_ne!(indexed.code, Some(0), "{}", indexed.stderr);
+        let fits = parse_check(indexed.stderr.as_bytes());
+        assert!(fits.iter().any(|(_, fit)| *fit != Fit::Clean), "{fits:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 应用前核对：位置没变放行；换了分支、HEAD 动了、有停在一半的 `git am` 都拒绝。
+    #[test]
+    fn 应用前核对目标没变() {
+        let dir = std::env::temp_dir().join(format!("fr-patchfile-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| crate::git::run(&dir, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(dir.join("a.txt"), "1\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let head = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+        let head = head.trim();
+        let code = |branch: Option<&str>, head: &str| {
+            let (running, _) =
+                crate::exec::spawn(&dir, &guard_args(head, branch, "changed"), None).unwrap();
+            let (_, finished) = running.collect().unwrap();
+            (finished.code, finished.stderr)
+        };
+        assert_eq!(code(Some("main"), head).0, Some(0));
+        let (status, said) = code(Some("other"), head);
+        assert_eq!(status, Some(1));
+        assert_eq!(said.trim(), "changed");
+        let zero = "0000000000000000000000000000000000000000";
+        assert_eq!(code(Some("main"), zero).0, Some(1));
+        assert_eq!(code(None, head).0, Some(1));
+        // 终端里停着的 git am：目录在、git 的状态认不出
+        std::fs::create_dir_all(dir.join(".git/rebase-apply")).unwrap();
+        assert_eq!(code(Some("main"), head).0, Some(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

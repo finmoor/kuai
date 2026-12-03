@@ -53,7 +53,7 @@ if [ -z "$kuaid" ] && [ "$build_kuaid" = 0 ]; then
 fi
 if [ -n "$kuaid" ]; then
   kuaid=$(cd "$kuaid" && pwd)
-  for file in x86_64-unknown-linux-musl/kuaid x86_64-pc-windows-msvc/kuaid.exe; do
+  for file in x86_64-unknown-linux-musl/kuaid x86_64-pc-windows-msvc/kuaid.exe x86_64-pc-windows-msvc/conpty.dll x86_64-pc-windows-msvc/OpenConsole.exe; do
     if [ ! -f "$kuaid/$file" ]; then
       echo "$kuaid 里没有 $file" >&2
       exit 2

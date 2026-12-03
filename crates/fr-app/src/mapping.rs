@@ -465,15 +465,18 @@ impl AppState {
         }
     }
 
-    /// 一台服务器被移除了：它的映射都断开。
-    pub(crate) fn unmount_server(&mut self, server: &str, cx: &mut Context<Self>) {
+    /// 一台服务器被移除、停用了：它的映射都断开。返回的任务在在路上的写入都落地后结束。
+    pub(crate) fn unmount_server(&mut self, server: &str, cx: &mut Context<Self>) -> Task<()> {
         let ids: Vec<String> = self
             .server(server)
             .map(|server| server.mappings.iter().map(|m| m.id.clone()).collect())
             .unwrap_or_default();
-        for id in ids {
-            self.unmount_mapping(&id, cx).detach();
-        }
+        let closing: Vec<Task<()>> = ids.iter().map(|id| self.unmount_mapping(id, cx)).collect();
+        cx.background_executor().spawn(async move {
+            for closing in closing {
+                closing.await;
+            }
+        })
     }
 
     /// 连上了一台服务器：映射着的换到新的连接上，设了自动映射的映射上。连上的不是挂上时那台电脑

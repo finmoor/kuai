@@ -190,6 +190,8 @@ pub struct RepoView {
     split: Option<curate::Split>,
     /// 已经替哪个要拆分的提交把改动放回工作区了：同一个提交只做一次
     split_started: Option<String>,
+    /// 拆分的 reset 没做成、已经重试了几次
+    split_tries: u8,
     /// 整理提交的视图（开着时 `mode` 是 [`Mode::Curate`]）
     curate: Option<curate::Curate>,
     /// 停在一半时，解决过冲突、还能恢复成冲突状态的文件（见 [`undo`]）
@@ -331,6 +333,7 @@ impl RepoView {
             rebase_reading: false,
             split: None,
             split_started: None,
+            split_tries: 0,
             curate: None,
             resolved: Default::default(),
             resolved_task: None,
@@ -1410,6 +1413,10 @@ impl RepoView {
                         "{unstaged} 个文件有未暂存改动。请暂存或丢弃。",
                         unstaged
                     ));
+                }
+                // 改说明那行被提交钩子拒绝：git 不会重跑，继续就保留旧说明
+                if paused.is_some_and(|p| p.reword_failed) {
+                    more = Some(tr("钩子拒绝了新说明，新说明未应用。继续将保留原说明。").into());
                 }
                 tf!("{name}已按清单暂停，处理后点击「继续」。", name)
             }

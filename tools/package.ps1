@@ -71,7 +71,7 @@ if ($KuaidOnly) {
 }
 if ($Kuaid) {
     $Kuaid = [System.IO.Path]::GetFullPath($Kuaid)
-    foreach ($need in 'x86_64-unknown-linux-musl\kuaid', 'x86_64-pc-windows-msvc\kuaid.exe', 'x86_64-pc-windows-msvc\conpty.dll') {
+    foreach ($need in 'x86_64-unknown-linux-musl\kuaid', 'x86_64-pc-windows-msvc\kuaid.exe', 'x86_64-pc-windows-msvc\conpty.dll', 'x86_64-pc-windows-msvc\OpenConsole.exe') {
         if (-not (Test-Path -LiteralPath (Join-Path $Kuaid $need))) { throw "kuaid 文件夹里缺 $need：$Kuaid" }
     }
 }

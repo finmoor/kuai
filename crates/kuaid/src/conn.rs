@@ -448,10 +448,10 @@ fn handle(
             let at = param("at").and_then(Value::as_u64).unwrap_or_default();
             let index = param("index").and_then(Value::as_u64).unwrap_or_default();
             let conn = conn.clone();
-            let dirs = shared.chats.dirs();
+            let path = shared.chats.bound(conn.id, &session);
             std::thread::spawn(move || {
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
-                match crate::chat::image(&session, at, index, &dirs) {
+                match crate::chat::image(path.as_deref(), at, index) {
                     Ok((media, bytes)) => {
                         let response = Response {
                             id,
@@ -495,7 +495,11 @@ fn handle(
         "task_apply" => {
             let applied = serde_json::from_value::<TaskApply>(request.params)
                 .context("task_apply 参数无效")
-                .and_then(|params| shared.tasks.apply(&params.ops))
+                .and_then(|params| {
+                    shared
+                        .tasks
+                        .apply(&params.ops, conn.protocol.load(Ordering::Relaxed))
+                })
                 .and_then(|file| Ok(serde_json::to_value(file)?));
             conn.reply(id, applied);
         }
@@ -539,6 +543,19 @@ fn handle(
             std::thread::spawn(move || {
                 let made = asked.and_then(|ask| crate::tasks::session_dir(&ask));
                 conn.reply(id, made.and_then(|made| Ok(serde_json::to_value(made)?)));
+            });
+        }
+        // 定时任务运行出来的：先存下最后的画面再结束，收拾工作树。要在任务锁里跑 git，
+        // 放到自己的线程里，不堵着这条连接上的后续请求
+        "term_close" => {
+            let term = param("term")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let (conn, shared) = (conn.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let closed = shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
+                conn.reply(id, Ok(json!({ "closed": closed })));
             });
         }
         "task_screen" => {
@@ -775,12 +792,6 @@ fn simple(shared: &Shared, request: &Request) -> Result<Value> {
         "term_programs" => Ok(json!({
             "programs": shared.terms.programs(param("term").unwrap_or_default())
         })),
-        "term_close" => {
-            // 定时任务运行出来的：先存下最后的画面再结束，收拾工作树
-            let term = param("term").unwrap_or_default();
-            let closed = shared.tasks.close_term(shared, term) || shared.terms.close(term);
-            Ok(json!({ "closed": closed }))
-        }
         other => bail!("未知方法：{other}"),
     }
 }

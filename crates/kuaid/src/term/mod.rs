@@ -28,7 +28,7 @@ use fr_core::protocol::{
 use serde_json::json;
 
 use crate::out::Outbox;
-pub use programs::{Procs, descendants, descends, process_args, process_env};
+pub use programs::{Procs, descendants, descends, process_args, process_cwd, process_env};
 use screen::Screen;
 pub use screen::Size;
 
@@ -509,6 +509,11 @@ impl Session {
             state.activity.resized(&state.screen, Instant::now());
             self.backend.resize(size);
         }
+    }
+
+    /// 什么时候开的（1970 年以来的秒数，升级换程序后还对）：定时任务认会话用。
+    pub fn created_at(&self) -> u64 {
+        self.created
     }
 
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
@@ -1181,8 +1186,8 @@ impl Registry {
         let mut activity = Activity::new(&screen);
         let ago = |past: Duration| Instant::now().checked_sub(past);
         activity.last_change = frozen.quiet.and_then(ago);
-        // 更早的程序交过来的不知道多久没干活：当作最后一次变化就是，和那一版算的一样
-        activity.work = frozen.work.or(frozen.quiet).and_then(ago);
+        // 更早的程序交过来的没有这个值，读交接文件时已经退回最后一次变化；这里 None 就是没干过
+        activity.work = frozen.work.and_then(ago);
         let session = Arc::new(Session {
             id: frozen.id.clone(),
             key: frozen.key,
@@ -1790,9 +1795,8 @@ pub(crate) mod tests {
         // 屏幕多久没变接着算（定时任务的用时靠它）
         let quiet = fresh.get(&term).unwrap().glance().quiet.unwrap();
         assert!((30..40).contains(&quiet.as_secs()), "{quiet:?}");
-        // 没带多久没干活（更早的程序交过来的就这样）：当作最后一次变化就是，和那一版算的一样
-        let work = fresh.list()[0].work_ms.unwrap();
-        assert!((30_000..40_000).contains(&work), "{work}");
+        // 没干过的接过来还是没干过，不退回最后一次变化
+        assert_eq!(fresh.list()[0].work_ms, None);
         let (out2, mut inbox2) = mailbox();
         open(&fresh, "/repo", 9, 1, &out2);
         let again = inbox2.opened();

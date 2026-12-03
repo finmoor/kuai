@@ -3,7 +3,7 @@
 //!
 //! - Linux：终端开的是登录 shell，`~/.profile`、`~/.bashrc` 里设的（nvm 加的 PATH、
 //!   `CLAUDE_CONFIG_DIR` 这些）只有它知道：命令也在同样的 shell（登录、交互）里运行；要的几个变量
-//!   让它打印出来，存 10 分钟。
+//!   让它打印出来，存 10 分钟（读失败的只存 30 秒，且报错，不当成没设）。
 //! - Windows：终端的环境是常驻进程自己的加上注册表里现读的（`win::fresh_env`），命令在 `cmd.exe`
 //!   里运行。
 //!
@@ -11,13 +11,13 @@
 //! `--settings` 里设的 `CLAUDE_CONFIG_DIR` 不算：读到它时全局配置（`.claude.json`，信任记在里面）的位置
 //! 已经定了，只有会话登记、记录跟着换目录（对话视图另外找，见 `chat.rs`）。
 
-use std::io::Read as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -27,26 +27,46 @@ use fr_core::tf;
 /// 从登录 shell 读出来的变量存多久
 #[cfg(unix)]
 const KEPT: Duration = Duration::from_secs(600);
+/// 读失败的结果存多久：不当成功存，也不每次都重试（每次都等满 [`PROBE_WAIT`]）
+#[cfg(unix)]
+const FAILED_KEPT: Duration = Duration::from_secs(30);
 /// 读变量时最多等 shell 多久
 #[cfg(unix)]
 const PROBE_WAIT: Duration = Duration::from_secs(15);
 /// 程序找配置目录要看的变量
 #[cfg(unix)]
 const WANTED: [&str; 4] = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PATH"];
+/// 命令的输出最多收这么多，多的读掉丢弃
+const OUTPUT_LIMIT: usize = 4 << 20;
+/// 超时发了终止信号以后，这么久还没退出就强制结束
+const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// 一个预设的命令运行时看到的环境变量（只有找配置要的那几个是准的）。
 pub struct Env {
     vars: Vec<(String, String)>,
+    /// 读不到登录 shell 的环境：里面是原因，这时配置在哪是猜的
+    failed: Option<String>,
 }
 
 impl Env {
     /// 预设的命令 `command` 运行时的环境。
     pub fn for_command(command: &str) -> Env {
-        let mut vars = base();
+        let (mut vars, failed) = base();
         for (name, value) in fr_core::task::command_env(command) {
             set(&mut vars, name, value);
         }
-        Env { vars }
+        Env { vars, failed }
+    }
+
+    /// 环境读到了没有；没读到时配置在哪是猜的，不能往里写。
+    pub fn check(&self) -> Result<()> {
+        match &self.failed {
+            Some(err) => bail!(
+                "{}",
+                tf!("无法确定程序的配置位置：{err}", err = err.as_str())
+            ),
+            None => Ok(()),
+        }
     }
 
     /// 变量的值；空的算没有。Windows 上名字不分大小写。
@@ -67,16 +87,63 @@ impl Env {
             .unwrap_or_else(|| PathBuf::from(fr_core::dir::home()))
     }
 
-    /// 变量里的一个目录，开头的 `~` 换成主目录。没设是 None。
-    pub fn dir(&self, name: &str) -> Option<PathBuf> {
-        let value = self.get(name)?;
-        let path = match value.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-                self.home().join(rest.trim_start_matches(['/', '\\']))
-            }
-            _ => PathBuf::from(value),
+    /// 变量里的一个目录：展开开头的 `~` 和 `$HOME`、`${变量}`。没设是 `None`；展开不了（引用了
+    /// 不知道的变量、命令替换）或不是绝对路径（程序在仓库里运行，相对路径相对哪里说不准）报错，不猜。
+    pub fn dir(&self, name: &str) -> Result<Option<PathBuf>> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
         };
-        Some(path)
+        let unresolved = || {
+            tf!(
+                "无法确定 {name} 的位置：{value}",
+                name = name,
+                value = value
+            )
+        };
+        let expanded = self.expand(value).with_context(unresolved)?;
+        let path = PathBuf::from(&expanded);
+        if !path.is_absolute() {
+            bail!("{}", unresolved());
+        }
+        Ok(Some(path))
+    }
+
+    /// 像 shell 那样展开开头的 `~`、`$变量`、`${变量}`；别的写法（反引号、`$(`）展开不了。
+    fn expand(&self, value: &str) -> Result<String> {
+        let mut rest = value;
+        let mut out = String::new();
+        if let Some(after) = rest.strip_prefix('~')
+            && (after.is_empty() || after.starts_with(['/', '\\']))
+        {
+            out.push_str(&self.home().to_string_lossy());
+            rest = after;
+        }
+        while let Some(at) = rest.find(['$', '`']) {
+            out.push_str(&rest[..at]);
+            let tail = &rest[at..];
+            if tail.starts_with('`') || tail.starts_with("$(") {
+                bail!("{}", tr("含命令替换"));
+            }
+            let (name, after) = match tail[1..].strip_prefix('{') {
+                Some(braced) => braced.split_once('}').context(tr("括号不完整"))?,
+                None => {
+                    let len = tail[1..]
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .unwrap_or(tail.len() - 1);
+                    (&tail[1..1 + len], &tail[1 + len..])
+                }
+            };
+            if name.is_empty() {
+                bail!("{}", tr("变量名为空"));
+            }
+            match name {
+                "HOME" => out.push_str(&self.home().to_string_lossy()),
+                _ => out.push_str(self.get(name).context(tr("引用了未知的变量"))?),
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        Ok(out)
     }
 }
 
@@ -94,43 +161,58 @@ fn set(vars: &mut Vec<(String, String)>, name: String, value: String) {
 
 /// 没有命令前面那一段时的环境。
 #[cfg(windows)]
-fn base() -> Vec<(String, String)> {
-    crate::term::hosted::shell_env(&[], "")
+fn base() -> (Vec<(String, String)>, Option<String>) {
+    (crate::term::hosted::shell_env(&[], ""), None)
 }
 
-/// 从登录 shell 读出来的变量和读的时刻。
+/// 从登录 shell 读出来的变量（或失败的原因）和读的时刻。
 #[cfg(unix)]
-type Probed = (Instant, Vec<(String, String)>);
+type Probed = (Instant, Result<Vec<(String, String)>, String>);
 
-/// 没有命令前面那一段时的环境：常驻进程自己的，盖上登录 shell 里的（存着的）。
+/// 没有命令前面那一段时的环境：常驻进程自己的，盖上登录 shell 里的（存着的；shell 里没设的变量
+/// 也盖成空）。读不到登录 shell 时第二项是原因。
 #[cfg(unix)]
-fn base() -> Vec<(String, String)> {
+fn base() -> (Vec<(String, String)>, Option<String>) {
     static KEPT_VARS: Mutex<Option<Probed>> = Mutex::new(None);
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
-    let mut kept = KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner());
-    let fresh = kept
-        .as_ref()
-        .filter(|(at, _)| at.elapsed() < KEPT)
-        .map(|(_, vars)| vars.clone());
+    // 锁只管存取，不在等 shell 的时候持着：那要等十几秒，信任、模型和调度都会被堵住
+    let fresh = {
+        let kept = KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner());
+        kept.as_ref()
+            .filter(|(at, result)| {
+                at.elapsed()
+                    < match result {
+                        Ok(_) => KEPT,
+                        Err(_) => FAILED_KEPT,
+                    }
+            })
+            .map(|(_, result)| result.clone())
+    };
     let probed = match fresh {
         Some(probed) => probed,
         None => {
-            let probed = probe().unwrap_or_else(|err| {
-                crate::daemon::log(&format!("读不到登录 shell 的环境变量：{err:#}"));
-                Vec::new()
-            });
-            *kept = Some((Instant::now(), probed.clone()));
+            let probed = probe().map_err(|err| format!("{err:#}"));
+            if let Err(err) = &probed {
+                crate::daemon::log(&format!("读不到登录 shell 的环境变量：{err}"));
+            }
+            *KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((Instant::now(), probed.clone()));
             probed
         }
     };
-    for (name, value) in probed {
-        set(&mut vars, name, value);
+    match probed {
+        Ok(probed) => {
+            for (name, value) in probed {
+                set(&mut vars, name, value);
+            }
+            (vars, None)
+        }
+        Err(err) => (vars, Some(err)),
     }
-    vars
 }
 
 /// 在登录 shell 里打印 [`WANTED`] 这几个变量：先打一个记号（`.bashrc` 里打印别的东西的跳过），
-/// 之后每个一段，用 0 隔开。
+/// 之后每个一段，用 0 隔开。没设的是空串，照样返回：用来盖掉常驻进程继承来的旧值。
 #[cfg(unix)]
 fn probe() -> Result<Vec<(String, String)>> {
     let mut script = String::from("printf '%s\\0' __KUAI_ENV__");
@@ -144,10 +226,13 @@ fn probe() -> Result<Vec<(String, String)>> {
         .map(|(_, rest)| rest)
         .context(tr("shell 没有打印出环境变量"))?;
     let values: Vec<&str> = rest.split('\0').collect();
+    // 最后一段后面还有一个 0 隔出的空串，所以至少比变量多一段
+    if values.len() <= WANTED.len() {
+        bail!(tr("shell 打印的环境变量不完整"));
+    }
     Ok(WANTED
         .iter()
         .zip(values)
-        .filter(|(_, value)| !value.is_empty())
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect())
 }
@@ -163,8 +248,8 @@ pub struct Output {
 
 /// 像在定时任务的终端里那样运行预设的命令 `command` 里的那个程序，后面跟 `args`（`models`）：
 /// Linux 上在登录、交互的 shell 里，前面的 `名字=值` 留在命令里给 shell；Windows 上在 `cmd.exe` 里，
-/// `名字=值` 设成环境变量（cmd 不认这种写法），环境变量见 [`Env`]。最多等 `wait`，到了连同子进程
-/// 结束掉、报错。
+/// `名字=值` 设成环境变量（cmd 不认这种写法），环境变量见 [`Env`]。最多等 `wait`（含输出读完），
+/// 到了连同子进程结束掉、报错。
 pub fn run(command: &str, args: &str, wait: Duration) -> Result<Output> {
     #[cfg(unix)]
     {
@@ -204,32 +289,49 @@ fn run_shell(script: &str, wait: Duration) -> Result<Output> {
     finish(cmd, wait)
 }
 
-/// 启动、读完输出、等它结束；超过 `wait` 连同子进程结束掉、报错。
+/// 读一根管道，最多留 [`OUTPUT_LIMIT`]，多的读掉丢弃（免得对方写不进去卡住）；读完把结果送出去。
+fn drain(
+    mut pipe: impl std::io::Read + Send + 'static,
+    tx: mpsc::Sender<(usize, Vec<u8>)>,
+    which: usize,
+) {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = OUTPUT_LIMIT.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+        }
+        let _ = tx.send((which, buf));
+    });
+}
+
+/// 启动、等它结束、读完输出；整个过程（进程退出加管道读完）共用 `wait`，超过了连同子进程结束掉、
+/// 报错。子进程留下的后台进程还占着管道时也一样：到点放弃读，不等。
 fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (tree, pipes) = fr_core::exec::Tree::spawn(&mut cmd).context(tr("无法启动 shell"))?;
-    let mut stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
-    let mut stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf);
-        buf
-    });
-    // 看门的：到点还没结束就连同子进程结束掉。结束了（`done`）就不再等
+    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
+    let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
+    let (tx, rx) = mpsc::channel();
+    drain(stdout, tx.clone(), 0);
+    drain(stderr, tx, 1);
+    let started = Instant::now();
+    let deadline = started + wait;
+    // 看门的：到点还没结束就连同子进程结束掉，先好好终止，宽限一会儿还在就强制。结束了（`done`）不再等
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
-    let watchdog = {
+    {
         let (killer, done, timed_out) = (tree.killer(), done.clone(), timed_out.clone());
-        let started = Instant::now();
         std::thread::spawn(move || {
-            while started.elapsed() < wait {
+            while Instant::now() < deadline {
                 if done.load(Ordering::SeqCst) {
                     return;
                 }
@@ -237,20 +339,45 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
             }
             timed_out.store(true, Ordering::SeqCst);
             killer.kill();
-        })
-    };
+            let force = Instant::now() + KILL_GRACE;
+            while Instant::now() < force {
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            killer.force();
+        });
+    }
     let status = tree.wait().context(tr("等待命令结束失败"));
+    let mut got: [Option<Vec<u8>>; 2] = [None, None];
+    let mut complete = true;
+    if status.is_ok() {
+        for _ in 0..2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok((which, buf)) => got[which] = Some(buf),
+                Err(_) => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+    }
+    if !complete {
+        // 后台进程还占着管道：强制结束，读管道的线程随管道关闭自己退出
+        tree.killer().force();
+    }
     done.store(true, Ordering::SeqCst);
     let status = status?;
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
-    let _ = watchdog.join();
-    if timed_out.load(Ordering::SeqCst) {
+    if !complete || timed_out.load(Ordering::SeqCst) {
         bail!(
             "{}",
             tf!("命令超时（{n} 秒）", n = wait.as_secs().to_string())
         );
     }
+    let stdout = got[0].take().unwrap_or_default();
+    let stderr = got[1].take().unwrap_or_default();
     let stderr = String::from_utf8_lossy(&stderr);
     let tail: Vec<&str> = stderr
         .lines()
@@ -270,4 +397,71 @@ fn noise(line: &str) -> bool {
     line.contains("cannot set terminal process group")
         || line.contains("no job control in this shell")
         || line.contains("can't access tty")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(vars: &[(&str, &str)]) -> Env {
+        Env {
+            vars: vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            failed: None,
+        }
+    }
+
+    fn home() -> &'static str {
+        if cfg!(windows) {
+            r"C:\Users\u"
+        } else {
+            "/home/u"
+        }
+    }
+
+    fn home_var() -> &'static str {
+        if cfg!(windows) { "USERPROFILE" } else { "HOME" }
+    }
+
+    #[test]
+    fn 配置目录_展开家目录和变量_相对路径和不认识的写法不猜() {
+        let env = env(&[
+            (home_var(), home()),
+            ("CLAUDE_CONFIG_DIR", "~/.cc"),
+            ("A", "$HOME/a"),
+            ("B", "${HOME}/b"),
+            ("C", "$NOPE/c"),
+            ("D", "rel/dir"),
+            ("E", "$(pwd)/e"),
+        ]);
+        let under = |rest: &str| PathBuf::from(home()).join(rest);
+        assert_eq!(env.dir("CLAUDE_CONFIG_DIR").unwrap(), Some(under(".cc")));
+        assert_eq!(env.dir("A").unwrap(), Some(under("a")));
+        assert_eq!(env.dir("B").unwrap(), Some(under("b")));
+        assert_eq!(env.dir("NOT_SET").unwrap(), None);
+        for bad in ["C", "D", "E"] {
+            assert!(env.dir(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 读失败不当成没设() {
+        let mut env = env(&[]);
+        assert!(env.check().is_ok());
+        env.failed = Some("超时".into());
+        assert!(env.check().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 后台进程占着管道_到点也返回() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo hi"]);
+        let started = Instant::now();
+        let result = finish(cmd, Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(result.is_err());
+    }
 }

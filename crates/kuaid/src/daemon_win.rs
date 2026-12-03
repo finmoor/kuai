@@ -193,6 +193,21 @@ struct HandoffSession {
     /// 多久没干活了，毫秒（协议 19 起，见 `term::Frozen::work`；没干过的、更早的程序交过来的没有）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_ms: Option<u64>,
+    /// 写了 `work_ms`（这一版起总是 true，None 就是没干过）；更早的程序交过来的没有这个字段
+    #[serde(default)]
+    work_known: bool,
+}
+
+impl HandoffSession {
+    /// 多久没干活：更早的程序交过来的不知道，当作最后一次变化就是，和那一版算的一样；这一版交过来
+    /// 的没干过就是没干过（空闲重画不能被算成干过活）。
+    fn work(&self) -> Option<Duration> {
+        let ms = match self.work_known {
+            true => self.work_ms,
+            false => self.work_ms.or(self.quiet_ms),
+        };
+        ms.map(Duration::from_millis)
+    }
 }
 
 fn minus_one() -> i32 {
@@ -500,6 +515,7 @@ fn write_handoff(path: &Path, host_token: &str, next_term: u64, frozen: &[Frozen
                 marks: f.marks.clone(),
                 quiet_ms: f.quiet.map(|quiet| quiet.as_millis() as u64),
                 work_ms: f.work.map(|work| work.as_millis() as u64),
+                work_known: true,
             })
             .collect(),
     };
@@ -556,6 +572,7 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                 }
             }
         };
+        let work = session.work();
         terms.adopt(
             Frozen {
                 id: session.id,
@@ -568,7 +585,7 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                 dump,
                 marks: session.marks,
                 quiet: session.quiet_ms.map(Duration::from_millis),
-                work: session.work_ms.map(Duration::from_millis),
+                work,
             },
             backend,
         );
@@ -662,6 +679,13 @@ mod tests {
         assert_eq!(live.work_ms, Some(60_000), "多久没干活带过去");
         assert_eq!((ended.port, ended.exited, ended.exit), (-1, true, Some(2)));
         assert_eq!((ended.quiet_ms, ended.work_ms), (None, None));
+        assert_eq!(ended.work(), None, "没干过的不退回最后一次变化");
+        // 更早的程序交过来的没有 work_known：退回最后一次变化
+        let old = HandoffSession {
+            quiet_ms: Some(30_000),
+            ..Default::default()
+        };
+        assert_eq!(old.work(), Some(Duration::from_secs(30)));
         assert_eq!(dumps, [b"\x1b[mhello".to_vec(), b"bye".to_vec()]);
         // 以后的版本多写了字段、少写了后加的字段，都读得了
         let future =

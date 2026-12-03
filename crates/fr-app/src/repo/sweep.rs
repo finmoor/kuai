@@ -271,12 +271,63 @@ impl RepoView {
         let mut args: Vec<String> = vec!["branch".into(), "-D".into(), "--".into()];
         args.extend(names.iter().map(|(name, _)| name.clone()));
         self.verify_then(checks, window, cx, move |this, window, cx| {
-            this.run_op(label, args, None, window, cx, move |this, _, _, cx| {
-                // 记进「找回提交」，按原名能恢复
-                this.remember_deleted(names.clone(), cx);
-                this.sidebar.multi.clear();
-            });
+            let steps = vec![super::ops::Step::local(args.clone())];
+            this.run_steps(
+                label,
+                steps,
+                window,
+                cx,
+                Box::new(move |this, result, window, cx| {
+                    // 批量删除可能只删掉一部分（别的工作树检出的那个删不了）就退出码非 0：
+                    // 不管成败，已经没了的都要记进「找回提交」
+                    this.record_deleted_branches(names.clone(), window, cx);
+                    match result {
+                        Ok(_) => this.sidebar.multi.clear(),
+                        Err(text) => this.failure(label, text, window, cx),
+                    }
+                }),
+            );
         });
+    }
+
+    /// 核对 `names`（名字和删之前指向的提交）里哪些分支现在确实不在了，只把这些记进「找回提交」。
+    fn record_deleted_branches(
+        &mut self,
+        names: Vec<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let read = channel.git(
+            &self.entry.path,
+            vec![
+                "for-each-ref".into(),
+                "--format=%(refname)".into(),
+                "refs/heads".into(),
+            ],
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(out) = read.await.ok().filter(|out| out.success()) else {
+                return;
+            };
+            let alive: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let gone: Vec<(String, String)> = names
+                .into_iter()
+                .filter(|(name, _)| !alive.contains(&format!("refs/heads/{name}")))
+                .collect();
+            this.update(cx, |this, cx| {
+                if !gone.is_empty() {
+                    this.remember_deleted(gone, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ---------- 侧栏多选：批量删除、推送 ----------
@@ -461,7 +512,19 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                this.run_seq(tr("推送"), steps.clone(), window, cx, |_, _, _, _| {});
+                // 推出去的就不再提供撤销：整批成功、只推成一部分都算
+                this.run_steps(
+                    tr("推送"),
+                    steps.clone(),
+                    window,
+                    cx,
+                    Box::new(|this, result, window, cx| {
+                        this.pushed(window, cx);
+                        if let Err(text) = result {
+                            this.failure(tr("推送"), text, window, cx);
+                        }
+                    }),
+                );
             },
         );
     }

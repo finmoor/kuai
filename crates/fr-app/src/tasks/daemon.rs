@@ -9,8 +9,11 @@ use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -94,9 +97,6 @@ pub fn render(
     };
     let restart = {
         let (app, key, host) = (app.clone(), key.to_string(), host.clone());
-        let (terms, task_terms) = status
-            .as_ref()
-            .map_or((0, 0), |s| (s.info.terms, s.task_terms));
         Button::new("daemon-restart")
             .small()
             .icon(ui::icon(IconName::RotateCw))
@@ -104,10 +104,16 @@ pub fn render(
             .disabled(restarting)
             .on_click(move |_, window, cx| {
                 let (app, key) = (app.clone(), key.clone());
-                let mut description = match (terms, task_terms) {
-                    (0, _) => tr("此主机无终端。").to_string(),
-                    (n, 0) => tf!("将结束 {n} 个终端。", n),
-                    (n, m) => tf!("将结束 {n} 个终端，其中 {m} 个在运行定时任务。", n, m),
+                // 点的时候取最新的终端数；还没问到的不能当成零，重启会结束所有终端
+                let counts = app
+                    .read(cx)
+                    .daemon(&key)
+                    .map(|daemon| (daemon.status.info.terms, daemon.status.task_terms));
+                let mut description = match counts {
+                    None => tr("终端数量未知，重启将结束此主机上的所有终端。").to_string(),
+                    Some((0, _)) => tr("此主机无终端。").to_string(),
+                    Some((n, 0)) => tf!("将结束 {n} 个终端。", n),
+                    Some((n, m)) => tf!("将结束 {n} 个终端，其中 {m} 个在运行定时任务。", n, m),
                 };
                 description.push_str(tr("定时任务、仓库列表和工作区不受影响。"));
                 description.push('\n');
@@ -184,6 +190,8 @@ pub fn render(
                 if key == LOCAL {
                     if let Err(err) = crate::autostart::set(*on) {
                         log::warn!("设置开机自启失败：{err:#}");
+                        let text = tf!("无法设置开机时启动：{err}", err = format!("{err:#}"));
+                        window.push_notification(Notification::error(text), cx);
                     }
                     window.refresh();
                 } else {

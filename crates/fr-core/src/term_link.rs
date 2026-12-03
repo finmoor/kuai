@@ -112,10 +112,78 @@ fn trim_url_end(chars: &[char], body: usize, mut end: usize) -> usize {
     end
 }
 
+/// 程序用 OSC 8 写的超链接指向哪：http、https 的是网址；`file://` 的和不带协议的（Claude Code 把
+/// Markdown 链接里写的相对路径原样写进来）是路径，`#L12`、`#L12C5`、`:12:5` 是行号、列号。别的协议
+/// （`mailto:`）不认。
+pub fn hyperlink_target(uri: &str) -> Option<Target> {
+    let starts = |scheme: &str| {
+        uri.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    };
+    if starts("https://") || starts("http://") {
+        return Some(Target::Url(uri.to_string()));
+    }
+    let (body, fragment) = match uri.split_once('#') {
+        Some((body, fragment)) => (body, Some(fragment)),
+        None => (uri, None),
+    };
+    let path = match starts("file://") {
+        true => file_url_path(&body["file://".len()..]),
+        false if has_scheme(body) => return None,
+        false => percent_decode(body),
+    };
+    let (path, line, col) = match fragment.and_then(fragment_position) {
+        Some((line, col)) => (path, Some(line), col),
+        None => {
+            let (path, line, col) = split_position(&path);
+            (path.to_string(), line, col)
+        }
+    };
+    (!path.is_empty()).then_some(Target::Path { path, line, col })
+}
+
+/// 开头是 `协议:`（`mailto:`、`vscode:`）。单个字母的是 Windows 盘符（`C:/x`），冒号后面是数字的是
+/// 行号（`README.md:12`）。
+fn has_scheme(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'))
+        && !rest.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// 网址末尾 `#L12`、`#L12C5`、`#L12-L20` 里的行号、列号。
+fn fragment_position(fragment: &str) -> Option<(u32, Option<u32>)> {
+    let rest = fragment
+        .strip_prefix('L')
+        .or_else(|| fragment.strip_prefix('l'))?;
+    let head = rest.split('-').next()?;
+    let (line, col) = match head.split_once(['C', 'c']) {
+        Some((line, col)) => (line, Some(col.parse().ok()?)),
+        None => (head, None),
+    };
+    Some((line.parse().ok()?, col))
+}
+
 /// `file:///C:/a%20b/c.txt`、`file:///home/me/x` 里的路径：去掉 Windows 盘符前面的 `/`，`%XX` 换回字。
 fn file_url_path(rest: &str) -> String {
     // `file://主机/路径`：主机一般是空的或者 localhost
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let path = percent_decode(rest);
+    let drive = path.as_bytes();
+    match drive.len() >= 3 && drive[0] == b'/' && drive[1].is_ascii_alphabetic() && drive[2] == b':'
+    {
+        true => path[1..].to_string(),
+        false => path,
+    }
+}
+
+/// `%XX` 换回字。
+fn percent_decode(rest: &str) -> String {
     let mut bytes = Vec::with_capacity(rest.len());
     let raw = rest.as_bytes();
     let mut i = 0;
@@ -136,13 +204,7 @@ fn file_url_path(rest: &str) -> String {
             }
         }
     }
-    let path = String::from_utf8_lossy(&bytes).into_owned();
-    let drive = path.as_bytes();
-    match drive.len() >= 3 && drive[0] == b'/' && drive[1].is_ascii_alphabetic() && drive[2] == b':'
-    {
-        true => path[1..].to_string(),
-        false => path,
-    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// 路径里能有的字：空白、引号、括号、逗号这些常拿来把路径括起来、隔开的不算（带空格的路径认不了）；
@@ -221,10 +283,19 @@ fn path_at(chars: &[char], at: usize) -> Option<Link> {
         return None;
     }
     let token: String = chars[start..end].iter().collect();
-    let (path, mut line, mut col) = split_position(&token);
+    // `src/x.rs#L12`（GitHub 的写法，Claude Code 不能写超链接时把链接这样写出来）
+    let fragment = token
+        .rsplit_once('#')
+        .and_then(|(path, fragment)| Some((path, fragment_position(fragment)?)));
+    let (path, mut line, mut col) = match fragment {
+        Some((path, (line, col))) => (path, Some(line), col),
+        None => split_position(&token),
+    };
     // `Foo.cs(12,5)`、`Foo.cs(12)`：行号写在后面的括号里
     let mut span_end = start + path.chars().count();
-    if line.is_none() && span_end == end {
+    if fragment.is_some() {
+        span_end = end;
+    } else if line.is_none() && span_end == end {
         if let Some((n, (l, c))) = paren_position(&chars[end..]) {
             line = Some(l);
             col = c;
@@ -506,6 +577,68 @@ mod tests {
             at("file:///home/me/x.log", "home").map(|l| l.1),
             Some(path("/home/me/x.log", None, None))
         );
+    }
+
+    #[test]
+    fn 路径后面的_井号_l_行号() {
+        // Claude Code 写不了超链接时：`说明 (src/main.rs#L4)`
+        assert_eq!(
+            at("main.rs:4 (src/main.rs#L4) ok", "src"),
+            Some(("src/main.rs#L4".into(), path("src/main.rs", Some(4), None)))
+        );
+        assert_eq!(
+            at("see a.rs#L3C7.", "a.rs").map(|l| l.1),
+            Some(path("a.rs", Some(3), Some(7)))
+        );
+        // 不是行号的井号照旧算路径里的字
+        assert_eq!(
+            at("docs/c#/x.md", "docs").map(|l| l.1),
+            Some(path("docs/c#/x.md", None, None))
+        );
+    }
+
+    #[test]
+    fn 超链接_相对路径和行号_别的协议不认() {
+        // Claude Code 把 Markdown 链接里的相对路径原样写进超链接
+        assert_eq!(
+            hyperlink_target("src/server/sql/a-b.sql"),
+            Some(path("src/server/sql/a-b.sql", None, None))
+        );
+        assert_eq!(
+            hyperlink_target("actions/x/service.ts#L42"),
+            Some(path("actions/x/service.ts", Some(42), None))
+        );
+        assert_eq!(
+            hyperlink_target("a.rs#L3C7"),
+            Some(path("a.rs", Some(3), Some(7)))
+        );
+        assert_eq!(
+            hyperlink_target("a.rs#L3-L9"),
+            Some(path("a.rs", Some(3), None))
+        );
+        assert_eq!(
+            hyperlink_target("README.md:12:5"),
+            Some(path("README.md", Some(12), Some(5)))
+        );
+        assert_eq!(
+            hyperlink_target("docs/a%20b.md"),
+            Some(path("docs/a b.md", None, None))
+        );
+        assert_eq!(
+            hyperlink_target(r"C:\repo\x.rs"),
+            Some(path(r"C:\repo\x.rs", None, None))
+        );
+        assert_eq!(
+            hyperlink_target("file:///C:/a%20b/c.txt#L2"),
+            Some(path("C:/a b/c.txt", Some(2), None))
+        );
+        assert_eq!(
+            hyperlink_target("HTTPS://x.cn/a#L2"),
+            Some(url("HTTPS://x.cn/a#L2"))
+        );
+        assert_eq!(hyperlink_target("mailto:a@b.c"), None);
+        assert_eq!(hyperlink_target("vscode://file/x"), None);
+        assert_eq!(hyperlink_target(""), None);
     }
 
     #[test]

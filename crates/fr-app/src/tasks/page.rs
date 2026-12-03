@@ -1280,9 +1280,10 @@ impl TaskPage {
                 when = text::when(&next, &now),
                 until = text::until(&next, &now)
             );
-            let (local, offset) = local_now();
-            if offset != clock.offset {
-                let local_next = local.plus_minutes(next.minutes() - now.minutes());
+            let (local, _) = local_now();
+            // 换成这台电脑在那一刻的本地时间（含夏令时）；和主机的写法一样就不重复写
+            let local_next = super::local_of(&next, clock);
+            if local_next != next {
                 text.push_str(&tf!(
                     "，本机时间 {when}",
                     when = text::when(&local_next, &local)
@@ -1661,11 +1662,12 @@ impl TaskPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, accent, danger, hover) = (
+        let (muted, border, accent, danger, warning, hover) = (
             theme.muted_foreground,
             theme.border,
             theme.primary,
             theme.danger,
+            theme.warning,
             theme.list_hover,
         );
         let app = self.app.read(cx);
@@ -1811,6 +1813,8 @@ impl TaskPage {
             let last: (String, Option<Hsla>) = match state {
                 RunState::Skipped => (text::reason(&run.reason).to_string(), Some(muted)),
                 RunState::Failed => (run.reason.clone(), Some(danger)),
+                // 运行了但要人处理（信任没写上、提示词没送到）：显示原因
+                _ if !run.reason.is_empty() => (run.reason.clone(), Some(warning)),
                 _ => (run.last.clone(), None),
             };
             // 会话还开着的：点这一行（或者「打开」）右边换成它的终端
