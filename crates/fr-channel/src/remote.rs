@@ -27,9 +27,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::hop;
 use fr_core::protocol::{
-    self, DaemonStatus, DirListing, FilePut, FilePutReply, FsEntry, FsStat, FsWrite, FsWritten,
-    GitResult, Hello, PROTOCOL_VERSION, Request, Response, SubRepos, TermExit, TermInfo, TermMarks,
-    TermOpen, TermOpened,
+    self, Archived, DaemonStatus, DirListing, FilePut, FilePutReply, FsEntry, FsStat, FsWrite,
+    FsWritten, GitResult, Hello, PROTOCOL_VERSION, Request, Response, SubRepos, TermExit, TermInfo,
+    TermMarks, TermOpen, TermOpened,
 };
 use fr_core::ssh::{
     ACCEPT_NEW_HOSTS, KEEP_OPTIONS, STAGE_OPTIONS, no_window, program as ssh_program,
@@ -45,8 +45,9 @@ use serde_json::{Value, json};
 
 use crate::binaries::{Binaries, Os};
 use crate::{
-    Backlog, ChangeStream, ChatStream, GitCancel, GitOutput, GitStream, StateStream, StreamItem,
-    TaskStream, TermItem, TermListStream, TermStream, UploadItem, UploadSource, UploadStream,
+    ArchiveStream, Backlog, ChangeStream, ChatStream, GitCancel, GitOutput, GitStream, StateStream,
+    StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem, UploadSource,
+    UploadStream,
 };
 use fr_core::chat::{ChatImageReply, ChatPush};
 
@@ -101,6 +102,8 @@ enum Pending {
     State(mpsc::UnboundedSender<Result<Store>>),
     /// `term_watch`：每次推来的整份终端列表
     TermList(mpsc::UnboundedSender<Result<Vec<TermInfo>>>),
+    /// `archive_watch`：每次推来的整份归档
+    Archives(mpsc::UnboundedSender<Result<Vec<Archived>>>),
     /// `task_watch`：每次推来的整份定时任务
     Tasks(mpsc::UnboundedSender<Result<TaskFile>>),
     /// `chat_watch`：对话视图推来的一块块
@@ -1242,6 +1245,63 @@ impl Connection {
         }
     }
 
+    /// 订阅这台主机上的归档（协议 24）：先给现在的整份，之后有变化再给。
+    pub fn archive_watch(&self) -> ArchiveStream {
+        let (tx, rx) = mpsc::unbounded();
+        let id = self.inner.next_id();
+        self.inner
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, Pending::Archives(tx.clone()));
+        let request = Request {
+            id,
+            method: "archive_watch".into(),
+            params: json!({}),
+            bytes: 0,
+        };
+        if let Err(err) = self.inner.send(request, Vec::new()) {
+            self.inner.pending.lock().unwrap().remove(&id);
+            let _ = tx.unbounded_send(Err(err));
+        }
+        ArchiveStream {
+            rx,
+            _cancel: Box::new(CancelOnDrop {
+                inner: Arc::downgrade(&self.inner),
+                id,
+            }),
+        }
+    }
+
+    /// 一条归档存下的画面（协议 24）：和只看的 [`Self::term_view`] 一样的终端流，最后是退出码。
+    pub fn archive_view(&self, id: &str) -> TermStream {
+        self.term_stream("archive_view", json!({ "id": id }))
+    }
+
+    /// 存下终端 `term` 再结束它（协议 24）；`name` 是这边起的名字。
+    pub fn term_archive(&self, term: &str, name: &str) -> BoxFuture<'static, Result<Archived>> {
+        let call = self.call(
+            "term_archive",
+            json!({ "term": term, "name": name }),
+            Vec::new(),
+        );
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    pub fn archive_delete(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call("archive_delete", json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    pub fn archive_rename(&self, id: &str, name: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(
+            "archive_rename",
+            json!({ "id": id, "name": name }),
+            Vec::new(),
+        );
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 订阅终端 `term` 里在跑的 Claude Code 的会话记录（对话视图，协议 20，见 [`fr_core::chat`]）。
     /// 先来一块 `reset` 说现在是哪个会话（没有在跑的就是空的），再是已有的记录，`loaded` 以后是新写的。
     /// kuaid 比 20 旧时流以一个错误结束。
@@ -1898,6 +1958,11 @@ impl Inner {
                         let _ = tx.unbounded_send(parsed(result["terms"].take()));
                     }
                 }
+                Some(Pending::Archives(tx)) => {
+                    if let Some(mut result) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(result["archives"].take()));
+                    }
+                }
                 Some(Pending::Tasks(tx)) => {
                     if let Some(file) = response.result.take() {
                         let _ = tx.unbounded_send(parsed(file));
@@ -1965,6 +2030,11 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
+            Pending::Archives(tx) => {
+                if let Err(err) = outcome {
+                    let _ = tx.unbounded_send(Err(err));
+                }
+            }
             Pending::Tasks(tx) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
@@ -2008,6 +2078,9 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::TermList(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
+                Pending::Archives(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Tasks(tx) => {

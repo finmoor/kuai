@@ -22,8 +22,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use fr_core::protocol::{
-    self, DaemonInfo, FilePutReply, Hello, PROTOCOL_VERSION, Request, Response, TermExit, TermInfo,
-    TermOpened,
+    self, ArchiveReason, Archived, DaemonInfo, FilePutReply, Hello, PROTOCOL_VERSION, Request,
+    Response, TermExit, TermInfo, TermOpened,
 };
 use serde_json::{Value, json};
 
@@ -221,6 +221,26 @@ impl Client {
 
     fn terms(&mut self) -> Vec<TermInfo> {
         serde_json::from_value(self.call("term_list", json!({}))["terms"].clone()).unwrap()
+    }
+
+    /// 现在的归档（订阅一下取第一份，再取消）。
+    fn archives(&mut self) -> Vec<Archived> {
+        let id = self.send("archive_watch", json!({}), &[]);
+        let (response, _) = self.take("归档列表", |r| r.id == id && r.chunk);
+        self.send("cancel", json!({ "id": id }), &[]);
+        assert_eq!(response.error, None);
+        serde_json::from_value(response.result.unwrap()["archives"].clone()).unwrap()
+    }
+
+    /// 一条归档存下的画面里的字。
+    fn archive_screen(&mut self, id: &str) -> String {
+        let stream = self.send("archive_view", json!({ "id": id }), &[]);
+        let (response, _) = self.take("archive_view 的回答", |r| r.id == stream);
+        assert_eq!(response.error, None, "{response:?}");
+        let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+        let seen = self.restored(stream, &opened);
+        self.exit_of(stream);
+        seen
     }
 
     /// 开（或者接上）名字是 `key` 的终端。返回流的编号和开头那条消息。
@@ -491,29 +511,72 @@ fn 结束终端会把里面的程序都带走() {
 }
 
 #[test]
-fn 没人看着时结束的终端_下次来看还看得到() {
+fn 没人看着时结束的终端_归档里看得到() {
     let home = Home::new();
     let exe = home.install("1.0.0-aaaaaaaaaaaa");
     let mut first = home.connect(&exe);
     first.hello();
     let (stream, opened) = first.open("repo", &home.dir);
-    // 两秒后自己退出
-    first.input(&opened.term, "(sleep 2; echo LAST-$((40+2))) ; exit 3\n");
+    // 两秒后自己退出（回车和客户端一样发 \r）
+    first.input(&opened.term, "(sleep 2; echo LAST-$((40+2))) ; exit 3\r");
     first.output_until(stream, "sleep 2");
     first.leave();
 
+    // 程序结束就归档：列表里没有了，画面在归档里
     let mut second = home.connect(&exe);
     second.hello();
-    wait_until("程序结束", || {
-        second.terms().iter().all(|term| !term.alive)
-    });
-    assert_eq!(second.terms().len(), 1, "还没人看过，应该留着");
-    let (stream, again) = second.open("repo", &home.dir);
-    assert!(!again.created);
-    let seen = second.restored(stream, &again);
+    wait_until("程序结束", || second.terms().is_empty());
+    let archived = second.archives();
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(
+        (archived[0].reason, archived[0].exit),
+        (ArchiveReason::Exited, Some(3))
+    );
+    let seen = second.archive_screen(&archived[0].id);
     assert!(seen.contains("LAST-42"), "{seen}");
-    assert_eq!(second.exit_of(stream), Some(3));
-    assert!(second.terms().is_empty());
+}
+
+#[test]
+fn 归档_手动归档_结束不留_叫停时归档() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-archive");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let (stream, opened) = client.open("repo", &home.dir);
+    client.input(&opened.term, "echo ONE-$((1+1))\r");
+    client.output_until(stream, "ONE-2");
+    let saved: Archived = serde_json::from_value(client.call(
+        "term_archive",
+        json!({ "term": opened.term, "name": "评审" }),
+    ))
+    .unwrap();
+    assert_eq!(
+        (saved.reason, saved.name.as_str()),
+        (ArchiveReason::Manual, "评审")
+    );
+    client.exit_of(stream);
+    assert!(client.archive_screen(&saved.id).contains("ONE-2"));
+
+    let (stream, opened) = client.open("repo#2", &home.dir);
+    client.input(&opened.term, "echo TWO-$((1+1))\r");
+    client.output_until(stream, "TWO-2");
+    client.call("term_close", json!({ "term": opened.term }));
+    client.exit_of(stream);
+    assert_eq!(client.archives().len(), 1);
+
+    let (stream, opened) = client.open("repo#3", &home.dir);
+    client.input(&opened.term, "echo THREE-$((1+1))\r");
+    client.output_until(stream, "THREE-2");
+    let (ok, text) = home.run(&exe, "--stop");
+    assert!(ok, "{text}");
+    client.wait_closed();
+    let mut client = home.connect(&exe);
+    client.hello();
+    let list = client.archives();
+    assert_eq!(list.len(), 2, "{list:?}");
+    let stopped = list.iter().find(|a| a.key == "repo#3").unwrap();
+    assert_eq!(stopped.reason, ArchiveReason::Stopped);
+    assert!(client.archive_screen(&stopped.id).contains("THREE-2"));
 }
 
 #[test]

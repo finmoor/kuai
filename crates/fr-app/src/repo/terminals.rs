@@ -209,7 +209,11 @@ fn terminal_menu(
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, window, cx| {
         let (attach, restart, end) = (view.clone(), view.clone(), view.clone());
-        let rename = view.clone();
+        let (rename, archive) = (view.clone(), view.clone());
+        // 主机的 kuaid 能归档：「归档」，原来的「结束」叫「结束并删除」
+        let archives = view
+            .upgrade()
+            .is_some_and(|this| this.read(cx).can_archive(index, cx));
         // 和会话页终端行的右键一样，先是「新建终端 ▸」（在这个仓库里）
         let place = view
             .upgrade()
@@ -260,8 +264,21 @@ fn terminal_menu(
             }),
         )
         .separator()
+        .when(archives, |menu| {
+            menu.item(
+                PopupMenuItem::new(tr("归档")).on_click(move |_, window, cx| {
+                    archive
+                        .update(cx, |this, cx| this.archive_terminal(index, window, cx))
+                        .ok();
+                }),
+            )
+        })
         .item(
-            PopupMenuItem::new(tr("结束")).on_click(move |_, window, cx| {
+            PopupMenuItem::new(match archives {
+                true => tr("结束并删除"),
+                false => tr("结束"),
+            })
+            .on_click(move |_, window, cx| {
                 end.update(cx, |this, cx| this.end_terminal(index, window, cx))
                     .ok();
             }),
@@ -1059,13 +1076,60 @@ impl RepoView {
     /// 第 `index` 个终端还没接上（没选中过，或者还在连）时，[`TerminalView::kill`] 关不了 kuaid 里的
     /// 那个会话：照它等着接的编号（没有就照实时列表里这个位置上的那一行）经实时列表的连接去关。
     /// 返回发出去的请求；没有要关的、关不了的是 None。
-    fn close_unattached(&self, index: usize, cx: &App) -> Option<Closing> {
+    fn close_unattached(&self, index: usize, archive: bool, cx: &App) -> Option<Closing> {
         let view = self.terminals.tabs.get(index)?.view.read(cx);
         if view.in_process() || view.term_id().is_some() {
             return None;
         }
         let term = self.tab_term(index, cx)?;
-        Some(self.board_conn(cx)?.term_close(&term))
+        let conn = self.board_conn(cx)?;
+        if archive && conn.hello.protocol >= fr_core::protocol::ARCHIVE_SINCE {
+            let call = conn.term_archive(&term, &self.saved_name(index, cx));
+            return Some(futures::FutureExt::boxed(
+                async move { call.await.map(|_| ()) },
+            ));
+        }
+        Some(conn.term_close(&term))
+    }
+
+    /// 第 `index` 个终端起过的名字（没起过是空的）：归档时一起存下。
+    fn saved_name(&self, index: usize, cx: &App) -> String {
+        self.board_row(index, cx)
+            .filter(|row| row.named)
+            .map(|row| row.label.to_string())
+            .unwrap_or_default()
+    }
+
+    /// 主机的 kuaid 能归档（协议 24 起）：第 `index` 个终端是 kuaid 里的。
+    fn can_archive(&self, index: usize, cx: &App) -> bool {
+        let Some(tab) = self.terminals.tabs.get(index) else {
+            return false;
+        };
+        let view = tab.view.read(cx);
+        !view.in_process()
+            && (view.conn().or_else(|| self.board_conn(cx)))
+                .is_some_and(|conn| conn.hello.protocol >= fr_core::protocol::ARCHIVE_SINCE)
+    }
+
+    /// 关掉（×）是归档：在跑 AI 程序的（主机的 kuaid 能归档的话）。别的是结束。
+    fn closes_by_archive(&self, index: usize, cx: &App) -> bool {
+        let agent = self
+            .board_row(index, cx)
+            .is_some_and(|row| row.alive && row.program() == crate::term_board::Program::Agent);
+        agent && self.can_archive(index, cx)
+    }
+
+    /// 终端行上的 ×。
+    fn close_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.closes_by_archive(index, cx) {
+            true => self.archive_terminal(index, window, cx),
+            false => self.end_terminal(index, window, cx),
+        }
+    }
+
+    /// 右键「归档」：请 kuaid 存下再结束（不问，存下的能接着看、接着对话）。
+    fn archive_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_terminal(index, true, window, cx);
     }
 
     /// 第 `index` 个终端是 kuaid 里的哪个会话：接上的是它接着的；还没接上的是它等着接的，没有就照实时
@@ -1137,15 +1201,27 @@ impl RepoView {
 
     /// 结束第 `index` 个终端。显示的是它就换到旁边那个；一个都不剩时留在终端页，显示空的样子。
     fn end_terminal_now(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_terminal(index, false, window, cx);
+    }
+
+    /// 结束第 `index` 个终端（`archive` 时先请 kuaid 存下）。
+    fn finish_terminal(
+        &mut self,
+        index: usize,
+        archive: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if index >= self.terminals.tabs.len() {
             return;
         }
+        let name = self.saved_name(index, cx);
         let number = self.terminals.tabs[index].number;
         if self.board_row(index, cx).is_some() {
             self.terminals.ending.push(number);
         }
         // 留着、还没接上的（没选中过）`kill` 说不了：照编号去结束
-        let unattached = self.close_unattached(index, cx);
+        let unattached = self.close_unattached(index, archive, cx);
         let tab = self.terminals.tabs.remove(index);
         if let Some(term) = tab.view.read(cx).term_id() {
             let slot = TermSlot {
@@ -1155,9 +1231,15 @@ impl RepoView {
             presets::ended(&slot, &term, cx);
         }
         // 服务器上的终端不说一声的话会接着跑
-        let closing = tab.view.update(cx, |view, _| view.kill()).or(unattached);
+        let closing = tab
+            .view
+            .update(cx, |view, _| match archive {
+                true => view.kill_archived(&name),
+                false => view.kill(),
+            })
+            .or(unattached);
         if let Some(closing) = closing {
-            self.watch_closing(number, closing, window, cx);
+            self.watch_closing(number, closing, archive, window, cx);
         }
         if index < self.terminals.active {
             self.terminals.active -= 1;
@@ -1184,6 +1266,7 @@ impl RepoView {
         &mut self,
         number: u32,
         closing: Closing,
+        archive: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1193,7 +1276,11 @@ impl RepoView {
             };
             this.update_in(cx, |this, window, cx| {
                 this.terminals.ending.retain(|other| *other != number);
-                let text = tf!("结束终端失败：{err}", err = format!("{err:#}"));
+                let err = format!("{err:#}");
+                let text = match archive {
+                    true => tf!("归档失败：{err}", err),
+                    false => tf!("结束终端失败：{err}", err),
+                };
                 window.push_notification(Notification::error(text).autohide(false), cx);
                 this.board_changed(cx);
                 cx.notify();
@@ -1206,7 +1293,7 @@ impl RepoView {
     fn restart_terminal_now(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // 还没接上的：先照编号关掉 kuaid 里的那个会话，关掉了再开（`restart` 自己关不了，原来重启
         // 只是接回了原来那个）
-        let closing = self.close_unattached(index, cx);
+        let closing = self.close_unattached(index, false, cx);
         // 从预设开的：记着的是这个会话的，重启以后新开的再输入一遍；是别的会话的去掉。还没接上的按它
         // 等着接的那个会话认（关的也是它）：原来这时不说，新开的会话就认不出是这个预设的了
         let term = self.tab_term(index, cx);
@@ -1640,7 +1727,7 @@ impl RepoView {
             .border_1()
             .border_color(border)
             .bg(bg)
-            .text_size(px(13.))
+            .text_size(crate::ui::text_px(13.))
             .text_color(fg)
             .child(
                 h_flex()
@@ -1660,7 +1747,7 @@ impl RepoView {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(keys),
                         )
@@ -1692,7 +1779,7 @@ impl RepoView {
                     .gap(px(6.))
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_size(px(12.))
+                    .text_size(crate::ui::text_px(12.))
                     .child(div().flex_1().min_w_0().truncate().child(
                         match n < term_split::MIN_CELLS {
                             true => tf!(
@@ -1812,6 +1899,11 @@ impl RepoView {
         } else {
             ROW_HEIGHT
         };
+        // AI 会话关掉是归档，别的是结束
+        let close_tip = match self.closes_by_archive(index, cx) {
+            true => tr("归档"),
+            false => tr("结束终端"),
+        };
         let close = div()
             .id(("terminal-end", index))
             .flex_none()
@@ -1828,10 +1920,10 @@ impl RepoView {
                     .group_hover("terminal-row", |s| s.visible())
             })
             .child(ui::icon_small(IconName::X))
-            .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
+            .tooltip(move |window, cx| ui::tip(close_tip, window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.end_terminal(index, window, cx);
+                this.close_terminal(index, window, cx);
             }));
         // 序号那一格：勾选并排时（或者鼠标移上去时）换成勾
         let checked = self.terminal_picked(number);
@@ -1881,7 +1973,7 @@ impl RepoView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.))
+                    .text_size(crate::ui::text_px(11.))
                     .text_color(muted)
                     .when(checked || picking, |el| el.invisible())
                     .when(!checked && !picking, |el| {
@@ -1908,7 +2000,7 @@ impl RepoView {
                 .flex_none()
                 .max_w(px(110.))
                 .truncate()
-                .text_size(px(11.))
+                .text_size(crate::ui::text_px(11.))
                 .text_color(color)
                 .group_hover("terminal-row", |s| s.invisible())
                 .child(text)
@@ -1953,7 +2045,7 @@ impl RepoView {
                     .pl(px(6.))
                     .pr(px(5.))
                     .rounded(px(ui::RADIUS))
-                    .text_size(px(13.))
+                    .text_size(crate::ui::text_px(13.))
                     .text_color(if running { fg } else { muted })
                     .when(selected, |row| row.bg(selected_bg))
                     .when(!selected, |row| row.hover(|s| s.bg(hover)))
@@ -2006,7 +2098,7 @@ impl RepoView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.))
+                    .text_size(crate::ui::text_px(12.))
                     .text_color(if running { fg } else { muted })
                     .cursor_pointer()
                     .child(tab.number.to_string())

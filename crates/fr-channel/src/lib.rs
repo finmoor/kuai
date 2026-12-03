@@ -37,8 +37,8 @@ use serde_json::json;
 pub use fr_core::askpass::PromptKind;
 pub use fr_core::hop::run_helper as run_ssh_hop;
 pub use fr_core::protocol::{
-    DaemonStatus, DirEntry, DirListing, FsEntry, FsExpect, FsSpace, FsStat, FsWrite, FsWritten,
-    Hello, SubRepos, TermInfo, TermMark,
+    ArchiveReason, Archived, DaemonStatus, DirEntry, DirListing, FsEntry, FsExpect, FsSpace,
+    FsStat, FsWrite, FsWritten, Hello, SubRepos, TermInfo, TermMark,
 };
 #[cfg(unix)]
 pub use remote::local_run_dir;
@@ -248,6 +248,21 @@ pub struct TermListStream {
 
 impl Stream for TermListStream {
     type Item = Result<Vec<TermInfo>>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.rx).poll_next(cx)
+    }
+}
+
+/// 一台主机上的归档（协议 24，见 [`Connection::archive_watch`]）：先来现在的整份，之后有变化来一份
+/// 新的。连接断了，流以一个错误结束。丢弃就不订阅了。
+pub struct ArchiveStream {
+    rx: mpsc::UnboundedReceiver<Result<Vec<fr_core::protocol::Archived>>>,
+    _cancel: Box<dyn Send>,
+}
+
+impl Stream for ArchiveStream {
+    type Item = Result<Vec<fr_core::protocol::Archived>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.rx).poll_next(cx)

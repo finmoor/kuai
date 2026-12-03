@@ -77,13 +77,77 @@ impl Chats {
         });
     }
 
-    /// 停掉一条连接上的订阅（`id` 为空时是这条连接上所有的）。
+    /// `chat_watch {term: "archive:<编号>"}`：读这条归档记下的 Claude Code 对话记录，读完回 `{}` 结束。
+    /// 读的那份记录留着给取图用，直到取消、断开。
+    pub fn watch_archive(
+        &self,
+        shared: &Arc<Shared>,
+        conn: u64,
+        id: u64,
+        archive: String,
+        out: &Outbox,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.watchers.lock().unwrap().push(Watcher {
+            conn,
+            id,
+            stop: stop.clone(),
+        });
+        let (shared, out) = (shared.clone(), out.clone());
+        std::thread::spawn(move || {
+            match shared.archive.transcript(&archive) {
+                Some((session, cwd, path)) => {
+                    shared.chats.bind((conn, id), session.clone(), path.clone());
+                    let session = ChatSession {
+                        id: session,
+                        pid: 0,
+                        cwd,
+                        version: String::new(),
+                        found: true,
+                    };
+                    read_archive(&out, id, session, path, &stop);
+                }
+                None => {
+                    let none = ChatPush {
+                        reset: true,
+                        loaded: true,
+                        ..Default::default()
+                    };
+                    send(&out, id, &none, &stop);
+                }
+            }
+            out.push(
+                &Response {
+                    id,
+                    result: Some(json!({})),
+                    ..Default::default()
+                },
+                &[],
+            );
+            if stop.load(Ordering::Acquire) {
+                out.discard(id);
+            }
+            shared
+                .chats
+                .watchers
+                .lock()
+                .unwrap()
+                .retain(|watcher| !(watcher.conn == conn && watcher.id == id));
+        });
+    }
+
+    /// 停掉一条连接上的订阅（`id` 为空时是这条连接上所有的），忘掉它们读的记录。
     pub fn unwatch(&self, conn: u64, id: Option<u64>) {
+        let hit = |c: u64, i: u64| c == conn && id.is_none_or(|id| id == i);
         for watcher in self.watchers.lock().unwrap().iter() {
-            if watcher.conn == conn && id.is_none_or(|id| id == watcher.id) {
+            if hit(watcher.conn, watcher.id) {
                 watcher.stop.store(true, Ordering::Release);
             }
         }
+        self.files
+            .lock()
+            .unwrap()
+            .retain(|((c, i), ..)| !hit(*c, *i));
     }
 
     /// 连接 `conn` 上的订阅正在读的、会话 `session` 的记录文件；没有订阅在读它是 None。
@@ -116,7 +180,7 @@ impl Chats {
 }
 
 /// Claude Code 的目录。
-fn claude_dir() -> PathBuf {
+pub(crate) fn claude_dir() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(fr_core::dir::home()).join(".claude"),
@@ -171,6 +235,50 @@ fn follow(shared: &Shared, term: &str, out: &Outbox, key: (u64, u64), stop: &Ato
         // 从头读一份长的记录时不歇
         if !more {
             std::thread::sleep(POLL);
+        }
+    }
+}
+
+/// 读完归档的一份记录，推给 `out`（挂在请求 `id` 上）。
+fn read_archive(out: &Outbox, id: u64, session: ChatSession, path: PathBuf, stop: &AtomicBool) {
+    let begin = ChatPush {
+        reset: true,
+        session: Some(session),
+        ..Default::default()
+    };
+    if !send(out, id, &begin, stop) {
+        return;
+    }
+    let mut tail = Tail::new(path);
+    loop {
+        let Ok(Read::Entries(entries, more)) = tail.read() else {
+            let done = ChatPush {
+                loaded: true,
+                ..Default::default()
+            };
+            send(out, id, &done, stop);
+            return;
+        };
+        let count = entries.len();
+        for (index, batch) in entries.chunks(BATCH).enumerate() {
+            let push = ChatPush {
+                entries: batch.to_vec(),
+                loaded: !more && (index + 1) * BATCH >= count,
+                ..Default::default()
+            };
+            if !send(out, id, &push, stop) {
+                return;
+            }
+        }
+        if !more {
+            if count == 0 {
+                let done = ChatPush {
+                    loaded: true,
+                    ..Default::default()
+                };
+                send(out, id, &done, stop);
+            }
+            return;
         }
     }
 }
@@ -425,7 +533,7 @@ fn read_registered(dir: &Path, pid: u32) -> Option<Registered> {
 
 /// 找这个终端里在跑的 Claude Code，返回它的目录、进程号和登记：先找默认目录 `default` 里登记了的；
 /// 没有再看 `shell` 起的各个进程自己设的目录（[`own_dir`]）里有没有它的登记。
-fn find(default: &Path, shell: u32) -> Option<(PathBuf, u32, Registered)> {
+pub(crate) fn find(default: &Path, shell: u32) -> Option<(PathBuf, u32, Registered)> {
     let procs = crate::term::Procs::take();
     if let Some((pid, registered)) = find_in(default, &procs, shell) {
         return Some((default.to_path_buf(), pid, registered));
@@ -477,7 +585,7 @@ fn own_dir(pid: u32) -> Option<PathBuf> {
 }
 
 /// 会话号是 `session` 的记录在哪：先看工作目录对应的那个目录，没有再到各个目录下找。
-fn transcript(dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
+pub(crate) fn transcript(dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
     if !fr_core::chat::valid_session(session) {
         return None;
     }

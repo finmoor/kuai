@@ -348,7 +348,7 @@ impl RepoView {
                     .rounded(px(ui::RADIUS))
                     .border_1()
                     .border_color(gpui_kit::transparent_black())
-                    .text_size(px(13.))
+                    .text_size(crate::ui::text_px(13.))
                     .text_color(name_color)
                     .when(selected, |d| d.bg(active))
                     .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
@@ -382,7 +382,7 @@ impl RepoView {
                                 .flex_shrink(2.)
                                 .max_w(px(120.))
                                 .text_ellipsis_start()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .text_color(muted),
                         )
                     })
@@ -392,7 +392,7 @@ impl RepoView {
                                 .flex_none()
                                 .w(px(12.))
                                 .text_center()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color)
                                 .child(letter),
@@ -517,7 +517,12 @@ impl RepoView {
                             .w(relative(ratio.max(0.02))),
                     ),
                 )
-                .child(div().text_size(px(11.)).text_color(muted).child(detail))
+                .child(
+                    div()
+                        .text_size(crate::ui::text_px(11.))
+                        .text_color(muted)
+                        .child(detail),
+                )
         });
         Some(
             v_flex()
@@ -639,7 +644,7 @@ impl RepoView {
             .overflow_hidden()
             .gap(px(1.))
             .font_family(mono)
-            .text_size(px(13.))
+            .text_size(crate::ui::text_px(13.))
             .text_color(muted);
         match &path {
             None => {
@@ -698,7 +703,7 @@ impl RepoView {
                 .flex()
                 .items_center()
                 .bg(color.opacity(0.15))
-                .text_size(px(11.))
+                .text_size(crate::ui::text_px(11.))
                 .text_color(color)
                 .child(text)
         };
@@ -1065,7 +1070,7 @@ impl RepoView {
                 .pr(px(6.))
                 .gap(px(6.))
                 .rounded_t(px(6.))
-                .text_size(px(13.))
+                .text_size(crate::ui::text_px(13.))
                 .text_color(color)
                 .cursor_pointer()
                 .when(on, |tab| {
@@ -1386,7 +1391,7 @@ impl RepoView {
             )
             .w_full()
             .text_ellipsis_start()
-            .text_size(px(11.))
+            .text_size(crate::ui::text_px(11.))
             .text_color(muted)
         });
         v_flex()
@@ -1482,7 +1487,7 @@ impl RepoView {
                 )
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(crate::ui::text_px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
                         .child(tr("此目录为空")),
@@ -1510,7 +1515,7 @@ impl RepoView {
                             .w(px(96.))
                             .text_right()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text_px(11.))
                             .text_color(muted)
                             .child(keys),
                     )
@@ -1529,7 +1534,7 @@ impl RepoView {
             )
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(crate::ui::text_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
                     .child(tr("在左侧选择文件")),
@@ -1627,7 +1632,7 @@ impl RepoView {
             .border_t_1()
             .border_color(border)
             .bg(panel)
-            .text_size(px(11.))
+            .text_size(crate::ui::text_px(11.))
             .text_color(muted)
             .child(
                 ui::clipped_with_tip("file-full-path", shown, full.clone())

@@ -187,7 +187,7 @@ pub(super) fn dir_cells(
             .into_any_element(),
         div()
             .flex_none()
-            .text_size(px(11.))
+            .text_size(crate::ui::text_px(11.))
             .text_color(muted)
             .child(files.to_string())
             .into_any_element(),

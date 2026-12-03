@@ -3639,7 +3639,7 @@ fn line_number(n: Option<u32>, c: Colors) -> Div {
         .flex_none()
         .justify_end()
         .pr_2()
-        .text_size(px(12.))
+        .text_size(crate::ui::text_px(12.))
         .text_color(c.muted)
         .child(n.map(|n| n.to_string()).unwrap_or_default())
 }

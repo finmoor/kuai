@@ -62,7 +62,7 @@ use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
 
 /// 标题栏的高度。标签页 28 高，上下各留 5。
-const TITLE_HEIGHT: f32 = 38.;
+const TITLE_HEIGHT: f32 = 40.;
 /// 窗口比这窄时，标题栏上的主机按钮和三个页面只留图标
 const NARROW_WIDTH: f32 = 760.;
 /// 看过的仓库页最多留这么多个，再多就放掉最久没看的
@@ -255,6 +255,8 @@ struct Applied {
     lang: i18n::Lang,
     /// 代码字号、Tab 宽度
     code: (u8, u8),
+    /// 界面、对话视图的字体和字号
+    fonts: (String, u8, String, Option<u8>),
 }
 
 pub struct Workspace {
@@ -793,6 +795,12 @@ impl Workspace {
             palette: palette.id,
             lang,
             code: (settings.code_font_size, settings.tab_width),
+            fonts: (
+                settings.ui_font.clone(),
+                settings.ui_font_size,
+                settings.chat_font.clone(),
+                settings.chat_font_size,
+            ),
         };
         let before = self.applied.clone();
         if before.as_ref() == Some(&wanted) {
@@ -825,6 +833,11 @@ impl Workspace {
                     view.update(cx, |view, cx| view.tab_width_changed(cx));
                 }
             }
+        }
+        // 界面、对话视图的字体和字号也写在主题里，同上
+        let fonts_changed = before.as_ref().map(|a| &a.fonts) != Some(&wanted.fonts);
+        if fonts_changed || palette_changed {
+            crate::fonts::apply(&settings, cx);
         }
         self.applied = Some(wanted);
         window.refresh();
@@ -1866,9 +1879,6 @@ impl Workspace {
         }
     }
 
-    // 1.16 以前标签页放不下时横着滚（reveal_active_tab、scroll_tabs）；第二版改成先缩、再收进
-    // 「⌄ N」，当前的总在外面（见 `tab_fit`），不再滚
-
     /// 给仓库改名：只改这里显示的名字，目录不动。留空恢复成目录名。
     /// 对话框里写着仓库的路径，可以复制。
     fn rename_repo(&mut self, entry: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
@@ -2714,7 +2724,7 @@ impl Workspace {
                             .px(px(8.))
                             .rounded(px(9.))
                             .bg(primary.opacity(0.14))
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text_px(11.))
                             .text_color(primary)
                             .child(tr("推荐")),
                     )
@@ -2736,13 +2746,13 @@ impl Workspace {
                     .child(Icon::new(icon).size(px(22.)))
                     .into_any_element(),
                 div()
-                    .text_size(px(15.))
+                    .text_size(crate::ui::text_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb(px(4.))
                     .child(title)
                     .into_any_element(),
                 div()
-                    .text_size(px(12.5))
+                    .text_size(crate::ui::text_px(12.5))
                     .text_color(muted)
                     .whitespace_normal()
                     .child(desc)
@@ -2757,7 +2767,7 @@ impl Workspace {
                 .px(px(8.))
                 .gap(px(9.))
                 .rounded(px(7.))
-                .text_size(px(13.))
+                .text_size(crate::ui::text_px(13.))
                 .cursor_pointer()
                 .hover(|s| s.bg(secondary))
                 .when(first, |row| {
@@ -2782,14 +2792,14 @@ impl Workspace {
             .child(img(kuai_logo()).size(px(68.)).mb(px(14.)))
             .child(
                 div()
-                    .text_size(px(24.))
+                    .text_size(crate::ui::text_px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb(px(6.))
                     .child(tr("欢迎使用 Kuai")),
             )
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(crate::ui::text_px(13.5))
                     .text_color(muted)
                     .mb(px(26.))
                     .text_center()
@@ -2819,7 +2829,7 @@ impl Workspace {
                             .child(
                                 h_flex()
                                     .gap(px(4.))
-                                    .text_size(px(12.5))
+                                    .text_size(crate::ui::text_px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(primary)
                                     .child(tr("添加主机…"))
@@ -2900,7 +2910,7 @@ impl Workspace {
                 div()
                     .id("welcome-skip")
                     .mt(px(22.))
-                    .text_size(px(12.5))
+                    .text_size(crate::ui::text_px(12.5))
                     .text_color(muted)
                     .cursor_pointer()
                     .hover(|s| s.text_color(fg).underline())
@@ -2919,13 +2929,13 @@ impl Workspace {
 /// 标签页的外形。选中的是一块浮起来的底，没选中的只有字。
 fn tab_shell(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let (bg, fg, muted, hover, border) = (
-        theme.background,
+    let (selected_bg, fg, muted, hover) = (
+        theme.sidebar_accent,
         theme.foreground,
         theme.muted_foreground,
         theme.accent,
-        theme.border,
     );
+    // 第五版（照 T3 Code）：没有边框，选中的垫一层浅底
     h_flex()
         .id(id)
         .group("tab")
@@ -2935,19 +2945,14 @@ fn tab_shell(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div
         .occlude()
         .relative()
         .h(px(28.))
-        .px(px(10.))
+        .px(px(12.))
         .gap(px(6.))
-        .rounded(px(ui::RADIUS))
-        .border_1()
-        .text_size(px(13.))
+        .rounded(px(7.))
+        .text_size(crate::ui::text_px(13.))
         .cursor_pointer()
-        .when(selected, |tab| {
-            tab.bg(bg).border_color(border).text_color(fg)
-        })
+        .when(selected, |tab| tab.bg(selected_bg).text_color(fg))
         .when(!selected, |tab| {
-            tab.border_color(gpui_kit::transparent_black())
-                .text_color(muted)
-                .hover(|s| s.bg(hover).text_color(fg))
+            tab.text_color(muted).hover(|s| s.bg(hover).text_color(fg))
         })
 }
 
@@ -3526,7 +3531,7 @@ impl QuickOpen {
                     .when(lit, |chip| chip.bg(active))
                     .when(!lit, |chip| chip.hover(|s| s.bg(hover)))
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(crate::ui::text_px(12.))
                     .text_color(foreground)
                     .children(hue.map(|hue| div().flex_none().size(px(8.)).rounded(px(2.)).bg(hue)))
                     .when(id == "-", |chip| {
@@ -3542,7 +3547,7 @@ impl QuickOpen {
                     .child(name)
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text_px(11.))
                             .text_color(muted)
                             .child(n.to_string()),
                     )
@@ -3554,7 +3559,7 @@ impl QuickOpen {
             h_flex()
                 .flex_wrap()
                 .gap(px(6.))
-                .text_size(px(12.))
+                .text_size(crate::ui::text_px(12.))
                 .text_color(muted)
                 .child(div().flex_none().mr(px(2.)).child(tr("工作区")))
                 .children(chips)

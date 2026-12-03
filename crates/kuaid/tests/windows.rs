@@ -15,8 +15,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use fr_core::protocol::{
-    self, DaemonInfo, FilePutReply, Hello, PROTOCOL_VERSION, Request, Response, TermExit, TermInfo,
-    TermOpened,
+    self, ArchiveReason, Archived, DaemonInfo, FilePutReply, Hello, PROTOCOL_VERSION, Request,
+    Response, TermExit, TermInfo, TermOpened,
 };
 use serde_json::{Value, json};
 
@@ -226,6 +226,27 @@ impl Client {
 
     fn terms(&mut self) -> Vec<TermInfo> {
         serde_json::from_value(self.call("term_list", json!({}))["terms"].clone()).unwrap()
+    }
+
+    /// 现在的归档（订阅一下取第一份，再取消）。
+    fn archives(&mut self) -> Vec<Archived> {
+        let id = self.send("archive_watch", json!({}), &[]);
+        let (response, _) = self.take("归档列表", |r| r.id == id && r.chunk);
+        self.send("cancel", json!({ "id": id }), &[]);
+        assert_eq!(response.error, None);
+        serde_json::from_value(response.result.unwrap()["archives"].clone()).unwrap()
+    }
+
+    /// 一条归档存下的画面里的字。
+    fn archive_screen(&mut self, id: &str) -> String {
+        let stream = self.send("archive_view", json!({ "id": id }), &[]);
+        let (response, _) = self.take("archive_view 的回答", |r| r.id == stream);
+        assert_eq!(response.error, None, "{response:?}");
+        let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert_eq!(opened.term, format!("archive:{id}"));
+        let seen = self.restored(stream, &opened);
+        self.exit_of(stream);
+        seen
     }
 
     /// 开（或者接上）名字是 `key` 的终端。返回流的编号和开头那条消息。
@@ -540,7 +561,7 @@ fn 结束终端会把里面的程序都带走() {
 }
 
 #[test]
-fn 没人看着时结束的终端_下次来看还看得到() {
+fn 没人看着时结束的终端_归档里看得到() {
     let home = Home::new();
     let exe = home.install("1.0.0-aaaaaaaaaaaa");
     let mut first = home.connect(&exe);
@@ -555,17 +576,77 @@ fn 没人看着时结束的终端_下次来看还看得到() {
     first.output_until(stream, "Start-Sleep");
     first.leave();
 
+    // 程序结束就归档：列表里没有了，画面在归档里
     let mut second = home.connect(&exe);
     second.hello();
-    wait_until("程序结束", || {
-        second.terms().iter().all(|term| !term.alive)
-    });
-    assert_eq!(second.terms().len(), 1, "还没人看过，应该留着");
-    let (stream, again) = second.open("repo", &home.dir);
-    assert!(!again.created);
-    second.output_until(stream, "LAST-42");
-    assert_eq!(second.exit_of(stream), Some(3));
-    assert!(second.terms().is_empty());
+    wait_until("程序结束", || second.terms().is_empty());
+    let archived = second.archives();
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(
+        (archived[0].reason, archived[0].exit),
+        (ArchiveReason::Exited, Some(3))
+    );
+    assert!(second.archive_screen(&archived[0].id).contains("LAST-42"));
+}
+
+#[test]
+fn 归档_手动归档_结束不留_叫停时归档_删除改名() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-archive");
+    let mut client = home.connect(&exe);
+    client.hello();
+    assert!(client.archives().is_empty());
+
+    // 手动归档：存下画面、起的名字，再结束
+    let (stream, opened) = client.open("repo", &home.dir);
+    client.line(&opened.term, r#"echo "ONE-$(1+1)""#);
+    client.output_until(stream, "ONE-2");
+    let saved: Archived = serde_json::from_value(client.call(
+        "term_archive",
+        json!({ "term": opened.term, "name": "评审" }),
+    ))
+    .unwrap();
+    assert_eq!(
+        (saved.reason, saved.name.as_str(), saved.term.as_str()),
+        (ArchiveReason::Manual, "评审", opened.term.as_str())
+    );
+    client.exit_of(stream);
+    assert!(client.terms().is_empty());
+    assert!(client.archive_screen(&saved.id).contains("ONE-2"));
+
+    // 结束（term_close）的不留；什么都没输入过、自己结束的也不留
+    let (stream, opened) = client.open("repo#2", &home.dir);
+    client.line(&opened.term, r#"echo "TWO-$(1+1)""#);
+    client.output_until(stream, "TWO-2");
+    client.call("term_close", json!({ "term": opened.term }));
+    client.exit_of(stream);
+    assert_eq!(client.archives().len(), 1);
+
+    // 叫停：还开着的归档
+    let (stream, opened) = client.open("repo#3", &home.dir);
+    client.line(&opened.term, r#"echo "THREE-$(1+1)""#);
+    client.output_until(stream, "THREE-2");
+    let (ok, text) = home.run(&exe, "--stop");
+    assert!(ok, "{text}");
+    client.wait_closed();
+    wait_until("常驻进程退出", || !home.run(&exe, "--status").0);
+
+    let mut client = home.connect(&exe);
+    client.hello();
+    let list = client.archives();
+    assert_eq!(list.len(), 2, "{list:?}");
+    let stopped = list.iter().find(|a| a.key == "repo#3").unwrap();
+    assert_eq!(stopped.reason, ArchiveReason::Stopped);
+    assert!(client.archive_screen(&stopped.id).contains("THREE-2"));
+
+    client.call(
+        "archive_rename",
+        json!({ "id": stopped.id, "name": "第三个" }),
+    );
+    client.call("archive_delete", json!({ "id": saved.id }));
+    let list = client.archives();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "第三个");
 }
 
 #[test]
@@ -580,7 +661,7 @@ fn 新版本连上来_常驻进程换成新的_终端留着() {
     first.line(&opened.term, r#"$MARK='kept'; echo "READY-$(6*7)""#);
     first.output_until(stream, "READY-42");
     let shell_pid = pid_of_shell(&mut first, stream, &opened.term);
-    // 一个开着但没人看的终端，和一个已经结束、没人看过的
+    // 一个开着但没人看的终端，和一个已经结束、归档了的
     let (_, idle) = first.open("idle", &home.dir);
     let (ended_stream, ended) = first.open("ended", &home.dir);
     pid_of_shell(&mut first, ended_stream, &ended.term);
@@ -592,11 +673,8 @@ fn 新版本连上来_常驻进程换成新的_终端留着() {
             .any(|t| t.term == ended.term && t.attached == 0)
     });
     first.line(&ended.term, r#"echo "GONE-$(1+1)"; exit 5"#);
-    wait_until("那个终端结束", || {
-        first
-            .terms()
-            .iter()
-            .any(|t| t.term == ended.term && !t.alive)
+    wait_until("那个终端结束、归档", || {
+        !first.terms().iter().any(|t| t.term == ended.term)
     });
     // 升级的那一刻程序正在不停地输出，每行一个编号
     first.line(
@@ -618,9 +696,8 @@ fn 新版本连上来_常驻进程换成新的_终端留着() {
     });
 
     let terms = second.terms();
-    assert_eq!(terms.len(), 3, "{terms:?}");
+    assert_eq!(terms.len(), 2, "{terms:?}");
     assert!(terms.iter().any(|t| t.term == idle.term && t.alive));
-    assert!(terms.iter().any(|t| t.term == ended.term && !t.alive));
     assert!(process_exists(&shell_pid));
 
     // 接上原来的终端：屏幕还在，后台的输出还在来，编号不重不漏
@@ -653,11 +730,11 @@ fn 新版本连上来_常驻进程换成新的_终端留着() {
         assert!(tail.contains(&n), "少了 tick-{n}：{ticks:?}");
     }
 
-    // 结束了的那个：最后的画面和退出码带过来了
-    let (stream, seen_ended) = second.open("ended", &home.dir);
-    assert!(!seen_ended.created);
-    second.output_until(stream, "GONE-2");
-    assert_eq!(second.exit_of(stream), Some(5));
+    // 结束了的那个：归档还在
+    let archived = second.archives();
+    let gone = archived.iter().find(|a| a.term == ended.term).unwrap();
+    assert_eq!(gone.exit, Some(5));
+    assert!(second.archive_screen(&gone.id).contains("GONE-2"));
     // 新开的终端编号不和带过来的重
     let (_, fresh) = second.open("fresh", &home.dir);
     assert!(fresh.created);

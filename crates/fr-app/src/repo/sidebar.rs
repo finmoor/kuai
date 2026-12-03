@@ -729,7 +729,7 @@ impl RepoView {
                 true => button.ghost().ml(px(-4.)).px(px(4.)),
                 false => button.outline(),
             })
-            .child(content.text_size(px(11.)))
+            .child(content.text_size(crate::ui::text_px(11.)))
             .tooltip(tip);
         crate::ws_links::button(
             button,
@@ -796,7 +796,7 @@ impl RepoView {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.))
+                                        .text_size(crate::ui::text_px(11.))
                                         .text_color(muted)
                                         .child("·"),
                                 )
@@ -809,7 +809,7 @@ impl RepoView {
                                     )
                                     .flex_shrink(1.)
                                     .min_w_0()
-                                    .text_size(px(11.))
+                                    .text_size(crate::ui::text_px(11.))
                                     .text_color(muted),
                                 ),
                         ),
@@ -883,7 +883,7 @@ impl RepoView {
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(px(ui::RADIUS))
-                    .text_size(px(13.))
+                    .text_size(crate::ui::text_px(13.))
                     .text_color(muted)
                     .cursor_pointer()
                     .hover(|s| s.bg(hover).text_color(fg))
@@ -893,7 +893,7 @@ impl RepoView {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .child(count.to_string()),
                         )
                     })
@@ -1122,7 +1122,7 @@ impl RepoView {
                     .pr(px(8.))
                     .gap(px(6.))
                     .rounded(px(ui::RADIUS))
-                    .text_size(px(13.))
+                    .text_size(crate::ui::text_px(13.))
                     .text_color(fg)
                     .when(selected, |d| d.bg(active))
                     .when(!selected && !is_header, |d| d.hover(|s| s.bg(hover)));
@@ -1187,7 +1187,7 @@ impl RepoView {
                 let count = |n: usize| {
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(crate::ui::text_px(11.))
                         .text_color(muted)
                         .child(n.to_string())
                 };
@@ -1230,7 +1230,7 @@ impl RepoView {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.))
+                                .text_size(crate::ui::text_px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(muted)
                                 .child(section.title()),
@@ -1246,7 +1246,7 @@ impl RepoView {
                                     .gap(px(3.))
                                     .rounded_full()
                                     .bg(warning.opacity(0.16))
-                                    .text_size(px(11.))
+                                    .text_size(crate::ui::text_px(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(warning)
                                     .hover(|s| s.bg(warning.opacity(0.28)))
@@ -1341,7 +1341,7 @@ impl RepoView {
                                 r.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.))
+                                        .text_size(crate::ui::text_px(11.))
                                         .text_color(muted)
                                         .child(detail),
                                 )

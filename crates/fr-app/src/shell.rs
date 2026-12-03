@@ -129,7 +129,7 @@ pub struct LocalShell {
 }
 
 /// 这台电脑上找得到的 shell，按自动挑选的先后排：PowerShell 7、Windows PowerShell、
-/// 命令提示符、Git Bash。
+/// 命令提示符、Git Bash。PowerShell 7 同时装了商店版和别的时用别的（见 [`fr_core::pwsh`]）。
 #[cfg(windows)]
 pub fn local_shells() -> Vec<LocalShell> {
     let mut shells = Vec::new();
@@ -143,7 +143,7 @@ pub fn local_shells() -> Vec<LocalShell> {
             });
         }
     };
-    add("pwsh", "PowerShell 7", find_in_path("pwsh"), &["-NoLogo"]);
+    add("pwsh", "PowerShell 7", fr_core::pwsh::find(), &["-NoLogo"]);
     add(
         "powershell",
         "Windows PowerShell",

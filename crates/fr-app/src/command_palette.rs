@@ -839,7 +839,7 @@ impl Render for Palette {
                     .px_2()
                     .mt(px(2.))
                     .gap_2()
-                    .text_size(px(11.))
+                    .text_size(crate::ui::text_px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
                     .child(group.title())

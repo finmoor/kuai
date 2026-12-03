@@ -1,3 +1,7 @@
+//! 字体。
+//!
+//! 界面、对话视图的字体和字号（设置 → 外观）见 [`apply`]。
+//!
 //! 等宽字体：界面上要对齐的地方（提交号、差异、路径、终端）都用 [`mono`]。
 //!
 //! Windows 上就是 Consolas（每台都有）。Linux 上没有 Consolas，GPUI 找不到字体时退回比例字体，
@@ -5,9 +9,13 @@
 //! 从常见的几种里挑一个装着的。终端设置里写的字体这台电脑上没装时也退回它（[`usable`]）。
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{OnceLock, RwLock};
 
-use gpui_kit::App;
+use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::{App, Pixels, SharedString, px};
+
+use crate::settings::{Settings, UI_SIZE};
 
 /// 没初始化、什么都没找到时用的。
 const DEFAULT: &str = if cfg!(windows) {
@@ -30,6 +38,25 @@ const CANDIDATES: [&str; 10] = [
     "JetBrains Mono",
     "Hack",
 ];
+
+/// 组件库的基准字号（rem）在界面字号是默认值时多大：界面上的字号都是照它定的
+pub const BASE_REM: f32 = 16.;
+/// 对话视图的正文在默认字号下多大
+pub const CHAT_BODY: f32 = 14.;
+/// 系统默认的界面字体（组件库认的名字）
+const SYSTEM_UI: &str = ".SystemUIFont";
+/// 没选界面字体时用的。Windows 上是 Segoe UI Variable（第五版照 T3 Code 定的，Windows 11 自带；
+/// 没装时 GPUI 退回 Segoe UI，中文照旧由系统回落到微软雅黑），别处是系统默认的
+const DEFAULT_UI: &str = if cfg!(windows) {
+    "Segoe UI Variable Text"
+} else {
+    SYSTEM_UI
+};
+
+/// 对话视图的字是默认的几倍（f32 的位）
+static CHAT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// 对话视图的字体；None 是跟随界面
+static CHAT_FAMILY: RwLock<Option<SharedString>> = RwLock::new(None);
 
 static MONO: OnceLock<String> = OnceLock::new();
 /// 装着的字体（只在 Linux 上记）
@@ -74,5 +101,86 @@ pub fn usable(name: &str) -> &str {
     match INSTALLED.get() {
         Some(installed) if !installed.contains(name) => mono(),
         _ => name,
+    }
+}
+
+/// 同 [`usable`]，界面字体没装时换成系统默认的。
+fn usable_ui(name: &str) -> &str {
+    match INSTALLED.get() {
+        Some(installed) if !installed.contains(name) => SYSTEM_UI,
+        _ => name,
+    }
+}
+
+/// 界面字号是 `size` 时组件库的基准字号（rem）。
+pub fn rem_for(size: u8) -> f32 {
+    BASE_REM * f32::from(size) / f32::from(UI_SIZE)
+}
+
+/// 对话视图的正文多大：设了的用设的，没设的跟着界面字号按比例变。
+pub fn chat_size(settings: &Settings) -> f32 {
+    match settings.chat_font_size {
+        Some(size) => f32::from(size),
+        None => CHAT_BODY * f32::from(settings.ui_font_size) / f32::from(UI_SIZE),
+    }
+}
+
+/// 把设置里界面、对话视图的字体和字号用上（启动时、设置变了、换了主题以后）。
+///
+/// 界面字号写进主题的基准字号（rem）：组件库、`text_sm` 这类按它算，界面上写死像素的字也换成了按它
+/// 算（[`crate::ui::text_px`]），所以整个界面一起变。终端、代码另有字号，不跟着变。对话视图的字按
+/// [`chat_px`] 算。
+pub fn apply(settings: &Settings, cx: &mut App) {
+    let rem = px(rem_for(settings.ui_font_size));
+    let family = match settings.ui_font.trim() {
+        "" => DEFAULT_UI,
+        name => usable_ui(name),
+    };
+    let theme = cx.theme();
+    if theme.font_size != rem || theme.font_family.as_ref() != family {
+        Theme::update(cx, |theme| {
+            theme.font_size = rem;
+            theme.font_family = SharedString::from(family.to_string());
+        });
+    }
+    let scale = chat_size(settings) / CHAT_BODY;
+    CHAT_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    let chat = match settings.chat_font.trim() {
+        "" => None,
+        name => Some(SharedString::from(usable_ui(name).to_string())),
+    };
+    *CHAT_FAMILY.write().unwrap() = chat;
+}
+
+/// 对话视图的字是默认的几倍。
+pub fn chat_scale() -> f32 {
+    f32::from_bits(CHAT_SCALE.load(Ordering::Relaxed))
+}
+
+/// 对话视图里默认字号下 `size` 像素的字现在多大。
+pub fn chat_px(size: f32) -> Pixels {
+    px(size * chat_scale())
+}
+
+/// 对话视图的字体；None 是跟随界面。
+pub fn chat_family() -> Option<SharedString> {
+    CHAT_FAMILY.read().unwrap().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{chat_size, rem_for};
+    use crate::settings::Settings;
+
+    #[test]
+    fn 界面字号按比例换成基准字号_对话视图没设时跟着变() {
+        assert_eq!(rem_for(13), 16.);
+        assert_eq!(rem_for(26), 32.);
+        let mut settings = Settings::default();
+        assert_eq!(chat_size(&settings), 14.);
+        settings.ui_font_size = 26;
+        assert_eq!(chat_size(&settings), 28.);
+        settings.chat_font_size = Some(18);
+        assert_eq!(chat_size(&settings), 18.);
     }
 }

@@ -265,7 +265,7 @@ impl RepoView {
             );
         let head = |label: &'static str| {
             div()
-                .text_size(px(11.))
+                .text_size(crate::ui::text_px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
                 .child(label)
@@ -369,7 +369,7 @@ impl RepoView {
                 div().pl(px(20.)).min_w_0().child(
                     ui::clipped_with_tip(("tree-dir", ix), place, full)
                         .text_ellipsis_start()
-                        .text_size(px(11.))
+                        .text_size(crate::ui::text_px(11.))
                         .text_color(muted),
                 ),
             );
@@ -458,7 +458,7 @@ impl RepoView {
                         .child(ui::clipped(("tree-subject", ix), s.subject.clone()).text_xs())
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(super::history::format_time(time)),
                         )

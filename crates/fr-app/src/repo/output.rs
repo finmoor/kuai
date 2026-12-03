@@ -283,7 +283,7 @@ impl RepoView {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::text_px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
@@ -292,7 +292,7 @@ impl RepoView {
                                 h_flex()
                                     .flex_none()
                                     .gap(px(4.))
-                                    .text_size(px(12.))
+                                    .text_size(crate::ui::text_px(12.))
                                     .text_color(muted)
                                     .child(glyph)
                                     .child(text),

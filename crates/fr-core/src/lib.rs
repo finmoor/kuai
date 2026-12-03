@@ -19,6 +19,7 @@ pub mod patch;
 pub mod patchfile;
 pub mod protocol;
 pub mod pull;
+pub mod pwsh;
 pub mod rebase;
 pub mod refs;
 pub mod schedule;
