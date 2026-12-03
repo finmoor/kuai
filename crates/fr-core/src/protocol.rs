@@ -49,6 +49,20 @@
 //!   内存里。终端流里 `chunk: true`、`result` 是 [`TermMarks`] 的一条就是这个会话现在记着的全部：
 //!   接上时紧跟在 [`TermOpened`] 后面发一次（有的话），之后每记下一条给接着的客户端都再发一次。
 //!
+//! 归档（协议 24 起，见 [`ARCHIVE_SINCE`]）。会话结束时留下最后的画面，能翻看，Claude Code、Codex 能接着
+//! 对话。存在主机上（`~/.kuai/archive/`），每个目录最多 [`ARCHIVE_KEEP`] 条，多了删最旧的：
+//! - 什么时候归档：`term_archive`；程序自己退出、被结束；常驻进程停止，或者意外退出后下次启动时
+//!   （按最后一次存下的画面）。`term_close` 和定时任务的终端不归档；没输入过、没跑过 AI 程序的不留。
+//! - `term_archive`：参数 `{term, name}`（`name` 是客户端起的名字，可以空），存下再结束它，返回
+//!   [`Archived`]。
+//! - `archive_watch`：订阅。先回一条 `chunk: true`、`result` 是 `{archives: [Archived]}`，之后有变化再回
+//!   整份，直到被 `cancel`。
+//! - `archive_view`：参数 `{id}`，终端流，和只看的 `term_attach` 一样：[`TermOpened`]（`term` 是
+//!   [`ARCHIVE_TERM`] 加编号）、存下的画面、[`TermExit`]。
+//! - `archive_delete`、`archive_rename`：参数 `{id}`、`{id, name}`，返回 `{}`。
+//! - `chat_watch` 的 `term` 写 [`ARCHIVE_TERM`] 加编号：读这条归档记下的 Claude Code 对话记录，读完
+//!   回 `{}` 结束。
+//!
 //! 传文件（协议 5 起）。往终端里发图片、文件用：终端那条路只能过文字，文件先传上来，
 //! 客户端再把它在服务器上的路径贴进终端：
 //! - `file_put`：参数 [`FilePut`]，请求带的字节是文件的下一块。第一块给文件名，kuaid 回一个
@@ -174,10 +188,21 @@ use serde_json::Value;
 /// 22：`session_dir`，给不绑仓库的会话建目录（[`SESSION_DIR`]）。见 [`SESSION_DIR_SINCE`]。
 /// 23：`term_open` 多了 [`TermOpen::launch`]，新开的会话里由 kuaid 输入命令和第一句话。见
 /// [`TERM_LAUNCH_SINCE`]。
+/// 24：归档（`term_archive`、`archive_watch`、`archive_view`、`archive_delete`、`archive_rename`）。见
+/// [`ARCHIVE_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
+
+/// kuaid 的协议从这一版起有归档。更旧的 kuaid 回「未知方法」，客户端不列归档、不显示「归档」。
+pub const ARCHIVE_SINCE: u32 = 24;
+
+/// 归档的会话在终端流（`archive_view`）、`chat_watch` 里的编号：这个前缀加归档的编号。
+pub const ARCHIVE_TERM: &str = "archive:";
+
+/// 每个目录最多留这么多条归档。
+pub const ARCHIVE_KEEP: usize = 50;
 
 /// kuaid 的协议从这一版起有 `session_dir`（不绑仓库的会话）。
 pub const SESSION_DIR_SINCE: u32 = 22;
@@ -450,6 +475,70 @@ pub struct TermInfo {
     /// 空着是不知道（旧版 kuaid）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub programs: Option<Vec<String>>,
+}
+
+/// 一条归档（协议 24 起）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Archived {
+    pub id: String,
+    /// 原来的会话编号和名字（见 [`TermInfo`]）
+    #[serde(default)]
+    pub term: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub cwd: String,
+    /// 客户端起的名字；空着用 `title`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// 程序最后设的标题
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// 认出的 AI 程序（`claude`、`codex` 这样的进程名）；没认出是空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program: String,
+    /// 能接着对话的会话号（Claude Code、Codex）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// 有 Claude Code 的对话记录可看（对话视图）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chat: bool,
+    /// 开出来、结束的时刻（1970 年以来的秒数）
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub ended: u64,
+    #[serde(default)]
+    pub reason: ArchiveReason,
+    /// 程序的退出码（[`ArchiveReason::Exited`] 时）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// 画面的大小
+    #[serde(default)]
+    pub cols: u16,
+    #[serde(default)]
+    pub rows: u16,
+    /// 屏幕上最后一行有字的内容
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last: String,
+}
+
+/// 为什么归档。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArchiveReason {
+    /// 用户归档的（右键「归档」、关掉 AI 会话的标签页）
+    #[default]
+    Manual,
+    /// 程序自己退出了、被结束了
+    Exited,
+    /// 常驻进程停止（重启、`kuaid --stop`）
+    Stopped,
+    /// 常驻进程意外退出，下次启动时按最后存下的补上
+    Lost,
+    /// 更新的 kuaid 加的
+    #[serde(other)]
+    Other,
 }
 
 /// `file_put` 的参数。

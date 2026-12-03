@@ -242,6 +242,8 @@ impl Control for Daemon {
         log("收到退出请求");
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
+        // 还在跑的会话归档（之后结束时不再归档）
+        shared.archive.stop_all(shared);
         // 等终端里的程序收到挂断退出，不理挂断的等它被强杀
         shared.terms.close_all(Duration::from_secs(3));
         crate::tasks::Tasks::wait_cleanups(cleanups, Duration::from_secs(5));
@@ -318,6 +320,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     };
     let shared = Shared::new(terms, Some(Box::new(daemon)), build);
     crate::tasks::Tasks::start(&shared);
+    shared.start_archive();
     // 开着开机时启动的话，改成启动这一版
     crate::autostart::refresh();
     shared.start_askpass(&paths.run);

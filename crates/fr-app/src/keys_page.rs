@@ -870,7 +870,7 @@ impl KeysPage {
                             .bg(if lit { accent } else { bg.opacity(0.6) })
                             .px(px(5.))
                             .py(px(3.))
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text_px(11.))
                             .text_color(if lit { gpui_kit::white() } else { muted })
                             .child(cap)
                             .into_any_element();

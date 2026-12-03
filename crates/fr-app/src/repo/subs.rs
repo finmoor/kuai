@@ -635,7 +635,7 @@ impl RepoView {
                         .border_color(accent.opacity(0.45))
                         .bg(accent.opacity(0.12))
                         .text_color(accent)
-                        .text_size(px(13.))
+                        .text_size(crate::ui::text_px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|s| s.bg(accent.opacity(0.22)))
@@ -651,7 +651,7 @@ impl RepoView {
                             row.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(11.))
+                                    .text_size(crate::ui::text_px(11.))
                                     .font_weight(FontWeight::NORMAL)
                                     .opacity(0.75)
                                     .child(keys),
@@ -980,7 +980,7 @@ impl RepoView {
             );
         let head = |label: &'static str| {
             div()
-                .text_size(px(11.))
+                .text_size(crate::ui::text_px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
                 .child(label)
@@ -1084,7 +1084,7 @@ impl RepoView {
                 cell.child(
                     div().pl(px(20.)).min_w_0().child(
                         ui::clipped(("sub-dir", ix), dir)
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text_px(11.))
                             .text_color(muted),
                     ),
                 )
@@ -1166,7 +1166,7 @@ impl RepoView {
                             .child(ui::clipped(("sub-subject", ix), s.subject.clone()).text_xs())
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(crate::ui::text_px(11.))
                                     .text_color(muted)
                                     .child(super::history::format_time(time)),
                             )

@@ -38,6 +38,17 @@ fn default_tab_width() -> u8 {
 /// 「代码字号」能选的范围
 pub const CODE_SIZES: std::ops::RangeInclusive<u8> = 10..=24;
 
+/// 界面字号能选的范围和默认值（正文多大，见 `fonts::apply`）
+pub const UI_SIZES: std::ops::RangeInclusive<u8> = 11..=18;
+pub const UI_SIZE: u8 = 13;
+
+/// 对话视图的字号能选的范围（正文多大）
+pub const CHAT_SIZES: std::ops::RangeInclusive<u8> = 12..=22;
+
+fn default_ui_size() -> u8 {
+    UI_SIZE
+}
+
 /// 「Tab 宽度」能选的
 pub const TAB_WIDTHS: [u8; 3] = [2, 4, 8];
 
@@ -70,6 +81,9 @@ pub struct Layout {
     /// 见 `repo::layout::rail_shown`）
     #[serde(skip)]
     pub narrow_open: bool,
+    /// 会话页收起了详情面板（窗口宽时；窄时默认收起，见 `term_overview::details`）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub details_hidden: bool,
     // 1.3～1.6 还有 terminal_height（仓库页底下终端的高度）。1.7 起终端单独一页、占满，
     // 不再要它；旧设置文件里的这一项读的时候忽略，下次保存就没了。1.16 以前的 all_repos
     // （仓库页上「全部仓库」展开着）也一样，改成服务器页以后不要了
@@ -453,6 +467,18 @@ pub struct Settings {
     /// 网页时按它拼地址。键是主机名（带端口的连端口）
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hosting: std::collections::BTreeMap<String, fr_core::hosting::Flavor>,
+    /// 界面字体；空的是默认（见 `fonts::apply`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ui_font: String,
+    /// 界面字号：正文多大（像素），别的字跟着按比例变
+    #[serde(default = "default_ui_size")]
+    pub ui_font_size: u8,
+    /// 对话视图的字体；空的是跟随界面
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chat_font: String,
+    /// 对话视图的字号（正文多大）；None 是跟随界面（见 `fonts::chat_size`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_font_size: Option<u8>,
     /// 代码的字号：改动、合并编辑器、文件页的编辑器（在改动上按住 Ctrl 滚滚轮也能调）
     #[serde(default = "default_code_size")]
     pub code_font_size: u8,
@@ -658,6 +684,9 @@ pub struct TermHub {
     /// 收起的「未加入工作区」（哪台主机的那一节：本机是空串）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_unbound: Vec<String>,
+    /// 会话页左栏收起了「临时会话」的主机（本机是空串）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_temp: Vec<String>,
     /// 侧栏只列哪台电脑上的工作区：没有是全部，空的是本机，别的是服务器的 id。固定的不受它影响
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
@@ -671,6 +700,7 @@ impl TermHub {
             && self.collapsed.is_empty()
             && self.collapsed_repos.is_empty()
             && self.collapsed_unbound.is_empty()
+            && self.collapsed_temp.is_empty()
             && self.scope.is_none()
     }
 }
@@ -949,6 +979,10 @@ impl Default for Settings {
             pull_autostash: false,
             palette_recent: Vec::new(),
             hosting: Default::default(),
+            ui_font: String::new(),
+            ui_font_size: UI_SIZE,
+            chat_font: String::new(),
+            chat_font_size: None,
             code_font_size: default_code_size(),
             tab_width: default_tab_width(),
             diff_tool: String::new(),
@@ -1032,6 +1066,11 @@ impl Settings {
                 .min_by_key(|choice| choice.abs_diff(self.auto_fetch_minutes))
                 .unwrap_or(0);
         }
+        // 手改设置文件写了范围外的字号：收到范围里
+        self.ui_font_size = self.ui_font_size.clamp(*UI_SIZES.start(), *UI_SIZES.end());
+        self.chat_font_size = self
+            .chat_font_size
+            .map(|size| size.clamp(*CHAT_SIZES.start(), *CHAT_SIZES.end()));
         self.terminal.normalize();
         self.term_alerts.normalize();
         // 预设列表里内置预设以前的命令换成现在的；换完和内置的一样就不存列表（同 `presets::edit`）

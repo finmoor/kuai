@@ -1,5 +1,5 @@
 //! 会话页、仓库终端页共用的：这个终端能不能看对话、现在看哪个（切过的记在一处，两页一样）、显示着的
-//! 终端的对话视图（看对话时才建）、标签栏右侧的「终端 / 对话」。
+//! 终端的对话视图（看对话时才建）、顶栏右侧的「对话 / 终端」。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -102,57 +102,56 @@ impl ChatSlot {
     }
 }
 
-/// 标签栏右侧的「终端 / 对话」：`chat` 是现在看着对话；点了另一边调 `pick`（参数是要不要看对话）。
-/// 只有图标，名字写在悬停提示里：原来带字，和并排、发送文件、重启几个按钮一起占掉了标签栏一大截
-/// （`docs/design/session-tabs/`，方案 B）。
+/// 顶栏右侧的「对话 / 终端」（第五版 `.segv`）：`chat` 是现在看着对话；点了另一边调 `pick`（参数是
+/// 要不要看对话）。只有图标，名字写在悬停提示里。
 pub fn toggle(
     chat: bool,
     cx: &App,
     pick: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (track, fg, muted) = (theme.secondary, theme.foreground, theme.muted_foreground);
-    let dark = theme.is_dark();
-    let on_bg = if dark {
-        track.blend(fg.opacity(0.12))
-    } else {
-        theme.background
-    };
+    let (track, on_bg, hover, fg, muted) = (
+        theme.muted,
+        theme.list_active,
+        theme.secondary,
+        theme.foreground,
+        theme.muted_foreground,
+    );
     let items = [
-        (
-            false,
-            "chat-toggle-terminal",
-            IconName::SquareTerminal,
-            tr("终端"),
-        ),
         (
             true,
             "chat-toggle-chat",
             IconName::MessageSquare,
             tr("对话（试验功能）"),
         ),
+        (
+            false,
+            "chat-toggle-terminal",
+            IconName::SquareTerminal,
+            tr("终端"),
+        ),
     ];
     h_flex()
         .flex_none()
         .p(px(2.))
         .gap(px(2.))
-        .rounded(px(7.))
+        .rounded(px(9.))
         .bg(track)
         .children(items.into_iter().map(|(this, element, icon, label)| {
             let picked = this == chat;
             let pick = pick.clone();
             h_flex()
                 .id(element)
-                .h(px(22.))
-                .w(px(28.))
+                .h(px(26.))
+                .w(px(30.))
                 .justify_center()
-                .rounded(px(5.))
+                .rounded(px(7.))
                 .text_color(if picked { fg } else { muted })
-                .when(picked, |el| el.bg(on_bg).when(!dark, |el| el.shadow_xs()))
+                .when(picked, |el| el.bg(on_bg))
                 .when(!picked, |el| {
-                    el.cursor_pointer().hover(|s| s.text_color(fg))
+                    el.cursor_pointer().hover(|s| s.bg(hover).text_color(fg))
                 })
-                .child(ui::icon(icon))
+                .child(ui::icon(icon).size(px(16.)))
                 .tooltip(move |window, cx| ui::tip(label, window, cx))
                 .on_click(move |_, window, cx| {
                     if !picked {

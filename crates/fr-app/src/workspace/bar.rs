@@ -1,7 +1,8 @@
 //! 标题栏，和 Git、文件上面的仓库那一行（设计见 `docs/design/multi-window/`，第四版）。
 //!
-//! 标题栏从左到右：主机按钮（这个窗口看的是哪台主机，点开换主机、管理主机）、左边一栏的总开关、
+//! 标题栏从左到右：左边一栏的总开关、主机按钮（这个窗口看的是哪台主机，点开换主机、管理主机）、
 //! 后退前进、「会话、Git、文件」三个并排；设置、管理主机、管理工作区开着时后面多一个能关的标签。
+//! 样子照第五版（`docs/design/chat-view/`，照 T3 Code）：不加分隔线，选中的页垫一层浅底。
 //! Git、文件下面多一行：开头是工作区下拉（这台主机上的工作区、未加入工作区的），后面的标签就是
 //! 这一组里的仓库，子仓库在当前仓库标签后面的「⌄」里。Git 和文件共用当前仓库。
 
@@ -390,11 +391,10 @@ impl Workspace {
         let welcome = self.welcome(cx);
         let narrow = window.viewport_size().width.as_f32() < NARROW_WIDTH;
         let side = self.side(cx);
-        let theme = cx.theme();
-        let (border, muted, segment) = (theme.border, theme.muted_foreground, theme.secondary);
+        let muted = cx.theme().muted_foreground;
         let host = self.render_host_button(narrow, cx);
         let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;
-        let toggle = div().occlude().flex_none().child(
+        let toggle = div().occlude().flex_none().ml(px(8.)).child(
             Button::new("side-toggle")
                 .ghost()
                 .small()
@@ -429,7 +429,6 @@ impl Workspace {
                 window.remove_window();
             }
         };
-        let divider = move || div().flex_none().w(px(1.)).h(px(16.)).mx(px(3.)).bg(border);
         TitleBar::new()
             .h(px(TITLE_HEIGHT))
             .on_close_window(close)
@@ -438,7 +437,7 @@ impl Workspace {
                     .h_full()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.))
+                    .gap(px(2.))
                     // 欢迎页：只有「开始使用」
                     .when(welcome, |bar| {
                         bar.child(
@@ -449,22 +448,16 @@ impl Workspace {
                                 .child(tr("开始使用")),
                         )
                     })
+                    // 第五版（照 T3 Code）：侧栏开关、主机、后退前进、三个并排，不加分隔线
                     .when(!welcome, |bar| {
-                        bar.child(host)
-                            .child(toggle)
-                            .child(divider())
-                            .child(back)
-                            .child(forward)
-                            .child(divider())
-                            // 三个并排：一块浅底托着，亮着的那个浮起来
+                        bar.child(toggle)
+                            .child(host)
+                            .child(h_flex().flex_none().mx(px(4.)).child(back).child(forward))
                             .child(
                                 h_flex()
                                     .flex_none()
-                                    .h(px(32.))
-                                    .px(px(2.))
+                                    .ml(px(6.))
                                     .gap(px(2.))
-                                    .rounded(px(ui::RADIUS + 2.))
-                                    .bg(segment)
                                     .child(sessions)
                                     .child(git)
                                     .child(files),
@@ -534,20 +527,39 @@ impl Workspace {
             }
             .into()
         };
+        // 第五版（照 T3 Code）：状态点、名字、⌄。点是连接的状态：连着是绿的
+        let dot = match live {
+            true => cx.theme().success,
+            false => status_color,
+        };
         div()
             .occlude()
             .flex_none()
-            .ml(px(6.))
+            .ml(px(2.))
             .child(
                 Button::new("host")
                     .ghost()
                     .small()
-                    .icon(ui::icon(match local {
-                        true => IconName::Monitor,
-                        false => IconName::Server,
-                    }))
-                    .when(!narrow, |button| button.label(name))
-                    .dropdown_caret(true)
+                    .h(px(28.))
+                    .px(px(8.))
+                    .child(
+                        h_flex()
+                            .gap(px(7.))
+                            .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                            .when(!narrow, |row| {
+                                row.child(
+                                    div()
+                                        .text_size(crate::ui::text_px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(name),
+                                )
+                            })
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(13.))
+                                    .text_color(muted),
+                            ),
+                    )
                     .tooltip(tip)
                     .dropdown_menu(move |mut menu, window, cx| {
                         menu = menu.min_w(px(260.));
@@ -654,19 +666,6 @@ impl Workspace {
                             )
                     }),
             )
-            // 没连着：名字后面一个点
-            .when(!live, |host| {
-                host.child(
-                    div()
-                        .absolute()
-                        .left(px(21.))
-                        .bottom(px(3.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(status_color),
-                )
-            })
-            .relative()
             .into_any_element()
     }
 
@@ -714,7 +713,10 @@ impl Workspace {
             .flex_none()
             .when(narrow, |tab| tab.px(px(8.)))
             .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
-            .child(ui::icon(IconName::SquareTerminal).flex_none())
+            // 窄到只放得下图标时才画图标
+            .when(narrow, |tab| {
+                tab.child(ui::icon(IconName::SquareTerminal).flex_none())
+            })
             .when(!narrow, |tab| tab.child(trc("页面", "会话")))
             .tooltip(move |window, cx| {
                 let text = tr("会话（Ctrl+Shift+A）");
@@ -738,7 +740,7 @@ impl Workspace {
             .flex_none()
             .when(narrow, |tab| tab.px(px(8.)))
             .on_click(cx.listener(move |this, _, window, cx| this.show_side(files, window, cx)))
-            .child(ui::icon(icon).flex_none())
+            .when(narrow, |tab| tab.child(ui::icon(icon).flex_none()))
             .when(!narrow, |tab| tab.child(label))
             .tooltip(move |window, cx| {
                 let text = match files {
@@ -963,7 +965,7 @@ impl Workspace {
                     .gap(px(6.))
                     .rounded(px(ui::RADIUS))
                     .border_1()
-                    .text_size(px(13.))
+                    .text_size(crate::ui::text_px(13.))
                     .cursor_pointer()
                     .when(on, |chip| {
                         chip.bg(active_bg).border_color(border).text_color(fg)
@@ -1120,7 +1122,7 @@ impl Workspace {
                     .when(empty, |row| {
                         row.child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::text_px(12.5))
                                 .text_color(muted)
                                 .child(tr("暂无仓库")),
                         )
@@ -1202,7 +1204,12 @@ impl Workspace {
                     .size(px(34.))
                     .text_color(muted),
             )
-            .child(div().text_size(px(13.5)).text_color(muted).child(text))
+            .child(
+                div()
+                    .text_size(crate::ui::text_px(13.5))
+                    .text_color(muted)
+                    .child(text),
+            )
             .child(
                 h_flex()
                     .gap(px(8.))

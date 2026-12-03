@@ -1254,7 +1254,7 @@ impl ManagerView {
                     .px(px(16.))
                     .pt(px(12.))
                     .pb(px(4.))
-                    .text_size(px(11.))
+                    .text_size(crate::ui::text_px(11.))
                     .text_color(colors.muted)
                     .child(tr("经此主机连接"))
                     .into_any_element(),
@@ -1339,7 +1339,7 @@ impl ManagerView {
                             )
                             .child(
                                 ui::clipped("servers-summary", summary)
-                                    .text_size(px(11.))
+                                    .text_size(crate::ui::text_px(11.))
                                     .text_color(colors.muted),
                             ),
                     ),
@@ -1699,7 +1699,7 @@ impl ManagerView {
                                 .gap(px(4.))
                                 .rounded(px(10.))
                                 .bg(secondary)
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .text_color(colors.muted)
                                 // 工作区的色块：和会话页同一个颜色
                                 .child(ui::hue_mark(hue, 6.))
@@ -1726,7 +1726,7 @@ impl ManagerView {
                             .border_1()
                             .border_dashed()
                             .border_color(colors.border)
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text_px(11.))
                             .text_color(colors.muted)
                             .child(ui::icon_small(IconName::Plus))
                             .child(tr("工作区")),

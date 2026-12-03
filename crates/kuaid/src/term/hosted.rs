@@ -240,11 +240,17 @@ fn read_loop(mut reader: TcpStream, session: &Session, paused: &Sender<()>) -> O
 }
 
 /// 终端里开哪个 shell：sshd 配的默认 shell（ssh 登录上来用的就是它），没配就依次找
-/// PowerShell 7、Windows PowerShell、命令提示符。
+/// PowerShell 7、Windows PowerShell、命令提示符。PowerShell 7 同时装了商店版和别的时用别的，sshd 配的
+/// 是商店版也换（见 [`fr_core::pwsh`]）。
 pub fn default_shell() -> Vec<String> {
+    let pwsh = || fr_core::pwsh::find().map(|path| path.to_string_lossy().into_owned());
     let program = sshd_default_shell()
         .filter(|path| std::path::Path::new(path).is_file())
-        .or_else(|| find_in_path("pwsh.exe"))
+        .map(|path| match store_pwsh(&path) {
+            true => pwsh().unwrap_or(path),
+            false => path,
+        })
+        .or_else(pwsh)
         .or_else(|| find_in_path("powershell.exe"))
         .or_else(|| std::env::var("COMSPEC").ok())
         .unwrap_or_else(|| "cmd.exe".into());
@@ -258,6 +264,12 @@ pub fn default_shell() -> Vec<String> {
         "bash.exe" => vec![program, "--login".into(), "-i".into()],
         _ => vec![program],
     }
+}
+
+/// 是商店版的 PowerShell 7。
+fn store_pwsh(program: &str) -> bool {
+    let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+    name.eq_ignore_ascii_case("pwsh.exe") && fr_core::pwsh::is_store(std::path::Path::new(program))
 }
 
 fn find_in_path(name: &str) -> Option<String> {
@@ -340,4 +352,21 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
 /// 给 [`super::Registry`] 用的：每个终端起一个托管进程。
 pub fn spawner(token: String) -> super::Spawner {
     Box::new(move |spawn| Ok(Box::new(Hosted::spawn(spawn, &token)?) as Box<dyn Backend>))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::store_pwsh;
+
+    #[test]
+    fn sshd_配的商店版_pwsh_才换() {
+        assert!(store_pwsh(
+            r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\pwsh.exe"
+        ));
+        assert!(!store_pwsh(r"C:\Program Files\PowerShell\7\pwsh.exe"));
+        // 商店里的别的程序不动
+        assert!(!store_pwsh(
+            r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\bash.exe"
+        ));
+    }
 }

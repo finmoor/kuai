@@ -81,12 +81,14 @@ pub(super) fn base_font(prefs: &TerminalSettings) -> Font {
     font
 }
 
-/// 系统里装着的字体里能给终端用的：等宽的，和带中文的。
+/// 系统里装着的字体里能给终端用的：等宽的，和带中文的；还有界面、对话视图能用的。
 pub struct FontChoices {
     /// 等宽字体（i 和 M 一样宽）
     pub monospace: Vec<SharedString>,
     /// 有中文字形的字体
     pub cjk: Vec<SharedString>,
+    /// 写字用的字体（图标字体不算），按名称排
+    pub text: Vec<SharedString>,
 }
 
 /// 挑一遍系统字体（几百个，第一次要几十到几百毫秒），之后用记下来的。
@@ -95,7 +97,7 @@ pub fn font_choices(cx: &App) -> &'static FontChoices {
     CHOICES.get_or_init(|| {
         let text = cx.text_system();
         let size = px(16.);
-        let (mut monospace, mut cjk) = (Vec::new(), Vec::new());
+        let (mut monospace, mut cjk, mut all) = (Vec::new(), Vec::new(), Vec::new());
         for name in text.all_font_names() {
             // @ 开头的是竖排用的同一个字体
             if name.starts_with('@') {
@@ -105,17 +107,28 @@ pub fn font_choices(cx: &App) -> &'static FontChoices {
             let width = |ch: char| text.advance(id, size, ch).ok().map(|advance| advance.width);
             // 图标字体（Segoe MDL2 Assets 之类）也是每个字形一样宽，但宽度是一整个字号，
             // 字母位置上是图标：等宽的西文字体，字母只有半个字号多一点宽
+            let name = SharedString::from(name);
             if let (Some(narrow), Some(wide)) = (width('i'), width('M'))
                 && narrow > px(0.)
-                && narrow < size * 0.75
-                && (narrow - wide).abs() < px(0.01)
             {
-                monospace.push(name.clone().into());
+                let same = (narrow - wide).abs() < px(0.01);
+                if same && narrow < size * 0.75 {
+                    monospace.push(name.clone());
+                }
+                if !same || narrow < size * 0.75 {
+                    all.push(name.clone());
+                }
             }
             if width('中').is_some() && width('字').is_some() {
-                cjk.push(name.into());
+                cjk.push(name);
             }
         }
-        FontChoices { monospace, cjk }
+        all.sort_by_key(|name| name.to_lowercase());
+        all.dedup();
+        FontChoices {
+            monospace,
+            cjk,
+            text: all,
+        }
     })
 }

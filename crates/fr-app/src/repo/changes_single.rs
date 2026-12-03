@@ -840,7 +840,7 @@ impl RepoView {
                                     .px(px(5.))
                                     .rounded(px(7.))
                                     .bg(c.hunk)
-                                    .text_size(px(10.5))
+                                    .text_size(crate::ui::text_px(10.5))
                                     .text_color(c.muted)
                                     .child(text)
                                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),

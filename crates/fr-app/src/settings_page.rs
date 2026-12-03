@@ -1,5 +1,6 @@
-//! 设置页：常规（语言、开机自启、退出前确认）、外观（深色浅色、配色）、终端（新建终端的预设、字体、光标、
-//! 滚动和复制）、快捷键（见 `keys_page.rs`）、关于（版本、检查更新、源代码）。
+//! 设置页：常规（语言、开机自启、退出前确认）、外观（深色浅色、配色、界面和对话视图的字体字号）、
+//! 终端（新建终端的预设、字体、光标、滚动和复制）、快捷键（见 `keys_page.rs`）、关于（版本、检查更新、
+//! 源代码）。
 //!
 //! 每一项改了马上生效、马上存盘，没有「确定」「应用」。这里只改 [`AppState`] 里的设置；
 //! 换主题、换语言这些要动窗口的事，由主窗口（`workspace.rs`）看到设置变了再去做。
@@ -1101,6 +1102,19 @@ impl SettingsPage {
             )
             .group(
                 SettingGroup::new()
+                    .title(tr("界面"))
+                    .item(text_font(&app, false))
+                    .item(ui_size(&app)),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(tr("对话视图"))
+                    .item(text_font(&app, true))
+                    .item(chat_size(&app))
+                    .item(font_preview()),
+            )
+            .group(
+                SettingGroup::new()
                     .title(tr("全部配色"))
                     .item(SettingItem::render({
                         let app = app.clone();
@@ -1331,6 +1345,166 @@ impl FontOption {
     }
 }
 
+/// 设置里界面（`chat` 为假）或对话视图的字体；空的是默认。
+fn text_font_of(settings: &crate::settings::Settings, chat: bool) -> &str {
+    match chat {
+        true => &settings.chat_font,
+        false => &settings.ui_font,
+    }
+}
+
+/// 外观页的「字体」：界面的第一项是默认（见 [`crate::fonts::apply`]），对话视图的是跟随界面。
+fn text_font(app: &Entity<AppState>, chat: bool) -> SettingItem {
+    let (read, write) = (app.clone(), app.clone());
+    let (dirty, reset) = (app.clone(), app.clone());
+    let store = move |name: String, s: &mut crate::settings::Settings| match chat {
+        true => s.chat_font = name,
+        false => s.ui_font = name,
+    };
+    SettingItem::new(
+        tr("字体"),
+        SettingField::render(move |options, _, cx| {
+            let current: SharedString = text_font_of(&read.read(cx).settings, chat)
+                .to_string()
+                .into();
+            let mut fonts = vec![FontOption {
+                value: SharedString::default(),
+                label: match chat {
+                    true => tr("跟随界面"),
+                    false => tr("默认"),
+                }
+                .into(),
+                family: None,
+            }];
+            fonts.extend(
+                crate::terminal::font_choices(cx)
+                    .text
+                    .iter()
+                    .map(|name| FontOption::font(name.clone())),
+            );
+            // 设置里写着的字体这台电脑上没装：照样列出来，不然下拉里没有选中的那一项
+            if !fonts.iter().any(|font| font.value == current) {
+                fonts.insert(1, FontOption::font(current.clone()));
+            }
+            let write = write.clone();
+            font_dropdown(
+                match chat {
+                    true => "chat-font",
+                    false => "ui-font",
+                },
+                current,
+                fonts,
+                options.size(),
+                move |name, cx| {
+                    write.update(cx, |app, cx| {
+                        app.update_settings(cx, |s| store(name.to_string(), s))
+                    })
+                },
+            )
+        })
+        .on_reset(
+            move |cx| !text_font_of(&dirty.read(cx).settings, chat).is_empty(),
+            move |_, cx| {
+                reset.update(cx, |app, cx| {
+                    app.update_settings(cx, |s| store(String::new(), s))
+                })
+            },
+        ),
+    )
+}
+
+/// 外观页界面的「字号」。
+fn ui_size(app: &Entity<AppState>) -> SettingItem {
+    use crate::settings::{UI_SIZE, UI_SIZES};
+    let (get, set) = (app.clone(), app.clone());
+    SettingItem::new(
+        tr("字号"),
+        SettingField::dropdown(
+            UI_SIZES
+                .map(|size| (size.to_string().into(), format!("{size} px").into()))
+                .collect(),
+            move |cx| get.read(cx).settings.ui_font_size.to_string().into(),
+            move |value: SharedString, cx| {
+                let size = value.parse().unwrap_or(UI_SIZE);
+                set.update(cx, |app, cx| {
+                    app.update_settings(cx, |s| s.ui_font_size = size)
+                });
+            },
+        )
+        .default_value(SharedString::from(UI_SIZE.to_string())),
+    )
+}
+
+/// 外观页对话视图的「字号」：第一项是跟随界面（界面字号按比例换算）。
+fn chat_size(app: &Entity<AppState>) -> SettingItem {
+    let (get, set) = (app.clone(), app.clone());
+    let mut options: Vec<(SharedString, SharedString)> =
+        vec![(SharedString::default(), tr("跟随界面").into())];
+    options.extend(
+        crate::settings::CHAT_SIZES
+            .map(|size| (size.to_string().into(), format!("{size} px").into())),
+    );
+    SettingItem::new(
+        tr("字号"),
+        SettingField::dropdown(
+            options,
+            move |cx| {
+                let size = get.read(cx).settings.chat_font_size;
+                size.map(|size| size.to_string()).unwrap_or_default().into()
+            },
+            move |value: SharedString, cx| {
+                let size = value.parse().ok();
+                set.update(cx, |app, cx| {
+                    app.update_settings(cx, |s| s.chat_font_size = size)
+                });
+            },
+        )
+        .default_value(SharedString::default()),
+    )
+}
+
+/// 外观页底下的预览：界面一行、对话视图一行，按现在的字体和字号画。
+fn font_preview() -> SettingItem {
+    SettingItem::render(|_, _, cx| {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("终端的字体、字号在「终端」页设置。")),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(crate::ui::RADIUS))
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_size(crate::ui::text_px(13.))
+                            .text_color(muted)
+                            .child(tr("会话 · Git · 文件")),
+                    )
+                    .child(
+                        div()
+                            .when_some(crate::fonts::chat_family(), |text, family| {
+                                text.font_family(family)
+                            })
+                            .text_size(crate::fonts::chat_px(crate::fonts::CHAT_BODY))
+                            .line_height(relative(1.65))
+                            .child(tr("已修复 3 处问题，测试全部通过。")),
+                    ),
+            )
+    })
+}
+
 /// 选字体的下拉：和别的下拉一个样子，只是每一项用它自己的字体显示。
 fn font_dropdown(
     id: &'static str,
@@ -1490,8 +1664,8 @@ impl Render for SettingsPage {
             .child(
                 Settings::new("settings")
                     .with_group_variant(GroupBoxVariant::Outline)
-                    // 放得下英文最长的分组名（Scrolling and copying）
-                    .sidebar_width(px(224.))
+                    // 放得下英文最长的分组名（Scrolling and copying），随界面字号放大
+                    .sidebar_width(px(224. * crate::ui::scale(cx)))
                     .default_selected_index(SelectIndex {
                         page_ix: self.start_page,
                         group_ix: None,

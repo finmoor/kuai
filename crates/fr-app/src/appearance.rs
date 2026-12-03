@@ -63,6 +63,7 @@ pub fn apply_theme(settings: &Settings, window: &mut Window, cx: &mut App) {
         // 窗口缩到最小宽度（900）时，通知的左边不能压到提交按钮（右边缘在 570 处）
         theme.notification.width = px(312.);
     });
+    cx.set_global(palette.tones());
     crate::win::set_dark_frame(window, palette.dark);
     window.refresh();
 }

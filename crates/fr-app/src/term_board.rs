@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use fr_channel::{Connection, TermInfo};
 use fr_core::i18n::tr;
-use fr_core::protocol::WORK_SINCE;
+use fr_core::protocol::{ARCHIVE_SINCE, Archived, WORK_SINCE};
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -417,15 +417,6 @@ pub enum GroupKey {
     Unbound(String),
 }
 
-impl GroupKey {
-    pub fn workspace(&self) -> Option<&WorkspaceKey> {
-        match self {
-            GroupKey::Workspace(key) => Some(key),
-            GroupKey::Unbound(_) => None,
-        }
-    }
-}
-
 /// 一节里的仓库和各自的终端（会话页的侧栏按它画）。
 pub struct RepoGroup {
     pub key: GroupKey,
@@ -437,11 +428,19 @@ pub struct RepoGroup {
 /// 一个不在眼前的 AI 终端静默久了，等人看一眼（提醒，带「前往」）。
 pub struct Waiting(pub Row);
 
+/// [`TermBoard::gone_names`] 最多留这么多个
+const GONE_NAMES: usize = 200;
+
 pub struct TermBoard {
     app: Entity<AppState>,
     lists: HashMap<String, Vec<Listed>>,
     /// 订阅各台电脑终端列表的任务，和订阅用的连接；丢弃就不订阅了
     watches: HashMap<String, (Arc<Connection>, Task<()>)>,
+    /// 各台主机的归档（协议 24，最近结束的在前）和它是哪个仓库的，订阅它的连接、任务。断开了列表留着
+    archives: HashMap<String, Vec<(RepoEntry, Archived)>>,
+    archive_watches: HashMap<String, (Arc<Connection>, Task<()>)>,
+    /// 终端不在列表里了、名字刚从设置里去掉的：归档列表可能晚到，从这里给归档找回名字
+    gone_names: Vec<term_names::TermName>,
     /// 断开了、列表还留着的主机（上面的终端状态未知）
     offline: HashSet<String>,
     /// 心跳发出去还没回的：哪台、什么时候发的、经哪个连接发的
@@ -514,6 +513,9 @@ impl TermBoard {
             app,
             lists: HashMap::new(),
             watches: HashMap::new(),
+            archives: HashMap::new(),
+            archive_watches: HashMap::new(),
+            gone_names: Vec::new(),
             offline: HashSet::new(),
             beats: HashMap::new(),
             unstable: HashSet::new(),
@@ -595,6 +597,7 @@ impl TermBoard {
             self.watches.insert(key, (conn, task));
             changed = true;
         }
+        changed |= self.sync_archive_watches(cx);
         // 列表留着的主机已经移除了（或者认出是重复的）：不用再列
         let gone: Vec<String> = {
             let app = self.app.read(cx);
@@ -631,8 +634,99 @@ impl TermBoard {
         changed
     }
 
+    /// 跟着连上的主机订阅归档（协议 24 起）。返回有没有变。
+    fn sync_archive_watches(&mut self, cx: &mut Context<Self>) -> bool {
+        let links: Vec<(String, Arc<Connection>)> = self
+            .app
+            .read(cx)
+            .links
+            .iter()
+            .filter(|(_, conn)| conn.hello.protocol >= ARCHIVE_SINCE)
+            .map(|(key, conn)| (key.clone(), conn.clone()))
+            .collect();
+        let before = self.archive_watches.len();
+        self.archive_watches
+            .retain(|key, (conn, _)| links.iter().any(|(k, c)| k == key && Arc::ptr_eq(c, conn)));
+        let mut changed = self.archive_watches.len() != before;
+        for (key, conn) in links {
+            if self.archive_watches.contains_key(&key) {
+                continue;
+            }
+            let task = cx.spawn({
+                let (key, conn) = (key.clone(), conn.clone());
+                async move |this, cx| {
+                    let mut updates = conn.archive_watch();
+                    while let Some(Ok(list)) = updates.next().await {
+                        let arrived = this.update(cx, |this, cx| {
+                            this.archives_arrived(&key, &conn, list, cx);
+                        });
+                        if arrived.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            self.archive_watches.insert(key, (conn, task));
+            changed = true;
+        }
+        changed
+    }
+
+    /// 一台主机推来了整份归档。刚归档的没带名字、这边给它起过名字的，把名字存到主机上。
+    fn archives_arrived(
+        &mut self,
+        machine: &str,
+        conn: &Arc<Connection>,
+        mut list: Vec<Archived>,
+        cx: &mut Context<Self>,
+    ) {
+        let app = self.app.read(cx);
+        let names = &app.settings.term_names;
+        let mut renames = Vec::new();
+        for info in list.iter_mut().filter(|info| info.name.is_empty()) {
+            let name = term_names::find(names, machine, &info.term, info.created)
+                .or_else(|| term_names::find(&self.gone_names, machine, &info.term, info.created));
+            if let Some(name) = name {
+                info.name = name.to_string();
+                renames.push(conn.archive_rename(&info.id, name));
+            }
+        }
+        for rename in renames {
+            cx.background_executor().spawn(rename).detach();
+        }
+        let list: Vec<(RepoEntry, Archived)> = list
+            .into_iter()
+            .rev()
+            .map(|info| (owner(app, machine, &info.key, &info.cwd).0, info))
+            .collect();
+        self.archives.insert(machine.to_string(), list);
+        cx.notify();
+    }
+
+    /// 各台主机上的归档：主机的键、哪个仓库的、归档。同一台的最近结束的在前。
+    pub fn archive_list(&self) -> impl Iterator<Item = (&str, &RepoEntry, &Archived)> {
+        self.archives.iter().flat_map(|(machine, list)| {
+            list.iter()
+                .map(move |(entry, info)| (machine.as_str(), entry, info))
+        })
+    }
+
+    /// 那台主机的一条归档（列表推来以后还在不在）。
+    pub fn archive(&self, machine: &str, id: &str) -> Option<&Archived> {
+        let list = self.archives.get(machine)?;
+        list.iter().map(|(_, info)| info).find(|info| info.id == id)
+    }
+
+    /// 订阅那台主机归档用的连接（看归档、继续、删除经它）。
+    pub fn archive_conn(&self, machine: &str) -> Option<Arc<Connection>> {
+        self.archive_watches
+            .get(machine)
+            .map(|(conn, _)| conn.clone())
+    }
+
     fn forget(&mut self, machine: &str) {
         self.lists.remove(machine);
+        self.archives.remove(machine);
         self.offline.remove(machine);
         self.unstable.remove(machine);
         self.beats.remove(machine);
@@ -682,12 +776,21 @@ impl TermBoard {
         // 上次运行时存下的从预设开的终端，趁「开了多久」还是这一刻的对一遍
         presets::reconcile(machine, &list, cx);
         let secs = now_secs();
-        self.app.update(cx, |app, cx| {
+        let gone = self.app.update(cx, |app, cx| {
             let mut names = app.settings.term_names.clone();
-            if term_names::reconcile(&mut names, machine, &list, secs) {
-                app.update_settings(cx, |settings| settings.term_names = names);
+            if !term_names::reconcile(&mut names, machine, &list, secs) {
+                return Vec::new();
             }
+            let gone: Vec<term_names::TermName> = (app.settings.term_names.iter())
+                .filter(|name| !names.contains(name))
+                .cloned()
+                .collect();
+            app.update_settings(cx, |settings| settings.term_names = names);
+            gone
         });
+        self.gone_names.extend(gone);
+        let extra = self.gone_names.len().saturating_sub(GONE_NAMES);
+        self.gone_names.drain(..extra);
         let now = Instant::now();
         let old = self.lists.remove(machine).unwrap_or_default();
         // kuaid 算得出多久没干活

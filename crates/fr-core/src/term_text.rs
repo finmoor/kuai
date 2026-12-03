@@ -861,13 +861,41 @@ pub fn claude_input_typed(rows: &[Row]) -> Option<String> {
 /// 输入框那几行（见 [`claude_input_text`]）。
 fn input_rows(rows: &[Row]) -> Option<&[Row]> {
     let rows = above_blank(rows);
+    input_range(rows).map(|range| &rows[range])
+}
+
+/// 输入框在去掉下面空行（[`above_blank`]）以后的第几行到第几行；下面那条横线就在 `end` 那一行。
+fn input_range(rows: &[Row]) -> Option<std::ops::Range<usize>> {
     let bottom = rows.len().saturating_sub(20).max(1);
     let start =
         (bottom..rows.len()).find(|&at| starts_input(&rows[at]) && is_rule(&rows[at - 1].text))?;
     let end = (start + 1..rows.len())
         .find(|&at| is_rule(&rows[at].text))
         .unwrap_or(rows.len());
-    Some(&rows[start..end])
+    Some(start..end)
+}
+
+/// Claude Code 状态行（输入框下面）写的权限模式：`⏵⏵ accept edits on`、`⏸ plan mode on`、
+/// `⏵⏵ auto mode on`、`⏵⏵ bypass permissions on`，写法和会话记录里的 `permissionMode` 一样；输入框在、
+/// 状态行上没写的是 `default`。看不到输入框（确认框、菜单开着）是 None。
+pub fn claude_mode(rows: &[Row]) -> Option<&'static str> {
+    const MODES: [(&str, &str); 4] = [
+        ("accept edits on", "acceptEdits"),
+        ("plan mode on", "plan"),
+        ("auto mode on", "auto"),
+        ("bypass permissions on", "bypassPermissions"),
+    ];
+    let rows = above_blank(rows);
+    let range = input_range(rows)?;
+    let status = rows.get(range.end + 1..).unwrap_or_default();
+    let found = status.iter().find_map(|row| {
+        let text = row.text.to_lowercase();
+        MODES
+            .iter()
+            .find(|(phrase, _)| text.contains(phrase))
+            .map(|(_, mode)| *mode)
+    });
+    Some(found.unwrap_or("default"))
 }
 
 /// 去掉最下面空着的行。Claude Code 的画面变矮以后（关掉 `/model` 这类菜单、改了窗口大小）下面
@@ -878,6 +906,59 @@ fn above_blank(rows: &[Row]) -> &[Row] {
         .rposition(|row| !row.text.trim().is_empty())
         .map_or(0, |last| last + 1);
     &rows[..end]
+}
+
+/// 思考深度的写法（`/effort` 后面跟的）。
+const EFFORTS: [&str; 6] = ["auto", "low", "medium", "high", "xhigh", "max"];
+
+/// Claude Code 现在的思考深度：状态行上写的（`◉ xhigh · /effort`），没有就看开头那几行
+/// （`Opus 5.5 with xhigh effort`）。都看不到是 None。
+pub fn claude_effort(rows: &[Row]) -> Option<&'static str> {
+    let rows = above_blank(rows);
+    let status = input_range(rows)
+        .and_then(|range| rows.get(range.end + 1..))
+        .unwrap_or_default();
+    let word = |text: &str| EFFORTS.iter().copied().find(|level| *level == text);
+    status
+        .iter()
+        .find_map(|row| {
+            let before = row.text.split(" · /effort").next()?;
+            (before.len() < row.text.len())
+                .then(|| before.split_whitespace().last())
+                .flatten()
+                .and_then(word)
+        })
+        .or_else(|| {
+            rows.iter().find_map(|row| {
+                let (_, rest) = banner_line(&row.text)?;
+                let rest = rest.strip_prefix(" with ")?;
+                rest.split_whitespace().next().and_then(word)
+            })
+        })
+}
+
+/// Claude Code 开头那几行写的模型（`Opus 5.5 with xhigh effort · Claude Max`，左边是图标）；
+/// 看不到是 None。
+pub fn claude_model(rows: &[Row]) -> Option<String> {
+    rows.iter()
+        .find_map(|row| banner_line(&row.text).map(|(name, _)| name.to_string()))
+}
+
+/// 开头那几行里写模型的那一行：去掉左边的图标，模型名（四家之一开头）和后面的部分。
+fn banner_line(text: &str) -> Option<(&str, &str)> {
+    let text = text
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim_end();
+    let family = ["Fable ", "Opus ", "Sonnet ", "Haiku "];
+    if !family.iter().any(|name| text.starts_with(name)) {
+        return None;
+    }
+    let end = [" with ", " · "]
+        .iter()
+        .filter_map(|mark| text.find(mark))
+        .min()?;
+    let name = text[..end].trim();
+    (name.chars().count() <= 32).then_some((name, &text[end..]))
 }
 
 /// 屏幕底下有没有 Claude Code 的输入框（见 [`claude_input_text`]）。
@@ -1227,6 +1308,56 @@ mod tests {
             "                                                            /rc failed",
         ]));
         screen
+    }
+
+    #[test]
+    fn claude_code_的模型和思考深度() {
+        let mut screen = rows(&[
+            "PS C:\\work\\mochi> claude",
+            " ▐▛███▜▌   Claude Code v2.1.335",
+            "▝▜█████▛▘  Opus 5.5 with xhigh effort · Claude Max",
+            "  ▘▘ ▝▝    ~\\work\\mochi",
+            "",
+        ]);
+        assert_eq!(claude_model(&screen).as_deref(), Some("Opus 5.5"));
+        assert_eq!(claude_effort(&screen), Some("xhigh"));
+        // 状态行上写着的优先（改过以后开头那几行还是旧的）
+        screen.extend(rows(&[
+            RULE,
+            "❯ ",
+            RULE,
+            "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents      ◉ high · /effort",
+        ]));
+        assert_eq!(claude_effort(&screen), Some("high"));
+        // 没有思考深度的模型
+        let screen = rows(&["▝▜█████▛▘  Haiku 5.5 · Claude Max"]);
+        assert_eq!(claude_model(&screen).as_deref(), Some("Haiku 5.5"));
+        assert_eq!(claude_effort(&screen), None);
+        // 回复里提到的不算
+        let screen = rows(&["● Opus 5.5 is a model", "> Sonnet 4 is fine"]);
+        assert_eq!(claude_model(&screen), None);
+    }
+
+    #[test]
+    fn claude_code_状态行上的权限模式() {
+        assert_eq!(claude_mode(&claude("❯ ")), Some("auto"));
+        let mut screen = claude("❯ ");
+        screen.truncate(16);
+        screen.push(Row::new("  ⏸ plan mode on (shift+tab to cycle)"));
+        assert_eq!(claude_mode(&screen), Some("plan"));
+        // 状态行上没写：默认
+        let mut screen = claude("❯ ");
+        screen.truncate(16);
+        screen.push(Row::new("  ? for shortcuts"));
+        assert_eq!(claude_mode(&screen), Some("default"));
+        // 确认框里的「switch to auto mode」不算；没有输入框认不出
+        let screen = rows(&[
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. Yes, and switch to auto mode · auto mode handles these prompts for you",
+            "   3. No",
+        ]);
+        assert_eq!(claude_mode(&screen), None);
     }
 
     #[test]

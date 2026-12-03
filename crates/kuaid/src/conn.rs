@@ -14,13 +14,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use fr_core::exec::{self, Killer, OnStderr};
 use fr_core::protocol::{
-    self, DaemonInfo, DaemonStatus, FilePut, FsWrite, GitResult, Hello, PROTOCOL_VERSION, Request,
-    Response, TermOpen,
+    self, ARCHIVE_TERM, DaemonInfo, DaemonStatus, FilePut, FsWrite, GitResult, Hello,
+    PROTOCOL_VERSION, Request, Response, TermOpen, TermOpened,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::VERSION;
+use crate::archive::Archive;
 use crate::chat::Chats;
 use crate::files::{self, Uploads};
 use crate::out::Outbox;
@@ -58,6 +59,8 @@ pub struct Shared {
     pub tasks: Tasks,
     /// 对话视图的订阅（协议 20）
     pub chats: Chats,
+    /// 归档的会话（协议 24）
+    pub archive: Archive,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的
@@ -66,16 +69,23 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(terms: Registry, control: Option<Box<dyn Control>>, build: String) -> Arc<Shared> {
-        Self::with_dirs(
+        // 单元测试不往用户的目录里归档
+        let archive = match cfg!(test) {
+            true => Archive::off(),
+            false => Archive::new(Archive::default_dir()),
+        };
+        Self::build(
             terms,
             control,
             build,
             files::default_dir(),
             Workspaces::default_file(),
+            archive,
         )
     }
 
     /// 同 [`Self::new`]，传上来的文件放到 `drop_dir`、仓库列表和工作区存在 `workspaces` 指定的地方（测试用）。
+    #[cfg(test)]
     pub fn with_dirs(
         terms: Registry,
         control: Option<Box<dyn Control>>,
@@ -83,8 +93,20 @@ impl Shared {
         drop_dir: PathBuf,
         workspaces: Workspaces,
     ) -> Arc<Shared> {
+        let archive = Archive::new(workspaces.path().with_file_name("archive"));
+        Self::build(terms, control, build, drop_dir, workspaces, archive)
+    }
+
+    fn build(
+        terms: Registry,
+        control: Option<Box<dyn Control>>,
+        build: String,
+        drop_dir: PathBuf,
+        workspaces: Workspaces,
+        archive: Archive,
+    ) -> Arc<Shared> {
         let tasks = Tasks::new(workspaces.path().with_file_name("tasks.json"));
-        Arc::new(Shared {
+        let shared = Arc::new(Shared {
             terms,
             conns: Mutex::default(),
             next_conn: AtomicU64::new(1),
@@ -94,9 +116,29 @@ impl Shared {
             workspaces,
             tasks,
             chats: Chats::default(),
+            archive,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
-        })
+        });
+        // 程序结束时归档
+        let weak = Arc::downgrade(&shared);
+        shared.terms.on_end(Box::new(move |session, _| {
+            weak.upgrade()
+                .is_some_and(|shared| Archive::ended(&shared, session))
+        }));
+        shared
+    }
+
+    /// 常驻进程启动后：补存上次意外退出时在跑的会话，开始记在跑的。
+    pub fn start_archive(self: &Arc<Self>) {
+        let adopted: Vec<(String, u64)> = self
+            .terms
+            .all()
+            .iter()
+            .map(|session| (session.id.clone(), session.created_at()))
+            .collect();
+        self.archive.recover(&adopted);
+        Archive::start(self);
     }
 
     pub fn clients(&self) -> usize {
@@ -400,10 +442,31 @@ pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send 
     shared.terms.unwatch(conn.id, None);
     shared.terms.detach(conn.id, None);
     shared.chats.unwatch(conn.id, None);
+    shared.archive.unwatch(conn.id, None);
     conn.asks.lock().unwrap().clear();
     shared.conns.lock().unwrap().remove(&conn.id);
     *shared.last_busy.lock().unwrap() = Instant::now();
     conn.out.close();
+}
+
+/// `term_archive`：存下再结束。定时任务的终端不归档。
+fn archive_term(shared: &Shared, term: &str, name: &str) -> Result<fr_core::protocol::Archived> {
+    let session = shared.terms.get(term).context("终端已结束")?;
+    if shared.tasks.owns(&session) {
+        anyhow::bail!("定时任务的终端请在任务页中结束");
+    }
+    let saved = shared
+        .archive
+        .save(
+            &session,
+            fr_core::protocol::ArchiveReason::Manual,
+            name,
+            true,
+        )?
+        .context("当前主机未开启归档")?;
+    session.discard();
+    shared.terms.close(term);
+    Ok(saved)
 }
 
 fn handle(
@@ -429,15 +492,73 @@ fn handle(
                 shared.terms.unwatch(conn.id, Some(target));
                 shared.terms.detach(conn.id, Some(target));
                 shared.chats.unwatch(conn.id, Some(target));
+                shared.archive.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
             }
         }
         // 对话视图（协议 20）
         "chat_watch" => {
             let term = param("term").and_then(Value::as_str).unwrap_or_default();
-            shared
-                .chats
-                .watch(shared, conn.id, id, term.to_string(), &conn.out);
+            match term.strip_prefix(ARCHIVE_TERM) {
+                Some(archive) => {
+                    shared
+                        .chats
+                        .watch_archive(shared, conn.id, id, archive.to_string(), &conn.out)
+                }
+                None => shared
+                    .chats
+                    .watch(shared, conn.id, id, term.to_string(), &conn.out),
+            }
+        }
+        // 归档（协议 24）
+        "archive_watch" => shared.archive.watch(conn.id, id, &conn.out),
+        "archive_delete" => {
+            let archive = param("id").and_then(Value::as_str).unwrap_or_default();
+            conn.reply(id, shared.archive.delete(archive).map(|()| json!({})));
+        }
+        "archive_rename" => {
+            let archive = param("id").and_then(Value::as_str).unwrap_or_default();
+            let name = param("name").and_then(Value::as_str).unwrap_or_default();
+            conn.reply(id, shared.archive.rename(archive, name).map(|()| json!({})));
+        }
+        "archive_view" => {
+            let archive = param("id").and_then(Value::as_str).unwrap_or_default();
+            match shared.archive.screen(archive) {
+                Ok((info, dump)) => {
+                    let opened = TermOpened {
+                        term: format!("{ARCHIVE_TERM}{}", info.id),
+                        created: false,
+                        restore: vec![dump.len() as u64],
+                    };
+                    let header = Response {
+                        id,
+                        chunk: true,
+                        result: Some(json!(opened)),
+                        ..Default::default()
+                    };
+                    conn.out.push(&header, &[]);
+                    crate::term::push_dump(&conn.out, id, &dump);
+                    conn.out
+                        .push(&crate::term::exit_message(id, info.exit), &[]);
+                }
+                Err(err) => conn.reply(id, Err(err)),
+            }
+        }
+        // 存画面、认会话号要读文件，放到自己的线程里
+        "term_archive" => {
+            let term = param("term")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let name = param("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let (conn, shared) = (conn.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let saved = archive_term(&shared, &term, &name);
+                conn.reply(id, saved.and_then(|info| Ok(serde_json::to_value(info)?)));
+            });
         }
         // 读记录、解开图片放到自己的线程里
         "chat_image" => {
@@ -555,6 +676,7 @@ fn handle(
             let (conn, shared) = (conn.clone(), shared.clone());
             std::thread::spawn(move || {
                 let closed = shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
+                shared.archive.forget_live(&term);
                 conn.reply(id, Ok(json!({ "closed": closed })));
             });
         }

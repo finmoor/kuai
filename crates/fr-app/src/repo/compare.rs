@@ -1080,6 +1080,9 @@ impl RepoView {
         // 放不放得下是估的：这一条的宽度去掉固定的那些，剩下的够不够两个下拉加那句话
         let (title, base_label, other_label, close) =
             (tr("比较"), tr("基准"), tr("对比"), tr("关闭"));
+        // 字号是默认界面字号下的，按现在的界面字号换算
+        let scale = ui::scale(cx);
+        let text_width = |text: &str, size: f32| text_width(text, size * scale);
         // 第一项是「只看对比引入的改动」那个按钮
         let fixed = 24.
             + 24.
@@ -1412,7 +1415,7 @@ impl RepoView {
                 .child(title)
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(crate::ui::text_px(11.))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(muted)
                         .child(count.to_string()),
@@ -1599,20 +1602,20 @@ impl RepoView {
                         let stats: AnyElement = match (&item.origin, item.file.lines) {
                             (Origin::Untracked, _) => div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(tr("未跟踪"))
                                 .into_any_element(),
                             (_, None) => div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(tr("二进制"))
                                 .into_any_element(),
                             (_, Some((added, removed))) => h_flex()
                                 .flex_none()
                                 .gap(px(4.))
-                                .text_size(px(11.))
+                                .text_size(crate::ui::text_px(11.))
                                 .child(div().text_color(added_color).child(format!("+{added}")))
                                 .child(div().text_color(removed_color).child(format!("−{removed}")))
                                 .into_any_element(),

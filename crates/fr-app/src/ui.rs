@@ -17,6 +17,25 @@ use gpui_kit::*;
 /// 行和小块的圆角。
 pub const RADIUS: f32 = 6.;
 
+/// 默认界面字号下 `size` 像素的字：跟着设置里的界面字号按比例变（换算成主题的基准字号，见
+/// [`crate::fonts::apply`]）。界面上的字号都用它写，不写死像素。
+pub fn text_px(size: f32) -> Rems {
+    rems(size / crate::fonts::BASE_REM)
+}
+
+/// 组件库的主题里没有的几层颜色（卡片、气泡、最弱的字……，见 [`crate::palette::Tones`]）。
+pub fn tones(cx: &App) -> crate::palette::Tones {
+    match cx.try_global::<crate::palette::Tones>() {
+        Some(tones) => *tones,
+        None => crate::palette::default_for(cx.theme().is_dark()).tones(),
+    }
+}
+
+/// 界面字号是默认的几倍：估算文字宽度时乘上。
+pub fn scale(cx: &App) -> f32 {
+    f32::from(cx.theme().font_size) / crate::fonts::BASE_REM
+}
+
 /// 一个图标，按 14 像素画（和 13、14 号字的 x 高度配得上）。
 pub fn icon(name: IconName) -> Icon {
     Icon::new(name).size_3p5()
@@ -113,30 +132,6 @@ pub fn clipped_with_tip(
                 no_tip(cx)
             }
         })
-}
-
-/// 一段文字画出来多宽（逻辑像素）：按窗口现在的字体，`family` 给了就换成它。标题栏排标签页时
-/// 用（先量出每个标签不挤时多宽，再决定怎么缩，见 `tab_fit`）。
-pub fn text_width(
-    window: &Window,
-    text: &str,
-    size: f32,
-    family: Option<&'static str>,
-    weight: FontWeight,
-) -> f32 {
-    if text.is_empty() {
-        return 0.;
-    }
-    let mut run = window.text_style().to_run(text.len());
-    if let Some(family) = family {
-        run.font.family = family.into();
-    }
-    run.font.weight = weight;
-    window
-        .text_system()
-        .shape_line(text.to_string().into(), px(size), &[run], None)
-        .width
-        .as_f32()
 }
 
 /// 显示全文的提示：太长就折行，不撑出窗口。
@@ -437,6 +432,90 @@ pub fn name_slot(name: &str, slots: usize) -> usize {
     hash as usize % slots.max(1)
 }
 
+/// 仓库色块有几种颜色。
+pub const REPO_HUES: usize = 8;
+
+/// 仓库色块的颜色（会话页左栏、顶栏）：按名字分，同一个名字颜色不变。深色用亮一档的，浅色用深一档的。
+pub fn repo_color(name: &str, cx: &App) -> Hsla {
+    const DARK: [u32; REPO_HUES] = [
+        0x34d399, 0xa78bfa, 0x2dd4bf, 0x818cf8, 0x38bdf8, 0xfb7185, 0xe879f9, 0xfb923c,
+    ];
+    const LIGHT: [u32; REPO_HUES] = [
+        0x059669, 0x7c3aed, 0x0d9488, 0x4f46e5, 0x0284c7, 0xe11d48, 0xc026d3, 0xea580c,
+    ];
+    let slot = name_slot(name, REPO_HUES);
+    let hex = if cx.theme().is_dark() {
+        DARK[slot]
+    } else {
+        LIGHT[slot]
+    };
+    rgb(hex).into()
+}
+
+/// 仓库的色块：名字的缩写，底色是仓库颜色的 15%。
+pub fn repo_chip(name: &str, size: f32, cx: &App) -> Div {
+    let color = repo_color(name, cx);
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(color.opacity(0.15))
+        .text_color(color)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size * 0.5))
+        .line_height(px(size))
+        .font_weight(FontWeight::BOLD)
+        .child(initials(name))
+}
+
+/// 临时会话的色块：虚线框。
+pub fn temp_chip(size: f32, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .border_1()
+        .border_dashed()
+        .border_color(tones(cx).dim)
+}
+
+/// 仓库名的缩写：按 -、_、.、空格和大小写分段，两段以上取前两段的首字母，一段取前两个字母；
+/// 中文等取第一个字。
+fn initials(name: &str) -> String {
+    let name = name.trim();
+    match name.chars().find(|c| c.is_alphanumeric()) {
+        None => return "?".into(),
+        Some(c) if !c.is_ascii() => return c.to_string(),
+        Some(_) => {}
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut last_lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            last_lower = false;
+            parts.push(String::new());
+            continue;
+        }
+        if c.is_uppercase() && last_lower {
+            parts.push(String::new());
+        }
+        last_lower = c.is_lowercase();
+        match parts.last_mut() {
+            Some(part) => part.push(c),
+            None => parts.push(c.to_string()),
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    let text: String = match parts.as_slice() {
+        [one] => one.chars().take(2).collect(),
+        [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+        [] => "?".into(),
+    };
+    text.to_uppercase()
+}
+
 /// 头像里的字：英文名取首字母（大写），中文名取第一个字。
 fn initial(name: &str) -> String {
     name.trim()
@@ -448,7 +527,19 @@ fn initial(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HUES, hue_slots, initial, name_slot, one_line};
+    use super::{HUES, hue_slots, initial, initials, name_slot, one_line};
+
+    #[test]
+    fn 仓库色块的缩写() {
+        assert_eq!(initials("mochi"), "MO");
+        assert_eq!(initials("shop-api"), "SA");
+        assert_eq!(initials("kuai_docs"), "KD");
+        assert_eq!(initials("dotFiles"), "DF");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials(".config"), "CO");
+        assert_eq!(initials("家庭拓扑"), "家");
+        assert_eq!(initials("--"), "?");
+    }
 
     #[test]
     fn 单行显示时换行和控制字符换成看得见的() {

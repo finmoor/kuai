@@ -782,6 +782,13 @@ impl Tasks {
         }))
     }
 
+    /// 是定时任务开出来、还算那个任务的终端（不归档：任务页自己存画面）。转成普通会话的不算。
+    pub fn owns(&self, session: &Session) -> bool {
+        self.file.lock().unwrap().runs.iter().any(|run| {
+            run.term.as_deref() == Some(session.id.as_str()) && !run.detached && mine(run, session)
+        })
+    }
+
     /// `term_close`：是哪次运行的终端，就先存下画面再结束它、收拾工作树，返回 true；不是的不动。
     /// 编号对得上、开出来的时刻对不上的，是 kuaid 重启前遗留的旧记录：只把它记成结束，终端交给
     /// 调用的人照常结束。

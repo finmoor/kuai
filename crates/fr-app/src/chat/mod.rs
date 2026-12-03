@@ -1,6 +1,6 @@
 //! Claude Code 的对话视图（试验功能：设置 → 终端 → 试验功能，设计见 `docs/design/chat-view/`）。
 //!
-//! 会话页、仓库终端页里跑着 Claude Code 的终端，标签栏右侧「终端 / 对话」切过来就是这里（两页共用的
+//! 会话页、仓库终端页里跑着 Claude Code 的终端，顶栏右侧「对话 / 终端」切过来就是这里（两页共用的
 //! 见 [`host`]）。Claude Code 照常在终端里跑（交互界面、用户自己的订阅），这里读它写在主机上的会话记录
 //! 画成对话，输入照旧送进终端：
 //!
@@ -61,6 +61,8 @@ const PICTURE_MAX_BYTES: usize = 32 << 20;
 const PICTURE_MAX_PIXELS: u64 = 100_000_000;
 /// 点了复制以后图标换成对勾这么久
 const COPIED_FOR: Duration = Duration::from_millis(1500);
+/// 换权限模式时每按一下 Shift+Tab 等这么久再看状态行
+const MODE_STEP: Duration = Duration::from_millis(350);
 
 /// 试验功能的提示关掉了：这次运行里不再显示
 static HINT_CLOSED: AtomicBool = AtomicBool::new(false);
@@ -82,6 +84,11 @@ struct Screen {
     typed: String,
     /// 屏幕上一个字也没有（刚接上，还原屏幕的输出还没到）：这时看不出有没有输入框
     blank: bool,
+    /// 状态行上的权限模式（[`term_text::claude_mode`]）；看不到输入框时是 None
+    mode: Option<&'static str>,
+    /// 开头那几行写的模型、状态行上的思考深度（[`term_text::claude_model`]、`claude_effort`）
+    model: Option<String>,
+    effort: Option<&'static str>,
 }
 
 impl Screen {
@@ -149,6 +156,21 @@ struct InFlight {
 struct Composers(HashMap<TermId, Composer>);
 
 impl Global for Composers {}
+
+/// 在对话视图里选过的思考深度（按终端记）：Claude Code 不在屏幕、记录里写出来，只能记自己发过的
+/// `/effort`。
+#[derive(Default)]
+struct Efforts(HashMap<TermId, String>);
+
+impl Global for Efforts {}
+
+/// 输入框的占位字是哪一句。
+#[derive(Clone, Copy, PartialEq)]
+enum Hint {
+    Message,
+    /// 弹着确认框：写原因再发送就是拒绝
+    Reject,
+}
 
 /// 发出去了、记录里还没出现的消息。
 struct Pending {
@@ -239,11 +261,15 @@ enum Banner {
     Menu,
     /// 读不了了：终端关了、连接断了
     Ended,
+    /// 归档里没有对话记录
+    Missing,
 }
 
 pub struct ChatView {
     /// 哪个终端（没发出去的字和图按它存，见 [`Composers`]）
     id: TermId,
+    /// 看的是归档（`id.term` 是 `archive:` 开头的）：只能看，没有输入框、确认框
+    archived: bool,
     terminal: Entity<TerminalView>,
     conn: Arc<Connection>,
     /// 收到的条目和排好的一行行（`shown()`）
@@ -262,8 +288,14 @@ pub struct ChatView {
     /// 输入框和附上的图片、文件：这个终端的对话视图重建时接着用（见 [`Composers`]）
     input: Entity<TextareaState>,
     drafts: Entity<Drafts>,
-    /// 输入框现在的占位字是不是「发送即拒绝」那一句（弹着确认框时换）；还没设过是 None
-    placeholder_reject: Option<bool>,
+    /// 输入框现在的占位字是哪一句；还没设过是 None
+    placeholder: Option<Hint>,
+    /// 正在按 Shift+Tab 换权限模式
+    mode_task: Option<Task<()>>,
+    /// 终端面板开着时焦点在这一页上（按键转给终端）：面板关了还给输入框
+    panel_focus: bool,
+    /// 模型弹层里展开着模式那一块
+    modes_open: bool,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
     copied: Option<String>,
     copy_task: Option<Task<()>>,
@@ -294,6 +326,9 @@ pub struct ChatView {
     screen_task: Option<Task<()>>,
     /// 忙着时每秒重画一次（秒数）
     tick: Option<Task<()>>,
+    /// 上一帧按什么字号、字体排的（[`crate::fonts::chat_scale`] 的位、界面字号、字体）：变了要重新
+    /// 量每一行多高
+    font_mark: (u32, Pixels, Option<SharedString>),
     /// 整个对话视图的焦点：看焦点在不在对话视图里、接住选着文字时打的字。点在不拿焦点的地方时
     /// 根节点按下鼠标就把焦点给输入框（见 render）；别的途径落到这里也马上转给输入框
     focus: FocusHandle,
@@ -332,9 +367,9 @@ impl ChatView {
                 let composer = Composer {
                     input: cx.new(|cx| {
                         TextareaState::new(window, cx)
-                            .placeholder(tr("输入消息，Enter 发送，Shift+Enter 换行"))
+                            .placeholder(tr("输入消息，/ 查看命令"))
                             .submit_on_enter(true)
-                            .auto_grow(1, 8)
+                            .auto_grow(2, 10)
                     }),
                     drafts: cx.new(|_| Drafts::default()),
                     restore: None,
@@ -369,6 +404,7 @@ impl ChatView {
             // 终端有新输出：看一眼屏幕（确认框、转圈的那一行、输入框）
             cx.observe(&terminal, |this, _, cx| this.screen_changed(cx)),
         ];
+        let archived = id.term.starts_with(fr_core::protocol::ARCHIVE_TERM);
         let mut stream = conn.chat_watch(&id.term);
         let watch = cx.spawn(async move |this, cx| {
             while let Some(item) = stream.next().await {
@@ -387,7 +423,8 @@ impl ChatView {
                 }
             }
             this.update(cx, |this, cx| {
-                if this.ended.is_none() {
+                // 归档读完了就结束，不是读不了
+                if this.ended.is_none() && !archived {
                     this.ended = Some(tr("终端已关闭或主机连接已断开。").into());
                 }
                 this.sync_list();
@@ -399,6 +436,7 @@ impl ChatView {
         list.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
             id: id.clone(),
+            archived,
             terminal,
             conn,
             chat: model::Chat::default(),
@@ -411,7 +449,10 @@ impl ChatView {
             confirm_call: None,
             input,
             drafts,
-            placeholder_reject: None,
+            placeholder: None,
+            mode_task: None,
+            panel_focus: false,
+            modes_open: false,
             copied: None,
             copy_task: None,
             pictures: HashMap::new(),
@@ -431,6 +472,7 @@ impl ChatView {
             busy_since: None,
             screen_task: None,
             tick: None,
+            font_mark: (0, px(0.), None),
             focus,
             _watch: watch,
             _subscriptions: subscriptions,
@@ -539,6 +581,9 @@ impl ChatView {
             input: term_text::claude_input_text(&rows),
             typed: term_text::claude_input_typed(&rows).unwrap_or_default(),
             blank: rows.iter().all(|row| row.text.trim().is_empty()),
+            mode: term_text::claude_mode(&rows),
+            model: term_text::claude_model(&rows),
+            effort: term_text::claude_effort(&rows),
         };
         if screen != self.screen {
             // 列表只看确认框、输入框在不在、屏幕空不空；转圈的秒数、token 数、输入框里的字变了只要重画，
@@ -558,7 +603,8 @@ impl ChatView {
 
     /// 终端里弹着确认框、认得出来：确认固定在输入框上方，输入框里发的话就是拒绝并说明。
     fn confirm_visible(&self) -> bool {
-        self.ended.is_none()
+        !self.archived
+            && self.ended.is_none()
             && self.chat.loaded
             && self.chat.session.is_some()
             && self.chat.status == "waiting"
@@ -675,9 +721,10 @@ impl ChatView {
         if self.pending.is_some() {
             out.rows.push(ListRow::Pending);
         }
-        if let Some(banner) = banner {
+        // 终端面板照搬在输入框上方（见 `render_panel`），不在列表里
+        if let Some(banner) = banner.filter(|banner| *banner != Banner::Menu) {
             out.rows.push(ListRow::Banner(banner));
-        } else if self.chat.status == "busy" {
+        } else if self.chat.status == "busy" && banner.is_none() {
             out.rows.push(ListRow::Working);
         }
         out
@@ -692,8 +739,14 @@ impl ChatView {
             return Some(Banner::Loading);
         }
         let Some(session) = &self.chat.session else {
-            return Some(Banner::NoSession);
+            return Some(match self.archived {
+                true => Banner::Missing,
+                false => Banner::NoSession,
+            });
         };
+        if self.archived {
+            return self.chat.shown().is_empty().then_some(Banner::Empty);
+        }
         let status = self.chat.status.as_str();
         let answering = status == "waiting" && self.screen.prompt.is_some();
         if self.screen.input.is_none() && !self.screen.blank && status != "busy" && !answering {
@@ -965,6 +1018,169 @@ impl ChatView {
     /// 焦点在不在对话视图里（输入框、选着的文字……）。
     pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
+    }
+
+    /// 弹着确认框（Claude Code 在等人批准）：会话页左栏这一行写「等待确认」。
+    pub fn asking(&self) -> bool {
+        !self.archived && self.chat.status == "waiting" && self.screen.prompt.is_some()
+    }
+
+    // ---------- 模型、思考深度、模式、终端面板 ----------
+
+    /// 终端里开着要在终端里操作的面板（`/usage`、`/model` 这类）：面板照搬在输入框上方，按键都发给它。
+    fn panel_open(&self) -> bool {
+        self.banner() == Some(Banner::Menu)
+    }
+
+    /// 现在的权限模式：状态行上认出来的，认不出时照会话记录。
+    fn current_mode(&self) -> &str {
+        self.screen.mode.unwrap_or(self.chat.mode.as_str())
+    }
+
+    /// 现在的思考深度：屏幕上写的，看不到就是在这里选过的；都没有是 None。
+    fn effort(&self, cx: &App) -> Option<String> {
+        let picked = || cx.try_global::<Efforts>()?.0.get(&self.id).cloned();
+        self.screen.effort.map(String::from).or_else(picked)
+    }
+
+    /// 现在的模型：会话记录里的（`claude-opus-5-5` 写成「Opus 5.5」），还没有记录时看开头那几行。
+    fn model_name(&self) -> Option<String> {
+        match self.chat.model.is_empty() {
+            false => Some(model::model_label(&self.chat.model)),
+            true => self.screen.model.clone(),
+        }
+    }
+
+    /// 能换模型、思考深度、模式：Claude Code 闲着、输入框在、没在发别的。
+    fn can_switch(&self, cx: &App) -> bool {
+        self.blocked(cx).is_none()
+            && self.chat.status != "busy"
+            && !self.confirm_visible()
+            && self.screen.input.is_some()
+            && self.mode_task.is_none()
+    }
+
+    /// 发一条斜杠命令（换模型、思考深度）：和发消息一样每一步核对终端的状态。
+    fn send_command(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_switch(cx) {
+            return;
+        }
+        log::info!("对话视图：发命令 {command}");
+        self.notice = None;
+        self.send_message(command, Vec::new(), None, window, cx);
+        cx.notify();
+    }
+
+    /// 选了模型（别名）；空的是「其他…」：发 `/model`，Claude Code 开出它的选择面板。
+    fn pick_model(&mut self, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let command = match alias.is_empty() {
+            true => "/model".to_string(),
+            false => format!("/model {alias}"),
+        };
+        self.send_command(command, window, cx);
+    }
+
+    /// 选了思考深度（`auto` 是默认）。
+    fn pick_effort(&mut self, level: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_switch(cx) {
+            return;
+        }
+        cx.default_global::<Efforts>()
+            .0
+            .insert(self.id.clone(), level.to_string());
+        self.send_command(format!("/effort {level}"), window, cx);
+    }
+
+    /// 换权限模式：Claude Code 只能按 Shift+Tab 轮着换，按一下看一眼状态行，到了为止（最多按一圈）。
+    fn pick_mode(&mut self, target: &'static str, cx: &mut Context<Self>) {
+        if !self.can_switch(cx) || self.current_mode() == target {
+            return;
+        }
+        log::info!("对话视图：权限模式换成 {target}");
+        self.mode_task = Some(cx.spawn(async move |this, cx| {
+            for _ in 0..6 {
+                let done = this.update(cx, |this, cx| {
+                    this.read_screen(cx);
+                    // 输入框不在了（弹了确认框、开了面板）：不再按
+                    if this.screen.mode.is_none() || this.current_mode() == target {
+                        return true;
+                    }
+                    this.press(b"\x1b[Z", cx);
+                    false
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+                cx.background_executor().timer(MODE_STEP).await;
+            }
+            this.update(cx, |this, cx| {
+                this.mode_task = None;
+                this.read_screen(cx);
+                if this.current_mode() != target {
+                    this.notice =
+                        Some(tr("无法切换到所选模式，请在终端中按 Shift+Tab 切换。").into());
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// 确认框的「批准」：第一个选项。
+    fn approve(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = &self.screen.prompt {
+            let id = prompt_id(prompt);
+            if let Some(first) = prompt.options.first() {
+                self.choose(first.key, Some(id), cx);
+            }
+        }
+    }
+
+    /// 确认框的「拒绝」：最后一个以 No 开头的选项（「No, and tell Claude what to do differently」）。
+    fn decline_key(prompt: &Prompt) -> Option<u32> {
+        prompt
+            .options
+            .iter()
+            .rev()
+            .find(|option| {
+                let lower = option.label.trim().to_lowercase();
+                lower == "no" || lower.starts_with("no,") || lower.starts_with("no ")
+            })
+            .map(|option| option.key)
+    }
+
+    fn decline(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = &self.screen.prompt else {
+            return;
+        };
+        let id = prompt_id(prompt);
+        if let Some(key) = Self::decline_key(prompt) {
+            self.choose(key, Some(id), cx);
+        }
+    }
+
+    /// 终端面板开着：按键转给终端（快捷键、看大图时的 Esc 除外）。焦点从输入框挪到这一页上，面板
+    /// 关了再还回去。
+    fn panel_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel_open() || self.zoom.is_some() {
+            return;
+        }
+        let keystroke = event.keystroke.clone();
+        let sent = self
+            .terminal
+            .update(cx, |terminal, cx| terminal.forward_key(&keystroke, cx));
+        if sent {
+            cx.stop_propagation();
+            window.prevent_default();
+            self.screen_changed(cx);
+        }
+    }
+
+    /// 关掉终端面板（面板右上角的 ×）：按 Esc。
+    fn close_panel(&mut self, cx: &mut Context<Self>) {
+        log::info!("对话视图：关闭终端面板");
+        self.press(b"\x1b", cx);
     }
 
     /// 光标回到输入框。

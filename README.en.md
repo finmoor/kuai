@@ -275,11 +275,11 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Tab, Ctrl+Shift+Tab | On the Git and Files pages, next / previous repository of the current workspace |
 | Ctrl+` | Show the current repository's sessions on the Sessions page; press again to return to the previous page |
 | Ctrl+Shift+` | Start a new session in the current repository |
-| Ctrl+Shift+B | Collapse or expand the sidebar (collapsed, it becomes a strip of icons; shared by the Sessions, Git and Files pages) |
+| Ctrl+Shift+B | Collapse or expand the sidebar (shared by the Sessions, Git and Files pages; collapsed, it becomes a strip of icons on the Git and Files pages and is hidden on the Sessions page) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
 | Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
 | Ctrl+Shift+N | New session: pick a repository (or a folder, or none) and a program, write the first message |
-| Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (a thin line along the top of the terminal shows that it has the input) |
+| Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (the terminal's border turns the accent color while it has the input) |
 | F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page |
 | F2 | Rename the selected terminal while the sidebar of the Sessions page has focus |
 | Ctrl+Alt+←, Ctrl+Alt+→ | Move to the pane on the left / right when viewing terminals side by side |

@@ -17,7 +17,7 @@ pub mod pty;
 pub mod screen;
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -281,6 +281,8 @@ pub struct Session {
     backend: Box<dyn Backend>,
     state: Mutex<State>,
     registry: Weak<Inner>,
+    /// 结束时不归档：`term_close` 结束的、已经归档过的（见 [`Registry::close`]、[`Session::discard`]）
+    discard: AtomicBool,
 }
 
 struct State {
@@ -371,8 +373,43 @@ impl Session {
             client.out.push(&exit_message(client.request, code), &[]);
         }
         drop(state);
-        if seen {
+        // 归档了的不用再留着等人看（画面在归档里）
+        let archived = !self.discard.load(Ordering::Acquire)
+            && self
+                .registry
+                .upgrade()
+                .is_some_and(|inner| inner.ended(self, code));
+        if seen || archived {
             self.forget();
+        }
+    }
+
+    /// 结束时不归档（已经归档过，或者要删掉）。
+    pub fn discard(&self) {
+        self.discard.store(true, Ordering::Release);
+    }
+
+    pub fn discarded(&self) -> bool {
+        self.discard.load(Ordering::Acquire)
+    }
+
+    /// 屏幕上的字最后一次变的时候（没变过是 None）。
+    pub fn changed_at(&self) -> Option<Instant> {
+        self.state.lock().unwrap().activity.last_change
+    }
+
+    /// 归档要的：现在的画面和样子。
+    pub fn archive_view(&self) -> ArchiveView {
+        let mut state = self.state.lock().unwrap();
+        let size = state.screen.size();
+        ArchiveView {
+            title: state.screen.title().unwrap_or_default().to_string(),
+            last: state.screen.last_text(),
+            cols: size.cols,
+            rows: size.rows,
+            dump: state.screen.dump(),
+            exit: state.exit,
+            entered: !state.marks.is_empty() || state.asked.is_some(),
         }
     }
 
@@ -567,7 +604,7 @@ impl Session {
         }
     }
 
-    fn is_alive(&self) -> bool {
+    pub(crate) fn is_alive(&self) -> bool {
         self.state.lock().unwrap().exit.is_none()
     }
 
@@ -588,7 +625,7 @@ impl Session {
     /// 除了 shell 还有哪些程序在跑；程序已经结束的是空的。Windows 上只看得到 shell 起的子进程，
     /// PowerShell 自己执行的命令（`Start-Sleep`、不出声的 `Copy-Item`）不起子进程：敲过命令、光标停在
     /// 空行的行首（新的提示符还没出来）时算有程序在跑、不知道名字（一个空串），结束前照样先问。
-    fn running(&self, procs: &programs::Procs) -> Vec<String> {
+    pub(crate) fn running(&self, procs: &programs::Procs) -> Vec<String> {
         if !self.is_alive() {
             return Vec::new();
         }
@@ -601,6 +638,20 @@ impl Session {
         }
         names
     }
+}
+
+/// [`Session::archive_view`] 看到的。
+pub struct ArchiveView {
+    pub title: String,
+    pub last: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// 还原画面用的输出
+    pub dump: Vec<u8>,
+    /// 程序结束了：退出码
+    pub exit: Option<Option<i32>>,
+    /// 往里按过回车（客户端敲的、替用户输入的都算）
+    pub entered: bool,
 }
 
 /// [`Session::glance`] 看到的。
@@ -642,7 +693,7 @@ fn catch_up(state: &mut State) {
 }
 
 /// 把还原屏幕的那一段按 [`DUMP_CHUNK`] 一块块放进 `out`，挂在 `request` 号上。
-fn push_dump(out: &Outbox, request: u64, dump: &[u8]) {
+pub(crate) fn push_dump(out: &Outbox, request: u64, dump: &[u8]) {
     for part in dump.chunks(DUMP_CHUNK) {
         let header = Response {
             id: request,
@@ -666,7 +717,7 @@ fn marks_message(request: u64, marks: &[TermMark]) -> Response {
     }
 }
 
-fn exit_message(request: u64, code: Option<i32>) -> Response {
+pub(crate) fn exit_message(request: u64, code: Option<i32>) -> Response {
     Response {
         id: request,
         result: Some(json!(TermExit { exit: code })),
@@ -715,6 +766,21 @@ struct Inner {
     next: AtomicU64,
     spawner: Spawner,
     watchers: Mutex<Watchers>,
+    /// 程序结束时调用（归档），返回归档了没有
+    on_end: Mutex<Option<EndHook>>,
+}
+
+/// 程序结束时调用：会话和退出码，返回归档了没有。
+pub type EndHook = Box<dyn Fn(&Session, Option<i32>) -> bool + Send + Sync>;
+
+impl Inner {
+    fn ended(&self, session: &Session, code: Option<i32>) -> bool {
+        self.on_end
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|hook| hook(session, code))
+    }
 }
 
 /// 正在开的会话，和升级时的「先别开了」。
@@ -847,7 +913,13 @@ impl Registry {
             next: AtomicU64::new(1),
             spawner,
             watchers: Mutex::default(),
+            on_end: Mutex::default(),
         }))
+    }
+
+    /// 程序结束时调用 `hook`（归档）。
+    pub fn on_end(&self, hook: EndHook) {
+        *self.0.on_end.lock().unwrap() = Some(hook);
     }
 
     /// 开不了终端的登记表（测试用）。
@@ -940,6 +1012,7 @@ impl Registry {
                 marks: Vec::new(),
             }),
             registry: Arc::downgrade(&self.0),
+            discard: AtomicBool::new(false),
         });
         self.0.sessions.lock().unwrap().insert(id, session.clone());
         Ok(session)
@@ -1038,7 +1111,7 @@ impl Registry {
         self.0.sessions.lock().unwrap().get(term).cloned()
     }
 
-    fn all(&self) -> Vec<Arc<Session>> {
+    pub(crate) fn all(&self) -> Vec<Arc<Session>> {
         self.0.sessions.lock().unwrap().values().cloned().collect()
     }
 
@@ -1068,6 +1141,7 @@ impl Registry {
         let Some(session) = self.0.sessions.lock().unwrap().remove(term) else {
             return false;
         };
+        session.discard();
         session.backend.kill();
         true
     }
@@ -1205,6 +1279,7 @@ impl Registry {
                 marks: frozen.marks,
             }),
             registry: Arc::downgrade(&self.0),
+            discard: AtomicBool::new(false),
         });
         self.0
             .sessions

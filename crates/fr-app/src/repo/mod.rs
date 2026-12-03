@@ -66,7 +66,7 @@ mod worktrees;
 
 pub(crate) use files::{local_file_name, same_version};
 pub(crate) use files_ops::new_copy_dir;
-pub(crate) use layout::{RAIL_WIDTH, sidebar_open};
+pub(crate) use layout::sidebar_open;
 pub(crate) use markdown::image_format;
 pub(crate) use ops::explain;
 pub(crate) use palette::{
@@ -1206,7 +1206,7 @@ impl RepoView {
 }
 
 /// 「打开」菜单的前一半：把仓库交给外面的终端、VS Code、资源管理器（后一半是托管平台的网页）。
-fn open_in_items(
+pub(crate) fn open_in_items(
     menu: gpui_kit::component::menu::PopupMenu,
     dir: &str,
     via: &Option<SharedString>,

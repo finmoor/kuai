@@ -7,6 +7,7 @@
 //! - 主按钮、选中、链接都用同一个主色（`accent`），不用和文字同色的黑白按钮。
 
 use fr_core::i18n::{tr, tr_key};
+use gpui_kit::Hsla;
 use gpui_kit::component::ThemeConfig;
 use serde_json::{Value, json};
 
@@ -58,43 +59,46 @@ pub const PALETTES: &[Palette] = &[
         id: "light",
         name: tr_key("默认浅色"),
         dark: false,
-        bg: "#ffffff",
-        panel: "#f4f5f7",
+        // 第五版（照 T3 Code 的 zinc 一套，`docs/design/chat-view/design-demos/chat-view-v5.html`）
+        bg: "#fcfcfd",
+        panel: "#f4f4f5",
         raised: "#ffffff",
-        border: "#e1e4e8",
-        fg: "#1f2328",
-        muted: "#656d76",
-        hover: "#eaedf0",
-        select: "#dce8fd",
-        accent: "#2563eb",
-        accent_fg: "#ffffff",
-        red: "#cf222e",
-        green: "#1a7f37",
-        yellow: "#9a6700",
-        blue: "#0969da",
-        magenta: "#8250df",
-        cyan: "#1b7c83",
+        border: "#e4e4e7",
+        fg: "#18181b",
+        muted: "#71717a",
+        hover: "#eaeaeb",
+        select: "#e5e5e6",
+        accent: "#2f5bd8",
+        accent_fg: "#f8fafc",
+        red: "#dc2626",
+        green: "#059669",
+        yellow: "#d97706",
+        blue: "#2563eb",
+        magenta: "#7c3aed",
+        cyan: "#0891b2",
     },
     Palette {
         id: "dark",
         name: tr_key("默认深色"),
         dark: true,
-        bg: "#1e1f22",
-        panel: "#26282c",
-        raised: "#2b2d31",
-        border: "#393b40",
-        fg: "#d5d8de",
-        muted: "#8e939c",
-        hover: "#2f3136",
-        select: "#2c4470",
-        accent: "#3b7bf6",
-        accent_fg: "#ffffff",
-        red: "#f0635c",
-        green: "#5db563",
-        yellow: "#d4a23c",
-        blue: "#5aa2f7",
-        magenta: "#b68af2",
-        cyan: "#41bfc9",
+        // 第五版（照 T3 Code）：近黑底，靠深浅分层、少用边框。原型里悬停、选中、边框是白色加透明度，
+        // 这里换成叠在侧栏底色上的实色
+        bg: "#0d0d0e",
+        panel: "#131314",
+        raised: "#1c1c1e",
+        border: "#252527",
+        fg: "#ececed",
+        muted: "#a1a1a6",
+        hover: "#1e1e20",
+        select: "#252526",
+        accent: "#3b6cf0",
+        accent_fg: "#f8fafc",
+        red: "#f87171",
+        green: "#34d399",
+        yellow: "#fbbf24",
+        blue: "#60a5fa",
+        magenta: "#a78bfa",
+        cyan: "#22d3ee",
     },
     Palette {
         id: "github-light",
@@ -397,6 +401,11 @@ impl Palette {
         let secondary_hover = mix(p.hover, p.border, 0.75);
         // 标志色上面的字：浅色主题用白的，深色主题用底色（标志色都比较亮）
         let on_color = if p.dark { p.bg } else { "#ffffff" };
+        // 链接、文件名（第五版 `--acc-t`）：深色主题里主色往亮里走一截，浅色就是主色
+        let link = match p.dark {
+            true => mix(p.accent, toward, 0.4),
+            false => p.accent.to_string(),
+        };
         let overlay = if p.dark { "#00000080" } else { "#00000033" };
         let colors: Vec<(&str, String)> = vec![
             ("background", p.bg.to_string()),
@@ -425,9 +434,9 @@ impl Palette {
             ("ring", p.accent.to_string()),
             ("input.border", mix(p.border, p.muted, 0.18)),
             ("selection.background", format!("{}66", p.accent)),
-            ("link", p.blue.to_string()),
-            ("link.hover", mix(p.blue, toward, 0.15)),
-            ("link.active", mix(p.blue, toward, 0.25)),
+            ("link", link.clone()),
+            ("link.hover", mix(&link, toward, 0.15)),
+            ("link.active", mix(&link, toward, 0.25)),
             ("list.background", p.bg.to_string()),
             ("list.hover.background", p.hover.to_string()),
             ("list.active.background", p.select.to_string()),
@@ -514,7 +523,51 @@ impl Palette {
     pub fn subtle(&self) -> String {
         mix(self.muted, self.bg, 0.35)
     }
+
+    /// 组件库的主题里没有的几层颜色（见 [`Tones`]）。深色主题往正文的颜色里混，浅色主题的卡片是
+    /// 浮起来的白。
+    pub fn tones(&self) -> Tones {
+        let p = self;
+        let color = |hex: &str| gpui_kit::component::try_parse_color(hex).unwrap_or_default();
+        let (card, bubble, send) = match p.dark {
+            true => (
+                mix(p.bg, p.fg, 0.04),
+                mix(p.bg, p.fg, 0.095),
+                mix(p.bg, p.fg, 0.14),
+            ),
+            false => (
+                p.raised.to_string(),
+                mix(p.bg, p.fg, 0.07),
+                p.border.to_string(),
+            ),
+        };
+        Tones {
+            card: color(&card),
+            bubble: color(&bubble),
+            dim: color(&p.subtle()),
+            line_strong: color(&mix(p.bg, p.fg, 0.16)),
+            send: color(&send),
+        }
+    }
 }
+
+/// 第五版（照 T3 Code）多出来的几层颜色。组件库的主题里没有对应的键，换主题时跟着配色一起换
+/// （[`crate::appearance::apply_theme`]），画的时候用 [`crate::ui::tones`] 取。
+#[derive(Clone, Copy)]
+pub struct Tones {
+    /// 卡片：输入框、详情面板、改动卡片
+    pub card: Hsla,
+    /// 用户消息的气泡
+    pub bubble: Hsla,
+    /// 最弱的字：分组标题、时间、分隔（同 [`Palette::subtle`]）
+    pub dim: Hsla,
+    /// 重一档的线：输入框拿到焦点、弹层的边
+    pub line_strong: Hsla,
+    /// 发送键的底
+    pub send: Hsla,
+}
+
+impl gpui_kit::Global for Tones {}
 
 #[cfg(test)]
 mod tests {
@@ -565,9 +618,11 @@ mod tests {
                 contrast(p.fg, p.select)
             );
             if p.dark {
-                // 深色主题：不用纯黑底纯白字，对比度不超过 15，主按钮不是白的
+                // 深色主题：不用纯黑底纯白字，主按钮不是白的。默认深色是第五版定的近黑底 #0d0d0e、
+                // 正文 #ececed（约 16.4），别的不超过 15
+                let limit = if p.id == "dark" { 16.5 } else { 15.0 };
                 assert!(
-                    contrast(p.fg, p.bg) <= 15.0,
+                    contrast(p.fg, p.bg) <= limit,
                     "{} 太刺眼 {}",
                     p.id,
                     contrast(p.fg, p.bg)

@@ -849,14 +849,14 @@ impl TaskPage {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(18.))
+                                    .text_size(crate::ui::text_px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(tr("定时任务")),
                             )
                             .child(
                                 ui::clipped("tasks-summary", summary)
-                                    .text_size(px(12.))
+                                    .text_size(crate::ui::text_px(12.))
                                     .text_color(muted),
                             ),
                     )
@@ -934,7 +934,7 @@ impl TaskPage {
                             .px(px(5.))
                             .rounded(px(4.))
                             .bg(secondary)
-                            .text_size(px(10.5))
+                            .text_size(crate::ui::text_px(10.5))
                             .text_color(muted)
                             .child(zone)
                     })),
@@ -1912,7 +1912,7 @@ impl TaskPage {
                                     .rounded(px(3.))
                                     .border_1()
                                     .border_color(border)
-                                    .text_size(px(10.5))
+                                    .text_size(crate::ui::text_px(10.5))
                                     .text_color(muted)
                                     .child(tag)
                             })),
@@ -2108,7 +2108,7 @@ impl TaskPage {
                 .gap_3()
                 .px(px(24.))
                 .text_color(muted)
-                .text_size(px(13.))
+                .text_size(crate::ui::text_px(13.))
         };
         let body = match &self.peek {
             Some(peek) => div()
@@ -2327,7 +2327,7 @@ impl Render for TaskPage {
                             .gap(px(5.))
                             .rounded(px(ui::RADIUS))
                             .cursor_pointer()
-                            .text_size(px(12.5))
+                            .text_size(crate::ui::text_px(12.5))
                             .text_color(muted)
                             .hover(|s| s.text_color(fg))
                             .child(ui::icon_small(IconName::ArrowLeft))

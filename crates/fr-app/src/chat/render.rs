@@ -1,32 +1,44 @@
-//! 对话视图的画法（`docs/design/chat-view/` 第二版，结构照 T3 Code）：一栏居中、最宽 760；用户的消息
-//! 靠右放在气泡里。结束了的一轮，过程（工具调用、中间说的话）折成一行「用时 … · N 步」，下面是最后的
-//! 回答、复制和这一轮改了的文件；进行中的一轮里，连着的几次工具调用只露最新的一步。工具调用是没有
-//! 边框的一行，点开看细节（对比的配色和 Git 页一样）。等确认固定在输入框上方，在输入框里写说明再
-//! 发送就是拒绝。
+//! 对话视图的画法（`docs/design/chat-view/` 第五版，照 T3 Code）：一栏居中、最宽 736，正文 15 px；用户的
+//! 消息靠右放在气泡里。结束了的一轮，过程（工具调用、中间说的话）折成一行「用时 …」，下面是最后的
+//! 回答、复制和这一轮改了的文件（一张卡片）；进行中的一轮里，连着的几次工具调用只露最新的一步。
+//! 工具调用是没有边框的一行，点开看细节（对比的配色和 Git 页一样）。
+//!
+//! 输入框是一张圆角卡片：底下回形针，右边模式（不是默认时才有）、模型和思考深度的按钮（点开发
+//! `/model`、`/effort`，模式按 Shift+Tab 换）、圆形的发送键。等确认时要做的事放在卡片最上面，右下角
+//! 「批准」「拒绝」「⋯」，写上原因再发送就是拒绝。终端里开着面板（`/usage` 这类）时面板原样放在输入框
+//! 上方，按键都发给它。
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use fr_core::chat::ChatImage;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, tr_key, trc};
 use fr_core::term_text::Prompt;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner as Busy;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
 use super::model::{self, Call, End, Hunk, Row};
-use super::{Banner, ChatEvent, ChatView, HINT_CLOSED, ListRow, Role, derived_key, prompt_id};
+use super::{
+    Banner, ChatEvent, ChatView, HINT_CLOSED, Hint, ListRow, Role, derived_key, prompt_id,
+};
 use crate::{fonts, presets, ui};
 
-/// 一栏最宽
-const COLUMN: f32 = 760.;
+/// 一栏最宽（第五版 `.col` 784 减去两边的 24）
+const COLUMN: f32 = 736.;
+/// 终端面板最多照搬最下面这么多行，最高这么高（再多在面板里滚）
+const PANEL_LINES: usize = 18;
+const PANEL_HIGH: f32 = 300.;
 /// 缩略图最高、最宽
 const THUMB_HIGH: f32 = 190.;
 const THUMB_WIDE: f32 = 360.;
@@ -52,10 +64,10 @@ fn claude_icon(size: f32, cx: &App) -> Icon {
 /// 权限模式怎么说（Claude Code 状态栏里写的是 `manual mode on` 这些）。
 fn mode_label(mode: &str) -> String {
     match mode {
-        "default" => tr("手动确认").into(),
+        "default" => tr("每次询问").into(),
         "acceptEdits" => tr("自动接受修改").into(),
-        "plan" => tr("规划模式").into(),
-        "auto" => tr("自动模式").into(),
+        "plan" => tr("规划").into(),
+        "auto" => tr("自动").into(),
         "bypassPermissions" => tr("跳过所有确认").into(),
         "dontAsk" => tr("不询问").into(),
         other => other.to_string(),
@@ -344,12 +356,11 @@ fn fold_label(end: End, steps: usize) -> String {
         End::Rejected => Some(tr("已拒绝").into()),
         End::Done(None) | End::Running => None,
     };
-    let steps = (steps > 0).then(|| tf!("{n} 步", n = steps.to_string()));
-    [state, steps]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
+    // 第五版只写用时（中断、拒绝写状态）；读不出用时才写几步
+    state.unwrap_or_else(|| match steps {
+        0 => String::new(),
+        n => tf!("{n} 步", n = n.to_string()),
+    })
 }
 
 /// 缩到框里的大小（不放大）。
@@ -452,22 +463,34 @@ impl ChatView {
                 Some(Row::Text { .. } | Row::Note { .. })
             )
         };
+        let after_fold = matches!(before, Some(ListRow::Fold(_)));
+        let after_steps = matches!(
+            before,
+            Some(ListRow::Item {
+                role: Role::Inner,
+                ..
+            })
+        );
+        // 照第五版：气泡下面空 22，折叠行下面 16，点开的过程下面 14，改动卡片上面 6
         let space: f32 = match row {
             ListRow::Head | ListRow::Banner(_) => 14.,
             ListRow::Item { at, role } => match role {
-                Role::Head if matches!(before, Some(ListRow::Head)) => 14.,
-                Role::Head => 28.,
+                Role::Head if matches!(before, Some(ListRow::Head)) => 6.,
+                Role::Head => 24.,
                 Role::Plain => 20.,
+                Role::Inner if after_fold => 8.,
                 Role::Step | Role::Inner if text(at) => 6.,
                 Role::Step => 2.,
                 Role::Inner => 0.,
+                Role::Answer if after_fold => 16.,
+                Role::Answer if after_steps => 14.,
                 Role::Answer => 8.,
             },
-            ListRow::Fold(_) => 6.,
+            ListRow::Fold(_) => 22.,
             ListRow::Run(_) | ListRow::Copy(_) => 2.,
-            ListRow::Changes(_) => 10.,
+            ListRow::Changes(_) => 6.,
             ListRow::Pending => 20.,
-            ListRow::Working => 6.,
+            ListRow::Working => 10.,
         };
         // 紧挨着用户消息的，和气泡隔开一点
         match before {
@@ -481,68 +504,39 @@ impl ChatView {
     // ---------- 最上面 ----------
 
     fn render_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // 第五版对话上面什么都不写（模型、模式在输入框上）；试验功能的提示关掉以前留着
+        if HINT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
+            return div().into_any_element();
+        }
         let theme = cx.theme();
-        let (muted, primary, fg) = (theme.muted_foreground, theme.primary, theme.foreground);
-        let session = self.chat.session.as_ref();
-        let mut parts = vec![match session.map(|s| s.version.as_str()) {
-            Some(version) if !version.is_empty() => format!("Claude Code {version}"),
-            _ => "Claude Code".to_string(),
-        }];
-        if !self.chat.model.is_empty() {
-            parts.push(model::model_label(&self.chat.model));
-        }
-        if !self.chat.mode.is_empty() {
-            parts.push(mode_label(&self.chat.mode));
-        }
-        let cwd = session.map(|s| s.cwd.clone()).filter(|cwd| !cwd.is_empty());
-        let meta = h_flex()
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        h_flex()
             .w_full()
             .gap_2()
-            .text_xs()
+            .pl(px(12.))
+            .pr(px(6.))
+            .py(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(ui::tones(cx).card)
+            .text_size(fonts::chat_px(12.5))
             .text_color(muted)
             .child(claude_icon(13., cx))
-            .child(div().flex_none().child(parts.join(" · ")))
-            .child(div().flex_1())
-            .children(cwd.map(|cwd| {
-                ui::clipped("chat-cwd", cwd)
-                    .flex_shrink(1.)
-                    .max_w(px(380.))
-                    .font_family(fonts::mono())
-                    .text_ellipsis_start()
-            }));
-        let hint = (!HINT_CLOSED.load(std::sync::atomic::Ordering::Relaxed)).then(|| {
-            h_flex()
-                .w_full()
-                .gap_2()
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(8.))
-                .text_size(px(12.5))
-                .text_color(fg.opacity(0.8))
-                .bg(primary.opacity(0.06))
-                .border_1()
-                .border_color(primary.opacity(0.22))
-                .child(ui::icon(IconName::Info).text_color(primary))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(tr("试验功能。与终端共用 Claude Code 会话。")),
-                )
-                .child(
-                    Button::new("chat-hint-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(ui::icon_small(IconName::X))
-                        .tooltip(tr("关闭"))
-                        .on_click(cx.listener(|this, _, _, cx| this.close_hint(cx))),
-                )
-        });
-        v_flex()
-            .w_full()
-            .gap_2()
-            .child(meta)
-            .children(hint)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(tr("试验功能。与终端共用 Claude Code 会话。")),
+            )
+            .child(
+                Button::new("chat-hint-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(ui::icon_small(IconName::X))
+                    .tooltip(tr("关闭"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_hint(cx))),
+            )
             .into_any_element()
     }
 
@@ -645,7 +639,7 @@ impl ChatView {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(border)
-                    .text_xs()
+                    .text_size(fonts::chat_px(12.))
                     .text_color(muted)
                     .child(match failed {
                         true => div().child(tr("图片无法显示")).into_any_element(),
@@ -858,7 +852,8 @@ impl ChatView {
             .flex_1()
             .text_color(if line.waiting { warning } else { fg })
             .when(line.mono, |el| {
-                el.font_family(fonts::mono()).text_size(px(12.5))
+                el.font_family(fonts::mono())
+                    .text_size(fonts::chat_px(12.5))
             })
             .when(line.path, |el| el.text_ellipsis_start());
         let row = h_flex()
@@ -869,7 +864,7 @@ impl ChatView {
             .px(px(6.))
             .mx(px(-6.))
             .rounded(px(ui::RADIUS))
-            .text_size(px(13.))
+            .text_size(fonts::chat_px(13.))
             .text_color(muted)
             .child(lead)
             .when(!line.verb.is_empty(), |el| {
@@ -888,7 +883,12 @@ impl ChatView {
                 el.child(count_text(format!("−{}", line.removed), danger))
             })
             .when(!line.note.is_empty(), |el| {
-                el.child(div().flex_none().text_xs().child(line.note))
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_size(fonts::chat_px(12.))
+                        .child(line.note),
+                )
             })
             .when_some(line.chip, |el, chip| el.child(chip_el(&chip, danger)));
         match toggle {
@@ -930,7 +930,7 @@ impl ChatView {
                     h_flex()
                         .min_h(px(26.))
                         .gap(px(8.))
-                        .text_size(px(13.))
+                        .text_size(fonts::chat_px(13.))
                         .text_color(muted)
                         .child(ui::icon(icon))
                         .child(div().flex_none().text_color(fg).child(verb))
@@ -941,10 +941,15 @@ impl ChatView {
                             )
                             .flex_1()
                             .font_family(fonts::mono())
-                            .text_size(px(12.5))
+                            .text_size(fonts::chat_px(12.5))
                             .when(path, |el| el.text_ellipsis_start()),
                         )
-                        .child(div().flex_none().text_xs().child(read_note(call)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(fonts::chat_px(12.))
+                                .child(read_note(call)),
+                        )
                 }))
         });
         // 单独一次又点开了：写出给模型看的结果（截断过）
@@ -1103,7 +1108,7 @@ impl ChatView {
                         div()
                             .px(px(12.))
                             .py(px(6.))
-                            .text_xs()
+                            .text_size(fonts::chat_px(12.))
                             .text_color(muted)
                             .child(description.clone()),
                     )
@@ -1213,7 +1218,7 @@ impl ChatView {
         match tag {
             "interrupt" => h_flex()
                 .gap(px(6.))
-                .text_xs()
+                .text_size(fonts::chat_px(12.))
                 .text_color(muted)
                 .child(ui::icon_small(IconName::CircleStop))
                 .child(tr("已中断"))
@@ -1229,7 +1234,7 @@ impl ChatView {
                             .id(SharedString::from(format!("chat-compact-{key}")))
                             .w_full()
                             .gap(px(10.))
-                            .text_xs()
+                            .text_size(fonts::chat_px(12.))
                             .text_color(muted)
                             .cursor_pointer()
                             .child(div().flex_1().h(px(1.)).bg(border))
@@ -1255,7 +1260,7 @@ impl ChatView {
             "error" => h_flex()
                 .gap(px(6.))
                 .items_start()
-                .text_size(px(13.))
+                .text_size(fonts::chat_px(13.))
                 .text_color(danger)
                 .child(ui::icon(IconName::CircleAlert))
                 .child(div().flex_1().min_w_0().child(text.to_string()))
@@ -1268,7 +1273,7 @@ impl ChatView {
                 h_flex()
                     .w_full()
                     .gap(px(6.))
-                    .text_size(px(13.))
+                    .text_size(fonts::chat_px(13.))
                     .text_color(muted)
                     .child(ui::icon_small(IconName::MessageSquare))
                     .child(
@@ -1293,7 +1298,7 @@ impl ChatView {
                     _ => text,
                 };
                 div()
-                    .text_size(px(13.))
+                    .text_size(fonts::chat_px(13.))
                     .text_color(muted)
                     .child(line)
                     .into_any_element()
@@ -1303,7 +1308,7 @@ impl ChatView {
 
     // ---------- 一轮里现算的 ----------
 
-    /// 结束了的一轮折起来的过程：「用时 1 分 12 秒 · 2 步」，点开看过程。
+    /// 结束了的一轮折起来的过程（第五版 `.fold`）：「用时 2 分 14 秒 ›」，下面一条细线；点开看过程。
     fn render_fold(&mut self, t: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(turn) = self.turns.get(t) else {
             return div().into_any_element();
@@ -1314,27 +1319,30 @@ impl ChatView {
         let key = derived_key(items, turn.first(), "fold");
         let open = self.is_open(&key, false);
         let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
-        let fold = h_flex()
+        let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
+        h_flex()
             .id(SharedString::from(format!("chat-fold-{key}")))
-            .min_h(px(26.))
+            .w_full()
             .gap(px(4.))
-            .px(px(6.))
-            .mx(px(-6.))
-            .rounded(px(ui::RADIUS))
-            .text_size(px(13.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(border)
+            .text_size(fonts::chat_px(14.))
             .text_color(muted)
             .child(label)
             .when(folded, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .child(ui::icon_small(match open {
-                        true => IconName::ChevronDown,
-                        false => IconName::ChevronRight,
-                    }))
+                    .hover(|s| s.text_color(fg))
+                    .child(
+                        Icon::new(match open {
+                            true => IconName::ChevronDown,
+                            false => IconName::ChevronRight,
+                        })
+                        .size(px(13.)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)))
-            });
-        h_flex().w_full().child(fold).into_any_element()
+            })
+            .into_any_element()
     }
 
     /// 进行中的一轮里连着的几次工具调用：最后一段露出最新的一步（在等确认的就是它），之前的几段
@@ -1380,7 +1388,7 @@ impl ChatView {
         .into_any_element()
     }
 
-    /// 回答下面：复制这一轮的回答。
+    /// 回答下面：复制这一轮的回答（第五版 `.meta`，靠右）。
     fn render_copy(&mut self, t: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(turn) = self.turns.get(t) else {
             return div().into_any_element();
@@ -1393,7 +1401,7 @@ impl ChatView {
         };
         h_flex()
             .w_full()
-            .ml(px(-4.))
+            .justify_end()
             .child(
                 Button::new(SharedString::from(format!("chat-copy-{key}")))
                     .ghost()
@@ -1405,7 +1413,8 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 这一轮改了的文件：一行「N 个文件 +a −b」，点开列出每个文件和对比（只有一个文件时直接是对比）。
+    /// 这一轮改了的文件（第五版 `.changes`，一张卡片）：「N 个文件 +a −b」和「查看改动」，点开列出每个
+    /// 文件和对比（只有一个文件时直接是对比）。
     fn render_changes(&mut self, t: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(turn) = self.turns.get(t) else {
             return div().into_any_element();
@@ -1423,33 +1432,29 @@ impl ChatView {
         });
         let single = changes.len() == 1;
         let theme = cx.theme();
-        let (muted, fg, primary, hover, border, bg, panel, success, danger) = (
+        let (muted, fg, hover, border, bg, success, danger) = (
             theme.muted_foreground,
             theme.foreground,
-            theme.primary,
             theme.list_hover,
             theme.border,
             theme.background,
-            theme.secondary,
             theme.success,
             theme.danger,
         );
+        let card = ui::tones(cx).card;
         let toggle_key = key.clone();
         let header = h_flex()
             .id(SharedString::from(format!("chat-chg-{key}")))
             .w_full()
-            .min_h(px(36.))
-            .gap(px(8.))
-            .px(px(12.))
-            .text_size(px(13.))
+            .gap(px(10.))
+            .px(px(16.))
+            .py(px(12.))
+            .text_size(fonts::chat_px(14.))
             .text_color(fg)
             .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .child(ui::icon(IconName::FileDiff).text_color(muted))
             .child(
                 div()
                     .flex_none()
-                    .font_weight(FontWeight::MEDIUM)
                     .child(tf!("{n} 个文件", n = changes.len().to_string())),
             )
             .when(added > 0, |el| {
@@ -1459,20 +1464,17 @@ impl ChatView {
                 el.child(count_text(format!("−{removed}"), danger))
             })
             .child(div().flex_1())
-            .when(!open, |el| {
-                el.child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(primary)
-                        .child(tr("查看改动")),
-                )
-            })
             .child(
-                ui::icon_small(match open {
-                    true => IconName::ChevronDown,
-                    false => IconName::ChevronRight,
-                })
-                .text_color(muted),
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(fonts::chat_px(13.5))
+                    .text_color(muted)
+                    .hover(|s| s.text_color(fg))
+                    .child(ui::icon(IconName::FileDiff))
+                    .child(match open {
+                        true => tr("收起改动"),
+                        false => tr("查看改动"),
+                    }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx)));
         let mut files = Vec::new();
@@ -1485,11 +1487,11 @@ impl ChatView {
                     .w_full()
                     .min_h(px(32.))
                     .gap(px(8.))
-                    .px(px(12.))
+                    .px(px(16.))
                     .border_t_1()
                     .border_color(border)
-                    .bg(bg)
-                    .text_size(px(13.))
+                    .text_color(muted)
+                    .child(ui::icon(IconName::File))
                     .child(
                         ui::clipped(
                             SharedString::from(format!("chat-chg-t-{key}-{index}")),
@@ -1497,7 +1499,7 @@ impl ChatView {
                         )
                         .flex_1()
                         .font_family(fonts::mono())
-                        .text_size(px(12.5))
+                        .text_size(fonts::chat_px(12.5))
                         .text_ellipsis_start(),
                     )
                     .when(change.added > 0, |el| {
@@ -1509,13 +1511,10 @@ impl ChatView {
                     .when(!single, |el| {
                         el.cursor_pointer()
                             .hover(|s| s.bg(hover))
-                            .child(
-                                ui::icon_small(match sub_open {
-                                    true => IconName::ChevronDown,
-                                    false => IconName::ChevronRight,
-                                })
-                                .text_color(muted),
-                            )
+                            .child(ui::icon_small(match sub_open {
+                                true => IconName::ChevronDown,
+                                false => IconName::ChevronRight,
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&sub_key, cx)))
                     });
                 files.push(row.into_any_element());
@@ -1534,11 +1533,11 @@ impl ChatView {
         }
         v_flex()
             .w_full()
-            .rounded(px(10.))
+            .rounded(px(14.))
             .overflow_hidden()
             .border_1()
             .border_color(border)
-            .bg(panel.opacity(0.35))
+            .bg(card)
             .child(header)
             .children(files)
             .into_any_element()
@@ -1581,16 +1580,22 @@ impl ChatView {
                     })
                     .when(!text.is_empty(), |el| el.child(bubble(&text, cx))),
             )
-            .child(div().text_xs().text_color(muted).child(match queued {
-                true => tr("已排队，Claude Code 本轮结束后发送"),
-                false => tr("正在发送…"),
-            }))
+            .child(
+                div()
+                    .text_size(fonts::chat_px(12.))
+                    .text_color(muted)
+                    .child(match queued {
+                        true => tr("已排队，Claude Code 本轮结束后发送"),
+                        false => tr("正在发送…"),
+                    }),
+            )
             .into_any_element()
     }
 
+    /// 进行中（第五版 `.live`）：转圈、干了多久，后面「停止」。
     fn render_working(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (primary, muted) = (theme.primary, theme.muted_foreground);
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let secs = match &self.screen.spinner {
             Some(spinner) => spinner.secs,
             None => self.busy_since.map_or(0, |at| at.elapsed().as_secs()),
@@ -1604,31 +1609,35 @@ impl ChatView {
             text.push_str(&format!(" · ↓ {tokens} tokens"));
         }
         h_flex()
-            .gap(px(8.))
+            .gap(px(9.))
             .min_h(px(26.))
-            .text_size(px(13.))
+            .text_size(fonts::chat_px(14.))
             .text_color(muted)
-            .child(Busy::new().xsmall().color(primary))
+            .child(Busy::new().xsmall().color(muted))
             .child(text)
+            .child(
+                div()
+                    .id("chat-live-stop")
+                    .ml(px(4.))
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(tr("停止"))
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            )
             .into_any_element()
     }
 
-    /// 等确认：固定在输入框上方。问的是什么、要做的事，下面是终端里的那几个选项（按钮发数字键）。
-    fn render_confirm(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(prompt) = self.screen.prompt.clone() else {
-            return div().into_any_element();
-        };
+    /// 等确认（第五版 `.ask`，放在输入框卡片的最上面）：「需要确认」、要做的事（命令、对比），下面一句
+    /// 说明。按钮在输入框底下（「批准」「拒绝」「⋯」，见 [`Self::confirm_buttons`]）。
+    fn render_ask(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.confirm_visible() {
+            return None;
+        }
+        let prompt = self.screen.prompt.clone()?;
         let call = self.confirm_call.clone();
         let theme = cx.theme();
-        let (warning, muted, bg, border, primary, fg, hover) = (
-            theme.warning,
-            theme.muted_foreground,
-            theme.background,
-            theme.border,
-            theme.primary,
-            theme.foreground,
-            theme.list_hover,
-        );
+        let (warning, muted, border) = (theme.warning, theme.muted_foreground, theme.border);
         let cwd = self.cwd();
         let title = confirm_title(call.as_ref(), &prompt, &cwd);
         let command = is_command(&prompt);
@@ -1653,88 +1662,202 @@ impl ChatView {
             None => String::new(),
         };
         let why = (!why.is_empty()).then_some(why);
-        let buttons = prompt.options.iter().map(|option| {
-            let key = option.key;
-            let shown = prompt_id(&prompt);
-            let label = option_label(&option.label);
-            let original = option.label.clone();
-            let first = key == 1;
-            h_flex()
-                .id(("chat-option", key as usize))
-                .h(px(30.))
-                .px(px(10.))
-                .gap(px(8.))
-                .rounded(px(ui::RADIUS))
-                .text_size(px(13.))
-                .cursor_pointer()
-                .text_color(if first { white() } else { fg })
-                .when(first, |el| {
-                    el.bg(primary).hover(|s| s.bg(primary.opacity(0.9)))
-                })
-                .when(!first, |el| {
-                    el.border_1()
-                        .border_color(border)
-                        .bg(bg)
-                        .hover(|s| s.bg(hover))
-                })
-                .child(label)
+        Some(
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .pb(px(12.))
+                .mb(px(10.))
+                .border_b_1()
+                .border_color(border)
                 .child(
-                    div()
-                        .px(px(4.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(match first {
-                            true => white().opacity(0.45),
-                            false => border,
-                        })
-                        .font_family(fonts::mono())
-                        .text_size(px(11.))
-                        .text_color(match first {
-                            true => white().opacity(0.85),
-                            false => muted,
-                        })
-                        .child(key.to_string()),
+                    h_flex()
+                        .gap(px(6.))
+                        .text_size(fonts::chat_px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(warning)
+                        .child(Icon::new(IconName::ShieldAlert).size(px(14.)))
+                        .child(tr("需要确认")),
                 )
-                .tooltip(move |window, cx| ui::tip(original.clone(), window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.choose(key, Some(shown), cx)))
-        });
-        let card = v_flex()
-            .w_full()
+                .child(div().text_size(fonts::chat_px(14.)).child(title))
+                .children(what)
+                .children(why.map(|why| {
+                    div()
+                        .text_size(fonts::chat_px(12.5))
+                        .text_color(muted)
+                        .child(why)
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// 确认时输入框右下角（第五版）：「⋯」（别的选项）、「拒绝」（描边）、「批准」（主色）。输入框里写了
+    /// 原因时「拒绝」就是拒绝并说明（和按回车一样）。
+    fn confirm_buttons(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(prompt) = self.screen.prompt.clone() else {
+            return Vec::new();
+        };
+        let shown = prompt_id(&prompt);
+        let decline = Self::decline_key(&prompt);
+        let first = prompt.options.first().map(|option| option.key);
+        let others: Vec<(u32, String)> = prompt
+            .options
+            .iter()
+            .filter(|option| Some(option.key) != first && Some(option.key) != decline)
+            .map(|option| (option.key, option_label(&option.label)))
+            .collect();
+        let mut buttons = Vec::new();
+        if !others.is_empty() {
+            let view = cx.entity().downgrade();
+            buttons.push(
+                Button::new("chat-confirm-more")
+                    .outline()
+                    .icon(ui::icon(IconName::Ellipsis))
+                    .tooltip(tr("更多"))
+                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                        menu = menu.min_w(px(260.)).max_w(px(480.));
+                        for (key, label) in &others {
+                            let (view, key) = (view.clone(), *key);
+                            menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| this.choose(key, Some(shown), cx))
+                                        .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    })
+                    .into_any_element(),
+            );
+        }
+        if decline.is_some() {
+            buttons.push(
+                Button::new("chat-confirm-decline")
+                    .outline()
+                    .label(tr("拒绝"))
+                    .on_click(cx.listener(|this, _, window, cx| match this.has_draft(cx) {
+                        true => this.submit(window, cx),
+                        false => this.decline(cx),
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if first.is_some() {
+            buttons.push(
+                Button::new("chat-confirm-approve")
+                    .primary()
+                    .label(tr("批准"))
+                    .on_click(cx.listener(|this, _, _, cx| this.approve(cx)))
+                    .into_any_element(),
+            );
+        }
+        buttons
+    }
+
+    /// 终端面板（第五版 `.banner`，做法 1）：终端里面板那几行原样放在输入框上方，跟着终端变；按键都发给
+    /// 它（见 `ChatView::panel_key`），右上角 × 发 Esc 关掉。
+    fn render_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.panel_open() {
+            return None;
+        }
+        let theme = cx.theme();
+        let (muted, fg, border, bg) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.border,
+            theme.background,
+        );
+        let tones = ui::tones(cx);
+        let rows = self.terminal.read(cx).screen_rows();
+        // 面板在屏幕最下面：去掉下面空着的行，留最后 PANEL_LINES 行（上面空着的也去掉）
+        let end = rows
+            .iter()
+            .rposition(|row| !row.text.trim().is_empty())
+            .map_or(0, |last| last + 1);
+        let start = end.saturating_sub(PANEL_LINES);
+        // 面板上面那条横线（Claude Code 的面板从它下面开始）以上是之前的输出，不要
+        let is_rule = |text: &str| {
+            let text = text.trim();
+            text.chars().count() >= 20 && text.chars().all(|c| c == '─')
+        };
+        let start = (start..end)
+            .rev()
+            .find(|&at| is_rule(&rows[at].text) && end - at > 2)
+            .map_or(start, |at| at + 1);
+        let lines: Vec<String> = rows[start..end]
+            .iter()
+            .map(|row| row.text.trim_end().to_string())
+            .skip_while(|line| line.trim().is_empty())
+            .collect();
+        let key = |text: &'static str| {
+            div()
+                .px(px(4.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(tones.line_strong)
+                .font_family(fonts::mono())
+                .text_size(fonts::chat_px(11.))
+                .text_color(tones.dim)
+                .child(text)
+        };
+        let header = h_flex()
             .gap(px(8.))
-            .px(px(14.))
-            .py(px(12.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(warning.opacity(0.6))
-            .bg(warning.opacity(0.07))
+            .pl(px(14.))
+            .pr(px(6.))
+            .py(px(6.))
+            .text_size(fonts::chat_px(13.))
+            .text_color(muted)
+            .child(ui::icon(IconName::SquareTerminal))
+            .child(div().text_color(fg).child(tr("终端面板")))
+            .child(div().flex_1())
+            .child(key("Esc"))
+            .child(tr("关闭"))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::icon(IconName::ShieldAlert).text_color(warning))
-                    .child(div().flex_1().min_w_0().child(title))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(muted)
-                            .child(tr("Claude Code 正在等待")),
-                    ),
-            )
-            .children(what)
-            .children(why.map(|why| div().text_size(px(12.5)).text_color(muted).child(why)))
-            .child(h_flex().gap(px(8.)).flex_wrap().children(buttons));
-        div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .justify_center()
-            .px(px(24.))
-            .pb(px(8.))
-            .child(div().w_full().max_w(px(COLUMN)).child(card))
-            .into_any_element()
+                Button::new("chat-panel-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(ui::icon_small(IconName::X))
+                    .tooltip(tr("关闭"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_panel(cx))),
+            );
+        let body = div()
+            .id("chat-panel-body")
+            .max_h(px(PANEL_HIGH))
+            .overflow_y_scroll()
+            .px(px(16.))
+            .pt(px(10.))
+            .pb(px(12.))
+            .border_t_1()
+            .border_color(border)
+            .bg(bg)
+            .font_family(fonts::mono())
+            .text_size(fonts::chat_px(12.5))
+            .line_height(relative(1.55))
+            .text_color(fg)
+            .children(lines.into_iter().map(|line| {
+                div()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .min_h(px(4.))
+                    .child(if line.is_empty() {
+                        " ".to_string()
+                    } else {
+                        line
+                    })
+            }));
+        Some(
+            v_flex()
+                .w_full()
+                .mb(px(8.))
+                .rounded(px(16.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(border)
+                .bg(tones.card)
+                .child(header)
+                .child(body)
+                .into_any_element(),
+        )
     }
 
     fn render_banner(&mut self, banner: Banner, cx: &mut Context<Self>) -> AnyElement {
@@ -1758,6 +1881,11 @@ impl ChatView {
                 self.ended.clone().unwrap_or_default(),
                 true,
             ),
+            Banner::Missing => (
+                Some(IconName::MessageSquare),
+                tr("未找到对话记录").into(),
+                true,
+            ),
         };
         h_flex()
             .w_full()
@@ -1768,7 +1896,7 @@ impl ChatView {
             .border_1()
             .border_color(border)
             .bg(panel.opacity(0.5))
-            .text_size(px(13.))
+            .text_size(fonts::chat_px(13.))
             .text_color(muted)
             .child(match icon {
                 Some(icon) => ui::icon(icon).into_any_element(),
@@ -1791,23 +1919,23 @@ impl ChatView {
 
     fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, bg, muted, primary, fg, panel, warning, danger) = (
-            theme.input,
+        let (border, bg, muted, fg, warning, hover) = (
+            theme.border,
             theme.background,
             theme.muted_foreground,
-            theme.primary,
             theme.foreground,
-            theme.secondary,
             theme.warning,
-            theme.danger,
+            theme.list_hover,
         );
+        let tones = ui::tones(cx);
+        // 终端面板开着：输入框灰掉，按键都发给面板
+        let panel = self.panel_open();
         let blocked = self.blocked(cx);
         let has = self.has_draft(cx);
         let busy = self.chat.status == "busy";
         let stop = busy && !has && self.chat.session.is_some();
         let can_send = has && blocked.is_none();
-        // 弹着确认框：发出去就是拒绝并说明（只打了一个选项的数字时是选它）
-        let reject = can_send && self.confirm_visible() && self.typed_option(cx).is_none();
+        let confirm = self.confirm_visible() && !panel;
         let focused = self.input.focus_handle(cx).is_focused(window);
         let view = cx.entity().downgrade();
         let drafts: Vec<(SharedString, Option<ImageSource>)> = self
@@ -1853,7 +1981,7 @@ impl ChatView {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(border)
-                        .text_xs()
+                        .text_size(fonts::chat_px(12.))
                         .child(ui::icon(IconName::FileText).text_color(muted))
                         .child(ui::clipped(("chat-draft-name", at), name).flex_1())
                         .into_any_element(),
@@ -1866,91 +1994,107 @@ impl ChatView {
                     .into_any_element()
             })
             .collect();
-        let textarea = Textarea::new(&self.input)
-            .appearance(false)
-            .bordered(false)
-            .w_full()
-            .px(px(12.))
-            .pt(px(10.))
-            .pb(px(2.))
-            .text_size(px(14.))
-            .on_paste(move |item, _, cx| {
-                view.update(cx, |this, cx| this.paste(item, cx))
-                    .unwrap_or(false)
-            });
-        let hint: SharedString = match &blocked {
-            Some(why) if has => why.clone(),
-            _ => tr("输入 / 查看命令").into(),
-        };
-        let chip_el = |text: String| {
-            div()
-                .h(px(22.))
-                .px(px(7.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .text_xs()
+        let field = match panel {
+            true => div()
+                .w_full()
+                .min_h(px(48.))
+                .text_size(fonts::chat_px(15.))
+                .line_height(relative(1.6))
                 .text_color(muted)
-                .whitespace_nowrap()
-                .child(text)
+                .opacity(0.45)
+                .child(tr("面板已打开，按键将发送到面板"))
+                .into_any_element(),
+            false => Textarea::new(&self.input)
+                .appearance(false)
+                .bordered(false)
+                .w_full()
+                .p_0()
+                .text_size(fonts::chat_px(15.))
+                .on_paste(move |item, _, cx| {
+                    view.update(cx, |this, cx| this.paste(item, cx))
+                        .unwrap_or(false)
+                })
+                .into_any_element(),
         };
-        let model =
-            (!self.chat.model.is_empty()).then(|| chip_el(model::model_label(&self.chat.model)));
-        let mode = (!self.chat.mode.is_empty()).then(|| chip_el(mode_label(&self.chat.mode)));
+        let ask = match confirm {
+            true => self.render_ask(cx),
+            false => None,
+        };
+        // 发不了的原因（有字要发时才说）
+        let hint = blocked.clone().filter(|_| has && !panel).map(|why| {
+            ui::clipped("chat-hint", why)
+                .flex_1()
+                .ml(px(4.))
+                .text_size(fonts::chat_px(12.))
+                .text_color(muted)
+        });
+        let attach = div()
+            .id("chat-attach")
+            .flex_none()
+            .size(px(28.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(muted)
+            .child(Icon::new(IconName::Paperclip).size(px(16.)))
+            .when(panel, |el| el.opacity(0.45))
+            .when(!panel, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .tooltip(|window, cx| {
+                        ui::tip(tr("添加图片或文件（拖放或 Ctrl+V 粘贴）"), window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+            });
         let send = if stop {
             div()
                 .id("chat-stop")
-                .size(px(30.))
+                .size(px(32.))
                 .flex_none()
-                .rounded(px(8.))
+                .ml(px(4.))
+                .rounded_full()
                 .bg(fg)
-                .text_color(bg)
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(Icon::new(IconName::Square).size(px(13.)))
+                .child(div().size(px(10.)).rounded(px(2.)).bg(bg))
                 .tooltip(|window, cx| ui::tip(tr("停止"), window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-        } else if reject {
-            div()
-                .id("chat-reject")
-                .h(px(30.))
-                .px(px(12.))
-                .flex_none()
-                .rounded(px(8.))
-                .bg(danger)
-                .text_color(white())
-                .text_size(px(13.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .child(tr("拒绝并发送"))
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         } else {
             div()
                 .id("chat-send")
-                .size(px(30.))
+                .size(px(32.))
                 .flex_none()
-                .rounded(px(8.))
-                .bg(primary)
-                .text_color(white())
+                .ml(px(4.))
+                .rounded_full()
+                .bg(tones.send)
+                .text_color(fg)
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(!can_send, |el| el.opacity(0.4))
-                .when(can_send, |el| el.cursor_pointer())
+                .when(!can_send || panel, |el| el.opacity(0.45))
+                .when(can_send && !panel, |el| el.cursor_pointer())
                 .child(Icon::new(IconName::ArrowUp).size(px(16.)))
                 .tooltip(|window, cx| ui::tip(tr("发送（Enter）"), window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+        };
+        let right: Vec<AnyElement> = match confirm {
+            true => self.confirm_buttons(cx),
+            false => {
+                let mut right = Vec::new();
+                right.extend(self.mode_chip(panel, cx));
+                right.push(self.model_trigger(panel, cx));
+                right.push(send.into_any_element());
+                right
+            }
         };
         let notice = self.notice.clone().map(|text| {
             h_flex()
                 .gap(px(6.))
                 .pb(px(6.))
-                .text_xs()
+                .text_size(fonts::chat_px(12.))
                 .text_color(warning)
                 .child(ui::icon_small(IconName::CircleAlert))
                 .child(div().flex_1().min_w_0().child(text))
@@ -1965,67 +2109,156 @@ impl ChatView {
                         })),
                 )
         });
+        let panel_card = self.render_panel(cx);
         div()
             .w_full()
             .flex_none()
             .flex()
             .justify_center()
             .px(px(24.))
-            .pb(px(12.))
+            .pt(px(4.))
+            .pb(px(14.))
             .child(
-                v_flex().w_full().max_w(px(COLUMN)).children(notice).child(
-                    v_flex()
-                        .w_full()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(if focused { primary } else { border })
-                        .bg(if blocked.is_some() && !has {
-                            panel.opacity(0.4)
-                        } else {
-                            bg
-                        })
-                        .when(!drafts.is_empty(), |el| {
-                            el.child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .children(panel_card)
+                    .children(notice)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .pt(px(14.))
+                            .px(px(16.))
+                            .pb(px(10.))
+                            .rounded(px(18.))
+                            .border_1()
+                            .border_color(if focused { tones.line_strong } else { border })
+                            .bg(tones.card)
+                            .children(ask)
+                            .when(!drafts.is_empty(), |el| {
+                                el.child(
+                                    h_flex()
+                                        .gap(px(8.))
+                                        .flex_wrap()
+                                        .pb(px(10.))
+                                        .children(drafts),
+                                )
+                            })
+                            .child(field)
+                            .child(
                                 h_flex()
-                                    .gap(px(8.))
-                                    .flex_wrap()
-                                    .px(px(12.))
-                                    .pt(px(10.))
-                                    .children(drafts),
-                            )
-                        })
-                        .child(textarea)
-                        .child(
-                            h_flex()
-                                .gap(px(4.))
-                                .px(px(8.))
-                                .pt(px(2.))
-                                .pb(px(8.))
-                                .child(
-                                    Button::new("chat-attach")
-                                        .ghost()
-                                        .small()
-                                        .icon(ui::icon(IconName::Paperclip))
-                                        .tooltip(tr("添加图片或文件（拖放或 Ctrl+V 粘贴）"))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.pick_files(cx)),
-                                        ),
-                                )
-                                .child(
-                                    ui::clipped("chat-hint", hint)
-                                        .flex_1()
-                                        .ml(px(4.))
-                                        .text_xs()
-                                        .text_color(muted),
-                                )
-                                .children(model)
-                                .children(mode)
-                                .child(div().w(px(2.)))
-                                .child(send),
-                        ),
-                ),
+                                    .gap(px(4.))
+                                    .mt(px(4.))
+                                    .child(attach)
+                                    .children(hint)
+                                    .child(div().flex_1())
+                                    .children(right),
+                            ),
+                    ),
             )
             .into_any_element()
+    }
+
+    /// 模型和思考深度的按钮（第五版 `.ctlb`）：「Opus 5.5 高」，读不出思考深度时只写模型。这一轮没结束、
+    /// 终端面板开着时灰掉。点开是 [`model_picker`]。
+    fn model_trigger(&mut self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let name = self.model_name();
+        let effort = self
+            .effort(cx)
+            .filter(|_| name.as_deref().is_none_or(takes_effort))
+            .map(|level| effort_label(&level));
+        let model: SharedString = match name {
+            Some(name) => name.into(),
+            None => tr("模型").into(),
+        };
+        let enabled = !locked && self.can_switch(cx);
+        // 灰掉时悬停说明原因
+        let why: SharedString = match () {
+            _ if locked => tr("请先关闭终端面板").into(),
+            _ if self.chat.status == "busy" => tr("本轮结束后可更换").into(),
+            _ => self
+                .blocked(cx)
+                .unwrap_or_else(|| tr("本轮结束后可更换").into()),
+        };
+        let content = h_flex()
+            .gap(px(7.))
+            .text_size(fonts::chat_px(14.))
+            .whitespace_nowrap()
+            .child(claude_icon(13., cx))
+            .child(model)
+            .children(effort.map(|effort| div().text_color(muted).child(effort)));
+        if !enabled {
+            return h_flex()
+                .id("chat-model-off")
+                .h(px(32.))
+                .px(px(10.))
+                .opacity(0.45)
+                .child(content)
+                .tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
+                .into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        Popover::new("chat-model-pick")
+            .anchor(Anchor::BottomRight)
+            .p_0()
+            .trigger(Trigger::new("chat-model", content.into_any_element()))
+            .content(move |_, window, cx| {
+                let popover = cx.entity();
+                model_picker(&view, &popover, window, cx)
+            })
+            .into_any_element()
+    }
+
+    /// 模式不是默认的「每次询问」时，模型按钮左边的模式按钮（第五版 `.ctlb.mode`），点开换模式。
+    fn mode_chip(&mut self, locked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mode = self.current_mode();
+        if mode.is_empty() || mode == "default" {
+            return None;
+        }
+        let (icon, name) = match MODES.iter().find(|(id, ..)| *id == mode) {
+            Some((_, icon, name, _)) => (*icon, tr(name).to_string()),
+            None => (IconName::Shield, mode_label(mode)),
+        };
+        let content = h_flex()
+            .gap(px(7.))
+            .text_size(fonts::chat_px(13.5))
+            .whitespace_nowrap()
+            .child(Icon::new(icon).size(px(16.)))
+            .child(name);
+        if locked || !self.can_switch(cx) {
+            return Some(
+                h_flex()
+                    .id("chat-mode-off")
+                    .h(px(32.))
+                    .px(px(10.))
+                    .text_color(cx.theme().muted_foreground)
+                    .opacity(0.45)
+                    .child(content)
+                    .into_any_element(),
+            );
+        }
+        let view = cx.entity().downgrade();
+        Some(
+            Popover::new("chat-mode-pick")
+                .anchor(Anchor::BottomLeft)
+                .p_0()
+                .trigger(Trigger::new("chat-mode", content.into_any_element()).muted())
+                .content(move |_, _, cx| {
+                    let Some(this) = view.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let mode = this.read(cx).current_mode().to_string();
+                    div()
+                        .w(px(300.))
+                        .px(px(12.))
+                        .pt(px(10.))
+                        .pb(px(12.))
+                        .child(modes_section(&view, &mode, true, cx))
+                        .into_any_element()
+                })
+                .into_any_element(),
+        )
     }
 
     fn render_zoom(&self, image: Arc<Image>, cx: &mut Context<Self>) -> AnyElement {
@@ -2055,53 +2288,87 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 弹着确认框时，输入框的占位字说明发出去就是拒绝
-        let confirm = self.confirm_visible();
-        if self.placeholder_reject != Some(confirm) {
-            self.placeholder_reject = Some(confirm);
-            let text = match confirm {
-                true => tr("输入说明，发送即拒绝"),
-                false => tr("输入消息，Enter 发送，Shift+Enter 换行"),
+        // 弹着确认框时，输入框的占位字说明写上原因发出去就是拒绝
+        let hint = match self.confirm_visible() {
+            true => Hint::Reject,
+            false => Hint::Message,
+        };
+        if self.placeholder != Some(hint) {
+            self.placeholder = Some(hint);
+            let text = match hint {
+                Hint::Reject => tr("输入原因并发送，即拒绝"),
+                Hint::Message => tr("输入消息，/ 查看命令"),
             };
             self.input
                 .update(cx, |input, cx| input.set_placeholder(text, window, cx));
         }
+        // 终端面板开着：焦点从输入框挪到这一页上，按键转给终端（`panel_key`）；面板关了还给输入框
+        let panel = self.panel_open();
+        if panel && self.input.focus_handle(cx).is_focused(window) {
+            self.panel_focus = true;
+            self.focus.focus(window, cx);
+        } else if !panel && self.panel_focus {
+            self.panel_focus = false;
+            if self.focus.is_focused(window) {
+                self.focus_input(window, cx);
+            }
+        }
         let bg = cx.theme().background;
+        // 设置里改了字号、字体：每一行重新量高度
+        let family = fonts::chat_family();
+        let mark = (
+            fonts::chat_scale().to_bits(),
+            cx.theme().font_size,
+            family.clone(),
+        );
+        if self.font_mark != mark {
+            if self.font_mark.0 != 0 {
+                self.list.remeasure();
+            }
+            self.font_mark = mark;
+        }
         let rows = list(
             self.list.clone(),
             cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx)),
         )
         .size_full()
-        .pb(px(16.));
-        let dock = confirm.then(|| self.render_confirm(cx));
-        let composer = self.render_composer(window, cx);
+        .pt(px(12.))
+        .pb(px(8.));
+        let composer = (!self.archived).then(|| self.render_composer(window, cx));
         let zoom = self.zoom.clone().map(|image| self.render_zoom(image, cx));
         v_flex()
             .id("chat-view")
             .size_full()
             .relative()
             .bg(bg)
+            .when_some(family, |view, family| view.font_family(family))
             .track_focus(&self.focus)
             // 点在空白处、确认框的选项、停止按钮这类不拿焦点的地方：按下时就把焦点给输入框（里面的
             // 输入框、按钮先处理，拿了焦点或不让拿的都已 prevent_default）。不能只靠根节点拿到焦点
-            // 以后 on_focus 再转：窗口不在前台时没有焦点事件，要等两帧，其间打的字也会丢
+            // 以后 on_focus 再转：窗口不在前台时没有焦点事件，要等两帧，其间打的字也会丢。终端面板开着
+            // 时焦点留在这一页上（按键给面板）
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !window.default_prevented() {
                         window.prevent_default();
-                        this.focus_input(window, cx);
+                        match this.panel_open() {
+                            true => this.focus.focus(window, cx),
+                            false => this.focus_input(window, cx),
+                        }
                     }
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_files(paths.paths().to_vec(), cx)
             }))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.zoom.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
+                    return;
                 }
+                this.panel_key(event, window, cx);
             }))
             .on_key_down(cx.listener(Self::type_elsewhere))
             .child(
@@ -2112,10 +2379,393 @@ impl Render for ChatView {
                     .child(rows)
                     .vertical_scrollbar(&self.list),
             )
-            .children(dock)
-            .child(composer)
+            .children(composer)
             .children(zoom)
     }
+}
+
+/// 输入框底下点开弹层的按钮（模型、模式，第五版 `.ctlb`）：字和图标由外面给，悬停、点开时有底色。
+#[derive(IntoElement)]
+struct Trigger {
+    id: ElementId,
+    content: AnyElement,
+    open: bool,
+    /// 平时是次要文字的颜色（模式按钮）
+    muted: bool,
+}
+
+impl Trigger {
+    fn new(id: impl Into<ElementId>, content: AnyElement) -> Self {
+        Self {
+            id: id.into(),
+            content,
+            open: false,
+            muted: false,
+        }
+    }
+
+    fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+}
+
+impl Selectable for Trigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for Trigger {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        h_flex()
+            .id(self.id)
+            .h(px(32.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .text_color(if self.muted && !self.open { muted } else { fg })
+            .when(self.open, |el| el.bg(hover))
+            .hover(|s| s.bg(hover).text_color(fg))
+            .child(self.content)
+    }
+}
+
+/// 模型弹层里列的（Claude Code 的别名，`/model <别名>`）。
+const MODEL_ROWS: [(&str, &str); 4] = [
+    ("fable", "Fable"),
+    ("opus", "Opus"),
+    ("sonnet", "Sonnet"),
+    ("haiku", "Haiku"),
+];
+
+/// 思考深度的档（`/effort <档>`），`auto` 是默认。
+const EFFORT_ROWS: [&str; 6] = ["auto", "low", "medium", "high", "xhigh", "max"];
+
+/// 权限模式：会话记录、状态行里的写法，图标，名字，说明（第五版的四档）。
+const MODES: [(&str, IconName, &str, &str); 4] = [
+    (
+        "default",
+        IconName::Lock,
+        tr_key("每次询问"),
+        tr_key("运行命令、修改文件前先询问。"),
+    ),
+    (
+        "acceptEdits",
+        IconName::Pen,
+        tr_key("自动接受修改"),
+        tr_key("修改文件时不询问，其他操作先询问。"),
+    ),
+    (
+        "plan",
+        IconName::List,
+        tr_key("规划"),
+        tr_key("只读取代码并给出方案，不修改文件。"),
+    ),
+    (
+        "auto",
+        IconName::Shield,
+        tr_key("自动"),
+        tr_key("常规操作由 Claude Code 自行放行，其余先询问。"),
+    ),
+];
+
+/// 模型是哪一家（`claude-opus-5-5`、`opus[1m]` 都是 opus）；认不出是空的。
+fn model_family(model: &str) -> &'static str {
+    let lower = model.to_lowercase();
+    MODEL_ROWS
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| lower.contains(id))
+        .unwrap_or("")
+}
+
+/// 这个模型有没有思考深度（Haiku 没有）。
+fn takes_effort(model: &str) -> bool {
+    model_family(model) != "haiku"
+}
+
+/// 思考深度的档写成字。
+fn effort_label(level: &str) -> String {
+    match level {
+        "auto" | "" => trc("思考深度", "自动").to_string(),
+        other => crate::tasks::text::effort(other),
+    }
+}
+
+/// 弹层里点了一项以后对对话视图做的事。
+type Pick = Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>;
+
+/// 模型和思考深度的弹层（第五版 `.pick`）：左边模型（「其他…」发 `/model`，出 Claude Code 自己的
+/// 选择面板），右边思考深度（档位随模型），底下模式。这一轮没结束时只能看。
+fn model_picker(
+    view: &WeakEntity<ChatView>,
+    popover: &Entity<PopoverState>,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(entity) = view.upgrade() else {
+        return div().into_any_element();
+    };
+    let this = entity.read(cx);
+    let enabled = this.can_switch(cx);
+    let name = this.model_name().unwrap_or_default();
+    let family = model_family(&name);
+    let effortful = takes_effort(&name);
+    let model_name: SharedString = name.into();
+    let effort = this.effort(cx);
+    let mode = this.current_mode().to_string();
+    let modes_open = this.modes_open;
+    let theme = cx.theme();
+    let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
+    let tones = ui::tones(cx);
+    let colh = |text: &'static str, small: Option<SharedString>| {
+        h_flex()
+            .h(px(38.))
+            .mx(px(12.))
+            .border_b_1()
+            .border_color(border)
+            .text_size(fonts::chat_px(13.))
+            .text_color(muted)
+            .child(text)
+            .children(small.map(|small| {
+                div()
+                    .ml_auto()
+                    .text_size(fonts::chat_px(12.))
+                    .text_color(tones.dim)
+                    .child(small)
+            }))
+    };
+    let row = |id: ElementId| {
+        h_flex()
+            .id(id)
+            .w_full()
+            .min_h(px(34.))
+            .px(px(10.))
+            .py(px(7.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .text_size(fonts::chat_px(14.))
+            .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(hover)))
+            .when(!enabled, |el| el.opacity(0.45))
+    };
+    let check = || Icon::new(IconName::Check).size(px(14.)).ml_auto();
+    let tag = |text: &'static str| {
+        div()
+            .ml_auto()
+            .text_size(fonts::chat_px(12.))
+            .text_color(tones.dim)
+            .child(text)
+    };
+    // 点了以后发命令、关掉弹层
+    let pick = |action: Pick| {
+        let (view, popover) = (view.clone(), popover.downgrade());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            popover
+                .update(cx, |popover, cx| popover.dismiss(window, cx))
+                .ok();
+            view.update(cx, |this, cx| action(this, window, cx)).ok();
+        }
+    };
+    let mut models = v_flex().p(px(6.));
+    for (alias, name) in MODEL_ROWS {
+        models = models.child(
+            row(SharedString::from(format!("chat-pick-{alias}")).into())
+                .child(claude_icon(13., cx))
+                .child(name)
+                .when(family == alias, |el| el.child(check()))
+                .when(enabled, |el| {
+                    el.on_click(pick(Rc::new(move |this, window, cx| {
+                        this.pick_model(alias, window, cx)
+                    })))
+                }),
+        );
+    }
+    models = models.child(
+        row("chat-pick-more".into())
+            .text_color(muted)
+            .child(tr("其他…"))
+            .child(tag("/model"))
+            .when(enabled, |el| {
+                el.on_click(pick(Rc::new(|this, window, cx| {
+                    this.pick_model("", window, cx)
+                })))
+            }),
+    );
+    let mut efforts = v_flex().p(px(6.));
+    if effortful {
+        for level in EFFORT_ROWS {
+            let checked = effort.as_deref() == Some(level);
+            efforts = efforts.child(
+                row(SharedString::from(format!("chat-effort-{level}")).into())
+                    .child(effort_label(level))
+                    .when(checked, |el| el.child(check()))
+                    .when(!checked && level == "auto", |el| el.child(tag(tr("默认"))))
+                    .when(enabled, |el| {
+                        el.on_click(pick(Rc::new(move |this, window, cx| {
+                            this.pick_effort(level, window, cx)
+                        })))
+                    }),
+            );
+        }
+    } else {
+        efforts = efforts.child(
+            div()
+                .px(px(10.))
+                .py(px(7.))
+                .text_size(fonts::chat_px(13.))
+                .text_color(tones.dim)
+                .child(tr("该模型无思考深度")),
+        );
+    }
+    let (mode_icon, mode_name) = match MODES.iter().find(|(id, ..)| *id == mode) {
+        Some((_, icon, name, _)) => (*icon, tr(name).to_string()),
+        None => (IconName::Lock, mode_label(&mode)),
+    };
+    let toggle_modes = {
+        let view = view.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.modes_open = !this.modes_open;
+                cx.notify();
+            })
+            .ok();
+        }
+    };
+    let foot = h_flex()
+        .gap(px(8.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .py(px(6.))
+        .border_t_1()
+        .border_color(border)
+        .bg(hover)
+        .children((!enabled).then(|| {
+            div()
+                .text_size(fonts::chat_px(12.))
+                .text_color(tones.dim)
+                .child(tr("本轮结束后才能更换模型和思考深度"))
+        }))
+        .child(
+            h_flex()
+                .id("chat-pick-mode")
+                .ml_auto()
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(7.))
+                .rounded(px(9.))
+                .text_size(fonts::chat_px(13.))
+                .text_color(muted)
+                .cursor_pointer()
+                .hover(|s| s.bg(tones.line_strong.opacity(0.4)))
+                .child(Icon::new(mode_icon).size(px(16.)))
+                .child(mode_name)
+                .child(
+                    Icon::new(match modes_open {
+                        true => IconName::ChevronDown,
+                        false => IconName::ChevronUp,
+                    })
+                    .size(px(14.)),
+                )
+                .on_click(toggle_modes),
+        );
+    v_flex()
+        .w(px(480.))
+        .child(
+            h_flex()
+                .items_start()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(colh(tr("模型"), None))
+                        .child(models),
+                )
+                .child(
+                    v_flex()
+                        .w(px(190.))
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(border)
+                        .child(colh(tr("思考深度"), Some(model_name)))
+                        .child(efforts),
+                ),
+        )
+        .children(modes_open.then(|| {
+            div()
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(12.))
+                .border_t_1()
+                .border_color(border)
+                .child(modes_section(view, &mode, enabled, cx))
+        }))
+        .child(foot)
+        .into_any_element()
+}
+
+/// 模式那一块（第五版 `.modes`）：一排四个图标（悬停看名字），下面现在的模式和说明。点了按 Shift+Tab
+/// 换过去（[`ChatView::pick_mode`]）。
+fn modes_section(view: &WeakEntity<ChatView>, current: &str, enabled: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    // 叠在弹层底色上的深浅（第五版 `.segs` 是白 5%、选中的白 7.5%）：弹层和侧栏底色不一样，不用实色
+    let (track, on) = (fg.opacity(0.06), fg.opacity(0.1));
+    let (name, about) = match MODES.iter().find(|(id, ..)| *id == current) {
+        Some((_, _, name, about)) => (tr(name).to_string(), tr(about).to_string()),
+        None => (mode_label(current), String::new()),
+    };
+    let segs = h_flex()
+        .p(px(2.))
+        .rounded(px(9.))
+        .bg(track)
+        .children(MODES.iter().map(|(id, icon, name, _)| {
+            let picked = *id == current;
+            let (view, id, name) = (view.clone(), *id, tr(name));
+            h_flex()
+                .id(SharedString::from(format!("chat-mode-{id}")))
+                .flex_1()
+                .h(px(28.))
+                .justify_center()
+                .rounded(px(7.))
+                .text_color(if picked { fg } else { muted })
+                .when(picked, |el| el.bg(on))
+                .when(!picked && enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.text_color(fg))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.pick_mode(id, cx)).ok();
+                        })
+                })
+                .child(Icon::new(*icon).size(px(16.)))
+                .tooltip(move |window, cx| ui::tip(name, window, cx))
+        }));
+    v_flex()
+        .w_full()
+        .child(
+            div()
+                .mb(px(7.))
+                .text_size(fonts::chat_px(12.5))
+                .text_color(muted)
+                .child(tr("模式")),
+        )
+        .child(segs)
+        .child(div().mt(px(9.)).text_size(fonts::chat_px(14.)).child(name))
+        .child(
+            div()
+                .min_h(px(38.))
+                .text_size(fonts::chat_px(12.5))
+                .line_height(relative(1.5))
+                .text_color(muted)
+                .child(about),
+        )
 }
 
 /// 确认框的标题：按要做的事说；记录里还没有这次调用时照终端里的问话和框里的字；都看不出时用问话
@@ -2181,7 +2831,7 @@ fn call_what(call: &Call, cx: &App) -> Option<AnyElement> {
         "WebFetch" => Some(
             div()
                 .font_family(fonts::mono())
-                .text_size(px(13.))
+                .text_size(fonts::chat_px(13.))
                 .child(call.arg("url").to_string())
                 .into_any_element(),
         ),
@@ -2189,7 +2839,7 @@ fn call_what(call: &Call, cx: &App) -> Option<AnyElement> {
             let summary = tool_summary(call);
             (!summary.is_empty()).then(|| {
                 div()
-                    .text_size(px(13.))
+                    .text_size(fonts::chat_px(13.))
                     .child(format!("{} · {summary}", tool_name(&call.name)))
                     .into_any_element()
             })
@@ -2204,7 +2854,7 @@ fn screen_what(prompt: &Prompt, command: bool, cx: &App) -> Option<AnyElement> {
         let text = prompt.head.get(1..).unwrap_or_default().join("\n");
         return (!text.is_empty()).then(|| {
             div()
-                .text_size(px(13.))
+                .text_size(fonts::chat_px(13.))
                 .whitespace_normal()
                 .child(text)
                 .into_any_element()
@@ -2237,8 +2887,8 @@ fn screen_what(prompt: &Prompt, command: bool, cx: &App) -> Option<AnyElement> {
             .border_color(border)
             .bg(bg)
             .font_family(fonts::mono())
-            .text_size(px(12.5))
-            .line_height(px(19.))
+            .text_size(fonts::chat_px(12.5))
+            .line_height(fonts::chat_px(19.))
             .children(lines)
             .into_any_element(),
     )
@@ -2255,7 +2905,7 @@ fn command_block(command: String, cx: &App) -> AnyElement {
         .border_color(theme.border)
         .bg(theme.background)
         .font_family(fonts::mono())
-        .text_size(px(13.))
+        .text_size(fonts::chat_px(13.))
         .whitespace_normal()
         .child(command)
         .into_any_element()
@@ -2272,19 +2922,16 @@ fn diff_mark(line: &str) -> Option<char> {
     }
 }
 
-/// 用户消息的气泡（字里的换行照原样）。
+/// 用户消息的气泡（第五版 `.u`，字里的换行照原样）。
 fn bubble(text: &str, cx: &App) -> Div {
     div()
-        .max_w(relative(0.8))
-        .px(px(12.))
-        .py(px(8.))
-        .rounded_tl(px(14.))
-        .rounded_tr(px(14.))
-        .rounded_bl(px(14.))
-        .rounded_br(px(4.))
-        .bg(cx.theme().secondary)
-        .text_size(px(14.))
-        .line_height(relative(1.65))
+        .max_w(relative(0.78))
+        .px(px(16.))
+        .py(px(10.))
+        .rounded(px(18.))
+        .bg(ui::tones(cx).bubble)
+        .text_size(fonts::chat_px(15.))
+        .line_height(relative(1.6))
         .whitespace_normal()
         .child(text.to_string())
 }
@@ -2299,7 +2946,8 @@ fn render_markdown(
     TextView::markdown(SharedString::from(format!("chat-md-{key}")), text)
         .selectable(true)
         .w_full()
-        .text_size(px(14.))
+        .text_size(fonts::chat_px(15.))
+        .line_height(relative(1.7))
         .on_link_click(move |url, _, window, cx| {
             terminal
                 .update(cx, |terminal, cx| terminal.open_link(url, window, cx))
@@ -2325,7 +2973,7 @@ fn render_command(name: &str, args: &str, output: &[String], cx: &App) -> AnyEle
                 .py(px(4.))
                 .rounded(px(8.))
                 .bg(cx.theme().secondary)
-                .text_size(px(13.))
+                .text_size(fonts::chat_px(13.))
                 .font_family(fonts::mono())
                 .child(line),
         )
@@ -2343,7 +2991,7 @@ fn todo_list(call: &Call, cx: &App) -> AnyElement {
     v_flex()
         .w_full()
         .gap(px(2.))
-        .text_size(px(13.))
+        .text_size(fonts::chat_px(13.))
         .children(todos.iter().map(|todo| {
             let status = todo["status"].as_str().unwrap_or_default();
             let text = todo["content"].as_str().unwrap_or_default().to_string();
@@ -2400,7 +3048,7 @@ fn chip_el(text: &str, color: Hsla) -> AnyElement {
         .rounded(px(8.))
         .border_1()
         .border_color(color.opacity(0.5))
-        .text_size(px(11.5))
+        .text_size(fonts::chat_px(11.5))
         .text_color(color)
         .whitespace_nowrap()
         .child(text.to_string())
@@ -2411,7 +3059,7 @@ fn count_text(text: String, color: Hsla) -> AnyElement {
     div()
         .flex_none()
         .font_family(fonts::mono())
-        .text_xs()
+        .text_size(fonts::chat_px(12.))
         .text_color(color)
         .child(text)
         .into_any_element()
@@ -2425,14 +3073,14 @@ fn code_block(text: &str, cx: &App) -> AnyElement {
         .px(px(12.))
         .py(px(8.))
         .font_family(fonts::mono())
-        .text_size(px(12.5))
+        .text_size(fonts::chat_px(12.5))
         .line_height(relative(1.55))
         .whitespace_normal()
         .child(shown)
         .when(cut > 0, |el| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(fonts::chat_px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(tf!("{n} 行未显示", n = cut.to_string())),
             )
@@ -2452,13 +3100,13 @@ fn output_block(text: &str, cx: &App) -> AnyElement {
         .py(px(8.))
         .bg(theme.secondary.opacity(0.5))
         .font_family(fonts::mono())
-        .text_size(px(12.5))
+        .text_size(fonts::chat_px(12.5))
         .line_height(relative(1.55))
         .whitespace_normal()
         .when(cut > 0, |el| {
             el.child(
                 div()
-                    .text_xs()
+                    .text_size(fonts::chat_px(12.))
                     .text_color(theme.muted_foreground)
                     .child(tf!("前 {n} 行未显示", n = cut.to_string())),
             )
@@ -2499,7 +3147,7 @@ fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
                     .flex()
                     .items_center()
                     .bg(hunk_bg.opacity(0.6))
-                    .text_xs()
+                    .text_size(fonts::chat_px(12.))
                     .text_color(muted)
                     .child(format!("@@ -{} +{} @@", hunk.old_start, hunk.new_start))
                     .into_any_element(),
@@ -2540,7 +3188,7 @@ fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
                     .pr(px(6.))
                     .flex()
                     .justify_end()
-                    .text_size(px(11.5))
+                    .text_size(fonts::chat_px(11.5))
                     .text_color(muted)
                     .child(match numbered {
                         true => text,
@@ -2583,15 +3231,15 @@ fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
         .w_full()
         .py(px(2.))
         .font_family(fonts::mono())
-        .text_size(px(12.5))
-        .line_height(px(19.))
+        .text_size(fonts::chat_px(12.5))
+        .line_height(fonts::chat_px(19.))
         .children(rows)
         .when(total > shown, |el| {
             el.child(
                 div()
                     .px(px(10.))
                     .py(px(4.))
-                    .text_xs()
+                    .text_size(fonts::chat_px(12.))
                     .text_color(muted)
                     .child(tf!("{n} 行未显示", n = (total - shown).to_string())),
             )

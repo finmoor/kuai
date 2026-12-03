@@ -656,6 +656,8 @@ pub struct TerminalView {
     launcher: Option<Launcher>,
     /// 接的是别处开着的终端，不改它的大小：它是几行几列就按几行几列画
     watch: Option<Grid>,
+    /// 归档存下的画面（[`Self::archived`]）：只能看，底下不说「程序已结束」
+    archived: bool,
     session: Option<Session>,
     /// 正在等服务器的连接
     connecting: Option<Task<()>>,
@@ -816,6 +818,38 @@ impl TerminalView {
         this
     }
 
+    /// 归档存下的画面（协议 24 的 `archive_view`）：按存下时的 `cols` 列 `rows` 行画，能往回翻、选字复制，
+    /// 不能输入。
+    pub fn archived(
+        conn: &Arc<Connection>,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let grid = Grid {
+            cols: usize::from(cols).max(2),
+            rows: usize::from(rows).max(1),
+        };
+        let mut this = Self::build(None, window, cx);
+        this.watch = Some(grid);
+        this.archived = true;
+        this.local = conn.local;
+        let cell = size(px(0.), px(0.));
+        let term = format!("{}{id}", fr_core::protocol::ARCHIVE_TERM);
+        let stream = conn.archive_view(id);
+        this.session = Some(Session::remote(
+            conn.clone(),
+            stream,
+            Some(term),
+            grid,
+            cell,
+            cx,
+        ));
+        this
+    }
+
     /// [`Self::watch`] 建的这个画面按几列几行画：建的时候那个终端的大小，往里输入以后是这边要过来的
     /// 大小（见 [`Self::claim`]）。
     pub fn size(&self) -> Option<(u16, u16)> {
@@ -900,6 +934,7 @@ impl TerminalView {
         Self {
             launcher,
             watch: None,
+            archived: false,
             session: None,
             connecting: None,
             fitted: None,
@@ -1121,6 +1156,28 @@ impl TerminalView {
         self.hosted = false;
         self.sending = None;
         closing
+    }
+
+    /// 同 [`Self::kill`]，先请 kuaid 存下（协议 24 的 `term_archive`，`name` 是起过的名字）。kuaid
+    /// 不支持归档、开在 Kuai 进程里的照 [`Self::kill`]。
+    pub fn kill_archived(&mut self, name: &str) -> Option<Closing> {
+        let archive = match &self.session {
+            Some(Session {
+                link: Link::Remote { conn, term, .. },
+                ..
+            }) if conn.hello.protocol >= fr_core::protocol::ARCHIVE_SINCE => term
+                .borrow()
+                .as_deref()
+                .map(|term| conn.term_archive(term, name)),
+            _ => None,
+        };
+        let Some(archive) = archive else {
+            return self.kill();
+        };
+        self.kill();
+        Some(futures::FutureExt::boxed(async move {
+            archive.await.map(|_| ())
+        }))
     }
 
     /// 丢掉现在的会话，下一帧重新开：开在 Kuai 进程里的是新的进程；kuaid 里有同名的会话就接上它
@@ -1483,7 +1540,7 @@ impl TerminalView {
 
     /// 往程序的输入里写。
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
-        if let (Some(session), true) = (&self.session, self.is_alive()) {
+        if let (Some(session), true) = (&self.session, self.is_alive() && !self.archived) {
             session.write(bytes.into());
         }
     }
@@ -1853,6 +1910,28 @@ impl TerminalView {
     /// 对话视图往终端里按键：回车 `\r`、Esc、确认框的数字键。
     pub fn press(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.type_bytes(bytes.to_vec(), bytes == b"\r", cx);
+    }
+
+    /// 对话视图开着终端面板时转过来的键：方向键、回车、Tab、Esc 照终端自己的编法，打的字原样发。
+    /// 不是这些（带 Ctrl、Alt 的组合）返回 false，留给界面的快捷键。
+    pub fn forward_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let mods = &keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform || mods.function {
+            return false;
+        }
+        let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
+        let bytes = keys::encode(keystroke, app_cursor).or_else(|| {
+            let text = keystroke.key_char.as_deref()?;
+            (!text.is_empty() && !text.chars().any(char::is_control))
+                .then(|| text.as_bytes().to_vec())
+        });
+        match bytes {
+            Some(bytes) => {
+                self.type_bytes(bytes, false, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// 正在往里发文件（[`Self::send`] 还没贴完）。
@@ -2333,6 +2412,9 @@ impl TerminalView {
 
     /// 进程没在跑（或者够不着）时，盖在画面底下的一句话。
     fn notice(&self) -> Option<SharedString> {
+        if self.archived {
+            return self.flash.clone();
+        }
         // 只看的不能在这里重新开、重新接，只说一声
         if self.watch.is_some() && (self.lost || self.exited.is_some()) {
             return Some(match self.exited {

@@ -889,7 +889,7 @@ impl RepoView {
             .gap_2()
             .border_b_1()
             .border_color(border)
-            .text_size(px(11.))
+            .text_size(crate::ui::text_px(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted)
             .child(div().w(px(TIME_WIDTH)).flex_none().child(tr("时间")))
