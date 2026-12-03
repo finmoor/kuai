@@ -244,21 +244,9 @@ pub fn command_env(command: &str) -> Vec<(String, String)> {
     }
 }
 
-/// 命令拆成一个个参数，去掉引号，`~` 不展开。
-pub fn command_args(command: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut rest = command.trim_start();
-    while !rest.is_empty() {
-        let len = word_len(rest);
-        args.push(unquote(&rest[..len]));
-        rest = rest[len..].trim_start();
-    }
-    args
-}
-
 /// Claude Code 的 `--settings` 里设的环境变量（`--settings '{"env":{"CLAUDE_CONFIG_DIR":"…"}}'`：
 /// Windows 的 shell 不认 `名字=值 命令`，换配置目录常这样写）。值是 JSON 的直接解析，是文件的读文件；
-/// 写了几次取最后一次。`args` 是拆好的参数。没有、读不了、解析不了是空的。
+/// 写了几次取最后一次。`args` 是拆好的参数（kuaid 读进程的命令行）。没有、读不了、解析不了是空的。
 pub fn settings_env(args: &[String]) -> Vec<(String, String)> {
     let value = args.iter().enumerate().rev().find_map(|(index, arg)| {
         match arg.strip_prefix("--settings")? {
@@ -586,23 +574,17 @@ mod tests {
     #[test]
     fn claude_code_的_settings_里设的环境变量() {
         let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
-        // 预设里的写法（PowerShell 的单引号里原样）
-        let preset = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"C:\\Users\\u\\.claude-x","N":1}}' -c"#;
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // 不是字符串的值不要
         assert_eq!(
-            command_args(preset),
-            [
+            settings_env(&args(&[
                 "claude",
                 "--settings",
                 r#"{"env":{"CLAUDE_CONFIG_DIR":"C:\\Users\\u\\.claude-x","N":1}}"#,
                 "-c"
-            ]
-        );
-        // 不是字符串的值不要
-        assert_eq!(
-            settings_env(&command_args(preset)),
+            ])),
             [pair("CLAUDE_CONFIG_DIR", r"C:\Users\u\.claude-x")]
         );
-        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             settings_env(&args(&[
                 "claude",

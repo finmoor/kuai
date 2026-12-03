@@ -474,6 +474,19 @@ mod tests {
     }
 
     #[test]
+    fn claude_的信任不跟着_settings_里的配置目录() {
+        // `--settings` 设的 CLAUDE_CONFIG_DIR 只换会话登记、记录的目录，信任仍在原来的 .claude.json
+        let dir = path(&["kuai-settings-only"]);
+        let settings = json!({"env": {"CLAUDE_CONFIG_DIR": dir}}).to_string();
+        let store =
+            Store::find(ArgStyle::Claude, &format!("claude --settings '{settings}'")).unwrap();
+        assert!(!store.path.starts_with(&dir), "{}", store.path.display());
+        let store =
+            Store::find(ArgStyle::Claude, &format!("CLAUDE_CONFIG_DIR={dir} claude")).unwrap();
+        assert_eq!(store.path, Path::new(&dir).join(".claude.json"));
+    }
+
+    #[test]
     fn claude_记成_projects_里的一项_原来的不动() {
         let dir = path(&["work", "app"]);
         let mut config = Config::Claude(json!({
