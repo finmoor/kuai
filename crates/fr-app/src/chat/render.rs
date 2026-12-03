@@ -22,7 +22,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::model::{self, Call, End, Hunk, Row};
-use super::{Banner, ChatEvent, ChatView, HINT_CLOSED, ListRow, Role, derived_key};
+use super::{Banner, ChatEvent, ChatView, HINT_CLOSED, ListRow, Role, derived_key, prompt_id};
 use crate::{fonts, presets, ui};
 
 /// 一栏最宽
@@ -81,7 +81,17 @@ fn option_label(label: &str) -> String {
         || lower.starts_with("yes, and don't ask again")
         || lower.starts_with("yes, don't ask again")
     {
-        tr("允许，且不再询问")
+        // 持久授权：范围（目录、命令前缀）要在按钮上看得到
+        return match persistent_scope(label) {
+            Some(Scope::Dir(dir)) => tf!("允许，且始终允许访问 {dir}", dir = middle_cut(&dir, 40)),
+            Some(Scope::Command(command)) => {
+                tf!(
+                    "允许，且不再询问：{command}",
+                    command = middle_cut(&command, 40)
+                )
+            }
+            None => tr("允许，且不再询问").to_string(),
+        };
     } else if lower == "no" || lower.starts_with("no, and tell claude") {
         tr("拒绝")
     } else if lower.starts_with("no, keep planning") {
@@ -92,15 +102,57 @@ fn option_label(label: &str) -> String {
     pick.to_string()
 }
 
+/// 永久授权的范围。
+enum Scope {
+    Dir(String),
+    Command(String),
+}
+
+/// 从「Yes, and always allow access to <目录> from this project」「Yes, and don't ask again for: <命令>」
+/// 这类选项里取出范围；认不出是 None。
+fn persistent_scope(label: &str) -> Option<Scope> {
+    let label = label.replace('’', "'");
+    let lower = label.to_lowercase();
+    // 小写化不改变 ASCII 前缀的字节长度，范围部分取原文
+    let after = |marker: &str| {
+        let at = lower.find(marker)? + marker.len();
+        label.get(at..).map(|rest| rest.trim().to_string())
+    };
+    if let Some(rest) = after("always allow access to ") {
+        let rest_lower = rest.to_lowercase();
+        let dir = match rest_lower.rfind(" from this project") {
+            Some(end) => rest.get(..end).unwrap_or(&rest).trim().to_string(),
+            None => rest,
+        };
+        return (!dir.is_empty()).then_some(Scope::Dir(dir));
+    }
+    let command = after("ask again for:").or_else(|| after("ask again for "))?;
+    (!command.is_empty()).then_some(Scope::Command(command))
+}
+
+/// 太长的把中间换成「…」，留下开头和结尾。
+fn middle_cut(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let head = max / 3;
+    let tail = max - head - 1;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{start}…{end}")
+}
+
 /// 路径在工作目录下面的只写相对的。
 fn short_path(path: &str, cwd: &str) -> String {
     let cwd = cwd.trim_end_matches(['/', '\\']);
+    // get 按字符边界取，路径里有多字节字符时不 panic
     if !cwd.is_empty()
-        && path.len() > cwd.len()
-        && path[..cwd.len()].eq_ignore_ascii_case(cwd)
-        && path[cwd.len()..].starts_with(['/', '\\'])
+        && let (Some(head), Some(rest)) = (path.get(..cwd.len()), path.get(cwd.len()..))
+        && head.eq_ignore_ascii_case(cwd)
+        && rest.starts_with(['/', '\\'])
     {
-        return path[cwd.len() + 1..].to_string();
+        return rest[1..].to_string();
     }
     path.to_string()
 }
@@ -503,7 +555,7 @@ impl ChatView {
         let key = item.key;
         match item.row {
             Row::User { text, images } => self.render_user(&key, &text, &images, 1., cx),
-            Row::Text { text } => render_markdown(&key, text, cx),
+            Row::Text { text } => render_markdown(&key, text, self.terminal.downgrade()),
             Row::Reads { calls } => self.render_reads(&key, &calls, cx),
             Row::Edits { calls } => self.render_edits(&key, &calls, cx),
             Row::Tool { call } => self.render_tool(&key, &call, cx),
@@ -1111,7 +1163,7 @@ impl ChatView {
                 el.child(div().px(px(14.)).pb(px(10.)).child(render_markdown(
                     &format!("{key}-plan"),
                     plan,
-                    cx,
+                    self.terminal.downgrade(),
                 )))
             })
             .into_any_element()
@@ -1195,7 +1247,7 @@ impl ChatView {
                         el.child(render_markdown(
                             &format!("{key}-compact"),
                             text.to_string(),
-                            cx,
+                            self.terminal.downgrade(),
                         ))
                     })
                     .into_any_element()
@@ -1209,6 +1261,23 @@ impl ChatView {
                 .child(div().flex_1().min_w_0().child(text.to_string()))
                 .into_any_element(),
             "output" => output_block(text, cx),
+            // 别的会话（子 agent）发来的：一行，悬停看全文
+            "peer" => {
+                let (from, said) = text.split_once('\n').unwrap_or(("", text));
+                let line = tf!("{from} 发来消息：{said}", from, said);
+                h_flex()
+                    .w_full()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .text_color(muted)
+                    .child(ui::icon_small(IconName::MessageSquare))
+                    .child(
+                        ui::clipped(SharedString::from(format!("chat-peer-{key}")), line)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .into_any_element()
+            }
             tag => {
                 let text = text.to_string();
                 let line: String = match tag {
@@ -1586,6 +1655,7 @@ impl ChatView {
         let why = (!why.is_empty()).then_some(why);
         let buttons = prompt.options.iter().map(|option| {
             let key = option.key;
+            let shown = prompt_id(&prompt);
             let label = option_label(&option.label);
             let original = option.label.clone();
             let first = key == 1;
@@ -1626,7 +1696,7 @@ impl ChatView {
                         .child(key.to_string()),
                 )
                 .tooltip(move |window, cx| ui::tip(original.clone(), window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.choose(key, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(key, Some(shown), cx)))
         });
         let card = v_flex()
             .w_full()
@@ -1731,7 +1801,7 @@ impl ChatView {
             theme.warning,
             theme.danger,
         );
-        let blocked = self.blocked();
+        let blocked = self.blocked(cx);
         let has = self.has_draft(cx);
         let busy = self.chat.status == "busy";
         let stop = busy && !has && self.chat.session.is_some();
@@ -2219,17 +2289,21 @@ fn bubble(text: &str, cx: &App) -> Div {
         .child(text.to_string())
 }
 
-fn render_markdown(key: &str, text: String, cx: &App) -> AnyElement {
-    let _ = cx;
+/// 回复里的 Markdown。点链接交给终端（[`TerminalView::open_link`]）：网址在浏览器里打开，文件路径
+/// 和终端里按住 Ctrl 单击的一样打开。
+fn render_markdown(
+    key: &str,
+    text: String,
+    terminal: WeakEntity<crate::terminal::TerminalView>,
+) -> AnyElement {
     TextView::markdown(SharedString::from(format!("chat-md-{key}")), text)
         .selectable(true)
         .w_full()
         .text_size(px(14.))
-        .on_link_click(|url, _, window, cx| {
-            let lower = url.trim().to_ascii_lowercase();
-            if lower.starts_with("http://") || lower.starts_with("https://") {
-                crate::shell::report(crate::shell::open_link(url), window, cx);
-            }
+        .on_link_click(move |url, _, window, cx| {
+            terminal
+                .update(cx, |terminal, cx| terminal.open_link(url, window, cx))
+                .ok();
         })
         .into_any_element()
 }
@@ -2527,6 +2601,17 @@ fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_path_不在字符中间切() {
+        // cwd 的字节数落在「中」中间
+        assert_eq!(
+            super::short_path("D:\\中文\\a.rs", "C:\\a"),
+            "D:\\中文\\a.rs"
+        );
+        assert_eq!(super::short_path("/项目/src/a.rs", "/项目"), "src/a.rs");
+        assert_eq!(super::short_path("/项目/src/a.rs", "/项"), "/项目/src/a.rs");
+    }
+
     // 不能 `use super::*`：会把 gpui 的 `test` 宏引进来，盖住 `#[test]`
     use super::{diff_mark, option_label};
 
@@ -2544,7 +2629,20 @@ mod tests {
     #[test]
     fn 选项的弯引号() {
         let curly = option_label("Yes, and don’t ask again for: python calc.py");
-        assert_eq!(curly, option_label("Yes, and don't ask again for: ls"));
+        assert_eq!(
+            curly,
+            option_label("Yes, and don't ask again for: python calc.py")
+        );
         assert_ne!(curly, "Yes, and don’t ask again for: python calc.py");
+    }
+
+    #[test]
+    fn 永久授权的选项带着范围() {
+        let dir = option_label("Yes, and always allow access to 中文目录/ from this project");
+        assert!(dir.contains("中文目录/"), "{dir}");
+        let command = option_label("Yes, and don’t ask again for: git status:*");
+        assert!(command.contains("git status:*"), "{command}");
+        // 认不出范围的退回通用说法
+        assert!(!option_label("Yes, don't ask again").contains("Yes"));
     }
 }

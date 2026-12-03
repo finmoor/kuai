@@ -51,6 +51,11 @@ fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
 
+/// 写操作的最后一步：在写锁里读操作后的 HEAD，输出交给 [`RepoView::notify_undoable_at`]。
+pub(super) fn head_after_step() -> Step {
+    Step::local(args(&["rev-parse", "-q", "--verify", "HEAD"]))
+}
+
 impl RepoView {
     /// 记下现在的位置（按读到的状态）：操作做完后交给 [`Self::notify_undoable`]。还没有提交时没有。
     pub(super) fn undo_point(&self) -> Option<UndoPoint> {
@@ -93,15 +98,31 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.notify_undoable_at(text, point, None, window, cx);
+    }
+
+    /// 同 [`Self::notify_undoable`]，操作后的位置（`after`）由调用方在写操作里读好（见
+    /// [`head_after_step`]）：写锁放掉以后再读，别的窗口的提交可能混进来，撤销时被一起退掉。
+    /// 没给就在这里读。
+    pub(super) fn notify_undoable_at(
+        &mut self,
+        text: impl Into<SharedString>,
+        point: Option<UndoPoint>,
+        after: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // 没有可撤销的（位置没记到）就不提示：只为说「做完了」不弹
         let text: SharedString = text.into();
         let (Some(point), Some(channel)) = (point, self.channel.clone()) else {
             return;
         };
-        let read = channel.git(
-            &self.entry.path,
-            args(&["rev-parse", "-q", "--verify", "HEAD"]),
-        );
+        let read = after.is_none().then(|| {
+            channel.git(
+                &self.entry.path,
+                args(&["rev-parse", "-q", "--verify", "HEAD"]),
+            )
+        });
         // 一并动了的分支现在在哪（撤销时核对还在这里才退回去）
         let read_refs = (!point.refs.is_empty()).then(|| {
             let mut list = args(&["for-each-ref", "--format=%(refname) %(objectname)"]);
@@ -109,12 +130,15 @@ impl RepoView {
             channel.git(&self.entry.path, list)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let after = read
-                .await
-                .ok()
-                .filter(|out| out.success())
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                .filter(|id| !id.is_empty());
+            let after = match read {
+                Some(read) => read
+                    .await
+                    .ok()
+                    .filter(|out| out.success())
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                    .filter(|id| !id.is_empty()),
+                None => after.filter(|id| !id.is_empty()),
+            };
             let now = match read_refs {
                 Some(read) => read
                     .await
@@ -194,7 +218,10 @@ impl RepoView {
         let branch = point.branch.as_ref().map(|b| format!("refs/heads/{b}"));
         let mut checks: Vec<Check> = vec![
             (args(&["symbolic-ref", "-q", "HEAD"]), branch),
-            (args(&["rev-parse", "-q", "--verify", "HEAD"]), Some(after)),
+            (
+                args(&["rev-parse", "-q", "--verify", "HEAD"]),
+                Some(after.clone()),
+            ),
         ];
         checks.extend(moved.iter().map(|(name, _, after)| {
             (
@@ -203,11 +230,16 @@ impl RepoView {
             )
         }));
         let mode = if point.soft { "--soft" } else { "--keep" };
-        let mut steps = vec![Step::local(vec![
-            "reset".into(),
-            mode.into(),
-            point.before.clone(),
-        ])];
+        // 核对和 reset 之间别的窗口可能又动了：在同一个写操作里再核对一遍分支和位置
+        let guard = fr_core::patchfile::guard_args(
+            &after,
+            point.branch.as_deref(),
+            tr("仓库已变化，未撤销。"),
+        );
+        let mut steps = vec![
+            Step::local(guard).shown("git rev-parse HEAD".into()),
+            Step::local(vec!["reset".into(), mode.into(), point.before.clone()]),
+        ];
         // 带着操作后的值：git 再核对一遍，中间被动过就不改
         steps.extend(
             moved.iter().map(|(name, before, after)| {

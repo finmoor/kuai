@@ -1905,7 +1905,7 @@ impl RepoView {
                     this.changes.author = Some(None);
                     let note = tr("提交失败：未设置作者。请填写名称和邮箱；提交说明已保留。");
                     this.author_dialog(Some(note), window, cx);
-                } else if !hooks.is_empty() {
+                } else if !hooks.is_empty() && !commit_failed_without_hook(&detail) {
                     this.hook_failed(hooks, commit, window, cx);
                 } else {
                     this.failure(label, detail, window, cx);
@@ -3552,6 +3552,26 @@ fn ident_args() -> Vec<String> {
     ["var", "GIT_AUTHOR_IDENT"].map(String::from).to_vec()
 }
 
+/// 提交失败的输出是 git 自己的报错（锁文件、签名、没有可提交的内容这些），不是钩子没通过：
+/// 装了钩子也不能归到钩子头上、引导用户跳过钩子。认不出的仍当钩子，真实原因在「查看输出」里。
+fn commit_failed_without_hook(detail: &str) -> bool {
+    const OWN: [&str; 12] = [
+        "index.lock",
+        "nothing to commit",
+        "nothing added to commit",
+        "no changes added to commit",
+        "empty commit message",
+        "gpg failed to sign",
+        "failed to write commit object",
+        "cannot lock ref",
+        "Unable to create",
+        "cannot do a partial commit",
+        "unmerged files",
+        "could not read",
+    ];
+    OWN.iter().any(|needle| detail.contains(needle))
+}
+
 /// `git var GIT_AUTHOR_IDENT` 的输出（`名称 <邮箱> 时间 时区`）里的名称和邮箱。
 fn parse_ident(text: &str) -> Option<(String, String)> {
     let open = text.find('<')?;
@@ -3633,4 +3653,26 @@ fn placeholder_width(text: &str) -> f32 {
             _ => 6.5,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod commit_failure_tests {
+    use super::commit_failed_without_hook;
+
+    #[test]
+    fn 区分git自己的报错和钩子() {
+        assert!(commit_failed_without_hook(
+            "fatal: Unable to create '/r/.git/index.lock': File exists."
+        ));
+        assert!(commit_failed_without_hook(
+            "On branch main
+nothing to commit, working tree clean"
+        ));
+        assert!(commit_failed_without_hook(
+            "error: gpg failed to sign the data"
+        ));
+        // 钩子自己的输出
+        assert!(!commit_failed_without_hook("lint-staged: 2 errors found"));
+        assert!(!commit_failed_without_hook(""));
+    }
 }

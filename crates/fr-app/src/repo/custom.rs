@@ -117,19 +117,38 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let command = presets::expand(&preset.command, &self.custom_vars(&at, cx));
+        // 后台运行借 git 的 shell 别名（sh），终端里按终端的 shell 引用
+        let shell = match preset.background {
+            true => fr_core::task::Shell::Posix,
+            false => self.terminal_shell(cx),
+        };
+        let command = match presets::expand(&preset.command, &self.custom_vars(&at, cx), shell) {
+            Ok(command) => command,
+            Err(text) => {
+                window.push_notification(Notification::error(text), cx);
+                return;
+            }
+        };
         if !preset.background {
             let start = presets::Start {
                 command,
                 ..presets::Start::of(&preset)
             };
-            self.new_terminal_with(String::new(), Some(start), window, cx);
+            // 变量已经换过：不经 new_terminal_with，免得值里的 `$file` 之类再被换一遍
+            let _ = window;
+            cx.emit(super::RepoEvent::NewTerminal {
+                entry: self.entry.clone(),
+                dir: String::new(),
+                start: Some(start),
+            });
             return;
         }
-        // 借 git 的 shell 别名在仓库根目录里执行（本机和主机上都是 sh）
-        let step = Step::local(vec![
+        // 借 git 的 shell 别名在仓库根目录里执行（本机和主机上都是 sh）。按联网的一步跑：工具栏上
+        // 有「取消」，会连同子进程一起结束。先去掉 Kuai 给 git 设的两个环境变量，脚本里的 git 才和
+        // 终端里一样（路径按通配符理解、能开编辑器）
+        let step = Step::net(vec![
             "-c".into(),
-            format!("alias.fr-run=!{command}"),
+            format!("alias.fr-run=!unset GIT_LITERAL_PATHSPECS GIT_EDITOR; {command}"),
             "fr-run".into(),
         ])
         .shown(command)
@@ -169,13 +188,51 @@ impl RepoView {
     }
 
     /// 给预设设的快捷键、新建终端菜单里选了预设：命令里要是用了变量，按当前的分支、HEAD 换。
-    pub(super) fn expand_start(&self, start: presets::Start, cx: &App) -> presets::Start {
+    pub(super) fn expand_start(
+        &self,
+        start: presets::Start,
+        cx: &App,
+    ) -> Result<presets::Start, String> {
         if !start.command.contains('$') {
-            return start;
+            return Ok(start);
         }
-        presets::Start {
-            command: presets::expand(&start.command, &self.custom_vars(&At::default(), cx)),
+        let vars = self.custom_vars(&At::default(), cx);
+        Ok(presets::Start {
+            command: presets::expand(&start.command, &vars, self.terminal_shell(cx))?,
             ..start
+        })
+    }
+
+    /// 仓库里新开的终端用哪种 shell：本机看设置里选的，主机上是 Windows 的按 kuaid 默认的
+    /// PowerShell，别的是 sh 一类。
+    fn terminal_shell(&self, cx: &App) -> fr_core::task::Shell {
+        use fr_core::task::Shell;
+        let windows = match &self.entry.server {
+            None => cfg!(windows),
+            Some(id) => matches!(
+                self.app.read(cx).status(id),
+                crate::app_state::ConnStatus::Ready(conn) if conn.hello.os == "windows"
+            ),
+        };
+        if !windows {
+            return Shell::Posix;
+        }
+        let program = match &self.entry.server {
+            None => crate::shell::local_shell_command(&self.app, cx)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            Some(_) => String::new(),
+        };
+        let program = program
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        match program.trim_end_matches(".exe") {
+            "cmd" => Shell::Cmd,
+            "" | "pwsh" | "powershell" => Shell::PowerShell,
+            _ => Shell::Posix,
         }
     }
 }

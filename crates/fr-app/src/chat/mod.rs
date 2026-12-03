@@ -49,6 +49,16 @@ const ENTER_DELAY: Duration = Duration::from_millis(80);
 const REJECT_WAIT: Duration = Duration::from_secs(3);
 /// 刚发出去的消息最多淡显这么久（排着队的、没发成的）
 const PENDING_MAX: Duration = Duration::from_secs(180);
+/// 点过确认框的选项以后，这么久内同一个框不再接受点击（双击）
+const ANSWER_GUARD: Duration = Duration::from_millis(1500);
+/// 取回来的图最多留这么多张、这么多像素，超了丢最久没看的（再看时重新取）
+const PICTURE_KEEP: usize = 32;
+const PICTURE_PIXELS: u64 = 64_000_000;
+/// 同时最多这么多张图在取
+const PICTURE_FETCHING: usize = 4;
+/// 一张图最大的字节数、像素数，超了不解码
+const PICTURE_MAX_BYTES: usize = 32 << 20;
+const PICTURE_MAX_PIXELS: u64 = 100_000_000;
 /// 点了复制以后图标换成对勾这么久
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
@@ -68,6 +78,8 @@ struct Screen {
     spinner: Option<Spinner>,
     /// 输入框里的字；没有输入框是 None
     input: Option<String>,
+    /// 输入框里打的字（不含淡色的占位提示）
+    typed: String,
     /// 屏幕上一个字也没有（刚接上，还原屏幕的输出还没到）：这时看不出有没有输入框
     blank: bool,
 }
@@ -81,7 +93,29 @@ impl Screen {
     }
 }
 
+/// 确认框的指纹（问话、选项、框里的字）：按钮带着画它时的指纹，点的时候和屏幕上现在的核对。
+pub(crate) fn prompt_id(prompt: &Prompt) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    prompt.question.hash(&mut hasher);
+    for option in &prompt.options {
+        (option.key, &option.label).hash(&mut hasher);
+    }
+    prompt.head.hash(&mut hasher);
+    prompt.body.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 放回输入框：原来的字在前，输入框里现在有字就接在后面。
+fn join_text(text: String, now: &str) -> String {
+    if now.trim().is_empty() {
+        text
+    } else {
+        format!("{text}\n{now}")
+    }
+}
+
 /// 要和下一条消息一起发的图片、文件。
+#[derive(Clone)]
 struct Draft {
     attachment: Attachment,
     name: SharedString,
@@ -98,6 +132,14 @@ struct Drafts(Vec<Draft>);
 struct Composer {
     input: Entity<TextareaState>,
     drafts: Entity<Drafts>,
+    /// 发送途中视图被丢掉，没发出去的文字：新的对话视图建好时放回输入框
+    restore: Option<String>,
+}
+
+/// 正在发的这一条（发送途中视图被丢掉或中止时放回输入框）。
+struct InFlight {
+    text: String,
+    drafts: Vec<Draft>,
 }
 
 /// 各终端的 [`Composer`]。对话视图只给显示着的那个终端建，切到别的终端、别的页，或者切回终端画面时
@@ -226,13 +268,21 @@ pub struct ChatView {
     copied: Option<String>,
     copy_task: Option<Task<()>>,
     pictures: HashMap<(u64, u32), Picture>,
+    /// 每张图最近一次要画的序号（淘汰最久没看的）和下一个序号
+    picture_used: HashMap<(u64, u32), u64>,
+    picture_tick: u64,
     /// 换了会话加一：之前起的取图结果不要了
     generation: u64,
     /// 点开、收起过的行（按 key），和默认的相反
     toggled: HashSet<String>,
     screen: Screen,
     pending: Option<Pending>,
+    /// 到时清掉淡显的消息（闲着时没有别的计时）
+    pending_task: Option<Task<()>>,
     sending: Option<Task<()>>,
+    in_flight: Option<InFlight>,
+    /// 刚点过的确认框指纹和时间：短时间内同一个框不再接受点击（双击）
+    answered: Option<(u64, Instant)>,
     /// 输入框上面的一句话：发不了的原因、上传失败
     notice: Option<SharedString>,
     /// 正看着的大图
@@ -272,7 +322,11 @@ impl ChatView {
         let saved = cx
             .try_global::<Composers>()
             .and_then(|composers| composers.0.get(id).cloned());
-        let Composer { input, drafts } = match saved {
+        let Composer {
+            input,
+            drafts,
+            restore,
+        } = match saved {
             Some(composer) => composer,
             None => {
                 let composer = Composer {
@@ -283,6 +337,7 @@ impl ChatView {
                             .auto_grow(1, 8)
                     }),
                     drafts: cx.new(|_| Drafts::default()),
+                    restore: None,
                 };
                 cx.default_global::<Composers>()
                     .0
@@ -290,6 +345,13 @@ impl ChatView {
                 composer
             }
         };
+        if let Some(text) = restore {
+            let text = join_text(text, &input.read(cx).value());
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+            if let Some(composer) = cx.default_global::<Composers>().0.get_mut(id) {
+                composer.restore = None;
+            }
+        }
         cx.on_release(|this, cx| this.park_composer(cx)).detach();
         let focus = cx.focus_handle();
         let subscriptions = vec![
@@ -353,11 +415,16 @@ impl ChatView {
             copied: None,
             copy_task: None,
             pictures: HashMap::new(),
+            picture_used: HashMap::new(),
+            picture_tick: 0,
             generation: 0,
             toggled: HashSet::new(),
             screen: Screen::default(),
             pending: None,
+            pending_task: None,
             sending: None,
+            in_flight: None,
+            answered: None,
             notice: None,
             zoom: None,
             ended: None,
@@ -376,9 +443,17 @@ impl ChatView {
     // ---------- 收记录 ----------
 
     fn on_push(&mut self, push: ChatPush, cx: &mut Context<Self>) {
+        let before = self.chat.session.as_ref().map(|s| s.id.clone());
         let applied = self.chat.apply(push);
         if applied.reset {
+            // 换了会话（/clear）：旧会话里发出去的消息不再挂在新会话底下
+            let after = self.chat.session.as_ref().map(|s| s.id.as_str());
+            if before.is_some() && before.as_deref() != after {
+                self.pending = None;
+                self.pending_task = None;
+            }
             self.pictures.clear();
+            self.picture_used.clear();
             self.generation += 1;
             self.toggled.clear();
             self.shown.clear();
@@ -433,7 +508,7 @@ impl ChatView {
         if self
             .pending
             .as_ref()
-            .is_some_and(|pending| pending.at.elapsed() > PENDING_MAX)
+            .is_some_and(|pending| pending.at.elapsed() >= PENDING_MAX)
         {
             self.pending = None;
             self.sync_list();
@@ -462,11 +537,19 @@ impl ChatView {
             prompt: term_text::claude_prompt(&rows),
             spinner: term_text::claude_spinner(&rows),
             input: term_text::claude_input_text(&rows),
+            typed: term_text::claude_input_typed(&rows).unwrap_or_default(),
             blank: rows.iter().all(|row| row.text.trim().is_empty()),
         };
         if screen != self.screen {
+            // 列表只看确认框、输入框在不在、屏幕空不空；转圈的秒数、token 数、输入框里的字变了只要重画，
+            // 不重排整段历史
+            let relayout = screen.prompt != self.screen.prompt
+                || screen.input.is_some() != self.screen.input.is_some()
+                || screen.blank != self.screen.blank;
             self.screen = screen;
-            self.sync_list();
+            if relayout {
+                self.sync_list();
+            }
             cx.notify();
         }
     }
@@ -487,7 +570,14 @@ impl ChatView {
         let banner = self.banner();
         let waiting = (banner.is_none() && self.confirm_visible())
             .then(|| self.chat.waiting_call())
-            .flatten();
+            .flatten()
+            // 记录里推断的调用要和屏幕上的确认框对得上才按它画，否则照屏幕画
+            .filter(|call| {
+                self.screen
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|prompt| model::call_matches(call, prompt))
+            });
         let live = matches!(self.chat.status.as_str(), "busy" | "waiting");
         let items = self.chat.shown();
         let mut out = Layout {
@@ -779,6 +869,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Option<(Arc<Image>, u32, u32)> {
         let key = (image.at, image.index);
+        self.picture_tick += 1;
+        self.picture_used.insert(key, self.picture_tick);
         match self.pictures.get(&key) {
             Some(Picture::Ready {
                 image,
@@ -789,6 +881,15 @@ impl ChatView {
             None => {}
         }
         let session = self.chat.session.as_ref()?.id.clone();
+        let fetching = self
+            .pictures
+            .values()
+            .filter(|picture| matches!(picture, Picture::Loading))
+            .count();
+        // 取的图太多时先不取，有一张取完会重画，那时再来
+        if fetching >= PICTURE_FETCHING {
+            return None;
+        }
         self.pictures.insert(key, Picture::Loading);
         let fetch = self.conn.chat_image(&session, image.at, image.index);
         let generation = self.generation;
@@ -817,12 +918,41 @@ impl ChatView {
                     None => Picture::Failed,
                 };
                 this.pictures.insert(key, picture);
+                this.evict_pictures(key);
                 cx.notify();
             })
             .ok();
         })
         .detach();
         None
+    }
+
+    /// 留着的图超过张数或像素上限，就丢最久没画的（`keep` 是刚取回来的，不丢）。
+    fn evict_pictures(&mut self, keep: (u64, u32)) {
+        let size = |picture: &Picture| match picture {
+            Picture::Ready { width, height, .. } => Some(u64::from(*width) * u64::from(*height)),
+            _ => None,
+        };
+        loop {
+            let ready: Vec<((u64, u32), u64)> = self
+                .pictures
+                .iter()
+                .filter_map(|(key, picture)| Some((*key, size(picture)?)))
+                .collect();
+            let pixels: u64 = ready.iter().map(|(_, pixels)| pixels).sum();
+            if ready.len() <= PICTURE_KEEP && pixels <= PICTURE_PIXELS {
+                return;
+            }
+            let oldest = ready
+                .iter()
+                .filter(|(key, _)| *key != keep)
+                .min_by_key(|(key, _)| self.picture_used.get(key).copied().unwrap_or(0));
+            let Some(&(key, _)) = oldest else {
+                return;
+            };
+            self.pictures.remove(&key);
+            self.picture_used.remove(&key);
+        }
     }
 
     fn show_image(&mut self, image: Arc<Image>, cx: &mut Context<Self>) {
@@ -873,9 +1003,12 @@ impl ChatView {
     }
 
     /// 发不了的原因；能发是 None。
-    fn blocked(&self) -> Option<SharedString> {
+    fn blocked(&self, cx: &App) -> Option<SharedString> {
         if self.ended.is_some() || self.chat.session.is_none() {
             return Some(tr("终端中未运行 Claude Code。").into());
+        }
+        if !self.terminal.read(cx).is_alive() {
+            return Some(tr("终端未运行，无法发送。").into());
         }
         if self.sending.is_some() {
             return Some(tr("正在发送上一条消息。").into());
@@ -886,6 +1019,10 @@ impl ChatView {
         }
         if self.screen.input.is_none() && !self.screen.blank {
             return Some(tr("终端等待操作，请切换到终端。").into());
+        }
+        // 终端输入框里留着字（用户在终端里打了半句、上次没发出去的）：发了就拼在一起
+        if !self.screen.typed.is_empty() {
+            return Some(tr("终端输入框里有未发送的内容，请先在终端处理。").into());
         }
         None
     }
@@ -912,8 +1049,18 @@ impl ChatView {
 
     /// 对话视图丢掉时：没发出去的留着给这个终端下次的对话视图，空着的去掉（见 [`Composers`]）。新的
     /// 对话视图可能已经建好、拿着同一份了：去掉的只是表里的这一项，它照样用；它丢掉时有东西就再放回来。
+    /// 发送途中被丢掉的（切走、切回终端画面）放回去，不然文字和附件就丢了；终端已经没了的不留，
+    /// 编号会被新终端重用，草稿不能带过去。
     fn park_composer(&mut self, cx: &mut App) {
-        let keep = self.has_draft(cx);
+        let flight = self.in_flight.take();
+        let restore = flight.as_ref().map(|flight| flight.text.clone());
+        if let Some(flight) = flight {
+            self.drafts.update(cx, |drafts, _| {
+                drafts.0.splice(0..0, flight.drafts);
+            });
+        }
+        let gone = !self.terminal.read(cx).is_running();
+        let keep = !gone && (restore.is_some() || self.has_draft(cx));
         let composers = &mut cx.default_global::<Composers>().0;
         if keep {
             composers.insert(
@@ -921,6 +1068,7 @@ impl ChatView {
                 Composer {
                     input: self.input.clone(),
                     drafts: self.drafts.clone(),
+                    restore,
                 },
             );
         } else {
@@ -933,19 +1081,24 @@ impl ChatView {
         if !self.has_draft(cx) {
             return;
         }
-        if let Some(why) = self.blocked() {
+        if let Some(why) = self.blocked(cx) {
             self.notice = Some(why);
             cx.notify();
             return;
         }
         if let Some(key) = self.typed_option(cx) {
+            let id = self.screen.prompt.as_ref().map(prompt_id);
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.notice = None;
-            self.choose(key, cx);
+            self.choose(key, id, cx);
             return;
         }
-        let reject = self.confirm_visible();
+        // 拒绝并说明：记下用户看到的确认框，发 Esc 前核对还是它
+        let reject = self
+            .confirm_visible()
+            .then(|| self.screen.prompt.as_ref().map(prompt_id))
+            .flatten();
         let text = self.input.read(cx).value().trim().to_string();
         let drafts = self
             .drafts
@@ -953,6 +1106,10 @@ impl ChatView {
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.notice = None;
+        self.in_flight = Some(InFlight {
+            text: text.clone(),
+            drafts: drafts.clone(),
+        });
         // 斜杠命令不淡显：执行完才写进记录（`/model` 这类还会先在终端里出菜单，见横幅）
         let command = text.starts_with('/') && drafts.is_empty();
         self.pending = (!command).then(|| Pending {
@@ -961,18 +1118,69 @@ impl ChatView {
             at: Instant::now(),
             queued: self.chat.status == "busy",
         });
-        self.send_message(text, drafts, reject, cx);
+        // 闲着时没有别的计时：单独起一个到时清掉
+        self.pending_task = self.pending.is_some().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PENDING_MAX).await;
+                this.update(cx, |this, cx| {
+                    this.drop_stale_pending();
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        self.send_message(text, drafts, reject, window, cx);
         self.sync_list();
         cx.notify();
     }
 
-    /// 把一条消息送进终端：`reject` 是先按 Esc 拒绝正在等的确认（拒绝并说明）。附的东西先发（见
-    /// [`TerminalView::send`]），等 Claude Code 认出图再贴字，最后单独发回车。
+    /// 发送途中每一步前核对：还是同一个会话、终端活着、没有确认框、Claude Code 的输入框在。
+    /// 对不上返回原因（文字和附件不能再往终端送：弹着确认框时回车会批准它，退回 shell 时会执行）。
+    fn check_send(&mut self, generation: u64, cx: &mut Context<Self>) -> Result<(), SharedString> {
+        self.read_screen(cx);
+        if self.ended.is_some() || self.generation != generation || self.chat.session.is_none() {
+            return Err(tr("对话已变化，消息未发送。").into());
+        }
+        if !self.terminal.read(cx).is_alive() {
+            return Err(tr("终端未运行，消息未发送。").into());
+        }
+        if self.screen.prompt.is_some() {
+            return Err(tr("终端弹出了确认框，消息未发送，请先处理。").into());
+        }
+        if self.screen.input.is_none() {
+            return Err(tr("终端输入框不在，消息未发送。").into());
+        }
+        Ok(())
+    }
+
+    /// 中止发送：文字和附件放回输入框，提示原因。
+    fn abort_send(&mut self, why: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("对话视图：中止发送：{why}");
+        if let Some(flight) = self.in_flight.take() {
+            let text = join_text(flight.text, &self.input.read(cx).value());
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            self.drafts.update(cx, |drafts, _| {
+                drafts.0.splice(0..0, flight.drafts);
+            });
+        }
+        self.pending = None;
+        self.pending_task = None;
+        self.sending = None;
+        self.notice = Some(why);
+        self.sync_list();
+        cx.notify();
+    }
+
+    /// 把一条消息送进终端：`reject` 是先按 Esc 拒绝正在等的确认（拒绝并说明），值是用户看到的那个确认框的
+    /// 指纹。附的东西先发（见 [`TerminalView::send`]），等 Claude Code 认出图再贴字，最后单独发回车；
+    /// 每一步前核对终端还是预期的状态（[`Self::check_send`]），对不上就中止。
     fn send_message(
         &mut self,
         text: String,
         drafts: Vec<Draft>,
-        reject: bool,
+        reject: Option<u64>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let images = drafts
@@ -980,38 +1188,74 @@ impl ChatView {
             .filter(|draft| draft.preview.is_some())
             .count();
         let attachments: Vec<Attachment> = drafts.into_iter().map(|d| d.attachment).collect();
+        let generation = self.generation;
         log::info!(
             "对话视图：发消息（{} 个字，{} 个附件{}）",
             text.chars().count(),
             attachments.len(),
-            if reject { "，先拒绝" } else { "" }
+            if reject.is_some() { "，先拒绝" } else { "" }
         );
-        self.sending = Some(cx.spawn(async move |this, cx| {
-            if reject {
-                if this.update(cx, |this, cx| this.press(b"\x1b", cx)).is_err() {
+        // 核对通过继续，否则中止并结束这个任务
+        macro_rules! gate {
+            ($this:expr, $cx:expr) => {
+                match $this.update_in($cx, |this, window, cx| {
+                    match this.check_send(generation, cx) {
+                        Ok(()) => true,
+                        Err(why) => {
+                            this.abort_send(why, window, cx);
+                            false
+                        }
+                    }
+                }) {
+                    Ok(true) => {}
+                    _ => return,
+                }
+            };
+        }
+        self.sending = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(shown) = reject {
+                let pressed = this.update_in(cx, |this, window, cx| {
+                    this.read_screen(cx);
+                    // 用户点发送时看到的确认框已经换了：Esc 会拒绝别的操作，不发
+                    if this.screen.prompt.as_ref().map(prompt_id) != Some(shown) {
+                        let why = tr("确认框已变化，消息未发送。").into();
+                        this.abort_send(why, window, cx);
+                        return false;
+                    }
+                    this.press(b"\x1b", cx);
+                    true
+                });
+                if !matches!(pressed, Ok(true)) {
                     return;
                 }
-                // 等确认框消失、输入框回来
+                // 等确认框消失、输入框回来；超时或换成了别的确认框都不再发
                 let until = Instant::now() + REJECT_WAIT;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(100))
                         .await;
-                    let back = this.update(cx, |this, cx| {
+                    let state = this.update_in(cx, |this, window, cx| {
                         this.read_screen(cx);
-                        this.screen.prompt.is_none() && this.screen.input.is_some()
+                        let back = this.screen.prompt.is_none() && this.screen.input.is_some();
+                        let other = this.screen.prompt.as_ref().map(prompt_id) != Some(shown)
+                            && this.screen.prompt.is_some();
+                        if !back && (other || Instant::now() >= until) {
+                            let why = tr("确认框仍在，说明未发送，请在终端处理。").into();
+                            this.abort_send(why, window, cx);
+                            return None;
+                        }
+                        Some(back)
                     });
-                    match back {
-                        Ok(true) => break,
-                        Ok(false) if Instant::now() < until => {}
-                        Ok(false) => break,
-                        Err(_) => return,
+                    match state {
+                        Ok(Some(true)) => break,
+                        Ok(Some(false)) => {}
+                        _ => return,
                     }
                 }
             }
             if !attachments.is_empty() {
+                gate!(this, cx);
                 let before = this.update(cx, |this, cx| {
-                    this.read_screen(cx);
                     let before = this.screen.image_marks();
                     this.terminal
                         .update(cx, |terminal, cx| terminal.send(attachments, cx));
@@ -1031,17 +1275,21 @@ impl ChatView {
                         Err(_) => return,
                     }
                 }
-                // 传失败的说一声，传上去了的照样发
-                this.update(cx, |this, cx| {
+                // 没传全（被拒、上传失败）：不发文字，附件和文字放回输入框；已传上去的留在终端输入框里，
+                // 要用户到终端核对（输入框不空时对话里也发不了，见 `blocked`）
+                let failed = this.update_in(cx, |this, window, cx| {
                     let failed = this
                         .terminal
                         .update(cx, |terminal, _| terminal.take_flash());
-                    if failed.is_some() {
-                        this.notice = failed;
-                        cx.notify();
+                    if let Some(flash) = &failed {
+                        let why = tf!("{flash}消息未发送，请到终端核对输入框。", flash);
+                        this.abort_send(why.into(), window, cx);
                     }
-                })
-                .ok();
+                    failed.is_some()
+                });
+                if !matches!(failed, Ok(false)) {
+                    return;
+                }
                 if images > 0 {
                     let until = Instant::now() + IMAGE_WAIT;
                     while Instant::now() < until {
@@ -1060,6 +1308,7 @@ impl ChatView {
                     }
                 }
             }
+            gate!(this, cx);
             if !text.is_empty() {
                 let pasted = this.update(cx, |this, cx| {
                     this.terminal
@@ -1069,10 +1318,12 @@ impl ChatView {
                     return;
                 }
                 cx.background_executor().timer(ENTER_DELAY).await;
+                gate!(this, cx);
             }
             this.update(cx, |this, cx| {
                 this.press(b"\r", cx);
                 this.sending = None;
+                this.in_flight = None;
                 this.sync_list();
                 cx.notify();
             })
@@ -1086,9 +1337,33 @@ impl ChatView {
             .update(cx, |terminal, cx| terminal.press(bytes, cx));
     }
 
-    /// 确认框里点了一个选项：按它的数字键。
-    fn choose(&mut self, key: u32, cx: &mut Context<Self>) {
+    /// 确认框里点了一个选项：先读屏幕，还是画按钮时的那个确认框（指纹 `id` 一样）才按它的数字键；
+    /// 别处已经回答了、换成了下一个确认框，不发键。同一个框短时间内不接受第二次点击。
+    fn choose(&mut self, key: u32, id: Option<u64>, cx: &mut Context<Self>) {
+        self.read_screen(cx);
+        let current = self.screen.prompt.as_ref().map(prompt_id);
+        let known = self
+            .screen
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.options.iter().any(|option| option.key == key));
+        let Some(current) =
+            current.filter(|&current| id == Some(current) && known && self.confirm_visible())
+        else {
+            log::info!("对话视图：确认框已变化，没有发第 {key} 项");
+            self.notice = Some(tr("确认框已变化，未发送选择，请核对后再选。").into());
+            cx.notify();
+            return;
+        };
+        if self
+            .answered
+            .is_some_and(|(done, at)| done == current && at.elapsed() < ANSWER_GUARD)
+        {
+            return;
+        }
+        self.answered = Some((current, Instant::now()));
         log::info!("对话视图：确认框选了第 {key} 项");
+        self.notice = None;
         self.press(key.to_string().as_bytes(), cx);
         cx.notify();
     }
@@ -1180,11 +1455,23 @@ impl ChatView {
 
 /// 取回来的图：认格式、量大小。
 fn decode(media: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
+    if bytes.len() > PICTURE_MAX_BYTES {
+        return None;
+    }
     let format = crate::repo::image_format(media, &bytes)?;
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?
         .into_dimensions()
+        .ok()?;
+    if u64::from(width) * u64::from(height) > PICTURE_MAX_PIXELS {
+        return None;
+    }
+    // 完整解一遍确认是好图（只读尺寸会把坏图当成已就绪）；这里在后台线程，解出来的丢掉
+    image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
         .ok()?;
     Some((Arc::new(Image::from_bytes(format, bytes)), width, height))
 }

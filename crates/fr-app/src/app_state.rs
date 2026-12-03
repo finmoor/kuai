@@ -110,8 +110,8 @@ pub struct AppState {
     /// 启动时读设置文件出的问题（见 [`settings::LoadIssue`]）
     pub(crate) load_issue: Option<settings::LoadIssue>,
     /// 连上时用的、在弹窗里输入的密码或口令，等用户点「保存」（见 [`SecretTyped`]）。只在内存里，
-    /// 下次连接这台时换掉
-    typed_secrets: HashMap<String, String>,
+    /// 下次连接这台时换掉。连同输入时的目标地址一起记，保存时核对：改了地址就不能绑到新地址上
+    typed_secrets: HashMap<String, (String, String)>,
     /// 各台主机上的定时任务和常驻进程的情况（见 `tasks`）
     pub(crate) tasks: crate::tasks::TaskState,
 }
@@ -172,7 +172,9 @@ impl AppState {
             (Auth::Key, fr_core::askpass::PromptKind::Passphrase) => true,
             _ => return,
         };
-        self.typed_secrets.insert(id.to_string(), secret);
+        let destination = server.destination.clone();
+        self.typed_secrets
+            .insert(id.to_string(), (destination, secret));
         cx.emit(SecretTyped {
             id: id.to_string(),
             passphrase,
@@ -186,11 +188,14 @@ impl AppState {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
-        let (Some(server), Some(secret)) =
+        let (Some(server), Some((destination, secret))) =
             (self.server(id).cloned(), self.typed_secrets.remove(id))
         else {
             return Task::ready(Err(tr("未找到要保存的密码").to_string()));
         };
+        if server.destination != destination {
+            return Task::ready(Err(tr("主机地址已更改，请重新输入密码").to_string()));
+        }
         cx.background_executor()
             .spawn(async move { crate::secrets::set(&server, &secret) })
     }
@@ -602,10 +607,14 @@ impl AppState {
         old.mappings = mappings;
         old.machine = machine;
         if !same_target {
+            // 经它跳转的主机、端口转发也是旧目标的
+            let hosts = self.with_jump_users(&id);
+            crate::port_forward::stop_hosts(&hosts, cx);
+            self.typed_secrets.remove(&id);
             // 可能换了一台电脑：原来那台的东西都不能接着用（经它连的那几台也是），映射着的断开，
             // 盘上打开的文件不会再读写到新地址那台的同名文件上
             self.forget_target(&id, true, cx);
-            self.unmount_server(&id, cx);
+            self.unmount_server(&id, cx).detach();
         }
         if reconnect {
             self.drop_conns(|key| *key == id, cx);
@@ -667,7 +676,20 @@ impl AppState {
     /// 这台主机停用着（经别的主机连的看那台）。
     pub fn server_disabled(&self, key: &str) -> bool {
         let direct = split_relay(key).map_or(key, |(via, _)| via);
+        // 它自己停用了，或者它要经过的跳板机里有停用的
         self.server(direct).is_some_and(|server| server.disabled)
+            || self.settings.route(direct).iter().any(|jump| jump.disabled)
+    }
+
+    /// `id` 和所有要经过它连接的主机（沿跳板链，含间接的）。
+    fn with_jump_users(&self, id: &str) -> Vec<String> {
+        let mut all = vec![id.to_string()];
+        for server in &self.settings.servers {
+            if server.id != id && self.settings.route(&server.id).iter().any(|j| j.id == id) {
+                all.push(server.id.clone());
+            }
+        }
+        all
     }
 
     /// 停用、启用一台主机。停用：断开它和经它连的那几台、映射着的目录，不再重连；配置、仓库列表
@@ -682,11 +704,32 @@ impl AppState {
         server.disabled = disabled;
         self.save();
         if disabled {
-            self.unmount_server(id, cx);
-            let relayed = format!("{id}>");
-            let gone = |key: &String| key == id || key.starts_with(&relayed);
-            self.reconnects.retain(|key, _| !gone(key));
-            self.drop_conns(gone, cx);
+            // 经它跳转的主机一起停：连接、重连、映射、端口转发
+            let hosts = self.with_jump_users(id);
+            crate::port_forward::stop_hosts(&hosts, cx);
+            let is_gone = move |key: &String| {
+                hosts
+                    .iter()
+                    .any(|host| key == host || key.starts_with(&format!("{host}>")))
+            };
+            self.reconnects.retain(|key, _| !is_gone(key));
+            // 映射里还没写到主机的数据写完以后才断开连接，不然已经报成功的写入会失败
+            let closing: Vec<Task<()>> = self
+                .with_jump_users(id)
+                .iter()
+                .map(|host| self.unmount_server(host, cx))
+                .collect();
+            cx.spawn(async move |this, cx| {
+                for closing in closing {
+                    closing.await;
+                }
+                this.update(cx, |this, cx| {
+                    this.drop_conns(is_gone, cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         } else {
             drop(self.connect(id, cx));
         }
@@ -705,7 +748,9 @@ impl AppState {
     /// 从列表里去掉服务器；服务器上的东西不动。本机工作区里它上面的仓库跟着去掉，
     /// 用过的它上面的工作区不再列出。
     pub fn remove_server(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.unmount_server(id, cx);
+        crate::port_forward::stop_hosts(&[id.to_string()], cx);
+        self.typed_secrets.remove(id);
+        self.unmount_server(id, cx).detach();
         self.settings.servers.retain(|s| s.id != id);
         // 经它连接的服务器改为直接连接（已经连着的不受影响，下次连接时才按新的来）
         for server in &mut self.settings.servers {
@@ -725,7 +770,7 @@ impl AppState {
         self.reconnects.retain(|key, _| !gone(key));
         self.machine_ids.retain(|key, _| !gone(key));
         // 存着的密码、口令跟着删掉
-        crate::secrets::delete(id);
+        crate::host_form::drop_secret(id, cx);
         self.save();
         self.push_servers(cx);
         // 现在用的就是它上面的工作区：回到本机

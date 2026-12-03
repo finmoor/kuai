@@ -71,8 +71,9 @@ fn now_secs() -> u64 {
 /// Codex 记下的模型。
 fn codex(command: &str) -> Result<ModelList> {
     let env = Env::for_command(command);
+    env.check()?;
     let path = env
-        .dir("CODEX_HOME")
+        .dir("CODEX_HOME")?
         .unwrap_or_else(|| env.home().join(".codex"))
         .join("models_cache.json");
     let text = match std::fs::read_to_string(&path) {

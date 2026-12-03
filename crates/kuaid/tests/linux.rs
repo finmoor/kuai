@@ -816,70 +816,62 @@ fn 传上来的文件_终端里的程序读得到_没传完的客户端走了就
     assert_eq!(names(&drop_dir), ["截_图_1.png"]);
 }
 
-/// 这个用户现在的 crontab；还没有是空的。
-fn crontab() -> String {
-    let out = Command::new("crontab").arg("-l").output().unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
+/// 假的 `crontab` 命令：内容存在临时主目录里的一个文件，装到常驻进程的 PATH 最前面。测试不碰跑测试
+/// 的人自己的 crontab。返回存内容的文件。
+fn fake_crontab(home: &mut Home) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.dir.join("fakebin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let store = home.dir.join("fake-crontab.txt");
+    let script = format!(
+        "#!/bin/sh\nstore='{}'\ncase \"$1\" in\n  -l) if [ -f \"$store\" ]; then cat \"$store\"; else echo \"no crontab for test\" >&2; exit 1; fi ;;\n  -r) rm -f \"$store\" ;;\n  -) cat > \"$store\" ;;\n  *) exit 2 ;;\nesac\n",
+        store.display()
+    );
+    let exe = bin.join("crontab");
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    home.env.push(("PATH".into(), path));
+    store
 }
 
-/// 测试改的是这个用户真的 crontab：中途失败时把测试加的那一行（含这个脚本路径的）删掉，别的行
-/// 不动；只剩测试那一行时整份删掉。测试走完时那一行已经由「关掉」删了，这里什么都不做。
-struct CrontabLine(String);
-
-impl Drop for CrontabLine {
-    fn drop(&mut self) {
-        let listed = crontab();
-        if !listed.contains(&self.0) {
-            return;
-        }
-        let kept: String = listed
-            .lines()
-            .filter(|line| !line.contains(&self.0))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        if kept.trim().is_empty() {
-            let _ = Command::new("crontab").arg("-r").status();
-        } else if let Ok(mut child) = Command::new("crontab")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(kept.as_bytes());
-            }
-            let _ = child.wait();
-        }
-    }
+/// 假的 crontab 现在的内容；还没有是空的。
+fn crontab(store: &Path) -> Vec<u8> {
+    std::fs::read(store).unwrap_or_default()
 }
 
 #[test]
 fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
-    if Command::new("crontab").arg("-l").output().is_err() {
-        eprintln!("这台机器没有 crontab，跳过");
-        return;
-    }
-    let home = Home::new();
+    let mut home = Home::new();
+    let store = fake_crontab(&mut home);
+    let script = home.dir.join(".kuai/boot.sh");
+    // 用户原来的内容：非 UTF-8 的字节、引用了 boot.sh 的别的作业（开关自启不能动它们）
+    let mut seed = b"# \xff\xfe gbk\n0 3 * * * cp '".to_vec();
+    seed.extend_from_slice(script.as_os_str().as_encoded_bytes());
+    seed.extend_from_slice(b"' /backup/\n");
+    std::fs::write(&store, &seed).unwrap();
     let exe = home.install("1.0.0-boot");
     let mut client = home.connect(&exe);
     client.hello();
     let status = client.call("daemon_status", json!({}));
     assert_eq!(status["autostart"], false, "{status}");
     assert!(status["clock"]["now"]["year"].as_u64().unwrap() >= 2026);
-    let before = crontab();
+    let before = crontab(&store);
 
-    let script = home.dir.join(".kuai/boot.sh");
-    let _restore = CrontabLine(script.display().to_string());
     let status = client.call("autostart_set", json!({ "enabled": true }));
     assert_eq!(status["autostart"], true, "{status}");
-    let listed = crontab();
+    let listed_bytes = crontab(&store);
+    let listed = String::from_utf8_lossy(&listed_bytes).into_owned();
     assert!(
         listed.contains(&format!("@reboot '{}'", script.display())),
         "{listed}"
     );
-    // 原来的那些行原样留着
-    for line in before.lines() {
-        assert!(listed.contains(line), "{listed}");
-    }
+    // 原来的内容逐字节留着
+    assert!(listed_bytes.starts_with(&before), "{listed}");
     let text = std::fs::read_to_string(&script).unwrap();
     assert!(text.contains(&*exe.to_string_lossy()), "{text}");
 
@@ -888,9 +880,12 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
     assert!(ok, "{text}");
     client.wait_closed();
     wait_until("常驻进程退出", || !home.run(&exe, "--status").0);
+    // PATH 带上假的 crontab：脚本拉起的常驻进程后面要关开机时启动，不能碰真的 crontab
+    let path = home.env.iter().find(|(name, _)| name == "PATH").unwrap();
     let out = Command::new("/bin/sh")
         .arg(&script)
         .env("HOME", &home.dir)
+        .env("PATH", &path.1)
         .env("SHELL", "/bin/sh")
         .env_remove("SSH_AUTH_SOCK")
         .current_dir("/")
@@ -924,14 +919,11 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
         client.call("term_close", json!({ "term": opened.term }));
     }
 
-    // 关掉：那一行和脚本都删掉，别的行不动
+    // 关掉：那一行和脚本都删掉，别的行逐字节不动
     let status = client.call("autostart_set", json!({ "enabled": false }));
     assert_eq!(status["autostart"], false);
-    assert_eq!(crontab().trim_end(), before.trim_end());
+    assert_eq!(crontab(&store), before);
     assert!(!script.exists());
-    // 什么都不剩时整份删掉，不留一份空的 crontab
-    let left = Command::new("crontab").arg("-l").output().unwrap();
-    assert_eq!(left.status.success(), !before.trim().is_empty());
 }
 
 /// 在 `dir` 里建一个有一个提交的仓库。

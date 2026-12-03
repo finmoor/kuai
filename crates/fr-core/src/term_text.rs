@@ -831,6 +831,35 @@ fn spinner_line(text: &str) -> Option<Spinner> {
 /// 拿它看终端里是不是有要在终端里操作的界面，发图时数里面有几个 `[Image #`。输入框里写了好几行时
 /// 横线往上挪，所以看最下面 20 行（下面空着的行不算，见 [`above_blank`]）。
 pub fn claude_input_text(rows: &[Row]) -> Option<String> {
+    input_rows(rows).map(|rows| {
+        rows.iter()
+            .map(|row| row.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// 输入框里真正打的字（不含淡色的占位提示、提示符）；没有输入框是 `None`，空框是空串。
+pub fn claude_input_typed(rows: &[Row]) -> Option<String> {
+    let rows = input_rows(rows)?;
+    let lines: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let keep = row.text.chars().count().saturating_sub(row.faint);
+            let text: String = row.text.chars().take(keep).collect();
+            let mut text = unbox(&text).trim_start();
+            if at == 0 {
+                text = text.strip_prefix(['❯', '>', '›']).unwrap_or(text);
+            }
+            text.trim().to_string()
+        })
+        .collect();
+    Some(lines.join("\n").trim().to_string())
+}
+
+/// 输入框那几行（见 [`claude_input_text`]）。
+fn input_rows(rows: &[Row]) -> Option<&[Row]> {
     let rows = above_blank(rows);
     let bottom = rows.len().saturating_sub(20).max(1);
     let start =
@@ -838,13 +867,7 @@ pub fn claude_input_text(rows: &[Row]) -> Option<String> {
     let end = (start + 1..rows.len())
         .find(|&at| is_rule(&rows[at].text))
         .unwrap_or(rows.len());
-    Some(
-        rows[start..end]
-            .iter()
-            .map(|row| row.text.trim_end())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    Some(&rows[start..end])
 }
 
 /// 去掉最下面空着的行。Claude Code 的画面变矮以后（关掉 `/model` 这类菜单、改了窗口大小）下面
@@ -864,17 +887,18 @@ pub fn claude_input_box(rows: &[Row]) -> bool {
 
 /// `5s`、`1m 5s`、`1h 2m 3s` 这样的时长。
 fn duration_secs(text: &str) -> Option<u64> {
-    let mut total = 0;
+    let mut total: u64 = 0;
     for part in text.split_whitespace() {
-        let (number, unit) = part.split_at(part.len().checked_sub(1)?);
+        // 按后缀剥单位，不按字节切：单位可能是多字节字符
+        let (number, scale) = if let Some(n) = part.strip_suffix('s') {
+            (n, 1)
+        } else if let Some(n) = part.strip_suffix('m') {
+            (n, 60)
+        } else {
+            (part.strip_suffix('h')?, 3600)
+        };
         let number: u64 = number.parse().ok()?;
-        total += number
-            * match unit {
-                "s" => 1,
-                "m" => 60,
-                "h" => 3600,
-                _ => return None,
-            };
+        total = total.checked_add(number.checked_mul(scale)?)?;
     }
     Some(total)
 }
@@ -885,6 +909,30 @@ mod tests {
 
     fn rows(lines: &[&str]) -> Vec<Row> {
         lines.iter().map(|line| Row::new(*line)).collect()
+    }
+
+    #[test]
+    fn 输入框里打的字不含淡色占位提示() {
+        let rule = "────────────────────────────────────────";
+        let placeholder = Row {
+            text: "❯ Try \"fix\"".into(),
+            faint: 9,
+            ..Row::default()
+        };
+        let empty = vec![Row::new(rule), placeholder, Row::new(rule)];
+        assert_eq!(claude_input_typed(&empty).as_deref(), Some(""));
+        let typed = rows(&[rule, "❯ 你好 abc", rule]);
+        assert_eq!(claude_input_typed(&typed).as_deref(), Some("你好 abc"));
+        assert_eq!(claude_input_typed(&rows(&["随便一行"])), None);
+    }
+
+    #[test]
+    fn 时长单位是多字节字符时不崩() {
+        assert_eq!(duration_secs("3秒"), None);
+        assert_eq!(duration_secs("1m 5秒"), None);
+        assert_eq!(duration_secs("1m 5s"), Some(65));
+        assert_eq!(duration_secs("18446744073709551615h"), None);
+        assert_eq!(spinner_line("✻ Waiting… (3秒 · ↓ 5 tokens)"), None);
     }
 
     #[test]

@@ -93,14 +93,22 @@ pub fn web(url: &str) -> Option<Web> {
         match scheme.as_str() {
             "http" | "https" => (scheme, host.to_string(), path),
             "ssh" | "git" | "git+ssh" | "ssh+git" => {
-                let host = host.split(':').next()?;
-                ("https".to_string(), host.to_string(), path)
+                ("https".to_string(), without_port(host).to_string(), path)
             }
             _ => return None,
         }
     } else {
         // `用户@主机:路径`；Windows 的 `C:\repo`、不带冒号的本机路径不算
-        let (left, path) = url.split_once(':')?;
+        // 方括号里的 IPv6 地址自带冒号，先跳过
+        let after_user = url.find('@').map_or(0, |at| at + 1);
+        let split_at = if url[after_user..].starts_with('[') {
+            url[after_user..]
+                .find("]:")
+                .map(|close| after_user + close + 1)?
+        } else {
+            url.find(':')?
+        };
+        let (left, path) = (&url[..split_at], &url[split_at + 1..]);
         if left.len() < 2 || left.contains(['/', '\\']) || path.starts_with(['/', '\\']) {
             return None;
         }
@@ -116,8 +124,42 @@ pub fn web(url: &str) -> Option<Web> {
     Some(Web {
         host: host.to_ascii_lowercase(),
         owner,
-        base: format!("{scheme}://{host}/{}", encode(path)),
+        base: format!("{scheme}://{host}/{}", encode_path(path)),
     })
+}
+
+/// 去掉主机后面的 `:端口`；方括号里的 IPv6 地址整段保留。
+fn without_port(host: &str) -> &str {
+    if host.starts_with('[') {
+        return host.find(']').map_or(host, |close| &host[..=close]);
+    }
+    host.split(':').next().unwrap_or(host)
+}
+
+/// 远程地址里的路径：已有的 `%XX` 转义原样保留，别的同 [`encode`]。
+fn encode_path(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        {
+            out.push_str(&text[i..i + 3]);
+            i += 3;
+            continue;
+        }
+        let end = text[i..]
+            .find('%')
+            .filter(|&at| at > 0)
+            .map_or(text.len(), |at| i + at);
+        let end = if end == i { i + 1 } else { end };
+        out.push_str(&encode(&text[i..end]));
+        i = end;
+    }
+    out
 }
 
 /// 地址里的一段：分支名这类可以有 `/`，原样留着；空格、`#`、`?`、`%` 和非 ASCII 字符转义。
@@ -268,6 +310,29 @@ mod tests {
         assert_eq!(base("file:///srv/git/app.git"), None);
         assert_eq!(base("../app"), None);
         assert_eq!(base("git@host:app.git"), None);
+    }
+
+    #[test]
+    fn ipv6_主机和已转义的路径() {
+        let web_ = web("ssh://git@[2001:db8::1]:2222/team/app.git").unwrap();
+        assert_eq!(web_.base, "https://[2001:db8::1]/team/app");
+        assert_eq!(
+            web("git@[2001:db8::1]:team/app.git").unwrap().base,
+            "https://[2001:db8::1]/team/app"
+        );
+        assert_eq!(
+            web("https://[::1]:3000/team/app").unwrap().base,
+            "https://[::1]:3000/team/app"
+        );
+        // 已有的转义不再编码一次，裸的 % 照常转义
+        assert_eq!(
+            web("https://h.example/team/my%20app.git").unwrap().base,
+            "https://h.example/team/my%20app"
+        );
+        assert_eq!(
+            web("https://h.example/team/100%.git").unwrap().base,
+            "https://h.example/team/100%25"
+        );
     }
 
     #[test]

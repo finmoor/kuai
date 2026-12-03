@@ -184,6 +184,8 @@ struct Pending {
     key: String,
     at: Option<(u32, u32)>,
     window: AnyWindowHandle,
+    /// 对话视图里点的（见 [`TerminalView::open_link`]）：不在时说一声这个路径，不看鼠标底下的
+    missing: Option<String>,
 }
 
 /// 链接这一块的状态（[`TerminalView`] 里的 `links`）。
@@ -515,14 +517,20 @@ fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<(GridPoint, GridPoint
     }) else {
         return Vec::new();
     };
-    if term.grid()[cells[at]].hyperlink().is_some() {
-        return hyperlink_at(term, &cells, at).into_iter().collect();
-    }
-    if let Some(link) = wrapped_path_at(term, cells[at]) {
-        return vec![link];
-    }
+    // 程序写的超链接排最前；它指的路径不在（相对的目录不对）、协议不认时，再按屏幕上的字认
     let mut found: Vec<(GridPoint, GridPoint, Target)> =
-        hard_wrapped(term, cells[at]).into_iter().collect();
+        hyperlink_at(term, &cells, at).into_iter().collect();
+    if let Some(link) = wrapped_path_at(term, cells[at]) {
+        if !found.contains(&link) {
+            found.push(link);
+        }
+        return found;
+    }
+    if let Some(link) = hard_wrapped(term, cells[at])
+        && !found.contains(&link)
+    {
+        found.push(link);
+    }
     let text: String = chars.iter().collect();
     if let Some(link) = term_link::link_at(&text, at) {
         let single = (
@@ -537,7 +545,7 @@ fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<(GridPoint, GridPoint
     found
 }
 
-/// 程序用 OSC 8 写的超链接：同一个链接的格子连成的一段。只认 http、https 和 `file://` 的路径。
+/// 程序用 OSC 8 写的超链接：同一个链接的格子连成的一段。认哪些见 [`term_link::hyperlink_target`]。
 fn hyperlink_at(
     term: &Term<Proxy>,
     cells: &[GridPoint],
@@ -545,20 +553,10 @@ fn hyperlink_at(
 ) -> Option<(GridPoint, GridPoint, Target)> {
     let grid = term.grid();
     let link = grid[cells[at]].hyperlink()?;
-    let uri = link.uri();
+    let target = term_link::hyperlink_target(link.uri())?;
     let same = |cell: &GridPoint| grid[*cell].hyperlink().is_some_and(|other| other == link);
     let start = (0..=at).rev().take_while(|&i| same(&cells[i])).last()?;
     let end = (at..cells.len()).take_while(|&i| same(&cells[i])).last()?;
-    let target = match uri.strip_prefix("file://") {
-        Some(_) => match term_link::link_at(uri, 0)?.target {
-            path @ Target::Path { .. } => path,
-            Target::Url(_) => return None,
-        },
-        None if uri.starts_with("https://") || uri.starts_with("http://") => {
-            Target::Url(uri.to_string())
-        }
-        None => return None,
-    };
     Some((cells[start], cells[end], target))
 }
 
@@ -875,7 +873,7 @@ impl TerminalView {
                     break;
                 }
             }
-            let (clicked, menu) = this
+            let (clicked, menu, missing) = this
                 .update(cx, |this, cx| {
                     if found.is_some() || !skipped {
                         this.remember(&raw, dir.as_deref(), &key, &found);
@@ -886,19 +884,30 @@ impl TerminalView {
                         this.hover_link(position, ctrl, cx);
                     }
                     let menu = this.menu_answered(&key, &found, cx);
+                    let mut missing = None;
                     let clicked = match this.links.pending.take_if(|pending| pending.key == key) {
                         Some(pending) => match found.clone() {
                             Some(found) => Some((opening(found, pending.at), pending.window)),
+                            None if pending.missing.is_some() => {
+                                missing = pending.missing.map(|path| (path, pending.window));
+                                None
+                            }
                             None => this.pending_next(pending),
                         },
                         None => None,
                     };
-                    (clicked, menu)
+                    (clicked, menu, missing)
                 })
                 .unwrap_or_default();
             if let Some((open, window)) = clicked {
                 cx.update_window(window, |_, window, cx| {
                     this.update(cx, |this, cx| this.open_target(open, window, cx))
+                })
+                .ok();
+            }
+            if let Some((path, window)) = missing {
+                cx.update_window(window, |_, window, cx| {
+                    crate::shell::report(Err(fr_core::tf!("找不到文件：{path}", path)), window, cx)
                 })
                 .ok();
             }
@@ -930,6 +939,7 @@ impl TerminalView {
                 key,
                 at,
                 window: pending.window,
+                missing: None,
             });
         }
         None
@@ -1021,8 +1031,51 @@ impl TerminalView {
             key,
             at,
             window: window.window_handle(),
+            missing: None,
         });
         true
+    }
+
+    /// 对话视图里点了 Markdown 链接 `uri`：网址在浏览器里打开；路径和按住 Ctrl 单击终端里的一样，从
+    /// 终端开在的目录、仓库根找，在就打开，不在说一声。
+    pub fn open_link(&mut self, uri: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let uri = uri.trim();
+        match term_link::hyperlink_target(uri) {
+            Some(Target::Url(url)) => self.open_url(url, window, cx),
+            Some(Target::Path { path, line, col }) => {
+                let at = line.map(|line| (line, col.unwrap_or(1)));
+                let key = ask_key(None, &path);
+                let cached = self
+                    .links
+                    .checked
+                    .get(&key)
+                    .filter(|checked| checked.at.elapsed() < CHECKED_FOR)
+                    .map(|checked| checked.found.clone());
+                match cached {
+                    Some(Some(found)) => self.open_target(opening(found, at), window, cx),
+                    Some(None) => {
+                        let text = fr_core::tf!("找不到文件：{path}", path);
+                        crate::shell::report(Err(text), window, cx);
+                    }
+                    None => {
+                        self.links.pending = Some(Pending {
+                            key: key.clone(),
+                            at,
+                            window: window.window_handle(),
+                            missing: Some(path.clone()),
+                        });
+                        if !self.links.asking.contains(&key)
+                            && !self.check_path(path.clone(), None, key, false, cx)
+                        {
+                            self.links.pending = None;
+                            let text = fr_core::tf!("找不到文件：{path}", path);
+                            crate::shell::report(Err(text), window, cx);
+                        }
+                    }
+                }
+            }
+            None => crate::shell::report(crate::shell::open_link(uri), window, cx),
+        }
     }
 
     /// 打开终端里的网址。主机上的终端打印的本地地址（localhost:3000 这类）在本机打开连的是本机，
@@ -1705,6 +1758,32 @@ mod tests {
         let (start, end, target) = find(&term, at(0, 3)).expect("link");
         assert_eq!((start, end), (at(0, 2), at(0, 5)));
         assert_eq!(target, Target::Url("https://example.com/a".into()));
+    }
+
+    #[test]
+    fn claude_code_的_markdown_链接_相对路径在前_屏幕上的字在后() {
+        // 链接写的路径和屏幕上的字不一样：先认链接的，不在时再按字认
+        let term = term(
+            60,
+            3,
+            b"- \x1b]8;;plugins/wms/actions/x.ts#L7\x07actions/x.ts\x1b]8;;\x07: ok",
+        );
+        let all = candidates(&term, at(0, 4));
+        assert_eq!(
+            all.iter().map(|(_, _, t)| t.clone()).collect::<Vec<_>>(),
+            vec![
+                Target::Path {
+                    path: "plugins/wms/actions/x.ts".into(),
+                    line: Some(7),
+                    col: None,
+                },
+                path("actions/x.ts"),
+            ]
+        );
+        assert_eq!((all[0].0, all[0].1), (at(0, 2), at(0, 13)));
+        // 不认的协议：只按字认
+        let term = self::term(40, 3, b"\x1b]8;;mailto:a@b.c\x07see docs/a.md\x1b]8;;\x07");
+        assert_eq!(find(&term, at(0, 6)).map(|l| l.2), Some(path("docs/a.md")));
     }
 }
 

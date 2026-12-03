@@ -963,6 +963,8 @@ impl RepoView {
             return;
         };
         let branch = self.status.as_ref().and_then(|s| s.branch.clone());
+        // 拉取前的位置：HEAD 真的动了才提示，带「撤销」
+        let point = self.undo_point();
         let read = channel.git(&self.entry.path, pull::config_args());
         cx.spawn_in(window, async move |this, cx| {
             // 什么都没配时 git config 以 1 退出：按空的算
@@ -977,7 +979,15 @@ impl RepoView {
                 let missing = tr("未找到远程的上游分支，未合并。");
                 let merge = Step::local(pull::finish_args(finish, autostash, missing));
                 steps.push(merge.shown(pull::finish_shown(finish, autostash)));
-                this.run_seq(tr("拉取"), steps, window, cx, |_, _, _, _| {});
+                this.run_seq(
+                    tr("拉取"),
+                    steps,
+                    window,
+                    cx,
+                    move |this, _, window, cx| {
+                        this.notify_undoable(tr("已拉取"), point, window, cx)
+                    },
+                );
             })
             .ok();
         })

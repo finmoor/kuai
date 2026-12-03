@@ -75,6 +75,8 @@ struct FixupPicker {
     selected: Option<usize>,
     /// 已暂存了几个文件
     staged: usize,
+    /// 打开选择器时的分支、HEAD 和暂存的内容：确认时再核对一遍，不一样就不做
+    checks: Vec<super::ops::Check>,
 }
 
 impl FixupPicker {
@@ -84,8 +86,9 @@ impl FixupPicker {
         };
         // 所选提交是不是这条历史上最早的那个（没有父提交）：变基要用 --root
         window.close_dialog(cx);
+        let checks = self.checks.clone();
         self.repo
-            .update(cx, |repo, cx| repo.run_fixup(row.id, window, cx))
+            .update(cx, |repo, cx| repo.run_fixup(row.id, checks, window, cx))
             .ok();
     }
 }
@@ -293,6 +296,12 @@ impl RepoView {
             return self.failure(tr("推送"), detail, window, cx);
         }
         let hooks = self.hooks_present(&["pre-push"], cx);
+        // 推送失败时的分支和 HEAD：「跳过钩子并推送」确认后核对它们没变，也在确认框里写明分支
+        let checks = self.head_checks();
+        let branch = self
+            .status
+            .as_ref()
+            .and_then(|status| status.branch.clone());
         cx.spawn_in(window, async move |this, cx| {
             let hooked = !hooks.await.is_empty();
             this.update_in(cx, |this, window, cx| {
@@ -316,14 +325,18 @@ impl RepoView {
                             );
                         }
                         let (view, push) = (view.clone(), push.clone());
+                        let (checks, branch) = (checks.clone(), branch.clone());
                         buttons.push(
                             Button::new("hook-skip-push")
                                 .label(tr("跳过钩子并推送…"))
                                 .on_click(move |_, window, cx| {
                                     me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                    let push = push.clone();
+                                    let (push, checks, branch) =
+                                        (push.clone(), checks.clone(), branch.clone());
                                     view.update(cx, |this, cx| {
-                                        this.confirm_skip_push_hook(push, window, cx)
+                                        this.confirm_skip_push_hook(
+                                            push, checks, branch, window, cx,
+                                        )
                                     })
                                     .ok();
                                 }),
@@ -342,10 +355,18 @@ impl RepoView {
     fn confirm_skip_push_hook(
         &mut self,
         push: Vec<String>,
+        checks: Vec<super::ops::Check>,
+        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let description = tr("仅本次推送跳过 pre-push 钩子（--no-verify）。");
+        let description = match &branch {
+            Some(branch) => tf!(
+                "仅本次推送分支 {branch} 时跳过 pre-push 钩子（--no-verify）。",
+                branch
+            ),
+            None => tr("仅本次推送跳过 pre-push 钩子（--no-verify）。").into(),
+        };
         self.confirm_plain(
             tr("跳过钩子并推送？"),
             description,
@@ -355,8 +376,11 @@ impl RepoView {
             move |this, window, cx| {
                 let mut push = push.clone();
                 push.push("--no-verify".into());
-                this.run_net_op(tr("推送"), push, window, cx, |this, _, window, cx| {
-                    this.pushed(window, cx)
+                // 通知开着时切了分支：不能把另一个分支跳过钩子推出去
+                this.verify_then(checks.clone(), window, cx, move |this, window, cx| {
+                    this.run_net_op(tr("推送"), push, window, cx, |this, _, window, cx| {
+                        this.pushed(window, cx)
+                    });
                 });
             },
         );
@@ -475,9 +499,17 @@ impl RepoView {
             &self.entry.path,
             args(&["rev-list", &count, "HEAD", "--not", "--remotes", "--"]),
         );
+        // 暂存的内容：暂存区写成的树（不改任何东西）
+        let tree = channel.git(&self.entry.path, args(&["write-tree"]));
+        let mut checks = self.head_checks();
         let view = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let (list, unpushed) = futures::join!(list, unpushed);
+            let (list, unpushed, tree) = futures::join!(list, unpushed, tree);
+            let tree = tree
+                .ok()
+                .filter(|out| out.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+            checks.push((args(&["write-tree"]), tree));
             let unpushed: HashSet<String> = unpushed
                 .and_then(|out| out.ok())
                 .map(|out| {
@@ -511,6 +543,7 @@ impl RepoView {
                     rows,
                     selected,
                     staged,
+                    checks,
                 });
                 window.open_dialog(cx, move |dialog, _, _| {
                     dialog
@@ -526,7 +559,13 @@ impl RepoView {
 
     /// 并入：先做一个 fixup 提交，再让 git 按 `--autosquash` 把它并进去。未暂存的改动由
     /// `--autostash` 先收起来、做完放回。
-    fn run_fixup(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_fixup(
+        &mut self,
+        id: String,
+        checks: Vec<super::ops::Check>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(channel) = self.channel.clone() else {
             return;
         };
@@ -536,7 +575,6 @@ impl RepoView {
             &self.entry.path,
             args(&["rev-parse", "-q", "--verify", &parent]),
         );
-        let checks = self.head_checks();
         let point = self.undo_point().map(|point| point.soft());
         cx.spawn_in(window, async move |this, cx| {
             let has_parent = has_parent.await.is_ok_and(|out| out.success());

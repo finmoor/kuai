@@ -1047,6 +1047,8 @@ fn make_repo(dir: &Path) {
 }
 
 /// 定时任务：`repo` 里每天 9 点，用 PowerShell 的 `Write-Output` 把提示词打出来。
+/// `exits`：PowerShell 里只有运行完就退出的程序作为参数传提示词，别的起来以后粘贴（`Write-Output`
+/// 不是子进程，粘贴会当成没送达）。
 fn echo_task(repo: &Path, extra: Value) -> Value {
     let mut task = json!({
         "id": "t1",
@@ -1054,7 +1056,7 @@ fn echo_task(repo: &Path, extra: Value) -> Value {
         "prompt": "kuai-task-hello",
         "repo": repo,
         "preset": { "name": "echo", "command": "Write-Output" },
-        "launch": { "command": "Write-Output", "prompt": "arg" },
+        "launch": { "command": "Write-Output", "prompt": "arg", "exits": true },
         "shell": shell(),
         "schedule": { "kind": "daily", "time": "09:00" },
     });
@@ -1190,7 +1192,7 @@ fn 定时任务_工作树里有改动就留着() {
         json!({
             "worktree": "head",
             "schedule": { "kind": "manual" },
-            "launch": { "command": "Set-Content new.txt", "prompt": "arg" },
+            "launch": { "command": "Set-Content new.txt", "prompt": "arg", "exits": true },
         }),
     );
     client.call("task_apply", task);
@@ -1204,6 +1206,45 @@ fn 定时任务_工作树里有改动就留着() {
     let ended = client.call("task_get", json!({}))["runs"][0].clone();
     assert_eq!(ended["changes"], 1);
     assert!(worktree.is_dir(), "有改动的工作树被删了");
+}
+
+#[test]
+fn 仅一次的任务_试运行还开着_到点照样运行() {
+    let mut home = Home::new();
+    home.env = vec![
+        ("FR_KUAID_CLOCK".into(), "2026-11-27 08:59:54".into()),
+        ("FR_KUAID_TASK_TICK".into(), "300".into()),
+    ];
+    let exe = home.install("1.0.0-tasks-once");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let mut client = home.connect(&exe);
+    client.hello();
+    let task = echo_task(
+        &repo,
+        json!({ "schedule": { "kind": "once", "date": "2026-11-27", "time": "09:00" } }),
+    );
+    client.call("task_apply", task);
+    // 九点前试运行：会话刚开，算「仍在运行」
+    let manual = client.call("task_run", json!({ "id": "t1" }));
+    assert_eq!(manual["outcome"], "started", "{manual}");
+    assert_eq!(manual["at"]["hour"], 8, "试运行要在九点前：{manual}");
+
+    let mut scheduled = Value::Null;
+    wait_until("九点的运行", || {
+        let runs = client.call("task_get", json!({}))["runs"].clone();
+        scheduled = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["trigger"] == "scheduled")
+            .cloned()
+            .unwrap_or(Value::Null);
+        !scheduled.is_null()
+    });
+    assert_eq!(scheduled["outcome"], "started", "{scheduled}");
+    let file = client.call("task_get", json!({}));
+    assert_eq!(file["tasks"][0]["enabled"], false, "到点运行后停用");
 }
 
 #[test]

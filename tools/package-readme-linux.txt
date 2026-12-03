@@ -58,9 +58,9 @@ https://github.com/finmoor/kuai 。
 1. 在设置中关闭「开机时自动启动」，移除保存了密码的主机。
 2. 删除此文件夹，以及 ~/.local/share/applications/kuai.desktop、
    ~/.local/share/icons/hicolor/256x256/apps/kuai.png、~/.config/kuai、~/.cache/kuai。
-3. 不再需要本机终端时，先运行 ~/.kuai/"$(cat ~/.kuai/run/current)"/kuaid --stop，
+3. 不再需要本机终端时，先关闭「开机时启动」（设置中的「开机时自动启动」及本机的「常驻进程」项），再运行 ~/.kuai/"$(cat ~/.kuai/run/current)"/kuaid --stop，
    显示「常驻进程已退出」后删除 ~/.kuai。
-4. 远程主机上：同样先运行 ~/.kuai/"$(cat ~/.kuai/run/current)"/kuaid --stop，再删除 ~/.kuai。
+4. 远程主机上：先在主机的「管理… → 常驻进程」中关闭「开机时启动」（或用 crontab -e 删掉 @reboot …/.kuai/boot.sh 那一行），再运行 ~/.kuai/"$(cat ~/.kuai/run/current)"/kuaid --stop，再删除 ~/.kuai。
 
 其他
 ----

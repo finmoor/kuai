@@ -82,6 +82,14 @@ pub struct Task {
     /// 停下时通知
     #[serde(default = "yes")]
     pub notify: bool,
+    /// 修订号：每改一次加一，由 kuaid 维护（[`TaskFile::apply_as`]）。保存时带着打开时的号，
+    /// 号对不上说明别处改过或删了，保存被拒；0 是没有号（新建的、旧客户端发来的），不检查
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rev: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Task {
@@ -241,6 +249,19 @@ pub struct Run {
     /// 运行前替程序信任了新建的工作树（协议 21 起）：删工作树时把这条信任一起删掉
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted: bool,
+    /// 会话开出来的时刻（1970 年以来的秒数）：终端编号在 kuaid 重启后会从头再用，认会话时一起比对。
+    /// 0 是没记（旧版本的记录）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub term_at: u64,
+    /// 启动时任务选的仓库：清理工作树、分支只认这个，不看之后改过的任务
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+    /// 启动时运行的程序的命令（清理时认是哪家 AI 助手）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// 替程序信任工作树时写的是哪个配置文件：撤销就去那个文件，不重新推算
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_file: Option<String>,
     /// 会话转成了普通会话（协议 19 起，[`TaskOp::Detach`]）：会话照常开着、列在会话页里，不再算这个
     /// 任务的。`ended` 记的是转的时候，所以「保留会话」、跟着会话记最后一行这些都不再管它
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -262,10 +283,16 @@ pub enum TaskOp {
 }
 
 /// 主机的钟：推给客户端时带上，客户端拿它算「下次运行」、显示时区。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clock {
     /// 主机现在的本地时间
     pub now: Wall,
+    /// `now` 那一分钟的第几秒（旧的 kuaid 不报，是 0）
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub second: u32,
+    /// 客户端收到的时刻（不传）：客户端按它从 `now` 往后数，不用自己的钟，两台电脑的钟差多少都不影响
+    #[serde(skip, default = "std::time::Instant::now")]
+    pub seen: std::time::Instant,
     /// 比 UTC 快多少分钟（东八区是 480）
     pub offset: i32,
     /// 时区的名字（`Asia/Shanghai`、`中国标准时间`）；不知道是空的
@@ -273,7 +300,31 @@ pub struct Clock {
     pub zone: String,
 }
 
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Default for Clock {
+    fn default() -> Clock {
+        Clock {
+            now: Wall::default(),
+            second: 0,
+            seen: std::time::Instant::now(),
+            offset: 0,
+            zone: String::new(),
+        }
+    }
+}
+
 impl Clock {
+    /// 主机现在的本地时间：从它报的那一刻（精确到秒）按收到后流逝的时间往后数。
+    pub fn host_now(&self) -> Wall {
+        let seconds = self.now.minutes() * 60
+            + i64::from(self.second)
+            + i64::try_from(self.seen.elapsed().as_secs()).unwrap_or(0);
+        Wall::from_minutes(seconds.div_euclid(60))
+    }
+
     /// `UTC+8`、`UTC-3:30`、`UTC+0`。
     pub fn offset_text(&self) -> String {
         let sign = if self.offset < 0 { '-' } else { '+' };
@@ -331,14 +382,48 @@ impl TaskFile {
 
     /// 依次执行这串动作，返回有没有改动（有就把版本号加一）。做不了的报错，这时 `self` 不动。
     pub fn apply(&mut self, ops: &[TaskOp]) -> Result<bool> {
+        self.apply_as(ops, u32::MAX)
+    }
+
+    /// 同 [`TaskFile::apply`]，`protocol` 是发来动作的客户端的协议版本：旧客户端的任务结构里没有
+    /// 后来加的字段（`custom` 协议 19、`trust` 和 `dir` 协议 21），整个换掉时这些字段按已存的保留，
+    /// 不被清成默认值。
+    pub fn apply_as(&mut self, ops: &[TaskOp], protocol: u32) -> Result<bool> {
         let mut next = self.clone();
         for op in ops {
             match op {
                 TaskOp::Set { task } => {
-                    check(task)?;
+                    let mut task = (**task).clone();
+                    if let Some(old) = next.task(&task.id) {
+                        if task.rev != 0 && task.rev != old.rev {
+                            bail!(tr("任务已在别处修改，请关闭后重新打开"));
+                        }
+                        keep_unknown(&mut task, old, protocol);
+                    }
+                    check(&task)?;
+                    if !task.dir.is_empty()
+                        && next.tasks.iter().any(|other| {
+                            other.id != task.id && other.dir.eq_ignore_ascii_case(&task.dir)
+                        })
+                    {
+                        bail!(tr("任务目录已被别的任务使用，请改任务名称"));
+                    }
                     match next.task_mut(&task.id) {
-                        Some(old) => *old = (**task).clone(),
-                        None => next.tasks.push((**task).clone()),
+                        Some(old) => {
+                            task.rev = old.rev;
+                            if task != *old {
+                                task.rev += 1;
+                                *old = task;
+                            }
+                        }
+                        None => {
+                            // 带着修订号却找不到：已经被别处删了，不能再建回来
+                            if task.rev != 0 {
+                                bail!(tr("任务已在别处删除，请关闭后重新打开"));
+                            }
+                            task.rev = 1;
+                            next.tasks.push(task);
+                        }
                     }
                 }
                 TaskOp::Remove { id } => {
@@ -349,9 +434,13 @@ impl TaskFile {
                     next.runs.retain(|run| run.task != *id);
                 }
                 TaskOp::Enable { id, enabled } => {
-                    next.task_mut(id)
-                        .with_context(|| tf!("任务 {id} 不存在", id))?
-                        .enabled = *enabled;
+                    let task = next
+                        .task_mut(id)
+                        .with_context(|| tf!("任务 {id} 不存在", id))?;
+                    if task.enabled != *enabled {
+                        task.enabled = *enabled;
+                        task.rev += 1;
+                    }
                 }
                 TaskOp::Detach { run } => {
                     // 没选仓库的任务：会话页按仓库分组，放不进去，运行只在任务页里看
@@ -386,7 +475,8 @@ impl TaskFile {
         Ok(changed)
     }
 
-    /// 加一条运行记录（放在最前面），返回它的编号。每个任务只留最近 [`RUNS_KEPT`] 条。
+    /// 加一条运行记录（放在最前面），返回它的编号。每个任务的历史（已结束、跳过、失败的）只留最近
+    /// [`RUNS_KEPT`] 条；会话还开着的运行不裁剪，免得重叠检查、会话归属和工作树清理失去依据。
     pub fn add_run(&mut self, mut run: Run) -> String {
         self.next_run += 1;
         run.id = format!("r{}", self.next_run);
@@ -396,6 +486,9 @@ impl TaskFile {
         let mut seen = 0;
         self.runs.retain(|run| {
             if run.task != task {
+                return true;
+            }
+            if run.term.is_some() && run.ended.is_none() {
                 return true;
             }
             seen += 1;
@@ -410,6 +503,23 @@ impl TaskFile {
         self.tasks
             .iter()
             .any(|task| task.enabled && !matches!(task.schedule, Schedule::Manual))
+    }
+}
+
+/// 旧客户端不认得的字段按已存的 `old` 保留（见 [`TaskFile::apply_as`]）。
+fn keep_unknown(task: &mut Task, old: &Task, protocol: u32) {
+    if protocol < 19 {
+        // 命令是自定义的：旧客户端按预设重拼了命令，换回已存的
+        if old.custom {
+            task.custom = true;
+            task.launch = old.launch.clone();
+        }
+    }
+    if protocol < 21 {
+        task.trust = old.trust;
+        if task.repo.is_empty() {
+            task.dir = old.dir.clone();
+        }
     }
 }
 
@@ -555,7 +665,13 @@ pub fn cron_error_text(err: &crate::schedule::CronError) -> String {
 /// 读任务文件。没有就是空的；坏了读上一份，也坏了就从空的开始，坏的那份改名留着。
 pub fn load(path: &Path) -> TaskFile {
     match read(path) {
-        Ok(Some(file)) => return file,
+        Ok(Some(mut file)) => {
+            // 旧版本存的任务没有修订号：从 1 起，保存时才查得出别处改过
+            for task in &mut file.tasks {
+                task.rev = task.rev.max(1);
+            }
+            return file;
+        }
         Ok(None) => {}
         Err(err) => {
             eprintln!("{err:#}");
@@ -737,6 +853,7 @@ mod tests {
             overlap: Overlap::Skip,
             keep: 3,
             notify: true,
+            rev: 0,
         }
     }
 
@@ -944,6 +1061,7 @@ mod tests {
             now: Wall::new(2026, 11, 27, 12, 14),
             offset: 0,
             zone: "Etc/UTC".into(),
+            ..Default::default()
         });
         save(&path, &file).unwrap();
         let back = load(&path);
@@ -977,6 +1095,26 @@ mod tests {
         assert!(check(&bad).is_err());
         bad.custom = true;
         assert!(check(&bad).is_ok());
+    }
+
+    #[test]
+    fn 主机现在几点从它报的那一刻往后数() {
+        let mut clock = Clock {
+            now: Wall::new(2026, 11, 27, 23, 59),
+            second: 30,
+            ..Default::default()
+        };
+        // 刚收到
+        assert_eq!(clock.host_now(), Wall::new(2026, 11, 27, 23, 59));
+        // 收到以后过了 45 秒：跨到下一分钟（跨天）
+        clock.seen -= std::time::Duration::from_secs(45);
+        assert_eq!(clock.host_now(), Wall::new(2026, 11, 28, 0, 0));
+        // 不报秒的旧 kuaid 按 0 算
+        let mut json = serde_json::to_value(&clock).unwrap();
+        assert!(json.get("seen").is_none());
+        json.as_object_mut().unwrap().remove("second");
+        let old: Clock = serde_json::from_value(json).unwrap();
+        assert_eq!(old.second, 0);
     }
 
     #[test]
@@ -1082,5 +1220,142 @@ mod tests {
         assert!(json.get("dir").is_none() && json.get("trust").is_none());
         let back: Task = serde_json::from_value(json).unwrap();
         assert!(back.dir.is_empty() && !back.trust);
+    }
+    fn set(task: &Task) -> TaskOp {
+        TaskOp::Set {
+            task: Box::new(task.clone()),
+        }
+    }
+
+    #[test]
+    fn 旧的编辑快照不能覆盖别处的修改_也不能复活删掉的任务() {
+        let mut file = TaskFile::default();
+        file.apply(&[set(&task("a"))]).unwrap();
+        // 编辑窗口打开时的快照
+        let snapshot = file.task("a").unwrap().clone();
+        assert_eq!(snapshot.rev, 1);
+        // 别处暂停了它
+        file.apply(&[TaskOp::Enable {
+            id: "a".into(),
+            enabled: false,
+        }])
+        .unwrap();
+        // 旧快照保存：被拒，任务仍是暂停的
+        let mut edited = snapshot.clone();
+        edited.name = "改名".into();
+        assert!(file.apply(&[set(&edited)]).is_err());
+        assert!(!file.task("a").unwrap().enabled);
+        assert_eq!(file.task("a").unwrap().name, "每日提交评审");
+        // 重新打开再改：通过，修订号加一
+        let mut fresh = file.task("a").unwrap().clone();
+        fresh.name = "改名".into();
+        file.apply(&[set(&fresh)]).unwrap();
+        assert_eq!(file.task("a").unwrap().rev, fresh.rev + 1);
+        // 别处删了：旧快照保存不会建回来
+        file.apply(&[TaskOp::Remove { id: "a".into() }]).unwrap();
+        assert!(file.apply(&[set(&fresh)]).is_err());
+        assert!(file.task("a").is_none());
+        // 没有修订号的（新建）照常建
+        file.apply(&[set(&task("a"))]).unwrap();
+        assert_eq!(file.task("a").unwrap().rev, 1);
+    }
+
+    #[test]
+    fn 没有改动的保存不加修订号() {
+        let mut file = TaskFile::default();
+        file.apply(&[set(&task("a"))]).unwrap();
+        let same = file.task("a").unwrap().clone();
+        assert!(!file.apply(&[set(&same)]).unwrap());
+        assert_eq!(file.task("a").unwrap().rev, 1);
+    }
+
+    #[test]
+    fn 旧协议的客户端保存不清掉新字段() {
+        let mut file = TaskFile::default();
+        let mut stored = task("a");
+        stored.trust = true;
+        stored.custom = true;
+        stored.launch = crate::task::custom_launch("claude --my-flag");
+        file.apply(&[set(&stored)]).unwrap();
+        // 协议 18 的客户端：结构里没有 custom、trust，按预设重拼了命令，只改了名字
+        let mut old_client = task("a");
+        old_client.name = "新名字".into();
+        file.apply_as(&[set(&old_client)], 18).unwrap();
+        let now = file.task("a").unwrap();
+        assert_eq!(now.name, "新名字");
+        assert!(now.custom && now.trust);
+        assert_eq!(now.launch.command, "claude --my-flag");
+        // 协议 20 的客户端有 custom、没有 trust
+        let mut client20 = file.task("a").unwrap().clone();
+        client20.trust = false;
+        client20.name = "再改".into();
+        file.apply_as(&[set(&client20)], 20).unwrap();
+        assert!(file.task("a").unwrap().trust);
+        // 新协议的客户端可以关掉信任
+        let mut client21 = file.task("a").unwrap().clone();
+        client21.trust = false;
+        file.apply_as(&[set(&client21)], 21).unwrap();
+        assert!(!file.task("a").unwrap().trust);
+    }
+
+    #[test]
+    fn 旧协议的客户端改没有仓库的任务_目录保留() {
+        let mut file = TaskFile::default();
+        let mut free = task("a");
+        free.repo = String::new();
+        free.dir = "夜间整理".into();
+        file.apply(&[set(&free)]).unwrap();
+        // 协议 20 的客户端不认得 dir，发来的 repo、dir 都是空的
+        let mut old_client = free.clone();
+        old_client.dir = String::new();
+        old_client.name = "改名".into();
+        file.apply_as(&[set(&old_client)], 20).unwrap();
+        assert_eq!(file.task("a").unwrap().dir, "夜间整理");
+        assert_eq!(file.task("a").unwrap().name, "改名");
+    }
+
+    #[test]
+    fn 任务目录不能和别的任务重复() {
+        let mut file = TaskFile::default();
+        let mut one = task("a");
+        one.repo = String::new();
+        one.dir = "nightly".into();
+        file.apply(&[set(&one)]).unwrap();
+        let mut two = task("b");
+        two.repo = String::new();
+        two.dir = "Nightly".into();
+        assert!(file.apply(&[set(&two)]).is_err());
+        two.dir = "nightly-2".into();
+        assert!(file.apply(&[set(&two)]).is_ok());
+    }
+
+    #[test]
+    fn 还开着会话的运行不被五十条的上限挤掉() {
+        let mut file = TaskFile::default();
+        let live = file.add_run(Run {
+            task: "a".into(),
+            term: Some("7".into()),
+            ..Default::default()
+        });
+        for minute in 0..(RUNS_KEPT as u32 + 10) {
+            file.add_run(Run {
+                task: "a".into(),
+                outcome: Outcome::Skipped,
+                at: Wall::new(2026, 11, 27, 9, minute % 60),
+                ..Default::default()
+            });
+        }
+        assert!(file.runs.iter().any(|run| run.id == live));
+        // 历史仍只留 RUNS_KEPT 条，活动的另算
+        assert_eq!(file.runs_of("a").count(), RUNS_KEPT + 1);
+        // 结束以后才参与裁剪
+        file.run_mut(&live).unwrap().ended = Some(1);
+        file.add_run(Run {
+            task: "a".into(),
+            outcome: Outcome::Skipped,
+            ..Default::default()
+        });
+        assert_eq!(file.runs_of("a").count(), RUNS_KEPT);
+        assert!(!file.runs.iter().any(|run| run.id == live));
     }
 }

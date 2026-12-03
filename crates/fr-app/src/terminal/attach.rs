@@ -24,6 +24,7 @@ use super::keys;
 const KEEP_LOCAL: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// 要发给终端里的程序的一样东西。
+#[derive(Clone)]
 pub enum Attachment {
     /// 本机的一个文件
     File(PathBuf),

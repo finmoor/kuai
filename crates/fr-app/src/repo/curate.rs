@@ -40,6 +40,8 @@ const LIST_MIN: f32 = 380.;
 const LIST_MAX: f32 = 600.;
 /// 一并移动别的分支要的 git 版本（清单里的 `update-ref`）
 const UPDATE_REFS_GIT: (u32, u32, u32) = (2, 38, 0);
+/// 拆分的 reset 没做成时最多试几次
+const SPLIT_TRIES: u8 = 4;
 
 /// 对一个提交做什么（界面上的选项；改说明的新内容在那一行自己的输入框里）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +135,9 @@ pub(super) struct Curate {
     others: Vec<(String, String)>,
     /// 这些分支跟着一起移动
     move_others: bool,
+    /// 范围里的提交上、但在别的工作树里检出的分支：不移动（手写的 `update-ref` 不会像
+    /// `--update-refs` 那样自己跳过，移走后那个工作树的索引和文件就和分支对不上）
+    elsewhere: Vec<String>,
     focus: FocusHandle,
 }
 
@@ -216,6 +221,43 @@ fn short(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
+/// 范围里的提交上别的本地分支，分成能跟着移动的（提交，分支名）和在别的工作树里检出的（只列名字）。
+/// 当前分支自己会跟着走，不算。
+fn movable_branches(
+    branches: &[fr_core::refs::Branch],
+    held_elsewhere: impl Fn(&str) -> bool,
+    original: &[String],
+) -> (Vec<(String, String)>, Vec<String>) {
+    let mut movable = Vec::new();
+    let mut elsewhere = Vec::new();
+    for branch in branches
+        .iter()
+        .filter(|branch| !branch.current && original.contains(&branch.target))
+    {
+        if held_elsewhere(&branch.name) {
+            elsewhere.push(branch.name.clone());
+        } else {
+            movable.push((branch.target.clone(), branch.name.clone()));
+        }
+    }
+    (movable, elsewhere)
+}
+
+/// 开始整理前要核对的一并移动的分支：指着的提交还是打开时的，也没被别的工作树检出。
+fn moved_checks(moved: &[(String, String)]) -> Vec<super::ops::Check> {
+    moved
+        .iter()
+        .map(|(id, name)| {
+            let args = vec![
+                "for-each-ref".to_string(),
+                "--format=%(objectname) %(worktreepath)".to_string(),
+                name.clone(),
+            ];
+            (args, Some(id.clone()))
+        })
+        .collect()
+}
+
 impl RepoView {
     /// 提交右键「整理此后的提交…」：整理 `base` 之后到 HEAD 的提交。
     pub(super) fn interactive_rebase(
@@ -239,21 +281,40 @@ impl RepoView {
         self.open_curate(base, Preset::Squash(squash), window, cx);
     }
 
-    /// 「整理待推送的 N 个提交…」：起点取上游，是最常用也最安全的范围。
+    /// 「整理待推送的 N 个提交…」：起点取和上游的共同祖先（git 解析 `@{upstream}`，本地上游也行）。
+    /// 分叉时上游本身不在当前分支的历史上，不能直接当起点。
     pub(super) fn curate_unpushed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let upstream = self
+        let has_upstream = self
             .status
             .as_ref()
-            .and_then(|status| status.upstream.clone());
-        match upstream {
-            Some(upstream) => {
-                self.open_curate(format!("refs/remotes/{upstream}"), Preset::None, window, cx)
-            }
-            None => {
-                let text = tr("当前分支无上游。请右键起点提交，选择「整理此后的提交…」。");
-                window.push_notification(Notification::info(text), cx);
-            }
-        }
+            .is_some_and(|status| status.upstream.is_some());
+        let Some(channel) = self.channel.clone().filter(|_| has_upstream) else {
+            let text = tr("当前分支无上游。请右键起点提交，选择「整理此后的提交…」。");
+            window.push_notification(Notification::info(text), cx);
+            return;
+        };
+        let args = ["merge-base", "HEAD", "@{upstream}"]
+            .map(String::from)
+            .to_vec();
+        let read = channel.git(&self.entry.path, args);
+        cx.spawn_in(window, async move |this, cx| {
+            let base = read
+                .await
+                .ok()
+                .filter(|out| out.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .filter(|base| !base.is_empty());
+            this.update_in(cx, |this, window, cx| match base {
+                Some(base) => this.open_curate(base, Preset::None, window, cx),
+                None => {
+                    let text =
+                        tr("无法确定与上游的共同起点。请右键起点提交，选择「整理此后的提交…」。");
+                    window.push_notification(Notification::warning(text), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 在一个提交上点右键只改它：从它的父提交开始整理，它那一行先设成 `kind`。
@@ -371,14 +432,11 @@ impl RepoView {
                         .collect(),
                     None => HashSet::new(),
                 };
-                // 范围里的提交上别的本地分支（当前分支自己会跟着走，不算）
-                let others: Vec<(String, String)> = this
-                    .refs
-                    .branches
-                    .iter()
-                    .filter(|branch| !branch.current && original.contains(&branch.target))
-                    .map(|branch| (branch.target.clone(), branch.name.clone()))
-                    .collect();
+                let (others, elsewhere) = movable_branches(
+                    &this.refs.branches,
+                    |name| this.tree_holding(name).is_some(),
+                    &original,
+                );
                 let mut selected = original.first().cloned();
                 let rows = commits
                     .into_iter()
@@ -409,6 +467,7 @@ impl RepoView {
                     problem: None,
                     others,
                     move_others: can_move,
+                    elsewhere,
                     focus: cx.focus_handle(),
                 };
                 // 预设成「修改说明」的那一行要有输入框
@@ -626,9 +685,13 @@ impl RepoView {
             false => Vec::new(),
         };
         let (base, original) = (curate.base.clone(), curate.original.clone());
-        self.curate = None;
-        self.clear_commit_selection(cx);
-        self.sidebar_select_history();
+        if let Some(running) = &self.op {
+            window.push_notification(
+                Notification::warning(tf!("请等待「{running}」完成", running)),
+                cx,
+            );
+            return;
+        }
         self.run_curate(base, items, original, moved, window, cx);
     }
 
@@ -653,14 +716,18 @@ impl RepoView {
             .filter(|item| matches!(item.action, Action::Pick | Action::Reword(_)))
             .count();
         let listed = vec!["rev-list".into(), format!("{base}..HEAD"), "--".into()];
-        let checks = vec![(listed, Some(original.join("\n")))];
+        let mut checks = vec![(listed, Some(original.join("\n")))];
+        checks.extend(moved_checks(&moved));
         // 一并移动的分支撤销时也要退回去
         let refs = moved
             .iter()
             .map(|(id, name)| (name.clone(), id.clone()))
             .collect();
         let point = self.undo_point().map(|point| point.with_refs(refs));
+        // 核对通过、操作真的开始以后才丢掉整理视图：核对失败或被别页占着写锁时，排好的清单和新写的
+        // 说明还在
         self.verify_then(checks, window, cx, move |this, window, cx| {
+            let saved = this.curate.take();
             this.run_seq(
                 tr("整理提交"),
                 vec![step],
@@ -671,6 +738,12 @@ impl RepoView {
                     this.notify_undoable(text, point, window, cx);
                 },
             );
+            if this.op.is_none() {
+                this.curate = saved;
+                return;
+            }
+            this.clear_commit_selection(cx);
+            this.sidebar_select_history();
         });
     }
 
@@ -708,6 +781,7 @@ impl RepoView {
         let Some(paused) = &self.rebase else {
             self.split = None;
             self.split_started = None;
+            self.split_tries = 0;
             return;
         };
         // 清单里的 `break`、命令没通过停下时没有 `REBASE_HEAD`，按伪引用认不出来
@@ -734,6 +808,7 @@ impl RepoView {
             self.rebase = None;
             self.split = None;
             self.split_started = None;
+            self.split_tries = 0;
             self.rebase_task = None;
             self.rebase_reading = false;
             return;
@@ -773,33 +848,79 @@ impl RepoView {
         cx.defer_in(window, |this, window, cx| this.begin_split(window, cx));
     }
 
-    /// 拆分：要拆的提交已经放上去了，把它的改动放回工作区（`git reset HEAD^`），提交说明框里先填上
-    /// 原来的说明。同一个提交只做一次：没做成（比如这时正在做别的操作）就等下一次刷新。
+    /// 拆分：要拆的提交已经放上去了，把它的改动放回工作区（`git reset <提交>^`），提交说明框里先填上
+    /// 原来的说明。同一个提交同时只做一次；没做成（正在做别的操作、别页占着写锁、命令失败）隔几秒
+    /// 重试，最多 [`SPLIT_TRIES`] 次。reset 写明目标并先核对 HEAD 就是这个提交：别的窗口已经拆过时
+    /// 不会再多退一个提交。
     fn begin_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(stopped) = self.rebase.as_ref().and_then(|p| p.stopped.clone()) else {
+        let Some((stopped, amend)) = self
+            .rebase
+            .as_ref()
+            .and_then(|p| p.stopped.clone().zip(p.amend.clone()))
+        else {
             return;
         };
         if self.op.is_some() || self.split_started.as_deref() == Some(stopped.as_str()) {
             return;
         }
         self.split_started = Some(stopped.clone());
-        let reset = vec!["reset".into(), "-q".into(), "HEAD^".into()];
-        self.run_op(
-            tr("拆分"),
-            reset,
-            None,
-            window,
-            cx,
-            move |this, _, window, cx| {
-                if let Some(paused) = &mut this.rebase {
-                    // 改动放回去以后 HEAD 退了一步：不等刷新，先记成已经放回
-                    paused.head.clear();
+        let checks = vec![(
+            ["rev-parse", "-q", "--verify", "HEAD"]
+                .map(String::from)
+                .to_vec(),
+            Some(amend.clone()),
+        )];
+        self.verify_then(checks, window, cx, move |this, window, cx| {
+            let reset = vec!["reset".into(), "-q".into(), format!("{amend}^")];
+            let done = stopped.clone();
+            this.run_op_with(
+                tr("拆分"),
+                reset,
+                window,
+                cx,
+                move |this, result, window, cx| match result {
+                    Ok(_) => {
+                        this.split_tries = 0;
+                        if let Some(paused) = &mut this.rebase {
+                            // 改动放回去以后 HEAD 退了一步：不等刷新，先记成已经放回
+                            paused.head.clear();
+                        }
+                        this.show_changes(cx);
+                        this.load_split_files(cx);
+                        this.prefill_split_message(done, window, cx);
+                    }
+                    Err(text) => {
+                        this.failure(tr("拆分"), text, window, cx);
+                        this.retry_split_later(done, cx);
+                    }
+                },
+            );
+            // 没开始（别页占着写锁等）：也隔一会儿再来
+            if this.op.is_none() {
+                this.retry_split_later(stopped, cx);
+            }
+        });
+    }
+
+    /// 几秒后清掉「已开始」的记号，让下一次画的时候 [`Self::sync_split`] 重试；试够了就不再试。
+    fn retry_split_later(&mut self, stopped: String, cx: &mut Context<Self>) {
+        self.split_tries += 1;
+        if self.split_tries >= SPLIT_TRIES {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.split_started.as_deref() == Some(stopped.as_str()) {
+                    this.split_started = None;
+                    cx.notify();
                 }
-                this.show_changes(cx);
-                this.load_split_files(cx);
-                this.prefill_split_message(stopped.clone(), window, cx);
-            },
-        );
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 读要拆分的那个提交改了哪些文件：横幅上「还有几个文件没提交」按它数。
@@ -1233,6 +1354,17 @@ impl RepoView {
                 .into_any_element(),
             });
         }
+        if !curate.elsewhere.is_empty() {
+            let names = curate.elsewhere.join(tr("、"));
+            notes.push(
+                line(
+                    IconName::TriangleAlert,
+                    warning,
+                    tf!("{names} 在其他工作树中检出，不会随之移动。", names).into(),
+                )
+                .into_any_element(),
+            );
+        }
         if dirty {
             notes.push(
                 line(
@@ -1260,15 +1392,12 @@ impl RepoView {
                   _: &mut Window,
                   _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
                 if let Some(upstream) = &upstream {
-                    let (view, base) = (view.clone(), format!("refs/remotes/{upstream}"));
+                    let view = view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(tf!("{upstream} 之后的提交（待推送）", upstream))
                             .on_click(move |_, window, cx| {
-                                let base = base.clone();
-                                view.update(cx, |this, cx| {
-                                    this.open_curate(base, Preset::None, window, cx)
-                                })
-                                .ok();
+                                view.update(cx, |this, cx| this.curate_unpushed(window, cx))
+                                    .ok();
                             }),
                     );
                 }

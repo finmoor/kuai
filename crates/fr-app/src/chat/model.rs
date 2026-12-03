@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use fr_core::chat::{ChatBody, ChatEntry, ChatImage, ChatPush, ChatSession, Decision};
+use fr_core::term_text::Prompt;
 use serde_json::Value;
 
 /// 只读不改的工具：连着的几次合成一行（读到的图照样显示）
@@ -169,7 +170,28 @@ impl Chat {
                 .copied();
         }
         out.reverse();
-        out
+        // 压缩后 Claude Code 把压缩前的几条原样重写一遍（kuaid 另起编号 `<uuid>~2`）：正文一样的
+        // 重写只用来接链，不再显示第二遍
+        let mut kept: Vec<usize> = Vec::with_capacity(out.len());
+        for index in out {
+            let entry = &self.entries[index];
+            let copy = entry.uuid.rsplit_once('~').is_some_and(|(base, n)| {
+                n.parse::<u32>().is_ok()
+                    && kept.iter().any(|&earlier| {
+                        let other = &self.entries[earlier];
+                        other.body == entry.body
+                            && other
+                                .uuid
+                                .rsplit_once('~')
+                                .map_or(other.uuid.as_str(), |(b, _)| b)
+                                == base
+                    })
+            });
+            if !copy {
+                kept.push(index);
+            }
+        }
+        kept
     }
 
     /// 这次工具调用的结果。
@@ -379,8 +401,13 @@ impl Chat {
                 branch
                     .iter()
                     .rev()
-                    .take_while(|entry| {
-                        !matches!(entry.body, ChatBody::User { .. } | ChatBody::Command { .. })
+                    // 上一轮结束（Turn、打断）也要停：闲着时到的后台任务通知带起新的一轮，不能越过它
+                    .take_while(|entry| match &entry.body {
+                        ChatBody::User { .. }
+                        | ChatBody::Command { .. }
+                        | ChatBody::Turn { .. } => false,
+                        ChatBody::Note { tag, .. } => tag != "interrupt",
+                        _ => true,
                     })
                     .find(open)
             })?;
@@ -398,6 +425,48 @@ impl Chat {
             at: entry.at.clone(),
             result: None,
         })
+    }
+}
+
+/// 记录里的这次调用是不是屏幕上确认框问的那一次：命令、文件名、网址对得上才算。对不上（子任务里
+/// 的调用、并发里已放行还在跑的那个）或看不出来时是 false，卡片照屏幕画。
+pub fn call_matches(call: &Call, prompt: &Prompt) -> bool {
+    let squash = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let screen = squash(&format!(
+        "{} {} {}",
+        prompt.question,
+        prompt.head.join(" "),
+        prompt.body.join(" ")
+    ));
+    match call.name.as_str() {
+        "Bash" | "PowerShell" => {
+            let shown = squash(&prompt.body.join(" "));
+            let command = squash(call.arg("command"));
+            if shown.is_empty() || command.is_empty() {
+                return false;
+            }
+            // 屏幕上的命令可能折行、截断：比开头一截
+            let n = shown.chars().count().min(command.chars().count()).min(30);
+            let cut = |text: &str| text.chars().take(n).collect::<String>();
+            cut(&shown) == cut(&command)
+        }
+        name if EDITS.contains(&name) => {
+            let path = call.path().replace('\\', "/");
+            let file = path.rsplit('/').next().unwrap_or_default();
+            !file.is_empty() && screen.contains(file)
+        }
+        "WebFetch" => {
+            let url = call.arg("url");
+            let host = url
+                .split_once("://")
+                .map_or(url, |(_, rest)| rest)
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            !host.is_empty() && screen.contains(host)
+        }
+        "ExitPlanMode" => prompt.question.to_lowercase().contains("proceed"),
+        _ => false,
     }
 }
 
@@ -794,9 +863,9 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
                     ..Open::default()
                 });
             }
-            // 后台任务的通知：多半在一轮中间到，那是这一轮过程里的一步，不另起一轮（不然一轮被切成
-            // 好几段）；闲着时到的，Claude Code 接着处理它，带起一轮
-            Row::Note { .. } if tag == "task" => match open.as_mut() {
+            // 后台任务的通知、别的会话发来的消息：多半在一轮中间到，那是这一轮过程里的一步，不另起
+            // 一轮（不然一轮被切成好几段）；闲着时到的，Claude Code 接着处理它，带起一轮
+            Row::Note { .. } if tag == "task" || tag == "peer" => match open.as_mut() {
                 Some(turn) => turn.body.push(at),
                 None => {
                     open = Some(Open {
@@ -1277,6 +1346,92 @@ mod tests {
             ),
         ]));
         assert_eq!(chat.waiting_call().unwrap().id, "c");
+    }
+
+    /// 闲着时到的后台任务通知带起新的一轮：确认的调用还没写进记录时，不拿上一轮里没结果的。
+    #[test]
+    fn 等确认的调用_不越过后台任务通知拿上一轮的() {
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            entry("u1", None, user("跑测试")),
+            entry(
+                "t1",
+                Some("u1"),
+                tool("a", "Bash", json!({"command": "cargo test"})),
+            ),
+            entry("d1", Some("t1"), ChatBody::Turn { ms: 10 }),
+            entry(
+                "n1",
+                Some("d1"),
+                ChatBody::Note {
+                    tag: "task".into(),
+                    text: "完成".into(),
+                },
+            ),
+        ]));
+        assert!(chat.waiting_call().is_none());
+    }
+
+    #[test]
+    fn 确认框和记录里的调用对得上才按记录画() {
+        let prompt = |head: &[&str], body: &[&str], question: &str| Prompt {
+            question: question.into(),
+            options: Vec::new(),
+            amend: false,
+            head: head.iter().map(|s| s.to_string()).collect(),
+            body: body.iter().map(|s| s.to_string()).collect(),
+        };
+        let call = |name: &str, input: Value| Call {
+            uuid: String::new(),
+            id: "x".into(),
+            name: name.into(),
+            input,
+            at: String::new(),
+            result: None,
+        };
+        let bash = prompt(
+            &["Bash command"],
+            &["rm -rf 中文目录"],
+            "Do you want to proceed?",
+        );
+        assert!(call_matches(
+            &call("Bash", json!({"command": "rm -rf 中文目录"})),
+            &bash
+        ));
+        assert!(!call_matches(
+            &call("Bash", json!({"command": "ls"})),
+            &bash
+        ));
+        // 子任务里要权限：记录里没结果的是 Agent 调用
+        assert!(!call_matches(
+            &call("Agent", json!({"description": "查"})),
+            &bash
+        ));
+        let edit = prompt(
+            &["Edit file"],
+            &[],
+            "Do you want to make this edit to a.rs?",
+        );
+        assert!(call_matches(
+            &call("Edit", json!({"file_path": "C:\\w\\a.rs"})),
+            &edit
+        ));
+        assert!(!call_matches(
+            &call("Edit", json!({"file_path": "b.rs"})),
+            &edit
+        ));
+    }
+
+    #[test]
+    fn 压缩后重写的回复只显示一次() {
+        let mut chat = Chat::default();
+        chat.apply(push(vec![
+            entry("u1", None, user("开始")),
+            entry("a2", Some("u1"), text("二")),
+            entry("a2~2", Some("a2"), text("二")),
+            entry("a4", Some("a2~2"), text("四")),
+        ]));
+        assert_eq!(kinds(&chat), ["user", "text", "text"]);
     }
 
     #[test]

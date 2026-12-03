@@ -48,7 +48,7 @@ Run Claude Code on your own computer and the laptop runs hot with the fans on; c
 | With SSH alone | With Kuai |
 |---|---|
 | The SSH session drops and the half-finished task goes with it, so you wrap everything in tmux | Terminals live on the server: lose the network, close the window or the laptop, and they keep running. Open Kuai again and the screen is as you left it |
-| Several tasks are running and you cannot tell which one is waiting for you | One page lists the terminals of every repository on every host and tells you when one stops |
+| Several tasks are running and you cannot tell which one is waiting for you | One page lists the terminals of every repository on this host (one window per host) and tells you when one stops |
 | To show it a screenshot you upload the file first, then paste the path | Paste the screenshot or drop the file on the terminal; it is uploaded for you |
 | It changed dozens of files and all you have is `git diff` in a terminal | Review side by side, stage the lines you want, discard the rest |
 | It rebased or reset a branch into a mess and you dig through the reflog to get it back | Recover commits lists every move of your branches, and you create a branch at any step; a rebase, reset or merge done in Kuai can simply be undone |
@@ -67,9 +67,9 @@ Sessions, Git and Files sit side by side in the title bar, and each window shows
 
 Sessions run on the host: inside a repository, or without one, in a scratch directory on the host. Close the window, quit Kuai, lose the network or close the laptop: Claude Code inside keeps running. Open Kuai again and you are back where you left, screen contents intact. No tmux needed.
 
-![The Sessions page: terminals of each repository grouped by workspace on the left, a Claude Code session on the right](assets/screenshots/en/terminals.png)
+![The Sessions page: terminals of each repository listed on the left, a Claude Code session on the right](assets/screenshots/en/terminals.png)
 
-- **Told when it stops**: the Sessions page gathers the terminals of every repository on every host and tells running, waiting and idle ones apart. You are notified when an AI assistant stops and waits for you, with a system notification when Kuai is in the background
+- **Told when it stops**: the Sessions page gathers the terminals of every repository on this host (one window per host; open another window for another host) and tells running, waiting and idle ones apart. You are notified when an AI assistant stops and waits for you, with a system notification when Kuai is in the background
 - **Several tasks at once**: a repository can have several terminals; rename them, or view 2 to 4 side by side
 - **Hand it a screenshot**: copy a screenshot and paste, or drop images and files on the terminal; they are uploaded to the host
 - **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI or a command of your own, or continue the last conversation
@@ -77,12 +77,7 @@ Sessions run on the host: inside a repository, or without one, in a scratch dire
 - **Find your way in a long conversation**: the input area stays pinned at the bottom while you scroll back; the marks on the left are the messages you sent, with a preview on hover and a jump on click
 - Terminals of local repositories also keep running after Kuai quits
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src="assets/screenshots/en/split.png" alt="Two terminals side by side"><br><sub><b>Side by side</b> · Claude Code and a shell in the same view; up to four panes</sub></td>
-    <td width="50%" valign="top"><img src="assets/screenshots/en/workspaces.png" alt="The Workspaces page"><br><sub><b>Workspaces</b> · branches, changes and terminals of a group at a glance</sub></td>
-  </tr>
-</table>
+![Two terminals side by side: Claude Code and a shell in the same view; up to four panes](assets/screenshots/en/split.png)
 
 ### ② Review: every line it changed, in front of you
 
@@ -226,7 +221,7 @@ flowchart LR
 ```
 
 - **git runs on the host.** The client only receives the output and draws it; the code that parses it and lays out the commit graph (`fr-core`) is shared by the client and `kuaid`.
-- **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot on the "Manage hosts" page (on Linux through the user's crontab, no root needed).
+- **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot under the host button in the title bar → "Manage …" → "Daemon" (on Linux through the user's crontab, no root needed).
 - **All traffic goes through the stdin and stdout of SSH**, using the keys and configuration you already have: no port to open in a firewall, no extra account.
 - **A native UI.** The client is written in Rust with [GPUI](https://www.gpui.rs/) (via [gpui-kit](https://github.com/longbridge/gpui-kit)) and drawn on the GPU. In the feasibility test, on a repository with 200,000 commits and up to 13 parallel lanes, parsing the history took 79 ms, laying out the lanes 14 ms, and a frame while scrolling 2.7 ms on average.
 

@@ -3103,15 +3103,26 @@ fn build_loaded(
             commit.parents = if next < count { vec![next] } else { Vec::new() };
         }
     }
-    if build.first_parent {
-        // 只看主线：合并进来的那一边不画
-        for commit in &mut commits {
-            commit.parents.truncate(1);
-        }
-    }
     let stashes = insert_stashes(&mut commits, &build.stashes);
     let t1 = Instant::now();
+    // 只看主线：合并进来的那一边不画。只在画图时裁掉，列表里的父提交保持真实：菜单靠它认合并提交
+    // （挑拣、还原要带 `-m 1`）
+    let merges: Vec<(usize, Vec<u32>)> = match build.first_parent {
+        true => commits
+            .iter()
+            .enumerate()
+            .filter(|(_, commit)| commit.parents.len() > 1)
+            .map(|(ix, commit)| (ix, commit.parents.clone()))
+            .collect(),
+        false => Vec::new(),
+    };
+    for (ix, _) in &merges {
+        commits[*ix].parents.truncate(1);
+    }
     let graph = Graph::build(&commits);
+    for (ix, parents) in merges {
+        commits[ix].parents = parents;
+    }
     let t2 = Instant::now();
     let stats = match git_time {
         Some(git) => tf!(
@@ -3448,8 +3459,23 @@ fn diff_file_header(file: &DiffFile, width: Pixels, muted: Hsla) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        RefKind, badge_budget, badge_width, badges_that_fit, is_new_file_patch, ref_labels,
+        Build, RefKind, badge_budget, badge_width, badges_that_fit, build_loaded,
+        is_new_file_patch, ref_labels,
     };
+
+    #[test]
+    fn 只看主线时列表里的父提交保持真实() {
+        // 三个提交：m 是合并（父 a、b），a、b 各自独立
+        let rec = |id: &str, parents: &str| format!("{id}{parents}n1s ");
+        let out = [rec("m", "a b"), rec("a", ""), rec("b", "")].concat();
+        let build = Build {
+            first_parent: true,
+            ..Build::default()
+        };
+        let loaded = build_loaded(out.as_bytes(), Default::default(), None, &build);
+        // 菜单靠父提交数认合并提交（挑拣、还原要带 -m 1）
+        assert_eq!(loaded.commits[0].parents.len(), 2);
+    }
 
     #[test]
     fn 认得出新增文件的补丁() {

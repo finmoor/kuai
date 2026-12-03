@@ -1,4 +1,4 @@
-//! 所有工作区里的终端现在怎么样了（会话页、标题栏上的个数、「待查看」的提醒都从这里读）。
+//! 所有工作区里的终端现在怎么样了（会话页、「待查看」的提醒都从这里读）。
 //!
 //! 终端开在各台电脑的 kuaid 里。连着哪台就订阅哪台的终端列表（`term_watch`，协议 11）：开了、结束了、
 //! 有输出变成没输出时 kuaid 推一份过来，每个终端带着「多久没有输出了」、屏幕上最后一行字和除了 shell
@@ -10,8 +10,8 @@
 //! - 空闲：只有 shell（回到了提示符），或者还没输出过。
 //! - 静默：有程序在跑、超过 [`QUIET`] 没有输出。普通命令（`pnpm dev`、`cargo test`）一直是静默，
 //!   不提醒：长时间不出字是常态。
-//! - 待查看：AI 终端（[`Kind::Agent`]）静默超过设置里给这家定的时长，之后还没看过。只有它进标题栏的
-//!   角标、发提醒。时长默认 Claude Code、Codex 3 分钟，别的 2 分钟（设置 → 终端 → 提醒）。
+//! - 待查看：AI 终端（[`Kind::Agent`]）静默超过设置里给这家定的时长，之后还没看过。只有它标记在会话行上、
+//!   弹右下角提示和系统通知。时长默认 Claude Code、Codex 3 分钟，别的 2 分钟（设置 → 终端 → 提醒）。
 //!
 //! AI 终端的「输出」只算干活（kuaid 的 `work_ms`，协议 19 起，见 [`Listed::active`]）：屏幕上的字
 //! 连续变了几秒以上，冒出了「esc to interrupt」（Claude Code、Codex 干活时写着），或者有人按过回车
@@ -19,22 +19,21 @@
 //! 快到提示缓存过期时自己压缩对话。原来这些都算输出，看过的终端过一阵又成了待查看，「待查看 · N 分钟」
 //! 也从那一下重新算。现在运行中、静默多久、待查看多久都从干完活算起。kuaid 比 19 旧时照旧看屏幕上的
 //! 字变没变。
-//! - 状态未知：所在主机断开了。列表留着（会话页里灰掉，写「未连接」带「重新连接」），不进角标；
+//! - 状态未知：所在主机断开了。列表留着（会话页里灰掉，写「未连接」带「重新连接」），不提醒；
 //!   重连以后接着算。
 //!
 //! 「看过」：它正显示在窗口里（仓库标签页的终端页上选中的那个，见 [`TermBoard::set_shown`]），
-//! 在会话页里选中过，或者从会话页前往过。会话页里正选中的那个不提醒、不计入标题栏上的个数，
+//! 在会话页里选中过，或者从会话页前往过。会话页里正选中的那个不提醒，
 //! 但在列表里仍写着「待查看」，选到别的、离开那一页以后才变：不然一打开会话页，自动选中的那个
 //! 马上变了，就看不出是哪个在等。
 //!
 //! 定时任务开出来、还算那个任务的终端（[`TaskMark`]）只在任务页里看：会话页、仓库终端页的列表
-//! （[`TermBoard::repos`]、[`TermBoard::terms_of`]）不列它们，标题栏上分开计数（「会话」是
-//! [`TermBoard::attention`]，「任务」是 [`TermBoard::task_attention`]）。在任务页「转为普通会话」以后
+//! （[`TermBoard::repos`]、[`TermBoard::terms_of`]）不列它们，提醒也分开。在任务页「转为普通会话」以后
 //! 那次运行记成结束，终端就是普通的了。
 //!
 //! 离开期间：看过的时刻和「最后一次还在收这台的列表」的时刻记在盘上（[`term_memory`]）。
 //! 重开 Kuai、断线重连以后，离开期间有过新输出的 AI 终端标成「离开期间有更新」（[`Row::away`]），
-//! 进角标（不另弹提醒，标题栏「会话」上的数字就是）；看过就去掉。设置里可以关，关了
+//! 在会话行和侧栏顶上的「离开期间」一条里标出（不另弹提醒）；看过就去掉。设置里可以关，关了
 //! 离开期间停下的都算看过。从来没记过的（第一次用这一版）也都算看过：只提醒这次运行期间停下来的。
 //!
 //! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看（悬停的提示里说了）；kuaid 认不出
@@ -280,7 +279,7 @@ pub struct Row {
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
-/// [`TermBoard::terms_of`] 不列），提醒、标题栏「任务」上的个数也按它分开。
+/// [`TermBoard::terms_of`] 不列），提醒也按它分开。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskMark {
     pub task: String,
@@ -1052,7 +1051,17 @@ impl TermBoard {
     /// `by` 是哪个窗口说的（开着几个窗口时各说各的）：一个窗口说「没有」时，正显示着的是别的窗口
     /// 说的就不理（它只是自己不在前台了）。
     pub fn set_shown(&mut self, by: EntityId, shown: Option<Shown>, cx: &mut Context<Self>) {
-        if shown.is_none() && self.shown_by.is_some_and(|owner| owner != by) {
+        // 报「有」的窗口已经关了（没来得及说「没有」）：它说的不再作数
+        let owner_open = |owner: EntityId| {
+            crate::windows::all(cx)
+                .iter()
+                .any(|open| open.workspace.entity_id() == owner)
+        };
+        if shown.is_none()
+            && self
+                .shown_by
+                .is_some_and(|owner| owner != by && owner_open(owner))
+        {
             return;
         }
         self.shown_by = shown.is_some().then_some(by);
@@ -1083,7 +1092,7 @@ impl TermBoard {
                 Some(Shown::Task(id)) => log::info!("正显示的终端：任务页里的 {}", id.term),
             }
             self.recompute(cx);
-            // 状态没变，标题栏上的个数也可能变了（正选中的那个不算）
+            // 状态没变，哪些该提醒也可能变了（正选中的那个不算）
             cx.notify();
         }
     }
@@ -1117,12 +1126,9 @@ impl TermBoard {
 
     /// 会话页里离开期间有更新的都算看过了（侧栏顶上那条的「全部标为已看」）。定时任务开出来的不在
     /// 会话页里，不动。
-    pub fn clear_away(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_away(&mut self, host: &str, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let ids: Vec<TermId> = (self.away.iter())
-            .filter(|id| !self.is_task(id))
-            .cloned()
-            .collect();
+        let ids = self.away_ids(host);
         for id in ids {
             self.see(id, now);
         }
@@ -1131,11 +1137,22 @@ impl TermBoard {
     }
 
     /// 会话页里离开期间有更新、还没看过的有几个（主机没连着的、定时任务开出来的不算）。
-    pub fn away_count(&self) -> usize {
+    pub fn away_count(&self, host: &str) -> usize {
+        self.away_ids(host).len()
+    }
+
+    /// 窗口主机 `host`（含经它连的）上算数的离开期间有更新的：计数和「全部标为已看」共用，不动别的
+    /// 主机，也不动没连着的、定时任务开出来的。
+    fn away_ids(&self, host: &str) -> Vec<TermId> {
         self.away
             .iter()
-            .filter(|id| !self.offline.contains(&id.machine) && !self.is_task(id))
-            .count()
+            .filter(|id| {
+                let home =
+                    crate::machines::split_relay(&id.machine).map_or(&*id.machine, |(via, _)| via);
+                home == host && !self.offline.contains(&id.machine) && !self.is_task(id)
+            })
+            .cloned()
+            .collect()
     }
 
     /// 是定时任务开出来、还算那个任务的终端（只在任务页里看）。
@@ -1348,7 +1365,7 @@ impl TermBoard {
 
 impl TermBoard {
     /// 全部普通的终端（定时任务开出来的不算，见 [`TaskMark`]）：一台电脑一台电脑地排，同一台里按
-    /// 仓库、序号。
+    /// 仓库、开出来的先后。
     fn all_rows(&self) -> Vec<Row> {
         let mut machines: Vec<&String> = self.lists.keys().collect();
         machines.sort();
@@ -1359,13 +1376,15 @@ impl TermBoard {
                 .map(|listed| self.make_row(machine, listed))
                 .filter(|row| row.task.is_none())
                 .collect();
-            list.sort_by(|a, b| (&a.entry.path, a.number).cmp(&(&b.entry.path, b.number)));
+            list.sort_by(|a, b| {
+                (&a.entry.path, a.born, a.number).cmp(&(&b.entry.path, b.born, b.number))
+            });
             rows.extend(list);
         }
         rows
     }
 
-    /// 这个仓库的普通终端（定时任务开出来的不算），按序号。那台电脑的终端列表还没读到是 None。
+    /// 这个仓库的普通终端（定时任务开出来的不算），按开出来的先后。那台电脑的终端列表还没读到是 None。
     ///
     /// 按会话的名字认（Windows 上不分大小写、斜杠，见 [`terminal::session_number`]），不按 [`owner`]
     /// 认出的仓库：没登记过的子仓库 owner 认不出，给的是 kuaid 那种小写、正斜杠的写法，和打开的这个
@@ -1384,7 +1403,8 @@ impl TermBoard {
                 row.task.is_none().then_some(row)
             })
             .collect();
-        rows.sort_by_key(|row| row.number);
+        // 按开出来的先后：序号会重用（关掉的空出来，新开的用回它），按序号排新开的会插到中间
+        rows.sort_by_key(|row| (row.born, row.number));
         Some(rows)
     }
 

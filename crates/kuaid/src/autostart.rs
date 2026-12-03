@@ -42,6 +42,128 @@ fn current_exe() -> Result<String> {
     Ok(exe.strip_prefix(r"\\?\").unwrap_or(&exe).to_string())
 }
 
+/// crontab 文本的处理：不碰系统，Windows 上的单元测试也能跑。按字节处理：原有的行（含非 UTF-8 的）
+/// 逐字节留着，只增删我们自己的那一行。
+#[cfg(any(unix, test))]
+mod crontab {
+    /// 单引号括起来给 sh 用。
+    pub fn quote(text: &str) -> String {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+
+    /// 写在我们那一行末尾的标记。
+    const MARK: &str = "# kuai-managed";
+
+    /// crontab 里我们的那一行。
+    pub fn line(quoted: &str) -> String {
+        format!("@reboot {quoted} >/dev/null 2>&1 {MARK}")
+    }
+
+    /// 旧版本写的那一行（没有标记）。
+    fn legacy(quoted: &str) -> String {
+        format!("@reboot {quoted} >/dev/null 2>&1")
+    }
+
+    /// 这一行是不是我们写的：整行和我们写的一模一样（新旧两种写法），引用了这个脚本的别的行不算。
+    pub fn ours(text: &[u8], quoted: &str) -> bool {
+        let text = text.trim_ascii();
+        text == line(quoted).as_bytes() || text == legacy(quoted).as_bytes()
+    }
+
+    /// 去掉我们的行（`on` 时再在最后加上一行），别的行原样留着。
+    pub fn rewrite(current: &[u8], quoted: &str, on: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        for text in current.split_inclusive(|byte| *byte == b'\n') {
+            if !ours(text, quoted) {
+                out.extend_from_slice(text);
+            }
+        }
+        // cron 要求最后一行有换行
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        if on {
+            out.extend_from_slice(line(quoted).as_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// `crontab -l` 失败时的说明是不是「还没有 crontab」（命令按 C 语言环境运行，说明是英文）：
+    /// cronie、Debian 的 cron：no crontab for <用户>；busybox：can't open '<用户>': No such file…。
+    /// 别的失败（权限、打不开）不是。
+    pub fn missing(stderr: &str) -> bool {
+        let lower = stderr.to_lowercase();
+        lower.contains("no crontab for")
+            || (lower.contains("can't open") && lower.contains("no such file or directory"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn 只认整行一样的_引用了脚本的别的行不动() {
+            let quoted = quote("/home/a b/.kuai/boot.sh");
+            assert_eq!(quoted, "'/home/a b/.kuai/boot.sh'");
+            assert_eq!(quote("it's"), r"'it'\''s'");
+            let mine = line(&quoted);
+            assert_eq!(
+                mine,
+                "@reboot '/home/a b/.kuai/boot.sh' >/dev/null 2>&1 # kuai-managed"
+            );
+            assert!(ours(mine.as_bytes(), &quoted));
+            assert!(ours(format!("  {mine}  \n").as_bytes(), &quoted));
+            // 旧版本写的
+            assert!(ours(
+                b"@reboot '/home/a b/.kuai/boot.sh' >/dev/null 2>&1",
+                &quoted
+            ));
+            // 注释掉的、别的脚本的、引用了这个脚本的别的作业都不算
+            assert!(!ours(format!("# {mine}").as_bytes(), &quoted));
+            assert!(!ours(b"@reboot '/home/x/.kuai/boot.sh'", &quoted));
+            assert!(!ours(b"0 3 * * * backup.sh", &quoted));
+            assert!(!ours(
+                b"0 3 * * * cp '/home/a b/.kuai/boot.sh' /backup/",
+                &quoted
+            ));
+        }
+
+        #[test]
+        fn 开关只动自己的行_其他行逐字节留着() {
+            let quoted = quote("/h/.kuai/boot.sh");
+            // 含非 UTF-8 的字节、引用了脚本的别的作业、没有结尾换行
+            let mut current =
+                b"# \xff\xfe gbk\n0 3 * * * cp '/h/.kuai/boot.sh' /backup/\n".to_vec();
+            current.extend_from_slice(b"5 * * * * x");
+            let on = rewrite(&current, &quoted, true);
+            assert!(on.starts_with(
+                b"# \xff\xfe gbk\n0 3 * * * cp '/h/.kuai/boot.sh' /backup/\n5 * * * * x\n"
+            ));
+            assert!(on.ends_with(format!("{}\n", line(&quoted)).as_bytes()));
+            // 再开一次不重复
+            assert_eq!(rewrite(&on, &quoted, true), on);
+            // 关掉：回到原来的内容（只多了补上的结尾换行）
+            let off = rewrite(&on, &quoted, false);
+            let mut expected = current.clone();
+            expected.push(b'\n');
+            assert_eq!(off, expected);
+            // 什么都没有的：关掉还是空
+            assert!(rewrite(b"", &quoted, false).is_empty());
+        }
+
+        #[test]
+        fn 只有确实没有_crontab_才算空() {
+            assert!(missing("no crontab for alice"));
+            assert!(missing(
+                "crontab: can't open 'alice': No such file or directory"
+            ));
+            assert!(!missing("crontab: can't open 'alice': Permission denied"));
+            assert!(!missing("crontab: error while loading shared libraries"));
+        }
+    }
+}
+
 #[cfg(unix)]
 mod imp {
     use std::io::Write as _;
@@ -58,21 +180,7 @@ mod imp {
         crate::dirs::kuai_root().join("boot.sh")
     }
 
-    /// 单引号括起来给 sh 用。
-    fn quote(text: &str) -> String {
-        format!("'{}'", text.replace('\'', r"'\''"))
-    }
-
-    /// crontab 里我们的那一行。
-    fn line(quoted: &str) -> String {
-        format!("@reboot {quoted} >/dev/null 2>&1")
-    }
-
-    /// 这一行是不是我们的：没注释掉、启动的是我们的脚本。
-    fn ours(line: &str, quoted: &str) -> bool {
-        let line = line.trim();
-        !line.starts_with('#') && line.contains(quoted)
-    }
+    use super::crontab::{ours, quote, rewrite};
 
     fn quoted_script() -> Result<String> {
         let path = script();
@@ -89,7 +197,7 @@ mod imp {
         let root = crate::dirs::kuai_root();
         let mut text = String::from(
             "#!/bin/sh\n\
-             # Kuai：开机时启动 kuaid。由 kuaid 生成，在 Kuai 的主机页关掉「开机时启动」时删除。\n",
+             # Kuai：开机时启动 kuaid。由 kuaid 生成，在 Kuai 的主机「管理…」→「常驻进程」中关掉「开机时启动」时删除。\n",
         );
         text.push_str(&format!("exe={}\n", quote(exe)));
         text.push_str(&format!(
@@ -123,10 +231,14 @@ mod imp {
         Ok(())
     }
 
-    /// `crontab -l`。还没有 crontab 时是空的；读不了的报错（不能当成空的，不然写回去就把别的行丢了）。
-    fn read() -> Result<String> {
+    /// `crontab -l`，原样的字节。还没有 crontab 时是空的；读不了的报错（不能当成空的，不然写回去
+    /// 就把别的行丢了）。命令按 C 语言环境运行，说明是固定的英文。
+    fn read() -> Result<Vec<u8>> {
         let out = Command::new("crontab")
             .arg("-l")
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .env("LANGUAGE", "C")
             .stdin(Stdio::null())
             .output();
         let out = match out {
@@ -137,19 +249,17 @@ mod imp {
             Ok(out) => out,
         };
         if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            return Ok(out.stdout);
         }
         let err = String::from_utf8_lossy(&out.stderr);
-        let lower = err.to_lowercase();
-        // cronie、Debian 的 cron：no crontab for <用户>；busybox：can't open '<用户>'
-        if lower.contains("no crontab") || lower.contains("can't open") {
-            return Ok(String::new());
+        if super::crontab::missing(&err) {
+            return Ok(Vec::new());
         }
         bail!("{}", tf!("无法读取 crontab：{err}", err = err.trim()))
     }
 
     /// `crontab -`：整份换掉。
-    fn write(text: &str) -> Result<()> {
+    fn write(text: &[u8]) -> Result<()> {
         let mut child = Command::new("crontab")
             .arg("-")
             .stdin(Stdio::piped())
@@ -158,7 +268,7 @@ mod imp {
             .spawn()
             .context(tr("无法运行 crontab"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes())?;
+            stdin.write_all(text)?;
         }
         let out = child.wait_with_output()?;
         if !out.status.success() {
@@ -179,37 +289,41 @@ mod imp {
             .context(tr("无法运行 crontab"))?;
         match out.success() {
             true => Ok(()),
-            false => write(""),
+            false => write(b""),
         }
     }
 
     pub fn enabled() -> Result<bool> {
         let quoted = quoted_script()?;
-        Ok(read()?.lines().any(|line| ours(line, &quoted)))
+        Ok(read()?
+            .split(|byte| *byte == b'\n')
+            .any(|text| ours(text, &quoted)))
     }
 
     pub fn set(on: bool) -> Result<()> {
         let quoted = quoted_script()?;
-        let current = read()?;
-        let mut lines: Vec<String> = current
-            .lines()
-            .filter(|line| !ours(line, &quoted))
-            .map(str::to_string)
-            .collect();
         if on {
             write_script()?;
-            lines.push(line(&quoted));
         }
-        let mut text = lines.join("\n");
-        // cron 要求最后一行有换行
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        if text != current {
-            match text.trim().is_empty() {
-                true => remove()?,
-                false => write(&text)?,
+        // 写之前再读一次：这中间别的程序（用户正在编辑 crontab）改过的，不拿旧的覆盖，重来
+        let mut done = false;
+        for _ in 0..3 {
+            let current = read()?;
+            let next = rewrite(&current, &quoted, on);
+            if next != current {
+                if read()? != current {
+                    continue;
+                }
+                match next.trim_ascii().is_empty() {
+                    true => remove()?,
+                    false => write(&next)?,
+                }
             }
+            done = true;
+            break;
+        }
+        if !done {
+            bail!(tr("crontab 正被修改，请稍后重试"));
         }
         if !on {
             let _ = std::fs::remove_file(script());
@@ -222,28 +336,6 @@ mod imp {
             && let Err(err) = write_script()
         {
             crate::daemon::log(&format!("无法更新开机时启动的脚本：{err:#}"));
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{line, ours, quote};
-
-        #[test]
-        fn crontab_里认得出我们那一行() {
-            let quoted = quote("/home/a b/.kuai/boot.sh");
-            assert_eq!(quoted, "'/home/a b/.kuai/boot.sh'");
-            assert_eq!(quote("it's"), r"'it'\''s'");
-            let ours_line = line(&quoted);
-            assert_eq!(
-                ours_line,
-                "@reboot '/home/a b/.kuai/boot.sh' >/dev/null 2>&1"
-            );
-            assert!(ours(&ours_line, &quoted));
-            // 注释掉的、别的脚本的不算
-            assert!(!ours(&format!("# {ours_line}"), &quoted));
-            assert!(!ours("@reboot '/home/x/.kuai/boot.sh'", &quoted));
-            assert!(!ours("0 3 * * * backup.sh", &quoted));
         }
     }
 }

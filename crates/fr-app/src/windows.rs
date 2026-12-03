@@ -106,6 +106,26 @@ pub(crate) fn front(cx: &App) -> Option<Open> {
     }
 }
 
+/// 再次启动时带了本机目录：交给谁打开。看得见的、看本机的窗口（激活着的优先），没有就是 None
+/// （由调用的地方把藏着的主窗口拿出来）。
+pub(crate) fn local_receiver(cx: &App) -> Option<Open> {
+    let hidden_primary = parked();
+    let local: Vec<Open> = all(cx)
+        .into_iter()
+        .enumerate()
+        .filter(|(ix, _)| !(hidden_primary && *ix == 0))
+        .map(|(_, open)| open)
+        .filter(|open| {
+            open.workspace
+                .upgrade()
+                .is_some_and(|ws| ws.read(cx).host() == crate::machines::LOCAL)
+        })
+        .collect();
+    let active = cx.active_window();
+    let at = local.iter().position(|open| Some(open.handle) == active);
+    local.get(at.unwrap_or(0)).cloned()
+}
+
 thread_local! {
     /// 主窗口藏着（关了它、还有别的窗口）。放在这里而不是只放在 `Workspace` 里：找最前面的窗口时
     /// 主窗口的 `Workspace` 可能正在更新，读不了

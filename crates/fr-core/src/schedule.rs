@@ -216,9 +216,9 @@ pub struct Cron {
     month: u16,
     /// 第 0～6 位，0 是周日
     dow: u8,
-    /// 日那一段写的是 `*`
+    /// 日那一段以 `*` 开头（`*`、`*/2`）
     dom_any: bool,
-    /// 周那一段写的是 `*`
+    /// 周那一段以 `*` 开头
     dow_any: bool,
 }
 
@@ -246,7 +246,11 @@ fn cron_field(text: &str, low: u32, high: u32) -> Option<u64> {
         let mut value = from;
         while value <= to {
             bits |= 1 << value;
-            value += step.unwrap_or(1);
+            // 步长可以是任意正整数，加到溢出前就该结束
+            match value.checked_add(step.unwrap_or(1)) {
+                Some(next) => value = next,
+                None => break,
+            }
         }
     }
     Some(bits)
@@ -279,8 +283,9 @@ impl Cron {
             month: field(3, 1, 12)? as u16,
             // 7 也是周日
             dow: ((dow | (dow >> 7)) & 0x7f) as u8,
-            dom_any: fields[2] == "*",
-            dow_any: fields[4] == "*",
+            // 和 cron 一样看开头：`*/2` 也算通配，日、周要同时满足
+            dom_any: fields[2].starts_with('*'),
+            dow_any: fields[4].starts_with('*'),
         })
     }
 
@@ -291,9 +296,9 @@ impl Cron {
         }
         let dom = self.dom & (1 << day) != 0;
         let dow = self.dow & (1 << Wall::new(year, month, day, 0, 0).weekday()) != 0;
-        match (self.dom_any, self.dow_any) {
-            (false, false) => dom || dow,
-            (dom_any, dow_any) => (dom_any || dom) && (dow_any || dow),
+        match self.dom_any || self.dow_any {
+            true => dom && dow,
+            false => dom || dow,
         }
     }
 
@@ -316,6 +321,29 @@ impl Cron {
                 for minute in (0..60).filter(|minute| self.minute & (1 << minute) != 0) {
                     let at = Wall::new(year, month, day, hour, minute);
                     if at > *from {
+                        return Some(at);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `upto`（含）之前最近的一次。往前找五年还没有就是 None。
+    pub fn latest_upto(&self, upto: &Wall) -> Option<Wall> {
+        let last_day = upto.days();
+        for offset in 0..=(366 * 5) {
+            let (year, month, day) = civil_from_days(last_day - offset);
+            if !self.day_matches(year, month, day) {
+                continue;
+            }
+            for hour in (0..24).rev().filter(|hour| self.hour & (1 << hour) != 0) {
+                for minute in (0..60)
+                    .rev()
+                    .filter(|minute| self.minute & (1 << minute) != 0)
+                {
+                    let at = Wall::new(year, month, day, hour, minute);
+                    if at <= *upto {
                         return Some(at);
                     }
                 }
@@ -429,16 +457,15 @@ impl Schedule {
     }
 
     /// `after`（不含）到 `upto`（含）之间最晚的那一次：主机关机、kuaid 没在运行时错过的里面
-    /// 最近的一次，补运行用。中间隔得太久只看 `upto` 之前的 [`LOOK_BACK_DAYS`] 天。
+    /// 最近的一次，补运行用。从 `upto` 往前反查，隔多久都找得到（一次性、每月的任务不会因为
+    /// 关机久了被吞掉）。
     pub fn latest_between(&self, after: &Wall, upto: &Wall) -> Option<Wall> {
-        let floor = upto.plus_minutes(-LOOK_BACK_DAYS * 1440);
-        let mut at = (*after).max(floor);
-        let mut latest = None;
-        while let Some(next) = self.next_after(&at).filter(|next| next <= upto) {
-            latest = Some(next);
-            at = next;
-        }
-        latest
+        let latest = match self {
+            Schedule::Once { date, time } => Some(once(date, time)).filter(|at| at <= upto),
+            Schedule::Manual => None,
+            _ => self.cron()?.latest_upto(upto),
+        };
+        latest.filter(|at| at > after)
     }
 
     /// `from` 起的七天里平均每天运行几次。
@@ -449,9 +476,6 @@ impl Schedule {
         }
     }
 }
-
-/// 错过的运行最多往回看几天。
-pub const LOOK_BACK_DAYS: i64 = 7;
 
 fn once(date: &Date, time: &Time) -> Wall {
     Wall::new(date.year, date.month, date.day, time.hour, time.minute)
@@ -723,13 +747,13 @@ mod tests {
             daily.latest_between(&friday(8, 59), &friday(9, 0)),
             Some(friday(9, 0))
         );
-        // 关了一个月：只往回看七天，补的还是最近的那一次
+        // 关了一个月：补的还是最近的那一次
         let long_ago = Wall::new(2026, 10, 20, 0, 0);
         assert_eq!(
             daily.latest_between(&long_ago, &friday(11, 40)),
             Some(friday(9, 0))
         );
-        // 每周一次、关了一个月：七天里有一次
+        // 每周一次、关了一个月：补周一那一次
         let weekly = Schedule::Weekly {
             days: vec![1],
             time: Time::new(10, 0),
@@ -742,6 +766,63 @@ mod tests {
             Schedule::Manual.latest_between(&long_ago, &friday(11, 40)),
             None
         );
+    }
+
+    #[test]
+    fn 一次性和每月的任务关机再久也补得到() {
+        let now = Wall::new(2026, 11, 27, 11, 40);
+        let down = Wall::new(2026, 11, 1, 6, 0);
+        let monthly = Schedule::Cron {
+            expr: "0 8 1 * *".into(),
+        };
+        assert_eq!(
+            monthly.latest_between(&down, &now),
+            Some(Wall::new(2026, 11, 1, 8, 0))
+        );
+        let once = Schedule::Once {
+            date: Date::new(2026, 11, 3),
+            time: Time::new(9, 0),
+        };
+        assert_eq!(
+            once.latest_between(&down, &now),
+            Some(Wall::new(2026, 11, 3, 9, 0))
+        );
+        // 关机之前已经运行过 / 还没到点的不补
+        assert_eq!(
+            once.latest_between(&Wall::new(2026, 11, 3, 9, 0), &now),
+            None
+        );
+        assert_eq!(
+            once.latest_between(&down, &Wall::new(2026, 11, 2, 0, 0)),
+            None
+        );
+    }
+
+    #[test]
+    fn 超大步长不会溢出() {
+        // 4294967295 是 u32 的最大值，累加会溢出
+        let cron = Cron::parse("5/4294967295 0 * * *").unwrap();
+        assert!(cron.matches(&Wall::new(2026, 11, 27, 0, 5)));
+        assert!(!cron.matches(&Wall::new(2026, 11, 27, 0, 6)));
+        assert!(Cron::parse("*/4294967295 */4294967290 * * *").is_ok());
+    }
+
+    #[test]
+    fn 通配步长的日和周要同时满足() {
+        // 2026-11-27 是周五；11-23 是周一
+        for day in ["*", "*/1"] {
+            let cron = Cron::parse(&format!("0 9 {day} * 1")).unwrap();
+            assert!(cron.matches(&Wall::new(2026, 11, 23, 9, 0)));
+            assert!(!cron.matches(&friday(9, 0)), "{day}");
+        }
+        // */2：单数日且是周一才运行（11-23 是单数日，11-30 是双数日）
+        let cron = Cron::parse("0 9 */2 * 1").unwrap();
+        assert!(cron.matches(&Wall::new(2026, 11, 23, 9, 0)));
+        assert!(!cron.matches(&Wall::new(2026, 11, 30, 9, 0)));
+        // 日、周都写了具体值：满足一个就算
+        let cron = Cron::parse("0 9 1 * 1").unwrap();
+        assert!(cron.matches(&Wall::new(2026, 11, 23, 9, 0)));
+        assert!(cron.matches(&Wall::new(2026, 12, 1, 9, 0)));
     }
 
     #[test]

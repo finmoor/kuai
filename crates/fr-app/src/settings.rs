@@ -608,9 +608,15 @@ pub struct SessionForm {
     /// 各个预设上次选的（模型, 思考深度）；都是默认的不记
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub models: std::collections::BTreeMap<String, (String, String)>,
+    /// 上次选的仓库或目录（连同所在主机）；`repo` 是旧版只记路径的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_entry: Option<RepoEntry>,
     /// 最近用过的仓库的路径，新的在前
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<String>,
+    /// 最近用过的仓库（连同所在主机），新的在前；`recent` 是旧版只记路径的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_repos: Vec<RepoEntry>,
     /// 开过会话的、不是仓库的目录（「其他目录…」选的）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<String>,

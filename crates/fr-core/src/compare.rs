@@ -49,6 +49,10 @@ pub fn export_args(base: &End, other: &End, from_base: bool) -> Option<Vec<Strin
         "--binary",
         "--full-index",
         "--no-ext-diff",
+        // 不受 diff.noprefix、mnemonicPrefix、textconv 影响，导出的补丁 `git apply -p1` 才应用得上
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "--no-color",
         "-M",
     ]

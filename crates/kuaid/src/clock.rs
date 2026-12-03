@@ -22,13 +22,15 @@ pub fn now() -> Now {
     if let Some(now) = fake() {
         return now;
     }
-    let (wall, _, offset) = local();
+    let (wall, second, offset) = local();
     Now {
         wall,
         clock: Clock {
             now: wall,
+            second,
             offset,
             zone: zone(),
+            ..Default::default()
         },
     }
 }
@@ -55,8 +57,10 @@ fn fake() -> Option<Now> {
         wall,
         clock: Clock {
             now: wall,
+            second: total.rem_euclid(60) as u32,
             offset: 0,
             zone: "test".into(),
+            ..Default::default()
         },
     })
 }

@@ -297,7 +297,8 @@ fn uninstall_command() -> Option<i32> {
     }
     if has("--has-local-kuaid") {
         let root = fr_channel::local_kuai_root();
-        let found = std::fs::read_dir(&root).is_ok_and(|mut entries| entries.next().is_some());
+        let found = std::fs::read_dir(&root)
+            .is_ok_and(|mut entries| entries.any(|entry| entry.is_ok_and(|e| !is_user_output(&e))));
         return Some(if found { 0 } else { 1 });
     }
     if !has("--uninstall") {
@@ -317,7 +318,8 @@ fn uninstall_command() -> Option<i32> {
 }
 
 /// 卸载时选了「同时停止本机的 kuaid」：让常驻进程结束所有终端、退出（`kuaid --stop`），再删掉
-/// `~/.kuai`（各版本的 kuaid 和它运行时的文件；仓库列表、工作区在 `%APPDATA%\kuai`，和设置一起留着）。
+/// `~/.kuai`（各版本的 kuaid 和它运行时的文件，`tasks`、`sessions` 里的产物留着；仓库列表、工作区在
+/// `%APPDATA%\kuai`，和设置一起留着）。
 /// 这台电脑的 kuaid 也给连到这台电脑的别的电脑用，它们在这里开的终端一起结束，所以卸载程序先问。
 /// 程序退出、文件解开要一会儿：删不掉的隔一会儿再试，最多等 15 秒，还删不掉的留着。
 fn remove_local_kuaid() {
@@ -376,9 +378,35 @@ fn remove_local_kuaid() {
         }
     }
     let deadline = Instant::now() + Duration::from_secs(15);
-    while root.exists() && std::fs::remove_dir_all(&root).is_err() && Instant::now() < deadline {
+    // 任务、不绑仓库的会话的工作目录是用户的产物，不删
+    while remove_kuai_files(&root) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// `~/.kuai` 下用户的产物：定时任务（`tasks`）和不绑仓库的会话（`sessions`）的工作目录。
+fn is_user_output(entry: &std::fs::DirEntry) -> bool {
+    matches!(entry.file_name().to_str(), Some("tasks" | "sessions"))
+}
+
+/// 删掉 `root` 下除用户产物以外的所有东西；还有删不掉的返回 true。
+fn remove_kuai_files(root: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let mut left = false;
+    for entry in entries.flatten() {
+        if is_user_output(&entry) {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        left |= removed.is_err();
+    }
+    left
 }
 
 /// 测试实例（设了 `FR_SETTINGS`）没另设 `FR_KUAID_HOME` 时，给它在设置文件旁边单独一套本机
@@ -657,10 +685,16 @@ fn main() {
             cx.spawn(async move |cx| {
                 while let Some(instance::Incoming { request, done }) = incoming.next().await {
                     let handled = cx.update(|cx| {
-                        let Some(primary) = windows::primary(cx) else {
+                        // 带了本机目录：先选能接手的窗口（看得见的、看本机的），由它打开、弹窗、
+                        // 激活；没有再用主窗口（藏着的拿出来）。只是显示窗口的用主窗口
+                        let receiver = request
+                            .open
+                            .as_ref()
+                            .and_then(|_| windows::local_receiver(cx));
+                        let Some(target) = receiver.or_else(|| windows::primary(cx)) else {
                             return false;
                         };
-                        windows::on(&primary, cx, |ws, window, cx| {
+                        windows::on(&target, cx, |ws, window, cx| {
                             ws.on_launch_again(request, window, cx)
                         });
                         true
