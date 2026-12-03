@@ -1464,8 +1464,9 @@ fn remove_worktree(repo: &Path, path: &str, branch: Option<&str>, base: Option<&
 }
 
 /// 删除工作树和它的分支，删掉了返回 true。`last`：这是最后一次尝试，删不了记日志。
-/// 不加 `--force`：有没提交的改动、没跟踪的文件 git 自己会拒绝；拒绝了（目录被占着、git 出错）也
-/// 不改成直接删目录，下一次再试。分支上有 `base` 以外的提交的留着。
+/// 不加 `--force`：有没提交的改动、没跟踪的文件 git 自己会拒绝；拒绝了（git 出错）也不改成直接删
+/// 目录，下一次再试。只有 git 删到一半的（见 [`left_over`]）剩下的目录自己删。分支上有 `base` 以外的
+/// 提交的留着。
 fn try_remove_worktree(
     repo: &Path,
     path: &str,
@@ -1476,6 +1477,7 @@ fn try_remove_worktree(
     let dir = Path::new(path);
     if dir.exists()
         && let Err(err) = fr_core::git::run(repo, &["worktree", "remove", path])
+        && !(left_over(repo, dir) && std::fs::remove_dir_all(dir).is_ok())
     {
         if last {
             crate::daemon::log(&format!("无法删除工作树 {path}：{err:#}"));
@@ -1509,6 +1511,35 @@ fn try_remove_worktree(
         let _ = std::fs::remove_dir(parent);
     }
     true
+}
+
+/// git 删到一半剩下的工作树目录：git 核对过干净才删，删目录时被占着（Windows 上终端里的程序还没
+/// 退干净）也照样注销这个工作树，之后再 `worktree remove` 只会说它不是工作树。要两样都对上：目录里
+/// 的 `.git` 没了或指的地方没了，`git worktree list` 也没有它（git 出错不算）。
+fn left_over(repo: &Path, dir: &Path) -> bool {
+    let link = dir.join(".git");
+    let unlinked = match std::fs::read_to_string(&link) {
+        Ok(text) => text
+            .trim()
+            .strip_prefix("gitdir:")
+            .is_some_and(|target| !dir.join(target.trim()).exists()),
+        // `.git` 是目录（不是工作树）、读不了的都不算
+        Err(_) => !link.exists(),
+    };
+    if !unlinked {
+        return false;
+    }
+    let args = fr_core::worktree::list_args(false);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Ok(out) = fr_core::git::run(repo, &args) else {
+        return false;
+    };
+    let real = std::fs::canonicalize(dir).ok();
+    let path = dir.to_string_lossy();
+    !fr_core::worktree::parse(&out, false).iter().any(|wt| {
+        fr_core::worktree::same_path(&wt.path, &path)
+            || (real.is_some() && std::fs::canonicalize(&wt.path).ok() == real)
+    })
 }
 
 fn text(out: Vec<u8>) -> String {
@@ -1947,6 +1978,104 @@ mod tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn git删到一半的工作树_剩下的目录自己删() {
+        let (repo, base) = repo("leftover");
+        let wt = repo.with_extension("wt");
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "task",
+                wt.to_str().unwrap(),
+                &base,
+            ],
+        );
+        let path = wt.to_string_lossy().into_owned();
+        let admin = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt)
+            .args(["rev-parse", "--absolute-git-dir"])
+            .output()
+            .unwrap();
+        let admin = PathBuf::from(String::from_utf8_lossy(&admin.stdout).trim());
+        assert!(admin.is_dir(), "{}", admin.display());
+        // 只是 `.git` 没了、git 还记着它：不删
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        assert!(!try_remove_worktree(
+            &repo,
+            &path,
+            Some("task"),
+            Some(&base),
+            true
+        ));
+        assert!(wt.join("a.txt").exists());
+        // git 删到一半（注销了、目录被占着没删完）：剩下的删掉，分支也删
+        std::fs::remove_dir_all(&admin).unwrap();
+        assert!(try_remove_worktree(
+            &repo,
+            &path,
+            Some("task"),
+            Some(&base),
+            true
+        ));
+        assert!(!wt.exists());
+        let branches = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["branch", "--list", "task"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Windows 上目录是别的进程的当前目录时删不掉：git 照样注销工作树，进程退出后接着删完。
+    #[cfg(windows)]
+    #[test]
+    fn 目录被占着_git删到一半_进程退出后删完() {
+        let (repo, base) = repo("busy");
+        let wt = repo.with_extension("wt");
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "task",
+                wt.to_str().unwrap(),
+                &base,
+            ],
+        );
+        let path = wt.to_string_lossy().into_owned();
+        let mut busy = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .current_dir(&wt)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(!try_remove_worktree(
+            &repo,
+            &path,
+            Some("task"),
+            Some(&base),
+            false
+        ));
+        assert!(wt.exists());
+        busy.kill().unwrap();
+        busy.wait().unwrap();
+        let removed = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            try_remove_worktree(&repo, &path, Some("task"), Some(&base), false)
+        });
+        assert!(removed && !wt.exists());
         let _ = std::fs::remove_dir_all(&repo);
     }
 
