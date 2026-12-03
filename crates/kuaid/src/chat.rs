@@ -546,6 +546,14 @@ mod tests {
         json!({"type": "user", "uuid": uuid, "parentUuid": parent, "message": {"role": "user", "content": text}})
     }
 
+    /// 以测试进程当终端找 Claude Code 的测试一个一个跑：别的测试起的带 `--settings` 的子进程也是
+    /// 这个进程的后代，同时跑会被认出来。
+    static SCAN: Mutex<()> = Mutex::new(());
+
+    fn scan_lock() -> std::sync::MutexGuard<'static, ()> {
+        SCAN.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     fn temp() -> (TempDir, PathBuf) {
         let temp = TempDir::new();
         std::fs::create_dir_all(&temp.0).unwrap();
@@ -556,6 +564,7 @@ mod tests {
     /// 终端 shell 就是登记的进程本身（测试里没有真的进程树）。
     #[test]
     fn 跟着会话_状态_新写的行_换会话_退出() {
+        let _scan = scan_lock();
         let (_temp, dir) = temp();
         let me = std::process::id();
         let mut follow = Follow::new(dir.clone());
@@ -631,6 +640,7 @@ mod tests {
 
     #[test]
     fn 别的终端里的不认() {
+        let _scan = scan_lock();
         let (_temp, dir) = temp();
         // 进程号 1 不是这个进程的后代
         register(&dir, 1, "s1", "idle");
@@ -676,6 +686,7 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn 终端里的_claude_code_用_settings_换了目录也认得() {
+        let _scan = scan_lock();
         let (_temp, root) = temp();
         let (default, own) = (root.join("default"), root.join("own"));
         std::fs::create_dir_all(&default).unwrap();
