@@ -7,7 +7,8 @@
 //! - Windows：终端的环境是常驻进程自己的加上注册表里现读的（`win::fresh_env`），命令在 `cmd.exe`
 //!   里运行。
 //!
-//! 预设的命令前面写的 `名字=值`（`CLAUDE_CONFIG_DIR=~/.claude-finn claude`）最后盖上去。
+//! 预设的命令前面写的 `名字=值`（`CLAUDE_CONFIG_DIR=~/.claude-finn claude`）盖上去，Claude Code 的
+//! `--settings` 里设的（`fr_core::task::settings_env`）最后盖上去。
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -43,6 +44,12 @@ impl Env {
         let mut vars = base();
         for (name, value) in fr_core::task::command_env(command) {
             set(&mut vars, name, value);
+        }
+        if fr_core::task::ArgStyle::detect(command) == Some(fr_core::task::ArgStyle::Claude) {
+            let args = fr_core::task::command_args(command);
+            for (name, value) in fr_core::task::settings_env(&args) {
+                set(&mut vars, name, value);
+            }
         }
         Env { vars }
     }

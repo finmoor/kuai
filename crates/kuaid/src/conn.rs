@@ -448,9 +448,10 @@ fn handle(
             let at = param("at").and_then(Value::as_u64).unwrap_or_default();
             let index = param("index").and_then(Value::as_u64).unwrap_or_default();
             let conn = conn.clone();
+            let dirs = shared.chats.dirs();
             std::thread::spawn(move || {
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
-                match crate::chat::image(&session, at, index) {
+                match crate::chat::image(&session, at, index, &dirs) {
                     Ok((media, bytes)) => {
                         let response = Response {
                             id,

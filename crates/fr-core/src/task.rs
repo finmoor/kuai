@@ -244,6 +244,52 @@ pub fn command_env(command: &str) -> Vec<(String, String)> {
     }
 }
 
+/// 命令拆成一个个参数，去掉引号，`~` 不展开。
+pub fn command_args(command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut rest = command.trim_start();
+    while !rest.is_empty() {
+        let len = word_len(rest);
+        args.push(unquote(&rest[..len]));
+        rest = rest[len..].trim_start();
+    }
+    args
+}
+
+/// Claude Code 的 `--settings` 里设的环境变量（`--settings '{"env":{"CLAUDE_CONFIG_DIR":"…"}}'`：
+/// Windows 的 shell 不认 `名字=值 命令`，换配置目录常这样写）。值是 JSON 的直接解析，是文件的读文件；
+/// 写了几次取最后一次。`args` 是拆好的参数。没有、读不了、解析不了是空的。
+pub fn settings_env(args: &[String]) -> Vec<(String, String)> {
+    let value = args.iter().enumerate().rev().find_map(|(index, arg)| {
+        match arg.strip_prefix("--settings")? {
+            "" => args.get(index + 1).map(String::as_str),
+            rest => rest.strip_prefix('='),
+        }
+    });
+    let Some(value) = value.map(str::trim) else {
+        return Vec::new();
+    };
+    let text = match value.starts_with('{') {
+        true => value.to_string(),
+        false => match std::fs::read_to_string(value) {
+            Ok(text) => text,
+            Err(_) => return Vec::new(),
+        },
+    };
+    let Ok(settings) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    settings
+        .get("env")
+        .and_then(serde_json::Value::as_object)
+        .map(|env| {
+            env.iter()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 去掉引号：`"x y"`、`'x y'`，也认 `a"b c"` 这种中间带引号的（照 shell 的规矩拼起来）。
 fn unquote(text: &str) -> String {
     let mut out = String::new();
@@ -535,6 +581,55 @@ mod tests {
         // 会问信任的、能读模型列表的
         assert!(ArgStyle::Claude.asks_trust() && !ArgStyle::OpenCode.asks_trust());
         assert!(!ArgStyle::Claude.lists_models() && ArgStyle::Antigravity.lists_models());
+    }
+
+    #[test]
+    fn claude_code_的_settings_里设的环境变量() {
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        // 预设里的写法（PowerShell 的单引号里原样）
+        let preset = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"C:\\Users\\u\\.claude-x","N":1}}' -c"#;
+        assert_eq!(
+            command_args(preset),
+            [
+                "claude",
+                "--settings",
+                r#"{"env":{"CLAUDE_CONFIG_DIR":"C:\\Users\\u\\.claude-x","N":1}}"#,
+                "-c"
+            ]
+        );
+        // 不是字符串的值不要
+        assert_eq!(
+            settings_env(&command_args(preset)),
+            [pair("CLAUDE_CONFIG_DIR", r"C:\Users\u\.claude-x")]
+        );
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            settings_env(&args(&[
+                "claude",
+                "--settings",
+                r#"{"env":{"A":"1"}}"#,
+                r#"--settings={"env":{"A":"2"}}"#
+            ])),
+            [pair("A", "2")]
+        );
+        // 给的是文件
+        let dir = std::env::temp_dir().join(format!("fr-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{"model":"opus","env":{"CLAUDE_CONFIG_DIR":"/c"}}"#,
+        )
+        .unwrap();
+        let found = settings_env(&args(&["claude", "--settings", &file.to_string_lossy()]));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, [pair("CLAUDE_CONFIG_DIR", "/c")]);
+        // 没有、读不了、不是 JSON、没有值
+        assert!(settings_env(&args(&["claude", "-c"])).is_empty());
+        assert!(settings_env(&args(&["claude", "--settings", "/没有这个文件"])).is_empty());
+        assert!(settings_env(&args(&["claude", "--settings", "{x"])).is_empty());
+        assert!(settings_env(&args(&["claude", "--settings"])).is_empty());
+        assert!(settings_env(&args(&["claude", "--settingsx", r#"{"env":{"A":"1"}}"#])).is_empty());
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //! - 每个订阅一个线程；客户端取消、断开，或者终端结束了就停。
 //!
 //! Claude Code 的目录：环境变量 `CLAUDE_CONFIG_DIR`（Claude Code 自己认的），没有就是主目录下的 `.claude`。
+//! 终端里的 Claude Code 另设了的（命令行 `--settings` 里写的，Linux 上还有它启动时的环境变量）到它的
+//! 目录里找；找到过的目录记下来，取图时也找。
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
@@ -42,7 +44,12 @@ const LINE_MAX: u64 = 64 << 20;
 #[derive(Default)]
 pub struct Chats {
     watchers: Mutex<Vec<Watcher>>,
+    /// 在默认目录以外找到过会话的 Claude Code 目录（取图时找记录）
+    dirs: Mutex<Vec<PathBuf>>,
 }
+
+/// 最多记几个别的目录
+const DIRS_MAX: usize = 16;
 
 struct Watcher {
     conn: u64,
@@ -72,6 +79,21 @@ impl Chats {
             if watcher.conn == conn && id.is_none_or(|id| id == watcher.id) {
                 watcher.stop.store(true, Ordering::Release);
             }
+        }
+    }
+
+    /// 在默认目录以外找到过会话的目录。
+    pub fn dirs(&self) -> Vec<PathBuf> {
+        self.dirs.lock().unwrap().clone()
+    }
+
+    fn remember(&self, dir: PathBuf) {
+        let mut dirs = self.dirs.lock().unwrap();
+        if !dirs.contains(&dir) {
+            if dirs.len() >= DIRS_MAX {
+                dirs.remove(0);
+            }
+            dirs.push(dir);
         }
     }
 
@@ -126,6 +148,9 @@ fn follow(shared: &Shared, term: &str, out: &Outbox, id: u64, stop: &AtomicBool)
             return;
         };
         let (pushes, more) = follow.step(shell);
+        if let Some(dir) = follow.other_dir.take() {
+            shared.chats.remember(dir);
+        }
         for push in &pushes {
             send(out, id, push);
         }
@@ -148,8 +173,11 @@ fn send(out: &Outbox, id: u64, push: &ChatPush) {
 
 /// 跟着一个终端里的 Claude Code 走到哪了。
 struct Follow {
-    dir: PathBuf,
+    /// 默认的 Claude Code 目录（[`claude_dir`]）
+    default: PathBuf,
     current: Option<Current>,
+    /// 刚在默认目录以外找到了会话：那个目录（交给 [`Chats::remember`]）
+    other_dir: Option<PathBuf>,
     /// 上一次推的状态
     status: Option<String>,
     /// 上一次找 Claude Code 是什么时候
@@ -159,6 +187,8 @@ struct Follow {
 }
 
 struct Current {
+    /// 这个 Claude Code 的目录
+    dir: PathBuf,
     session: ChatSession,
     tail: Option<Tail>,
     /// 上一次找记录是什么时候
@@ -168,10 +198,11 @@ struct Current {
 }
 
 impl Follow {
-    fn new(dir: PathBuf) -> Follow {
+    fn new(default: PathBuf) -> Follow {
         Follow {
-            dir,
+            default,
             current: None,
+            other_dir: None,
             status: None,
             scanned: None,
             told_none: false,
@@ -183,13 +214,13 @@ impl Follow {
         let mut pushes = Vec::new();
         // 登记的会话还在不在、换没换
         if let Some(current) = &self.current {
-            match read_registered(&self.dir, current.session.pid) {
+            match read_registered(&current.dir, current.session.pid) {
                 Some(registered) if registered.session == current.session.id => {
                     self.status_change(&registered.status, &mut pushes);
                 }
                 Some(registered) => {
-                    let pid = current.session.pid;
-                    self.begin(pid, registered, &mut pushes);
+                    let (dir, pid) = (current.dir.clone(), current.session.pid);
+                    self.begin(dir, pid, registered, &mut pushes);
                 }
                 None => {
                     self.current = None;
@@ -206,8 +237,8 @@ impl Follow {
         // 还没认出来：找一找
         if self.current.is_none() && self.scanned.is_none_or(|at| at.elapsed() >= SCAN_EVERY) {
             self.scanned = Some(Instant::now());
-            match find(&self.dir, shell) {
-                Some((pid, registered)) => self.begin(pid, registered, &mut pushes),
+            match find(&self.default, shell) {
+                Some((dir, pid, registered)) => self.begin(dir, pid, registered, &mut pushes),
                 None if !self.told_none => {
                     self.told_none = true;
                     pushes.push(ChatPush {
@@ -225,7 +256,8 @@ impl Follow {
         // 记录：还没找到的找一找，找到了的读新写的
         if current.tail.is_none() && current.looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
             current.looked = Some(Instant::now());
-            if let Some(path) = transcript(&self.dir, &current.session.cwd, &current.session.id) {
+            if let Some(path) = transcript(&current.dir, &current.session.cwd, &current.session.id)
+            {
                 current.tail = Some(Tail::new(path));
                 current.session.found = true;
                 pushes.push(ChatPush {
@@ -290,7 +322,13 @@ impl Follow {
     }
 
     /// 换成（开始跟着）这个会话：从头读它的记录。
-    fn begin(&mut self, pid: u32, registered: Registered, pushes: &mut Vec<ChatPush>) {
+    fn begin(
+        &mut self,
+        dir: PathBuf,
+        pid: u32,
+        registered: Registered,
+        pushes: &mut Vec<ChatPush>,
+    ) {
         let session = ChatSession {
             id: registered.session.clone(),
             pid,
@@ -298,7 +336,11 @@ impl Follow {
             version: registered.version.clone(),
             found: false,
         };
+        if dir != self.default {
+            self.other_dir = Some(dir.clone());
+        }
         self.current = Some(Current {
+            dir,
             session: session.clone(),
             tail: None,
             looked: None,
@@ -331,25 +373,50 @@ fn read_registered(dir: &Path, pid: u32) -> Option<Registered> {
     Registered::parse(&text)
 }
 
-/// 找这个终端里在跑的 Claude Code：登记了的进程里，是 `shell` 后代的；有几个时取进程号大的那个
-/// （一般是后起的，在 Claude Code 里又开了一个的情况几乎没有）。
-fn find(dir: &Path, shell: u32) -> Option<(u32, Registered)> {
-    let entries = std::fs::read_dir(dir.join("sessions")).ok()?;
-    let pids: Vec<u32> = entries
+/// 找这个终端里在跑的 Claude Code，返回它的目录、进程号和登记：先找默认目录 `default` 里登记了的；
+/// 没有再看 `shell` 起的各个进程自己设的目录（[`own_dir`]）里有没有它的登记。
+fn find(default: &Path, shell: u32) -> Option<(PathBuf, u32, Registered)> {
+    let procs = crate::term::Procs::take();
+    if let Some((pid, registered)) = find_in(default, &procs, shell) {
+        return Some((default.to_path_buf(), pid, registered));
+    }
+    crate::term::descendants(&procs, shell)
+        .into_iter()
+        .filter_map(|pid| {
+            let dir = own_dir(pid).filter(|dir| dir != default)?;
+            let registered = read_registered(&dir, pid)?;
+            Some((dir, pid, registered))
+        })
+        .max_by_key(|(_, pid, _)| *pid)
+}
+
+/// 目录 `dir` 里登记了的进程里，是 `shell` 后代的；有几个时取进程号大的那个（一般是后起的，在
+/// Claude Code 里又开了一个的情况几乎没有）。
+fn find_in(dir: &Path, procs: &crate::term::Procs, shell: u32) -> Option<(u32, Registered)> {
+    std::fs::read_dir(dir.join("sessions"))
+        .ok()?
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name();
             name.to_str()?.strip_suffix(".json")?.parse().ok()
         })
-        .collect();
-    if pids.is_empty() {
-        return None;
-    }
-    let procs = crate::term::Procs::take();
-    pids.into_iter()
-        .filter(|pid| crate::term::descends(&procs, *pid, shell))
+        .filter(|pid| crate::term::descends(procs, *pid, shell))
         .filter_map(|pid| Some((pid, read_registered(dir, pid)?)))
         .max_by_key(|(pid, _)| *pid)
+}
+
+/// 进程 `pid` 自己设的 Claude Code 目录：命令行 `--settings` 里的 `CLAUDE_CONFIG_DIR`，其次（Linux）
+/// 它启动时的环境变量。都没有是 None。
+fn own_dir(pid: u32) -> Option<PathBuf> {
+    const NAME: &str = "CLAUDE_CONFIG_DIR";
+    fr_core::task::settings_env(&crate::term::process_args(pid))
+        .into_iter()
+        .rev()
+        .find(|(name, _)| name == NAME)
+        .map(|(_, value)| value)
+        .or_else(|| crate::term::process_env(pid, NAME))
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// 会话号是 `session` 的记录在哪：先看工作目录对应的那个目录，没有再到各个目录下找。
@@ -433,10 +500,12 @@ impl Tail {
 }
 
 /// `chat_image {session, at, index}`：会话 `session` 的记录里，从第 `at` 字节开始的那一行的第 `index`
-/// 张图。返回类型和内容。
-pub fn image(session: &str, at: u64, index: u32) -> Result<(String, Vec<u8>)> {
-    let dir = claude_dir();
-    let Some(path) = transcript(&dir, "", session) else {
+/// 张图，记录先在默认目录里找，再到 `others`（[`Chats::dirs`]）里找。返回类型和内容。
+pub fn image(session: &str, at: u64, index: u32, others: &[PathBuf]) -> Result<(String, Vec<u8>)> {
+    let found = std::iter::once(claude_dir())
+        .chain(others.iter().cloned())
+        .find_map(|dir| transcript(&dir, "", session));
+    let Some(path) = found else {
         bail!("找不到会话 {session} 的记录");
     };
     let mut file = File::open(&path).with_context(|| format!("无法打开 {}", path.display()))?;
@@ -567,7 +636,102 @@ mod tests {
         register(&dir, 1, "s1", "idle");
         assert!(find(&dir, std::process::id()).is_none());
         register(&dir, std::process::id(), "s2", "idle");
-        assert_eq!(find(&dir, std::process::id()).unwrap().1.session, "s2");
+        let (found, _, registered) = find(&dir, std::process::id()).unwrap();
+        assert_eq!((found, registered.session.as_str()), (dir, "s2"));
+    }
+
+    /// 起一个命令行里带 `--settings`（Linux 上再设环境变量）的子进程，等它的命令行读得出来。
+    #[cfg(any(windows, target_os = "linux"))]
+    fn spawn_with_settings(settings: &str, env_dir: &Path) -> std::process::Child {
+        use std::process::{Command, Stdio};
+        // Windows：cmd 运行完 rem 留着等输入；Linux：sh 等着读一行，后面的参数是 $0、$1……
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(["/d", "/q", "/k", "rem", "--settings", settings]);
+            cmd
+        };
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "read line", "sh", "--settings", settings]);
+            cmd
+        };
+        let child = cmd
+            .env("CLAUDE_CONFIG_DIR", env_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !crate::term::process_args(child.id()).contains(&settings.to_string())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn 终端里的_claude_code_用_settings_换了目录也认得() {
+        let (_temp, root) = temp();
+        let (default, own) = (root.join("default"), root.join("own"));
+        std::fs::create_dir_all(&default).unwrap();
+        let settings = json!({"env": {"CLAUDE_CONFIG_DIR": own}}).to_string();
+        let mut child = spawn_with_settings(&settings, &root.join("env"));
+        let pid = child.id();
+        assert_eq!(own_dir(pid).as_deref(), Some(own.as_path()));
+        register(&own, pid, "s1", "idle");
+        let found = find(&default, std::process::id());
+        // 跟着它：记录、状态都到它的目录里读，目录记下来
+        let projects = own.join("projects").join("-w-repo");
+        std::fs::create_dir_all(&projects).unwrap();
+        line(&projects.join("s1.jsonl"), user("u1", None, "你好"));
+        let mut follow = Follow::new(default.clone());
+        let (pushes, _) = follow.step(std::process::id());
+        let other_dir = follow.other_dir.take();
+        register(&own, pid, "s1", "busy");
+        let (later, _) = follow.step(std::process::id());
+        // 默认目录里登记了的先认
+        register(&default, std::process::id(), "s0", "idle");
+        let default_first = find(&default, std::process::id());
+        // 没有 --settings 时（Linux）认启动时的环境变量
+        let mut plain = spawn_with_settings("{}", &root.join("env"));
+        let env_dir = own_dir(plain.id());
+        let _ = (child.kill(), plain.kill());
+        let _ = (child.wait(), plain.wait());
+        let (dir, found_pid, registered) = found.unwrap();
+        assert_eq!(
+            (dir, found_pid, registered.session.as_str()),
+            (own.clone(), pid, "s1")
+        );
+        assert_eq!(pushes[0].session.as_ref().unwrap().id, "s1");
+        assert!(
+            pushes
+                .iter()
+                .any(|p| p.session.as_ref().is_some_and(|s| s.found))
+        );
+        let entries: Vec<&ChatEntry> = pushes.iter().flat_map(|p| &p.entries).collect();
+        assert!(
+            matches!(&entries[..], [entry] if matches!(&entry.body, ChatBody::User { text, .. } if text == "你好"))
+        );
+        assert_eq!(other_dir.as_ref(), Some(&own));
+        // 取图时也到记下的目录里找记录
+        let missing = image("s1", 0, 0, &[]).unwrap_err().to_string();
+        let no_image = image("s1", 0, 0, std::slice::from_ref(&own))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("找不到会话"), "{missing}");
+        assert!(no_image.contains("没有这张图"), "{no_image}");
+        assert_eq!(later[0].status.as_deref(), Some("busy"));
+        assert!(!later[0].reset);
+        assert_eq!(default_first.unwrap().0, default);
+        #[cfg(target_os = "linux")]
+        assert_eq!(env_dir, Some(root.join("env")));
+        #[cfg(windows)]
+        assert_eq!(env_dir, None);
     }
 
     #[test]
