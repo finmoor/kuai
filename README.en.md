@@ -266,7 +266,7 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Enter | Commit (while focus is in the commit message, the file list or the diff) |
 | Ctrl+1, Ctrl+2 | Switch to Local changes / All commits on the Git page and move keyboard focus there |
 | Ctrl+0 | Go back to HEAD in the commit list |
-| Ctrl+Shift+F, Ctrl+Shift+L, Ctrl+Shift+P | Fetch, pull, push (same as the toolbar buttons) |
+| Ctrl+Shift+F, Ctrl+Shift+L, Ctrl+Shift+P | Fetch, pull, push (same as the buttons in the top bar) |
 | Ctrl+Shift+S | Stash changes |
 | Ctrl+F | Find in the current page: search commits on the Git page (or within the diff you are viewing), find in the open file on the Files page, find text in the merge editor |
 | Ctrl+P | Quick open: find repositories, commands, branches and tags, files (Up/Down to select, Enter to open or run; start with `>`, `@` or `/` to see only commands, branches or files; Tab on a branch or file lists more actions) |
@@ -275,7 +275,7 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Tab, Ctrl+Shift+Tab | On the Git and Files pages, next / previous repository of the current workspace |
 | Ctrl+` | Show the current repository's sessions on the Sessions page; press again to return to the previous page |
 | Ctrl+Shift+` | Start a new session in the current repository |
-| Ctrl+Shift+B | Collapse or expand the sidebar (shared by the Sessions, Git and Files pages; collapsed, it becomes a strip of icons on the Git and Files pages and is hidden on the Sessions page) |
+| Ctrl+Shift+B | Collapse or expand the sidebar (shared by the Sessions, Git and Files pages; hidden when collapsed) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
 | Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
 | Ctrl+Shift+N | New session: pick a repository (or a folder, or none) and a program, write the first message |

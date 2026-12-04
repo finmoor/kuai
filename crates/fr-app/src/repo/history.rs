@@ -2317,6 +2317,7 @@ impl RepoView {
     pub(super) fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
+        let (frame_bg, card) = (theme.background, ui::tones(cx).card);
         let colors = RowColors {
             selected: theme.list_active,
             hover: theme.list_hover,
@@ -2539,20 +2540,21 @@ impl RepoView {
                             ),
                     )
                 })
+                // 第五版 `.hhd`：查找框是浅底的圆角框，没有边框
                 .child(
                     h_flex()
-                        .h(px(40.))
+                        .h(px(44.))
                         .flex_none()
-                        .px(px(10.))
+                        .pl(px(16.))
+                        .pr(px(12.))
                         .gap_2()
                         .children(search_by)
                         .child(
-                            div().w(px(320.)).flex_shrink(1.).min_w(px(140.)).child(
-                                Input::new(&self.history.search)
-                                    .small()
-                                    .cleanable(true)
-                                    .prefix(ui::icon(IconName::Search).text_color(muted)),
-                            ),
+                            div()
+                                .w(px(360.))
+                                .flex_shrink(1.)
+                                .min_w(px(140.))
+                                .child(ui::filter_field(&self.history.search, cx)),
                         )
                         .child(
                             ui::clipped_with_tip("match-info", match_info, match_tip)
@@ -2729,107 +2731,142 @@ impl RepoView {
                         .children(tree_preview)
                         .when(!previewing, |row| {
                             row.child(
-                                v_flex()
+                                div()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
+                                    .pt(px(8.))
+                                    .pr(px(12.))
+                                    .pb(px(12.))
                                     .child(
-                                        h_flex()
-                                            .h(px(28.))
-                                            .flex_none()
-                                            .pl_3()
-                                            .pr_2()
-                                            .gap_1()
-                                            .border_b_1()
+                                        v_flex()
+                                            .size_full()
+                                            .rounded(px(12.))
+                                            .border_1()
                                             .border_color(border)
-                                            .text_xs()
-                                            .text_color(muted)
+                                            .bg(frame_bg)
+                                            .overflow_hidden()
                                             .child(
-                                                ui::clipped(
-                                                    "diff-info",
-                                                    self.history.diff_info.clone(),
-                                                )
-                                                .flex_1(),
+                                                h_flex()
+                                                    .h(px(40.))
+                                                    .flex_none()
+                                                    .pl(px(14.))
+                                                    .pr(px(8.))
+                                                    .gap_1()
+                                                    .bg(card)
+                                                    .border_b_1()
+                                                    .border_color(border)
+                                                    .text_size(ui::text_px(12.5))
+                                                    .text_color(muted)
+                                                    .child(
+                                                        ui::clipped(
+                                                            "diff-info",
+                                                            self.history.diff_info.clone(),
+                                                        )
+                                                        .flex_1(),
+                                                    )
+                                                    .child(
+                                                        Button::new("diff-prev-change")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .icon(ui::icon(IconName::ArrowUp))
+                                                            .tooltip(tr("上一处改动"))
+                                                            .on_click(move |_, _, cx| {
+                                                                prev_state.update(
+                                                                    cx,
+                                                                    |state, cx| {
+                                                                        state.previous_change(cx)
+                                                                    },
+                                                                )
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        Button::new("diff-next-change")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .icon(ui::icon(IconName::ArrowDown))
+                                                            .tooltip(tr("下一处改动"))
+                                                            .on_click(move |_, _, cx| {
+                                                                next_state.update(
+                                                                    cx,
+                                                                    |state, cx| {
+                                                                        state.next_change(cx)
+                                                                    },
+                                                                )
+                                                            }),
+                                                    )
+                                                    .child(search_toggle)
+                                                    .child(ws_toggle)
+                                                    .child(
+                                                        Button::new("history-whole-file")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .icon(ui::icon(
+                                                                IconName::UnfoldVertical,
+                                                            ))
+                                                            .selected(whole_file)
+                                                            .tooltip(tr("显示整个文件"))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.toggle_commit_whole_file(
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("history-split")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .icon(ui::icon(IconName::Columns2))
+                                                            .selected(split_wanted)
+                                                            .tooltip(tr(
+                                                                "并排显示：旧版在左，新版在右",
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.toggle_split(cx)
+                                                                },
+                                                            )),
+                                                    ),
                                             )
-                                            .child(
-                                                Button::new("diff-prev-change")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(ui::icon(IconName::ArrowUp))
-                                                    .tooltip(tr("上一处改动"))
-                                                    .on_click(move |_, _, cx| {
-                                                        prev_state.update(cx, |state, cx| {
-                                                            state.previous_change(cx)
-                                                        })
-                                                    }),
-                                            )
-                                            .child(
-                                                Button::new("diff-next-change")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(ui::icon(IconName::ArrowDown))
-                                                    .tooltip(tr("下一处改动"))
-                                                    .on_click(move |_, _, cx| {
-                                                        next_state.update(cx, |state, cx| {
-                                                            state.next_change(cx)
-                                                        })
-                                                    }),
-                                            )
-                                            .child(search_toggle)
-                                            .child(ws_toggle)
-                                            .child(
-                                                Button::new("history-whole-file")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(ui::icon(IconName::UnfoldVertical))
-                                                    .selected(whole_file)
-                                                    .tooltip(tr("显示整个文件"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.toggle_commit_whole_file(cx)
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new("history-split")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(ui::icon(IconName::Columns2))
-                                                    .selected(split_wanted)
-                                                    .tooltip(tr("并排显示：旧版在左，新版在右"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.toggle_split(cx)
-                                                    })),
-                                            ),
-                                    )
-                                    .children(search_bar)
-                                    .children(narrow_strip)
-                                    .children(ws_strip)
-                                    .child(match image_pane {
-                                        Some(pane) => pane,
-                                        None => div()
-                                            .relative()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .child(
-                                                Diff::new(&self.history.diff)
-                                                    .line_number(true)
-                                                    .syntax_highlight(true)
-                                                    // 并排时两侧各占一半、长行折行
-                                                    .soft_wrap(split)
-                                                    .decorations(search_marks)
-                                                    .render_header(move |file, _, _| {
-                                                        diff_file_header(file, header_width, muted)
-                                                    })
-                                                    .size_full(),
-                                            )
-                                            .children(split.then(|| {
-                                                self.rewrap_guard(
-                                                    super::diff_tools::SplitAt::History,
-                                                )
-                                            }))
-                                            // 按住 Ctrl 滚滚轮调代码字号
-                                            .child(crate::zoom::wheel_zoom(self.app.clone()))
-                                            .into_any_element(),
-                                    }),
+                                            .children(search_bar)
+                                            .children(narrow_strip)
+                                            .children(ws_strip)
+                                            .child(match image_pane {
+                                                Some(pane) => pane,
+                                                None => div()
+                                                    .relative()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .child(
+                                                        Diff::new(&self.history.diff)
+                                                            .line_number(true)
+                                                            .syntax_highlight(true)
+                                                            // 并排时两侧各占一半、长行折行
+                                                            .soft_wrap(split)
+                                                            .decorations(search_marks)
+                                                            .render_header(move |file, _, _| {
+                                                                diff_file_header(
+                                                                    file,
+                                                                    header_width,
+                                                                    muted,
+                                                                )
+                                                            })
+                                                            .size_full(),
+                                                    )
+                                                    .children(split.then(|| {
+                                                        self.rewrap_guard(
+                                                            super::diff_tools::SplitAt::History,
+                                                        )
+                                                    }))
+                                                    // 按住 Ctrl 滚滚轮调代码字号
+                                                    .child(crate::zoom::wheel_zoom(
+                                                        self.app.clone(),
+                                                    ))
+                                                    .into_any_element(),
+                                            }),
+                                    ),
                             )
                         })
                         // 放在最后：画在详情和改动的上面，整条上边都拖得动

@@ -9,12 +9,11 @@ use std::time::{Duration, Instant};
 
 use fr_core::i18n::tr;
 use fr_core::tf;
-use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::ui;
 
 #[derive(Default)]
 pub(super) struct FetchState {
@@ -139,6 +138,14 @@ fn fetch_head_at(repo: &str, out: &str) -> Option<(String, String)> {
     Some((dir, name.to_string()))
 }
 
+/// 「获取」按钮上显示的上次获取（见 [`RepoView::fetch_brief`]）。
+pub(super) struct FetchBrief {
+    /// 过期、失败、从未获取时图标上的点
+    pub dot: Option<Hsla>,
+    pub title: SharedString,
+    pub body: SharedString,
+}
+
 impl RepoView {
     /// 刷新时调：看看 `FETCH_HEAD` 是不是变新了（在终端里获取过）。第一次读到时自动获取从那时算起。
     pub(super) fn read_fetch_head(&mut self, cx: &mut Context<Self>) {
@@ -221,85 +228,42 @@ impl RepoView {
         self.fetch.known = true;
     }
 
-    /// 分支名下面那一行；没有远程、还没读到上次获取的时间时没有。
-    pub(super) fn render_fetch_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 「获取」按钮上的上次获取：提示的两行，和过期、失败、从未获取时按钮上的点。没有远程、还没读到
+    /// 上次获取的时间时没有。
+    pub(super) fn fetch_brief(&self, cx: &App) -> Option<FetchBrief> {
         if self.remote_names.is_empty() || !self.fetch.known {
             return None;
         }
         let minutes = self.app.read(cx).settings.auto_fetch_minutes;
         let now = now_ms();
-        let compact = super::compact_toolbar();
         let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let fetching = self.op.as_deref() == Some(tr("获取")) || self.auto_fetching();
-        let (dot, text, short, title, body): (Hsla, String, String, String, String) =
+        let (dot, title, body): (Option<Hsla>, String, String) =
             match (&self.fetch.failed, self.fetch.at) {
                 (Some(failed), _) => (
-                    theme.danger,
-                    match failed.auto {
-                        true => tr("自动获取失败 · 点击重试").into(),
-                        false => tr("获取失败 · 点击重试").into(),
-                    },
-                    tr("获取失败").into(),
+                    Some(theme.danger),
                     match failed.auto {
                         true => tf!("{when} 自动获取失败", when = when(failed.at)),
                         false => tf!("{when} 获取失败", when = when(failed.at)),
                     },
-                    tf!("{reason} 点击重试。", reason = failed.reason.as_str()),
+                    failed.reason.clone(),
                 ),
                 (None, Some(at)) if now - at < stale_after(minutes) => (
-                    theme.success,
-                    tf!("{ago}获取", ago = ago(now - at)),
-                    ago(now - at),
-                    tf!("上次获取：{when}", when = when(at)),
-                    tr("点击获取。").into(),
+                    None,
+                    tf!("上次获取：{when}", when = ago(now - at)),
+                    String::new(),
                 ),
                 (None, Some(at)) => (
-                    theme.warning,
-                    tf!("{ago}获取 · 数字可能过期", ago = ago(now - at)),
-                    ago(now - at),
-                    tf!("上次获取：{when}", when = when(at)),
-                    tr("待拉取、待推送的数量可能过期。点击获取。").into(),
+                    Some(theme.warning),
+                    tf!("上次获取：{when}", when = ago(now - at)),
+                    tr("待拉取、待推送的数量可能过期").to_string(),
                 ),
-                (None, None) => (
-                    theme.warning,
-                    tr("尚未获取 · 点击获取").into(),
-                    tr("未获取").into(),
-                    tr("从未获取").into(),
-                    tr("点击获取待拉取、待推送的数量。").into(),
-                ),
+                (None, None) => (Some(theme.warning), tr("从未获取").into(), String::new()),
             };
-        let text = match (fetching, compact) {
-            (true, _) => tr("正在获取…").to_string(),
-            (false, true) => short,
-            (false, false) => text,
-        };
-        let (title, body): (SharedString, SharedString) = (title.into(), body.into());
-        Some(
-            h_flex()
-                .id("fetch-age")
-                .h(px(14.))
-                .min_w_0()
-                .px(px(2.))
-                .gap(px(5.))
-                .rounded(px(3.))
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .text_color(muted)
-                .cursor_pointer()
-                .hover(|s| s.text_color(fg))
-                .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
-                .child(div().min_w_0().truncate().child(text))
-                .tooltip(move |window, cx| {
-                    ui::two_line_tip(title.clone(), body.clone(), window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.op.is_none() && !this.auto_fetching() {
-                        this.fetch(window, cx);
-                    }
-                }))
-                .into_any_element(),
-        )
+        Some(FetchBrief {
+            dot,
+            title: title.into(),
+            body: body.into(),
+        })
     }
 }
 

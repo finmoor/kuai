@@ -2,8 +2,8 @@
 //!
 //! 标题栏是自己画的（`workspace/bar.rs`）：主机按钮（换主机、管理主机）、左边一栏的总开关、后退
 //! 前进、「会话、Git、文件」三个并排。左边一栏只有一个，跟着三页换内容：会话页是「新建」「定时
-//! 任务」加会话列表，Git 是仓库的那一栏，文件是目录树；收起、展开是总开关。定时任务算在会话页
-//! 里（右边换成任务卡片）。Git、文件上面多一行：工作区下拉，后面是这个工作区里的仓库。设置、
+//! 任务」加会话列表，Git、文件顶上是工作区和它的仓库（`workspace/repo_list.rs`），下面是当前仓库
+//! 的那一栏、目录树；收起、展开是总开关。定时任务算在会话页里（右边换成任务卡片）。设置、
 //! 管理主机（原主机页）、管理工作区（原工作区页）开着时标题栏上多一个能关的标签。
 //!
 //! 看过的仓库页留着几个（`tabs`，再看时不用重读），不画成标签；太多了放掉最久没看的。窗口看的
@@ -20,6 +20,7 @@
 //! 一下还有几个本机终端在运行，有就问一下。还有别的窗口开着时，关主窗口只是把它藏起来（`park`）。
 
 mod bar;
+mod repo_list;
 pub(crate) mod scope;
 
 use std::cell::{Cell, RefCell};
@@ -60,6 +61,7 @@ use crate::toast::Toasts;
 use crate::ui;
 use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
+use repo_list::RepoList;
 
 /// 标题栏的高度。标签页 28 高，上下各留 5。
 const TITLE_HEIGHT: f32 = 40.;
@@ -277,8 +279,10 @@ pub struct Workspace {
     group: crate::settings::WsPick,
     /// 标题栏上选的是「文件」还是「Git」：换仓库时照它显示，没有仓库可看时照它亮
     want_files: bool,
-    /// 各个仓库的子仓库（仓库那一行的「⌄」里列）
+    /// 各个仓库的子仓库、改动数（左栏仓库列表用）
     scan: Entity<RepoScan>,
+    /// Git、文件左栏顶上的仓库列表（各个仓库页都放它）
+    repo_list: Entity<RepoList>,
     /// 「管理此主机」页（主机按钮菜单里的「管理 <主机>…」）
     manager: Entity<ManagerView>,
     /// 定时任务（会话页左边的「定时任务」）
@@ -340,8 +344,10 @@ impl Workspace {
             Role::Extra { host } => (false, None, Some(host)),
         };
         let scan = cx.new(|cx| RepoScan::new(app.clone(), cx));
-        // 仓库那一行上的子仓库跟着读到的变
+        // 左栏仓库列表上的子仓库、改动数跟着读到的变
         let scan_watch = cx.observe(&scan, |_, _, cx| cx.notify());
+        let me = cx.weak_entity();
+        let repo_list = cx.new(|_| RepoList::new(me));
         let manager = cx.new(|cx| ManagerView::new(app.clone(), scan.clone(), board.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), cx));
         // 主窗口：上次看的那台主机；再开的窗口：要它看的那台。已经移除了就是本机
@@ -727,6 +733,7 @@ impl Workspace {
             group,
             want_files: false,
             scan,
+            repo_list,
             manager,
             tasks_page,
             settings_page,
@@ -1904,12 +1911,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> RepoTab {
         let app = self.app.clone();
-        let view = cx.new(|cx| RepoView::new(entry.clone(), app, window, cx));
+        let top = self.repo_list.clone().into();
+        let view = cx.new(|cx| RepoView::new(entry.clone(), app, window, cx).with_side_top(top));
         // 仓库页要求打开另一个仓库（子模块）
         cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             RepoEvent::Open(entry) => this.open_in_side(entry.clone(), window, cx),
             RepoEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
             RepoEvent::Sessions(entry) => this.show_terminals_of(entry, window, cx),
+            RepoEvent::Window(entry) => {
+                let files = this.side(cx) == Some(bar::Side::Files);
+                let host = this.host.clone();
+                this.open_window(host, Some((entry.clone(), files)), cx);
+            }
+            RepoEvent::Terminal(id) => {
+                let row = this.board.read(cx).row(id);
+                if let Some(row) = row {
+                    this.go_to_terminal(&row, window, cx);
+                }
+            }
             RepoEvent::NewTerminal { entry, dir, start } => {
                 this.show_terms(window, cx);
                 let (entry, dir, start) = (entry.clone(), dir.clone(), start.clone());
@@ -3210,9 +3229,6 @@ impl Render for Workspace {
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
         let welcome = self.welcome(cx);
-        // Git、文件上面的一行：工作区下拉和它的仓库
-        let on_repo = matches!(self.page, Page::Repo(_) | Page::Empty);
-        let row = (!welcome && !self.showing_settings && on_repo).then(|| self.render_repo_row(cx));
         let content = if welcome {
             self.render_welcome(cx)
         } else if self.showing_settings {
@@ -3224,9 +3240,9 @@ impl Render for Workspace {
                 Page::Terms | Page::Tasks => self.overview.clone().into_any_element(),
                 Page::Repo(ix) => match self.tabs.get(ix) {
                     Some(tab) => tab.view.clone().into_any_element(),
-                    None => self.render_no_repo(cx),
+                    None => self.render_empty_side(window, cx),
                 },
-                Page::Empty => self.render_no_repo(cx),
+                Page::Empty => self.render_empty_side(window, cx),
             }
         };
         v_flex()
@@ -3244,7 +3260,6 @@ impl Render for Workspace {
             )
             .child(ui::tooltip_guard())
             .child(title_bar)
-            .children(row)
             .child(div().flex_1().min_h_0().child(content))
     }
 }

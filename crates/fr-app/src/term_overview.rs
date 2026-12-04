@@ -3855,7 +3855,7 @@ impl TermOverview {
     /// 会话前面的程序图标（第五版 `.ag`，15 见方）：认得出的程序画它的标志、用它的颜色，别的是星芒
     /// （AI 助手）、三角（别的命令）、提示符（只有 shell）。旧版 kuaid 不报程序，画状态圆点。主机没
     /// 连着、程序结束了的淡一档。
-    fn agent_icon(row: &Row, cx: &App) -> Div {
+    pub(crate) fn agent_icon(row: &Row, cx: &App) -> Div {
         let muted = cx.theme().muted_foreground;
         let fade = |color: Hsla| match row.alive && row.online {
             true => color,
@@ -3891,6 +3891,22 @@ impl TermOverview {
     /// 行尾的状态（第五版 `.rt`）：等待确认（琥珀）、待查看（绿，离开期间有更新的也算）、运行中，
     /// 别的写多久以前；主机没连着写「未连接」，程序结束了写「已退出」。
     fn status_badge(&self, row: &Row, cx: &App) -> Div {
+        if row.online && row.alive && self.asking(row, cx) {
+            let theme = cx.theme();
+            return h_flex()
+                .flex_none()
+                .gap(px(5.))
+                .text_size(ui::text_px(12.))
+                .text_color(theme.warning)
+                .child(Icon::new(IconName::ShieldAlert).size(px(13.)).flex_none())
+                .child(tr("等待确认"));
+        }
+        Self::row_status(row, cx)
+    }
+
+    /// 会话的状态（行尾）：未连接、已退出、待查看、运行中，别的写多久以前有过输出。仓库页的详情面板
+    /// 也用它。
+    pub(crate) fn row_status(row: &Row, cx: &App) -> Div {
         let theme = cx.theme();
         let base = h_flex()
             .flex_none()
@@ -3903,12 +3919,6 @@ impl TermOverview {
         }
         if !row.alive {
             return base.child(tr("已退出"));
-        }
-        if self.asking(row, cx) {
-            return base
-                .text_color(theme.warning)
-                .child(icon(IconName::ShieldAlert))
-                .child(tr("等待确认"));
         }
         if row.wants_look() {
             return base
@@ -4788,30 +4798,6 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 顶栏上的图标按钮（第五版 `.ib`，28 见方）；`on` 是它管的东西开着。
-    fn head_button(id: &'static str, icon: IconName, on: bool, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, hover, selected) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-        );
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(28.))
-            .rounded(px(7.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(if on { fg } else { muted })
-            .when(on, |el| el.bg(selected))
-            .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))
-            .child(Icon::new(icon).size(px(16.)))
-    }
-
     /// 右边的顶栏（第五版 `.mh`）：「仓库 / 会话名」，右边对话和终端切换、详情面板、「⋯」。没有
     /// 显示着的会话、也没选中仓库时不画。
     fn render_head(&self, hub: &[RepoGroup], cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -4876,7 +4862,7 @@ impl TermOverview {
         let toggle = self
             .shown_chat(hub, cx)
             .map(|(row, _, on)| self.render_chat_toggle(&row.id, on, cx));
-        let details = Self::head_button(
+        let details = ui::head_button(
             "hub-details",
             IconName::PanelRight,
             self.details_shown(cx),

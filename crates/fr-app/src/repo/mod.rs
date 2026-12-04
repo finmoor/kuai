@@ -9,8 +9,9 @@
 //!   终端在退出 Kuai 时结束；服务器上的仓库的终端开在 kuaid 里，退出、断线它都接着跑。
 //! - 文件页：侧栏里是仓库目录的树，右边是打开的文件，能看、能小改、能上传下载，见 [`files`]。
 //!
-//! 侧栏可以收成 48 宽的图标栏（侧栏右上角的按钮、Ctrl+Shift+B，或者把分隔条往左拖到头），
-//! 三页都一样，见 [`rail`]。
+//! 侧栏顶上是工作区和它的仓库（`workspace/repo_list.rs` 画，见 [`RepoView::with_side_top`]），
+//! 下面是这个仓库的内容。收起就整个藏起（标题栏左上角的按钮、Ctrl+Shift+B，或者把分隔条往左拖到
+//! 头），三页都一样，见 [`layout`]。
 //!
 //! 本机仓库和服务器上的仓库共用这一套，经 [`Channel`] 执行 git。
 //!
@@ -27,6 +28,7 @@ mod compare;
 mod curate;
 mod custom;
 mod detached;
+mod details;
 mod dialogs;
 mod diff_search;
 mod diff_tools;
@@ -38,6 +40,7 @@ mod file_tree;
 mod files;
 mod files_ops;
 mod files_view;
+mod head;
 mod history;
 mod hooks;
 mod image_diff;
@@ -52,7 +55,6 @@ mod ops;
 mod output;
 mod palette;
 mod patch_io;
-mod rail;
 mod recover;
 mod restore;
 mod sidebar;
@@ -66,7 +68,7 @@ mod worktrees;
 
 pub(crate) use files::{local_file_name, same_version};
 pub(crate) use files_ops::new_copy_dir;
-pub(crate) use layout::sidebar_open;
+pub(crate) use layout::{side_hidden, sidebar_open};
 pub(crate) use markdown::image_format;
 pub(crate) use ops::explain;
 pub(crate) use palette::{
@@ -84,9 +86,8 @@ use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -94,8 +95,7 @@ use crate::app_state::{AppState, HostConnected};
 use crate::settings::RepoEntry;
 use crate::ui;
 
-/// 工具栏的高度；侧栏顶上写仓库名字的那一块和它一样高，底边对得齐。
-const TOOLBAR_HEIGHT: f32 = 52.;
+use head::HEAD_HEIGHT;
 /// 文件监听断了（仓库目录一度没了、换了，装不上）以后，第一次隔这么久自己刷新、重新装；还是装不上
 /// 就加倍等，最多等 [`WATCH_RETRY_MAX`]
 const WATCH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
@@ -149,6 +149,10 @@ pub enum RepoEvent {
         dir: String,
         start: Option<crate::presets::Start>,
     },
+    /// 在新窗口打开这个仓库
+    Window(RepoEntry),
+    /// 到会话页看这个会话（详情面板里点的）
+    Terminal(crate::term_board::TermId),
 }
 
 impl EventEmitter<RepoEvent> for RepoView {}
@@ -258,6 +262,10 @@ pub struct RepoView {
     back_page: Page,
     /// 这是哪个根仓库的子仓库；平常打开的仓库没有
     sub_of: Option<subs::SubOf>,
+    /// 详情面板开着（顶栏右边的按钮；浮在内容上，不记）
+    details_open: bool,
+    /// 侧栏顶上的工作区和仓库列表（窗口给的，子仓库的页面也放它）
+    side_top: Option<AnyView>,
     /// 仓库目录里面的仓库，和进过的那些（子仓库、工作树）的页面
     subs: subs::Subs,
     /// 这个仓库的工作树
@@ -372,6 +380,8 @@ impl RepoView {
             files,
             back_page: Page::Git,
             sub_of: None,
+            details_open: false,
+            side_top: None,
             subs,
             worktrees: worktrees::Worktrees::default(),
             compare,
@@ -400,17 +410,25 @@ impl RepoView {
         this
     }
 
-    /// 根仓库里的一个子仓库的页面（见 [`subs`]）：和平常的仓库页一样，侧栏顶上多一个返回按钮。
+    /// 根仓库里的一个子仓库的页面（见 [`subs`]）：和平常的仓库页一样，侧栏里多一个返回按钮。
     fn new_sub(
         entry: RepoEntry,
         app: Entity<AppState>,
         of: subs::SubOf,
+        top: Option<AnyView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(entry, app, window, cx);
+        this.side_top = top;
         this.sub_of = Some(of);
         this
+    }
+
+    /// 侧栏顶上放的东西：窗口的工作区和仓库列表。
+    pub fn with_side_top(mut self, top: AnyView) -> Self {
+        self.side_top = Some(top);
+        self
     }
 
     /// 取通道：本机仓库马上就有，服务器上的仓库要等连接。连上后读状态和历史。
@@ -726,6 +744,14 @@ impl RepoView {
         cx.notify();
     }
 
+    /// 比上游多几个、少几个提交（左栏仓库列表用）；还没读到、没有上游是 0。
+    pub fn ahead_behind(&self) -> (u32, u32) {
+        match (&self.error, &self.status) {
+            (None, Some(status)) => (status.ahead, status.behind),
+            _ => (0, 0),
+        }
+    }
+
     /// 工作区里有几个文件有没提交的改动（标签页上的小点、侧栏「本地修改」后面的数字用）。
     /// 状态读失败时不知道有几个，算 0：不留着上一次的数字。
     pub fn change_count(&self) -> usize {
@@ -770,7 +796,7 @@ impl RepoView {
         self.app.read(cx).machine_name(machine).to_string()
     }
 
-    /// 侧栏、图标栏上写的位置：经别的服务器连的写明经由哪台（「B · 经由 A」）。
+    /// 写给人看的位置：经别的服务器连的写明经由哪台（「B · 经由 A」）。
     fn place_label(&self, cx: &App) -> String {
         let place = self.place(cx);
         match self
@@ -786,354 +812,6 @@ impl RepoView {
             ),
             None => place,
         }
-    }
-
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, muted, bg, accent, chip) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.background,
-            theme.primary,
-            theme.secondary,
-        );
-        // 读状态失败时主区域是带「重试」的说明，工具栏的操作也先停用
-        let ready = self.channel.is_some() && self.status.is_some() && self.error.is_none();
-        let idle = ready && self.op.is_none();
-        let running = |label: &str| self.op.as_deref() == Some(label);
-        // 当前分支；没有分支（分离的 HEAD、空仓库）时写清楚是哪种情况
-        let (branch, on_branch): (SharedString, bool) = match &self.status {
-            Some(st) => match (&st.branch, &st.head) {
-                (Some(branch), _) => (branch.clone().into(), true),
-                (None, Some(head)) => (
-                    tf!("分离的 HEAD（{head}）", head = &head[..head.len().min(8)]).into(),
-                    false,
-                ),
-                (None, None) => (tr("暂无提交").into(), false),
-            },
-            None => ("…".into(), false),
-        };
-        let (ahead, behind) = self
-            .status
-            .as_ref()
-            .map_or((0, 0), |st| (st.ahead as usize, st.behind as usize));
-        let has_stash = !self.refs.stashes.is_empty();
-        let has_changes = self
-            .status
-            .as_ref()
-            .is_some_and(|st| !st.entries.is_empty());
-        let separator = || div().flex_none().w(px(1.)).h(px(24.)).mx(px(6.)).bg(border);
-        let fetch_line = self.render_fetch_line(cx);
-        let chip_height = if fetch_line.is_some() { 26. } else { 30. };
-        let hover = cx.theme().list_hover;
-
-        h_flex()
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(10.))
-            .gap(px(2.))
-            .flex_none()
-            .bg(bg)
-            .border_b_1()
-            .border_color(border)
-            // 当前分支，下面一行是上次获取的时间。窗口窄、右边又在显示进度时它先让地方，所以可以缩
-            .child(
-                v_flex()
-                    .min_w(px(30.))
-                    .flex_shrink(1.)
-                    .gap(px(1.))
-                    .child(
-                        h_flex()
-                            .id("current-branch")
-                            .h(px(chip_height))
-                            .min_w(px(30.))
-                            .flex_shrink(1.)
-                            .px(px(10.))
-                            // 侧栏里的分支拖到这里：合并或变基
-                            .drag_over::<sidebar::DraggedRef>(move |style, _, _, _| {
-                                style.bg(accent.opacity(0.22))
-                            })
-                            .on_drop(cx.listener(
-                                |this, dragged: &sidebar::DraggedRef, window, cx| {
-                                    this.drop_ref(dragged.clone(), window, cx)
-                                },
-                            ))
-                            .gap(px(6.))
-                            .rounded(px(ui::RADIUS))
-                            .bg(chip)
-                            .overflow_hidden()
-                            .child(
-                                ui::icon(IconName::GitBranch)
-                                    .flex_none()
-                                    .text_color(if on_branch { accent } else { muted }),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(branch.clone()),
-                            )
-                            .when(ahead > 0, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(format!("↑{ahead}")),
-                                )
-                            })
-                            .when(behind > 0, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(format!("↓{behind}")),
-                                )
-                            })
-                            // 分支名长了会被截掉：提示里有全名
-                            .tooltip(move |window, cx| {
-                                ui::two_line_tip(
-                                    branch.clone(),
-                                    tr("↑ 待推送，↓ 待拉取").into(),
-                                    window,
-                                    cx,
-                                )
-                            }),
-                    )
-                    .children(fetch_line),
-            )
-            .child(div().flex_1().min_w(px(4.)))
-            .when_some(self.op.clone(), |bar, op| {
-                // 写在进度里的那句：联网的是 git 报的进度，提交时是钩子说的最后一行
-                let said = self
-                    .op_progress
-                    .clone()
-                    .filter(|progress| !progress.is_empty())
-                    .or(self.op_live.clone().filter(|live| !live.is_empty()));
-                let text = match &said {
-                    Some(progress) => {
-                        tf!("正在{op}：{progress}", op = op, progress = progress)
-                    }
-                    None => tf!("正在{op}…", op = op),
-                };
-                // 进度：点开底部的「输出」看完整的输出；联网的那一步里面带「取消」。不让它缩：窗口窄
-                // 的时候缩的是左边的分支名，不然这里只剩「正在…」两个字
-                bar.child(
-                    h_flex()
-                        .id("op-progress")
-                        .mr_1()
-                        .flex_none()
-                        .max_w(px(300.))
-                        .h(px(28.))
-                        .pl(px(10.))
-                        .pr(px(if self.op_progress.is_some() { 3. } else { 10. }))
-                        .gap(px(6.))
-                        .rounded(px(14.))
-                        .bg(chip)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hover))
-                        .tooltip(move |window, cx| {
-                            ui::two_line_tip(
-                                text.clone().into(),
-                                tr("查看完整输出").into(),
-                                window,
-                                cx,
-                            )
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_output(cx)))
-                        .child(
-                            ui::icon_small(IconName::SquareTerminal)
-                                .flex_none()
-                                .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(match &said {
-                                    Some(progress) => SharedString::from(progress.to_string()),
-                                    None => tf!("正在{op}…", op = op).into(),
-                                }),
-                        )
-                        // 只有联网的操作能取消：中途杀掉改暂存区的 git 会留下锁文件
-                        .when(self.op_progress.is_some(), |pill| {
-                            pill.child(
-                                Button::new("cancel-op")
-                                    .xsmall()
-                                    .label(tr("取消"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.cancel_op(cx)
-                                    })),
-                            )
-                        }),
-                )
-            })
-            // 主操作加 ⌄：⌄ 和右键是同一份菜单
-            .child(split_tool(
-                "fetch-menu",
-                tool_button(
-                    "fetch",
-                    IconName::ArrowDownToDot,
-                    tr("获取"),
-                    crate::keymap::with_key(
-                        tr("从所有远程下载新的提交和分支，不改动当前分支和工作区（Ctrl+Shift+F）"),
-                        "git.fetch",
-                        cx,
-                    ),
-                    running(tr("获取")) || self.auto_fetching(),
-                    idle,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))),
-                tr("获取选项"),
-                idle,
-                self.fetch_menu(cx),
-                self.fetch_menu(cx),
-                muted,
-            ))
-            .child(split_tool(
-                "pull-menu",
-                tool_button(
-                    "pull",
-                    IconName::ArrowDownToLine,
-                    tr("拉取"),
-                    crate::keymap::with_key(
-                        tr("获取上游新提交并合并到当前分支（Ctrl+Shift+L）"),
-                        "git.pull",
-                        cx,
-                    ),
-                    running(tr("拉取")),
-                    idle,
-                    behind,
-                    cx,
-                )
-                .on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.pull(ops::PullMode::Default, window, cx)
-                    }),
-                ),
-                tr("拉取选项"),
-                idle,
-                self.pull_menu(cx),
-                self.pull_menu(cx),
-                muted,
-            ))
-            .child(split_tool(
-                "push-menu",
-                tool_button(
-                    "push",
-                    IconName::ArrowUpFromLine,
-                    tr("推送"),
-                    crate::keymap::with_key(
-                        tr("将当前分支的新提交上传到上游（Ctrl+Shift+P）"),
-                        "git.push",
-                        cx,
-                    ),
-                    running(tr("推送")),
-                    idle,
-                    ahead,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.push(window, cx))),
-                tr("推送选项"),
-                idle,
-                self.push_menu(cx),
-                self.push_menu(cx),
-                muted,
-            ))
-            .child(separator())
-            // 主操作是「贮藏…」，⌄ 里是只贮藏已暂存的、保留已暂存的、弹出最近的
-            .child(split_tool(
-                "stash-menu",
-                tool_button(
-                    "stash",
-                    IconName::Archive,
-                    tr("贮藏"),
-                    if has_changes {
-                        crate::keymap::with_key(
-                            tr("贮藏未提交的改动，可用「弹出」恢复（Ctrl+Shift+S）"),
-                            "git.stash",
-                            cx,
-                        )
-                    } else {
-                        tr("没有可贮藏的改动").into()
-                    },
-                    running(tr("贮藏")),
-                    idle && has_changes,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.stash_dialog(window, cx))),
-                tr("贮藏选项"),
-                idle,
-                self.stash_menu(cx),
-                self.stash_menu(cx),
-                muted,
-            ))
-            .child(
-                tool_button(
-                    "pop",
-                    IconName::ArchiveRestore,
-                    tr("弹出"),
-                    crate::keymap::with_key(tr("恢复并删除最近一次贮藏"), "git.pop", cx),
-                    running(tr("弹出贮藏")),
-                    idle && has_stash,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.stash_pop_latest(window, cx))),
-            )
-            .child(
-                tool_button(
-                    "branch",
-                    IconName::GitBranchPlus,
-                    tr("分支"),
-                    crate::keymap::with_key(
-                        tr("新建并切换分支；选中提交时以该提交为起点"),
-                        "git.branch",
-                        cx,
-                    ),
-                    running(tr("新建分支")),
-                    idle,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.new_branch_dialog(window, cx))),
-            )
-            .child(separator())
-            .child(self.render_open_button(cx))
-            .child(
-                tool_button(
-                    "refresh",
-                    IconName::RotateCw,
-                    tr("刷新"),
-                    crate::keymap::with_key(tr("刷新状态和提交历史（F5）"), "refresh", cx),
-                    self.refreshing && self.op.is_none(),
-                    true,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_now(cx))),
-            )
-            .child(
-                tool_button(
-                    "activity",
-                    IconName::Activity,
-                    tr("活动"),
-                    tr("git 命令和输出"),
-                    false,
-                    true,
-                    self.activity_running(),
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.show_activity(window, cx))),
-            )
     }
 
     /// 快捷键做的 Git 操作（设置 → 快捷键 → Git），和点工具栏上的按钮一样：仓库还没读好、读状态
@@ -1164,44 +842,6 @@ impl RepoView {
             }
             GitShortcut::Branch => self.new_branch_dialog(window, cx),
         }
-    }
-
-    /// 「打开」按钮：把仓库交给外面的终端、VS Code 或资源管理器。
-    fn render_open_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dir = self.entry.path.clone();
-        let server = self
-            .entry
-            .server
-            .as_deref()
-            .and_then(|id| self.app.read(cx).server(id))
-            .cloned();
-        // 经别的服务器连的（A>B）：本机连不到它，外部终端和 VS Code 都用不了，也不能映射
-        let via = self
-            .entry
-            .server
-            .as_deref()
-            .and_then(crate::machines::split_relay)
-            .map(|(via, _)| self.app.read(cx).machine_name(via));
-        let app = self.app.clone();
-        // 托管平台的网页：各远程一行，另有创建合并请求
-        let web = self.web_menu(cx);
-        // 不加悬停提示：提示也出现在按钮下面，会把弹出的菜单第一项盖住
-        tool_button_with(
-            "open-in",
-            IconName::SquareArrowOutUpRight,
-            tr("打开"),
-            false,
-            0,
-            true,
-            cx,
-        )
-        .dropdown_menu(move |menu, window, cx| {
-            let menu = open_in_items(menu, &dir, &via, &server, &app, cx);
-            match &web {
-                Some(web) => web(menu, window, cx),
-                None => menu,
-            }
-        })
     }
 }
 
@@ -1618,13 +1258,21 @@ impl RepoView {
             .in_progress
             .map(|state| self.render_in_progress(state, cx).into_any_element());
         let output = self.render_output(cx);
+        let details = self.details_open.then(|| self.render_details(cx));
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.render_toolbar(cx))
+            .child(self.render_head(cx))
             .children(banner)
-            .child(div().flex_1().min_h_0().child(main))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(main)
+                    .children(details),
+            )
             .children(output)
             .into_any_element()
     }
@@ -1639,29 +1287,6 @@ pub enum GitShortcut {
     Stash,
     Pop,
     Branch,
-}
-
-/// 工具栏按钮：图标在上、字在下。`badge` 不是 0 时在图标旁边标一个数（拉取、推送有几个提交）。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tool_button(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    tooltip: impl Into<SharedString>,
-    running: bool,
-    enabled: bool,
-    badge: usize,
-    cx: &App,
-) -> Button {
-    // 只留图标时提示里先写名字
-    let tooltip: SharedString = tooltip.into();
-    let tooltip: SharedString = match compact_toolbar() {
-        true if !tooltip.starts_with(label) => format!("{label} · {tooltip}").into(),
-        _ => tooltip,
-    };
-    tool_button_bare(id, icon, label, running, badge, cx)
-        .tooltip(tooltip)
-        .disabled(!enabled)
 }
 
 /// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
@@ -1705,100 +1330,6 @@ pub(crate) fn compact_toolbar() -> bool {
 /// 按窗口的宽度记下工具栏要不要只留图标（画之前调）。
 pub(crate) fn note_window_width(width: f32) {
     COMPACT_TOOLBAR.with(|compact| compact.set(width < COMPACT_TOOLBAR_BELOW));
-}
-
-/// 分体按钮：左边是主操作，右边窄窄的 ⌄ 点开更多选项；右键整块也是那份菜单。
-fn split_tool(
-    id: &'static str,
-    main: Button,
-    more: &'static str,
-    enabled: bool,
-    menu: menus::MenuFn,
-    context: menus::MenuFn,
-    muted: Hsla,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(main)
-        .child(
-            Button::new(SharedString::from(format!("{id}-more")))
-                .ghost()
-                .h(px(42.))
-                .w(px(15.))
-                .px(px(0.))
-                .icon(
-                    Icon::new(IconName::ChevronDown)
-                        .size(px(12.))
-                        .text_color(muted),
-                )
-                .tooltip(more)
-                .disabled(!enabled)
-                .dropdown_menu(menu),
-        )
-        .context_menu(context)
-}
-
-fn tool_button_bare(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    running: bool,
-    badge: usize,
-    cx: &App,
-) -> Button {
-    tool_button_with(id, icon, label, running, badge, false, cx)
-}
-
-/// 工具栏按钮；`menu` 为真时图标旁边多一个小 ⌄（点开是菜单的按钮，如「打开」）。
-fn tool_button_with(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    running: bool,
-    badge: usize,
-    menu: bool,
-    cx: &App,
-) -> Button {
-    let glyph = if running {
-        Spinner::new()
-            .icon(Icon::new(IconName::LoaderCircle))
-            .with_size(px(16.))
-            .into_any_element()
-    } else {
-        Icon::new(icon).size_4().into_any_element()
-    };
-    let compact = compact_toolbar();
-    Button::new(id)
-        .ghost()
-        .h(px(42.))
-        .min_w(px(if compact { 34. } else { 46. }))
-        .px(px(if compact { 6. } else { 8. }))
-        .child(
-            v_flex()
-                .items_center()
-                .gap(px(3.))
-                .child(
-                    h_flex()
-                        .h(px(16.))
-                        .gap(px(4.))
-                        .child(glyph)
-                        .when(badge > 0, |row| row.child(ui::count_pill(badge, true, cx)))
-                        .when(menu, |row| {
-                            row.child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(px(11.))
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                        }),
-                )
-                .when(!compact, |col| {
-                    col.child(div().text_size(px(11.)).line_height(px(13.)).child(label))
-                }),
-        )
 }
 
 impl Render for RepoView {
@@ -1847,7 +1378,7 @@ impl Render for RepoView {
                     this.drag_split(event, cx)
                 }),
             )
-            .child(self.render_sidebar(window, cx))
+            .children(self.render_sidebar(cx))
             .child(right)
             .into_any_element()
     }
