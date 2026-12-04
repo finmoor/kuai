@@ -601,6 +601,7 @@ impl Session {
                 .map(|at| at.elapsed().as_millis() as u64),
             last: state.screen.last_text(),
             programs: Some(programs),
+            agent: None,
         }
     }
 
@@ -768,7 +769,12 @@ struct Inner {
     watchers: Mutex<Watchers>,
     /// 程序结束时调用（归档），返回归档了没有
     on_end: Mutex<Option<EndHook>>,
+    /// 列表里另外加上的（对话会话，协议 25）
+    extra: Mutex<Option<ExtraList>>,
 }
+
+/// 列表里另外加上的会话（对话会话）。
+pub type ExtraList = Box<dyn Fn() -> Vec<TermInfo> + Send + Sync>;
 
 /// 程序结束时调用：会话和退出码，返回归档了没有。
 pub type EndHook = Box<dyn Fn(&Session, Option<i32>) -> bool + Send + Sync>;
@@ -822,6 +828,8 @@ struct ListWatcher {
     conn: u64,
     id: u64,
     out: Outbox,
+    /// 也要对话会话（客户端的协议 25 起）
+    agents: bool,
 }
 
 /// 列表里一个终端「变没变」看的那几样。正在输出的多带一个隔几秒变一次的数，所以每隔几秒推一次。
@@ -836,6 +844,7 @@ struct Brief {
     known: bool,
     busy: Option<u64>,
     programs: Option<Vec<String>>,
+    agent: Option<fr_core::agent::Brief>,
 }
 
 fn briefs(list: &[TermInfo], beat: u64) -> Vec<Brief> {
@@ -853,6 +862,7 @@ fn briefs(list: &[TermInfo], beat: u64) -> Vec<Brief> {
                 .filter(|idle| *idle < BUSY.as_millis() as u64)
                 .map(|_| beat / BUSY_BEAT),
             programs: info.programs.clone(),
+            agent: info.agent.clone(),
         })
         .collect()
 }
@@ -885,9 +895,10 @@ fn watch_loop(inner: Weak<Inner>, mut sent: Option<Vec<Brief>>) {
                 return;
             }
         }
-        let list = registry.list();
+        let terms = registry.list();
+        let all = registry.with_extra(terms.clone());
         beat += 1;
-        let now = briefs(&list, beat);
+        let now = briefs(&all, beat);
         let mut watchers = registry.0.watchers.lock().unwrap();
         if watchers.list.is_empty() {
             watchers.running = false;
@@ -895,9 +906,13 @@ fn watch_loop(inner: Weak<Inner>, mut sent: Option<Vec<Brief>>) {
         }
         if sent.as_ref() != Some(&now) {
             for watcher in &watchers.list {
+                let list = match watcher.agents {
+                    true => &all,
+                    false => &terms,
+                };
                 watcher
                     .out
-                    .push_latest(watcher.id, &listing(watcher.id, &list), &[]);
+                    .push_latest(watcher.id, &listing(watcher.id, list), &[]);
             }
             sent = Some(now);
         }
@@ -914,7 +929,21 @@ impl Registry {
             spawner,
             watchers: Mutex::default(),
             on_end: Mutex::default(),
+            extra: Mutex::default(),
         }))
+    }
+
+    /// 列表里另外加上 `extra` 给的（对话会话）。
+    pub fn set_extra(&self, extra: ExtraList) {
+        *self.0.extra.lock().unwrap() = Some(extra);
+    }
+
+    /// 终端列表加上另外的。
+    pub fn with_extra(&self, mut list: Vec<TermInfo>) -> Vec<TermInfo> {
+        if let Some(extra) = self.0.extra.lock().unwrap().as_ref() {
+            list.extend(extra());
+        }
+        list
     }
 
     /// 程序结束时调用 `hook`（归档）。
@@ -1080,19 +1109,30 @@ impl Registry {
     }
 
     /// `term_watch`：订阅终端列表。马上推一份现在的，之后有变化再推（见 [`watch_loop`]）。
-    pub fn watch(&self, conn: u64, id: u64, out: &Outbox) {
+    pub fn watch(&self, conn: u64, id: u64, out: &Outbox, agents: bool) {
         let mut watchers = self.0.watchers.lock().unwrap();
         watchers.list.push(ListWatcher {
             conn,
             id,
             out: out.clone(),
+            agents,
         });
-        let list = self.list();
-        out.push(&listing(id, &list), &[]);
+        let terms = self.list();
+        let all = self.with_extra(terms.clone());
+        out.push(
+            &listing(
+                id,
+                match agents {
+                    true => &all,
+                    false => &terms,
+                },
+            ),
+            &[],
+        );
         if !watchers.running {
             watchers.running = true;
             let inner = Arc::downgrade(&self.0);
-            let sent = briefs(&list, 0);
+            let sent = briefs(&all, 0);
             std::thread::spawn(move || watch_loop(inner, Some(sent)));
         }
     }
@@ -2161,7 +2201,7 @@ pub(crate) mod tests {
     fn 订阅终端列表_有变化就推() {
         let (registry, fakes) = fake_registry();
         let (watch_out, mut watcher) = mailbox();
-        registry.watch(5, 1, &watch_out);
+        registry.watch(5, 1, &watch_out, false);
         assert!(listed(&mut watcher).is_empty(), "订阅时先推一份现在的");
 
         let (out, mut inbox) = mailbox();

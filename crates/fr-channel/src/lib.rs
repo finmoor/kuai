@@ -269,16 +269,15 @@ impl Stream for ArchiveStream {
     }
 }
 
-/// 一个终端里在跑的 Claude Code 的会话记录（对话视图，协议 20，见 [`Connection::chat_watch`]）：先来
-/// 已有的，之后新写的、状态变了、换了会话都来一块。终端结束了流就结束；连接断了，流以一个错误结束。
-/// 丢弃就不订阅了。
-pub struct ChatStream {
-    rx: mpsc::UnboundedReceiver<Result<fr_core::chat::ChatPush>>,
+/// 一个对话会话推来的（协议 25，见 [`Connection::agent_watch`]）：第一块里是整份，之后是改动。会话
+/// 结束了流就结束；连接断了，流以一个错误结束。丢弃就不订阅了。
+pub struct AgentStream {
+    rx: mpsc::UnboundedReceiver<Result<Vec<fr_core::agent::Event>>>,
     _cancel: Box<dyn Send>,
 }
 
-impl Stream for ChatStream {
-    type Item = Result<fr_core::chat::ChatPush>;
+impl Stream for AgentStream {
+    type Item = Result<Vec<fr_core::agent::Event>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.rx).poll_next(cx)

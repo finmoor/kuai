@@ -22,6 +22,10 @@
 //! - 状态未知：所在主机断开了。列表留着（会话页里灰掉，写「未连接」带「重新连接」），不提醒；
 //!   重连以后接着算。
 //!
+//! 对话会话（主机直接驱动的 Claude、Codex、OpenCode，见 [`crate::chat`]）不看屏幕：状态由 kuaid
+//! 随列表报（[`Row::agent`]）。在做、正在启动的是运行中；等人确认、回答的，和一轮做完以后还没看过的是
+//! 待查看，马上提醒，不等时长。
+//!
 //! 「看过」：它正显示在窗口里（仓库标签页的终端页上选中的那个，见 [`TermBoard::set_shown`]），
 //! 在会话页里选中过，或者从会话页前往过。会话页里正选中的那个不提醒，
 //! 但在列表里仍写着「待查看」，选到别的、离开那一页以后才变：不然一打开会话页，自动选中的那个
@@ -98,6 +102,15 @@ pub enum Agent {
 }
 
 impl Agent {
+    /// 对话会话的程序算哪一档。
+    pub fn of_chat(agent: fr_core::agent::Agent) -> Agent {
+        match agent {
+            fr_core::agent::Agent::Claude => Agent::Claude,
+            fr_core::agent::Agent::Codex => Agent::Codex,
+            fr_core::agent::Agent::OpenCode => Agent::OpenCode,
+        }
+    }
+
     /// 进程名（或者命令的第一个词）是哪家的；不是 AI 程序是 None。
     pub fn of(program: &str) -> Option<Agent> {
         let name = program.trim().to_lowercase();
@@ -190,6 +203,23 @@ pub fn state_of(
     }
 }
 
+/// 对话会话的状态（kuaid 报的，见 [`Row::agent`]）：一轮做完（闲着、停了、出错）以后没看过的算待查看。
+pub fn agent_state(
+    status: fr_core::agent::Status,
+    work: Option<Instant>,
+    seen: Option<Instant>,
+) -> TermState {
+    use fr_core::agent::Status;
+    match status {
+        Status::Starting | Status::Running => TermState::Running,
+        Status::Waiting => TermState::Waiting,
+        Status::Idle | Status::Stopped | Status::Failed | Status::Other => match work {
+            Some(at) if !seen.is_some_and(|seen| seen >= at) => TermState::Waiting,
+            _ => TermState::Idle,
+        },
+    }
+}
+
 /// 哪台电脑上的哪个终端。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct TermId {
@@ -276,6 +306,10 @@ pub struct Row {
     pub programs: Option<Vec<String>>,
     /// 定时任务开出来的：哪个任务的哪一次
     pub task: Option<TaskMark>,
+    /// 对话会话（见 [`crate::chat`]）：kuaid 报的程序和状态。终端是 None
+    pub agent: Option<fr_core::agent::Brief>,
+    /// 对话会话在等人确认、回答
+    pub asking: bool,
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
@@ -960,20 +994,28 @@ impl TermBoard {
                     }),
                     None => presets::started(&slot, Some(&listed.info.term), cx),
                 };
-                let kind = kind_of(
-                    listed.info.programs.as_deref(),
-                    listed.info.alive,
-                    start.as_ref(),
-                );
+                let kind = match &listed.info.agent {
+                    Some(brief) => Kind::Agent(Agent::of_chat(brief.agent)),
+                    None => kind_of(
+                        listed.info.programs.as_deref(),
+                        listed.info.alive,
+                        start.as_ref(),
+                    ),
+                };
                 self.kinds.insert(id.clone(), kind);
                 let title = listed
                     .info
                     .title
                     .as_deref()
                     .filter(|title| !title.is_empty());
-                let base = match task {
-                    Some(task) => Some(task.name.clone().into()),
-                    None => {
+                let base = match (task, &listed.info.agent) {
+                    (Some(task), _) => Some(task.name.clone().into()),
+                    // 对话会话：程序起的标题（kuaid 先拿第一句话当标题），没有就叫程序的名字
+                    (None, Some(brief)) => Some(match title {
+                        Some(title) => SharedString::from(title.to_string()),
+                        None => brief.agent.label().into(),
+                    }),
+                    (None, None) => {
                         // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
                         let title = title
                             .map(|title| presets::without_folder(title, listed.owner.0.name()));
@@ -1099,15 +1141,11 @@ impl TermBoard {
                     Kind::Agent(agent) => agent.wait(&alerts),
                     _ => Duration::MAX,
                 };
-                let state = match online {
-                    false => TermState::Unknown,
-                    true => state_of(
-                        item.active(kind),
-                        self.seen.get(&id).copied(),
-                        kind,
-                        wait,
-                        now,
-                    ),
+                let seen = self.seen.get(&id).copied();
+                let state = match (online, &item.info.agent) {
+                    (false, _) => TermState::Unknown,
+                    (true, Some(brief)) => agent_state(brief.status, item.last_work, seen),
+                    (true, None) => state_of(item.active(kind), seen, kind, wait, now),
                 };
                 let before = self.states.insert(id.clone(), state);
                 if before == Some(state) {
@@ -1438,8 +1476,18 @@ impl TermBoard {
             online,
             last_output: active,
             born: listed.born,
-            programs: listed.info.programs.clone(),
+            // 对话会话没有进程列表：报它的程序，图标、类别照终端的认
+            programs: match &listed.info.agent {
+                Some(brief) => Some(vec![brief.agent.program().to_string()]),
+                None => listed.info.programs.clone(),
+            },
             task,
+            agent: listed.info.agent.clone(),
+            asking: listed
+                .info
+                .agent
+                .as_ref()
+                .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting),
         }
     }
 
@@ -1487,7 +1535,8 @@ impl TermBoard {
         rows
     }
 
-    /// 这个仓库的普通终端（定时任务开出来的不算），按开出来的先后。那台电脑的终端列表还没读到是 None。
+    /// 这个仓库的普通终端（定时任务开出来的、对话会话不算），按开出来的先后。那台电脑的终端列表还没
+    /// 读到是 None。
     ///
     /// 按会话的名字认（Windows 上不分大小写、斜杠，见 [`terminal::session_number`]），不按 [`owner`]
     /// 认出的仓库：没登记过的子仓库 owner 认不出，给的是 kuaid 那种小写、正斜杠的写法，和打开的这个
@@ -1498,6 +1547,7 @@ impl TermBoard {
             .lists
             .get(machine)?
             .iter()
+            .filter(|listed| listed.info.agent.is_none())
             .filter_map(|listed| {
                 let number = terminal::session_number(&entry.path, &listed.info.key)?;
                 let mut row = self.make_row(machine, listed);
@@ -1753,6 +1803,8 @@ pub(crate) mod tests {
             born: 0,
             programs: None,
             task: None,
+            agent: None,
+            asking: false,
         }
     }
 

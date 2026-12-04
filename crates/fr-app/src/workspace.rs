@@ -63,6 +63,8 @@ use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
 use repo_list::RepoList;
 
+/// 「待查看」提示里会话的名字最多写这么多字
+const NOTE_NAME_MAX: usize = 24;
 /// 标题栏的高度。标签页 28 高，上下各留 5。
 const TITLE_HEIGHT: f32 = 40.;
 /// 窗口比这窄时，标题栏上的主机按钮和三个页面只留图标
@@ -2156,8 +2158,8 @@ impl Workspace {
         self.go_to_terminal(&row, window, cx);
     }
 
-    /// 一个不在眼前的 AI 终端静默久了（待查看）：右下角说一声，带「前往」；Kuai 不在前台时任务栏上的
-    /// 按钮闪，再发一条系统通知（设置里可以关）。
+    /// 一个不在眼前的 AI 终端静默久了、对话会话在等确认或做完一轮（待查看）：右下角说一声，带「前往」；
+    /// Kuai 不在前台时任务栏上的按钮闪，再发一条系统通知（设置里可以关）。
     fn terminal_waiting(&mut self, row: &TermRow, window: &mut Window, cx: &mut Context<Self>) {
         if !self.app.read(cx).settings.notify_terminal_stopped {
             return;
@@ -2181,17 +2183,29 @@ impl Workspace {
             crate::term_board::Kind::Agent(agent) => agent.wait(&app.settings.term_alerts),
             _ => crate::term_board::QUIET,
         };
-        let name = row.label.clone();
+        // 对话会话的名字是第一句话，可能很长：提示里只写开头
+        let name: SharedString = match row.label.chars().count() > NOTE_NAME_MAX {
+            true => {
+                let head: String = row.label.chars().take(NOTE_NAME_MAX).collect();
+                format!("{}…", head.trim_end()).into()
+            }
+            false => row.label.clone(),
+        };
         let text = tf!(
             "{name} 待查看（{repo}）",
             name = name.clone(),
             repo = repo.clone()
         );
-        let line = tf!(
-            "{repo} · 静默超过 {span}，可能在等待确认",
-            repo,
-            span = crate::term_board::span(wait)
-        );
+        // 对话会话知道自己在等什么（kuaid 报的）；终端只知道静默了多久
+        let line = match (&row.agent, row.asking) {
+            (Some(_), true) => tf!("{repo} · 等待确认", repo),
+            (Some(_), false) => tf!("{repo} · 本轮已结束", repo),
+            (None, _) => tf!(
+                "{repo} · 静默超过 {span}，可能在等待确认",
+                repo,
+                span = crate::term_board::span(wait)
+            ),
+        };
         let body = match row.last.trim() {
             "" => line,
             last => format!("{line}\n{last}"),

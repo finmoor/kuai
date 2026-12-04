@@ -19,10 +19,11 @@
 //! 协议 10 起还保存这台电脑的仓库列表和工作区（见 `workspaces`），并替连上来的客户端连这台电脑
 //! 配置的服务器（见 `relay`）：经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。
 
+mod agent;
 mod archive;
 mod autostart;
 mod bridge;
-mod chat;
+mod claude_code;
 mod clock;
 mod conn;
 #[cfg(unix)]
@@ -120,6 +121,7 @@ fn stdio() {
     }
     conn::serve(&shared, std::io::stdin().lock(), std::io::stdout());
     // 不常驻：客户端走了，终端里的程序也结束（等它们退出再走，不理挂断的等到被强杀）
+    shared.agents.stop_all();
     shared.archive.stop_all(&shared);
     shared.terms.close_all(std::time::Duration::from_secs(3));
 }

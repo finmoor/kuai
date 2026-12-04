@@ -1,0 +1,413 @@
+//! Claude Code 的输出怎么变成条目（喂一行行 JSON，不启动程序）。数据照 2.1.336 的格式编的。
+
+use super::*;
+use crate::agent::{Session, Sink};
+use fr_core::agent::{Info, State, Status};
+
+fn session() -> (Arc<Session>, Sink) {
+    let session = Session::build(
+        "a1".into(),
+        fr_core::agent::Agent::Claude,
+        "claude".into(),
+        "/w#1".into(),
+        "/w".into(),
+        0,
+        None,
+        State {
+            info: Info {
+                status: Status::Starting,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let sink = session.sink();
+    (session, sink)
+}
+
+fn feed(handler: &mut Handler, sink: &Sink, lines: &[Value]) -> Vec<Value> {
+    lines
+        .iter()
+        .flat_map(|line| handler.on_line(sink, line))
+        .collect()
+}
+
+fn state(session: &Session) -> State {
+    session.core.lock().unwrap().state.clone()
+}
+
+fn stream(event: Value) -> Value {
+    json!({ "type": "stream_event", "event": event, "parent_tool_use_id": null })
+}
+
+/// 用户说了一句，开始一轮（会话那边做的）。
+fn start_turn(session: &Arc<Session>) {
+    let mut core = session.core.lock().unwrap();
+    core.turn += 1;
+    core.base = Status::Running;
+    let mut info = core.state.info.clone();
+    info.turn = Some(now_ms());
+    session.apply(&mut core, vec![fr_core::agent::Event::Info(Box::new(info))]);
+}
+
+#[test]
+fn 初始化回的模型和命令() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    handler.pending.insert("k1".into(), Pending::Init);
+    feed(
+        &mut handler,
+        &sink,
+        &[json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "k1",
+                "response": {
+                    "commands": [{ "name": "review", "description": "Review code", "argumentHint": "[pr]" }],
+                    "models": [
+                        { "value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+                          "description": "Opus 5.5 · Best", "supportsEffort": true,
+                          "supportedEffortLevels": ["low", "medium", "high"], "supportsAutoMode": true },
+                        { "value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku",
+                          "description": "Haiku 5.5 · Fastest", "supportsEffort": false }
+                    ],
+                    "claude_code_version": "2.1.336",
+                    "current_permission_mode": "default"
+                }
+            }
+        })],
+    );
+    let state = state(&session);
+    assert_eq!(state.info.status, Status::Idle);
+    assert_eq!(state.info.version, "2.1.336");
+    assert_eq!(state.caps.models.len(), 2);
+    assert_eq!(state.caps.models[0].efforts, ["low", "medium", "high"]);
+    assert!(state.caps.models[0].default);
+    assert!(state.caps.models[1].efforts.is_empty());
+    let modes: Vec<&str> = state.caps.modes.iter().map(|m| m.id.as_str()).collect();
+    match root() {
+        true => assert_eq!(modes, ["supervised", "edits", "auto", "plan"]),
+        false => assert_eq!(modes, ["supervised", "edits", "auto", "full", "plan"]),
+    }
+    assert!(state.caps.modes[0].default);
+    assert_eq!(state.caps.commands[0].hint, "[pr]");
+    assert!(!state.caps.steer);
+}
+
+#[test]
+fn 逐字输出的回复和一轮结束() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-haiku-5-5",
+                    "permissionMode": "acceptEdits", "slash_commands": ["compact"] }),
+            stream(json!({ "type": "message_start", "message": { "id": "m1" } })),
+            stream(
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
+            ),
+            stream(
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "想一想" } }),
+            ),
+            json!({ "type": "assistant", "parent_tool_use_id": null,
+                    "message": { "id": "m1", "content": [{ "type": "thinking", "thinking": "想一想。" }] } }),
+            stream(
+                json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }),
+            ),
+            stream(
+                json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "你" } }),
+            ),
+            stream(
+                json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "好" } }),
+            ),
+        ],
+    );
+    let mid = state(&session);
+    assert_eq!(mid.info.session, "s-1");
+    assert_eq!(mid.info.mode, "edits");
+    assert_eq!(mid.items.len(), 2);
+    assert_eq!(
+        mid.items[0].body,
+        Body::Reasoning {
+            text: "想一想。".into()
+        }
+    );
+    assert_eq!(mid.items[0].status, ItemStatus::Done);
+    assert_eq!(
+        mid.items[1].body,
+        Body::Assistant {
+            text: "你好".into()
+        }
+    );
+    assert!(mid.items[1].running());
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "assistant", "parent_tool_use_id": null,
+                    "message": { "id": "m1", "content": [{ "type": "text", "text": "你好！" }] } }),
+            json!({ "type": "result", "subtype": "success", "is_error": false,
+                    "modelUsage": { "claude-haiku-5-5": { "contextWindow": 200000 } } }),
+        ],
+    );
+    let done = state(&session);
+    assert_eq!(done.items.len(), 3, "{:#?}", done.items);
+    assert_eq!(
+        done.items[1].body,
+        Body::Assistant {
+            text: "你好！".into()
+        }
+    );
+    assert_eq!(done.items[1].status, ItemStatus::Done);
+    assert!(matches!(
+        done.items[2].body,
+        Body::Turn {
+            outcome: TurnEnd::Done,
+            ..
+        }
+    ));
+    assert_eq!(done.info.status, Status::Idle);
+    assert_eq!(done.info.turn, None);
+    assert_eq!(done.info.context.map(|c| c.max), Some(200000));
+    assert!(handler.want_context);
+}
+
+#[test]
+fn 批准改文件_改完带对比() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            stream(json!({ "type": "message_start", "message": { "id": "m2" } })),
+            stream(json!({ "type": "content_block_start", "index": 0,
+                           "content_block": { "type": "tool_use", "id": "toolu_1", "name": "Edit", "input": {} } })),
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m2", "content": [{
+                "type": "tool_use", "id": "toolu_1", "name": "Edit",
+                "input": { "file_path": "/w/a.txt", "old_string": "a\nb", "new_string": "a\nB" } }] } }),
+            json!({ "type": "control_request", "request_id": "r1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Edit", "display_name": "Edit",
+                "input": { "file_path": "/w/a.txt", "old_string": "a\nb", "new_string": "a\nB" },
+                "permission_suggestions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }],
+                "tool_use_id": "toolu_1" } }),
+        ],
+    );
+    let waiting = state(&session);
+    assert_eq!(waiting.info.status, Status::Waiting);
+    assert_eq!(waiting.asks.len(), 1);
+    let ask = waiting.asks[0].clone();
+    assert_eq!(ask.item, "toolu_1");
+    let AskKind::Approve { choices, .. } = &ask.kind else {
+        panic!("{ask:?}")
+    };
+    let kinds: Vec<ChoiceKind> = choices.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        [ChoiceKind::Allow, ChoiceKind::Session, ChoiceKind::Deny]
+    );
+    let Body::Edit { files, .. } = &waiting.items[0].body else {
+        panic!()
+    };
+    assert_eq!(files[0].hunks[0].lines, [" a", "-b", "+B"]);
+    // 选「本会话都允许」：带上建议
+    let pending = handler.asks.remove("r1").unwrap();
+    let answer = Answer {
+        choice: "s0".into(),
+        ..Default::default()
+    };
+    let response = permission_response(&pending, &ask, &answer);
+    assert_eq!(response["behavior"], "allow");
+    assert_eq!(response["updatedPermissions"][0]["mode"], "acceptEdits");
+    sink.answered("r1");
+    feed(
+        &mut handler,
+        &sink,
+        &[json!({ "type": "user", "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_1", "content": "ok" }] },
+            "tool_use_result": { "type": "update", "filePath": "/w/a.txt",
+                "structuredPatch": [{ "oldStart": 1, "newStart": 1, "lines": [" a", "-b", "+B"] }] } })],
+    );
+    let done = state(&session);
+    assert_eq!(done.info.status, Status::Running);
+    assert_eq!(done.items[0].status, ItemStatus::Done);
+    let Body::Edit { files, .. } = &done.items[0].body else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            files[0].hunks[0].old_start,
+            files[0].added,
+            files[0].removed
+        ),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn 拒绝了的命令() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            stream(json!({ "type": "message_start", "message": { "id": "m3" } })),
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m3", "content": [{
+                "type": "tool_use", "id": "toolu_2", "name": "Bash",
+                "input": { "command": "rm -rf build", "description": "Clean" } }] } }),
+            json!({ "type": "user", "parent_tool_use_id": null,
+                "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_2",
+                    "content": "The user doesn't want to proceed", "is_error": true }] },
+                "tool_use_result": "User rejected tool use",
+                "tool_result_meta": [{ "id": "toolu_2", "non_execution_kind": "user-rejected" }] }),
+        ],
+    );
+    let state = state(&session);
+    assert_eq!(state.items[0].status, ItemStatus::Declined);
+    let Body::Command {
+        command, detail, ..
+    } = &state.items[0].body
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (command.as_str(), detail.as_str()),
+        ("rm -rf build", "Clean")
+    );
+}
+
+#[test]
+fn 提问的回答按问题原文() {
+    let pending = PendingAsk {
+        tool: "AskUserQuestion".into(),
+        input: json!({ "questions": [
+            { "question": "用哪种？", "header": "方案", "options": [{ "label": "A" }, { "label": "B" }], "multiSelect": true }
+        ] }),
+        suggestions: Vec::new(),
+        tool_use_id: "t".into(),
+    };
+    let ask = Ask {
+        id: "r".into(),
+        item: "t".into(),
+        kind: AskKind::Question {
+            questions: questions(&pending.input),
+        },
+    };
+    let AskKind::Question { questions: qs } = &ask.kind else {
+        panic!()
+    };
+    assert!(qs[0].multi);
+    assert_eq!(qs[0].options.len(), 2);
+    let answer = Answer {
+        answers: vec![vec!["A".into(), "B".into()]],
+        ..Default::default()
+    };
+    let response = permission_response(&pending, &ask, &answer);
+    assert_eq!(response["behavior"], "allow");
+    assert_eq!(response["updatedInput"]["answers"]["用哪种？"], "A, B");
+    // 拒绝带着话
+    let deny_answer = Answer {
+        message: "先别".into(),
+        ..Default::default()
+    };
+    let response = permission_response(&pending, &ask, &deny_answer);
+    assert_eq!(response["behavior"], "deny");
+    assert_eq!(response["message"], "先别");
+}
+
+#[test]
+fn 排队的话交出去时成为新一轮() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    // 干活时又说了一句：排着队
+    {
+        let mut core = session.core.lock().unwrap();
+        let mut info = core.state.info.clone();
+        info.queued.push(fr_core::agent::Queued {
+            id: "u9".into(),
+            text: "接着".into(),
+            images: 0,
+        });
+        session.apply(&mut core, vec![fr_core::agent::Event::Info(Box::new(info))]);
+    }
+    session.queued_bodies.lock().unwrap().insert(
+        "u9".into(),
+        Body::User {
+            text: "接着".into(),
+            images: Vec::new(),
+        },
+    );
+    handler.queued.push("u9".into());
+    feed(
+        &mut handler,
+        &sink,
+        &[json!({ "type": "result", "subtype": "success", "is_error": false })],
+    );
+    assert_eq!(state(&session).info.status, Status::Idle);
+    feed(
+        &mut handler,
+        &sink,
+        &[json!({ "type": "user", "isReplay": true, "uuid": "u9",
+                  "message": { "role": "user", "content": "接着" } })],
+    );
+    let state = state(&session);
+    assert!(state.info.queued.is_empty());
+    assert_eq!(state.info.status, Status::Running);
+    let last = state.items.last().unwrap();
+    assert_eq!(last.id, "u9");
+    assert_eq!(last.turn, 2);
+}
+
+#[test]
+fn 用量() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": {
+            "five_hour": { "utilization": 0.06, "resetsAt": 1000 },
+            "seven_day": { "utilization": 0.78, "resetsAt": 2000 } } } }),
+        ],
+    );
+    let mut limits = state(&session).info.limits;
+    limits.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(limits.len(), 2);
+    assert_eq!((limits[0].name.as_str(), limits[0].used), ("5h", 6));
+    assert_eq!(
+        (limits[1].name.as_str(), limits[1].used, limits[1].resets),
+        ("7d", 78, Some(2000))
+    );
+}
+
+#[test]
+fn 工具的类别() {
+    assert!(matches!(
+        tool_body("Read", &json!({ "file_path": "/a", "offset": 10, "limit": 5 })),
+        Body::Tool { class: ToolClass::Read, ref detail, .. } if detail == "10-15"
+    ));
+    assert!(matches!(
+        tool_body("mcp__github__create_issue", &json!({ "title": "x" })),
+        Body::Tool { class: ToolClass::Mcp, ref target, .. } if target == "github · create_issue"
+    ));
+    let Body::Todo { todos } = tool_body(
+        "TodoWrite",
+        &json!({ "todos": [{ "content": "a", "status": "completed" }, { "content": "b", "status": "in_progress" }] }),
+    ) else {
+        panic!()
+    };
+    assert_eq!(todos[0].state, TodoState::Done);
+    assert_eq!(todos[1].state, TodoState::Active);
+    assert_eq!(native_mode("full"), Some("bypassPermissions"));
+    assert_eq!(our_mode("acceptEdits"), "edits");
+}

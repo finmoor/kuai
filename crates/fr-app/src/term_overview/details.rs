@@ -51,6 +51,21 @@ fn numstat(out: &str) -> (u64, u64) {
 }
 
 impl TermOverview {
+    /// 仓库现在在哪个分支（详情面板读过的话；分离头指针写提交号的前 8 位）。新建会话页用。
+    pub(crate) fn branch_name(&self, entry: &RepoEntry) -> Option<SharedString> {
+        let summary = self.diffstat.repos.get(entry)?.summary.as_ref()?;
+        if summary.error.is_some() {
+            return None;
+        }
+        match (&summary.branch, &summary.head) {
+            (Some(branch), _) => Some(branch.clone().into()),
+            (None, Some(head)) => Some(head.chars().take(8).collect::<String>().into()),
+            (None, None) => None,
+        }
+    }
+}
+
+impl TermOverview {
     /// 详情面板讲的是哪个仓库（目录）：显示着的会话所在的，没有就是选中的。并排、归档、定时任务、
     /// 新建会话页时没有。
     pub(super) fn details_entry(&self, hub: &[RepoGroup], _: &App) -> Option<RepoEntry> {

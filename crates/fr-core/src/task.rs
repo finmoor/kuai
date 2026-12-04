@@ -415,6 +415,19 @@ impl Launch {
         }
     }
 
+    /// kuaid 替用户输入的整行（[`Launch::line`] 之外再加几个界面上不写的参数）：Codex 不在启动时
+    /// 问要不要更新。不然 Windows 上粘贴提示词后的回车会选中「更新」（全局 `npm install` 一遍，
+    /// 提示词也没送到），Linux 上没人回答就一直停在那里。
+    pub fn typed_line(&self, shell: Shell) -> String {
+        let mut launch = self.clone();
+        if ArgStyle::detect(&launch.command) == Some(ArgStyle::Codex) {
+            launch
+                .command
+                .push_str(" -c check_for_update_on_startup=false");
+        }
+        launch.line(shell)
+    }
+
     /// 在 shell 里输入的整行。提示词是粘贴的（含 [`Launch::prompt_via`] 改成粘贴的）就只有命令。
     ///
     /// 提示词以 `-` 开头（Markdown 列表）时不能被程序当成选项：Claude Code、Codex 前面加 `--`，
@@ -756,6 +769,30 @@ mod tests {
             line("codex --no-alt-screen", " ", "", Confirm::SkipAll),
             r#"codex --no-alt-screen --dangerously-bypass-approvals-and-sandbox -- "$KUAI_TASK_PROMPT""#
         );
+    }
+
+    #[test]
+    fn 替用户输入时_codex_不问更新() {
+        let codex = compose(
+            "codex --no-alt-screen",
+            Some(ArgStyle::Codex),
+            "",
+            "",
+            Confirm::Default,
+        );
+        assert_eq!(
+            codex.typed_line(Shell::Posix),
+            r#"codex --no-alt-screen -c check_for_update_on_startup=false -- "$KUAI_TASK_PROMPT""#
+        );
+        // PowerShell 里提示词起来以后粘贴：命令里只多这个参数
+        assert_eq!(
+            codex.typed_line(Shell::PowerShell),
+            "codex --no-alt-screen -c check_for_update_on_startup=false"
+        );
+        // 界面上「将运行」那一行不变；别的程序不加
+        assert!(!codex.line(Shell::Posix).contains("check_for_update"));
+        let claude = compose("claude", Some(ArgStyle::Claude), "", "", Confirm::Default);
+        assert_eq!(claude.typed_line(Shell::Posix), claude.line(Shell::Posix));
     }
 
     #[test]

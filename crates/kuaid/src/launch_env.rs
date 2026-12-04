@@ -392,8 +392,87 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
     })
 }
 
+/// 像 [`run`] 那样在 `cwd` 里启动预设的命令 `command` 里的那个程序，后面跟 `args`，标准输入输出
+/// 都是管道，不等它结束（对话会话驱动程序用）。`drop_env` 开头的环境变量不传给它（Claude Code
+/// 在别的 Claude Code 里起的会带着 `CLAUDECODE` 这些），`add_env` 另外设上。
+pub fn spawn(
+    command: &str,
+    args: &[String],
+    cwd: &std::path::Path,
+    drop_env: &[&str],
+    add_env: &[(&str, String)],
+) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes)> {
+    let keep = |key: &str| !drop_env.iter().any(|prefix| key.starts_with(prefix));
+    #[cfg(unix)]
+    let mut cmd = {
+        use std::os::unix::process::CommandExt as _;
+        let prefix = fr_core::task::program_prefix(command).context(tr("命令为空"))?;
+        let mut script = prefix.to_string();
+        for arg in args {
+            script.push(' ');
+            script.push_str(&fr_core::git::sh_quote(arg));
+        }
+        let shell = crate::term::pty::login_shell();
+        let name = shell.rsplit('/').next().unwrap_or("sh").to_string();
+        let mut cmd = Command::new(&shell);
+        cmd.arg0(format!("-{name}"))
+            .args(["-i", "-c", &script])
+            .env_clear()
+            .envs(
+                crate::term::pty::shell_env(&shell, &[])
+                    .into_iter()
+                    .filter(|(key, _)| keep(key)),
+            );
+        cmd
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt as _;
+        let program = fr_core::task::program_word(command).context(tr("命令为空"))?;
+        let mut line = program.to_string();
+        for arg in args {
+            line.push(' ');
+            line.push_str(&cmd_quote(arg)?);
+        }
+        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        let mut cmd = Command::new(comspec);
+        cmd.raw_arg(format!("/d /s /c \"{line}\""))
+            .env_clear()
+            .envs(
+                Env::for_command(command)
+                    .vars
+                    .into_iter()
+                    .filter(|(key, _)| keep(key)),
+            )
+            // CREATE_NO_WINDOW
+            .creation_flags(0x0800_0000);
+        cmd
+    };
+    cmd.current_dir(cwd)
+        .env("NO_COLOR", "1")
+        .envs(add_env.iter().map(|(key, value)| (*key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    fr_core::exec::Tree::spawn(&mut cmd).context(tr("无法启动程序"))
+}
+
+/// cmd.exe 里的一个参数：只有字母数字和 `-_.:/=[]@,+` 的原样，带空格的加双引号；带引号、`%`、`!`、
+/// `^`、`&` 这些的拒绝（cmd 里没有可靠的写法，这里的参数都是选项、模型名、会话号，用不到）。
+#[cfg(windows)]
+fn cmd_quote(arg: &str) -> Result<String> {
+    let plain = |c: char| c.is_alphanumeric() || "-_.:/=[]@,+\\".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return Ok(arg.to_string());
+    }
+    if arg.chars().all(|c| plain(c) || c == ' ') {
+        return Ok(format!("\"{arg}\""));
+    }
+    bail!("{}", tf!("参数里有不支持的字符：{arg}", arg = arg))
+}
+
 /// 交互的 shell 没有终端时打的几句，和命令无关，报错时不说。
-fn noise(line: &str) -> bool {
+pub fn noise(line: &str) -> bool {
     line.contains("cannot set terminal process group")
         || line.contains("no job control in this shell")
         || line.contains("can't access tty")

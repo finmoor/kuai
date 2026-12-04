@@ -115,7 +115,7 @@ fn data_image(rest: &str) -> Option<(ImageFormat, Vec<u8>)> {
     let base64 = meta.to_ascii_lowercase().ends_with(";base64");
     let mime = meta.split(';').next().unwrap_or_default();
     let bytes = match base64 {
-        true => fr_core::chat::decode_base64(data)?,
+        true => fr_core::b64::decode(data)?,
         false => crate::web_serve::decode_path(data)?.into_bytes(),
     };
     Some((image_format(mime, &bytes)?, bytes))
@@ -363,7 +363,7 @@ impl MdImages {
 #[cfg(test)]
 mod tests {
     use super::{ImageFormat, data_image, resolve_link, sniff_image, web_image};
-    use fr_core::chat::decode_base64;
+    use fr_core::b64::decode as decode_base64;
 
     #[test]
     fn 网址上的图片和_data_图片() {
