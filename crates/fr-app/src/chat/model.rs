@@ -47,8 +47,10 @@ pub struct Chat {
     pub loaded: bool,
     /// 权限模式（`default`、`acceptEdits`、`plan`、`auto`……），最新的一次
     pub mode: String,
-    /// 最近一段回复是哪个模型写的
+    /// 最近一段回复是哪个模型写的；之后用 `/model` 换了的是换成的（显示名，如 `Sonnet 5.5`）
     pub model: String,
+    /// 打开时只读了最近一段：前面没读的条数（kuaid 推来的 `older`）
+    pub older: u32,
     entries: Vec<ChatEntry>,
     /// uuid → 在 `entries` 里第几条
     index: HashMap<String, usize>,
@@ -115,6 +117,9 @@ impl Chat {
             applied.loaded = true;
             applied.status = true;
         }
+        if push.older > 0 {
+            self.older = push.older;
+        }
         for entry in push.entries {
             match &entry.body {
                 ChatBody::Mode { mode } => {
@@ -129,6 +134,14 @@ impl Chat {
                 {
                     self.model = model.clone();
                     applied.status = true;
+                }
+                ChatBody::Output { text } => {
+                    if let Some(name) = switched_model(text)
+                        && name != self.model
+                    {
+                        self.model = name;
+                        applied.status = true;
+                    }
                 }
                 ChatBody::User { .. } | ChatBody::Command { .. } => applied.user = true,
                 _ => {}
@@ -1109,6 +1122,28 @@ pub fn command_output(call: &Call) -> String {
 }
 
 /// 「claude-haiku-5-5」→「Haiku 5.5」，「claude-opus-5-5-20261101」→「Opus 5.5」；认不出的原样。
+/// `/model` 的输出里换成的模型（「Set model to `Sonnet 5.5` and saved as your default …」）：换完、
+/// 还没有新的回复时，最近一段回复的模型还是换之前的。认不出是 None。
+fn switched_model(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix("Set model to ")?;
+    let name = match rest.strip_prefix('`') {
+        Some(quoted) => quoted.split('`').next()?,
+        None => {
+            let end = [
+                " and ", " (", "
+",
+            ]
+            .iter()
+            .filter_map(|sep| rest.find(sep))
+            .min()
+            .unwrap_or(rest.len());
+            &rest[..end]
+        }
+    };
+    let name = name.trim().trim_end_matches('.');
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 pub fn model_label(model: &str) -> String {
     let Some(rest) = model.strip_prefix("claude-") else {
         return model.to_string();
@@ -1217,6 +1252,36 @@ mod tests {
 
     fn kinds(chat: &Chat) -> Vec<&'static str> {
         chat.items().iter().map(|item| item.row.kind()).collect()
+    }
+
+    #[test]
+    fn 用_model_换了模型_还没有新回复时显示换成的() {
+        let mut chat = Chat::default();
+        let output = |text: &str| ChatBody::Output { text: text.into() };
+        chat.apply(push(vec![
+            entry("u1", None, user("你好")),
+            entry("x1", Some("u1"), text("你好")),
+            entry(
+                "o1",
+                Some("x1"),
+                output("Set model to `Sonnet 5.5` and saved as your default for new sessions"),
+            ),
+        ]));
+        assert_eq!(model_label(&chat.model), "Sonnet 5.5");
+        chat.apply(push(vec![entry(
+            "o2",
+            Some("o1"),
+            output("Set model to Opus 5.5 (1M context)"),
+        )]));
+        assert_eq!(chat.model, "Opus 5.5");
+        // 别的输出不算；之后的回复照旧按它的模型
+        chat.apply(push(vec![
+            entry("o3", Some("o2"), output("Set effort level to medium")),
+            entry("x2", Some("o3"), text("好")),
+        ]));
+        assert_eq!(chat.model, "claude-haiku-5-5");
+        assert_eq!(switched_model("Set model to Haiku"), Some("Haiku".into()));
+        assert_eq!(switched_model("Model unchanged"), None);
     }
 
     #[test]

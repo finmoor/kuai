@@ -197,6 +197,8 @@ enum Picture {
 enum ListRow {
     /// 最上面：版本、模型、模式、目录，试验功能的提示
     Head,
+    /// 打开时只读了最近一段：「显示更早的对话」
+    Older,
     /// `shown()` 里的一行
     Item {
         at: usize,
@@ -333,6 +335,8 @@ pub struct ChatView {
     /// 根节点按下鼠标就把焦点给输入框（见 render）；别的途径落到这里也马上转给输入框
     focus: FocusHandle,
     _watch: Task<()>,
+    /// 点了「显示更早的对话」、整份重读时，原来最上面那一行的 key：读完滚到它
+    older_anchor: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -405,33 +409,7 @@ impl ChatView {
             cx.observe(&terminal, |this, _, cx| this.screen_changed(cx)),
         ];
         let archived = id.term.starts_with(fr_core::protocol::ARCHIVE_TERM);
-        let mut stream = conn.chat_watch(&id.term);
-        let watch = cx.spawn(async move |this, cx| {
-            while let Some(item) = stream.next().await {
-                let alive = this.update(cx, |this, cx| match item {
-                    Ok(push) => this.on_push(push, cx),
-                    Err(err) => {
-                        let err = format!("{err:#}");
-                        log::info!("对话视图：读不了对话：{err}");
-                        this.ended = Some(tf!("无法读取对话：{err}", err).into());
-                        this.sync_list();
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-            this.update(cx, |this, cx| {
-                // 归档读完了就结束，不是读不了
-                if this.ended.is_none() && !archived {
-                    this.ended = Some(tr("终端已关闭或主机连接已断开。").into());
-                }
-                this.sync_list();
-                cx.notify();
-            })
-            .ok();
-        });
+        let watch = Self::subscribe(&conn, &id.term, archived, true, cx);
         let list = ListState::new(0, ListAlignment::Top, px(800.));
         list.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
@@ -475,6 +453,7 @@ impl ChatView {
             font_mark: (0, px(0.), None),
             focus,
             _watch: watch,
+            older_anchor: None,
             _subscriptions: subscriptions,
         };
         view.read_screen(cx);
@@ -483,6 +462,54 @@ impl ChatView {
     }
 
     // ---------- 收记录 ----------
+
+    /// 订阅终端 `term` 的对话记录。`tail`：打开时已有的只要最后一段（很长的会话整份有十几 MB）。
+    fn subscribe(
+        conn: &Connection,
+        term: &str,
+        archived: bool,
+        tail: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let mut stream = conn.chat_watch(term, tail);
+        cx.spawn(async move |this, cx| {
+            while let Some(item) = stream.next().await {
+                let alive = this.update(cx, |this, cx| match item {
+                    Ok(push) => this.on_push(push, cx),
+                    Err(err) => {
+                        let err = format!("{err:#}");
+                        log::info!("对话视图：读不了对话：{err}");
+                        this.ended = Some(tf!("无法读取对话：{err}", err).into());
+                        this.sync_list();
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                // 归档读完了就结束，不是读不了
+                if this.ended.is_none() && !archived {
+                    this.ended = Some(tr("终端已关闭或主机连接已断开。").into());
+                }
+                this.sync_list();
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// 「显示更早的对话」：不带 `tail` 再订阅一次，整份重读；读完滚到原来最上面那一行。
+    fn load_all(&mut self, cx: &mut Context<Self>) {
+        self.older_anchor = self
+            .rows
+            .iter()
+            .find(|row| matches!(row, ListRow::Item { .. } | ListRow::Fold(_)))
+            .map(|row| self.row_key(*row).0);
+        self._watch = Self::subscribe(&self.conn, &self.id.term, self.archived, false, cx);
+        cx.notify();
+    }
 
     fn on_push(&mut self, push: ChatPush, cx: &mut Context<Self>) {
         let before = self.chat.session.as_ref().map(|s| s.id.clone());
@@ -513,6 +540,16 @@ impl ChatView {
             self.status_changed(cx);
         }
         self.sync_list();
+        if applied.loaded
+            && let Some(anchor) = self.older_anchor.take()
+            && let Some(at) = self.shown.iter().position(|(key, _)| *key == anchor)
+        {
+            // 刚换进来的行还没量过高度，`scroll_to_reveal_item` 算不出位置：直接让它当最上面一行
+            self.list.scroll_to(ListOffset {
+                item_ix: at,
+                offset_in_item: px(0.),
+            });
+        }
         cx.notify();
     }
 
@@ -633,6 +670,9 @@ impl ChatView {
             active_run: None,
             waiting,
         };
+        if self.chat.loaded && self.chat.older > 0 && self.older_anchor.is_none() {
+            out.rows.push(ListRow::Older);
+        }
         let blocks = match self.chat.loaded {
             true => model::blocks(items, live),
             false => Vec::new(),
@@ -773,15 +813,12 @@ impl ChatView {
             }
         };
         match row {
-            ListRow::Head => {
-                let session = self.chat.session.as_ref();
-                let sig = hash(&|h| {
-                    session.map(|s| (&s.version, &s.cwd)).hash(h);
-                    (&self.chat.model, &self.chat.mode).hash(h);
-                    HINT_CLOSED.load(Ordering::Relaxed).hash(h);
-                });
-                ("~head".into(), sig)
-            }
+            // 只画试验功能的提示：模型、模式不算进来，换了模型这一行不变，列表不整段重换、不跳回顶上
+            ListRow::Head => (
+                "~head".into(),
+                hash(&|h| HINT_CLOSED.load(Ordering::Relaxed).hash(h)),
+            ),
+            ListRow::Older => ("~older".into(), u64::from(self.chat.older)),
             // 同一行换了位置（一轮结束时最后那段话从过程变成回答）：上面空的不一样，要重新量
             ListRow::Item { at, role } => {
                 let item = &items[at];

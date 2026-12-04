@@ -30,6 +30,8 @@ const ARRAY_MAX: usize = 200;
 const DEPTH_MAX: usize = 8;
 /// 工具结果里不发的字段：改文件前的整份内容、读图时的 base64（图在消息内容里另有一份）
 const HEAVY: [&str; 2] = ["originalFile", "base64"];
+/// `chat_watch` 带 `tail` 时，打开时已有的记录先推最后这么多（按序列化后的字节算，见 [`tail_start`]）
+pub const TAIL_BYTES: usize = 1 << 20;
 
 /// `chat_watch` 推来的一块。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -49,6 +51,31 @@ pub struct ChatPush {
     /// 已有的记录读完了：之前收到的是打开时就有的，之后的是新写的
     #[serde(default, skip_serializing_if = "is_false")]
     pub loaded: bool,
+    /// 打开时只推了最近的一段（`chat_watch` 带 `tail`）：前面没推的条数。只在带 `loaded` 的那块上
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub older: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// 只推最近一段时从第几条起：从后往前凑够 `budget` 字节（序列化后），再往前退到一轮的开头（用户
+/// 的消息），最后一轮再大也整轮推。前面没有用户的消息就从头推。
+pub fn tail_start(entries: &[ChatEntry], budget: usize) -> usize {
+    let mut size = 0usize;
+    let mut cut = entries.len();
+    while cut > 0 && size < budget {
+        cut -= 1;
+        size += serde_json::to_vec(&entries[cut]).map_or(0, |bytes| bytes.len());
+    }
+    if cut == 0 {
+        return 0;
+    }
+    entries[..=cut]
+        .iter()
+        .rposition(|entry| matches!(entry.body, ChatBody::User { .. }))
+        .unwrap_or(0)
 }
 
 /// 终端里在跑的 Claude Code 的会话。
@@ -1036,6 +1063,39 @@ pub fn valid_session(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 只推最近一段_从一轮的开头起() {
+        let entry = |body: ChatBody| ChatEntry {
+            uuid: String::new(),
+            parent: None,
+            at: String::new(),
+            body,
+        };
+        let user = || {
+            entry(ChatBody::User {
+                text: "问".into(),
+                images: Vec::new(),
+            })
+        };
+        let text = |n: usize| {
+            entry(ChatBody::Text {
+                text: "x".repeat(n),
+                model: String::new(),
+            })
+        };
+        // 三轮，每轮一问一答（答 1000 字节）
+        let entries = vec![user(), text(1000), user(), text(1000), user(), text(1000)];
+        // 够推全部：从头
+        assert_eq!(tail_start(&entries, 1 << 20), 0);
+        // 只够最后一段回答：退到这一轮的问
+        assert_eq!(tail_start(&entries, 500), 4);
+        // 够一轮多一点：退到上一轮的问
+        assert_eq!(tail_start(&entries, 1100), 2);
+        // 前面没有用户的消息：从头
+        assert_eq!(tail_start(&[text(1000), text(1000)], 500), 0);
+        assert_eq!(tail_start(&[], 500), 0);
+    }
     use serde_json::json;
 
     fn read(lines: &[Value]) -> Vec<ChatEntry> {

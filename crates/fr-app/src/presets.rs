@@ -1419,7 +1419,7 @@ pub fn settings_group(app: &Entity<AppState>, cx: &App) -> SettingGroup {
         ),
     )
     .description(crate::keymap::with_key(
-        tr("用于侧栏「新终端」和会话页标签栏「+」（Ctrl+Shift+`）。"),
+        tr("用于侧栏「新终端」（Ctrl+Shift+`），也是「新建会话」页的初始选择。"),
         "new.default",
         cx,
     ));

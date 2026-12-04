@@ -976,7 +976,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("可在标签栏右侧切换视图。"))
+            .description(tr("可在会话顶栏右侧切换。"))
         };
         SettingPage::new(tr("终端"))
             .icon(Icon::new(IconName::SquareTerminal))

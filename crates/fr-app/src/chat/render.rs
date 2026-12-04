@@ -423,6 +423,7 @@ impl ChatView {
         let top = self.top_space(ix, row);
         let body = match row {
             ListRow::Head => self.render_head(cx),
+            ListRow::Older => self.render_older(cx),
             ListRow::Item { at, .. } => self.render_item(at, cx),
             ListRow::Fold(t) => self.render_fold(t, cx),
             ListRow::Run(r) => self.render_run(r, cx),
@@ -473,7 +474,7 @@ impl ChatView {
         );
         // 照第五版：气泡下面空 22，折叠行下面 16，点开的过程下面 14，改动卡片上面 6
         let space: f32 = match row {
-            ListRow::Head | ListRow::Banner(_) => 14.,
+            ListRow::Head | ListRow::Older | ListRow::Banner(_) => 14.,
             ListRow::Item { at, role } => match role {
                 Role::Head if matches!(before, Some(ListRow::Head)) => 6.,
                 Role::Head => 24.,
@@ -536,6 +537,22 @@ impl ChatView {
                     .icon(ui::icon_small(IconName::X))
                     .tooltip(tr("关闭"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_hint(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// 打开时只读了最近一段：点了整份重读（[`ChatView::load_all`]）。
+    fn render_older(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .w_full()
+            .justify_center()
+            .child(
+                Button::new("chat-older")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon_small(IconName::ChevronUp))
+                    .label(tr("显示更早的对话"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_all(cx))),
             )
             .into_any_element()
     }

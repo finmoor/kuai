@@ -49,6 +49,7 @@
 //!     --chat <终端编号>          订阅这个终端里在跑的 Claude Code 的会话记录（`--term-list` 里有编号），
 //!                                `--secs` 秒内收到的每一块打一行（时间、种类、开头几个字）
 //!     --chat-save <目录>         收到的条目里有图片就取回来存到这个目录（测 `chat_image`）
+//!     --chat-tail                已有的记录只要最后一段（对话视图打开时这样订阅）
 
 use std::process::Command;
 use std::sync::Arc;
@@ -82,6 +83,7 @@ fn main() -> Result<()> {
     let (term_list, term_close) = (flag("--term-list"), flag("--term-close"));
     let fs = flag("--fs");
     let repos = flag("--repos");
+    let chat_tail = flag("--chat-tail");
     let value = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let options = ConnectOptions {
         forward_agent: false,
@@ -247,6 +249,7 @@ fn main() -> Result<()> {
             &term,
             Duration::from_secs(term_secs),
             value("--chat-save"),
+            chat_tail,
         );
     }
 
@@ -336,9 +339,15 @@ fn main() -> Result<()> {
 
 /// `--chat`：订阅终端 `term` 里的 Claude Code，`secs` 秒内收到的每一块打一行；`save` 给了的话把
 /// 条目里的图取回来存进去。
-fn chat(conn: &Connection, term: &str, secs: Duration, save: Option<String>) -> Result<()> {
+fn chat(
+    conn: &Connection,
+    term: &str,
+    secs: Duration,
+    save: Option<String>,
+    tail: bool,
+) -> Result<()> {
     use fr_core::chat::{ChatBody, ChatImage};
-    let mut stream = conn.chat_watch(term);
+    let mut stream = conn.chat_watch(term, tail);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while let Some(item) = block_on(stream.next()) {
