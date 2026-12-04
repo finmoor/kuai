@@ -20,15 +20,14 @@ use fr_core::patch::{self, LineKind};
 use fr_core::status::{Entry, Kind, Status};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -46,7 +45,7 @@ use crate::ui;
 #[path = "changes_single.rs"]
 mod single;
 
-const FILE_ROW_HEIGHT: f32 = 24.;
+const FILE_ROW_HEIGHT: f32 = 30.;
 /// diff 里每一行（包括块标题）的高度：跟着代码字号（见 [`crate::zoom`]）。uniform_list 按量出来的
 /// 一行给所有行排版，行高必须一样；块标题里的 xsmall 按钮高 20px，至少 22 才放得下
 fn diff_row_height(size: f32) -> f32 {
@@ -134,10 +133,8 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<RepoView>,
     ) -> (Self, Vec<Subscription>) {
-        let message = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(tr("提交说明（首行为标题），按 Ctrl+Enter 提交"))
-        });
+        let message =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("提交说明（首行为标题）")));
         let subscription = cx.subscribe_in(
             &message,
             window,
@@ -1223,7 +1220,7 @@ impl RepoView {
     }
 
     /// 切换并排和上下排（所有标签页共用的设置；提交详情里的改动视图在重画时跟上）。
-    /// 在本地修改页打开并排、改动区不够宽时侧栏会自动收成图标栏（见 `layout::auto_rail`），不另提示。
+    /// 在本地修改页打开并排、改动区不够宽时侧栏会自动藏起（见 `layout::auto_hide`），不另提示。
     pub(super) fn toggle_split(&mut self, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
             app.update_settings(cx, |s| s.diff_split = !s.diff_split)
@@ -2087,14 +2084,13 @@ impl RepoView {
         let compact = self.compact_commit() && !self.changes.commit_expanded;
         // 能放字的宽度：提交框两边的留白、输入框的内边距；收成一行时还有提交、展开两个按钮
         let room = width - if compact { 180. } else { 44. };
-        let long = tr("提交说明（首行为标题），按 Ctrl+Enter 提交");
-        let medium = tr("提交说明（首行为标题）");
+        let long = tr("提交说明（首行为标题）");
         let short = tr("提交说明");
-        let text: SharedString = [long, medium]
-            .into_iter()
-            .find(|text| placeholder_width(text) <= room)
-            .unwrap_or(short)
-            .into();
+        let text: SharedString = match placeholder_width(long) <= room {
+            true => long,
+            false => short,
+        }
+        .into();
         if self.changes.placeholder == text {
             return;
         }
@@ -2123,15 +2119,14 @@ impl RepoView {
                         .flex_none()
                         .border_b_1()
                         .border_color(c.border)
-                        // 窄到上下排时没有过滤那一行：「分栏｜单列表」放在列表上面
+                        // 窄到上下排时没有过滤那一行：「显示」放在列表上面
                         .child(
                             h_flex()
                                 .flex_none()
                                 .h(px(34.))
                                 .px_2()
-                                .border_b_1()
-                                .border_color(c.border)
-                                .child(self.render_view_toggle(cx)),
+                                .justify_end()
+                                .child(self.render_view_menu(cx)),
                         )
                         .children(self.render_lists(c, cx))
                         .child(self.render_commit_box(c, cx)),
@@ -2175,78 +2170,99 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 文件列表：分栏是未暂存、已暂存两个，单列表是一个。
+    /// 文件列表：分栏是未暂存、已暂存两个（下面空出来的给提交框让地方），单列表是一个。
     fn render_lists(&mut self, c: Colors, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.single_list_on(cx) {
             true => vec![self.render_single_section(c, cx)],
             false => vec![
                 self.render_file_section(Area::Unstaged, c, cx),
                 self.render_file_section(Area::Staged, c, cx),
+                div().flex_1().into_any_element(),
             ],
         }
     }
 
-    /// 文件列表上面一行：过滤框、分栏和单列表的切换、树形和平铺的切换、筛选（隐藏未跟踪的文件）。
-    fn render_list_bar(&mut self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
-        let tree = self.app.read(cx).settings.file_tree;
-        let hide = self.hide_untracked(cx);
-        let (app, view) = (self.app.clone(), cx.entity().downgrade());
-        let (menu_app, menu_view) = (app.clone(), view.clone());
+    /// 文件列表上面一行（第五版 `.chh`）：过滤框，「显示」（列表或目录树、已暂存单独列出、隐藏未跟踪的
+    /// 文件），「⋯」（应用补丁、导出补丁）。
+    fn render_list_bar(&mut self, _c: Colors, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
-            .h(px(38.))
-            .px_2()
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(c.border)
+            .h(px(40.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .gap(px(2.))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.changes.filter)
-                        .small()
-                        .cleanable(true)
-                        .prefix(ui::icon(IconName::Search).text_color(c.muted)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::filter_field(&self.changes.filter, cx)),
             )
-            .child(self.render_view_toggle(cx))
-            .child(file_tree::mode_toggle(
-                "changes-list-mode",
-                tree,
-                move |tree, _, cx| {
-                    app.update(cx, |app, cx| {
-                        app.update_settings(cx, |s| s.file_tree = tree)
-                    });
-                    view.update(cx, |_, cx| cx.notify()).ok();
-                },
-            ))
-            // 不加悬停提示：提示也出现在按钮下面，会把弹出的菜单盖住
+            .child(self.render_view_menu(cx))
+            .child(super::more_tools("changes-list-more", self.patch_menu(cx)))
+            .into_any_element()
+    }
+
+    /// 「显示」：列表还是目录树、已暂存的单独列出（分栏）还是和未暂存的列在一起（单列表）、隐藏未跟踪的
+    /// 文件。
+    pub(super) fn render_view_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tree = self.app.read(cx).settings.file_tree;
+        let hide = self.hide_untracked(cx);
+        let single = self.single_list_on(cx);
+        let (app, view) = (self.app.clone(), cx.entity().downgrade());
+        div()
+            .id("changes-view-tip")
+            .flex_none()
+            .tooltip(|window, cx| ui::tip(tr("显示"), window, cx))
             .child(
-                Button::new("changes-list-filter")
-                    .xsmall()
+                Button::new("changes-view")
                     .ghost()
-                    .icon(ui::icon(IconName::Funnel))
-                    .selected(hide)
+                    .small()
+                    .icon(ui::icon(IconName::Eye))
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                        let (app, view) = (menu_app.clone(), menu_view.clone());
+                        let set_tree = |on: bool| {
+                            let (app, view) = (app.clone(), view.clone());
+                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                app.update(cx, |app, cx| {
+                                    app.update_settings(cx, |s| s.file_tree = on)
+                                });
+                                view.update(cx, |_, cx| cx.notify()).ok();
+                            }
+                        };
+                        let (single_view, hide_app, hide_view) =
+                            (view.clone(), app.clone(), view.clone());
                         menu.item(
+                            PopupMenuItem::new(tr("列表"))
+                                .checked(!tree)
+                                .on_click(set_tree(false)),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr("目录树"))
+                                .checked(tree)
+                                .on_click(set_tree(true)),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(tr("已暂存单独列出"))
+                                .checked(!single)
+                                .on_click(move |_, _, cx| {
+                                    single_view
+                                        .update(cx, |this, cx| this.set_single_list(!single, cx))
+                                        .ok();
+                                }),
+                        )
+                        .item(
                             PopupMenuItem::new(tr("隐藏未跟踪的文件"))
                                 .checked(hide)
                                 .on_click(move |_, _, cx| {
-                                    app.update(cx, |app, cx| {
+                                    hide_app.update(cx, |app, cx| {
                                         app.update_settings(cx, |s| s.hide_untracked = !hide)
                                     });
-                                    view.update(cx, |this, cx| this.hide_untracked_changed(cx))
+                                    hide_view
+                                        .update(cx, |this, cx| this.hide_untracked_changed(cx))
                                         .ok();
                                 }),
                         )
                     }),
-            )
-            // 更多：应用补丁、把改动导出成补丁
-            .child(
-                Button::new("changes-list-more")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::Ellipsis))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, self.patch_menu(cx)),
             )
             .into_any_element()
     }
@@ -2304,6 +2320,7 @@ impl RepoView {
             Area::Unstaged => self.changes.unstaged_scroll.clone(),
             Area::Staged => self.changes.staged_scroll.clone(),
         };
+        let listed = rows.len();
         let body = if count == 0 {
             // 有文件、只是都没列出来：过滤掉了，或者全是藏起来的未跟踪文件（下面另有一行说明）
             let text = match (total, total == hidden) {
@@ -2362,28 +2379,45 @@ impl RepoView {
                         })),
                 )
         });
+        let dim = ui::tones(cx).dim;
+        let (rows_height, rows_min) = match count {
+            0 => (None, 0.),
+            _ => (
+                Some(listed as f32 * FILE_ROW_HEIGHT),
+                listed.min(3) as f32 * FILE_ROW_HEIGHT,
+            ),
+        };
+        let top = if area == Area::Staged { 12. } else { 0. };
+        let note = if hidden > 0 { 26. } else { 0. };
+        let body = match rows_height {
+            Some(height) => div()
+                .h(px(height))
+                .min_h(px(rows_min))
+                .flex_shrink(1.)
+                .child(body),
+            None => div().flex_none().child(body),
+        };
         v_flex()
-            .flex_1()
-            .min_h_0()
-            .when(area == Area::Staged, |d| {
-                d.border_t_1().border_color(c.border)
-            })
+            .flex_shrink(1.)
+            .min_h(px(top + 30. + rows_min + note))
+            .pt(px(top))
+            // 第五版 `.sh2`：标题、个数，右边弱化的操作
             .child(
                 h_flex()
                     .h(px(30.))
                     .flex_none()
-                    .px_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(c.border)
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .gap(px(8.))
+                    .text_size(ui::text_px(12.5))
+                    .text_color(c.muted)
+                    .child(title)
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.muted)
-                            .child(title),
+                            .text_size(ui::text_px(12.))
+                            .text_color(dim)
+                            .child(count.to_string()),
                     )
-                    .child(crate::ui::count_pill(count, false, cx))
                     .child(div().flex_1())
                     .when(picked > 1, |bar| {
                         let label = match area {
@@ -2429,7 +2463,7 @@ impl RepoView {
                         )
                     }),
             )
-            .child(div().flex_1().min_h_0().child(body))
+            .child(body)
             .children(hidden_note)
             .into_any_element()
     }
@@ -2448,7 +2482,7 @@ impl RepoView {
         let tree = self.app.read(cx).settings.file_tree;
         range
             .filter_map(|row_ix| {
-                let indent = |depth: usize| px(8. + depth as f32 * file_tree::INDENT);
+                let indent = |depth: usize| px(10. + depth as f32 * file_tree::INDENT);
                 let (ix, depth) = match rows.get(row_ix)? {
                     ListRow::File { index, depth } => (*index, *depth),
                     ListRow::Dir {
@@ -2467,25 +2501,30 @@ impl RepoView {
                             *open,
                             cx,
                         );
+                        let row = h_flex()
+                            .id(("change-dir", row_ix))
+                            .size_full()
+                            .pl(indent(*depth))
+                            .pr(px(6.))
+                            .gap(px(5.))
+                            .rounded(px(8.))
+                            .text_size(ui::text_px(13.5))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c.hover))
+                            .children(cells)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.changes.focus.focus(window, cx);
+                                if !this.changes.folded.remove(&key) {
+                                    this.changes.folded.insert(key.clone());
+                                }
+                                cx.notify();
+                            }));
                         return Some(
-                            h_flex()
-                                .id(("change-dir", row_ix))
+                            div()
                                 .h(px(FILE_ROW_HEIGHT))
                                 .w_full()
-                                .pl(indent(*depth))
-                                .pr_2()
-                                .gap(px(5.))
-                                .text_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c.hover))
-                                .children(cells)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.changes.focus.focus(window, cx);
-                                    if !this.changes.folded.remove(&key) {
-                                        this.changes.folded.insert(key.clone());
-                                    }
-                                    cx.notify();
-                                }))
+                                .px(px(8.))
+                                .child(row)
                                 .into_any_element(),
                         );
                     }
@@ -2536,24 +2575,19 @@ impl RepoView {
                                 }
                             }),
                         )
-                        .h(px(FILE_ROW_HEIGHT))
-                        .w_full()
+                        .size_full()
                         .pl(indent(depth))
-                        .pr_2()
+                        .pr(px(6.))
                         // 树形里：前面空出箭头那么宽，小方块对着目录的图标、名字对着目录的名字
-                        // （目录那一行箭头和图标、图标和名字之间各空 5，这一行左边多一条 2 宽的色带）
-                        .gap(px(if tree { 3. } else { 8. }))
-                        .text_sm()
+                        // （目录那一行箭头和图标、图标和名字之间各空 5）
+                        .gap(px(if tree { 5. } else { 9. }))
+                        .rounded(px(8.))
+                        .text_size(ui::text_px(13.5))
                         .cursor_pointer()
-                        .when(is_selected, |d| d.bg(c.selected))
+                        // 右边显示的是哪个文件：多选时它的底色深一档
+                        .when(is_primary, |d| d.bg(c.selected))
+                        .when(in_multi && !is_primary, |d| d.bg(c.selected.opacity(0.55)))
                         .when(!is_selected, |d| d.hover(|s| s.bg(c.hover)))
-                        // 右边显示的是哪个文件：左边一条色带，多选时也分得出来
-                        .border_l_2()
-                        .border_color(if is_primary {
-                            c.info
-                        } else {
-                            gpui_kit::transparent_black()
-                        })
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             if event.click_count() >= 2 {
                                 this.toggle_file(area, &path, window, cx);
@@ -2602,6 +2636,7 @@ impl RepoView {
                             row.tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
                         })
                         .context_menu(menu)
+                        .map(|row| div().h(px(FILE_ROW_HEIGHT)).w_full().px(px(8.)).child(row))
                         .into_any_element(),
                 )
             })
@@ -2677,11 +2712,10 @@ impl RepoView {
         // 单列表里没有「全部暂存」：说勾方框
         let single = self.single_list_on(cx);
         let hint: Option<SharedString> = match (amend, staged, unstaged) {
-            (_, _, 0) => None,
-            (false, 0, _) if single => Some(tr("请勾选文件以暂存，或勾选「更改」全部暂存").into()),
-            (false, 0, _) => Some(tr("请双击文件暂存，或点击「全部暂存」").into()),
+            (_, _, 0) | (false, 0, _) => None,
             (_, _, n) => Some(tf!("{n} 个文件的改动未暂存，不会提交", n).into()),
         };
+        let _ = single;
         let title_len = self
             .changes
             .message
@@ -2699,6 +2733,7 @@ impl RepoView {
         let status_line = (hint.is_some() || title_len > 0).then(|| {
             h_flex()
                 .h(px(16.))
+                .px(px(4.))
                 .gap_2()
                 .text_xs()
                 .child(
@@ -2786,154 +2821,194 @@ impl RepoView {
                     cx.notify();
                 }))
         });
+        let tones = ui::tones(cx);
+        let (fg, hover) = (cx.theme().foreground, cx.theme().list_hover);
+        // 作者：头像，悬停看名字和邮箱，点了改；没设置时是红色的问号
         let author = self.changes.author.clone().map(|author| {
-            let (text, color): (SharedString, _) = match author {
-                Some((name, email)) => (tf!("作者：{name} <{email}>", name, email).into(), c.muted),
-                None => (tr("未设置提交作者").into(), c.danger),
+            let (tip, face): (SharedString, Div) = match author {
+                Some((name, email)) => (
+                    tf!("作者：{name} <{email}>", name = name.clone(), email).into(),
+                    ui::avatar(&name, 22., cx),
+                ),
+                None => (
+                    tr("未设置提交作者").into(),
+                    div()
+                        .flex_none()
+                        .size(px(22.))
+                        .rounded_full()
+                        .bg(c.danger.opacity(0.18))
+                        .text_color(c.danger)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("?"),
+                ),
             };
             div()
                 .id("commit-author")
-                .min_w_0()
-                .flex_shrink(1.)
-                .text_xs()
-                .text_color(color)
+                .flex_none()
                 .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(ui::clipped("commit-author-text", text))
+                .child(face)
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.author_dialog(None, window, cx)))
         });
+        // 「修改上次提交」（第五版 `.tgl`）：开着时打勾、垫底色；文件列表窄时只留图标
+        let amend_words = self.sizes(cx).changes_list >= 330.;
+        let amend_toggle = h_flex()
+            .id("amend")
+            .flex_none()
+            .h(px(28.))
+            .pl(px(7.))
+            .pr(px(if amend_words { 9. } else { 7. }))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .text_size(ui::text_px(13.))
+            .text_color(if amend { fg } else { c.muted })
+            .when(amend, |el| el.bg(c.selected))
+            .when(busy, |el| el.opacity(0.45))
+            .when(!busy, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.set_amend(!amend, window, cx)),
+                    )
+            })
+            .child(
+                Icon::new(if amend {
+                    IconName::Check
+                } else {
+                    IconName::PencilLine
+                })
+                .size(px(14.)),
+            )
+            .when(amend_words, |el| el.child(tr("修改上次提交")))
+            .when(!amend_words, |el| {
+                el.tooltip(|window, cx| ui::tip(tr("修改上次提交"), window, cx))
+            });
+        let recent_button = div()
+            .id("recent-messages-tip")
+            .flex_none()
+            .tooltip(|window, cx| ui::tip(tr("最近使用"), window, cx))
+            .child(
+                Button::new("recent-messages")
+                    .ghost()
+                    .small()
+                    .icon(crate::ui::icon(IconName::Clock))
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                        if recent.is_empty() {
+                            return menu
+                                .item(PopupMenuItem::new(tr("暂无最近的说明")).disabled(true));
+                        }
+                        for message in &recent {
+                            let (view, text) = (recent_view.clone(), message.clone());
+                            menu =
+                                menu.item(PopupMenuItem::new(message_preview(message)).on_click(
+                                    move |_, window, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.use_message(text.clone(), window, cx)
+                                        })
+                                        .ok();
+                                    },
+                                ));
+                        }
+                        menu
+                    }),
+            );
+        let _ = view;
+        // 左半边是「提交」，右半边的小箭头里有「提交并推送」
+        let commit_button = DropdownButton::new("commit-split")
+            .primary()
+            .small()
+            // 和 Fork 一样，没暂存东西时按钮变灰；Ctrl+Enter 仍会提示原因
+            .disabled(!can_commit)
+            .button(
+                Button::new("commit")
+                    .label(label)
+                    .tooltip("Ctrl+Enter")
+                    .loading(committing)
+                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+            )
+            // 按钮在窗口最底下，菜单往上开，不盖住按钮自己
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                let view = push_view.clone();
+                let (fixup_view, skip_view) = (view.clone(), view.clone());
+                let menu = menu.item(
+                    PopupMenuItem::new(if amend {
+                        tr("修改上次提交并推送")
+                    } else {
+                        tr("提交并推送")
+                    })
+                    .on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| this.commit_then(true, false, window, cx))
+                            .ok();
+                    }),
+                );
+                // 把已暂存的改动补进更早的提交，不新增提交
+                let menu = match amend {
+                    true => menu,
+                    false => menu.item(PopupMenuItem::new(tr("并入之前的提交…")).on_click(
+                        move |_, window, cx| {
+                            fixup_view
+                                .update(cx, |this, cx| this.fixup_dialog(None, window, cx))
+                                .ok();
+                        },
+                    )),
+                };
+                menu.separator().item(
+                    PopupMenuItem::new(if amend {
+                        tr("修改上次提交，跳过钩子（--no-verify）")
+                    } else {
+                        tr("提交，跳过钩子（--no-verify）")
+                    })
+                    .on_click(move |_, window, cx| {
+                        skip_view
+                            .update(cx, |this, cx| this.commit_then(false, true, window, cx))
+                            .ok();
+                    }),
+                )
+            });
         v_flex()
             .flex_none()
-            .p_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(c.border)
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(12.))
+            .gap(px(6.))
             .children(detached_note)
             .child(
-                h_flex()
-                    .h(px(20.))
-                    .gap_2()
+                v_flex()
+                    .pt(px(12.))
+                    .pl(px(14.))
+                    .pr(px(12.))
+                    .pb(px(8.))
+                    .gap(px(6.))
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(c.border)
+                    .bg(tones.card)
                     .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.muted)
-                            .child(tr("提交说明")),
-                    )
-                    .child(h_flex().flex_1().min_w_0().justify_end().children(author))
-                    // 不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
-                    .child(
-                        Button::new("recent-messages")
-                            .xsmall()
-                            .ghost()
-                            .icon(crate::ui::icon_small(IconName::Clock))
-                            .label(tr("最近使用"))
-                            .dropdown_menu(move |mut menu, _, _| {
-                                if recent.is_empty() {
-                                    return menu.item(
-                                        PopupMenuItem::new(tr("暂无最近的说明")).disabled(true),
-                                    );
-                                }
-                                for message in &recent {
-                                    let (view, text) = (recent_view.clone(), message.clone());
-                                    menu = menu.item(
-                                        PopupMenuItem::new(message_preview(message)).on_click(
-                                            move |_, window, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    this.use_message(text.clone(), window, cx)
-                                                })
-                                                .ok();
-                                            },
-                                        ),
-                                    );
-                                }
-                                menu
-                            }),
-                    )
-                    .children(collapse),
-            )
-            .child(Textarea::new(&self.changes.message).h(px(110.)))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Checkbox::new("amend")
-                            .label(tr("修改上次提交"))
-                            .checked(amend)
-                            .disabled(busy)
-                            .on_click(move |checked, window, cx| {
-                                view.update(cx, |this, cx| this.set_amend(*checked, window, cx))
-                                    .ok();
-                            }),
-                    )
-                    .child(div().flex_1())
-                    // 左半边是「提交」，右半边的小箭头里有「提交并推送」
-                    .child(
-                        DropdownButton::new("commit-split")
-                            .primary()
-                            .small()
-                            // 和 Fork 一样，没暂存东西时按钮变灰；Ctrl+Enter 仍会提示原因
-                            .disabled(!can_commit)
-                            .button(
-                                Button::new("commit")
-                                    .label(label)
-                                    .loading(committing)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.commit(window, cx)),
-                                    ),
+                        h_flex()
+                            .items_start()
+                            .child(
+                                Textarea::new(&self.changes.message)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .p_0()
+                                    .h(px(68.))
+                                    .text_size(ui::text_px(14.)),
                             )
-                            // 按钮在窗口最底下，菜单往上开，不盖住按钮自己
-                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                                let view = push_view.clone();
-                                let (fixup_view, skip_view) = (view.clone(), view.clone());
-                                let menu = menu.item(
-                                    PopupMenuItem::new(if amend {
-                                        tr("修改上次提交并推送")
-                                    } else {
-                                        tr("提交并推送")
-                                    })
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            view.update(cx, |this, cx| {
-                                                this.commit_then(true, false, window, cx)
-                                            })
-                                            .ok();
-                                        },
-                                    ),
-                                );
-                                // 把已暂存的改动补进更早的提交，不新增提交
-                                let menu = match amend {
-                                    true => menu,
-                                    false => menu.item(
-                                        PopupMenuItem::new(tr("并入之前的提交…")).on_click(
-                                            move |_, window, cx| {
-                                                fixup_view
-                                                    .update(cx, |this, cx| {
-                                                        this.fixup_dialog(None, window, cx)
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    ),
-                                };
-                                menu.separator().item(
-                                    PopupMenuItem::new(if amend {
-                                        tr("修改上次提交，跳过钩子（--no-verify）")
-                                    } else {
-                                        tr("提交，跳过钩子（--no-verify）")
-                                    })
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            skip_view
-                                                .update(cx, |this, cx| {
-                                                    this.commit_then(false, true, window, cx)
-                                                })
-                                                .ok();
-                                        },
-                                    ),
-                                )
-                            }),
+                            .children(collapse),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(2.))
+                            .child(amend_toggle)
+                            .child(recent_button)
+                            .child(div().flex_1())
+                            .children(author)
+                            .child(div().w(px(6.)))
+                            .child(commit_button),
                     ),
             )
             .children(status_line)
@@ -2976,8 +3051,6 @@ impl RepoView {
         let idle = self.op.is_none();
         let ws = self.ignore_ws;
         let line_ops = idle && !self.changes.diff_stale && !ws;
-        // 改动区多宽（提示按它换短写）
-        let diff_width = self.changes_diff_width(cx);
         let split_on = self.split_on(cx);
         // 并排开着，改动区却不够宽：暂以上下排显示，上面说一句
         let narrow_strip = (self.split_mode(cx)
@@ -3058,101 +3131,67 @@ impl RepoView {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             );
 
+        let tones = ui::tones(cx);
+        let kind = match area {
+            Area::Unstaged => entry.unstaged,
+            Area::Staged => entry.staged,
+        };
+        let (dir, leaf) = match entry.path.rsplit_once('/') {
+            Some((dir, leaf)) => (dir.to_string(), leaf.to_string()),
+            None => (String::new(), entry.path.clone()),
+        };
         let mut bar = h_flex()
-            .h(px(36.))
+            .h(px(44.))
             .flex_none()
-            .px_3()
-            .gap_2()
+            .pl(px(14.))
+            .pr(px(8.))
+            .gap(px(9.))
+            .bg(tones.card)
             .border_b_1()
             .border_color(c.border)
+            .children(kind.map(|kind| file_tree::kind_badge(kind.letter(), kind_color(kind, c))))
             .child(
                 div()
                     .id("stage-diff-title")
-                    .flex_1()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::one_line(title.clone()))
+                    .text_ellipsis_middle()
+                    .text_size(ui::text_px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(ui::one_line(leaf))
                     .tooltip({
                         let title: SharedString = title.into();
                         move |window, cx| ui::tip(title.clone(), window, cx)
                     }),
             )
-            .children(area_switch);
-        // 选中行以后的按钮单独占一行，不和文件名、「暂存文件」挤在一起：窗口窄的时候那一行放不下。
-        // 这一行一直在（没选中时写怎么选），选中、取消选中时下面的改动不会上下跳。
-        let select_bar = diff.editable().then(|| {
-            let bar = h_flex()
-                .h(px(30.))
-                .flex_none()
-                .px_3()
-                .gap_2()
-                .border_b_1()
-                .border_color(c.border)
-                .text_xs()
-                .text_color(c.muted)
-                .when(split, |bar| {
-                    bar.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| {
-                            this.changes.hold_selection = this.changes.split_selection.is_some();
-                        }),
-                    )
-                });
-            if count == 0 {
-                let hint = match (area, split) {
-                    _ if ws => tr("忽略空白时仅支持整文件操作"),
-                    (Area::Unstaged, false) => tr("点击选行 · Shift 连选 · 空格暂存 · Delete 丢弃"),
-                    (Area::Staged, false) => tr("点击选行 · Shift 连选 · 空格取消暂存"),
-                    (Area::Unstaged, true) => {
-                        tr("拖动行号或按上下键选行 · Shift 连选 · 空格暂存 · Delete 丢弃")
-                    }
-                    (Area::Staged, true) => {
-                        tr("拖动行号或按上下键选行 · Shift 连选 · 空格取消暂存")
-                    }
-                };
-                // 改动区窄了换短写，再窄只剩一个问号；悬停都是全文
-                let short = match (area, split) {
-                    _ if ws => tr("忽略空白：仅限整文件"),
-                    (Area::Unstaged, false) => tr("点击选行 · Shift 连选 · 空格暂存"),
-                    (Area::Staged, false) => tr("点击选行 · Shift 连选 · 空格取消暂存"),
-                    (Area::Unstaged, true) => tr("拖动行号或上下键选行 · 空格暂存"),
-                    (Area::Staged, true) => tr("拖动行号或上下键选行 · 空格取消暂存"),
-                };
-                let text = match diff_width {
-                    w if w >= 560. => crate::ui::clipped("select-hint", hint)
-                        .flex_1()
-                        .into_any_element(),
-                    w if w >= 380. => crate::ui::clipped_with_tip("select-hint", short, hint)
-                        .flex_1()
-                        .into_any_element(),
-                    _ => h_flex()
-                        .flex_1()
-                        .child(
-                            div()
-                                .id("select-hint")
-                                .child(crate::ui::icon_small(IconName::CircleQuestionMark))
-                                .tooltip(move |window, cx| crate::ui::tip(hint, window, cx)),
-                        )
-                        .into_any_element(),
-                };
-                return bar.child(text).child(toggles);
-            }
-            let bar = bar.child(
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(tf!("已选中 {count} 行", count)),
-            );
-            let bar = match area {
-                Area::Unstaged => bar
+                    .text_size(ui::text_px(12.5))
+                    .text_color(tones.dim)
+                    .child(ui::one_line(dir)),
+            )
+            .children(area_switch);
+        // 选中了行：标题栏里对整个文件的操作换成对选中行的
+        let picked = (diff.editable() && count > 0).then(|| {
+            let said = div()
+                .flex_none()
+                .text_xs()
+                .text_color(c.muted)
+                .child(tf!("已选中 {count} 行", count));
+            match area {
+                Area::Unstaged => h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(said)
                     .child(
                         Button::new("stage-lines")
-                            .xsmall()
+                            .small()
+                            .primary()
                             .label(tr("暂存所选行"))
                             .when(ws, |b| b.tooltip(diff_tools::ws_blocked()))
                             .disabled(!line_ops)
@@ -3162,7 +3201,7 @@ impl RepoView {
                     )
                     .child(
                         Button::new("discard-lines")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .label(tr("丢弃所选行…"))
                             .when(ws, |b| b.tooltip(diff_tools::ws_blocked()))
@@ -3171,9 +3210,9 @@ impl RepoView {
                                 this.discard_selection(None, window, cx)
                             })),
                     ),
-                Area::Staged => bar.child(
+                Area::Staged => h_flex().flex_none().gap_2().child(said).child(
                     Button::new("unstage-lines")
-                        .xsmall()
+                        .small()
                         .label(tr("取消暂存所选行"))
                         .when(ws, |b| b.tooltip(diff_tools::ws_blocked()))
                         .disabled(!line_ops)
@@ -3181,28 +3220,25 @@ impl RepoView {
                             this.apply_selection(None, window, cx)
                         })),
                 ),
-            };
-            bar.child(toggles)
+            }
         });
-        let select_bar = select_bar.or_else(|| {
-            ws_empty.then(|| {
-                h_flex()
-                    .h(px(30.))
-                    .flex_none()
-                    .px_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(div().flex_1())
-                    .child(ws_toggle_alone)
-            })
-        });
+        // 并排时在标题栏上按下也不清掉选中的行（同原来选行那一行）
+        if split {
+            bar = bar.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.changes.hold_selection = this.changes.split_selection.is_some();
+                }),
+            );
+        }
+        let whole_file = picked.is_none();
+        bar = bar.children(picked);
         bar = match area {
             Area::Unstaged => {
                 let conflicted = entry.unstaged == Some(Kind::Conflicted);
                 let (stage, discard) = (entry.clone(), entry.clone());
                 let merge_path = entry.path.clone();
-                bar.when(conflicted, |bar| {
+                bar.when(conflicted && whole_file, |bar| {
                     bar.child(
                         Button::new("merge-editor")
                             .small()
@@ -3215,26 +3251,22 @@ impl RepoView {
                     )
                 })
                 // 单列表里暂存靠行首的方框，不再放「暂存文件」（有冲突时的「标记为已解决」留着）
-                .when(conflicted || !single, |bar| {
+                .when(whole_file && (conflicted || !single), |bar| {
                     bar.child(
-                        // 有冲突时主按钮是「解决冲突…」，这个退到普通样式
-                        if conflicted {
-                            Button::new("stage-file").small()
-                        } else {
-                            Button::new("stage-file").small().primary()
-                        }
-                        .label(if conflicted {
-                            tr("标记为已解决")
-                        } else {
-                            tr("暂存文件")
-                        })
-                        .disabled(!idle)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.stage_file(&stage, window, cx),
-                        )),
+                        Button::new("stage-file")
+                            .small()
+                            .label(if conflicted {
+                                tr("标记为已解决")
+                            } else {
+                                tr("暂存文件")
+                            })
+                            .disabled(!idle)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.stage_file(&stage, window, cx)
+                            })),
                     )
                 })
-                .when(!conflicted, |bar| {
+                .when(whole_file && !conflicted, |bar| {
                     bar.child(
                         Button::new("discard-file")
                             .small()
@@ -3247,7 +3279,7 @@ impl RepoView {
                     )
                 })
             }
-            Area::Staged => bar.when(!single, |bar| {
+            Area::Staged => bar.when(whole_file && !single, |bar| {
                 bar.child(
                     Button::new("unstage-file")
                         .small()
@@ -3260,6 +3292,20 @@ impl RepoView {
             }),
         };
 
+        let bar = match (diff.editable(), ws_empty) {
+            (true, _) => bar
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(18.))
+                        .mx(px(2.))
+                        .bg(tones.line_strong),
+                )
+                .child(toggles),
+            (false, true) => bar.child(ws_toggle_alone),
+            (false, false) => bar,
+        };
         let body = match error {
             Some(err) => div()
                 .p_3()
@@ -3291,55 +3337,61 @@ impl RepoView {
             .size_full()
             .into_any_element(),
         };
-        v_flex()
-            .size_full()
-            .track_focus(&self.changes.diff_focus)
-            .on_key_down(cx.listener(Self::diff_key))
-            .on_action(
-                cx.listener(|this, _: &crate::DiffLineUp, _, cx| this.split_step(false, false, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::DiffLineDown, _, cx| {
+        let frame =
+            v_flex()
+                .size_full()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(c.border)
+                .bg(cx.theme().background)
+                .overflow_hidden()
+                .track_focus(&self.changes.diff_focus)
+                .on_key_down(cx.listener(Self::diff_key))
+                .on_action(cx.listener(|this, _: &crate::DiffLineUp, _, cx| {
+                    this.split_step(false, false, cx)
+                }))
+                .on_action(cx.listener(|this, _: &crate::DiffLineDown, _, cx| {
                     this.split_step(true, false, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::DiffExtendUp, _, cx| {
+                }))
+                .on_action(cx.listener(|this, _: &crate::DiffExtendUp, _, cx| {
                     this.split_step(false, true, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::DiffExtendDown, _, cx| {
+                }))
+                .on_action(cx.listener(|this, _: &crate::DiffExtendDown, _, cx| {
                     this.split_step(true, true, cx)
-                }),
-            )
-            .child(bar)
-            .children(select_bar)
-            .children(search_bar)
-            .children(narrow_strip)
-            .children(ws_strip)
-            .when_some(notice, |d, notice| {
-                d.child(
+                }))
+                .child(bar)
+                .children(search_bar)
+                .children(narrow_strip)
+                .children(ws_strip)
+                .when_some(notice, |d, notice| {
+                    d.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(c.muted)
+                            .border_b_1()
+                            .border_color(c.border)
+                            .child(notice),
+                    )
+                })
+                .child(
                     div()
-                        .px_3()
-                        .py_1()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(c.muted)
-                        .border_b_1()
-                        .border_color(c.border)
-                        .child(notice),
-                )
-            })
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body)
-                    .children(split.then(|| self.rewrap_guard(super::diff_tools::SplitAt::Changes)))
-                    .child(crate::zoom::wheel_zoom(self.app.clone())),
-            )
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .children(
+                            split.then(|| self.rewrap_guard(super::diff_tools::SplitAt::Changes)),
+                        )
+                        .child(crate::zoom::wheel_zoom(self.app.clone())),
+                );
+        div()
+            .size_full()
+            .pr(px(12.))
+            .pb(px(12.))
+            .child(frame)
             .into_any_element()
     }
 

@@ -513,7 +513,8 @@ impl RepoView {
                     name: self.app.read(cx).repo_name(&self.entry),
                     worktree: matches!(child, Child::Worktree(_)),
                 };
-                let view = cx.new(|cx| RepoView::new_sub(entry, app, of, window, cx));
+                let top = self.side_top.clone();
+                let view = cx.new(|cx| RepoView::new_sub(entry, app, of, top, window, cx));
                 // 子仓库里要求在新标签页里打开别的仓库（它的子模块）：转给工作区
                 cx.subscribe(&view, |_, _, event: &RepoEvent, cx| match event {
                     RepoEvent::Open(entry) => cx.emit(RepoEvent::Open(entry.clone())),
@@ -525,6 +526,8 @@ impl RepoView {
                             start: start.clone(),
                         })
                     }
+                    RepoEvent::Window(entry) => cx.emit(RepoEvent::Window(entry.clone())),
+                    RepoEvent::Terminal(id) => cx.emit(RepoEvent::Terminal(id.clone())),
                     RepoEvent::Rename(_) => {}
                 })
                 .detach();
@@ -604,7 +607,7 @@ impl RepoView {
     }
 
     /// 子仓库页上的返回按钮点了：交给根仓库。等这一轮更新完再做，根仓库那边要反过来改这个页面。
-    fn leave_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_to_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.sub_of.as_ref().map(|of| of.root.clone()) else {
             return;
         };
@@ -669,39 +672,6 @@ impl RepoView {
                             cx.listener(|this, _, window, cx| this.leave_to_root(window, cx)),
                         ),
                 )
-                .into_any_element(),
-        )
-    }
-
-    /// 侧栏收成图标栏时的返回按钮，放在最上面仓库图标的位置。
-    pub(super) fn render_rail_back(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let of = self.sub_of.as_ref()?;
-        let accent = cx.theme().primary;
-        let (name, worktree) = (of.name.clone(), of.worktree);
-        Some(
-            div()
-                .id("rail-back")
-                .size(px(30.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(accent.opacity(0.45))
-                .bg(accent.opacity(0.12))
-                .text_color(accent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(accent.opacity(0.22)))
-                .child(ui::icon(IconName::ArrowLeft))
-                .tooltip(move |window, cx| {
-                    let name = name.clone();
-                    let text = match worktree {
-                        true => tf!("返回 {name} 的工作树总览（Alt+←）", name),
-                        false => tf!("返回 {name} 的子仓库总览（Alt+←）", name),
-                    };
-                    ui::tip(crate::keymap::with_key(&text, "back", cx), window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.leave_to_root(window, cx)))
                 .into_any_element(),
         )
     }

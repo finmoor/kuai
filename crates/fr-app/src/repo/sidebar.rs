@@ -1,5 +1,6 @@
-//! 侧栏：仓库的名字和位置，Git、终端两页的切换；Git 页下面是过滤框和本地修改、所有提交、分支、
-//! 远程、标签、贮藏、子模块，终端页下面是这个仓库的几个终端（见 [`super::terminals`]）。
+//! 左栏（`docs/design/git-files/`）：上面是窗口给的工作区和仓库列表（`workspace/repo_list.rs`），
+//! 下面是这一页的内容。Git 页：本地修改、所有提交等导航几行，过滤框，分支、远程、标签、贮藏、子模块；
+//! 终端页是这个仓库的几个终端（见 [`super::terminals`]），文件页见 [`super::files_view`]。
 //!
 //! 分支、远程分支、标签按名字里的 `/` 排成目录树；远程分支先按远程分，每个远程一个文件夹
 //! （刚添加、还没获取到分支的远程也有，是空的）。文件夹和分组都可以收起。
@@ -8,7 +9,7 @@
 //! 双击远程分支：切到同名本地分支，没有就新建一个跟踪它的。
 //! 过滤框里输几个字，只留名字里有这几个字的分支、标签、贮藏，文件夹全部展开。
 //!
-//! 仓库名一行的右边是收起按钮：侧栏收成图标栏，见 [`super::rail`]。
+//! 收起左栏就整个不画（标题栏左上角、Ctrl+Shift+B），见 [`super::layout`]。
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
@@ -20,10 +21,10 @@ use fr_core::i18n::{tr, trc};
 use fr_core::refs::Refs;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -31,9 +32,29 @@ use super::layout::Split;
 use super::{Mode, Page, RepoView};
 use crate::ui;
 
-const ROW_HEIGHT: f32 = 26.;
+/// 左栏分组里一行的高度（第五版 `.tr`；虚拟列表要求一样高，分组标题也用它）
+const ROW_HEIGHT: f32 = 30.;
+/// 上面导航那几行（本地修改、所有提交……，第五版 `.nr`）的高度：不在虚拟列表里，可以高一些
+const NAV_HEIGHT: f32 = 34.;
 /// 目录树每深一层往右缩进多少。
-const INDENT: f32 = 14.;
+const INDENT: f32 = 16.;
+
+/// 左栏最前面导航的几行（本地修改……找回提交）有几个：它们固定在上面，不进虚拟列表。
+fn nav_len(rows: &[SideRow]) -> usize {
+    (rows.iter())
+        .take_while(|row| {
+            matches!(
+                row.item,
+                SideItem::Changes
+                    | SideItem::History
+                    | SideItem::Compare
+                    | SideItem::Recover
+                    | SideItem::SubRepos
+                    | SideItem::Worktrees
+            )
+        })
+        .count()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum SideSection {
@@ -53,16 +74,6 @@ impl SideSection {
             SideSection::Tags => trc("分组", "标签"),
             SideSection::Stashes => trc("分组", "贮藏"),
             SideSection::Submodules => trc("分组", "子模块"),
-        }
-    }
-
-    pub(super) fn icon(self) -> IconName {
-        match self {
-            SideSection::Branches => IconName::GitBranch,
-            SideSection::Remotes => IconName::Cloud,
-            SideSection::Tags => IconName::Tag,
-            SideSection::Stashes => IconName::Archive,
-            SideSection::Submodules => IconName::Package,
         }
     }
 }
@@ -217,7 +228,7 @@ pub(super) struct Sidebar {
     folded: HashSet<String>,
     filter: Entity<InputState>,
     scroll: UniformListScrollHandle,
-    /// 选中的项；收成图标栏时，它所在的那一项（或那一组）的图标是选中的样子
+    /// 选中的项
     pub(super) selected: SideItem,
     /// 侧栏的键盘焦点：上下键换选中的项，回车等于双击
     focus: FocusHandle,
@@ -672,263 +683,13 @@ impl RepoView {
         }
     }
 
-    pub fn home_hint(&self) -> Option<crate::machines::WorkspaceKey> {
-        self.home_hint.clone()
-    }
-
-    /// 侧栏顶上第二行开头的工作区按钮：色块和名字（在几个工作区里后面带「+N」），点了到工作区页
-    /// 选中它；没加入工作区的写「未加入工作区」，点了可以添加。设计见
-    /// `docs/design/back-and-workspace/`，做法见 `ws_links`。
-    pub(super) fn render_home_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let app = self.app.read(cx);
-        let hint = self.home_hint.as_ref();
-        let homes = crate::ws_links::homes(app, &self.entry, hint);
-        let tip = crate::ws_links::tip(app, &self.entry, hint);
-        let content = match homes.first() {
-            Some(key) => h_flex()
-                .gap(px(4.))
-                .child(ui::hue_mark(ui::hue(app.workspace_hue(key), cx), 7.))
-                .child(
-                    div()
-                        .max_w(px(110.))
-                        .truncate()
-                        .text_color(fg.opacity(0.85))
-                        .child(app.workspace_name(key)),
-                )
-                .when(homes.len() > 1, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_color(muted)
-                            .child(format!("+{}", homes.len() - 1)),
-                    )
-                    .child(
-                        gpui_kit::component::Icon::new(IconName::ChevronDown)
-                            .size(px(10.))
-                            .text_color(muted),
-                    )
-                }),
-            // 没加入工作区：描边的小按钮「+ 工作区」，看得出能点；说明在悬停提示里。原来写「添加到
-            // 工作区」，后面的主机、路径就只剩「本机 · C…」
-            None => h_flex()
-                .gap(px(3.))
-                .text_color(fg.opacity(0.85))
-                .child(gpui_kit::component::Icon::new(IconName::Plus).size(px(10.)))
-                .child(trc("加入", "工作区")),
-        };
-        let joined = !homes.is_empty();
-        let button = Button::new("side-home")
-            .xsmall()
-            .compact()
-            .flex_none()
-            .h(px(18.))
-            .px(px(5.))
-            .map(|button| match joined {
-                true => button.ghost().ml(px(-4.)).px(px(4.)),
-                false => button.outline(),
-            })
-            .child(content.text_size(crate::ui::text_px(11.)))
-            .tooltip(tip);
-        crate::ws_links::button(
-            button,
-            &self.app,
-            &self.entry,
-            self.home_hint.clone(),
-            crate::ws_links::plain_add(&self.app),
-            Anchor::TopLeft,
-            false,
-            cx,
-        )
-    }
-
-    /// 侧栏顶上：仓库的名字、在哪，和右边的工具栏一样高。
-    fn render_side_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border, accent) = (theme.muted_foreground, theme.sidebar_border, theme.primary);
-        let remote = self.entry.server.is_some();
-        let place = self.place_label(cx);
-        let name = self.app.read(cx).repo_name(&self.entry);
-        let (view, entry) = (cx.entity().downgrade(), self.entry.clone());
-        let is_sub = self.sub_of.is_some();
-        v_flex().flex_none().child(
-            h_flex()
-                .id("side-header")
-                .h(px(super::TOOLBAR_HEIGHT))
-                .px(px(12.))
-                .gap(px(10.))
-                .border_b_1()
-                .border_color(border)
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(28.))
-                        .rounded(px(7.))
-                        .bg(accent.opacity(0.14))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            ui::icon(if remote {
-                                IconName::Server
-                            } else {
-                                IconName::FolderGit2
-                            })
-                            .text_color(accent),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            ui::clipped("repo-name", name)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            // 开头是所在的工作区（点了到工作区页），后面是在哪台、路径
-                            h_flex()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(self.render_home_button(cx))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(crate::ui::text_px(11.))
-                                        .text_color(muted)
-                                        .child("·"),
-                                )
-                                .child(
-                                    // 提示里位置和路径各一行：路径很长，接在一行里会从盘符后面断开
-                                    ui::clipped_with_tip(
-                                        "repo-place",
-                                        format!("{place} · {}", self.entry.path),
-                                        format!("{place}\n{}", self.entry.path),
-                                    )
-                                    .flex_shrink(1.)
-                                    .min_w_0()
-                                    .text_size(crate::ui::text_px(11.))
-                                    .text_color(muted),
-                                ),
-                        ),
-                )
-                .child(
-                    Button::new("side-collapse")
-                        .ghost()
-                        .xsmall()
-                        .flex_none()
-                        .icon(ui::icon(IconName::PanelLeftClose).text_color(muted))
-                        .tooltip(crate::keymap::with_key(
-                            tr("收起侧栏（Ctrl+Shift+B）"),
-                            "sidebar",
-                            cx,
-                        ))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
-                        ),
-                )
-                .context_menu(move |menu, _, cx| {
-                    let app = view.upgrade().map(|this| this.read(cx).app.clone());
-                    let mapped = entry.clone();
-                    let (view, entry) = (view.clone(), entry.clone());
-                    let path = entry.path.clone();
-                    // 子仓库不在仓库列表里，没有可改的显示名称
-                    let menu = match is_sub {
-                        true => menu,
-                        false => menu.item(
-                            gpui_kit::component::menu::PopupMenuItem::new(tr("重命名…")).on_click(
-                                move |_, _, cx| {
-                                    view.update(cx, |_, cx| {
-                                        cx.emit(super::RepoEvent::Rename(entry.clone()))
-                                    })
-                                    .ok();
-                                },
-                            ),
-                        ),
-                    };
-                    let menu = menu.item(
-                        gpui_kit::component::menu::PopupMenuItem::new(tr("复制仓库路径")).on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            },
-                        ),
-                    );
-                    match app {
-                        Some(app) => crate::mapping::entry_items(menu, &app, &mapped, cx),
-                        None => menu,
-                    }
-                }),
-        )
-    }
-
-    /// 仓库名下面的一行：这个仓库的会话（点了到会话页看），右边的「+」在这个仓库里新建会话。
-    /// Git、文件两页里都在这个位置；页面在标题栏上换。
-    fn render_sessions_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.secondary);
-        let count = self.session_count(cx);
-        h_flex()
-            .flex_none()
-            .mx(px(10.))
-            .mt(px(8.))
-            .gap(px(2.))
-            .child(
-                h_flex()
-                    .id("side-sessions")
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(ui::RADIUS))
-                    .text_size(crate::ui::text_px(13.))
-                    .text_color(muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover).text_color(fg))
-                    .child(ui::icon(IconName::SquareTerminal).flex_none())
-                    .child(div().flex_1().min_w_0().truncate().child(tr("会话")))
-                    .when(count > 0, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(crate::ui::text_px(11.))
-                                .child(count.to_string()),
-                        )
-                    })
-                    .tooltip(move |window, cx| {
-                        let tip = crate::keymap::with_key(
-                            tr("此仓库的会话（Ctrl+`）"),
-                            "page.terminal",
-                            cx,
-                        );
-                        ui::tip(tip, window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.emit(super::RepoEvent::Sessions(this.entry.clone()))
-                    })),
-            )
-            .child(
-                Button::new("side-new-session")
-                    .ghost()
-                    .small()
-                    .icon(ui::icon(IconName::Plus))
-                    .tooltip(crate::keymap::with_key(
-                        tr("在此仓库中新建会话（Ctrl+Shift+`）"),
-                        "new.default",
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
-            )
-    }
-
-    pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.sidebar_collapsed(cx) {
-            return self.render_rail(cx);
+    /// 左栏：顶上工作区和仓库列表（窗口给的），下面这一页的内容。藏着时不画。
+    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.sidebar_hidden(cx) {
+            return None;
         }
         let theme = cx.theme();
-        let (bg, muted) = (theme.sidebar, theme.muted_foreground);
+        let (bg, border) = (theme.sidebar, theme.sidebar_border);
         let width = self.sizes(cx).sidebar;
         let side = v_flex()
             .w(px(width))
@@ -936,52 +697,61 @@ impl RepoView {
             .h_full()
             .relative()
             .bg(bg)
-            .child(self.render_side_header(cx))
-            // 子仓库的页面：仓库名下面一个整行的「返回 <根仓库>」
-            .children(self.render_back(cx))
-            .child(self.render_sessions_row(cx));
-        let _ = window;
+            .border_r_1()
+            .border_color(border)
+            .children(self.side_top.clone())
+            // 子仓库的页面：仓库列表下面一个整行的「返回 <根仓库>」
+            .children(self.render_back(cx));
         let side = match self.page {
             Page::Terminal => side.child(self.render_terminal_side(cx)),
             Page::Files => side.child(self.render_files_side(cx)),
             Page::Git => {
                 let rows = Rc::new(self.sidebar_rows(cx));
-                let count = rows.len();
+                let nav = nav_len(&rows);
+                let count = rows.len() - nav;
                 self.sidebar.rows = rows;
+                let nav_rows = self.render_sidebar_rows(0..nav, cx);
                 let actions = self.render_side_actions(cx);
                 side.child(
-                    div().px(px(10.)).pt(px(8.)).pb(px(4.)).child(
-                        Input::new(&self.sidebar.filter)
-                            .small()
-                            .cleanable(true)
-                            .prefix(ui::icon(IconName::Search).text_color(muted)),
-                    ),
-                )
-                .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_h_0()
-                        .py(px(4.))
                         .track_focus(&self.sidebar.focus)
                         .on_key_down(cx.listener(Self::sidebar_key))
+                        .child(v_flex().flex_none().children(nav_rows))
                         .child(
-                            uniform_list(
-                                "sidebar",
-                                count,
-                                cx.processor(|this, range: Range<usize>, _window, cx| {
-                                    this.render_sidebar_rows(range, cx)
-                                }),
-                            )
-                            .track_scroll(&self.sidebar.scroll)
-                            .size_full(),
+                            div()
+                                .flex_none()
+                                .px(px(8.))
+                                .pt(px(8.))
+                                .pb(px(2.))
+                                .child(ui::filter_field(&self.sidebar.filter, cx)),
+                        )
+                        .child(
+                            div().flex_1().min_h_0().pb(px(6.)).child(
+                                uniform_list(
+                                    "sidebar",
+                                    count,
+                                    cx.processor(move |this, range: Range<usize>, _window, cx| {
+                                        this.render_sidebar_rows(
+                                            range.start + nav..range.end + nav,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .track_scroll(&self.sidebar.scroll)
+                                .size_full(),
+                            ),
                         ),
                 )
                 .children(actions)
             }
         };
         // 右边那条线就是分隔条：拖它改侧栏的宽度，双击回到默认
-        side.child(self.split_handle(Split::Sidebar, cx))
-            .into_any_element()
+        Some(
+            side.child(self.split_handle(Split::Sidebar, cx))
+                .into_any_element(),
+        )
     }
 
     /// 侧栏底部的一条：选中的分支或贮藏的全名，和对它的常用操作。
@@ -1098,6 +868,15 @@ impl RepoView {
             theme.warning,
             theme.primary,
         );
+        let dim = ui::tones(cx).dim;
+        // 图标按类别上色，和提交图里的标签一致（第五版 `.ig`）
+        let (green, violet, amber, teal, blue) = (
+            theme.green,
+            theme.magenta,
+            theme.yellow,
+            theme.cyan,
+            theme.blue,
+        );
         range
             .filter_map(|ix| {
                 let row = rows.get(ix)?.clone();
@@ -1111,32 +890,51 @@ impl RepoView {
                 };
                 let is_header = matches!(item, SideItem::Header(_));
                 // 行本身占满宽度（好点），里面一块圆角的底显示选中、悬停
+                let nav = matches!(
+                    item,
+                    SideItem::Changes
+                        | SideItem::History
+                        | SideItem::Compare
+                        | SideItem::Recover
+                        | SideItem::SubRepos
+                        | SideItem::Worktrees
+                );
+                let height = px(if nav { NAV_HEIGHT } else { ROW_HEIGHT });
                 let inner = h_flex()
                     // 要有 id：悬停样式只有带 id 的元素才会在鼠标进出时重画，不然颜色要等别的事触发重画才变
                     .id("inner")
-                    .h(px(ROW_HEIGHT - 2.))
+                    .h(height)
                     .flex_1()
                     .min_w_0()
-                    .mx(px(6.))
-                    .pl(px(6. + INDENT * row.depth as f32))
-                    .pr(px(8.))
-                    .gap(px(6.))
-                    .rounded(px(ui::RADIUS))
-                    .text_size(crate::ui::text_px(13.))
+                    .mx(px(8.))
+                    .pl(px(10. + INDENT * row.depth as f32))
+                    .pr(px(10.))
+                    .gap(px(if nav { 10. } else { 8. }))
+                    .rounded(px(if nav { 9. } else { 8. }))
+                    .text_size(crate::ui::text_px(if nav { 14. } else { 13.5 }))
                     .text_color(fg)
                     .when(selected, |d| d.bg(active))
                     .when(!selected && !is_header, |d| d.hover(|s| s.bg(hover)));
-                // 树里没有下一层的行（分支、标签……）在箭头那一列空着，名字才比上一层的名字靠右一格，
-                // 和同一层的文件夹对齐
-                let lead = || div().flex_none().w(px(12.));
                 let chevron = |open: bool| {
-                    ui::icon_small(if open {
+                    Icon::new(if open {
                         IconName::ChevronDown
                     } else {
                         IconName::ChevronRight
                     })
+                    .size(px(12.))
                     .flex_none()
-                    .text_color(muted)
+                    .text_color(dim)
+                };
+                // 叶子前面的图标
+                let glyph = |icon: IconName, color: Hsla| {
+                    Icon::new(icon).size(px(15.)).flex_none().text_color(color)
+                };
+                // 导航那几行的图标：选中时和字同色
+                let nav_icon = |icon: IconName| {
+                    Icon::new(icon)
+                        .size(px(16.))
+                        .flex_none()
+                        .text_color(if selected { fg } else { muted })
                 };
                 // 在提交列表里藏起来的、单独看的：名字变淡或者行尾标一下
                 let full = match item {
@@ -1187,54 +985,51 @@ impl RepoView {
                 let count = |n: usize| {
                     div()
                         .flex_none()
-                        .text_size(crate::ui::text_px(11.))
+                        .text_size(crate::ui::text_px(12.))
                         .text_color(muted)
                         .child(n.to_string())
                 };
                 let inner = match item {
                     SideItem::Changes => inner
-                        .child(ui::icon(IconName::FileDiff).flex_none().text_color(muted))
+                        .child(nav_icon(IconName::FileDiff))
                         .child(name(tr("本地修改").to_string()))
-                        .when(row.count > 0, |r| {
-                            r.child(ui::count_pill(row.count, true, cx))
-                        }),
+                        .when(row.count > 0, |r| r.child(count(row.count))),
                     SideItem::History => inner
-                        .child(
-                            ui::icon(IconName::GitCommitHorizontal)
-                                .flex_none()
-                                .text_color(muted),
-                        )
+                        .child(nav_icon(IconName::GitCommitHorizontal))
                         .child(name(tr("所有提交").to_string())),
                     SideItem::Compare => inner
-                        .child(ui::icon(IconName::GitCompare).flex_none().text_color(muted))
+                        .child(nav_icon(IconName::GitCompare))
                         .child(name(tr("比较").to_string())),
                     SideItem::Recover => inner
-                        .child(
-                            ui::icon(IconName::ArchiveRestore)
-                                .flex_none()
-                                .text_color(muted),
-                        )
+                        .child(nav_icon(IconName::ArchiveRestore))
                         .child(name(tr("找回提交").to_string())),
                     SideItem::SubRepos => inner
-                        .child(ui::icon(IconName::FolderTree).flex_none().text_color(muted))
+                        .child(nav_icon(IconName::FolderTree))
                         .child(name(tr("子仓库").to_string()))
                         .child(count(row.count)),
                     // 只有主工作树时不写数字
                     SideItem::Worktrees => inner
-                        .child(ui::icon(IconName::Layers).flex_none().text_color(muted))
+                        .child(nav_icon(IconName::Layers))
                         .child(name(tr("工作树").to_string()))
                         .when(row.count > 0, |r| r.child(count(row.count))),
+                    // 分组标题（第五版 `.gh`）：字靠下，上面空出来和上一组分开
                     SideItem::Header(section) => inner
-                        .child(chevron(row.open))
-                        .child(ui::icon(section.icon()).flex_none().text_color(muted))
+                        .items_end()
+                        .pb(px(5.))
+                        .gap(px(6.))
+                        .text_size(crate::ui::text_px(12.))
+                        .text_color(muted)
                         .child(
-                            div()
-                                .flex_1()
-                                .text_size(crate::ui::text_px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(muted)
-                                .child(section.title()),
+                            Icon::new(if row.open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(11.))
+                            .flex_none()
+                            .mb(px(2.)),
                         )
+                        .child(div().flex_1().child(section.title()))
                         // 有上游已删除的分支：标题右边一个带字的「清理 N」
                         .when(section == SideSection::Branches && gone > 0, |r| {
                             r.child(
@@ -1266,20 +1061,11 @@ impl RepoView {
                         .child(count(row.count)),
                     SideItem::Folder(_) => inner
                         .child(chevron(row.open))
-                        .child(
-                            ui::icon(if row.open {
-                                IconName::FolderOpen
-                            } else {
-                                IconName::Folder
-                            })
-                            .flex_none()
-                            .text_color(ui::folder_color(cx)),
-                        )
                         .child(name(row.label))
                         .when(!row.open, |r| r.child(count(row.count))),
                     SideItem::RemoteRoot(_) => inner
                         .child(chevron(row.open))
-                        .child(ui::icon(IconName::Cloud).flex_none().text_color(muted))
+                        .child(glyph(IconName::Cloud, violet))
                         .child(name(row.label))
                         .when(!row.open, |r| r.child(count(row.count))),
                     SideItem::Branch(i) => {
@@ -1301,11 +1087,9 @@ impl RepoView {
                         });
                         // 当前分支：打勾、加粗，颜色用主色
                         inner
-                            .child(lead())
-                            .child(if branch.current {
-                                ui::icon(IconName::Check).flex_none().text_color(accent)
-                            } else {
-                                ui::icon(IconName::GitBranch).flex_none().text_color(muted)
+                            .child(match branch.current {
+                                true => glyph(IconName::Check, blue),
+                                false => glyph(IconName::GitBranch, green),
                             })
                             .child(
                                 name(row.label)
@@ -1341,8 +1125,8 @@ impl RepoView {
                                 r.child(
                                     div()
                                         .flex_none()
-                                        .text_size(crate::ui::text_px(11.))
-                                        .text_color(muted)
+                                        .text_size(crate::ui::text_px(12.))
+                                        .text_color(if branch.current { blue } else { muted })
                                         .child(detail),
                                 )
                             })
@@ -1356,22 +1140,18 @@ impl RepoView {
                             .map(mark)
                     }
                     SideItem::Remote(_) => inner
-                        .child(lead())
-                        .child(ui::icon(IconName::GitBranch).flex_none().text_color(muted))
+                        .child(glyph(IconName::GitBranch, violet))
                         .child(name(row.label))
                         .map(mark),
                     SideItem::Tag(_) => inner
-                        .child(lead())
-                        .child(ui::icon(IconName::Tag).flex_none().text_color(muted))
+                        .child(glyph(IconName::Tag, amber))
                         .child(name(row.label))
                         .map(mark),
                     SideItem::Submodule(_) => inner
-                        .child(lead())
-                        .child(ui::icon(IconName::Package).flex_none().text_color(muted))
+                        .child(glyph(IconName::Package, muted))
                         .child(name(row.label)),
                     SideItem::Stash(_) => inner
-                        .child(lead())
-                        .child(ui::icon(IconName::Archive).flex_none().text_color(muted))
+                        .child(glyph(IconName::Archive, teal))
                         .child(name(row.label)),
                 };
                 // 拖分支：别的本地分支、远程分支可以拖起来，放到当前分支上（这一行、工具栏上
@@ -1392,7 +1172,7 @@ impl RepoView {
                 let last_pinned = row.pin == Pin::Last;
                 let outer = h_flex()
                     .id(ix)
-                    .h(px(ROW_HEIGHT))
+                    .h(height)
                     .w_full()
                     .cursor_pointer()
                     // 置顶的最后一行下面一条细线，和下面的目录树分开
@@ -1614,9 +1394,11 @@ impl RepoView {
                 None => return,
                 Some(row) if matches!(row.item, SideItem::Header(_)) => continue,
                 Some(row) => {
-                    self.sidebar
-                        .scroll
-                        .scroll_to_item(at, ScrollStrategy::Nearest);
+                    if let Some(at) = at.checked_sub(nav_len(&rows)) {
+                        self.sidebar
+                            .scroll
+                            .scroll_to_item(at, ScrollStrategy::Nearest);
+                    }
                     match row.item {
                         // 文件夹只是选中，不因为路过就收起、展开
                         SideItem::Folder(_) | SideItem::RemoteRoot(_) => {
@@ -1643,7 +1425,7 @@ impl RepoView {
             || self.sidebar.filter.focus_handle(cx).is_focused(window)
     }
 
-    /// 展开这一组，清掉过滤，把它滚到侧栏最上面（图标栏的列表放不下时，展开侧栏看全部）。
+    /// 展开这一组，清掉过滤，把它滚到左栏的列表最上面。
     pub(super) fn reveal_section(
         &mut self,
         section: SideSection,
@@ -1654,10 +1436,10 @@ impl RepoView {
         self.sidebar
             .filter
             .update(cx, |state, cx| state.set_value("", window, cx));
-        let at = self
-            .sidebar_rows(cx)
-            .iter()
-            .position(|row| row.item == SideItem::Header(section));
+        let rows = self.sidebar_rows(cx);
+        let at = (rows.iter())
+            .position(|row| row.item == SideItem::Header(section))
+            .and_then(|at| at.checked_sub(nav_len(&rows)));
         if let Some(at) = at {
             self.sidebar.scroll.scroll_to_item(at, ScrollStrategy::Top);
         }

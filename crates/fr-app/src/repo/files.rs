@@ -585,6 +585,10 @@ pub(super) struct Files {
     shown: Option<Shown>,
     /// Markdown 预览里远程主机上的图片（见 [`super::markdown`]）
     pub md_images: super::markdown::MdImages,
+    /// 左栏「打开的文件」收起了
+    pub open_folded: bool,
+    /// 左栏「文件」（目录树）收起了：只在有打开的文件时有这个标题
+    pub tree_folded: bool,
 }
 
 /// 等着打开的仓库里的路径（见 [`Files::shown`]）：路径、行列、是不是目录。
@@ -633,6 +637,8 @@ impl Files {
             drop_target: None,
             shown: None,
             md_images: Default::default(),
+            open_folded: false,
+            tree_folded: false,
         };
         (files, subscription)
     }
@@ -665,6 +671,15 @@ impl Files {
     /// 这个文件是哪种改动（树里行尾的字母、标签上名字的颜色）。
     pub(super) fn mark(&self, path: &str) -> Option<Kind> {
         self.marks.get(path).copied()
+    }
+
+    /// 有改动的文件，按路径排好（没打开文件时列出来）。
+    pub(super) fn marked(&self) -> Vec<(String, Kind)> {
+        let mut list: Vec<(String, Kind)> = (self.marks.iter())
+            .map(|(path, kind)| (path.clone(), *kind))
+            .collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        list
     }
 
     pub(super) fn dir_dirty(&self, path: &str) -> bool {

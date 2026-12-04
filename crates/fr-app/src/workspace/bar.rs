@@ -1,13 +1,11 @@
-//! 标题栏，和 Git、文件上面的仓库那一行（设计见 `docs/design/multi-window/`，第四版）。
+//! 标题栏（设计见 `docs/design/multi-window/`，第四版）。
 //!
 //! 标题栏从左到右：左边一栏的总开关、主机按钮（这个窗口看的是哪台主机，点开换主机、管理主机）、
 //! 后退前进、「会话、Git、文件」三个并排；设置、管理主机、管理工作区开着时后面多一个能关的标签。
 //! 样子照第五版（`docs/design/chat-view/`，照 T3 Code）：不加分隔线，选中的页垫一层浅底。
-//! Git、文件下面多一行：开头是工作区下拉（这台主机上的工作区、未加入工作区的），后面的标签就是
-//! 这一组里的仓库，子仓库在当前仓库标签后面的「⌄」里。Git 和文件共用当前仓库。
+//! Git 和文件共用当前仓库；仓库在左栏里选（`repo_list.rs`）。
 
 use super::*;
-use crate::manager::AddRepo;
 use crate::settings::WsPick;
 
 /// 标题栏上三个并排的页面。
@@ -17,11 +15,6 @@ pub(super) enum Side {
     Git,
     Files,
 }
-
-/// 仓库那一行的高度
-const ROW_HEIGHT: f32 = 36.;
-/// 仓库那一行的标签最宽这么宽
-const CHIP_MAX: f32 = 220.;
 
 impl Workspace {
     /// 标题栏上三个里亮着的是哪个；设置、管理主机、管理工作区盖着时都不亮。
@@ -234,7 +227,7 @@ impl Workspace {
 
     /// 仓库那一行换一组（工作区下拉里选的）：回到这一组上次看的仓库，没有就是第一个；这一组是空的
     /// 显示空的样子。
-    fn pick_group(&mut self, pick: WsPick, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_group(&mut self, pick: WsPick, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.clone();
         let target = {
             let app = self.app.read(cx);
@@ -261,7 +254,7 @@ impl Workspace {
     }
 
     /// 工作区下拉里的「新建工作区…」：建在这台主机上，建好换过去（空的，去管理工作区页加仓库）。
-    fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.clone();
         let this = cx.entity().downgrade();
         ask_name(
@@ -391,9 +384,13 @@ impl Workspace {
         let welcome = self.welcome(cx);
         let narrow = window.viewport_size().width.as_f32() < NARROW_WIDTH;
         let side = self.side(cx);
-        let muted = cx.theme().muted_foreground;
+        let (muted, track) = (cx.theme().muted_foreground, cx.theme().muted);
         let host = self.render_host_button(narrow, cx);
-        let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;
+        // 仓库页窄的时候会自己藏起侧栏：照它现在藏没藏着
+        let collapsed = match self.active_repo() {
+            Some(tab) => tab.shown(cx).read(cx).sidebar_hidden(cx),
+            None => self.app.read(cx).settings.layout.sidebar_collapsed,
+        };
         let toggle = div().occlude().flex_none().ml(px(8.)).child(
             Button::new("side-toggle")
                 .ghost()
@@ -448,16 +445,21 @@ impl Workspace {
                                 .child(tr("开始使用")),
                         )
                     })
-                    // 第五版（照 T3 Code）：侧栏开关、主机、后退前进、三个并排，不加分隔线
+                    // 第五版（照 T3 Code）：侧栏开关、主机、后退前进，三个合进一个底槽（分段），不加分隔线
                     .when(!welcome, |bar| {
                         bar.child(toggle)
                             .child(host)
                             .child(h_flex().flex_none().mx(px(4.)).child(back).child(forward))
                             .child(
                                 h_flex()
+                                    // 底槽的空隙也接住鼠标，不当拖窗口的地方（见 `tab_shell`）
+                                    .occlude()
                                     .flex_none()
                                     .ml(px(6.))
+                                    .p(px(2.))
                                     .gap(px(2.))
+                                    .rounded(px(9.))
+                                    .bg(track)
                                     .child(sessions)
                                     .child(git)
                                     .child(files),
@@ -709,19 +711,20 @@ impl Workspace {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        tab_shell("page-terms", selected, cx)
-            .flex_none()
-            .when(narrow, |tab| tab.px(px(8.)))
-            .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
-            // 窄到只放得下图标时才画图标
-            .when(narrow, |tab| {
-                tab.child(ui::icon(IconName::SquareTerminal).flex_none())
-            })
-            .when(!narrow, |tab| tab.child(trc("页面", "会话")))
-            .tooltip(move |window, cx| {
-                let text = tr("会话（Ctrl+Shift+A）");
-                ui::tip(crate::keymap::with_key(text, "page.hub", cx), window, cx)
-            })
+        let label = trc("页面", "会话");
+        page_segment(
+            "page-terms",
+            IconName::SquareTerminal,
+            label,
+            selected,
+            narrow,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
+        .tooltip(move |window, cx| {
+            let text = tr("会话（Ctrl+Shift+A）");
+            ui::tip(crate::keymap::with_key(text, "page.hub", cx), window, cx)
+        })
     }
 
     /// 「Git」「文件」。
@@ -736,18 +739,19 @@ impl Workspace {
             true => ("page-files", IconName::Files, trc("页面", "文件")),
             false => ("page-git", IconName::GitBranch, "Git"),
         };
-        tab_shell(id, selected, cx)
-            .flex_none()
-            .when(narrow, |tab| tab.px(px(8.)))
+        page_segment(id, icon, label, selected, narrow, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.show_side(files, window, cx)))
-            .when(narrow, |tab| tab.child(ui::icon(icon).flex_none()))
-            .when(!narrow, |tab| tab.child(label))
-            .tooltip(move |window, cx| {
-                let text = match files {
-                    true => crate::keymap::with_key(tr("文件（Ctrl+Shift+E）"), "page.files", cx),
-                    false => "Git".into(),
-                };
-                ui::tip(text, window, cx)
+            // 「Git」没有快捷键：写着字时不用提示
+            .when(files || narrow, |seg| {
+                seg.tooltip(move |window, cx| {
+                    let text = match files {
+                        true => {
+                            crate::keymap::with_key(tr("文件（Ctrl+Shift+E）"), "page.files", cx)
+                        }
+                        false => "Git".into(),
+                    };
+                    ui::tip(text, window, cx)
+                })
             })
     }
 
@@ -784,405 +788,6 @@ impl Workspace {
                     },
                 ))),
         )
-    }
-
-    // ---- 仓库那一行 ----
-
-    /// Git、文件上面的一行：工作区下拉，后面是这一组里的仓库。
-    pub(super) fn render_repo_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let app = self.app.read(cx);
-        let host = self.host.clone();
-        let pick = scope::resolve(app, &host, &self.group);
-        let groups = scope::groups(app, &host);
-        let unbound = scope::unbound(app, &host).len();
-        let repos = scope::repos_of(app, &host, &pick);
-        let current = self.front_repo();
-        let hues = app.workspace_hues();
-        let theme = cx.theme();
-        let (border, muted, fg, accent, hover, active_bg, bg) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.primary,
-            theme.list_hover,
-            theme.list_active,
-            theme.background,
-        );
-        // 工作区下拉
-        let hue_of = |key: &WorkspaceKey, name: &str| {
-            let slot = hues
-                .get(key)
-                .copied()
-                .unwrap_or_else(|| ui::name_slot(name, ui::HUES));
-            ui::hue(slot, cx)
-        };
-        let (group_name, group_hue): (SharedString, Option<Hsla>) = match &pick {
-            WsPick::Workspace(id) => groups
-                .iter()
-                .find(|(key, _)| key.id == *id)
-                .map(|(key, name)| (name.clone().into(), Some(hue_of(key, name))))
-                .unwrap_or_else(|| (tr("未加入工作区").into(), None)),
-            WsPick::All => (tr("全部仓库").into(), None),
-            _ => (tr("未加入工作区").into(), None),
-        };
-        let on_all = pick == WsPick::All;
-        let menu_groups: Vec<(String, SharedString, bool)> = groups
-            .iter()
-            .map(|(key, name)| {
-                let on = pick == WsPick::Workspace(key.id.clone());
-                (key.id.clone(), name.clone().into(), on)
-            })
-            .collect();
-        let on_unbound = pick == WsPick::Unbound;
-        let this = cx.entity().downgrade();
-        let group_button = h_flex()
-            .flex_none()
-            .gap(px(6.))
-            .child(match group_hue {
-                Some(hue) => div().flex_none().size(px(9.)).rounded(px(2.)).bg(hue),
-                None => div()
-                    .flex_none()
-                    .size(px(9.))
-                    .rounded(px(2.))
-                    .border_1()
-                    .border_color(muted),
-            })
-            .child(
-                Button::new("repo-group")
-                    .ghost()
-                    .small()
-                    .label(group_name)
-                    .dropdown_caret(true)
-                    .tooltip(tr("按工作区筛选仓库"))
-                    .dropdown_menu({
-                        let this = this.clone();
-                        move |mut menu, _, _| {
-                            // 工作区只是筛选：第一项是不筛
-                            let all = this.clone();
-                            menu = menu.min_w(px(220.)).item(
-                                PopupMenuItem::new(tr("全部仓库")).checked(on_all).on_click(
-                                    move |_, window, cx| {
-                                        all.update(cx, |this, cx| {
-                                            this.pick_group(WsPick::All, window, cx)
-                                        })
-                                        .ok();
-                                    },
-                                ),
-                            );
-                            for (id, name, on) in menu_groups.iter() {
-                                let (this, id) = (this.clone(), id.clone());
-                                menu = menu.item(
-                                    PopupMenuItem::new(name.clone()).checked(*on).on_click(
-                                        move |_, window, cx| {
-                                            let pick = WsPick::Workspace(id.clone());
-                                            this.update(cx, |this, cx| {
-                                                this.pick_group(pick, window, cx)
-                                            })
-                                            .ok();
-                                        },
-                                    ),
-                                );
-                            }
-                            if unbound > 0 || on_unbound {
-                                let this = this.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(tr("未加入工作区"))
-                                        .checked(on_unbound)
-                                        .on_click(move |_, window, cx| {
-                                            this.update(cx, |this, cx| {
-                                                this.pick_group(WsPick::Unbound, window, cx)
-                                            })
-                                            .ok();
-                                        }),
-                                );
-                            }
-                            let (create, manage) = (this.clone(), this.clone());
-                            menu.separator()
-                                .item(PopupMenuItem::new(tr("新建工作区…")).on_click(
-                                    move |_, window, cx| {
-                                        create
-                                            .update(cx, |this, cx| this.new_group(window, cx))
-                                            .ok();
-                                    },
-                                ))
-                                .item(PopupMenuItem::new(tr("管理仓库…")).on_click(
-                                    move |_, window, cx| {
-                                        manage
-                                            .update(cx, |this, cx| {
-                                                this.manage_workspaces(window, cx)
-                                            })
-                                            .ok();
-                                    },
-                                ))
-                        }
-                    }),
-            );
-        // 这一组里的仓库
-        let home = match &pick {
-            WsPick::Workspace(id) => Some(WorkspaceKey::new(&host, id)),
-            _ => None,
-        };
-        let scan = self.scan.read(cx);
-        let chips: Vec<AnyElement> = repos
-            .iter()
-            .enumerate()
-            .map(|(ix, repo)| {
-                let on = current
-                    .as_ref()
-                    .is_some_and(|current| repo.same_repo(current) || repo.contains(current));
-                let tab = self.tabs.iter().find(|tab| tab.entry.same_repo(repo));
-                let changes = tab.is_some_and(|tab| tab.view.read(cx).change_count_with_subs() > 0);
-                let busy = tab.is_some_and(|tab| tab.view.read(cx).busy_with_subs(cx).is_some());
-                // 看着的是它的子仓库（单独打开的，或者在它里面进去的）：名字后面带上
-                let inner: Option<SharedString> = match (on, current.as_ref()) {
-                    (true, Some(current)) if !repo.same_repo(current) => {
-                        Some(app.repo_name(current))
-                    }
-                    (true, _) => tab.and_then(|tab| tab.view.read(cx).sub_title(cx)),
-                    _ => None,
-                };
-                let glyph = match (busy, repo.server.is_some()) {
-                    (true, _) => IconName::LoaderCircle,
-                    (false, true) => IconName::Server,
-                    (false, false) => IconName::FolderGit2,
-                };
-                let subs: Vec<String> = scan
-                    .get(repo)
-                    .and_then(|scanned| scanned.subs.clone())
-                    .unwrap_or_default();
-                let name = app.repo_name(repo);
-                let tip_title = app.repo_tip(repo);
-                let tip_path = SharedString::from(repo.path.clone());
-                let (open, menu_entry) = (repo.clone(), repo.clone());
-                let (menu_app, menu_this, menu_home) =
-                    (self.app.clone(), this.clone(), home.clone());
-                let chip = h_flex()
-                    .id(("repo-chip", ix))
-                    .flex_none()
-                    .max_w(px(CHIP_MAX))
-                    .h(px(26.))
-                    .px(px(9.))
-                    .gap(px(6.))
-                    .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .text_size(crate::ui::text_px(13.))
-                    .cursor_pointer()
-                    .when(on, |chip| {
-                        chip.bg(active_bg).border_color(border).text_color(fg)
-                    })
-                    .when(!on, |chip| {
-                        chip.border_color(gpui_kit::transparent_black())
-                            .text_color(muted)
-                            .hover(|s| s.bg(hover).text_color(fg))
-                    })
-                    .child(ui::icon(glyph).flex_none())
-                    .child(div().flex_shrink(1.).min_w_0().truncate().child(name))
-                    .when_some(inner, |chip, inner| {
-                        chip.child(
-                            div()
-                                .flex_shrink(2.)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(muted)
-                                .child(format!("/ {inner}")),
-                        )
-                    })
-                    // 有没提交的改动：名字后面一个小点
-                    .when(changes, |chip| {
-                        chip.child(div().flex_none().size(px(6.)).rounded_full().bg(accent))
-                    })
-                    .tooltip(move |window, cx| {
-                        ui::two_line_tip(tip_title.clone(), tip_path.clone(), window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_in_side(open.clone(), window, cx)
-                    }))
-                    .context_menu(move |menu, window, cx| {
-                        chip_menu(
-                            menu,
-                            menu_entry.clone(),
-                            menu_home.as_ref(),
-                            &menu_app,
-                            &menu_this,
-                            window,
-                            cx,
-                        )
-                    });
-                // 子仓库：当前仓库标签后面的「⌄」里
-                let more = (on && !subs.is_empty()).then(|| {
-                    let root = repo.clone();
-                    let root_name = app.repo_name(repo);
-                    let current = current.clone();
-                    let this = this.clone();
-                    Button::new(("repo-subs", ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(ui::icon(IconName::ChevronDown))
-                        .tooltip(tf!("子仓库（{n}）", n = subs.len().to_string()))
-                        .dropdown_menu(move |mut menu, _, _| {
-                            menu = menu.min_w(px(260.)).max_h(px(520.)).scrollable(true);
-                            let at_root = current
-                                .as_ref()
-                                .is_some_and(|current| root.same_repo(current));
-                            let (go, to) = (this.clone(), root.clone());
-                            menu = menu
-                                .item(
-                                    PopupMenuItem::new(root_name.clone())
-                                        .checked(at_root)
-                                        .on_click(move |_, window, cx| {
-                                            let to = to.clone();
-                                            go.update(cx, |this, cx| {
-                                                this.open_in_side(to, window, cx)
-                                            })
-                                            .ok();
-                                        }),
-                                )
-                                .separator();
-                            for relative in subs.iter() {
-                                let entry = crate::repo_scan::sub_entry(&root, relative);
-                                let on = current
-                                    .as_ref()
-                                    .is_some_and(|current| entry.same_repo(current));
-                                let (name, path) = (
-                                    SharedString::from(
-                                        crate::repo_scan::sub_name(relative).to_string(),
-                                    ),
-                                    SharedString::from(relative.clone()),
-                                );
-                                let go = this.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::element(move |_, cx| {
-                                        let muted = cx.theme().muted_foreground;
-                                        h_flex()
-                                            .w_full()
-                                            .gap(px(8.))
-                                            .child(ui::icon(IconName::FolderTree).flex_none())
-                                            .child(
-                                                div()
-                                                    .flex_shrink(1.)
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(name.clone()),
-                                            )
-                                            .when(path != name, |row| {
-                                                row.child(
-                                                    div()
-                                                        .flex_shrink(4.)
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(muted)
-                                                        .child(path.clone()),
-                                                )
-                                            })
-                                    })
-                                    .checked(on)
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let entry = entry.clone();
-                                            go.update(cx, |this, cx| {
-                                                this.open_in_side(entry, window, cx)
-                                            })
-                                            .ok();
-                                        },
-                                    ),
-                                );
-                            }
-                            menu
-                        })
-                });
-                h_flex()
-                    .flex_none()
-                    .gap(px(1.))
-                    .child(chip)
-                    .children(more)
-                    .into_any_element()
-            })
-            .collect();
-        let empty = chips.is_empty();
-        h_flex()
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.))
-            .gap(px(6.))
-            .bg(bg)
-            .border_b_1()
-            .border_color(border)
-            .child(group_button)
-            .child(div().flex_none().w(px(1.)).h(px(16.)).bg(border))
-            .child(
-                h_flex()
-                    .id("repo-row")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap(px(4.))
-                    .overflow_x_scroll()
-                    .children(chips)
-                    .when(empty, |row| {
-                        row.child(
-                            div()
-                                .text_size(crate::ui::text_px(12.5))
-                                .text_color(muted)
-                                .child(tr("暂无仓库")),
-                        )
-                    })
-                    // 就地添加仓库
-                    .child(
-                        Button::new("repo-add")
-                            .ghost()
-                            .small()
-                            .icon(ui::icon(IconName::Plus))
-                            .tooltip(tr("添加仓库"))
-                            .dropdown_menu({
-                                let this = this.clone();
-                                let add_local = host == LOCAL;
-                                move |menu, _, _| {
-                                    let item =
-                                        |label: &'static str, icon: IconName, what: AddRepo| {
-                                            let this = this.clone();
-                                            PopupMenuItem::new(label).icon(ui::icon(icon)).on_click(
-                                                move |_, window, cx| {
-                                                    this.update(cx, |this, cx| {
-                                                        this.manager.update(cx, |manager, cx| {
-                                                            manager.add_repo(what, window, cx)
-                                                        })
-                                                    })
-                                                    .ok();
-                                                },
-                                            )
-                                        };
-                                    menu.item(item(
-                                        match add_local {
-                                            true => tr("添加本机仓库…"),
-                                            false => tr("打开仓库…"),
-                                        },
-                                        IconName::FolderSearch,
-                                        AddRepo::Open,
-                                    ))
-                                    .item(item(tr("克隆…"), IconName::Download, AddRepo::Clone))
-                                    .item(item(
-                                        tr("新建项目…"),
-                                        IconName::FolderPlus,
-                                        AddRepo::New,
-                                    ))
-                                }
-                            }),
-                    ),
-            )
-            .children(current.clone().map(|entry| {
-                Button::new("repo-new-window")
-                    .ghost()
-                    .small()
-                    .icon(ui::icon(IconName::ExternalLink))
-                    .tooltip(tr("在新窗口打开此仓库"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let files = this.side(cx) == Some(Side::Files);
-                        let host = this.host.clone();
-                        this.open_window(host, Some((entry.clone(), files)), cx);
-                    }))
-            }))
-            .into_any_element()
     }
 
     /// Git、文件没有仓库可看时：说明，和去加仓库的地方。
@@ -1237,44 +842,40 @@ impl Workspace {
     }
 }
 
-/// 仓库那一行里一个仓库的右键菜单。
-fn chip_menu(
-    menu: PopupMenu,
-    entry: RepoEntry,
-    home: Option<&WorkspaceKey>,
-    app: &Entity<AppState>,
-    this: &WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let (sessions, rename) = (this.clone(), this.clone());
-    let (path, for_sessions, for_rename) = (entry.path.clone(), entry.clone(), entry.clone());
-    let menu = menu
-        .item(
-            PopupMenuItem::new(tr("查看会话")).on_click(move |_, window, cx| {
-                sessions
-                    .update(cx, |this, cx| {
-                        this.show_terminals_of(&for_sessions, window, cx)
-                    })
-                    .ok();
-            }),
-        )
-        .separator();
-    let add = crate::ws_links::plain_add(app);
-    crate::ws_links::context_items(menu, app, &entry, home, true, &add, window, cx)
-        .separator()
-        .item(
-            PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
-                rename
-                    .update(cx, |this, cx| {
-                        this.rename_repo(for_rename.clone(), window, cx)
-                    })
-                    .ok();
-            }),
-        )
-        .item(
-            PopupMenuItem::new(tr("复制仓库路径")).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-            }),
-        )
+/// 标题栏「会话、Git、文件」的一格（`docs/design/git-files/` 第 3 题 C）：图标加字，选中的那格
+/// 浮起来；窄窗口只画图标。
+fn page_segment(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    selected: bool,
+    narrow: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, ring) = (theme.foreground, theme.muted_foreground, theme.border);
+    let lift = ui::tones(cx).lift;
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(26.))
+        .gap(px(7.))
+        .rounded(px(7.))
+        .text_size(ui::text_px(13.))
+        .cursor_pointer()
+        .map(|seg| match narrow {
+            true => seg.w(px(32.)).justify_center(),
+            false => seg.pl(px(9.)).pr(px(11.)),
+        })
+        .child(ui::icon(icon).size(px(15.)).flex_none())
+        .when(!narrow, |seg| seg.child(label))
+        .when(selected, |seg| {
+            seg.bg(lift).text_color(fg).shadow(vec![
+                BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.28)).blur_radius(px(2.)),
+                BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
+            ])
+        })
+        .when(!selected, |seg| {
+            seg.text_color(muted).hover(|s| s.text_color(fg))
+        })
 }

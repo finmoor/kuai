@@ -39,7 +39,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Page, RepoView, TOOLBAR_HEIGHT};
+use super::{HEAD_HEIGHT, Page, RepoView};
 use crate::chat::ChatSlot;
 use crate::presets::{self, Start};
 use crate::settings::{RepoEntry, TermSlot};
@@ -186,7 +186,7 @@ pub fn end_parked_terminals(entry: &RepoEntry, cx: &mut App) {
     }
 }
 
-/// 一个终端的右键菜单：发送文件、重启、结束。侧栏里那一行、图标栏上的序号都用它。
+/// 一个终端的右键菜单：发送文件、重启、结束。左栏里那一行用它。
 /// 在 `view` 这个仓库里的 `dir` 目录（相对仓库根，空的是仓库根）新建终端的菜单（见 [`presets::menu`]），
 /// 选了就在那里开；`place` 写在「运行命令」对话框的标题里（见 [`RepoView::launch_place`]）。
 pub(super) fn launch_menu(
@@ -438,19 +438,18 @@ impl RepoView {
             .count()
     }
 
-    /// 这个仓库有几个终端里有东西在跑：这次打开的，加上服务器上留着、还没接上的，
-    /// 和关掉的标签页留下、还没接回来的本机终端。
-    /// 这个仓库里有几个会话（会话页里列的；定时任务开出来的不算）。
-    pub(super) fn session_count(&self, cx: &App) -> usize {
-        self.terminals
-            .board
-            .as_ref()
+    /// 这个仓库里的会话（会话页里列的；定时任务开出来的不算）。
+    pub(super) fn sessions(&self, cx: &App) -> Vec<TermRow> {
+        (self.terminals.board.as_ref())
             .and_then(|board| board.read(cx).terms_of(&self.entry))
-            .map_or(0, |rows| {
-                rows.iter().filter(|row| row.task.is_none()).count()
-            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.task.is_none())
+            .collect()
     }
 
+    /// 这个仓库有几个终端里有东西在跑：这次打开的，加上服务器上留着、还没接上的，
+    /// 和关掉的标签页留下、还没接回来的本机终端。
     pub(super) fn terminals_running(&self, cx: &App) -> usize {
         let opened = self
             .terminals
@@ -954,7 +953,7 @@ impl RepoView {
         self.new_terminal_with(String::new(), start, window, cx);
     }
 
-    /// 新建终端的菜单（「新终端」的 ⌄、图标栏上的 +、没有终端时的 ⌄）：选了就在这个仓库里开。
+    /// 新建终端的菜单（「新终端」的 ⌄、没有终端时的 ⌄）：选了就在这个仓库里开。
     fn presets_menu(
         &self,
         cx: &mut Context<Self>,
@@ -2056,71 +2055,6 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 侧栏收成图标栏时终端页的那几项：各终端的序号（点一下切过去，右键和侧栏里那一行一样，
-    /// 程序已经结束的变淡），最后是「新终端」。
-    pub(super) fn render_terminal_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (fg, muted, selected_bg, hover, border, accent) = (
-            theme.sidebar_foreground,
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.list_hover,
-            theme.input,
-            theme.primary,
-        );
-        let view = cx.entity().downgrade();
-        let mut items: Vec<AnyElement> = self
-            .terminals
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| {
-                let selected = index == self.terminals.active;
-                let terminal = tab.view.read(cx);
-                // 和标签上写的一样（见 `terminal_name`）
-                let title = self.terminal_name(index, cx);
-                let running = terminal.is_running();
-                div()
-                    .id(("rail-term", index))
-                    .flex_none()
-                    .size(px(30.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if selected {
-                        accent.opacity(0.7)
-                    } else {
-                        border
-                    })
-                    .when(selected, |d| {
-                        d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |d| d.hover(|s| s.bg(hover)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(crate::ui::text_px(12.))
-                    .text_color(if running { fg } else { muted })
-                    .cursor_pointer()
-                    .child(tab.number.to_string())
-                    .tooltip(move |window, cx| ui::tip(title.clone(), window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_terminal(index, window, cx)
-                    }))
-                    .context_menu(terminal_menu(view.clone(), index))
-                    .into_any_element()
-            })
-            .collect();
-        // 最后的 +：只有图标，点了弹新建终端的菜单（和侧栏的「新终端」不同，那里一下开默认运行的）
-        let menu = self.presets_menu(cx);
-        items.push(
-            super::rail::rail_button("rail-term-new", IconName::Plus, false)
-                .tooltip(tr("新建终端"))
-                .dropdown_menu_with_anchor(Anchor::LeftCenter, menu)
-                .into_any_element(),
-        );
-        items
-    }
-
     // ---------- 对话视图（试验功能，见 `chat/`） ----------
 
     /// 选中的终端（不并排时）能看对话的话：它在实时列表里的那一行、画面接着的连接，和现在看的是不是
@@ -2286,7 +2220,7 @@ impl RepoView {
             .map(|index| self.terminal_name(index, cx));
         let (w, h) = (
             f32::from(self.viewport.width) - 280.,
-            f32::from(self.viewport.height) - TOOLBAR_HEIGHT - 26. - 52.,
+            f32::from(self.viewport.height) - HEAD_HEIGHT - 26. - 52.,
         );
         let size = match (shown.len(), terms.split.len()) {
             (1, _) => (w, h),
@@ -2294,7 +2228,7 @@ impl RepoView {
             _ => (w / 2., h / 2.),
         };
         let bar = h_flex()
-            .h(px(TOOLBAR_HEIGHT))
+            .h(px(HEAD_HEIGHT))
             .flex_none()
             .px(px(12.))
             .gap(px(8.))
@@ -2404,7 +2338,7 @@ impl RepoView {
             ))
         });
         h_flex()
-            .h(px(TOOLBAR_HEIGHT))
+            .h(px(HEAD_HEIGHT))
             .px(px(10.))
             .gap(px(2.))
             .flex_none()

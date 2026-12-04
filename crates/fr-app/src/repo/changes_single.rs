@@ -855,38 +855,6 @@ impl RepoView {
             })
             .collect()
     }
-
-    /// 文件列表上面那一行的「分栏｜单列表」切换。列表窄时只有图标。
-    pub(in crate::repo) fn render_view_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
-        let single = self.single_list_on(cx);
-        let narrow = self.sizes(cx).changes_list < 300. && !self.stacked_changes();
-        let button = |id: &'static str, icon: IconName, label: &'static str, on: bool| {
-            let button = Button::new(id).selected(on);
-            match narrow {
-                true => button.icon(ui::icon(icon)),
-                false => button.label(label),
-            }
-        };
-        ButtonGroup::new("changes-view")
-            .outline()
-            .xsmall()
-            .child(
-                button("changes-view-split", IconName::Rows2, tr("分栏"), !single)
-                    .tooltip(tr("分栏：未暂存和已暂存的文件分开列出"))
-                    .on_click(cx.listener(|this, _, _, cx| this.set_single_list(false, cx))),
-            )
-            .child(
-                button(
-                    "changes-view-single",
-                    IconName::ListChecks,
-                    tr("单列表"),
-                    single,
-                )
-                .tooltip(tr("单列表：所有改动列在一起，勾选方框暂存"))
-                .on_click(cx.listener(|this, _, _, cx| this.set_single_list(true, cx))),
-            )
-            .into_any_element()
-    }
 }
 
 /// 三态的方框：全部暂存是勾，部分暂存是「—」，没暂存是空的。

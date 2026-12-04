@@ -276,26 +276,6 @@ pub(crate) fn button(
         .into_any_element()
 }
 
-/// 按钮上的悬停提示：去哪个工作区、在几个里、还没加入。
-pub(crate) fn tip(app: &AppState, entry: &RepoEntry, first: Option<&WorkspaceKey>) -> String {
-    let homes = homes(app, entry, first);
-    match homes.as_slice() {
-        [] => tr("未加入工作区").to_string(),
-        [key] => tf!("打开工作区「{name}」", name = app.workspace_name(key)),
-        _ => {
-            let names: Vec<String> = homes
-                .iter()
-                .map(|key| app.workspace_name(key).to_string())
-                .collect();
-            tf!(
-                "{n} 个工作区：{names}",
-                n = homes.len(),
-                names = names.join(tr("、"))
-            )
-        }
-    }
-}
-
 /// 右键菜单里的那一两项：只在一个工作区里是「打开工作区」，在几个里是「打开工作区 ▸」；`more` 时
 /// 后面跟「添加到其他工作区 ▸」。一个都不在时是「添加到工作区 ▸」。
 #[allow(clippy::too_many_arguments)]

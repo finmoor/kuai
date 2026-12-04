@@ -529,16 +529,18 @@ impl Palette {
     pub fn tones(&self) -> Tones {
         let p = self;
         let color = |hex: &str| gpui_kit::component::try_parse_color(hex).unwrap_or_default();
-        let (card, bubble, send) = match p.dark {
+        let (card, bubble, send, lift) = match p.dark {
             true => (
                 mix(p.bg, p.fg, 0.04),
                 mix(p.bg, p.fg, 0.095),
                 mix(p.bg, p.fg, 0.14),
+                mix(p.bg, p.fg, 0.13),
             ),
             false => (
                 p.raised.to_string(),
                 mix(p.bg, p.fg, 0.07),
                 p.border.to_string(),
+                p.raised.to_string(),
             ),
         };
         Tones {
@@ -547,6 +549,7 @@ impl Palette {
             dim: color(&p.subtle()),
             line_strong: color(&mix(p.bg, p.fg, 0.16)),
             send: color(&send),
+            lift: color(&lift),
         }
     }
 }
@@ -565,6 +568,8 @@ pub struct Tones {
     pub line_strong: Hsla,
     /// 发送键的底
     pub send: Hsla,
+    /// 分段控件里选中的那格（浮起来）
+    pub lift: Hsla,
 }
 
 impl gpui_kit::Global for Tones {}

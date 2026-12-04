@@ -1,8 +1,8 @@
-//! 文件页的画法。
+//! 文件页的画法（`docs/design/git-files/`，同 Git 页）。
 //!
-//! 侧栏（接在仓库名和三页的切换下面）：过滤框和「更多」，下面是目录树，最下面是正在进行的上传、下载。
-//! 右边从上到下：工具栏（路径、状态、保存、改动、历史、终端、更多），打开的文件的标签，
-//! 提示条（冲突、文件被删、只读的原因），内容（编辑器、图片，或者一张卡片），状态栏。
+//! 左栏（接在工作区和仓库列表下面）：过滤框和「⋯」，打开的文件（有打开的才有），目录树，最下面是
+//! 正在进行的上传、下载。右边：顶栏（面包屑和状态；保存、改动、历史、新建会话；详情面板、「⋯」），
+//! 下面一个圆角框：提示条（冲突、文件被删、只读的原因），内容（编辑器、图片，或者一张卡片），状态条。
 
 use std::ops::Range;
 
@@ -11,30 +11,29 @@ use fr_core::status::Kind;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::files::{Body, ImageDoc, Opaque, OpaqueDoc, OpenFile, TextDoc};
+use super::files::{Body, Files, ImageDoc, Opaque, OpaqueDoc, OpenFile, TextDoc};
 use super::files_ops::{open_items, tree_menu, view_item};
-use super::rail::rail_button;
-use super::{Page, RepoView, TOOLBAR_HEIGHT, tool_button};
+use super::{HEAD_HEIGHT, Page, RepoView, file_tree};
 use crate::text::human_size;
 use crate::ui;
 
-/// 树里一行的高度
-const ROW_HEIGHT: f32 = 26.;
+/// 左栏一行的高度（第五版 `.tr`，同 Git 页左栏的分组）
+const ROW_HEIGHT: f32 = 30.;
 /// 每深一层往右缩这么多
-const INDENT: f32 = 12.;
-/// 打开的文件那一排标签的高度
-const TABS_HEIGHT: f32 = 34.;
-/// 状态栏的高度
-const STATUS_HEIGHT: f32 = 26.;
+const INDENT: f32 = 16.;
+/// 状态条的高度
+const STATUS_HEIGHT: f32 = 28.;
+/// 打开的文件多了：那一节最多占窗口这么高，再多的在里面滚
+const OPEN_MAX_SHARE: f32 = 0.3;
+/// 没打开文件时列出改动的文件，最多这么多个
+const EMPTY_MAX: usize = 12;
 
 /// 文件名前面的图标。
 fn file_icon(path: &str) -> IconName {
@@ -70,7 +69,29 @@ fn file_icon(path: &str) -> IconName {
     }
 }
 
-/// 改动的种类在树里、标签上怎么标：字母和颜色。
+/// 顶栏只有图标的按钮（同 [`ui::head_button`]），停用时变淡、不响应。
+fn icon_button(id: &'static str, icon: IconName, enabled: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(muted)
+        .child(Icon::new(icon).size(px(16.)))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|s| s.bg(hover).text_color(fg))
+        })
+        .when(!enabled, |button| button.opacity(0.35))
+}
+
+/// 改动的种类在树里、打开的文件里怎么标：字母和颜色。
 fn mark_of(kind: Kind, cx: &App) -> (&'static str, Hsla) {
     let theme = cx.theme();
     match kind {
@@ -86,7 +107,7 @@ fn mark_of(kind: Kind, cx: &App) -> (&'static str, Hsla) {
 impl RepoView {
     // ---------- 侧栏 ----------
 
-    /// 文件页的侧栏，接在仓库名和三页的切换下面。
+    /// 文件页的左栏，接在工作区和仓库列表下面。
     pub(super) fn render_files_side(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, danger, accent) = (theme.muted_foreground, theme.danger, theme.primary);
@@ -94,15 +115,9 @@ impl RepoView {
         let count = rows.len();
         let filtering = self.files.filtering();
         let view = cx.entity().downgrade();
-        let more = Button::new("files-more")
-            .ghost()
-            .small()
-            .flex_none()
-            .icon(ui::icon(IconName::Ellipsis).text_color(muted))
-            .dropdown_menu(self.files_more_menu(cx));
         let note = |text: SharedString, color: Hsla| {
             div()
-                .px(px(16.))
+                .px(px(18.))
                 .py(px(6.))
                 .text_xs()
                 .text_color(color)
@@ -113,7 +128,7 @@ impl RepoView {
             v_flex()
                 .child(note(error, danger))
                 .child(
-                    div().px(px(16.)).child(
+                    div().px(px(18.)).child(
                         Button::new("files-retry")
                             .xsmall()
                             .label(tr("重试"))
@@ -137,7 +152,7 @@ impl RepoView {
             v_flex()
                 .child(note(tr("此目录为空").into(), muted))
                 .child(
-                    div().px(px(16.)).pt(px(8.)).child(
+                    div().px(px(18.)).pt(px(8.)).child(
                         Button::new("files-empty-new")
                             .small()
                             .icon(ui::icon(IconName::FilePlus))
@@ -162,64 +177,273 @@ impl RepoView {
             .into_any_element()
         };
         let root_drop = self.files.drop_target.as_deref() == Some("");
+        // 有打开的文件时上面一节「打开的文件」，目录树前面加一个「文件」标题，两节都能收起
+        let open = !self.files.tabs.is_empty();
+        let tree_open = !(open && self.files.tree_folded);
+        let tree_head = open.then(|| {
+            self.files_group(
+                "files-tree-head",
+                tr("文件"),
+                None,
+                tree_open,
+                |files| files.tree_folded = !files.tree_folded,
+                cx,
+            )
+        });
+        let open_files = open.then(|| self.render_open_files(cx));
         v_flex()
             .flex_1()
             .min_h_0()
             .child(
                 h_flex()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .gap(px(4.))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.files.filter)
-                                .small()
-                                .cleanable(true)
-                                .prefix(ui::icon(IconName::Search).text_color(muted)),
-                        ),
-                    )
-                    .child(more),
+                    .flex_none()
+                    .px(px(8.))
+                    .pb(px(2.))
+                    .gap(px(2.))
+                    .child(ui::filter_field(&self.files.filter, cx).flex_1())
+                    .child(super::more_tools("files-more", self.files_more_menu(cx))),
             )
+            .children(open_files)
+            .children(tree_head)
+            .when(tree_open, |side| {
+                side.child(
+                    div()
+                        .id("files-tree-area")
+                        .flex_1()
+                        .min_h_0()
+                        .pt(px(2.))
+                        .pb(px(6.))
+                        .track_focus(&self.files.focus)
+                        .on_key_down(cx.listener(Self::tree_key))
+                        // 拖本机的文件进来：停在目录上传到那个目录，停在空白处传到仓库根
+                        .when(root_drop, |area| area.bg(accent.opacity(0.08)))
+                        .drag_over::<ExternalPaths>(|style, _, _, _| style)
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                                // 行自己会标出来；在行外面（空白处）就是仓库根
+                                let inside = event.bounds.contains(&event.event.position);
+                                let target = inside.then(String::new);
+                                let on_row = this
+                                    .files
+                                    .drop_target
+                                    .as_deref()
+                                    .is_some_and(|dir| !dir.is_empty());
+                                if inside && on_row {
+                                    return;
+                                }
+                                if this.files.drop_target != target {
+                                    this.files.drop_target = target;
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                            let dir = this.files.drop_target.take().unwrap_or_default();
+                            this.upload_paths(dir, paths.paths().to_vec(), window, cx);
+                            cx.notify();
+                        }))
+                        .child(body)
+                        .context_menu(tree_menu(view, None)),
+                )
+            })
+            .children(self.render_transfers(cx))
+    }
+
+    /// 左栏的分组标题（第五版 `.gh`）：箭头、名字、个数，点了收起、展开。
+    fn files_group(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        count: Option<usize>,
+        open: bool,
+        toggle: fn(&mut Files),
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        h_flex()
+            .id(id)
+            .flex_none()
+            .h(px(ROW_HEIGHT))
+            .mx(px(8.))
+            .px(px(10.))
+            .pb(px(5.))
+            .items_end()
+            .gap(px(6.))
+            .text_size(ui::text_px(12.))
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(fg))
+            .child(
+                Icon::new(match open {
+                    true => IconName::ChevronDown,
+                    false => IconName::ChevronRight,
+                })
+                .size(px(11.))
+                .flex_none()
+                .mb(px(2.)),
+            )
+            .child(div().flex_1().child(title))
+            .children(count.map(|n| div().flex_none().child(n.to_string())))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                toggle(&mut this.files);
+                cx.notify();
+            }))
+    }
+
+    /// 左栏「打开的文件」（替掉原来的标签行）：正在看的垫一层底，预览的名字是斜体；没保存的行尾一个点，
+    /// 鼠标移上去换成关闭。
+    fn render_open_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, fg, active, hover) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.sidebar_accent,
+            theme.list_hover,
+        );
+        let dim = ui::tones(cx).dim;
+        let folded = self.files.open_folded;
+        let head = self.files_group(
+            "open-files-head",
+            tr("打开的文件"),
+            Some(self.files.tabs.len()),
+            !folded,
+            |files| files.open_folded = !files.open_folded,
+            cx,
+        );
+        if folded {
+            return head.into_any_element();
+        }
+        let rows: Vec<AnyElement> = (self.files.tabs.iter().enumerate())
+            .map(|(ix, tab)| {
+                let on = ix == self.files.active;
+                let id = tab.id;
+                let dirty = tab.dirty();
+                let color = match self.files.mark(&tab.path) {
+                    Some(kind) if !tab.deleted => mark_of(kind, cx).1,
+                    _ => fg,
+                };
+                // 预览的（斜体）：单击别的文件会被换掉，提示里说清楚怎么留下
+                let tip: SharedString = match tab.preview {
+                    true => format!(
+                        "{}\n{}",
+                        tab.path,
+                        tr("预览：单击其他文件将替换此标签页。双击标签或编辑文件可保留。")
+                    )
+                    .into(),
+                    false => tab.path.clone().into(),
+                };
+                let dir = super::files::split(&tab.path).0.to_string();
+                let close = div()
+                    .id(("open-file-close", ix))
+                    .flex_none()
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted)
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .map(|close| match dirty {
+                        // 没保存：一个点，鼠标停在这一行上才是 ×
+                        true => close
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(fg.opacity(0.7))
+                                    .group_hover("open-file", |s| s.invisible().absolute()),
+                            )
+                            .child(
+                                div()
+                                    .invisible()
+                                    .absolute()
+                                    .group_hover("open-file", |s| s.visible().relative())
+                                    .child(ui::icon_small(IconName::X)),
+                            ),
+                        false => close
+                            .child(ui::icon_small(IconName::X))
+                            .invisible()
+                            .group_hover("open-file", |s| s.visible()),
+                    })
+                    .tooltip(|window, cx| {
+                        let tip = crate::keymap::with_key(tr("关闭（Ctrl+W）"), "tab.close", cx);
+                        ui::tip(tip, window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_file_tab(id, window, cx);
+                    }));
+                h_flex()
+                    .id(("open-file", ix))
+                    .group("open-file")
+                    .flex_none()
+                    .h(px(ROW_HEIGHT))
+                    .mx(px(8.))
+                    .pl(px(10.))
+                    .pr(px(5.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .text_size(ui::text_px(13.5))
+                    .cursor_pointer()
+                    .when(on, |row| row.bg(active))
+                    .when(!on, |row| row.hover(|s| s.bg(hover)))
+                    .child(
+                        Icon::new(file_icon(&tab.path))
+                            .size(px(15.))
+                            .flex_none()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color)
+                            .when(tab.preview, |d| d.italic())
+                            .when(tab.deleted, |d| d.line_through())
+                            .child(ui::one_line(tab.name().to_string())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui::text_px(12.))
+                            .text_color(dim)
+                            .child(ui::one_line(dir)),
+                    )
+                    .child(close)
+                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        // 双击预览的：留下
+                        if event.click_count() >= 2
+                            && let Some(tab) = this.files.tabs.get_mut(ix)
+                        {
+                            tab.preview = false;
+                        }
+                        this.select_file_tab(ix, window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.close_file_tab(id, window, cx)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let max = f32::from(self.viewport.height) * OPEN_MAX_SHARE;
+        v_flex()
+            .flex_none()
+            .child(head)
             .child(
                 div()
-                    .id("files-tree-area")
-                    .flex_1()
-                    .min_h_0()
-                    .py(px(4.))
-                    .track_focus(&self.files.focus)
-                    .on_key_down(cx.listener(Self::tree_key))
-                    // 拖本机的文件进来：停在目录上传到那个目录，停在空白处传到仓库根
-                    .when(root_drop, |area| area.bg(accent.opacity(0.08)))
-                    .drag_over::<ExternalPaths>(|style, _, _, _| style)
-                    .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                            // 行自己会标出来；在行外面（空白处）就是仓库根
-                            let inside = event.bounds.contains(&event.event.position);
-                            let target = inside.then(String::new);
-                            let on_row = this
-                                .files
-                                .drop_target
-                                .as_deref()
-                                .is_some_and(|dir| !dir.is_empty());
-                            if inside && on_row {
-                                return;
-                            }
-                            if this.files.drop_target != target {
-                                this.files.drop_target = target;
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        let dir = this.files.drop_target.take().unwrap_or_default();
-                        this.upload_paths(dir, paths.paths().to_vec(), window, cx);
-                        cx.notify();
-                    }))
-                    .child(body)
-                    .context_menu(tree_menu(view, None)),
+                    .id("open-files")
+                    .flex_none()
+                    .max_h(px(max))
+                    .overflow_y_scroll()
+                    .children(rows),
             )
-            .children(self.render_transfers(cx))
+            .into_any_element()
     }
 
     /// 侧栏「更多」里的几项：新建、上传、显示已忽略的文件、全部折叠、刷新。
@@ -293,6 +517,7 @@ impl RepoView {
 
     fn render_tree_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let rows = self.files.rows();
+        let dim = ui::tones(cx).dim;
         let theme = cx.theme();
         let (fg, muted, active, hover, accent) = (
             theme.sidebar_foreground,
@@ -320,94 +545,87 @@ impl RepoView {
                     Some((_, color)) => color,
                     None => fg,
                 };
+                // 目录：箭头和名字（原型 `.tr`），链接、子仓库多一个图标；文件：图标和名字
                 let chevron = match (row.dir, row.open) {
                     (true, true) => Some(IconName::ChevronDown),
                     (true, false) => Some(IconName::ChevronRight),
                     (false, _) => None,
                 };
-                let glyph = match (row.dir, row.open, row.link) {
-                    (true, _, true) => IconName::FolderSymlink,
+                let glyph = match (row.dir, row.link) {
+                    (true, true) => Some(IconName::FolderSymlink),
                     // 子仓库：和子仓库总览、工作区页里的仓库一个图标
-                    (true, _, false) if row.repo => IconName::FolderGit2,
-                    (true, true, _) => IconName::FolderOpen,
-                    (true, false, _) => IconName::Folder,
-                    (false, _, true) => IconName::FileSymlink,
-                    (false, _, false) => file_icon(&row.path),
+                    (true, false) if row.repo => Some(IconName::FolderGit2),
+                    (true, false) => None,
+                    (false, true) => Some(IconName::FileSymlink),
+                    (false, false) => Some(file_icon(&row.path)),
                 };
                 let tip = row.path.clone();
-                let inner = h_flex()
-                    // 要有 id：悬停样式只有带 id 的元素才会在鼠标进出时重画，不然颜色要等别的事触发重画才变
-                    .id("inner")
-                    .h(px(ROW_HEIGHT - 2.))
-                    .flex_1()
-                    .min_w_0()
-                    .mx(px(6.))
-                    .pl(px(4. + INDENT * row.depth as f32))
-                    .pr(px(8.))
-                    .gap(px(5.))
-                    .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(gpui_kit::transparent_black())
-                    .text_size(crate::ui::text_px(13.))
-                    .text_color(name_color)
-                    .when(selected, |d| d.bg(active))
-                    .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
-                    .when(!selected, |d| d.hover(|s| s.bg(hover)))
-                    .when(dropping, |d| {
-                        d.border_color(accent).bg(accent.opacity(0.12))
-                    })
-                    .when(row.ignored, |d| d.opacity(0.5))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(12.))
-                            .flex()
-                            .justify_center()
-                            .text_color(muted)
-                            .children(chevron.map(ui::icon_small)),
-                    )
-                    .child(ui::icon(glyph).flex_none().text_color(if row.dir {
-                        ui::folder_color(cx)
-                    } else {
-                        muted
-                    }))
-                    .child(
-                        ui::clipped_with_tip(("tree-name", ix), row.name.clone(), tip)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .when_some(row.parent.clone(), |d, parent| {
-                        d.child(
-                            ui::clipped(("tree-parent", ix), parent)
-                                .flex_shrink(2.)
-                                .max_w(px(120.))
-                                .text_ellipsis_start()
-                                .text_size(crate::ui::text_px(11.))
-                                .text_color(muted),
+                let inner =
+                    h_flex()
+                        // 要有 id：悬停样式只有带 id 的元素才会在鼠标进出时重画，不然颜色要等别的事触发重画才变
+                        .id("inner")
+                        .h(px(ROW_HEIGHT))
+                        .flex_1()
+                        .min_w_0()
+                        .mx(px(8.))
+                        .pl(px(10. + INDENT * row.depth as f32))
+                        .pr(px(10.))
+                        .gap(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
+                        .text_size(crate::ui::text_px(13.5))
+                        .text_color(name_color)
+                        .when(selected, |d| d.bg(active))
+                        .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
+                        .when(!selected, |d| d.hover(|s| s.bg(hover)))
+                        .when(dropping, |d| {
+                            d.border_color(accent).bg(accent.opacity(0.12))
+                        })
+                        .when(row.ignored, |d| d.opacity(0.5))
+                        .children(chevron.map(|chevron| {
+                            Icon::new(chevron).size(px(12.)).flex_none().text_color(dim)
+                        }))
+                        .children(glyph.map(|glyph| {
+                            Icon::new(glyph).size(px(15.)).flex_none().text_color(muted)
+                        }))
+                        .child(
+                            ui::clipped_with_tip(("tree-name", ix), row.name.clone(), tip)
+                                .flex_1()
+                                .min_w_0(),
                         )
-                    })
-                    .when_some(mark, |d, (letter, color)| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .w(px(12.))
-                                .text_center()
-                                .text_size(crate::ui::text_px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color)
-                                .child(letter),
-                        )
-                    })
-                    .when(dirty_dir, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .mx(px(3.))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(cx.theme().warning.opacity(0.9)),
-                        )
-                    });
+                        .when_some(row.parent.clone(), |d, parent| {
+                            d.child(
+                                ui::clipped(("tree-parent", ix), parent)
+                                    .flex_shrink(2.)
+                                    .max_w(px(120.))
+                                    .text_ellipsis_start()
+                                    .text_size(crate::ui::text_px(11.))
+                                    .text_color(muted),
+                            )
+                        })
+                        .when_some(mark, |d, (letter, color)| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .w(px(12.))
+                                    .text_center()
+                                    .text_size(crate::ui::text_px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color)
+                                    .child(letter),
+                            )
+                        })
+                        .when(dirty_dir, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .mx(px(3.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(cx.theme().warning.opacity(0.9)),
+                            )
+                        });
                 let (click, target) = (row.clone(), row.clone());
                 let drop_dir = match row.dir {
                     true => row.path.clone(),
@@ -537,96 +755,78 @@ impl RepoView {
         )
     }
 
-    /// 侧栏收成图标栏时文件页的那几项：展开侧栏看目录树、新建文件、上传。
-    pub(super) fn render_files_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let remote = self.entry.server.is_some();
-        vec![
-            rail_button("rail-tree", IconName::FolderTree, false)
-                .tooltip(crate::keymap::with_key(
-                    tr("展开目录树侧栏（Ctrl+Shift+B）"),
-                    "sidebar",
-                    cx,
-                ))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
-                .into_any_element(),
-            rail_button("rail-new-file", IconName::FilePlus, false)
-                .tooltip(tr("新建文件…"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let dir = this.target_dir();
-                    this.new_file_dialog(dir, window, cx);
-                }))
-                .into_any_element(),
-            rail_button("rail-upload", IconName::Upload, false)
-                .tooltip(if remote {
-                    tr("上传文件…")
-                } else {
-                    tr("复制到此处…")
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let dir = this.target_dir();
-                    this.pick_upload(dir, window, cx);
-                }))
-                .into_any_element(),
-        ]
-    }
-
     // ---------- 右边 ----------
 
-    /// 文件页的右边。
+    /// 文件页的右边：顶栏，下面打开的文件放在圆角框里（同 Git 页的改动）；没打开文件时列出改动的文件。
     pub(super) fn render_files_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let bg = cx.theme().background;
+        let theme = cx.theme();
+        let (border, frame_bg) = (theme.border, theme.background);
+        let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
-        let body = match self.files.tabs.get(active) {
+        let content = match self.files.tabs.get(active) {
             None => self.render_files_empty(cx),
-            Some(tab) => match &tab.body {
-                Body::Loading => self.render_file_note(tr("正在读取文件…").into(), false, cx),
-                Body::Failed(error) => self.render_file_note(error.clone(), true, cx),
-                Body::Text(doc) if tab.rendered => self.render_markdown(tab, doc, cx),
-                Body::Text(doc) => self.render_editor(doc),
-                Body::Image(doc) => self.render_image(tab, doc, cx),
-                Body::Opaque(doc) => self.render_opaque(tab, doc, cx),
-            },
+            Some(tab) => {
+                let body = match &tab.body {
+                    Body::Loading => self.render_file_note(tr("正在读取文件…").into(), false, cx),
+                    Body::Failed(error) => self.render_file_note(error.clone(), true, cx),
+                    Body::Text(doc) if tab.rendered => self.render_markdown(tab, doc, cx),
+                    Body::Text(doc) => self.render_editor(doc),
+                    Body::Image(doc) => self.render_image(tab, doc, cx),
+                    Body::Opaque(doc) => self.render_opaque(tab, doc, cx),
+                };
+                let banner = self.render_file_banner(tab, cx);
+                // 预览 Markdown 时不要状态条：行列、编码说的是源文件
+                let status = (!tab.rendered).then(|| self.render_file_status(tab, cx));
+                div()
+                    .size_full()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(frame_bg)
+                            .overflow_hidden()
+                            .children(banner)
+                            .child(div().flex_1().min_h_0().child(body))
+                            .children(status),
+                    )
+                    .into_any_element()
+            }
         };
-        let banner = self
-            .files
-            .tabs
-            .get(active)
-            .and_then(|tab| self.render_file_banner(tab, cx));
-        let tabs = (!self.files.tabs.is_empty()).then(|| self.render_file_tabs(cx));
-        let status = self
-            .files
-            .tabs
-            .get(active)
-            .map(|tab| self.render_file_status(tab, cx));
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(bg)
-            .child(self.render_files_toolbar(cx))
-            .children(tabs)
-            .children(banner)
-            .child(div().flex_1().min_h_0().child(body))
-            .children(status)
+            .child(self.render_files_head(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(content)
+                    .children(details),
+            )
             .into_any_element()
     }
 
-    /// 工具栏：左边是路径（点一段在树里显示出来）和状态，右边是保存、改动、历史、终端、更多。
-    fn render_files_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// 顶栏（同 Git 页）：左边面包屑「仓库 / 目录 / 文件名」和状态，右边保存、改动、历史、新建会话
+    /// （Markdown 前面多「源文件｜预览」，网页多「在浏览器中打开」），最右详情面板和「⋯」。
+    fn render_files_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, fg, bg, hover, accent, warning) = (
-            theme.border,
+        let (muted, fg, hover, track, picked, danger) = (
             theme.muted_foreground,
             theme.foreground,
-            theme.background,
             theme.list_hover,
-            theme.primary,
-            theme.warning,
+            theme.muted,
+            theme.list_active,
+            theme.danger,
         );
-        let mono = theme.mono_font_family.clone();
+        let tones = ui::tones(cx);
         let tab = self.files.active_tab();
         let path = tab.map(|tab| tab.path.clone());
-        let id = tab.map(|tab| tab.id);
         let text = tab.and_then(OpenFile::text);
         let (dirty, saving, readonly) = (
             text.is_some_and(|doc| doc.dirty),
@@ -636,21 +836,16 @@ impl RepoView {
         let deleted = tab.is_some_and(|tab| tab.deleted);
         let mark = path.as_deref().and_then(|path| self.files.mark(path));
         let can_save = text.is_some() && !readonly && !saving && (dirty || deleted);
-        // 路径：一段一段，最后一段（文件名）加粗
-        let mut crumbs = h_flex()
-            .id("file-crumbs")
-            .flex_shrink(1.)
-            .min_w_0()
-            .overflow_hidden()
-            .gap(px(1.))
-            .font_family(mono)
-            .text_size(crate::ui::text_px(13.))
-            .text_color(muted);
+        let rendered = tab.is_some_and(|tab| tab.rendered);
+        let slash = || div().flex_none().text_color(tones.dim).child("/");
+        // 面包屑：仓库，后面一段一段的路径（点一段在目录树里显示出来），文件名不弱化
+        let mut crumb = self.render_repo_crumb(cx).child(slash());
         match &path {
             None => {
-                crumbs = crumbs.child(
+                crumb = crumb.child(
                     div()
-                        .font_family(cx.theme().font_family.clone())
+                        .flex_none()
+                        .text_color(tones.dim)
                         .child(tr("未打开文件")),
                 );
             }
@@ -662,29 +857,26 @@ impl RepoView {
                     let last = ix + 1 == parts.len();
                     let target = so_far.clone();
                     if ix > 0 {
-                        crumbs = crumbs.child(
-                            ui::icon_small(IconName::ChevronRight)
-                                .flex_none()
-                                .text_color(muted.opacity(0.6)),
-                        );
+                        crumb = crumb.child(slash());
                     }
-                    crumbs = crumbs.child(
+                    crumb = crumb.child(
                         div()
                             .id(("crumb", ix))
-                            .px(px(4.))
-                            .py(px(2.))
-                            .rounded(px(4.))
                             .whitespace_nowrap()
+                            .truncate()
+                            .cursor_pointer()
                             .when(last, |d| {
                                 d.text_color(fg)
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .flex_shrink(1.)
-                                    .min_w_0()
-                                    .truncate()
+                                    .min_w(px(40.))
                             })
-                            .when(!last, |d| d.flex_shrink(4.).min_w(px(18.)).truncate())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover).text_color(fg))
+                            .when(!last, |d| {
+                                d.text_color(muted)
+                                    .flex_shrink(4.)
+                                    .min_w(px(18.))
+                                    .hover(|s| s.text_color(fg))
+                            })
                             .child(ui::one_line(part.to_string()))
                             .tooltip(|window, cx| ui::tip(tr("在目录树中显示"), window, cx))
                             .on_click(
@@ -694,188 +886,219 @@ impl RepoView {
                 }
             }
         }
-        let pill = |text: &'static str, color: Hsla| {
-            div()
+        // 状态（原型 `.pillst`）：浅底上一个点和字
+        let pill = |text: &'static str, dot: Hsla| {
+            h_flex()
                 .flex_none()
-                .h(px(20.))
+                .h(px(22.))
                 .px(px(8.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .bg(color.opacity(0.15))
-                .text_size(crate::ui::text_px(11.))
-                .text_color(color)
+                .gap(px(6.))
+                .rounded(px(11.))
+                .bg(track)
+                .text_size(ui::text_px(12.))
+                .text_color(muted)
+                .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
                 .child(text)
         };
-        let separator = || div().flex_none().w(px(1.)).h(px(24.)).mx(px(6.)).bg(border);
-        let on_file = path.is_some();
-        let tracked_or_changed = on_file;
-        let changed = mark.is_some();
-        let (changes_path, history_path, term_path) = (path.clone(), path.clone(), path.clone());
-        // 网页、SVG 多一个「浏览器」，Markdown 多一个「预览」
-        let web = path
-            .as_deref()
-            .filter(|path| crate::open_with::is_web(path));
-        let web = web.map(str::to_string);
-        let markdown = path.as_deref().is_some_and(crate::open_with::is_markdown) && text.is_some();
-        let rendered = tab.is_some_and(|tab| tab.rendered);
-        h_flex()
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(10.))
-            .gap(px(2.))
+        let pills = h_flex()
             .flex_none()
-            .bg(bg)
-            .border_b_1()
-            .border_color(border)
-            .child(crumbs)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .ml(px(8.))
-                    .gap(px(6.))
-                    .when(dirty, |d| d.child(pill(tr("未保存"), accent)))
-                    .when(deleted, |d| d.child(pill(tr("已删除"), cx.theme().danger)))
-                    .when(readonly, |d| d.child(pill(tr("只读"), muted)))
-                    .when_some(mark.filter(|_| !deleted), |d, kind| {
-                        let (text, color) = match kind {
-                            Kind::Untracked => (tr("未跟踪"), cx.theme().success),
-                            Kind::Added => (tr("新增"), cx.theme().success),
-                            Kind::Conflicted => (tr("有冲突"), cx.theme().danger),
-                            _ => (tr("已修改"), warning),
-                        };
-                        d.child(pill(text, color))
-                    }),
-            )
-            .child(div().flex_1().min_w(px(4.)))
-            .child(
-                tool_button(
-                    "file-save",
-                    IconName::Save,
-                    tr("保存"),
-                    crate::keymap::with_key(tr("保存（Ctrl+S）"), "file.save", cx),
-                    saving,
-                    can_save,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.save_active_file(window, cx))),
-            )
-            .child(separator())
-            .child(
-                tool_button(
-                    "file-changes",
-                    IconName::FileDiff,
-                    tr("改动"),
-                    if changed {
-                        tr("在「本地修改」中查看改动")
-                    } else {
-                        tr("无未提交的改动")
+            .ml(px(2.))
+            .gap(px(6.))
+            .when(dirty, |d| d.child(pill(tr("未保存"), fg)))
+            .when(deleted, |d| d.child(pill(tr("已删除"), danger)))
+            .when(readonly, |d| d.child(pill(tr("只读"), muted)))
+            .when_some(mark.filter(|_| !deleted), |d, kind| {
+                let text = match kind {
+                    Kind::Untracked => tr("未跟踪"),
+                    Kind::Added => tr("新增"),
+                    Kind::Conflicted => tr("有冲突"),
+                    _ => tr("已修改"),
+                };
+                d.child(pill(text, mark_of(kind, cx).1))
+            });
+        let on_file = path.is_some();
+        let changed = mark.is_some();
+        let (changes_path, history_path) = (path.clone(), path.clone());
+        // Markdown：「源文件｜预览」（原型 `.segs`）
+        let markdown = path.as_deref().is_some_and(crate::open_with::is_markdown) && text.is_some();
+        let segments = markdown.then(|| {
+            let key = crate::keymap::label("file.preview", cx);
+            h_flex()
+                .flex_none()
+                .mr(px(6.))
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(9.))
+                .bg(track)
+                .children([(false, tr("源文件")), (true, tr("预览"))].into_iter().map(
+                    |(preview, label)| {
+                        let on = preview == rendered;
+                        let key = key.clone();
+                        div()
+                            .id(match preview {
+                                true => "file-view-preview",
+                                false => "file-view-source",
+                            })
+                            .h(px(26.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(7.))
+                            .text_size(ui::text_px(13.))
+                            .text_color(if on { fg } else { muted })
+                            .when(on, |seg| seg.bg(picked))
+                            .when(!on, |seg| {
+                                seg.cursor_pointer().hover(|s| s.text_color(fg)).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.toggle_markdown_preview(window, cx)
+                                    }),
+                                )
+                            })
+                            .when_some(key.filter(|_| !on), |seg, key| {
+                                seg.tooltip(move |window, cx| ui::tip(key.clone(), window, cx))
+                            })
+                            .child(label)
                     },
-                    false,
-                    changed,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
+                ))
+        });
+        // 保存：带字（原型 `.act`），没得存时变淡
+        let save_tip: Option<SharedString> = match can_save {
+            true => crate::keymap::label("file.save", cx).map(Into::into),
+            false if text.is_some() && !readonly && !saving => Some(tr("无未保存的修改").into()),
+            false => None,
+        };
+        let save = h_flex()
+            .id("file-save")
+            .flex_none()
+            .h(px(30.))
+            .px(px(10.))
+            .gap(px(7.))
+            .rounded(px(8.))
+            .text_size(ui::text_px(13.5))
+            .child(match saving {
+                true => Spinner::new().small().into_any_element(),
+                false => Icon::new(IconName::Save)
+                    .size(px(15.))
+                    .text_color(muted)
+                    .into_any_element(),
+            })
+            .child(tr("保存"))
+            .when(can_save, |save| {
+                save.cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .on_click(cx.listener(|this, _, window, cx| this.save_active_file(window, cx)))
+            })
+            .when(!can_save, |save| save.opacity(0.45))
+            .when_some(save_tip, |save, tip| {
+                save.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            });
+        let changes = icon_button("file-changes", IconName::FileDiff, changed, cx)
+            .tooltip(move |window, cx| {
+                let text = match changed {
+                    true => tr("在「本地修改」中查看改动"),
+                    false => tr("无未提交的改动"),
+                };
+                ui::tip(text, window, cx)
+            })
+            .when(changed, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(path) = changes_path.clone() {
                         this.show_file_changes(path, window, cx);
                     }
-                })),
-            )
-            .child(
-                tool_button(
-                    "file-history",
-                    IconName::FileClock,
-                    tr("历史"),
-                    tr("查看改过此文件的提交"),
-                    false,
-                    tracked_or_changed,
-                    0,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
+                }))
+            });
+        let history = icon_button("file-history", IconName::FileClock, on_file, cx)
+            .tooltip(|window, cx| ui::tip(tr("查看改过此文件的提交"), window, cx))
+            .when(on_file, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(path) = history_path.clone() {
                         this.show_page(Page::Git, window, cx);
                         this.show_file_history(path, window, cx);
                     }
-                })),
-            )
+                }))
+            });
+        // 新建会话：开在文件所在的目录（没打开文件时在仓库根）
+        let dir = path
+            .as_deref()
+            .map(|path| super::files::split(path).0.to_string())
+            .unwrap_or_default();
+        let session_tip = match on_file {
+            true => tr("在文件所在目录新建会话"),
+            false => tr("新建会话"),
+        };
+        let session = div()
+            .id("file-session-tip")
+            .flex_none()
+            .tooltip(move |window, cx| ui::tip(session_tip, window, cx))
             .child(
-                // 只有图标的按钮：点了弹新建终端的菜单，开在这个文件所在的目录
-                tool_button(
-                    "file-terminal",
-                    IconName::SquareTerminal,
-                    tr("终端"),
-                    tr("在文件所在目录新建终端"),
-                    false,
-                    true,
-                    0,
-                    cx,
-                )
-                .dropdown_menu(
-                    self.presets_menu_in(
-                        term_path
-                            .as_deref()
-                            .map(|path| super::files::split(path).0.to_string())
-                            .unwrap_or_default(),
-                        cx,
-                    ),
-                ),
+                Button::new("file-session")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::SquareTerminal))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, self.presets_menu_in(dir, cx)),
+            );
+        // 网页、SVG 多一个「在浏览器中打开」
+        let web = path
+            .as_deref()
+            .filter(|path| crate::open_with::is_web(path))
+            .map(str::to_string);
+        let browser = web.map(|web| {
+            icon_button("file-browser", IconName::Globe, true, cx)
+                .tooltip(|window, cx| ui::tip(tr("在浏览器中打开"), window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_in_browser(web.clone(), window, cx)
+                }))
+        });
+        let more = match path {
+            Some(path) => {
+                super::more_tools("file-more", self.file_head_menu(path, cx)).into_any_element()
+            }
+            None => icon_button("file-more", IconName::Ellipsis, false, cx).into_any_element(),
+        };
+        let vsep = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(px(18.))
+                .mx(px(6.))
+                .bg(tones.line_strong)
+        };
+        h_flex()
+            .h(px(HEAD_HEIGHT))
+            .flex_none()
+            .pl(px(20.))
+            .pr(px(12.))
+            .gap(px(4.))
+            .child(crumb)
+            .child(pills)
+            .child(div().flex_1().min_w(px(12.)))
+            .children(segments)
+            .child(save)
+            .child(changes)
+            .child(history)
+            .child(session)
+            .children(browser)
+            .child(vsep())
+            .child(
+                ui::head_button("repo-details", IconName::PanelRight, self.details_open, cx)
+                    .tooltip(|window, cx| ui::tip(tr("详情面板"), window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
             )
-            .when_some(web, |bar, web| {
-                bar.child(
-                    tool_button(
-                        "file-browser",
-                        IconName::Globe,
-                        tr("浏览器"),
-                        tr("在浏览器中打开"),
-                        false,
-                        true,
-                        0,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_in_browser(web.clone(), window, cx)
-                    })),
-                )
-            })
-            .when(markdown, |bar| {
-                bar.child(
-                    tool_button(
-                        "file-preview",
-                        IconName::Eye,
-                        tr("预览"),
-                        crate::keymap::with_key(
-                            if rendered {
-                                tr("回到源文件（Ctrl+Shift+V）")
-                            } else {
-                                tr("预览 Markdown（Ctrl+Shift+V）")
-                            },
-                            "file.preview",
-                            cx,
-                        ),
-                        false,
-                        true,
-                        0,
-                        cx,
-                    )
-                    .selected(rendered)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_markdown_preview(window, cx)),
-                    ),
-                )
-            })
-            .child(self.render_file_more(id, path, cx))
+            .child(more)
             .into_any_element()
     }
 
-    /// 工具栏最右边的「更多」。
-    fn render_file_more(
+    /// 顶栏「⋯」：逐行追溯，复制路径，打开方式，下载或在资源管理器中显示，VS Code，重命名、删除。
+    fn file_head_menu(
         &self,
-        id: Option<u64>,
-        path: Option<String>,
+        path: String,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl Fn(
+        gpui_kit::component::menu::PopupMenu,
+        &mut Window,
+        &mut Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu
+    + 'static {
         let view = cx.entity().downgrade();
         let remote = self.entry.server.is_some();
         let server = self
@@ -889,231 +1112,96 @@ impl RepoView {
             self.entry.server.clone(),
             self.entry.path.clone(),
         );
-        super::tool_button_bare("file-more", IconName::Ellipsis, tr("更多"), false, 0, cx)
-            .disabled(path.is_none())
-            .dropdown_menu(move |menu, _, cx| {
-                let (Some(_), Some(path)) = (id, path.clone()) else {
-                    return menu;
-                };
-                let full_remote = format!("{}/{path}", root.trim_end_matches('/'));
-                let item = |label, run| view_item(&view, label, run);
-                let (blame, full, relative, download, reveal, vscode, rename, delete) = (
-                    path.clone(),
-                    path.clone(),
-                    path.clone(),
-                    path.clone(),
-                    path.clone(),
-                    path.clone(),
-                    path.clone(),
-                    path.clone(),
-                );
-                let server = server.clone();
-                let mut menu = menu
-                    .item(item(
-                        tr("逐行追溯"),
-                        Box::new(move |this, window, cx| {
-                            this.show_page(Page::Git, window, cx);
-                            this.show_blame(blame.clone(), cx);
-                        }),
-                    ))
-                    .separator()
-                    .item(item(
-                        tr("复制路径"),
-                        Box::new(move |this, _, cx| this.copy_path(&full, false, cx)),
-                    ))
-                    .item(item(
-                        tr("复制相对路径"),
-                        Box::new(move |this, _, cx| this.copy_path(&relative, true, cx)),
-                    ))
-                    .separator();
-                menu = open_items(menu, &view, &path);
-                menu = match remote {
-                    true => {
-                        let menu = match &server_id {
-                            Some(server) => crate::mapping::menu_items(
-                                menu,
-                                &app,
-                                server,
-                                &full_remote,
-                                false,
-                                &root,
-                                cx,
-                            ),
-                            None => menu,
-                        };
-                        menu.item(item(
-                            tr("下载…"),
-                            Box::new(move |this, window, cx| {
-                                this.download_file(download.clone(), window, cx)
-                            }),
-                        ))
-                    }
-                    false => menu.item(item(
-                        crate::shell::reveal_label(),
-                        Box::new(move |this, window, cx| {
-                            let path = this.full_path(&reveal);
-                            let result = crate::shell::reveal_in_explorer(&path);
-                            crate::shell::report(result, window, cx);
-                        }),
-                    )),
-                };
-                // 经别的服务器连的（A>B）：本机连不到它，VS Code 打不开
-                let relayed = remote && server.is_none();
-                menu.when(!relayed, |menu| {
-                    menu.item(item(
-                        tr("在 VS Code 中打开"),
-                        Box::new(move |this, window, cx| {
-                            let path = this.full_path(&vscode);
-                            let result = match &server {
-                                Some(destination) => {
-                                    crate::shell::open_vscode_remote(destination, &path)
-                                }
-                                None => crate::shell::open_vscode(&path),
-                            };
-                            crate::shell::report(result, window, cx);
-                        }),
-                    ))
-                })
-                .separator()
+        move |menu, _, cx| {
+            let full_remote = format!("{}/{path}", root.trim_end_matches('/'));
+            let item = |label, run| view_item(&view, label, run);
+            let (blame, full, relative, download, reveal, vscode, rename, delete) = (
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+                path.clone(),
+            );
+            let server = server.clone();
+            let mut menu = menu
                 .item(item(
-                    tr("重命名…"),
+                    tr("逐行追溯"),
                     Box::new(move |this, window, cx| {
-                        this.rename_dialog(rename.clone(), window, cx)
+                        this.show_page(Page::Git, window, cx);
+                        this.show_blame(blame.clone(), cx);
                     }),
                 ))
+                .separator()
                 .item(item(
-                    tr("删除…"),
+                    tr("复制路径"),
+                    Box::new(move |this, _, cx| this.copy_path(&full, false, cx)),
+                ))
+                .item(item(
+                    tr("复制相对路径"),
+                    Box::new(move |this, _, cx| this.copy_path(&relative, true, cx)),
+                ))
+                .separator();
+            menu = open_items(menu, &view, &path);
+            menu = match remote {
+                true => {
+                    let menu = match &server_id {
+                        Some(server) => crate::mapping::menu_items(
+                            menu,
+                            &app,
+                            server,
+                            &full_remote,
+                            false,
+                            &root,
+                            cx,
+                        ),
+                        None => menu,
+                    };
+                    menu.item(item(
+                        tr("下载…"),
+                        Box::new(move |this, window, cx| {
+                            this.download_file(download.clone(), window, cx)
+                        }),
+                    ))
+                }
+                false => menu.item(item(
+                    crate::shell::reveal_label(),
                     Box::new(move |this, window, cx| {
-                        this.delete_dialog(delete.clone(), window, cx)
+                        let path = this.full_path(&reveal);
+                        let result = crate::shell::reveal_in_explorer(&path);
+                        crate::shell::report(result, window, cx);
+                    }),
+                )),
+            };
+            // 经别的服务器连的（A>B）：本机连不到它，VS Code 打不开
+            let relayed = remote && server.is_none();
+            menu.when(!relayed, |menu| {
+                menu.item(item(
+                    tr("在 VS Code 中打开"),
+                    Box::new(move |this, window, cx| {
+                        let path = this.full_path(&vscode);
+                        let result = match &server {
+                            Some(destination) => {
+                                crate::shell::open_vscode_remote(destination, &path)
+                            }
+                            None => crate::shell::open_vscode(&path),
+                        };
+                        crate::shell::report(result, window, cx);
                     }),
                 ))
             })
-    }
-
-    /// 打开的文件的标签。预览的名字是斜体；有没保存的修改时，关闭的 × 变成一个点。
-    fn render_file_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, fg, bg, panel, hover) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.background,
-            theme.sidebar,
-            theme.secondary,
-        );
-        let active = self.files.active;
-        let tabs = self.files.tabs.iter().enumerate().map(|(ix, tab)| {
-            let on = ix == active;
-            let id = tab.id;
-            let dirty = tab.dirty();
-            let color = match self.files.mark(&tab.path) {
-                Some(kind) if !tab.deleted => mark_of(kind, cx).1,
-                _ if on => fg,
-                _ => muted,
-            };
-            // 预览的标签（斜体）：单击别的文件会被换掉，提示里说清楚怎么留下
-            let tip: SharedString = match tab.preview {
-                true => format!(
-                    "{}\n{}",
-                    tab.path,
-                    tr("预览：单击其他文件将替换此标签页。双击标签或编辑文件可保留。")
-                )
-                .into(),
-                false => tab.path.clone().into(),
-            };
-            let close = div()
-                .id(("file-tab-close", ix))
-                .flex_none()
-                .size(px(18.))
-                .rounded(px(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .hover(|s| s.bg(hover).text_color(fg))
-                .map(|close| match dirty {
-                    // 没保存：一个点，鼠标停上去才是 ×
-                    true => close
-                        .child(
-                            div()
-                                .size(px(8.))
-                                .rounded_full()
-                                .bg(fg.opacity(0.7))
-                                .group_hover("file-tab", |s| s.invisible().absolute()),
-                        )
-                        .child(
-                            div()
-                                .invisible()
-                                .absolute()
-                                .group_hover("file-tab", |s| s.visible().relative())
-                                .child(ui::icon_small(IconName::X)),
-                        ),
-                    false => close.child(ui::icon_small(IconName::X)).when(!on, |close| {
-                        close.invisible().group_hover("file-tab", |s| s.visible())
-                    }),
-                })
-                .tooltip(|window, cx| {
-                    let tip = crate::keymap::with_key(tr("关闭（Ctrl+W）"), "tab.close", cx);
-                    ui::tip(tip, window, cx)
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_file_tab(id, window, cx);
-                }));
-            h_flex()
-                .id(("file-tab", ix))
-                .group("file-tab")
-                .flex_none()
-                .h(px(TABS_HEIGHT - 4.))
-                .max_w(px(220.))
-                .pl(px(10.))
-                .pr(px(6.))
-                .gap(px(6.))
-                .rounded_t(px(6.))
-                .text_size(crate::ui::text_px(13.))
-                .text_color(color)
-                .cursor_pointer()
-                .when(on, |tab| {
-                    tab.bg(bg).border_1().border_b_0().border_color(border)
-                })
-                .when(!on, |tab| tab.hover(|s| s.text_color(fg)))
-                .child(ui::icon(file_icon(&tab.path)).flex_none().text_color(muted))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .when(tab.preview, |d| d.italic())
-                        .when(tab.deleted, |d| d.line_through())
-                        .child(ui::one_line(tab.name().to_string())),
-                )
-                .child(close)
-                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // 双击预览的标签：留下
-                    if event.click_count() >= 2
-                        && let Some(tab) = this.files.tabs.get_mut(ix)
-                    {
-                        tab.preview = false;
-                    }
-                    this.select_file_tab(ix, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close_file_tab(id, window, cx)),
-                )
-        });
-        h_flex()
-            .id("file-tabs")
-            .flex_none()
-            .h(px(TABS_HEIGHT))
-            .px(px(6.))
-            .items_end()
-            .bg(panel)
-            .border_b_1()
-            .border_color(border)
-            .overflow_x_scroll()
-            .children(tabs)
-            .into_any_element()
+            .separator()
+            .item(item(
+                tr("重命名…"),
+                Box::new(move |this, window, cx| this.rename_dialog(rename.clone(), window, cx)),
+            ))
+            .item(item(
+                tr("删除…"),
+                Box::new(move |this, window, cx| this.delete_dialog(delete.clone(), window, cx)),
+            ))
+        }
     }
 
     /// 编辑区上面的提示条：冲突、文件被删、只读的原因。
@@ -1468,12 +1556,11 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 没有打开文件时右边的样子。仓库还是空的（目录树读完了、一个文件都没有）时说「此目录为空」、
-    /// 给「新建文件…」：原来这里写「在左侧选择文件」，左边却什么都没有。
+    /// 没有打开文件时右边的样子：列出改动的文件。仓库还是空的（目录树读完了、一个文件都没有）时说
+    /// 「此目录为空」、给「新建文件…」。
     fn render_files_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let remote = self.entry.server.is_some();
         if self.files.loaded && !self.files.filtering() && self.files.rows().is_empty() {
             return v_flex()
                 .size_full()
@@ -1504,62 +1591,89 @@ impl RepoView {
                 )
                 .into_any_element();
         }
-        // 写现在的键（设置 → 快捷键里改过的跟着变）；去掉了的不写
-        let hint = |id: &str, text: &'static str| {
-            let keys = crate::keymap::label(id, cx)?;
-            Some(
+        // 列出改动的文件（原型 `.fempty`），点一个打开；删掉的打不开，不列
+        let changed: Vec<(String, Kind)> = (self.files.marked().into_iter())
+            .filter(|(_, kind)| *kind != Kind::Deleted)
+            .collect();
+        let rest = changed.len().saturating_sub(EMPTY_MAX);
+        let dim = ui::tones(cx).dim;
+        let hover = cx.theme().list_hover;
+        let rows: Vec<AnyElement> = (changed.iter().take(EMPTY_MAX).enumerate())
+            .map(|(ix, (path, kind))| {
+                let (letter, color) = mark_of(*kind, cx);
+                let (dir, name) = super::files::split(path);
+                let open = path.clone();
                 h_flex()
-                    .gap(px(10.))
+                    .id(("files-empty-changed", ix))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .text_size(ui::text_px(13.5))
+                    .child(file_tree::kind_badge(letter, color))
                     .child(
                         div()
-                            .w(px(96.))
-                            .text_right()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(crate::ui::text_px(11.))
-                            .text_color(muted)
-                            .child(keys),
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(fg)
+                            .child(ui::one_line(name.to_string())),
                     )
-                    .child(div().text_xs().text_color(muted).child(text)),
-            )
-        };
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui::text_px(12.))
+                            .text_color(dim)
+                            .child(ui::one_line(dir.to_string())),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_file(open.clone(), true, window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect();
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(14.))
-            .child(
-                Icon::new(IconName::Files)
-                    .size_8()
-                    .text_color(muted.opacity(0.5)),
-            )
-            .child(
-                div()
-                    .text_size(crate::ui::text_px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr("在左侧选择文件")),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_xs()
-                    .text_color(muted)
-                    .whitespace_normal()
-                    .child(if remote {
-                        tr("单击预览，双击保持打开。拖入目录树可上传本机文件。")
-                    } else {
-                        tr("单击预览，双击保持打开。拖入目录树可复制文件。")
-                    }),
-            )
             .child(
                 v_flex()
-                    .mt(px(6.))
-                    .gap(px(6.))
-                    .children(hint("file.save", tr("保存")))
-                    .children(hint("git.find", tr("在文件中查找")))
-                    .children(hint("tab.close", tr("关闭文件")))
-                    .children(hint("page.files", tr("切换到文件页面"))),
+                    .w(px(420.))
+                    .max_w_full()
+                    .child(
+                        div()
+                            .mb(px(12.))
+                            .text_center()
+                            .text_size(ui::text_px(15.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(muted)
+                            .child(tr("暂无打开的文件")),
+                    )
+                    .when(!changed.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .px(px(10.))
+                                .pb(px(6.))
+                                .text_size(ui::text_px(12.5))
+                                .text_color(dim)
+                                .child(tf!("改动的文件 · {n}", n = changed.len())),
+                        )
+                        .children(rows)
+                        .when(rest > 0, |list| {
+                            list.child(
+                                div()
+                                    .px(px(10.))
+                                    .pt(px(4.))
+                                    .text_size(ui::text_px(12.5))
+                                    .text_color(dim)
+                                    .child(tf!("另有 {n} 个", n = rest)),
+                            )
+                        })
+                    }),
             )
             .into_any_element()
     }
@@ -1605,42 +1719,26 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 状态栏：完整路径，右边是行列、自动换行、编码、换行符、语言（文字文件），或者大小。
+    /// 状态条（原型 `.stb`，在圆角框最下面）：服务器上的文件先是本机路径或映射的入口，右边是行列、
+    /// 自动换行、编码、换行符、语言（文字文件），或者大小。路径在顶栏的面包屑里。
     fn render_file_status(&self, tab: &OpenFile, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, panel, hover, fg) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.sidebar,
-            theme.list_hover,
-            theme.foreground,
-        );
+        let (border, hover, fg) = (theme.border, theme.list_hover, theme.foreground);
+        let tones = ui::tones(cx);
         let mono = theme.mono_font_family.clone();
         let id = tab.id;
-        let place = self.place(cx);
         let full = self.full_path(&tab.path);
-        let shown = match self.entry.server.is_some() {
-            true => format!("{place}:{full}"),
-            false => full.clone(),
-        };
         let cell = |text: String| div().flex_none().whitespace_nowrap().child(text);
         let mut bar = h_flex()
             .flex_none()
             .h(px(STATUS_HEIGHT))
-            .px(px(12.))
+            .px(px(14.))
             .gap(px(16.))
             .border_t_1()
             .border_color(border)
-            .bg(panel)
-            .text_size(crate::ui::text_px(11.))
-            .text_color(muted)
-            .child(
-                ui::clipped_with_tip("file-full-path", shown, full.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis_start()
-                    .font_family(mono.clone()),
-            );
+            .bg(tones.card)
+            .text_size(crate::ui::text_px(12.))
+            .text_color(tones.dim);
         // 服务器上的文件：映射到本机了就写出本机路径（点一下复制），没有就给一个去映射的入口
         if let Some(server) = self.entry.server.clone() {
             let app = self.app.clone();
@@ -1705,6 +1803,7 @@ impl RepoView {
             };
             bar = bar.child(cell);
         }
+        bar = bar.child(div().flex_1());
         match &tab.body {
             Body::Text(doc) => {
                 let position = doc.editor.read(cx).cursor_position();

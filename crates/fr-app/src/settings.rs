@@ -65,7 +65,7 @@ pub struct Layout {
     /// 仓库页侧栏的宽度
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar: Option<f32>,
-    /// 仓库页的侧栏收成了图标栏（所有标签页、Git 页和终端页共用）；展开时还是上面的宽度
+    /// 左栏收起了（会话、Git、文件三页共用）；展开时还是上面的宽度
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sidebar_collapsed: bool,
     /// 本地修改里文件列表的宽度
@@ -77,8 +77,8 @@ pub struct Layout {
     /// 详情区左边一栏（说明、改动的文件）的宽度
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details_width: Option<f32>,
-    /// 窗口窄、侧栏自动收成图标栏时手动展开了（只在这次运行里记着，窗口宽到不用自动收起时清掉，
-    /// 见 `repo::layout::rail_shown`）
+    /// 窗口窄、左栏自动藏起时手动展开了（只在这次运行里记着，窗口宽到不用自动藏起时清掉，
+    /// 见 `repo::layout::side_hidden`）
     #[serde(skip)]
     pub narrow_open: bool,
     /// 会话页收起了详情面板（窗口宽时；窄时默认收起，见 `term_overview::details`）
@@ -617,6 +617,9 @@ pub struct HostView {
     /// 选仓库的框里筛的工作区；空的是全部，`-` 是未加入工作区
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pick: String,
+    /// Git、文件左栏里「仓库」收起了的组，键同 `last`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
     /// 新建会话页上次选的
     #[serde(default, skip_serializing_if = "SessionForm::is_empty")]
     pub form: SessionForm,

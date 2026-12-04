@@ -320,6 +320,53 @@ pub fn actions_note(
     .autohide(false)
 }
 
+/// 顶栏上的图标按钮（第五版 `.ib`，28 见方）；`on` 是它管的东西开着。会话页、Git、文件三页的顶栏
+/// 共用。
+pub fn head_button(id: impl Into<ElementId>, icon: IconName, on: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, hover, selected) = (
+        theme.foreground,
+        theme.muted_foreground,
+        theme.list_hover,
+        theme.list_active,
+    );
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(if on { fg } else { muted })
+        .when(on, |el| el.bg(selected))
+        .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))
+        .child(Icon::new(icon).size(px(16.)))
+}
+
+/// 左栏的过滤框（第五版 `.flt`）：浅底、圆角，前面放大镜，没有边框。
+pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .bg(theme.list_hover)
+        .child(
+            gpui_kit::component::input::Input::new(state)
+                .appearance(false)
+                .small()
+                .cleanable(true)
+                .prefix(
+                    Icon::new(IconName::Search)
+                        .size(px(14.))
+                        .text_color(tones(cx).dim),
+                ),
+        )
+}
+
 /// 计数的小块：侧栏「本地修改」后面的数字、分组里有几项。
 pub fn count_pill(count: usize, strong: bool, cx: &App) -> Div {
     let theme = cx.theme();
