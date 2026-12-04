@@ -143,6 +143,14 @@ impl Killer {
         }
     }
 
+    /// 同 [`Self::kill`]，做完才返回：自己马上要退出时用，另起的线程来不及做。
+    pub fn kill_wait(&self) {
+        #[cfg(unix)]
+        self.kill();
+        #[cfg(windows)]
+        self.0.kill_tree();
+    }
+
     /// 强制结束（Unix 上是 SIGKILL，不给清理的机会）：[`Self::kill`] 之后还不退出时用。
     pub fn force(&self) {
         #[cfg(unix)]

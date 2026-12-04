@@ -61,7 +61,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
-use crate::chat::ChatSlot;
+use crate::chat::{ChatEvent, ChatView};
 use crate::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
 use crate::presets;
 use crate::settings::{RepoEntry, TermSlot};
@@ -123,6 +123,15 @@ struct Peek {
     /// 这一页自己开的：正经接着，大小跟着这里的画面。不是就是只看
     owned: bool,
     /// 终端里按住 Ctrl 单击了仓库里的文件
+    _events: Subscription,
+}
+
+/// 右边显示着的对话会话（Claude、Codex、OpenCode 由主机直接驱动的，见 [`crate::chat`]）。
+struct AgentChat {
+    slot: TermSlot,
+    id: TermId,
+    view: Entity<ChatView>,
+    /// 点了回复里仓库中的文件
     _events: Subscription,
 }
 
@@ -368,11 +377,9 @@ pub struct TermOverview {
     picks: Vec<TermSlot>,
     /// 正并排查看着
     split: Option<Split>,
-    /// 显示着的终端的对话视图（试验功能「Claude Code 对话视图」，见 [`crate::chat`]）：看对话时才建
-    chat: Option<ChatSlot>,
-    /// 现在画的是对话。切到终端时 `chat` 留着（订阅、已读的记录不丢），只是不画
-    chat_shown: bool,
-    /// 刚切到对话：建好以后光标进它的输入框
+    /// 右边显示着的对话会话的对话页（见 [`crate::chat`]）：显示的是对话会话时才建
+    chat: Option<AgentChat>,
+    /// 刚开、刚选中的对话会话：对话页建好以后光标进它的输入框
     chat_focus: bool,
     /// 正拖着排顺序的终端：左栏里它那一行画淡
     dragging: Option<TermSlot>,
@@ -537,6 +544,12 @@ fn term_menu(
             .upgrade()
             .map(|view| view.read(cx).split_entry(&slot, cx))
             .unwrap_or(SplitEntry::Nothing);
+        // 对话会话：没有终端可重启，也不能设成定时任务
+        let chat = view.upgrade().is_some_and(|view| {
+            view.read(cx)
+                .find(&slot, cx)
+                .is_some_and(|row| row.agent.is_some())
+        });
         let rename_label = crate::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
         // 「设为定时任务…」：带入预设、仓库和第一条消息。定时任务开出来的终端不在这一页（在任务页）
         let task_item = {
@@ -594,7 +607,7 @@ fn term_menu(
                 cx,
                 presets::menu_builder(repo.clone(), on_start_in(&new.0, new.1.entry.clone())),
             )
-            .item(task_item)
+            .when(!chat, |menu| menu.item(task_item))
             .item(
                 PopupMenuItem::new(tr("发送图片或文件…")).on_click(move |_, window, cx| {
                     attach
@@ -603,14 +616,16 @@ fn term_menu(
                         .ok();
                 }),
             )
-            .item(
-                PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
-                    restart
-                        .0
-                        .update(cx, |this, cx| this.restart(&restart.1, window, cx))
-                        .ok();
-                }),
-            )
+            .when(!chat, |menu| {
+                menu.item(
+                    PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
+                        restart
+                            .0
+                            .update(cx, |this, cx| this.restart(&restart.1, window, cx))
+                            .ok();
+                    }),
+                )
+            })
             .separator()
             .when(archives, |menu| {
                 menu.item(
@@ -891,7 +906,6 @@ impl TermOverview {
             picks: Vec::new(),
             split: None,
             chat: None,
-            chat_shown: false,
             chat_focus: false,
             dragging: None,
             aim: None,
@@ -1325,7 +1339,7 @@ impl TermOverview {
                     || self
                         .chat
                         .as_ref()
-                        .is_some_and(|slot| slot.chat.read(cx).contains_focus(window, cx))
+                        .is_some_and(|chat| chat.view.read(cx).contains_focus(window, cx))
             }
         }
     }
@@ -1404,6 +1418,7 @@ impl TermOverview {
         }
         let Some(slot) = self.shown.clone() else {
             self.peek = None;
+            self.chat = None;
             // 正往里输入的那个终端没了：焦点回到侧栏上，不然键盘没人接
             if typing {
                 self.focus.focus(window, cx);
@@ -1411,6 +1426,12 @@ impl TermOverview {
             return;
         };
         let Some(row) = row_in(&hub, &slot) else {
+            // 刚开的对话会话，列表里还没有：对话页已经建好（见 `show_agent`），等它出现
+            if self.chat.as_ref().is_some_and(|chat| chat.slot == slot) {
+                self.set_peek(None, cx);
+                return;
+            }
+            self.chat = None;
             // 正在开、列表里还没有：自己开的那个画面留着（没有就建），它负责去开
             let mine = |peek: &Peek| peek.owned && peek.slot == slot;
             if !self.peek.as_ref().is_some_and(mine) {
@@ -1420,11 +1441,20 @@ impl TermOverview {
         };
         let Some(conn) = self.board.read(cx).conn(&row.id.machine) else {
             self.peek = None;
+            self.chat = None;
             if typing {
                 self.focus.focus(window, cx);
             }
             return;
         };
+        // 对话会话：没有终端画面，右边是对话页
+        if row.agent.is_some() {
+            let row = row.clone();
+            self.set_peek(None, cx);
+            self.ensure_chat(&row, conn, window, cx);
+            return;
+        }
+        self.chat = None;
         let size = Some((row.cols.max(2), row.rows.max(1)));
         let same = self.peek.as_ref().is_some_and(|peek| peek.slot == slot);
         let current = self.peek.as_ref().is_some_and(|peek| {
@@ -1614,6 +1644,10 @@ impl TermOverview {
                 ""
             }
         );
+        // 对话会话不能并排：选了它就退出并排
+        if self.split.is_some() && self.find(&slot, cx).is_some_and(|row| row.agent.is_some()) {
+            self.leave_split(cx);
+        }
         if let Some(split) = &mut self.split {
             match split.cells.iter().position(|cell| cell.slot == slot) {
                 Some(at) => split.focus = at,
@@ -1672,11 +1706,11 @@ impl TermOverview {
 
     /// 焦点放到右边的终端里，开始输入（后退回到这一页时，离开前就在输入的也放回去）。
     pub fn type_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 看着对话：光标进对话的输入框
+        // 对话会话：光标进对话页的输入框
         if self.split.is_none()
-            && let Some(slot) = self.chat_on()
+            && let Some(chat) = &self.chat
         {
-            slot.chat.focus_handle(cx).focus(window, cx);
+            chat.view.focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
@@ -2037,7 +2071,7 @@ impl TermOverview {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
             window.push_notification(Notification::error(text).autohide(false), cx);
             if let Some(first) = first {
-                self.restore_composer(Some(entry), first.prompt, window, cx);
+                self.restore_composer(Some(entry), first.prompt, Vec::new(), window, cx);
             }
             return;
         };
@@ -2076,7 +2110,7 @@ impl TermOverview {
                     let text = tf!("终端启动失败：{err}", err);
                     window.push_notification(Notification::error(text).autohide(false), cx);
                     if let Some(first) = first {
-                        this.restore_composer(Some(entry), first.prompt, window, cx);
+                        this.restore_composer(Some(entry), first.prompt, Vec::new(), window, cx);
                     }
                 }
             })
@@ -2085,18 +2119,101 @@ impl TermOverview {
         .detach();
     }
 
-    /// 启动失败：新建会话页带着写好的第一句话重开，不让它丢掉。
+    /// 启动失败：新建会话页带着写好的第一句话、附件重开，不让它们丢掉。
     fn restore_composer(
         &mut self,
         repo: Option<RepoEntry>,
         prompt: String,
+        drafts: Vec<crate::chat::attach::Draft>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.compose(repo, window, cx);
         if let Some(composer) = &self.composer {
-            composer.update(cx, |page, cx| page.set_prompt(prompt, window, cx));
+            composer.update(cx, |page, cx| {
+                page.set_prompt(prompt, window, cx);
+                if !drafts.is_empty() {
+                    page.set_drafts(drafts, cx);
+                }
+            });
         }
+    }
+
+    /// 新建会话页开终端时附了图片、文件：换成路径（本机的直接给，剪贴板里的图片存成临时文件；服务器上
+    /// 的先传上去），接在第一句话后面，再开终端。
+    fn new_terminal_files(
+        &mut self,
+        begin: crate::session_new::Begin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = match &begin.repo {
+            Some(entry) => machine_of(entry).to_string(),
+            None => self.host.clone(),
+        };
+        let local = host == crate::machines::LOCAL;
+        let connecting = match local {
+            true => None,
+            false => self.app.update(cx, |app, cx| {
+                app.knows_server(&host).then(|| app.connect(&host, cx))
+            }),
+        };
+        if !local && connecting.is_none() {
+            let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
+            window.push_notification(Notification::error(text).autohide(false), cx);
+            let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
+            return self.restore_composer(begin.repo, prompt, begin.drafts, window, cx);
+        }
+        let items: Vec<crate::terminal::Attachment> = begin
+            .drafts
+            .iter()
+            .map(|draft| draft.attachment.clone())
+            .collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let paths: Result<Vec<String>, String> = async {
+                let Some(connecting) = connecting else {
+                    return cx
+                        .background_spawn(async move { crate::terminal::local_paths(items) })
+                        .await;
+                };
+                let conn = connecting.await.map_err(|err| err.to_string())?;
+                let (uploads, folder) = cx
+                    .background_spawn(async move { crate::terminal::uploads(items) })
+                    .await?;
+                if let Some(name) = folder {
+                    return Err(tf!("不能发送文件夹：{name}", name));
+                }
+                crate::chat::attach::upload(conn, uploads).await
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| match paths {
+                Ok(paths) => {
+                    let first = begin.first.map(|mut first| {
+                        first.prompt = crate::chat::attach::with_paths(&first.prompt, &paths);
+                        first
+                    });
+                    match begin.repo {
+                        Some(entry) => this.new_terminal_first(
+                            entry,
+                            String::new(),
+                            begin.start,
+                            first,
+                            window,
+                            cx,
+                        ),
+                        None => this.new_bare_first(begin.start, first, window, cx),
+                    }
+                }
+                Err(err) => {
+                    let text = tf!("终端启动失败：{err}", err);
+                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
+                    this.restore_composer(begin.repo, prompt, begin.drafts, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机建一个临时目录（协议 22，要运行的
@@ -2118,7 +2235,7 @@ impl TermOverview {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
             window.push_notification(Notification::error(text).autohide(false), cx);
             if let Some(first) = first {
-                self.restore_composer(None, first.prompt, window, cx);
+                self.restore_composer(None, first.prompt, Vec::new(), window, cx);
             }
             return;
         };
@@ -2158,7 +2275,7 @@ impl TermOverview {
                     let text = tf!("终端启动失败：{err}", err);
                     window.push_notification(Notification::error(text).autohide(false), cx);
                     if let Some(first) = first {
-                        this.restore_composer(None, first.prompt, window, cx);
+                        this.restore_composer(None, first.prompt, Vec::new(), window, cx);
                     }
                 }
             })
@@ -2191,19 +2308,38 @@ impl TermOverview {
             return;
         }
         let (app, host) = (self.app.clone(), self.host.clone());
-        let composer = cx.new(|cx| NewSession::new(app, host, repo, window, cx));
+        let overview = cx.entity().downgrade();
+        let composer = cx.new(|cx| {
+            let mut page = NewSession::new(app, host, repo, window, cx);
+            // 下面写仓库现在的分支：会话页读过的（详情面板）
+            page.set_branch_of(std::rc::Rc::new(move |entry: &RepoEntry, cx: &App| {
+                overview.upgrade()?.read(cx).branch_name(entry)
+            }));
+            page
+        });
         self._composer = Some(cx.subscribe_in(
             &composer,
             window,
             |this, _, event: &NewSessionEvent, window, cx| match event {
                 NewSessionEvent::Begin(begin) => {
                     this.close_composer(cx);
-                    let (start, first) = (begin.start.clone(), begin.first.clone());
-                    match begin.repo.clone() {
-                        Some(entry) => {
-                            this.new_terminal_first(entry, String::new(), start, first, window, cx)
-                        }
-                        None => this.new_bare_first(start, first, window, cx),
+                    let begin = crate::session_new::Begin::clone(begin);
+                    if let Some(chat) = begin.chat {
+                        return this.new_agent(begin.repo, chat, begin.drafts, window, cx);
+                    }
+                    if !begin.drafts.is_empty() && begin.first.is_some() {
+                        return this.new_terminal_files(begin, window, cx);
+                    }
+                    match begin.repo {
+                        Some(entry) => this.new_terminal_first(
+                            entry,
+                            String::new(),
+                            begin.start,
+                            begin.first,
+                            window,
+                            cx,
+                        ),
+                        None => this.new_bare_first(begin.start, begin.first, window, cx),
                     }
                 }
                 NewSessionEvent::PickRepo => this.pick_composer_repo(window, cx),
@@ -2449,6 +2585,10 @@ impl TermOverview {
 
     /// 结束一个终端里的程序，重新开一个，并显示它。里面还在输出的先问。
     fn restart(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        // 对话会话没有终端可重启
+        if self.find(slot, cx).is_some_and(|row| row.agent.is_some()) {
+            return;
+        }
         self.ask_first(slot, true, window, cx);
     }
 
@@ -2460,14 +2600,19 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) -> Option<terminal::Closing> {
         let conn = self.board.read(cx).conn(&row.id.machine)?;
-        let closing = match archive {
+        let name = if row.named { row.label.as_ref() } else { "" };
+        let closing = match (archive, row.agent.is_some()) {
+            // 对话会话：kuaid 留下它的记录，恢复时接着用
+            (true, true) => {
+                let call = conn.agent_close(&row.id.term, name);
+                futures::FutureExt::boxed(async move { call.await.map(|_| ()) })
+            }
             // 起过的名字一起存下；没起过的由 kuaid 记程序的标题
-            true => {
-                let name = if row.named { row.label.as_ref() } else { "" };
+            (true, false) => {
                 let call = conn.term_archive(&row.id.term, name);
                 futures::FutureExt::boxed(async move { call.await.map(|_| ()) })
             }
-            false => conn.term_close(&row.id.term),
+            (false, _) => conn.term_close(&row.id.term),
         };
         self.ending.push(row.id.clone());
         Some(closing)
@@ -2544,6 +2689,10 @@ impl TermOverview {
         }
         if self.peek.as_ref().is_some_and(|peek| peek.slot == *slot) {
             self.peek = None;
+            self.focus.focus(window, cx);
+        }
+        if self.chat.as_ref().is_some_and(|chat| chat.slot == *slot) {
+            self.chat = None;
             self.focus.focus(window, cx);
         }
         // 固定着的：不用等列表推过来再取消
@@ -2658,9 +2807,9 @@ impl TermOverview {
     /// 给一个终端选图片、文件发进去，并显示它。
     fn attach(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.select_term(slot.clone(), window, cx);
-        // 看着对话：附到对话的输入框里，和消息一起发
-        if let Some(chat) = self.chat_on() {
-            chat.chat.update(cx, |chat, cx| chat.pick_files(cx));
+        // 对话会话：附到对话页的输入框里，和消息一起发
+        if let Some(chat) = &self.chat {
+            chat.view.update(cx, |chat, cx| chat.pick_files(cx));
             return;
         }
         if let Some(peek) = &self.peek {
@@ -2916,94 +3065,199 @@ impl TermOverview {
         )
     }
 
-    // ---------- 对话视图（试验功能，见 `chat/`） ----------
+    // ---------- 对话会话（见 `chat/`） ----------
 
-    /// 右边显示着的终端（不并排时）能看对话的话：它那一行、画面接着的连接，和现在看的是不是对话。
-    fn shown_chat(&self, hub: &[RepoGroup], cx: &App) -> Option<(Row, Arc<Connection>, bool)> {
-        if self.split.is_some() {
-            return None;
-        }
-        let peek = self.peek.as_ref()?;
-        let row = self.shown.as_ref().and_then(|slot| row_in(hub, slot))?;
-        let settings = &self.app.read(cx).settings.terminal;
-        let conn = crate::chat::available(row, &peek.view, settings, cx)?;
-        let chat = crate::chat::showing_chat(&row.id, settings, cx);
-        Some((row.clone(), conn, chat))
-    }
-
-    /// 现在画着的对话视图。
-    fn chat_on(&self) -> Option<&ChatSlot> {
-        self.chat.as_ref().filter(|_| self.chat_shown)
-    }
-
-    /// 每帧画之前：要看对话就建好对话视图（右边的画面换了就重建），不看了就放掉。
-    fn sync_chat(&mut self, hub: &[RepoGroup], window: &mut Window, cx: &mut Context<Self>) {
-        let (Some((row, conn, chat)), Some(peek)) = (self.shown_chat(hub, cx), &self.peek) else {
-            self.chat = None;
-            self.chat_shown = false;
-            self.chat_focus = false;
-            return;
-        };
-        self.chat_shown = chat;
-        if let Some(slot) = self.chat.as_ref().filter(|slot| slot.shows(&peek.view)) {
-            // 留着的对话视图重新显示：光标进它的输入框
-            if chat && std::mem::take(&mut self.chat_focus) {
-                slot.chat.focus_handle(cx).focus(window, cx);
-            }
-            return;
-        }
-        // 换了终端、又不看对话：旧的放掉
-        if !chat {
-            self.chat = None;
-            self.chat_focus = false;
-            return;
-        }
-        // 刚切过来的、焦点本来在终端里的：光标进对话的输入框
-        let focus =
-            std::mem::take(&mut self.chat_focus) || peek.view.focus_handle(cx).is_focused(window);
-        let terminal = peek.view.clone();
-        let id = row.id.clone();
-        self.chat = Some(ChatSlot::new(
-            &terminal,
-            conn,
-            &row.id,
-            focus,
-            window,
-            cx,
-            move |this: &mut Self, window, cx| this.set_chat_mode(&id, false, window, cx),
-        ));
-    }
-
-    /// 切到对话、切回终端（顶栏右侧的「对话 / 终端」，对话里的「切换到终端」），焦点跟过去。
-    fn set_chat_mode(
+    /// 右边要显示对话会话 `row`：对话页已经接着它就留着，不然建一个。
+    fn ensure_chat(
         &mut self,
-        id: &TermId,
-        chat: bool,
+        row: &Row,
+        conn: Arc<Connection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        log::info!("会话页：切到{}", if chat { "对话" } else { "终端" });
-        crate::chat::set_showing_chat(id, chat, cx);
-        match chat {
-            // 下一帧建好对话视图，光标进它的输入框
-            true => self.chat_focus = true,
-            false => {
-                // 对话视图留着，切回来不用整份记录重读
-                self.chat_shown = false;
-                self.type_in(window, cx);
+        if let Some(chat) = &mut self.chat
+            && chat.id == row.id
+        {
+            chat.slot = row.slot();
+            if std::mem::take(&mut self.chat_focus) {
+                chat.view.focus_handle(cx).focus(window, cx);
             }
+            return;
         }
+        let focus = std::mem::take(&mut self.chat_focus);
+        self.make_chat(
+            row.slot(),
+            row.id.clone(),
+            row.entry.clone(),
+            conn,
+            focus,
+            window,
+            cx,
+        );
+    }
+
+    /// 建对话页（`focus`：建好以后光标进它的输入框）。点了回复里仓库中的文件：到文件页打开。
+    #[allow(clippy::too_many_arguments)]
+    fn make_chat(
+        &mut self,
+        slot: TermSlot,
+        id: TermId,
+        entry: RepoEntry,
+        conn: Arc<Connection>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
+        let events = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| match event {
+            ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
+                entry: entry.clone(),
+                path: path.clone(),
+                at: *at,
+                dir: *dir,
+            }),
+        });
+        if focus {
+            view.focus_handle(cx).focus(window, cx);
+        }
+        self.chat = Some(AgentChat {
+            slot,
+            id,
+            view,
+            _events: events,
+        });
+    }
+
+    /// 新开的对话会话（`agent_open` 回来了）：显示它，光标进输入框。
+    fn show_agent(
+        &mut self,
+        slot: TermSlot,
+        id: TermId,
+        conn: Arc<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_split(cx);
+        self.unfold(&slot.entry, cx);
+        let hub = self.hub(cx);
+        self.reveal(&slot, &hub, cx);
+        self.repo = Some(slot.entry.clone());
+        self.cursor = Cursor::Term;
+        self.shown = Some(slot.clone());
+        self.opening = Some(slot.clone());
+        self.set_peek(None, cx);
+        let entry = slot.entry.clone();
+        self.make_chat(slot, id, entry, conn, true, window, cx);
+        self.leave_aside(cx);
         cx.notify();
     }
 
-    /// 顶栏右侧的「对话 / 终端」。
-    fn render_chat_toggle(&self, id: &TermId, chat: bool, cx: &mut Context<Self>) -> AnyElement {
-        let view = cx.entity().downgrade();
-        let id = id.clone();
-        crate::chat::toggle(chat, cx, move |chat, window, cx| {
-            view.update(cx, |this, cx| this.set_chat_mode(&id, chat, window, cx))
-                .ok();
+    /// 新建会话页选了对话：在仓库里（不选仓库的开在主机的临时目录里）开一个对话会话，写的第一句话
+    /// 和附的图片、文件一起交给程序。
+    fn new_agent(
+        &mut self,
+        repo: Option<RepoEntry>,
+        begin: crate::session_new::ChatBegin,
+        drafts: Vec<crate::chat::attach::Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = match &repo {
+            Some(entry) => machine_of(entry).to_string(),
+            None => self.host.clone(),
+        };
+        let connecting = self.app.update(cx, |app, cx| match host.as_str() {
+            crate::machines::LOCAL => Some(app.connect_local(cx)),
+            host if app.knows_server(host) => Some(app.connect(host, cx)),
+            _ => None,
+        });
+        let Some(connecting) = connecting else {
+            let err = tr("未找到主机设置").to_string();
+            return self.agent_failed(repo, begin.text, drafts, err, window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let opened: Result<(TermSlot, TermId, Arc<Connection>), String> = async {
+                let conn = connecting.await.map_err(|err| err.to_string())?;
+                if conn.hello.protocol < fr_core::agent::AGENT_SINCE {
+                    return Err(tr("主机上的 kuaid 版本较旧，不支持对话会话。").to_string());
+                }
+                // 不选仓库：请主机建一个临时目录（目录照主机报的写，见 `new_bare_first`）
+                let entry = match repo.clone() {
+                    Some(entry) => entry,
+                    None => {
+                        let ask = fr_core::tasks::SessionDirAsk {
+                            command: begin.command.clone(),
+                        };
+                        let dir = conn
+                            .session_dir(&ask)
+                            .await
+                            .map_err(|err| format!("{err:#}"))?;
+                        RepoEntry {
+                            server: (host != crate::machines::LOCAL).then(|| host.clone()),
+                            path: dir.path.replace('\\', "/"),
+                        }
+                    }
+                };
+                let number = archive::free_slot(&this, &conn, &entry, cx).await?;
+                // 图片转好格式；别的文件给路径，主机上的先传上去
+                let local = entry.server.is_none();
+                let items = crate::chat::attach::attachments(&drafts);
+                let prepared = cx
+                    .background_spawn(async move { crate::chat::attach::prepare(items, local) })
+                    .await?;
+                let mut paths = prepared.paths;
+                if !prepared.uploads.is_empty() {
+                    let uploaded = crate::chat::attach::upload(conn.clone(), prepared.uploads);
+                    paths.extend(uploaded.await?);
+                }
+                let open = fr_core::agent::Open {
+                    agent: begin.agent,
+                    command: begin.command.clone(),
+                    key: terminal::session_key(&entry.path, number),
+                    cwd: entry.path.clone(),
+                    model: begin.model.clone(),
+                    effort: begin.effort.clone(),
+                    text: crate::chat::attach::with_paths(&begin.text, &paths),
+                    images: prepared.images,
+                    ..Default::default()
+                };
+                let opened = conn
+                    .agent_open(&open)
+                    .await
+                    .map_err(|err| format!("{err:#}"))?;
+                let id = TermId {
+                    machine: machine_of(&entry).to_string(),
+                    term: opened.id,
+                };
+                Ok((TermSlot { entry, number }, id, conn))
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| match opened {
+                Ok((slot, id, conn)) => {
+                    log::info!("会话页：开了对话会话 {}", id.term);
+                    this.show_agent(slot, id, conn, window, cx);
+                }
+                Err(err) => this.agent_failed(repo, begin.text, drafts, err, window, cx),
+            })
+            .ok();
         })
+        .detach();
+    }
+
+    /// 对话会话没开成：说一声，新建会话页带着写好的话和附件重开。
+    fn agent_failed(
+        &mut self,
+        repo: Option<RepoEntry>,
+        text: String,
+        drafts: Vec<crate::chat::attach::Draft>,
+        err: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("会话页：对话会话没开成：{err}");
+        let note = tf!("会话启动失败：{err}", err);
+        window.push_notification(Notification::error(note).autohide(false), cx);
+        self.restore_composer(repo, text, drafts, window, cx);
     }
 
     // ---------- 并排查看 ----------
@@ -3023,6 +3277,9 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.find(slot, cx).is_some_and(|row| row.agent.is_some()) {
+            return;
+        }
         if let Some(split) = &mut self.split {
             match split.cells.iter().position(|cell| cell.slot == *slot) {
                 Some(at) => {
@@ -3068,6 +3325,9 @@ impl TermOverview {
 
     /// 右键菜单里并排查看的那一项怎么写（见 [`split_item`]）。
     fn split_entry(&self, slot: &TermSlot, cx: &App) -> SplitEntry {
+        if self.find(slot, cx).is_some_and(|row| row.agent.is_some()) {
+            return SplitEntry::Nothing;
+        }
         if self.split.is_some() {
             return match self.picked(slot) {
                 true => SplitEntry::Remove,
@@ -3079,7 +3339,8 @@ impl TermOverview {
             .shown
             .as_ref()
             .filter(|shown| *shown != slot)
-            .and_then(|shown| row_in(&hub, shown));
+            .and_then(|shown| row_in(&hub, shown))
+            .filter(|row| row.agent.is_none());
         match base {
             Some(row) => SplitEntry::With {
                 base: row.slot(),
@@ -3109,7 +3370,7 @@ impl TermOverview {
                 .chain(own)
                 .filter(|row| {
                     let slot = row.slot();
-                    !taken.contains(&&slot) && !seen.contains(&slot)
+                    row.agent.is_none() && !taken.contains(&&slot) && !seen.contains(&slot)
                 })
                 .collect();
             seen.extend(rows.iter().map(Row::slot));
@@ -3127,10 +3388,12 @@ impl TermOverview {
     /// 并排时的「添加」点不点得了看它。
     fn has_split_choice(&self, hub: &[RepoGroup]) -> bool {
         let is = |row: &Row, slot: &TermSlot| row.number == slot.number && row.entry == slot.entry;
-        rows_in(hub).any(|row| match &self.split {
-            Some(split) => !split.cells.iter().any(|cell| is(row, &cell.slot)),
-            None => !self.shown.as_ref().is_some_and(|shown| is(row, shown)),
-        })
+        rows_in(hub)
+            .filter(|row| row.agent.is_none())
+            .any(|row| match &self.split {
+                Some(split) => !split.cells.iter().any(|cell| is(row, &cell.slot)),
+                None => !self.shown.as_ref().is_some_and(|shown| is(row, shown)),
+            })
     }
 
     /// 把 `slot` 和 `base` 并排查看（`base` 没有时是显示着的那个）：右键「与「…」并排」、工具栏的
@@ -3676,7 +3939,7 @@ impl TermOverview {
         let programs = row
             .programs
             .as_ref()
-            .filter(|names| row.alive && row.online && !names.is_empty());
+            .filter(|names| row.agent.is_none() && row.alive && row.online && !names.is_empty());
         if let Some(names) = programs {
             // 不知道名字的是空串（PowerShell 自己执行的命令、看不到别的用户的进程）
             let names: Vec<&str> = names
@@ -3933,13 +4196,9 @@ impl TermOverview {
         base.child(Self::ago(row))
     }
 
-    /// 显示着的会话正弹着确认框（对话视图认出来的，Claude Code 在等人批准）。别的会话看不到屏幕，
-    /// 只知道停下了（待查看）。
-    fn asking(&self, row: &Row, cx: &App) -> bool {
-        let (Some(slot), Some(peek)) = (&self.chat, &self.peek) else {
-            return false;
-        };
-        peek.slot == row.slot() && slot.shows(&peek.view) && slot.chat.read(cx).asking()
+    /// 对话会话在等人确认、回答（kuaid 随列表报的）。终端会话看不出来，只知道停下了（待查看）。
+    fn asking(&self, row: &Row, _: &App) -> bool {
+        row.asking
     }
 
     /// 多久以前：最近一次输出（AI 终端是最近一次干活）离现在多久，没输出过的从开出来算。
@@ -4240,13 +4499,16 @@ impl TermOverview {
                 this.type_in(window, cx);
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(11.))
-                    .top(px((ROW_HEIGHT - 14.) / 2.))
-                    .child(self.pick_box(index, &slot, cx)),
-            )
+            // 对话会话不能并排：没有勾选框
+            .when(row.agent.is_none(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(11.))
+                        .top(px((ROW_HEIGHT - 14.) / 2.))
+                        .child(self.pick_box(index, &slot, cx)),
+                )
+            })
             .child(line)
             .child(Self::row_actions().child(pin).child(end))
             .children(self.aim_line(Spot::Row, &slot, cx))
@@ -4858,10 +5120,6 @@ impl TermOverview {
                             .text_color(fg),
                     )
             }));
-        // 能看对话时（试验功能）：对话、终端
-        let toggle = self
-            .shown_chat(hub, cx)
-            .map(|(row, _, on)| self.render_chat_toggle(&row.id, on, cx));
         let details = ui::head_button(
             "hub-details",
             IconName::PanelRight,
@@ -4892,7 +5150,6 @@ impl TermOverview {
                 .pr(px(12.))
                 .gap(px(6.))
                 .child(crumb)
-                .children(toggle.map(|toggle| div().flex_none().mr(px(4.)).child(toggle)))
                 .child(details)
                 .child(more)
                 .into_any_element(),
@@ -4927,18 +5184,20 @@ impl TermOverview {
                 .justify_center()
                 .gap_3()
         };
+        let chat = self
+            .chat
+            .as_ref()
+            .filter(|chat| self.shown.as_ref() == Some(&chat.slot))
+            .map(|chat| chat.view.clone());
         let body = match (&self.peek, &self.shown, &self.repo) {
-            // 看着对话（试验功能）：画对话视图，终端的画面不画（它照样收输出）
-            (Some(peek), _, _) if self.chat_on().is_some_and(|slot| slot.shows(&peek.view)) => {
-                let chat = self.chat_on().map(|slot| slot.chat.clone());
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .children(chat)
-                    .into_any_element()
-            }
+            // 对话会话：对话页占满（不框起来）
+            (None, Some(_), _) if chat.is_some() => div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .children(chat)
+                .into_any_element(),
             // 终端的画面放在一个圆角框里（第五版 `.tview`）。正往里输入时框是主色的：F6 回到左栏
             (Some(peek), _, _) => div()
                 .relative()
@@ -4993,25 +5252,26 @@ impl TermOverview {
                 .text_color(muted)
                 .child(div().text_size(ui::text_px(14.)).child(tr("正在启动终端…")))
                 .into_any_element(),
+            // 仓库里没有会话：「新建会话」，仓库先填它（对话还是终端在新建会话页选）
             (None, None, Some(entry)) => {
                 let entry = entry.clone();
                 centered()
-                    .child(
-                        Icon::new(IconName::SquareTerminal)
-                            .size(px(28.))
-                            .text_color(muted),
-                    )
+                    .text_color(muted)
+                    .child(Icon::new(IconName::SquareTerminal).size(px(28.)))
                     .child(
                         div()
-                            .text_size(ui::text_px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("此仓库暂无终端")),
+                            .text_size(ui::text_px(14.))
+                            .child(tr("此仓库暂无会话。")),
                     )
-                    .child(presets::first_buttons(
-                        self.app.read(cx).repo_name(&entry),
-                        on_start_in(&cx.entity().downgrade(), entry),
-                        cx,
-                    ))
+                    .child(
+                        Button::new("overview-new-repo")
+                            .primary()
+                            .icon(ui::icon(IconName::Plus))
+                            .label(tr("新建会话"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.compose(Some(entry.clone()), window, cx)
+                            })),
+                    )
                     .into_any_element()
             }
             // 这台主机上一个会话都没有（或者没选中）：说明，和「新建会话」
@@ -5086,7 +5346,6 @@ impl Render for TermOverview {
             false => self.side_width(viewport, cx),
         };
         let hub = self.hub(cx);
-        self.sync_chat(&hub, window, cx);
         self.sync_archive(window, cx);
         let side = self.side(&hub, cx);
         // 详情面板排得下就排在旁边；开着的话读它要的分支、改动
@@ -5094,6 +5353,13 @@ impl Render for TermOverview {
         if self.details_shown(cx)
             && let Some(entry) = self.details_entry(&hub, cx)
             && self.is_git_repo(&entry, cx)
+        {
+            self.want_details(&entry, cx);
+        }
+        // 新建会话页下面写所选仓库的分支：一样读
+        if let Some(entry) = (self.composer.as_ref())
+            .and_then(|composer| composer.read(cx).repo().cloned())
+            .filter(|entry| self.is_git_repo(entry, cx))
         {
             self.want_details(&entry, cx);
         }

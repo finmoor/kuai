@@ -1348,7 +1348,6 @@ impl Render for RepoView {
         self.history.set_layout(self.content_viewport(), sizes);
         self.focus_blame_if_new(window, cx);
         self.sync_terminals(window, cx);
-        self.sync_terminal_chat(window, cx);
         self.sync_files(window, cx);
         self.sync_commit_placeholder(window, cx);
         let right = match self.page {

@@ -37,9 +37,6 @@ const AGENTS: [&str; 5] = ["claude", "codex", "opencode", "agy", "gemini"];
 struct Stored {
     #[serde(flatten)]
     info: Archived,
-    /// Claude Code 的对话记录
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    transcript: Option<PathBuf>,
 }
 
 /// 在跑的会话记下的（`live/<会话编号>.json`）。
@@ -63,8 +60,6 @@ struct Live {
     program: String,
     #[serde(default)]
     resume: Option<String>,
-    #[serde(default)]
-    transcript: Option<PathBuf>,
     #[serde(default)]
     entered: bool,
     /// 第一次看到 codex 在跑的时候
@@ -213,7 +208,7 @@ impl Archive {
             title: view.title,
             program: live.program,
             resume: live.resume,
-            chat: live.transcript.is_some(),
+            agent: None,
             created: session.created_at(),
             ended: now.as_secs(),
             reason,
@@ -225,10 +220,7 @@ impl Archive {
             rows: view.rows,
             last: view.last,
         };
-        let stored = Stored {
-            info: info.clone(),
-            transcript: live.transcript,
-        };
+        let stored = Stored { info: info.clone() };
         write_pair(dir, &info.id, &stored, &view.dump)?;
         drop_live();
         self.add(dir, stored);
@@ -259,6 +251,39 @@ impl Archive {
         Self::notify(&mut state);
     }
 
+    /// 存下一个对话会话（[`crate::agent::Agents::close`] 给的）：对话记录留在会话自己的目录里，这里
+    /// 只记一条，画面是空的。`name` 是客户端起的名字。
+    pub fn save_agent(&self, mut info: Archived, name: &str) -> Result<Archived> {
+        let dir = self.dir.as_ref().context("当前主机未开启归档")?;
+        info.name = name.trim().to_string();
+        let stored = Stored { info: info.clone() };
+        write_pair(dir, &info.id, &stored, &[])?;
+        self.add(dir, stored);
+        Ok(info)
+    }
+
+    /// 一条对话会话的归档（恢复用）。
+    pub fn agent_entry(&self, id: &str) -> Result<Archived> {
+        let state = self.state.lock().unwrap();
+        state
+            .list
+            .iter()
+            .find(|stored| stored.info.id == id && stored.info.agent.is_some())
+            .map(|stored| stored.info.clone())
+            .context("没有这条归档")
+    }
+
+    /// 对话会话恢复了：去掉这条归档，对话记录不删（会话接着用）。
+    pub fn forget_agent(&self, id: &str) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap();
+        state.list.retain(|stored| stored.info.id != id);
+        remove_pair(dir, id);
+        Self::notify(&mut state);
+    }
+
     /// 在跑的会话不用再记了（`term_close` 结束的）。
     pub fn forget_live(&self, term: &str) {
         let Some(dir) = &self.dir else {
@@ -268,19 +293,21 @@ impl Archive {
         remove_pair(&Self::live_dir(dir), term);
     }
 
-    pub fn delete(&self, id: &str) -> Result<()> {
+    /// 删掉一条，返回删掉的。
+    pub fn delete(&self, id: &str) -> Result<Archived> {
         let Some(dir) = &self.dir else {
             bail!("没有这条归档");
         };
         let mut state = self.state.lock().unwrap();
-        let before = state.list.len();
-        state.list.retain(|stored| stored.info.id != id);
-        if state.list.len() == before {
-            bail!("没有这条归档");
-        }
+        let at = state
+            .list
+            .iter()
+            .position(|stored| stored.info.id == id)
+            .context("没有这条归档")?;
+        let removed = state.list.remove(at);
         remove_pair(dir, id);
         Self::notify(&mut state);
-        Ok(())
+        Ok(removed.info)
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<()> {
@@ -314,14 +341,6 @@ impl Archive {
             .context("没有这条归档")?;
         let dump = std::fs::read(dir.join(format!("{id}.bin"))).unwrap_or_default();
         Ok((info, dump))
-    }
-
-    /// 一条归档记下的 Claude Code 对话记录：会话号、目录、记录文件。
-    pub fn transcript(&self, id: &str) -> Option<(String, String, PathBuf)> {
-        let state = self.state.lock().unwrap();
-        let stored = state.list.iter().find(|stored| stored.info.id == id)?;
-        let path = stored.transcript.clone()?;
-        Some((stored.info.resume.clone()?, stored.info.cwd.clone(), path))
     }
 
     /// 启动时：上次在跑、这次接过来了的（`adopted`：会话编号和开出来的时刻）接着记；没接过来的
@@ -374,7 +393,7 @@ impl Archive {
                 title: live.title,
                 program: live.program,
                 resume: live.resume,
-                chat: live.transcript.is_some(),
+                agent: None,
                 created: live.created,
                 ended: ended.as_secs(),
                 reason: ArchiveReason::Lost,
@@ -384,10 +403,7 @@ impl Archive {
                 last: live.last,
             };
             let dump = std::fs::read(&bin).unwrap_or_default();
-            let stored = Stored {
-                info,
-                transcript: live.transcript,
-            };
+            let stored = Stored { info };
             match write_pair(dir, &stored.info.id, &stored, &dump) {
                 Ok(()) => {
                     remove_pair(&live_dir, &term);
@@ -434,15 +450,12 @@ impl Archive {
             }
             match agent {
                 Some("claude") => {
-                    let found = session
-                        .shell_pid()
-                        .and_then(|shell| crate::chat::find(&crate::chat::claude_dir(), shell));
-                    if let Some((claude, _, registered)) = found {
-                        let path =
-                            crate::chat::transcript(&claude, &registered.cwd, &registered.session);
-                        if path.is_some() || live.resume.as_deref() != Some(&registered.session) {
-                            live.transcript = path;
-                        }
+                    let found = session.shell_pid().and_then(|shell| {
+                        crate::claude_code::find(&crate::claude_code::claude_dir(), shell)
+                    });
+                    if let Some((_, _, registered)) = found
+                        && fr_core::claude_code::valid_session(&registered.session)
+                    {
                         live.resume = Some(registered.session);
                     }
                 }
@@ -451,7 +464,6 @@ impl Archive {
                     let taken = self.codex_taken(&session.id);
                     if let Some(id) = codex_session(&codex_home(), &session.cwd, since, &taken) {
                         live.resume = Some(id);
-                        live.transcript = None;
                     }
                 }
                 _ => {}
@@ -663,7 +675,7 @@ fn codex_meta(path: &Path) -> Option<(String, String)> {
     let payload = &value["payload"];
     let id = payload["id"].as_str()?.to_string();
     let dir = payload["cwd"].as_str()?.to_string();
-    fr_core::chat::valid_session(&id).then_some((id, dir))
+    fr_core::claude_code::valid_session(&id).then_some((id, dir))
 }
 
 /// 目录下的子目录，按名字排。
@@ -692,7 +704,6 @@ mod tests {
                 ended,
                 ..Default::default()
             },
-            transcript: None,
         }
     }
 

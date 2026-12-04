@@ -217,6 +217,8 @@ impl Control for Daemon {
                 for fd in &kept {
                     pty::set_cloexec(*fd, false);
                 }
+                // 对话会话的程序结束，新程序接着各会话（换不成的话下次说话时重新启动）
+                shared.agents.stop_all();
                 // 成功的话到这里为止，后面是新程序了
                 let err = Command::new(exe)
                     .arg("--daemon")
@@ -243,6 +245,7 @@ impl Control for Daemon {
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
         // 还在跑的会话归档（之后结束时不再归档）
+        shared.agents.stop_all();
         shared.archive.stop_all(shared);
         // 等终端里的程序收到挂断退出，不理挂断的等它被强杀
         shared.terms.close_all(Duration::from_secs(3));
@@ -340,6 +343,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 std::thread::sleep(IDLE_CHECK);
                 for_idle.terms.sweep();
                 if for_idle.idle_for() >= IDLE {
+                    for_idle.agents.stop_all();
                     idle_paths.clear();
                     log("空闲超时，退出");
                     std::process::exit(0);

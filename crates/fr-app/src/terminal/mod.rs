@@ -38,6 +38,7 @@ mod preview;
 mod scroll;
 
 pub use attach::{Attachment, Pasted, from_clipboard};
+pub(crate) use attach::{image_bytes, local_paths, uploads};
 pub use links::LinkBase;
 pub use prefs::{font_choices, set_prefs, set_prefs_writer};
 pub use preview::preview;
@@ -1887,61 +1888,6 @@ impl TerminalView {
             _task: task,
         });
         cx.notify();
-    }
-
-    // ---------- 对话视图（`chat/`）用 ----------
-
-    /// 现在屏幕上的每一行（不管往回翻到了哪）：对话视图从这里认确认框、转圈的那一行。没接上是空的。
-    pub fn screen_rows(&self) -> Vec<fr_core::term_text::Row> {
-        let Some(session) = &self.session else {
-            return Vec::new();
-        };
-        let term = session.term.lock();
-        let lines = term.grid().screen_lines() as i32;
-        scroll::read_rows(&term, 0, lines)
-    }
-
-    /// 对话视图往终端里输入一段文字：和粘贴一样（程序开了括号粘贴就包起来），不按回车。
-    pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
-        self.input(keys::paste(text, bracketed), cx);
-    }
-
-    /// 对话视图往终端里按键：回车 `\r`、Esc、确认框的数字键。
-    pub fn press(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        self.type_bytes(bytes.to_vec(), bytes == b"\r", cx);
-    }
-
-    /// 对话视图开着终端面板时转过来的键：方向键、回车、Tab、Esc 照终端自己的编法，打的字原样发。
-    /// 不是这些（带 Ctrl、Alt 的组合）返回 false，留给界面的快捷键。
-    pub fn forward_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let mods = &keystroke.modifiers;
-        if mods.control || mods.alt || mods.platform || mods.function {
-            return false;
-        }
-        let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
-        let bytes = keys::encode(keystroke, app_cursor).or_else(|| {
-            let text = keystroke.key_char.as_deref()?;
-            (!text.is_empty() && !text.chars().any(char::is_control))
-                .then(|| text.as_bytes().to_vec())
-        });
-        match bytes {
-            Some(bytes) => {
-                self.type_bytes(bytes, false, cx);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// 正在往里发文件（[`Self::send`] 还没贴完）。
-    pub fn is_sending(&self) -> bool {
-        self.sending.is_some()
-    }
-
-    /// 拿走要提示的话（发文件失败的原因这类）：对话视图发了图以后看有没有出错，终端这边就不再显示。
-    pub fn take_flash(&mut self) -> Option<SharedString> {
-        self.flash.take()
     }
 
     /// 把几个路径贴给程序。名字里有控制字符（换行这些）的不贴：怎么加引号都可能被 shell 当成别的。

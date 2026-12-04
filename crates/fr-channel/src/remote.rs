@@ -45,11 +45,10 @@ use serde_json::{Value, json};
 
 use crate::binaries::{Binaries, Os};
 use crate::{
-    ArchiveStream, Backlog, ChangeStream, ChatStream, GitCancel, GitOutput, GitStream, StateStream,
-    StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem, UploadSource,
-    UploadStream,
+    AgentStream, ArchiveStream, Backlog, ChangeStream, GitCancel, GitOutput, GitStream,
+    StateStream, StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem,
+    UploadSource, UploadStream,
 };
-use fr_core::chat::{ChatImageReply, ChatPush};
 
 /// 启动脚本找到 kuaid 时先打这一行；前面的输出（比如 `.bashrc` 打印的东西）都跳过
 const START_MARKER: &str = "KUAID-START";
@@ -106,8 +105,8 @@ enum Pending {
     Archives(mpsc::UnboundedSender<Result<Vec<Archived>>>),
     /// `task_watch`：每次推来的整份定时任务
     Tasks(mpsc::UnboundedSender<Result<TaskFile>>),
-    /// `chat_watch`：对话视图推来的一块块
-    Chat(mpsc::UnboundedSender<Result<ChatPush>>),
+    /// `agent_watch`：对话会话推来的一批批改动
+    Agent(mpsc::UnboundedSender<Result<Vec<fr_core::agent::Event>>>),
     /// `relay_open`：经这条连接连的另一台服务器，ssh 的输出交给那条连接
     Relay(RelaySink),
 }
@@ -1302,53 +1301,128 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
-    /// 订阅终端 `term` 里在跑的 Claude Code 的会话记录（对话视图，协议 20，见 [`fr_core::chat`]）。
-    /// 先来一块 `reset` 说现在是哪个会话（没有在跑的就是空的），再是已有的记录，`loaded` 以后是新写的。
-    /// `tail`：已有的记录只要最后一段（前面的条数在 `older` 里；不认得的旧 kuaid 照旧推整份）。
-    /// kuaid 比 20 旧时流以一个错误结束。
-    pub fn chat_watch(&self, term: &str, tail: bool) -> ChatStream {
+    /// 开一个对话会话（协议 25，见 [`fr_core::agent`]），返回它的编号。程序在 kuaid 里启动，起不来时
+    /// 会话里写着原因。
+    pub fn agent_open(
+        &self,
+        open: &fr_core::agent::Open,
+    ) -> BoxFuture<'static, Result<fr_core::agent::Opened>> {
+        let call = self.call("agent_open", json!(open), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 订阅对话会话 `id`：先给整份，之后给改动。
+    pub fn agent_watch(&self, id: &str) -> AgentStream {
         let (tx, rx) = mpsc::unbounded();
-        let id = self.inner.next_id();
+        let request_id = self.inner.next_id();
         self.inner
             .pending
             .lock()
             .unwrap()
-            .insert(id, Pending::Chat(tx.clone()));
+            .insert(request_id, Pending::Agent(tx.clone()));
         let request = Request {
-            id,
-            method: "chat_watch".into(),
-            params: json!({ "term": term, "tail": tail }),
+            id: request_id,
+            method: "agent_watch".into(),
+            params: json!({ "id": id }),
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
-            self.inner.pending.lock().unwrap().remove(&id);
+            self.inner.pending.lock().unwrap().remove(&request_id);
             let _ = tx.unbounded_send(Err(err));
         }
-        ChatStream {
+        AgentStream {
             rx,
             _cancel: Box::new(CancelOnDrop {
                 inner: Arc::downgrade(&self.inner),
-                id,
+                id: request_id,
             }),
         }
     }
 
-    /// 会话 `session` 的记录里的一张图（位置见 [`fr_core::chat::ChatImage`]）：类型和内容。
-    pub fn chat_image(
+    /// 说一句话（干活时说的排队或插进这一轮）。
+    pub fn agent_send(&self, send: &fr_core::agent::Send) -> BoxFuture<'static, Result<()>> {
+        let call = self.call("agent_send", json!(send), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    pub fn agent_answer(&self, answer: &fr_core::agent::Answer) -> BoxFuture<'static, Result<()>> {
+        let call = self.call("agent_answer", json!(answer), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 换模型、思考深度、权限模式。
+    pub fn agent_set(&self, set: &fr_core::agent::Set) -> BoxFuture<'static, Result<()>> {
+        let call = self.call("agent_set", json!(set), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 停下这一轮。
+    pub fn agent_stop(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call("agent_stop", json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 结束对话会话、存成归档（`name` 是这边起的名字）。没说过话的不存，返回 None。
+    pub fn agent_close(
         &self,
-        session: &str,
-        at: u64,
-        index: u32,
-    ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
-        let params = json!({ "session": session, "at": at, "index": index });
-        let call = self.call("chat_image", params, Vec::new());
+        id: &str,
+        name: &str,
+    ) -> BoxFuture<'static, Result<Option<Archived>>> {
+        let call = self.call("agent_close", json!({ "id": id, "name": name }), Vec::new());
         async move {
-            let (result, bytes) = call.await?;
-            let reply: ChatImageReply =
-                serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
-            Ok((reply.media, bytes))
+            let (result, _) = call.await?;
+            match result.get("id").is_some() {
+                true => Ok(Some(parsed(result)?)),
+                false => Ok(None),
+            }
         }
         .boxed()
+    }
+
+    /// 会话里的一张图：类型和内容。
+    pub fn agent_image(
+        &self,
+        id: &str,
+        image: &str,
+    ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
+        let call = self.call(
+            "agent_image",
+            json!({ "id": id, "image": image }),
+            Vec::new(),
+        );
+        async move {
+            let (result, bytes) = call.await?;
+            let mime = result["mime"].as_str().unwrap_or_default().to_string();
+            Ok((mime, bytes))
+        }
+        .boxed()
+    }
+
+    /// 更早的那些条。
+    pub fn agent_history(
+        &self,
+        ask: &fr_core::agent::HistoryAsk,
+    ) -> BoxFuture<'static, Result<fr_core::agent::History>> {
+        let call = self.call("agent_history", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 程序能用的模型、模式、命令（新建会话页用）。要启动程序问，第一次要几秒。
+    pub fn agent_caps(
+        &self,
+        ask: &fr_core::agent::CapsAsk,
+    ) -> BoxFuture<'static, Result<fr_core::agent::Caps>> {
+        let call = self.call("agent_caps", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// `@` 菜单找文件。
+    pub fn agent_files(
+        &self,
+        ask: &fr_core::agent::FilesAsk,
+    ) -> BoxFuture<'static, Result<fr_core::agent::Files>> {
+        let call = self.call("agent_files", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     fn term_stream(&self, method: &str, params: Value) -> TermStream {
@@ -1969,9 +2043,9 @@ impl Inner {
                         let _ = tx.unbounded_send(parsed(file));
                     }
                 }
-                Some(Pending::Chat(tx)) => {
-                    if let Some(push) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(push));
+                Some(Pending::Agent(tx)) => {
+                    if let Some(mut result) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(result["events"].take()));
                     }
                 }
                 Some(Pending::Relay(sink)) => sink.chunk(response.err, payload),
@@ -2041,8 +2115,7 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
-            // 终端结束了（回个空的）流就结束；出错（旧的 kuaid 不认这个方法）给一个错误
-            Pending::Chat(tx) => {
+            Pending::Agent(tx) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
@@ -2087,7 +2160,7 @@ impl Inner {
                 Pending::Tasks(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::Chat(tx) => {
+                Pending::Agent(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Relay(sink) => sink.finish(Err(anyhow!(message.clone()))),

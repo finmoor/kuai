@@ -60,8 +60,21 @@
 //! - `archive_view`：参数 `{id}`，终端流，和只看的 `term_attach` 一样：[`TermOpened`]（`term` 是
 //!   [`ARCHIVE_TERM`] 加编号）、存下的画面、[`TermExit`]。
 //! - `archive_delete`、`archive_rename`：参数 `{id}`、`{id, name}`，返回 `{}`。
-//! - `chat_watch` 的 `term` 写 [`ARCHIVE_TERM`] 加编号：读这条归档记下的 Claude Code 对话记录，读完
-//!   回 `{}` 结束。
+//!
+//! 对话会话（协议 25 起，见 [`crate::agent`]）。kuaid 直接驱动 Claude Code、Codex、OpenCode，会话和
+//! 终端列在同一份列表里（`term_list`、`term_watch` 的 [`TermInfo::agent`]），编号以 `a` 开头：
+//! - `agent_open`：参数 [`crate::agent::Open`]，返回 [`crate::agent::Opened`]。
+//! - `agent_watch`：参数 `{id}`，订阅。每条 `chunk: true`、`result` 是 `{events: [Event]}`，第一条里是
+//!   整份（[`crate::agent::Event::Snapshot`]），直到被 `cancel`。
+//! - `agent_send`：参数 [`crate::agent::Send`]；`agent_answer`：参数 [`crate::agent::Answer`]；
+//!   `agent_set`：参数 [`crate::agent::Set`]；`agent_stop`（停下这一轮）：参数 `{id}`。都返回 `{}`。
+//! - `agent_close`：参数 `{id, name}`，结束会话、存成归档（`name` 是客户端起的名字），返回
+//!   [`Archived`]；没什么可存的（没说过话）返回 `{}`。
+//! - `agent_image`：参数 `{id, image}`，返回 `{mime}`，后面跟图片的字节。
+//! - `agent_history`：参数 [`crate::agent::HistoryAsk`]，返回 [`crate::agent::History`]。
+//! - `agent_caps`：参数 [`crate::agent::CapsAsk`]，返回 [`crate::agent::Caps`]（新建会话页列模型用）。
+//! - `agent_files`：参数 [`crate::agent::FilesAsk`]，返回 [`crate::agent::Files`]（`@` 菜单）。
+//! - `term_close` 也能结束对话会话（不归档）。
 //!
 //! 传文件（协议 5 起）。往终端里发图片、文件用：终端那条路只能过文字，文件先传上来，
 //! 客户端再把它在服务器上的路径贴进终端：
@@ -179,8 +192,8 @@ use serde_json::Value;
 /// 19：`task_apply` 认 [`crate::tasks::TaskOp::Detach`]（把一次运行的会话转成普通会话）；任务多了
 /// `custom`（命令是自定义的），运行记录多了 `detached`。旧的 kuaid 不认 `detach`，存任务时也会丢掉
 /// `custom`。终端列表多了 [`TermInfo::work_ms`]（多久没干活了，见 [`WORK_SINCE`]）。
-/// 20：对话视图（见 [`crate::chat`]）：`chat_watch`，订阅终端里在跑的 Claude Code 的会话记录；
-/// `chat_image`，取记录里的一张图。见 [`CHAT_SINCE`]。
+/// 20：对话视图（`chat_watch`、`chat_image`，读终端里 Claude Code 的会话记录）。25 起去掉了，换成对话
+/// 会话。
 /// 21：定时任务可以不选仓库，在任务自己的目录里运行（[`crate::tasks::Task::dir`]）；保存时替程序
 /// 信任运行的目录（[`crate::tasks::Task::trust`]）；`task_models` 读主机上的模型列表，`task_trust`
 /// 查、写程序的信任。见 [`TASK_DIR_SINCE`]。
@@ -190,15 +203,17 @@ use serde_json::Value;
 /// [`TERM_LAUNCH_SINCE`]。
 /// 24：归档（`term_archive`、`archive_watch`、`archive_view`、`archive_delete`、`archive_rename`）。见
 /// [`ARCHIVE_SINCE`]。
+/// 25：对话会话（`agent_*`，见 [`crate::agent`]）；终端列表里带着它们（[`TermInfo::agent`]）。见
+/// [`crate::agent::AGENT_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 /// kuaid 的协议从这一版起有归档。更旧的 kuaid 回「未知方法」，客户端不列归档、不显示「归档」。
 pub const ARCHIVE_SINCE: u32 = 24;
 
-/// 归档的会话在终端流（`archive_view`）、`chat_watch` 里的编号：这个前缀加归档的编号。
+/// 归档的会话在终端流（`archive_view`）里的编号：这个前缀加归档的编号。
 pub const ARCHIVE_TERM: &str = "archive:";
 
 /// 每个目录最多留这么多条归档。
@@ -227,10 +242,6 @@ pub fn is_session_dir(path: &str) -> bool {
 /// 更旧的 kuaid 存任务时要仓库、会丢掉 `dir`、`trust`，客户端只许选仓库、不提示信任、不列主机上的
 /// 模型。
 pub const TASK_DIR_SINCE: u32 = 21;
-
-/// kuaid 的协议从这一版起有 `chat_watch`、`chat_image`（对话视图）。更旧的 kuaid 回「未知方法」，
-/// 客户端不显示「终端 / 对话」切换。
-pub const CHAT_SINCE: u32 = 20;
 
 /// kuaid 的协议从这一版起，终端列表带 [`TermInfo::work_ms`]：空着就是还没干过活。更旧的 kuaid 不带，
 /// 客户端只能按 `idle_ms`（屏幕上的字随便变一下都算）来算。
@@ -475,6 +486,10 @@ pub struct TermInfo {
     /// 空着是不知道（旧版 kuaid）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub programs: Option<Vec<String>>,
+    /// 是对话会话（协议 25 起，见 [`crate::agent`]）：没有画面，`cols`、`rows` 是 0，`last` 是最近一段
+    /// 回复的头一行。只发给握手时说自己是 25 以上的客户端
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::agent::Brief>,
 }
 
 /// 一条归档（协议 24 起）。
@@ -500,9 +515,9 @@ pub struct Archived {
     /// 能接着对话的会话号（Claude Code、Codex）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
-    /// 有 Claude Code 的对话记录可看（对话视图）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub chat: bool,
+    /// 对话会话的（协议 25 起）：恢复时接着用存下的对话，`resume` 是程序那边的会话号
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::agent::Agent>,
     /// 开出来、结束的时刻（1970 年以来的秒数）
     #[serde(default)]
     pub created: u64,

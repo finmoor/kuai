@@ -582,7 +582,7 @@ impl Tasks {
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
         let shell = shell_kind(&task.shell);
-        let line = task.launch.line(shell);
+        let line = task.launch.typed_line(shell);
         let paste =
             (task.launch.prompt_via(shell) == PromptVia::Paste).then(|| task.prompt.clone());
         let weak = Arc::downgrade(shared);
@@ -1233,7 +1233,7 @@ pub(crate) fn type_first(
     shell: &[String],
 ) {
     let shell = shell_kind(shell);
-    let line = first.launch.line(shell);
+    let line = first.launch.typed_line(shell);
     let paste = (first.launch.prompt_via(shell) == PromptVia::Paste
         && !first.prompt.trim().is_empty())
     .then_some(first.prompt);

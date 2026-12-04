@@ -1,0 +1,1340 @@
+//! 驱动 Codex：`codex app-server`，JSON-RPC 一行一条（不带 `jsonrpc` 字段）。
+//!
+//! - 启动：`initialize` → `initialized` → `thread/start`（或 `thread/resume` 接着原来的会话），握手在
+//!   [`start`] 里同步做完，拿到会话号再交出去。
+//! - 一句话一个 `turn/start`；干活时说的用 `turn/steer` 插进这一轮。
+//! - 批准、提问是 Codex 发来的请求（`item/commandExecution/requestApproval` 这些），回答用同一个编号。
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::process::{ChildStdin, ChildStdout};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use fr_core::agent::{
+    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, ItemStatus,
+    Limit, Mode, Model, Question, QuestionOption, Set, Status, Todo, TodoState, ToolClass, TurnEnd,
+};
+use fr_core::i18n::tr;
+use serde_json::{Value, json};
+
+use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms, shell};
+
+/// 握手每一步最多等多久（`thread/start` 要等 MCP 服务起来）
+const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
+/// 命令、工具的输出最多留这么多（尾部）
+const OUTPUT_MAX: usize = 64 * 1024;
+
+/// 我们的权限模式 → Codex 的审批策略和沙箱。
+fn policy(mode: &str) -> (&'static str, &'static str, Value) {
+    match mode {
+        "supervised" => (
+            "untrusted",
+            "workspace-write",
+            json!({ "type": "workspaceWrite" }),
+        ),
+        "full" => (
+            "never",
+            "danger-full-access",
+            json!({ "type": "dangerFullAccess" }),
+        ),
+        _ => (
+            "on-request",
+            "workspace-write",
+            json!({ "type": "workspaceWrite" }),
+        ),
+    }
+}
+
+fn modes() -> Vec<Mode> {
+    ["supervised", "edits", "full"]
+        .into_iter()
+        .map(|id| Mode {
+            id: id.to_string(),
+            default: id == "edits",
+        })
+        .collect()
+}
+
+/// 读 Codex 的输出：一行行，握手时同步读，之后交给读线程。
+struct Lines {
+    reader: BufReader<ChildStdout>,
+}
+
+impl Lines {
+    /// 读到编号是 `id` 的回答为止（中间的通知交给 `other`）。
+    fn until(&mut self, id: u64, mut other: impl FnMut(&Value)) -> Result<Value> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.reader.read_line(&mut line)? == 0 {
+                bail!(tr("程序已退出"));
+            }
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value["id"].as_u64() == Some(id) && value.get("method").is_none() {
+                if let Some(error) = value.get("error") {
+                    bail!("{}", error["message"].as_str().unwrap_or("error"));
+                }
+                return Ok(value["result"].clone());
+            }
+            other(&value);
+        }
+    }
+}
+
+/// 握手：依次发 `steps`、等各自的回答（`initialize` 回了先发 `initialized`）。超过
+/// [`HANDSHAKE_WAIT`] 还没完就结束程序（读的那头随之读到结尾、报错）。
+fn handshake(
+    stdin: &mut ChildStdin,
+    lines: &mut Lines,
+    steps: &[(u64, &str, Value)],
+    killer: &fr_core::exec::Killer,
+) -> Result<Vec<Value>> {
+    let done = Arc::new(AtomicBool::new(false));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    {
+        let (done, timed_out, killer) = (done.clone(), timed_out.clone(), killer.clone());
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + HANDSHAKE_WAIT;
+            while std::time::Instant::now() < deadline {
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            timed_out.store(true, Ordering::SeqCst);
+            killer.kill();
+        });
+    }
+    let mut results = Vec::new();
+    let run = (|| -> Result<()> {
+        for (id, method, params) in steps {
+            write_line(
+                stdin,
+                &json!({ "id": id, "method": method, "params": params }),
+            )?;
+            results.push(lines.until(*id, |_| {})?);
+            if *method == "initialize" {
+                write_line(stdin, &json!({ "method": "initialized", "params": {} }))?;
+            }
+        }
+        Ok(())
+    })();
+    done.store(true, Ordering::SeqCst);
+    if timed_out.load(Ordering::SeqCst) {
+        bail!(tr("Codex 没有回应"));
+    }
+    run.map(|()| results)
+}
+
+fn write_line(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    stdin
+        .write_all(&line)
+        .and_then(|()| stdin.flush())
+        .context(tr("程序已退出"))
+}
+
+fn client_info() -> Value {
+    json!({ "clientInfo": { "name": "kuai", "title": "Kuai", "version": env!("CARGO_PKG_VERSION") } })
+}
+
+pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
+    let (tree, pipes) = crate::launch_env::spawn(
+        &start.command,
+        &["app-server".to_string()],
+        &start.cwd,
+        &[],
+        &[],
+    )?;
+    let killer = tree.killer();
+    let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
+    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
+    let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
+    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    {
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let line = strip_ansi(line.trim());
+                if line.is_empty() || crate::launch_env::noise(&line) {
+                    continue;
+                }
+                let mut tail = lock(&tail);
+                tail.push(line);
+                let extra = tail.len().saturating_sub(12);
+                tail.drain(..extra);
+            }
+        });
+    }
+    let (approval, sandbox, _) = policy(&start.mode);
+    let cwd = start.cwd.to_string_lossy().to_string();
+    let mut thread = json!({ "cwd": cwd, "approvalPolicy": approval, "sandbox": sandbox });
+    if !start.model.is_empty() {
+        thread["model"] = json!(start.model);
+    }
+    let (method, params) = match start.resume.is_empty() {
+        true => ("thread/start", thread),
+        false => {
+            let mut params = thread;
+            params["threadId"] = json!(start.resume);
+            ("thread/resume", params)
+        }
+    };
+    let mut lines = Lines {
+        reader: BufReader::new(stdout),
+    };
+    let shaken = handshake(
+        &mut stdin,
+        &mut lines,
+        &[(1, "initialize", client_info()), (2, method, params)],
+        &killer,
+    );
+    let results = match shaken {
+        Ok(done) => done,
+        Err(err) => {
+            killer.kill();
+            let tail = lock(&tail).join("\n");
+            match tail.is_empty() {
+                true => return Err(err),
+                false => bail!("{err:#}\n{tail}"),
+            }
+        }
+    };
+    let version = results[0]["userAgent"]
+        .as_str()
+        .and_then(|agent| agent.split('/').nth(1))
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_default()
+        .to_string();
+    let thread_id = results[1]["thread"]["id"]
+        .as_str()
+        .context(tr("Codex 没有给会话号"))?
+        .to_string();
+    sink.info(|info| {
+        info.session = thread_id.clone();
+        info.version = version.clone();
+        if info.mode.is_empty() {
+            info.mode = "edits".into();
+        }
+    });
+    sink.caps(Caps {
+        models: Vec::new(),
+        modes: modes(),
+        commands: Vec::new(),
+        steer: true,
+    });
+    if sink.current().status == Status::Starting {
+        sink.status(Status::Idle);
+    }
+    let codex = Arc::new(Codex {
+        inner: Mutex::new(Inner {
+            stdin,
+            next_id: 10,
+            pending: HashMap::new(),
+            handler: Handler {
+                thread: thread_id,
+                cwd,
+                ..Default::default()
+            },
+        }),
+        killer,
+        killed: AtomicBool::new(false),
+        sink: sink.clone(),
+        settings: Mutex::new((
+            start.model.clone(),
+            start.effort.clone(),
+            start.mode.clone(),
+        )),
+    });
+    {
+        let codex = codex.clone();
+        std::thread::spawn(move || {
+            let mut reader = lines.reader;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                super::debug_log("codex", line.trim_end());
+                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    codex.on_line(&value);
+                }
+            }
+            let status = tree.wait();
+            if codex.killed.load(Ordering::SeqCst) {
+                return;
+            }
+            let failed = !status.as_ref().is_ok_and(|status| status.success());
+            let tail = lock(&tail).join("\n");
+            let error = match (failed, tail.is_empty()) {
+                (false, _) => None,
+                (true, true) => Some(tr("程序意外退出").to_string()),
+                (true, false) => Some(tail),
+            };
+            codex.sink.exited(error);
+        });
+    }
+    codex.request("model/list", json!({}), Pending::Models)?;
+    codex.request("account/rateLimits/read", json!({}), Pending::Limits)?;
+    let cwd = lock(&codex.inner).handler.cwd.clone();
+    codex.request("skills/list", json!({ "cwds": [cwd] }), Pending::Skills)?;
+    Ok(codex)
+}
+
+/// `skills/list` 的回答：(名字和路径, `$` 菜单列的)。关掉的不列。
+fn skills_of(result: &Value) -> (Vec<(String, String)>, Vec<Command>) {
+    let mut skills = Vec::new();
+    let mut commands = Vec::new();
+    for entry in result["data"].as_array().into_iter().flatten() {
+        for skill in entry["skills"].as_array().into_iter().flatten() {
+            if skill["enabled"].as_bool() == Some(false) {
+                continue;
+            }
+            let Some(name) = skill["name"].as_str() else {
+                continue;
+            };
+            skills.push((
+                name.to_string(),
+                skill["path"].as_str().unwrap_or_default().to_string(),
+            ));
+            commands.push(Command {
+                name: name.to_string(),
+                detail: skill["shortDescription"]
+                    .as_str()
+                    .or_else(|| skill["description"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                hint: String::new(),
+                skill: true,
+            });
+        }
+    }
+    (skills, commands)
+}
+
+/// 新建会话页列模型、技能用：启动一次、问 `model/list` 和用户的技能（仓库里的开了会话才有），
+/// 读完就结束。
+pub(crate) fn probe(command: &str) -> Result<Caps> {
+    let home = std::path::PathBuf::from(fr_core::dir::home());
+    let (tree, pipes) =
+        crate::launch_env::spawn(command, &["app-server".to_string()], &home, &[], &[])?;
+    let killer = tree.killer();
+    std::thread::spawn(move || {
+        let _ = tree.wait();
+    });
+    let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
+    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
+    let mut lines = Lines {
+        reader: BufReader::new(stdout),
+    };
+    let shaken = handshake(
+        &mut stdin,
+        &mut lines,
+        &[
+            (1, "initialize", client_info()),
+            (2, "model/list", json!({})),
+        ],
+        &killer,
+    );
+    // 技能问不到（旧版没有这个方法）不影响模型列表
+    let skills = shaken.is_ok().then(|| {
+        let ask = json!({ "cwds": [home.to_string_lossy()] });
+        handshake(&mut stdin, &mut lines, &[(3, "skills/list", ask)], &killer)
+    });
+    killer.kill();
+    let results = shaken?;
+    let commands = match skills {
+        Some(Ok(skills)) => skills_of(&skills[0]).1,
+        _ => Vec::new(),
+    };
+    Ok(Caps {
+        models: models(&results[1]),
+        modes: modes(),
+        commands,
+        steer: true,
+    })
+}
+
+fn models(result: &Value) -> Vec<Model> {
+    result["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["hidden"].as_bool() != Some(true))
+        .filter_map(|model| {
+            let id = model["id"]
+                .as_str()
+                .or_else(|| model["model"].as_str())?
+                .to_string();
+            Some(Model {
+                name: model["displayName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                detail: model["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                efforts: model["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_string))
+                    .collect(),
+                effort: model["defaultReasoningEffort"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                default: model["isDefault"].as_bool() == Some(true),
+                id,
+            })
+        })
+        .collect()
+}
+
+/// 去掉日志里的颜色序列。
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+enum Pending {
+    Models,
+    Limits,
+    Skills,
+    /// `turn/start`：回的里面有这一轮的编号
+    Turn,
+    Other,
+}
+
+struct Codex {
+    inner: Mutex<Inner>,
+    killer: fr_core::exec::Killer,
+    killed: AtomicBool,
+    sink: Sink,
+    /// 下一轮用的模型、思考深度、权限模式
+    settings: Mutex<(String, String, String)>,
+}
+
+struct Inner {
+    stdin: ChildStdin,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    handler: Handler,
+}
+
+impl Codex {
+    fn request(&self, method: &str, params: Value, pending: Pending) -> Result<()> {
+        let mut inner = lock(&self.inner);
+        inner.next_id += 1;
+        let id = inner.next_id;
+        inner.pending.insert(id, pending);
+        write_line(
+            &mut inner.stdin,
+            &json!({ "id": id, "method": method, "params": params }),
+        )
+    }
+
+    fn on_line(&self, value: &Value) {
+        let mut inner = lock(&self.inner);
+        let has_method = value.get("method").is_some();
+        let has_id = value.get("id").is_some_and(|id| !id.is_null());
+        if !has_method && has_id {
+            // 我们发的请求的回答
+            let Some(pending) = value["id"]
+                .as_u64()
+                .and_then(|id| inner.pending.remove(&id))
+            else {
+                return;
+            };
+            let error = value
+                .get("error")
+                .map(|e| e["message"].as_str().unwrap_or("error").to_string());
+            inner
+                .handler
+                .on_response(&self.sink, pending, &value["result"], error);
+            return;
+        }
+        let replies = match has_id {
+            true => inner.handler.on_request(&self.sink, value),
+            false => {
+                inner.handler.on_notification(&self.sink, value);
+                Vec::new()
+            }
+        };
+        for reply in replies {
+            let _ = write_line(&mut inner.stdin, &reply);
+        }
+    }
+
+    fn input(&self, message: &Message) -> Vec<Value> {
+        let mut input = Vec::new();
+        if !message.text.is_empty() {
+            input.push(json!({ "type": "text", "text": message.text, "text_elements": [] }));
+        }
+        for image in &message.images {
+            input.push(json!({ "type": "localImage", "path": image.path.to_string_lossy() }));
+        }
+        // 文字里提到的技能（`$名字`）
+        let inner = lock(&self.inner);
+        for (name, path) in &inner.handler.skills {
+            if mentions(&message.text, name) {
+                input.push(json!({ "type": "skill", "name": name, "path": path }));
+            }
+        }
+        input
+    }
+}
+
+/// 文字里有没有 `$名字`（后面不接名字里能有的字符）。
+fn mentions(text: &str, name: &str) -> bool {
+    let needle = format!("${name}");
+    text.match_indices(&needle).any(|(at, _)| {
+        text[at + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'))
+    })
+}
+
+impl Driver for Codex {
+    fn send(&self, message: &Message, how: Delivery) -> Result<()> {
+        let input = self.input(message);
+        let (thread, turn) = {
+            let inner = lock(&self.inner);
+            (inner.handler.thread.clone(), inner.handler.turn.clone())
+        };
+        match (how, turn) {
+            (Delivery::Steer, Some(turn)) | (Delivery::Queue, Some(turn)) => self.request(
+                "turn/steer",
+                json!({ "threadId": thread, "expectedTurnId": turn, "input": input }),
+                Pending::Other,
+            ),
+            _ => {
+                let (model, effort, mode) = lock(&self.settings).clone();
+                let (approval, _, sandbox) = policy(&mode);
+                let mut params = json!({
+                    "threadId": thread,
+                    "input": input,
+                    "approvalPolicy": approval,
+                    "sandboxPolicy": sandbox,
+                });
+                if !model.is_empty() {
+                    params["model"] = json!(model);
+                }
+                if !effort.is_empty() {
+                    params["effort"] = json!(effort);
+                }
+                self.request("turn/start", params, Pending::Turn)
+            }
+        }
+    }
+
+    fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
+        let mut inner = lock(&self.inner);
+        let pending = inner
+            .handler
+            .asks
+            .remove(&ask.id)
+            .context(tr("这个问题已经回答过了"))?;
+        let result = match &pending.kind {
+            AskSource::Question => {
+                let mut answers = serde_json::Map::new();
+                if let AskKind::Question { questions } = &ask.kind {
+                    for (question, picked) in questions.iter().zip(&answer.answers) {
+                        answers.insert(question.id.clone(), json!({ "answers": picked }));
+                    }
+                }
+                json!({ "answers": answers })
+            }
+            AskSource::Permissions(requested) => {
+                let allowed = matches!(
+                    choice_kind(ask, &answer.choice),
+                    Some(ChoiceKind::Allow | ChoiceKind::Session | ChoiceKind::Always)
+                );
+                match allowed {
+                    true => json!({ "permissions": requested, "scope": "turn" }),
+                    false => json!({ "permissions": {} }),
+                }
+            }
+            AskSource::Decisions(decisions) => {
+                let picked = answer
+                    .choice
+                    .strip_prefix('d')
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|n| decisions.get(n))
+                    .cloned()
+                    .unwrap_or_else(|| json!("decline"));
+                if picked == "decline" || picked == "cancel" {
+                    inner.handler.declined.insert(pending.item.clone());
+                }
+                json!({ "decision": picked })
+            }
+        };
+        write_line(
+            &mut inner.stdin,
+            &json!({ "id": pending.request, "result": result }),
+        )
+    }
+
+    fn interrupt(&self) -> Result<()> {
+        let (thread, turn) = {
+            let inner = lock(&self.inner);
+            (inner.handler.thread.clone(), inner.handler.turn.clone())
+        };
+        let Some(turn) = turn else {
+            return Ok(());
+        };
+        lock(&self.inner).handler.interrupted = true;
+        self.request(
+            "turn/interrupt",
+            json!({ "threadId": thread, "turnId": turn }),
+            Pending::Other,
+        )
+    }
+
+    fn set(&self, set: &Set) -> Result<()> {
+        let mut settings = lock(&self.settings);
+        if let Some(model) = &set.model {
+            settings.0 = model.clone();
+        }
+        if let Some(effort) = &set.effort {
+            settings.1 = effort.clone();
+        }
+        if let Some(mode) = &set.mode {
+            settings.2 = mode.clone();
+        }
+        let (model, effort, mode) = settings.clone();
+        drop(settings);
+        // Codex 每一轮带着模型、思考深度、审批策略：下一轮生效
+        self.sink.info(|info| {
+            info.model = model.clone();
+            info.effort = effort.clone();
+            info.mode = mode.clone();
+        });
+        Ok(())
+    }
+
+    fn kill(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        self.killer.kill();
+    }
+}
+
+fn choice_kind(ask: &Ask, id: &str) -> Option<ChoiceKind> {
+    match &ask.kind {
+        AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. } => choices
+            .iter()
+            .find(|choice| choice.id == id)
+            .map(|choice| choice.kind),
+        _ => None,
+    }
+}
+
+/// 一个要回答的请求从哪来、怎么回。
+enum AskSource {
+    /// 批准：可选的决定（`accept`、`{acceptWithExecpolicyAmendment: …}` 这些）
+    Decisions(Vec<Value>),
+    Question,
+    /// 要更多权限：要的那些
+    Permissions(Value),
+}
+
+struct PendingAsk {
+    /// Codex 那边的请求编号（原样回）
+    request: Value,
+    item: String,
+    kind: AskSource,
+}
+
+/// 读 Codex 的通知和请求、改会话（不碰进程，测试直接喂 JSON）。
+#[derive(Default)]
+struct Handler {
+    thread: String,
+    cwd: String,
+    /// 正在进行的这一轮
+    turn: Option<String>,
+    asks: HashMap<String, PendingAsk>,
+    declined: HashSet<String>,
+    /// 读文件这类命令：输出不往条里接
+    quiet: HashSet<String>,
+    /// 思考摘要接到第几段了
+    summary_index: HashMap<String, i64>,
+    skills: Vec<(String, String)>,
+    interrupted: bool,
+}
+
+impl Handler {
+    fn on_response(
+        &mut self,
+        sink: &Sink,
+        pending: Pending,
+        result: &Value,
+        error: Option<String>,
+    ) {
+        if let Some(error) = error {
+            if matches!(pending, Pending::Turn) {
+                let id = sink.local_id();
+                let mut item = sink.new_item(id, ItemStatus::Failed, Body::Error { text: error });
+                item.end = Some(item.at);
+                sink.item(item);
+                sink.end_turn(TurnEnd::Failed);
+            }
+            return;
+        }
+        match pending {
+            Pending::Models => {
+                let list = models(result);
+                let mut caps = sink_caps(sink);
+                caps.models = list;
+                sink.caps(caps);
+            }
+            Pending::Limits => on_limits(sink, &result["rateLimits"]),
+            Pending::Skills => {
+                let (skills, commands) = skills_of(result);
+                self.skills = skills;
+                let mut caps = sink_caps(sink);
+                caps.commands = commands;
+                sink.caps(caps);
+            }
+            Pending::Turn => {
+                if let Some(turn) = result["turn"]["id"].as_str() {
+                    self.turn = Some(turn.to_string());
+                }
+            }
+            Pending::Other => {}
+        }
+    }
+
+    fn on_notification(&mut self, sink: &Sink, value: &Value) {
+        let params = &value["params"];
+        match value["method"].as_str().unwrap_or_default() {
+            "turn/started" => {
+                if let Some(turn) = params["turn"]["id"].as_str() {
+                    self.turn = Some(turn.to_string());
+                }
+                sink.begin_turn();
+            }
+            "item/started" | "item/completed" => {
+                let completed = value["method"] == "item/completed";
+                self.on_item(sink, &params["item"], completed);
+            }
+            "item/agentMessage/delta" | "item/commandExecution/outputDelta" => {
+                let id = params["itemId"].as_str().unwrap_or_default();
+                if !self.quiet.contains(id) {
+                    sink.append(id, params["delta"].as_str().unwrap_or_default());
+                }
+            }
+            "item/reasoning/summaryTextDelta" => {
+                let id = params["itemId"].as_str().unwrap_or_default();
+                let index = params["summaryIndex"].as_i64().unwrap_or(0);
+                let last = self.summary_index.insert(id.to_string(), index);
+                if last.is_some_and(|last| last != index) {
+                    sink.append(id, "\n\n");
+                }
+                sink.append(id, params["delta"].as_str().unwrap_or_default());
+            }
+            "turn/plan/updated" => {
+                let turn = params["turnId"].as_str().unwrap_or_default();
+                let todos: Vec<Todo> = params["plan"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|step| Todo {
+                        text: step["step"].as_str().unwrap_or_default().to_string(),
+                        state: match step["status"].as_str() {
+                            Some("completed") => TodoState::Done,
+                            Some("inProgress" | "in_progress") => TodoState::Active,
+                            _ => TodoState::Pending,
+                        },
+                    })
+                    .collect();
+                let id = format!("plan-{turn}");
+                let item = match sink.get(&id) {
+                    Some(mut item) => {
+                        item.body = Body::Todo { todos };
+                        item
+                    }
+                    None => sink.new_item(id, ItemStatus::Done, Body::Todo { todos }),
+                };
+                sink.item(item);
+            }
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                let used = usage["last"]["totalTokens"].as_u64().unwrap_or(0);
+                let max = usage["modelContextWindow"].as_u64().unwrap_or(0);
+                if max > 0 {
+                    sink.info(|info| info.context = Some(fr_core::agent::Context { used, max }));
+                }
+            }
+            "account/rateLimits/updated" => on_limits(sink, &params["rateLimits"]),
+            "thread/name/updated" => {
+                if let Some(name) = params["threadName"].as_str() {
+                    let name = name.to_string();
+                    sink.info(|info| info.title = name.clone());
+                }
+            }
+            "serverRequest/resolved" => {
+                let request = &params["requestId"];
+                let found = self
+                    .asks
+                    .iter()
+                    .find(|(_, ask)| &ask.request == request)
+                    .map(|(id, _)| id.clone());
+                if let Some(id) = found {
+                    self.asks.remove(&id);
+                    sink.answered(&id);
+                }
+            }
+            "error" => {
+                let text = params["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let retry = params["willRetry"].as_bool() == Some(true);
+                let id = sink.local_id();
+                let body = match retry {
+                    true => Body::Notice { text, warn: true },
+                    false => Body::Error { text },
+                };
+                let status = match retry {
+                    true => ItemStatus::Done,
+                    false => ItemStatus::Failed,
+                };
+                let mut item = sink.new_item(id, status, body);
+                item.end = Some(item.at);
+                sink.item(item);
+            }
+            "turn/completed" => {
+                let turn = &params["turn"];
+                let end = match (turn["status"].as_str(), self.interrupted) {
+                    (_, true) | (Some("interrupted"), _) => TurnEnd::Stopped,
+                    (Some("failed"), _) => TurnEnd::Failed,
+                    _ => TurnEnd::Done,
+                };
+                if end == TurnEnd::Failed
+                    && let Some(message) = turn["error"]["message"].as_str()
+                {
+                    let id = sink.local_id();
+                    let mut item = sink.new_item(
+                        id,
+                        ItemStatus::Failed,
+                        Body::Error {
+                            text: message.to_string(),
+                        },
+                    );
+                    item.end = Some(item.at);
+                    sink.item(item);
+                }
+                for id in self.asks.keys() {
+                    sink.answered(id);
+                }
+                self.asks.clear();
+                self.turn = None;
+                self.interrupted = false;
+                sink.end_turn(end);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_item(&mut self, sink: &Sink, item: &Value, completed: bool) {
+        let id = item["id"].as_str().unwrap_or_default().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let Some((body, mut status)) = item_body(item, completed) else {
+            return;
+        };
+        if matches!(
+            body,
+            Body::Tool {
+                class: ToolClass::Read | ToolClass::List | ToolClass::Search,
+                ..
+            }
+        ) {
+            self.quiet.insert(id.clone());
+        }
+        if completed && self.declined.remove(&id) {
+            status = ItemStatus::Declined;
+        }
+        let mut next = match sink.get(&id) {
+            Some(mut old) => {
+                // 逐字接上的文字比开始时的长：开始时的空着，完成时用完整的
+                old.body = body;
+                old.status = status;
+                old
+            }
+            None => sink.new_item(id, status, body),
+        };
+        if completed {
+            next.end = Some(now_ms());
+            self.quiet.remove(&next.id);
+            self.summary_index.remove(&next.id);
+        }
+        sink.item(next);
+    }
+
+    fn on_request(&mut self, sink: &Sink, value: &Value) -> Vec<Value> {
+        let request = value["id"].clone();
+        let params = &value["params"];
+        let item = params["itemId"].as_str().unwrap_or_default().to_string();
+        let ask_id = format!("r{}", request.to_string().trim_matches('"'));
+        let (kind, source) = match value["method"].as_str().unwrap_or_default() {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                let file = value["method"] == "item/fileChange/requestApproval";
+                let decisions: Vec<Value> = match params["availableDecisions"].as_array() {
+                    Some(list) if !list.is_empty() => list.clone(),
+                    _ => ["accept", "acceptForSession", "decline", "cancel"]
+                        .map(|d| json!(d))
+                        .to_vec(),
+                };
+                let mut choices = Vec::new();
+                let deny = decisions
+                    .iter()
+                    .position(|d| d == "decline")
+                    .or_else(|| decisions.iter().position(|d| d == "cancel"));
+                for (n, decision) in decisions.iter().enumerate() {
+                    let (kind, label) = match decision {
+                        Value::String(s) if s == "accept" => (ChoiceKind::Allow, String::new()),
+                        Value::String(s) if s == "acceptForSession" => {
+                            (ChoiceKind::Session, String::new())
+                        }
+                        Value::String(s) if s == "decline" || s == "cancel" => {
+                            if Some(n) != deny {
+                                continue;
+                            }
+                            (ChoiceKind::Deny, String::new())
+                        }
+                        Value::Object(map) if map.contains_key("acceptWithExecpolicyAmendment") => {
+                            let words =
+                                map["acceptWithExecpolicyAmendment"]["execpolicy_amendment"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                            (ChoiceKind::Always, words)
+                        }
+                        _ => continue,
+                    };
+                    choices.push(Choice {
+                        id: format!("d{n}"),
+                        kind,
+                        label,
+                    });
+                }
+                // 还没画出来的那条（批准先于 item/started 到）补一条
+                if !item.is_empty() && sink.get(&item).is_none() && !file {
+                    let body = Body::Command {
+                        command: shell::shown(params["command"].as_str().unwrap_or_default()),
+                        cwd: params["cwd"].as_str().unwrap_or_default().to_string(),
+                        detail: String::new(),
+                        output: String::new(),
+                        exit: None,
+                        background: false,
+                    };
+                    sink.item(sink.new_item(item.clone(), ItemStatus::Running, body));
+                }
+                (
+                    AskKind::Approve {
+                        title: match file {
+                            true => "fileChange".into(),
+                            false => "commandExecution".into(),
+                        },
+                        detail: params["reason"].as_str().unwrap_or_default().to_string(),
+                        choices,
+                    },
+                    AskSource::Decisions(decisions),
+                )
+            }
+            "item/tool/requestUserInput" => (
+                AskKind::Question {
+                    questions: params["questions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|q| Question {
+                            id: q["id"].as_str().unwrap_or_default().to_string(),
+                            header: q["header"].as_str().unwrap_or_default().to_string(),
+                            text: q["question"].as_str().unwrap_or_default().to_string(),
+                            options: q["options"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|o| {
+                                    Some(QuestionOption {
+                                        label: o["label"].as_str()?.to_string(),
+                                        detail: o["description"]
+                                            .as_str()
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                    })
+                                })
+                                .collect(),
+                            multi: false,
+                            other: q["isOther"].as_bool() != Some(false),
+                        })
+                        .collect(),
+                },
+                AskSource::Question,
+            ),
+            "item/permissions/requestApproval" => (
+                AskKind::Approve {
+                    title: "permissions".into(),
+                    detail: params["reason"].as_str().unwrap_or_default().to_string(),
+                    choices: vec![
+                        Choice {
+                            id: "allow".into(),
+                            kind: ChoiceKind::Allow,
+                            label: String::new(),
+                        },
+                        Choice {
+                            id: "deny".into(),
+                            kind: ChoiceKind::Deny,
+                            label: String::new(),
+                        },
+                    ],
+                },
+                AskSource::Permissions(params["permissions"].clone()),
+            ),
+            other => {
+                // MCP 的表单这类：不支持，回绝
+                let result = match other {
+                    "mcpServer/elicitation/request" => json!({ "action": "decline" }),
+                    _ => {
+                        return vec![json!({
+                            "id": request,
+                            "error": { "code": -32601, "message": format!("unsupported: {other}") },
+                        })];
+                    }
+                };
+                return vec![json!({ "id": request, "result": result })];
+            }
+        };
+        self.asks.insert(
+            ask_id.clone(),
+            PendingAsk {
+                request,
+                item: item.clone(),
+                kind: source,
+            },
+        );
+        sink.ask(Ask {
+            id: ask_id,
+            item,
+            kind,
+        });
+        Vec::new()
+    }
+}
+
+/// 现在的能力（改一部分再交回去）。
+fn sink_caps(sink: &Sink) -> Caps {
+    sink.with(|_, core| core.state.caps.clone())
+        .unwrap_or_default()
+}
+
+/// Codex 的一条 → 我们的一条。不画的（用户的话：我们自己加了）是 None。
+fn item_body(item: &Value, completed: bool) -> Option<(Body, ItemStatus)> {
+    let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+    let running = if completed {
+        ItemStatus::Done
+    } else {
+        ItemStatus::Running
+    };
+    let status_of = |status: &Value| match status.as_str() {
+        Some("inProgress") => ItemStatus::Running,
+        Some("failed") => ItemStatus::Failed,
+        Some("declined") => ItemStatus::Declined,
+        Some("completed") => ItemStatus::Done,
+        _ => running,
+    };
+    let body = match item["type"].as_str()? {
+        "agentMessage" => (Body::Assistant { text: text("text") }, running),
+        "reasoning" => {
+            let join = |key: &str| {
+                item[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            let summary = join("summary");
+            let text = match summary.is_empty() {
+                true => join("content"),
+                false => summary,
+            };
+            (Body::Reasoning { text }, running)
+        }
+        "commandExecution" => {
+            let mut status = status_of(&item["status"]);
+            let exit = item["exitCode"].as_i64().map(|code| code as i32);
+            if status == ItemStatus::Done && exit.is_some_and(|code| code != 0) {
+                status = ItemStatus::Failed;
+            }
+            let output = tail(&text("aggregatedOutput"), OUTPUT_MAX);
+            let raw = text("command");
+            let command = shell::shown(&raw);
+            let quiet = item["commandActions"]
+                .as_array()
+                .map(Vec::as_slice)
+                .and_then(action_quiet)
+                .or_else(|| shell::classify(&raw));
+            let body = match quiet {
+                Some(quiet) => Body::Tool {
+                    class: quiet.class,
+                    name: "command".into(),
+                    target: quiet.target,
+                    detail: quiet.detail,
+                    input: command,
+                    output: match (quiet.class, status) {
+                        (ToolClass::Read, ItemStatus::Done) => String::new(),
+                        _ => output,
+                    },
+                },
+                None => Body::Command {
+                    command,
+                    cwd: text("cwd"),
+                    detail: String::new(),
+                    output,
+                    exit,
+                    background: false,
+                },
+            };
+            (body, status)
+        }
+        "fileChange" => {
+            let files = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|change| {
+                    let path = change["path"].as_str().unwrap_or_default();
+                    let diff = change["diff"].as_str().unwrap_or_default();
+                    let kind = &change["kind"];
+                    let op = match kind["type"].as_str() {
+                        Some("add") => EditOp::Add,
+                        Some("delete") => EditOp::Delete,
+                        _ if kind["move_path"].is_string() => EditOp::Move,
+                        _ => EditOp::Update,
+                    };
+                    let hunks = match (op, diff.contains("@@")) {
+                        (EditOp::Add, false) => fr_core::agent::whole_file(diff),
+                        _ => fr_core::agent::parse_hunks(diff),
+                    };
+                    let mut file = FileEdit::new(path, op, hunks);
+                    file.to = kind["move_path"].as_str().unwrap_or_default().to_string();
+                    file
+                })
+                .collect();
+            (
+                Body::Edit {
+                    files,
+                    output: String::new(),
+                },
+                status_of(&item["status"]),
+            )
+        }
+        "mcpToolCall" => {
+            let output = match item["error"]["message"].as_str() {
+                Some(error) => error.to_string(),
+                None => content_text(&item["result"]["content"]),
+            };
+            let status = match item["error"].is_object() {
+                true => ItemStatus::Failed,
+                false => status_of(&item["status"]),
+            };
+            (
+                Body::Tool {
+                    class: ToolClass::Mcp,
+                    name: text("tool"),
+                    target: format!("{} · {}", text("server"), text("tool")),
+                    detail: String::new(),
+                    input: pretty(&item["arguments"]),
+                    output: tail(&output, OUTPUT_MAX),
+                },
+                status,
+            )
+        }
+        "dynamicToolCall" => (
+            Body::Tool {
+                class: ToolClass::Other,
+                name: text("tool"),
+                target: String::new(),
+                detail: String::new(),
+                input: pretty(&item["arguments"]),
+                output: tail(&content_text(&item["contentItems"]), OUTPUT_MAX),
+            },
+            match item["success"].as_bool() {
+                Some(false) => ItemStatus::Failed,
+                _ => status_of(&item["status"]),
+            },
+        ),
+        "webSearch" => (
+            Body::Tool {
+                class: ToolClass::Web,
+                name: "webSearch".into(),
+                target: text("query"),
+                detail: String::new(),
+                input: String::new(),
+                output: String::new(),
+            },
+            running,
+        ),
+        "imageView" => (
+            Body::Tool {
+                class: ToolClass::Read,
+                name: "imageView".into(),
+                target: text("path"),
+                detail: String::new(),
+                input: String::new(),
+                output: String::new(),
+            },
+            running,
+        ),
+        "collabAgentToolCall" | "subAgentActivity" => (
+            Body::Tool {
+                class: ToolClass::Agent,
+                name: text("type"),
+                target: item["prompt"]
+                    .as_str()
+                    .or_else(|| item["agentPath"].as_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect(),
+                detail: text("model"),
+                input: String::new(),
+                output: String::new(),
+            },
+            running,
+        ),
+        "plan" => (Body::Plan { text: text("text") }, running),
+        "contextCompaction" if completed => (
+            Body::Notice {
+                text: tr("对话已压缩").to_string(),
+                warn: false,
+            },
+            ItemStatus::Done,
+        ),
+        _ => return None,
+    };
+    Some(body)
+}
+
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn pretty(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        _ => serde_json::to_string_pretty(value).unwrap_or_default(),
+    }
+}
+
+/// Codex 自己归了类、全是读取、列出、搜索的命令：第一项当目标，其余列在后面。
+fn action_quiet(actions: &[Value]) -> Option<shell::Quiet> {
+    let first = actions.first()?;
+    let all = actions
+        .iter()
+        .all(|a| matches!(a["type"].as_str(), Some("read" | "listFiles" | "search")));
+    if !all {
+        return None;
+    }
+    let class = match first["type"].as_str() {
+        Some("read") => ToolClass::Read,
+        Some("search") => ToolClass::Search,
+        _ => ToolClass::List,
+    };
+    let target = match class {
+        ToolClass::Search => first["query"].as_str(),
+        _ => first["path"].as_str(),
+    };
+    let names: Vec<&str> = actions
+        .iter()
+        .skip(1)
+        .filter_map(|a| a["path"].as_str().or_else(|| a["name"].as_str()))
+        .collect();
+    Some(shell::Quiet {
+        class,
+        target: target.unwrap_or_default().to_string(),
+        detail: names.join(", "),
+    })
+}
+
+fn tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…\n{}", &text[start..])
+}
+
+/// 用量：`primary`、`secondary` 两个窗口，按长短起名。
+fn on_limits(sink: &Sink, limits: &Value) {
+    let list: Vec<Limit> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| {
+            let window = &limits[key];
+            let used = window["usedPercent"].as_f64()?;
+            let minutes = window["windowDurationMins"].as_u64().unwrap_or(0);
+            let name = match minutes {
+                300 => "5h".to_string(),
+                10080 => "7d".to_string(),
+                m if m > 0 && m % 1440 == 0 => format!("{}d", m / 1440),
+                m if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+                m => format!("{m}m"),
+            };
+            Some(Limit {
+                name,
+                label: String::new(),
+                used: used.round().clamp(0.0, 100.0) as u8,
+                resets: window["resetsAt"].as_u64(),
+            })
+        })
+        .collect();
+    if !list.is_empty() {
+        sink.info(|info| info.limits = list.clone());
+    }
+}
+
+#[cfg(test)]
+#[path = "codex_tests.rs"]
+mod tests;

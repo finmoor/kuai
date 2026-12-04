@@ -286,6 +286,11 @@ impl AppState {
         Some(conn.hello.protocol)
     }
 
+    /// 主机 `key` 现在连着的连接；没连着是 None。
+    pub fn live_conn(&self, key: &str) -> Option<Arc<Connection>> {
+        self.links.get(key).filter(|conn| conn.is_alive()).cloned()
+    }
+
     /// 终端 `term`（主机 `key` 上的）是哪个任务的哪一次运行。已经结束、转成了普通会话的不算。
     pub fn task_run_of(&self, key: &str, term: &str) -> Option<(&fr_core::tasks::Task, &Run)> {
         let book = self.tasks.books.get(key)?;

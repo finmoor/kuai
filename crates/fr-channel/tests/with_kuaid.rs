@@ -185,11 +185,18 @@ fn opened(stream: &mut TermStream) -> (String, bool, u64) {
     }
 }
 
-/// 终端里开的 shell：不读用户的配置，免得各台电脑不一样。
+/// 终端里开的 shell：不读用户的配置，免得各台电脑不一样；不存输入历史，测试敲的命令不进用户的 PowerShell 历史。
 fn shell() -> Vec<String> {
-    ["powershell.exe", "-NoLogo", "-NoProfile"]
-        .map(String::from)
-        .to_vec()
+    [
+        "powershell.exe",
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        "Set-PSReadLineOption -HistorySaveStyle SaveNothing",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[test]

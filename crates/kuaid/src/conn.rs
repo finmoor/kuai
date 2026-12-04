@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 
 use crate::VERSION;
 use crate::archive::Archive;
-use crate::chat::Chats;
 use crate::files::{self, Uploads};
 use crate::out::Outbox;
 use crate::relay::Relays;
@@ -57,10 +56,10 @@ pub struct Shared {
     pub workspaces: Workspaces,
     /// 定时任务（协议 18），存在仓库列表旁边
     pub tasks: Tasks,
-    /// 对话视图的订阅（协议 20）
-    pub chats: Chats,
     /// 归档的会话（协议 24）
     pub archive: Archive,
+    /// 对话会话（协议 25）
+    pub agents: crate::agent::Agents,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的
@@ -106,6 +105,13 @@ impl Shared {
         archive: Archive,
     ) -> Arc<Shared> {
         let tasks = Tasks::new(workspaces.path().with_file_name("tasks.json"));
+        // 单元测试不往用户的目录里存
+        let agents = crate::agent::Agents::new(match cfg!(test) {
+            true => None,
+            false => Some(workspaces.path().with_file_name("agents")),
+        });
+        let listed = agents.clone();
+        terms.set_extra(Box::new(move || listed.list()));
         let shared = Arc::new(Shared {
             terms,
             conns: Mutex::default(),
@@ -115,8 +121,8 @@ impl Shared {
             drop_dir,
             workspaces,
             tasks,
-            chats: Chats::default(),
             archive,
+            agents,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
         });
@@ -148,8 +154,12 @@ impl Shared {
     /// 没有客户端连着、也没有终端会话，已经这样多久了。还有的话是 0。
     pub fn idle_for(&self) -> Duration {
         let mut last_busy = self.last_busy.lock().unwrap();
-        // 有按时运行的任务也不算闲着：退出了就没人按时运行它们了
-        if self.clients() > 0 || self.terms.count() > 0 || self.tasks.has_scheduled() {
+        // 有按时运行的任务、干着活的对话会话也不算闲着：退出了就没人按时运行、干活也断了
+        if self.clients() > 0
+            || self.terms.count() > 0
+            || self.tasks.has_scheduled()
+            || self.agents.busy()
+        {
             *last_busy = Instant::now();
             return Duration::ZERO;
         }
@@ -441,7 +451,7 @@ pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send 
     shared.tasks.unwatch(conn.id, None);
     shared.terms.unwatch(conn.id, None);
     shared.terms.detach(conn.id, None);
-    shared.chats.unwatch(conn.id, None);
+    shared.agents.unwatch(conn.id, None);
     shared.archive.unwatch(conn.id, None);
     conn.asks.lock().unwrap().clear();
     shared.conns.lock().unwrap().remove(&conn.id);
@@ -491,35 +501,22 @@ fn handle(
                 shared.tasks.unwatch(conn.id, Some(target));
                 shared.terms.unwatch(conn.id, Some(target));
                 shared.terms.detach(conn.id, Some(target));
-                shared.chats.unwatch(conn.id, Some(target));
+                shared.agents.unwatch(conn.id, Some(target));
                 shared.archive.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
-            }
-        }
-        // 对话视图（协议 20）
-        "chat_watch" => {
-            let term = param("term").and_then(Value::as_str).unwrap_or_default();
-            // 只推最后一段（客户端 1.37.1 起带）；不带的照旧推整份
-            let tail = param("tail").and_then(Value::as_bool).unwrap_or(false);
-            match term.strip_prefix(ARCHIVE_TERM) {
-                Some(archive) => shared.chats.watch_archive(
-                    shared,
-                    conn.id,
-                    id,
-                    archive.to_string(),
-                    tail,
-                    &conn.out,
-                ),
-                None => shared
-                    .chats
-                    .watch(shared, conn.id, id, term.to_string(), tail, &conn.out),
             }
         }
         // 归档（协议 24）
         "archive_watch" => shared.archive.watch(conn.id, id, &conn.out),
         "archive_delete" => {
             let archive = param("id").and_then(Value::as_str).unwrap_or_default();
-            conn.reply(id, shared.archive.delete(archive).map(|()| json!({})));
+            let deleted = shared.archive.delete(archive).map(|info| {
+                if info.agent.is_some() {
+                    shared.agents.delete_archived(&info.term);
+                }
+                json!({})
+            });
+            conn.reply(id, deleted);
         }
         "archive_rename" => {
             let archive = param("id").and_then(Value::as_str).unwrap_or_default();
@@ -563,32 +560,6 @@ fn handle(
             std::thread::spawn(move || {
                 let saved = archive_term(&shared, &term, &name);
                 conn.reply(id, saved.and_then(|info| Ok(serde_json::to_value(info)?)));
-            });
-        }
-        // 读记录、解开图片放到自己的线程里
-        "chat_image" => {
-            let session = param("session")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let at = param("at").and_then(Value::as_u64).unwrap_or_default();
-            let index = param("index").and_then(Value::as_u64).unwrap_or_default();
-            let conn = conn.clone();
-            let path = shared.chats.bound(conn.id, &session);
-            std::thread::spawn(move || {
-                let index = u32::try_from(index).unwrap_or(u32::MAX);
-                match crate::chat::image(path.as_deref(), at, index) {
-                    Ok((media, bytes)) => {
-                        let response = Response {
-                            id,
-                            result: Some(json!({ "media": media })),
-                            bytes: bytes.len() as u64,
-                            ..Default::default()
-                        };
-                        conn.send(&response, &bytes);
-                    }
-                    Err(err) => conn.reply(id, Err(err)),
-                }
             });
         }
         "relay_open" => {
@@ -680,6 +651,12 @@ fn handle(
                 .to_string();
             let (conn, shared) = (conn.clone(), shared.clone());
             std::thread::spawn(move || {
+                if fr_core::agent::is_agent_id(&term) {
+                    let closed = shared.agents.get(&term).is_some();
+                    shared.agents.close(&term, false);
+                    conn.reply(id, Ok(json!({ "closed": closed })));
+                    return;
+                }
                 let closed = shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
                 shared.archive.forget_live(&term);
                 conn.reply(id, Ok(json!({ "closed": closed })));
@@ -700,7 +677,16 @@ fn handle(
                 Err(err) => conn.reply(id, Err(err)),
             }
         }
-        "term_watch" => shared.terms.watch(conn.id, id, &conn.out),
+        "term_watch" => shared.terms.watch(
+            conn.id,
+            id,
+            &conn.out,
+            conn.protocol.load(Ordering::Relaxed) >= fr_core::agent::AGENT_SINCE,
+        ),
+        method if method.starts_with("agent_") => {
+            let method = method.to_string();
+            agent_request(shared, conn, request, &method);
+        }
         "state_apply" => {
             let applied = serde_json::from_value::<StateApply>(request.params)
                 .context("state_apply 参数无效")
@@ -916,10 +902,110 @@ fn simple(shared: &Shared, request: &Request) -> Result<Value> {
                 .unwrap_or(false),
         )?)?),
         "term_list" => Ok(json!({ "terms": shared.terms.list() })),
+        // 连同对话会话（测试、fr-probe 用）
+        "term_list_all" => Ok(json!({ "terms": shared.terms.with_extra(shared.terms.list()) })),
         "term_programs" => Ok(json!({
             "programs": shared.terms.programs(param("term").unwrap_or_default())
         })),
         other => bail!("未知方法：{other}"),
+    }
+}
+
+/// 对话会话的请求（协议 25）。要启动程序、读文件的放到自己的线程里。
+fn agent_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, method: &str) {
+    use fr_core::agent;
+    let id = request.id;
+    let text = |name: &str| {
+        request
+            .params
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let agents = shared.agents.clone();
+    let reply = |result: Result<()>| conn.reply(id, result.map(|()| json!({})));
+    match method {
+        "agent_watch" => match agents.watch(conn.id, id, &text("id"), &conn.out) {
+            Ok(true) => {}
+            // 归档了的：整份推完就结束
+            Ok(false) => conn.reply(id, Ok(json!({}))),
+            Err(err) => conn.reply(id, Err(err)),
+        },
+        "agent_stop" => reply(agents.stop(&text("id"))),
+        "agent_set" => reply(
+            serde_json::from_value::<agent::Set>(request.params.clone())
+                .context("agent_set 参数无效")
+                .and_then(|set| agents.set(set)),
+        ),
+        "agent_history" => conn.reply(
+            id,
+            serde_json::from_value::<agent::HistoryAsk>(request.params.clone())
+                .context("agent_history 参数无效")
+                .and_then(|ask| agents.history(&ask))
+                .and_then(|history| Ok(serde_json::to_value(history)?)),
+        ),
+        "agent_close" => {
+            let (session, name) = (text("id"), text("name"));
+            let (conn, shared) = (conn.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let saved = match shared.agents.close(&session, true) {
+                    Some(info) => shared
+                        .archive
+                        .save_agent(info, &name)
+                        .and_then(|info| Ok(serde_json::to_value(info)?)),
+                    None => Ok(json!({})),
+                };
+                conn.reply(id, saved);
+            });
+        }
+        "agent_image" => {
+            let (session, image) = (text("id"), text("image"));
+            let conn = conn.clone();
+            std::thread::spawn(move || match agents.image(&session, &image) {
+                Ok((mime, bytes)) => {
+                    let response = Response {
+                        id,
+                        result: Some(json!({ "mime": mime })),
+                        bytes: bytes.len() as u64,
+                        ..Default::default()
+                    };
+                    conn.send(&response, &bytes);
+                }
+                Err(err) => conn.reply(id, Err(err)),
+            });
+        }
+        _ => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let method = method.to_string();
+            let params = request.params;
+            std::thread::spawn(move || {
+                let result: Result<Value> = match method.as_str() {
+                    "agent_open" => serde_json::from_value::<agent::Open>(params)
+                        .context("agent_open 参数无效")
+                        .and_then(|open| agents.open(open, Some(&shared.archive)))
+                        .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),
+                    "agent_send" => serde_json::from_value::<agent::Send>(params)
+                        .context("agent_send 参数无效")
+                        .and_then(|send| agents.send(send))
+                        .map(|()| json!({})),
+                    "agent_answer" => serde_json::from_value::<agent::Answer>(params)
+                        .context("agent_answer 参数无效")
+                        .and_then(|answer| agents.answer(answer))
+                        .map(|()| json!({})),
+                    "agent_caps" => serde_json::from_value::<agent::CapsAsk>(params)
+                        .context("agent_caps 参数无效")
+                        .and_then(|ask| agents.caps(&ask))
+                        .and_then(|caps| Ok(serde_json::to_value(caps)?)),
+                    "agent_files" => serde_json::from_value::<agent::FilesAsk>(params)
+                        .context("agent_files 参数无效")
+                        .and_then(|ask| crate::agent::files(&ask))
+                        .and_then(|files| Ok(serde_json::to_value(files)?)),
+                    other => Err(anyhow::anyhow!("未知方法：{other}")),
+                };
+                conn.reply(id, result);
+            });
+        }
     }
 }
 

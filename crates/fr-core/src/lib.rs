@@ -1,8 +1,10 @@
 //! 核心逻辑：调用 git、解析输出、计算提交图布局、通信协议。不依赖界面，客户端和 kuaid 共用。
 
+pub mod agent;
 pub mod askpass;
+pub mod b64;
 pub mod blame;
-pub mod chat;
+pub mod claude_code;
 pub mod compare;
 pub mod dir;
 pub mod exe;

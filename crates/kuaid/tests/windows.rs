@@ -167,9 +167,16 @@ struct Client {
     next: u64,
 }
 
-/// 终端里开的 shell：不读用户的配置，免得各台电脑不一样。
+/// 终端里开的 shell：不读用户的配置，免得各台电脑不一样；不存输入历史，测试敲的命令不进用户的 PowerShell 历史。
 fn shell() -> Value {
-    json!(["powershell.exe", "-NoLogo", "-NoProfile"])
+    json!([
+        "powershell.exe",
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        "Set-PSReadLineOption -HistorySaveStyle SaveNothing"
+    ])
 }
 
 impl Client {
@@ -504,8 +511,8 @@ fn 不点名时开系统的默认_shell() {
     let (response, _) = client.take("term_open 的回答", |r| r.id == id && r.ask.is_none());
     assert_eq!(response.error, None, "开不了终端");
     let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
-    // PowerShell 和命令提示符都认这一句
-    client.line(&opened.term, "echo shell-is-up");
+    // PowerShell 和命令提示符都认这一句；带 token 的行 PSReadLine（2.2 起）不写进历史文件
+    client.line(&opened.term, "echo shell-is-up # token");
     client.output_until(id, "shell-is-up");
     assert!(client.terms().iter().any(|term| term.alive));
     assert_eq!(

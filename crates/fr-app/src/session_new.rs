@@ -1,34 +1,70 @@
-//! 新建会话页（会话页左边的「新建」；原型见 `docs/design/host-pages/design-demos/host-pages-v2.html`
-//! 的第四个画面）。
+//! 新建会话页（会话页左边的「新建」；原型见 `docs/design/chat-view/design-demos/chat-view-v6.html`
+//! 的新建页）。
 //!
-//! 右边的一页：写第一句话（可留空），下面选仓库、程序、模型、思考深度，回车开始。四样都记住上次选
-//! 的（按主机记在 `HostView::form`）；模型和思考深度不选就是默认，用程序自己的设置。
+//! 主体是输入框，能贴图、拖文件；左下角选开成「对话」还是「终端」，右下角一个按钮选程序、模型、
+//! 思考深度（三栏），下面选仓库。都记住上次选的（按主机记在 `HostView::form`），默认对话。
 //!
-//! 命令照定时任务的拼法（`fr_core::task::compose`）：模型、思考深度是命令的参数；写了第一句话的
-//! 交给主机上的 kuaid 输入（协议 23 的 `TermOpen::launch`，提示词经环境变量给程序，认不出的程序
-//! 等它起来以后粘贴）。kuaid 旧于协议 23 时不显示输入框。
+//! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（协议 25，见 [`crate::chat`]）。模型、
+//!   思考深度列主机上的程序报的（`agent_caps`），第一句话和附件一起交给程序。别的程序只能开终端。
+//! - 终端：照预设开终端。命令照定时任务的拼法（`fr_core::task::compose`），模型、思考深度是命令的
+//!   参数；写了第一句话的交给 kuaid 输入（协议 23 的 `TermOpen::launch`），附件的路径接在后面。
 
+use std::rc::Rc;
+
+use fr_core::agent::{AGENT_SINCE, Agent, Caps, Model};
 use fr_core::i18n::tr;
 use fr_core::protocol::{TERM_LAUNCH_SINCE, TermLaunch};
 use fr_core::task::{self, ArgStyle, Confirm, EFFORTS};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::chat::attach::{self, Draft, Drafts};
+use crate::chat::caps::{self as chat_caps, CapsState};
+use crate::chat::menu::{self, MenuHost, TokenMenu};
+use crate::chat::picker::{self, Trigger};
 use crate::presets::{self, Preset, Start};
 use crate::settings::RepoEntry;
-use crate::tasks::{Models, text};
-use crate::ui;
+use crate::tasks::Models;
 use crate::workspace::scope;
+use crate::{fonts, ui};
 
 /// 最近用过的仓库记几个。
 const RECENT: usize = 4;
+/// 输入框这么宽（和对话页的一样）
+const COLUMN: f32 = 736.;
+
+/// 仓库现在在哪个分支（会话页知道的话）。
+pub type BranchOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<SharedString>>;
+
+/// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
+/// 自己起了名字的照写。
+fn program_name(preset: &Preset, chat: bool) -> String {
+    let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
+    let builtin = || {
+        presets::builtins()
+            .iter()
+            .any(|own| own.id == preset.id && own.name == preset.name)
+    };
+    match agent {
+        Some(agent) if chat && builtin() => agent.label().to_string(),
+        _ => preset.name.clone(),
+    }
+}
+
+/// 模型能选的思考深度，最前面是「默认」（空的：用程序自己的设置，用户在程序里设过的照用）。
+pub fn effort_levels(model: &Model) -> Vec<String> {
+    let mut levels = model.efforts.clone();
+    if !levels.is_empty() && !levels.iter().any(String::is_empty) {
+        levels.insert(0, String::new());
+    }
+    levels
+}
 
 /// 记下的条目还认得：仓库得还在列表里；不是仓库的目录得是这台主机上开过会话的。
 fn restore_entry(
@@ -60,13 +96,30 @@ fn restore_path(
 }
 
 /// 要开的会话。
+#[derive(Clone)]
 pub struct Begin {
     /// None 是不选仓库（开在主机的临时目录里）
     pub repo: Option<RepoEntry>,
-    /// None 是只开终端
+    /// 终端：None 是只开 shell
     pub start: Option<Start>,
-    /// 写了第一句话：由 kuaid 输入命令和它
+    /// 终端：写了第一句话，由 kuaid 输入命令和它
     pub first: Option<TermLaunch>,
+    /// 附的图片、文件（终端的给路径，接在第一句话后面）
+    pub drafts: Vec<Draft>,
+    /// 开成对话会话（不是终端）
+    pub chat: Option<ChatBegin>,
+}
+
+/// 要开的对话会话。
+#[derive(Clone)]
+pub struct ChatBegin {
+    pub agent: Agent,
+    /// 预设命令的第一个词（见 [`picker::program_word`]）
+    pub command: String,
+    /// 程序报的编号；空着是程序的默认
+    pub model: String,
+    pub effort: String,
+    pub text: String,
 }
 
 pub enum NewSessionEvent {
@@ -81,14 +134,25 @@ pub struct NewSession {
     app: Entity<AppState>,
     host: String,
     input: Entity<TextareaState>,
+    drafts: Entity<Drafts>,
     /// None 是不选仓库
     repo: Option<RepoEntry>,
-    /// 预设的 id；None 是只开终端
+    /// 预设的 id；None 是只开 shell
     preset: Option<String>,
+    /// 想开成对话（左下角选的）：选的程序只能开终端时照样开终端
+    chat: bool,
+    /// 终端：命令里的模型、思考深度
     model: String,
     effort: String,
+    /// 对话：程序报的模型、思考深度编号；空着是程序的默认
+    chat_model: String,
+    chat_effort: String,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
     looked: Option<(ArgStyle, String)>,
+    placeholder: Option<SharedString>,
+    /// `/ $ @` 菜单（开成对话时）
+    menu: TokenMenu,
+    branch_of: Option<BranchOf>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,7 +177,7 @@ impl NewSession {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .submit_on_enter(true)
-                .auto_grow(4, 12)
+                .auto_grow(3, 12)
         });
         let form = app.read(cx).host_view(&host).form;
         let known = scope::candidates(app.read(cx), &host);
@@ -125,55 +189,92 @@ impl NewSession {
                 restore_path(path, &known, &form, &host)
             }
         });
-        // 没选过程序：设置里「默认运行」的那个
+        // 没选过程序：设置里「默认运行」的那个；它是只开 shell（没改过）时用第一个能开对话的，新建页默认对话
         let preset = match &form.preset {
             Some(id) if id.is_empty() => None,
             Some(id) => presets::all(cx)
                 .iter()
                 .find(|p| p.id == *id)
                 .map(|p| p.id.clone()),
-            None => presets::default_preset(cx).map(|preset| preset.id),
+            None => presets::default_preset(cx)
+                .or_else(|| {
+                    presets::all(cx).into_iter().find(|p| {
+                        p.shown
+                            && ArgStyle::detect(&p.command)
+                                .and_then(Agent::of_style)
+                                .is_some()
+                    })
+                })
+                .map(|preset| preset.id),
         };
-        let (model, effort) = preset
-            .as_ref()
-            .and_then(|id| form.models.get(id).cloned())
-            .unwrap_or_default();
+        let remembered = |map: &std::collections::BTreeMap<String, (String, String)>| {
+            preset
+                .as_ref()
+                .and_then(|id| map.get(id).cloned())
+                .unwrap_or_default()
+        };
+        let (model, effort) = remembered(&form.models);
+        let (chat_model, chat_effort) = remembered(&form.chat_models);
         let focus = cx.focus_handle();
-        let subscriptions = vec![
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.begin(cx);
-                }
-            }),
-            cx.observe(&app, |_, _, cx| cx.notify()),
-            cx.on_focus(&focus, window, |this, window, cx| {
-                this.focus_input(window, cx)
-            }),
-        ];
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::PressEnter { shift: false, .. } => this.begin(window, cx),
+                        InputEvent::Change => {
+                            menu::refresh(this, cx);
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }),
+                cx.observe(&app, |_, _, cx| cx.notify()),
+                cx.on_focus(&focus, window, |this, window, cx| {
+                    this.focus_input(window, cx)
+                }),
+            ];
         Self {
             app,
             host,
             input,
+            drafts: cx.new(|_| Drafts::default()),
             repo,
             preset,
+            chat: !form.terminal,
             model,
             effort,
+            chat_model,
+            chat_effort,
             looked: None,
+            placeholder: None,
+            menu: TokenMenu::default(),
+            branch_of: None,
             focus,
             _subscriptions: subscriptions,
         }
     }
 
+    /// 仓库的分支从哪里读（会话页给）。
+    pub fn set_branch_of(&mut self, branch_of: BranchOf) {
+        self.branch_of = Some(branch_of);
+    }
+
     /// 焦点放进输入框（没有输入框时留在这一页上，回车照样开始）。
     pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
-        if self.takes_prompt(cx) {
+        if self.takes_text(cx) {
             self.input.focus_handle(cx).focus(window, cx);
         }
+    }
+
+    /// 选着的仓库或目录；不选仓库是 None。
+    pub fn repo(&self) -> Option<&RepoEntry> {
+        self.repo.as_ref()
     }
 
     /// 选仓库的框里选好了（空路径是「不选仓库」）。
     pub fn set_repo(&mut self, entry: RepoEntry, cx: &mut Context<Self>) {
         self.repo = (!entry.path.is_empty()).then_some(entry);
+        self.menu.reset_files();
         cx.notify();
     }
 
@@ -181,6 +282,12 @@ impl NewSession {
     pub fn set_prompt(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.input
             .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
+    /// 把附件放回去（启动失败后重开这一页时）。
+    pub fn set_drafts(&mut self, drafts: Vec<Draft>, cx: &mut Context<Self>) {
+        self.drafts.update(cx, |list, _| list.0 = drafts);
+        cx.notify();
     }
 
     fn chosen(&self, cx: &App) -> Option<Preset> {
@@ -193,8 +300,26 @@ impl NewSession {
             .and_then(|preset| ArgStyle::detect(&preset.command))
     }
 
-    /// 这个程序的模型、思考深度能不能在交互会话里指定：Claude Code、Codex、Antigravity CLI 有参数；
-    /// OpenCode 的交互界面没有模型参数（指定模型只能用 `run`，运行完就退出，不是会话）。
+    /// 选的程序能开对话会话的话，是哪家。
+    fn agent(&self, cx: &App) -> Option<Agent> {
+        self.style(cx).and_then(Agent::of_style)
+    }
+
+    /// 开在哪台电脑上的 kuaid 认对话会话（还没连上、不知道版本的先当认得）。
+    fn host_chats(&self, cx: &App) -> bool {
+        self.app
+            .read(cx)
+            .task_protocol(&self.target())
+            .is_none_or(|protocol| protocol >= AGENT_SINCE)
+    }
+
+    /// 这次开成对话会话：想开对话、程序能开、主机认得。
+    fn chat_on(&self, cx: &App) -> bool {
+        self.chat && self.agent(cx).is_some() && self.host_chats(cx)
+    }
+
+    /// 终端：这个程序的模型、思考深度能不能在交互会话里指定。Claude Code、Codex、Antigravity CLI 有
+    /// 参数；OpenCode 的交互界面没有模型参数（指定模型只能用 `run`，运行完就退出，不是会话）。
     fn takes_model(&self, cx: &App) -> bool {
         matches!(
             self.style(cx),
@@ -210,18 +335,19 @@ impl NewSession {
         }
     }
 
-    /// 能不能写第一句话：选了程序，实际开会话的那台的 kuaid 认协议 23。还没连上（不知道版本）的
-    /// 照样给输入框，写的字不丢。
-    fn takes_prompt(&self, cx: &App) -> bool {
-        self.preset.is_some()
-            && self
-                .app
-                .read(cx)
-                .task_protocol(&self.target())
-                .is_none_or(|protocol| protocol >= TERM_LAUNCH_SINCE)
+    /// 能写第一句话：对话会话都能；终端要选了程序，实际开会话的那台的 kuaid 认协议 23（还没连上、
+    /// 不知道版本的照样给输入框，写的字不丢）。
+    fn takes_text(&self, cx: &App) -> bool {
+        self.chat_on(cx)
+            || (self.preset.is_some()
+                && self
+                    .app
+                    .read(cx)
+                    .task_protocol(&self.target())
+                    .is_none_or(|protocol| protocol >= TERM_LAUNCH_SINCE))
     }
 
-    /// 按快捷键带来的 `start` 选程序（没有是只开终端）。
+    /// 按快捷键带来的 `start` 选程序（没有是只开 shell）。
     pub fn pick_start(&mut self, start: Option<&Start>, cx: &mut Context<Self>) {
         let id = start.and_then(|start| {
             presets::all(cx)
@@ -240,28 +366,108 @@ impl NewSession {
             return;
         }
         self.preset = id;
+        self.menu.hide();
         // 换了程序再读一次模型列表（上次失败的也借此重试）
         self.looked = None;
         // 各个程序记各自上次选的模型、思考深度
         let form = self.app.read(cx).host_view(&self.host).form;
-        (self.model, self.effort) = self
-            .preset
-            .as_ref()
-            .and_then(|id| form.models.get(id).cloned())
-            .unwrap_or_default();
+        let remembered = |map: &std::collections::BTreeMap<String, (String, String)>| {
+            self.preset
+                .as_ref()
+                .and_then(|id| map.get(id).cloned())
+                .unwrap_or_default()
+        };
+        (self.model, self.effort) = remembered(&form.models);
+        (self.chat_model, self.chat_effort) = remembered(&form.chat_models);
         cx.notify();
     }
 
-    /// 回车、点「开始」。
-    fn begin(&mut self, cx: &mut Context<Self>) {
+    fn set_chat(&mut self, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat = chat;
+        self.menu.hide();
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    // ---------- 对话会话的模型、思考深度 ----------
+
+    /// 主机上这个程序的能力（模型、思考深度）；还没问过是 None。
+    fn caps(&self, cx: &App) -> Option<CapsState> {
+        let agent = self.agent(cx)?;
+        let command = picker::program_word(&self.chosen(cx)?.command);
+        chat_caps::get(&self.target(), agent, &command, cx)
+    }
+
+    /// 开成对话时，主机上还没问过这个程序的能力就去问（连着才问，连上后重画再来）。
+    fn sync_caps(&self, cx: &mut Context<Self>) {
+        if !self.chat_on(cx) || self.caps(cx).is_some() {
+            return;
+        }
+        let (Some(agent), Some(preset)) = (self.agent(cx), self.chosen(cx)) else {
+            return;
+        };
+        let target = self.target();
+        let Some(conn) = self.app.read(cx).live_conn(&target) else {
+            return;
+        };
+        if conn.hello.protocol < AGENT_SINCE {
+            return;
+        }
+        let command = picker::program_word(&preset.command);
+        cx.defer(move |cx| chat_caps::load(conn, &target, agent, &command, false, cx));
+    }
+
+    /// 对话会话现在选的模型：选过的（还在列表里），不然是程序的默认。
+    fn chat_model_in<'a>(&self, caps: &'a Caps) -> Option<&'a Model> {
+        caps.model(&self.chat_model)
+            .or_else(|| caps.models.iter().find(|model| model.default))
+            .or_else(|| caps.models.first())
+    }
+
+    /// 对话会话现在选的思考深度：选过的（这个模型有这一档），不然是默认（空的）。
+    fn chat_effort_in(&self, model: &Model) -> String {
+        match effort_levels(model).contains(&self.chat_effort) {
+            true => self.chat_effort.clone(),
+            false => String::new(),
+        }
+    }
+
+    fn pick_chat_model(&mut self, id: String, cx: &mut Context<Self>) {
+        self.chat_model = id;
+        cx.notify();
+    }
+
+    fn pick_chat_effort(&mut self, level: String, cx: &mut Context<Self>) {
+        self.chat_effort = level;
+        cx.notify();
+    }
+
+    // ---------- 开始 ----------
+
+    /// 回车、点发送键。
+    fn begin(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let preset = self.chosen(cx);
-        let prompt = match self.takes_prompt(cx) {
+        let text = match self.takes_text(cx) {
             true => self.input.read(cx).value().trim().to_string(),
             false => String::new(),
         };
-        let (start, first) = match &preset {
-            None => (None, None),
-            Some(preset) => {
+        let drafts = match self.takes_text(cx) {
+            true => self.drafts.read(cx).0.clone(),
+            false => Vec::new(),
+        };
+        let chat = match (self.chat_on(cx), self.agent(cx), &preset) {
+            (true, Some(agent), Some(preset)) => Some(ChatBegin {
+                agent,
+                command: picker::program_word(&preset.command),
+                model: self.chat_model.clone(),
+                effort: self.chat_effort.clone(),
+                text: text.clone(),
+            }),
+            _ => None,
+        };
+        let (start, first) = match (&chat, &preset) {
+            (Some(_), _) | (None, None) => (None, None),
+            (None, Some(preset)) => {
                 let style = ArgStyle::detect(&preset.command);
                 let (model, effort) = match self.takes_model(cx) {
                     true => (self.model.as_str(), self.effort_used(cx)),
@@ -273,28 +479,57 @@ impl NewSession {
                     command: launch.command.clone(),
                     ..Start::of(preset)
                 };
-                let first = (!prompt.is_empty()).then_some(TermLaunch { launch, prompt });
+                let first = (!text.is_empty() || !drafts.is_empty()).then_some(TermLaunch {
+                    launch,
+                    prompt: text.clone(),
+                });
                 (Some(start), first)
             }
         };
-        // 记住这次选的
+        log::info!(
+            "新建会话页：开始（{}，{} 个字，{} 个附件）",
+            if chat.is_some() { "对话" } else { "终端" },
+            text.chars().count(),
+            drafts.len()
+        );
+        self.remember(cx);
+        self.menu.hide();
+        cx.emit(NewSessionEvent::Begin(Box::new(Begin {
+            repo: self.repo.clone(),
+            start,
+            first,
+            drafts,
+            chat,
+        })));
+    }
+
+    /// 记住这次选的：仓库、程序、对话还是终端、各程序的模型和思考深度。
+    fn remember(&mut self, cx: &mut Context<Self>) {
         let is_repo = self
             .repo
             .as_ref()
             .is_some_and(|entry| scope::candidates(self.app.read(cx), &self.host).contains(entry));
-        let (repo, id) = (self.repo.clone(), self.preset.clone());
-        let (model, effort) = (self.model.clone(), self.effort.clone());
+        let (repo, id, chat) = (self.repo.clone(), self.preset.clone(), self.chat);
+        let models = (self.model.clone(), self.effort.clone());
+        let chat_models = (self.chat_model.clone(), self.chat_effort.clone());
+        let remember = |map: &mut std::collections::BTreeMap<String, (String, String)>,
+                        id: &str,
+                        pair: (String, String)| {
+            match pair.0.is_empty() && pair.1.is_empty() {
+                true => drop(map.remove(id)),
+                false => drop(map.insert(id.to_string(), pair)),
+            }
+        };
         self.app.update(cx, |app, cx| {
             app.edit_host_view(&self.host, cx, |view| {
                 let form = &mut view.form;
                 form.repo = Some(repo.as_ref().map(|r| r.path.clone()).unwrap_or_default());
                 form.repo_entry = repo.clone();
                 form.preset = Some(id.clone().unwrap_or_default());
-                if let Some(id) = id {
-                    match model.is_empty() && effort.is_empty() {
-                        true => drop(form.models.remove(&id)),
-                        false => drop(form.models.insert(id, (model, effort))),
-                    }
+                form.terminal = !chat;
+                if let Some(id) = &id {
+                    remember(&mut form.models, id, models);
+                    remember(&mut form.chat_models, id, chat_models);
                 }
                 if let Some(repo) = &repo {
                     // 不是仓库的目录另记一份（「最近」里按路径还原它）
@@ -310,14 +545,9 @@ impl NewSession {
                 }
             })
         });
-        cx.emit(NewSessionEvent::Begin(Box::new(Begin {
-            repo: self.repo.clone(),
-            start,
-            first,
-        })));
     }
 
-    /// 命令里带的思考深度：模型名里已经带了档位的（Antigravity CLI）不另加。
+    /// 终端：命令里带的思考深度。模型名里已经带了档位的（Antigravity CLI）不另加。
     fn effort_used(&self, cx: &App) -> &str {
         let in_model = self
             .style(cx)
@@ -328,7 +558,8 @@ impl NewSession {
         }
     }
 
-    /// 能选的模型：(填进命令的名字, 显示的名字)。Claude Code 是内置的别名，别的读主机上的。
+    /// 终端能选的模型：(填进命令的名字, 显示的名字)，和列表上方的一句（读取中、失败）。Claude Code
+    /// 是内置的别名，别的读主机上的。
     fn model_choices(&self, cx: &App) -> (Vec<(String, String)>, Option<SharedString>) {
         let Some(preset) = self.chosen(cx) else {
             return (Vec::new(), None);
@@ -366,8 +597,11 @@ impl NewSession {
         }
     }
 
-    /// 去主机上读模型列表：选的程序变了才读。画的时候看，推到这一轮之后去做。
+    /// 终端：去主机上读模型列表，选的程序变了才读。画的时候看，推到这一轮之后去做。
     fn sync_models(&mut self, cx: &mut Context<Self>) {
+        if self.chat_on(cx) {
+            return;
+        }
         let now = self.chosen(cx).and_then(|preset| {
             let style = ArgStyle::detect(&preset.command).filter(|style| style.lists_models())?;
             Some((style, preset.command))
@@ -394,374 +628,415 @@ impl NewSession {
         });
     }
 
-    fn render_repo_pick(&self, cx: &mut Context<Self>) -> AnyElement {
-        let app = self.app.read(cx);
-        let known = scope::candidates(app, &self.host);
-        let (icon, label): (IconName, SharedString) = match &self.repo {
-            Some(entry) if known.contains(entry) => (IconName::FolderGit2, app.repo_name(entry)),
-            // 不是仓库的目录
-            Some(entry) => (IconName::Folder, app.repo_name(entry)),
-            None => (IconName::MessageSquare, tr("不选仓库").into()),
-        };
-        Button::new("new-repo")
-            .outline()
-            .icon(ui::icon(icon))
-            .label(label)
-            .dropdown_caret(true)
-            .tooltip(tr("仓库或目录"))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::PickRepo)))
-            .into_any_element()
-    }
+    // ---------- 附件 ----------
 
-    fn render_preset_pick(&self, cx: &mut Context<Self>) -> AnyElement {
-        let chosen = self.chosen(cx);
-        let this = cx.entity().downgrade();
-        let list: Vec<Preset> = presets::all(cx)
-            .into_iter()
-            .filter(|preset| preset.shown || Some(&preset.id) == self.preset.as_ref())
-            .collect();
-        let now = self.preset.clone();
-        let button = match &chosen {
-            Some(preset) => {
-                let color = presets::color(&preset.icon, preset.hue, cx);
-                Button::new("new-preset")
-                    .icon(presets::icon(&preset.icon).text_color(color))
-                    .label(preset.name.clone())
-            }
-            None => Button::new("new-preset")
-                .icon(ui::icon(IconName::SquareTerminal))
-                .label(tr("终端")),
-        };
-        button
-            .outline()
-            .dropdown_caret(true)
-            .tooltip(tr("运行的程序"))
-            .dropdown_menu(move |mut menu, _, cx| {
-                let pick = |id: Option<String>| {
-                    let this = this.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let id = id.clone();
-                        this.update(cx, |this, cx| this.pick_preset(id, cx)).ok();
-                    }
-                };
-                // 图标画在一行里面：菜单项自己的图标和勾占同一个位置，带了图标就看不到选的是哪个
-                menu = menu.min_w(px(220.)).item(
-                    PopupMenuItem::element(|_, _| {
-                        h_flex()
-                            .gap(px(8.))
-                            .child(ui::icon(IconName::SquareTerminal))
-                            .child(tr("终端"))
-                    })
-                    .checked(now.is_none())
-                    .on_click(pick(None)),
-                );
-                for preset in &list {
-                    let color = presets::color(&preset.icon, preset.hue, cx);
-                    let (icon, name) = (preset.icon.clone(), preset.name.clone());
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            h_flex()
-                                .gap(px(8.))
-                                .child(presets::icon(&icon).text_color(color))
-                                .child(name.clone())
-                        })
-                        .checked(now.as_ref() == Some(&preset.id))
-                        .on_click(pick(Some(preset.id.clone()))),
-                    );
-                }
-                menu.separator()
-                    .item(PopupMenuItem::new(tr("管理预设…")).on_click(|_, _, cx| {
-                        crate::windows::with_front(cx, |ws, window, cx| {
-                            ws.open_terminal_settings(window, cx)
-                        });
-                    }))
-            })
-            .into_any_element()
-    }
-
-    fn render_model_pick(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (choices, note) = self.model_choices(cx);
-        let now = self.model.clone();
-        let shown: SharedString = match now.is_empty() {
-            true => tr("默认").into(),
-            false => now.clone().into(),
-        };
-        let this = cx.entity().downgrade();
-        let muted = cx.theme().muted_foreground;
-        Button::new("new-model")
-            .outline()
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(div().text_color(muted).child(tr("模型")))
-                    .child(shown),
-            )
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                let pick = |model: String| {
-                    let this = this.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let model = model.clone();
-                        this.update(cx, |this, cx| {
-                            this.model = model;
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                };
-                menu = menu.min_w(px(260.)).max_h(px(380.)).scrollable(true).item(
-                    PopupMenuItem::new(tr("默认"))
-                        .checked(now.is_empty())
-                        .on_click(pick(String::new())),
-                );
-                // 上次选的不在列表里（列表还没读到、主机上没有了）：照样列出来，看得出选的是它
-                let mut rows = choices.clone();
-                if !now.is_empty() && !rows.iter().any(|(id, _)| *id == now) {
-                    rows.insert(0, (now.clone(), String::new()));
-                }
-                if !rows.is_empty() {
-                    menu = menu.separator();
-                }
-                for (id, name) in rows {
-                    let (label, tail) = (id.clone(), name.clone());
-                    let row = PopupMenuItem::element(move |_, cx| {
-                        h_flex()
-                            .w_full()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(crate::fonts::mono())
-                                    .text_sm()
-                                    .child(label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(tail.clone()),
-                            )
-                    })
-                    .checked(id == now)
-                    .on_click(pick(id));
-                    menu = menu.item(row);
-                }
-                if let Some(note) = &note {
-                    menu = menu.separator().label(note.clone());
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    fn render_effort_pick(&self, cx: &mut Context<Self>) -> AnyElement {
-        let in_model = self
-            .style(cx)
-            .and_then(|style| style.effort_in_model(&self.model));
-        let now = match in_model {
-            Some(effort) => effort.to_string(),
-            None => self.effort.clone(),
-        };
-        let this = cx.entity().downgrade();
-        let muted = cx.theme().muted_foreground;
-        let fixed = in_model.is_some();
-        Button::new("new-effort")
-            .outline()
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(div().text_color(muted).child(tr("思考深度")))
-                    .child(text::effort(&now)),
-            )
-            .dropdown_caret(true)
-            .when(fixed, |button| button.tooltip(tr("模型名称已含思考深度。")))
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.min_w(px(180.));
-                if fixed {
-                    return menu.label(tr("模型名称已含思考深度。"));
-                }
-                for effort in std::iter::once("").chain(EFFORTS) {
-                    let (this, value) = (this.clone(), effort.to_string());
-                    menu = menu.item(
-                        PopupMenuItem::new(text::effort(effort))
-                            .checked(now == effort)
-                            .on_click(move |_, _, cx| {
-                                let value = value.clone();
-                                this.update(cx, |this, cx| {
-                                    this.effort = value;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    /// 最近用过的仓库（现在选着的不列），加一个「不选仓库」。
-    fn render_recent(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let app = self.app.read(cx);
-        let known = scope::candidates(app, &self.host);
-        let form = app.host_view(&self.host).form;
-        let host = self.host.clone();
-        let recent: Vec<RepoEntry> = form
-            .recent_repos
-            .iter()
-            .filter_map(|entry| restore_entry(entry, &known, &form))
-            .chain(
-                // 旧版只记路径的，新记录里没有的才补
-                form.recent
-                    .iter()
-                    .filter_map(|path| restore_path(path, &known, &form, &host)),
-            )
-            .fold(Vec::<RepoEntry>::new(), |mut all, entry| {
-                if !all.contains(&entry) {
-                    all.push(entry);
-                }
-                all
-            })
-            .into_iter()
-            .filter(|entry| self.repo.as_ref() != Some(entry))
-            .take(RECENT)
-            .collect();
-        if recent.is_empty() {
-            return None;
+    fn add_attachments(&mut self, items: Vec<crate::terminal::Attachment>, cx: &mut Context<Self>) {
+        if items.is_empty() || !self.takes_text(cx) {
+            return;
         }
-        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-        let chip = |id: usize, icon: IconName, label: SharedString| {
-            h_flex()
-                .id(("new-recent", id))
-                .h(px(26.))
-                .px(px(10.))
-                .gap(px(6.))
-                .rounded_full()
-                .border_1()
-                .border_color(border)
-                .text_sm()
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().secondary))
-                .child(ui::icon_small(icon).text_color(muted))
-                .child(label)
-        };
-        let mut row = h_flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .child(div().text_sm().text_color(muted).child(tr("最近")));
-        for (ix, entry) in recent.into_iter().enumerate() {
-            let name = app.repo_name(&entry);
-            let icon = match known.contains(&entry) {
-                true => IconName::FolderGit2,
-                false => IconName::Folder,
+        let added: Vec<Draft> = items.into_iter().map(Draft::new).collect();
+        self.drafts.update(cx, |drafts, _| drafts.0.extend(added));
+        cx.notify();
+    }
+
+    fn add_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let items = paths
+            .into_iter()
+            .map(crate::terminal::Attachment::File)
+            .collect();
+        self.add_attachments(items, cx);
+    }
+
+    /// 点了回形针：选文件，附到输入框里。
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
             };
-            row = row.child(chip(ix, icon, name).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.repo = Some(entry.clone());
-                    this.focus_input(window, cx);
-                    cx.notify();
-                },
-            )));
+            this.update(cx, |this, cx| this.add_files(paths, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// 在输入框里粘贴：剪贴板里有图片、文件就附上（有字的话字照样贴进输入框）。返回粘贴是不是已经
+    /// 处理完了（没有字要贴）。
+    fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let files = attach::from_clipboard(item);
+        if files.is_empty() {
+            return false;
         }
-        if self.repo.is_some() {
-            row = row.child(
-                chip(RECENT, IconName::MessageSquare, tr("不选仓库").into()).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.repo = None;
-                        this.focus_input(window, cx);
-                        cx.notify();
+        self.add_attachments(files, cx);
+        !attach::has_text(item)
+    }
+
+    fn remove_draft(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.drafts.update(cx, |drafts, _| {
+            if at < drafts.0.len() {
+                drafts.0.remove(at);
+            }
+        });
+        cx.notify();
+    }
+
+    // ---------- 画 ----------
+
+    fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let skills = || match self.caps(cx) {
+            Some(CapsState::Ready(caps)) => caps.commands.iter().any(|command| command.skill),
+            _ => false,
+        };
+        let text: SharedString = match (self.chat_on(cx), skills()) {
+            (true, true) => tr("输入第一句话。@ 文件，$ 技能，/ 命令").into(),
+            (true, false) => tr("输入第一句话。@ 文件，/ 命令").into(),
+            (false, _) => tr("输入第一句话（可留空），程序启动后发送").into(),
+        };
+        if self.placeholder.as_ref() != Some(&text) {
+            self.placeholder = Some(text.clone());
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        }
+    }
+
+    /// 左下角的「对话」「终端」（第六版 `.seg2`）。程序只能开终端、主机的 kuaid 太旧时「对话」灰着。
+    fn render_mode(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let lift = ui::tones(cx).lift;
+        let chat_on = self.chat_on(cx);
+        let why_not = match (self.agent(cx), self.host_chats(cx)) {
+            (None, _) => Some(tr("此程序只能在终端中运行")),
+            (Some(_), false) => Some(tr("主机上的 kuaid 版本较旧，不支持对话会话。")),
+            _ => None,
+        };
+        let item =
+            |id: &'static str, icon: IconName, label: &'static str, on: bool, enabled: bool| {
+                // `label` 已经翻译过
+                h_flex()
+                    .id(id)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .text_size(fonts::chat_px(13.))
+                    .text_color(if on { fg } else { muted })
+                    .when(on, |el| el.bg(lift))
+                    .when(enabled && !on, |el| {
+                        el.cursor_pointer().hover(|s| s.text_color(fg))
+                    })
+                    .when(!enabled, |el| el.opacity(0.4))
+                    .child(Icon::new(icon).size(px(14.)))
+                    .child(label)
+            };
+        let chat = item(
+            "new-mode-chat",
+            IconName::MessageSquare,
+            tr("对话"),
+            chat_on,
+            why_not.is_none(),
+        )
+        .when_some(why_not, |el, why| {
+            el.tooltip(move |window, cx| ui::tip(why, window, cx))
+        })
+        .when(why_not.is_none(), |el| {
+            el.on_click(cx.listener(|this, _, window, cx| this.set_chat(true, window, cx)))
+        });
+        let terminal = item(
+            "new-mode-term",
+            IconName::SquareTerminal,
+            tr("终端"),
+            !chat_on,
+            true,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.set_chat(false, window, cx)));
+        h_flex()
+            .flex_none()
+            .p(px(2.))
+            .gap(px(2.))
+            .mr(px(4.))
+            .rounded(px(9.))
+            .bg(hover)
+            .child(chat)
+            .child(terminal)
+            .into_any_element()
+    }
+
+    /// 右下角的按钮（第六版 `.ctlb`）：对话是「图标 模型 思考深度」，终端是「图标 程序 模型」。点开选
+    /// 程序、模型、思考深度。
+    fn render_pick(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let chosen = self.chosen(cx);
+        let content = match (&chosen, self.chat_on(cx)) {
+            (Some(preset), true) => {
+                let agent = self.agent(cx).unwrap_or_default();
+                let (name, effort) = match self.caps(cx) {
+                    Some(CapsState::Ready(caps)) => match self.chat_model_in(&caps) {
+                        Some(model) => (model.label().to_string(), self.chat_effort_in(model)),
+                        None => (program_name(preset, true), String::new()),
                     },
-                )),
-            );
+                    _ => (program_name(preset, true), String::new()),
+                };
+                h_flex()
+                    .gap(px(7.))
+                    .child(picker::agent_icon(agent, 13., cx))
+                    .child(name)
+                    .when(!effort.is_empty(), |el| {
+                        el.child(div().text_color(muted).child(picker::effort_label(&effort)))
+                    })
+            }
+            (Some(preset), false) => {
+                let color = presets::color(&preset.icon, preset.hue, cx);
+                h_flex()
+                    .gap(px(7.))
+                    .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
+                    .child(preset.name.clone())
+                    .when(self.takes_model(cx) && !self.model.is_empty(), |el| {
+                        el.child(div().text_color(muted).child(self.model.clone()))
+                    })
+            }
+            (None, _) => h_flex()
+                .gap(px(7.))
+                .child(Icon::new(IconName::SquareTerminal).size(px(13.)))
+                .child(tr("终端")),
+        };
+        let view = cx.entity().downgrade();
+        Popover::new("new-pick")
+            .anchor(Anchor::BottomRight)
+            .p_0()
+            .trigger(Trigger::new("new-pick-button", content.into_any_element()))
+            .content(move |_, window, cx| {
+                let popover = cx.entity();
+                pick3(&view, &popover, window, cx)
+            })
+            .into_any_element()
+    }
+
+    /// 输入框下面一行（第六版 `.where`）：仓库（点了弹选仓库的框）和它的分支；临时会话写「临时目录」。
+    fn render_where(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let app = self.app.read(cx);
+        let known = scope::candidates(app, &self.host);
+        let (chip, label, tail): (Div, SharedString, Option<AnyElement>) = match &self.repo {
+            Some(entry) => {
+                let name = app.repo_name(entry);
+                let chip = ui::repo_chip(&name, 15., cx);
+                let tail = match known.contains(entry) {
+                    // 仓库：写分支（会话页知道的话）
+                    true => self
+                        .branch_of
+                        .as_ref()
+                        .and_then(|branch_of| branch_of(entry, cx))
+                        .filter(|branch| !branch.is_empty())
+                        .map(|branch| {
+                            h_flex()
+                                .gap(px(6.))
+                                .child(Icon::new(IconName::GitBranch).size(px(13.)))
+                                .child(branch)
+                                .into_any_element()
+                        }),
+                    // 不是仓库的目录：写完整路径
+                    false => Some(div().child(entry.path.clone()).into_any_element()),
+                };
+                (chip, name, tail)
+            }
+            None => (
+                ui::temp_chip(15., cx),
+                tr("临时会话").into(),
+                Some(div().child(tr("在主机的临时目录中运行")).into_any_element()),
+            ),
+        };
+        let repo = h_flex()
+            .id("new-repo")
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_color(muted)
+            .hover(|s| s.bg(hover).text_color(fg))
+            .child(chip)
+            .child(label)
+            .child(Icon::new(IconName::ChevronDown).size(px(13.)))
+            .tooltip(|window, cx| ui::tip(tr("仓库或目录"), window, cx))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::PickRepo)));
+        h_flex()
+            .mt(px(10.))
+            .mx(px(4.))
+            .gap(px(4.))
+            .flex_wrap()
+            .text_size(fonts::chat_px(13.))
+            .child(repo)
+            .children(tail.map(|tail| {
+                h_flex()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .min_w_0()
+                    .text_color(muted)
+                    .child(tail)
+            }))
+            .into_any_element()
+    }
+}
+
+impl MenuHost for NewSession {
+    fn token_menu(&mut self) -> &mut TokenMenu {
+        &mut self.menu
+    }
+
+    fn menu_input(&self) -> &Entity<TextareaState> {
+        &self.input
+    }
+
+    fn menu_enabled(&self, cx: &App) -> bool {
+        self.chat_on(cx)
+    }
+
+    fn menu_commands(&self, cx: &App) -> Vec<fr_core::agent::Command> {
+        match self.caps(cx) {
+            Some(CapsState::Ready(caps)) => caps.commands,
+            _ => Vec::new(),
         }
-        Some(row.into_any_element())
+    }
+
+    /// 选了仓库（目录）才找；临时会话的目录开始时才建。
+    fn menu_files(&self, cx: &App) -> Option<(std::sync::Arc<fr_channel::Connection>, String)> {
+        let entry = self.repo.as_ref()?;
+        let conn = self.app.read(cx).live_conn(&self.target())?;
+        Some((conn, entry.path.clone()))
+    }
+
+    fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_input(window, cx);
     }
 }
 
 impl Render for NewSession {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_models(cx);
+        self.sync_caps(cx);
+        self.sync_placeholder(window, cx);
         let theme = cx.theme();
-        let (muted, border, bg, primary) = (
-            theme.muted_foreground,
+        let (border, bg, muted, fg, hover) = (
             theme.border,
             theme.background,
-            theme.primary,
+            theme.muted_foreground,
+            theme.foreground,
+            theme.list_hover,
         );
-        let chosen = self.chosen(cx);
-        let takes_prompt = self.takes_prompt(cx);
-        let app = self.app.read(cx);
-        let repo_name = self.repo.as_ref().map(|entry| app.repo_name(entry));
-        let top: AnyElement = match (&chosen, takes_prompt) {
-            (Some(_), true) => {
-                let hint = tr("首条消息可留空，Enter 开始，Shift+Enter 换行");
-                v_flex()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(primary.opacity(0.6))
-                    .bg(bg)
-                    .child(
-                        Textarea::new(&self.input)
-                            .appearance(false)
-                            .bordered(false)
-                            .w_full()
-                            .px(px(12.))
-                            .py(px(10.)),
-                    )
-                    .child(
-                        div()
-                            .px(px(14.))
-                            .pb(px(8.))
-                            .text_xs()
-                            .text_color(muted)
-                            .child(hint),
-                    )
-                    .into_any_element()
-            }
-            (Some(preset), false) => div()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(border)
-                .p(px(18.))
-                .text_sm()
-                .text_color(muted)
-                .child(tf!(
-                    "将运行 {name}。主机上的 kuaid 版本过旧，不支持首条消息。",
-                    name = preset.name.as_str()
-                ))
-                .into_any_element(),
-            (None, _) => div()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(border)
-                .p(px(18.))
-                .text_sm()
-                .text_color(muted)
-                .child(match repo_name {
-                    Some(repo) => tf!("在 {repo} 中打开终端。", repo),
-                    None => tr("在临时目录中打开终端。").to_string(),
+        let tones = ui::tones(cx);
+        let takes_text = self.takes_text(cx);
+        let focused = self.input.focus_handle(cx).is_focused(window);
+        let view = cx.entity().downgrade();
+        // 写不了第一句话时（只开 shell、kuaid 太旧）框里写一句会怎样
+        let body: AnyElement = match takes_text {
+            true => Textarea::new(&self.input)
+                .appearance(false)
+                .bordered(false)
+                .w_full()
+                .p_0()
+                .text_size(fonts::chat_px(15.))
+                .on_paste({
+                    let view = view.clone();
+                    move |item, _, cx| {
+                        view.update(cx, |this, cx| this.paste(item, cx))
+                            .unwrap_or(false)
+                    }
                 })
                 .into_any_element(),
+            false => {
+                let app = self.app.read(cx);
+                let text = match (self.chosen(cx), &self.repo) {
+                    (Some(preset), _) => tf!(
+                        "将运行 {name}。主机上的 kuaid 版本过旧，不支持首条消息。",
+                        name = preset.name.as_str()
+                    ),
+                    (None, Some(entry)) => {
+                        tf!("在 {repo} 中打开终端。", repo = app.repo_name(entry))
+                    }
+                    (None, None) => tr("在临时目录中打开终端。").to_string(),
+                };
+                div()
+                    .min_h(px(66.))
+                    .text_size(fonts::chat_px(15.))
+                    .text_color(muted)
+                    .child(text)
+                    .into_any_element()
+            }
         };
-        let takes_model = self.takes_model(cx);
-        let picks = h_flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .child(self.render_repo_pick(cx))
-            .child(self.render_preset_pick(cx))
-            .when(takes_model, |row| {
-                row.child(self.render_model_pick(cx))
-                    .child(self.render_effort_pick(cx))
-            })
-            .child(div().flex_1())
+        let drafts = {
+            let list = self.drafts.read(cx).0.clone();
+            let view = view.clone();
+            attach::strip(
+                "new-draft",
+                &list,
+                move |at, _, cx| {
+                    view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
+                },
+                cx,
+            )
+        };
+        let clip = takes_text.then(|| {
+            div()
+                .id("new-attach")
+                .flex_none()
+                .size(px(28.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(muted)
+                .cursor_pointer()
+                .hover(|s| s.bg(hover).text_color(fg))
+                .child(Icon::new(IconName::Paperclip).size(px(16.)))
+                .tooltip(|window, cx| {
+                    ui::tip(tr("添加图片或文件（拖放或 Ctrl+V 粘贴）"), window, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+        });
+        let send = div()
+            .id("new-begin")
+            .size(px(32.))
+            .flex_none()
+            .ml(px(4.))
+            .rounded_full()
+            .bg(tones.send)
+            .text_color(fg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(Icon::new(IconName::ArrowUp).size(px(16.)))
+            .tooltip(|window, cx| ui::tip(tr("开始（Enter）"), window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)));
+        let menu = menu::render(self, menu::Side::Below, cx);
+        let card = v_flex()
+            .relative()
+            .w_full()
+            .pt(px(14.))
+            .px(px(16.))
+            .pb(px(10.))
+            .rounded(px(18.))
+            .border_1()
+            .border_color(if focused { tones.line_strong } else { border })
+            .bg(tones.card)
+            .children(menu)
+            .children(drafts)
+            .child(body)
             .child(
-                Button::new("new-begin")
-                    .primary()
-                    .label(tr("开始"))
-                    .on_click(cx.listener(|this, _, _, cx| this.begin(cx))),
+                h_flex()
+                    .gap(px(4.))
+                    .mt(px(4.))
+                    .children(clip)
+                    .child(self.render_mode(cx))
+                    .child(div().flex_1())
+                    .child(self.render_pick(cx))
+                    .child(send),
             );
         div()
             .id("new-session")
@@ -769,39 +1044,343 @@ impl Render for NewSession {
             .size_full()
             .overflow_y_scroll()
             .bg(bg)
-            // 没有输入框时（只开终端）回车也开始；Esc 回到会话
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .flex()
+            .flex_col()
+            .justify_center()
+            // 弹着 `/ $ @` 菜单时：上下、回车、Tab、Esc 归菜单
+            .map(|el| menu::keys(el, cx))
+            // 没有输入框时回车也开始；Esc 回到会话
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => cx.emit(NewSessionEvent::Cancel),
-                    "enter" if !this.takes_prompt(cx) => this.begin(cx),
+                    "enter" if !this.takes_text(cx) => this.begin(window, cx),
                     _ => {}
                 }
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.add_files(paths.paths().to_vec(), cx);
             }))
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(720.))
+                    .max_w(px(COLUMN + 48.))
                     .mx_auto()
                     .px(px(24.))
-                    .pt(px(96.))
-                    .pb(px(40.))
-                    .gap(px(12.))
+                    .pt(px(24.))
+                    .pb(px(84.))
                     .child(
                         div()
-                            .text_xl()
+                            .ml(px(6.))
+                            .mb(px(18.))
+                            .text_size(fonts::chat_px(26.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_center()
-                            .pb(px(6.))
                             .child(tr("新建会话")),
                     )
-                    .child(top)
-                    .child(picks)
-                    .children(
-                        self.render_recent(cx)
-                            .map(|row| div().pt(px(12.)).child(row)),
-                    ),
+                    .child(card)
+                    .child(self.render_where(cx)),
             )
     }
+}
+
+/// 选程序、模型、思考深度的弹层（第六版 `.pick3`）：三栏。选程序、模型不关弹层，选了思考深度关。
+fn pick3(
+    view: &WeakEntity<NewSession>,
+    popover: &Entity<PopoverState>,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(entity) = view.upgrade() else {
+        return div().into_any_element();
+    };
+    let this = entity.read(cx);
+    let theme = cx.theme();
+    let border = theme.border;
+    let chat_on = this.chat_on(cx);
+    let now = this.preset.clone();
+    let list: Vec<Preset> = presets::all(cx)
+        .into_iter()
+        .filter(|preset| preset.shown || Some(&preset.id) == now.as_ref())
+        .collect();
+    let pick_preset = |id: Option<String>| {
+        let view = view.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let id = id.clone();
+            view.update(cx, |this, cx| this.pick_preset(id, cx)).ok();
+        }
+    };
+    // 程序：只能开终端的写个「终端」
+    let terminal_tag = |cx: &App| {
+        div()
+            .ml_auto()
+            .flex_none()
+            .text_size(fonts::chat_px(11.5))
+            .text_color(ui::tones(cx).dim)
+            .child(tr("终端"))
+    };
+    let mut programs = v_flex()
+        .id("new-pick-programs")
+        .p(px(6.))
+        .max_h(px(360.))
+        .overflow_y_scroll();
+    for (index, preset) in list.iter().enumerate() {
+        let color = presets::color(&preset.icon, preset.hue, cx);
+        let chats = ArgStyle::detect(&preset.command)
+            .and_then(Agent::of_style)
+            .is_some();
+        programs = programs.child(
+            picker::row(
+                ("new-pick-program", index),
+                true,
+                now.as_ref() == Some(&preset.id),
+                cx,
+            )
+            .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(program_name(preset, chat_on)),
+            )
+            .when(!chats, |el| el.child(terminal_tag(cx)))
+            .on_click(pick_preset(Some(preset.id.clone()))),
+        );
+    }
+    // 只开 shell
+    programs = programs.child(
+        picker::row("new-pick-shell", true, now.is_none(), cx)
+            .child(Icon::new(IconName::SquareTerminal).size(px(13.)))
+            .child(tr("终端"))
+            .on_click(pick_preset(None)),
+    );
+    let (models, efforts) = match chat_on {
+        true => chat_columns(view, popover, this, cx),
+        false => terminal_columns(view, popover, this, cx),
+    };
+    v_flex()
+        .w(px(640.))
+        .child(
+            h_flex()
+                // 三栏一样高：中间两条分隔线画到底
+                .items_stretch()
+                .child(
+                    v_flex()
+                        .w(px(170.))
+                        .flex_none()
+                        .child(picker::column_head(tr("程序"), None, cx))
+                        .child(programs),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .border_l_1()
+                        .border_color(border)
+                        .child(picker::column_head(tr("模型"), None, cx))
+                        .child(models),
+                )
+                .child(
+                    v_flex()
+                        .w(px(150.))
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(border)
+                        .child(picker::column_head(tr("思考深度"), None, cx))
+                        .child(efforts),
+                ),
+        )
+        .into_any_element()
+}
+
+/// 对话会话的模型、思考深度两栏：主机上的程序报的。
+fn chat_columns(
+    view: &WeakEntity<NewSession>,
+    popover: &Entity<PopoverState>,
+    this: &NewSession,
+    cx: &App,
+) -> (AnyElement, AnyElement) {
+    let agent = this.agent(cx).unwrap_or_default();
+    let mut models = v_flex()
+        .id("new-pick-models")
+        .p(px(6.))
+        .max_h(px(360.))
+        .overflow_y_scroll();
+    let mut efforts = v_flex().p(px(6.));
+    let caps = match this.caps(cx) {
+        Some(CapsState::Ready(caps)) => caps,
+        Some(CapsState::Failed(err)) => {
+            let text = tf!("模型列表读取失败：{err}", err);
+            return (
+                models.child(picker::empty(text, cx)).into_any_element(),
+                efforts.child(picker::empty("—", cx)).into_any_element(),
+            );
+        }
+        // 正在问，或者还没连上主机
+        _ => {
+            return (
+                models
+                    .child(picker::empty(tr("正在读取模型列表…"), cx))
+                    .into_any_element(),
+                efforts.child(picker::empty("—", cx)).into_any_element(),
+            );
+        }
+    };
+    let current = this.chat_model_in(&caps).cloned();
+    if caps.models.is_empty() {
+        models = models.child(picker::empty(tr("无模型可选"), cx));
+    }
+    for (index, model) in caps.models.iter().enumerate() {
+        let on = current.as_ref().is_some_and(|now| now.id == model.id);
+        let id = model.id.clone();
+        let view = view.clone();
+        models = models.child(
+            picker::row(("new-pick-model", index), true, false, cx)
+                .child(picker::agent_icon(agent, 13., cx))
+                .child(div().flex_none().child(model.label().to_string()))
+                .when(!model.detail.is_empty(), |el| {
+                    el.child(picker::sub(model.detail.clone(), cx))
+                })
+                .when(on, |el| el.child(picker::check()))
+                .on_click(move |_, _, cx| {
+                    let id = id.clone();
+                    view.update(cx, |this, cx| this.pick_chat_model(id, cx))
+                        .ok();
+                }),
+        );
+    }
+    let levels = current.as_ref().map(effort_levels).unwrap_or_default();
+    if levels.is_empty() {
+        efforts = efforts.child(picker::empty("—", cx));
+    }
+    let effort = current
+        .as_ref()
+        .map(|model| this.chat_effort_in(model))
+        .unwrap_or_default();
+    for level in levels {
+        let on = level == effort;
+        let (view, popover) = (view.clone(), popover.downgrade());
+        let value = level.clone();
+        efforts = efforts.child(
+            picker::row(
+                SharedString::from(format!("new-effort-{level}")),
+                true,
+                false,
+                cx,
+            )
+            .child(picker::effort_label(&level))
+            .when(on, |el| el.child(picker::check()))
+            .on_click(move |_, window, cx| {
+                let value = value.clone();
+                view.update(cx, |this, cx| this.pick_chat_effort(value, cx))
+                    .ok();
+                popover
+                    .update(cx, |popover, cx| popover.dismiss(window, cx))
+                    .ok();
+            }),
+        );
+    }
+    (models.into_any_element(), efforts.into_any_element())
+}
+
+/// 终端的模型、思考深度两栏：命令的参数（Claude Code 是别名，别的读主机上的）。
+fn terminal_columns(
+    view: &WeakEntity<NewSession>,
+    popover: &Entity<PopoverState>,
+    this: &NewSession,
+    cx: &App,
+) -> (AnyElement, AnyElement) {
+    let mut models = v_flex()
+        .id("new-pick-models")
+        .p(px(6.))
+        .max_h(px(360.))
+        .overflow_y_scroll();
+    let mut efforts = v_flex().p(px(6.));
+    if !this.takes_model(cx) {
+        return (
+            models
+                .child(picker::empty(tr("无模型可选"), cx))
+                .into_any_element(),
+            efforts.child(picker::empty("—", cx)).into_any_element(),
+        );
+    }
+    let (choices, note) = this.model_choices(cx);
+    let now = this.model.clone();
+    let pick_model = |model: String| {
+        let view = view.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let model = model.clone();
+            view.update(cx, |this, cx| {
+                this.model = model;
+                cx.notify();
+            })
+            .ok();
+        }
+    };
+    models = models.child(
+        picker::row("new-pick-model-default", true, false, cx)
+            .child(tr("默认"))
+            .when(now.is_empty(), |el| el.child(picker::check()))
+            .on_click(pick_model(String::new())),
+    );
+    // 上次选的不在列表里（列表还没读到、主机上没有了）：照样列出来，看得出选的是它
+    let mut rows = choices;
+    if !now.is_empty() && !rows.iter().any(|(id, _)| *id == now) {
+        rows.insert(0, (now.clone(), String::new()));
+    }
+    for (index, (id, name)) in rows.into_iter().enumerate() {
+        let on = id == now;
+        models = models.child(
+            picker::row(("new-pick-model", index), true, false, cx)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(fonts::mono())
+                        .text_size(fonts::chat_px(13.))
+                        .child(id.clone()),
+                )
+                .when(!name.is_empty() && name != id, |el| {
+                    el.child(picker::sub(name, cx))
+                })
+                .when(on, |el| el.child(picker::check()))
+                .on_click(pick_model(id)),
+        );
+    }
+    if let Some(note) = note {
+        models = models.child(picker::empty(note, cx));
+    }
+    let in_model = this
+        .style(cx)
+        .and_then(|style| style.effort_in_model(&this.model));
+    if in_model.is_some() {
+        efforts = efforts.child(picker::empty(tr("模型名称已含思考深度。"), cx));
+        return (models.into_any_element(), efforts.into_any_element());
+    }
+    for effort in std::iter::once("").chain(EFFORTS) {
+        let on = this.effort == effort;
+        let (view, popover) = (view.clone(), popover.downgrade());
+        let value = effort.to_string();
+        efforts = efforts.child(
+            picker::row(
+                SharedString::from(format!("new-effort-{effort}")),
+                true,
+                false,
+                cx,
+            )
+            .child(picker::effort_label(effort))
+            .when(on, |el| el.child(picker::check()))
+            .on_click(move |_, window, cx| {
+                let value = value.clone();
+                view.update(cx, |this, cx| {
+                    this.effort = value;
+                    cx.notify();
+                })
+                .ok();
+                popover
+                    .update(cx, |popover, cx| popover.dismiss(window, cx))
+                    .ok();
+            }),
+        );
+    }
+    (models.into_any_element(), efforts.into_any_element())
 }
 
 #[cfg(test)]

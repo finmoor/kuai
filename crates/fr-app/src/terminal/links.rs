@@ -1036,48 +1036,6 @@ impl TerminalView {
         true
     }
 
-    /// 对话视图里点了 Markdown 链接 `uri`：网址在浏览器里打开；路径和按住 Ctrl 单击终端里的一样，从
-    /// 终端开在的目录、仓库根找，在就打开，不在说一声。
-    pub fn open_link(&mut self, uri: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let uri = uri.trim();
-        match term_link::hyperlink_target(uri) {
-            Some(Target::Url(url)) => self.open_url(url, window, cx),
-            Some(Target::Path { path, line, col }) => {
-                let at = line.map(|line| (line, col.unwrap_or(1)));
-                let key = ask_key(None, &path);
-                let cached = self
-                    .links
-                    .checked
-                    .get(&key)
-                    .filter(|checked| checked.at.elapsed() < CHECKED_FOR)
-                    .map(|checked| checked.found.clone());
-                match cached {
-                    Some(Some(found)) => self.open_target(opening(found, at), window, cx),
-                    Some(None) => {
-                        let text = fr_core::tf!("找不到文件：{path}", path);
-                        crate::shell::report(Err(text), window, cx);
-                    }
-                    None => {
-                        self.links.pending = Some(Pending {
-                            key: key.clone(),
-                            at,
-                            window: window.window_handle(),
-                            missing: Some(path.clone()),
-                        });
-                        if !self.links.asking.contains(&key)
-                            && !self.check_path(path.clone(), None, key, false, cx)
-                        {
-                            self.links.pending = None;
-                            let text = fr_core::tf!("找不到文件：{path}", path);
-                            crate::shell::report(Err(text), window, cx);
-                        }
-                    }
-                }
-            }
-            None => crate::shell::report(crate::shell::open_link(uri), window, cx),
-        }
-    }
-
     /// 打开终端里的网址。主机上的终端打印的本地地址（localhost:3000 这类）在本机打开连的是本机，
     /// 交给端口转发（见 `port_forward`）：问过以后把主机上的端口转到本机再打开。
     fn open_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {

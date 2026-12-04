@@ -1,0 +1,304 @@
+//! Codex 的通知和请求怎么变成条目（喂 JSON，不启动程序）。数据照 0.173 的格式编的。
+
+use super::*;
+use crate::agent::{Session, Sink};
+use fr_core::agent::{Info, State, Status};
+
+fn session() -> (Arc<Session>, Sink) {
+    let session = Session::build(
+        "a2".into(),
+        fr_core::agent::Agent::Codex,
+        "codex".into(),
+        "/w#1".into(),
+        "/w".into(),
+        0,
+        None,
+        State {
+            info: Info {
+                status: Status::Idle,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let sink = session.sink();
+    (session, sink)
+}
+
+fn note(handler: &mut Handler, sink: &Sink, method: &str, params: Value) {
+    handler.on_notification(sink, &json!({ "method": method, "params": params }));
+}
+
+fn state(session: &Session) -> State {
+    session.core.lock().unwrap().state.clone()
+}
+
+#[test]
+fn 一轮里的回复和命令() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    note(
+        &mut handler,
+        &sink,
+        "turn/started",
+        json!({ "turn": { "id": "t1" } }),
+    );
+    assert_eq!(handler.turn.as_deref(), Some("t1"));
+    note(
+        &mut handler,
+        &sink,
+        "item/started",
+        json!({ "item": { "type": "userMessage", "id": "u", "content": [] } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "item/started",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "" } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "item/agentMessage/delta",
+        json!({ "itemId": "m1", "delta": "好" }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "item/agentMessage/delta",
+        json!({ "itemId": "m1", "delta": "的" }),
+    );
+    assert_eq!(
+        state(&session).items[0].body,
+        Body::Assistant {
+            text: "好的".into()
+        }
+    );
+    note(
+        &mut handler,
+        &sink,
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "好的。" } }),
+    );
+    // 读文件的命令：画成「读取」，输出不接
+    note(
+        &mut handler,
+        &sink,
+        "item/started",
+        json!({ "item": { "type": "commandExecution", "id": "c1", "command": "cat a.md", "cwd": "/w",
+            "status": "inProgress", "commandActions": [{ "type": "read", "command": "cat a.md", "name": "a.md", "path": "/w/a.md" }] } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "item/commandExecution/outputDelta",
+        json!({ "itemId": "c1", "delta": "secret" }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "item/completed",
+        json!({ "item": { "type": "commandExecution", "id": "c1", "command": "cat a.md", "cwd": "/w",
+            "status": "completed", "exitCode": 0, "aggregatedOutput": "secret",
+            "commandActions": [{ "type": "read", "command": "cat a.md", "name": "a.md", "path": "/w/a.md" }] } }),
+    );
+    // 普通命令，退出码不是 0：失败
+    note(
+        &mut handler,
+        &sink,
+        "item/completed",
+        json!({ "item": { "type": "commandExecution", "id": "c2", "command": "make", "cwd": "/w",
+            "status": "completed", "exitCode": 2, "aggregatedOutput": "boom",
+            "commandActions": [{ "type": "unknown", "command": "make" }] } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "turn/plan/updated",
+        json!({ "turnId": "t1", "plan": [{ "step": "a", "status": "completed" }, { "step": "b", "status": "inProgress" }] }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "thread/tokenUsage/updated",
+        json!({ "tokenUsage": { "last": { "totalTokens": 1000 }, "modelContextWindow": 4000 } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "account/rateLimits/updated",
+        json!({ "rateLimits": { "primary": { "usedPercent": 37, "windowDurationMins": 10080, "resetsAt": 9 }, "secondary": null } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "turn/completed",
+        json!({ "turn": { "id": "t1", "status": "completed" } }),
+    );
+    let state = state(&session);
+    assert_eq!(
+        state.items[0].body,
+        Body::Assistant {
+            text: "好的。".into()
+        }
+    );
+    assert!(matches!(
+        &state.items[1].body,
+        Body::Tool { class: ToolClass::Read, target, output, .. } if target == "/w/a.md" && output.is_empty()
+    ));
+    assert_eq!(state.items[2].status, ItemStatus::Failed);
+    assert!(
+        matches!(&state.items[2].body, Body::Command { exit: Some(2), output, .. } if output == "boom")
+    );
+    assert!(
+        matches!(&state.items[3].body, Body::Todo { todos } if todos[1].state == TodoState::Active)
+    );
+    assert!(matches!(
+        state.items[4].body,
+        Body::Turn {
+            outcome: TurnEnd::Done,
+            ..
+        }
+    ));
+    assert_eq!(
+        state.info.context.map(|c| (c.used, c.max)),
+        Some((1000, 4000))
+    );
+    assert_eq!(state.info.limits[0].name, "7d");
+    assert_eq!(state.info.limits[0].used, 37);
+    assert_eq!(state.info.status, Status::Idle);
+    assert_eq!(handler.turn, None);
+}
+
+#[test]
+fn 批准命令的选项和回答() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    let replies = handler.on_request(
+        &sink,
+        &json!({ "id": 0, "method": "item/commandExecution/requestApproval", "params": {
+            "itemId": "c9", "command": "npm test", "cwd": "/w", "reason": "run tests",
+            "availableDecisions": ["accept", { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": ["npm", "test"] } }, "cancel"] } }),
+    );
+    assert!(replies.is_empty());
+    let state = state(&session);
+    assert_eq!(state.info.status, Status::Waiting);
+    let ask = &state.asks[0];
+    assert_eq!(ask.id, "r0");
+    assert_eq!(ask.item, "c9");
+    let AskKind::Approve {
+        choices, detail, ..
+    } = &ask.kind
+    else {
+        panic!()
+    };
+    assert_eq!(detail, "run tests");
+    let kinds: Vec<(ChoiceKind, &str)> =
+        choices.iter().map(|c| (c.kind, c.label.as_str())).collect();
+    assert_eq!(
+        kinds,
+        [
+            (ChoiceKind::Allow, ""),
+            (ChoiceKind::Always, "npm test"),
+            (ChoiceKind::Deny, "")
+        ]
+    );
+    // 还没 item/started 的命令先补一条
+    assert!(matches!(&state.items[0].body, Body::Command { command, .. } if command == "npm test"));
+    // Codex 自己了结了这个请求
+    note(
+        &mut handler,
+        &sink,
+        "serverRequest/resolved",
+        json!({ "requestId": 0 }),
+    );
+    assert!(handler.asks.is_empty());
+    assert_eq!(state_status(&session), Status::Idle);
+}
+
+fn state_status(session: &Session) -> Status {
+    session.core.lock().unwrap().state.info.status
+}
+
+#[test]
+fn 改文件的对比() {
+    let item = json!({ "type": "fileChange", "id": "f1", "status": "completed", "changes": [
+        { "path": "/w/new.txt", "kind": { "type": "add" }, "diff": "hello\nworld\n" },
+        { "path": "/w/a.rs", "kind": { "type": "update", "move_path": null },
+          "diff": "@@ -1,2 +1,2 @@\n fn a() {}\n-fn b() {}\n+fn c() {}\n" },
+        { "path": "/w/old.rs", "kind": { "type": "update", "move_path": "/w/new.rs" }, "diff": "" }
+    ] });
+    let (Body::Edit { files, .. }, status) = item_body(&item, true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(status, ItemStatus::Done);
+    assert_eq!((files[0].op, files[0].added), (EditOp::Add, 2));
+    assert_eq!(
+        (files[1].op, files[1].added, files[1].removed),
+        (EditOp::Update, 1, 1)
+    );
+    assert_eq!(
+        (files[2].op, files[2].to.as_str()),
+        (EditOp::Move, "/w/new.rs")
+    );
+}
+
+#[test]
+fn windows_上的命令剥掉外壳() {
+    let wrapped =
+        |inner: &str| format!(r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command {inner}"#);
+    let item = |id: &str, command: String| {
+        json!({ "type": "commandExecution", "id": id, "command": command, "cwd": "C:\\w",
+            "status": "completed", "exitCode": 0, "aggregatedOutput": "x",
+            "commandActions": [{ "type": "unknown", "command": command }] })
+    };
+    let read = item(
+        "c1",
+        wrapped(r#""Get-Content -Raw -LiteralPath 'src/a.py'""#),
+    );
+    let (body, _) = item_body(&read, true).unwrap();
+    assert!(matches!(
+        &body,
+        Body::Tool { class: ToolClass::Read, target, input, output, .. }
+            if target == "src/a.py" && input == "Get-Content -Raw -LiteralPath 'src/a.py'" && output.is_empty()
+    ));
+    let git = item("c2", wrapped("'git status --short'"));
+    let (body, _) = item_body(&git, true).unwrap();
+    assert!(matches!(&body, Body::Command { command, .. } if command == "git status --short"));
+}
+
+#[test]
+fn 提问() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    handler.on_request(
+        &sink,
+        &json!({ "id": "q1", "method": "item/tool/requestUserInput", "params": {
+            "itemId": "i", "isBlocking": true,
+            "questions": [{ "id": "env", "header": "环境", "question": "部署到哪？",
+                "options": [{ "label": "测试", "description": "" }, { "label": "正式" }] }] } }),
+    );
+    let ask = state(&session).asks[0].clone();
+    assert_eq!(ask.id, "rq1");
+    let AskKind::Question { questions } = &ask.kind else {
+        panic!()
+    };
+    assert_eq!(questions[0].id, "env");
+    assert_eq!(questions[0].options.len(), 2);
+    // 不认得的请求回错
+    let replies = handler.on_request(
+        &sink,
+        &json!({ "id": 5, "method": "some/new", "params": {} }),
+    );
+    assert_eq!(replies[0]["error"]["code"], -32601);
+}
+
+#[test]
+fn 技能的提法() {
+    assert!(mentions("用 $review 看看", "review"));
+    assert!(!mentions("用 $reviewer 看看", "review"));
+    assert!(mentions("$review", "review"));
+    assert_eq!(policy("full").0, "never");
+    assert_eq!(strip_ansi("\u{1b}[31mERROR\u{1b}[0m x"), "ERROR x");
+}

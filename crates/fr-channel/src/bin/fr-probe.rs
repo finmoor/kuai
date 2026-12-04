@@ -45,11 +45,11 @@
 //! 测找子仓库（子仓库总览走的那条路，本机、服务器都能测，只读）：
 //!     --repos                    列出仓库目录里面的仓库，和每个的分支、改动数
 //!
-//! 测对话视图（连 kuaid 时，只读）：
-//!     --chat <终端编号>          订阅这个终端里在跑的 Claude Code 的会话记录（`--term-list` 里有编号），
-//!                                `--secs` 秒内收到的每一块打一行（时间、种类、开头几个字）
-//!     --chat-save <目录>         收到的条目里有图片就取回来存到这个目录（测 `chat_image`）
-//!     --chat-tail                已有的记录只要最后一段（对话视图打开时这样订阅）
+//! 测对话会话（协议 25，连 kuaid 时；会真的启动程序、花它的额度）：
+//!     --agent <claude|codex|opencode>  在 `--repo` 目录里开一个对话会话，说 `--text` 这句话，`--secs` 秒内
+//!                                收到的每件事打一行；要批准的选第一个选项。看完结束会话（不归档）
+//!     --text <话>                `--agent` 说的话
+//!     --agent-caps <程序>        列出这个程序在主机上能用的模型、模式、命令
 
 use std::process::Command;
 use std::sync::Arc;
@@ -83,7 +83,10 @@ fn main() -> Result<()> {
     let (term_list, term_close) = (flag("--term-list"), flag("--term-close"));
     let fs = flag("--fs");
     let repos = flag("--repos");
-    let chat_tail = flag("--chat-tail");
+    let agent_caps = args
+        .windows(2)
+        .find(|w| w[0] == "--agent-caps")
+        .map(|w| w[1].clone());
     let value = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let options = ConnectOptions {
         forward_agent: false,
@@ -174,8 +177,9 @@ fn main() -> Result<()> {
                 | "--jump-key"
                 | "--jump-secret-env"
                 | "--jump2"
-                | "--chat"
-                | "--chat-save"
+                | "--agent"
+                | "--agent-caps"
+                | "--text"
         )
     };
     let rest: Vec<&String> = args
@@ -240,16 +244,40 @@ fn main() -> Result<()> {
         return upload(conn, file);
     }
 
-    if let Some(term) = value("--chat") {
+    if let Some(name) = value("--agent").or(agent_caps.clone()) {
         let Channel::Remote(conn) = &channel else {
-            anyhow::bail!("对话视图只有连 kuaid 时能测");
+            anyhow::bail!("对话会话只有连 kuaid 时能测");
         };
-        return chat(
+        let agent: fr_core::agent::Agent = serde_json::from_value(serde_json::json!(name))
+            .context("--agent 写 claude、codex 或 opencode")?;
+        if agent_caps.is_some() {
+            let caps = block_on(conn.agent_caps(&fr_core::agent::CapsAsk {
+                agent,
+                ..Default::default()
+            }))?;
+            for model in &caps.models {
+                println!(
+                    "模型 {}{} {:?} {}",
+                    model.id,
+                    if model.default { "（默认）" } else { "" },
+                    model.efforts,
+                    model.name
+                );
+            }
+            let modes: Vec<&str> = caps.modes.iter().map(|m| m.id.as_str()).collect();
+            println!(
+                "模式 {modes:?}，命令 {} 个，插话 {}",
+                caps.commands.len(),
+                caps.steer
+            );
+            return Ok(());
+        }
+        return agent_session(
             conn,
-            &term,
+            agent,
+            &repo,
+            &value("--text").unwrap_or_default(),
             Duration::from_secs(term_secs),
-            value("--chat-save"),
-            chat_tail,
         );
     }
 
@@ -335,141 +363,6 @@ fn main() -> Result<()> {
         Some(secs) => watch(&channel, &repo, Duration::from_secs(secs)),
         None => block_on(probe(&channel, &repo)),
     }
-}
-
-/// `--chat`：订阅终端 `term` 里的 Claude Code，`secs` 秒内收到的每一块打一行；`save` 给了的话把
-/// 条目里的图取回来存进去。
-fn chat(
-    conn: &Connection,
-    term: &str,
-    secs: Duration,
-    save: Option<String>,
-    tail: bool,
-) -> Result<()> {
-    use fr_core::chat::{ChatBody, ChatImage};
-    let mut stream = conn.chat_watch(term, tail);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        while let Some(item) = block_on(stream.next()) {
-            if tx.send(item).is_err() {
-                return;
-            }
-        }
-    });
-    let started = Instant::now();
-    let short = |text: &str| {
-        let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        line.chars().take(70).collect::<String>()
-    };
-    let mut session = String::new();
-    let mut count = 0;
-    while let Some(left) = secs.checked_sub(started.elapsed()) {
-        let push = match rx.recv_timeout(left) {
-            Ok(Ok(push)) => push,
-            Ok(Err(err)) => {
-                println!("{:>6.2}s 出错：{err:#}", started.elapsed().as_secs_f32());
-                break;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                println!("{:>6.2}s 流结束了", started.elapsed().as_secs_f32());
-                break;
-            }
-        };
-        let at = started.elapsed().as_secs_f32();
-        if push.reset {
-            match &push.session {
-                Some(s) => println!(
-                    "{at:>6.2}s 换会话：{} 进程 {} {} 版本 {} 记录{}",
-                    s.id,
-                    s.pid,
-                    s.cwd,
-                    s.version,
-                    if s.found { "找到了" } else { "还没有" }
-                ),
-                None => println!("{at:>6.2}s 没有在跑的 Claude Code"),
-            }
-        } else if let Some(s) = &push.session {
-            println!(
-                "{at:>6.2}s 会话：{} 记录{}",
-                s.id,
-                if s.found { "找到了" } else { "还没有" }
-            );
-        }
-        if let Some(s) = &push.session {
-            session = s.id.clone();
-        }
-        if let Some(status) = &push.status {
-            println!("{at:>6.2}s 状态：{status}");
-        }
-        let mut images: Vec<ChatImage> = Vec::new();
-        for entry in &push.entries {
-            count += 1;
-            let what = match &entry.body {
-                ChatBody::User { text, images: own } => {
-                    images.extend(own.iter().cloned());
-                    format!("用户（{} 张图）：{}", own.len(), short(text))
-                }
-                ChatBody::Text { text, .. } => format!("回复：{}", short(text)),
-                ChatBody::Tool { name, input, .. } => {
-                    format!("工具 {name}：{}", short(&input.to_string()))
-                }
-                ChatBody::Result {
-                    error,
-                    text,
-                    images: own,
-                    decision,
-                    ..
-                } => {
-                    images.extend(own.iter().cloned());
-                    format!(
-                        "结果{}（{} 张图，{}）：{}",
-                        if *error { "出错" } else { "" },
-                        own.len(),
-                        decision
-                            .as_ref()
-                            .map(|d| format!("{} {} {}", d.decision, d.source, d.reason))
-                            .unwrap_or_else(|| "没记批准".into()),
-                        short(text)
-                    )
-                }
-                ChatBody::Turn { ms } => format!("一轮用时 {ms} ms"),
-                ChatBody::Command { name, args } => format!("命令 {name} {args}"),
-                ChatBody::Output { text } => format!("命令输出：{}", short(text)),
-                ChatBody::Note { tag, text } => format!("提示 {tag}：{}", short(text)),
-                ChatBody::Mode { mode } => format!("模式 {mode}"),
-                ChatBody::Unknown => "认不得的".into(),
-            };
-            println!(
-                "{at:>6.2}s   {} ← {}  {what}",
-                entry.uuid,
-                entry.parent.as_deref().unwrap_or("-")
-            );
-        }
-        if push.loaded {
-            println!("{at:>6.2}s 已有的读完了（共 {count} 条）");
-        }
-        if let Some(dir) = &save {
-            for image in images {
-                let got = block_on(conn.chat_image(&session, image.at, image.index));
-                match got {
-                    Ok((media, bytes)) => {
-                        let ext = media.rsplit('/').next().unwrap_or("bin");
-                        let path = std::path::Path::new(dir)
-                            .join(format!("{}-{}.{ext}", image.at, image.index));
-                        std::fs::write(&path, &bytes)?;
-                        println!(
-                            "          存了图 {}（{media}，{} 字节）",
-                            path.display(),
-                            bytes.len()
-                        );
-                    }
-                    Err(err) => println!("          取图失败：{err:#}"),
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `--term-keys` 的写法换成字节：`\e` 是 ESC，`\r`、`\n`、`\t`、`\\`、`\xHH` 照常。
@@ -983,4 +876,112 @@ async fn probe(channel: &Channel, repo: &str) -> Result<()> {
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.
+}
+
+/// `--agent`：开一个对话会话，打出推来的每件事，要批准的选第一个选项，最后结束会话。
+fn agent_session(
+    conn: &Connection,
+    agent: fr_core::agent::Agent,
+    cwd: &str,
+    text: &str,
+    secs: Duration,
+) -> Result<()> {
+    use fr_core::agent::{AskKind, Event};
+    let started = Instant::now();
+    let opened = block_on(conn.agent_open(&fr_core::agent::Open {
+        agent,
+        key: format!("{cwd}#99"),
+        cwd: cwd.to_string(),
+        text: text.to_string(),
+        ..Default::default()
+    }))?;
+    println!(
+        "开了会话 {}：{} ms",
+        opened.id,
+        started.elapsed().as_millis()
+    );
+    let mut stream = conn.agent_watch(&opened.id);
+    let deadline = Instant::now() + secs;
+    let mut state = fr_core::agent::State::default();
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let next = block_on(async {
+            let timer = futures_timer(left);
+            futures::pin_mut!(timer);
+            match futures::future::select(stream.next(), timer).await {
+                futures::future::Either::Left((item, _)) => item,
+                futures::future::Either::Right(_) => None,
+            }
+        });
+        let Some(batch) = next else {
+            break;
+        };
+        for event in batch? {
+            let line = match &event {
+                Event::Snapshot(s) => {
+                    format!("整份：{} 条，状态 {:?}", s.items.len(), s.info.status)
+                }
+                Event::Info(info) => format!(
+                    "信息：{:?} 模型 {} 模式 {} 会话 {} 排队 {}",
+                    info.status,
+                    info.model,
+                    info.mode,
+                    info.session,
+                    info.queued.len()
+                ),
+                Event::Caps(caps) => format!(
+                    "能力：模型 {} 个、命令 {} 个",
+                    caps.models.len(),
+                    caps.commands.len()
+                ),
+                Event::Item(item) => {
+                    let body = serde_json::to_string(&item.body).unwrap_or_default();
+                    format!(
+                        "条 {} {:?} {}",
+                        item.id,
+                        item.status,
+                        body.chars().take(140).collect::<String>()
+                    )
+                }
+                Event::Append { id, text } => format!("接字 {id} +{}", text.chars().count()),
+                Event::Ask(ask) => format!("要回答 {} {:?}", ask.id, ask.kind),
+                Event::Answered { id } => format!("答了 {id}"),
+                Event::Unknown => "认不得的".into(),
+            };
+            println!("{:>6} ms  {line}", started.elapsed().as_millis());
+            let ask = match &event {
+                Event::Ask(ask) => Some((**ask).clone()),
+                _ => None,
+            };
+            state.apply(event);
+            if let Some(ask) = ask {
+                let choice = match &ask.kind {
+                    AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. } => {
+                        choices.first().map(|c| c.id.clone()).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                };
+                block_on(conn.agent_answer(&fr_core::agent::Answer {
+                    id: opened.id.clone(),
+                    ask: ask.id.clone(),
+                    choice,
+                    ..Default::default()
+                }))?;
+            }
+        }
+    }
+    drop(stream);
+    block_on(conn.term_close(&opened.id))?;
+    println!("结束了会话 {}（共 {} 条）", opened.id, state.items.len());
+    Ok(())
+}
+
+/// 过 `after` 以后完成的 future（不引计时器库：一个线程睡完叫醒）。
+fn futures_timer(after: Duration) -> futures::channel::oneshot::Receiver<()> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        let _ = tx.send(());
+    });
+    rx
 }
