@@ -5,7 +5,9 @@
 //!   的后代（[`crate::term::descends`]）的就是这个终端里的。登记里的会话号变了（`/clear`、`/resume`）
 //!   就换一份记录；登记文件没了（退出了）告诉客户端现在没有会话。状态（空闲、干活、等确认）也取自登记。
 //! - 读记录（`~/.claude/projects/<目录>/<会话号>.jsonl`）：先从头读，之后每 [`POLL`] 看一次变长了
-//!   没有，读新写完的整行。记录被截短了（不该有）就从头再来。
+//!   没有，读新写完的整行。记录被截短了（不该有）就从头再来。请求带 `tail` 时，打开时已有的先读完、
+//!   只推最后一段（[`fr_core::chat::tail_start`]），前面的条数记在 `older` 里：很长的会话整份有十几
+//!   MB，慢线路上要传好几秒；要看更早的，客户端不带 `tail` 再订阅一次。
 //! - 每个订阅一个线程；客户端取消、断开，或者终端结束了就停。
 //!
 //! Claude Code 的目录：环境变量 `CLAUDE_CONFIG_DIR`（Claude Code 自己认的），没有就是主目录下的 `.claude`。
@@ -20,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::chat::{ChatEntry, ChatPush, ChatSession, Reader, Registered};
+use fr_core::chat::{ChatEntry, ChatPush, ChatSession, Reader, Registered, TAIL_BYTES};
 use fr_core::protocol::Response;
 use serde_json::json;
 
@@ -58,8 +60,16 @@ struct Watcher {
 }
 
 impl Chats {
-    /// `chat_watch {term}`：起一个线程跟着这个终端里的 Claude Code，推到 `out`，挂在请求 `id` 上。
-    pub fn watch(&self, shared: &Arc<Shared>, conn: u64, id: u64, term: String, out: &Outbox) {
+    /// `chat_watch {term, tail}`：起一个线程跟着这个终端里的 Claude Code，推到 `out`，挂在请求 `id` 上。
+    pub fn watch(
+        &self,
+        shared: &Arc<Shared>,
+        conn: u64,
+        id: u64,
+        term: String,
+        tail: bool,
+        out: &Outbox,
+    ) {
         let stop = Arc::new(AtomicBool::new(false));
         self.watchers.lock().unwrap().push(Watcher {
             conn,
@@ -68,7 +78,7 @@ impl Chats {
         });
         let (shared, out) = (shared.clone(), out.clone());
         std::thread::spawn(move || {
-            follow(&shared, &term, &out, (conn, id), &stop);
+            follow(&shared, &term, tail, &out, (conn, id), &stop);
             // 取消了的订阅，队列里还没写的不用再发
             if stop.load(Ordering::Acquire) {
                 out.discard(id);
@@ -77,14 +87,15 @@ impl Chats {
         });
     }
 
-    /// `chat_watch {term: "archive:<编号>"}`：读这条归档记下的 Claude Code 对话记录，读完回 `{}` 结束。
-    /// 读的那份记录留着给取图用，直到取消、断开。
+    /// `chat_watch {term: "archive:<编号>", tail}`：读这条归档记下的 Claude Code 对话记录，读完回 `{}`
+    /// 结束。读的那份记录留着给取图用，直到取消、断开。
     pub fn watch_archive(
         &self,
         shared: &Arc<Shared>,
         conn: u64,
         id: u64,
         archive: String,
+        tail: bool,
         out: &Outbox,
     ) {
         let stop = Arc::new(AtomicBool::new(false));
@@ -105,7 +116,7 @@ impl Chats {
                         version: String::new(),
                         found: true,
                     };
-                    read_archive(&out, id, session, path, &stop);
+                    read_archive(&out, id, session, path, tail, &stop);
                 }
                 None => {
                     let none = ChatPush {
@@ -188,9 +199,16 @@ pub(crate) fn claude_dir() -> PathBuf {
 }
 
 /// 订阅的线程：直到停下、连接断了、终端结束。
-fn follow(shared: &Shared, term: &str, out: &Outbox, key: (u64, u64), stop: &AtomicBool) {
+fn follow(
+    shared: &Shared,
+    term: &str,
+    tail: bool,
+    out: &Outbox,
+    key: (u64, u64),
+    stop: &AtomicBool,
+) {
     let id = key.1;
-    let mut follow = Follow::new(claude_dir());
+    let mut follow = Follow::new(claude_dir(), tail);
     loop {
         if stop.load(Ordering::Acquire) || out.is_closed() {
             return;
@@ -239,8 +257,15 @@ fn follow(shared: &Shared, term: &str, out: &Outbox, key: (u64, u64), stop: &Ato
     }
 }
 
-/// 读完归档的一份记录，推给 `out`（挂在请求 `id` 上）。
-fn read_archive(out: &Outbox, id: u64, session: ChatSession, path: PathBuf, stop: &AtomicBool) {
+/// 读完归档的一份记录，推给 `out`（挂在请求 `id` 上）；`tail` 只推最后一段。
+fn read_archive(
+    out: &Outbox,
+    id: u64,
+    session: ChatSession,
+    path: PathBuf,
+    tail: bool,
+    stop: &AtomicBool,
+) {
     let begin = ChatPush {
         reset: true,
         session: Some(session),
@@ -249,38 +274,41 @@ fn read_archive(out: &Outbox, id: u64, session: ChatSession, path: PathBuf, stop
     if !send(out, id, &begin, stop) {
         return;
     }
-    let mut tail = Tail::new(path);
-    loop {
-        let Ok(Read::Entries(entries, more)) = tail.read() else {
-            let done = ChatPush {
-                loaded: true,
-                ..Default::default()
-            };
-            send(out, id, &done, stop);
-            return;
-        };
-        let count = entries.len();
-        for (index, batch) in entries.chunks(BATCH).enumerate() {
-            let push = ChatPush {
-                entries: batch.to_vec(),
-                loaded: !more && (index + 1) * BATCH >= count,
-                ..Default::default()
-            };
-            if !send(out, id, &push, stop) {
-                return;
-            }
+    let mut reading = Tail::new(path);
+    let mut entries = Vec::new();
+    // 读不了的就推读到的
+    while let Ok(Read::Entries(more_entries, more)) = reading.read() {
+        entries.extend(more_entries);
+        if !more || stop.load(Ordering::Acquire) {
+            break;
         }
-        if !more {
-            if count == 0 {
-                let done = ChatPush {
-                    loaded: true,
-                    ..Default::default()
-                };
-                send(out, id, &done, stop);
-            }
+    }
+    for push in loaded_pushes(entries, tail.then_some(TAIL_BYTES)) {
+        if !send(out, id, &push, stop) {
             return;
         }
     }
+}
+
+/// 打开时已有的记录（读完了）分块推：最后一块带 `loaded`。给了 `budget` 只推最后这么多字节（见
+/// [`fr_core::chat::tail_start`]），前面的条数记在带 `loaded` 的那块的 `older` 里。
+fn loaded_pushes(entries: Vec<ChatEntry>, budget: Option<usize>) -> Vec<ChatPush> {
+    let start = budget.map_or(0, |budget| fr_core::chat::tail_start(&entries, budget));
+    let mut pushes: Vec<ChatPush> = entries[start..]
+        .chunks(BATCH)
+        .map(|batch| ChatPush {
+            entries: batch.to_vec(),
+            ..Default::default()
+        })
+        .collect();
+    if pushes.is_empty() {
+        pushes.push(ChatPush::default());
+    }
+    if let Some(last) = pushes.last_mut() {
+        last.loaded = true;
+        last.older = start as u32;
+    }
+    pushes
 }
 
 /// 推一份；队列满了会等，等的时候取消（`stop`）了就放弃，返回 false。
@@ -309,6 +337,8 @@ struct Follow {
     told_none: bool,
     /// 上一次核对认定的进程还在不在、有没有更新的
     checked: Option<Instant>,
+    /// 打开时已有的记录只推最后一段（请求带 `tail`）
+    tail_first: bool,
 }
 
 struct Current {
@@ -322,10 +352,12 @@ struct Current {
     loaded: bool,
     /// 打开过记录（之后再打开是重读）
     had_tail: bool,
+    /// 只推最后一段时，打开时已有的记录读完以前先攒在这里
+    held: Vec<ChatEntry>,
 }
 
 impl Follow {
-    fn new(default: PathBuf) -> Follow {
+    fn new(default: PathBuf, tail_first: bool) -> Follow {
         Follow {
             default,
             current: None,
@@ -334,6 +366,7 @@ impl Follow {
             scanned: None,
             told_none: false,
             checked: None,
+            tail_first,
         }
     }
 
@@ -416,6 +449,7 @@ impl Follow {
                 let reload = std::mem::replace(&mut current.had_tail, true);
                 if reload {
                     current.loaded = false;
+                    current.held.clear();
                 }
                 pushes.push(ChatPush {
                     reset: reload,
@@ -436,6 +470,16 @@ impl Follow {
             return (pushes, false);
         };
         match tail.read() {
+            // 只推最后一段：打开时已有的读完以前先攒着
+            Ok(Read::Entries(entries, more)) if self.tail_first && !current.loaded => {
+                current.held.extend(entries);
+                if !more {
+                    current.loaded = true;
+                    let held = std::mem::take(&mut current.held);
+                    pushes.extend(loaded_pushes(held, Some(TAIL_BYTES)));
+                }
+                (pushes, more)
+            }
             Ok(Read::Entries(entries, more)) => {
                 let finished = !more && !current.loaded;
                 let count = entries.len();
@@ -463,6 +507,7 @@ impl Follow {
                 let path = tail.path.clone();
                 current.tail = Some(Tail::new(path));
                 current.loaded = false;
+                current.held.clear();
                 pushes.push(ChatPush {
                     reset: true,
                     session: Some(current.session.clone()),
@@ -502,6 +547,7 @@ impl Follow {
             looked: None,
             loaded: false,
             had_tail: false,
+            held: Vec::new(),
         });
         self.status = Some(registered.status.clone());
         self.told_none = false;
@@ -809,7 +855,7 @@ mod tests {
         let _scan = scan_lock();
         let (_temp, dir) = temp();
         let me = std::process::id();
-        let mut follow = Follow::new(dir.clone());
+        let mut follow = Follow::new(dir.clone(), false);
         // 还没有 Claude Code：说一次没有
         let (pushes, _) = follow.step(me);
         assert_eq!(
@@ -880,6 +926,85 @@ mod tests {
         );
     }
 
+    /// 只推最后一段：从一轮的开头起，前面的条数记在带 `loaded` 的那块上。
+    #[test]
+    fn 只推最后一段() {
+        let entry = |uuid: &str, body: ChatBody| ChatEntry {
+            uuid: uuid.into(),
+            parent: None,
+            at: String::new(),
+            body,
+        };
+        let ask = |uuid: &str| {
+            entry(
+                uuid,
+                ChatBody::User {
+                    text: "问".into(),
+                    images: Vec::new(),
+                },
+            )
+        };
+        let answer = |uuid: &str| {
+            entry(
+                uuid,
+                ChatBody::Text {
+                    text: "答".repeat(300),
+                    model: String::new(),
+                },
+            )
+        };
+        let entries = vec![ask("u1"), answer("a1"), ask("u2"), answer("a2")];
+        let pushes = loaded_pushes(entries.clone(), Some(100));
+        let sent: Vec<&str> = pushes
+            .iter()
+            .flat_map(|p| &p.entries)
+            .map(|e| e.uuid.as_str())
+            .collect();
+        assert_eq!(sent, ["u2", "a2"]);
+        let last = pushes.last().unwrap();
+        assert!(last.loaded && last.older == 2);
+        // 不限：整份，`older` 是 0
+        let pushes = loaded_pushes(entries, None);
+        assert_eq!(pushes.iter().map(|p| p.entries.len()).sum::<usize>(), 4);
+        assert!(pushes.last().unwrap().loaded && pushes.last().unwrap().older == 0);
+        // 没有条目也说读完了
+        assert_eq!(
+            loaded_pushes(Vec::new(), Some(100)),
+            [ChatPush {
+                loaded: true,
+                ..Default::default()
+            }]
+        );
+    }
+
+    /// 带 `tail` 跟着会话：已有的读完才推（一块里带 `loaded`），之后新写的照常推。
+    #[test]
+    fn 带_tail_跟着会话() {
+        let _scan = scan_lock();
+        let (_temp, dir) = temp();
+        let me = std::process::id();
+        register(&dir, me, "s1", "idle");
+        let projects = dir.join("projects").join("-w-repo");
+        std::fs::create_dir_all(&projects).unwrap();
+        let file = projects.join("s1.jsonl");
+        line(&file, user("u1", None, "你好"));
+        line(&file, user("u2", Some("u1"), "在吗"));
+        let mut follow = Follow::new(dir.clone(), true);
+        let mut pushes = Vec::new();
+        for _ in 0..3 {
+            pushes.extend(follow.step(me).0);
+        }
+        let loaded: Vec<&ChatPush> = pushes.iter().filter(|p| p.loaded).collect();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].entries.len(), 2);
+        assert_eq!(loaded[0].older, 0);
+        line(&file, user("u3", Some("u2"), "再见"));
+        let (pushes, _) = follow.step(me);
+        let entries: Vec<&ChatEntry> = pushes.iter().flat_map(|p| &p.entries).collect();
+        assert_eq!(entries.len(), 1);
+        assert!(!pushes.iter().any(|p| p.loaded));
+    }
+
     /// 认定的进程没了（登记文件却还在）：丢掉重新找，不停在旧会话上。
     #[test]
     fn 认定的进程不在了就丢掉() {
@@ -888,7 +1013,7 @@ mod tests {
         let me = std::process::id();
         let dead = 4_000_000_000;
         register(&dir, dead, "s1", "idle");
-        let mut follow = Follow::new(dir.clone());
+        let mut follow = Follow::new(dir.clone(), false);
         let mut pushes = Vec::new();
         let registered = read_registered(&dir, dead).unwrap();
         follow.begin(dir.clone(), dead, registered, &mut pushes);
@@ -967,7 +1092,7 @@ mod tests {
         let projects = own.join("projects").join("-w-repo");
         std::fs::create_dir_all(&projects).unwrap();
         line(&projects.join("s1.jsonl"), user("u1", None, "你好"));
-        let mut follow = Follow::new(default.clone());
+        let mut follow = Follow::new(default.clone(), false);
         let (pushes, _) = follow.step(std::process::id());
         let bound = follow.bound.take();
         register(&own, pid, "s1", "busy");

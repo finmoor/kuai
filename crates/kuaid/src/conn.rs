@@ -499,15 +499,20 @@ fn handle(
         // 对话视图（协议 20）
         "chat_watch" => {
             let term = param("term").and_then(Value::as_str).unwrap_or_default();
+            // 只推最后一段（客户端 1.37.1 起带）；不带的照旧推整份
+            let tail = param("tail").and_then(Value::as_bool).unwrap_or(false);
             match term.strip_prefix(ARCHIVE_TERM) {
-                Some(archive) => {
-                    shared
-                        .chats
-                        .watch_archive(shared, conn.id, id, archive.to_string(), &conn.out)
-                }
+                Some(archive) => shared.chats.watch_archive(
+                    shared,
+                    conn.id,
+                    id,
+                    archive.to_string(),
+                    tail,
+                    &conn.out,
+                ),
                 None => shared
                     .chats
-                    .watch(shared, conn.id, id, term.to_string(), &conn.out),
+                    .watch(shared, conn.id, id, term.to_string(), tail, &conn.out),
             }
         }
         // 归档（协议 24）

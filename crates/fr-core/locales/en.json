@@ -1674,7 +1674,7 @@
   "终端常用此键（{what}）。分配后也会在终端中触发此操作。": "This key is common in terminals ({what}). Once assigned, it also triggers this action in the terminal.",
   "终端程序常用": "Common in terminal programs",
   "键盘图": "Keyboard map",
-  "用于侧栏「新终端」和会话页标签栏「+」（Ctrl+Shift+`）。": "Used by “New terminal” in the sidebar and “+” on the Sessions tab bar (Ctrl+Shift+`).",
+  "用于侧栏「新终端」（Ctrl+Shift+`），也是「新建会话」页的初始选择。": "Used by “New terminal” in the sidebar (Ctrl+Shift+`) and as the initial choice on the New session page.",
   "快捷键": "Shortcuts",
   "终端有焦点时，Kuai 只处理终端快捷键，其余按键交给终端程序。": "When the terminal has focus, Kuai handles only terminal shortcuts. Other keys go to the terminal program.",
   "取消当前输入": "Cancel current input",
@@ -2716,7 +2716,7 @@
   "Claude Code 对话视图": "Claude Code chat view",
   "Claude Code 终端默认显示": "Claude Code terminals open in",
   "显示图片、改动和确认按钮，与终端为同一会话。": "Shows images, changes and confirmation buttons in the same session as the terminal.",
-  "可在标签栏右侧切换视图。": "Switch views on the right side of the tab bar.",
+  "可在会话顶栏右侧切换。": "Switch on the right side of the session header.",
   "试验功能": "Experimental",
   "写入": "Write",
   "请选择主机": "Select a host",
@@ -2956,5 +2956,6 @@
   "未推送": "Not pushed",
   "此仓库的其他会话 · {n}": "Other sessions in this repository · {n}",
   "此目录的其他会话 · {n}": "Other sessions in this folder · {n}",
-  "读取失败": "Could not read"
+  "读取失败": "Could not read",
+  "显示更早的对话": "Show earlier messages"
 }

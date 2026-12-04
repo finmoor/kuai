@@ -1304,8 +1304,9 @@ impl Connection {
 
     /// 订阅终端 `term` 里在跑的 Claude Code 的会话记录（对话视图，协议 20，见 [`fr_core::chat`]）。
     /// 先来一块 `reset` 说现在是哪个会话（没有在跑的就是空的），再是已有的记录，`loaded` 以后是新写的。
+    /// `tail`：已有的记录只要最后一段（前面的条数在 `older` 里；不认得的旧 kuaid 照旧推整份）。
     /// kuaid 比 20 旧时流以一个错误结束。
-    pub fn chat_watch(&self, term: &str) -> ChatStream {
+    pub fn chat_watch(&self, term: &str, tail: bool) -> ChatStream {
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();
         self.inner
@@ -1316,7 +1317,7 @@ impl Connection {
         let request = Request {
             id,
             method: "chat_watch".into(),
-            params: json!({ "term": term }),
+            params: json!({ "term": term, "tail": tail }),
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
