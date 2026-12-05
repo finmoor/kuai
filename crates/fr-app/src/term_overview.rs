@@ -605,7 +605,11 @@ fn term_menu(
                 tf!("在 {repo} 中新建终端", repo = repo.clone()),
                 window,
                 cx,
-                presets::menu_builder(repo.clone(), on_start_in(&new.0, new.1.entry.clone())),
+                presets::menu_builder(
+                    crate::machines::machine_of(&new.1.entry).to_string(),
+                    repo.clone(),
+                    on_start_in(&new.0, new.1.entry.clone()),
+                ),
             )
             .when(!chat, |menu| menu.item(task_item))
             .item(
@@ -814,7 +818,11 @@ fn repo_menu(
                 tr("新建终端"),
                 window,
                 cx,
-                presets::menu_builder(place, on_start_in(&new.0, new.1.clone())),
+                presets::menu_builder(
+                    crate::machines::machine_of(&new.1).to_string(),
+                    place,
+                    on_start_in(&new.0, new.1.clone()),
+                ),
             )
             .item(
                 PopupMenuItem::new(tr("新建定时任务…")).on_click(move |_, window, cx| {
@@ -4131,7 +4139,7 @@ impl TermOverview {
             Program::Agent | Program::Command => row
                 .programs
                 .as_deref()
-                .and_then(|programs| presets::program_icon(programs, cx))
+                .and_then(|programs| presets::program_icon(&row.id.machine, programs, cx))
                 .map(|icon| (icon, None))
                 .or_else(|| {
                     presets::started(&row.slot(), Some(&row.id.term), cx)
@@ -4234,7 +4242,7 @@ impl TermOverview {
             Program::Agent | Program::Command => row
                 .programs
                 .as_deref()
-                .and_then(|programs| presets::program_icon(programs, cx))
+                .and_then(|programs| presets::program_icon(&row.id.machine, programs, cx))
                 .or_else(|| {
                     presets::started(&row.slot(), Some(&row.id.term), cx).map(|start| start.icon)
                 }),
@@ -4272,7 +4280,7 @@ impl TermOverview {
     ) {
         let started = presets::started(slot, term, cx);
         let preset = started.and_then(|start| {
-            presets::all(cx)
+            presets::all(crate::machines::machine_of(&slot.entry), cx)
                 .into_iter()
                 .find(|preset| preset.command == start.command)
                 .map(|preset| preset.id)

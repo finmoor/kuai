@@ -95,6 +95,8 @@ pub enum AddRepo {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     Repos,
+    /// 新建终端的预设（存在这台主机上，见 `presets.rs`）
+    Presets,
     Conn,
     Daemon,
     Maps,
@@ -1233,6 +1235,16 @@ impl ManagerView {
             )
             .into_any_element(),
         ];
+        let preset_count = crate::presets::all(&self.host_key(cx), cx).len();
+        rows.push(
+            item(
+                Section::Presets,
+                IconName::Play,
+                tr("预设"),
+                Some(preset_count),
+            )
+            .into_any_element(),
+        );
         if !local {
             rows.push(item(Section::Conn, IconName::Plug, tr("连接"), None).into_any_element());
         }
@@ -2328,6 +2340,7 @@ impl ManagerView {
                 }));
                 // 新建终端（和工作区页、会话页的仓库右键一样）：到会话页显示
                 let place = menu_app.read(cx).repo_name(&entry);
+                let machine = crate::machines::machine_of(&entry).to_string();
                 let on_start: crate::presets::OnStart = Rc::new(move |start, _, cx| {
                     let entry = term.1.clone();
                     term.0
@@ -2340,7 +2353,7 @@ impl ManagerView {
                     tr("新建终端"),
                     window,
                     cx,
-                    crate::presets::menu_builder(place, on_start),
+                    crate::presets::menu_builder(machine, place, on_start),
                 );
                 // 不在任何工作区里是「添加到工作区 ▸」；在的话是「打开工作区」，后面跟「添加到其他工作区 ▸」
                 let add = crate::ws_links::plain_add(&menu_app);
@@ -2568,6 +2581,9 @@ impl Render for ManagerView {
         }
         if relay || self.section == Section::Repos {
             parts.push(self.render_repos(&selected, colors, compact, !relay, cx));
+        }
+        if !relay && self.section == Section::Presets {
+            parts.push(crate::presets::host_section(&self.app, &selected, cx));
         }
         // 目录映射那一栏自己带标题
         if !relay

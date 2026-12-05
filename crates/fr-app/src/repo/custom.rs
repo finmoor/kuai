@@ -55,7 +55,12 @@ pub(super) fn items(
     at: At,
     cx: &App,
 ) -> PopupMenu {
-    let commands = presets::for_place(place, cx);
+    // 仓库所在的那台主机的预设
+    let machine = view
+        .upgrade()
+        .map(|view| crate::machines::machine_of(&view.read(cx).entry).to_string())
+        .unwrap_or_default();
+    let commands = presets::for_place(&machine, place, cx);
     if commands.is_empty() {
         return menu;
     }

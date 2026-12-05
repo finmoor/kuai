@@ -9,6 +9,8 @@
 //! 和这台电脑上的 Kuai 配置的服务器（不含密码，连上来的电脑经这台连接它们）。开着哪些标签页、
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
 //!
+//! 协议 26 起还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。
+//!
 //! 同一个目录里还有这台电脑的标识（[`machine_id`]）：别的电脑靠它认出「经由某台配置的服务器其实
 //! 就是我」「其实就是我也直接配置了的那台」，同一台电脑在界面上只出现一次。
 //!
@@ -21,6 +23,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::preset::Preset;
 use crate::tf;
 
 /// 文件名。放在用户的配置目录里（和 Kuai 的设置文件同一个目录），不放在 `~/.kuai`：
@@ -48,6 +51,12 @@ pub struct Store {
     /// 这台电脑上的 Kuai 配置的服务器（不含密码）。连上来的电脑经这台连接它们
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<Server>,
+    /// 新建终端的预设（协议 26，见 [`crate::preset`]）；没改过是 None，各客户端用自己内置的那几个
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presets: Option<Vec<Preset>>,
+    /// 「默认运行」的预设（它的 id）；空着是只开 shell
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset_default: String,
 }
 
 /// 一个工作区。
@@ -140,6 +149,22 @@ pub enum Op {
     /// 换掉服务器列表（这台电脑上的 Kuai 改了服务器以后发）。不在了的服务器上的仓库从各个工作区里去掉
     SetServers {
         servers: Vec<Server>,
+    },
+    /// 换掉预设列表和「默认运行」（协议 26，见 [`crate::protocol::PRESETS_SINCE`]）。`presets` 为 None
+    /// 是没改过，用客户端内置的
+    SetPresets {
+        #[serde(default)]
+        presets: Option<Vec<Preset>>,
+        #[serde(default)]
+        default: String,
+    },
+    /// 一台电脑旧设置里的预设第一次交给这台主机（协议 26）：这台还没改过预设就整份用它；改过了就把
+    /// 没有的加进来（见 [`crate::preset::merge`]）。「默认运行」这台没设过才用它的
+    MergePresets {
+        #[serde(default)]
+        presets: Option<Vec<Preset>>,
+        #[serde(default)]
+        default: String,
     },
 }
 
@@ -282,6 +307,20 @@ impl Store {
             }
             Op::SetServers { servers } => {
                 self.servers = servers.clone();
+            }
+            Op::SetPresets { presets, default } => {
+                self.presets = presets.clone();
+                self.preset_default = default.clone();
+            }
+            Op::MergePresets { presets, default } => {
+                match (&mut self.presets, presets) {
+                    (_, None) => {}
+                    (Some(list), Some(incoming)) => crate::preset::merge(list, incoming),
+                    (mine @ None, Some(incoming)) => *mine = Some(incoming.clone()),
+                }
+                if self.preset_default.is_empty() {
+                    self.preset_default = default.clone();
+                }
             }
         }
         Ok(())
@@ -638,6 +677,73 @@ mod tests {
         // 再做一遍：什么都没变，版本号不动
         assert!(!store.apply(&ops[1..], false).unwrap());
         assert_eq!(store.version, 1);
+    }
+
+    #[test]
+    fn 预设_整份换掉_旧设置里的第一次并进来() {
+        let preset = |id: &str, name: &str, command: &str| Preset {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            resume: String::new(),
+            icon: "play".into(),
+            hue: None,
+            shown: true,
+            places: Vec::new(),
+            background: false,
+        };
+        let merge = |presets: Option<Vec<Preset>>, default: &str| Op::MergePresets {
+            presets,
+            default: default.into(),
+        };
+        let mut store = Store::default();
+        // 没改过预设的电脑：只带「默认运行」
+        assert!(store.apply(&[merge(None, "claude")], false).unwrap());
+        assert_eq!((store.presets.as_ref(), store.version), (None, 1));
+        assert_eq!(store.preset_default, "claude");
+        // 这台还没改过：整份用它；「默认运行」已经有了，不换
+        let first = vec![preset("custom-1", "开发服务器", "npm run dev")];
+        store
+            .apply(&[merge(Some(first.clone()), "custom-1")], false)
+            .unwrap();
+        assert_eq!(store.presets, Some(first.clone()));
+        assert_eq!(store.preset_default, "claude");
+        // 另一台电脑的：没有的加进来，撞了 id 的换一个
+        let second = vec![
+            preset("custom-1", "开发服务器", "npm run dev"),
+            preset("custom-1", "单元测试", "cargo test"),
+        ];
+        store.apply(&[merge(Some(second), "")], false).unwrap();
+        let ids: Vec<&str> = store
+            .presets
+            .iter()
+            .flatten()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["custom-1", "custom-2"]);
+        // 再并一遍：什么都没变
+        let again = store.presets.clone();
+        assert!(!store.apply(&[merge(again, "")], false).unwrap());
+        // 整份换掉；换回 None 是恢复成内置的
+        let set = Op::SetPresets {
+            presets: None,
+            default: String::new(),
+        };
+        assert!(store.apply(&[set], false).unwrap());
+        assert_eq!((store.presets, store.preset_default.as_str()), (None, ""));
+        // 发给 kuaid 的写法
+        let text = serde_json::to_string(&merge(None, "codex")).unwrap();
+        assert_eq!(
+            text,
+            r#"{"op":"merge_presets","presets":null,"default":"codex"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Op>(r#"{"op":"set_presets"}"#).unwrap(),
+            Op::SetPresets {
+                presets: None,
+                default: String::new()
+            }
+        );
     }
 
     #[test]
