@@ -105,6 +105,7 @@ pub(super) fn child_launch(
     enter: impl Fn(&mut RepoView, Then, &mut Window, &mut Context<RepoView>) + 'static,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let enter = Rc::new(enter);
+    let host = view.clone();
     let on_start: presets::OnStart = Rc::new(move |start, window, cx| {
         let enter = enter.clone();
         view.update(cx, |this, cx| {
@@ -112,7 +113,21 @@ pub(super) fn child_launch(
         })
         .ok();
     });
-    presets::menu_builder(place, on_start)
+    // 列仓库所在的那台主机的预设
+    move |popup, window, cx| {
+        let machine = host
+            .upgrade()
+            .map(|view| crate::machines::machine_of(&view.read(cx).entry).to_string())
+            .unwrap_or_default();
+        presets::menu(
+            popup,
+            machine.into(),
+            place.clone(),
+            on_start.clone(),
+            window,
+            cx,
+        )
+    }
 }
 
 /// 批量操作里一个子仓库的结果：没做成的写原因。

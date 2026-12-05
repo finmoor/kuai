@@ -327,9 +327,9 @@ fn preset_ref(preset: &Preset) -> PresetRef {
     }
 }
 
-/// 能选的预设：命令不空的。
-fn choices(cx: &App) -> Vec<Preset> {
-    presets::all(cx)
+/// 主机 `machine` 上能选的预设（还没选主机时按本机的）：命令不空的。
+fn choices(machine: Option<&str>, cx: &App) -> Vec<Preset> {
+    presets::all(machine.unwrap_or(crate::machines::LOCAL), cx)
         .into_iter()
         .filter(|preset| !preset.command.trim().is_empty())
         .collect()
@@ -382,7 +382,7 @@ impl TaskEditor {
                 (Some(machine), Some(task), true, repo, None, prompt)
             }
         };
-        let all = choices(cx);
+        let all = choices(machine.as_deref(), cx);
         let preset = match (&existing, &preset_id) {
             // 编辑：默认用任务里存的。自定义预设的 id 是各台电脑自己起的 `custom-N`，别的电脑上
             // 同 id 的可能是另一个程序，只有内置的、或 id 连名称、命令都一致的才换成现在的
@@ -401,11 +401,13 @@ impl TaskEditor {
                 .find(|preset| preset.id == *id)
                 .map(preset_ref)
                 .unwrap_or_default(),
-            (None, None) => presets::default_preset(cx)
-                .filter(|preset| !preset.command.trim().is_empty())
-                .or_else(|| all.first().cloned())
-                .map(|preset| preset_ref(&preset))
-                .unwrap_or_default(),
+            (None, None) => {
+                presets::default_preset(machine.as_deref().unwrap_or(crate::machines::LOCAL), cx)
+                    .filter(|preset| !preset.command.trim().is_empty())
+                    .or_else(|| all.first().cloned())
+                    .map(|preset| preset_ref(&preset))
+                    .unwrap_or_default()
+            }
         };
         let name_text = match (&existing, copy) {
             (Some(task), true) => tf!("{name} 副本", name = task.name.as_str()),
@@ -1626,7 +1628,7 @@ impl TaskEditor {
     }
 
     fn render_presets(&self, cx: &mut Context<Self>) -> AnyElement {
-        let all = choices(cx);
+        let all = choices(self.machine.as_deref(), cx);
         let mut chips: Vec<AnyElement> = all
             .iter()
             .enumerate()
@@ -1690,7 +1692,7 @@ impl TaskEditor {
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
                                 crate::with_main_workspace(cx, |workspace, window, cx| {
-                                    workspace.open_terminal_settings(window, cx)
+                                    workspace.open_host_presets(window, cx)
                                 });
                             }),
                     ),

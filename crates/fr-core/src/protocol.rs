@@ -205,10 +205,16 @@ use serde_json::Value;
 /// [`ARCHIVE_SINCE`]。
 /// 25：对话会话（`agent_*`，见 [`crate::agent`]）；终端列表里带着它们（[`TermInfo::agent`]）。见
 /// [`crate::agent::AGENT_SINCE`]。
+/// 26：新建终端的预设存在主机上（[`crate::store::Store::presets`]，`state_apply` 多了
+/// `set_presets`、`merge_presets` 两个动作）。见 [`PRESETS_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 25;
+pub const PROTOCOL_VERSION: u32 = 26;
+
+/// kuaid 的协议从这一版起保存预设。更旧的 kuaid 不认这两个动作（整串 `state_apply` 报错），存盘时
+/// 还会把文件里的预设丢掉：客户端对它不发，照旧用内置的预设、不能改。
+pub const PRESETS_SINCE: u32 = 26;
 
 /// kuaid 的协议从这一版起有归档。更旧的 kuaid 回「未知方法」，客户端不列归档、不显示「归档」。
 pub const ARCHIVE_SINCE: u32 = 24;
