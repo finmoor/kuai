@@ -985,7 +985,7 @@ impl SettingsPage {
             .group(SettingGroup::new().title(tr("终端列表")).item(last_line))
     }
 
-    fn appearance(&self) -> SettingPage {
+    fn appearance(&self, cx: &App) -> SettingPage {
         let app = self.app.clone();
         let mode = {
             let (get, set) = (app.clone(), app.clone());
@@ -1058,13 +1058,13 @@ impl SettingsPage {
             .group(
                 SettingGroup::new()
                     .title(tr("界面"))
-                    .item(text_font(&app, false))
+                    .item(text_font(&app, false, cx))
                     .item(ui_size(&app)),
             )
             .group(
                 SettingGroup::new()
                     .title(tr("对话视图"))
-                    .item(text_font(&app, true))
+                    .item(text_font(&app, true, cx))
                     .item(chat_size(&app))
                     .item(font_preview()),
             )
@@ -1309,14 +1309,22 @@ fn text_font_of(settings: &crate::settings::Settings, chat: bool) -> &str {
 }
 
 /// 外观页的「字体」：界面的第一项是默认（见 [`crate::fonts::apply`]），对话视图的是跟随界面。
-fn text_font(app: &Entity<AppState>, chat: bool) -> SettingItem {
+/// 选的字体里没有中文时下面说一句：中文照旧由系统字体显示，不然看上去像换了没生效。
+fn text_font(app: &Entity<AppState>, chat: bool, cx: &App) -> SettingItem {
+    let chosen = text_font_of(&app.read(cx).settings, chat);
+    // 没选字体时不查（第一次挑系统字体要几十到几百毫秒）；没装的字体不说
+    let latin_only = !chosen.is_empty() && {
+        let choices = crate::terminal::font_choices(cx);
+        let has = |list: &[SharedString]| list.iter().any(|name| name.as_ref() == chosen);
+        has(&choices.text) && !has(&choices.cjk)
+    };
     let (read, write) = (app.clone(), app.clone());
     let (dirty, reset) = (app.clone(), app.clone());
     let store = move |name: String, s: &mut crate::settings::Settings| match chat {
         true => s.chat_font = name,
         false => s.ui_font = name,
     };
-    SettingItem::new(
+    let item = SettingItem::new(
         tr("字体"),
         SettingField::render(move |options, _, cx| {
             let current: SharedString = text_font_of(&read.read(cx).settings, chat)
@@ -1365,7 +1373,11 @@ fn text_font(app: &Entity<AppState>, chat: bool) -> SettingItem {
                 })
             },
         ),
-    )
+    );
+    match latin_only {
+        true => item.description(tr("此字体不含中文，中文仍用系统字体显示。")),
+        false => item,
+    }
 }
 
 /// 外观页界面的「字号」。
@@ -1627,7 +1639,7 @@ impl Render for SettingsPage {
                     })
                     .pages([
                         self.general(cx),
-                        self.appearance(),
+                        self.appearance(cx),
                         self.terminal(),
                         self.shortcuts(keys),
                         self.about(),

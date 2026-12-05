@@ -1,5 +1,5 @@
 //! 会话页右边的详情面板（第五版 `.card`）：主机和目录、用编辑器打开；分支、提交、改动（没有改动时
-//! 是未推送的提交）；此仓库的其他会话。窗口宽时排在对话右边，顶栏的按钮收起、展开（记在设置里）；
+//! 是未推送的提交）；此仓库的会话。窗口宽时排在对话右边，顶栏的按钮收起、展开（记在设置里）；
 //! 窄时默认收起，点按钮浮在对话上（不记）。
 //!
 //! 分支和改动的文件数从仓库读（和工作区页的子仓库总览同一套读法，[`summarize`]），加上
@@ -169,6 +169,21 @@ impl TermOverview {
             .hover(|s| s.bg(hover))
     }
 
+    /// 「此仓库的会话」的一行：正在看的用选中底色（同左栏）、不能点。
+    fn session_row(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
+        h_flex()
+            .id(id)
+            .w_full()
+            .h(px(36.))
+            .px(px(10.))
+            .gap(px(10.))
+            .rounded(px(ROW_RADIUS))
+            .when(on, |row| row.bg(selected))
+            .when(!on, |row| row.cursor_pointer().hover(|s| s.bg(hover)))
+    }
+
     /// 面板里的一行：前面一个图标。
     fn card_row(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Stateful<Div> {
         let muted = cx.theme().muted_foreground;
@@ -187,7 +202,7 @@ impl TermOverview {
     }
 
     /// 详情面板。`work` 是会话实际在改的工作树（[`Self::details_work`]）：目录、打开、分支、改动
-    /// 看它，「此仓库的其他会话」照旧按会话所在的仓库。
+    /// 看它，「此仓库的会话」照旧按会话所在的仓库。
     pub(super) fn render_details(
         &self,
         hub: &[RepoGroup],
@@ -392,20 +407,20 @@ impl TermOverview {
                         .child(Self::card_end(cx).child(end)),
                 )
         });
-        // 此仓库的其他会话（临时会话各在各的目录里，没有「此仓库」）
-        let others: Vec<Row> = match temp {
+        // 此仓库的会话（临时会话各在各的目录里，没有「此仓库」）：连正在看的这个一起、照左栏的先后
+        // 列，切换会话时各行不挪；正在看的用选中底色，点了不动。只有它自己时不列
+        let rows: Vec<Row> = match temp {
             true => Vec::new(),
             false => repo_in(hub, home)
                 .map(|(_, rows)| rows.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|row| self.shown.as_ref() != Some(&row.slot()))
-                .collect(),
+                .unwrap_or_default(),
         };
-        let others = (!others.is_empty()).then(|| {
+        let looking = |row: &Row| self.shown.as_ref() == Some(&row.slot());
+        let sessions = rows.iter().any(|row| !looking(row)).then(|| {
+            let n = rows.len().to_string();
             let head = match git {
-                true => tf!("此仓库的其他会话 · {n}", n = others.len().to_string()),
-                false => tf!("此目录的其他会话 · {n}", n = others.len().to_string()),
+                true => tf!("此仓库的会话 · {n}", n),
+                false => tf!("此目录的会话 · {n}", n),
             };
             let mut list = section().border_t_1().border_color(border).child(
                 h_flex()
@@ -415,10 +430,10 @@ impl TermOverview {
                     .text_color(muted)
                     .child(head),
             );
-            for (at, row) in others.iter().enumerate() {
-                let slot = row.slot();
+            for (at, row) in rows.iter().enumerate() {
+                let (slot, on) = (row.slot(), looking(row));
                 list = list.child(
-                    Self::card_row_bare(("details-other", at), cx)
+                    Self::session_row(("details-session", at), on, cx)
                         .child(Self::agent_icon(row, cx))
                         .child(
                             div()
@@ -428,10 +443,12 @@ impl TermOverview {
                                 .child(Self::term_name(row, cx)),
                         )
                         .child(self.status_badge(row, cx).ml_auto())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_term(slot.clone(), window, cx);
-                            this.type_in(window, cx);
-                        })),
+                        .when(!on, |el| {
+                            el.on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_term(slot.clone(), window, cx);
+                                this.type_in(window, cx);
+                            }))
+                        }),
                 );
             }
             list
@@ -449,7 +466,7 @@ impl TermOverview {
             .when(shadow_float, |card| card.shadow_lg().occlude())
             .child(section().child(host_row).child(code_row))
             .children(git_rows)
-            .children(others)
+            .children(sessions)
             .into_any_element()
     }
 }

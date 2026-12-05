@@ -96,6 +96,7 @@ pub fn font_choices(cx: &App) -> &'static FontChoices {
     static CHOICES: OnceLock<FontChoices> = OnceLock::new();
     CHOICES.get_or_init(|| {
         let text = cx.text_system();
+        let shaper = cfg!(windows).then(|| WindowTextSystem::new(text.clone()));
         let size = px(16.);
         let (mut monospace, mut cjk, mut all) = (Vec::new(), Vec::new(), Vec::new());
         for name in text.all_font_names() {
@@ -103,7 +104,8 @@ pub fn font_choices(cx: &App) -> &'static FontChoices {
             if name.starts_with('@') {
                 continue;
             }
-            let id = text.resolve_font(&font(SharedString::from(name.clone())));
+            let face = font(SharedString::from(name.clone()));
+            let id = text.resolve_font(&face);
             let width = |ch: char| text.advance(id, size, ch).ok().map(|advance| advance.width);
             // 图标字体（Segoe MDL2 Assets 之类）也是每个字形一样宽，但宽度是一整个字号，
             // 字母位置上是图标：等宽的西文字体，字母只有半个字号多一点宽
@@ -119,7 +121,12 @@ pub fn font_choices(cx: &App) -> &'static FontChoices {
                     all.push(name.clone());
                 }
             }
-            if width('中').is_some() && width('字').is_some() {
+            let chinese = match &shaper {
+                Some(shaper) => has_chinese(shaper, face, id, size),
+                // 别的系统上字体里没有的字 `advance` 报错
+                None => width('中').is_some() && width('字').is_some(),
+            };
+            if chinese {
                 cjk.push(name);
             }
         }
@@ -131,4 +138,22 @@ pub fn font_choices(cx: &App) -> &'static FontChoices {
             text: all,
         }
     })
+}
+
+/// Windows 上字体里有没有中文字形：排一遍「中字」，每个字都还是这个字体、不是缺字方框才算有。缺的字
+/// 系统会换别的字体补上，排出来那一段就是别的字体。不能看 `advance`：Windows 上缺的字给的是缺字方框
+/// （0 号字形）的宽度，每个字体都像有。
+fn has_chinese(shaper: &WindowTextSystem, face: Font, id: FontId, size: Pixels) -> bool {
+    const SAMPLE: &str = "中字";
+    let run = TextRun {
+        len: SAMPLE.len(),
+        font: face,
+        ..Default::default()
+    };
+    let layout = shaper.layout_line(SAMPLE, size, &[run], None);
+    !layout.runs.is_empty()
+        && layout
+            .runs
+            .iter()
+            .all(|run| run.font_id == id && run.glyphs.iter().all(|glyph| glyph.id.0 != 0))
 }
