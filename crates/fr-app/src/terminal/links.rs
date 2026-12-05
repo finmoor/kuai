@@ -38,6 +38,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Proxy, TerminalEvent, TerminalView};
+use crate::link_open::{self, LinkAction, Open, middle_cut, network_path, opening, remote_split};
 use crate::open_with;
 use crate::settings::RepoEntry;
 
@@ -69,20 +70,6 @@ pub struct LinkBase {
     pub server: Option<String>,
     /// 现在的仓库通道（连接断了、换了时跟着换；没有就问不了）
     pub channel: ChannelNow,
-}
-
-/// 主机上的绝对路径拆成仓库通道要的（根、相对根的路径）：`/tmp/a.log` → (`/`, `tmp/a.log`)，
-/// Windows 主机的 `C:\logs\a.log` → (`C:/`, `logs/a.log`)。不是绝对路径的没有。
-fn remote_split(path: &str) -> Option<(String, String)> {
-    let path = path.replace('\\', "/");
-    if let Some(rest) = path.strip_prefix('/') {
-        return Some(("/".to_string(), rest.to_string()));
-    }
-    let bytes = path.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        return Some((path[..3].to_string(), path[3..].to_string()));
-    }
-    None
 }
 
 /// 现拿仓库通道（见 [`LinkBase::channel`]）。
@@ -134,41 +121,9 @@ enum MenuState {
 /// 链接菜单里点了哪一项。
 #[derive(Clone)]
 enum MenuAction {
-    /// 在文件页中打开、显示仓库里的路径
-    Files {
-        path: String,
-        at: Option<(u32, u32)>,
-        dir: bool,
-    },
-    /// 仓库里的网页在浏览器中打开
-    Browser(String),
-    /// 仓库里的文件用默认程序打开
-    Default(String),
-    Url(String),
-    /// 仓库外的本机文件用默认程序打开、目录在资源管理器里打开
-    OutsideFile(String),
-    OutsideDir(String),
-    /// 在资源管理器中显示（本机的完整路径）
-    Reveal(String),
-    CopyText(String),
+    Link(LinkAction),
     Copy,
     Paste,
-}
-
-#[derive(Clone, PartialEq)]
-enum Open {
-    Url(String),
-    /// 仓库里的文件、目录（相对仓库根）
-    Repo {
-        path: String,
-        at: Option<(u32, u32)>,
-        dir: bool,
-    },
-    /// 仓库外的本机文件、目录（绝对路径）
-    Outside {
-        path: String,
-        dir: bool,
-    },
 }
 
 /// 问过的一个路径。
@@ -560,11 +515,6 @@ fn hyperlink_at(
     Some((cells[start], cells[end], target))
 }
 
-/// 网络路径（`\\主机\共享\…`、`//主机/共享/…`）：看它在不在要连那台主机。
-fn network_path(path: &str) -> bool {
-    path.starts_with(r"\\") || path.starts_with("//")
-}
-
 impl TerminalView {
     /// 告诉终端它开在哪个仓库（认链接里的路径用，见 [`LinkBase`]）。
     pub fn set_link_base(&mut self, base: LinkBase) {
@@ -839,35 +789,12 @@ impl TerminalView {
         }
         self.links.asking.insert(key.clone());
         cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
             let mut found = None;
             for place in tries {
-                let dir = match &place {
-                    Place::Repo(path) => match &channel {
-                        Some(channel) => channel
-                            .fs_stat(&base.root, path)
-                            .await
-                            .ok()
-                            .filter(|stat| stat.exists)
-                            .map(|stat| stat.dir),
-                        None => None,
-                    },
-                    Place::Outside(path) if base.local => {
-                        let path = path.clone();
-                        cx.background_executor()
-                            .spawn(async move { std::fs::metadata(&path).ok().map(|m| m.is_dir()) })
-                            .await
-                    }
-                    // 主机上仓库外的：从文件系统的根问起（仓库通道的路径都相对一个根）
-                    Place::Outside(path) => match (&channel, remote_split(path)) {
-                        (Some(channel), Some((root, rel))) => channel
-                            .fs_stat(&root, &rel)
-                            .await
-                            .ok()
-                            .filter(|stat| stat.exists)
-                            .map(|stat| stat.dir),
-                        _ => None,
-                    },
-                };
+                let dir =
+                    link_open::is_dir(channel.as_ref(), &base.root, base.local, &place, &executor)
+                        .await;
                 if let Some(dir) = dir {
                     found = Some((place, dir));
                     break;
@@ -1177,11 +1104,16 @@ impl TerminalView {
     /// 链接菜单里点了一项。
     fn menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         let base = self.links.base.clone();
+        let action = match action {
+            MenuAction::Link(action) => action,
+            MenuAction::Copy => return self.copy(cx),
+            MenuAction::Paste => return self.paste(cx),
+        };
         match action {
-            MenuAction::Files { path, at, dir } => {
+            LinkAction::Files { path, at, dir } => {
                 cx.emit(TerminalEvent::OpenFile { path, at, dir })
             }
-            MenuAction::Browser(path) => {
+            LinkAction::Browser(path) => {
                 if let Some(base) = &base {
                     let entry = RepoEntry {
                         server: base.server.clone(),
@@ -1191,7 +1123,7 @@ impl TerminalView {
                     open_with::open_in_browser(&entry, channel, &path, window, cx);
                 }
             }
-            MenuAction::Default(path) => match &base {
+            LinkAction::Default(path) => match &base {
                 Some(base) if base.local => {
                     let full = open_with::full_path(&base.root, false, &path);
                     crate::shell::open_file(&full, window, cx);
@@ -1205,20 +1137,18 @@ impl TerminalView {
                 },
                 None => {}
             },
-            MenuAction::Url(url) => self.open_url(url, window, cx),
-            MenuAction::OutsideFile(path) if !self.links_local() => {
+            LinkAction::Url(url) => self.open_url(url, window, cx),
+            LinkAction::OutsideFile(path) if !self.links_local() => {
                 self.open_remote_outside(path, false, window, cx)
             }
-            MenuAction::OutsideFile(path) => crate::shell::open_file(&path, window, cx),
-            MenuAction::OutsideDir(path) => {
+            LinkAction::OutsideFile(path) => crate::shell::open_file(&path, window, cx),
+            LinkAction::OutsideDir(path) => {
                 crate::shell::report(crate::shell::open_folder(&path), window, cx)
             }
-            MenuAction::Reveal(path) => {
+            LinkAction::Reveal(path) => {
                 crate::shell::report(crate::shell::reveal_in_explorer(&path), window, cx)
             }
-            MenuAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            MenuAction::Copy => self.copy(cx),
-            MenuAction::Paste => self.paste(cx),
+            LinkAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
     }
 
@@ -1353,116 +1283,26 @@ pub(super) fn fill_menu(
     let mut menu = menu;
     if let Some((shown, state)) = link {
         menu = menu.label(middle_cut(&shown, SHOWN_MAX)).separator();
-        let local = base.as_ref().is_some_and(|base| base.local);
-        let full = |path: &str| match &base {
-            Some(base) => open_with::full_path(&base.root, !base.local, path),
-            None => path.to_string(),
-        };
         menu = match state {
             MenuState::Asking(..) => menu.item(PopupMenuItem::new(tr("正在查找…")).disabled(true)),
             MenuState::Missing => menu.item(PopupMenuItem::new(tr("未找到路径")).disabled(true)),
-            MenuState::Ready(Open::Url(url)) => menu
-                .item(first(tr("在浏览器中打开"), MenuAction::Url(url.clone())))
-                .item(act(tr("复制链接"), MenuAction::CopyText(url))),
-            MenuState::Ready(Open::Repo {
-                path,
-                at,
-                dir: true,
-            }) => {
-                let shown = MenuAction::Files {
-                    path: path.clone(),
-                    at,
-                    dir: true,
-                };
-                let mut menu = menu.item(first(tr("在文件页中显示"), shown));
-                if local {
-                    let reveal = MenuAction::Reveal(full(&path));
-                    menu = menu.item(act(crate::shell::reveal_label(), reveal));
-                }
-                menu.separator()
-                    .item(act(tr("复制路径"), MenuAction::CopyText(full(&path))))
-                    .item(act(tr("复制相对路径"), MenuAction::CopyText(path)))
+            MenuState::Ready(open) => {
+                let base = base.as_ref().map(|base| (base.root.as_str(), base.local));
+                link_open::items(
+                    menu,
+                    open,
+                    base,
+                    &|label, action, is_first| match is_first {
+                        true => first(label, MenuAction::Link(action)),
+                        false => act(label, MenuAction::Link(action)),
+                    },
+                )
             }
-            MenuState::Ready(Open::Repo {
-                path,
-                at,
-                dir: false,
-            }) => {
-                let opened = MenuAction::Files {
-                    path: path.clone(),
-                    at,
-                    dir: false,
-                };
-                let mut menu = menu.item(first(tr("在文件页中打开"), opened));
-                if open_with::is_web(&path) {
-                    let browser = MenuAction::Browser(path.clone());
-                    menu = menu.item(act(tr("在浏览器中打开"), browser));
-                }
-                menu.item(act(tr("用默认程序打开"), MenuAction::Default(path.clone())))
-                    .separator()
-                    .item(act(tr("复制路径"), MenuAction::CopyText(full(&path))))
-                    .item(act(tr("复制相对路径"), MenuAction::CopyText(path)))
-            }
-            // 主机上仓库外的：目录只能复制路径，文件用默认程序打开一份副本
-            MenuState::Ready(Open::Outside { path, dir: true })
-                if base.as_ref().is_some_and(|base| !base.local) =>
-            {
-                menu.item(act(tr("复制路径"), MenuAction::CopyText(path)))
-            }
-            MenuState::Ready(Open::Outside { path, dir: false })
-                if base.as_ref().is_some_and(|base| !base.local) =>
-            {
-                menu.item(first(
-                    tr("用默认程序打开副本"),
-                    MenuAction::OutsideFile(path.clone()),
-                ))
-                .separator()
-                .item(act(tr("复制路径"), MenuAction::CopyText(path)))
-            }
-            MenuState::Ready(Open::Outside { path, dir: true }) => menu
-                .item(first(
-                    crate::shell::open_folder_label(),
-                    MenuAction::OutsideDir(path.clone()),
-                ))
-                .separator()
-                .item(act(tr("复制路径"), MenuAction::CopyText(path))),
-            MenuState::Ready(Open::Outside { path, dir: false }) => menu
-                .item(first(
-                    tr("用默认程序打开"),
-                    MenuAction::OutsideFile(path.clone()),
-                ))
-                .item(act(
-                    crate::shell::reveal_label(),
-                    MenuAction::Reveal(path.clone()),
-                ))
-                .separator()
-                .item(act(tr("复制路径"), MenuAction::CopyText(path))),
         };
         menu = menu.separator();
     }
     menu.item(act(tr("复制"), MenuAction::Copy).disabled(!has_selection))
         .item(act(tr("粘贴"), MenuAction::Paste).disabled(!alive))
-}
-
-/// 太长的写法把中间换成「…」，留下开头和结尾（文件名在结尾）。
-fn middle_cut(text: &str, max: usize) -> String {
-    let count = text.chars().count();
-    if count <= max {
-        return text.to_string();
-    }
-    let head = max / 3;
-    let tail = max - head - 1;
-    let start: String = text.chars().take(head).collect();
-    let end: String = text.chars().skip(count - tail).collect();
-    format!("{start}…{end}")
-}
-
-// 问到的路径（在哪、是不是目录）、要跳到的行列：单击时打开什么。
-fn opening((place, dir): (Place, bool), at: Option<(u32, u32)>) -> Open {
-    match place {
-        Place::Repo(path) => Open::Repo { path, at, dir },
-        Place::Outside(path) => Open::Outside { path, dir },
-    }
 }
 
 #[cfg(test)]
@@ -1742,23 +1582,5 @@ mod tests {
         // 不认的协议：只按字认
         let term = self::term(40, 3, b"\x1b]8;;mailto:a@b.c\x07see docs/a.md\x1b]8;;\x07");
         assert_eq!(find(&term, at(0, 6)).map(|l| l.2), Some(path("docs/a.md")));
-    }
-}
-
-#[cfg(test)]
-mod remote_split_tests {
-    use super::remote_split;
-
-    #[test]
-    fn 主机上的绝对路径拆成根和相对路径() {
-        assert_eq!(
-            remote_split("/tmp/build.log"),
-            Some(("/".into(), "tmp/build.log".into()))
-        );
-        assert_eq!(
-            remote_split(r"C:\logs\a.log"),
-            Some(("C:/".into(), "logs/a.log".into()))
-        );
-        assert_eq!(remote_split("src/main.rs"), None);
     }
 }

@@ -3219,6 +3219,7 @@ impl TermOverview {
                     effort: begin.effort.clone(),
                     text: crate::chat::attach::with_paths(&begin.text, &paths),
                     images: prepared.images,
+                    no_resume: !crate::chat::auto_resume(),
                     ..Default::default()
                 };
                 let opened = conn
@@ -5298,7 +5299,10 @@ impl TermOverview {
         let card = self
             .details_entry(hub, cx)
             .filter(|_| self.details_shown(cx))
-            .map(|entry| self.render_details(hub, &entry, cx));
+            .map(|entry| {
+                let work = self.details_work(hub);
+                self.render_details(hub, &entry, work.as_ref(), cx)
+            });
         let float = !self.details_inline;
         v_flex()
             .flex_1()
@@ -5354,6 +5358,7 @@ impl Render for TermOverview {
             && let Some(entry) = self.details_entry(&hub, cx)
             && self.is_git_repo(&entry, cx)
         {
+            let entry = self.details_work(&hub).unwrap_or(entry);
             self.want_details(&entry, cx);
         }
         // 新建会话页下面写所选仓库的分支：一样读

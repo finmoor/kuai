@@ -122,6 +122,10 @@ pub struct Brief {
     /// 程序那边的会话号（归档、接着对话用）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
+    /// 实际在改的工作树的目录：同一个仓库的另一个工作树（程序自己开的、用户叫它去的）。就在 `cwd`
+    /// 那个工作树里时空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub work: String,
 }
 
 /// 会话常变的那些（变了整份重发，所以不放大的东西）。
@@ -162,6 +166,14 @@ pub struct Info {
     /// 正在进行的这一轮从什么时候开始（1970 年以来的毫秒数）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
+    /// 用量到上限停下的：到这个时刻（1970 年以来的秒数）kuaid 自动发一句「继续」。用户先发了话、
+    /// 取消了（[`Set::cancel_resume`]）就没有了
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<u64>,
+    /// 实际在改的工作树的目录：同一个仓库的另一个工作树（程序自己开的、用户叫它去的）。就在 `cwd`
+    /// 那个工作树里时空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub work: String,
 }
 
 impl Info {
@@ -171,6 +183,7 @@ impl Info {
             status: self.status,
             model: self.model.clone(),
             session: self.session.clone(),
+            work: self.work.clone(),
         }
     }
 }
@@ -816,6 +829,9 @@ pub struct Open {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<NewImage>,
+    /// 用量到上限后不自动继续（用户在设置里关了，见 [`Info::resume`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_resume: bool,
 }
 
 /// `agent_open` 的回答。
@@ -842,6 +858,9 @@ pub struct Send {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<NewImage>,
+    /// 用量到上限后不自动继续（每句话都带着设置里现在的值，会话按最近一句的记）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_resume: bool,
 }
 
 /// `agent_answer` 的参数。
@@ -870,6 +889,9 @@ pub struct Set {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// 取消到点自动继续（[`Info::resume`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancel_resume: bool,
 }
 
 /// `agent_history` 的参数：第 `before` 条之前的最多 `limit` 条。

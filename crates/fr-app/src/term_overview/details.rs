@@ -82,6 +82,17 @@ impl TermOverview {
         shown.or_else(|| self.repo.clone())
     }
 
+    /// 显示着的对话会话实际在改的工作树（[`fr_core::agent::Info::work`]）：面板上的目录、分支、改动
+    /// 看它。就在会话的目录里、不是对话会话时是 None。
+    pub(super) fn details_work(&self, hub: &[RepoGroup]) -> Option<RepoEntry> {
+        let row = (self.shown.as_ref()).and_then(|slot| row_in(hub, slot))?;
+        let work = &row.agent.as_ref()?.work;
+        (!work.is_empty()).then(|| RepoEntry {
+            server: row.entry.server.clone(),
+            path: work.clone(),
+        })
+    }
+
     /// 详情面板现在开着没有。
     pub(super) fn details_shown(&self, cx: &App) -> bool {
         match self.details_inline {
@@ -175,13 +186,16 @@ impl TermOverview {
             .text_color(cx.theme().muted_foreground)
     }
 
-    /// 详情面板。
+    /// 详情面板。`work` 是会话实际在改的工作树（[`Self::details_work`]）：目录、打开、分支、改动
+    /// 看它，「此仓库的其他会话」照旧按会话所在的仓库。
     pub(super) fn render_details(
         &self,
         hub: &[RepoGroup],
-        entry: &RepoEntry,
+        home: &RepoEntry,
+        work: Option<&RepoEntry>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let entry = work.unwrap_or(home);
         let theme = cx.theme();
         let (border, muted, fg, hover, success, danger) = (
             theme.border,
@@ -193,8 +207,8 @@ impl TermOverview {
         );
         let shadow_float = !self.details_inline;
         let tones = ui::tones(cx);
-        let git = self.is_git_repo(entry, cx);
-        let temp = fr_core::protocol::is_session_dir(&entry.path);
+        let git = self.is_git_repo(home, cx);
+        let temp = fr_core::protocol::is_session_dir(&home.path);
         let app = self.app.read(cx);
         let host = Self::place(app, entry);
         let server = (entry.server.as_deref())
@@ -205,7 +219,19 @@ impl TermOverview {
             .map(|(via, _)| app.machine_name(via));
         let section = || v_flex().p(px(6.));
         // 主机和目录；仓库的有「在文件页打开」
-        let path: SharedString = entry.path.clone().into();
+        // 在别的工作树里时只写它的目录名（整条路径开头和会话的目录一样，截断后分不出来）
+        let path: SharedString = match work {
+            Some(work) => {
+                let trimmed = work.path.trim_end_matches('/');
+                trimmed
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(trimmed)
+                    .to_string()
+                    .into()
+            }
+            None => entry.path.clone().into(),
+        };
         let files = git.then(|| {
             let entry = entry.clone();
             div()
@@ -369,7 +395,7 @@ impl TermOverview {
         // 此仓库的其他会话（临时会话各在各的目录里，没有「此仓库」）
         let others: Vec<Row> = match temp {
             true => Vec::new(),
-            false => repo_in(hub, entry)
+            false => repo_in(hub, home)
                 .map(|(_, rows)| rows.clone())
                 .unwrap_or_default()
                 .into_iter()

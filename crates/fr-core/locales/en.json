@@ -2937,5 +2937,9 @@
   "恢复这个会话，接着对话": "Restore this session and continue the conversation",
   "无法继续：{err}": "Cannot continue: {err}",
   "{repo} · 本轮已结束": "{repo} · Turn finished",
-  "{repo} · 等待确认": "{repo} · Waiting for approval"
+  "{repo} · 等待确认": "{repo} · Waiting for approval",
+  "{time} 自动继续": "Continues automatically at {time}",
+  "取消失败：{err}": "Failed to cancel: {err}",
+  "用量重置后自动继续": "Continue automatically after usage resets",
+  "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。": "When Claude Code or Codex hits a usage limit, the host sends \"Continue\" after the limit resets."
 }

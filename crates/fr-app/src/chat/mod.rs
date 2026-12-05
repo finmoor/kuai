@@ -13,6 +13,7 @@
 pub mod attach;
 pub mod caps;
 mod composer;
+mod links;
 pub mod menu;
 mod model;
 pub mod picker;
@@ -76,6 +77,17 @@ struct Composers(HashMap<TermId, Composer>);
 
 impl Global for Composers {}
 
+/// 设置里的「用量重置后自动继续」（每句话带给主机）。
+static AUTO_RESUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_auto_resume(on: bool) {
+    AUTO_RESUME.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn auto_resume() -> bool {
+    AUTO_RESUME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 发出去了、会话里还没出现的话（淡显）。
 struct Pending {
     text: String,
@@ -131,6 +143,8 @@ enum ListRow {
     Pending,
     /// 正在处理、等确认
     Working,
+    /// 用量到上限停下了，到点自动继续
+    Resume,
     Banner(Banner),
 }
 
@@ -202,7 +216,9 @@ pub struct ChatView {
     picture_used: HashMap<String, u64>,
     picture_tick: u64,
     /// 正看着的大图
-    zoom: Option<Arc<Image>>,
+    zoom: Option<ImageSource>,
+    /// 回复里的路径、网址链接（见 `links.rs`）
+    links: links::Links,
     /// 干活时每秒重画一次（秒数）
     tick: Option<Task<()>>,
     /// 正在取更早的，和取之前最上面那一行的 key（取完滚到它）
@@ -330,6 +346,7 @@ impl ChatView {
             picture_used: HashMap::new(),
             picture_tick: 0,
             zoom: None,
+            links: Default::default(),
             tick: None,
             older: None,
             older_anchor: None,
@@ -433,7 +450,10 @@ impl ChatView {
                     }
                 }));
             }
-            (false, true) => self.tick = None,
+            (false, true) => {
+                self.tick = None;
+                self.forget_missing_links();
+            }
             _ => {}
         }
     }
@@ -577,6 +597,8 @@ impl ChatView {
             out.rows.push(ListRow::Banner(Banner::Ended));
         } else if live {
             out.rows.push(ListRow::Working);
+        } else if !self.archived && self.state.info.resume.is_some() {
+            out.rows.push(ListRow::Resume);
         } else if self.archived && items.is_empty() {
             out.rows.push(ListRow::Banner(Banner::Empty));
         }
@@ -698,6 +720,7 @@ impl ChatView {
                 ("~pending".into(), sig)
             }
             ListRow::Working => ("~working".into(), 0),
+            ListRow::Resume => ("~resume".into(), self.state.info.resume.unwrap_or(0)),
             ListRow::Banner(banner) => ("~banner".into(), hash(&|h| banner.hash(h))),
         }
     }
@@ -929,11 +952,31 @@ impl ChatView {
             model,
             effort,
             mode,
+            cancel_resume: false,
         });
         cx.spawn(async move |this, cx| {
             if let Err(err) = call.await {
                 this.update(cx, |this, cx| {
                     this.notice = Some(tf!("更换失败：{err}", err = format!("{err:#}")).into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 不要到点自动继续了。
+    fn cancel_resume(&mut self, cx: &mut Context<Self>) {
+        let call = self.conn.agent_set(&Set {
+            id: self.id.term.clone(),
+            cancel_resume: true,
+            ..Default::default()
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    this.notice = Some(tf!("取消失败：{err}", err = format!("{err:#}")).into());
                     cx.notify();
                 })
                 .ok();
@@ -1024,6 +1067,7 @@ impl ChatView {
                     id,
                     text: attach::with_paths(&text, &paths),
                     images: prepared.images,
+                    no_resume: !auto_resume(),
                 };
                 conn.agent_send(&send)
                     .await
@@ -1339,8 +1383,8 @@ impl ChatView {
         }
     }
 
-    fn show_image(&mut self, image: Arc<Image>, cx: &mut Context<Self>) {
-        self.zoom = Some(image);
+    fn show_image(&mut self, image: impl Into<ImageSource>, cx: &mut Context<Self>) {
+        self.zoom = Some(image.into());
         cx.notify();
     }
 
@@ -1349,47 +1393,6 @@ impl ChatView {
     /// 会话开在这台电脑上。
     fn local(&self) -> bool {
         self.id.machine.is_empty()
-    }
-
-    /// 回复里点了链接：网址在浏览器里打开（主机上的本地地址先转发到本机）；仓库里的文件到文件页
-    /// 打开，仓库外的本机文件用系统的程序打开。
-    fn open_link(&mut self, uri: &str, window: &mut Window, cx: &mut Context<Self>) {
-        use fr_core::term_link::{Place, Target, hyperlink_target, resolve};
-        let uri = uri.trim();
-        match hyperlink_target(uri) {
-            Some(Target::Url(url)) => {
-                let host = self.entry.server.clone();
-                match host {
-                    Some(host) if crate::port_forward::loopback(&url).is_some() => {
-                        crate::with_main_workspace(cx, move |workspace, window, cx| {
-                            let app = workspace.app_entity();
-                            crate::port_forward::open(app, host, url, window, cx);
-                        });
-                    }
-                    _ => crate::shell::report(crate::shell::open_link(&url), window, cx),
-                }
-            }
-            Some(Target::Path { path, line, col }) => {
-                let at = line.map(|line| (line, col.unwrap_or(1)));
-                let root = self.entry.path.clone();
-                // 相对路径从会话开在的目录算
-                let sub = match resolve(&root, "", &self.state.info.cwd) {
-                    Some(Place::Repo(sub)) => sub,
-                    _ => String::new(),
-                };
-                match resolve(&root, &sub, &path) {
-                    Some(Place::Repo(rel)) => {
-                        let dir = path.ends_with(['/', '\\']);
-                        cx.emit(ChatEvent::OpenFile { path: rel, at, dir });
-                    }
-                    Some(Place::Outside(abs)) if self.local() => {
-                        crate::shell::open_file(&abs, window, cx)
-                    }
-                    _ => crate::shell::report(Err(tf!("无法打开：{path}", path)), window, cx),
-                }
-            }
-            None => crate::shell::report(crate::shell::open_link(uri), window, cx),
-        }
     }
 }
 

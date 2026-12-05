@@ -195,25 +195,29 @@ pub fn with_paths(text: &str, paths: &[String]) -> String {
     }
 }
 
-/// 输入框上方附着的一排（第六版 `.atts`）：图片是缩略图，别的是文件名；右上角的 × 去掉它。
+/// 输入框上方附着的一排（第六版 `.atts`）：图片是缩略图（点了看大图），别的是文件名；右上角的 ×
+/// 去掉它。
 pub fn strip(
     id: &'static str,
     drafts: &[Draft],
     remove: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+    open: impl Fn(ImageSource, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Option<AnyElement> {
     if drafts.is_empty() {
         return None;
     }
     let theme = cx.theme();
-    let (border, fg, bg, muted) = (
+    let (border, fg, bg, muted, primary) = (
         theme.border,
         theme.foreground,
         theme.background,
         theme.muted_foreground,
+        theme.primary,
     );
     let items = drafts.iter().enumerate().map(|(at, draft)| {
         let remove = remove.clone();
+        let open = open.clone();
         let close = div()
             .id((id, at))
             .absolute()
@@ -234,14 +238,21 @@ pub fn strip(
                 remove(at, window, cx)
             });
         let body = match &draft.preview {
-            Some(source) => div()
-                .size(px(56.))
-                .rounded(px(8.))
-                .overflow_hidden()
-                .border_1()
-                .border_color(border)
-                .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover))
-                .into_any_element(),
+            Some(source) => {
+                let shown = source.clone();
+                div()
+                    .id((SharedString::from(format!("{id}-thumb")), at))
+                    .size(px(56.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(primary))
+                    .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover))
+                    .on_click(move |_, window, cx| open(shown.clone(), window, cx))
+                    .into_any_element()
+            }
             None => h_flex()
                 .h(px(56.))
                 .max_w(px(220.))
@@ -271,6 +282,38 @@ pub fn strip(
             .children(items)
             .into_any_element(),
     )
+}
+
+/// 看大图：盖住整页，点一下关掉。
+pub fn zoom(
+    id: &'static str,
+    source: ImageSource,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(black().opacity(0.72))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.))
+        .cursor_pointer()
+        .on_click(move |event, window, cx| {
+            // 双击缩略图打开的，第二下落在这里，不算关
+            if event.click_count() < 2 {
+                close(window, cx);
+            }
+        })
+        .child(
+            img(source)
+                .max_w_full()
+                .max_h_full()
+                .object_fit(ObjectFit::ScaleDown),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

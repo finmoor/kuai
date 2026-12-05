@@ -135,6 +135,8 @@ pub struct NewSession {
     host: String,
     input: Entity<TextareaState>,
     drafts: Entity<Drafts>,
+    /// 正在看大图的那张附的图
+    zoom: Option<ImageSource>,
     /// None 是不选仓库
     repo: Option<RepoEntry>,
     /// 预设的 id；None 是只开 shell
@@ -238,6 +240,7 @@ impl NewSession {
             host,
             input,
             drafts: cx.new(|_| Drafts::default()),
+            zoom: None,
             repo,
             preset,
             chat: !form.terminal,
@@ -975,8 +978,18 @@ impl Render for NewSession {
             attach::strip(
                 "new-draft",
                 &list,
-                move |at, _, cx| {
-                    view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
+                {
+                    let view = view.clone();
+                    move |at, _, cx| {
+                        view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
+                    }
+                },
+                move |image, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.zoom = Some(image);
+                        cx.notify();
+                    })
+                    .ok();
                 },
                 cx,
             )
@@ -1038,7 +1051,17 @@ impl Render for NewSession {
                     .child(self.render_pick(cx))
                     .child(send),
             );
-        div()
+        let zoom = self.zoom.clone().map(|image| {
+            let view = cx.weak_entity();
+            attach::zoom("new-zoom", image, move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.zoom = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        let page = div()
             .id("new-session")
             .track_focus(&self.focus)
             .size_full()
@@ -1052,6 +1075,7 @@ impl Render for NewSession {
             // 没有输入框时回车也开始；Esc 回到会话
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
+                    "escape" if this.zoom.take().is_some() => cx.notify(),
                     "escape" => cx.emit(NewSessionEvent::Cancel),
                     "enter" if !this.takes_text(cx) => this.begin(window, cx),
                     _ => {}
@@ -1078,7 +1102,8 @@ impl Render for NewSession {
                     )
                     .child(card)
                     .child(self.render_where(cx)),
-            )
+            );
+        div().size_full().relative().child(page).children(zoom)
     }
 }
 

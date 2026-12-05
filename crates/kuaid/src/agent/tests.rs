@@ -171,6 +171,8 @@ fn 存下的会话重启后读回来() {
     item.turn = 1;
     sink.item(item);
     sink.info(|info| info.session = "thread-1".into());
+    let resume = now_ms() / 1000 + 3600;
+    sink.resume_at(resume);
     sink.caps(Caps {
         models: vec![fr_core::agent::Model {
             id: "m".into(),
@@ -188,6 +190,8 @@ fn 存下的会话重启后读回来() {
         assert_eq!(core.state.info.status, Status::Stopped);
         assert_eq!(core.state.info.session, "thread-1");
         assert_eq!(core.state.info.model, "m");
+        // 等着到点自动继续的接着等
+        assert_eq!(core.state.info.resume, Some(resume));
         assert_eq!(core.state.items.len(), 1);
         assert_eq!(core.turn, 1);
         // 程序还没起来，模型列表照样有
@@ -200,9 +204,172 @@ fn 存下的会话重启后读回来() {
     assert!(Agents::new(Some(root.clone())).get(&id).is_none());
     assert!(root.join(&id).join("items.jsonl").is_file());
     // 「继续」：写回没归档，常驻进程再启动时照样列出来
-    again.restore(&archived, "").expect("恢复");
+    let restored = again.restore(&archived, "").expect("恢复");
+    assert_eq!(
+        lock(&restored.core).state.info.resume,
+        None,
+        "归档过的不再等"
+    );
     assert!(Agents::new(Some(root.clone())).get(&id).is_some());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 跟着程序实际在改的工作树() {
+    let root = std::env::temp_dir().join(format!("kuai-follow-{}", now_ms()));
+    let (main, other) = (root.join("main"), root.join("other"));
+    std::fs::create_dir_all(&main).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        fr_core::git::run(dir, args).unwrap_or_else(|err| panic!("git {args:?}: {err:#}"))
+    };
+    git(&main, &["init", "-q", "-b", "main"]);
+    std::fs::write(main.join("a.txt"), "a").unwrap();
+    git(&main, &["add", "-A"]);
+    git(
+        &main,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    );
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            other.to_str().unwrap(),
+        ],
+    );
+    let session = Session::build(
+        "a1".into(),
+        Agent::Claude,
+        "claude".into(),
+        "k#1".into(),
+        crate::dirs::shown(main.to_str().unwrap()),
+        0,
+        None,
+        State::default(),
+        Meta::default(),
+    );
+    let sink = session.sink();
+    let edit = |id: &str, path: PathBuf| {
+        let file = fr_core::agent::FileEdit::new(
+            path.to_string_lossy(),
+            fr_core::agent::EditOp::Update,
+            Vec::new(),
+        );
+        let mut item = sink.new_item(
+            id,
+            ItemStatus::Done,
+            Body::Edit {
+                files: vec![file],
+                output: String::new(),
+            },
+        );
+        item.end = Some(item.at);
+        sink.item(item);
+    };
+    let wait = |want: &dyn Fn(&str) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let work = lock(&session.core).state.info.work.clone();
+            if want(&work) {
+                return work;
+            }
+            assert!(Instant::now() < deadline, "没等到：{work:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // 改了另一个工作树里的文件：跟过去
+    edit("e1", other.join("a.txt"));
+    let work = wait(&|work| !work.is_empty());
+    assert!(same_path(&work, other.to_str().unwrap()), "{work}");
+    assert_eq!(lock(&session.core).state.info.brief().work, work);
+    // 仓库外面的不管
+    edit("e2", std::env::temp_dir().join("x.txt"));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(lock(&session.core).state.info.work, work);
+    // 回到原来的工作树：清掉
+    edit("e3", main.join("a.txt"));
+    wait(&|work| work.is_empty());
+    git(
+        &main,
+        &["worktree", "remove", "--force", other.to_str().unwrap()],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 用量重置后自动继续() {
+    let session = quiet_session();
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    let agents = Agents::new(None);
+    lock(&agents.0.sessions).insert("a1".into(), session.clone());
+    let sink = session.sink();
+    sink.status(Status::Idle);
+    let resume = || lock(&session.core).state.info.resume;
+    let now = now_ms() / 1000;
+    sink.resume_at(now);
+    assert_eq!(resume(), None, "已经过了的不记");
+    sink.resume_at(now + 3600);
+    assert_eq!(resume(), Some(now + 3600));
+    assert!(agents.busy(), "等着的会话不让常驻进程闲着退出");
+    // 取消
+    agents
+        .set(Set {
+            id: "a1".into(),
+            cancel_resume: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(resume(), None);
+    assert!(!agents.busy());
+    // 自己先说了话
+    sink.resume_at(now + 3600);
+    session.send("接着".into(), Vec::new()).unwrap();
+    assert_eq!(resume(), None);
+    sink.end_turn(TurnEnd::Done);
+    // 设置里关了：不记
+    agents
+        .send(fr_core::agent::Send {
+            id: "a1".into(),
+            text: "再来".into(),
+            no_resume: true,
+            ..Default::default()
+        })
+        .unwrap();
+    sink.end_turn(TurnEnd::Done);
+    sink.limit_reset(now + 3600);
+    assert_eq!(resume(), None);
+    session.set_no_resume(false);
+    // 到点替他说
+    sink.resume_at(now_ms() / 1000 + 1);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        {
+            let core = lock(&session.core);
+            let said =
+                core.state.items.iter().any(
+                    |item| matches!(&item.body, Body::User { text, .. } if text == tr("继续")),
+                );
+            if said {
+                assert_eq!(core.state.info.resume, None);
+                assert_eq!(core.state.info.status, Status::Running);
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "到点没有发");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// 等到 `done` 成立（最多 `secs` 秒），每次看到要回答的事交给 `on_ask`。
