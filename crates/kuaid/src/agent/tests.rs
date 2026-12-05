@@ -289,10 +289,12 @@ fn 跟着程序实际在改的工作树() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    // 改了另一个工作树里的文件：跟过去
+    // 改了另一个工作树里的文件：跟过去。期望的路径也向 git 取：临时目录可能是 8.3 短名
+    // （CI 上的 `RUNNER~1`），git 报长名
     edit("e1", other.join("a.txt"));
     let work = wait(&|work| !work.is_empty());
-    assert!(same_path(&work, other.to_str().unwrap()), "{work}");
+    let top = String::from_utf8(git(&other, &["rev-parse", "--show-toplevel"])).unwrap();
+    assert!(same_path(&work, top.trim()), "{work} {top}");
     assert_eq!(lock(&session.core).state.info.brief().work, work);
     // 仓库外面的不管
     edit("e2", std::env::temp_dir().join("x.txt"));
