@@ -293,6 +293,24 @@ pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)
         .unwrap_or_default()
 }
 
+/// 预设命令里 `--settings` 设的环境变量（见 [`settings_env`]）：对话会话不带命令的参数，kuaid 把这些
+/// 直接设给程序。
+pub fn command_settings_env(command: &str, cwd: Option<&Path>) -> Vec<(String, String)> {
+    settings_env(&words(command), cwd)
+}
+
+/// 命令拆成词：空白分开，引号里的不分，引号去掉（不认反斜杠转义）。
+fn words(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = command.trim_start();
+    while !rest.is_empty() {
+        let len = word_len(rest);
+        out.push(unquote(&rest[..len]));
+        rest = rest[len..].trim_start();
+    }
+    out
+}
+
 /// `--settings` 文件最大读多少字节。
 const SETTINGS_MAX: u64 = 1 << 20;
 
@@ -725,6 +743,24 @@ mod tests {
         assert!(
             settings_env_in(&args(&["claude", "--settingsx", r#"{"env":{"A":"1"}}"#])).is_empty()
         );
+    }
+
+    #[test]
+    fn 预设命令里_settings_设的环境变量() {
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(
+            command_settings_env(
+                r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"C:\\Users\\u\\.claude-x"}}' -c"#,
+                None
+            ),
+            [pair("CLAUDE_CONFIG_DIR", r"C:\Users\u\.claude-x")]
+        );
+        assert_eq!(
+            command_settings_env(r#"claude --settings='{"env":{"A":"1"}}'"#, None),
+            [pair("A", "1")]
+        );
+        assert!(command_settings_env("CLAUDE_CONFIG_DIR=/x claude", None).is_empty());
+        assert!(command_settings_env("", None).is_empty());
     }
 
     #[test]

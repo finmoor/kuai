@@ -114,7 +114,7 @@ pub struct Begin {
 #[derive(Clone)]
 pub struct ChatBegin {
     pub agent: Agent,
-    /// 预设命令的第一个词（见 [`picker::program_word`]）
+    /// 交给 kuaid 的命令（见 [`picker::chat_command`]）
     pub command: String,
     /// 程序报的编号；空着是程序的默认
     pub model: String,
@@ -404,7 +404,7 @@ impl NewSession {
     /// 主机上这个程序的能力（模型、思考深度）；还没问过是 None。
     fn caps(&self, cx: &App) -> Option<CapsState> {
         let agent = self.agent(cx)?;
-        let command = picker::program_word(&self.chosen(cx)?.command);
+        let command = picker::chat_command(&self.chosen(cx)?.command);
         chat_caps::get(&self.target(), agent, &command, cx)
     }
 
@@ -423,7 +423,7 @@ impl NewSession {
         if conn.hello.protocol < AGENT_SINCE {
             return;
         }
-        let command = picker::program_word(&preset.command);
+        let command = picker::chat_command(&preset.command);
         cx.defer(move |cx| chat_caps::load(conn, &target, agent, &command, false, cx));
     }
 
@@ -468,7 +468,7 @@ impl NewSession {
         let chat = match (self.chat_on(cx), self.agent(cx), &preset) {
             (true, Some(agent), Some(preset)) => Some(ChatBegin {
                 agent,
-                command: picker::program_word(&preset.command),
+                command: picker::chat_command(&preset.command),
                 model: self.chat_model.clone(),
                 effort: self.chat_effort.clone(),
                 text: text.clone(),

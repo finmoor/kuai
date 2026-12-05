@@ -499,3 +499,51 @@ fn 工具的类别() {
     assert_eq!(native_mode("full"), Some("bypassPermissions"));
     assert_eq!(our_mode("acceptEdits"), "edits");
 }
+
+/// 换配置目录的预设（`claude --settings '{"env":{"CLAUDE_CONFIG_DIR":…}}'`）开成对话：参数不带，
+/// 变量设给程序。拿一个打印变量的脚本当 Claude。
+#[test]
+fn settings_里设的环境变量交给程序() {
+    use std::io::Read as _;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let dir = root
+        .join("target")
+        .join("tmp")
+        .join(format!("claude-settings-env-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(windows)]
+    let program = {
+        let path = dir.join("fake.cmd");
+        std::fs::write(&path, "@echo off\r\necho [%CLAUDE_CONFIG_DIR%]\r\n").unwrap();
+        path
+    };
+    #[cfg(unix)]
+    let program = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("fake.sh");
+        std::fs::write(&path, "#!/bin/sh\necho \"[$CLAUDE_CONFIG_DIR]\"\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let start = StartArgs {
+        command: format!(
+            r#""{}" --settings '{{"env":{{"CLAUDE_CONFIG_DIR":"/x/.claude-x"}}}}'"#,
+            program.display()
+        ),
+        cwd: dir.clone(),
+        model: String::new(),
+        effort: String::new(),
+        mode: String::new(),
+        resume: String::new(),
+    };
+    let (tree, pipes) = spawn(&start).unwrap();
+    drop(pipes.stdin);
+    let mut out = String::new();
+    pipes.stdout.unwrap().read_to_string(&mut out).unwrap();
+    let _ = tree.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.trim(), "[/x/.claude-x]");
+}

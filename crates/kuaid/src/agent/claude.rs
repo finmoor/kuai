@@ -105,9 +105,16 @@ fn args(start: &StartArgs) -> Vec<String> {
     args
 }
 
+/// 启动程序。预设命令的参数不带（cmd 里不好转义 JSON），`--settings` 里设的环境变量（换配置目录的
+/// `claude --settings '{"env":{"CLAUDE_CONFIG_DIR":…}}'`）直接设给程序。
+fn spawn(start: &StartArgs) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes)> {
+    let env = fr_core::task::command_settings_env(&start.command, Some(&start.cwd));
+    let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    crate::launch_env::spawn(&start.command, &args(start), &start.cwd, &DROP_ENV, &env)
+}
+
 pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
-    let (tree, pipes) =
-        crate::launch_env::spawn(&start.command, &args(start), &start.cwd, &DROP_ENV, &[])?;
+    let (tree, pipes) = spawn(start)?;
     let stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
     let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
@@ -177,8 +184,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         mode: String::new(),
         resume: String::new(),
     };
-    let (tree, pipes) =
-        crate::launch_env::spawn(command, &args(&start), &start.cwd, &DROP_ENV, &[])?;
+    let (tree, pipes) = spawn(&start)?;
     let killer = tree.killer();
     let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;

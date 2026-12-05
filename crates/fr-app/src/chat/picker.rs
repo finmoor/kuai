@@ -205,33 +205,9 @@ pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
         .text_color(presets::color(name, None, cx))
 }
 
-/// 命令的第一个词（程序）：对话会话只用它启动，不带终端界面的参数（`codex --no-alt-screen`）。
-pub fn program_word(command: &str) -> String {
-    let command = command.trim();
-    if let Some(rest) = command.strip_prefix('"') {
-        return match rest.split_once('"') {
-            Some((word, _)) => format!("\"{word}\""),
-            None => command.to_string(),
-        };
-    }
-    command
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::program_word;
-
-    #[test]
-    fn 命令的第一个词() {
-        assert_eq!(program_word("codex --no-alt-screen"), "codex");
-        assert_eq!(
-            program_word("\"/opt/x y/claude\" --x"),
-            "\"/opt/x y/claude\""
-        );
-        assert_eq!(program_word("  opencode "), "opencode");
-    }
+/// 对话会话交给 kuaid 的命令：整条预设命令。kuaid 只用其中的程序、前面设的环境变量
+/// （`CLAUDE_CONFIG_DIR=… claude`）和 Claude 的 `--settings` 里的 `env`，终端界面的参数
+/// （`codex --no-alt-screen`）不带。
+pub fn chat_command(command: &str) -> String {
+    command.trim().to_string()
 }
