@@ -51,6 +51,10 @@
 //!     --text <话>                `--agent` 说的话
 //!     --agent-command <命令>     `--agent`、`--agent-caps` 用的预设命令；不写用程序的默认
 //!     --agent-caps <程序>        列出这个程序在主机上能用的模型、模式、命令
+//!
+//! 测订阅额度（协议 28，连 kuaid 时；会启动程序问，不花额度）：
+//!     --quota <名字=命令>        一个预设（可以写几次，按先后），打出 kuaid 合并后的各个订阅和各档
+//!     --quota-refresh            不用 kuaid 存着的，都重新读
 
 use std::process::Command;
 use std::sync::Arc;
@@ -84,6 +88,7 @@ fn main() -> Result<()> {
     let (term_list, term_close) = (flag("--term-list"), flag("--term-close"));
     let fs = flag("--fs");
     let repos = flag("--repos");
+    let quota_refresh = flag("--quota-refresh");
     let agent_caps = args
         .windows(2)
         .find(|w| w[0] == "--agent-caps")
@@ -182,6 +187,7 @@ fn main() -> Result<()> {
                 | "--agent-caps"
                 | "--agent-command"
                 | "--text"
+                | "--quota"
         )
     };
     let rest: Vec<&String> = args
@@ -244,6 +250,59 @@ fn main() -> Result<()> {
             anyhow::bail!("传文件只有连服务器时能测");
         };
         return upload(conn, file);
+    }
+
+    let quota: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--quota")
+        .map(|w| w[1].clone())
+        .collect();
+    if !quota.is_empty() {
+        let Channel::Remote(conn) = &channel else {
+            anyhow::bail!("额度只有连 kuaid 时能测");
+        };
+        let mut sources = Vec::new();
+        for item in &quota {
+            let (name, command) = item.split_once('=').context("--quota 写成 名字=命令")?;
+            let program = fr_core::task::program_word(command)
+                .map(fr_core::task::program_name)
+                .and_then(|word| fr_core::quota::Program::of(&word))
+                .with_context(|| format!("{command}：只认 claude、codex、agy"))?;
+            sources.push(fr_core::quota::Source {
+                name: name.to_string(),
+                program,
+                command: command.to_string(),
+            });
+        }
+        let started = Instant::now();
+        let answer = block_on(conn.agent_quota(&fr_core::quota::QuotaAsk {
+            sources,
+            refresh: quota_refresh,
+        }))?;
+        println!("用时 {:.1} 秒", started.elapsed().as_secs_f64());
+        for account in &answer.accounts {
+            println!(
+                "{} {:?} {} 合并 {:?} 读于 {} 额外用量 {:?} 重置次数 {:?}{}",
+                account.name,
+                account.program,
+                account.plan,
+                account.also,
+                account.read,
+                account.extra_usage,
+                account.resets_left,
+                match account.error.is_empty() {
+                    true => String::new(),
+                    false => format!(" 错误 {}", account.error),
+                }
+            );
+            for window in &account.windows {
+                println!(
+                    "  {} {} 已用 {}% 重置 {:?} 长 {} 分钟",
+                    window.span, window.scope, window.used, window.resets, window.minutes
+                );
+            }
+        }
+        return Ok(());
     }
 
     if let Some(name) = value("--agent").or(agent_caps.clone()) {

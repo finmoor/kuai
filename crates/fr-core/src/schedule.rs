@@ -25,7 +25,7 @@ pub struct Wall {
 }
 
 /// 公历的某一天是 1970-01-01 之后的第几天（Howard Hinnant 的算法，对 1970 年以前也成立）。
-fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let y = i64::from(year) - i64::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);

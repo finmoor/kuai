@@ -281,6 +281,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             handler: Handler {
                 thread: thread_id,
                 cwd,
+                command: start.command.clone(),
                 ..Default::default()
             },
         }),
@@ -418,6 +419,38 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         steer: true,
         tier,
     })
+}
+
+/// 额度（`agent_quota`，见 `quota.rs`）：启动一次 `app-server`，返回 `account/read`、
+/// `account/rateLimits/read` 的回答（不花额度）。
+pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
+    let home = std::path::PathBuf::from(fr_core::dir::home());
+    let (tree, pipes) =
+        crate::launch_env::spawn(command, &["app-server".to_string()], &home, &[], &[])?;
+    let killer = tree.killer();
+    std::thread::spawn(move || {
+        let _ = tree.wait();
+    });
+    let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
+    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
+    let mut lines = Lines {
+        reader: BufReader::new(stdout),
+    };
+    let results = handshake(
+        &mut stdin,
+        &mut lines,
+        &[
+            (1, "initialize", client_info()),
+            (2, "account/read", json!({})),
+            (3, "account/rateLimits/read", json!({})),
+        ],
+        &killer,
+    );
+    killer.kill();
+    let mut results = results?;
+    let limits = results.pop().unwrap_or_default();
+    let account = results.pop().unwrap_or_default();
+    Ok((account, limits))
 }
 
 /// `config/read` 回的 → 配置里的速度档（模型列表里的编号）；没配是空的。
@@ -790,6 +823,8 @@ struct Handler {
     limited: bool,
     /// 配置里写的速度档（原样）
     config_tier: Option<String>,
+    /// 开会话的预设命令（额度按它找是哪个登录）
+    command: String,
 }
 
 impl Handler {
@@ -830,7 +865,10 @@ impl Handler {
                     .map(str::to_string);
                 sink.caps(caps);
             }
-            Pending::Limits => on_limits(sink, &result["rateLimits"]),
+            Pending::Limits => {
+                on_limits(sink, &result["rateLimits"]);
+                super::quota::codex_update(&self.command, &result["rateLimits"]);
+            }
             Pending::Skills => {
                 let (skills, commands) = skills_of(result);
                 self.skills = skills;
@@ -908,7 +946,10 @@ impl Handler {
                     sink.info(|info| info.context = Some(fr_core::agent::Context { used, max }));
                 }
             }
-            "account/rateLimits/updated" => on_limits(sink, &params["rateLimits"]),
+            "account/rateLimits/updated" => {
+                on_limits(sink, &params["rateLimits"]);
+                super::quota::codex_update(&self.command, &params["rateLimits"]);
+            }
             "thread/name/updated" => {
                 if let Some(name) = params["threadName"].as_str() {
                     let name = name.to_string();

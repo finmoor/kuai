@@ -7,7 +7,7 @@
 //! - 干活时说的话照样写进去，Claude Code 排队；`--replay-user-messages` 让它交出去时回显一遍。
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -131,7 +131,10 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let claude = Arc::new(Claude {
         inner: Mutex::new(Inner {
             stdin,
-            handler: Handler::default(),
+            handler: Handler {
+                command: start.command.clone(),
+                ..Handler::default()
+            },
         }),
         killer: tree.killer(),
         killed: AtomicBool::new(false),
@@ -224,23 +227,91 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     let answer = written.ok().and_then(|()| rx.recv_timeout(PROBE_WAIT).ok());
     killer.kill();
     let Some(response) = answer else {
-        let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-        let tail: Vec<&str> = text
-            .lines()
-            .filter(|line| !line.trim().is_empty() && !crate::launch_env::noise(line))
-            .rev()
-            .take(3)
-            .collect();
-        match tail.is_empty() {
-            true => bail!(tr("Claude 没有回应")),
-            false => bail!("{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")),
-        }
+        return Err(no_answer(&mut stderr));
     };
     if response["subtype"] == "error" {
         bail!("{}", response["error"].as_str().unwrap_or_default());
     }
     Ok(caps(&response["response"], &[]))
+}
+
+/// 启动的程序没回答：标准错误的最后几行，没有就是「Claude 没有回应」。
+fn no_answer(stderr: &mut impl std::io::Read) -> anyhow::Error {
+    let mut text = String::new();
+    let _ = stderr.read_to_string(&mut text);
+    let tail: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !crate::launch_env::noise(line))
+        .rev()
+        .take(3)
+        .collect();
+    match tail.is_empty() {
+        true => anyhow::anyhow!("{}", tr("Claude 没有回应")),
+        false => anyhow::anyhow!("{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")),
+    }
+}
+
+/// 额度（`agent_quota`，见 `quota.rs`）：启动一次，`initialize` 以后问 `get_usage`（不花额度），
+/// 返回两个回答。
+pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
+    let start = StartArgs {
+        command: command.to_string(),
+        cwd: std::path::PathBuf::from(fr_core::dir::home()),
+        model: String::new(),
+        effort: String::new(),
+        mode: String::new(),
+        tier: String::new(),
+        resume: String::new(),
+    };
+    let (tree, pipes) = spawn(&start)?;
+    let killer = tree.killer();
+    let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
+    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
+    let mut stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
+    let (tx, rx) = mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value["type"] == "control_response" && tx.send(value["response"].clone()).is_err() {
+                return;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let _ = tree.wait();
+    });
+    let mut ask = |id: &str, request: Value| -> Option<Value> {
+        let line = json!({ "type": "control_request", "request_id": id, "request": request });
+        writeln!(stdin, "{line}")
+            .and_then(|()| stdin.flush())
+            .ok()?;
+        let deadline = std::time::Instant::now() + PROBE_WAIT;
+        loop {
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            let response = rx.recv_timeout(left).ok()?;
+            if response["request_id"] == id {
+                return Some(response);
+            }
+        }
+    };
+    let init = ask("init", json!({ "subtype": "initialize", "hooks": null }));
+    let usage = match &init {
+        Some(init) if init["subtype"] != "error" => ask("usage", json!({ "subtype": "get_usage" })),
+        _ => None,
+    };
+    killer.kill();
+    let Some(init) = init else {
+        return Err(no_answer(&mut stderr));
+    };
+    for response in [Some(&init), usage.as_ref()].into_iter().flatten() {
+        if response["subtype"] == "error" {
+            bail!("{}", response["error"].as_str().unwrap_or_default());
+        }
+    }
+    let usage = usage.ok_or_else(|| anyhow::anyhow!("{}", tr("Claude 没有回应")))?;
+    Ok((init["response"].clone(), usage["response"].clone()))
 }
 
 /// `initialize` 回的 → 模型、模式、命令。`slash` 是 `system/init` 里列的命令名（没有说明的也列）。
@@ -355,6 +426,8 @@ fn strings(value: &Value) -> Vec<String> {
 enum Pending {
     Init,
     Context,
+    /// 一轮结束后问的额度（交给 `quota.rs`）
+    Usage,
     Model(String),
     Mode(String),
     Effort(String),
@@ -408,6 +481,7 @@ impl Claude {
         drop(inner);
         if context {
             let _ = self.request(json!({ "subtype": "get_context_usage" }), Pending::Context);
+            let _ = self.request(json!({ "subtype": "get_usage" }), Pending::Usage);
         }
     }
 }
@@ -559,6 +633,8 @@ struct Handler {
     await_reset: bool,
     /// 用户选了快速（开会话时或之后换的），还没说过为什么用不了
     wanted_fast: bool,
+    /// 开会话的预设命令（额度按它找是哪个登录）
+    command: String,
 }
 
 impl Handler {
@@ -1066,6 +1142,15 @@ impl Handler {
                 let max = body["maxTokens"].as_u64().unwrap_or(0);
                 if max > 0 {
                     sink.info(|info| info.context = Some(fr_core::agent::Context { used, max }));
+                }
+            }
+            Pending::Usage if ok => {
+                if let Ok(read) = super::quota::claude_read(&self.init, body) {
+                    super::quota::update(
+                        fr_core::quota::Program::Claude,
+                        self.command.clone(),
+                        read,
+                    );
                 }
             }
             Pending::Model(model) if ok => sink.info(|info| info.model = model.clone()),

@@ -1422,6 +1422,15 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 各个订阅的额度（协议 28）。没存着的要启动程序问，第一次要几秒。
+    pub fn agent_quota(
+        &self,
+        ask: &fr_core::quota::QuotaAsk,
+    ) -> BoxFuture<'static, Result<fr_core::quota::Quota>> {
+        let call = self.call("agent_quota", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// `@` 菜单找文件。
     pub fn agent_files(
         &self,

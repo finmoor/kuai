@@ -1246,6 +1246,10 @@ fn agent_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, metho
                         .context("agent_files 参数无效")
                         .and_then(|ask| crate::agent::files(&ask))
                         .and_then(|files| Ok(serde_json::to_value(files)?)),
+                    "agent_quota" => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
+                        .context("agent_quota 参数无效")
+                        .map(|ask| crate::agent::quota::get(&ask))
+                        .and_then(|quota| Ok(serde_json::to_value(quota)?)),
                     other => Err(anyhow::anyhow!("未知方法：{other}")),
                 };
                 conn.reply(id, result);

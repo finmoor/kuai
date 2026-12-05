@@ -13,6 +13,7 @@
 pub mod attach;
 pub mod caps;
 mod composer;
+pub(crate) use composer::reset_label;
 mod links;
 pub mod menu;
 mod model;
