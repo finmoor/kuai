@@ -145,8 +145,14 @@ impl ChatView {
             attach::strip(
                 "chat-draft",
                 &list,
-                move |at, _, cx| {
-                    view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
+                {
+                    let view = view.clone();
+                    move |at, _, cx| {
+                        view.update(cx, |this, cx| this.remove_draft(at, cx)).ok();
+                    }
+                },
+                move |image, _, cx| {
+                    view.update(cx, |this, cx| this.show_image(image, cx)).ok();
                 },
                 cx,
             )
@@ -697,8 +703,8 @@ impl ChatView {
                 .w_full()
                 .text_size(fonts::chat_px(14.))
                 .line_height(relative(1.6))
-                .on_link_click(move |url, _, window, cx| {
-                    view.update(cx, |this, cx| this.open_link(url, window, cx))
+                .on_link_click(move |url, event, window, cx| {
+                    view.update(cx, |this, cx| this.link_clicked(url, event, window, cx))
                         .ok();
                 });
                 shell

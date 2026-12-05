@@ -35,6 +35,54 @@ fn state(session: &Session) -> State {
 }
 
 #[test]
+fn 用量到上限_重置后自动继续() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    let reset = crate::agent::now_ms() / 1000 + 3600;
+    let error = json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" });
+    note(
+        &mut handler,
+        &sink,
+        "turn/started",
+        json!({ "turn": { "id": "t1" } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "account/rateLimits/updated",
+        json!({ "rateLimits": {
+            "primary": { "usedPercent": 100, "windowDurationMins": 300, "resetsAt": reset },
+            "secondary": { "usedPercent": 40, "windowDurationMins": 10080, "resetsAt": reset + 9000 } } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "error",
+        json!({ "error": error, "willRetry": false }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "turn/completed",
+        json!({ "turn": { "id": "t1", "status": "failed", "error": error } }),
+    );
+    assert_eq!(
+        state(&session).info.resume,
+        Some(reset + crate::agent::RESUME_MARGIN)
+    );
+    // 别的出错不自动继续
+    let (session, sink) = self::session();
+    let mut handler = Handler::default();
+    note(
+        &mut handler,
+        &sink,
+        "turn/completed",
+        json!({ "turn": { "id": "t2", "status": "failed", "error": { "message": "boom" } } }),
+    );
+    assert_eq!(state(&session).info.resume, None);
+}
+
+#[test]
 fn 一轮里的回复和命令() {
     let (session, sink) = session();
     let mut handler = Handler::default();

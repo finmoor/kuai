@@ -682,6 +682,8 @@ struct Handler {
     summary_index: HashMap<String, i64>,
     skills: Vec<(String, String)>,
     interrupted: bool,
+    /// 这一轮是用量到上限停下的
+    limited: bool,
 }
 
 impl Handler {
@@ -812,6 +814,9 @@ impl Handler {
                     .unwrap_or_default()
                     .to_string();
                 let retry = params["willRetry"].as_bool() == Some(true);
+                if params["error"]["codexErrorInfo"] == "usageLimitExceeded" {
+                    self.limited = true;
+                }
                 let id = sink.local_id();
                 let body = match retry {
                     true => Body::Notice { text, warn: true },
@@ -853,6 +858,21 @@ impl Handler {
                 self.turn = None;
                 self.interrupted = false;
                 sink.end_turn(end);
+                // 用量到上限停下的：用满的那项重置后自动接着做
+                let limited = std::mem::take(&mut self.limited)
+                    || turn["error"]["codexErrorInfo"] == "usageLimitExceeded";
+                if limited && end == TurnEnd::Failed {
+                    let reset = sink
+                        .current()
+                        .limits
+                        .iter()
+                        .filter(|limit| limit.used >= 100)
+                        .filter_map(|limit| limit.resets)
+                        .max();
+                    if let Some(at) = reset {
+                        sink.limit_reset(at);
+                    }
+                }
             }
             _ => {}
         }

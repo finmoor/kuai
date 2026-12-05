@@ -439,6 +439,9 @@ pub struct Settings {
     /// 退出前问一下（关主窗口就是退出）。会丢东西时不看它，总是问
     #[serde(default = "default_true")]
     pub confirm_quit: bool,
+    /// 对话会话的用量到上限时，重置后自动发「继续」（主机上的 kuaid 发，见 `fr_core::agent::Info::resume`）
+    #[serde(default = "default_true")]
+    pub auto_resume: bool,
     /// 每隔几分钟自动获取一次（只对正在看的那个仓库）；0 是不自动获取
     #[serde(default = "default_auto_fetch")]
     pub auto_fetch_minutes: u32,
@@ -953,6 +956,7 @@ impl Default for Settings {
             browse_hidden: false,
             welcome_skipped: false,
             confirm_quit: true,
+            auto_resume: true,
             auto_fetch_minutes: default_auto_fetch(),
             diff_split: false,
             file_tree: false,

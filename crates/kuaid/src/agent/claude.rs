@@ -517,6 +517,12 @@ struct Handler {
     init: Value,
     /// 一轮结束了，要问一次上下文用了多少
     want_context: bool,
+    /// 这一轮是用量到上限停下的
+    limited: bool,
+    /// 到上限的那项用量什么时候重置（1970 年以来的秒数）
+    reset: Option<u64>,
+    /// 到上限停下了，还没等到重置的时刻
+    await_reset: bool,
 }
 
 impl Handler {
@@ -528,10 +534,27 @@ impl Handler {
         match value["type"].as_str().unwrap_or_default() {
             "system" => self.on_system(sink, value),
             "stream_event" if !nested => self.on_stream(sink, &value["event"]),
-            "assistant" if !nested => self.on_assistant(sink, &value["message"]),
+            "assistant" if !nested => {
+                if value["error"] == "rate_limit" {
+                    self.limited = true;
+                }
+                self.on_assistant(sink, &value["message"])
+            }
             "user" => self.on_user(sink, value, nested),
             "result" => self.on_result(sink, value),
-            "rate_limit_event" => on_rate_limit(sink, &value["rate_limit_info"]),
+            "rate_limit_event" => {
+                let info = &value["rate_limit_info"];
+                on_rate_limit(sink, info);
+                self.reset = rejected_until(info);
+                // 上一轮到上限停下、当时还不知道什么时候重置的：现在知道了（又开始了一轮的不算）
+                if self.await_reset
+                    && sink.current().turn.is_none()
+                    && let Some(at) = self.reset.take()
+                {
+                    self.await_reset = false;
+                    sink.limit_reset(at);
+                }
+            }
             "control_request" => {
                 if let Some(reply) = self.on_control(sink, value) {
                     replies.push(reply);
@@ -611,6 +634,7 @@ impl Handler {
                     .unwrap_or_default()
                     .to_string();
                 self.blocks.clear();
+                self.await_reset = false;
                 sink.begin_turn();
             }
             "content_block_start" => {
@@ -675,15 +699,23 @@ impl Handler {
     /// 整块：文字、思考做完了；工具调用的参数齐了。
     fn on_assistant(&mut self, sink: &Sink, message: &Value) {
         let id = message["id"].as_str().unwrap_or_default().to_string();
+        // `/usage` 这类本地命令的输出不是模型写的 Markdown，是按行排好的
+        let local = message["model"] == "<synthetic>";
         for block in message["content"].as_array().into_iter().flatten() {
             let (item_id, body, status) = match block["type"].as_str().unwrap_or_default() {
-                "text" => (
-                    self.block_id(sink, &id, BlockKind::Text),
-                    Body::Assistant {
-                        text: block["text"].as_str().unwrap_or_default().to_string(),
-                    },
-                    ItemStatus::Done,
-                ),
+                "text" => {
+                    let text = block["text"].as_str().unwrap_or_default();
+                    (
+                        self.block_id(sink, &id, BlockKind::Text),
+                        Body::Assistant {
+                            text: match local {
+                                true => keep_lines(text),
+                                false => text.to_string(),
+                            },
+                        },
+                        ItemStatus::Done,
+                    )
+                }
                 "thinking" => (
                     self.block_id(sink, &id, BlockKind::Thinking),
                     Body::Reasoning {
@@ -828,6 +860,14 @@ impl Handler {
         self.asks.clear();
         self.interrupted = false;
         sink.end_turn(end);
+        // 用量到上限停下的：重置后自动接着做
+        self.await_reset = false;
+        if std::mem::take(&mut self.limited) && end != TurnEnd::Stopped {
+            match self.reset.take() {
+                Some(at) => sink.limit_reset(at),
+                None => self.await_reset = true,
+            }
+        }
         self.want_context = true;
         if let Some(window) = value["modelUsage"]
             .as_object()
@@ -1381,6 +1421,72 @@ fn local_output(text: &str) -> Option<String> {
         .unwrap_or(text);
     let clean = inner.replace('`', "").trim().to_string();
     (!clean.is_empty()).then_some(clean)
+}
+
+/// 按行排好的文字（本地命令的输出）当 Markdown 画时不走样：行尾加硬换行，行首的空格换成不会被
+/// 吃掉的。本来就是 Markdown 的行（标题、列表、表格、引用、代码块）不动。
+fn keep_lines(text: &str) -> String {
+    fn fence(line: &str) -> bool {
+        let line = line.trim_start();
+        line.starts_with("```") || line.starts_with("~~~")
+    }
+    fn markdown(line: &str) -> bool {
+        let line = line.trim_start();
+        let numbered = line.split_once(['.', ')']).is_some_and(|(number, rest)| {
+            !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && rest.starts_with(' ')
+        });
+        numbered
+            || line.starts_with(['#', '|', '>'])
+            || ["- ", "* ", "+ "].iter().any(|mark| line.starts_with(mark))
+            || (line.len() >= 3 && line.bytes().all(|b| matches!(b, b'-' | b'=' | b'*' | b'_')))
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len() + lines.len() * 2);
+    let mut fenced = false;
+    for (at, line) in lines.iter().enumerate() {
+        if at > 0 {
+            out.push('\n');
+        }
+        if fence(line) {
+            fenced = !fenced;
+            out.push_str(line);
+            continue;
+        }
+        if fenced || line.trim().is_empty() || markdown(line) {
+            out.push_str(line);
+            continue;
+        }
+        let body = line.trim_start_matches(' ');
+        out.extend(std::iter::repeat_n('\u{a0}', line.len() - body.len()));
+        out.push_str(body.trim_end());
+        let next = lines.get(at + 1).copied().unwrap_or_default();
+        if !next.trim().is_empty() && !fence(next) && !markdown(next) {
+            out.push_str("  ");
+        }
+    }
+    out
+}
+
+/// 用量到上限、请求被拒时，那项用量什么时候重置（1970 年以来的秒数）。没被拒是 None。
+fn rejected_until(info: &Value) -> Option<u64> {
+    if info["status"] != "rejected" {
+        return None;
+    }
+    let windows = info["unifiedWindows"].as_object();
+    let of_type = || {
+        let name = info["rateLimitType"].as_str()?;
+        windows?.get(name)?["resetsAt"].as_u64()
+    };
+    let rejected = || {
+        windows?
+            .values()
+            .filter(|window| window["status"] == "rejected")
+            .filter_map(|window| window["resetsAt"].as_u64())
+            .max()
+    };
+    info["resetsAt"].as_u64().or_else(of_type).or_else(rejected)
 }
 
 /// 用量（5 小时、7 天）。

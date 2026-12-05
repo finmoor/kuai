@@ -222,6 +222,23 @@ impl SettingsPage {
             )
             .description(tr("有未保存的修改或本机终端正在运行时始终确认。"))
         };
+        let auto_resume = {
+            let (get, set) = (app.clone(), app.clone());
+            SettingItem::new(
+                tr("用量重置后自动继续"),
+                SettingField::switch(
+                    move |cx| get.read(cx).settings.auto_resume,
+                    move |on, cx| {
+                        set.update(cx, |app, cx| {
+                            app.update_settings(cx, |s| s.auto_resume = on)
+                        })
+                    },
+                ),
+            )
+            .description(tr(
+                "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。",
+            ))
+        };
         let auto_fetch = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
@@ -445,6 +462,7 @@ impl SettingsPage {
                     .item(autostart)
                     .item(confirm_quit),
             )
+            .group(SettingGroup::new().title(tr("对话")).item(auto_resume))
             .group(
                 SettingGroup::new()
                     .title(tr("代码"))

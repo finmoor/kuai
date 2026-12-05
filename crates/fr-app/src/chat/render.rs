@@ -3,8 +3,6 @@
 //! 卡片）；进行中的一轮里，连着的几次工具调用只露最新的一步。工具调用是没有边框的一行，点开看细节
 //! （对比的配色和 Git 页一样）。输入框见 [`super::composer`]。
 
-use std::sync::Arc;
-
 use fr_core::agent::{
     Body, EditOp, Hunk, Image as AgentImage, Item, ItemStatus, TodoState, ToolClass,
 };
@@ -269,6 +267,7 @@ impl ChatView {
             ListRow::Queued(at) => self.render_queued(at, cx),
             ListRow::Pending => self.render_pending(cx),
             ListRow::Working => self.render_working(cx),
+            ListRow::Resume => self.render_resume(cx),
             ListRow::Banner(banner) => self.render_banner(banner, cx),
         };
         let body = match row {
@@ -323,7 +322,7 @@ impl ChatView {
             ListRow::Run(_) | ListRow::Copy(_) => 2.,
             ListRow::Changes(_) => 6.,
             ListRow::Queued(_) | ListRow::Pending => 16.,
-            ListRow::Working => 10.,
+            ListRow::Working | ListRow::Resume => 10.,
         };
         // 紧挨着用户的话的，和气泡隔开一点
         match before {
@@ -444,16 +443,17 @@ impl ChatView {
         }
     }
 
-    /// 回复里的 Markdown。点了链接见 [`ChatView::open_link`]。
-    fn markdown(&self, key: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
+    /// 回复里的 Markdown。里面的路径、网址变成链接（见 `links.rs`），点了见 [`ChatView::link_clicked`]。
+    fn markdown(&mut self, key: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.linked(key, &text, cx);
         let view = cx.entity().downgrade();
         TextView::markdown(SharedString::from(format!("chat-md-{key}")), text)
             .selectable(true)
             .w_full()
             .text_size(fonts::chat_px(15.))
             .line_height(relative(1.7))
-            .on_link_click(move |url, _, window, cx| {
-                view.update(cx, |this, cx| this.open_link(url, window, cx))
+            .on_link_click(move |url, event, window, cx| {
+                view.update(cx, |this, cx| this.link_clicked(url, event, window, cx))
                     .ok();
             })
             .into_any_element()
@@ -1495,6 +1495,34 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// 用量到上限停下的：什么时候自动继续，后面「取消」。
+    fn render_resume(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let Some(at) = self.state.info.resume else {
+            return div().into_any_element();
+        };
+        let time = resume_time(at, chrono::Local::now());
+        h_flex()
+            .gap(px(9.))
+            .min_h(px(26.))
+            .text_size(fonts::chat_px(14.))
+            .text_color(muted)
+            .child(Icon::new(IconName::Clock).size(px(15.)))
+            .child(tf!("{time} 自动继续", time))
+            .child(
+                div()
+                    .id("chat-resume-cancel")
+                    .ml(px(4.))
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(tr("取消"))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_resume(cx))),
+            )
+            .into_any_element()
+    }
+
     fn render_banner(&mut self, banner: Banner, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.secondary);
@@ -1527,28 +1555,15 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_zoom(&self, image: Arc<Image>, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("chat-zoom")
-            .absolute()
-            .inset_0()
-            .bg(black().opacity(0.72))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
+    fn render_zoom(&self, image: ImageSource, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        super::attach::zoom("chat-zoom", image, move |_, cx| {
+            view.update(cx, |this, cx| {
                 this.zoom = None;
                 cx.notify();
-            }))
-            .child(
-                img(image)
-                    .max_w_full()
-                    .max_h_full()
-                    .object_fit(ObjectFit::ScaleDown),
-            )
-            .into_any_element()
+            })
+            .ok();
+        })
     }
 }
 
@@ -1618,6 +1633,19 @@ impl Render for ChatView {
             )
             .children(composer)
             .children(zoom)
+            .children(self.render_link_menu())
+    }
+}
+
+/// 自动继续的时刻怎么写：今天的只写几点几分，别的带上日期。
+fn resume_time(at: u64, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::TimeZone as _;
+    let Some(when) = chrono::Local.timestamp_opt(at as i64, 0).single() else {
+        return String::new();
+    };
+    match when.date_naive() == now.date_naive() {
+        true => when.format("%H:%M").to_string(),
+        false => when.format("%m-%d %H:%M").to_string(),
     }
 }
 
@@ -1908,8 +1936,24 @@ pub(super) fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::reads_summary;
+    use super::{reads_summary, resume_time};
     use fr_core::agent::{Body, Item, ToolClass};
+
+    #[test]
+    fn 自动继续的时刻_今天的只写几点() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 5, 9, 0, 0)
+            .unwrap();
+        let today = chrono::Local
+            .with_ymd_and_hms(2026, 12, 5, 13, 10, 30)
+            .unwrap();
+        let later = chrono::Local
+            .with_ymd_and_hms(2026, 12, 11, 19, 0, 30)
+            .unwrap();
+        assert_eq!(resume_time(today.timestamp() as u64, now), "13:10");
+        assert_eq!(resume_time(later.timestamp() as u64, now), "12-11 19:00");
+    }
 
     fn tool(class: ToolClass, name: &str) -> Item {
         Item {

@@ -37,6 +37,12 @@ pub use files::files;
 
 /// 改动攒这么久再推给订阅的（逐字输出一个字一推太碎）
 const FLUSH_DELAY: Duration = Duration::from_millis(40);
+/// 用量重置后过这么久（秒）才自动继续：程序报的时刻到了，那边不一定马上放行
+const RESUME_MARGIN: u64 = 30;
+/// 等自动继续时最多睡这么久（秒）看一次钟：电脑睡眠过，按时长睡会晚
+const RESUME_POLL: u64 = 30;
+/// 自动继续的时刻过了这么久（秒，kuaid 当时没在运行）就不再发
+const RESUME_STALE: u64 = 24 * 3600;
 /// `agent_caps` 读到的存多久
 const CAPS_KEPT: Duration = Duration::from_secs(600);
 
@@ -134,6 +140,15 @@ struct Meta {
     /// 已经归档（目录留着，恢复时接着用）
     #[serde(default)]
     archived: bool,
+    /// [`Info::resume`]：kuaid 重启后接着等
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<u64>,
+    /// 用户关了「用量重置后自动继续」（最近一句话带来的）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_resume: bool,
+    /// [`Info::work`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    work: String,
 }
 
 struct Watcher {
@@ -160,6 +175,10 @@ struct Core {
     log: Option<File>,
     saved: Meta,
     closed: bool,
+    /// 用量到上限后不自动继续
+    no_resume: bool,
+    /// 最近一次改文件、运行命令在哪个目录（变了才去认它在哪个工作树）
+    last_dir: PathBuf,
 }
 
 pub struct Session {
@@ -335,6 +354,23 @@ impl Sink {
         });
     }
 
+    /// 用量到上限了，`resets`（1970 年以来的秒数）重置：过一会儿自动接着做。
+    pub fn limit_reset(&self, resets: u64) {
+        self.resume_at(resets + RESUME_MARGIN);
+    }
+
+    /// 到 `at`（1970 年以来的秒数）自动发一句「继续」。已经过了的不记。
+    pub fn resume_at(&self, at: u64) {
+        let Some(session) = self.0.upgrade() else {
+            return;
+        };
+        if at <= now_ms() / 1000 || lock(&session.core).no_resume {
+            return;
+        }
+        self.info(|info| info.resume = Some(at));
+        session.arm();
+    }
+
     /// 排着队的这句话交给程序了：从队里拿出来，成为新一轮的第一句。
     pub fn delivered(&self, id: &str) {
         self.with(|session, core| {
@@ -398,6 +434,49 @@ impl Sink {
     }
 }
 
+/// 这一条是在哪个目录里干的：改的文件所在的目录、命令的工作目录。
+fn item_dir(item: &Item, cwd: &str) -> Option<PathBuf> {
+    match &item.body {
+        Body::Edit { files, .. } => {
+            let path = PathBuf::from(&files.last()?.path);
+            let path = match path.is_absolute() {
+                true => path,
+                false => Path::new(cwd).join(path),
+            };
+            path.parent().map(Path::to_path_buf)
+        }
+        Body::Command { cwd: dir, .. } if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => None,
+    }
+}
+
+/// 目录在哪个工作树里：工作树的根、仓库各工作树共用的 `.git` 目录。不在仓库里、目录不在是 None。
+fn worktree_of(dir: &Path) -> Option<(String, String)> {
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    let out = fr_core::git::run(dir, &args).ok()?;
+    let text = String::from_utf8_lossy(&out);
+    let mut lines = text.lines().map(str::trim);
+    Some((lines.next()?.to_string(), lines.next()?.to_string()))
+}
+
+/// 两个路径是不是同一个（Windows 上不分大小写、斜杠）。
+fn same_path(a: &str, b: &str) -> bool {
+    let norm = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/').to_string();
+        match cfg!(windows) {
+            true => path.to_lowercase(),
+            false => path,
+        }
+    };
+    norm(a) == norm(b)
+}
+
 /// 还在跑的条按一轮结束的样子收尾。
 fn finish_running(core: &mut Core, now: u64, end: TurnEnd) -> Vec<Event> {
     let status = match end {
@@ -443,6 +522,7 @@ impl Session {
             }
             if let Some(item) = logged {
                 self.log_item(core, &item);
+                self.follow(core, &item);
             }
             core.pending.push(event);
         }
@@ -470,6 +550,43 @@ impl Session {
                 }
             });
         }
+    }
+
+    /// 程序在哪个工作树里干活：改的文件、命令的工作目录换了地方，就认一下它在哪个工作树；是这个
+    /// 仓库的另一个工作树就记进 [`Info::work`]，回到 `cwd` 那个就清掉。别的仓库、不是仓库的不管。
+    fn follow(self: &Arc<Self>, core: &mut Core, item: &Item) {
+        let Some(dir) = item_dir(item, &self.cwd) else {
+            return;
+        };
+        if core.last_dir == dir {
+            return;
+        }
+        core.last_dir = dir.clone();
+        let weak = Arc::downgrade(self);
+        let cwd = self.cwd.clone();
+        std::thread::spawn(move || {
+            let Some((top, common)) = worktree_of(&dir) else {
+                return;
+            };
+            let Some((home, home_common)) = worktree_of(Path::new(&cwd)) else {
+                return;
+            };
+            if !same_path(&common, &home_common) {
+                return;
+            }
+            let work = match same_path(&top, &home) {
+                true => String::new(),
+                false => crate::dirs::shown(&top),
+            };
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            // 等的时候又换了地方：以后来的为准
+            if lock(&session.core).last_dir != dir {
+                return;
+            }
+            session.sink().info(|info| info.work = work.clone());
+        });
     }
 
     fn log_item(&self, core: &mut Core, item: &Item) {
@@ -507,7 +624,57 @@ impl Session {
             title: info.title.clone(),
             // 在跑的会话都没归档（从归档恢复的也写回 false）；归档时 `close` 另写一份 true 的
             archived: false,
+            resume: info.resume,
+            no_resume: core.no_resume,
+            work: info.work.clone(),
         }
+    }
+
+    /// 用户设置里「用量重置后自动继续」关没关（跟着他最近说的一句话）。
+    fn set_no_resume(&self, no_resume: bool) {
+        let mut core = lock(&self.core);
+        if core.no_resume != no_resume {
+            core.no_resume = no_resume;
+            self.save_meta(&mut core);
+        }
+    }
+
+    /// 等到 [`Info::resume`] 的时刻替用户发一句「继续」。等的时候时刻改了、取消了、会话结束了就不发。
+    fn arm(self: &Arc<Self>) {
+        let Some(at) = lock(&self.core).state.info.resume else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                let now = now_ms() / 1000;
+                if now < at {
+                    std::thread::sleep(Duration::from_secs((at - now).min(RESUME_POLL)));
+                }
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                let now = now_ms() / 1000;
+                {
+                    let mut core = lock(&session.core);
+                    if core.closed || core.state.info.resume != Some(at) {
+                        return;
+                    }
+                    if now < at {
+                        continue;
+                    }
+                    let mut info = core.state.info.clone();
+                    info.resume = None;
+                    session.apply(&mut core, vec![Event::Info(Box::new(info))]);
+                }
+                if now - at <= RESUME_STALE
+                    && let Err(err) = session.send(tr("继续").to_string(), Vec::new())
+                {
+                    debug_log("resume", &format!("{} {err:#}", session.id));
+                }
+                return;
+            }
+        });
     }
 
     fn save_meta(&self, core: &mut Core) {
@@ -670,6 +837,8 @@ impl Session {
                 }
             }
             info.error.clear();
+            // 说了话就不用到点替他说了
+            info.resume = None;
             // 程序没给标题（Claude）：先用第一句话，程序之后起了名字再换
             if info.title.is_empty() {
                 info.title = default_title(&text);
@@ -796,6 +965,7 @@ impl Agents {
                     continue;
                 }
                 let session = Session::load(meta, path);
+                session.arm();
                 sessions.insert(session.id.clone(), session);
             }
         }
@@ -853,6 +1023,7 @@ impl Agents {
             None => self.create(&open)?,
         };
         let id = session.id.clone();
+        session.set_no_resume(open.no_resume);
         lock(&self.0.sessions).insert(id.clone(), session.clone());
         // 先把程序启动起来（读模型列表、命令），出错时会话里写着原因
         let first = (!open.text.trim().is_empty() || !images.is_empty())
@@ -933,6 +1104,7 @@ impl Agents {
         let bytes = std::fs::read(path.join("meta.json")).context(tr("归档的对话记录不在了"))?;
         let mut meta: Meta = serde_json::from_slice(&bytes)?;
         meta.archived = false;
+        meta.resume = None;
         if !key.is_empty() {
             meta.key = key.to_string();
         }
@@ -999,6 +1171,7 @@ impl Agents {
             bail!(tr("消息为空"));
         }
         let images = session.save_images(&send.images)?;
+        session.set_no_resume(send.no_resume);
         session.send(send.text, images)?;
         self.remember_caps(&session);
         Ok(())
@@ -1033,6 +1206,12 @@ impl Agents {
     /// `agent_set`。程序没在运行就记下，下次启动时用。
     pub fn set(&self, set: Set) -> Result<()> {
         let session = self.session(&set.id)?;
+        if set.cancel_resume {
+            session.sink().info(|info| info.resume = None);
+            if set.model.is_none() && set.effort.is_none() && set.mode.is_none() {
+                return Ok(());
+            }
+        }
         let driver = lock(&session.driver).clone();
         match driver {
             Some(driver) => driver.set(&set),
@@ -1182,15 +1361,17 @@ impl Agents {
         list
     }
 
-    /// 有程序在干活、等回答的会话：常驻进程不因闲着退出。
+    /// 有程序在干活、等回答、等着到点自动继续的会话：常驻进程不因闲着退出。
     pub fn busy(&self) -> bool {
         let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
         sessions.iter().any(|session| {
-            lock(&session.driver).is_some()
-                && matches!(
-                    lock(&session.core).state.info.status,
-                    Status::Starting | Status::Running | Status::Waiting
-                )
+            let (status, resume) = {
+                let core = lock(&session.core);
+                (core.state.info.status, core.state.info.resume)
+            };
+            resume.is_some()
+                || (lock(&session.driver).is_some()
+                    && matches!(status, Status::Starting | Status::Running | Status::Waiting))
         })
     }
 
@@ -1319,6 +1500,7 @@ impl Session {
             .max()
             .unwrap_or(0);
         let base = state.info.status;
+        let no_resume = saved.no_resume;
         Arc::new(Session {
             id,
             agent,
@@ -1340,6 +1522,8 @@ impl Session {
                 log: None,
                 saved,
                 closed: false,
+                no_resume,
+                last_dir: PathBuf::new(),
             }),
             driver: Mutex::new(None),
             starting: Mutex::new(()),
@@ -1378,6 +1562,9 @@ impl Session {
             effort: meta.effort.clone(),
             mode: meta.mode.clone(),
             session: meta.session.clone(),
+            // 归档过的不再等
+            resume: meta.resume.filter(|_| !meta.archived),
+            work: meta.work.clone(),
             ..Default::default()
         };
         Session::build(

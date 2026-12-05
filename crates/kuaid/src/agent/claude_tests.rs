@@ -391,6 +391,94 @@ fn 用量() {
 }
 
 #[test]
+fn 用量到上限_重置后自动继续() {
+    let reset = now_ms() / 1000 + 3600;
+    let rejected = json!({ "type": "rate_limit_event", "rate_limit_info": {
+        "status": "rejected", "resetsAt": reset, "rateLimitType": "five_hour",
+        "unifiedWindows": { "five_hour": { "utilization": 1.0, "resetsAt": reset, "status": "rejected" } } } });
+    let allowed = json!({ "type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed", "resetsAt": reset,
+        "unifiedWindows": { "five_hour": { "utilization": 0.4, "resetsAt": reset } } } });
+    let refused = json!({ "type": "assistant", "parent_tool_use_id": null, "error": "rate_limit",
+        "message": { "id": "d1", "model": "<synthetic>",
+            "content": [{ "type": "text", "text": "You've hit your session limit" }] } });
+    let failed = json!({ "type": "result", "subtype": "success", "is_error": true,
+        "result": "You've hit your session limit" });
+    let due = Some(reset + crate::agent::RESUME_MARGIN);
+
+    // 到上限：这一轮结束时记下
+    let (session, sink) = self::session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[rejected.clone(), refused.clone(), failed.clone()],
+    );
+    let after = state(&session);
+    assert_eq!(after.info.resume, due);
+    assert_eq!(after.info.status, Status::Idle);
+
+    // 重置的时刻在这一轮结束后才报
+    let (session, sink) = self::session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(&mut handler, &sink, &[refused.clone(), failed.clone()]);
+    assert_eq!(state(&session).info.resume, None);
+    feed(&mut handler, &sink, std::slice::from_ref(&rejected));
+    assert_eq!(state(&session).info.resume, due);
+
+    // 请求太频繁（没有哪项用量到上限）、别的出错：不自动继续
+    let (session, sink) = self::session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[allowed.clone(), refused.clone(), failed.clone()],
+    );
+    assert_eq!(state(&session).info.resume, None);
+    start_turn(&session);
+    feed(&mut handler, &sink, &[rejected.clone(), failed.clone()]);
+    assert_eq!(state(&session).info.resume, None);
+
+    // 按了停止的不自动继续
+    let (session, sink) = self::session();
+    let mut handler = Handler {
+        interrupted: true,
+        ..Default::default()
+    };
+    start_turn(&session);
+    feed(&mut handler, &sink, &[rejected, refused, failed]);
+    assert_eq!(state(&session).info.resume, None);
+}
+
+#[test]
+fn 本地命令的输出按行保留() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    let text = "Current session: 39% used\nCurrent week: 15% used\n\nLast 24h\n  90%  Start fresh\n  Top skills: /a 7%\n\n## Context\n| a | b |\n|---|---|\n- item\n```\n  code\n```";
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": {
+            "id": "d9", "model": "<synthetic>", "content": [{ "type": "text", "text": text }] } }),
+        ],
+    );
+    let state = state(&session);
+    let Body::Assistant { text } = &state.items.last().unwrap().body else {
+        panic!("{:?}", state.items.last());
+    };
+    assert_eq!(
+        text,
+        "Current session: 39% used  \nCurrent week: 15% used\n\nLast 24h  \n\u{a0}\u{a0}90%  Start fresh  \n\u{a0}\u{a0}Top skills: /a 7%\n\n## Context\n| a | b |\n|---|---|\n- item\n```\n  code\n```"
+    );
+    // 模型写的不动
+    assert_eq!(keep_lines("一行"), "一行");
+}
+
+#[test]
 fn 工具的类别() {
     assert!(matches!(
         tool_body("Read", &json!({ "file_path": "/a", "offset": 10, "limit": 5 })),
