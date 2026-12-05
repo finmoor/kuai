@@ -16,8 +16,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
     Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, Hunk,
-    ItemStatus, Limit, Mode, Model, Question, QuestionOption, Set, Status, Todo, TodoState,
-    ToolClass, TurnEnd,
+    ItemStatus, Limit, Mode, Model, Question, QuestionOption, Set, Status, TIER_STANDARD, Tier,
+    Todo, TodoState, ToolClass, TurnEnd,
 };
 use fr_core::i18n::tr;
 use serde_json::{Value, json};
@@ -32,6 +32,10 @@ const OUTPUT_MAX: usize = 64 * 1024;
 const LISTING_MAX: usize = 8 * 1024;
 /// 问一次模型列表最多等多久
 const PROBE_WAIT: Duration = Duration::from_secs(40);
+/// 快速模式这一档的编号（模型列表里 `supportsFastMode` 的模型才有）。经 SDK 起的 Claude Code 不认
+/// 设置里的 `fastMode`（`initialize` 报 `sdk_opt_in_required`），要 `--fast-mode on` 或
+/// `apply_flag_settings` 明说；按额外用量计费，账号没开时服务器会拒，Claude Code 自己退回标准速度
+const FAST: &str = "fast";
 
 /// 我们的权限模式编号 → Claude Code 的。
 fn native_mode(mode: &str) -> Option<&'static str> {
@@ -94,13 +98,19 @@ fn args(start: &StartArgs) -> Vec<String> {
             args.push(value.to_string());
         }
     };
+    // 没选过是「自动」：不能交给配置里的 `defaultMode`，换了配置目录（`CLAUDE_CONFIG_DIR`）的
+    // 多半没设，就成了每次询问。模型、账号不支持时 Claude Code 自己退回默认并发 `status`
+    // （2.1.337 实测），root 上的「完全访问」同样退成「自动」
     let mode = match start.mode.as_str() {
-        "full" if root => "",
+        "" => "auto",
+        "full" if root => "auto",
         mode => native_mode(mode).unwrap_or(""),
     };
     push("--model", &start.model);
     push("--effort", &start.effort);
     push("--permission-mode", mode);
+    // 只在选了快速时带：不带就是标准（经 SDK 起的不看设置里的 `fastMode`）
+    push("--fast-mode", if start.tier == FAST { "on" } else { "" });
     push("--resume", &start.resume);
     args
 }
@@ -182,6 +192,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         model: String::new(),
         effort: String::new(),
         mode: String::new(),
+        tier: String::new(),
         resume: String::new(),
     };
     let (tree, pipes) = spawn(&start)?;
@@ -244,6 +255,15 @@ fn caps(init: &Value, slash: &[String]) -> Caps {
                 Some(true) => strings(&model["supportedEffortLevels"]),
                 _ => Vec::new(),
             };
+            // 说明由客户端按语言给（Claude Code 只有英文的「同一模型、输出更快」）
+            let tiers = match model["supportsFastMode"].as_bool() {
+                Some(true) => vec![Tier {
+                    id: FAST.to_string(),
+                    name: "Fast".to_string(),
+                    detail: String::new(),
+                }],
+                _ => Vec::new(),
+            };
             Some(Model {
                 default: id == "default",
                 name: model["displayName"]
@@ -255,8 +275,9 @@ fn caps(init: &Value, slash: &[String]) -> Caps {
                     .unwrap_or_default()
                     .to_string(),
                 efforts,
-                effort: String::new(),
+                tiers,
                 id,
+                ..Default::default()
             })
         })
         .collect();
@@ -317,7 +338,7 @@ fn caps(init: &Value, slash: &[String]) -> Caps {
         models,
         modes,
         commands,
-        steer: false,
+        ..Default::default()
     }
 }
 
@@ -337,6 +358,7 @@ enum Pending {
     Model(String),
     Mode(String),
     Effort(String),
+    Tier(String),
     Interrupt,
 }
 
@@ -469,6 +491,12 @@ impl Driver for Claude {
                 Pending::Effort(effort.clone()),
             )?;
         }
+        if let Some(tier) = &set.tier {
+            self.request(
+                json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": tier == FAST } }),
+                Pending::Tier(tier.clone()),
+            )?;
+        }
         Ok(())
     }
 
@@ -529,6 +557,8 @@ struct Handler {
     reset: Option<u64>,
     /// 到上限停下了，还没等到重置的时刻
     await_reset: bool,
+    /// 用户选了快速（开会话时或之后换的），还没说过为什么用不了
+    wanted_fast: bool,
 }
 
 impl Handler {
@@ -608,6 +638,7 @@ impl Handler {
                         info.model = model_value(&init, &resolved);
                     }
                 });
+                on_fast_mode(sink, value);
             }
             "status" => {
                 if let Some(mode) = value["permissionMode"].as_str() {
@@ -866,6 +897,7 @@ impl Handler {
         self.asks.clear();
         self.interrupted = false;
         sink.end_turn(end);
+        self.on_fast_result(sink, value);
         // 用量到上限停下的：重置后自动接着做
         self.await_reset = false;
         if std::mem::take(&mut self.limited) && end != TurnEnd::Stopped {
@@ -884,6 +916,31 @@ impl Handler {
                 info.context = Some(fr_core::agent::Context { used, max: window });
             });
         }
+    }
+
+    /// 一轮结束（已经写了这一轮的结尾）时报的快速模式状态。选了快速、Claude Code 说用不了的（账号没开
+    /// 额外用量、组织关了……），在这一轮后面单独写一句原因：写在一轮里会排在回答后面，回答就被当成
+    /// 过程折起来了。同一次选择只说一次。
+    fn on_fast_result(&mut self, sink: &Sink, value: &Value) {
+        on_fast_mode(sink, value);
+        if !self.wanted_fast || value["fast_mode_state"] != "off" {
+            return;
+        }
+        let Some(text) = fast_off_text(value["fast_mode_disabled_reason"].as_str()) else {
+            return;
+        };
+        self.wanted_fast = false;
+        let id = sink.local_id();
+        let mut item = sink.new_item(
+            id,
+            ItemStatus::Done,
+            Body::Notice {
+                text: text.to_string(),
+                warn: true,
+            },
+        );
+        item.end = Some(item.at);
+        sink.item(item);
     }
 
     fn on_control(&mut self, sink: &Sink, value: &Value) -> Option<Value> {
@@ -993,6 +1050,9 @@ impl Handler {
                     .unwrap_or_default()
                     .to_string();
                 sink.info(|info| info.version = version.clone());
+                // 开会话时选的（`--fast-mode on`），换成 Claude Code 报的之前记下
+                self.wanted_fast = sink.current().tier == FAST;
+                on_fast_mode(sink, body);
                 if sink.current().status == Status::Starting {
                     sink.status(Status::Idle);
                 }
@@ -1011,7 +1071,11 @@ impl Handler {
             Pending::Model(model) if ok => sink.info(|info| info.model = model.clone()),
             Pending::Mode(mode) if ok => sink.info(|info| info.mode = mode.clone()),
             Pending::Effort(effort) if ok => sink.info(|info| info.effort = effort.clone()),
-            Pending::Model(_) | Pending::Mode(_) | Pending::Effort(_) => {
+            Pending::Tier(tier) if ok => {
+                self.wanted_fast = tier == FAST;
+                sink.info(|info| info.tier = tier.clone());
+            }
+            Pending::Model(_) | Pending::Mode(_) | Pending::Effort(_) | Pending::Tier(_) => {
                 let error = response["error"].as_str().unwrap_or_default().to_string();
                 let id = sink.local_id();
                 let mut item = sink.new_item(
@@ -1519,6 +1583,30 @@ fn on_rate_limit(sink: &Sink, info: &Value) {
     if !limits.is_empty() {
         sink.info(|info| info.limits = limits.clone());
     }
+}
+
+/// `initialize`、`system/init`、`result` 里的快速模式状态 → 会话的速度档（没报的不动）。
+fn on_fast_mode(sink: &Sink, value: &Value) {
+    let tier = match value["fast_mode_state"].as_str() {
+        // 冷却：快速的额度暂时用完、先按标准跑，选的还是快速
+        Some("on" | "cooldown") => FAST,
+        Some("off") => TIER_STANDARD,
+        _ => return,
+    };
+    sink.info(|info| info.tier = tier.to_string());
+}
+
+/// 快速模式用不了的原因（`fast_mode_disabled_reason`）写成一句。没开（`sdk_opt_in_required`）、
+/// 还在查（`pending`）、没说原因（换了不支持的模型）的不写。
+fn fast_off_text(reason: Option<&str>) -> Option<&'static str> {
+    Some(match reason? {
+        "sdk_opt_in_required" | "pending" => return None,
+        "extra_usage_disabled" => tr("快速模式要先开启额外用量，已改用标准速度。"),
+        "free" => tr("快速模式需要付费订阅，已改用标准速度。"),
+        "preference" => tr("组织关闭了快速模式，已改用标准速度。"),
+        "model_not_allowed" => tr("此模型不能使用快速模式，已改用标准速度。"),
+        _ => tr("快速模式暂不可用，已改用标准速度。"),
+    })
 }
 
 #[cfg(test)]

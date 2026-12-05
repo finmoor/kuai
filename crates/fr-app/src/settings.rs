@@ -663,6 +663,9 @@ pub struct SessionForm {
     /// 对话会话：各个预设上次选的（模型, 思考深度），程序报的编号；都是默认的不记
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub chat_models: std::collections::BTreeMap<String, (String, String)>,
+    /// 对话会话：各个预设上次选的速度档；没选过的不记
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chat_tiers: std::collections::BTreeMap<String, String>,
 }
 
 impl SessionForm {

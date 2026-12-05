@@ -260,19 +260,25 @@ fn main() -> Result<()> {
                 ..Default::default()
             }))?;
             for model in &caps.models {
+                let tiers: Vec<&str> = model.tiers.iter().map(|t| t.id.as_str()).collect();
                 println!(
-                    "模型 {}{} {:?} {}",
+                    "模型 {}{} {:?} 速度 {tiers:?} {}",
                     model.id,
                     if model.default { "（默认）" } else { "" },
                     model.efforts,
                     model.name
                 );
             }
-            let modes: Vec<&str> = caps.modes.iter().map(|m| m.id.as_str()).collect();
+            let modes: Vec<String> = caps
+                .modes
+                .iter()
+                .map(|m| format!("{}{}", m.id, if m.default { "（默认）" } else { "" }))
+                .collect();
             println!(
-                "模式 {modes:?}，命令 {} 个，插话 {}",
+                "模式 {modes:?}，命令 {} 个，插话 {}，配置的速度 {:?}",
                 caps.commands.len(),
-                caps.steer
+                caps.steer,
+                caps.tier
             );
             return Ok(());
         }
@@ -930,10 +936,11 @@ fn agent_session(
                     format!("整份：{} 条，状态 {:?}", s.items.len(), s.info.status)
                 }
                 Event::Info(info) => format!(
-                    "信息：{:?} 模型 {} 模式 {} 会话 {} 排队 {}",
+                    "信息：{:?} 模型 {} 模式 {} 速度 {} 会话 {} 排队 {}",
                     info.status,
                     info.model,
                     info.mode,
+                    info.tier,
                     info.session,
                     info.queued.len()
                 ),

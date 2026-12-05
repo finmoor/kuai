@@ -148,6 +148,9 @@ pub struct Info {
     pub effort: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
+    /// 速度档（[`Tier::id`]，标准是 [`TIER_STANDARD`]）；空着是程序的默认
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier: String,
     /// 程序那边的会话号
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
@@ -232,12 +235,30 @@ pub struct Caps {
     /// 干活时发的话是插进这一轮（Codex、OpenCode），不是等这一轮完了再交给它（Claude）
     #[serde(default)]
     pub steer: bool,
+    /// 程序设置里的速度档（[`Tier::id`]）：没选速度时用它；空着是标准
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier: String,
 }
 
 impl Caps {
     pub fn model(&self, id: &str) -> Option<&Model> {
         self.models.iter().find(|model| model.id == id)
     }
+}
+
+/// 标准速度的编号（Codex 的 `default`）。
+pub const TIER_STANDARD: &str = "default";
+
+/// 一档速度（Codex 的 service tier，如 `priority`、`ultrafast`）。标准速度不列，编号是 [`TIER_STANDARD`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tier {
+    pub id: String,
+    /// 程序给的名字（`Fast`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// 程序给的一句说明
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
 }
 
 /// 一个模型。
@@ -260,6 +281,9 @@ pub struct Model {
     /// 程序默认用它
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// 能选的速度档（不含标准），空着是不能选
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<Tier>,
 }
 
 impl Model {
@@ -816,8 +840,12 @@ pub struct Open {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    /// 空着：Claude、Codex 是「自动」（程序支持的话），OpenCode 是程序的默认
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
+    /// 速度档；空着是程序的默认
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier: String,
     /// 接着程序那边的这个会话
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub resume: String,
@@ -879,7 +907,7 @@ pub struct Answer {
     pub answers: Vec<Vec<String>>,
 }
 
-/// `agent_set` 的参数：换模型、思考深度、权限模式（给了的才换）。
+/// `agent_set` 的参数：换模型、思考深度、权限模式、速度档（给了的才换）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Set {
     pub id: String,
@@ -889,6 +917,8 @@ pub struct Set {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     /// 取消到点自动继续（[`Info::resume`]）
     #[serde(default, skip_serializing_if = "is_false")]
     pub cancel_resume: bool,

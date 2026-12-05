@@ -500,6 +500,146 @@ fn 工具的类别() {
     assert_eq!(our_mode("acceptEdits"), "edits");
 }
 
+/// 没选模式时按「自动」启动，不交给配置里的 `defaultMode`（换了配置目录的多半没设）；选了的照选的。
+#[test]
+fn 没选模式时是自动() {
+    let mode_of = |mode: &str| {
+        let args = args(&StartArgs {
+            command: "claude".into(),
+            cwd: std::path::PathBuf::from("."),
+            model: String::new(),
+            effort: String::new(),
+            mode: mode.into(),
+            tier: String::new(),
+            resume: String::new(),
+        });
+        let at = args.iter().position(|arg| arg == "--permission-mode")?;
+        args.get(at + 1).cloned()
+    };
+    assert_eq!(mode_of("").as_deref(), Some("auto"));
+    assert_eq!(mode_of("supervised").as_deref(), Some("default"));
+    assert_eq!(mode_of("edits").as_deref(), Some("acceptEdits"));
+    assert_eq!(mode_of("plan").as_deref(), Some("plan"));
+}
+
+/// 快速模式只在选了时带 `--fast-mode on`（经 SDK 起的不看设置里的 `fastMode`），标准、没选都不带。
+#[test]
+fn 快速模式只在选了时带() {
+    let fast_of = |tier: &str| {
+        let args = args(&StartArgs {
+            command: "claude".into(),
+            cwd: std::path::PathBuf::from("."),
+            model: String::new(),
+            effort: String::new(),
+            mode: String::new(),
+            tier: tier.into(),
+            resume: String::new(),
+        });
+        let at = args.iter().position(|arg| arg == "--fast-mode")?;
+        args.get(at + 1).cloned()
+    };
+    assert_eq!(fast_of(FAST).as_deref(), Some("on"));
+    assert_eq!(fast_of(TIER_STANDARD), None);
+    assert_eq!(fast_of(""), None);
+}
+
+/// 模型列表里支持快速模式的有「快速」一档；会话的速度跟着 Claude Code 报的状态走，选了快速却被拒
+/// （账号没开额外用量）时写一句原因。数据照 2.1.337 的 `initialize`、`result` 编的。
+#[test]
+fn 快速模式的状态和用不了的原因() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    handler.pending.insert("k1".into(), Pending::Init);
+    let init = json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": "k1", "response": {
+            "models": [
+                { "value": "claude-opus-5-5", "displayName": "Opus 5.5", "supportsFastMode": true },
+                { "value": "haiku", "displayName": "Haiku" }
+            ],
+            "fast_mode_state": "off", "fast_mode_disabled_reason": "sdk_opt_in_required"
+        } } });
+    feed(&mut handler, &sink, &[init]);
+    let state = self::state(&session);
+    let tiers: Vec<&str> = state.caps.models[0]
+        .tiers
+        .iter()
+        .map(|tier| tier.id.as_str())
+        .collect();
+    assert_eq!(tiers, [FAST]);
+    assert!(state.caps.models[1].tiers.is_empty());
+    assert_eq!(state.info.tier, TIER_STANDARD);
+    let notices = |session: &Session| {
+        self::state(session)
+            .items
+            .iter()
+            .filter(|item| matches!(item.body, Body::Notice { warn: true, .. }))
+            .count()
+    };
+    assert_eq!(notices(&session), 0);
+
+    // 换成快速：`apply_flag_settings` 回成功
+    handler
+        .pending
+        .insert("k2".into(), Pending::Tier(FAST.into()));
+    let ok = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "k2" } });
+    feed(&mut handler, &sink, &[ok]);
+    assert_eq!(self::state(&session).info.tier, FAST);
+
+    // 快速的额度暂时用完（冷却）：选的还是快速
+    let cooling = json!({ "type": "system", "subtype": "init", "session_id": "s1",
+        "fast_mode_state": "cooldown" });
+    feed(&mut handler, &sink, &[cooling]);
+    assert_eq!(self::state(&session).info.tier, FAST);
+
+    // 服务器拒了（没开额外用量）：改回标准，在这一轮结尾后面写一句（写在一轮里会把回答折起来）
+    start_turn(&session);
+    let refused = json!({ "type": "result", "subtype": "success", "is_error": false, "result": "OK",
+        "fast_mode_state": "off", "fast_mode_disabled_reason": "extra_usage_disabled" });
+    feed(&mut handler, &sink, std::slice::from_ref(&refused));
+    let state = self::state(&session);
+    assert_eq!(state.info.tier, TIER_STANDARD);
+    assert_eq!(notices(&session), 1);
+    let [.., end, notice] = state.items.as_slice() else {
+        panic!("{:?}", state.items)
+    };
+    assert!(matches!(end.body, Body::Turn { .. }), "{end:?}");
+    assert!(matches!(notice.body, Body::Notice { warn: true, .. }));
+    // 同一次选择只说一次
+    start_turn(&session);
+    feed(&mut handler, &sink, &[refused]);
+    assert_eq!(notices(&session), 1);
+
+    // 换了不支持的模型、没说原因：只改速度，不写
+    handler
+        .pending
+        .insert("k3".into(), Pending::Tier(FAST.into()));
+    let ok = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "k3" } });
+    feed(&mut handler, &sink, &[ok]);
+    start_turn(&session);
+    let off = json!({ "type": "result", "subtype": "success", "is_error": false, "result": "OK",
+        "fast_mode_state": "off" });
+    feed(&mut handler, &sink, &[off]);
+    assert_eq!(self::state(&session).info.tier, TIER_STANDARD);
+    assert_eq!(notices(&session), 1);
+    assert!(fast_off_text(Some("model_not_allowed")).is_some());
+    assert_eq!(fast_off_text(Some("pending")), None);
+
+    // 开会话时就选了快速（`--fast-mode on`）：`initialize` 报开着，被拒时同样说一句
+    let (session, sink) = self::session();
+    sink.info(|info| info.tier = FAST.into());
+    let mut handler = Handler::default();
+    handler.pending.insert("k1".into(), Pending::Init);
+    let init = json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": "k1", "response": { "fast_mode_state": "on" } } });
+    feed(&mut handler, &sink, &[init]);
+    assert_eq!(self::state(&session).info.tier, FAST);
+    start_turn(&session);
+    let refused = json!({ "type": "result", "subtype": "success", "is_error": false, "result": "OK",
+        "fast_mode_state": "off", "fast_mode_disabled_reason": "extra_usage_disabled" });
+    feed(&mut handler, &sink, &[refused]);
+    assert_eq!(notices(&session), 1);
+}
+
 /// 换配置目录的预设（`claude --settings '{"env":{"CLAUDE_CONFIG_DIR":…}}'`）开成对话：参数不带，
 /// 变量设给程序。拿一个打印变量的脚本当 Claude。
 #[test]
@@ -537,6 +677,7 @@ fn settings_里设的环境变量交给程序() {
         model: String::new(),
         effort: String::new(),
         mode: String::new(),
+        tier: String::new(),
         resume: String::new(),
     };
     let (tree, pipes) = spawn(&start).unwrap();
