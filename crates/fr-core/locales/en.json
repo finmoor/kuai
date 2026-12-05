@@ -3148,5 +3148,19 @@
   "终端、文件传输、端口转发": "Terminal, file transfer, port forwarding",
   "不安装": "Not installed",
   "使用会话、Git、文件，请在左上角的主机菜单中添加主机。": "To use Sessions, Git and Files on a host, add it from the host menu at the top left.",
-  "SSH 主机|类型": "SSH host"
+  "SSH 主机|类型": "SSH host",
+  "{month} 月 {day} 日 {time}": "{month}/{day} {time}",
+  "{n} 次": "{n}",
+  "{span}（{scope}）": "{span} ({scope})",
+  "{when}更新": "Updated {when}",
+  "与 {names} 是同一订阅": "Same subscription as {names}",
+  "匀速使用到此刻：{n}%": "Even pace by now: {n}%",
+  "可用重置": "Resets available",
+  "已开启": "On",
+  "已用 {n}%": "{n}% used",
+  "数据更新于 {time}": "Data from {time}",
+  "更新失败：{reason}": "Update failed: {reason}",
+  "未开启": "Off",
+  "正在更新": "Updating",
+  "额外用量": "Extra usage"
 }

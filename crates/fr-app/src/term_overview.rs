@@ -76,6 +76,7 @@ use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
 mod archive;
 mod details;
+mod quota;
 
 /// 顶栏的高度（第五版 `.mh`）；并排查看、归档的顶上那一条一样高
 const HEAD_HEIGHT: f32 = 48.;
@@ -391,6 +392,8 @@ pub struct TermOverview {
     archive_folds: HashSet<archive::Fold>,
     /// 拖着时左栏列表露出来的范围（见 [`Self::aim_at`]）
     tree_clip: Option<Bounds<Pixels>>,
+    /// 左栏底部的「额度」
+    quota: Entity<quota::QuotaPanel>,
     focus: FocusHandle,
     _observe: Subscription,
 }
@@ -888,6 +891,8 @@ impl TermOverview {
             this.sync(window, cx);
             cx.notify();
         });
+        let quota =
+            cx.new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), cx));
         Self {
             app,
             board,
@@ -920,6 +925,7 @@ impl TermOverview {
             archive: None,
             archive_folds: HashSet::new(),
             tree_clip: None,
+            quota,
             focus: cx.focus_handle(),
             _observe: observe,
         }
@@ -965,7 +971,8 @@ impl TermOverview {
         if self.host == host {
             return;
         }
-        self.host = host;
+        self.host = host.clone();
+        self.quota.update(cx, |quota, cx| quota.set_host(host, cx));
         self.repo = None;
         self.shown = None;
         self.opening = None;
@@ -5065,6 +5072,7 @@ impl TermOverview {
                         }),
                 ),
             )
+            .child(self.quota.clone())
             .children(picking)
             .child(crate::side_split::handle("hub-side-split", &self.app))
             .into_any_element()

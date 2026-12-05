@@ -12,6 +12,7 @@ mod codex;
 mod files;
 mod http;
 mod opencode;
+pub(crate) mod quota;
 mod shell;
 
 use std::collections::HashMap;

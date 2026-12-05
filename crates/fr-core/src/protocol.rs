@@ -74,6 +74,8 @@
 //! - `agent_history`：参数 [`crate::agent::HistoryAsk`]，返回 [`crate::agent::History`]。
 //! - `agent_caps`：参数 [`crate::agent::CapsAsk`]，返回 [`crate::agent::Caps`]（新建会话页列模型用）。
 //! - `agent_files`：参数 [`crate::agent::FilesAsk`]，返回 [`crate::agent::Files`]（`@` 菜单）。
+//! - `agent_quota`（协议 28 起）：参数 [`crate::quota::QuotaAsk`]，返回 [`crate::quota::Quota`]
+//!   （会话页左栏的订阅额度）。
 //! - `term_close` 也能结束对话会话（不归档）。
 //!
 //! 传文件（协议 5 起）。往终端里发图片、文件用：终端那条路只能过文字，文件先传上来，
@@ -246,10 +248,11 @@ use serde_json::Value;
 /// `set_presets`、`merge_presets` 两个动作）。见 [`PRESETS_SINCE`]。
 /// 27：SSH（`ssh_open`、`ssh_secret`、`ssh_secrets`）；[`crate::store::Store`] 多了 SSH 页的主机、分组、
 /// 快捷命令和改它们的动作；终端列表里带着 SSH 会话（[`TermInfo::ssh`]）。见 [`SSH_SINCE`]。
+/// 28：`agent_quota`，各个订阅的额度（[`crate::quota`]）。见 [`crate::quota::QUOTA_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 /// kuaid 的协议从这一版起保存预设。更旧的 kuaid 不认这两个动作（整串 `state_apply` 报错），存盘时
 /// 还会把文件里的预设丢掉：客户端对它不发，照旧用内置的预设、不能改。
