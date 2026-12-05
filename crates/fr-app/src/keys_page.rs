@@ -1007,7 +1007,7 @@ impl KeysPage {
             let chips = candidates.into_iter().enumerate().map(|(ix, entry)| {
                 let (id, keys) = (entry.id.clone(), free.clone());
                 let icon = entry.preset.as_ref().map(|preset| {
-                    match crate::presets::all(cx)
+                    match crate::presets::everywhere(crate::machines::LOCAL, cx)
                         .into_iter()
                         .find(|p| p.id == *preset)
                     {
@@ -1159,7 +1159,7 @@ impl KeysPage {
             .collect();
         let desc = desc.join(" · ");
         let icon = entry.preset.as_ref().map(|preset| {
-            match crate::presets::all(cx)
+            match crate::presets::everywhere(crate::machines::LOCAL, cx)
                 .into_iter()
                 .find(|p| p.id == *preset)
             {

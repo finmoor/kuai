@@ -192,15 +192,20 @@ impl NewSession {
             }
         });
         // 没选过程序：设置里「默认运行」的那个；它是只开 shell（没改过）时用第一个能开对话的，新建页默认对话
+        // 预设是会话开在的那台主机的：选了仓库按仓库，没选是窗口的主机
+        let machine = repo.as_ref().map_or_else(
+            || host.clone(),
+            |entry| crate::machines::machine_of(entry).to_string(),
+        );
         let preset = match &form.preset {
             Some(id) if id.is_empty() => None,
-            Some(id) => presets::all(cx)
+            Some(id) => presets::all(&machine, cx)
                 .iter()
                 .find(|p| p.id == *id)
                 .map(|p| p.id.clone()),
-            None => presets::default_preset(cx)
+            None => presets::default_preset(&machine, cx)
                 .or_else(|| {
-                    presets::all(cx).into_iter().find(|p| {
+                    presets::all(&machine, cx).into_iter().find(|p| {
                         p.shown
                             && ArgStyle::detect(&p.command)
                                 .and_then(Agent::of_style)
@@ -295,7 +300,9 @@ impl NewSession {
 
     fn chosen(&self, cx: &App) -> Option<Preset> {
         let id = self.preset.as_ref()?;
-        presets::all(cx).into_iter().find(|preset| preset.id == *id)
+        presets::all(&self.target(), cx)
+            .into_iter()
+            .find(|preset| preset.id == *id)
     }
 
     fn style(&self, cx: &App) -> Option<ArgStyle> {
@@ -353,7 +360,7 @@ impl NewSession {
     /// 按快捷键带来的 `start` 选程序（没有是只开 shell）。
     pub fn pick_start(&mut self, start: Option<&Start>, cx: &mut Context<Self>) {
         let id = start.and_then(|start| {
-            presets::all(cx)
+            presets::all(&self.target(), cx)
                 .into_iter()
                 .find(|preset| preset.name == start.name && preset.command == start.command)
                 .map(|preset| preset.id)
@@ -1122,7 +1129,7 @@ fn pick3(
     let border = theme.border;
     let chat_on = this.chat_on(cx);
     let now = this.preset.clone();
-    let list: Vec<Preset> = presets::all(cx)
+    let list: Vec<Preset> = presets::all(&this.target(), cx)
         .into_iter()
         .filter(|preset| preset.shown || Some(&preset.id) == now.as_ref())
         .collect();

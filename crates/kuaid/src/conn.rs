@@ -1724,6 +1724,50 @@ mod tests {
     }
 
     #[test]
+    fn 预设_存在这台电脑上_订阅的都收到() {
+        let dir = files::tests::TempDir::new();
+        let file = dir.0.join("kuai").join("workspaces.json");
+        let (terms, _) = fake_registry();
+        let shared = Shared::with_dirs(
+            terms,
+            None,
+            String::new(),
+            dir.0.clone(),
+            Workspaces::new(file.clone()),
+        );
+        let mut first = connect(&shared);
+        let mut second = connect(&shared);
+        let watch = second.send("state_watch", json!({}), &[]);
+        second.next();
+        // 一台电脑旧设置里的预设第一次交过来：这台还没改过，整份用它
+        let dev = json!({ "id": "custom-1", "name": "开发服务器", "command": "npm run dev" });
+        let merge = json!({ "ops": [
+            { "op": "merge_presets", "presets": [dev], "default": "custom-1" },
+        ]});
+        let applied = first.call("state_apply", merge.clone());
+        assert_eq!(applied["presets"][0]["command"], "npm run dev");
+        assert_eq!(applied["preset_default"], "custom-1");
+        let (response, _) = second.next();
+        assert_eq!((response.id, response.chunk), (watch, true));
+        assert_eq!(response.result.unwrap()["presets"][0]["id"], "custom-1");
+        // 再交一遍：没有变化，版本号不动
+        assert_eq!(first.call("state_apply", merge)["version"], 1);
+        // 整份换掉；存进了文件
+        let test = json!({ "id": "custom-2", "name": "单元测试", "command": "cargo test" });
+        let set =
+            json!({ "ops": [{ "op": "set_presets", "presets": [dev, test], "default": "" }] });
+        assert_eq!(first.call("state_apply", set)["version"], 2);
+        let (response, _) = second.next();
+        assert_eq!(response.result.unwrap()["presets"][1]["id"], "custom-2");
+        let saved = fr_core::store::load(&file);
+        assert_eq!(saved.presets.map(|list| list.len()), Some(2));
+        assert_eq!(saved.preset_default, "");
+        // 恢复成内置的：不存列表
+        let reset = json!({ "ops": [{ "op": "set_presets" }] });
+        assert_eq!(first.call("state_apply", reset)["presets"], json!(null));
+    }
+
+    #[test]
     fn 开不了终端时回错误() {
         let shared = Shared::new(Registry::unsupported(), None, String::new());
         let mut client = connect(&shared);

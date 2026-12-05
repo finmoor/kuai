@@ -219,7 +219,8 @@ pub fn entries(cx: &App) -> Vec<Entry> {
                 preset: Some(String::new()),
                 action: None,
             });
-            for preset in crate::presets::all(cx) {
+            // 各台主机的预设合在一起列（按 id 绑，在哪台主机的窗口里按就运行那台的）
+            for preset in crate::presets::everywhere(crate::machines::LOCAL, cx) {
                 out.push(Entry {
                     id: preset_id(&preset.id),
                     group: Group::NewTerminal,
