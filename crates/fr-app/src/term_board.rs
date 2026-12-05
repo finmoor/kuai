@@ -1022,11 +1022,11 @@ impl TermBoard {
                         // 不是从预设开的：里面跑着认得出的 AI 程序、它又没设标题（Antigravity）时，
                         // 叫它的预设名，不叫 shell 的名字
                         let program = match (&start, kind) {
-                            (None, Kind::Agent(_)) => listed
-                                .info
-                                .programs
-                                .as_deref()
-                                .and_then(|programs| presets::program_start(programs, cx)),
+                            (None, Kind::Agent(_)) => {
+                                listed.info.programs.as_deref().and_then(|programs| {
+                                    presets::program_start(machine, programs, cx)
+                                })
+                            }
                             _ => None,
                         };
                         presets::display_name(title, start.as_ref().or(program.as_ref()))

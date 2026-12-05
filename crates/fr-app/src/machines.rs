@@ -543,6 +543,7 @@ impl AppState {
             });
         }
         self.apply(LOCAL, ops, cx);
+        self.sync_presets(cx);
         self.resolve_current(cx);
         self.save();
         drop(self.connect_local(cx));
@@ -741,6 +742,7 @@ impl AppState {
             }
             cx.notify();
         }
+        self.sync_presets(cx);
         match self
             .links
             .get(machine)
@@ -810,8 +812,82 @@ impl AppState {
 
     /// 本机的 kuaid 连不上：攒着的改动直接写进状态文件。
     pub(crate) fn local_unavailable(&mut self, cx: &mut Context<Self>) {
-        if let Some(ops) = self.pending.remove(LOCAL) {
+        // 旧设置里的预设也在这时交给本机
+        let mut ops: Vec<Op> = self.presets_merge_op(LOCAL).into_iter().collect();
+        let merging = !ops.is_empty();
+        ops.extend(self.pending.remove(LOCAL).unwrap_or_default());
+        if !ops.is_empty() {
             self.write_local_file(ops, cx);
+        }
+        if merging {
+            self.note_presets_merged(LOCAL);
+        }
+    }
+
+    // ---- 预设（协议 26，见 `presets.rs`） ----
+
+    /// 各台电脑的预设有变化：界面读的那一份副本跟着换，给预设设的快捷键再绑一遍。
+    fn sync_presets(&mut self, cx: &mut Context<Self>) {
+        if crate::presets::sync(&self.machines, cx) {
+            crate::keymap::sync(&self.settings, cx);
+        }
+    }
+
+    /// 电脑 `machine` 的常驻进程连着、但太旧，不认得预设的动作（协议 26 以前）。
+    pub fn presets_too_old(&self, machine: &str) -> bool {
+        self.task_protocol(machine)
+            .is_some_and(|protocol| protocol < fr_core::protocol::PRESETS_SINCE)
+    }
+
+    /// 电脑 `machine` 的预设现在能不能改：连着，它的常驻进程认得这个动作。本机的常驻进程还没接上时
+    /// 先攒着、用不了时直接写状态文件，都能改。
+    pub fn presets_writable(&self, machine: &str) -> bool {
+        match self.task_protocol(machine) {
+            Some(protocol) => protocol >= fr_core::protocol::PRESETS_SINCE,
+            None => machine == LOCAL,
+        }
+    }
+
+    /// 换掉电脑 `machine` 的预设列表（None 是用内置的）和「默认运行」。改不了时说一声，返回假。
+    pub fn set_presets(
+        &mut self,
+        machine: &str,
+        presets: Option<Vec<fr_core::preset::Preset>>,
+        default: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.presets_writable(machine) {
+            let name = self.machine_name(machine);
+            let text = match self.presets_too_old(machine) {
+                true => tf!("{name} 的常驻进程版本过低，无法修改预设。", name),
+                false => tf!("{name} 未连接，无法修改。", name),
+            };
+            cx.emit(Notice::Warning(text.into()));
+            return false;
+        }
+        self.apply(machine, vec![Op::SetPresets { presets, default }], cx)
+    }
+
+    /// 旧设置里的预设、「默认运行」第一次交给电脑 `key`（[`Op::MergePresets`]）。交过了的、经别的电脑
+    /// 连的没有；设置里本来就没改过的也没有，顺手记成交过了。
+    fn presets_merge_op(&mut self, key: &str) -> Option<Op> {
+        if split_relay(key).is_some() || self.settings.presets_merged.iter().any(|id| id == key) {
+            return None;
+        }
+        if self.settings.terminal_presets.is_none() && self.settings.terminal_default.is_empty() {
+            self.note_presets_merged(key);
+            return None;
+        }
+        Some(Op::MergePresets {
+            presets: self.settings.terminal_presets.clone(),
+            default: self.settings.terminal_default.clone(),
+        })
+    }
+
+    fn note_presets_merged(&mut self, key: &str) {
+        if !self.settings.presets_merged.iter().any(|id| id == key) {
+            self.settings.presets_merged.push(key.to_string());
+            self.save();
         }
     }
 
@@ -842,6 +918,13 @@ impl AppState {
         let merge = merge_ops(&self.settings, key);
         let merging = !merge.is_empty();
         let mut ops = merge;
+        // 旧设置里的预设第一次交给这台（它的常驻进程认得才交）
+        let presets = match conn.hello.protocol >= fr_core::protocol::PRESETS_SINCE {
+            true => self.presets_merge_op(key),
+            false => None,
+        };
+        let merging_presets = presets.is_some();
+        ops.extend(presets);
         ops.extend(self.pending.remove(key).unwrap_or_default());
         if !merging && split_relay(key).is_none() && key != LOCAL {
             self.note_merged(key);
@@ -854,8 +937,14 @@ impl AppState {
             if !ops.is_empty() {
                 let applied = conn.state_apply(ops).await;
                 this.update(cx, |this, cx| match applied {
-                    Ok(_) if merging => this.note_merged(&key),
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if merging {
+                            this.note_merged(&key);
+                        }
+                        if merging_presets {
+                            this.note_presets_merged(&key);
+                        }
+                    }
                     Err(err) => {
                         let text = tf!("保存失败：{err}", err = format!("{err:#}"));
                         cx.emit(Notice::Error(text.into()));
@@ -937,6 +1026,7 @@ impl AppState {
                 }
             }
         }
+        self.sync_presets(cx);
         cx.notify();
     }
 

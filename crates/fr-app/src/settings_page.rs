@@ -139,11 +139,6 @@ impl SettingsPage {
         }
     }
 
-    /// 打开时显示终端那一页（新建终端的预设在最上面）。
-    pub fn show_terminal(&mut self, cx: &mut Context<Self>) {
-        self.show_at(2, cx);
-    }
-
     /// 打开时显示第几页（顺序见 [`Self::render`]：常规、外观、终端、快捷键、关于）。
     pub fn show_at(&mut self, page: usize, cx: &mut Context<Self>) {
         self.generation += 1;
@@ -479,7 +474,7 @@ impl SettingsPage {
 
     /// 终端：最上面是预览，下面是字体、光标、滚动和复制、本机仓库用哪个 shell。
     /// 每一项改了马上作用在所有开着的终端上（见 `terminal::prefs`）。
-    fn terminal(&self, cx: &App) -> SettingPage {
+    fn terminal(&self) -> SettingPage {
         let app = self.app.clone();
         let defaults = TerminalSettings::default();
         // 读终端设置里的一项、改一项
@@ -929,7 +924,7 @@ impl SettingsPage {
         SettingPage::new(tr("终端"))
             .icon(Icon::new(IconName::SquareTerminal))
             .default_open(true)
-            .group(crate::presets::settings_group(&self.app, cx))
+            .group(crate::presets::settings_group())
             .group(SettingGroup::new().item(preview))
             .group(
                 SettingGroup::new()
@@ -1615,7 +1610,7 @@ impl Render for SettingsPage {
                     .pages([
                         self.general(cx),
                         self.appearance(),
-                        self.terminal(cx),
+                        self.terminal(),
                         self.shortcuts(keys),
                         self.about(),
                     ]),

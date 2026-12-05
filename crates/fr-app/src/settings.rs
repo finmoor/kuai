@@ -406,6 +406,10 @@ pub struct Settings {
     /// 旧设置里各台服务器上的仓库（和起的名字）已经并进那台服务器的列表了：服务器的 id
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_servers: Vec<String>,
+    /// 旧设置里的预设（[`Self::terminal_presets`]、[`Self::terminal_default`]）已经交给了哪些电脑
+    /// （本机是空串；协议 26 起预设存在主机上，见 `machines.rs` 的 `presets_merge_op`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets_merged: Vec<String>,
     /// 工作区页上选中的工作区（1.16 以前是「现在用的工作区」，标题栏的标签页跟着它换）
     #[serde(default)]
     pub current: WorkspaceKey,
@@ -527,10 +531,11 @@ pub struct Settings {
     /// 终端的字体、光标、滚动和复制（所有终端共用）
     #[serde(default, skip_serializing_if = "TerminalSettings::is_default")]
     pub terminal: TerminalSettings,
-    /// 新建终端的预设（见 `presets.rs`）；没改过是 None，用内置的那几个
+    /// 1.39 以前的新建终端的预设；没改过是 None。现在预设存在主机上（`fr_core::store::Store::presets`），
+    /// 这一份只在第一次连上每台主机时并过去（[`Self::presets_merged`]），不再改
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_presets: Option<Vec<crate::presets::Preset>>,
-    /// 「新终端」按钮、Ctrl+Shift+` 开哪个预设（它的 id）；空着是只开 shell
+    /// 1.39 以前「默认运行」的预设（它的 id）；和上面那一份一起并过去，不再改
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub terminal_default: String,
     /// 从预设开的、还开着的终端（见 `presets.rs` 的 `Started`）：重开 Kuai 以后接回来的终端还叫
@@ -940,6 +945,7 @@ impl Default for Settings {
             active_workspace: 0,
             store_migrated: false,
             merged_servers: Vec::new(),
+            presets_merged: Vec::new(),
             current: WorkspaceKey::default(),
             views: Vec::new(),
             tabs: None,

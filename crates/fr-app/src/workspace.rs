@@ -1975,13 +1975,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 打开设置的终端那一页（新建终端菜单里的「管理预设…」）。
-    pub fn open_terminal_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_page
-            .update(cx, |page, cx| page.show_terminal(cx));
-        if !self.showing_settings {
+    /// 到「管理此主机」的预设那一项（新建终端菜单里的「管理预设…」、设置里「新建终端」那一行）。
+    pub fn open_host_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.manager.update(cx, |manager, cx| {
+            manager.show_section(crate::manager::Section::Presets, None, cx)
+        });
+        if self.showing_settings {
             self.toggle_settings(window, cx);
         }
+        self.show_page(Page::Servers, window, cx);
     }
 
     /// Ctrl+Shift+A：打开会话页；已经在上面就回到原来那一页。
@@ -2386,7 +2388,7 @@ impl Workspace {
 
     /// Ctrl+Shift+`：当前仓库再开一个终端，切到它的终端页显示它（在会话页上时开在那里）。
     pub fn new_terminal_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = crate::presets::default_start(cx);
+        let start = crate::presets::default_start(&self.active_machine(), cx);
         self.start_terminal_in_active(start, window, cx);
     }
 
@@ -2400,12 +2402,23 @@ impl Workspace {
     ) {
         let start = match preset.is_empty() {
             true => None,
-            false => match crate::presets::all(cx).into_iter().find(|p| p.id == preset) {
+            false => match crate::presets::all(&self.active_machine(), cx)
+                .into_iter()
+                .find(|p| p.id == preset)
+            {
                 Some(found) => Some(crate::presets::Start::of(&found)),
                 None => return,
             },
         };
         self.start_terminal_in_active(start, window, cx);
+    }
+
+    /// 新建终端的快捷键用哪台主机的预设：在仓库上是仓库所在的那台，别处是窗口的主机。
+    fn active_machine(&self) -> String {
+        match self.active_repo() {
+            Some(tab) => crate::machines::machine_of(&tab.entry).to_string(),
+            None => self.host.clone(),
+        }
     }
 
     /// 新开一个终端，输入 `start`（None 是只开 shell）：会话页上开在那里选中的仓库里，别处开在

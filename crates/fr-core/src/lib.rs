@@ -19,6 +19,7 @@ pub mod ignore;
 pub mod log;
 pub mod patch;
 pub mod patchfile;
+pub mod preset;
 pub mod protocol;
 pub mod pull;
 pub mod pwsh;

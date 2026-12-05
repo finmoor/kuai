@@ -188,13 +188,28 @@ pub(super) fn launch_menu(
     place: SharedString,
     dir: String,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let host = view.clone();
     let on_start: presets::OnStart = Rc::new(move |start, window, cx| {
         view.update(cx, |this, cx| {
             this.new_terminal_with(dir.clone(), start, window, cx)
         })
         .ok();
     });
-    presets::menu_builder(place, on_start)
+    // 列仓库所在的那台主机的预设
+    move |popup, window, cx| {
+        let machine = host
+            .upgrade()
+            .map(|view| crate::machines::machine_of(&view.read(cx).entry).to_string())
+            .unwrap_or_default();
+        presets::menu(
+            popup,
+            machine.into(),
+            place.clone(),
+            on_start.clone(),
+            window,
+            cx,
+        )
+    }
 }
 
 fn terminal_menu(
@@ -933,7 +948,7 @@ impl RepoView {
 
     /// 再开一个终端（侧栏的「新终端」、Ctrl+Shift+`），切到终端页显示它。运行「默认运行」的那个预设。
     pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = presets::default_start(cx);
+        let start = presets::default_start(crate::machines::machine_of(&self.entry), cx);
         self.new_terminal_with(String::new(), start, window, cx);
     }
 
@@ -1675,7 +1690,7 @@ impl RepoView {
         );
         // 分体按钮：左边开「默认运行」的那个预设，右边的 ⌄ 列出全部预设。和 Git 页的过滤框一样大、
         // 一样的边框，切页时下面的东西不跳
-        let default = presets::default_preset(cx);
+        let default = presets::default_preset(crate::machines::machine_of(&self.entry), cx);
         let (icon, label, tip): (Icon, SharedString, SharedString) = match &default {
             Some(preset) => (
                 presets::icon(&preset.icon)
@@ -2331,6 +2346,11 @@ impl RepoView {
             .ok();
         });
         let place = self.app.read(cx).repo_name(&self.entry);
-        presets::first_buttons(place, on_start, cx)
+        presets::first_buttons(
+            crate::machines::machine_of(&self.entry),
+            place,
+            on_start,
+            cx,
+        )
     }
 }

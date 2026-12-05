@@ -82,13 +82,13 @@ fn reason_text(info: &Archived) -> Option<String> {
 }
 
 /// 能「继续」：对话会话都能；终端要认得出程序、有会话号（见 [`resume_start`]）。
-fn can_continue(info: &Archived, cx: &App) -> bool {
-    info.agent.is_some() || resume_start(info, cx).is_some()
+fn can_continue(machine: &str, info: &Archived, cx: &App) -> bool {
+    info.agent.is_some() || resume_start(machine, info, cx).is_some()
 }
 
 /// 「继续」在 shell 里输入的命令：照这个程序的预设（自己加的优先），带上会话号。认不出程序、没有会话号
 /// 的、对话会话（照原样恢复）是 None。
-fn resume_start(info: &Archived, cx: &App) -> Option<presets::Start> {
+fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Start> {
     if info.agent.is_some() {
         return None;
     }
@@ -96,7 +96,7 @@ fn resume_start(info: &Archived, cx: &App) -> Option<presets::Start> {
         .resume
         .as_deref()
         .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))?;
-    let mut start = presets::program_start(std::slice::from_ref(&info.program), cx)?;
+    let mut start = presets::program_start(machine, std::slice::from_ref(&info.program), cx)?;
     start.command = resume_command(&info.program, &start.command, id)?;
     Some(start)
 }
@@ -154,7 +154,7 @@ impl TermOverview {
     }
 
     /// 归档的会话叫什么：起过的名字，程序的标题、预设的名字，都没有是「终端 N」。
-    pub(super) fn archive_label(info: &Archived, cx: &App) -> SharedString {
+    pub(super) fn archive_label(machine: &str, info: &Archived, cx: &App) -> SharedString {
         if !info.name.is_empty() {
             return info.name.clone().into();
         }
@@ -166,7 +166,7 @@ impl TermOverview {
             };
         }
         let start = (!info.program.is_empty())
-            .then(|| presets::program_start(std::slice::from_ref(&info.program), cx))
+            .then(|| presets::program_start(machine, std::slice::from_ref(&info.program), cx))
             .flatten();
         // 和在线的会话行一样：Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
         let folder = crate::settings::base_name(terminal::split_session_key(&info.key).0);
@@ -178,10 +178,10 @@ impl TermOverview {
     }
 
     /// 程序的图标（和会话行的一样大，第五版 `.ag`）。
-    fn archive_icon(info: &Archived, cx: &App) -> Div {
+    fn archive_icon(machine: &str, info: &Archived, cx: &App) -> Div {
         let slot = h_flex().flex_none().size(px(15.)).justify_center();
         let icon = (!info.program.is_empty())
-            .then(|| presets::program_icon(std::slice::from_ref(&info.program), cx))
+            .then(|| presets::program_icon(machine, std::slice::from_ref(&info.program), cx))
             .flatten();
         match icon {
             Some(icon) => {
@@ -289,7 +289,7 @@ impl TermOverview {
             .is_some_and(|peek| peek.id == item.info.id && peek.machine == item.machine)
             && self.aside.is_none()
             && self.composer.is_none();
-        let label = Self::archive_label(&item.info, cx);
+        let label = Self::archive_label(&item.machine, &item.info, cx);
         let mut tip = vec![label.to_string()];
         tip.push(match reason_text(&item.info) {
             Some(reason) => tf!(
@@ -313,7 +313,7 @@ impl TermOverview {
                 this.open_archive(&for_open, window, cx);
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            .child(Self::archive_icon(&item.info, cx))
+            .child(Self::archive_icon(&item.machine, &item.info, cx))
             .child(
                 div()
                     .flex_1()
@@ -330,7 +330,7 @@ impl TermOverview {
                     .child(short_when(item.info.ended)),
             )
             .context_menu(move |menu, _, cx| {
-                let resume = can_continue(&for_menu.info, cx);
+                let resume = can_continue(&for_menu.machine, &for_menu.info, cx);
                 let (go, del) = (view.clone(), view.clone());
                 let (open, delete) = (for_menu.clone(), for_menu.clone());
                 menu.when(resume, |menu| {
@@ -447,7 +447,12 @@ impl TermOverview {
         if info.agent.is_some() {
             return self.continue_agent(info, window, cx);
         }
-        let Some(start) = resume_start(&info, cx) else {
+        let machine = self
+            .archive
+            .as_ref()
+            .map(|peek| peek.machine.clone())
+            .unwrap_or_default();
+        let Some(start) = resume_start(&machine, &info, cx) else {
             return;
         };
         let Some(peek) = self.archive.take() else {
@@ -637,7 +642,7 @@ impl TermOverview {
             true => ui::temp_chip(17., cx),
             false => ui::repo_chip(&place, 17., cx),
         };
-        let label = Self::archive_label(&info, cx);
+        let label = Self::archive_label(&peek.machine, &info, cx);
         let header = h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
@@ -672,7 +677,7 @@ impl TermOverview {
             ),
             None => tf!("· {when} 结束", when = full_when(info.ended)),
         };
-        let resume = can_continue(&info, cx);
+        let resume = can_continue(&peek.machine, &info, cx);
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
         let banner = h_flex()
             .flex_none()
