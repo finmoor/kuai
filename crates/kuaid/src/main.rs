@@ -37,6 +37,7 @@ mod launch_env;
 mod models;
 mod out;
 mod relay;
+mod sshx;
 mod tasks;
 mod term;
 mod trust;
@@ -69,6 +70,8 @@ fn main() {
             stdio();
             Ok(())
         }
+        // SSH 会话里跑的是这个：包着 ssh，把它的标准错误接到日志（见 `sshx::run`）
+        [sshx::RUN_FLAG, log, program @ ..] => sshx::run(log, program),
         ["--connect"] => bridge::connect(),
         ["--daemon"] => daemon::run(None),
         ["--daemon", "--resume", state] => daemon::run(Some(state)),
@@ -122,6 +125,7 @@ fn stdio() {
     conn::serve(&shared, std::io::stdin().lock(), std::io::stdout());
     // 不常驻：客户端走了，终端里的程序也结束（等它们退出再走，不理挂断的等到被强杀）
     shared.agents.stop_all();
+    shared.forwards.stop_all();
     shared.archive.stop_all(&shared);
     shared.terms.close_all(std::time::Duration::from_secs(3));
 }

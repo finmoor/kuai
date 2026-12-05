@@ -1,0 +1,1748 @@
+//! SSH 页（标题栏第四格）：窗口的那台主机上保存的主机，和从它连出去的终端。设计见
+//! `docs/design/ssh/`（第五版）。
+//!
+//! 左栏：顶上「新建连接」「快捷命令」「密钥」，下面是这台主机上开着的 SSH 终端，按连的主机归拢；
+//! 主机那一行悬停出「+」（再开一个终端）。右边：主机页（[`hosts`]：搜索、分组筛选、卡片、详情）、
+//! 添加和编辑主机的表单（[`form`]）、快捷命令页（[`snippets`]）、密钥页（[`keys`]）、终端。
+//!
+//! 终端是发起连接的那台电脑的 kuaid 里的一个会话，里面跑 ssh（见 kuaid 的 `sshx`），所以关掉
+//! Kuai、换一台电脑连上来它都还在。画面用 [`TerminalView`]；连接中、连不上、断开三种样子由这一页
+//! 盖在画面上画（[`TerminalView::ssh_state`]）。远程的 shell 正常结束的终端自己从左栏去掉；连不上、
+//! 断开的留着，可以重新连接。终端顶栏的「终端 / 文件」换成这台主机的文件（[`files`]，一台主机一份，
+//! 它的终端都没了就不留）。
+//!
+//! 数据（主机表在哪、密码存哪）见 [`data`]。
+
+use std::collections::HashMap;
+
+use fr_core::i18n::{tr, trc};
+use fr_core::tf;
+use futures::FutureExt as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::app_state::{AppState, HostConnected};
+use crate::machines::LOCAL;
+use crate::settings::{Target, TermSlot};
+use crate::term_board::{Row, TermBoard, TermId, free_number};
+use crate::terminal::{self, Launch, SshLaunch, SshState, TerminalView};
+use crate::ui;
+
+pub mod data;
+mod detail;
+mod files;
+mod form;
+mod forwards;
+mod hosts;
+mod import;
+mod keys;
+mod snippets;
+mod split;
+mod table;
+mod transfer;
+mod upload;
+
+use files::{FilesEvent, FilesView};
+use fr_core::store::Host;
+
+/// 顶栏的高度（和会话页一样）
+const HEAD_HEIGHT: f32 = 48.;
+/// 左栏里一行的高度
+const ROW_HEIGHT: f32 = 34.;
+/// 主机那一行的高度
+const FOLDER_HEIGHT: f32 = 32.;
+/// 终端行的缩进：图标和主机名对齐
+const INDENT: f32 = 36.;
+const ROW_RADIUS: f32 = 9.;
+/// 左栏不拖时的宽度
+const SIDE_DEFAULT: f32 = 272.;
+
+/// 右边显示着什么。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Scene {
+    Hosts,
+    Form,
+    Term,
+    Forwards,
+    Snippets,
+    Keys,
+}
+
+/// 这一页手里的一个终端画面。
+struct Tab {
+    slot: TermSlot,
+    view: Entity<TerminalView>,
+    _watch: Subscription,
+}
+
+/// 左栏里终端那一行的状态。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mark {
+    Connecting,
+    On,
+    Failed,
+    Lost,
+    /// 够不着发起连接的那台电脑
+    Offline,
+}
+
+impl Mark {
+    fn of(state: &SshState) -> Mark {
+        match state {
+            SshState::Connecting { .. } => Mark::Connecting,
+            SshState::Ready => Mark::On,
+            SshState::Failed(_) => Mark::Failed,
+            SshState::Lost(_) | SshState::Ended(_) => Mark::Lost,
+            SshState::Offline => Mark::Offline,
+        }
+    }
+
+    /// 没有画面接着的终端：照列表里读到的。
+    fn of_row(row: &Row) -> Mark {
+        let connected = row.ssh.as_ref().is_some_and(|brief| brief.connected);
+        match (row.online, row.alive, connected) {
+            (false, ..) => Mark::Offline,
+            (true, true, true) => Mark::On,
+            (true, true, false) => Mark::Connecting,
+            (true, false, true) => Mark::Lost,
+            (true, false, false) => Mark::Failed,
+        }
+    }
+}
+
+/// 左栏里的一行终端。
+#[derive(Clone)]
+struct Line {
+    slot: TermSlot,
+    /// kuaid 里的哪个会话；没连上、已经结束的没有
+    id: Option<TermId>,
+    name: SharedString,
+    mark: Mark,
+    /// 「记录输出」开着：记到哪个文件
+    record: Option<SharedString>,
+}
+
+/// 左栏里一台主机和它的终端。
+struct HostLines {
+    id: String,
+    name: SharedString,
+    color: Hsla,
+    lines: Vec<Line>,
+}
+
+pub struct SshPage {
+    app: Entity<AppState>,
+    board: Entity<TermBoard>,
+    /// 窗口的那台主机：主机表保存在它上面，由它发起连接
+    home: String,
+    scene: Scene,
+    focus: FocusHandle,
+    visible: bool,
+    search: Entity<InputState>,
+    filter: hosts::Filter,
+    /// 主机页选中的主机（右边的详情）
+    picked: Option<String>,
+    /// 主机页按住 Ctrl 多选的主机：两台以上才有，右边是多选的面板（见 [`split`]）
+    picks: Vec<String>,
+    /// 上一下单击的是哪张卡片（见 [`Self::double_click`]）
+    armed: Option<String>,
+    group_form: Option<hosts::GroupForm>,
+    /// 主机页右边的导入面板（见 [`import`]）
+    import: Option<import::Import>,
+    form: Option<Entity<form::FormPage>>,
+    /// 快捷命令页里新建、编辑的那一行
+    snippet_draft: Option<snippets::Draft>,
+    keys: keys::Keys,
+    forwards: forwards::Forwards,
+    tabs: Vec<Tab>,
+    /// 右边显示着的终端
+    shown: Option<TermSlot>,
+    /// 并排着的终端（2～4 个，从左到右）；空的是没并排（见 [`split`]）
+    split: Vec<TermSlot>,
+    /// 并排时的「同时输入」
+    broadcast: bool,
+    /// 终端右边的详情面板开着（见 [`detail`]）
+    detail: bool,
+    /// 正盯着的那台主机的负载
+    load: Option<detail::Load>,
+    /// 右边显示的是那台主机的文件，不是终端
+    filing: bool,
+    /// 各台主机的文件（按主机 id），点过「文件」、往终端里拖过文件才有
+    files: HashMap<String, Entity<FilesView>>,
+    /// 文件正拖在哪个终端上面（见 [`upload`]）
+    drop_over: Option<TermSlot>,
+    /// 「在终端中打开」开的终端从哪个目录开始
+    start_dirs: HashMap<TermSlot, String>,
+    /// 请 kuaid 结束了、列表里还没去掉的
+    ending: Vec<TermId>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for SshPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// 主机的地址写成 `用户名@地址`，不是 22 的端口跟在后面。
+pub(crate) fn where_text(destination: &str) -> String {
+    let target = Target::parse(destination);
+    let port = match target.port.as_str() {
+        "" | "22" => String::new(),
+        port => format!(":{port}"),
+    };
+    match target.user.is_empty() {
+        true => format!("{}{port}", target.host),
+        false => format!("{}@{}{port}", target.user, target.host),
+    }
+}
+
+/// 主机的色块：分组的颜色垫底，上面一个主机图标。
+fn host_chip(color: Hsla, size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(color.opacity(0.16))
+        .text_color(color)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(IconName::Server).size(px(size * 0.6)))
+}
+
+/// `#rrggbb` 读成颜色。
+fn hex_color(text: &str) -> Option<Hsla> {
+    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+    Some(rgb(u32::from_str_radix(hex, 16).ok()?).into())
+}
+
+impl SshPage {
+    pub fn new(
+        app: Entity<AppState>,
+        board: Entity<TermBoard>,
+        home: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("搜索，或输入 用户名@主机地址 后按 Enter 连接"))
+        });
+        let subscriptions = vec![
+            cx.observe_in(&app, window, |this, _, window, cx| {
+                this.drop_removed(window, cx);
+                cx.notify()
+            }),
+            cx.observe(&board, |this, _, cx| {
+                this.forget_ended(cx);
+                this.prune_files(cx);
+                cx.notify()
+            }),
+            // 发起连接的那台电脑连回来了：停着的终端自己接上
+            cx.subscribe(&app, |this, _, event: &HostConnected, cx| {
+                if event.0 == this.home {
+                    for tab in &this.tabs {
+                        tab.view.update(cx, |view, cx| view.host_back(cx));
+                    }
+                }
+            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.search_enter(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+        ];
+        Self {
+            app,
+            board,
+            home,
+            scene: Scene::Hosts,
+            focus: cx.focus_handle(),
+            visible: false,
+            search,
+            filter: hosts::Filter::All,
+            picked: None,
+            picks: Vec::new(),
+            armed: None,
+            group_form: None,
+            import: None,
+            form: None,
+            snippet_draft: None,
+            keys: keys::Keys::default(),
+            forwards: forwards::Forwards::default(),
+            tabs: Vec::new(),
+            shown: None,
+            split: Vec::new(),
+            broadcast: false,
+            detail: false,
+            load: None,
+            filing: false,
+            files: HashMap::new(),
+            drop_over: None,
+            start_dirs: HashMap::new(),
+            ending: Vec::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// 窗口换了主机：主机表、终端都换成它的。
+    pub fn set_host(&mut self, home: String, cx: &mut Context<Self>) {
+        if home == self.home {
+            return;
+        }
+        self.home = home;
+        self.scene = Scene::Hosts;
+        self.tabs.clear();
+        self.shown = None;
+        self.filing = false;
+        self.files.clear();
+        self.start_dirs.clear();
+        self.picked = None;
+        self.picks.clear();
+        self.split.clear();
+        self.broadcast = false;
+        self.drop_load();
+        self.group_form = None;
+        self.import = None;
+        self.form = None;
+        self.snippet_draft = None;
+        self.keys = keys::Keys::default();
+        // 监听在这台电脑上的那几条跟着停
+        self.forwards = forwards::Forwards::default();
+        self.filter = hosts::Filter::All;
+        cx.notify();
+    }
+
+    /// 换了界面语言：搜索框里的提示文字重新设一遍。
+    pub fn language_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| {
+            let hint = tr("搜索，或输入 用户名@主机地址 后按 Enter 连接");
+            state.set_placeholder(hint, window, cx)
+        });
+    }
+
+    /// 这一页显示出来了。
+    pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visible = true;
+        // 这台主机的主机表要连着才读得到
+        let home = self.home.clone();
+        self.app
+            .update(cx, |app, cx| drop(app.ssh_connect(&home, cx)));
+        self.focus_scene(window, cx);
+        if self.scene == Scene::Forwards {
+            self.watch_forwards(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn hidden(&mut self, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.drop_load();
+        cx.notify();
+    }
+
+    /// 焦点放到右边显示着的东西上：终端、搜索框。
+    fn focus_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.scene {
+            Scene::Term => {
+                let files = self.shown_files().filter(|_| self.filing);
+                let view = (self.shown.as_ref())
+                    .and_then(|slot| self.tab(slot))
+                    .map(|tab| tab.view.clone());
+                match (files, view) {
+                    (Some(files), _) => files.focus_handle(cx).focus(window, cx),
+                    (None, Some(view)) => view.focus_handle(cx).focus(window, cx),
+                    (None, None) => self.focus.focus(window, cx),
+                }
+            }
+            Scene::Hosts => self.search.focus_handle(cx).focus(window, cx),
+            Scene::Form => {}
+            Scene::Forwards | Scene::Snippets | Scene::Keys => self.focus.focus(window, cx),
+        }
+    }
+
+    /// 页顶写的「保存在哪台主机」：别的主机的窗口里才写。
+    fn kept_note(&self, cx: &App) -> Option<SharedString> {
+        (!self.is_local()).then(|| tf!("保存在 {home}", home = self.home_name(cx)).into())
+    }
+
+    /// 窗口的那台主机的名字（「本机」，或者主机名）。
+    fn home_name(&self, cx: &App) -> SharedString {
+        self.app.read(cx).machine_name(&self.home)
+    }
+
+    fn is_local(&self) -> bool {
+        self.home == LOCAL
+    }
+
+    fn tab(&self, slot: &TermSlot) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.slot == *slot)
+    }
+
+    /// 主机的颜色：它分组的颜色；没分组是灰的。
+    fn host_color(&self, host: Option<&Host>, cx: &App) -> Hsla {
+        let muted = cx.theme().muted_foreground;
+        let Some(group) = host.and_then(|host| host.group.as_deref()) else {
+            return muted;
+        };
+        let groups = self.app.read(cx).ssh_groups(&self.home);
+        groups
+            .iter()
+            .find(|other| other.id == group)
+            .map_or(muted, |group| hosts::group_color(group, cx))
+    }
+
+    // ---- 终端 ----
+
+    /// 终端的名字：起过的名字，没起过是「终端 N」。
+    fn term_name(row: Option<&Row>, number: u32) -> SharedString {
+        match row.filter(|row| row.named) {
+            Some(row) => row.label.clone(),
+            None => tf!("终端 {n}", n = number.to_string()).into(),
+        }
+    }
+
+    /// 这台主机上的 SSH 终端（列表里读到的，去掉正在结束的）。
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        let mut rows = self.board.read(cx).ssh_rows(&self.home);
+        rows.retain(|row| !self.ending.contains(&row.id));
+        rows
+    }
+
+    /// 请 kuaid 结束的那几个从列表里去掉了：不用再记。
+    fn forget_ended(&mut self, cx: &App) {
+        if self.ending.is_empty() {
+            return;
+        }
+        let listed = self.board.read(cx).ssh_rows(&self.home);
+        self.ending
+            .retain(|id| listed.iter().any(|row| row.id == *id));
+    }
+
+    /// 主机表里已经没有的主机（移除了）：这一页手里它的终端不留。主机表还没读到时不动。
+    fn drop_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.app.read(cx);
+        if app.machine(&self.home).is_none() {
+            return;
+        }
+        let hosts = app.ssh_hosts(&self.home);
+        let gone: Vec<TermSlot> = (self.tabs.iter())
+            .filter(|tab| {
+                data::host_of(&tab.slot.entry)
+                    .is_some_and(|id| !hosts.iter().any(|host| host.id == id))
+            })
+            .map(|tab| tab.slot.clone())
+            .collect();
+        for slot in gone {
+            self.tabs.retain(|tab| tab.slot != slot);
+            self.leave(&slot, window, cx);
+        }
+    }
+
+    /// 左栏列的：列表里读到的终端，加上这一页手里还留着的（正在连、没连上、断开了的）。
+    fn lines(&self, cx: &App) -> Vec<HostLines> {
+        let rows = self.rows(cx);
+        let mut lines: Vec<(String, Line)> = Vec::new();
+        for row in &rows {
+            let Some(host) = data::host_of(&row.entry) else {
+                continue;
+            };
+            let slot = row.slot();
+            let mark = match self.tab(&slot) {
+                Some(tab) => Mark::of(&tab.view.read(cx).ssh_state()),
+                None => Mark::of_row(row),
+            };
+            // 记录输出的文件：有画面的看它收到的最新一份，没有的看列表里的
+            let brief = (self.tab(&slot)).and_then(|tab| tab.view.read(cx).ssh_brief());
+            let record = (brief.or(row.ssh.as_ref()))
+                .and_then(|brief| brief.record.clone())
+                .map(SharedString::from);
+            let line = Line {
+                id: Some(row.id.clone()),
+                name: Self::term_name(Some(row), row.number),
+                slot,
+                mark,
+                record,
+            };
+            lines.push((host.to_string(), line));
+        }
+        for tab in &self.tabs {
+            if lines.iter().any(|(_, line)| line.slot == tab.slot) {
+                continue;
+            }
+            let Some(host) = data::host_of(&tab.slot.entry) else {
+                continue;
+            };
+            let line = Line {
+                slot: tab.slot.clone(),
+                id: None,
+                name: Self::term_name(None, tab.slot.number),
+                mark: Mark::of(&tab.view.read(cx).ssh_state()),
+                record: None,
+            };
+            lines.push((host.to_string(), line));
+        }
+        // 按主机表里的先后。表里已经没有的主机（刚移除，终端正在结束）不列；主机表还没读到时
+        // 排在后面
+        let loaded = self.app.read(cx).machine(&self.home).is_some();
+        let hosts = self.app.read(cx).ssh_hosts(&self.home);
+        let mut order: Vec<String> = hosts.iter().map(|host| host.id.clone()).collect();
+        for (host, _) in &lines {
+            if !order.contains(host) {
+                order.push(host.clone());
+            }
+        }
+        order
+            .into_iter()
+            .filter_map(|id| {
+                let mut mine: Vec<Line> = lines
+                    .iter()
+                    .filter(|(host, _)| *host == id)
+                    .map(|(_, line)| line.clone())
+                    .collect();
+                if mine.is_empty() {
+                    return None;
+                }
+                mine.sort_by_key(|line| line.slot.number);
+                let host = hosts.iter().find(|host| host.id == id);
+                if host.is_none() && loaded {
+                    return None;
+                }
+                Some(HostLines {
+                    name: match host {
+                        Some(host) => host.name.clone().into(),
+                        None => id.clone().into(),
+                    },
+                    color: self.host_color(host, cx),
+                    id,
+                    lines: mine,
+                })
+            })
+            .collect()
+    }
+
+    /// 主机 `id` 开着的终端（序号）。
+    fn numbers(&self, id: &str, cx: &App) -> Vec<u32> {
+        let entry = data::entry(&self.home, id);
+        let mut numbers: Vec<u32> = (self.rows(cx).iter())
+            .filter(|row| row.entry == entry)
+            .map(|row| row.number)
+            .collect();
+        for tab in self.tabs.iter().filter(|tab| tab.slot.entry == entry) {
+            if !numbers.contains(&tab.slot.number) {
+                numbers.push(tab.slot.number);
+            }
+        }
+        numbers.sort_unstable();
+        numbers
+    }
+
+    /// 「连接」「打开」：这台主机有开着的终端就显示第一个，没有就开一个。显示的那个没连上、断开了
+    /// 就再连一次（多半是刚改完主机的设置回来）。
+    pub fn connect_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let number = self.numbers(id, cx).first().copied().unwrap_or(1);
+        let slot = TermSlot {
+            entry: data::entry(&self.home, id),
+            number,
+        };
+        let stopped = self.tab(&slot).is_some_and(|tab| {
+            let state = tab.view.read(cx).ssh_state();
+            matches!(state, SshState::Failed(_) | SshState::Lost(_))
+        });
+        self.select(slot.clone(), window, cx);
+        if stopped {
+            self.reconnect(&slot, window, cx);
+        }
+    }
+
+    /// 给主机 `id` 再开一个终端。
+    pub fn open_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let number = free_number(&self.numbers(id, cx));
+        let slot = TermSlot {
+            entry: data::entry(&self.home, id),
+            number,
+        };
+        self.select(slot, window, cx);
+    }
+
+    /// 「在终端中打开」：给主机 `id` 再开一个终端，登录后先进 `dir`。
+    fn open_terminal_in(
+        &mut self,
+        id: &str,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let number = free_number(&self.numbers(id, cx));
+        let slot = TermSlot {
+            entry: data::entry(&self.home, id),
+            number,
+        };
+        self.start_dirs.insert(slot.clone(), dir);
+        self.select(slot, window, cx);
+    }
+
+    // ---- 文件 ----
+
+    /// 显示着的终端连的那台主机的文件（点过「文件」才有）。
+    fn shown_files(&self) -> Option<Entity<FilesView>> {
+        let host = data::host_of(&self.shown.as_ref()?.entry)?;
+        self.files.get(host).cloned()
+    }
+
+    /// 顶栏的「终端 / 文件」。
+    fn set_filing(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let host = (self.shown.as_ref())
+            .and_then(|slot| data::host_of(&slot.entry))
+            .map(str::to_string);
+        let Some(host) = host else {
+            return;
+        };
+        if on {
+            self.ensure_files(&host, window, cx);
+        }
+        self.filing = on;
+        self.focus_scene(window, cx);
+        cx.notify();
+    }
+
+    /// 显示着的终端现在的目录（从标题里认）报给它那台主机的文件：开着「跟随终端目录」的跟着进去。
+    fn report_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.shown_files() else {
+            return;
+        };
+        if !files.read(cx).following() {
+            return;
+        }
+        let title = (self.shown.as_ref())
+            .and_then(|slot| self.tab(slot))
+            .and_then(|tab| tab.view.read(cx).title());
+        let Some(dir) = title.as_deref().and_then(files::title_dir) else {
+            return;
+        };
+        let dir = dir.to_string();
+        files.update(cx, |files, cx| files.follow_dir(&dir, window, cx));
+    }
+
+    /// 终端都没了的主机，文件不留（正在传的跟着停下）。
+    fn prune_files(&mut self, cx: &App) {
+        if self.files.is_empty() {
+            return;
+        }
+        let rows = self.rows(cx);
+        let tabs = &self.tabs;
+        self.files.retain(|host, _| {
+            let mine = |entry: &crate::settings::RepoEntry| data::host_of(entry) == Some(host);
+            rows.iter().any(|row| mine(&row.entry)) || tabs.iter().any(|tab| mine(&tab.slot.entry))
+        });
+    }
+
+    /// 右边显示这个终端：手里没有它的画面就建一个（kuaid 里有同名的会话是接上，没有就连过去）。
+    fn select(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_tab(&slot, window, cx);
+        self.shown = Some(slot);
+        self.filing = false;
+        self.scene = Scene::Term;
+        self.form = None;
+        self.group_form = None;
+        self.focus_scene(window, cx);
+        cx.notify();
+    }
+
+    fn ensure_tab(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(slot).is_some() {
+            return;
+        }
+        let Some(host) = data::host_of(&slot.entry).map(str::to_string) else {
+            return;
+        };
+        let (app, home) = (self.app.clone(), self.home.clone());
+        let dir = self.start_dirs.get(slot).cloned();
+        let key = terminal::session_key(&slot.entry.path, slot.number);
+        let view = cx.new(|cx| {
+            TerminalView::new(
+                move |cx| {
+                    let secrets = app.read(cx).ssh_secrets(&home, &host);
+                    let connecting = app.update(cx, |app, cx| app.ssh_connect(&home, cx));
+                    Ok(Launch {
+                        connect: connecting.boxed_local(),
+                        key: key.clone(),
+                        cwd: String::new(),
+                        shell: Vec::new(),
+                        fallback: None,
+                        first: None,
+                        ssh: Some(SshLaunch {
+                            host: host.clone(),
+                            secrets,
+                            dir: dir.clone(),
+                        }),
+                    })
+                },
+                window,
+                cx,
+            )
+        });
+        // 「同时输入」：这个终端里敲的字交给这一页，由它送进并排的其余几个（见 `split`）
+        let (page, from) = (cx.entity().downgrade(), slot.clone());
+        view.update(cx, |view, _| {
+            view.on_typed(std::rc::Rc::new(move |bytes, cx| {
+                let (page, from, bytes) = (page.clone(), from.clone(), bytes.to_vec());
+                // 这时终端的画面正被占着：等它放手再送
+                cx.defer(move |cx| {
+                    page.update(cx, |this, cx| this.typed_in(&from, &bytes, cx))
+                        .ok();
+                });
+            }))
+        });
+        // 拖进来的文件：传到终端所在的目录（见 `upload`）
+        let (page, from) = (cx.entity().downgrade(), slot.clone());
+        view.update(cx, |view, _| {
+            view.on_dropped(std::rc::Rc::new(move |paths, window, cx| {
+                let (page, from) = (page.clone(), from.clone());
+                // 这时终端的画面正被占着：等它放手再做
+                window.defer(cx, move |window, cx| {
+                    page.update(cx, |this, cx| this.dropped(&from, paths, window, cx))
+                        .ok();
+                });
+            }))
+        });
+        let watch = cx.observe_in(&view, window, |this, view, window, cx| {
+            this.tab_changed(&view, window, cx)
+        });
+        self.tabs.push(Tab {
+            slot: slot.clone(),
+            view,
+            _watch: watch,
+        });
+    }
+
+    /// 终端的状态变了：远程的 shell 正常结束的不留，别的重画。
+    fn tab_changed(
+        &mut self,
+        view: &Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = (self.tabs.iter())
+            .find(|tab| tab.view == *view)
+            .map(|tab| tab.slot.clone());
+        if let Some(slot) = slot
+            && matches!(view.read(cx).ssh_state(), SshState::Ended(_))
+        {
+            self.tabs.retain(|tab| tab.slot != slot);
+            self.start_dirs.remove(&slot);
+            self.leave(&slot, window, cx);
+            self.prune_files(cx);
+        }
+        self.report_dir(window, cx);
+        cx.notify();
+    }
+
+    /// 显示着的终端没了：换到同一台主机的另一个，没有就换到别的，都没有回到主机页。
+    fn leave(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        // 并排着的：换到它旁边的那个
+        let beside = self.unsplit(slot);
+        if self.shown.as_ref() != Some(slot) {
+            return;
+        }
+        let lines = self.lines(cx);
+        let all = || lines.iter().flat_map(|host| &host.lines);
+        let listed = |slot: &TermSlot| all().any(|line| line.slot == *slot);
+        let next = all()
+            .find(|line| line.slot.entry == slot.entry && line.slot != *slot)
+            .or_else(|| all().find(|line| line.slot != *slot))
+            .map(|line| line.slot.clone());
+        let next = beside.filter(listed).or(next);
+        match next {
+            Some(next) if self.scene == Scene::Term => self.select(next, window, cx),
+            Some(next) => self.shown = Some(next),
+            None => {
+                self.shown = None;
+                if self.scene == Scene::Term {
+                    self.scene = Scene::Hosts;
+                    self.focus_scene(window, cx);
+                }
+            }
+        }
+    }
+
+    /// 结束一个终端。连着的先问一句：远程正在跑的程序会跟着结束。
+    fn end(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.lines(cx);
+        let found = lines.iter().find_map(|host| {
+            let line = host.lines.iter().find(|line| line.slot == *slot)?;
+            Some((host.name.clone(), line.clone()))
+        });
+        let Some((host, line)) = found else {
+            return;
+        };
+        if line.mark != Mark::On {
+            self.end_now(slot, window, cx);
+            return;
+        }
+        let (this, slot) = (cx.entity().downgrade(), slot.clone());
+        crate::manager::confirm_in(
+            tf!("结束 {host} 的{name}？", host = host, name = line.name),
+            tr("将断开 SSH 连接并终止终端中的程序。此操作无法撤销。").to_string(),
+            tr("结束终端"),
+            true,
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| this.end_now(&slot, window, cx))
+                    .ok();
+            },
+        );
+    }
+
+    fn end_now(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.rows(cx).into_iter().find(|row| row.slot() == *slot);
+        let closing = match self.tabs.iter().position(|tab| tab.slot == *slot) {
+            Some(at) => {
+                let tab = self.tabs.remove(at);
+                tab.view.update(cx, |view, _| view.kill())
+            }
+            None => None,
+        };
+        // 画面还没接上（正在连）、没有画面的：按列表里的编号结束
+        let closing = closing.or_else(|| {
+            let row = row.as_ref()?;
+            let conn = self.board.read(cx).conn(&row.id.machine)?;
+            Some(conn.term_close(&row.id.term))
+        });
+        if let Some(row) = row {
+            self.ending.push(row.id);
+        }
+        self.start_dirs.remove(slot);
+        if let Some(closing) = closing {
+            cx.spawn_in(window, async move |_, cx| {
+                if let Err(err) = closing.await {
+                    let text = tf!("结束终端失败：{err}", err = format!("{err:#}"));
+                    cx.update(|window, cx| {
+                        window.push_notification(Notification::error(text).autohide(false), cx)
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+        self.leave(slot, window, cx);
+        self.prune_files(cx);
+        cx.notify();
+    }
+
+    /// 给终端起名字（列表里读到的才能起）。
+    fn rename(&mut self, line: &Line, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = line.id.clone() else {
+            return;
+        };
+        let board = self.board.clone();
+        let current = match self.rows(cx).iter().find(|row| row.id == id) {
+            Some(row) if row.named => row.label.to_string(),
+            _ => String::new(),
+        };
+        crate::workspace::ask_name(
+            tr("重命名终端"),
+            tr("留空使用默认名称"),
+            current,
+            tr("重命名"),
+            true,
+            None,
+            window,
+            cx,
+            move |name, _, cx| board.update(cx, |board, cx| board.rename(&id, &name, cx)),
+        );
+    }
+
+    /// 重新连接：连不上、断开了的终端再连一次。
+    fn reconnect(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab(slot) {
+            tab.view.update(cx, |view, cx| view.reconnect(cx));
+            tab.view.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    // ---- 换右边的内容 ----
+
+    /// 左栏的「新建连接」：主机页。
+    pub fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scene = Scene::Hosts;
+        self.form = None;
+        self.focus_scene(window, cx);
+        cx.notify();
+    }
+
+    /// 「添加 SSH 主机」：表单页。
+    fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_form(crate::host_form::Mode::Add, window, cx);
+    }
+
+    /// 「编辑…」。
+    fn edit_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app.read(cx).ssh_host(&self.home, id).is_some() {
+            self.open_form(crate::host_form::Mode::Edit(id.to_string()), window, cx);
+        }
+    }
+
+    fn open_form(
+        &mut self,
+        mode: crate::host_form::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (app, home) = (self.app.clone(), self.home.clone());
+        let page = cx.new(|cx| form::FormPage::new(app, home, mode, window, cx));
+        cx.subscribe_in(
+            &page,
+            window,
+            |this, _, event: &form::FormEvent, window, cx| match event {
+                form::FormEvent::Close => this.show_hosts(window, cx),
+                form::FormEvent::Terminal(id) => this.connect_host(id, window, cx),
+            },
+        )
+        .detach();
+        page.update(cx, |page, cx| page.focus_address(window, cx));
+        self.form = Some(page);
+        self.group_form = None;
+        self.scene = Scene::Form;
+        cx.notify();
+    }
+
+    // ---- 左栏 ----
+
+    fn side_width(&self, viewport: f32, cx: &App) -> f32 {
+        let max = (viewport - 560.).min(480.);
+        let layout = &self.app.read(cx).settings.layout;
+        layout
+            .sidebar
+            .unwrap_or(SIDE_DEFAULT)
+            .clamp(160., max.max(160.))
+    }
+
+    /// 左栏顶上的一行。
+    fn nav_row(
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        on: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (fg, muted, selected, hover) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.sidebar_accent,
+            theme.list_hover,
+        );
+        h_flex()
+            .id(id)
+            .flex_none()
+            .h(px(ROW_HEIGHT))
+            .px(px(10.))
+            .gap(px(10.))
+            .rounded(px(ROW_RADIUS))
+            .cursor_pointer()
+            .text_size(ui::text_px(14.))
+            .text_color(fg)
+            .when(on, |row| row.bg(selected))
+            .when(!on, |row| row.hover(|s| s.bg(hover)))
+            .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+    }
+
+    /// 行尾的状态：连着是绿点，正在连转圈，连不上红点，断开灰点。
+    fn mark_badge(mark: Mark, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let dim = ui::tones(cx).dim;
+        let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
+        match mark {
+            Mark::Connecting => Spinner::new().xsmall().into_any_element(),
+            Mark::On => dot(theme.success).into_any_element(),
+            Mark::Failed => dot(theme.danger).into_any_element(),
+            Mark::Lost | Mark::Offline => dot(dim).into_any_element(),
+        }
+    }
+
+    fn mark_tip(mark: Mark) -> &'static str {
+        match mark {
+            Mark::Connecting => tr("正在连接"),
+            Mark::On => tr("已连接"),
+            Mark::Failed => tr("连接失败"),
+            Mark::Lost => tr("连接已断开"),
+            Mark::Offline => tr("状态未知"),
+        }
+    }
+
+    /// 行尾鼠标移上去才出现的小按钮。
+    fn row_button(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (fg, muted, hover) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.secondary_hover,
+        );
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(24.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(muted)
+            .hover(|s| s.bg(hover).text_color(fg))
+            .child(Icon::new(icon).size(px(14.)))
+    }
+
+    fn render_line(
+        &self,
+        index: usize,
+        host: &HostLines,
+        line: &Line,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, selected, hover) = (
+            theme.muted_foreground,
+            theme.sidebar_accent,
+            theme.list_hover,
+        );
+        let on = self.scene == Scene::Term && self.shown.as_ref() == Some(&line.slot);
+        let (for_click, for_end) = (line.slot.clone(), line.slot.clone());
+        let tip = format!("{} · {}", host.name, Self::mark_tip(line.mark));
+        let end = Self::row_button(("ssh-end", index), IconName::X, cx)
+            .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.end(&for_end, window, cx);
+            }));
+        h_flex()
+            .id(("ssh-term", index))
+            .group("ssh-row")
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .pl(px(INDENT))
+            .pr(px(12.))
+            .gap(px(10.))
+            .rounded(px(ROW_RADIUS))
+            .cursor_pointer()
+            .text_size(ui::text_px(14.))
+            .when(on, |el| el.bg(selected))
+            .when(!on, |el| el.hover(|s| s.bg(hover)))
+            .child(
+                Icon::new(IconName::SquareTerminal)
+                    .size(px(15.))
+                    .flex_none()
+                    .text_color(muted),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .group_hover("ssh-row", |s| s.invisible())
+                    .child(Self::mark_badge(line.mark, cx)),
+            )
+            .child(
+                h_flex()
+                    .absolute()
+                    .top_0()
+                    .h(px(ROW_HEIGHT))
+                    .right(px(6.))
+                    .invisible()
+                    .group_hover("ssh-row", |s| s.visible())
+                    .child(end),
+            )
+            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.select(for_click.clone(), window, cx)),
+            )
+            .context_menu(self.line_menu(line, cx))
+            .into_any_element()
+    }
+
+    /// 终端那一行的右键菜单，也是顶栏「⋯」里的。
+    fn line_menu(
+        &self,
+        line: &Line,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (this, line) = (cx.entity().downgrade(), line.clone());
+        move |menu, _, _| {
+            let host = data::host_of(&line.slot.entry)
+                .unwrap_or_default()
+                .to_string();
+            let at = || (this.clone(), line.clone());
+            let (rename, again, end, record) = (at(), at(), at(), at());
+            let (fresh, fresh_host) = (this.clone(), host.clone());
+            let stopped = matches!(line.mark, Mark::Failed | Mark::Lost);
+            let recording = line.record.is_some();
+            menu.item(
+                PopupMenuItem::new(tr("重命名…"))
+                    .disabled(line.id.is_none())
+                    .on_click(move |_, window, cx| {
+                        (rename.0)
+                            .update(cx, |this, cx| this.rename(&rename.1, window, cx))
+                            .ok();
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(tr("新建终端")).on_click(move |_, window, cx| {
+                    fresh
+                        .update(cx, |this, cx| this.open_terminal(&fresh_host, window, cx))
+                        .ok();
+                }),
+            )
+            .item(
+                PopupMenuItem::new(tr("记录输出"))
+                    .checked(recording)
+                    .disabled(line.id.is_none() || (line.mark != Mark::On && !recording))
+                    .on_click(move |_, window, cx| {
+                        (record.0)
+                            .update(cx, |this, cx| {
+                                this.set_record(&record.1, !recording, window, cx)
+                            })
+                            .ok();
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(tr("重新连接"))
+                    .disabled(!stopped)
+                    .on_click(move |_, window, cx| {
+                        (again.0)
+                            .update(cx, |this, cx| {
+                                this.select(again.1.slot.clone(), window, cx);
+                                this.reconnect(&again.1.slot, window, cx)
+                            })
+                            .ok();
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(tr("结束终端")).on_click(move |_, window, cx| {
+                    (end.0)
+                        .update(cx, |this, cx| this.end(&end.1.slot, window, cx))
+                        .ok();
+                }),
+            )
+        }
+    }
+
+    fn render_host_head(
+        &self,
+        index: usize,
+        host: &HostLines,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (fg, muted, hover, button_hover) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.list_hover,
+            theme.secondary_hover,
+        );
+        let (for_click, for_plus) = (host.id.clone(), host.id.clone());
+        let plus = div()
+            .id(("ssh-host-plus", index))
+            .flex_none()
+            .size(px(22.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(muted)
+            .invisible()
+            .group_hover("ssh-host", |s| s.visible())
+            .hover(|s| s.bg(button_hover).text_color(fg))
+            .child(Icon::new(IconName::Plus).size(px(14.)))
+            .tooltip(|window, cx| ui::tip(tr("新建终端"), window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_terminal(&for_plus, window, cx);
+            }));
+        h_flex()
+            .id(("ssh-host", index))
+            .group("ssh-host")
+            .flex_none()
+            .w_full()
+            .h(px(FOLDER_HEIGHT))
+            .mt(px(8.))
+            .px(px(10.))
+            .gap(px(10.))
+            .rounded(px(ROW_RADIUS))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .child(host_chip(host.color, 16.))
+            .child(
+                ui::clipped(("ssh-host-name", index), host.name.clone())
+                    .flex_1()
+                    .text_size(ui::text_px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg),
+            )
+            .child(plus)
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.connect_host(&for_click, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_side(&self, width: f32, lines: &[HostLines], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (panel, border) = (theme.sidebar, theme.sidebar_border);
+        let mut items: Vec<AnyElement> = Vec::new();
+        let mut index = 0;
+        for host in lines {
+            items.push(self.render_host_head(index, host, cx));
+            index += 1;
+            for line in &host.lines {
+                items.push(self.render_line(index, host, line, cx));
+                index += 1;
+            }
+        }
+        v_flex()
+            .w(px(width))
+            .flex_none()
+            .relative()
+            .h_full()
+            .bg(panel)
+            .border_r_1()
+            .border_color(border)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(2.))
+                    .child(
+                        Self::nav_row(
+                            "ssh-new",
+                            IconName::SquarePen,
+                            tr("新建连接"),
+                            matches!(self.scene, Scene::Hosts | Scene::Form),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.show_hosts(window, cx))),
+                    )
+                    .child(
+                        Self::nav_row(
+                            "ssh-nav-forwards",
+                            IconName::ArrowLeftRight,
+                            tr("端口转发"),
+                            self.scene == Scene::Forwards,
+                            cx,
+                        )
+                        .children(self.render_forwards_count(cx))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_forwards(window, cx)),
+                        ),
+                    )
+                    .child(
+                        Self::nav_row(
+                            "ssh-nav-snippets",
+                            IconName::Zap,
+                            tr("快捷命令"),
+                            self.scene == Scene::Snippets,
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_snippets(window, cx)),
+                        ),
+                    )
+                    .child(
+                        Self::nav_row(
+                            "ssh-nav-keys",
+                            IconName::KeyRound,
+                            trc("列表", "密钥"),
+                            self.scene == Scene::Keys,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.show_keys(window, cx))),
+                    ),
+            )
+            .child(
+                div().relative().flex_1().min_h_0().child(
+                    v_flex()
+                        .id("ssh-rows")
+                        .size_full()
+                        .px(px(8.))
+                        .pt(px(2.))
+                        .pb(px(10.))
+                        .overflow_y_scroll()
+                        .children(items),
+                ),
+            )
+            .child(crate::side_split::handle("ssh-side-split", &self.app))
+            .into_any_element()
+    }
+
+    // ---- 终端区 ----
+
+    /// 顶栏上的「终端 / 文件」。
+    fn render_mode_switch(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (fg, muted, track) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let lift = ui::tones(cx).lift;
+        let segment = |id: &'static str, label: &'static str, files: bool| {
+            let on = files == self.filing;
+            div()
+                .id(id)
+                .h(px(26.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .text_size(ui::text_px(13.))
+                .text_color(if on { fg } else { muted })
+                .when(on, |seg| seg.bg(lift))
+                .when(!on, |seg| {
+                    seg.cursor_pointer().hover(|s| s.text_color(fg)).on_click(
+                        cx.listener(move |this, _, window, cx| this.set_filing(files, window, cx)),
+                    )
+                })
+                .child(label)
+        };
+        h_flex()
+            .flex_none()
+            .mr(px(6.))
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(9.))
+            .bg(track)
+            .child(segment("ssh-mode-term", tr("终端"), false))
+            .child(segment("ssh-mode-files", tr("文件"), true))
+    }
+
+    /// 顶栏：主机 / 终端名、地址，右边「正在记录」、「终端 / 文件」（`switch`）、并排、快捷命令、
+    /// 详情和「⋯」。
+    fn render_term_head(
+        &self,
+        lines: &[HostLines],
+        (host, line): (&HostLines, &Line),
+        server: Option<&Host>,
+        switch: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let switch = switch.then(|| self.render_mode_switch(cx));
+        // 看着终端、连着的时候才有「快捷命令」
+        let snippets = (!self.filing && line.mark == Mark::On)
+            .then(|| self.render_snippet_button(line.id.iter().cloned().collect(), cx));
+        let recording = self.render_recording(line, cx);
+        // 看着终端的时候才有「并排」「详情」
+        let split = (!self.filing).then(|| self.render_split_button(lines, cx));
+        let detail = (!self.filing).then(|| {
+            ui::head_button("ssh-term-detail", IconName::PanelRight, self.detail, cx)
+                .tooltip(|window, cx| ui::tip(tr("详情"), window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.detail = !this.detail;
+                    cx.notify();
+                }))
+        });
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let dim = ui::tones(cx).dim;
+        let address =
+            server.map(|host| where_text(&self.app.read(cx).ssh_destination(&self.home, host)));
+        let crumb = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .text_size(ui::text_px(14.))
+            .child(host_chip(host.color, 17.))
+            .child(
+                ui::clipped("ssh-head-host", host.name.clone())
+                    .flex_none()
+                    .max_w(px(240.))
+                    .text_color(muted),
+            )
+            .child(div().flex_none().text_color(dim).child("/"))
+            .child(
+                ui::clipped("ssh-head-name", line.name.clone())
+                    .flex_none()
+                    .max_w(px(240.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg),
+            )
+            .children(address.map(|address| {
+                ui::clipped("ssh-head-address", address)
+                    .flex_1()
+                    .ml(px(6.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(ui::text_px(12.))
+                    .text_color(dim)
+            }));
+        h_flex()
+            .h(px(HEAD_HEIGHT))
+            .flex_none()
+            .pl(px(20.))
+            .pr(px(12.))
+            .gap(px(6.))
+            .child(crumb)
+            .children(recording)
+            .children(switch)
+            .children(split)
+            .children(snippets)
+            .children(detail)
+            .child(crate::repo::more_tools(
+                "ssh-term-more",
+                self.line_menu(line, cx),
+            ))
+            .into_any_element()
+    }
+
+    /// 盖在终端画面上的那一层：正在连、连不上（居中，盖住画面）；断开了（底下一条）。
+    fn render_overlay(
+        &self,
+        host: &HostLines,
+        line: &Line,
+        server: Option<&Host>,
+        state: &SshState,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (bg, muted, danger, border, bar) = (
+            theme.background,
+            theme.muted_foreground,
+            theme.danger,
+            theme.border,
+            theme.sidebar,
+        );
+        let dim = ui::tones(cx).dim;
+        let cover = || {
+            v_flex()
+                .absolute()
+                .inset_0()
+                .bg(bg)
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .px(px(24.))
+        };
+        let slot = line.slot.clone();
+        let address = match server {
+            Some(host) => where_text(&self.app.read(cx).ssh_destination(&self.home, host)),
+            None => host.name.to_string(),
+        };
+        match state {
+            SshState::Ready | SshState::Ended(_) => None,
+            SshState::Connecting { .. } => {
+                // 要经过的：发起连接的那台主机（不是本机时）、各台跳板机
+                let mut via: Vec<SharedString> = Vec::new();
+                if !self.is_local() {
+                    via.push(self.home_name(cx));
+                }
+                via.extend(self.app.read(cx).ssh_route(&self.home, &host.id));
+                let via = (!via.is_empty()).then(|| {
+                    let names: Vec<&str> = via.iter().map(|name| name.as_ref()).collect();
+                    tf!("经由 {names}", names = names.join(tr("、")))
+                });
+                let cancel = slot.clone();
+                Some(
+                    cover()
+                        .child(
+                            h_flex().gap(px(10.)).child(Spinner::new().small()).child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tf!("正在连接 {name}", name = address)),
+                            ),
+                        )
+                        .children(via.map(|via| {
+                            div()
+                                .text_size(ui::text_px(13.))
+                                .text_color(muted)
+                                .child(via)
+                        }))
+                        .child(
+                            Button::new("ssh-cancel")
+                                .label(tr("取消"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.end_now(&cancel, window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            }
+            SshState::Failed(reason) => {
+                let (retry, edit) = (slot.clone(), host.id.clone());
+                let editable = server.is_some();
+                Some(
+                    cover()
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .child(div().size(px(8.)).rounded_full().bg(danger))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(tf!("无法连接 {host}", host = host.name)),
+                                ),
+                        )
+                        .when(!reason.is_empty(), |cover| {
+                            cover.child(
+                                div()
+                                    .max_w(px(560.))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(ui::text_px(12.5))
+                                    .text_color(muted)
+                                    .whitespace_normal()
+                                    .child(reason.clone()),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .child(
+                                    Button::new("ssh-retry")
+                                        .primary()
+                                        .label(tr("重试"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.reconnect(&retry, window, cx)
+                                        })),
+                                )
+                                .when(editable, |row| {
+                                    row.child(Button::new("ssh-edit").label(tr("编辑…")).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.edit_host(&edit, window, cx)
+                                        }),
+                                    ))
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            }
+            SshState::Lost(_) | SshState::Offline => {
+                let offline = matches!(state, SshState::Offline);
+                let (title, why): (SharedString, SharedString) = match state {
+                    SshState::Lost(reason) => (tr("连接已断开").into(), reason.clone()),
+                    _ => (
+                        tf!("{host} 未连接", host = self.home_name(cx)).into(),
+                        tr("终端仍在主机上运行。").into(),
+                    ),
+                };
+                let (again, end) = (slot.clone(), slot.clone());
+                let home = self.home.clone();
+                Some(
+                    h_flex()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .gap(px(10.))
+                        .bg(bar)
+                        .border_t_1()
+                        .border_color(border)
+                        .text_size(ui::text_px(13.))
+                        .child(div().flex_none().size(px(8.)).rounded_full().bg(dim))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(
+                            ui::clipped("ssh-lost-why", why)
+                                .flex_1()
+                                .font_family(crate::fonts::mono())
+                                .text_size(ui::text_px(12.))
+                                .text_color(muted),
+                        )
+                        .child(
+                            Button::new("ssh-reconnect")
+                                .small()
+                                .primary()
+                                .label(tr("重新连接"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    match offline {
+                                        true => this
+                                            .app
+                                            .update(cx, |app, cx| drop(app.ssh_connect(&home, cx))),
+                                        false => this.reconnect(&again, window, cx),
+                                    }
+                                })),
+                        )
+                        .when(!offline, |row| {
+                            row.child(
+                                Button::new("ssh-end-lost")
+                                    .small()
+                                    .label(tr("结束终端"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.end_now(&end, window, cx)
+                                    })),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
+    fn render_term(
+        &self,
+        lines: &[HostLines],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (bg, border, primary) = (theme.background, theme.border, theme.primary);
+        let found = self.shown.as_ref().and_then(|slot| {
+            let host = lines
+                .iter()
+                .find(|host| host.lines.iter().any(|line| line.slot == *slot))?;
+            let line = host.lines.iter().find(|line| line.slot == *slot)?;
+            let tab = self.tab(slot)?;
+            Some((host, line, tab))
+        });
+        let Some((host, line, tab)) = found else {
+            return div().flex_1().min_w_0().h_full().bg(bg).into_any_element();
+        };
+        if self.splitting() {
+            return self.render_split(lines, window, cx);
+        }
+        let server = self.app.read(cx).ssh_host(&self.home, &host.id);
+        let state = tab.view.read(cx).ssh_state();
+        let typing = tab.view.focus_handle(cx).contains_focused(window, cx);
+        let files = self.files.get(&host.id).filter(|_| self.filing);
+        // 没连上的时候不给换到文件（已经在看文件的留着）
+        let switch = files.is_some() || matches!(state, SshState::Ready);
+        let head = self.render_term_head(lines, (host, line), server.as_ref(), switch, cx);
+        if let Some(files) = files {
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(bg)
+                .child(head)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .mx(px(12.))
+                        .mb(px(12.))
+                        .child(files.clone()),
+                )
+                .into_any_element();
+        }
+        let overlay = self.render_overlay(host, line, server.as_ref(), &state, cx);
+        let dimmed = matches!(state, SshState::Lost(_) | SshState::Offline);
+        // 详情面板：连着的时候才有
+        let since = tab.view.read(cx).ssh_brief().and_then(|brief| brief.since);
+        let detail = (self.detail && matches!(state, SshState::Ready))
+            .then(|| self.render_term_detail(host, line, server.as_ref(), since, cx));
+        let frame = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(if typing { primary.opacity(0.5) } else { border })
+            .bg(bg)
+            .overflow_hidden()
+            .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_drag_move(Self::drag_watch(line.slot.clone(), cx))
+            .child(
+                div()
+                    .size_full()
+                    .when(dimmed, |el| el.opacity(0.55))
+                    .child(tab.view.clone()),
+            )
+            .children(overlay)
+            .children(self.render_drop_tip(host, &line.slot, cx));
+        let uploads = self.render_uploads(&[host.id.as_str()], cx);
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(bg)
+            .child(head)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .mx(px(12.))
+                    .mb(px(12.))
+                    .gap(px(10.))
+                    .child(frame)
+                    .children(detail),
+            )
+            .children(uploads)
+            .into_any_element()
+    }
+}
+
+impl Render for SshPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = f32::from(window.viewport_size().width);
+        let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;
+        let width = match collapsed {
+            true => 0.,
+            false => self.side_width(viewport, cx),
+        };
+        let lines = self.lines(cx);
+        self.sync_load(&lines, cx);
+        let sidebar = (!collapsed).then(|| self.render_side(width, &lines, cx));
+        let main = match (self.scene, &self.form) {
+            (Scene::Form, Some(form)) => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(form.clone())
+                .into_any_element(),
+            (Scene::Term, _) => self.render_term(&lines, window, cx),
+            (Scene::Forwards, _) => self.render_forwards(cx),
+            (Scene::Snippets, _) => self.render_snippets(&lines, cx),
+            (Scene::Keys, _) => self.render_keys(cx),
+            _ => self.render_hosts(viewport - width, &lines, window, cx),
+        };
+        h_flex()
+            .id("ssh-page")
+            .size_full()
+            .track_focus(&self.focus)
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
+                    crate::side_split::drag(&this.app, event, window, cx);
+                    cx.notify();
+                },
+            ))
+            .children(sidebar)
+            .child(main)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hex_color, where_text};
+
+    #[test]
+    fn 地址写成用户名和主机_默认端口不写() {
+        assert_eq!(where_text("dev@203.0.113.7"), "dev@203.0.113.7");
+        assert_eq!(where_text("dev@203.0.113.7:22"), "dev@203.0.113.7");
+        assert_eq!(where_text("dev@203.0.113.7:2222"), "dev@203.0.113.7:2222");
+        assert_eq!(where_text("web"), "web");
+    }
+
+    #[test]
+    fn 分组的颜色只认六位十六进制() {
+        assert!(hex_color("#34d399").is_some());
+        assert!(hex_color("34d399").is_none());
+        assert!(hex_color("#abc").is_none());
+        assert!(hex_color("#zzzzzz").is_none());
+    }
+}

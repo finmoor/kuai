@@ -125,6 +125,104 @@ pub fn config_hosts(text: &str) -> Vec<String> {
     hosts
 }
 
+/// 通配符对不对得上：`*` 是任意多个字，`?` 是一个字。`~/.ssh/config` 的 `Host`、`Include` 用。
+pub fn wild(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    // 记下最近一个 `*` 和它吃到哪了，对不上就让它多吃一个字
+    let (mut p, mut t, mut star, mut mark) = (0, 0, None, 0);
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            mark = t;
+            p += 1;
+        } else if let Some(at) = star {
+            p = at + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
+}
+
+/// 设置文件的一行拆成关键字（小写）和后面的值：`Key value`、`Key=value` 都认；空行、注释是 None。
+fn config_line(line: &str) -> Option<(String, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let split = line.split_once(|c: char| c.is_whitespace() || c == '=');
+    let (key, rest) = split.unwrap_or((line, ""));
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+    Some((key.to_ascii_lowercase(), rest))
+}
+
+/// 这一行是 `Include` 的话，它后面写的那些路径。
+pub fn config_include(line: &str) -> Option<Vec<String>> {
+    let (key, rest) = config_line(line)?;
+    let paths = rest.split_whitespace().map(|path| path.trim_matches('"'));
+    (key == "include").then(|| paths.map(str::to_string).collect())
+}
+
+/// `~/.ssh/config` 里写的各台主机（[`config_hosts`] 的那些别名），连同照这份设置连它时的地址、
+/// 用户名、端口：每一项用最先写的、对得上这个别名的那一段里的。只给人看（导入时认得出是哪台），
+/// 连接时 ssh 自己读设置。`Match` 里写的不算。
+pub fn config_entries(text: &str) -> Vec<crate::protocol::SshConfigHost> {
+    // 一段：`Host` 后面的那些名字、这一段里的设置。开头没有 `Host` 的几行对谁都算
+    let mut blocks: Vec<(Vec<String>, Vec<(String, String)>)> =
+        vec![(vec!["*".to_string()], Vec::new())];
+    for line in text.lines() {
+        let Some((key, rest)) = config_line(line) else {
+            continue;
+        };
+        match key.as_str() {
+            "host" => {
+                let names = rest.split_whitespace().map(|name| name.trim_matches('"'));
+                blocks.push((names.map(str::to_string).collect(), Vec::new()));
+            }
+            // 条件认不了：这一段对谁都不算
+            "match" => blocks.push((Vec::new(), Vec::new())),
+            _ => {
+                if let Some((_, options)) = blocks.last_mut() {
+                    options.push((key, rest.trim_matches('"').to_string()));
+                }
+            }
+        }
+    }
+    let applies = |names: &[String], alias: &str| {
+        let (mut hit, mut barred) = (false, false);
+        for name in names {
+            match name.strip_prefix('!') {
+                Some(not) => barred |= wild(not, alias),
+                None => hit |= wild(name, alias),
+            }
+        }
+        hit && !barred
+    };
+    let hosts = config_hosts(text).into_iter().map(|alias| {
+        let first = |key: &str| {
+            let mut mine = blocks.iter().filter(|(names, _)| applies(names, &alias));
+            mine.find_map(|(_, options)| {
+                let mut named = options.iter().filter(|(name, _)| name == key);
+                named.next().map(|(_, value)| value.clone())
+            })
+        };
+        let host = first("hostname").map(|name| name.replace("%h", &alias));
+        crate::protocol::SshConfigHost {
+            host: host.filter(|name| *name != alias),
+            user: first("user"),
+            port: (first("port").and_then(|port| port.parse().ok())).filter(|port| *port != 22),
+            alias,
+        }
+    });
+    hosts.collect()
+}
+
 /// 读本机用户的 `~/.ssh/config`，见 [`config_hosts`]。没有这个文件是空的。
 pub fn user_config_hosts() -> Vec<String> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
@@ -135,6 +233,52 @@ pub fn user_config_hosts() -> Vec<String> {
     std::fs::read_to_string(path)
         .map(|text| config_hosts(&text))
         .unwrap_or_default()
+}
+
+/// ssh 的标准错误（带 [`STAGE_OPTIONS`]，经跳板机时各层的写在一起）里登录上了几台。
+pub fn authenticated(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.trim_start().starts_with("Authenticated to "))
+        .count()
+}
+
+/// ssh 的标准错误里报的那句错；没有是 None。传输统计、登录成功、版本、调试的那些行不算。经跳板机时
+/// 只看最先断的那一台断开之前的（[`crate::hop::FAILED`]）：后面几层是跟着断的。
+pub fn failure(log: &str) -> Option<String> {
+    const NOISE: [&str; 6] = [
+        "Authenticated to ",
+        "Transferred: ",
+        "Bytes per second: ",
+        "OpenSSH_",
+        "debug",
+        "Warning: Permanently added ",
+    ];
+    let first = log.find(crate::hop::FAILED).unwrap_or(log.len());
+    let mut lines = log[..first]
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !NOISE.iter().any(|noise| line.starts_with(noise)));
+    let last = lines.next()?;
+    // 跳板机转接不过去：前一句才是原因（channel 0: open failed: …）
+    let reason = match last == "stdio forwarding failed" {
+        true => lines.next().unwrap_or(last),
+        false => last,
+    };
+    Some(reason.to_string())
+}
+
+/// ssh 的目标里没写用户名时补上 `user`（分组的默认用户名）；写了的原样返回。
+pub fn with_user(destination: &str, user: &str) -> String {
+    let (scheme, rest) = match destination.strip_prefix("ssh://") {
+        Some(rest) => ("ssh://", rest),
+        None => ("", destination),
+    };
+    let user = user.trim();
+    if user.is_empty() || rest.contains('@') {
+        return destination.to_string();
+    }
+    format!("{scheme}{user}@{rest}")
 }
 
 /// 本机的用户名：ssh 目标里不写用户名时 ssh 用它（`~/.ssh/config` 里给了的除外）。
@@ -165,6 +309,123 @@ mod tests {
         ));
         // 没有人可以问：要密码就直接失败，不卡着等
         assert!(has(&password, "BatchMode=yes"));
+    }
+
+    #[test]
+    fn 从日志里看登录上没有_最后报的什么错() {
+        let ok = "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024\r\n\
+                  Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\r\n";
+        assert_eq!(authenticated(ok), 1);
+        assert_eq!(failure(ok), None);
+        let lost = format!(
+            "{ok}Timeout, server 203.0.113.10 not responding.\r\n\
+             Transferred: sent 3044, received 2912 bytes, in 4.5 seconds\r\n\
+             Bytes per second: sent 673.0, received 643.8\r\n"
+        );
+        assert_eq!(
+            failure(&lost).as_deref(),
+            Some("Timeout, server 203.0.113.10 not responding.")
+        );
+        let refused = "ssh: connect to host 203.0.113.10 port 22: Connection timed out\n";
+        assert_eq!(authenticated(refused), 0);
+        assert_eq!(
+            failure(refused).as_deref(),
+            Some("ssh: connect to host 203.0.113.10 port 22: Connection timed out")
+        );
+        assert_eq!(failure(""), None);
+        // 经跳板机：跳板机登录上了，目标主机拒绝；跳板机那层跟着断时报的不算
+        let jumped = "Authenticated to 198.51.100.7 ([198.51.100.7]:22) using \"publickey\".\n\
+                      dba@203.0.113.20: Permission denied (publickey).\n\
+                      KUAI-HOP-FAILED 0\n\
+                      Connection closed by UNKNOWN port 65535\n";
+        let closed = "Authenticated to 198.51.100.7 ([198.51.100.7]:22) using \"publickey\".\n\
+                      channel 0: open failed: connect failed: Connection refused\n\
+                      stdio forwarding failed\nKUAI-HOP-FAILED 0\n";
+        assert_eq!(
+            failure(closed).as_deref(),
+            Some("channel 0: open failed: connect failed: Connection refused")
+        );
+        assert_eq!(
+            failure("stdio forwarding failed\n").as_deref(),
+            Some("stdio forwarding failed")
+        );
+        assert_eq!(authenticated(jumped), 1);
+        assert_eq!(
+            failure(jumped).as_deref(),
+            Some("dba@203.0.113.20: Permission denied (publickey).")
+        );
+    }
+
+    #[test]
+    fn 目标里没写用户名才补() {
+        assert_eq!(with_user("203.0.113.10", "deploy"), "deploy@203.0.113.10");
+        assert_eq!(
+            with_user("ssh://203.0.113.10:2222", " deploy "),
+            "ssh://deploy@203.0.113.10:2222"
+        );
+        assert_eq!(with_user("ops@203.0.113.10", "deploy"), "ops@203.0.113.10");
+        assert_eq!(with_user("ssh://ops@h:22", "deploy"), "ssh://ops@h:22");
+        assert_eq!(with_user("h", " "), "h");
+    }
+
+    #[test]
+    fn 通配符() {
+        assert!(super::wild("*", ""));
+        assert!(super::wild("web-*", "web-01"));
+        assert!(super::wild("*.example.com", "a.b.example.com"));
+        assert!(super::wild("db?", "db1"));
+        assert!(super::wild("a*b*c", "axxbyybzc"));
+        assert!(!super::wild("db?", "db"));
+        assert!(!super::wild("web-*", "db-01"));
+        assert!(!super::wild("a*b", "axxbc"));
+    }
+
+    #[test]
+    fn ssh_config_里各台主机的地址_用户名_端口() {
+        let text = [
+            "User everyone",
+            "Host web prod-web",
+            "  HostName 203.0.113.7",
+            "  Port 2222",
+            "  User deploy",
+            "Host db-*",
+            "  User postgres",
+            "Host db-1",
+            "  HostName=198.51.100.5",
+            "  User ignored",
+            "Host * !bare",
+            "  Port 2200",
+            "Match host bare",
+            "  User nobody",
+            "Host bare",
+            "  hostname %h.example.com",
+            "  Port 22",
+            "Include conf.d/*",
+        ]
+        .join("\n");
+        let hosts = super::config_entries(&text);
+        let brief: Vec<String> = (hosts.iter())
+            .map(|host| {
+                let name = host.host.as_deref().unwrap_or("-");
+                let user = host.user.as_deref().unwrap_or("-");
+                format!("{} {name} {user} {}", host.alias, host.port.unwrap_or(22))
+            })
+            .collect();
+        assert_eq!(
+            brief,
+            [
+                // 开头没有 Host 的那一行最先写，用户名用它
+                "web 203.0.113.7 everyone 2222",
+                "prod-web 203.0.113.7 everyone 2222",
+                "db-1 198.51.100.5 everyone 2200",
+                "bare bare.example.com everyone 22",
+            ]
+        );
+        assert_eq!(
+            super::config_include(" include  conf.d/*  \"~/.orbstack/ssh/config\""),
+            Some(vec!["conf.d/*".into(), "~/.orbstack/ssh/config".into()])
+        );
+        assert_eq!(super::config_include("Host include"), None);
     }
 
     #[test]

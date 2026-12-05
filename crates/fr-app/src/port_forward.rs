@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_channel::Forwarder;
@@ -34,6 +34,35 @@ type Forward = (u16, Arc<Mutex<Forwarder>>);
 struct Forwards(HashMap<(String, u16), Forward>);
 
 impl Global for Forwards {}
+
+/// SSH 页开着的转发里这台电脑的那一段（见 `ssh::forwards`）：经哪台主机、那个 ssh。页面自己管开关，
+/// 这里只为主机停用、改地址、移除和退出 Kuai 时一起结束。
+#[derive(Default)]
+struct Held(Vec<(String, Weak<Mutex<Option<Forwarder>>>)>);
+
+impl Global for Held {}
+
+/// 记下 SSH 页开的一条（经主机 `host`）。
+pub fn hold(host: &str, process: &Arc<Mutex<Option<Forwarder>>>, cx: &mut App) {
+    let held = cx.default_global::<Held>();
+    held.0.retain(|(_, process)| process.strong_count() > 0);
+    held.0.push((host.to_string(), Arc::downgrade(process)));
+}
+
+/// 结束 [`hold`] 记下的：`hosts` 是哪几台的，None 是全部。
+fn drop_held(hosts: Option<&[String]>, cx: &mut App) {
+    if !cx.has_global::<Held>() {
+        return;
+    }
+    for (host, process) in &cx.global::<Held>().0 {
+        if hosts.is_none_or(|hosts| hosts.contains(host))
+            && let Some(process) = process.upgrade()
+        {
+            // 丢掉就结束了（见 `Forwarder` 的 Drop）
+            process.lock().unwrap().take();
+        }
+    }
+}
 
 /// 网址是不是主机自己的本地地址（localhost、127.0.0.1、0.0.0.0、[::1]）：是的话返回端口和端口后面
 /// 那一截（路径、查询、锚点）。没写端口的按 http 80、https 443。
@@ -243,6 +272,7 @@ pub fn stop(host: &str, port: u16, cx: &mut App) {
 
 /// 停掉这几台主机上的所有转发（停用、改地址、移除时）。
 pub fn stop_hosts(hosts: &[String], cx: &mut App) {
+    drop_held(Some(hosts), cx);
     if cx.has_global::<Forwards>() {
         cx.global_mut::<Forwards>()
             .0
@@ -252,6 +282,7 @@ pub fn stop_hosts(hosts: &[String], cx: &mut App) {
 
 /// 退出 Kuai 时结束所有转发。
 pub fn stop_all(cx: &mut App) {
+    drop_held(None, cx);
     // 丢掉就结束了（见 `Forwarder` 的 Drop）
     if cx.has_global::<Forwards>() {
         cx.set_global(Forwards::default());

@@ -80,11 +80,23 @@ impl Pty {
             .with_context(|| format!("无法打开 {slave_path}"))?;
 
         let shell = login_shell();
-        let name = shell.rsplit('/').next().unwrap_or("sh");
-        let mut cmd = Command::new(&shell);
-        // 名字前面加 - ：shell 按登录 shell 启动，会读 profile
-        cmd.arg0(format!("-{name}"))
-            .current_dir(&spawn.cwd)
+        let mut cmd = match spawn.program.split_first() {
+            // 不是 shell（SSH 会话的 ssh）：原样起它
+            Some((program, args)) => {
+                let mut cmd = Command::new(program);
+                cmd.args(args);
+                cmd
+            }
+            None => {
+                let name = shell.rsplit('/').next().unwrap_or("sh");
+                let mut cmd = Command::new(&shell);
+                // 名字前面加 - ：shell 按登录 shell 启动，会读 profile
+                cmd.arg0(format!("-{name}"));
+                cmd
+            }
+        };
+        let started = spawn.program.first().unwrap_or(&shell).clone();
+        cmd.current_dir(&spawn.cwd)
             .env_clear()
             .envs(shell_env(&shell, &spawn.env))
             // 里面的程序看得出自己在 Kuai 的哪个终端里
@@ -102,7 +114,7 @@ impl Pty {
                 Ok(())
             });
         }
-        let child = cmd.spawn().with_context(|| format!("无法启动 {shell}"))?;
+        let child = cmd.spawn().with_context(|| format!("无法启动 {started}"))?;
         // 不留 Child：结束没结束自己按进程号查（升级换程序后也只剩进程号）
         Ok(Pty::new(master, child.id() as i32))
     }

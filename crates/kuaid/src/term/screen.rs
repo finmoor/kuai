@@ -180,6 +180,55 @@ impl Screen {
         Some(self.term.grid().cursor.point.column.0)
     }
 
+    /// 光标所在的那一行写着什么（太长折了行的连起来）、光标在第几个字上。「记录输出」从半行开始时
+    /// 拿它垫底（见 [`crate::sshx::record`]）。备用屏（全屏程序）里是 `None`。
+    pub fn cursor_line(&self) -> Option<(Vec<char>, usize)> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let grid = self.term.grid();
+        let (cols, bottom, at) = (
+            grid.columns(),
+            grid.screen_lines() as i32,
+            grid.cursor.point,
+        );
+        let wraps = |line: i32| {
+            grid[Line(line)][Column(cols - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        };
+        let (mut first, mut last) = (
+            at.line.0.clamp(0, bottom - 1),
+            at.line.0.clamp(0, bottom - 1),
+        );
+        while first > 0 && wraps(first - 1) {
+            first -= 1;
+        }
+        while last + 1 < bottom && wraps(last) {
+            last += 1;
+        }
+        let (mut text, mut cursor) = (Vec::new(), 0);
+        for line in first..=last {
+            let row = &grid[Line(line)];
+            for col in 0..cols {
+                if line == at.line.0 && col == at.column.0 {
+                    cursor = text.len();
+                }
+                let cell = &row[Column(col)];
+                // 宽字的后半格、行尾放不下宽字时空出来的那一格不是字
+                if !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    text.push(cell.c);
+                }
+            }
+        }
+        let end = (text.iter().rposition(|c| !c.is_whitespace())).map_or(0, |at| at + 1);
+        text.truncate(end.max(cursor));
+        Some((text, cursor))
+    }
+
     /// 屏幕上最后一行有字的内容，终端列表里给人看一眼用：从下往上找，跳过空行和只有框线的行，
     /// 去掉两头的空白和框线（全屏程序爱画框），最多 [`LAST_TEXT`] 个字。
     pub fn last_text(&self) -> String {
@@ -901,6 +950,26 @@ mod tests {
         restored.advance(more);
         assert_same(&original, &restored, "接着输出后");
         original
+    }
+
+    #[test]
+    fn 光标所在的那一行_折了行的连起来() {
+        let line = |screen: &Screen| {
+            let (text, at) = screen.cursor_line().unwrap();
+            (text.into_iter().collect::<String>(), at)
+        };
+        let mut screen = Screen::new(Size::new(10, 4));
+        screen.advance(b"old\r\n$ ");
+        assert_eq!(line(&screen), ("$ ".into(), 2));
+        // 写满一行折下去
+        screen.advance(b"echo 12345678");
+        assert_eq!(line(&screen), ("$ echo 12345678".into(), 15));
+        // 光标回到中间：后面的字还在；宽字算一个
+        screen.advance("\r\n目录 $ ab\x1b[D".as_bytes());
+        assert_eq!(line(&screen), ("目录 $ ab".into(), 6));
+        // 全屏程序里没有
+        screen.advance(b"\x1b[?1049h");
+        assert_eq!(screen.cursor_line(), None);
     }
 
     #[test]

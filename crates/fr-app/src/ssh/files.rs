@@ -1,0 +1,2300 @@
+//! SSH 页的「文件」（第五版）：左右两栏，下面是传输队列。
+//!
+//! 右栏是这个终端连的主机。左栏可选本机、窗口的那台主机（不是本机时）、它上面另一台连着的主机。
+//! 列目录、新建、重命名、删除请管着那一处的 kuaid 做（[`Site`]）；传输见 [`transfer`]。
+//!
+//! 「编辑」：下载一份到本机的临时目录，用默认程序打开；副本存盘后自动传回去。
+//! 「跟随终端目录」：终端的目录从它的标题里认（[`title_dir`]），变了右栏跟着进去。
+//!
+//! 键盘管最后点过的那一栏：上下移动（按住 Shift 选一段）、回车进目录或传到另一栏、退格上一级、
+//! Delete 删除、F2 重命名、F5 刷新、Ctrl+A 全选。
+//!
+//! 窗口窄时（[`Fit`]）：先收起修改时间一列、路径另起一行，再窄收起大小一列，名字总有地方。
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::anyhow;
+use chrono::{Datelike as _, Local, TimeZone as _};
+use fr_core::i18n::tr;
+use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress};
+use fr_core::tf;
+use futures::StreamExt as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::transfer::{self, Site, Spot, Step, join};
+use crate::app_state::AppState;
+use crate::machines::LOCAL;
+use crate::term_board::TermBoard;
+use crate::text::human_size;
+use crate::ui;
+
+/// 一行的高度
+const ROW: f32 = 30.;
+/// 一栏顶上那一条的高度
+const HEAD: f32 = 44.;
+/// 同时传的最多这么多个，别的排着
+const RUNNING_MAX: usize = 2;
+/// 队列里最多留这么多条传完的
+const KEPT_MAX: usize = 30;
+/// 「编辑」的副本隔这么久看一次有没有改动
+const EDIT_POLL: Duration = Duration::from_millis(1500);
+/// 传成的在队列里留这么久
+const DONE_KEPT: Duration = Duration::from_secs(15);
+/// 两栏之间、两栏和队列之间隔这么多
+const GAP: f32 = 12.;
+
+/// 一栏按宽度怎么排。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Fit {
+    /// 显示修改时间一列；不显示时顶上的路径另起一行
+    time: bool,
+    /// 显示大小一列
+    size: bool,
+}
+
+/// 整个文件页宽 `width` 时一栏怎么排。
+fn fit(width: f32) -> Fit {
+    let pane = (width - GAP) / 2.;
+    Fit {
+        time: pane >= 400.,
+        size: pane >= 250.,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    fn ix(self) -> usize {
+        match self {
+            Side::Left => 0,
+            Side::Right => 1,
+        }
+    }
+
+    fn other(self) -> Side {
+        match self {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+}
+
+/// 要主页面做的事。
+pub enum FilesEvent {
+    /// 「在终端中打开」：给这台主机再开一个终端，从这个目录开始
+    Terminal(String),
+    /// 开了「跟随终端目录」：把终端现在的目录报过来
+    Follow,
+}
+
+enum Load {
+    Loading,
+    Ready,
+    Failed(SharedString),
+}
+
+/// 一栏。
+struct Pane {
+    site: Site,
+    /// 列着的目录（kuaid 规范化后的）；一次也没读到时是空的
+    path: String,
+    parent: Option<String>,
+    entries: Vec<SftpEntry>,
+    load: Load,
+    /// 最近一次要列的目录（空的是主目录）
+    asked: String,
+    /// 选中的（名字）
+    picked: BTreeSet<String>,
+    /// 上一下点的那一行（按住 Shift 选一段从它算起）
+    anchor: Option<String>,
+    /// 键盘上下移到的那一行
+    cursor: Option<String>,
+    /// 最近一次列目录的序号：晚到的旧结果不要
+    turn: u64,
+    scroll: UniformListScrollHandle,
+}
+
+impl Pane {
+    fn new(site: Site) -> Self {
+        Self {
+            site,
+            path: String::new(),
+            parent: None,
+            entries: Vec::new(),
+            load: Load::Loading,
+            asked: String::new(),
+            picked: BTreeSet::new(),
+            anchor: None,
+            cursor: None,
+            turn: 0,
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn entry(&self, name: &str) -> Option<&SftpEntry> {
+        self.entries.iter().find(|entry| entry.name == name)
+    }
+
+    fn full(&self, name: &str) -> String {
+        join(&self.path, name)
+    }
+
+    /// 目录读到了：能往里传、能在里面新建。
+    fn ready(&self) -> bool {
+        matches!(self.load, Load::Ready) && !self.path.is_empty()
+    }
+}
+
+enum JobState {
+    Waiting,
+    Running,
+    /// 传了几个文件、多少字节
+    Done(u32, u64),
+    Failed(SharedString),
+    Cancelled,
+}
+
+/// 传完以后的事（「编辑」用）。
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    Nothing,
+    /// 副本下载好了：打开它
+    Open(u64),
+    /// 副本的改动传回去了：记下传的是哪一版
+    Saved(u64, (SystemTime, u64)),
+}
+
+/// 队列里的一项。
+struct Job {
+    id: u64,
+    name: SharedString,
+    from: (Site, String),
+    to: (Site, String),
+    overwrite: bool,
+    /// 是往右栏的主机传
+    up: bool,
+    /// 「本机 → web-01:/srv/www」
+    route: SharedString,
+    state: JobState,
+    step: SftpProgress,
+    /// 最近几次进度（时刻、已传字节）：算速度
+    marks: VecDeque<(Instant, u64)>,
+    after: After,
+    /// 丢掉就是取消
+    task: Option<Task<()>>,
+}
+
+impl Job {
+    fn live(&self) -> bool {
+        matches!(self.state, JobState::Waiting | JobState::Running)
+    }
+
+    /// 最近几秒的速度（字节每秒）。
+    fn rate(&self) -> Option<u64> {
+        let (first, last) = (self.marks.front()?, self.marks.back()?);
+        let span = last.0.duration_since(first.0).as_secs_f64();
+        (span >= 0.4).then(|| ((last.1 - first.1) as f64 / span) as u64)
+    }
+}
+
+/// 正在「编辑」的文件。
+struct Edit {
+    id: u64,
+    /// 本机上的副本
+    local: PathBuf,
+    site: Site,
+    path: String,
+    /// 副本和主机上一样时的修改时间、大小；还在下载是 None
+    seen: Option<(SystemTime, u64)>,
+    /// 改动正在传回去
+    saving: bool,
+}
+
+/// 右键点的是什么。
+#[derive(Clone)]
+struct Target {
+    side: Side,
+    /// 点的那一行
+    name: String,
+    /// 连同一起选中的
+    names: Vec<String>,
+}
+
+/// 右键菜单里一项做的事。
+type Act = fn(&mut FilesView, &Target, &mut Window, &mut Context<FilesView>);
+
+pub struct FilesView {
+    app: Entity<AppState>,
+    board: Entity<TermBoard>,
+    /// 窗口的那台主机
+    home: String,
+    /// 右栏的主机
+    host: String,
+    panes: [Pane; 2],
+    /// 键盘管的是哪一栏（最后点过的）
+    active: Side,
+    /// 整个文件页有多宽（画的时候量的；没量过是无穷大）
+    width: Rc<Cell<f32>>,
+    follow: bool,
+    /// 终端上一次报来的目录
+    followed: Option<String>,
+    jobs: Vec<Job>,
+    serial: u64,
+    edits: Vec<Edit>,
+    /// 各处的主目录（列过一次才知道）
+    homes: HashMap<Site, String>,
+    /// 左栏换来换去时各处上次看的目录
+    last_dirs: HashMap<Site, String>,
+    focus: FocusHandle,
+    _poll: Option<Task<()>>,
+}
+
+impl EventEmitter<FilesEvent> for FilesView {}
+
+impl Focusable for FilesView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Drop for FilesView {
+    fn drop(&mut self) {
+        for edit in &self.edits {
+            if let Some(dir) = edit.local.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// 终端标题里的当前目录。多数发行版 bash 默认的提示符把标题设成 `用户名@主机名: 目录`（Debian、
+/// Ubuntu）或 `用户名@主机名:目录`（Fedora、RHEL）；别的写法认不出。
+pub fn title_dir(title: &str) -> Option<&str> {
+    let (who, dir) = title.split_once(':')?;
+    let dir = dir.trim();
+    let named = who.contains('@') && !who.contains(char::is_whitespace);
+    (named && (dir == "~" || dir.starts_with("~/") || dir.starts_with('/'))).then_some(dir)
+}
+
+/// 修改时间写成「今天 10:12」「昨天 18:40」「11-30 22:10」，不是今年的写日期。
+fn when_text(mtime: u64, now: chrono::DateTime<Local>) -> String {
+    let at = match Local.timestamp_opt(mtime as i64, 0).single() {
+        Some(at) if mtime > 0 => at,
+        _ => return String::new(),
+    };
+    let time = at.format("%H:%M").to_string();
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 => tf!("今天 {time}", time),
+        1 => tf!("昨天 {time}", time),
+        _ if at.year() == now.year() => at.format("%m-%d %H:%M").to_string(),
+        _ => at.format("%Y-%m-%d").to_string(),
+    }
+}
+
+/// 文件、文件夹的名字能不能用。
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+}
+
+/// 路径拆成前面一截和最后一段（顶栏里后一段加粗）。
+fn split_path(path: &str) -> (&str, &str) {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(at) if at + 1 < trimmed.len() => (&path[..at + 1], &trimmed[at + 1..]),
+        _ => ("", path),
+    }
+}
+
+/// `path` 是 `parent` 里面直接的一项时，它的名字。
+fn child_name<'a>(parent: &str, path: &'a str) -> Option<&'a str> {
+    let rest = path.strip_prefix(parent)?;
+    let name = match parent.ends_with('/') {
+        true => rest,
+        false => rest.strip_prefix('/')?,
+    };
+    valid_name(name).then_some(name)
+}
+
+impl FilesView {
+    pub fn new(
+        app: Entity<AppState>,
+        board: Entity<TermBoard>,
+        home: String,
+        host: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let left = Site {
+            via: LOCAL.to_string(),
+            host: None,
+        };
+        let right = Site {
+            via: home.clone(),
+            host: Some(host.clone()),
+        };
+        let mut this = Self {
+            app,
+            board,
+            home,
+            host,
+            panes: [Pane::new(left), Pane::new(right)],
+            active: Side::Right,
+            width: Rc::new(Cell::new(f32::INFINITY)),
+            follow: false,
+            followed: None,
+            jobs: Vec::new(),
+            serial: 0,
+            edits: Vec::new(),
+            homes: HashMap::new(),
+            last_dirs: HashMap::new(),
+            focus: cx.focus_handle(),
+            _poll: None,
+        };
+        this.load(Side::Left, String::new(), window, cx);
+        this.load(Side::Right, String::new(), window, cx);
+        this._poll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EDIT_POLL).await;
+                let alive = this.update_in(cx, |this, window, cx| this.check_edits(window, cx));
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+        this
+    }
+
+    pub fn following(&self) -> bool {
+        self.follow
+    }
+
+    /// 终端的目录（标题里认出来的，`~` 开头的是主目录下的）：开着跟随、和上次报的不一样就进去。
+    pub fn follow_dir(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.follow || self.followed.as_deref() == Some(dir) {
+            return;
+        }
+        let pane = &self.panes[Side::Right.ix()];
+        let path = match (dir.strip_prefix('~'), self.homes.get(&pane.site)) {
+            (None, _) => dir.to_string(),
+            (Some(rest), Some(home)) => join(home, rest.trim_start_matches('/')),
+            // 主目录在哪还不知道：等列过一次再说
+            (Some(_), None) => return,
+        };
+        self.followed = Some(dir.to_string());
+        if path.trim_end_matches('/') != pane.path {
+            self.load(Side::Right, path, window, cx);
+        }
+    }
+
+    // ---- 数据 ----
+
+    fn local_site() -> Site {
+        Site {
+            via: LOCAL.to_string(),
+            host: None,
+        }
+    }
+
+    fn pane(&self, side: Side) -> &Pane {
+        &self.panes[side.ix()]
+    }
+
+    fn site_name(&self, site: &Site, cx: &App) -> SharedString {
+        let app = self.app.read(cx);
+        match &site.host {
+            None => app.machine_name(&site.via),
+            Some(id) => match app.ssh_host(&site.via, id) {
+                Some(host) => host.name.into(),
+                None => id.clone().into(),
+            },
+        }
+    }
+
+    /// 主机的颜色（同左栏）。
+    fn site_color(&self, site: &Site, cx: &App) -> Hsla {
+        let muted = cx.theme().muted_foreground;
+        let app = self.app.read(cx);
+        let host = (site.host.as_deref()).and_then(|id| app.ssh_host(&site.via, id));
+        let Some(group) = host.and_then(|host| host.group) else {
+            return muted;
+        };
+        let groups = app.ssh_groups(&site.via);
+        groups
+            .iter()
+            .find(|other| other.id == group)
+            .map_or(muted, |group| super::hosts::group_color(group, cx))
+    }
+
+    /// 这边存着的密码、口令（本机窗口从系统的凭据管理器取）。
+    fn secrets(&self, site: &Site, cx: &App) -> BTreeMap<String, String> {
+        match &site.host {
+            Some(host) => self.app.read(cx).ssh_secrets(&site.via, host),
+            None => BTreeMap::new(),
+        }
+    }
+
+    fn ask(&self, site: &Site, path: &str, cx: &App) -> SftpAsk {
+        SftpAsk {
+            place: Place {
+                host: site.host.clone(),
+                path: path.to_string(),
+            },
+            secrets: self.secrets(site, cx),
+            ..Default::default()
+        }
+    }
+
+    fn connect(&self, via: &str, cx: &mut Context<Self>) -> crate::app_state::Connecting {
+        self.app.update(cx, |app, cx| app.ssh_connect(via, cx))
+    }
+
+    fn fail(text: String, window: &mut Window, cx: &mut App) {
+        window.push_notification(Notification::error(text).autohide(false), cx);
+    }
+
+    /// 列出 `path`（空的是主目录）。
+    fn load(&mut self, side: Side, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[side.ix()];
+        pane.turn += 1;
+        pane.load = Load::Loading;
+        pane.asked = path.clone();
+        let (turn, site) = (pane.turn, pane.site.clone());
+        let ask = self.ask(&site, &path, cx);
+        let connecting = self.connect(&site.via, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = async {
+                let conn = connecting.await.map_err(|err| anyhow!(err.to_string()))?;
+                conn.sftp_list(ask).await
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                this.loaded(side, turn, listed, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn loaded(
+        &mut self,
+        side: Side,
+        turn: u64,
+        listed: anyhow::Result<SftpListing>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Self {
+            panes,
+            homes,
+            last_dirs,
+            ..
+        } = self;
+        let pane = &mut panes[side.ix()];
+        if pane.turn != turn {
+            return;
+        }
+        match listed {
+            Ok(listing) => {
+                if pane.asked.is_empty() {
+                    homes.insert(pane.site.clone(), listing.path.clone());
+                }
+                last_dirs.insert(pane.site.clone(), listing.path.clone());
+                if pane.path != listing.path {
+                    // 到上一级：停在刚才那个目录上
+                    let came = child_name(&listing.path, &pane.path).and_then(|name| {
+                        let at = (listing.entries.iter()).position(|entry| entry.name == name)?;
+                        Some((at, name.to_string()))
+                    });
+                    pane.picked.clear();
+                    (pane.anchor, pane.cursor) = (None, None);
+                    match came {
+                        Some((at, name)) => {
+                            pane.picked.insert(name.clone());
+                            (pane.anchor, pane.cursor) = (Some(name.clone()), Some(name));
+                            pane.scroll.scroll_to_item(at, ScrollStrategy::Center);
+                        }
+                        None => pane.scroll.scroll_to_item(0, ScrollStrategy::Top),
+                    }
+                }
+                pane.path = listing.path;
+                pane.parent = listing.parent;
+                pane.entries = listing.entries;
+                pane.load = Load::Ready;
+                let entries = &pane.entries;
+                pane.picked
+                    .retain(|name| entries.iter().any(|entry| entry.name == *name));
+            }
+            // 进不去的目录：留在原来的目录，说明原因
+            Err(err) if !pane.path.is_empty() && pane.asked != pane.path => {
+                pane.load = Load::Ready;
+                pane.asked = pane.path.clone();
+                let text = tf!("无法打开目录：{err}", err = format!("{err:#}"));
+                Self::fail(text, window, cx);
+            }
+            Err(err) => pane.load = Load::Failed(format!("{err:#}").into()),
+        }
+        cx.notify();
+    }
+
+    fn refresh(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        let path = match pane.path.is_empty() {
+            true => pane.asked.clone(),
+            false => pane.path.clone(),
+        };
+        self.load(side, path, window, cx);
+    }
+
+    /// 列着 `dir` 的那几栏重新列一遍（传完、删完以后）。
+    fn refresh_dir(&mut self, site: &Site, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for side in [Side::Left, Side::Right] {
+            let pane = self.pane(side);
+            if pane.site == *site && pane.path == dir {
+                self.refresh(side, window, cx);
+            }
+        }
+    }
+
+    fn up(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(parent) = self.pane(side).parent.clone() {
+            self.load(side, parent, window, cx);
+        }
+    }
+
+    /// 左栏换一处。
+    fn set_source(&mut self, site: Site, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane(Side::Left).site == site {
+            return;
+        }
+        let path = self.last_dirs.get(&site).cloned().unwrap_or_default();
+        self.panes[Side::Left.ix()] = Pane::new(site);
+        self.load(Side::Left, path, window, cx);
+    }
+
+    /// 左栏可选的：本机、窗口的那台主机（不是本机时）、它上面另外几台连着的主机。
+    fn sources(&self, cx: &App) -> Vec<Site> {
+        let mut sites = vec![Self::local_site()];
+        if self.home != LOCAL {
+            sites.push(Site {
+                via: self.home.clone(),
+                host: None,
+            });
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for row in self.board.read(cx).ssh_rows(&self.home) {
+            let connected = row.ssh.as_ref().is_some_and(|brief| brief.connected);
+            let Some(id) = super::data::host_of(&row.entry) else {
+                continue;
+            };
+            if row.alive && connected && id != self.host && !seen.iter().any(|other| other == id) {
+                seen.push(id.to_string());
+            }
+        }
+        sites.extend(seen.into_iter().map(|id| Site {
+            via: self.home.clone(),
+            host: Some(id),
+        }));
+        sites
+    }
+
+    fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.follow = !self.follow;
+        self.followed = None;
+        if self.follow {
+            cx.emit(FilesEvent::Follow);
+        }
+        cx.notify();
+    }
+
+    // ---- 选择 ----
+
+    fn click_row(
+        &mut self,
+        side: Side,
+        name: &str,
+        modifiers: Modifiers,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active = side;
+        self.focus.focus(window, cx);
+        let pane = &mut self.panes[side.ix()];
+        let extend = modifiers.secondary(cx);
+        if count >= 2 && !extend && !modifiers.shift {
+            match pane.entry(name).map(|entry| entry.dir) {
+                Some(true) => {
+                    let path = pane.full(name);
+                    self.load(side, path, window, cx);
+                }
+                Some(false) => self.transfer(side, vec![name.to_string()], window, cx),
+                None => {}
+            }
+            return;
+        }
+        let at = |name: &str| pane.entries.iter().position(|entry| entry.name == name);
+        let range = match (
+            modifiers.shift,
+            pane.anchor.as_deref().and_then(at),
+            at(name),
+        ) {
+            (true, Some(from), Some(to)) => Some(from.min(to)..=from.max(to)),
+            _ => None,
+        };
+        match range {
+            Some(range) => {
+                pane.picked = (pane.entries[range].iter())
+                    .map(|entry| entry.name.clone())
+                    .collect();
+            }
+            None if extend => {
+                if !pane.picked.remove(name) {
+                    pane.picked.insert(name.to_string());
+                }
+                pane.anchor = Some(name.to_string());
+            }
+            None => {
+                pane.picked = BTreeSet::from([name.to_string()]);
+                pane.anchor = Some(name.to_string());
+            }
+        }
+        pane.cursor = Some(name.to_string());
+        cx.notify();
+    }
+
+    /// 只选 `name`（新建、改名以后；列表刷新时它不在就不选了）。
+    fn pick_only(&mut self, side: Side, name: &str) {
+        let pane = &mut self.panes[side.ix()];
+        pane.picked = BTreeSet::from([name.to_string()]);
+        (pane.anchor, pane.cursor) = (Some(name.to_string()), Some(name.to_string()));
+    }
+
+    /// 键盘移到第 `to` 行：只选它；`extend`（按着 Shift）是从上一下点的那一行选到它。
+    fn move_cursor(&mut self, side: Side, to: usize, extend: bool, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[side.ix()];
+        let Some(name) = pane.entries.get(to).map(|entry| entry.name.clone()) else {
+            return;
+        };
+        let from = (pane.anchor.as_deref())
+            .filter(|_| extend)
+            .and_then(|anchor| pane.entries.iter().position(|entry| entry.name == anchor));
+        match from {
+            Some(from) => {
+                pane.picked = (pane.entries[from.min(to)..=from.max(to)].iter())
+                    .map(|entry| entry.name.clone())
+                    .collect();
+            }
+            None => {
+                pane.picked = BTreeSet::from([name.clone()]);
+                pane.anchor = Some(name.clone());
+            }
+        }
+        pane.cursor = Some(name);
+        pane.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let side = self.active;
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let all = key == "a" && modifiers.secondary(cx);
+        let pane = self.pane(side);
+        let count = pane.entries.len();
+        let current = (pane.cursor.as_deref())
+            .and_then(|name| pane.entries.iter().position(|entry| entry.name == name));
+        const PAGE: usize = 15;
+        let to = match key {
+            "down" => Some(current.map_or(0, |at| at + 1)),
+            "up" => Some(current.map_or(0, |at| at.saturating_sub(1))),
+            "pagedown" => Some(current.map_or(0, |at| at + PAGE)),
+            "pageup" => Some(current.map_or(0, |at| at.saturating_sub(PAGE))),
+            "home" => Some(0),
+            "end" => Some(usize::MAX),
+            _ => None,
+        };
+        if let Some(to) = to {
+            cx.stop_propagation();
+            if count > 0 {
+                self.move_cursor(side, to.min(count - 1), modifiers.shift, cx);
+            }
+            return;
+        }
+        let picked: Vec<String> = pane.picked.iter().cloned().collect();
+        // 只选了一个目录：回车是进去
+        let enter_dir = match picked.as_slice() {
+            [name] => (pane.entry(name))
+                .filter(|entry| entry.dir)
+                .map(|_| pane.full(name)),
+            _ => None,
+        };
+        match key {
+            "enter" => match enter_dir {
+                Some(path) => self.load(side, path, window, cx),
+                None if picked.is_empty() => return,
+                None => self.transfer(side, picked, window, cx),
+            },
+            "backspace" => self.up(side, window, cx),
+            "delete" if !picked.is_empty() => self.remove(side, picked, window, cx),
+            "f2" if picked.len() == 1 => self.rename(side, &picked[0], window, cx),
+            "f5" => self.refresh(side, window, cx),
+            "a" if all => {
+                let pane = &mut self.panes[side.ix()];
+                pane.picked = (pane.entries.iter())
+                    .map(|entry| entry.name.clone())
+                    .collect();
+                cx.notify();
+            }
+            "escape" if !picked.is_empty() => {
+                let pane = &mut self.panes[side.ix()];
+                pane.picked.clear();
+                (pane.anchor, pane.cursor) = (None, None);
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// 右键点在 `name` 上：它在选中的里面就是对选中的全部，不然只对它。
+    fn target(&self, side: Side, name: &str) -> Target {
+        let pane = self.pane(side);
+        let names = match pane.picked.contains(name) {
+            true => pane.picked.iter().cloned().collect(),
+            false => vec![name.to_string()],
+        };
+        Target {
+            side,
+            name: name.to_string(),
+            names,
+        }
+    }
+
+    // ---- 传输 ----
+
+    /// 把这一栏的 `names` 传到另一栏列着的目录里。目标有同名的先问。
+    fn transfer(
+        &mut self,
+        side: Side,
+        names: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (src, dst) = (self.pane(side), self.pane(side.other()));
+        if names.is_empty() || !dst.ready() {
+            return;
+        }
+        if src.site == dst.site && src.path == dst.path {
+            let text = tr("两栏为同一目录，未传输").to_string();
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        }
+        let clashes: Vec<&String> = (names.iter())
+            .filter(|name| dst.entry(name).is_some())
+            .collect();
+        if clashes.is_empty() {
+            self.enqueue(side, &names, false, window, cx);
+            return;
+        }
+        let title = match clashes.as_slice() {
+            [name] => tf!("覆盖 {name}？", name),
+            many => tf!("覆盖 {n} 个同名项？", n = many.len()),
+        };
+        let place = format!("{}:{}", self.site_name(&dst.site, cx), dst.path);
+        let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
+        let this = cx.entity().downgrade();
+        crate::manager::confirm_in(
+            title,
+            description,
+            tr("覆盖"),
+            true,
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| this.enqueue(side, &names, true, window, cx))
+                    .ok();
+            },
+        );
+    }
+
+    fn enqueue(
+        &mut self,
+        side: Side,
+        names: &[String],
+        overwrite: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (src, dst) = (self.pane(side), self.pane(side.other()));
+        if !dst.ready() {
+            return;
+        }
+        let route: SharedString = format!(
+            "{} → {}:{}",
+            self.site_name(&src.site, cx),
+            self.site_name(&dst.site, cx),
+            dst.path
+        )
+        .into();
+        let plans: Vec<_> = (names.iter())
+            .filter(|name| src.entry(name).is_some())
+            .map(|name| {
+                (
+                    name.clone(),
+                    (src.site.clone(), src.full(name)),
+                    (dst.site.clone(), dst.full(name)),
+                )
+            })
+            .collect();
+        for (name, from, to) in plans {
+            let up = side == Side::Left;
+            self.push_job(
+                name,
+                from,
+                to,
+                (overwrite, up),
+                route.clone(),
+                After::Nothing,
+            );
+        }
+        self.kick(window, cx);
+    }
+
+    // ---- 拖进终端的文件 ----
+
+    /// 把这台电脑上的 `paths` 传到右栏那台主机的 `dir` 里（终端所在的目录：`~` 开头的是主目录下的，
+    /// None 是主目录）。先列一遍那个目录：有同名的先问。
+    pub fn upload(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let site = self.pane(Side::Right).site.clone();
+        let (home, secrets) = (self.homes.get(&site).cloned(), self.secrets(&site, cx));
+        let connecting = self.connect(&site.via, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let host = site.host.clone();
+            let ask = |path: String| SftpAsk {
+                place: Place {
+                    host: host.clone(),
+                    path,
+                },
+                secrets: secrets.clone(),
+                ..Default::default()
+            };
+            let listed = async {
+                let conn = connecting.await.map_err(|err| anyhow!(err.to_string()))?;
+                let under_home = match dir.as_deref() {
+                    None => Some(""),
+                    Some(dir) => dir.strip_prefix('~'),
+                };
+                let (home, target) = match under_home {
+                    None => (home, dir.clone().unwrap_or_default()),
+                    Some(rest) => {
+                        // 主目录在哪还不知道：先问
+                        let home = match home {
+                            Some(home) => home,
+                            None => conn.sftp_list(ask(String::new())).await?.path,
+                        };
+                        let target = match rest.trim_start_matches('/') {
+                            "" => home.clone(),
+                            rest => join(&home, rest),
+                        };
+                        (Some(home), target)
+                    }
+                };
+                let listing = conn.sftp_list(ask(target)).await?;
+                anyhow::Ok((home, listing))
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| match listed {
+                Ok((home, listing)) => {
+                    if let Some(home) = home {
+                        this.homes.insert(site, home);
+                    }
+                    this.upload_into(paths, listing, window, cx);
+                }
+                Err(err) => {
+                    let text = tf!("无法上传：{err}", err = format!("{err:#}"));
+                    Self::fail(text, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 目标目录列出来了：有同名的先问，再排进队列。
+    fn upload_into(
+        &mut self,
+        paths: Vec<PathBuf>,
+        listing: SftpListing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items: Vec<(String, String)> = (paths.iter())
+            .filter_map(|path| {
+                let name = path.file_name()?.to_string_lossy().to_string();
+                Some((name, path.to_string_lossy().to_string()))
+            })
+            .collect();
+        let taken = |name: &&String| listing.entries.iter().any(|entry| entry.name == **name);
+        let clashes: Vec<&String> = (items.iter()).map(|item| &item.0).filter(taken).collect();
+        if clashes.is_empty() {
+            self.enqueue_upload(&items, &listing.path, false, window, cx);
+            return;
+        }
+        let title = match clashes.as_slice() {
+            [name] => tf!("覆盖 {name}？", name),
+            many => tf!("覆盖 {n} 个同名项？", n = many.len()),
+        };
+        let site = self.pane(Side::Right).site.clone();
+        let place = format!("{}:{}", self.site_name(&site, cx), listing.path);
+        let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
+        let (this, dir) = (cx.entity().downgrade(), listing.path);
+        crate::manager::confirm_in(
+            title,
+            description,
+            tr("覆盖"),
+            true,
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| {
+                    this.enqueue_upload(&items, &dir, true, window, cx)
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// `items`：名字和这台电脑上的路径。
+    fn enqueue_upload(
+        &mut self,
+        items: &[(String, String)],
+        dir: &str,
+        overwrite: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (local, site) = (Self::local_site(), self.pane(Side::Right).site.clone());
+        let route: SharedString = format!(
+            "{} → {}:{}",
+            self.site_name(&local, cx),
+            self.site_name(&site, cx),
+            dir
+        )
+        .into();
+        for (name, path) in items {
+            self.push_job(
+                name.clone(),
+                (local.clone(), path.clone()),
+                (site.clone(), join(dir, name)),
+                (overwrite, true),
+                route.clone(),
+                After::Nothing,
+            );
+        }
+        self.kick(window, cx);
+    }
+
+    fn push_job(
+        &mut self,
+        name: String,
+        from: (Site, String),
+        to: (Site, String),
+        (overwrite, up): (bool, bool),
+        route: SharedString,
+        after: After,
+    ) {
+        self.serial += 1;
+        self.jobs.push(Job {
+            id: self.serial,
+            name: name.into(),
+            from,
+            to,
+            overwrite,
+            up,
+            route,
+            state: JobState::Waiting,
+            step: SftpProgress::default(),
+            marks: VecDeque::new(),
+            after,
+            task: None,
+        });
+        // 传完的留得太多就去掉最早的
+        let kept = self.jobs.iter().filter(|job| !job.live()).count();
+        if kept > KEPT_MAX {
+            let mut extra = kept - KEPT_MAX;
+            self.jobs.retain(|job| {
+                let drop = !job.live() && extra > 0;
+                extra -= drop as usize;
+                !drop
+            });
+        }
+    }
+
+    /// 排着的开始传（同时最多 [`RUNNING_MAX`] 个）。
+    fn kick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        loop {
+            let running = (self.jobs.iter())
+                .filter(|job| matches!(job.state, JobState::Running))
+                .count();
+            let next = (self.jobs.iter())
+                .find(|job| matches!(job.state, JobState::Waiting))
+                .map(|job| job.id);
+            match next {
+                Some(id) if running < RUNNING_MAX => self.start(id, window, cx),
+                _ => break,
+            }
+        }
+        cx.notify();
+    }
+
+    fn start(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
+            return;
+        };
+        let ((from_site, from_path), (to_site, to_path)) = (job.from.clone(), job.to.clone());
+        let overwrite = job.overwrite;
+        let direct = from_site.via == to_site.via;
+        let secrets = (self.secrets(&from_site, cx), self.secrets(&to_site, cx));
+        let connecting = (
+            self.connect(&from_site.via, cx),
+            self.connect(&to_site.via, cx),
+        );
+        let executor = cx.background_executor().clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let outcome = async {
+                let from = Spot {
+                    conn: (connecting.0.await).map_err(|err| anyhow!(err.to_string()))?,
+                    host: from_site.host,
+                    path: from_path,
+                    secrets: secrets.0,
+                };
+                let to = Spot {
+                    conn: (connecting.1.await).map_err(|err| anyhow!(err.to_string()))?,
+                    host: to_site.host,
+                    path: to_path,
+                    secrets: secrets.1,
+                };
+                // 这个任务被丢掉（取消）时 `_stopper` 跟着丢掉，后台那边收尾
+                let (mut steps, _stopper) = transfer::start(from, to, direct, overwrite, &executor);
+                while let Some(step) = steps.next().await {
+                    match step {
+                        Step::Progress(step) => {
+                            this.update(cx, |this, cx| this.progress(id, step, cx))?
+                        }
+                        Step::Done { files, bytes } => return Ok((files, bytes)),
+                        Step::Failed(err) => return Err(anyhow!(err)),
+                    }
+                }
+                Err(anyhow!(tr("连接已断开")))
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                this.finished(id, outcome, window, cx)
+            })
+            .ok();
+        });
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+            job.state = JobState::Running;
+            job.task = Some(task);
+        }
+    }
+
+    fn progress(&mut self, id: u64, step: SftpProgress, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
+            return;
+        };
+        let now = Instant::now();
+        job.marks.push_back((now, step.done));
+        while job.marks.len() > 2
+            && (job.marks.front()).is_some_and(|mark| now.duration_since(mark.0).as_secs() >= 3)
+        {
+            job.marks.pop_front();
+        }
+        job.step = step;
+        cx.notify();
+    }
+
+    fn finished(
+        &mut self,
+        id: u64,
+        outcome: anyhow::Result<(u32, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
+            return;
+        };
+        let ok = outcome.is_ok();
+        job.state = match outcome {
+            Ok((files, bytes)) => JobState::Done(files, bytes),
+            Err(err) => JobState::Failed(format!("{err:#}").into()),
+        };
+        job.task = None;
+        let (after, (site, path)) = (job.after, job.to.clone());
+        if ok {
+            // 传成的过一会儿自己从队列里去掉；失败、取消的留着
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(DONE_KEPT).await;
+                this.update(cx, |this, cx| {
+                    this.jobs.retain(|job| job.id != id);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.settle(after, ok, window, cx);
+        if let Some(dir) = path.rfind('/').map(|at| &path[..at.max(1)]) {
+            // 盘的根目录列出来带着末尾的斜杠
+            let dirs = [dir.to_string(), format!("{dir}/")];
+            for dir in dirs {
+                self.refresh_dir(&site, &dir, window, cx);
+            }
+        }
+        self.kick(window, cx);
+    }
+
+    /// 取消正在传的、排着的；传完的从队列里去掉。
+    fn close_job(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.jobs.iter().position(|job| job.id == id) else {
+            return;
+        };
+        if !self.jobs[at].live() {
+            self.jobs.remove(at);
+            cx.notify();
+            return;
+        }
+        let job = &mut self.jobs[at];
+        job.task = None;
+        job.state = JobState::Cancelled;
+        let after = job.after;
+        self.settle(after, false, window, cx);
+        self.kick(window, cx);
+    }
+
+    // ---- 编辑 ----
+
+    /// 「编辑」的传输有了结果。
+    fn settle(&mut self, after: After, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match after {
+            After::Nothing => {}
+            After::Open(id) => {
+                let Some(at) = self.edits.iter().position(|edit| edit.id == id) else {
+                    return;
+                };
+                let stamp = stamp(&self.edits[at].local).filter(|_| ok);
+                match stamp {
+                    Some(stamp) => {
+                        self.edits[at].seen = Some(stamp);
+                        let path = self.edits[at].local.to_string_lossy().into_owned();
+                        crate::shell::open_file(&path, window, cx);
+                    }
+                    // 没下载成：不留
+                    None => {
+                        let edit = self.edits.remove(at);
+                        if let Some(dir) = edit.local.parent() {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                    }
+                }
+            }
+            After::Saved(id, stamp) => {
+                if let Some(edit) = self.edits.iter_mut().find(|edit| edit.id == id) {
+                    // 没传成的也记下：队列里写着失败，再存一次盘会再传
+                    edit.seen = Some(stamp);
+                    edit.saving = false;
+                }
+            }
+        }
+    }
+
+    /// 「编辑」：下载一份到本机，用默认程序打开。已经有副本的直接打开。
+    fn edit(&mut self, side: Side, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        let (site, path) = (pane.site.clone(), pane.full(name));
+        let known = (self.edits.iter()).find(|edit| edit.site == site && edit.path == path);
+        if let Some(edit) = known {
+            if edit.seen.is_some() {
+                let local = edit.local.to_string_lossy().into_owned();
+                crate::shell::open_file(&local, window, cx);
+            }
+            return;
+        }
+        self.serial += 1;
+        let id = self.serial;
+        let dir = std::env::temp_dir()
+            .join("kuai-edit")
+            .join(format!("{}-{id}", std::process::id()));
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            return Self::fail(tf!("无法创建临时目录：{err}", err), window, cx);
+        }
+        let local = dir.join(name);
+        let shown = local.to_string_lossy().replace('\\', "/");
+        let route: SharedString = format!(
+            "{} → {}",
+            self.site_name(&site, cx),
+            self.site_name(&Self::local_site(), cx)
+        )
+        .into();
+        self.edits.push(Edit {
+            id,
+            local,
+            site: site.clone(),
+            path: path.clone(),
+            seen: None,
+            saving: false,
+        });
+        let (from, to) = ((site, path), (Self::local_site(), shown));
+        self.push_job(
+            name.to_string(),
+            from,
+            to,
+            (true, false),
+            route,
+            After::Open(id),
+        );
+        self.kick(window, cx);
+    }
+
+    /// 副本存过盘的传回去。
+    fn check_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut saves = Vec::new();
+        for edit in &mut self.edits {
+            let (Some(seen), false) = (edit.seen, edit.saving) else {
+                continue;
+            };
+            let Some(now) = stamp(&edit.local).filter(|now| *now != seen) else {
+                continue;
+            };
+            edit.saving = true;
+            saves.push((
+                edit.id,
+                now,
+                edit.local.clone(),
+                edit.site.clone(),
+                edit.path.clone(),
+            ));
+        }
+        if saves.is_empty() {
+            return;
+        }
+        for (id, stamp, local, site, path) in saves {
+            let name = (path.rsplit('/').next()).unwrap_or_default().to_string();
+            let dir = path.rfind('/').map_or("", |at| &path[..at.max(1)]);
+            let route: SharedString = format!(
+                "{} → {}:{dir}",
+                self.site_name(&Self::local_site(), cx),
+                self.site_name(&site, cx)
+            )
+            .into();
+            let from = (
+                Self::local_site(),
+                local.to_string_lossy().replace('\\', "/"),
+            );
+            let after = After::Saved(id, stamp);
+            self.push_job(name, from, (site, path), (true, true), route, after);
+        }
+        self.kick(window, cx);
+    }
+
+    // ---- 新建、重命名、权限、删除 ----
+
+    /// 请管着这一栏的 kuaid 依次做几件事，做完重新列一遍；出错的说明原因（`failed` 把原因写成一句）。
+    fn run(
+        &mut self,
+        side: Side,
+        method: &'static str,
+        asks: Vec<SftpAsk>,
+        failed: fn(String) -> String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let connecting = self.connect(&self.pane(side).site.via, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let done = async {
+                let conn = connecting.await.map_err(|err| anyhow!(err.to_string()))?;
+                for ask in asks {
+                    conn.sftp_do(method, ask).await?;
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(err) = done {
+                    Self::fail(failed(format!("{err:#}")), window, cx);
+                }
+                this.refresh(side, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn new_folder(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        if !pane.ready() {
+            return;
+        }
+        let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
+        crate::workspace::ask_name(
+            tr("新建文件夹"),
+            tr("文件夹名称"),
+            String::new(),
+            tr("新建"),
+            false,
+            Some(dir.clone().into()),
+            window,
+            cx,
+            move |name, window, cx| {
+                this.update(cx, |this, cx| {
+                    if !valid_name(&name) {
+                        let text = tr("名称不能包含斜杠，也不能是 . 或 ..").to_string();
+                        return Self::fail(text, window, cx);
+                    }
+                    let site = this.pane(side).site.clone();
+                    let ask = this.ask(&site, &join(&dir, &name), cx);
+                    let failed = |err: String| tf!("新建文件夹失败：{err}", err);
+                    this.run(side, "sftp_mkdir", vec![ask], failed, window, cx);
+                    this.pick_only(side, &name);
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn rename(&mut self, side: Side, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        let (this, dir, old) = (cx.entity().downgrade(), pane.path.clone(), name.to_string());
+        crate::workspace::ask_name(
+            tr("重命名"),
+            tr("新名称"),
+            old.clone(),
+            tr("重命名"),
+            false,
+            Some(pane.full(name).into()),
+            window,
+            cx,
+            move |name, window, cx| {
+                this.update(cx, |this, cx| {
+                    if name == old {
+                        return;
+                    }
+                    if !valid_name(&name) {
+                        let text = tr("名称不能包含斜杠，也不能是 . 或 ..").to_string();
+                        return Self::fail(text, window, cx);
+                    }
+                    let site = this.pane(side).site.clone();
+                    let ask = SftpAsk {
+                        to: Some(join(&dir, &name)),
+                        ..this.ask(&site, &join(&dir, &old), cx)
+                    };
+                    let failed = |err: String| tf!("重命名失败：{err}", err);
+                    this.run(side, "sftp_rename", vec![ask], failed, window, cx);
+                    this.pick_only(side, &name);
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn chmod(&mut self, side: Side, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        let Some(entry) = pane.entry(name) else {
+            return;
+        };
+        let (this, path) = (cx.entity().downgrade(), pane.full(name));
+        crate::workspace::ask_name(
+            tr("修改权限"),
+            tr("例如 644"),
+            format!("{:o}", entry.mode & 0o7777),
+            tr("修改"),
+            false,
+            Some(path.clone().into()),
+            window,
+            cx,
+            move |text, window, cx| {
+                this.update(cx, |this, cx| {
+                    let mode = u32::from_str_radix(&text, 8).ok();
+                    let Some(mode) = mode.filter(|_| (3..=4).contains(&text.len())) else {
+                        let text = tr("权限须为 3～4 位八进制数").to_string();
+                        return Self::fail(text, window, cx);
+                    };
+                    let site = this.pane(side).site.clone();
+                    let ask = SftpAsk {
+                        mode: Some(mode),
+                        ..this.ask(&site, &path, cx)
+                    };
+                    let failed = |err: String| tf!("修改权限失败：{err}", err);
+                    this.run(side, "sftp_chmod", vec![ask], failed, window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn remove(
+        &mut self,
+        side: Side,
+        names: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.pane(side);
+        let title = match names.as_slice() {
+            [] => return,
+            [name] => tf!("删除 {name}？", name),
+            many => tf!("删除 {n} 项？", n = many.len()),
+        };
+        let host = self.site_name(&pane.site, cx);
+        let dirs = (names.iter()).any(|name| pane.entry(name).is_some_and(|entry| entry.dir));
+        let description = match dirs {
+            true => tf!(
+                "将从 {host} 永久删除，包括目录中的全部内容，无法撤销。",
+                host
+            ),
+            false => tf!("将从 {host} 永久删除，无法撤销。", host),
+        };
+        let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
+        crate::manager::confirm_in(
+            title,
+            description,
+            tr("删除"),
+            true,
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| {
+                    let site = this.pane(side).site.clone();
+                    let asks = (names.iter())
+                        .map(|name| this.ask(&site, &join(&dir, name), cx))
+                        .collect();
+                    let failed = |err: String| tf!("删除失败：{err}", err);
+                    this.run(side, "sftp_remove", asks, failed, window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// 复制路径；选了几个就是几行。
+    fn copy_paths(&mut self, side: Side, names: &[String], cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        // 本机的路径写成系统自己的样子
+        let native = pane.site == Self::local_site() && cfg!(windows);
+        let paths: Vec<String> = (names.iter())
+            .map(|name| match native {
+                true => pane.full(name).replace('/', "\\"),
+                false => pane.full(name),
+            })
+            .collect();
+        cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
+    }
+
+    /// 「在终端中打开」：目录就是它，文件是它所在的目录。
+    fn open_terminal(&mut self, side: Side, name: &str, cx: &mut Context<Self>) {
+        let pane = self.pane(side);
+        let dir = match pane.entry(name).map(|entry| entry.dir) {
+            Some(true) => pane.full(name),
+            _ => pane.path.clone(),
+        };
+        cx.emit(FilesEvent::Terminal(dir));
+    }
+
+    fn go_dialog(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        crate::workspace::ask_name(
+            tr("前往目录"),
+            tr("目录路径"),
+            self.pane(side).path.clone(),
+            tr("前往"),
+            false,
+            None,
+            window,
+            cx,
+            move |path, window, cx| {
+                this.update(cx, |this, cx| this.load(side, path, window, cx))
+                    .ok();
+            },
+        );
+    }
+
+    // ---- 画 ----
+
+    /// 右键菜单里的一项：对 `target` 做 `act`。
+    fn menu_item(
+        view: &WeakEntity<Self>,
+        label: &'static str,
+        target: &Target,
+        act: Act,
+    ) -> PopupMenuItem {
+        let (view, target) = (view.clone(), target.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| act(this, &target, window, cx))
+                .ok();
+        })
+    }
+
+    /// 一行的右键菜单。
+    fn row_menu(
+        view: WeakEntity<Self>,
+        side: Side,
+        name: String,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        move |menu, _, cx| {
+            let Some(this) = view.upgrade() else {
+                return menu;
+            };
+            let this = this.read(cx);
+            let pane = this.pane(side);
+            let Some(entry) = pane.entry(&name) else {
+                return menu;
+            };
+            let target = this.target(side, &name);
+            let one = target.names.len() == 1;
+            let remote = pane.site != Self::local_site();
+            let item = |label: &'static str, act: Act| Self::menu_item(&view, label, &target, act);
+            let send = match side {
+                Side::Left => tr("上传"),
+                Side::Right => tr("下载"),
+            };
+            let mut menu = menu.item(
+                item(send, |this, target, window, cx| {
+                    this.transfer(target.side, target.names.clone(), window, cx)
+                })
+                .disabled(!this.pane(side.other()).ready()),
+            );
+            if remote && !entry.dir {
+                menu = menu.item(
+                    item(tr("编辑"), |this, target, window, cx| {
+                        this.edit(target.side, &target.name, window, cx)
+                    })
+                    .disabled(!one),
+                );
+            }
+            menu = menu.item(
+                item(tr("重命名…"), |this, target, window, cx| {
+                    this.rename(target.side, &target.name, window, cx)
+                })
+                .disabled(!one),
+            );
+            // Windows 上的文件没有权限位
+            if entry.mode != 0 {
+                menu = menu.item(
+                    item(tr("权限…"), |this, target, window, cx| {
+                        this.chmod(target.side, &target.name, window, cx)
+                    })
+                    .disabled(!one),
+                );
+            }
+            menu = menu.item(item(tr("复制路径"), |this, target, _, cx| {
+                this.copy_paths(target.side, &target.names, cx)
+            }));
+            if side == Side::Right {
+                menu = menu.item(
+                    item(tr("在终端中打开"), |this, target, _, cx| {
+                        this.open_terminal(target.side, &target.name, cx)
+                    })
+                    .disabled(!one),
+                );
+            }
+            menu.separator()
+                .item(item(tr("删除…"), |this, target, window, cx| {
+                    this.remove(target.side, target.names.clone(), window, cx)
+                }))
+        }
+    }
+
+    /// 空白处的右键菜单。
+    fn blank_menu(
+        view: WeakEntity<Self>,
+        side: Side,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        move |menu, _, _| {
+            let (folder, refresh) = (view.clone(), view.clone());
+            menu.item(
+                PopupMenuItem::new(tr("新建文件夹…")).on_click(move |_, window, cx| {
+                    folder
+                        .update(cx, |this, cx| this.new_folder(side, window, cx))
+                        .ok();
+                }),
+            )
+            .item(
+                PopupMenuItem::new(tr("刷新")).on_click(move |_, window, cx| {
+                    refresh
+                        .update(cx, |this, cx| this.refresh(side, window, cx))
+                        .ok();
+                }),
+            )
+        }
+    }
+
+    /// 顶上的图标按钮；`ready` 是现在点得动。
+    fn tool(
+        id: (&'static str, usize),
+        icon: IconName,
+        tip: &'static str,
+        (on, ready): (bool, bool),
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let button =
+            ui::head_button(id, icon, on, cx).tooltip(move |window, cx| ui::tip(tip, window, cx));
+        match ready {
+            true => button.on_click(cx.listener(move |this, _, window, cx| act(this, window, cx))),
+            false => button.opacity(0.4).cursor_default(),
+        }
+    }
+
+    fn render_head(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (fg, muted, border, hover) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.border,
+            theme.list_hover,
+        );
+        let card = ui::tones(cx).card;
+        let pane = self.pane(side);
+        let name = self.site_name(&pane.site, cx);
+        let glyph = |site: &Site, this: &Self, cx: &App| match (&site.host, site.via == LOCAL) {
+            (Some(_), _) => super::host_chip(this.site_color(site, cx), 17.).into_any_element(),
+            (None, true) => ui::icon(IconName::Monitor).into_any_element(),
+            (None, false) => ui::icon(IconName::Server).into_any_element(),
+        };
+        // 左栏可选的几处；只有现在这一处就不用选
+        let choices: Vec<(Site, SharedString)> = match side {
+            Side::Left => (self.sources(cx).into_iter())
+                .map(|site| {
+                    let name = self.site_name(&site, cx);
+                    (site, name)
+                })
+                .collect(),
+            Side::Right => Vec::new(),
+        };
+        let choosable = side == Side::Left
+            && (choices.len() > 1 || !choices.iter().any(|(site, _)| *site == pane.site));
+        let who = match choosable {
+            false => h_flex()
+                .flex_none()
+                .max_w(px(200.))
+                .gap(px(7.))
+                .text_size(ui::text_px(13.))
+                .child(glyph(&pane.site, self, cx))
+                .child(ui::clipped(("files-who", side.ix()), name).min_w_0())
+                .into_any_element(),
+            true => {
+                let (view, current) = (cx.entity().downgrade(), pane.site.clone());
+                Button::new("files-source")
+                    .ghost()
+                    .small()
+                    .flex_none()
+                    .ml(px(-8.))
+                    .child(
+                        h_flex()
+                            .max_w(px(180.))
+                            .gap(px(7.))
+                            .child(glyph(&pane.site, self, cx))
+                            .child(ui::clipped("files-source-name", name).min_w_0()),
+                    )
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (at, (site, name)) in choices.iter().enumerate() {
+                            // 本机、窗口的那台主机在上面，另外连着的主机隔开
+                            if site.host.is_some() && at > 0 && choices[at - 1].0.host.is_none() {
+                                menu = menu.separator();
+                            }
+                            let (view, pick) = (view.clone(), site.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(*site == current)
+                                    .on_click(move |_, window, cx| {
+                                        let pick = pick.clone();
+                                        view.update(cx, |this, cx| {
+                                            this.set_source(pick, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        menu
+                    })
+                    .into_any_element()
+            }
+        };
+        // 路径：前面一截淡、最后一段加粗；点它填路径前往
+        let shown = match pane.path.is_empty() {
+            true => pane.asked.clone(),
+            false => pane.path.clone(),
+        };
+        let (front, last) = split_path(&shown);
+        let path = h_flex()
+            .id(("files-path", side.ix()))
+            .flex_1()
+            .min_w_0()
+            .h(px(28.))
+            .px(px(6.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .font_family(crate::fonts::mono())
+            .text_size(ui::text_px(12.5))
+            .child(
+                ui::clipped(("files-path-front", side.ix()), front.to_string())
+                    .flex_shrink(4.)
+                    .min_w_0()
+                    .text_ellipsis_start()
+                    .text_color(muted),
+            )
+            .child(
+                ui::clipped(("files-path-last", side.ix()), last.to_string())
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.go_dialog(side, window, cx)));
+        let ix = side.ix();
+        let has_up = pane.parent.is_some();
+        let sendable = !pane.picked.is_empty() && self.pane(side.other()).ready();
+        let mut tools: Vec<Stateful<Div>> = Vec::new();
+        if side == Side::Right {
+            tools.push(Self::tool(
+                ("files-follow", ix),
+                IconName::SquareTerminal,
+                tr("跟随终端目录"),
+                (self.follow, true),
+                cx,
+                |this, _, cx| this.toggle_follow(cx),
+            ));
+        }
+        tools.push(Self::tool(
+            ("files-up", ix),
+            IconName::ArrowUp,
+            tr("上一级"),
+            (false, has_up),
+            cx,
+            move |this, window, cx| this.up(side, window, cx),
+        ));
+        tools.push(Self::tool(
+            ("files-refresh", ix),
+            IconName::RotateCw,
+            tr("刷新"),
+            (false, true),
+            cx,
+            move |this, window, cx| this.refresh(side, window, cx),
+        ));
+        let (send_icon, send_tip) = match side {
+            Side::Left => (IconName::Upload, tr("上传")),
+            Side::Right => (IconName::Download, tr("下载")),
+        };
+        tools.push(Self::tool(
+            ("files-send", ix),
+            send_icon,
+            send_tip,
+            (false, sendable),
+            cx,
+            move |this, window, cx| {
+                let names = this.pane(side).picked.iter().cloned().collect();
+                this.transfer(side, names, window, cx);
+            },
+        ));
+        if side == Side::Right {
+            tools.push(Self::tool(
+                ("files-mkdir", ix),
+                IconName::FolderPlus,
+                tr("新建文件夹"),
+                (false, pane.ready()),
+                cx,
+                move |this, window, cx| this.new_folder(side, window, cx),
+            ));
+        }
+        let bar = h_flex()
+            .h(px(HEAD))
+            .flex_none()
+            .pl(px(14.))
+            .pr(px(6.))
+            .gap(px(2.))
+            .child(who);
+        let head = v_flex()
+            .flex_none()
+            .border_b_1()
+            .border_color(border)
+            .bg(card);
+        match fit(self.width.get()).time {
+            true => head.child(bar.child(path).children(tools)),
+            // 窄：路径另起一行
+            false => head
+                .child(bar.child(div().flex_1()).children(tools))
+                .child(h_flex().flex_none().px(px(8.)).pb(px(8.)).child(path)),
+        }
+        .into_any_element()
+    }
+
+    fn render_rows(
+        &self,
+        side: Side,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        // 键盘作用的那一栏，选中用侧栏选中行的颜色；另一栏用淡的（`list_active` 被组件库压到两成
+        // 不透明，比悬停还淡）
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let active = match self.active == side {
+            true => theme.sidebar_accent,
+            false => theme.list_active,
+        };
+        let folder = ui::folder_color(cx);
+        let fit = fit(self.width.get());
+        let pane = self.pane(side);
+        let now = Local::now();
+        let view = cx.entity().downgrade();
+        let ids: [&'static str; 2] = match side {
+            Side::Left => ["files-row-l", "files-name-l"],
+            Side::Right => ["files-row-r", "files-name-r"],
+        };
+        range
+            .filter_map(|ix| {
+                let entry = pane.entries.get(ix)?;
+                let picked = pane.picked.contains(&entry.name);
+                let icon = match (entry.dir, entry.link) {
+                    (true, true) => IconName::FolderSymlink,
+                    (true, false) => IconName::Folder,
+                    (false, true) => IconName::FileSymlink,
+                    (false, false) => IconName::File,
+                };
+                let size = match entry.dir {
+                    true => String::new(),
+                    false => human_size(entry.size),
+                };
+                let (click, press) = (entry.name.clone(), entry.name.clone());
+                let side_text = |width: f32, text: String| {
+                    div()
+                        .flex_none()
+                        .w(px(width))
+                        .text_right()
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted)
+                        .child(text)
+                };
+                Some(
+                    h_flex()
+                        .id((ids[0], ix))
+                        .h(px(ROW))
+                        .w_full()
+                        .px(px(8.))
+                        .gap(px(9.))
+                        .rounded(px(8.))
+                        .text_size(ui::text_px(13.5))
+                        .cursor_pointer()
+                        .when(picked, |row| row.bg(active))
+                        .when(!picked, |row| row.hover(|s| s.bg(hover)))
+                        .child(
+                            Icon::new(icon)
+                                .size(px(15.))
+                                .flex_none()
+                                .text_color(if entry.dir { folder } else { muted }),
+                        )
+                        .child(
+                            ui::clipped((ids[1], ix), entry.name.clone())
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .children(fit.size.then(|| side_text(70., size)))
+                        .children(
+                            fit.time
+                                .then(|| side_text(96., when_text(entry.mtime, now))),
+                        )
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            let (modifiers, count) = (event.modifiers(), event.click_count());
+                            this.click_row(side, &click, modifiers, count, window, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                // 右键点在没选中的行上：改成只选它，菜单是对它的
+                                this.active = side;
+                                if !this.pane(side).picked.contains(&press) {
+                                    this.pick_only(side, &press);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .context_menu(Self::row_menu(view.clone(), side, entry.name.clone()))
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    fn render_pane(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let pane = self.pane(side);
+        let head = self.render_head(side, cx);
+        let note = |text: SharedString| {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .px(px(20.))
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+                .child(div().whitespace_normal().child(text))
+        };
+        let count = pane.entries.len();
+        let loading = matches!(pane.load, Load::Loading);
+        let body = match &pane.load {
+            Load::Failed(err) => note(err.clone())
+                .child(
+                    Button::new(("files-retry", side.ix()))
+                        .small()
+                        .label(tr("重试"))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.refresh(side, window, cx)),
+                        ),
+                )
+                .into_any_element(),
+            Load::Loading if count == 0 => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new().small())
+                .into_any_element(),
+            Load::Ready if count == 0 => note(tr("此目录为空").into()).into_any_element(),
+            _ => uniform_list(
+                ("files-list", side.ix()),
+                count,
+                cx.processor(move |this, range: Range<usize>, _window, cx| {
+                    this.render_rows(side, range, cx)
+                }),
+            )
+            .track_scroll(&pane.scroll)
+            .size_full()
+            .into_any_element(),
+        };
+        let view = cx.entity().downgrade();
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .overflow_hidden()
+            .child(head)
+            .child(
+                div()
+                    .id(("files-area", side.ix()))
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(6.))
+                    .when(loading && count > 0, |area| area.opacity(0.6))
+                    .child(body)
+                    // 点空白处：不选了
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.active = side;
+                        this.focus.focus(window, cx);
+                        let pane = &mut this.panes[side.ix()];
+                        pane.picked.clear();
+                        (pane.anchor, pane.cursor) = (None, None);
+                        cx.notify();
+                    }))
+                    .context_menu(Self::blank_menu(view, side)),
+            )
+            .into_any_element()
+    }
+
+    /// 队列里一项右边写的：进度和速度、结果。
+    fn job_status(job: &Job, cx: &App) -> (SharedString, Hsla) {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        match &job.state {
+            JobState::Waiting => (tr("等待中").into(), muted),
+            JobState::Running => {
+                let step = &job.step;
+                let moved = match step.total {
+                    0 => human_size(step.done),
+                    total => format!("{}%", step.done * 100 / total),
+                };
+                let text = match job.rate() {
+                    Some(rate) => format!("{moved} · {}/s", human_size(rate)),
+                    None => moved,
+                };
+                (text.into(), muted)
+            }
+            JobState::Done(files, bytes) => {
+                let size = human_size(*bytes);
+                let text = match *files > 1 {
+                    true => tf!("已完成 · {n} 个文件 · {size}", n = files, size),
+                    false => tf!("已完成 · {size}", size),
+                };
+                (text.into(), muted)
+            }
+            JobState::Failed(err) => (tf!("传输失败：{err}", err).into(), danger),
+            JobState::Cancelled => (tr("已取消").into(), muted),
+        }
+    }
+
+    pub(super) fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.jobs.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let (fg, muted, border, primary, track) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.border,
+            theme.primary,
+            theme.secondary,
+        );
+        let card = ui::tones(cx).card;
+        // 正在传的在最上面，接着是排着的，再是有了结果的
+        let mut jobs: Vec<&Job> = self.jobs.iter().collect();
+        jobs.sort_by_key(|job| match job.state {
+            JobState::Running => 0,
+            JobState::Waiting => 1,
+            _ => 2,
+        });
+        let rows: Vec<AnyElement> = (jobs.into_iter())
+            .map(|job| {
+                let id = job.id;
+                let ix = id as usize;
+                let (status, color) = Self::job_status(job, cx);
+                let ratio = match (&job.state, job.step.total) {
+                    (JobState::Running, total) if total > 0 => {
+                        Some((job.step.done as f32 / total as f32).clamp(0., 1.))
+                    }
+                    _ => None,
+                };
+                let icon = match job.up {
+                    true => IconName::Upload,
+                    false => IconName::Download,
+                };
+                let close_tip = match job.live() {
+                    true => tr("取消"),
+                    false => tr("移除"),
+                };
+                let line = h_flex()
+                    .h(px(24.))
+                    .gap(px(8.))
+                    .child(Icon::new(icon).size(px(14.)).flex_none().text_color(muted))
+                    .child(
+                        ui::clipped(("files-job-name", ix), job.name.clone())
+                            .flex_shrink(1.)
+                            .max_w(px(240.))
+                            .text_color(fg),
+                    )
+                    .child(
+                        ui::clipped_with_tip(
+                            ("files-job-route", ix),
+                            job.route.clone(),
+                            job.route.clone(),
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        ui::clipped_with_tip(("files-job-status", ix), status.clone(), status)
+                            .flex_shrink(1.)
+                            .max_w(px(420.))
+                            .text_color(color),
+                    )
+                    .child(
+                        Button::new(("files-job-close", ix))
+                            .ghost()
+                            .xsmall()
+                            .flex_none()
+                            .icon(ui::icon_small(IconName::X))
+                            .tooltip(close_tip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_job(id, window, cx)
+                            })),
+                    );
+                v_flex()
+                    .child(line)
+                    .children(ratio.map(|ratio| {
+                        div()
+                            .h(px(2.))
+                            .w_full()
+                            .mb(px(3.))
+                            .rounded_full()
+                            .bg(track)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(primary)
+                                    .w(relative(ratio.max(0.01))),
+                            )
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            v_flex()
+                .id("files-queue")
+                .flex_none()
+                .max_h(px(138.))
+                .overflow_y_scroll()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(border)
+                .bg(card)
+                .px(px(14.))
+                .py(px(6.))
+                .text_size(ui::text_px(12.5))
+                .text_color(muted)
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+}
+
+/// 文件的修改时间和大小（看副本改没改过）。
+fn stamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+impl Render for FilesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let queue = self.render_queue(cx);
+        // 量一下有多宽；排法要变就再画一遍
+        let (width, view) = (self.width.clone(), cx.entity_id());
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let now = f32::from(bounds.size.width);
+                if fit(width.replace(now)) != fit(now) {
+                    cx.defer(move |cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        v_flex()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .gap(px(GAP))
+            .child(measure)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(GAP))
+                    .child(self.render_pane(Side::Left, cx))
+                    .child(self.render_pane(Side::Right, cx)),
+            )
+            .children(queue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Local, TimeZone as _};
+
+    use super::{Fit, child_name, fit, split_path, title_dir, valid_name, when_text};
+
+    #[test]
+    fn 窄了先收起时间再收起大小() {
+        let all = Fit {
+            time: true,
+            size: true,
+        };
+        assert_eq!(fit(f32::INFINITY), all);
+        assert_eq!(fit(900.), all);
+        assert!(!fit(700.).time && fit(700.).size);
+        assert!(!fit(480.).time && !fit(480.).size);
+    }
+
+    #[test]
+    fn 标题里认当前目录() {
+        assert_eq!(title_dir("dev@web-01: ~/app"), Some("~/app"));
+        assert_eq!(title_dir("dev@web-01:/var/www"), Some("/var/www"));
+        assert_eq!(title_dir("root@db: ~"), Some("~"));
+        // 别的程序设的标题、没有目录的不认
+        assert_eq!(title_dir("vim: notes.txt"), None);
+        assert_eq!(title_dir("dev@web-01"), None);
+        assert_eq!(title_dir("✳ Claude Code"), None);
+        assert_eq!(title_dir("make test: running"), None);
+    }
+
+    #[test]
+    fn 路径拆成前面一截和最后一段() {
+        assert_eq!(split_path("/var/www/releases"), ("/var/www/", "releases"));
+        assert_eq!(split_path("/"), ("", "/"));
+        assert_eq!(split_path("/srv"), ("/", "srv"));
+        assert_eq!(split_path("C:/Users/dev"), ("C:/Users/", "dev"));
+        assert_eq!(split_path("C:/"), ("", "C:/"));
+        assert_eq!(split_path(""), ("", ""));
+    }
+
+    #[test]
+    fn 上一级里认出刚才的目录() {
+        assert_eq!(child_name("/srv", "/srv/app"), Some("app"));
+        assert_eq!(child_name("/", "/srv"), Some("srv"));
+        assert_eq!(child_name("C:/", "C:/Users"), Some("Users"));
+        // 隔了一层的、只是前缀相同的、同一个目录都不算
+        assert_eq!(child_name("/srv", "/srv/app/bin"), None);
+        assert_eq!(child_name("/srv", "/srv2"), None);
+        assert_eq!(child_name("/srv", "/srv"), None);
+        assert_eq!(child_name("/srv/app", "/srv"), None);
+    }
+
+    #[test]
+    fn 名字不能带斜杠() {
+        assert!(valid_name("a.txt"));
+        assert!(!valid_name(""));
+        assert!(!valid_name("a/b"));
+        assert!(!valid_name(r"a\b"));
+        assert!(!valid_name(".."));
+    }
+
+    #[test]
+    fn 修改时间按远近写() {
+        let now = Local.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap();
+        let at = |d: u32, h: u32| Local.with_ymd_and_hms(2026, 12, d, h, 5, 0).unwrap();
+        assert_eq!(when_text(at(5, 9).timestamp() as u64, now), "今天 09:05");
+        assert_eq!(when_text(at(4, 23).timestamp() as u64, now), "昨天 23:05");
+        assert_eq!(when_text(at(1, 8).timestamp() as u64, now), "12-01 08:05");
+        let old = Local.with_ymd_and_hms(2025, 3, 4, 8, 0, 0).unwrap();
+        assert_eq!(when_text(old.timestamp() as u64, now), "2025-03-04");
+        assert_eq!(when_text(0, now), "");
+    }
+}

@@ -310,6 +310,8 @@ pub struct Row {
     pub agent: Option<fr_core::agent::Brief>,
     /// 对话会话在等人确认、回答
     pub asking: bool,
+    /// SSH 页的终端（协议 27）：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
+    pub ssh: Option<fr_core::protocol::SshBrief>,
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
@@ -1164,7 +1166,13 @@ impl TermBoard {
                 );
                 let watching = shown.contains(&id);
                 let from_live = matches!(before, Some(TermState::Running | TermState::Quiet));
-                if state == TermState::Waiting && from_live && !watching && !self.away.contains(&id)
+                // SSH 页的终端不提醒：里面跑的是远程的 shell，停下不等人处理
+                let alerting = item.info.ssh.is_none();
+                if state == TermState::Waiting
+                    && from_live
+                    && alerting
+                    && !watching
+                    && !self.away.contains(&id)
                 {
                     waiting.push(id);
                 }
@@ -1488,6 +1496,7 @@ impl TermBoard {
                 .agent
                 .as_ref()
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting),
+            ssh: listed.info.ssh.clone(),
         }
     }
 
@@ -1525,13 +1534,27 @@ impl TermBoard {
             let mut list: Vec<Row> = self.lists[machine]
                 .iter()
                 .map(|listed| self.make_row(machine, listed))
-                .filter(|row| row.task.is_none())
+                .filter(|row| row.task.is_none() && row.ssh.is_none())
                 .collect();
             list.sort_by(|a, b| {
                 (&a.entry.path, a.born, a.number).cmp(&(&b.entry.path, b.born, b.number))
             });
             rows.extend(list);
         }
+        rows
+    }
+
+    /// 电脑 `machine` 上的 SSH 终端（SSH 页左栏列的），按主机、序号。
+    pub fn ssh_rows(&self, machine: &str) -> Vec<Row> {
+        let mut rows: Vec<Row> = self
+            .lists
+            .get(machine)
+            .into_iter()
+            .flatten()
+            .filter(|listed| listed.info.ssh.is_some())
+            .map(|listed| self.make_row(machine, listed))
+            .collect();
+        rows.sort_by(|a, b| (&a.entry.path, a.number).cmp(&(&b.entry.path, b.number)));
         rows
     }
 
@@ -1803,6 +1826,7 @@ pub(crate) mod tests {
             born: 0,
             programs: None,
             task: None,
+            ssh: None,
             agent: None,
             asking: false,
         }

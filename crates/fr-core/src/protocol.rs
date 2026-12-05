@@ -124,6 +124,43 @@
 //! - `relay_input`：参数 `{relay, eof}`，`relay` 是 `relay_open` 的请求编号，请求带的字节写进 ssh 的
 //!   标准输入；`eof` 为真时写完关掉标准输入。不回响应。
 //!
+//! SSH（协议 27 起，见 [`SSH_SINCE`]）。主机、分组、快捷命令存在 [`crate::store::Store`] 里，用
+//! `state_apply` 改；连接由这台电脑的 kuaid 用系统的 ssh 发起：
+//! - `ssh_open`：参数 [`SshOpen`]。有同一个 `key` 的会话就接上，没有就起 `ssh -t` 连 `host`（登录方式、
+//!   跳板机照它的设置和分组的默认值）。响应是和 `term_open` 一样的终端流，之后照常用 `term_input`、
+//!   `term_resize`、`term_close`、`term_attach`。流里 `chunk: true`、`result` 是 `{ssh: SshBrief}` 的一条
+//!   是连到哪一步了（接上时一次，之后每变一次）；最后的 [`TermExit`] 带 `reason`（ssh 最后报的错）。
+//!   要密码、口令时先用存着的（请求里带的，没带就用 `ssh_secret` 存的），不对、没存、要确认主机密钥时
+//!   发 `ask` 问这个客户端。终端列表里这些会话带 [`TermInfo::ssh`]，只发给 27 以上的客户端。
+//! - `ssh_secret`：参数 `{host, secret}`，存下这台主机的密码或私钥口令（`secret` 为 null 是删掉），
+//!   存在这台电脑上只有当前用户能读的文件里。返回 `{hosts: [id]}`：现在存着密码的主机。
+//! - `ssh_secrets`：返回 `{hosts: [id]}`。
+//! - 密钥：`ssh_keys` 返回 `{keys: [SshKey]}`，这台电脑 `~/.ssh` 里的私钥。`ssh_key_new`（参数
+//!   [`SshKeyAsk`]：`name`、`kind`、`passphrase`）用 ssh-keygen 生成一对；`ssh_key_import`（`name`、
+//!   `public`，私钥的内容跟在请求后面）存进 `~/.ssh`，重名的在名字后面加序号；都返回新的 `{keys}`。
+//!   `ssh_key_install`（`name`、`host`、`secrets`）登录到主机 `host`（同 `ssh_open`），把公钥加进它的
+//!   `~/.ssh/authorized_keys`（已有的不重复加），返回 `{}`。
+//! - 导入：`ssh_config` 返回 `{hosts: [SshConfigHost]}`，这台电脑 `~/.ssh/config`（连同 `Include` 的
+//!   文件）里写的主机别名。
+//! - 端口转发（[`crate::store::Forward`]，用 `state_apply` 增删改）：`ssh_forward_set`（参数
+//!   [`ForwardAsk`]）开、关一条，记进 [`crate::store::Forward::on`]，返回新的整份状态；开着的由这台电脑的 kuaid 起
+//!   `ssh -N` 一直开着（启动时也起，断了自己重连），要密码时问发这个请求的客户端。`ssh_forwards` 返回
+//!   `{states: [ForwardState]}`：开着的各条连上没有、没连上的原因。监听在客户端的
+//!   （[`crate::store::Forward::client`]）：`ssh_forward_open`（参数 [`ForwardAsk`]）在这台起到主机的
+//!   那一段，监听这台的一个空闲端口，开起来了回一条 `chunk: true`、`result` 是 `{port}`，ssh 结束时
+//!   流结束；`cancel` 停下。
+//! - 文件：`sftp_list`（返回 [`SftpListing`]）、`sftp_stat`（`{entry}`，不存在是 null）、`sftp_mkdir`、
+//!   `sftp_remove`（目录连同里面的全部内容）、`sftp_rename`、`sftp_chmod`，参数 [`SftpAsk`]。`host` 是主机
+//!   的 id：这台电脑的 kuaid 起 `ssh -s … sftp` 连过去（登录同 `ssh_open`），连接留着复用；省略 `host` 是
+//!   这台电脑自己的文件。`sftp_copy`：参数 [`SftpCopy`]，在两处之间传一个文件或整个目录，由这台电脑的
+//!   kuaid 直接传；流里 `chunk: true`、`result` 是 [`SftpProgress`]，最后的 `result` 是 `{files, bytes}`，
+//!   `cancel` 停下（传了一半的文件删掉）。
+//! - 两头不在同一个 kuaid 这边的（这台电脑的文件传到另一台电脑保存的主机上），客户端在中间一块块传：
+//!   `sftp_open`（参数 [`SftpAsk`]，`write` 是新建来写）返回 `{handle, entry}`（读的有 `entry`：大小、
+//!   修改时间、权限）；`sftp_read`（参数 [`SftpHandle`]）接着读一块，数据跟在后面，空的是读完了；
+//!   `sftp_write` 接着写跟在后面的一块；`sftp_close` 关上，写的照 `from` 设修改时间和权限，没给 `from`
+//!   是没传完，写了一半的删掉。客户端断开时没关的都当没传完。
+//!
 //! 定时任务（协议 18 起，格式见 [`crate::tasks`]）。存在主机上，到点由 kuaid 按主机的本地时间运行，
 //! 没有客户端连着也照常运行：
 //! - `task_get`：返回 [`crate::tasks::TaskFile`]（任务、运行记录，`clock` 是主机现在的钟）。
@@ -207,14 +244,23 @@ use serde_json::Value;
 /// [`crate::agent::AGENT_SINCE`]。
 /// 26：新建终端的预设存在主机上（[`crate::store::Store::presets`]，`state_apply` 多了
 /// `set_presets`、`merge_presets` 两个动作）。见 [`PRESETS_SINCE`]。
+/// 27：SSH（`ssh_open`、`ssh_secret`、`ssh_secrets`）；[`crate::store::Store`] 多了 SSH 页的主机、分组、
+/// 快捷命令和改它们的动作；终端列表里带着 SSH 会话（[`TermInfo::ssh`]）。见 [`SSH_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;
 
 /// kuaid 的协议从这一版起保存预设。更旧的 kuaid 不认这两个动作（整串 `state_apply` 报错），存盘时
 /// 还会把文件里的预设丢掉：客户端对它不发，照旧用内置的预设、不能改。
 pub const PRESETS_SINCE: u32 = 26;
+
+/// kuaid 的协议从这一版起有 SSH 页的东西。更旧的 kuaid 不认那些方法和改动，客户端不显示 SSH 页。
+/// 客户端的协议从这一版起，kuaid 才在终端列表里发 SSH 会话。
+pub const SSH_SINCE: u32 = 27;
+
+/// SSH 会话的名字（[`SshOpen::key`]）以它开头，后面是主机的 id 和序号：`ssh/<主机>/<序号>`。
+pub const SSH_KEY: &str = "ssh/";
 
 /// kuaid 的协议从这一版起有归档。更旧的 kuaid 回「未知方法」，客户端不列归档、不显示「归档」。
 pub const ARCHIVE_SINCE: u32 = 24;
@@ -448,6 +494,263 @@ pub struct TermMarks {
 pub struct TermExit {
     /// 退出码；被信号杀掉或者查不到时为空
     pub exit: Option<i32>,
+    /// SSH 会话（协议 27 起）：ssh 最后报的错；正常退出的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `ssh_open` 的参数（协议 27 起）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SshOpen {
+    /// 主机的 id（[`crate::store::Store::server`]）
+    pub host: String,
+    /// 会话的名字（以 [`SSH_KEY`] 开头）：有同名的会话就接上，不另连
+    #[serde(default)]
+    pub key: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// 客户端自己存着的密码、私钥口令，按主机 id（目标和要经过的跳板机）。本机的 Kuai 从系统的凭据
+    /// 管理器里取了带上；没带的用 `ssh_secret` 存的
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
+    /// 登录后先进这个目录（没给用主机设置的初始目录）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
+/// SSH 会话连到哪一步了（协议 27 起）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshBrief {
+    /// 主机的 id
+    pub host: String,
+    /// 已经登录上了几台（跳板机和目标主机）
+    #[serde(default)]
+    pub stage: u32,
+    /// 一共要登录几台
+    #[serde(default)]
+    pub hops: u32,
+    /// 登录上了目标主机
+    #[serde(default)]
+    pub connected: bool,
+    /// ssh 结束了、而且是出错结束的：它最后报的错
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// 登录上目标主机的时刻（1970 年以来的秒数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// 正在把输出记到这个文件（发起连接的那台电脑上的路径，见 `ssh_record`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+}
+
+/// `ssh_load` 的参数（协议 27 起，SSH 页的「负载」）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SshLoadAsk {
+    /// 主机的 id
+    pub host: String,
+    /// 同 [`SshOpen::secrets`]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+/// 主机的负载：`ssh_load` 隔几秒来一份。大小的单位是字节，读不到的是 0。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshLoad {
+    /// CPU 占用的百分比；头一份没有（要两次读数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u32>,
+    #[serde(default)]
+    pub mem_total: u64,
+    #[serde(default)]
+    pub mem_used: u64,
+    /// 根目录所在的那个分区
+    #[serde(default)]
+    pub disk_total: u64,
+    #[serde(default)]
+    pub disk_used: u64,
+}
+
+/// `~/.ssh/config` 里写的一台主机（协议 27 起，`ssh_config`，导入时列出来）。连接用别名，ssh 自己读
+/// 设置；别的几项只给人看。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshConfigHost {
+    pub alias: String,
+    /// `HostName`；没写、和别名一样的是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// 不是 22 的端口
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// `~/.ssh` 里的一把私钥（协议 27 起，SSH 页的「密钥」）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshKey {
+    /// 文件名；主机的「私钥文件」里写 `~/.ssh/<name>`
+    pub name: String,
+    /// 类型（`ED25519`、`RSA 4096`）；认不出是空的
+    #[serde(default)]
+    pub kind: String,
+    /// 指纹（`SHA256:…`）；认不出是空的
+    #[serde(default)]
+    pub fingerprint: String,
+    /// 公钥那一行；没有 `.pub`、又取不出来的是空的
+    #[serde(default)]
+    pub public: String,
+    /// 是 ssh 不指定私钥时自己会试的名字（`id_ed25519` 这些）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+}
+
+/// `ssh_key_new`、`ssh_key_import`、`ssh_key_install` 的参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SshKeyAsk {
+    /// 密钥的文件名
+    #[serde(default)]
+    pub name: String,
+    /// `ssh_key_new`：`ed25519`、`rsa`（4096 位）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// `ssh_key_new`：私钥口令，空的是不设
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub passphrase: String,
+    /// `ssh_key_import`：公钥那一行；没给就从私钥里取（设了口令的取不出来）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub public: String,
+    /// `ssh_key_install`：装到哪台主机
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// `ssh_key_install`：同 [`SshOpen::secrets`]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+/// `ssh_forward_set`、`ssh_forward_open` 的参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ForwardAsk {
+    /// 哪一条（[`crate::store::Forward::id`]）
+    pub id: String,
+    /// `ssh_forward_set`：开还是关
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on: bool,
+    /// 同 [`SshOpen::secrets`]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+/// 一条开着的端口转发现在怎么样（`ssh_forwards`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardState {
+    pub id: String,
+    /// 连上了、在转发；不然是正在连，或者没连上（看 `reason`）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on: bool,
+    /// 没连上、断了的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// 哪台上的哪个路径（协议 27 起，SSH 页的「文件」）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Place {
+    /// 主机的 id（[`crate::store::Store::server`]），由收到请求的 kuaid 连过去；省略是它所在的这台电脑
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// 绝对路径，用 `/`；空的、`~` 开头的是主目录
+    #[serde(default)]
+    pub path: String,
+}
+
+/// `sftp_list`、`sftp_stat` 等的参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SftpAsk {
+    #[serde(flatten)]
+    pub place: Place,
+    /// `sftp_rename`：新的路径
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// `sftp_rename`：目标已有文件时换掉它
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replace: bool,
+    /// `sftp_chmod`：权限位
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+    /// `sftp_open`：新建来写（已有的清空）；不给是读
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub write: bool,
+    /// 客户端自己存着的密码、私钥口令（同 [`SshOpen::secrets`]）；带过一次，这条连接上之后的请求接着用
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+/// `sftp_read`、`sftp_write`、`sftp_close` 的参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SftpHandle {
+    /// `sftp_open` 给的
+    pub handle: u64,
+    /// `sftp_close` 写的那一头：来源的修改时间和权限
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SftpEntry>,
+}
+
+/// 目录里的一项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SftpEntry {
+    pub name: String,
+    /// 是目录（符号链接看它指向的）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dir: bool,
+    /// 是符号链接
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub link: bool,
+    #[serde(default)]
+    pub size: u64,
+    /// 修改时间，Unix 秒
+    #[serde(default)]
+    pub mtime: u64,
+    /// 权限位（`0o755` 这种）；Windows 上是 0
+    #[serde(default)]
+    pub mode: u32,
+}
+
+/// `sftp_list` 的结果：目录在前，再按名字。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SftpListing {
+    /// 规范化后的绝对路径
+    pub path: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    pub entries: Vec<SftpEntry>,
+}
+
+/// `sftp_copy` 的参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SftpCopy {
+    pub from: Place,
+    /// 目标的完整路径（带名字）
+    pub to: Place,
+    /// 目标已有时：文件换掉，目录合并进去。不给就报错
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub overwrite: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
+}
+
+/// `sftp_copy` 传到哪了。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SftpProgress {
+    /// 传目录时：正在传的文件（相对那个目录）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// 已传的字节
+    pub done: u64,
+    /// 一共多少字节
+    pub total: u64,
+    /// 传完了几个文件
+    #[serde(default)]
+    pub files: u32,
 }
 
 /// `term_list` 里的一项。
@@ -496,6 +799,9 @@ pub struct TermInfo {
     /// 回复的头一行。只发给握手时说自己是 25 以上的客户端
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::agent::Brief>,
+    /// 是一条 SSH 连接（协议 27 起）。只发给握手时说自己是 26 以上的客户端
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshBrief>,
 }
 
 /// 一条归档（协议 24 起）。

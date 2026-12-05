@@ -493,6 +493,7 @@ fn terminal(
                 let texts: Vec<&str> = marks.iter().map(|mark| mark.text.as_str()).collect();
                 eprintln!("（记着的消息 {} 条：{texts:?}）", marks.len());
             }
+            Ok(Ok(TermItem::Ssh(brief))) => eprintln!("（SSH 会话：{brief:?}）"),
             Ok(Ok(TermItem::Exited(code))) => {
                 println!("\n终端里的程序结束了，退出码 {code:?}");
                 return Ok(());

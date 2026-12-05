@@ -42,9 +42,11 @@ impl Hosted {
         let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
         let launch = Launch {
             token: token.to_string(),
-            program: match spawn.shell.is_empty() {
-                true => default_shell(),
-                false => spawn.shell.clone(),
+            program: match (spawn.program.is_empty(), spawn.shell.is_empty()) {
+                // 不开 shell（SSH 会话的 ssh）
+                (false, _) => spawn.program.clone(),
+                (true, true) => default_shell(),
+                (true, false) => spawn.shell.clone(),
             },
             cwd: spawn.cwd.clone(),
             cols: spawn.size.cols,

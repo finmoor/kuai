@@ -14,6 +14,8 @@ pub(super) enum Side {
     Sessions,
     Git,
     Files,
+    /// 单独一格，不和前三个共用仓库、工作区
+    Ssh,
 }
 
 impl Workspace {
@@ -24,6 +26,7 @@ impl Workspace {
         }
         match self.page {
             Page::Terms | Page::Tasks => Some(Side::Sessions),
+            Page::Ssh => Some(Side::Ssh),
             Page::Repo(ix) => {
                 self.tabs
                     .get(ix)
@@ -98,7 +101,8 @@ impl Workspace {
             overview.set_host(host.clone(), window, cx)
         });
         self.tasks_page
-            .update(cx, |page, cx| page.set_host(host, cx));
+            .update(cx, |page, cx| page.set_host(host.clone(), cx));
+        self.ssh_page.update(cx, |page, cx| page.set_host(host, cx));
         self.sync_title(window, cx);
         cx.notify();
     }
@@ -414,6 +418,18 @@ impl Workspace {
         let sessions = self.render_sessions_entry(side == Some(Side::Sessions), narrow, cx);
         let git = self.render_side_entry(false, side == Some(Side::Git), narrow, cx);
         let files = self.render_side_entry(true, side == Some(Side::Files), narrow, cx);
+        let ssh = page_segment(
+            "page-ssh",
+            IconName::Server,
+            "SSH",
+            side == Some(Side::Ssh),
+            narrow,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Ssh, window, cx)))
+        .when(narrow, |seg| {
+            seg.tooltip(|window, cx| ui::tip("SSH", window, cx))
+        });
         let admin = self.render_admin_tab(cx);
         // Linux 上标题栏是自己画的，关闭按钮默认直接关窗口，不经 `on_window_should_close`：
         // 退出前问一下要走一遍
@@ -463,6 +479,17 @@ impl Workspace {
                                     .child(sessions)
                                     .child(git)
                                     .child(files),
+                            )
+                            // SSH 单独一个底槽：它不跟着前三个的仓库、工作区走
+                            .child(
+                                h_flex()
+                                    .occlude()
+                                    .flex_none()
+                                    .ml(px(6.))
+                                    .p(px(2.))
+                                    .rounded(px(9.))
+                                    .bg(track)
+                                    .child(ssh),
                             )
                             .children(admin)
                     })
