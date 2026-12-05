@@ -49,6 +49,7 @@
 //!     --agent <claude|codex|opencode>  在 `--repo` 目录里开一个对话会话，说 `--text` 这句话，`--secs` 秒内
 //!                                收到的每件事打一行；要批准的选第一个选项。看完结束会话（不归档）
 //!     --text <话>                `--agent` 说的话
+//!     --agent-command <命令>     `--agent`、`--agent-caps` 用的预设命令；不写用程序的默认
 //!     --agent-caps <程序>        列出这个程序在主机上能用的模型、模式、命令
 
 use std::process::Command;
@@ -179,6 +180,7 @@ fn main() -> Result<()> {
                 | "--jump2"
                 | "--agent"
                 | "--agent-caps"
+                | "--agent-command"
                 | "--text"
         )
     };
@@ -250,9 +252,11 @@ fn main() -> Result<()> {
         };
         let agent: fr_core::agent::Agent = serde_json::from_value(serde_json::json!(name))
             .context("--agent 写 claude、codex 或 opencode")?;
+        let command = value("--agent-command").unwrap_or_default();
         if agent_caps.is_some() {
             let caps = block_on(conn.agent_caps(&fr_core::agent::CapsAsk {
                 agent,
+                command,
                 ..Default::default()
             }))?;
             for model in &caps.models {
@@ -275,6 +279,7 @@ fn main() -> Result<()> {
         return agent_session(
             conn,
             agent,
+            &command,
             &repo,
             &value("--text").unwrap_or_default(),
             Duration::from_secs(term_secs),
@@ -882,6 +887,7 @@ fn ms(d: Duration) -> f64 {
 fn agent_session(
     conn: &Connection,
     agent: fr_core::agent::Agent,
+    command: &str,
     cwd: &str,
     text: &str,
     secs: Duration,
@@ -890,6 +896,7 @@ fn agent_session(
     let started = Instant::now();
     let opened = block_on(conn.agent_open(&fr_core::agent::Open {
         agent,
+        command: command.to_string(),
         key: format!("{cwd}#99"),
         cwd: cwd.to_string(),
         text: text.to_string(),

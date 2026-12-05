@@ -805,8 +805,8 @@ pub enum Changed {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
     pub agent: Agent,
-    /// 预设的命令：运行哪个程序、前面设的环境变量（`CLAUDE_CONFIG_DIR=… claude`）。空着用
-    /// [`Agent::program`]
+    /// 预设的命令：用其中的程序、前面设的环境变量（`CLAUDE_CONFIG_DIR=… claude`），Claude 还用
+    /// `--settings` 里的 `env`；别的参数不用。空着用 [`Agent::program`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
     /// 会话列表里的名字（和终端的键一样算）
