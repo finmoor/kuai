@@ -8,12 +8,12 @@
 
 use std::rc::Rc;
 
-use fr_core::agent::{AskKind, Body, ChoiceKind, EditOp, Model, ToolClass};
+use fr_core::agent::{AskKind, Body, ChoiceKind, EditOp, Model, Set, ToolClass};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Enter as InputEnter, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::progress::ProgressCircle;
@@ -89,6 +89,21 @@ impl ChatView {
     fn current_effort(&self) -> String {
         // 空的是程序自己的设置（「默认」）：模型列表里的默认档位不一定是用户在程序里设的
         self.state.info.effort.clone()
+    }
+
+    /// 现在的速度档（模型有速度档时）：会话里记的（启动时程序报的实际那档，之后选的）；这个模型
+    /// 没有那档是标准（程序会去掉它）。
+    fn current_tier(&self) -> Option<String> {
+        let model = self
+            .current_model()
+            .filter(|model| !model.tiers.is_empty())?;
+        let tier = &self.state.info.tier;
+        // 旧版 kuaid 不报：按程序设置里的算
+        let fallback = match tier.is_empty() {
+            true => self.state.caps.tier.as_str(),
+            false => "",
+        };
+        Some(picker::tier_in(model, tier, fallback))
     }
 
     /// 现在的权限模式：选过的，没选过是程序默认的。
@@ -507,32 +522,36 @@ impl ChatView {
                     };
                     let modes = this.read(cx).modes();
                     let mode = this.read(cx).current_mode();
+                    let agent = this.read(cx).state.info.agent;
                     div()
                         .w(px(300.))
                         .px(px(12.))
                         .pt(px(10.))
                         .pb(px(12.))
-                        .child(modes_section(&view, &mode, &modes, cx))
+                        .child(modes_section(&view, agent, &mode, &modes, cx))
                         .into_any_element()
                 })
                 .into_any_element(),
         )
     }
 
-    /// 模型和思考深度的按钮（第六版 `.ctlb`）：「Opus 5.5 高」。点开是 [`model_picker`]。
+    /// 模型和思考深度的按钮（第六版 `.ctlb`）：「Opus 5.5 高」，不是标准速度时后面一个闪电。点开是
+    /// [`model_picker`]。
     fn model_trigger(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let effort = self.current_effort();
         let efforts = self
             .current_model()
             .is_some_and(|model| !model.efforts.is_empty());
+        let tier = self.current_tier().unwrap_or_default();
         let content = h_flex()
             .gap(px(7.))
             .child(picker::agent_icon(self.state.info.agent, 13., cx))
             .child(self.model_name())
             .when(efforts && !effort.is_empty(), |el| {
                 el.child(div().text_color(muted).child(picker::effort_label(&effort)))
-            });
+            })
+            .children(picker::tier_mark(&tier, cx));
         if self.state.caps.models.is_empty() && self.state.caps.modes.is_empty() {
             return h_flex()
                 .id("chat-model-off")
@@ -543,9 +562,20 @@ impl ChatView {
                 .into_any_element();
         }
         let view = cx.entity().downgrade();
+        // 模型多时有搜索框：打开就能打字，关上时清空
+        let search = self.state.caps.models.len() > picker::SEARCH_FROM;
+        let query = self.model_query.clone();
         Popover::new("chat-model-pick")
             .anchor(Anchor::BottomRight)
             .p_0()
+            .when(search, |popover| {
+                popover.track_focus(&self.model_query.focus_handle(cx))
+            })
+            .on_open_change(move |open, window, cx| {
+                if !*open {
+                    query.update(cx, |state, cx| state.set_value("", window, cx));
+                }
+            })
             .trigger(Trigger::new("chat-model", content.into_any_element()))
             .content(move |_, window, cx| {
                 let popover = cx.entity();
@@ -1024,7 +1054,8 @@ fn command_box(command: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 模型和思考深度的弹层（第六版 `.pick`）：左边模型，右边思考深度（档位随模型），底下模式。
+/// 模型和思考深度的弹层（第六版 `.pick`）：左边模型（多时上面有搜索框），右边思考深度（档位随模型）
+/// 和速度，底下模式。
 fn model_picker(
     view: &WeakEntity<ChatView>,
     popover: &Entity<PopoverState>,
@@ -1042,34 +1073,60 @@ fn model_picker(
         .map(|model| model.id.clone())
         .unwrap_or_else(|| this.state.info.model.clone());
     let effort = this.current_effort();
+    let tier = this.current_tier().unwrap_or_default();
     let modes = this.modes();
     let mode = this.current_mode();
     let modes_open = this.modes_open;
     let busy = this.live();
     let agent = this.state.info.agent;
+    let query_state = this.model_query.clone();
+    let search = models.len() > picker::SEARCH_FROM;
+    let query = match search {
+        true => query_state.read(cx).value().trim().to_string(),
+        false => String::new(),
+    };
     let theme = cx.theme();
     let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
     let tones = ui::tones(cx);
     // 点了以后照做、关掉弹层
-    let pick = |action: Pick| {
+    let act = {
         let (view, popover) = (view.clone(), popover.downgrade());
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        Rc::new(move |action: Pick, window: &mut Window, cx: &mut App| {
             popover
                 .update(cx, |popover, cx| popover.dismiss(window, cx))
                 .ok();
             view.update(cx, |this, cx| action(this, window, cx)).ok();
-        }
+        })
+    };
+    let pick = |action: Pick| {
+        let act = act.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| act(action.clone(), window, cx)
+    };
+    let pick_model = |id: String| -> Pick {
+        Rc::new(move |this, _, cx| {
+            let set = Set {
+                model: Some(id.clone()),
+                ..Default::default()
+            };
+            this.set(set, cx)
+        })
     };
     let mut model_list = v_flex()
         .id("chat-pick-models")
         .p(px(6.))
-        .max_h(px(360.))
+        .max_h(picker::list_high(search))
         .overflow_y_scroll();
+    let shown: Vec<(usize, &Model)> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, model)| picker::model_hit(&query, &model.id, &model.name, &model.detail))
+        .collect();
     if models.is_empty() {
         model_list = model_list.child(picker::empty(tr("无模型可选"), cx));
+    } else if shown.is_empty() {
+        model_list = model_list.child(picker::empty(tr("无匹配项"), cx));
     }
-    for (index, model) in models.iter().enumerate() {
-        let id = model.id.clone();
+    for &(index, model) in &shown {
         let on = model.id == current_id;
         model_list = model_list.child(
             picker::row(("chat-pick-model", index), true, false, cx)
@@ -1079,11 +1136,20 @@ fn model_picker(
                     el.child(picker::sub(model.detail.clone(), cx))
                 })
                 .when(on, |el| el.child(picker::check()))
-                .on_click(pick(Rc::new(move |this, _, cx| {
-                    this.set(Some(id.clone()), None, None, cx)
-                }))),
+                .on_click(pick(pick_model(model.id.clone()))),
         );
     }
+    // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
+    let first = shown.first().map(|(_, model)| model.id.clone());
+    let enter = {
+        let act = act.clone();
+        move |_: &InputEnter, window: &mut Window, cx: &mut App| {
+            if let Some(id) = &first {
+                cx.stop_propagation();
+                act(pick_model(id.clone()), window, cx);
+            }
+        }
+    };
     let mut effort_list = v_flex().p(px(6.));
     let levels = current
         .as_ref()
@@ -1105,9 +1171,33 @@ fn model_picker(
             .child(picker::effort_label(&level))
             .when(on, |el| el.child(picker::check()))
             .on_click(pick(Rc::new(move |this, _, cx| {
-                this.set(None, Some(value.clone()), None, cx)
+                let set = Set {
+                    effort: Some(value.clone()),
+                    ..Default::default()
+                };
+                this.set(set, cx)
             }))),
         );
+    }
+    let tiers = picker::tier_rows(&models, current.as_ref());
+    if !tiers.is_empty() {
+        let act = act.clone();
+        let on_pick = Rc::new(move |id: String, window: &mut Window, cx: &mut App| {
+            act(
+                Rc::new(
+                    move |this: &mut ChatView, _: &mut Window, cx: &mut Context<ChatView>| {
+                        let set = Set {
+                            tier: Some(id.clone()),
+                            ..Default::default()
+                        };
+                        this.set(set, cx)
+                    },
+                ),
+                window,
+                cx,
+            )
+        });
+        effort_list = effort_list.child(picker::tier_section("chat", &tiers, &tier, on_pick, cx));
     }
     let mode_info = picker::mode_info(&mode);
     let toggle_modes = {
@@ -1166,6 +1256,7 @@ fn model_picker(
         .map(|model| SharedString::from(model.label().to_string()));
     v_flex()
         .w(px(500.))
+        .when(search, |el| el.capture_action(enter))
         .child(
             h_flex()
                 // 两栏一样高：分隔线画到底
@@ -1175,6 +1266,7 @@ fn model_picker(
                         .flex_1()
                         .min_w_0()
                         .child(picker::column_head(tr("模型"), None, cx))
+                        .when(search, |el| el.child(picker::search_box(&query_state, cx)))
                         .child(model_list),
                 )
                 .child(
@@ -1194,7 +1286,7 @@ fn model_picker(
                 .pb(px(12.))
                 .border_t_1()
                 .border_color(border)
-                .child(modes_section(view, &mode, &modes, cx))
+                .child(modes_section(view, agent, &mode, &modes, cx))
         }))
         .child(foot)
         .into_any_element()
@@ -1203,6 +1295,7 @@ fn model_picker(
 /// 模式那一块（第六版 `.modes`）：一排图标（悬停看名字），下面现在的模式和说明。
 fn modes_section(
     view: &WeakEntity<ChatView>,
+    agent: fr_core::agent::Agent,
     current: &str,
     modes: &[&'static picker::ModeInfo],
     cx: &App,
@@ -1211,9 +1304,10 @@ fn modes_section(
     let (fg, muted) = (theme.foreground, theme.muted_foreground);
     // 叠在弹层底色上的深浅：弹层和侧栏底色不一样，不用实色
     let (track, on) = (fg.opacity(0.06), fg.opacity(0.1));
-    let (name, about) = match picker::mode_info(current) {
-        Some(info) => (tr(info.name).to_string(), tr(info.about).to_string()),
-        None => (current.to_string(), String::new()),
+    let about = tr(picker::mode_about(agent, current)).to_string();
+    let name = match picker::mode_info(current) {
+        Some(info) => tr(info.name).to_string(),
+        None => current.to_string(),
     };
     let segs = h_flex()
         .p(px(2.))
@@ -1235,7 +1329,11 @@ fn modes_section(
                         .hover(|s| s.text_color(fg))
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| {
-                                this.set(None, None, Some(id.to_string()), cx);
+                                let set = Set {
+                                    mode: Some(id.to_string()),
+                                    ..Default::default()
+                                };
+                                this.set(set, cx);
                                 cx.notify();
                             })
                             .ok();

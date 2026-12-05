@@ -17,7 +17,9 @@ use fr_core::protocol::{TERM_LAUNCH_SINCE, TermLaunch};
 use fr_core::task::{self, ArgStyle, Confirm, EFFORTS};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Enter as InputEnter, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -119,6 +121,8 @@ pub struct ChatBegin {
     /// 程序报的编号；空着是程序的默认
     pub model: String,
     pub effort: String,
+    /// 速度档；空着是程序的默认
+    pub tier: String,
     pub text: String,
 }
 
@@ -146,9 +150,14 @@ pub struct NewSession {
     /// 终端：命令里的模型、思考深度
     model: String,
     effort: String,
-    /// 对话：程序报的模型、思考深度编号；空着是程序的默认
+    /// 对话：程序报的模型、思考深度、速度档编号；空着是程序的默认
     chat_model: String,
     chat_effort: String,
+    chat_tier: String,
+    /// 弹层里模型栏的搜索框（模型多时才有）
+    model_query: Entity<InputState>,
+    /// 弹层里换了程序、模型列表还没读到：读到后有搜索框就把焦点给它（弹层关了作罢）
+    search_focus: bool,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
     looked: Option<(ArgStyle, String)>,
     placeholder: Option<SharedString>,
@@ -222,9 +231,19 @@ impl NewSession {
         };
         let (model, effort) = remembered(&form.models);
         let (chat_model, chat_effort) = remembered(&form.chat_models);
+        let chat_tier = preset
+            .as_ref()
+            .and_then(|id| form.chat_tiers.get(id).cloned())
+            .unwrap_or_default();
+        let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
         let focus = cx.focus_handle();
         let subscriptions =
             vec![
+                cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { shift: false, .. } => this.begin(window, cx),
@@ -253,6 +272,9 @@ impl NewSession {
             effort,
             chat_model,
             chat_effort,
+            chat_tier,
+            model_query,
+            search_focus: false,
             looked: None,
             placeholder: None,
             menu: TokenMenu::default(),
@@ -389,6 +411,11 @@ impl NewSession {
         };
         (self.model, self.effort) = remembered(&form.models);
         (self.chat_model, self.chat_effort) = remembered(&form.chat_models);
+        self.chat_tier = self
+            .preset
+            .as_ref()
+            .and_then(|id| form.chat_tiers.get(id).cloned())
+            .unwrap_or_default();
         cx.notify();
     }
 
@@ -452,6 +479,32 @@ impl NewSession {
         cx.notify();
     }
 
+    /// 对话会话的速度档（模型有速度档时）：选过的（这个模型有这一档），不然是程序设置里的，都没有是标准。
+    fn chat_tier_in(&self, model: &Model, caps: &Caps) -> String {
+        picker::tier_in(model, &self.chat_tier, &caps.tier)
+    }
+
+    fn pick_chat_tier(&mut self, tier: String, cx: &mut Context<Self>) {
+        self.chat_tier = tier;
+        cx.notify();
+    }
+
+    /// 交给程序的速度档：选过、这个模型也有的；别的空着，用程序设置里的。
+    fn chat_tier_used(&self, cx: &App) -> String {
+        let Some(CapsState::Ready(caps)) = self.caps(cx) else {
+            return String::new();
+        };
+        let has = self.chat_model_in(&caps).is_some_and(|model| {
+            picker::tier_choices(model)
+                .iter()
+                .any(|tier| tier.id == self.chat_tier)
+        });
+        match has {
+            true => self.chat_tier.clone(),
+            false => String::new(),
+        }
+    }
+
     // ---------- 开始 ----------
 
     /// 回车、点发送键。
@@ -471,6 +524,7 @@ impl NewSession {
                 command: picker::chat_command(&preset.command),
                 model: self.chat_model.clone(),
                 effort: self.chat_effort.clone(),
+                tier: self.chat_tier_used(cx),
                 text: text.clone(),
             }),
             _ => None,
@@ -513,7 +567,7 @@ impl NewSession {
         })));
     }
 
-    /// 记住这次选的：仓库、程序、对话还是终端、各程序的模型和思考深度。
+    /// 记住这次选的：仓库、程序、对话还是终端、各程序的模型、思考深度和速度档。
     fn remember(&mut self, cx: &mut Context<Self>) {
         let is_repo = self
             .repo
@@ -522,6 +576,7 @@ impl NewSession {
         let (repo, id, chat) = (self.repo.clone(), self.preset.clone(), self.chat);
         let models = (self.model.clone(), self.effort.clone());
         let chat_models = (self.chat_model.clone(), self.chat_effort.clone());
+        let chat_tier = self.chat_tier.clone();
         let remember = |map: &mut std::collections::BTreeMap<String, (String, String)>,
                         id: &str,
                         pair: (String, String)| {
@@ -540,6 +595,10 @@ impl NewSession {
                 if let Some(id) = &id {
                     remember(&mut form.models, id, models);
                     remember(&mut form.chat_models, id, chat_models);
+                    match chat_tier.is_empty() {
+                        true => drop(form.chat_tiers.remove(id)),
+                        false => drop(form.chat_tiers.insert(id.clone(), chat_tier)),
+                    }
                 }
                 if let Some(repo) = &repo {
                     // 不是仓库的目录另记一份（「最近」里按路径还原它）
@@ -776,20 +835,26 @@ impl NewSession {
             .into_any_element()
     }
 
-    /// 右下角的按钮（第六版 `.ctlb`）：对话是「图标 模型 思考深度」，终端是「图标 程序 模型」。点开选
-    /// 程序、模型、思考深度。
+    /// 右下角的按钮（第六版 `.ctlb`）：对话是「图标 模型 思考深度」（不是标准速度时加个闪电），终端是
+    /// 「图标 程序 模型」。点开选程序、模型、思考深度、速度。
     fn render_pick(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let chosen = self.chosen(cx);
         let content = match (&chosen, self.chat_on(cx)) {
             (Some(preset), true) => {
                 let agent = self.agent(cx).unwrap_or_default();
-                let (name, effort) = match self.caps(cx) {
+                let (name, effort, tier) = match self.caps(cx) {
                     Some(CapsState::Ready(caps)) => match self.chat_model_in(&caps) {
-                        Some(model) => (model.label().to_string(), self.chat_effort_in(model)),
-                        None => (program_name(preset, true), String::new()),
+                        Some(model) => {
+                            let tier = match model.tiers.is_empty() {
+                                true => String::new(),
+                                false => self.chat_tier_in(model, &caps),
+                            };
+                            (model.label().to_string(), self.chat_effort_in(model), tier)
+                        }
+                        None => (program_name(preset, true), String::new(), String::new()),
                     },
-                    _ => (program_name(preset, true), String::new()),
+                    _ => (program_name(preset, true), String::new(), String::new()),
                 };
                 h_flex()
                     .gap(px(7.))
@@ -798,6 +863,7 @@ impl NewSession {
                     .when(!effort.is_empty(), |el| {
                         el.child(div().text_color(muted).child(picker::effort_label(&effort)))
                     })
+                    .children(picker::tier_mark(&tier, cx))
             }
             (Some(preset), false) => {
                 let color = presets::color(&preset.icon, preset.hue, cx);
@@ -815,15 +881,49 @@ impl NewSession {
                 .child(tr("终端")),
         };
         let view = cx.entity().downgrade();
+        // 模型多时有搜索框：打开就能打字，关上时清空
+        let search = self.model_rows(cx) > picker::SEARCH_FROM;
+        let (query, closed) = (self.model_query.clone(), view.clone());
         Popover::new("new-pick")
             .anchor(Anchor::BottomRight)
             .p_0()
+            .when(search, |popover| {
+                popover.track_focus(&self.model_query.focus_handle(cx))
+            })
+            .on_open_change(move |open, window, cx| {
+                if !*open {
+                    query.update(cx, |state, cx| state.set_value("", window, cx));
+                    closed.update(cx, |this, _| this.search_focus = false).ok();
+                }
+            })
             .trigger(Trigger::new("new-pick-button", content.into_any_element()))
-            .content(move |_, window, cx| {
+            .content(move |state, window, cx| {
                 let popover = cx.entity();
-                pick3(&view, &popover, window, cx)
+                // 弹层这时正在更新：焦点句柄从这里拿，不能再读它
+                let focus = state.focus_handle(cx);
+                pick3(&view, &popover, focus, window, cx)
             })
             .into_any_element()
+    }
+
+    /// 模型栏现在列着几个模型（够多时有搜索框）。
+    fn model_rows(&self, cx: &App) -> usize {
+        match self.chat_on(cx) {
+            true => match self.caps(cx) {
+                Some(CapsState::Ready(caps)) => caps.models.len(),
+                _ => 0,
+            },
+            false if self.takes_model(cx) => self.model_choices(cx).0.len(),
+            false => 0,
+        }
+    }
+
+    /// 模型栏的搜索框里写的（没有搜索框时是空的：不筛）。
+    fn model_filter(&self, cx: &App) -> String {
+        match self.model_rows(cx) > picker::SEARCH_FROM {
+            true => self.model_query.read(cx).value().trim().to_string(),
+            false => String::new(),
+        }
     }
 
     /// 输入框下面一行（第六版 `.where`）：仓库（点了弹选仓库的框）和它的分支；临时会话写「临时目录」。
@@ -931,6 +1031,14 @@ impl Render for NewSession {
         self.sync_models(cx);
         self.sync_caps(cx);
         self.sync_placeholder(window, cx);
+        // 弹层里换的程序读到了模型列表、有了搜索框：焦点给它
+        if self.search_focus && self.model_rows(cx) > picker::SEARCH_FROM {
+            self.search_focus = false;
+            cx.defer_in(window, |this, window, cx| {
+                this.model_query
+                    .update(cx, |state, cx| state.focus(window, cx))
+            });
+        }
         let theme = cx.theme();
         let (border, bg, muted, fg, hover) = (
             theme.border,
@@ -1115,9 +1223,11 @@ impl Render for NewSession {
 }
 
 /// 选程序、模型、思考深度的弹层（第六版 `.pick3`）：三栏。选程序、模型不关弹层，选了思考深度关。
+/// `popover_focus` 是弹层自己的焦点。
 fn pick3(
     view: &WeakEntity<NewSession>,
     popover: &Entity<PopoverState>,
+    popover_focus: FocusHandle,
     _: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -1134,10 +1244,29 @@ fn pick3(
         .filter(|preset| preset.shown || Some(&preset.id) == now.as_ref())
         .collect();
     let pick_preset = |id: Option<String>| {
-        let view = view.clone();
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        let (view, popover_focus) = (view.clone(), popover_focus.clone());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let id = id.clone();
-            view.update(cx, |this, cx| this.pick_preset(id, cx)).ok();
+            view.update(cx, |this, cx| {
+                if this.preset == id {
+                    return;
+                }
+                // 换了程序，模型列表换了：搜索框清空。焦点可能在搜索框里，新程序的模型少、没有
+                // 搜索框时焦点交给弹层（不然 Esc 关不掉）
+                this.model_query
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                this.pick_preset(id, cx);
+                let search = this.model_rows(cx) > picker::SEARCH_FROM;
+                match search {
+                    true => this
+                        .model_query
+                        .update(cx, |state, cx| state.focus(window, cx)),
+                    false => popover_focus.focus(window, cx),
+                }
+                // 列表可能还在读：读到后再看要不要给搜索框（见 `render`）
+                this.search_focus = !search;
+            })
+            .ok();
         }
     };
     // 程序：只能开终端的写个「终端」
@@ -1184,12 +1313,37 @@ fn pick3(
             .child(tr("终端"))
             .on_click(pick_preset(None)),
     );
-    let (models, efforts) = match chat_on {
+    let (models, efforts, first) = match chat_on {
         true => chat_columns(view, popover, this, cx),
         false => terminal_columns(view, popover, this, cx),
     };
+    let search = this.model_rows(cx) > picker::SEARCH_FROM;
+    let models = v_flex()
+        .when(search, |el| {
+            el.child(picker::search_box(&this.model_query, cx))
+        })
+        .child(models);
+    // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
+    let enter = {
+        let view = view.clone();
+        move |_: &InputEnter, _: &mut Window, cx: &mut App| {
+            let Some(id) = first.clone() else {
+                return;
+            };
+            cx.stop_propagation();
+            view.update(cx, |this, cx| match chat_on {
+                true => this.pick_chat_model(id, cx),
+                false => {
+                    this.model = id;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }
+    };
     v_flex()
         .w(px(640.))
+        .when(search, |el| el.capture_action(enter))
         .child(
             h_flex()
                 // 三栏一样高：中间两条分隔线画到底
@@ -1223,18 +1377,21 @@ fn pick3(
         .into_any_element()
 }
 
-/// 对话会话的模型、思考深度两栏：主机上的程序报的。
+/// 模型栏、思考深度栏，和搜索框里按 Enter 时选的那个模型（筛出来的第一个）。
+type Columns = (AnyElement, AnyElement, Option<String>);
+
+/// 对话会话的模型、思考深度（和速度）两栏：主机上的程序报的。
 fn chat_columns(
     view: &WeakEntity<NewSession>,
     popover: &Entity<PopoverState>,
     this: &NewSession,
     cx: &App,
-) -> (AnyElement, AnyElement) {
+) -> Columns {
     let agent = this.agent(cx).unwrap_or_default();
     let mut models = v_flex()
         .id("new-pick-models")
         .p(px(6.))
-        .max_h(px(360.))
+        .max_h(picker::list_high(this.model_rows(cx) > picker::SEARCH_FROM))
         .overflow_y_scroll();
     let mut efforts = v_flex().p(px(6.));
     let caps = match this.caps(cx) {
@@ -1244,6 +1401,7 @@ fn chat_columns(
             return (
                 models.child(picker::empty(text, cx)).into_any_element(),
                 efforts.child(picker::empty("—", cx)).into_any_element(),
+                None,
             );
         }
         // 正在问，或者还没连上主机
@@ -1253,14 +1411,25 @@ fn chat_columns(
                     .child(picker::empty(tr("正在读取模型列表…"), cx))
                     .into_any_element(),
                 efforts.child(picker::empty("—", cx)).into_any_element(),
+                None,
             );
         }
     };
     let current = this.chat_model_in(&caps).cloned();
+    let query = this.model_filter(cx);
+    let shown: Vec<(usize, &Model)> = caps
+        .models
+        .iter()
+        .enumerate()
+        .filter(|(_, model)| picker::model_hit(&query, &model.id, &model.name, &model.detail))
+        .collect();
     if caps.models.is_empty() {
         models = models.child(picker::empty(tr("无模型可选"), cx));
+    } else if shown.is_empty() {
+        models = models.child(picker::empty(tr("无匹配项"), cx));
     }
-    for (index, model) in caps.models.iter().enumerate() {
+    let first = shown.first().map(|(_, model)| model.id.clone());
+    for &(index, model) in &shown {
         let on = current.as_ref().is_some_and(|now| now.id == model.id);
         let id = model.id.clone();
         let view = view.clone();
@@ -1310,7 +1479,20 @@ fn chat_columns(
             }),
         );
     }
-    (models.into_any_element(), efforts.into_any_element())
+    // 速度：选了不关弹层（和选模型一样，常和思考深度一起选）
+    let tiers = picker::tier_rows(&caps.models, current.as_ref());
+    if !tiers.is_empty() {
+        let now = current
+            .as_ref()
+            .map(|model| this.chat_tier_in(model, &caps))
+            .unwrap_or_default();
+        let view = view.clone();
+        let on_pick = Rc::new(move |id: String, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.pick_chat_tier(id, cx)).ok();
+        });
+        efforts = efforts.child(picker::tier_section("new", &tiers, &now, on_pick, cx));
+    }
+    (models.into_any_element(), efforts.into_any_element(), first)
 }
 
 /// 终端的模型、思考深度两栏：命令的参数（Claude Code 是别名，别的读主机上的）。
@@ -1319,11 +1501,11 @@ fn terminal_columns(
     popover: &Entity<PopoverState>,
     this: &NewSession,
     cx: &App,
-) -> (AnyElement, AnyElement) {
+) -> Columns {
     let mut models = v_flex()
         .id("new-pick-models")
         .p(px(6.))
-        .max_h(px(360.))
+        .max_h(picker::list_high(this.model_rows(cx) > picker::SEARCH_FROM))
         .overflow_y_scroll();
     let mut efforts = v_flex().p(px(6.));
     if !this.takes_model(cx) {
@@ -1332,9 +1514,17 @@ fn terminal_columns(
                 .child(picker::empty(tr("无模型可选"), cx))
                 .into_any_element(),
             efforts.child(picker::empty("—", cx)).into_any_element(),
+            None,
         );
     }
     let (choices, note) = this.model_choices(cx);
+    let query = this.model_filter(cx);
+    let all = choices.len();
+    let choices: Vec<(String, String)> = choices
+        .into_iter()
+        .filter(|(id, name)| picker::model_hit(&query, id, name, ""))
+        .collect();
+    let first = choices.first().map(|(id, _)| id.clone());
     let now = this.model.clone();
     let pick_model = |model: String| {
         let view = view.clone();
@@ -1347,15 +1537,21 @@ fn terminal_columns(
             .ok();
         }
     };
-    models = models.child(
-        picker::row("new-pick-model-default", true, false, cx)
-            .child(tr("默认"))
-            .when(now.is_empty(), |el| el.child(picker::check()))
-            .on_click(pick_model(String::new())),
-    );
+    // 搜索时只列对得上的
+    let filtering = !query.is_empty();
+    if !filtering {
+        models = models.child(
+            picker::row("new-pick-model-default", true, false, cx)
+                .child(tr("默认"))
+                .when(now.is_empty(), |el| el.child(picker::check()))
+                .on_click(pick_model(String::new())),
+        );
+    } else if choices.is_empty() && all > 0 {
+        models = models.child(picker::empty(tr("无匹配项"), cx));
+    }
     // 上次选的不在列表里（列表还没读到、主机上没有了）：照样列出来，看得出选的是它
     let mut rows = choices;
-    if !now.is_empty() && !rows.iter().any(|(id, _)| *id == now) {
+    if !filtering && !now.is_empty() && !rows.iter().any(|(id, _)| *id == now) {
         rows.insert(0, (now.clone(), String::new()));
     }
     for (index, (id, name)) in rows.into_iter().enumerate() {
@@ -1384,7 +1580,7 @@ fn terminal_columns(
         .and_then(|style| style.effort_in_model(&this.model));
     if in_model.is_some() {
         efforts = efforts.child(picker::empty(tr("模型名称已含思考深度。"), cx));
-        return (models.into_any_element(), efforts.into_any_element());
+        return (models.into_any_element(), efforts.into_any_element(), first);
     }
     for effort in std::iter::once("").chain(EFFORTS) {
         let on = this.effort == effort;
@@ -1412,7 +1608,7 @@ fn terminal_columns(
             }),
         );
     }
-    (models.into_any_element(), efforts.into_any_element())
+    (models.into_any_element(), efforts.into_any_element(), first)
 }
 
 #[cfg(test)]

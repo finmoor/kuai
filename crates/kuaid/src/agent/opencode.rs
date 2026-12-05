@@ -308,8 +308,7 @@ fn read_caps(http: &Http) -> Caps {
                     .flatten()
                     .filter_map(|v| v["id"].as_str().map(str::to_string))
                     .collect(),
-                effort: String::new(),
-                default: false,
+                ..Default::default()
             })
         })
         .collect();
@@ -358,6 +357,7 @@ fn read_caps(http: &Http) -> Caps {
         modes: modes(),
         commands,
         steer: true,
+        ..Default::default()
     }
 }
 

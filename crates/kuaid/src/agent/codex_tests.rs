@@ -347,6 +347,68 @@ fn 技能的提法() {
     assert!(mentions("用 $review 看看", "review"));
     assert!(!mentions("用 $reviewer 看看", "review"));
     assert!(mentions("$review", "review"));
-    assert_eq!(policy("full").0, "never");
     assert_eq!(strip_ansi("\u{1b}[31mERROR\u{1b}[0m x"), "ERROR x");
+}
+
+/// 四种模式都写明审批交给谁：用户配置了 `approvals_reviewer = "auto_review"` 时，「每次询问」
+/// 「自动接受修改」也得问人。没选过是「自动」。
+#[test]
+fn 模式和审批() {
+    let of = |mode: &str| {
+        let policy = policy(mode);
+        (policy.approval, policy.sandbox, policy.reviewer)
+    };
+    assert_eq!(of("supervised"), ("untrusted", "workspace-write", "user"));
+    assert_eq!(of("edits"), ("on-request", "workspace-write", "user"));
+    assert_eq!(of("auto"), ("on-request", "workspace-write", "auto_review"));
+    assert_eq!(of(""), of("auto"));
+    assert_eq!(of("full"), ("never", "danger-full-access", "user"));
+    let modes = modes();
+    let ids: Vec<&str> = modes.iter().map(|mode| mode.id.as_str()).collect();
+    assert_eq!(ids, ["supervised", "edits", "auto", "full"]);
+    assert!(modes.iter().any(|mode| mode.id == "auto" && mode.default));
+}
+
+/// 模型列表里的速度档（0.174 的格式）；配置里的旧名字（`fast`）认成编号。
+#[test]
+fn 速度档() {
+    let list = models(&json!({ "data": [
+        { "id": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+          "supportedReasoningEfforts": [{ "reasoningEffort": "high" }],
+          "serviceTiers": [
+            { "id": "priority", "name": "Fast", "description": "2x speed, increased usage" },
+            { "id": "ultrafast", "name": "Ultrafast", "description": "The fastest" } ] },
+        { "id": "gpt-6.2-astra", "displayName": "GPT-6.2-Astra",
+          "serviceTiers": [{ "id": "priority", "name": "Fast", "description": "" }] },
+        { "id": "old", "displayName": "Old" } ] }));
+    let ids = |model: &Model| model.tiers.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&list[0]), ["priority", "ultrafast"]);
+    assert_eq!(list[0].tiers[0].name, "Fast");
+    assert_eq!(ids(&list[1]), ["priority"]);
+    assert!(list[2].tiers.is_empty());
+    assert_eq!(configured_tier("fast", &list), "priority");
+    assert_eq!(configured_tier("ultrafast", &list), "ultrafast");
+    assert_eq!(configured_tier("flex", &list), "flex");
+    assert_eq!(
+        config_tier(&json!({ "config": { "service_tier": "fast" } }), &list),
+        "priority"
+    );
+    assert_eq!(config_tier(&json!({ "config": {} }), &list), "");
+    // 启动时 Codex 报的实际那档：没有是标准
+    assert_eq!(tier_of(&json!("priority")), "priority");
+    assert_eq!(tier_of(&Value::Null), fr_core::agent::TIER_STANDARD);
+}
+
+/// 配置和模型列表谁先回来都认得出配置里的速度档。
+#[test]
+fn 配置先回来也认得速度档() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    let config = json!({ "config": { "service_tier": "fast" } });
+    handler.on_response(&sink, Pending::Config, &config, None);
+    assert_eq!(state(&session).caps.tier, "fast");
+    let list =
+        json!({ "data": [{ "id": "m", "serviceTiers": [{ "id": "priority", "name": "Fast" }] }] });
+    handler.on_response(&sink, Pending::Models, &list, None);
+    assert_eq!(state(&session).caps.tier, "priority");
 }

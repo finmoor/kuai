@@ -15,7 +15,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
     Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, ItemStatus,
-    Limit, Mode, Model, Question, QuestionOption, Set, Status, Todo, TodoState, ToolClass, TurnEnd,
+    Limit, Mode, Model, Question, QuestionOption, Set, Status, Tier, Todo, TodoState, ToolClass,
+    TurnEnd,
 };
 use fr_core::i18n::tr;
 use serde_json::{Value, json};
@@ -27,35 +28,65 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
 
-/// 我们的权限模式 → Codex 的审批策略和沙箱。
-fn policy(mode: &str) -> (&'static str, &'static str, Value) {
+/// 我们的一种权限模式在 Codex 那边怎么设。
+struct Policy {
+    /// 审批策略（`approvalPolicy`）
+    approval: &'static str,
+    /// 沙箱：`thread/start` 用的名字和 `turn/start` 用的写法
+    sandbox: &'static str,
+    sandbox_policy: Value,
+    /// 要批准的交给谁（`approvalsReviewer`）：`user` 问人，`auto_review` 由 Codex 的审阅代理判断。
+    /// 每次都给：不给时用用户配置里的，配置了 `auto_review` 的话「每次询问」也不会问人
+    reviewer: &'static str,
+}
+
+/// 我们的权限模式 → Codex 的设置。没选过（空着）是「自动」。
+fn policy(mode: &str) -> Policy {
+    let workspace = |approval, reviewer| Policy {
+        approval,
+        sandbox: "workspace-write",
+        sandbox_policy: json!({ "type": "workspaceWrite" }),
+        reviewer,
+    };
     match mode {
-        "supervised" => (
-            "untrusted",
-            "workspace-write",
-            json!({ "type": "workspaceWrite" }),
-        ),
-        "full" => (
-            "never",
-            "danger-full-access",
-            json!({ "type": "dangerFullAccess" }),
-        ),
-        _ => (
-            "on-request",
-            "workspace-write",
-            json!({ "type": "workspaceWrite" }),
-        ),
+        "supervised" => workspace("untrusted", "user"),
+        "edits" => workspace("on-request", "user"),
+        "full" => Policy {
+            approval: "never",
+            sandbox: "danger-full-access",
+            sandbox_policy: json!({ "type": "dangerFullAccess" }),
+            reviewer: "user",
+        },
+        _ => workspace("on-request", "auto_review"),
     }
 }
 
 fn modes() -> Vec<Mode> {
-    ["supervised", "edits", "full"]
+    ["supervised", "edits", "auto", "full"]
         .into_iter()
         .map(|id| Mode {
             id: id.to_string(),
-            default: id == "edits",
+            default: id == "auto",
         })
         .collect()
+}
+
+/// Codex 报的速度档 → 我们记的：没有是标准。
+fn tier_of(value: &Value) -> String {
+    match value.as_str() {
+        Some(tier) if !tier.is_empty() => tier.to_string(),
+        _ => fr_core::agent::TIER_STANDARD.to_string(),
+    }
+}
+
+/// 配置里写的速度档（`service_tier`，旧写法是名字，如 `fast`）→ 模型列表里的编号（`priority`）。
+/// 对不上的照原样。
+fn configured_tier(value: &str, models: &[Model]) -> String {
+    let tiers = || models.iter().flat_map(|model| &model.tiers);
+    tiers()
+        .find(|tier| tier.id == value)
+        .or_else(|| tiers().find(|tier| tier.name.eq_ignore_ascii_case(value)))
+        .map_or_else(|| value.to_string(), |tier| tier.id.clone())
 }
 
 /// 读 Codex 的输出：一行行，握手时同步读，之后交给读线程。
@@ -172,11 +203,19 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             }
         });
     }
-    let (approval, sandbox, _) = policy(&start.mode);
+    let policy = policy(&start.mode);
     let cwd = start.cwd.to_string_lossy().to_string();
-    let mut thread = json!({ "cwd": cwd, "approvalPolicy": approval, "sandbox": sandbox });
+    let mut thread = json!({
+        "cwd": cwd,
+        "approvalPolicy": policy.approval,
+        "sandbox": policy.sandbox,
+        "approvalsReviewer": policy.reviewer,
+    });
     if !start.model.is_empty() {
         thread["model"] = json!(start.model);
+    }
+    if !start.tier.is_empty() {
+        thread["serviceTier"] = json!(start.tier);
     }
     let (method, params) = match start.resume.is_empty() {
         true => ("thread/start", thread),
@@ -216,18 +255,20 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         .as_str()
         .context(tr("Codex 没有给会话号"))?
         .to_string();
+    // 实际的速度档：没指定时是配置里的；模型不支持指定的那档时 Codex 去掉它（标准）
+    let tier = tier_of(&results[1]["serviceTier"]);
     sink.info(|info| {
         info.session = thread_id.clone();
         info.version = version.clone();
         if info.mode.is_empty() {
-            info.mode = "edits".into();
+            info.mode = "auto".into();
         }
+        info.tier = tier.clone();
     });
     sink.caps(Caps {
-        models: Vec::new(),
         modes: modes(),
-        commands: Vec::new(),
         steer: true,
+        ..Default::default()
     });
     if sink.current().status == Status::Starting {
         sink.status(Status::Idle);
@@ -246,11 +287,12 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         killer,
         killed: AtomicBool::new(false),
         sink: sink.clone(),
-        settings: Mutex::new((
-            start.model.clone(),
-            start.effort.clone(),
-            start.mode.clone(),
-        )),
+        settings: Mutex::new(Settings {
+            model: start.model.clone(),
+            effort: start.effort.clone(),
+            mode: start.mode.clone(),
+            tier: start.tier.clone(),
+        }),
     });
     {
         let codex = codex.clone();
@@ -285,7 +327,12 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     codex.request("model/list", json!({}), Pending::Models)?;
     codex.request("account/rateLimits/read", json!({}), Pending::Limits)?;
     let cwd = lock(&codex.inner).handler.cwd.clone();
-    codex.request("skills/list", json!({ "cwds": [cwd] }), Pending::Skills)?;
+    codex.request(
+        "skills/list",
+        json!({ "cwds": [cwd.clone()] }),
+        Pending::Skills,
+    )?;
+    codex.request("config/read", json!({ "cwd": cwd }), Pending::Config)?;
     Ok(codex)
 }
 
@@ -344,10 +391,14 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         ],
         &killer,
     );
-    // 技能问不到（旧版没有这个方法）不影响模型列表
+    // 技能、配置问不到（旧版没有这些方法）不影响模型列表
     let skills = shaken.is_ok().then(|| {
         let ask = json!({ "cwds": [home.to_string_lossy()] });
         handshake(&mut stdin, &mut lines, &[(3, "skills/list", ask)], &killer)
+    });
+    let config = shaken.is_ok().then(|| {
+        let ask = json!({ "cwd": home.to_string_lossy() });
+        handshake(&mut stdin, &mut lines, &[(4, "config/read", ask)], &killer)
     });
     killer.kill();
     let results = shaken?;
@@ -355,12 +406,26 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         Some(Ok(skills)) => skills_of(&skills[0]).1,
         _ => Vec::new(),
     };
+    let models = models(&results[1]);
+    let tier = match config {
+        Some(Ok(config)) => config_tier(&config[0], &models),
+        _ => String::new(),
+    };
     Ok(Caps {
-        models: models(&results[1]),
+        models,
         modes: modes(),
         commands,
         steer: true,
+        tier,
     })
+}
+
+/// `config/read` 回的 → 配置里的速度档（模型列表里的编号）；没配是空的。
+fn config_tier(result: &Value, models: &[Model]) -> String {
+    match result["config"]["service_tier"].as_str() {
+        Some(tier) if !tier.is_empty() => configured_tier(tier, models),
+        _ => String::new(),
+    }
 }
 
 fn models(result: &Value) -> Vec<Model> {
@@ -394,6 +459,20 @@ fn models(result: &Value) -> Vec<Model> {
                     .unwrap_or_default()
                     .to_string(),
                 default: model["isDefault"].as_bool() == Some(true),
+                tiers: model["serviceTiers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tier| {
+                        let id = tier["id"].as_str().filter(|id| !id.is_empty())?;
+                        // 标准速度我们自己列
+                        (id != fr_core::agent::TIER_STANDARD).then(|| Tier {
+                            id: id.to_string(),
+                            name: tier["name"].as_str().unwrap_or_default().to_string(),
+                            detail: tier["description"].as_str().unwrap_or_default().to_string(),
+                        })
+                    })
+                    .collect(),
                 id,
             })
         })
@@ -422,9 +501,19 @@ enum Pending {
     Models,
     Limits,
     Skills,
+    /// `config/read`：配置里的速度档
+    Config,
     /// `turn/start`：回的里面有这一轮的编号
     Turn,
     Other,
+}
+
+/// 下一轮用的（Codex 每一轮带着）。空着的不带，用会话原来的。
+struct Settings {
+    model: String,
+    effort: String,
+    mode: String,
+    tier: String,
 }
 
 struct Codex {
@@ -432,8 +521,7 @@ struct Codex {
     killer: fr_core::exec::Killer,
     killed: AtomicBool,
     sink: Sink,
-    /// 下一轮用的模型、思考深度、权限模式
-    settings: Mutex<(String, String, String)>,
+    settings: Mutex<Settings>,
 }
 
 struct Inner {
@@ -531,20 +619,27 @@ impl Driver for Codex {
                 Pending::Other,
             ),
             _ => {
-                let (model, effort, mode) = lock(&self.settings).clone();
-                let (approval, _, sandbox) = policy(&mode);
-                let mut params = json!({
-                    "threadId": thread,
-                    "input": input,
-                    "approvalPolicy": approval,
-                    "sandboxPolicy": sandbox,
-                });
-                if !model.is_empty() {
-                    params["model"] = json!(model);
-                }
-                if !effort.is_empty() {
-                    params["effort"] = json!(effort);
-                }
+                let params = {
+                    let settings = lock(&self.settings);
+                    let policy = policy(&settings.mode);
+                    let mut params = json!({
+                        "threadId": thread,
+                        "input": input,
+                        "approvalPolicy": policy.approval,
+                        "sandboxPolicy": policy.sandbox_policy,
+                        "approvalsReviewer": policy.reviewer,
+                    });
+                    for (key, value) in [
+                        ("model", &settings.model),
+                        ("effort", &settings.effort),
+                        ("serviceTier", &settings.tier),
+                    ] {
+                        if !value.is_empty() {
+                            params[key] = json!(value);
+                        }
+                    }
+                    params
+                };
                 self.request("turn/start", params, Pending::Turn)
             }
         }
@@ -614,23 +709,32 @@ impl Driver for Codex {
     }
 
     fn set(&self, set: &Set) -> Result<()> {
-        let mut settings = lock(&self.settings);
-        if let Some(model) = &set.model {
-            settings.0 = model.clone();
+        let mut guard = lock(&self.settings);
+        let settings = &mut *guard;
+        for (value, field) in [
+            (&set.model, &mut settings.model),
+            (&set.effort, &mut settings.effort),
+            (&set.mode, &mut settings.mode),
+            (&set.tier, &mut settings.tier),
+        ] {
+            if let Some(value) = value {
+                *field = value.clone();
+            }
         }
-        if let Some(effort) = &set.effort {
-            settings.1 = effort.clone();
-        }
-        if let Some(mode) = &set.mode {
-            settings.2 = mode.clone();
-        }
-        let (model, effort, mode) = settings.clone();
-        drop(settings);
-        // Codex 每一轮带着模型、思考深度、审批策略：下一轮生效
+        let (model, effort, mode) = (
+            settings.model.clone(),
+            settings.effort.clone(),
+            settings.mode.clone(),
+        );
+        drop(guard);
+        // Codex 每一轮带着这些：下一轮生效。速度档没换的照旧（启动时记的是 Codex 报的实际那档）
         self.sink.info(|info| {
             info.model = model.clone();
             info.effort = effort.clone();
             info.mode = mode.clone();
+            if let Some(tier) = &set.tier {
+                info.tier = tier.clone();
+            }
         });
         Ok(())
     }
@@ -684,6 +788,8 @@ struct Handler {
     interrupted: bool,
     /// 这一轮是用量到上限停下的
     limited: bool,
+    /// 配置里写的速度档（原样）
+    config_tier: Option<String>,
 }
 
 impl Handler {
@@ -709,6 +815,19 @@ impl Handler {
                 let list = models(result);
                 let mut caps = sink_caps(sink);
                 caps.models = list;
+                // 配置先回来的：有了模型列表再认一次速度档的名字
+                if let Some(tier) = &self.config_tier {
+                    caps.tier = configured_tier(tier, &caps.models);
+                }
+                sink.caps(caps);
+            }
+            Pending::Config => {
+                let mut caps = sink_caps(sink);
+                caps.tier = config_tier(result, &caps.models);
+                self.config_tier = result["config"]["service_tier"]
+                    .as_str()
+                    .filter(|tier| !tier.is_empty())
+                    .map(str::to_string);
                 sink.caps(caps);
             }
             Pending::Limits => on_limits(sink, &result["rateLimits"]),

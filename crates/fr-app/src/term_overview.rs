@@ -3225,6 +3225,7 @@ impl TermOverview {
                     cwd: entry.path.clone(),
                     model: begin.model.clone(),
                     effort: begin.effort.clone(),
+                    tier: begin.tier.clone(),
                     text: crate::chat::attach::with_paths(&begin.text, &paths),
                     images: prepared.images,
                     no_resume: !crate::chat::auto_resume(),

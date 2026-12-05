@@ -31,7 +31,7 @@ use fr_core::agent::{
 use fr_core::i18n::tr;
 use fr_core::tf;
 use futures::StreamExt as _;
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
 use crate::settings::RepoEntry;
@@ -208,6 +208,8 @@ pub struct ChatView {
     notice: Option<SharedString>,
     /// 模型弹层里展开着模式那一块
     modes_open: bool,
+    /// 模型弹层里的搜索框（模型多时才有）
+    model_query: Entity<InputState>,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
     copied: Option<String>,
     copy_task: Option<Task<()>>,
@@ -298,10 +300,16 @@ impl ChatView {
         };
         cx.on_release(|this, cx| this.park_composer(cx)).detach();
         let focus = cx.focus_handle();
+        let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
         let subscriptions =
             vec![
                 cx.on_focus(&focus, window, |this, window, cx| {
                     this.focus_input(window, cx)
+                }),
+                cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
                 }),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
@@ -340,6 +348,7 @@ impl ChatView {
             picks: HashMap::new(),
             notice: None,
             modes_open: false,
+            model_query,
             copied: None,
             copy_task: None,
             pictures: HashMap::new(),
@@ -938,21 +947,18 @@ impl ChatView {
         .detach();
     }
 
-    /// 换模型、思考深度、模式（空着的不换）。
-    fn set(
-        &mut self,
-        model: Option<String>,
-        effort: Option<String>,
-        mode: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        log::info!("对话页：换 {model:?} {effort:?} {mode:?}");
+    /// 换模型、思考深度、模式、速度档（空着的不换）。
+    fn set(&mut self, set: Set, cx: &mut Context<Self>) {
+        log::info!(
+            "对话页：换 {:?} {:?} {:?} {:?}",
+            set.model,
+            set.effort,
+            set.mode,
+            set.tier
+        );
         let call = self.conn.agent_set(&Set {
             id: self.id.term.clone(),
-            model,
-            effort,
-            mode,
-            cancel_resume: false,
+            ..set
         });
         cx.spawn(async move |this, cx| {
             if let Err(err) = call.await {

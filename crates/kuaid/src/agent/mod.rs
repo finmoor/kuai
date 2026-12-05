@@ -98,6 +98,8 @@ pub(crate) struct StartArgs {
     pub model: String,
     pub effort: String,
     pub mode: String,
+    /// 速度档（只有 Codex 用）；空着是程序的默认
+    pub tier: String,
     /// 接着程序那边的这个会话
     pub resume: String,
 }
@@ -133,6 +135,8 @@ struct Meta {
     effort: String,
     #[serde(default)]
     mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tier: String,
     #[serde(default)]
     session: String,
     #[serde(default)]
@@ -620,6 +624,7 @@ impl Session {
             model: info.model.clone(),
             effort: info.effort.clone(),
             mode: info.mode.clone(),
+            tier: info.tier.clone(),
             session: info.session.clone(),
             title: info.title.clone(),
             // 在跑的会话都没归档（从归档恢复的也写回 false）；归档时 `close` 另写一份 true 的
@@ -728,6 +733,7 @@ impl Session {
                 model: info.model,
                 effort: info.effort,
                 mode: info.mode,
+                tier: info.tier,
                 resume: info.session,
             }
         };
@@ -1073,6 +1079,7 @@ impl Agents {
             model: open.model.clone(),
             effort: open.effort.clone(),
             mode: open.mode.clone(),
+            tier: open.tier.clone(),
             session: open.resume.clone(),
             ..Default::default()
         };
@@ -1209,7 +1216,11 @@ impl Agents {
         let session = self.session(&set.id)?;
         if set.cancel_resume {
             session.sink().info(|info| info.resume = None);
-            if set.model.is_none() && set.effort.is_none() && set.mode.is_none() {
+            if set.model.is_none()
+                && set.effort.is_none()
+                && set.mode.is_none()
+                && set.tier.is_none()
+            {
                 return Ok(());
             }
         }
@@ -1226,6 +1237,9 @@ impl Agents {
                     }
                     if let Some(mode) = &set.mode {
                         info.mode = mode.clone();
+                    }
+                    if let Some(tier) = &set.tier {
+                        info.tier = tier.clone();
                     }
                 });
                 Ok(())
@@ -1564,6 +1578,7 @@ impl Session {
             model: meta.model.clone(),
             effort: meta.effort.clone(),
             mode: meta.mode.clone(),
+            tier: meta.tier.clone(),
             session: meta.session.clone(),
             // 归档过的不再等
             resume: meta.resume.filter(|_| !meta.archived),
