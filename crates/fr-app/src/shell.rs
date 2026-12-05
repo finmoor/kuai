@@ -255,6 +255,7 @@ pub fn terminal_launch(
             shell: command,
             fallback: Some(local),
             first: None,
+            ssh: None,
         });
     };
     // 经别的服务器连的（A>B）：连接设置在那台服务器上
@@ -269,6 +270,7 @@ pub fn terminal_launch(
         shell: Vec::new(),
         fallback: None,
         first: None,
+        ssh: None,
     })
 }
 

@@ -982,7 +982,7 @@ impl AppState {
     }
 
     /// 收到一份那台电脑现在的。
-    fn store_arrived(&mut self, key: &str, store: Store, cx: &mut Context<Self>) {
+    pub(crate) fn store_arrived(&mut self, key: &str, store: Store, cx: &mut Context<Self>) {
         let windows = self
             .links
             .get(key)

@@ -3,7 +3,7 @@
 //! 常驻时每个客户端（一条 ssh 连接经转接程序接进来）一个线程跑 [`serve`]；`--stdio` 时就一个。
 //! 终端会话不属于哪个客户端，记在 [`Shared`] 里，客户端断开时只是从会话上断开。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, bail};
 use fr_core::exec::{self, Killer, OnStderr};
 use fr_core::protocol::{
     self, ARCHIVE_TERM, DaemonInfo, DaemonStatus, FilePut, FsWrite, GitResult, Hello,
-    PROTOCOL_VERSION, Request, Response, TermOpen, TermOpened,
+    PROTOCOL_VERSION, Request, Response, SshOpen, TermOpen, TermOpened,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,6 +60,8 @@ pub struct Shared {
     pub archive: Archive,
     /// 对话会话（协议 25）
     pub agents: crate::agent::Agents,
+    /// SSH 页开着的端口转发（协议 27）
+    pub forwards: crate::sshx::forward::Forwards,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的
@@ -73,6 +75,10 @@ impl Shared {
             true => Archive::off(),
             false => Archive::new(Archive::default_dir()),
         };
+        // 常驻进程启动时：上一个程序没来得及删的 SSH 日志清掉（接过来的会话的留着）
+        if control.is_some() && !cfg!(test) {
+            crate::sshx::sweep(&crate::sshx::run_dir(), &terms.ssh_logs());
+        }
         Self::build(
             terms,
             control,
@@ -123,6 +129,7 @@ impl Shared {
             tasks,
             archive,
             agents,
+            forwards: Default::default(),
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
         });
@@ -154,11 +161,13 @@ impl Shared {
     /// 没有客户端连着、也没有终端会话，已经这样多久了。还有的话是 0。
     pub fn idle_for(&self) -> Duration {
         let mut last_busy = self.last_busy.lock().unwrap();
-        // 有按时运行的任务、干着活的对话会话也不算闲着：退出了就没人按时运行、干活也断了
+        // 有按时运行的任务、干着活的对话会话、开着的端口转发也不算闲着：退出了就没人按时运行、
+        // 干活和转发也断了
         if self.clients() > 0
             || self.terms.count() > 0
             || self.tasks.has_scheduled()
             || self.agents.busy()
+            || self.forwards.busy()
         {
             *last_busy = Instant::now();
             return Duration::ZERO;
@@ -210,6 +219,44 @@ impl Shared {
         }
     }
 
+    /// SSH 主机的密码、口令存在哪（状态文件旁边，见 [`crate::sshx::secrets`]）。
+    pub fn ssh_secrets(&self) -> PathBuf {
+        crate::sshx::secrets::path(self.workspaces.path())
+    }
+
+    /// 照存着的把端口转发对一遍（见 [`crate::sshx::forward::Forwards::sync`]）。`asker`：新起的要
+    /// 密码时问哪个客户端、它带来的密码；没有就不问人（常驻进程启动时、改了设置）。
+    pub fn sync_forwards(&self, asker: Option<(&Conn, BTreeMap<String, String>)>) {
+        let Ok(helper) = std::env::current_exe() else {
+            return;
+        };
+        let mut secrets = crate::sshx::secrets::load(&self.ssh_secrets());
+        let (conn, env, quiet) = match asker {
+            Some((conn, carried)) => {
+                secrets.extend(carried);
+                (conn.id, conn.env(), false)
+            }
+            None => (0, Vec::new(), true),
+        };
+        let dial = crate::sshx::sftp::Dial {
+            store: self.workspaces.get(),
+            secrets,
+            conn,
+            env,
+            helper,
+            run: self.ssh_run_dir(),
+        };
+        self.forwards.sync(dial, quiet);
+    }
+
+    /// SSH 会话的日志放在哪：运行目录；单元测试放在状态文件旁边，不碰用户的目录。
+    fn ssh_run_dir(&self) -> PathBuf {
+        match cfg!(test) {
+            true => self.workspaces.path().with_file_name("run"),
+            false => crate::sshx::run_dir(),
+        }
+    }
+
     /// 服务器上的 git、ssh 要密码时转给客户端：把自己设成 askpass 程序，助手进程连回来时带着
     /// 是哪个客户端的 git 在问（[`Conn::env`] 里的标记），就去问那个客户端。
     /// `dir` 是放套接字文件的目录。
@@ -220,9 +267,18 @@ impl Shared {
         let shared = Arc::downgrade(self);
         let started = fr_core::askpass::serve_tagged_in(dir, &exe, move |prompt, tag| {
             let shared = shared.upgrade()?;
-            let id: u64 = tag?.strip_prefix('c')?.parse().ok()?;
+            let tag = tag?;
+            // SSH 会话、转接的 ssh：存着的密码、口令先答一次，别的问发起的客户端
+            let id: u64 = match crate::sshx::answers::reply(tag, prompt) {
+                Some(crate::sshx::answers::Reply::Saved(secret)) => return Some(secret),
+                Some(crate::sshx::answers::Reply::Refuse) => return None,
+                Some(crate::sshx::answers::Reply::Ask(conn)) => conn,
+                None => tag.strip_prefix('c')?.parse().ok()?,
+            };
             let conn = shared.conns.lock().unwrap().get(&id).cloned()?;
-            conn.ask(prompt)
+            let answer = conn.ask(prompt)?;
+            crate::sshx::answers::answered(tag, prompt, &answer);
+            Some(answer)
         });
         match started {
             Ok(env) => fr_core::git::set_extra_env(env),
@@ -253,6 +309,8 @@ pub struct Conn {
     protocol: AtomicU32,
     /// 同一个文件的 `fs_pwrite` 排着队做（见 [`Writes`]）
     writes: Arc<Writes>,
+    /// SSH 页「文件」用的 SFTP 连接（协议 27），断开时跟着结束
+    sftp: Arc<crate::sshx::sftp::Pool>,
 }
 
 /// 同一个文件的 `fs_pwrite` 按收到的先后做（协议 17）。别的文件请求各在各的线程里做（主机上的文件
@@ -413,6 +471,7 @@ pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send 
         relays: Arc::default(),
         protocol: AtomicU32::new(PROTOCOL_VERSION),
         writes: Arc::default(),
+        sftp: Arc::default(),
     });
     shared.conns.lock().unwrap().insert(conn.id, conn.clone());
     let mut watchers: HashMap<u64, fr_core::watch::Watcher> = HashMap::new();
@@ -431,6 +490,8 @@ pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send 
     }
     // 客户端断开了：它的 git 杀掉、监听停掉、等着的密码请求当作取消；终端会话留着
     conn.kill_git();
+    conn.sftp.close();
+    crate::sshx::answers::drop_conn(conn.id);
     // 它转发过 ssh-agent：固定地址可能正指着它，改指到别的还连着、也转发了的连接上
     if conn.auth_sock.lock().unwrap().is_some()
         && let Some(control) = &shared.control
@@ -504,6 +565,7 @@ fn handle(
                 shared.agents.unwatch(conn.id, Some(target));
                 shared.archive.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
+                conn.sftp.cancel(target);
             }
         }
         // 归档（协议 24）
@@ -541,7 +603,7 @@ fn handle(
                     conn.out.push(&header, &[]);
                     crate::term::push_dump(&conn.out, id, &dump);
                     conn.out
-                        .push(&crate::term::exit_message(id, info.exit), &[]);
+                        .push(&crate::term::exit_message(id, info.exit, None), &[]);
                 }
                 Err(err) => conn.reply(id, Err(err)),
             }
@@ -681,17 +743,99 @@ fn handle(
             conn.id,
             id,
             &conn.out,
-            conn.protocol.load(Ordering::Relaxed) >= fr_core::agent::AGENT_SINCE,
+            conn.protocol.load(Ordering::Relaxed),
         ),
+        // 旧客户端不认 SSH 会话，不列给它
+        "term_list" => {
+            let ssh = conn.protocol.load(Ordering::Relaxed) >= protocol::SSH_SINCE;
+            let mut terms = shared.terms.list();
+            terms.retain(|info| ssh || info.ssh.is_none());
+            conn.reply(id, Ok(json!({ "terms": terms })));
+        }
+        "ssh_open" => {
+            let opened = serde_json::from_value::<SshOpen>(request.params)
+                .context("ssh_open 参数无效")
+                .and_then(|params| open_ssh(shared, conn, id, &params));
+            if let Err(err) = opened {
+                conn.reply(id, Err(err));
+            }
+        }
         method if method.starts_with("agent_") => {
             let method = method.to_string();
             agent_request(shared, conn, request, &method);
         }
+        // 可能要等登录、等网络：各在各的线程里做，这边接着读下一个请求（其中可能就有密码的回答）
+        method if method.starts_with("sftp_") => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            std::thread::spawn(move || {
+                let result = sftp_request(&shared, &conn, request, &payload);
+                conn.sftp.end(id);
+                match result {
+                    Ok((result, bytes)) => {
+                        let response = Response {
+                            id,
+                            result: Some(result),
+                            bytes: bytes.len() as u64,
+                            ..Default::default()
+                        };
+                        conn.send(&response, &bytes);
+                    }
+                    Err(err) => conn.reply(id, Err(err)),
+                }
+            });
+        }
+        // 要起 ssh-keygen、可能要等登录：同上
+        method if method.starts_with("ssh_key") => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            std::thread::spawn(move || {
+                conn.reply(id, ssh_key_request(&shared, &conn, request, &payload));
+            });
+        }
+        // 一直开着，隔几秒回一份：同上
+        "ssh_load" => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            std::thread::spawn(move || {
+                conn.reply(id, ssh_load_request(&shared, &conn, request));
+            });
+        }
+        // 要等登录：同上
+        method if method.starts_with("ssh_forward_") => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            std::thread::spawn(move || {
+                conn.reply(id, ssh_forward_request(&shared, &conn, request));
+            });
+        }
         "state_apply" => {
             let applied = serde_json::from_value::<StateApply>(request.params)
                 .context("state_apply 参数无效")
-                .and_then(|params| shared.workspaces.apply(&params.ops))
-                .and_then(|store| Ok(serde_json::to_value(store)?));
+                .and_then(|params| {
+                    use fr_core::store::Op;
+                    let store = shared.workspaces.apply(&params.ops)?;
+                    // 主机删了，存着的密码不留
+                    let removed = |op: &Op| matches!(op, Op::RemoveHost { .. });
+                    if params.ops.iter().any(removed) {
+                        crate::sshx::secrets::prune(&shared.ssh_secrets(), |id| {
+                            store.host(id).is_some()
+                        });
+                    }
+                    // 转发、它经过的主机改了：开着的照新的重起，删了的停
+                    let rerouted = |op: &Op| {
+                        matches!(
+                            op,
+                            Op::PutForward { .. }
+                                | Op::RemoveForward { .. }
+                                | Op::PutHost { .. }
+                                | Op::RemoveHost { .. }
+                                | Op::PutGroup { .. }
+                                | Op::RemoveGroup { .. }
+                                | Op::SetServers { .. }
+                        )
+                    };
+                    if params.ops.iter().any(rerouted) {
+                        shared.sync_forwards(None);
+                    }
+                    Ok(serde_json::to_value(store)?)
+                });
             conn.reply(id, applied);
         }
         "watch" => {
@@ -863,6 +1007,80 @@ fn handle(
     }
 }
 
+/// `ssh_open`：有同名的会话就接上，没有就起 ssh 连过去（见 [`crate::sshx`]）。
+fn open_ssh(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: &SshOpen) -> Result<()> {
+    if !params.key.starts_with(protocol::SSH_KEY) {
+        bail!("ssh_open 的 key 无效");
+    }
+    let size = Size::new(params.cols, params.rows);
+    let created = shared
+        .terms
+        .open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
+            let helper = std::env::current_exe().context("无法获取 kuaid 路径")?;
+            let store = shared.workspaces.get();
+            // 请求里带的优先（本机的 Kuai 从系统的凭据管理器取的），没带的用这台电脑存的
+            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets());
+            secrets.extend(params.secrets.clone());
+            crate::sshx::plan(
+                &store,
+                &params.host,
+                params.dir.as_deref(),
+                &secrets,
+                conn.id,
+                &term_env(shared, conn),
+                (&helper, &shared.ssh_run_dir()),
+            )
+        })?;
+    if let Some(session) = created {
+        let shared = shared.clone();
+        crate::sshx::watch(session, move |session| ssh_connected(&shared, session));
+    }
+    Ok(())
+}
+
+/// SSH 会话连上了目标主机：记下时刻；主机设了连接后运行的快捷命令，等提示符出来替用户输入。
+fn ssh_connected(shared: &Shared, session: &Arc<crate::term::Session>) {
+    let Some(host) = session.ssh.as_ref().map(|link| link.host().to_string()) else {
+        return;
+    };
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let touch = fr_core::store::Op::TouchHost {
+        id: host.clone(),
+        at,
+    };
+    let store = match shared.workspaces.apply(&[touch]) {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("kuaid: {err:#}");
+            return;
+        }
+    };
+    let command = store
+        .host(&host)
+        .and_then(|host| host.run.as_deref())
+        .and_then(|id| store.snippets.iter().find(|snippet| snippet.id == id))
+        .map(|snippet| snippet.command.trim().to_string())
+        .filter(|command| !command.is_empty());
+    let Some(command) = command else {
+        return;
+    };
+    // 屏幕上有了字、又停了一会儿：提示符出来了。等不到（10 秒）也照样输入
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && session.is_alive() {
+        let settled = session
+            .glance()
+            .quiet
+            .is_some_and(|quiet| quiet >= Duration::from_millis(400));
+        if settled {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    session.input(format!("{command}\r").into_bytes());
+}
+
 /// 马上就有结果的那些方法。
 fn simple(shared: &Shared, request: &Request) -> Result<Value> {
     let param = |name: &str| request.params.get(name).and_then(Value::as_str);
@@ -882,6 +1100,33 @@ fn simple(shared: &Shared, request: &Request) -> Result<Value> {
         })?),
         "info" => Ok(serde_json::to_value(shared.info())?),
         "state_get" => Ok(serde_json::to_value(shared.workspaces.get())?),
+        "ssh_secret" => {
+            let host = param("host").filter(|host| !host.is_empty());
+            let host = host.context("ssh_secret 参数无效")?;
+            let hosts = crate::sshx::secrets::set(&shared.ssh_secrets(), host, param("secret"))?;
+            Ok(json!({ "hosts": hosts }))
+        }
+        "ssh_secrets" => {
+            let saved = crate::sshx::secrets::load(&shared.ssh_secrets());
+            Ok(json!({ "hosts": saved.into_keys().collect::<Vec<_>>() }))
+        }
+        "ssh_forwards" => Ok(json!({ "states": shared.forwards.states() })),
+        "ssh_config" => Ok(json!({ "hosts": crate::sshx::config::hosts() })),
+        "ssh_record" => {
+            let session = shared.terms.get(param("term").unwrap_or_default());
+            let session = session.context(fr_core::i18n::tr("终端已结束"))?;
+            let on = request.params.get("on").and_then(Value::as_bool);
+            // 文件名用主机的名字；主机表里已经没有的用 id
+            let host = session.ssh.as_ref().map(|link| link.host().to_string());
+            let host = host.unwrap_or_default();
+            let name = match shared.workspaces.get().host_route(&host) {
+                Ok((target, _)) if !target.name.trim().is_empty() => target.name,
+                _ => host,
+            };
+            Ok(serde_json::to_value(
+                session.record(on.unwrap_or(false), &name)?,
+            )?)
+        }
         "task_get" => Ok(serde_json::to_value(shared.tasks.get())?),
         "daemon_status" => Ok(serde_json::to_value(shared.status())?),
         "autostart_set" => {
@@ -1007,6 +1252,203 @@ fn agent_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, metho
             });
         }
     }
+}
+
+/// SSH 页的端口转发（协议 27，见 [`crate::sshx::forward`]）。
+fn ssh_forward_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) -> Result<Value> {
+    use fr_core::store::Op;
+    let id = request.id;
+    let ask: fr_core::protocol::ForwardAsk = serde_json::from_value(request.params)
+        .with_context(|| format!("{} 参数无效", request.method))?;
+    let store = shared.workspaces.get();
+    let saved = store.forwards.iter().find(|forward| forward.id == ask.id);
+    let mut forward = saved
+        .cloned()
+        .context(fr_core::i18n::tr("未找到端口转发"))?;
+    match request.method.as_str() {
+        "ssh_forward_set" => {
+            forward.on = ask.on;
+            let store = shared.workspaces.apply(&[Op::PutForward { forward }])?;
+            // 上次没连上的不留着：重新起，要密码时问这个客户端
+            shared.forwards.forget(&ask.id);
+            shared.sync_forwards(Some((conn, ask.secrets)));
+            Ok(serde_json::to_value(store)?)
+        }
+        "ssh_forward_open" => {
+            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets());
+            secrets.extend(ask.secrets);
+            let dial = crate::sshx::sftp::Dial {
+                store,
+                secrets,
+                conn: conn.id,
+                env: conn.env(),
+                helper: std::env::current_exe().context("无法获取 kuaid 路径")?,
+                run: shared.ssh_run_dir(),
+            };
+            // 取消（`cancel`、客户端断开）时结束它
+            let spawned = |killer| drop(conn.running.lock().unwrap().insert(id, killer));
+            let mut up = |port: u16| {
+                let opened = Response {
+                    id,
+                    chunk: true,
+                    result: Some(json!({ "port": port })),
+                    ..Default::default()
+                };
+                conn.send(&opened, &[]);
+            };
+            let ended = crate::sshx::forward::open(&dial, &forward, &spawned, &mut up);
+            conn.running.lock().unwrap().remove(&id);
+            ended.map(|()| json!({}))
+        }
+        other => bail!("未知方法：{other}"),
+    }
+}
+
+/// 主机的负载（协议 27，见 [`crate::sshx::load`]）：每一轮回一份，ssh 结束了才算完。
+fn ssh_load_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) -> Result<Value> {
+    let id = request.id;
+    let ask: fr_core::protocol::SshLoadAsk =
+        serde_json::from_value(request.params).context("ssh_load 参数无效")?;
+    let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets());
+    secrets.extend(ask.secrets);
+    let dial = crate::sshx::sftp::Dial {
+        store: shared.workspaces.get(),
+        secrets,
+        conn: conn.id,
+        env: conn.env(),
+        helper: std::env::current_exe().context("无法获取 kuaid 路径")?,
+        run: shared.ssh_run_dir(),
+    };
+    // 取消（`cancel`、客户端断开）时结束它
+    let spawned = |killer| drop(conn.running.lock().unwrap().insert(id, killer));
+    let mut each = |load: fr_core::protocol::SshLoad| {
+        let round = Response {
+            id,
+            chunk: true,
+            result: serde_json::to_value(load).ok(),
+            ..Default::default()
+        };
+        conn.send(&round, &[]);
+    };
+    let ended = crate::sshx::load::watch(&dial, &ask.host, &spawned, &mut each);
+    conn.running.lock().unwrap().remove(&id);
+    ended.map(|supported| json!({ "supported": supported }))
+}
+
+/// SSH 页的「密钥」（协议 27，见 [`crate::sshx::keys`]）：装到主机以外的都返回新的一份。
+fn ssh_key_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    payload: &[u8],
+) -> Result<Value> {
+    use crate::sshx::keys;
+    let ask: fr_core::protocol::SshKeyAsk = serde_json::from_value(request.params)
+        .with_context(|| format!("{} 参数无效", request.method))?;
+    let dir = keys::dir();
+    match request.method.as_str() {
+        "ssh_keys" => {}
+        "ssh_key_new" => keys::generate(&dir, &ask.name, &ask.kind, &ask.passphrase)?,
+        "ssh_key_import" => keys::import(&dir, &ask.name, payload, &ask.public)?,
+        "ssh_key_install" => {
+            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets());
+            secrets.extend(ask.secrets);
+            let dial = crate::sshx::sftp::Dial {
+                store: shared.workspaces.get(),
+                secrets,
+                conn: conn.id,
+                env: conn.env(),
+                helper: std::env::current_exe().context("无法获取 kuaid 路径")?,
+                run: shared.ssh_run_dir(),
+            };
+            keys::install(&dial, &dir, &ask.name, &ask.host)?;
+            return Ok(json!({}));
+        }
+        other => bail!("未知方法：{other}"),
+    }
+    Ok(json!({ "keys": keys::list(&dir) }))
+}
+
+/// SSH 页的「文件」（协议 27）：主机上的经 SFTP，这台电脑自己的直接读写。
+fn sftp_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    payload: &[u8],
+) -> Result<(Value, Vec<u8>)> {
+    use crate::sshx::sftp;
+    use fr_core::protocol::{SftpAsk, SftpCopy, SftpHandle};
+    let id = request.id;
+    let done = |result: Value| Ok((result, Vec::new()));
+    let pool = &conn.sftp;
+    // 打开着的文件：不用再连
+    if matches!(
+        request.method.as_str(),
+        "sftp_read" | "sftp_write" | "sftp_close"
+    ) {
+        let ask: SftpHandle = serde_json::from_value(request.params)
+            .with_context(|| format!("{} 参数无效", request.method))?;
+        return match request.method.as_str() {
+            "sftp_read" => Ok((json!({}), sftp::read(pool, ask.handle)?)),
+            "sftp_write" => sftp::write(pool, ask.handle, payload).and_then(|()| done(json!({}))),
+            _ => sftp::close(pool, ask.handle, ask.from.as_ref()).and_then(|()| done(json!({}))),
+        };
+    }
+    // 这台电脑存着的密码，加上客户端带来的（本机的 Kuai 从系统的凭据管理器取的）
+    let dial = |carried| {
+        let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets());
+        secrets.extend(conn.sftp.remember(carried));
+        Ok::<_, anyhow::Error>(sftp::Dial {
+            store: shared.workspaces.get(),
+            secrets,
+            conn: conn.id,
+            env: conn.env(),
+            helper: std::env::current_exe().context("无法获取 kuaid 路径")?,
+            run: shared.ssh_run_dir(),
+        })
+    };
+    if request.method == "sftp_copy" {
+        let mut ask: SftpCopy =
+            serde_json::from_value(request.params).context("sftp_copy 参数无效")?;
+        let dial = dial(std::mem::take(&mut ask.secrets))?;
+        let job = pool.begin(id);
+        let mut progress = |step| {
+            let update = Response {
+                id,
+                chunk: true,
+                result: Some(json!(step)),
+                ..Default::default()
+            };
+            // 只留最新的一条：对方收得慢时不越积越多
+            conn.out.push_latest(id, &update, &[]);
+        };
+        let (files, bytes) = sftp::copy(pool, &dial, &ask, &job, &mut progress)?;
+        return done(json!({ "files": files, "bytes": bytes }));
+    }
+    let mut ask: SftpAsk = serde_json::from_value(request.params)
+        .with_context(|| format!("{} 参数无效", request.method))?;
+    let dial = dial(std::mem::take(&mut ask.secrets))?;
+    let place = &ask.place;
+    let result = match request.method.as_str() {
+        "sftp_list" => serde_json::to_value(sftp::list(pool, &dial, place)?)?,
+        "sftp_stat" => json!({ "entry": sftp::stat(pool, &dial, place)? }),
+        "sftp_mkdir" => sftp::mkdir(pool, &dial, place).map(|()| json!({}))?,
+        "sftp_remove" => sftp::remove(pool, &dial, place).map(|()| json!({}))?,
+        "sftp_rename" => {
+            let to = ask.to.as_deref().context("sftp_rename 未指定新路径")?;
+            sftp::rename(pool, &dial, place, to, ask.replace).map(|()| json!({}))?
+        }
+        "sftp_chmod" => {
+            let mode = ask.mode.context("sftp_chmod 未指定权限")?;
+            sftp::chmod(pool, &dial, place, mode).map(|()| json!({}))?
+        }
+        "sftp_open" => {
+            let (handle, entry) = sftp::open(pool, &dial, place, ask.write)?;
+            json!({ "handle": handle, "entry": entry })
+        }
+        other => bail!("未知方法：{other}"),
+    };
+    done(result)
 }
 
 /// 仓库里的文件（文件页用）：返回结果和跟在后面的原始字节。
@@ -1822,5 +2264,100 @@ mod tests {
         let result: GitResult = serde_json::from_value(response.result.unwrap()).unwrap();
         assert_ne!(result.code, Some(0));
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// SSH 会话（协议 27）：主机存在这台电脑上；`ssh_open` 起的会话旧客户端看不到；日志里登录上了就
+    /// 告诉接着的客户端、记下上次连接；ssh 出错结束时带着原因；主机删了，存着的密码不留。
+    #[test]
+    fn ssh_会话_连到哪一步_怎么断的_旧客户端看不到() {
+        use fr_core::protocol::SshBrief;
+        let dir = files::tests::TempDir::new();
+        let (terms, fakes) = fake_registry();
+        let shared = Shared::with_dirs(
+            terms,
+            None,
+            String::new(),
+            dir.0.clone(),
+            Workspaces::new(dir.0.join("workspaces.json")),
+        );
+        let mut client = connect(&shared);
+        client.call("hello", json!({ "protocol": PROTOCOL_VERSION }));
+        let host = json!({
+            "id": "web", "name": "web", "destination": "deploy@203.0.113.10",
+        });
+        let put = json!({ "ops": [{ "op": "put_host", "host": host }] });
+        assert_eq!(client.call("state_apply", put)["hosts"][0]["id"], "web");
+        let saved = client.call("ssh_secret", json!({ "host": "web", "secret": "pw" }));
+        assert_eq!(saved["hosts"], json!(["web"]));
+
+        // 没有这台主机：开不了
+        let open = |host: &str| json!({ "host": host, "key": format!("ssh/{host}/1"), "cols": 20, "rows": 4 });
+        let bad = client.send("ssh_open", open("gone"), &[]);
+        let (response, _) = client.next();
+        assert_eq!(response.id, bad);
+        assert!(response.error.is_some());
+        assert_eq!(shared.terms.count(), 0);
+
+        let stream = client.send("ssh_open", open("web"), &[]);
+        let (response, _) = client.next();
+        assert_eq!(response.id, stream);
+        let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(opened.created);
+        let brief = |response: Response| -> SshBrief {
+            serde_json::from_value(response.result.unwrap()["ssh"].take()).unwrap()
+        };
+        let first = brief(client.next().0);
+        assert_eq!(
+            (first.host.as_str(), first.hops, first.connected),
+            ("web", 1, false)
+        );
+        let fake = fakes.lock().unwrap()[0].clone();
+        wait_until("开始读输出", || fake.session.lock().unwrap().is_some());
+        let session = fake.session.lock().unwrap().clone().unwrap();
+
+        // 终端列表：这一版的客户端看得到，旧客户端看不到
+        let listed = client.call("term_list", json!({}));
+        assert_eq!(listed["terms"][0]["ssh"]["host"], "web");
+        assert_eq!(listed["terms"][0]["key"], "ssh/web/1");
+        let mut old = connect(&shared);
+        old.call("hello", json!({ "protocol": 25 }));
+        assert_eq!(old.call("term_list", json!({}))["terms"], json!([]));
+        old.send("term_watch", json!({}), &[]);
+        assert_eq!(old.next().0.result.unwrap()["terms"], json!([]));
+
+        // 日志里写了登录成功：告诉接着的客户端，记下上次连接
+        let log = std::fs::read_dir(dir.0.join("run"))
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|path| path.extension().is_some_and(|ext| ext == "log"))
+            .expect("没有日志文件");
+        let ok = "Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\n";
+        std::fs::write(&log, ok).unwrap();
+        let connected = brief(client.next().0);
+        assert!(connected.connected);
+        assert_eq!(connected.stage, 1);
+        wait_until("记下上次连接", || {
+            shared.workspaces.get().recent.contains_key("web")
+        });
+
+        // ssh 自己出错结束：先是怎么断的，再是退出码
+        let lost = format!("{ok}Timeout, server 203.0.113.10 not responding.\n");
+        std::fs::write(&log, lost).unwrap();
+        session.finish(Some(255));
+        let last = brief(client.next().0);
+        assert_eq!(
+            last.reason.as_deref(),
+            Some("Timeout, server 203.0.113.10 not responding.")
+        );
+        let (response, _) = client.next();
+        assert_eq!(response.id, stream);
+        let exit: TermExit = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert_eq!((exit.exit, exit.reason), (Some(255), last.reason));
+        assert!(!log.exists(), "日志不留");
+
+        // 主机删了：存着的密码不留
+        let remove = json!({ "ops": [{ "op": "remove_host", "id": "web" }] });
+        client.call("state_apply", remove);
+        assert_eq!(client.call("ssh_secrets", json!({}))["hosts"], json!([]));
     }
 }

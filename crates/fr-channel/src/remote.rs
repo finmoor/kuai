@@ -109,6 +109,12 @@ enum Pending {
     Agent(mpsc::UnboundedSender<Result<Vec<fr_core::agent::Event>>>),
     /// `relay_open`：经这条连接连的另一台服务器，ssh 的输出交给那条连接
     Relay(RelaySink),
+    /// `sftp_copy`：传到哪了，最后是结果
+    Copy(mpsc::UnboundedSender<Result<crate::CopyItem>>),
+    /// `ssh_forward_open`：开起来了来一个端口，出了错来一个错误
+    Forward(mpsc::UnboundedSender<Result<u16>>),
+    /// `ssh_load`：隔几秒来一份，出了错来一个错误
+    Load(mpsc::UnboundedSender<Result<fr_core::protocol::SshLoad>>),
 }
 
 /// 连接底下的那一段。
@@ -1425,6 +1431,294 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 开一个 SSH 会话（协议 27）：有叫 `key` 的会话就接上，没有就由这台电脑的 kuaid 起 ssh 连
+    /// `host`（它保存的主机的 id）。`secrets` 是这边存着的密码、口令（按主机 id，目标和跳板机），
+    /// 没带的用那台电脑自己存的。返回的流和 [`Self::term_open`] 一样，多了 [`TermItem::Ssh`]。
+    pub fn ssh_open(
+        &self,
+        host: &str,
+        key: &str,
+        secrets: std::collections::BTreeMap<String, String>,
+        dir: Option<&str>,
+        cols: u16,
+        rows: u16,
+    ) -> TermStream {
+        let params = fr_core::protocol::SshOpen {
+            host: host.to_string(),
+            key: key.to_string(),
+            cols,
+            rows,
+            secrets,
+            dir: dir.map(str::to_string),
+        };
+        self.term_stream("ssh_open", json!(params))
+    }
+
+    /// 在这台电脑上存下主机 `host` 的密码或私钥口令（`secret` 为 None 是删掉）。返回现在存着密码
+    /// 的主机。
+    pub fn ssh_secret(
+        &self,
+        host: &str,
+        secret: Option<&str>,
+    ) -> BoxFuture<'static, Result<Vec<String>>> {
+        let params = json!({ "host": host, "secret": secret });
+        saved_hosts(self.call("ssh_secret", params, Vec::new()))
+    }
+
+    /// 这台电脑上哪些主机存着密码。
+    pub fn ssh_secrets(&self) -> BoxFuture<'static, Result<Vec<String>>> {
+        saved_hosts(self.call("ssh_secrets", json!({}), Vec::new()))
+    }
+
+    /// 这台电脑的 `~/.ssh/config` 里写的主机（协议 27，导入用）。
+    pub fn ssh_config(&self) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshConfigHost>>> {
+        let call = self.call("ssh_config", json!({}), Vec::new());
+        async move {
+            match call.await?.0["hosts"].take() {
+                Value::Null => Ok(Vec::new()),
+                hosts => parsed(hosts),
+            }
+        }
+        .boxed()
+    }
+
+    /// SSH 页的「密钥」（协议 27）：`ssh_keys` 列出这台电脑 `~/.ssh` 里的私钥；`ssh_key_new` 生成、
+    /// `ssh_key_import` 导入（私钥的内容是 `payload`），返回新的一份；`ssh_key_install` 把公钥装到
+    /// 主机 `ask.host` 上，返回空的。
+    pub fn ssh_key(
+        &self,
+        method: &'static str,
+        ask: fr_core::protocol::SshKeyAsk,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshKey>>> {
+        let call = self.call(method, json!(ask), payload);
+        async move {
+            match call.await?.0["keys"].take() {
+                Value::Null => Ok(Vec::new()),
+                keys => parsed(keys),
+            }
+        }
+        .boxed()
+    }
+
+    /// SSH 页的端口转发（协议 27）：开、关这台电脑保存的一条，开着的由它的 kuaid 一直开着。
+    /// `secrets` 同 [`Self::ssh_open`]。返回新的整份状态。
+    pub fn ssh_forward_set(
+        &self,
+        id: &str,
+        on: bool,
+        secrets: std::collections::BTreeMap<String, String>,
+    ) -> BoxFuture<'static, Result<Store>> {
+        let ask = fr_core::protocol::ForwardAsk {
+            id: id.to_string(),
+            on,
+            secrets,
+        };
+        let call = self.call("ssh_forward_set", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 这台电脑开着的各条端口转发连上没有。
+    pub fn ssh_forwards(&self) -> BoxFuture<'static, Result<Vec<fr_core::protocol::ForwardState>>> {
+        let call = self.call("ssh_forwards", json!({}), Vec::new());
+        async move {
+            match call.await?.0["states"].take() {
+                Value::Null => Ok(Vec::new()),
+                states => parsed(states),
+            }
+        }
+        .boxed()
+    }
+
+    /// 监听在客户端的端口转发：在这台电脑上起到主机的那一段。丢弃返回的流就是停下。
+    pub fn ssh_forward_open(
+        &self,
+        id: &str,
+        secrets: std::collections::BTreeMap<String, String>,
+    ) -> crate::ForwardStream {
+        let ask = fr_core::protocol::ForwardAsk {
+            id: id.to_string(),
+            on: true,
+            secrets,
+        };
+        let (tx, rx) = mpsc::unbounded();
+        let id = self.inner.next_id();
+        self.inner
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, Pending::Forward(tx.clone()));
+        let request = Request {
+            id,
+            method: "ssh_forward_open".into(),
+            params: json!(ask),
+            bytes: 0,
+        };
+        if let Err(err) = self.inner.send(request, Vec::new()) {
+            self.inner.pending.lock().unwrap().remove(&id);
+            let _ = tx.unbounded_send(Err(err));
+        }
+        crate::ForwardStream {
+            rx,
+            _cancel: Box::new(CancelOnDrop {
+                inner: Arc::downgrade(&self.inner),
+                id,
+            }),
+        }
+    }
+
+    /// 这台电脑保存的主机 `host` 的负载（协议 27）：隔几秒来一份。`secrets` 同 [`Self::ssh_open`]；
+    /// 不问人，连不上就结束。丢弃返回的流就是停下。
+    pub fn ssh_load(
+        &self,
+        host: &str,
+        secrets: std::collections::BTreeMap<String, String>,
+    ) -> crate::LoadStream {
+        let ask = fr_core::protocol::SshLoadAsk {
+            host: host.to_string(),
+            secrets,
+        };
+        let (tx, rx) = mpsc::unbounded();
+        let id = self.inner.next_id();
+        self.inner
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, Pending::Load(tx.clone()));
+        let request = Request {
+            id,
+            method: "ssh_load".into(),
+            params: json!(ask),
+            bytes: 0,
+        };
+        if let Err(err) = self.inner.send(request, Vec::new()) {
+            self.inner.pending.lock().unwrap().remove(&id);
+            let _ = tx.unbounded_send(Err(err));
+        }
+        crate::LoadStream {
+            rx,
+            _cancel: Box::new(CancelOnDrop {
+                inner: Arc::downgrade(&self.inner),
+                id,
+            }),
+        }
+    }
+
+    /// 开、关 SSH 终端 `term` 的「记录输出」（协议 27）：输出去掉控制序列，记到那台电脑的一个文件里
+    /// （路径在返回的 [`fr_core::protocol::SshBrief::record`] 里）。
+    pub fn ssh_record(
+        &self,
+        term: &str,
+        on: bool,
+    ) -> BoxFuture<'static, Result<fr_core::protocol::SshBrief>> {
+        let call = self.call("ssh_record", json!({ "term": term, "on": on }), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 这台电脑的 kuaid 有没有 SSH 页的东西（协议 27）。
+    pub fn has_ssh(&self) -> bool {
+        self.hello.protocol >= fr_core::protocol::SSH_SINCE
+    }
+
+    /// SSH 页的「文件」（协议 27）：列出一个目录。`ask.place.host` 是这台电脑保存的主机的 id，由它的
+    /// kuaid 经 SFTP 去读写；为空是这台电脑自己的文件。`ask.secrets` 同 [`Self::ssh_open`]。
+    pub fn sftp_list(
+        &self,
+        ask: fr_core::protocol::SftpAsk,
+    ) -> BoxFuture<'static, Result<fr_core::protocol::SftpListing>> {
+        let call = self.call("sftp_list", json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 一个文件或目录；不存在是 None。
+    pub fn sftp_stat(
+        &self,
+        ask: fr_core::protocol::SftpAsk,
+    ) -> BoxFuture<'static, Result<Option<fr_core::protocol::SftpEntry>>> {
+        let call = self.call("sftp_stat", json!(ask), Vec::new());
+        async move { parsed(call.await?.0["entry"].take()) }.boxed()
+    }
+
+    /// `sftp_mkdir`、`sftp_remove`（目录连同里面的全部内容）、`sftp_rename`（到 `ask.to`，同一台上的完整
+    /// 路径；目标已有时报错）、`sftp_chmod`（`ask.mode`）。
+    pub fn sftp_do(
+        &self,
+        method: &'static str,
+        ask: fr_core::protocol::SftpAsk,
+    ) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(method, json!(ask), Vec::new());
+        async move { call.await.map(drop) }.boxed()
+    }
+
+    /// 打开一个文件，之后一块块读（[`Self::sftp_read`]）或者写（`ask.write`，[`Self::sftp_write`]），
+    /// 最后 [`Self::sftp_close`]。返回句柄；读的还有文件的大小、修改时间、权限。两头不在同一台电脑的
+    /// kuaid 这边的传输用（同一边的用 [`Self::sftp_copy`]）。
+    pub fn sftp_open(
+        &self,
+        ask: fr_core::protocol::SftpAsk,
+    ) -> BoxFuture<'static, Result<(u64, Option<fr_core::protocol::SftpEntry>)>> {
+        let call = self.call("sftp_open", json!(ask), Vec::new());
+        async move {
+            let mut result = call.await?.0;
+            let handle = result["handle"]
+                .as_u64()
+                .context(tr("kuaid 返回的结果格式错误"))?;
+            Ok((handle, parsed(result["entry"].take())?))
+        }
+        .boxed()
+    }
+
+    /// 接着读一块；空的是读完了。
+    pub fn sftp_read(&self, handle: u64) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let call = self.call("sftp_read", json!({ "handle": handle }), Vec::new());
+        async move { Ok(call.await?.1) }.boxed()
+    }
+
+    /// 接着写一块。
+    pub fn sftp_write(&self, handle: u64, data: Vec<u8>) -> BoxFuture<'static, Result<()>> {
+        let call = self.call("sftp_write", json!({ "handle": handle }), data);
+        async move { call.await.map(drop) }.boxed()
+    }
+
+    /// 关上。写的那一头：`from` 是来源的修改时间和权限，照着设；None 是没传完，写了一半的删掉。
+    pub fn sftp_close(
+        &self,
+        handle: u64,
+        from: Option<fr_core::protocol::SftpEntry>,
+    ) -> BoxFuture<'static, Result<()>> {
+        let params = fr_core::protocol::SftpHandle { handle, from };
+        let call = self.call("sftp_close", json!(params), Vec::new());
+        async move { call.await.map(drop) }.boxed()
+    }
+
+    /// 在两处之间传一个文件或整个目录，由这台电脑的 kuaid 直接传。丢弃返回的流就是取消。
+    pub fn sftp_copy(&self, ask: fr_core::protocol::SftpCopy) -> crate::CopyStream {
+        let (tx, rx) = mpsc::unbounded();
+        let id = self.inner.next_id();
+        self.inner
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id, Pending::Copy(tx.clone()));
+        let request = Request {
+            id,
+            method: "sftp_copy".into(),
+            params: json!(ask),
+            bytes: 0,
+        };
+        if let Err(err) = self.inner.send(request, Vec::new()) {
+            self.inner.pending.lock().unwrap().remove(&id);
+            let _ = tx.unbounded_send(Err(err));
+        }
+        crate::CopyStream {
+            rx,
+            _cancel: Box::new(CancelOnDrop {
+                inner: Arc::downgrade(&self.inner),
+                id,
+            }),
+        }
+    }
+
     fn term_stream(&self, method: &str, params: Value) -> TermStream {
         let (tx, rx) = mpsc::unbounded();
         let backlog = Arc::new(Backlog::default());
@@ -1705,6 +1999,17 @@ fn git_output(
             stderr: result.stderr,
             elapsed: Duration::from_millis(result.ms),
         })
+    }
+    .boxed()
+}
+
+/// `ssh_secret`、`ssh_secrets` 的结果：`{hosts: [id]}`。
+fn saved_hosts(
+    call: BoxFuture<'static, Result<(Value, Vec<u8>)>>,
+) -> BoxFuture<'static, Result<Vec<String>>> {
+    async move {
+        let (mut result, _) = call.await?;
+        parsed(result["hosts"].take())
     }
     .boxed()
 }
@@ -2007,6 +2312,11 @@ impl Inner {
                                 .map(|marks| TermItem::Marks(marks.marks))
                                 .context(tr("kuaid 返回的结果格式错误"))
                         }
+                        Some(mut ssh) if ssh.get("ssh").is_some() => {
+                            serde_json::from_value(ssh["ssh"].take())
+                                .map(TermItem::Ssh)
+                                .context(tr("kuaid 返回的结果格式错误"))
+                        }
                         Some(opened) => serde_json::from_value::<TermOpened>(opened)
                             .map(|opened| TermItem::Opened {
                                 term: opened.term,
@@ -2049,6 +2359,21 @@ impl Inner {
                     }
                 }
                 Some(Pending::Relay(sink)) => sink.chunk(response.err, payload),
+                Some(Pending::Copy(tx)) => {
+                    if let Some(step) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(step).map(crate::CopyItem::Progress));
+                    }
+                }
+                Some(Pending::Forward(tx)) => {
+                    if let Some(mut opened) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(opened["port"].take()));
+                    }
+                }
+                Some(Pending::Load(tx)) => {
+                    if let Some(load) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(load));
+                    }
+                }
                 _ => {}
             }
             if lagging {
@@ -2121,6 +2446,24 @@ impl Inner {
                 }
             }
             Pending::Relay(sink) => sink.finish(outcome),
+            Pending::Copy(tx) => {
+                let item = outcome.map(|result| crate::CopyItem::Done {
+                    files: result["files"].as_u64().unwrap_or(0) as u32,
+                    bytes: result["bytes"].as_u64().unwrap_or(0),
+                });
+                let _ = tx.unbounded_send(item);
+            }
+            // 正常结束（ssh 退出了）不带话：流到头就是
+            Pending::Forward(tx) => {
+                if let Err(err) = outcome {
+                    let _ = tx.unbounded_send(Err(err));
+                }
+            }
+            Pending::Load(tx) => {
+                if let Err(err) = outcome {
+                    let _ = tx.unbounded_send(Err(err));
+                }
+            }
         }
     }
 
@@ -2164,6 +2507,15 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Relay(sink) => sink.finish(Err(anyhow!(message.clone()))),
+                Pending::Copy(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
+                Pending::Forward(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
+                Pending::Load(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
                 Pending::Watch(_) => {}
             }
         }

@@ -43,6 +43,7 @@ mod shell;
 mod side_split;
 #[cfg(target_os = "linux")]
 mod signals;
+mod ssh;
 mod tasks;
 mod term_board;
 mod term_end;

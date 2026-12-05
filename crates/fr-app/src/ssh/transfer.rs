@@ -1,0 +1,315 @@
+//! 传文件。文件在哪一处由「哪台电脑的 kuaid 管着」定（[`Site`]）：两头归同一个 kuaid 的交给它直接传
+//! （`sftp_copy`，数据不经过这里）；不归同一个的（本机的文件传到另一台主机保存的主机上）由这边在
+//! 中间一块块传（`sftp_open`、`sftp_read`、`sftp_write`）。
+//!
+//! 传输放在后台跑，进度从 [`start`] 给的流里来。取消是丢掉 [`Stopper`]：后台那边自己收尾（关上打开的
+//! 文件，传了一半的删掉）。
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, bail};
+use fr_channel::{Connection, CopyItem};
+use fr_core::i18n::tr;
+use fr_core::protocol::{Place, SftpAsk, SftpCopy, SftpEntry, SftpProgress};
+use fr_core::tf;
+use futures::channel::{mpsc, oneshot};
+use futures::future::Shared;
+use futures::{FutureExt as _, StreamExt as _};
+use gpui_kit::BackgroundExecutor;
+
+/// 文件在哪一处：管着它的 kuaid 在哪台电脑（`via`，键同主机列表），是那台电脑保存的哪台主机上的
+/// （`host`；None 是那台电脑自己的）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Site {
+    pub via: String,
+    pub host: Option<String>,
+}
+
+/// 传输的一头。
+pub struct Spot {
+    pub conn: Arc<Connection>,
+    pub host: Option<String>,
+    /// 完整的路径
+    pub path: String,
+    /// 这边存着的密码、口令（见 [`crate::app_state::AppState::ssh_secrets`]）
+    pub secrets: BTreeMap<String, String>,
+}
+
+impl Spot {
+    fn ask(&self, path: &str) -> SftpAsk {
+        SftpAsk {
+            place: Place {
+                host: self.host.clone(),
+                path: path.to_string(),
+            },
+            secrets: self.secrets.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+pub enum Step {
+    Progress(SftpProgress),
+    Done { files: u32, bytes: u64 },
+    Failed(String),
+}
+
+/// 丢掉就是取消。
+pub struct Stopper {
+    _stop: oneshot::Sender<()>,
+}
+
+type Stop = Shared<oneshot::Receiver<()>>;
+
+/// 路径后面接一段。
+pub fn join(dir: &str, name: &str) -> String {
+    match (dir.is_empty(), dir.ends_with('/')) {
+        (true, _) => name.to_string(),
+        (false, true) => format!("{dir}{name}"),
+        (false, false) => format!("{dir}/{name}"),
+    }
+}
+
+/// 等 `work`；取消了就不等了。
+async fn or_stop<T>(stop: &Stop, work: impl Future<Output = Result<T>>) -> Result<T> {
+    let work = work.fuse();
+    futures::pin_mut!(work);
+    let mut stop = stop.clone();
+    futures::select_biased! {
+        _ = stop => bail!(tr("已取消")),
+        out = work => out,
+    }
+}
+
+/// 取消了就报错。
+async fn check(stop: &Stop) -> Result<()> {
+    or_stop(stop, async { Ok(()) }).await
+}
+
+/// 把 `from` 传到 `to`（完整的目标路径）：文件，或者目录连同里面的全部内容。`direct`：两头归同一个
+/// kuaid。目标已有时，`overwrite` 是文件换掉、目录合并，不然报错。
+pub fn start(
+    from: Spot,
+    to: Spot,
+    direct: bool,
+    overwrite: bool,
+    executor: &BackgroundExecutor,
+) -> (mpsc::UnboundedReceiver<Step>, Stopper) {
+    let (tx, rx) = mpsc::unbounded();
+    let (stopper, stopped) = oneshot::channel::<()>();
+    let stop = stopped.shared();
+    executor
+        .spawn(async move {
+            let mut report = |step: SftpProgress| {
+                let _ = tx.unbounded_send(Step::Progress(step));
+            };
+            let outcome = match direct {
+                true => copy(from, to, overwrite, &stop, &mut report).await,
+                false => relay(&from, &to, overwrite, &stop, &mut report).await,
+            };
+            let last = match outcome {
+                Ok((files, bytes)) => Step::Done { files, bytes },
+                Err(err) => Step::Failed(format!("{err:#}")),
+            };
+            let _ = tx.unbounded_send(last);
+        })
+        .detach();
+    (rx, Stopper { _stop: stopper })
+}
+
+/// 两头归同一个 kuaid：交给它。
+async fn copy(
+    from: Spot,
+    to: Spot,
+    overwrite: bool,
+    stop: &Stop,
+    report: &mut (dyn FnMut(SftpProgress) + Send),
+) -> Result<(u32, u64)> {
+    let mut secrets = from.secrets;
+    secrets.extend(to.secrets);
+    let ask = SftpCopy {
+        from: Place {
+            host: from.host,
+            path: from.path,
+        },
+        to: Place {
+            host: to.host,
+            path: to.path,
+        },
+        overwrite,
+        secrets,
+    };
+    // 取消时丢掉这个流，kuaid 那边跟着停下
+    let mut stream = from.conn.sftp_copy(ask);
+    loop {
+        let item = or_stop(stop, async { Ok(stream.next().await) }).await?;
+        match item.context(tr("连接已断开"))?? {
+            CopyItem::Progress(step) => report(step),
+            CopyItem::Done { files, bytes } => return Ok((files, bytes)),
+        }
+    }
+}
+
+/// 两头不归同一个 kuaid：这边在中间传。做法同 kuaid 的 `sftp_copy`。
+async fn relay(
+    from: &Spot,
+    to: &Spot,
+    overwrite: bool,
+    stop: &Stop,
+    report: &mut (dyn FnMut(SftpProgress) + Send),
+) -> Result<(u32, u64)> {
+    let root = or_stop(stop, from.conn.sftp_stat(from.ask(&from.path)))
+        .await?
+        .context(tr("文件或目录不存在"))?;
+    let target = or_stop(stop, to.conn.sftp_stat(to.ask(&to.path))).await?;
+    match (&target, root.dir) {
+        (Some(_), _) if !overwrite => bail!(tr("目标已存在")),
+        (Some(target), true) if !target.dir => bail!(tr("目标已存在同名文件")),
+        (Some(target), false) if target.dir => bail!(tr("目标已存在同名目录")),
+        _ => {}
+    }
+    if !root.dir {
+        let mut bytes = 0;
+        let total = root.size;
+        report(SftpProgress {
+            total,
+            ..Default::default()
+        });
+        let mut moved = |len: u64| {
+            bytes += len;
+            report(SftpProgress {
+                done: bytes,
+                total: total.max(bytes),
+                ..Default::default()
+            });
+        };
+        relay_file((from, &from.path), (to, &to.path), stop, &mut moved).await?;
+        return Ok((1, bytes));
+    }
+    // 要传的：目录排在它里面的东西前面。指向目录的符号链接不跟（可能绕回来）
+    let mut items: Vec<(String, SftpEntry)> = Vec::new();
+    let mut dirs = vec![String::new()];
+    while let Some(rel) = dirs.pop() {
+        let dir = join(&from.path, &rel);
+        let listing = or_stop(stop, from.conn.sftp_list(from.ask(&dir))).await?;
+        for entry in listing.entries {
+            let child = join(&rel, &entry.name);
+            match (entry.dir, entry.link) {
+                (true, true) => {}
+                (true, false) => {
+                    dirs.push(child.clone());
+                    items.push((child, entry));
+                }
+                (false, _) => items.push((child, entry)),
+            }
+        }
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    if target.is_none() {
+        or_stop(stop, to.conn.sftp_do("sftp_mkdir", to.ask(&to.path))).await?;
+    }
+    let total: u64 = (items.iter().filter(|(_, entry)| !entry.dir))
+        .map(|(_, entry)| entry.size)
+        .sum();
+    let (mut files, mut bytes) = (0u32, 0u64);
+    report(SftpProgress {
+        total,
+        ..Default::default()
+    });
+    for (rel, entry) in &items {
+        check(stop).await?;
+        let (source, dest) = (join(&from.path, rel), join(&to.path, rel));
+        if entry.dir {
+            // 合并进已有的目录
+            match or_stop(stop, to.conn.sftp_stat(to.ask(&dest))).await? {
+                Some(there) if there.dir => {}
+                Some(_) => bail!(tf!("目标已存在同名文件：{path}", path = rel)),
+                None => or_stop(stop, to.conn.sftp_do("sftp_mkdir", to.ask(&dest))).await?,
+            }
+            continue;
+        }
+        let mut moved = |len: u64| {
+            bytes += len;
+            report(SftpProgress {
+                file: rel.clone(),
+                done: bytes,
+                total: total.max(bytes),
+                files,
+            });
+        };
+        relay_file((from, &source), (to, &dest), stop, &mut moved).await?;
+        files += 1;
+        report(SftpProgress {
+            file: rel.clone(),
+            done: bytes,
+            total: total.max(bytes),
+            files,
+        });
+    }
+    Ok((files, bytes))
+}
+
+/// 传一个文件：这边读一块、那边写一块。`moved` 每写完一块调用一次（这一块的字节数）。
+async fn relay_file(
+    (from, source): (&Spot, &str),
+    (to, dest): (&Spot, &str),
+    stop: &Stop,
+    moved: &mut (dyn FnMut(u64) + Send),
+) -> Result<()> {
+    // 打开不能半路丢下不等：那边开成了、这边不知道句柄，就关不掉了
+    let (reader, entry) = from.conn.sftp_open(from.ask(source)).await?;
+    let opened = to.conn.sftp_open(SftpAsk {
+        write: true,
+        ..to.ask(dest)
+    });
+    let writer = match opened.await {
+        Ok((writer, _)) => writer,
+        Err(err) => {
+            let _ = from.conn.sftp_close(reader, None).await;
+            return Err(err);
+        }
+    };
+    let pumped = async {
+        check(stop).await?;
+        let mut reading = from.conn.sftp_read(reader);
+        loop {
+            let block = or_stop(stop, reading).await?;
+            if block.is_empty() {
+                return Ok(());
+            }
+            // 下一块先要着，和这一块的写同时进行
+            reading = from.conn.sftp_read(reader);
+            let len = block.len() as u64;
+            or_stop(stop, to.conn.sftp_write(writer, block)).await?;
+            moved(len);
+        }
+    }
+    .await;
+    let _ = from.conn.sftp_close(reader, None).await;
+    match pumped {
+        Ok(()) => {
+            to.conn
+                .sftp_close(writer, Some(entry.unwrap_or_default()))
+                .await
+        }
+        Err(err) => {
+            let _ = to.conn.sftp_close(writer, None).await;
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join;
+
+    #[test]
+    fn 路径后面接一段() {
+        assert_eq!(join("", "a"), "a");
+        assert_eq!(join("/", "a"), "/a");
+        assert_eq!(join("/srv", "a/b"), "/srv/a/b");
+        assert_eq!(join("C:/", "Users"), "C:/Users");
+    }
+}

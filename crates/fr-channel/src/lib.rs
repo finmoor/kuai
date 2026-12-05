@@ -135,6 +135,8 @@ pub enum TermItem {
     Output(Vec<u8>),
     /// 这个会话记着的全部发出去的消息，从早到晚（协议 16 起：接上时一次，之后每多一条一次）
     Marks(Vec<TermMark>),
+    /// SSH 会话连到哪一步了（协议 27 起：接上时一次，之后每变一次；结束前的那一次带着是怎么断的）
+    Ssh(fr_core::protocol::SshBrief),
     /// 程序结束了：退出码
     Exited(Option<i32>),
     /// 取得太慢，积着没取走的输出超过了 [`TERM_BACKLOG`]：流到此为止，已经不从 kuaid 收了，积着的
@@ -205,6 +207,61 @@ impl Stream for TermStream {
             _ => {}
         }
         Poll::Ready(item)
+    }
+}
+
+/// [`Connection::sftp_copy`] 的流里的一项。
+#[derive(Debug, Clone)]
+pub enum CopyItem {
+    Progress(fr_core::protocol::SftpProgress),
+    /// 传完了：几个文件、多少字节
+    Done {
+        files: u32,
+        bytes: u64,
+    },
+}
+
+/// 一次文件传输（见 [`Connection::sftp_copy`]）：进度一条条来，最后一条是结果或者错误。丢弃就是取消。
+pub struct CopyStream {
+    rx: mpsc::UnboundedReceiver<Result<CopyItem>>,
+    _cancel: Box<dyn Send>,
+}
+
+impl Stream for CopyStream {
+    type Item = Result<CopyItem>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.rx).poll_next(cx)
+    }
+}
+
+/// 监听在这台电脑上的端口转发在主机上的那一段（见 [`Connection::ssh_forward_open`]）：开起来了来它在
+/// 主机上的端口，之后一直开着；出了错以一个错误结束，那边的 ssh 自己退出了就到头。丢弃就是停下。
+pub struct ForwardStream {
+    rx: mpsc::UnboundedReceiver<Result<u16>>,
+    _cancel: Box<dyn Send>,
+}
+
+impl Stream for ForwardStream {
+    type Item = Result<u16>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.rx).poll_next(cx)
+    }
+}
+
+/// 主机的负载（见 [`Connection::ssh_load`]）：隔几秒来一份；连不上以一个错误结束，那边的 ssh 自己
+/// 退出了就到头。丢弃就是停下。
+pub struct LoadStream {
+    rx: mpsc::UnboundedReceiver<Result<fr_core::protocol::SshLoad>>,
+    _cancel: Box<dyn Send>,
+}
+
+impl Stream for LoadStream {
+    type Item = Result<fr_core::protocol::SshLoad>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.rx).poll_next(cx)
     }
 }
 

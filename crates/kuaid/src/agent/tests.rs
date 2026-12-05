@@ -214,6 +214,46 @@ fn 存下的会话重启后读回来() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 1.39.0 原样存名字：另一台电脑建的对话会话，在 Windows 主机自己的 Kuai 里另成一组。
+#[test]
+fn 名字在_windows_上统一成一种写法() {
+    let given = "C:/Users/me/Repo\u{1f}4";
+    let want = match cfg!(windows) {
+        true => "c:/users/me/repo\u{1f}4",
+        false => given,
+    };
+    let root = std::env::temp_dir().join(format!("kuai-agents-key-{}", now_ms()));
+    let agents = Agents::new(Some(root.clone()));
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let session = agents
+        .create(&Open {
+            agent: Agent::Claude,
+            key: given.into(),
+            cwd: cwd.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(session.key, want);
+    assert_eq!(session.list_info().key, want);
+    // 旧版存在盘上的是原样的（这里写成反斜杠的那种），读回来也统一
+    let id = session.id.clone();
+    drop(session);
+    let path = root.join(&id).join("meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(meta["key"], want);
+    meta["key"] = "C:\\Users\\me\\Repo\u{1f}4".into();
+    std::fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let again = Agents::new(Some(root.clone()));
+    let loaded = again.get(&id).expect("读回来");
+    match cfg!(windows) {
+        true => assert_eq!(loaded.key, want),
+        false => assert_eq!(loaded.key, "C:\\Users\\me\\Repo\u{1f}4"),
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn 跟着程序实际在改的工作树() {
     let root = std::env::temp_dir().join(format!("kuai-follow-{}", now_ms()));

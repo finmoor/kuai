@@ -23,7 +23,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use fr_core::protocol::{
-    Response, TERM_MARKS_SINCE, TermExit, TermInfo, TermMark, TermMarks, TermOpen, TermOpened,
+    Response, SSH_SINCE, TERM_MARKS_SINCE, TermExit, TermInfo, TermMark, TermMarks, TermOpen,
+    TermOpened,
 };
 use serde_json::json;
 
@@ -237,6 +238,8 @@ pub struct Spawn {
     /// 客户端点名要开的 shell（程序和参数）；空着由伪终端那一层自己定。只有 Windows 上认
     #[cfg_attr(not(windows), allow(dead_code))]
     pub shell: Vec<String>,
+    /// 不开 shell，直接起这个程序（SSH 会话的 ssh 和它的参数）；空着就是开 shell
+    pub program: Vec<String>,
 }
 
 pub type Spawner = Box<dyn Fn(&Spawn) -> Result<Box<dyn Backend>> + Send + Sync>;
@@ -283,6 +286,8 @@ pub struct Session {
     registry: Weak<Inner>,
     /// 结束时不归档：`term_close` 结束的、已经归档过的（见 [`Registry::close`]、[`Session::discard`]）
     discard: AtomicBool,
+    /// 是一条 SSH 连接（协议 27）：连到哪一步了、为什么断的
+    pub ssh: Option<Arc<crate::sshx::Link>>,
 }
 
 struct State {
@@ -318,6 +323,9 @@ impl Session {
         state
             .activity
             .output(&state.screen, Instant::now(), state.asked);
+        // 「记录输出」开着的 SSH 会话：写进文件；写不进去就停了，下面告诉接着的客户端
+        let cols = usize::from(state.screen.size().cols);
+        let unrecorded = (self.ssh.as_ref()).is_some_and(|link| link.output(bytes, cols));
         // 没人接着（只看的不算）：程序问终端的话由我们回答，不然它会一直等
         let answer = !reply.is_empty() && !state.attended();
         // 连接已经断了的不再发（断开的连接随后会整个摘掉）
@@ -336,6 +344,23 @@ impl Session {
         if answer {
             self.backend.write(reply);
         }
+        if unrecorded {
+            self.ssh_changed();
+        }
+    }
+
+    /// 开、关「记录输出」（SSH 会话才有，见 [`crate::sshx::record`]）；`name` 是主机名。告诉接着的
+    /// 客户端，返回新的状态。
+    pub fn record(&self, on: bool, name: &str) -> Result<fr_core::protocol::SshBrief> {
+        let link = self.ssh.as_ref().context("不是 SSH 会话")?;
+        {
+            // 拿着屏幕的锁开：光标所在的那一行和接下来的输出之间不能漏
+            let state = self.state.lock().unwrap();
+            let cols = usize::from(state.screen.size().cols);
+            link.set_record(on, name, cols, state.screen.cursor_line())?;
+        }
+        self.ssh_changed();
+        Ok(link.brief())
     }
 
     /// 隔一会儿调用一次（没有输出的时候也要）。
@@ -358,6 +383,9 @@ impl Session {
         }
         state.exit = Some(code);
         state.ended = Some(Instant::now());
+        // SSH 会话：定下是怎么断的（读它的日志，很小），先告诉接着的客户端
+        let reason = self.ssh.as_ref().and_then(|link| link.finish(code));
+        let brief = self.ssh.as_ref().map(|link| link.brief());
         // 只看的客户端看到了不算：正经接上来的人还没见过最后的画面和退出码
         let seen = state.attended();
         // 停发了输出的客户端先补上最后的画面
@@ -370,7 +398,12 @@ impl Session {
             if let (true, Some(dump)) = (client.lagging, &dump) {
                 push_dump(&client.out, client.request, dump);
             }
-            client.out.push(&exit_message(client.request, code), &[]);
+            if let Some(brief) = &brief {
+                client.out.push(&ssh_message(client.request, brief), &[]);
+            }
+            client
+                .out
+                .push(&exit_message(client.request, code, reason.clone()), &[]);
         }
         drop(state);
         // 归档了的不用再留着等人看（画面在归档里）
@@ -463,12 +496,16 @@ impl Session {
         if caller.current() && !state.marks.is_empty() {
             out.push(&marks_message(request, &state.marks), &[]);
         }
+        if let Some(link) = &self.ssh {
+            out.push(&ssh_message(request, &link.brief()), &[]);
+        }
         for part in &parts {
             push_dump(out, request, part);
         }
         match state.exit {
             Some(code) => {
-                out.push(&exit_message(request, code), &[]);
+                let reason = self.ssh.as_ref().and_then(|link| link.brief().reason);
+                out.push(&exit_message(request, code, reason), &[]);
                 drop(state);
                 if !watch {
                     self.forget();
@@ -488,6 +525,19 @@ impl Session {
                     lagging: false,
                 });
             }
+        }
+    }
+
+    /// SSH 会话连到哪一步变了：告诉接着的客户端。
+    pub fn ssh_changed(&self) {
+        let Some(link) = &self.ssh else {
+            return;
+        };
+        let brief = link.brief();
+        let mut state = self.state.lock().unwrap();
+        state.clients.retain(|client| !client.out.is_closed());
+        for client in &state.clients {
+            client.out.push(&ssh_message(client.request, &brief), &[]);
         }
     }
 
@@ -602,6 +652,7 @@ impl Session {
             last: state.screen.last_text(),
             programs: Some(programs),
             agent: None,
+            ssh: self.ssh.as_ref().map(|link| link.brief()),
         }
     }
 
@@ -718,10 +769,20 @@ fn marks_message(request: u64, marks: &[TermMark]) -> Response {
     }
 }
 
-pub(crate) fn exit_message(request: u64, code: Option<i32>) -> Response {
+pub(crate) fn exit_message(request: u64, code: Option<i32>, reason: Option<String>) -> Response {
     Response {
         id: request,
-        result: Some(json!(TermExit { exit: code })),
+        result: Some(json!(TermExit { exit: code, reason })),
+        ..Default::default()
+    }
+}
+
+/// 终端流里的一条：SSH 会话连到哪一步了。
+fn ssh_message(request: u64, brief: &fr_core::protocol::SshBrief) -> Response {
+    Response {
+        id: request,
+        chunk: true,
+        result: Some(json!({ "ssh": brief })),
         ..Default::default()
     }
 }
@@ -753,6 +814,8 @@ pub struct Frozen {
     /// 多久没干活了（见 `Activity::work`；没干过的、更早的程序交过来的是 None）。接过来以后接着算，
     /// 不然换了程序以后看过的又成了待查看
     pub work: Option<Duration>,
+    /// 是一条 SSH 连接：连到哪一步了
+    pub ssh: Option<crate::sshx::Kept>,
 }
 
 /// 所有的终端会话。
@@ -830,6 +893,22 @@ struct ListWatcher {
     out: Outbox,
     /// 也要对话会话（客户端的协议 25 起）
     agents: bool,
+    /// 也要 SSH 会话（客户端的协议 27 起）
+    ssh: bool,
+}
+
+impl ListWatcher {
+    /// 这个客户端认得的那些：`terms` 是终端，`all` 多了对话会话。
+    fn pick(&self, terms: &[TermInfo], all: &[TermInfo]) -> Vec<TermInfo> {
+        let list = match self.agents {
+            true => all,
+            false => terms,
+        };
+        list.iter()
+            .filter(|info| self.ssh || info.ssh.is_none())
+            .cloned()
+            .collect()
+    }
 }
 
 /// 列表里一个终端「变没变」看的那几样。正在输出的多带一个隔几秒变一次的数，所以每隔几秒推一次。
@@ -845,6 +924,7 @@ struct Brief {
     busy: Option<u64>,
     programs: Option<Vec<String>>,
     agent: Option<fr_core::agent::Brief>,
+    ssh: Option<fr_core::protocol::SshBrief>,
 }
 
 fn briefs(list: &[TermInfo], beat: u64) -> Vec<Brief> {
@@ -863,6 +943,7 @@ fn briefs(list: &[TermInfo], beat: u64) -> Vec<Brief> {
                 .map(|_| beat / BUSY_BEAT),
             programs: info.programs.clone(),
             agent: info.agent.clone(),
+            ssh: info.ssh.clone(),
         })
         .collect()
 }
@@ -906,13 +987,10 @@ fn watch_loop(inner: Weak<Inner>, mut sent: Option<Vec<Brief>>) {
         }
         if sent.as_ref() != Some(&now) {
             for watcher in &watchers.list {
-                let list = match watcher.agents {
-                    true => &all,
-                    false => &terms,
-                };
+                let list = watcher.pick(&terms, &all);
                 watcher
                     .out
-                    .push_latest(watcher.id, &listing(watcher.id, list), &[]);
+                    .push_latest(watcher.id, &listing(watcher.id, &list), &[]);
             }
             sent = Some(now);
         }
@@ -998,22 +1076,91 @@ impl Registry {
             }
             opening = self.0.opened.wait(opening).unwrap();
         };
-        let session = self.create(key, &params.cwd, size, env, params.shell.clone())?;
+        let session = self.create(New {
+            env,
+            shell: params.shell.clone(),
+            ..New::new(key, params.cwd.clone(), size)
+        })?;
         // 先接上再开始读输出：第一个字也不会漏
         session.attach(caller, out, size, true, false);
         session.backend.start(session.clone());
         Ok(Some(session))
     }
 
-    /// 起伪终端、登记一个新会话，还没开始读输出。
-    fn create(
+    /// `ssh_open`：有同名的会话就接上（返回 None），没有就用 `plan` 给的起一个：里面跑的是 ssh，
+    /// 不是 shell。`plan` 只在要新开时才调用（它要登记密码的标记、定日志文件）。
+    pub fn open_ssh(
         &self,
-        key: String,
-        cwd: &str,
+        key: &str,
         size: Size,
-        env: Vec<(String, String)>,
-        shell: Vec<String>,
-    ) -> Result<Arc<Session>> {
+        caller: Caller,
+        out: &Outbox,
+        plan: impl FnOnce() -> Result<crate::sshx::Plan>,
+    ) -> Result<Option<Arc<Session>>> {
+        let key = session_key(key);
+        let mut opening = self.0.opening.lock().unwrap();
+        let _opening = loop {
+            if opening.held {
+                anyhow::bail!("kuaid 正在升级，请稍后再打开终端");
+            }
+            let existing = self
+                .0
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .find(|session| !key.is_empty() && session.key == key)
+                .cloned();
+            if let Some(session) = existing {
+                drop(opening);
+                session.attach(caller, out, size, false, false);
+                return Ok(None);
+            }
+            if key.is_empty() || opening.keys.insert(key.clone()) {
+                opening.in_flight += 1;
+                drop(opening);
+                break OpenGuard {
+                    inner: &self.0,
+                    key: key.clone(),
+                };
+            }
+            opening = self.0.opened.wait(opening).unwrap();
+        };
+        let plan = plan()?;
+        let link = plan.link.clone();
+        let created = self.create(New {
+            env: plan.env,
+            program: plan.program,
+            ssh: Some(plan.link),
+            ..New::new(key, crate::dirs::home(), size)
+        });
+        let session = match created {
+            Ok(session) => session,
+            Err(err) => {
+                // 没起来：登记的标记、日志不留
+                link.finish(None);
+                return Err(err);
+            }
+        };
+        // 画面留着等人看是怎么断的，不进归档
+        session.discard();
+        session.attach(caller, out, size, true, false);
+        session.backend.start(session.clone());
+        Ok(Some(session))
+    }
+
+    /// 起伪终端、登记一个新会话，还没开始读输出。
+    fn create(&self, new: New) -> Result<Arc<Session>> {
+        let New {
+            key,
+            cwd,
+            size,
+            env,
+            shell,
+            program,
+            ssh,
+        } = new;
+        let cwd = cwd.as_str();
         let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
         let backend = (self.0.spawner)(&Spawn {
             term: id.clone(),
@@ -1021,6 +1168,7 @@ impl Registry {
             size,
             env,
             shell,
+            program,
         })
         .with_context(|| format!("无法在 {cwd} 中打开终端"))?;
         let screen = Screen::new(size);
@@ -1042,6 +1190,7 @@ impl Registry {
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
+            ssh,
         });
         self.0.sessions.lock().unwrap().insert(id, session.clone());
         Ok(session)
@@ -1078,7 +1227,11 @@ impl Registry {
             inner: &self.0,
             key: key.clone(),
         };
-        let session = self.create(key, cwd, size, env, shell)?;
+        let session = self.create(New {
+            env,
+            shell,
+            ..New::new(key, cwd.to_string(), size)
+        })?;
         session.backend.start(session.clone());
         Ok(session)
     }
@@ -1109,26 +1262,19 @@ impl Registry {
     }
 
     /// `term_watch`：订阅终端列表。马上推一份现在的，之后有变化再推（见 [`watch_loop`]）。
-    pub fn watch(&self, conn: u64, id: u64, out: &Outbox, agents: bool) {
+    pub fn watch(&self, conn: u64, id: u64, out: &Outbox, protocol: u32) {
         let mut watchers = self.0.watchers.lock().unwrap();
-        watchers.list.push(ListWatcher {
+        let watcher = ListWatcher {
             conn,
             id,
             out: out.clone(),
-            agents,
-        });
+            agents: protocol >= fr_core::agent::AGENT_SINCE,
+            ssh: protocol >= SSH_SINCE,
+        };
         let terms = self.list();
         let all = self.with_extra(terms.clone());
-        out.push(
-            &listing(
-                id,
-                match agents {
-                    true => &all,
-                    false => &terms,
-                },
-            ),
-            &[],
-        );
+        out.push(&listing(id, &watcher.pick(&terms, &all)), &[]);
+        watchers.list.push(watcher);
         if !watchers.running {
             watchers.running = true;
             let inner = Arc::downgrade(&self.0);
@@ -1166,6 +1312,14 @@ impl Registry {
     /// 现在有几个会话（含程序已经结束、还没人看过的）。
     pub fn count(&self) -> usize {
         self.0.sessions.lock().unwrap().len()
+    }
+
+    /// 各个 SSH 会话的日志文件（见 [`crate::sshx::sweep`]）。
+    pub fn ssh_logs(&self) -> Vec<std::path::PathBuf> {
+        self.all()
+            .iter()
+            .filter_map(|session| Some(session.ssh.as_ref()?.log().to_path_buf()))
+            .collect()
     }
 
     /// `term_programs`：会话里除了 shell 还有哪些程序在跑。程序已经结束、没有这个会话时是空的。
@@ -1285,6 +1439,7 @@ impl Registry {
                     marks: state.marks.clone(),
                     quiet: state.activity.last_change.map(|at| at.elapsed()),
                     work: state.activity.work.map(|at| at.elapsed()),
+                    ssh: session.ssh.as_ref().map(|link| link.kept()),
                 }
             })
             .collect();
@@ -1296,6 +1451,8 @@ impl Registry {
     pub fn adopt(&self, frozen: Frozen, backend: Box<dyn Backend>) {
         let mut screen = Screen::new(frozen.size);
         screen.advance(&frozen.dump);
+        // 「记录输出」开着的 SSH 会话接着记：正写到一半的那一行从屏幕上取
+        let (cols, line) = (usize::from(frozen.size.cols), screen.cursor_line());
         let alive = frozen.exit.is_none();
         let mut activity = Activity::new(&screen);
         let ago = |past: Duration| Instant::now().checked_sub(past);
@@ -1319,7 +1476,9 @@ impl Registry {
                 marks: frozen.marks,
             }),
             registry: Arc::downgrade(&self.0),
-            discard: AtomicBool::new(false),
+            // SSH 会话不归档
+            discard: AtomicBool::new(frozen.ssh.is_some()),
+            ssh: (frozen.ssh).map(|kept| crate::sshx::Link::adopt(kept, cols, line)),
         });
         self.0
             .sessions
@@ -1334,6 +1493,31 @@ impl Registry {
     /// 升级换程序后接着编号。
     pub fn set_next(&self, next: u64) {
         self.0.next.fetch_max(next, Ordering::Relaxed);
+    }
+}
+
+/// 开一个新会话要的（见 [`Registry::create`]）。
+struct New {
+    key: String,
+    cwd: String,
+    size: Size,
+    env: Vec<(String, String)>,
+    shell: Vec<String>,
+    program: Vec<String>,
+    ssh: Option<Arc<crate::sshx::Link>>,
+}
+
+impl New {
+    fn new(key: String, cwd: String, size: Size) -> New {
+        New {
+            key,
+            cwd,
+            size,
+            env: Vec::new(),
+            shell: Vec::new(),
+            program: Vec::new(),
+            ssh: None,
+        }
     }
 }
 
@@ -2201,7 +2385,7 @@ pub(crate) mod tests {
     fn 订阅终端列表_有变化就推() {
         let (registry, fakes) = fake_registry();
         let (watch_out, mut watcher) = mailbox();
-        registry.watch(5, 1, &watch_out, false);
+        registry.watch(5, 1, &watch_out, 24);
         assert!(listed(&mut watcher).is_empty(), "订阅时先推一份现在的");
 
         let (out, mut inbox) = mailbox();

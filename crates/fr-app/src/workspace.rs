@@ -98,6 +98,8 @@ enum Page {
     Terms,
     /// 定时任务（协议 18，见 `tasks`）：算在会话页里，右边换成任务卡片
     Tasks,
+    /// SSH（协议 27，见 `ssh`）
+    Ssh,
     /// `tabs` 里的第几个
     Repo(usize),
     /// Git、文件，但是没有仓库可看
@@ -112,6 +114,7 @@ enum Nav {
     Servers,
     Terms,
     Tasks,
+    Ssh,
     Repo(RepoEntry),
     Empty,
 }
@@ -277,6 +280,8 @@ pub struct Workspace {
     me: EntityId,
     /// 这个窗口看的是哪台主机（主机的键，本机是空串）
     host: String,
+    /// 窗口标题上写着的主机名（见 [`Self::sync_title`]）
+    titled: Option<SharedString>,
     /// 仓库那一行选的是哪一组（各个窗口各选各的；新窗口从这台主机上次选的开始）
     group: crate::settings::WsPick,
     /// 标题栏上选的是「文件」还是「Git」：换仓库时照它显示，没有仓库可看时照它亮
@@ -289,6 +294,8 @@ pub struct Workspace {
     manager: Entity<ManagerView>,
     /// 定时任务（会话页左边的「定时任务」）
     tasks_page: Entity<TaskPage>,
+    /// SSH 页（标题栏第四格）
+    ssh_page: Entity<crate::ssh::SshPage>,
     settings_page: Entity<SettingsPage>,
     /// 看过的仓库（和子仓库）页，留着再看时不用重读；不画成标签
     tabs: Vec<RepoTab>,
@@ -366,6 +373,9 @@ impl Workspace {
             cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
         let tasks_page =
             cx.new(|cx| TaskPage::new(app.clone(), board.clone(), host.clone(), window, cx));
+        let ssh_page = cx.new(|cx| {
+            crate::ssh::SshPage::new(app.clone(), board.clone(), host.clone(), window, cx)
+        });
         let quitting = match primary {
             true => {
                 let quitting = Rc::new(Cell::new(false));
@@ -427,6 +437,7 @@ impl Workspace {
             // 主题、语言的选项变了就应用到窗口上
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.leave_removed_host(window, cx);
+                this.sync_title(window, cx);
                 this.drop_tabs_of_removed_servers(window, cx);
                 this.remap_duplicate_tabs(window, cx);
                 this.apply_settings(window, cx);
@@ -732,12 +743,14 @@ impl Workspace {
             handle: window.window_handle(),
             me: cx.entity_id(),
             host,
+            titled: None,
             group,
             want_files: false,
             scan,
             repo_list,
             manager,
             tasks_page,
+            ssh_page,
             settings_page,
             tabs: Vec::new(),
             clock: 0,
@@ -824,6 +837,8 @@ impl Workspace {
                 for view in views {
                     view.update(cx, |view, cx| view.language_changed(window, cx));
                 }
+                self.ssh_page
+                    .update(cx, |page, cx| page.language_changed(window, cx));
             }
         }
         let palette_changed = before.as_ref().map(|a| a.palette) != Some(palette.id);
@@ -1046,10 +1061,10 @@ impl Workspace {
             });
             return false;
         }
-        let this = cx.entity().downgrade();
-        cx.defer(move |cx| {
-            this.update(cx, |this, cx| this.release_window(cx)).ok();
-        });
+        // 拿着实体等到这一轮之后：Linux 上自己画的关闭按钮当场就把窗口去掉了，只留弱引用的话
+        // 轮到这里时实体已经释放，窗口没从表里去掉，下次启动又开出来
+        let this = cx.entity();
+        cx.defer(move |cx| this.update(cx, |this, cx| this.release_window(cx)));
         true
     }
 
@@ -1618,10 +1633,13 @@ impl Workspace {
         true
     }
 
-    /// 窗口的标题（任务栏、切换窗口时看的）：主机名在前，开着几个窗口时分得清。
-    pub(crate) fn sync_title(&self, window: &mut Window, cx: &App) {
+    /// 窗口的标题（任务栏、切换窗口时看的）：主机名在前，开着几个窗口时分得清。主机改了名跟着换。
+    pub(crate) fn sync_title(&mut self, window: &mut Window, cx: &App) {
         let name = self.app.read(cx).machine_name(&self.host);
-        window.set_window_title(&format!("{name} - Kuai"));
+        if self.titled.as_ref() != Some(&name) {
+            window.set_window_title(&format!("{name} - Kuai"));
+            self.titled = Some(name);
+        }
     }
 
     /// 「管理此主机」的仓库列表里选了一个仓库的「新建终端」：到会话页，在这个仓库里新开一个，输入 `start`。
@@ -1734,6 +1752,7 @@ impl Workspace {
             Page::Servers => Nav::Servers,
             Page::Terms => Nav::Terms,
             Page::Tasks => Nav::Tasks,
+            Page::Ssh => Nav::Ssh,
             Page::Repo(ix) => match self.tabs.get(ix) {
                 Some(tab) => Nav::Repo(tab.entry.clone()),
                 None => Nav::Terms,
@@ -1749,6 +1768,7 @@ impl Workspace {
             Nav::Servers => app.machine_name(&self.host),
             Nav::Terms => trc("页面", "会话").into(),
             Nav::Tasks => tr("定时任务").into(),
+            Nav::Ssh => "SSH".into(),
             Nav::Empty => "Git".into(),
             Nav::Repo(entry) => app.repo_name(entry),
         }
@@ -1816,6 +1836,7 @@ impl Workspace {
         match nav {
             Nav::Servers => self.show_page(Page::Servers, window, cx),
             Nav::Tasks => self.show_page(Page::Tasks, window, cx),
+            Nav::Ssh => self.show_page(Page::Ssh, window, cx),
             Nav::Terms => {
                 self.show_terms(window, cx);
                 if self.terms_typing {
@@ -1866,6 +1887,12 @@ impl Workspace {
         }
         if was == Some(Page::Tasks) {
             self.tasks_page.update(cx, |page, cx| page.hidden(cx));
+        }
+        if was == Some(Page::Ssh) {
+            self.ssh_page.update(cx, |page, cx| page.hidden(cx));
+        }
+        if now == Some(Page::Ssh) {
+            self.ssh_page.update(cx, |page, cx| page.shown(window, cx));
         }
         // 定时任务算在会话页里：左边一栏照旧，右边换成任务卡片
         if was == Some(Page::Tasks) && now != Some(Page::Tasks) {
@@ -2712,7 +2739,8 @@ impl Workspace {
         let repos: Vec<RepoEntry> = self.front_repo().into_iter().collect();
         let front = match self.page {
             Page::Servers => Front::Servers,
-            Page::Terms | Page::Empty => Front::Terms,
+            // SSH 页不记：下次启动回到会话页
+            Page::Terms | Page::Empty | Page::Ssh => Front::Terms,
             Page::Tasks => Front::Tasks,
             Page::Repo(_) => repos.first().cloned().map_or(Front::Terms, Front::Repo),
         };
@@ -3265,6 +3293,7 @@ impl Render for Workspace {
                 Page::Servers => self.manager.clone().into_any_element(),
                 // 定时任务画在会话页里（右边那一块），见 `page_changed`
                 Page::Terms | Page::Tasks => self.overview.clone().into_any_element(),
+                Page::Ssh => self.ssh_page.clone().into_any_element(),
                 Page::Repo(ix) => match self.tabs.get(ix) {
                     Some(tab) => tab.view.clone().into_any_element(),
                     None => self.render_empty_side(window, cx),
@@ -3285,6 +3314,22 @@ impl Render for Workspace {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
             )
+            // 最后一次输入是键盘时（刚在终端里敲过字），GPUI 认为什么都没被鼠标指着，从别的窗口拖进来
+            // 的文件放不下去：补一次鼠标移动，让它重新认
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                if !window.last_input_was_keyboard() {
+                    return;
+                }
+                let position = event.event.position;
+                window.defer(cx, move |window, cx| {
+                    let moved = MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: window.modifiers(),
+                    };
+                    window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+                });
+            })
             .child(ui::tooltip_guard())
             .child(title_bar)
             .child(div().flex_1().min_h_0().child(content))

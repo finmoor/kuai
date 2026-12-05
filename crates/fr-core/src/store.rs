@@ -10,6 +10,9 @@
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
 //!
 //! 协议 26 起还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。
+//! 协议 27 起还有 SSH 页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
+//! 连着这台的哪个 Kuai 都能改；密码、口令另存（见 kuaid 的 `sshx::secrets`）。SSH 页的主机和
+//! `servers`（这台电脑的 Kuai 管理的主机）是两张表，互不相干。
 //!
 //! 同一个目录里还有这台电脑的标识（[`machine_id`]）：别的电脑靠它认出「经由某台配置的服务器其实
 //! 就是我」「其实就是我也直接配置了的那台」，同一台电脑在界面上只出现一次。
@@ -57,6 +60,21 @@ pub struct Store {
     /// 「默认运行」的预设（它的 id）；空着是只开 shell
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset_default: String,
+    /// SSH 页的主机（协议 27）：由这台电脑发起连接，连着这台的 Kuai 都能改
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<Host>,
+    /// 主机的分组
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    /// 快捷命令
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<Snippet>,
+    /// 端口转发
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<Forward>,
+    /// 各主机上次连接的时刻（Unix 秒），按主机 id
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recent: BTreeMap<String, u64>,
 }
 
 /// 一个工作区。
@@ -100,6 +118,114 @@ pub struct Server {
     /// 它是哪台电脑：它的 kuaid 握手时报的标识（[`machine_id`]）。这台电脑的 Kuai 连上过它才知道
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+}
+
+/// SSH 页的一台主机（协议 27）：只用 SSH 连，密码、口令不在这里。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    pub id: String,
+    pub name: String,
+    /// ssh 的目标，写法同 [`Server::destination`]
+    pub destination: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_agent: bool,
+    /// 用密码登录，不试密钥
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub password_auth: bool,
+    /// 私钥文件（这台电脑上的路径）；空着用 ssh 默认的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    /// 跳板机：另一台 SSH 页主机的 id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
+    /// 分组（[`Group::id`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// SSH 终端的初始目录；空着是主目录
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_dir: Option<String>,
+    /// 连接后运行的快捷命令（[`Snippet::id`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// 主机的分组。默认值那几项：组里的主机没填的用它。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    /// `#rrggbb`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    /// 跳板机：SSH 页主机的 id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
+}
+
+/// 一条快捷命令。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snippet {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+}
+
+/// 端口转发的种类。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForwardKind {
+    /// 本地：监听这边的端口，转到主机那边的 `target`
+    #[default]
+    Local,
+    /// 远程：监听主机上的端口，转到这边的 `target`
+    Remote,
+    /// 动态：这边的端口当 SOCKS5 代理，经主机出去
+    Dynamic,
+}
+
+/// 一条端口转发（经主机 `host`）。「这边」是保存它的这台电脑；`client` 的是打开它的那台电脑。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forward {
+    pub id: String,
+    pub name: String,
+    /// 经哪台主机（[`Store::hosts`] 里的 id）
+    pub host: String,
+    #[serde(default)]
+    pub kind: ForwardKind,
+    /// 监听的端口
+    pub port: u16,
+    /// 转到哪（`地址:端口`）；动态转发没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    /// 监听在打开它的那台电脑上（别的主机的窗口里选「这台电脑」的本地、动态转发）：那边的 Kuai 开着
+    /// 才转发，这台只管到主机的那一段。不然由这台的 kuaid 照 `on` 一直开着
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub client: bool,
+    /// 开着（`client` 的不记）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on: bool,
+}
+
+/// 转发的目标写全：只写端口（`5432`、`:5432`）的是 `127.0.0.1` 上的。写得不对是 None。
+pub fn forward_target(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) => (host, port),
+        None => ("", text),
+    };
+    let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
+    let host = match host {
+        "" => "127.0.0.1",
+        host if host.contains(char::is_whitespace) => return None,
+        host => host,
+    };
+    Some(format!("{host}:{port}"))
 }
 
 fn is_false(b: &bool) -> bool {
@@ -165,6 +291,41 @@ pub enum Op {
         presets: Option<Vec<Preset>>,
         #[serde(default)]
         default: String,
+    },
+    /// 加一台 SSH 页的主机，或者按 id 换掉它的设置（协议 27）
+    PutHost {
+        host: Host,
+    },
+    /// 删 SSH 页的主机
+    RemoveHost {
+        id: String,
+    },
+    /// 加分组，或者按 id 换掉
+    PutGroup {
+        group: Group,
+    },
+    /// 删分组，里面的主机变成未分组
+    RemoveGroup {
+        id: String,
+    },
+    /// 加快捷命令，或者按 id 换掉
+    PutSnippet {
+        snippet: Snippet,
+    },
+    RemoveSnippet {
+        id: String,
+    },
+    /// 加端口转发，或者按 id 换掉
+    PutForward {
+        forward: Forward,
+    },
+    RemoveForward {
+        id: String,
+    },
+    /// 记下主机上次连接的时刻（Unix 秒）。kuaid 连上时自己记；没有这台主机就不记
+    TouchHost {
+        id: String,
+        at: u64,
     },
 }
 
@@ -322,6 +483,72 @@ impl Store {
                     self.preset_default = default.clone();
                 }
             }
+            Op::PutHost { host } => {
+                if host.id.trim().is_empty() {
+                    bail!(tr("主机 ID 为空"));
+                }
+                put(&mut self.hosts, host.clone(), |h| h.id == host.id);
+            }
+            Op::RemoveHost { id } => self.hosts.retain(|host| host.id != *id),
+            Op::PutGroup { group } => {
+                if group.id.trim().is_empty() {
+                    bail!(tr("分组 ID 为空"));
+                }
+                let mut group = group.clone();
+                group.name = group.name.trim().to_string();
+                let id = group.id.clone();
+                put(&mut self.groups, group, |g| g.id == id);
+            }
+            Op::RemoveGroup { id } => {
+                self.groups.retain(|group| group.id != *id);
+                for host in &mut self.hosts {
+                    if host.group.as_deref() == Some(id) {
+                        host.group = None;
+                    }
+                }
+            }
+            Op::PutSnippet { snippet } => {
+                if snippet.id.trim().is_empty() {
+                    bail!(tr("快捷命令 ID 为空"));
+                }
+                put(&mut self.snippets, snippet.clone(), |s| s.id == snippet.id);
+            }
+            Op::PutForward { forward } => {
+                if forward.id.trim().is_empty() {
+                    bail!(tr("端口转发 ID 为空"));
+                }
+                if forward.port == 0 {
+                    bail!(tr("端口无效"));
+                }
+                let mut forward = forward.clone();
+                forward.name = forward.name.trim().to_string();
+                forward.target = match forward.kind {
+                    ForwardKind::Dynamic => String::new(),
+                    _ => {
+                        forward_target(&forward.target).with_context(|| tr("目标应为 地址:端口"))?
+                    }
+                };
+                // 远程转发监听在主机上，没有「这台电脑」一说；`client` 的开没开那边自己记
+                forward.client &= forward.kind != ForwardKind::Remote;
+                forward.on &= !forward.client;
+                let id = forward.id.clone();
+                put(&mut self.forwards, forward, |f| f.id == id);
+            }
+            Op::RemoveForward { id } => self.forwards.retain(|forward| forward.id != *id),
+            Op::RemoveSnippet { id } => {
+                self.snippets.retain(|snippet| snippet.id != *id);
+                // 选它作「连接后运行」的主机跟着清空
+                for host in &mut self.hosts {
+                    if host.run.as_deref() == Some(id) {
+                        host.run = None;
+                    }
+                }
+            }
+            Op::TouchHost { id, at } => {
+                if self.host(id).is_some() {
+                    self.recent.insert(id.clone(), *at);
+                }
+            }
         }
         Ok(())
     }
@@ -398,8 +625,62 @@ impl Store {
         Ok((target, route))
     }
 
-    /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；起的名字只留还用得着的
-    /// （列表里的仓库、它们目录下面的子仓库、工作区里的）。
+    /// SSH 页的主机 `id`。
+    pub fn host(&self, id: &str) -> Option<&Host> {
+        self.hosts.iter().find(|host| host.id == id)
+    }
+
+    pub fn group(&self, id: &str) -> Option<&Group> {
+        self.groups.iter().find(|group| group.id == id)
+    }
+
+    /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机用它分组的默认值
+    /// （跳板机就是它自己时不用）。
+    pub fn resolved(&self, id: &str) -> Option<Host> {
+        let mut host = self.host(id)?.clone();
+        let Some(group) = host.group.as_deref().and_then(|id| self.group(id)) else {
+            return Some(host);
+        };
+        if let Some(user) = group.user.as_deref() {
+            host.destination = crate::ssh::with_user(&host.destination, user);
+        }
+        if host.identity_file.is_none() && !host.password_auth {
+            host.identity_file = group.identity_file.clone();
+        }
+        if host.jump.is_none() {
+            host.jump = group.jump.clone().filter(|jump| *jump != host.id);
+        }
+        Some(host)
+    }
+
+    /// 连 SSH 页的主机 `id`：它的设置（见 [`Store::resolved`]），和要依次经过的跳板机（从直接连的
+    /// 那台起，见 [`Host::jump`]）。没有这台主机、跳板机不在了或者绕成了圈，报错。
+    pub fn host_route(&self, id: &str) -> Result<(Host, Vec<Host>)> {
+        let target = self
+            .resolved(id)
+            .with_context(|| tf!("未找到主机 {id}", id))?;
+        let mut route: Vec<Host> = Vec::new();
+        let mut jump = target.jump.clone();
+        while let Some(id) = jump {
+            let next = self
+                .resolved(&id)
+                .with_context(|| tf!("未找到主机 {id}", id))?;
+            if next.id == target.id || route.iter().any(|seen| seen.id == next.id) {
+                bail!(
+                    "{}",
+                    tf!("主机 {name} 的跳板机设置有循环", name = target.name)
+                );
+            }
+            jump = next.jump.clone();
+            route.push(next);
+        }
+        route.reverse();
+        Ok((target, route))
+    }
+
+    /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；SSH 页的主机不在了，它的端口转发、上次连接
+    /// 的时刻不留，选它当跳板机的主机、分组改为直接连接；起的名字只留还用得着的（列表里的仓库、
+    /// 它们目录下面的子仓库、工作区里的）。
     fn prune(&mut self, windows: bool) {
         let servers = &self.servers;
         for workspace in &mut self.workspaces {
@@ -407,6 +688,21 @@ impl Store {
                 None => true,
                 Some(id) => servers.iter().any(|s| s.id == *id),
             });
+        }
+        let ids: std::collections::BTreeSet<String> =
+            self.hosts.iter().map(|host| host.id.clone()).collect();
+        self.recent.retain(|id, _| ids.contains(id));
+        self.forwards.retain(|forward| ids.contains(&forward.host));
+        let lost = |jump: &Option<String>| jump.as_ref().is_some_and(|id| !ids.contains(id));
+        for group in &mut self.groups {
+            if lost(&group.jump) {
+                group.jump = None;
+            }
+        }
+        for host in &mut self.hosts {
+            if lost(&host.jump) {
+                host.jump = None;
+            }
         }
         let repos = &self.repos;
         let workspaces = &self.workspaces;
@@ -433,6 +729,14 @@ impl Store {
         };
         self.names
             .retain(|path, name| !name.trim().is_empty() && (inside(path) || in_workspace(path)));
+    }
+}
+
+/// 按 `same` 找到就换掉，没有就加在末尾。
+fn put<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) {
+    match list.iter_mut().find(|old| same(old)) {
+        Some(old) => *old = item,
+        None => list.push(item),
     }
 }
 
@@ -988,6 +1292,277 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // 每次生成的都不一样
         assert_ne!(new_machine_id(), new_machine_id());
+    }
+
+    fn host(id: &str, destination: &str) -> Host {
+        Host {
+            id: id.into(),
+            name: id.into(),
+            destination: destination.into(),
+            ..Host::default()
+        }
+    }
+
+    #[test]
+    fn ssh_页的主机和管理的主机是两张表_互不相干() {
+        let mut store = Store::default();
+        let dev = |id: &str| Server {
+            id: id.into(),
+            name: "dev".into(),
+            destination: "dev@dev".into(),
+            ..Server::default()
+        };
+        let touch = |id: &str| Op::TouchHost {
+            id: id.into(),
+            at: 100,
+        };
+        let ops = [
+            Op::SetServers {
+                servers: vec![dev("s1")],
+            },
+            Op::PutHost {
+                host: host("h1", "ops@198.51.100.7"),
+            },
+            touch("h1"),
+            // 没有这台主机、它是管理的主机：不记
+            touch("没有"),
+            touch("s1"),
+        ];
+        store.apply(&ops, false).unwrap();
+        assert_eq!(store.hosts.len(), 1);
+        assert_eq!(store.recent.get("h1"), Some(&100));
+        assert_eq!(store.recent.len(), 1);
+        // 各查各的表
+        assert_eq!(store.host("h1").unwrap().destination, "ops@198.51.100.7");
+        assert!(store.server("h1").is_none() && store.route("h1").is_err());
+        assert!(store.host("s1").is_none() && store.host_route("s1").is_err());
+        // 这台电脑的 Kuai 换它管理的主机列表：SSH 页的主机还在
+        store
+            .apply(&[Op::SetServers { servers: vec![] }], false)
+            .unwrap();
+        assert!(store.servers.is_empty());
+        assert_eq!(store.hosts.len(), 1);
+        // 按 id 换掉设置
+        let mut changed = host("h1", "ops@198.51.100.8");
+        changed.note = Some("堡垒机".into());
+        store
+            .apply(&[Op::PutHost { host: changed }], false)
+            .unwrap();
+        assert_eq!(store.hosts.len(), 1);
+        assert_eq!(store.hosts[0].note.as_deref(), Some("堡垒机"));
+        // 两张表里 id 一样也各是各的
+        store
+            .apply(
+                &[Op::SetServers {
+                    servers: vec![dev("h1")],
+                }],
+                false,
+            )
+            .unwrap();
+        assert_eq!(store.server("h1").unwrap().destination, "dev@dev");
+        assert_eq!(store.host("h1").unwrap().destination, "ops@198.51.100.8");
+        // 删掉以后上次连接的时刻也不留
+        store
+            .apply(&[Op::RemoveHost { id: "h1".into() }], false)
+            .unwrap();
+        assert!(store.recent.is_empty());
+        assert_eq!(store.servers.len(), 1);
+        // 没有 SSH 页的东西时文件里不多出字段
+        let text = serde_json::to_string(&Store::default()).unwrap();
+        assert!(!text.contains("hosts") && !text.contains("groups") && !text.contains("recent"));
+    }
+
+    #[test]
+    fn 主机没填的用分组的默认值() {
+        let mut store = Store::default();
+        let group = Group {
+            id: "g1".into(),
+            name: " 生产 ".into(),
+            user: Some("deploy".into()),
+            identity_file: Some("~/.ssh/deploy_prod".into()),
+            jump: Some("bastion".into()),
+            ..Group::default()
+        };
+        let in_group = |id: &str, destination: &str| {
+            let mut host = host(id, destination);
+            host.group = Some("g1".into());
+            host
+        };
+        let mut db = in_group("db", "dba@203.0.113.20");
+        db.password_auth = true;
+        let ops = [
+            Op::PutGroup { group },
+            Op::PutHost {
+                host: in_group("bastion", "ssh://198.51.100.7:2222"),
+            },
+            Op::PutHost {
+                host: in_group("web", "203.0.113.10"),
+            },
+            Op::PutHost { host: db },
+        ];
+        store.apply(&ops, false).unwrap();
+        assert_eq!(store.groups[0].name, "生产");
+        let (web, route) = store.host_route("web").unwrap();
+        assert_eq!(web.destination, "deploy@203.0.113.10");
+        assert_eq!(web.identity_file.as_deref(), Some("~/.ssh/deploy_prod"));
+        // 跳板机也在这个分组里：它自己不经自己
+        assert_eq!(route.len(), 1);
+        assert_eq!(route[0].destination, "ssh://deploy@198.51.100.7:2222");
+        assert_eq!(route[0].jump, None);
+        // 自己填了用户名、用密码登录的：不套分组的用户名和密钥
+        let (db, _) = store.host_route("db").unwrap();
+        assert_eq!(db.destination, "dba@203.0.113.20");
+        assert_eq!(db.identity_file, None);
+        // 存着的还是没填的样子
+        assert_eq!(store.host("web").unwrap().destination, "203.0.113.10");
+        // 删分组：主机变成未分组，直接连
+        store
+            .apply(&[Op::RemoveGroup { id: "g1".into() }], false)
+            .unwrap();
+        assert!(store.hosts.iter().all(|host| host.group.is_none()));
+        assert!(store.host_route("web").unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn 跳板机不在了的主机和分组改为直接连接() {
+        let mut store = Store::default();
+        let via = |id: &str, jump: &str| {
+            let mut host = host(id, "203.0.113.10");
+            host.jump = Some(jump.into());
+            host
+        };
+        let ops = [
+            Op::SetServers {
+                servers: vec![Server {
+                    id: "s1".into(),
+                    ..Server::default()
+                }],
+            },
+            Op::PutHost {
+                host: host("bastion", "198.51.100.7"),
+            },
+            Op::PutHost {
+                host: via("web", "bastion"),
+            },
+            // 管理的主机不能当 SSH 页主机的跳板机：不认
+            Op::PutHost {
+                host: via("db", "s1"),
+            },
+            Op::PutGroup {
+                group: Group {
+                    id: "g1".into(),
+                    jump: Some("bastion".into()),
+                    ..Group::default()
+                },
+            },
+        ];
+        store.apply(&ops, false).unwrap();
+        assert_eq!(store.host_route("web").unwrap().1.len(), 1);
+        assert_eq!(store.host("db").unwrap().jump, None);
+        // 移除跳板机：经它连的主机、分组改为直接连接
+        let removed = [Op::RemoveHost {
+            id: "bastion".into(),
+        }];
+        store.apply(&removed, false).unwrap();
+        assert!(store.hosts.iter().all(|host| host.jump.is_none()));
+        assert_eq!(store.groups[0].jump, None);
+        assert!(store.host_route("web").unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn 端口转发_目标写全_主机删了跟着删() {
+        assert_eq!(forward_target("5432").as_deref(), Some("127.0.0.1:5432"));
+        assert_eq!(forward_target(":80").as_deref(), Some("127.0.0.1:80"));
+        assert_eq!(
+            forward_target(" db.lan:5432 ").as_deref(),
+            Some("db.lan:5432")
+        );
+        assert_eq!(forward_target("[::1]:80").as_deref(), Some("[::1]:80"));
+        for bad in ["", "db.lan", "db.lan:0", "a b:80", "db.lan:http"] {
+            assert_eq!(forward_target(bad), None, "{bad}");
+        }
+        let mut store = Store::default();
+        let host = Host {
+            id: "db".into(),
+            name: "db".into(),
+            destination: "root@db".into(),
+            ..Default::default()
+        };
+        let forward = |kind, target: &str, client, on| Forward {
+            id: "f1".into(),
+            name: " 数据库 ".into(),
+            host: "db".into(),
+            kind,
+            port: 15432,
+            target: target.into(),
+            client,
+            on,
+        };
+        let put = |forward| Op::PutForward { forward };
+        let local = forward(ForwardKind::Local, "5432", false, true);
+        store
+            .apply(&[Op::PutHost { host }, put(local)], false)
+            .unwrap();
+        assert_eq!(store.forwards[0].name, "数据库");
+        assert_eq!(store.forwards[0].target, "127.0.0.1:5432");
+        assert!(store.forwards[0].on);
+        // 监听在客户端的：开没开不记在这里；远程转发没有这一说；动态转发没有目标
+        let client = forward(ForwardKind::Dynamic, "x", true, true);
+        store.apply(&[put(client)], false).unwrap();
+        let saved = &store.forwards[0];
+        assert!(saved.client && !saved.on && saved.target.is_empty());
+        let remote = forward(ForwardKind::Remote, ":3000", true, true);
+        store.apply(&[put(remote)], false).unwrap();
+        assert!(!store.forwards[0].client && store.forwards[0].on);
+        // 目标写得不对、端口是 0 的不收
+        let bad = forward(ForwardKind::Local, "nowhere", false, false);
+        assert!(store.clone().apply(&[put(bad)], false).is_err());
+        let mut zero = forward(ForwardKind::Dynamic, "", false, false);
+        zero.port = 0;
+        assert!(store.clone().apply(&[put(zero)], false).is_err());
+        // 主机删了，经它的转发不留
+        store
+            .apply(&[Op::RemoveHost { id: "db".into() }], false)
+            .unwrap();
+        assert!(store.forwards.is_empty());
+    }
+
+    #[test]
+    fn 快捷命令_加_改_删() {
+        let mut store = Store::default();
+        let snippet = |command: &str| Snippet {
+            id: "c1".into(),
+            name: "磁盘占用".into(),
+            command: command.into(),
+        };
+        store
+            .apply(
+                &[Op::PutSnippet {
+                    snippet: snippet("df -h"),
+                }],
+                false,
+            )
+            .unwrap();
+        store
+            .apply(
+                &[Op::PutSnippet {
+                    snippet: snippet("df -h /"),
+                }],
+                false,
+            )
+            .unwrap();
+        assert_eq!(store.snippets.len(), 1);
+        assert_eq!(store.snippets[0].command, "df -h /");
+        store
+            .apply(&[Op::RemoveSnippet { id: "c1".into() }], false)
+            .unwrap();
+        assert!(store.snippets.is_empty());
+        let empty = Snippet::default();
+        assert!(
+            store
+                .apply(&[Op::PutSnippet { snippet: empty }], false)
+                .is_err()
+        );
     }
 
     #[test]

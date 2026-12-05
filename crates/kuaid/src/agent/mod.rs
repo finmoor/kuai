@@ -878,6 +878,7 @@ impl Session {
             last,
             programs: None,
             agent: Some(info.brief()),
+            ssh: None,
         }
     }
 }
@@ -1505,7 +1506,9 @@ impl Session {
             id,
             agent,
             command,
-            key,
+            // 和终端一样统一成一种写法（Windows 上同一个目录有几种）：本机的 Kuai 和别的电脑上的
+            // Kuai 才认作同一个仓库的。1.39.0 原样存下的，读回来时在这里统一
+            key: crate::term::session_key(&key),
             cwd,
             created,
             dir,

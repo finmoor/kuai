@@ -143,6 +143,16 @@ impl Killer {
         }
     }
 
+    /// 结束并回收：没人等它结束（[`Tree::wait`]）时用。Unix 上不回收就一直是僵尸，常驻进程不退出
+    /// 就越积越多。回收放在别的线程里，不卡住调用的线程。
+    pub fn end(&self) {
+        self.kill();
+        let tree = self.0.clone();
+        std::thread::spawn(move || {
+            let _ = tree.wait();
+        });
+    }
+
     /// 同 [`Self::kill`]，做完才返回：自己马上要退出时用，另起的线程来不及做。
     pub fn kill_wait(&self) {
         #[cfg(unix)]
@@ -490,5 +500,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "取消被等结束挡住了"
         );
+    }
+
+    #[test]
+    fn 没人等的进程结束后也回收() {
+        let mut cmd = crate::git::command(
+            Path::new("."),
+            &args(&["-c", "alias.frwait=!sleep 30", "frwait"]),
+        );
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (tree, _) = Tree::spawn(&mut cmd).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        tree.killer().end();
+        let started = Instant::now();
+        while !tree.proc().reaped {
+            assert!(started.elapsed() < Duration::from_secs(10), "没有回收");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

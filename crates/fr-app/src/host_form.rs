@@ -9,9 +9,19 @@
 //!   （连得上才算添加）。连到哪一步了由 [`HostForm::step`] 给添加主机页画。
 //! - 改已有的（[`Mode::Edit`]）：表单是它现在的设置，改了「保存」「放弃修改」才能点；「测试连接」拿
 //!   表单里现在填的逐步登录一次，不保存。
+//!
+//! SSH 页的添加、编辑也是这一张（[`HostForm::for_ssh`]，原型见 `docs/design/ssh/design-demos/
+//! ssh-v5.html`），多了分组、连接后运行、备注。SSH 页的主机和上面两处管理的主机是两回事，互不相干：
+//!
+//! - 保存在窗口那台电脑的 SSH 页主机表里（它的 kuaid 保存），由它发起连接，只用 SSH、不装常驻进程；
+//!   别的主机的窗口里密码也存在那台上。
+//! - 添加时由表单自己开一个 SSH 会话试着连：连上了那个会话留着，就是它的第一个终端。
 
+use fr_channel::TermItem;
 use fr_core::i18n::tr;
+use fr_core::store::{Host, Op};
 use fr_core::tf;
+use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -25,8 +35,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::{AppState, ConnStatus};
+use crate::machines::LOCAL;
 use crate::secrets::Saved;
 use crate::settings::{Auth, Server, Target};
+use crate::ssh::data::{KEY as SSH_KEY, kept, loose};
 use crate::ui;
 
 /// 选了跳板机以后，主机地址那一格的提示
@@ -157,6 +169,95 @@ fn merge_edit(base: &Server, mine: &Server, now: &Server) -> Server {
     merged
 }
 
+/// 存着的这台主机，写成设置里的样子。`home` 是 SSH 页的表单所在窗口的那台电脑：按它的 SSH 页
+/// 主机表找；不是 SSH 页的表单按这台电脑管理的主机找。
+fn lookup(app: &AppState, home: Option<&str>, id: &str) -> Option<Server> {
+    match home {
+        None => app.server(id).cloned(),
+        Some(home) => app.ssh_host(home, id).map(|host| loose(&host)),
+    }
+}
+
+/// SSH 页的主机多出来的几样。
+#[derive(Clone, Default, PartialEq)]
+struct Extras {
+    group: Option<String>,
+    /// 连接后运行的快捷命令（它的 id）
+    run: Option<String>,
+    note: Option<String>,
+}
+
+impl Extras {
+    fn of(host: &Host) -> Self {
+        Self {
+            group: host.group.clone(),
+            run: host.run.clone(),
+            note: host.note.clone(),
+        }
+    }
+
+    /// 保存时：只把表单里改过的（和载入时的 `base` 比）套到现在存着的 `now` 上。
+    fn merged(self, base: &Extras, now: Extras) -> Self {
+        let pick = |mine: Option<String>, base: &Option<String>, now: Option<String>| match mine
+            == *base
+        {
+            true => now,
+            false => mine,
+        };
+        Self {
+            group: pick(self.group, &base.group, now.group),
+            run: pick(self.run, &base.run, now.run),
+            note: pick(self.note, &base.note, now.note),
+        }
+    }
+}
+
+/// 表单里填的这台写成 SSH 页主机表里的样子。
+fn ssh_host(server: &Server, extras: Extras) -> Host {
+    Host {
+        group: extras.group,
+        run: extras.run,
+        note: extras.note,
+        ..kept(server)
+    }
+}
+
+/// SSH 页打开的表单多出来的几样。
+struct SshSide {
+    /// 窗口的那台电脑（本机是 [`LOCAL`]）：主机保存在它上面，由它发起连接
+    home: String,
+    group: Option<String>,
+    /// 连接后运行的快捷命令（它的 id）
+    run: Option<String>,
+    note: Entity<InputState>,
+    /// 改已有的：载入表单时分组、连接后运行、备注的样子
+    base: Extras,
+    /// 添加时试着连的那一次
+    probe: Probe,
+    probing: Option<Task<()>>,
+}
+
+/// 添加 SSH 页的主机时，试着连到哪了。
+enum Probe {
+    Idle,
+    /// 已经登录上几台
+    Running(u32),
+    Failed(SharedString),
+    Ready,
+}
+
+/// 表单页右边的卡片要画的：目标、沿路的跳板机。
+pub struct Outline {
+    /// 填了的名字，没填是主机地址；地址也没填是空的
+    pub name: SharedString,
+    /// `用户名@地址[:端口]`
+    pub address: SharedString,
+    /// 依次经过的跳板机的名字
+    pub jumps: Vec<SharedString>,
+    /// 连到一半：已经登录上几台
+    pub stage: Option<u32>,
+}
+
 /// 存着的密码、口令还能不能给改过的设置用：密码只对原来的地址（用户、主机、端口）作数，私钥口令
 /// 只对原来的私钥文件作数。
 fn same_secret_binding(old: &Server, new: &Server) -> bool {
@@ -233,6 +334,8 @@ pub struct HostForm {
     load_gen: u64,
     /// `~/.ssh/config` 里的主机别名，后台读
     ssh_hosts: Vec<String>,
+    /// SSH 页的表单：窗口的那台电脑 `~/.ssh` 里的密钥，「私钥文件」可以直接选
+    keys: Vec<SharedString>,
     /// 改已有的：它存着的密码或口令是什么情况
     saved: Saved,
     /// 点了「清除」：存着的密码、口令不要了
@@ -243,6 +346,8 @@ pub struct HostForm {
     added: Option<String>,
     /// 主机地址那一格上次有几个字：一下子多出几个字的是粘贴进来的（见 [`split_pasted`]）
     address_len: usize,
+    /// SSH 页打开的表单
+    ssh: Option<SshSide>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -255,9 +360,30 @@ impl HostForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(app, mode, None, window, cx)
+    }
+
+    /// SSH 页的表单：主机保存在电脑 `home` 的 SSH 页主机表里。
+    pub fn for_ssh(
+        app: Entity<AppState>,
+        home: String,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(app, mode, Some(home), window, cx)
+    }
+
+    fn build(
+        app: Entity<AppState>,
+        mode: Mode,
+        home: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut input = |masked: bool| cx.new(|cx| InputState::new(window, cx).masked(masked));
         let (address, port, user, name) = (input(false), input(false), input(false), input(false));
-        let (key_file, start_dir) = (input(false), input(false));
+        let (key_file, start_dir, note) = (input(false), input(false), input(false));
         let (passphrase, password) = (input(true), input(true));
         let mut subscriptions = vec![cx.observe_in(&app, window, |this, _, window, cx| {
             this.refresh(window, cx);
@@ -265,11 +391,8 @@ impl HostForm {
         })];
         // 添加页被换走、窗口关了：没连上的那台不留（连得上才算添加）
         subscriptions.push(cx.on_release(|this, cx| {
-            if matches!(this.mode, Mode::Add)
-                && !matches!(this.step(cx), Step::Ready(_))
-                && let Some(id) = this.added.take()
-            {
-                this.app.update(cx, |app, cx| app.remove_server(&id, cx));
+            if matches!(this.mode, Mode::Add) && !matches!(this.step(cx), Step::Ready(_)) {
+                this.discard(cx);
             }
         }));
         for field in [
@@ -279,6 +402,7 @@ impl HostForm {
             &name,
             &key_file,
             &start_dir,
+            &note,
             &passphrase,
             &password,
         ] {
@@ -300,12 +424,21 @@ impl HostForm {
         }
         // 新加的默认用密码登录（VPS 控制台给的多半是密码），启动时自动连接
         let old = match &mode {
-            Mode::Edit(id) => app.read(cx).server(id).cloned().unwrap_or_default(),
+            Mode::Edit(id) => lookup(app.read(cx), home.as_deref(), id).unwrap_or_default(),
             Mode::Add => Server {
                 auth: Auth::Password,
                 ..Server::default()
             },
         };
+        let ssh = home.map(|home| SshSide {
+            home,
+            group: None,
+            run: None,
+            note,
+            base: Extras::default(),
+            probe: Probe::Idle,
+            probing: None,
+        });
         let mut this = Self {
             app,
             mode,
@@ -326,27 +459,101 @@ impl HostForm {
             baseline: None,
             load_gen: 0,
             ssh_hosts: Vec::new(),
+            keys: Vec::new(),
             saved: Saved::Absent,
             forget: false,
             problem: None,
             added: None,
             address_len: 0,
+            ssh,
             _subscriptions: subscriptions,
         };
         this.load(&old, window, cx);
-        let reading = cx
-            .background_executor()
-            .spawn(async { fr_core::ssh::user_config_hosts() });
-        cx.spawn(async move |this, cx| {
-            let hosts = reading.await;
-            this.update(cx, |this, cx| {
-                this.ssh_hosts = hosts;
-                cx.notify();
+        let conn = (this.ssh.as_ref()).and_then(|ssh| this.app.read(cx).ssh_conn(&ssh.home));
+        if let Some(conn) = conn {
+            let listing = conn.ssh_key("ssh_keys", Default::default(), Vec::new());
+            cx.spawn(async move |this, cx| {
+                let keys = listing.await.unwrap_or_default();
+                this.update(cx, |this, cx| {
+                    this.keys = keys.into_iter().map(|key| key.name.into()).collect();
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        // ~/.ssh/config 是这台电脑的：别的主机的窗口里由那台发起连接，不列
+        if this.remote_home().is_none() {
+            let reading = cx
+                .background_executor()
+                .spawn(async { fr_core::ssh::user_config_hosts() });
+            cx.spawn(async move |this, cx| {
+                let hosts = reading.await;
+                this.update(cx, |this, cx| {
+                    this.ssh_hosts = hosts;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         this
+    }
+
+    /// 窗口的那台电脑（不是 SSH 页的表单时是本机）。
+    fn home(&self) -> &str {
+        self.ssh.as_ref().map_or(LOCAL, |ssh| ssh.home.as_str())
+    }
+
+    /// 别的主机的窗口里的表单：是哪台。主机、密钥、密码都在它上面。
+    fn remote_home(&self) -> Option<&str> {
+        Some(self.home()).filter(|home| *home != LOCAL)
+    }
+
+    /// SSH 页的表单：分组、连接后运行、备注现在填的。
+    fn extras(&self, cx: &App) -> Extras {
+        let Some(ssh) = &self.ssh else {
+            return Extras::default();
+        };
+        let note = ssh.note.read(cx).value().trim().to_string();
+        Extras {
+            group: ssh.group.clone(),
+            run: ssh.run.clone(),
+            note: (!note.is_empty()).then_some(note),
+        }
+    }
+
+    /// SSH 页的表单改已有的：那几样现在存着的。
+    fn stored_extras(&self, cx: &App) -> Extras {
+        let (Some(ssh), Mode::Edit(id)) = (&self.ssh, &self.mode) else {
+            return Extras::default();
+        };
+        let host = self.app.read(cx).ssh_host(&ssh.home, id);
+        host.as_ref().map(Extras::of).unwrap_or_default()
+    }
+
+    /// 改已有的：它现在存着的设置。
+    fn stored(&self, cx: &App) -> Option<Server> {
+        let Mode::Edit(id) = &self.mode else {
+            return None;
+        };
+        let home = self.ssh.as_ref().map(|ssh| ssh.home.as_str());
+        lookup(self.app.read(cx), home, id)
+    }
+
+    /// `jump` 能不能当主机 `id` 的跳板机：是同一张表里的另一台主机（管理的主机、SSH 页的主机各选
+    /// 各的），而且不经这台连接（不然绕圈）。
+    fn can_jump(&self, id: &str, jump: &str, cx: &App) -> bool {
+        let app = self.app.read(cx);
+        if self.ssh.is_none() {
+            return app.settings.can_jump(id, jump);
+        }
+        let Some(machine) = app.machine(self.home()) else {
+            return false;
+        };
+        let around = |(_, via): (Host, Vec<Host>)| via.iter().any(|host| host.id == id);
+        let route = machine.store.host_route(jump);
+        jump != id && route.is_ok_and(|route| !around(route))
     }
 
     /// 表单填成 `old` 的样子（打开时、「放弃修改」、保存以后）。
@@ -360,12 +567,39 @@ impl HostForm {
             false => Saved::Absent,
         };
         self.load_gen += 1;
+        // SSH 页多出来的几样：照它现在存着的
+        let extras = self.stored_extras(cx);
+        if let Some(ssh) = &mut self.ssh {
+            ssh.group = extras.group.clone();
+            ssh.run = extras.run.clone();
+            let note = extras.note.clone().unwrap_or_default();
+            ssh.note
+                .update(cx, |state, cx| state.set_value(note, window, cx));
+            ssh.base = extras.clone();
+        }
         if editing {
             let generation = self.load_gen;
             let (server, shown) = (old.clone(), old.clone());
-            let reading = cx
-                .background_executor()
-                .spawn(async move { crate::secrets::saved_for(&server) });
+            // 别的主机的窗口：密码存在那台上，问它；连不上就按「不知道」
+            let remote = self
+                .remote_home()
+                .map(|home| self.app.read(cx).ssh_conn(home));
+            let reading = match remote {
+                None => cx
+                    .background_executor()
+                    .spawn(async move { crate::secrets::saved_for(&server) }),
+                Some(None) => Task::ready(Saved::Unknown),
+                Some(Some(conn)) => {
+                    let listing = conn.ssh_secrets();
+                    cx.background_executor().spawn(async move {
+                        match listing.await {
+                            Ok(ids) if ids.contains(&server.id) => Saved::Usable,
+                            Ok(_) => Saved::Absent,
+                            Err(_) => Saved::Unknown,
+                        }
+                    })
+                }
+            };
             cx.spawn_in(window, async move |this, cx| {
                 let saved = reading.await;
                 this.update_in(cx, |this, window, cx| {
@@ -383,7 +617,7 @@ impl HostForm {
         self.jump = old
             .jump
             .clone()
-            .filter(|jump| self.app.read(cx).settings.can_jump(&old.id, jump));
+            .filter(|jump| self.can_jump(&old.id, jump, cx));
         self.forward_agent = old.forward_agent;
         self.auto_connect = !old.manual_connect;
         let key = old.identity_file.clone().unwrap_or_default();
@@ -394,17 +628,13 @@ impl HostForm {
             && (self.jump.is_some()
                 || !start_dir.is_empty()
                 || old.forward_agent
-                || old.manual_connect);
+                || old.manual_connect
+                || extras.run.is_some()
+                || extras.note.is_some());
         self.forget = false;
         self.problem = None;
         self.address_len = target.host.chars().count();
-        // 留空时 ssh 用本机的用户名（~/.ssh/config 里给了的除外）：写出来是谁，免得拿本机的用户名去
-        // 登录 VPS 还不知道
-        let local_user = fr_core::ssh::local_user();
-        let user_hint: SharedString = match local_user.is_empty() {
-            true => tr("留空则使用 ssh 默认值").into(),
-            false => tf!("留空使用本机用户名 {user}", user = local_user).into(),
-        };
+        let user_hint = self.user_hint(cx);
         let address_hint = match self.jump.is_some() {
             true => tr(HOST_VIA_JUMP),
             false => tr("主机名、IP 或 ~/.ssh/config 中的别名"),
@@ -455,16 +685,16 @@ impl HostForm {
 
     /// 设置在别处（另一个窗口）变了：表单没动过就重新载入，动过的保留，保存时只套改过的字段。
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Mode::Edit(id) = &self.mode else {
-            return;
-        };
-        let Some(now) = self.app.read(cx).server(id).cloned() else {
+        let Some(now) = self.stored(cx) else {
             return;
         };
         let Some(base) = &self.baseline else {
             return;
         };
-        if *base != now && !self.differs(base, cx) {
+        let base_extras = (self.ssh.as_ref()).map(|ssh| ssh.base.clone());
+        let base_extras = base_extras.unwrap_or_default();
+        let changed = *base != now || base_extras != self.stored_extras(cx);
+        if changed && !self.differs(base, &base_extras, cx) {
             self.load(&now, window, cx);
         }
     }
@@ -540,8 +770,9 @@ impl HostForm {
             if key.to_lowercase().ends_with(".pub") {
                 return Err(tr("请选择无 .pub 后缀的私钥文件").into());
             }
-            // ~ 开头的由 ssh 自己展开，这里不查
-            if !key.starts_with('~') && !std::path::Path::new(&key).is_file() {
+            // ~ 开头的由 ssh 自己展开，这里不查；别的主机的窗口里私钥在那台上，这里查不了
+            let here = self.remote_home().is_none();
+            if here && !key.starts_with('~') && !std::path::Path::new(&key).is_file() {
                 return Err(tr("未找到私钥文件").into());
             }
         }
@@ -576,6 +807,39 @@ impl HostForm {
         Ok((server, secret))
     }
 
+    /// 表单页右边的卡片要画的（见 [`Outline`]）。
+    pub fn outline(&self, cx: &App) -> Outline {
+        let (name, address) = match self.collect(false, cx) {
+            Ok((server, _)) => (
+                server.name.into(),
+                crate::ssh::where_text(&server.destination).into(),
+            ),
+            Err(_) => Default::default(),
+        };
+        let jumps = (self.jump.as_deref())
+            .and_then(|id| {
+                self.jump_choices(cx)
+                    .into_iter()
+                    .find(|choice| choice.id == id)
+            })
+            .map(|choice| {
+                let mut names = choice.via;
+                names.push(choice.name);
+                names
+            })
+            .unwrap_or_default();
+        let stage = match self.ssh.as_ref().map(|ssh| &ssh.probe) {
+            Some(Probe::Running(stage)) => Some(*stage),
+            _ => None,
+        };
+        Outline {
+            name,
+            address,
+            jumps,
+            stage,
+        }
+    }
+
     /// 同 [`Self::collect`]，没填对时把提示写到表单上。
     fn collect_or_show(&mut self, cx: &mut Context<Self>) -> Option<(Server, String)> {
         match self.collect(true, cx) {
@@ -593,18 +857,13 @@ impl HostForm {
 
     /// 改已有的：表单和存着的设置不一样了。
     pub fn dirty(&self, cx: &App) -> bool {
-        let Mode::Edit(id) = &self.mode else {
-            return false;
-        };
-        let Some(old) = self.app.read(cx).server(id) else {
-            return false;
-        };
-        self.differs(old, cx)
+        let extras = self.stored_extras(cx);
+        (self.stored(cx)).is_some_and(|old| self.differs(&old, &extras, cx))
     }
 
-    /// 表单和 `old` 不一样（密码、口令填了或点了清除也算）。
-    fn differs(&self, old: &Server, cx: &App) -> bool {
-        if self.forget {
+    /// 表单和 `old`、`extras`（SSH 页多出来的几样）不一样（密码、口令填了或点了清除也算）。
+    fn differs(&self, old: &Server, extras: &Extras, cx: &App) -> bool {
+        if self.forget || self.extras(cx) != *extras {
             return true;
         }
         match self.collect(false, cx) {
@@ -621,6 +880,38 @@ impl HostForm {
                     || new.manual_connect != old.manual_connect
             }
         }
+    }
+
+    /// 存、删这台主机的密码或口令：本机窗口进系统的凭据管理器（可能要等用户解锁钥匙圈），别的主机
+    /// 的窗口存在那台主机上。出错时是给用户看的那句话。
+    fn secret_task(&self, server: &Server, job: SecretJob, cx: &App) -> Task<Result<(), String>> {
+        let server = server.clone();
+        let Some(home) = self.remote_home() else {
+            let ticket = secret_ticket(&server.id);
+            return cx
+                .background_executor()
+                .spawn(async move { job.run(&server, ticket) });
+        };
+        let secret = match job {
+            SecretJob::Keep => return Task::ready(Ok(())),
+            SecretJob::Save(secret) => Some(secret),
+            SecretJob::Forget | SecretJob::Drop => None,
+        };
+        let app = self.app.read(cx);
+        let Some(conn) = app.ssh_conn(home) else {
+            let name = app.machine_name(home);
+            return Task::ready(Err(tf!("{name} 未连接，无法修改。", name = name.as_ref())));
+        };
+        let call = conn.ssh_secret(&server.id, secret.as_deref());
+        cx.background_executor().spawn(async move {
+            call.await.map(drop).map_err(|err| {
+                let err = format!("{err:#}");
+                match secret.is_some() {
+                    true => tf!("密码保存失败：{err}。连接时请重新输入。", err),
+                    false => tf!("未能清除保存的密码：{err}", err),
+                }
+            })
+        })
     }
 
     /// 回车：添加时是「连接」，改已有的是「保存」。
@@ -640,6 +931,21 @@ impl HostForm {
             return Step::Form;
         };
         let app = self.app.read(cx);
+        // SSH 页的主机：表单自己试着连的那一次
+        if let Some(ssh) = &self.ssh {
+            return match &ssh.probe {
+                Probe::Idle => Step::Connecting(tr("正在连接…").into()),
+                Probe::Running(stage) => {
+                    let jumps = app.ssh_route(&ssh.home, id);
+                    Step::Connecting(match jumps.get(*stage as usize) {
+                        Some(name) => tf!("正在连接跳板机 {name}…", name = name.as_ref()).into(),
+                        None => tr("正在连接…").into(),
+                    })
+                }
+                Probe::Failed(err) => Step::Failed(err.clone(), None),
+                Probe::Ready => Step::Ready(SharedString::default()),
+            };
+        }
         match app.status(id) {
             // 没连上以后后台会一轮轮重连：失败的原因一直留着（不然只在两轮之间闪一下），旁边写正在重试
             ConnStatus::Idle | ConnStatus::Connecting => match app.last_failure(id) {
@@ -663,9 +969,17 @@ impl HostForm {
         if matches!(self.step(cx), Step::Connecting(_) | Step::Ready(_)) {
             return;
         }
-        let Some((mut server, secret)) = self.collect_or_show(cx) else {
+        let Some((server, secret)) = self.collect_or_show(cx) else {
             return;
         };
+        match self.ssh.is_some() {
+            true => self.connect_ssh(server, secret, cx),
+            false => self.connect_own(server, secret, cx),
+        }
+    }
+
+    /// 「连接」，管理的主机：存在这台电脑设置的主机列表里。
+    fn connect_own(&mut self, mut server: Server, secret: String, cx: &mut Context<Self>) {
         let again = self.added.is_some();
         let id = match self.added.clone() {
             Some(id) => {
@@ -692,10 +1006,7 @@ impl HostForm {
             (true, false) => SecretJob::Keep,
         };
         let app = self.app.clone();
-        let ticket = secret_ticket(&id);
-        let saving = cx
-            .background_executor()
-            .spawn(async move { job.run(&server, ticket) });
+        let saving = self.secret_task(&server, job, cx);
         cx.spawn(async move |this, cx| {
             let failed = saving.await.err();
             this.update(cx, |this, cx| {
@@ -711,12 +1022,134 @@ impl HostForm {
         cx.notify();
     }
 
-    /// 「取消」：已经存下的移除（连得上才算添加）。
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.added.take() {
+    /// 「连接」，SSH 页的主机：存进窗口那台电脑的主机表，再由它开一个 SSH 会话试着连，连上了那个
+    /// 会话留着，就是它的第一个终端。
+    fn connect_ssh(&mut self, mut server: Server, secret: String, cx: &mut Context<Self>) {
+        let Some(ssh) = &self.ssh else {
+            return;
+        };
+        let home = ssh.home.clone();
+        let again = self.added.is_some();
+        let id = match self.added.clone() {
+            Some(id) => id,
+            None => self.app.read(cx).ssh_new_id(&home, 'h'),
+        };
+        server.id = id.clone();
+        let host = ssh_host(&server, self.extras(cx));
+        // 那台电脑没连着存不了（`put_host` 已经说了）
+        let (put, at) = (host.clone(), home.clone());
+        if !(self.app).update(cx, |app, cx| app.put_host(&at, put, cx)) {
+            return;
+        }
+        self.added = Some(id.clone());
+        let job = match (secret.is_empty(), again) {
+            (false, _) => SecretJob::Save(secret.clone()),
+            (true, true) => SecretJob::Drop,
+            (true, false) => SecretJob::Keep,
+        };
+        let saving = self.secret_task(&server, job, cx);
+        let app = self.app.clone();
+        let connecting = app.update(cx, |app, cx| app.ssh_connect(&home, cx));
+        let probing = cx.spawn(async move |this, cx| {
+            let failed = saving.await.err();
+            // 主机表先落到那台电脑上，再让它连
+            let landed = async {
+                let conn = connecting.await.map_err(|err| err.to_string())?;
+                let applied = conn.state_apply(vec![Op::PutHost { host }]).await;
+                applied.map_err(|err| format!("{err:#}"))?;
+                Ok::<_, String>(conn)
+            }
+            .await;
+            let ready = this
+                .update(cx, |this, cx| {
+                    this.problem = failed.map(Into::into);
+                    cx.notify();
+                    match landed {
+                        // 本机窗口：沿路各台存着的密码、口令带上
+                        Ok(conn) => Some((conn, app.read(cx).ssh_secrets(&home, &id))),
+                        Err(err) => {
+                            this.set_probe(Probe::Failed(err.into()));
+                            None
+                        }
+                    }
+                })
+                .ok()
+                .flatten();
+            let Some((conn, mut secrets)) = ready else {
+                return;
+            };
+            // 这次填的直接带：钥匙圈锁着没存成也用得上
+            if home == LOCAL && !secret.is_empty() {
+                secrets.insert(id.clone(), secret);
+            }
+            let key = format!("{SSH_KEY}{id}");
+            let mut stream = conn.ssh_open(&id, &key, secrets, None, 80, 24);
+            while let Some(item) = stream.next().await {
+                let probe = match item {
+                    Ok(TermItem::Ssh(brief)) if brief.connected => Probe::Ready,
+                    Ok(TermItem::Ssh(brief)) => match brief.reason {
+                        Some(reason) => Probe::Failed(reason.into()),
+                        None => Probe::Running(brief.stage),
+                    },
+                    Ok(TermItem::Exited(_) | TermItem::Lagging) => break,
+                    Ok(_) => continue,
+                    Err(err) => Probe::Failed(format!("{err:#}").into()),
+                };
+                let running = matches!(probe, Probe::Running(_));
+                let told = this.update(cx, |this, cx| {
+                    this.set_probe(probe);
+                    cx.notify();
+                });
+                if told.is_err() {
+                    return;
+                }
+                // 连上了、连不上：到此为止。流丢开只是不看了，连上的会话留在那台电脑上
+                if !running {
+                    return;
+                }
+            }
+            // 没报原因就结束了
+            this.update(cx, |this, cx| {
+                this.set_probe(Probe::Failed(tr("连接已关闭").into()));
+                cx.notify();
+            })
+            .ok();
+        });
+        if let Some(ssh) = &mut self.ssh {
+            ssh.probe = Probe::Running(0);
+            ssh.probing = Some(probing);
+        }
+        cx.notify();
+    }
+
+    fn set_probe(&mut self, probe: Probe) {
+        if let Some(ssh) = &mut self.ssh {
+            ssh.probe = probe;
+        }
+    }
+
+    /// 添加到一半不要了：已经存下的那台移除，还在连的停下。
+    fn discard(&mut self, cx: &mut App) {
+        let Some(id) = self.added.take() else {
+            return;
+        };
+        let Some(ssh) = &mut self.ssh else {
             // 删凭据在 remove_server 里排队做（保存还在后台时排在它后面）
             self.app.update(cx, |app, cx| app.remove_server(&id, cx));
-        }
+            return;
+        };
+        ssh.probing = None;
+        ssh.probe = Probe::Idle;
+        let home = ssh.home.clone();
+        // 连同它开着的 SSH 会话、存着的密码
+        self.app.update(cx, |app, cx| {
+            app.remove_host(&home, &id, cx);
+        });
+    }
+
+    /// 「取消」：已经存下的移除（连得上才算添加）。
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.discard(cx);
         cx.emit(HostFormEvent::Close);
     }
 
@@ -732,10 +1165,10 @@ impl HostForm {
 
     /// 「保存」。
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Mode::Edit(id) = self.mode.clone() else {
+        if !matches!(self.mode, Mode::Edit(_)) {
             return;
-        };
-        let Some(old) = self.app.read(cx).server(&id).cloned() else {
+        }
+        let Some(old) = self.stored(cx) else {
             return;
         };
         let Some((server, secret)) = self.collect_or_show(cx) else {
@@ -768,16 +1201,13 @@ impl HostForm {
             SecretJob::Keep
         };
         let forgot = self.forget;
-        let stored = server.clone();
-        let reconnect = self
-            .app
-            .update(cx, |app, cx| app.update_server(server, secret_changed, cx));
+        let (id, stored) = (server.id.clone(), server.clone());
+        let Ok(reconnect) = self.store_edit(server, secret_changed, cx) else {
+            return;
+        };
         // 存、删可能要等（Linux 上钥匙圈锁着、还没有时弹系统的框等用户），放到后台做，不卡界面；做完
         // 再连，连接时要读存着的
-        let ticket = secret_ticket(&id);
-        let done = cx
-            .background_executor()
-            .spawn(async move { job.run(&stored, ticket) });
+        let done = self.secret_task(&stored, job, cx);
         let app = self.app.clone();
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
@@ -804,7 +1234,7 @@ impl HostForm {
                     );
                 }
                 // 表单回到存好的样子（存着的密码、口令重新看一遍）
-                if let Some(now) = app.read(cx).server(&id).cloned() {
+                if let Some(now) = this.stored(cx) {
                     this.load(&now, window, cx);
                 }
             })
@@ -813,11 +1243,30 @@ impl HostForm {
         .detach();
     }
 
+    /// 把改好的主机存下。返回要不要重新连接（管理的主机连接参数变了才要；SSH 页的主机开着的会话
+    /// 不动，再开的照新设置连）。存不了（SSH 页的主机，窗口那台电脑没连着）是 Err，原因已经说了。
+    fn store_edit(
+        &self,
+        server: Server,
+        secret_changed: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, ()> {
+        let Some(ssh) = &self.ssh else {
+            let app = &self.app;
+            return Ok(app.update(cx, |app, cx| app.update_server(server, secret_changed, cx)));
+        };
+        // 另一个窗口改过的那几样不被这张旧表单盖回去
+        let extras = (self.extras(cx)).merged(&ssh.base, self.stored_extras(cx));
+        let (home, host) = (ssh.home.clone(), ssh_host(&server, extras));
+        match self.app.update(cx, |app, cx| app.put_host(&home, host, cx)) {
+            true => Ok(false),
+            false => Err(()),
+        }
+    }
+
     /// 「放弃修改」：回到存着的设置。
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Mode::Edit(id) = &self.mode
-            && let Some(old) = self.app.read(cx).server(id).cloned()
-        {
+        if let Some(old) = self.stored(cx) {
             self.load(&old, window, cx);
         }
     }
@@ -979,8 +1428,23 @@ impl HostForm {
 
     /// 能选作跳板机的：别的已配置的主机，而且不经这台连接（不然绕圈）。
     fn jump_choices(&self, cx: &App) -> Vec<JumpChoice> {
-        let settings = &self.app.read(cx).settings;
+        let app = self.app.read(cx);
+        let settings = &app.settings;
         let id = self.id();
+        // SSH 页的主机：只经同一张主机表里的别的主机
+        if self.ssh.is_some() {
+            let home = self.home();
+            let hosts = app.ssh_hosts(home).into_iter();
+            return hosts
+                .filter(|host| self.can_jump(&id, &host.id, cx))
+                .map(|host| JumpChoice {
+                    via: app.ssh_route(home, &host.id),
+                    id: host.id,
+                    name: host.name.into(),
+                    destination: host.destination.into(),
+                })
+                .collect();
+        }
         settings
             .servers
             .iter()
@@ -1032,6 +1496,11 @@ impl HostForm {
         };
         let this = cx.entity().downgrade();
         let (menu_choices, jump_now) = (choices.to_vec(), self.jump.clone());
+        // 能选的是哪一类：SSH 页的表单只列 SSH 主机
+        let listed = match self.ssh.is_some() {
+            true => tr("SSH 主机"),
+            false => tr("已配置主机"),
+        };
         let jump_field = Self::field(
             tr("跳板机"),
             None,
@@ -1058,7 +1527,7 @@ impl HostForm {
                     if menu_choices.is_empty() {
                         return menu.separator().label(tr("暂无可选主机"));
                     }
-                    menu = menu.separator().label(tr("已配置主机"));
+                    menu = menu.separator().label(listed);
                     for choice in &menu_choices {
                         let (name, destination) = (choice.name.clone(), choice.destination.clone());
                         menu = menu.item(
@@ -1086,7 +1555,8 @@ impl HostForm {
                 true => tr("目标主机").into(),
                 false => typed.into(),
             };
-            let mut stops: Vec<(SharedString, bool)> = vec![(tr("本机").into(), false)];
+            let from = self.app.read(cx).machine_name(self.home());
+            let mut stops: Vec<(SharedString, bool)> = vec![(from, false)];
             stops.extend(choice.via.iter().cloned().map(|name| (name, false)));
             stops.push((choice.name.clone(), false));
             stops.push((target, true));
@@ -1115,13 +1585,31 @@ impl HostForm {
                         .child(name),
                 );
             }
-            v_flex().gap(px(6.)).child(line).child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("跳板机上不安装 kuaid。")),
-            )
+            // SSH 页的主机都不安装，不用说
+            let managed = self.ssh.is_none();
+            v_flex().gap(px(6.)).child(line).when(managed, |column| {
+                column.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr("跳板机上不安装 kuaid。")),
+                )
+            })
         });
+        let run_field = self.render_run(cx);
+        let note_field =
+            (self.ssh.as_ref()).map(|ssh| Self::field(tr("备注"), None, Input::new(&ssh.note), cx));
+        let agent_label: SharedString = match self.remote_home() {
+            Some(home) => {
+                let home = self.app.read(cx).machine_name(home);
+                tf!(
+                    "转发 {home} 的 ssh-agent（仅限受信任的主机）",
+                    home = home.as_ref()
+                )
+                .into()
+            }
+            None => tr("转发本机 ssh-agent（仅限受信任的主机）").into(),
+        };
         v_flex()
             .gap(px(12.))
             .p(px(14.))
@@ -1129,30 +1617,162 @@ impl HostForm {
             .border_1()
             .border_color(border)
             .child(v_flex().gap_2().child(jump_field).children(route_line))
-            .child(Self::field(
-                tr("初始目录"),
-                None,
-                Input::new(&self.start_dir),
-                cx,
-            ))
+            .children(run_field)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().flex_1().min_w_0().child(Self::field(
+                        tr("初始目录"),
+                        None,
+                        Input::new(&self.start_dir),
+                        cx,
+                    )))
+                    .children(note_field.map(|field| div().flex_1().min_w_0().child(field))),
+            )
             .child(
                 Checkbox::new("forward-agent")
-                    .label(tr("转发本机 ssh-agent（仅限受信任的主机）"))
+                    .label(agent_label)
                     .checked(self.forward_agent)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.forward_agent = *checked;
                         cx.notify();
                     })),
             )
-            .child(
-                Checkbox::new("auto-connect")
-                    .label(tr("启动时自动连接"))
-                    .checked(self.auto_connect)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.auto_connect = *checked;
-                        cx.notify();
-                    })),
-            )
+            // 启动时自动连接：管理的主机才有
+            .when(self.ssh.is_none(), |column| {
+                column.child(
+                    Checkbox::new("auto-connect")
+                        .label(tr("启动时自动连接"))
+                        .checked(self.auto_connect)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.auto_connect = *checked;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
+    /// 一格下拉：按钮上写现在选的，点开是「空着」那一项和各个选项（id、名字）。
+    fn choice_field(
+        id: &'static str,
+        label: &'static str,
+        none: &'static str,
+        options: Vec<(String, SharedString)>,
+        now: Option<String>,
+        pick: impl Fn(&mut Self, Option<String>, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let found = |id: &String| options.iter().find(|(at, _)| at == id);
+        let shown: SharedString = match now.as_ref().and_then(found) {
+            Some((_, name)) => name.clone(),
+            None => none.into(),
+        };
+        let this = cx.entity().downgrade();
+        let button = Button::new(id)
+            .outline()
+            .w_full()
+            .child(h_flex().min_w_0().child(div().truncate().child(shown)))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let choose = |to: Option<String>| {
+                    let (this, pick) = (this.clone(), pick.clone());
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let to = to.clone();
+                        this.update(cx, |this, cx| {
+                            pick(this, to, window, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                };
+                let mut menu = menu.item(
+                    PopupMenuItem::new(none)
+                        .checked(now.is_none())
+                        .on_click(choose(None)),
+                );
+                if !options.is_empty() {
+                    menu = menu.separator();
+                }
+                for (id, name) in &options {
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(now.as_ref() == Some(id))
+                            .on_click(choose(Some(id.clone()))),
+                    );
+                }
+                menu
+            });
+        Self::field(label, None, button, cx)
+    }
+
+    /// 「用户名」留空时用谁的。所选分组设了默认用户名就是它；否则 ssh 用发起连接那台电脑的用户名
+    /// （~/.ssh/config 里给了的除外）：写出来是谁，免得拿本机的用户名去登录 VPS 还不知道。
+    fn user_hint(&self, cx: &App) -> SharedString {
+        let grouped = self.ssh.as_ref().and_then(|ssh| {
+            let id = ssh.group.as_deref()?;
+            let groups = self.app.read(cx).ssh_groups(&ssh.home);
+            let group = groups.into_iter().find(|group| group.id == id)?;
+            group.user.filter(|user| !user.trim().is_empty())
+        });
+        if let Some(user) = grouped {
+            return tf!("留空使用分组的用户名 {user}", user).into();
+        }
+        let local_user = fr_core::ssh::local_user();
+        let remote_name = (self.remote_home()).map(|home| self.app.read(cx).machine_name(home));
+        match (remote_name, local_user.is_empty()) {
+            (Some(home), _) => tf!("留空使用 {home} 的用户名", home = home.as_ref()).into(),
+            (None, true) => tr("留空则使用 ssh 默认值").into(),
+            (None, false) => tf!("留空使用本机用户名 {user}", user = local_user).into(),
+        }
+    }
+
+    /// 「分组」：SSH 页的主机按它归拢，分组可以给组内的主机设默认的用户名、密钥、跳板机。
+    fn render_group(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ssh = self.ssh.as_ref()?;
+        let groups = self.app.read(cx).ssh_groups(&ssh.home);
+        let options = groups
+            .into_iter()
+            .map(|group| (group.id, group.name.into()));
+        Some(Self::choice_field(
+            "group",
+            tr("分组"),
+            tr("未分组"),
+            options.collect(),
+            ssh.group.clone(),
+            |this, to, window, cx| {
+                if let Some(ssh) = &mut this.ssh {
+                    ssh.group = to;
+                }
+                // 用户名留空时用谁的跟着分组变
+                let hint = this.user_hint(cx);
+                (this.user).update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+            },
+            cx,
+        ))
+    }
+
+    /// 「连接后运行」：终端连上后替用户输入的快捷命令。一条快捷命令都没有时不摆这一格。
+    fn render_run(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ssh = self.ssh.as_ref()?;
+        let snippets = self.app.read(cx).ssh_snippets(&ssh.home);
+        if snippets.is_empty() {
+            return None;
+        }
+        let options = (snippets.into_iter()).map(|snippet| (snippet.id, snippet.name.into()));
+        Some(Self::choice_field(
+            "run",
+            tr("连接后运行"),
+            tr("无"),
+            options.collect(),
+            ssh.run.clone(),
+            |this, to, _, _| {
+                if let Some(ssh) = &mut this.ssh {
+                    ssh.run = to;
+                }
+            },
+            cx,
+        ))
     }
 
     /// 下面一排按钮。添加：连接（没连上以后是重新连接）、取消，没连上时还有「仍然保存」；连上了
@@ -1161,6 +1781,17 @@ impl HostForm {
         let row = h_flex().gap(px(8.)).pt(px(4.));
         if matches!(self.mode, Mode::Edit(_)) {
             let dirty = self.dirty(cx);
+            // SSH 页的表单占着整页：右边是「关闭」；「管理此主机」里的是「测试连接」
+            let last = match self.ssh.is_some() {
+                true => Button::new("host-close")
+                    .ghost()
+                    .label(tr("关闭"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HostFormEvent::Close))),
+                false => Button::new("host-test")
+                    .ghost()
+                    .label(tr("测试连接"))
+                    .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
+            };
             return Some(
                 row.child(
                     Button::new("host-save")
@@ -1176,12 +1807,7 @@ impl HostForm {
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
                 )
                 .child(div().flex_1())
-                .child(
-                    Button::new("host-test")
-                        .ghost()
-                        .label(tr("测试连接"))
-                        .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
-                ),
+                .child(last),
             );
         }
         let step = self.step(cx);
@@ -1216,7 +1842,11 @@ impl HostForm {
                         .ghost()
                         .label(tr("仍然保存"))
                         .tooltip(tr("保存此主机，稍后连接"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HostFormEvent::Close))),
+                        // 留着这台：表单关掉时不再当成没连上的移除
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.added = None;
+                            cx.emit(HostFormEvent::Close)
+                        })),
                 )
             }),
         )
@@ -1233,13 +1863,13 @@ impl Render for HostForm {
             theme.danger,
         );
         // 改已有的：它原来的登录方式（存着的密码、口令是给它的）
-        let old_auth = match &self.mode {
-            Mode::Edit(id) => self.app.read(cx).server(id).map(|server| server.auth),
-            Mode::Add => None,
-        };
+        let old_auth = self.stored(cx).map(|server| server.auth);
+        // 别的主机的窗口：主机、密钥、密码都在那台上
+        let remote = (self.remote_home()).map(|home| self.app.read(cx).machine_name(home));
         // ~/.ssh/config 里有配好的主机：可以直接选一个；没有就写一句 VPS 控制台里哪一项填在这里
         let hosts = self.ssh_hosts.clone();
         let address_aside = match hosts.is_empty() {
+            true if remote.is_some() => div().into_any_element(),
             true => div()
                 .text_xs()
                 .text_color(muted)
@@ -1302,13 +1932,45 @@ impl Render for HostForm {
                 .gap(px(14.))
                 .child(Self::field(
                     tr("私钥文件"),
-                    None,
+                    // 别的主机的窗口：私钥是那台上的文件，这里选不了
+                    remote.clone().map(|home| {
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tf!("使用 {home} 上的密钥。", home = home.as_ref()))
+                            .into_any_element()
+                    }),
                     h_flex()
                         .gap_2()
                         .child(div().flex_1().min_w_0().child(Input::new(&self.key_file)))
-                        .child(Button::new("browse").label(tr("浏览…")).on_click(
-                            cx.listener(|this, _, window, cx| this.pick_key_file(window, cx)),
-                        )),
+                        .when(!self.keys.is_empty(), |row| {
+                            let (keys, input) = (self.keys.clone(), self.key_file.clone());
+                            let choose = Button::new("key-choices")
+                                .label(tr("选择"))
+                                .dropdown_caret(true)
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    menu = menu.max_h(px(360.)).scrollable(true);
+                                    for key in &keys {
+                                        let (path, input) =
+                                            (format!("~/.ssh/{key}"), input.clone());
+                                        menu = menu.item(PopupMenuItem::new(key.clone()).on_click(
+                                            move |_, window, cx| {
+                                                let path = path.clone();
+                                                input.update(cx, |state, cx| {
+                                                    state.set_value(path, window, cx)
+                                                });
+                                            },
+                                        ));
+                                    }
+                                    menu
+                                });
+                            row.child(choose)
+                        })
+                        .when(remote.is_none(), |row| {
+                            row.child(Button::new("browse").label(tr("浏览…")).on_click(
+                                cx.listener(|this, _, window, cx| this.pick_key_file(window, cx)),
+                            ))
+                        }),
                     cx,
                 ))
                 .child(self.secret_field(tr("私钥口令"), &self.passphrase, old_auth, cx))
@@ -1316,14 +1978,14 @@ impl Render for HostForm {
         };
         // 填密码、口令的格子摆着时，下面写一句存在哪里
         let stored = (self.auth == Auth::Password || self.key_open || !key_empty).then(|| {
-            div()
-                .mt(px(-6.))
-                .text_xs()
-                .text_color(muted)
-                .child(match cfg!(windows) {
-                    true => tr("密码和私钥口令存入 Windows 凭据管理器。"),
-                    false => tr("密码和私钥口令存入系统钥匙圈。"),
-                })
+            let text: SharedString = match (&remote, cfg!(windows)) {
+                (Some(home), _) => {
+                    tf!("密码和私钥口令保存在 {home}。", home = home.as_ref()).into()
+                }
+                (None, true) => tr("密码和私钥口令存入 Windows 凭据管理器。").into(),
+                (None, false) => tr("密码和私钥口令存入系统钥匙圈。").into(),
+            };
+            div().mt(px(-6.)).text_xs().text_color(muted).child(text)
         });
         // 高级选项：收着时在那一行上写出改过的几项
         let choices = self.jump_choices(cx);
@@ -1376,6 +2038,7 @@ impl Render for HostForm {
             });
         let advanced = self.advanced.then(|| self.render_advanced(&choices, cx));
         let buttons = self.render_buttons(cx);
+        let group = self.render_group(cx);
         v_flex()
             .w(px(FORM_WIDTH))
             .flex_none()
@@ -1401,7 +2064,18 @@ impl Render for HostForm {
             .child(Self::field(tr("登录方式"), None, h_flex().child(auth), cx))
             .child(secret)
             .children(stored)
-            .child(Self::field(tr("名称"), None, Input::new(&self.name), cx))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().flex_1().min_w_0().child(Self::field(
+                        tr("名称"),
+                        None,
+                        Input::new(&self.name),
+                        cx,
+                    )))
+                    .children(group.map(|group| div().w(px(150.)).flex_none().child(group))),
+            )
             .child(advanced_toggle)
             .children(advanced)
             .children(self.problem.clone().map(|problem| {

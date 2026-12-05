@@ -40,6 +40,18 @@ pub fn home() -> String {
     shown(&fr_core::dir::home())
 }
 
+/// 客户端给的路径换成系统认的（Windows 上从虚拟的 `/` 点下来的 `/C:/Users` 是 `C:/Users`）。
+pub fn real(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        windows::real(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string()
+    }
+}
+
 /// `list_dir`：列出子目录。
 pub fn list_dir(path: &str, hidden: bool) -> Result<DirListing> {
     #[cfg(windows)]

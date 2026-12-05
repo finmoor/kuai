@@ -68,6 +68,7 @@ use alacritty_terminal::tty::{self, Options, Shell};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
 use fr_channel::{Connection, TermItem, TermMark, TermStream, UploadItem};
 use fr_core::i18n::tr;
+use fr_core::protocol::SshBrief;
 use fr_core::tf;
 use futures::channel::mpsc;
 use futures::future::LocalBoxFuture;
@@ -123,14 +124,18 @@ pub fn session_key(repo: &str, number: u32) -> String {
 /// 反过来：这个会话是不是这个仓库的终端，是第几个。
 ///
 /// Windows 上的 kuaid 把名字统一成正斜杠、小写（同一个目录有几种写法，见
-/// [`fr_core::dir::windows_key`]），所以带盘符的路径按那种写法比。
+/// [`fr_core::dir::windows_key`]），所以带盘符的路径按那种写法比。名字那一边也先统一：1.39.0 的
+/// 对话会话是原样存的，别的电脑建的和这台的写法不一样。
 pub fn session_number(repo: &str, key: &str) -> Option<u32> {
     let windows = repo.as_bytes().get(1) == Some(&b':');
-    let normalized = windows.then(|| fr_core::dir::windows_key(repo));
-    let rest = normalized
-        .as_deref()
-        .and_then(|repo| key.strip_prefix(repo))
-        .or_else(|| key.strip_prefix(repo))?;
+    let (repo, key) = match windows {
+        true => (
+            Cow::Owned(fr_core::dir::windows_key(repo)),
+            Cow::Owned(fr_core::dir::windows_key(key)),
+        ),
+        false => (Cow::Borrowed(repo), Cow::Borrowed(key)),
+    };
+    let rest = key.strip_prefix(repo.as_ref())?;
     if rest.is_empty() {
         return Some(1);
     }
@@ -176,6 +181,19 @@ pub struct Launch {
     /// 新开的会话里由 kuaid 输入的命令和第一句话（新建会话页写了第一句话的；协议 23 起）。kuaid 认
     /// 的话这边就不再自己输入预设的命令
     pub first: Option<fr_core::protocol::TermLaunch>,
+    /// SSH 页的终端（协议 27）：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
+    pub ssh: Option<SshLaunch>,
+}
+
+/// SSH 页的终端要连哪台。
+#[derive(Clone)]
+pub struct SshLaunch {
+    /// 主机的 id（保存在发起连接的那台电脑上）
+    pub host: String,
+    /// 这边存着的密码、口令（按主机 id，目标和跳板机）；那台电脑自己存着的不用带
+    pub secrets: std::collections::BTreeMap<String, String>,
+    /// 登录后先进这个目录（没给用主机设置的初始目录）
+    pub dir: Option<String>,
 }
 
 /// 送回界面线程的事。
@@ -192,6 +210,8 @@ enum Feed {
     Lagging,
     /// kuaid 记着的发出去的消息（全部，从早到晚）
     Marks(Vec<TermMark>),
+    /// SSH 会话连到哪一步了；结束前的那一次带着是怎么断的
+    Ssh(SshBrief),
 }
 
 /// 把仿真器的事件送回界面线程。「有新内容」只在上一个还没处理时不送：输出来得再快，排着的也
@@ -343,14 +363,18 @@ impl Session {
         shell: &[String],
         id: Option<&str>,
         first: Option<fr_core::protocol::TermLaunch>,
+        ssh: Option<SshLaunch>,
         grid: Grid,
         cell: Size<Pixels>,
         cx: &mut Context<TerminalView>,
     ) -> Self {
         let (cols, rows) = (grid.cols as u16, grid.rows as u16);
-        let stream = match id {
-            Some(id) => conn.term_attach(id, cols, rows),
-            None => conn.term_open(key, cwd, shell, first, cols, rows),
+        let stream = match (id, ssh) {
+            (Some(id), _) => conn.term_attach(id, cols, rows),
+            (None, Some(ssh)) => {
+                conn.ssh_open(&ssh.host, key, ssh.secrets, ssh.dir.as_deref(), cols, rows)
+            }
+            (None, None) => conn.term_open(key, cwd, shell, first, cols, rows),
         };
         Self::remote(conn, stream, id.map(str::to_string), grid, cell, cx)
     }
@@ -600,6 +624,7 @@ async fn pump(
                 send(Feed::Opened(id, created))
             }
             Some(Ok(TermItem::Marks(marks))) => send(Feed::Marks(marks)),
+            Some(Ok(TermItem::Ssh(brief))) => send(Feed::Ssh(brief)),
             Some(Ok(TermItem::Output(bytes))) => {
                 let fed = restore.take(&bytes, |part| parser.advance(&mut *term.lock(), part));
                 !fed || send(Feed::Term(TermEvent::Wakeup))
@@ -747,8 +772,36 @@ pub struct TerminalView {
     run_check: Option<(String, String, Instant)>,
     /// 预设的程序在主机上找不到：终端上面一条提示，带安装命令（见 [`missing_tool`]）
     missing: Option<MissingTool>,
+    /// SSH 页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
+    /// 连不上、断开后按 Enter 是重新连接
+    ssh: bool,
+    /// SSH 会话连到哪一步了（kuaid 推来的最新一份）
+    ssh_brief: Option<SshBrief>,
+    /// 用户敲的字另外交给它一份（SSH 页的「同时输入」）
+    typed_hook: Option<Rc<dyn Fn(&[u8], &mut App)>>,
+    /// 从外面拖进来的文件交给它，不贴路径（SSH 页：传到终端所在的目录）
+    drop_hook: Option<Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>>,
     _blink: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// SSH 页的终端的状态（[`TerminalView::ssh_state`]）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum SshState {
+    /// 还在连：登录上几台了、一共几台（跳板机和目标主机）
+    Connecting {
+        stage: u32,
+        hops: u32,
+    },
+    Ready,
+    /// 没连上：ssh 报的原因，或者够不着发起连接的那台电脑
+    Failed(SharedString),
+    /// 连上以后断了：ssh 报的原因，没有是空的
+    Lost(SharedString),
+    /// 远程的 shell 结束了：退出码
+    Ended(Option<i32>),
+    /// 和发起连接的那台电脑断开了，ssh 还在那台上连着
+    Offline,
 }
 
 /// 终端要外面那一层做的事。
@@ -979,6 +1032,10 @@ impl TerminalView {
             run_slot: None,
             run_quiet: None,
             run_give_up: None,
+            ssh: false,
+            ssh_brief: None,
+            typed_hook: None,
+            drop_hook: None,
             _blink: blink,
             _subscriptions: subscriptions,
         }
@@ -1030,6 +1087,76 @@ impl TerminalView {
         }
     }
 
+    /// SSH 会话最新的状态（连上的时刻、记录输出的文件在里面）。
+    pub fn ssh_brief(&self) -> Option<&SshBrief> {
+        self.ssh_brief.as_ref()
+    }
+
+    /// 用户往这个终端里敲的字（按键、粘贴、输入法）另外交给 `hook` 一份。
+    pub fn on_typed(&mut self, hook: Rc<dyn Fn(&[u8], &mut App)>) {
+        self.typed_hook = Some(hook);
+    }
+
+    /// 从外面拖进来的文件交给 `hook`，不照平常的发给程序。
+    pub fn on_dropped(&mut self, hook: Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>) {
+        self.drop_hook = Some(hook);
+    }
+
+    /// 别的终端里敲的字照样写进这个终端（「同时输入」），不再交给 [`Self::on_typed`] 的那一头。
+    pub fn mirror(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            let mut term = session.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+        }
+        self.write(bytes);
+        cx.notify();
+    }
+
+    /// SSH 页的终端现在什么样（见 [`SshState`]）。
+    pub fn ssh_state(&self) -> SshState {
+        let brief = self.ssh_brief.as_ref();
+        let connected = brief.is_some_and(|brief| brief.connected);
+        let reason = || -> SharedString {
+            brief
+                .and_then(|brief| brief.reason.clone())
+                .unwrap_or_default()
+                .into()
+        };
+        if let Some(error) = &self.error {
+            return SshState::Failed(error.clone());
+        }
+        match self.exited {
+            Some(_) if !connected => SshState::Failed(reason()),
+            // ssh 自己出的错（退出码 255、被杀掉）才算断线，别的退出码是远程的 shell 的
+            Some(code) if brief.is_some_and(|b| b.reason.is_some()) || code.is_none() => {
+                SshState::Lost(reason())
+            }
+            Some(Some(255)) => SshState::Lost(reason()),
+            Some(code) => SshState::Ended(code),
+            None if self.lost => SshState::Offline,
+            None if connected => SshState::Ready,
+            None => SshState::Connecting {
+                stage: brief.map_or(0, |brief| brief.stage),
+                hops: brief.map_or(1, |brief| brief.hops),
+            },
+        }
+    }
+
+    /// 不等画出来就开（「全部连接」开的，留在主机页看不见）：按 80×24 开，画出来时改成面板的大小。
+    pub fn start_hidden(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() && self.error.is_none() && self.connecting.is_none() {
+            self.start(Grid { cols: 80, rows: 24 }, size(px(0.), px(0.)), cx);
+        }
+    }
+
+    /// SSH 页的终端：重新连接（连不上、断开以后）。那台电脑上同名的会话还在就是接上它。
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if self.launcher.is_some() {
+            self.reopen(cx);
+        }
+    }
+
     /// 里面的进程还在跑，而且连着（敲的字它收得到）。
     pub fn is_alive(&self) -> bool {
         self.session.is_some() && self.exited.is_none() && !self.lost
@@ -1060,6 +1187,11 @@ impl TerminalView {
     /// 里面的程序开在 Kuai 进程里：关掉标签页要另外保管，退出 Kuai 它就结束。
     pub fn in_process(&self) -> bool {
         self.session.as_ref().is_some_and(Session::in_process)
+    }
+
+    /// 程序设的标题原样（SSH 页从里面认当前目录）。
+    pub fn title(&self) -> Option<SharedString> {
+        self.title.clone()
     }
 
     /// 终端叫什么：程序自己设的标题；从预设开的、标题还是 shell 的，叫预设的名字（见
@@ -1242,8 +1374,11 @@ impl TerminalView {
             shell,
             fallback,
             first,
+            ssh,
         } = launch;
         self.local = fallback.is_some();
+        self.ssh = ssh.is_some();
+        self.ssh_brief = None;
         self.connecting = Some(cx.spawn(async move |this, cx| {
             let connected = connect.await;
             this.update(cx, |this, cx| {
@@ -1270,6 +1405,7 @@ impl TerminalView {
                             &shell,
                             attach.as_deref(),
                             first,
+                            ssh,
                             grid,
                             cell,
                             cx,
@@ -1332,6 +1468,7 @@ impl TerminalView {
                 }
             }
             Feed::Exited(code) => self.exited = Some(code),
+            Feed::Ssh(brief) => self.ssh_brief = Some(brief),
             Feed::Marks(marks) => {
                 self.marks = marks;
                 self.scroll.hovered = None;
@@ -1586,6 +1723,9 @@ impl TerminalView {
                 );
             }
             term.selection = None;
+        }
+        if let Some(hook) = self.typed_hook.clone() {
+            hook(&bytes, cx);
         }
         self.write(bytes);
         cx.notify();
@@ -1913,6 +2053,10 @@ impl TerminalView {
     /// 从外面拖文件进来。
     fn on_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        if let Some(hook) = self.drop_hook.clone() {
+            hook(paths.paths().to_vec(), window, cx);
+            return;
+        }
         let files = paths
             .paths()
             .iter()
@@ -2360,6 +2504,13 @@ impl TerminalView {
     fn notice(&self) -> Option<SharedString> {
         if self.archived {
             return self.flash.clone();
+        }
+        // SSH 页的终端：连接中、连不上、断开由外面那一层画
+        if self.ssh {
+            return match &self.sending {
+                Some(sending) => Some(sending.notice()),
+                None => self.flash.clone(),
+            };
         }
         // 只看的不能在这里重新开、重新接，只说一声
         if self.watch.is_some() && (self.lost || self.exited.is_some()) {
@@ -3738,6 +3889,12 @@ mod tests {
             Some(1)
         );
         assert_eq!(session_number(repo, "c:/users/me/repo2"), None);
+        // 名字没统一过的（1.39.0 的对话会话）：别的电脑建的写成正斜杠，这台建的写成反斜杠
+        assert_eq!(session_number(repo, "C:/Users/me/Repo\u{1f}4"), Some(4));
+        assert_eq!(
+            session_number("C:/Users/me/Repo", "C:\\Users\\me\\Repo\u{1f}5"),
+            Some(5)
+        );
         // Linux 上分大小写
         assert_eq!(session_number("/Data/Repo", "/data/repo"), None);
     }

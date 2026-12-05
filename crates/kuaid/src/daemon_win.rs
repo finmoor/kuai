@@ -196,6 +196,9 @@ struct HandoffSession {
     /// 写了 `work_ms`（这一版起总是 true，None 就是没干过）；更早的程序交过来的没有这个字段
     #[serde(default)]
     work_known: bool,
+    /// 是一条 SSH 连接（协议 27 起）：连到哪一步了
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ssh: Option<crate::sshx::Kept>,
 }
 
 impl HandoffSession {
@@ -263,6 +266,8 @@ impl Control for Daemon {
             Ok(()) => {
                 // 对话会话的程序结束，新程序接着各会话
                 shared.agents.stop_all();
+                // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
+                shared.forwards.stop_all();
                 // 新程序在等我们放开锁；连着的客户端跟着断开，自己重连
                 log("已启动新程序，退出");
                 std::process::exit(0);
@@ -284,6 +289,7 @@ impl Control for Daemon {
         let cleanups = shared.tasks.stopping(shared);
         // 还在跑的会话归档（之后结束时不再归档）
         shared.agents.stop_all();
+        shared.forwards.stop_all();
         shared.archive.stop_all(shared);
         // 等终端里的程序退出，不理的等它被强杀
         shared.terms.close_all(Duration::from_secs(3));
@@ -384,6 +390,8 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     // 开着开机时启动的话，改成启动这一版
     crate::autostart::refresh();
     shared.start_askpass(&paths.run);
+    // 存着「开着」的端口转发起来（要密码的用存着的，不问人）
+    shared.sync_forwards(None);
 
     let for_idle = shared.clone();
     let idle_paths = Paths::new()?;
@@ -401,6 +409,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 for_idle.terms.sweep();
                 if for_idle.idle_for() >= IDLE {
                     for_idle.agents.stop_all();
+                    for_idle.forwards.stop_all();
                     idle_paths.clear();
                     log("空闲超时，退出");
                     std::process::exit(0);
@@ -523,6 +532,7 @@ fn write_handoff(path: &Path, host_token: &str, next_term: u64, frozen: &[Frozen
                 quiet_ms: f.quiet.map(|quiet| quiet.as_millis() as u64),
                 work_ms: f.work.map(|work| work.as_millis() as u64),
                 work_known: true,
+                ssh: f.ssh.clone(),
             })
             .collect(),
     };
@@ -593,6 +603,7 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                 marks: session.marks,
                 quiet: session.quiet_ms.map(Duration::from_millis),
                 work,
+                ssh: session.ssh,
             },
             backend,
         );
@@ -656,6 +667,7 @@ mod tests {
                 }],
                 quiet: Some(Duration::from_millis(12_345)),
                 work: Some(Duration::from_millis(60_000)),
+                ssh: None,
             },
             Frozen {
                 id: "t4".into(),
@@ -669,6 +681,7 @@ mod tests {
                 marks: Vec::new(),
                 quiet: None,
                 work: None,
+                ssh: None,
             },
         ];
         write_handoff(&path, "secret", 7, &frozen).unwrap();
