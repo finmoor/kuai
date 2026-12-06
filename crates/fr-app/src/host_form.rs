@@ -19,7 +19,7 @@
 
 use fr_channel::TermItem;
 use fr_core::i18n::tr;
-use fr_core::store::{Host, Op};
+use fr_core::store::{GroupField, GroupTree, Host, Op};
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
@@ -634,11 +634,8 @@ impl HostForm {
         self.forget = false;
         self.problem = None;
         self.address_len = target.host.chars().count();
-        let user_hint = self.user_hint(cx);
-        let address_hint = match self.jump.is_some() {
-            true => tr(HOST_VIA_JUMP),
-            false => tr("主机名、IP 或 ~/.ssh/config 中的别名"),
-        };
+        let (user_hint, key_hint) = (self.user_hint(cx), self.key_hint(cx));
+        let address_hint = self.address_hint(cx);
         let mut set = |input: &Entity<InputState>, value: &str, hint: SharedString| {
             input.update(cx, |state, cx| {
                 state.set_placeholder(hint, window, cx);
@@ -649,11 +646,7 @@ impl HostForm {
         set(&self.port, &target.port, "22".into());
         set(&self.user, &target.user, user_hint);
         set(&self.name, &old.name, tr("留空使用主机地址").into());
-        set(
-            &self.key_file,
-            &key,
-            tr("留空则使用默认密钥和 ssh-agent").into(),
-        );
+        set(&self.key_file, &key, key_hint);
         set(&self.start_dir, &start_dir, tr("留空则为主目录").into());
         drop(set);
         self.set_secret_hints(old, window, cx);
@@ -816,7 +809,9 @@ impl HostForm {
             ),
             Err(_) => Default::default(),
         };
-        let jumps = (self.jump.as_deref())
+        // 没选跳板机的：经分组给的
+        let jump = (self.jump.clone()).or_else(|| self.inherited_jump(cx).map(|(id, ..)| id));
+        let jumps = (jump.as_deref())
             .and_then(|id| {
                 self.jump_choices(cx)
                     .into_iter()
@@ -1338,14 +1333,19 @@ impl HostForm {
 
     /// 选一台当跳板机（None 是直接连接）：记下来，主机地址那一格的提示跟着换。
     fn pick_jump(&mut self, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let hint = match to.is_some() {
-            true => tr(HOST_VIA_JUMP),
-            false => tr("主机名、IP 或 ~/.ssh/config 中的别名"),
-        };
+        self.jump = to;
+        let hint = self.address_hint(cx);
         self.address
             .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
-        self.jump = to;
         cx.notify();
+    }
+
+    /// 主机地址那一格的提示：经跳板机连（选了的，或所选分组给的）时写跳板机能访问到的地址。
+    fn address_hint(&self, cx: &App) -> &'static str {
+        match self.jump.is_some() || self.inherited_jump(cx).is_some() {
+            true => tr(HOST_VIA_JUMP),
+            false => tr("主机名、IP 或 ~/.ssh/config 中的别名"),
+        }
     }
 
     /// 点「清除」：存着的密码、口令不要了（保存时删）。
@@ -1478,6 +1478,13 @@ impl HostForm {
             .as_deref()
             .and_then(|id| choices.iter().find(|choice| choice.id == id))
             .cloned();
+        // 不选：所选分组给了跳板机的沿用它，没给是直接连接
+        let direct: SharedString = match self.inherited_jump(cx) {
+            Some((_, name, group)) => {
+                tf!("沿用分组：{value}（{group}）", value = name, group).into()
+            }
+            None => tr("直接连接").into(),
+        };
         let shown = match &chosen {
             Some(choice) => h_flex()
                 .gap_2()
@@ -1492,7 +1499,7 @@ impl HostForm {
                         .text_color(muted)
                         .child(choice.destination.clone()),
                 ),
-            None => h_flex().child(tr("直接连接")),
+            None => h_flex().child(direct.clone()),
         };
         let this = cx.entity().downgrade();
         let (menu_choices, jump_now) = (choices.to_vec(), self.jump.clone());
@@ -1520,7 +1527,7 @@ impl HostForm {
                         }
                     };
                     let mut menu = menu.min_w(px(440.)).item(
-                        PopupMenuItem::new(tr("直接连接"))
+                        PopupMenuItem::new(direct.clone())
                             .checked(jump_now.is_none())
                             .on_click(pick(None)),
                     );
@@ -1709,14 +1716,8 @@ impl HostForm {
     /// 「用户名」留空时用谁的。所选分组设了默认用户名就是它；否则 ssh 用发起连接那台电脑的用户名
     /// （~/.ssh/config 里给了的除外）：写出来是谁，免得拿本机的用户名去登录 VPS 还不知道。
     fn user_hint(&self, cx: &App) -> SharedString {
-        let grouped = self.ssh.as_ref().and_then(|ssh| {
-            let id = ssh.group.as_deref()?;
-            let groups = self.app.read(cx).ssh_groups(&ssh.home);
-            let group = groups.into_iter().find(|group| group.id == id)?;
-            group.user.filter(|user| !user.trim().is_empty())
-        });
-        if let Some(user) = grouped {
-            return tf!("留空使用分组的用户名 {user}", user).into();
+        if let Some((user, group)) = self.inherited(GroupField::User, cx) {
+            return tf!("留空沿用分组：{user}（{group}）", user, group).into();
         }
         let local_user = fr_core::ssh::local_user();
         let remote_name = (self.remote_home()).map(|home| self.app.read(cx).machine_name(home));
@@ -1727,29 +1728,142 @@ impl HostForm {
         }
     }
 
-    /// 「分组」：SSH 页的主机按它归拢，分组可以给组内的主机设默认的用户名、密钥、跳板机。
+    /// 「私钥文件」留空时用哪个：所选分组（逐级往上）设了密钥就是它，否则是默认密钥和 ssh-agent。
+    fn key_hint(&self, cx: &App) -> SharedString {
+        match self.inherited(GroupField::IdentityFile, cx) {
+            Some((file, group)) => tf!(
+                "留空沿用分组：{file}（{group}）",
+                file = crate::settings::base_name(&file),
+                group
+            )
+            .into(),
+            None => tr("留空则使用默认密钥和 ssh-agent").into(),
+        }
+    }
+
+    /// SSH 页的表单：所选分组给的一项默认值（它没填的逐级沿用上级）和给它的分组的名称。
+    fn inherited(&self, field: GroupField, cx: &App) -> Option<(String, String)> {
+        let ssh = self.ssh.as_ref()?;
+        let id = ssh.group.as_deref()?;
+        let groups = self.app.read(cx).ssh_groups(&ssh.home);
+        let (value, from) = GroupTree(&groups).value(id, field)?;
+        Some((value.to_string(), from.name.clone()))
+    }
+
+    /// SSH 页的表单：跳板机不选时沿用的（所选分组给的，不是这台自己）：那台的 id、名称，给它的分组。
+    fn inherited_jump(&self, cx: &App) -> Option<(String, SharedString, String)> {
+        let (id, group) = self.inherited(GroupField::Jump, cx)?;
+        if matches!(&self.mode, Mode::Edit(me) if *me == id) {
+            return None;
+        }
+        let host = self.app.read(cx).ssh_host(self.home(), &id);
+        let name = host.map_or_else(|| id.clone(), |host| host.name);
+        Some((id, name.into(), group))
+    }
+
+    /// SSH 页的表单换了分组：用户名、私钥文件留空时用谁的，主机地址那一格的提示跟着变。
+    pub fn set_ssh_group(
+        &mut self,
+        group: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ssh) = &mut self.ssh else {
+            return;
+        };
+        ssh.group = group;
+        let (user_hint, key_hint) = (self.user_hint(cx), self.key_hint(cx));
+        let address_hint = self.address_hint(cx);
+        (self.user).update(cx, |state, cx| state.set_placeholder(user_hint, window, cx));
+        (self.key_file).update(cx, |state, cx| state.set_placeholder(key_hint, window, cx));
+        (self.address).update(cx, |state, cx| {
+            state.set_placeholder(address_hint, window, cx)
+        });
+        cx.notify();
+    }
+
+    /// 「新建分组…」：问名称，建在现在选的分组下面，建好选上它。
+    fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ssh) = &self.ssh else {
+            return;
+        };
+        let (home, parent) = (ssh.home.clone(), ssh.group.clone());
+        let (app, this) = (self.app.clone(), cx.entity().downgrade());
+        crate::workspace::ask_name(
+            tr("新建分组"),
+            tr("例如「生产」"),
+            String::new(),
+            tr("创建"),
+            false,
+            None,
+            window,
+            cx,
+            move |name, window, cx| {
+                let added =
+                    app.update(cx, |app, cx| app.add_group(&home, name, parent.clone(), cx));
+                if let Some(id) = added {
+                    this.update(cx, |this, cx| this.set_ssh_group(Some(id), window, cx))
+                        .ok();
+                }
+            },
+        );
+    }
+
+    /// 「分组」：SSH 页的主机按它归拢，分组可以给组内的主机设默认的用户名、密钥、跳板机。下拉里按
+    /// 层级缩进，按钮上写完整路径；末项「新建分组…」建在现在选的分组下面。
     fn render_group(&self, cx: &mut Context<Self>) -> Option<Div> {
         let ssh = self.ssh.as_ref()?;
         let groups = self.app.read(cx).ssh_groups(&ssh.home);
-        let options = groups
-            .into_iter()
-            .map(|group| (group.id, group.name.into()));
-        Some(Self::choice_field(
-            "group",
-            tr("分组"),
-            tr("未分组"),
-            options.collect(),
-            ssh.group.clone(),
-            |this, to, window, cx| {
-                if let Some(ssh) = &mut this.ssh {
-                    ssh.group = to;
+        let tree = GroupTree(&groups);
+        let shown: SharedString = match ssh.group.as_deref().filter(|id| tree.get(id).is_some()) {
+            Some(id) => tree.path(id, " / ").into(),
+            None => tr("未分组").into(),
+        };
+        let choices: Vec<(String, SharedString, usize)> = (tree.walk().into_iter())
+            .map(|(group, depth)| (group.id.clone(), group.name.clone().into(), depth))
+            .collect();
+        let (this, now) = (cx.entity().downgrade(), ssh.group.clone());
+        let button = Button::new("group")
+            .outline()
+            .w_full()
+            .child(h_flex().min_w_0().child(div().truncate().child(shown)))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let choose = |to: Option<String>| {
+                    let this = this.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let to = to.clone();
+                        this.update(cx, |this, cx| this.set_ssh_group(to, window, cx))
+                            .ok();
+                    }
+                };
+                let mut menu = menu.min_w(px(250.)).max_h(px(360.)).scrollable(true).item(
+                    PopupMenuItem::new(tr("未分组"))
+                        .checked(now.is_none())
+                        .on_click(choose(None)),
+                );
+                if !choices.is_empty() {
+                    menu = menu.separator();
                 }
-                // 用户名留空时用谁的跟着分组变
-                let hint = this.user_hint(cx);
-                (this.user).update(cx, |state, cx| state.set_placeholder(hint, window, cx));
-            },
-            cx,
-        ))
+                for (id, name, depth) in &choices {
+                    let (name, indent) = (name.clone(), *depth as f32 * 16.);
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div().pl(px(indent)).child(name.clone())
+                        })
+                        .checked(now.as_deref() == Some(id.as_str()))
+                        .on_click(choose(Some(id.clone()))),
+                    );
+                }
+                let this = this.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(tr("新建分组…")).on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.new_group(window, cx)).ok();
+                        }),
+                    )
+            });
+        Some(Self::field(tr("分组"), None, button, cx))
     }
 
     /// 「连接后运行」：终端连上后替用户输入的快捷命令。一条快捷命令都没有时不摆这一格。
@@ -1915,7 +2029,14 @@ impl Render for HostForm {
                 .gap(px(6.))
                 .text_xs()
                 .text_color(muted)
-                .child(tr("使用默认密钥和 ssh-agent。"))
+                .child(match self.inherited(GroupField::IdentityFile, cx) {
+                    Some((file, group)) => tf!(
+                        "沿用分组的密钥 {file}（{group}）。",
+                        file = crate::settings::base_name(&file),
+                        group
+                    ),
+                    None => tr("使用默认密钥和 ssh-agent。").to_string(),
+                })
                 .child(
                     div()
                         .id("key-open")
@@ -2074,7 +2195,7 @@ impl Render for HostForm {
                         Input::new(&self.name),
                         cx,
                     )))
-                    .children(group.map(|group| div().w(px(150.)).flex_none().child(group))),
+                    .children(group.map(|group| div().w(px(250.)).flex_none().child(group))),
             )
             .child(advanced_toggle)
             .children(advanced)

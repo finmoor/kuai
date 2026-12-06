@@ -13,7 +13,7 @@
 //!
 //! 数据（主机表在哪、密码存哪）见 [`data`]。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
@@ -146,7 +146,12 @@ pub struct SshPage {
     focus: FocusHandle,
     visible: bool,
     search: Entity<InputState>,
+    /// 主机页左边分组树选中的一项
     filter: hosts::Filter,
+    /// 分组树里收起的分组
+    collapsed: HashSet<String>,
+    /// 拖着主机卡片停在分组树的哪一项上
+    drop_target: Option<hosts::Filter>,
     /// 主机页选中的主机（右边的详情）
     picked: Option<String>,
     /// 主机页按住 Ctrl 多选的主机：两台以上才有，右边是多选的面板（见 [`split`]）
@@ -273,6 +278,8 @@ impl SshPage {
             visible: false,
             search,
             filter: hosts::Filter::All,
+            collapsed: HashSet::new(),
+            drop_target: None,
             picked: None,
             picks: Vec::new(),
             armed: None,
@@ -322,6 +329,7 @@ impl SshPage {
         // 监听在这台电脑上的那几条跟着停
         self.forwards = forwards::Forwards::default();
         self.filter = hosts::Filter::All;
+        self.collapsed.clear();
         cx.notify();
     }
 
@@ -391,17 +399,18 @@ impl SshPage {
         self.tabs.iter().find(|tab| tab.slot == *slot)
     }
 
-    /// 主机的颜色：它分组的颜色；没分组是灰的。
+    /// 主机的颜色：它分组的颜色（没设的沿用上级）；没分组是灰的。
     fn host_color(&self, host: Option<&Host>, cx: &App) -> Hsla {
         let muted = cx.theme().muted_foreground;
         let Some(group) = host.and_then(|host| host.group.as_deref()) else {
             return muted;
         };
         let groups = self.app.read(cx).ssh_groups(&self.home);
-        groups
-            .iter()
-            .find(|other| other.id == group)
-            .map_or(muted, |group| hosts::group_color(group, cx))
+        let tree = fr_core::store::GroupTree(&groups);
+        match tree.get(group) {
+            Some(_) => hosts::group_color(tree, group, cx),
+            None => muted,
+        }
     }
 
     // ---- 终端 ----
@@ -886,8 +895,17 @@ impl SshPage {
     }
 
     /// 「添加 SSH 主机」：表单页。
+    /// 「添加 SSH 主机」：主机页左边选着分组时，新主机放进这个分组。
     fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.app.read(cx).ssh_groups(&self.home);
+        let group = match self.current_filter(fr_core::store::GroupTree(&groups)) {
+            hosts::Filter::Group(id) => Some(id),
+            _ => None,
+        };
         self.open_form(crate::host_form::Mode::Add, window, cx);
+        if let (Some(group), Some(page)) = (group, &self.form) {
+            page.update(cx, |page, cx| page.set_group(group, window, cx));
+        }
     }
 
     /// 「编辑…」。

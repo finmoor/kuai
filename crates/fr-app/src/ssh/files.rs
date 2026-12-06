@@ -435,10 +435,11 @@ impl FilesView {
             return muted;
         };
         let groups = app.ssh_groups(&site.via);
-        groups
-            .iter()
-            .find(|other| other.id == group)
-            .map_or(muted, |group| super::hosts::group_color(group, cx))
+        let tree = fr_core::store::GroupTree(&groups);
+        match tree.get(&group) {
+            Some(_) => super::hosts::group_color(tree, &group, cx),
+            None => muted,
+        }
     }
 
     /// 这边存着的密码、口令（本机窗口从系统的凭据管理器取）。

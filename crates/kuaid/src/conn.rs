@@ -808,8 +808,20 @@ fn handle(
         "state_apply" => {
             let applied = serde_json::from_value::<StateApply>(request.params)
                 .context("state_apply 参数无效")
-                .and_then(|params| {
+                .and_then(|mut params| {
                     use fr_core::store::Op;
+                    // 旧客户端发来的分组不带上级：留在原来的上级下
+                    if conn.protocol.load(Ordering::Relaxed) < protocol::SSH_TREE_SINCE {
+                        let now = shared.workspaces.get();
+                        for op in &mut params.ops {
+                            if let Op::PutGroup { group } = op
+                                && group.parent.is_none()
+                            {
+                                group.parent =
+                                    now.group(&group.id).and_then(|old| old.parent.clone());
+                            }
+                        }
+                    }
                     let store = shared.workspaces.apply(&params.ops)?;
                     // 主机删了，存着的密码不留
                     let removed = |op: &Op| matches!(op, Op::RemoveHost { .. });
@@ -2211,6 +2223,38 @@ mod tests {
         // 恢复成内置的：不存列表
         let reset = json!({ "ops": [{ "op": "set_presets" }] });
         assert_eq!(first.call("state_apply", reset)["presets"], json!(null));
+    }
+
+    /// 分组的上级（协议 29）：旧客户端发来的分组不带上级，改完留在原来的上级下；这一版的客户端
+    /// 不带上级是改到顶层。
+    #[test]
+    fn 旧客户端改分组_留在原来的上级下() {
+        let dir = files::tests::TempDir::new();
+        let (terms, _) = fake_registry();
+        let shared = Shared::with_dirs(
+            terms,
+            None,
+            String::new(),
+            dir.0.clone(),
+            Workspaces::new(dir.0.join("kuai").join("workspaces.json")),
+        );
+        let put =
+            |group: serde_json::Value| json!({ "ops": [{ "op": "put_group", "group": group }] });
+        let mut new = connect(&shared);
+        new.call("hello", json!({ "protocol": PROTOCOL_VERSION }));
+        new.call("state_apply", put(json!({ "id": "co", "name": "公司" })));
+        let sub = json!({ "id": "prod", "name": "生产", "parent": "co" });
+        assert_eq!(
+            new.call("state_apply", put(sub))["groups"][1]["parent"],
+            "co"
+        );
+        let mut old = connect(&shared);
+        old.call("hello", json!({ "protocol": 28 }));
+        let renamed = old.call("state_apply", put(json!({ "id": "prod", "name": "线上" })));
+        assert_eq!(renamed["groups"][1]["name"], "线上");
+        assert_eq!(renamed["groups"][1]["parent"], "co");
+        let top = new.call("state_apply", put(json!({ "id": "prod", "name": "线上" })));
+        assert_eq!(top["groups"][1]["parent"], json!(null));
     }
 
     #[test]

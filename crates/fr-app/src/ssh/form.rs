@@ -77,6 +77,12 @@ impl FormPage {
             .update(cx, |form, cx| form.focus_address(window, cx));
     }
 
+    /// 添加时先放进分组 `group`（主机页左边选着的）。
+    pub(super) fn set_group(&self, group: String, window: &mut Window, cx: &mut App) {
+        self.form
+            .update(cx, |form, cx| form.set_ssh_group(Some(group), window, cx));
+    }
+
     /// 「返回」：添加到一半的不留（连上了的留着）。
     fn back(&mut self, cx: &mut Context<Self>) {
         match self.mode {
