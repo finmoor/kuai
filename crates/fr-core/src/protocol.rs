@@ -129,7 +129,7 @@
 //! SSH（协议 27 起，见 [`SSH_SINCE`]）。主机、分组、快捷命令存在 [`crate::store::Store`] 里，用
 //! `state_apply` 改；连接由这台电脑的 kuaid 用系统的 ssh 发起：
 //! - `ssh_open`：参数 [`SshOpen`]。有同一个 `key` 的会话就接上，没有就起 `ssh -t` 连 `host`（登录方式、
-//!   跳板机照它的设置和分组的默认值）。响应是和 `term_open` 一样的终端流，之后照常用 `term_input`、
+//!   跳板机照它的设置和分组的默认值，分组没填的逐级沿用上级）。响应是和 `term_open` 一样的终端流，之后照常用 `term_input`、
 //!   `term_resize`、`term_close`、`term_attach`。流里 `chunk: true`、`result` 是 `{ssh: SshBrief}` 的一条
 //!   是连到哪一步了（接上时一次，之后每变一次）；最后的 [`TermExit`] 带 `reason`（ssh 最后报的错）。
 //!   要密码、口令时先用存着的（请求里带的，没带就用 `ssh_secret` 存的），不对、没存、要确认主机密钥时
@@ -249,10 +249,11 @@ use serde_json::Value;
 /// 27：SSH（`ssh_open`、`ssh_secret`、`ssh_secrets`）；[`crate::store::Store`] 多了 SSH 页的主机、分组、
 /// 快捷命令和改它们的动作；终端列表里带着 SSH 会话（[`TermInfo::ssh`]）。见 [`SSH_SINCE`]。
 /// 28：`agent_quota`，各个订阅的额度（[`crate::quota`]）。见 [`crate::quota::QUOTA_SINCE`]。
+/// 29：SSH 页的分组可以有上级（[`crate::store::Group::parent`]）。见 [`SSH_TREE_SINCE`]。
 ///
 /// 客户端握手（`hello`）时带上自己的 `protocol`，kuaid 按它决定发不发新加的东西：kuaid 可以比客户端
 /// 新（另一台电脑上更新的 Kuai 换上的），旧客户端认不得的不能发给它。
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// kuaid 的协议从这一版起保存预设。更旧的 kuaid 不认这两个动作（整串 `state_apply` 报错），存盘时
 /// 还会把文件里的预设丢掉：客户端对它不发，照旧用内置的预设、不能改。
@@ -261,6 +262,11 @@ pub const PRESETS_SINCE: u32 = 26;
 /// kuaid 的协议从这一版起有 SSH 页的东西。更旧的 kuaid 不认那些方法和改动，客户端不显示 SSH 页。
 /// 客户端的协议从这一版起，kuaid 才在终端列表里发 SSH 会话。
 pub const SSH_SINCE: u32 = 27;
+
+/// kuaid 的协议从这一版起认分组的上级：更旧的 kuaid 存盘时丢掉它，客户端对它不显示「上级分组」
+/// 「新建子分组」。客户端的协议比这一版旧时，kuaid 替它改的分组留在原来的上级下（旧客户端发来的
+/// 分组不带上级）。
+pub const SSH_TREE_SINCE: u32 = 29;
 
 /// SSH 会话的名字（[`SshOpen::key`]）以它开头，后面是主机的 id 和序号：`ssh/<主机>/<序号>`。
 pub const SSH_KEY: &str = "ssh/";

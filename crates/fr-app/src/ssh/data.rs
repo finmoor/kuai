@@ -23,6 +23,11 @@ use crate::settings::{Auth, RepoEntry, Server};
 /// SSH 终端在 kuaid 里的会话名字的开头（后面是主机 id），也是它在终端列表里那个「仓库」的路径。
 pub const KEY: &str = fr_core::protocol::SSH_KEY;
 
+/// 分组可选的颜色
+pub const GROUP_COLORS: [&str; 6] = [
+    "#fb7185", "#fbbf24", "#34d399", "#8aaaff", "#c4a7ff", "#94a3b8",
+];
+
 /// 表单里填的一台主机（设置里的写法）写成 SSH 页主机表里的样子（不含密码）。分组、备注、连接后
 /// 运行不在那种写法里，另填。
 pub fn kept(server: &Server) -> Host {
@@ -108,6 +113,15 @@ impl AppState {
         self.machine(home)
             .map(|machine| machine.store.groups.clone())
             .unwrap_or_default()
+    }
+
+    /// 电脑 `home` 的分组能不能有上级：它的常驻进程认得（见 [`fr_core::protocol::SSH_TREE_SINCE`]）。
+    /// 本机的还没接上时先攒着，算能。
+    pub fn ssh_tree(&self, home: &str) -> bool {
+        match self.task_protocol(home) {
+            Some(protocol) => protocol >= fr_core::protocol::SSH_TREE_SINCE,
+            None => home == LOCAL,
+        }
     }
 
     pub fn ssh_snippets(&self, home: &str) -> Vec<Snippet> {
@@ -270,6 +284,28 @@ impl AppState {
 
     pub fn put_group(&mut self, home: &str, group: Group, cx: &mut Context<Self>) -> bool {
         self.apply(home, vec![Op::PutGroup { group }], cx)
+    }
+
+    /// 只填名称新建一个分组（主机表单的「新建分组…」），在 `parent` 下面：顶层的按已有分组的个数
+    /// 轮着给颜色，子分组沿用上级的。返回它的 id。
+    pub fn add_group(
+        &mut self,
+        home: &str,
+        name: String,
+        parent: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let id = self.ssh_new_id(home, 'g');
+        let taken = self.ssh_groups(home).len();
+        let parent = parent.filter(|_| self.ssh_tree(home));
+        let group = Group {
+            id: id.clone(),
+            name,
+            color: (parent.is_none()).then(|| GROUP_COLORS[taken % GROUP_COLORS.len()].to_string()),
+            parent,
+            ..Group::default()
+        };
+        self.put_group(home, group, cx).then_some(id)
     }
 
     pub fn remove_group(&mut self, home: &str, id: &str, cx: &mut Context<Self>) -> bool {

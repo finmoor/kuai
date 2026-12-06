@@ -151,12 +151,15 @@ pub struct Host {
     pub run: Option<String>,
 }
 
-/// 主机的分组。默认值那几项：组里的主机没填的用它。
+/// 主机的分组。默认值那几项：组里的主机没填的用它，它自己没填的沿用上级（见 [`GroupTree::value`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub id: String,
     pub name: String,
-    /// `#rrggbb`
+    /// 上级分组（协议 29 起，见 [`crate::protocol::SSH_TREE_SINCE`]）；没有是顶层
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// `#rrggbb`；没设的沿用上级
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +169,128 @@ pub struct Group {
     /// 跳板机：SSH 页主机的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
+}
+
+/// 分组里逐级沿用的一项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupField {
+    User,
+    IdentityFile,
+    Jump,
+    Color,
+}
+
+impl Group {
+    /// 这一项它自己填的（空白不算）。
+    pub fn own(&self, field: GroupField) -> Option<&str> {
+        let value = match field {
+            GroupField::User => &self.user,
+            GroupField::IdentityFile => &self.identity_file,
+            GroupField::Jump => &self.jump,
+            GroupField::Color => &self.color,
+        };
+        value.as_deref().filter(|value| !value.trim().is_empty())
+    }
+}
+
+/// 分组的层级（[`Group::parent`]）：上下级、完整路径、沿用的默认值。状态文件被手改得绕成了圈也
+/// 不会死循环（[`Store::apply`] 会把圈断开）。
+#[derive(Debug, Clone, Copy)]
+pub struct GroupTree<'a>(pub &'a [Group]);
+
+impl<'a> GroupTree<'a> {
+    pub fn get(&self, id: &str) -> Option<&'a Group> {
+        self.0.iter().find(|group| group.id == id)
+    }
+
+    /// 分组 `id` 和它的各级上级：从它自己起，往上到顶层。
+    pub fn chain(&self, id: &str) -> Vec<&'a Group> {
+        let mut chain: Vec<&'a Group> = Vec::new();
+        let mut next = self.get(id);
+        while let Some(group) = next {
+            if chain.iter().any(|seen| seen.id == group.id) {
+                break;
+            }
+            chain.push(group);
+            next = group.parent.as_deref().and_then(|id| self.get(id));
+        }
+        chain
+    }
+
+    /// 完整路径：从顶层起各级的名称，用 `sep` 连起来（「客户 / 甲公司」）。
+    pub fn path(&self, id: &str, sep: &str) -> String {
+        let chain = self.chain(id);
+        let names: Vec<&str> = chain
+            .iter()
+            .rev()
+            .map(|group| group.name.as_str())
+            .collect();
+        names.join(sep)
+    }
+
+    /// `under` 下面的路径：分组 `id` 在 `under` 以下的各级名称（`under` 是 None 时同 [`Self::path`]）。
+    pub fn path_under(&self, id: &str, under: Option<&str>, sep: &str) -> String {
+        let mut chain = self.chain(id);
+        if let Some(at) = under.and_then(|under| chain.iter().position(|group| group.id == under)) {
+            chain.truncate(at);
+        }
+        let names: Vec<&str> = chain
+            .iter()
+            .rev()
+            .map(|group| group.name.as_str())
+            .collect();
+        names.join(sep)
+    }
+
+    /// `parent` 下一层的分组（None 是顶层），按存的顺序。
+    pub fn children(&self, parent: Option<&str>) -> Vec<&'a Group> {
+        (self.0.iter())
+            .filter(|group| group.parent.as_deref() == parent)
+            .collect()
+    }
+
+    /// 整棵树按显示的顺序（先上级后下级，同级按存的顺序），带着深度（顶层是 0）。
+    pub fn walk(&self) -> Vec<(&'a Group, usize)> {
+        let mut out = Vec::new();
+        self.walk_from(None, 0, &mut out);
+        out
+    }
+
+    /// 分组 `id` 下面各级的分组（不含它自己），按显示的顺序。
+    pub fn below(&self, id: &str) -> Vec<&'a Group> {
+        let mut out = Vec::new();
+        self.walk_from(Some(id), 0, &mut out);
+        (out.into_iter())
+            .map(|(group, _)| group)
+            .filter(|group| group.id != id)
+            .collect()
+    }
+
+    fn walk_from(&self, parent: Option<&str>, depth: usize, out: &mut Vec<(&'a Group, usize)>) {
+        for group in self.children(parent) {
+            if out.iter().any(|(seen, _)| seen.id == group.id) {
+                continue;
+            }
+            out.push((group, depth));
+            self.walk_from(Some(&group.id), depth + 1, out);
+        }
+    }
+
+    /// 分组 `id` 和它下面各级分组的 id。
+    pub fn subtree(&self, id: &str) -> Vec<&'a str> {
+        let mut ids: Vec<&'a str> = self
+            .get(id)
+            .map(|group| group.id.as_str())
+            .into_iter()
+            .collect();
+        ids.extend(self.below(id).into_iter().map(|group| group.id.as_str()));
+        ids
+    }
+
+    /// 分组 `id` 实际用的一项：它自己没填的沿用最近一级填了的上级。带着填它的那个分组。
+    pub fn value(&self, id: &str, field: GroupField) -> Option<(&'a str, &'a Group)> {
+        (self.chain(id).into_iter()).find_map(|group| Some((group.own(field)?, group)))
+    }
 }
 
 /// 一条快捷命令。
@@ -300,11 +425,11 @@ pub enum Op {
     RemoveHost {
         id: String,
     },
-    /// 加分组，或者按 id 换掉
+    /// 加分组，或者按 id 换掉。上级须是已有的、不在它下面的分组
     PutGroup {
         group: Group,
     },
-    /// 删分组，里面的主机变成未分组
+    /// 删分组：它的子分组、主机移到它的上级（顶层的：子分组到顶层，主机变成未分组）
     RemoveGroup {
         id: String,
     },
@@ -496,14 +621,29 @@ impl Store {
                 }
                 let mut group = group.clone();
                 group.name = group.name.trim().to_string();
+                if let Some(parent) = group.parent.as_deref() {
+                    let tree = self.group_tree();
+                    if tree.get(parent).is_none() {
+                        bail!(tr("上级分组不存在"));
+                    }
+                    if tree.subtree(&group.id).contains(&parent) {
+                        bail!(tr("上级分组不能是该分组或其子分组"));
+                    }
+                }
                 let id = group.id.clone();
                 put(&mut self.groups, group, |g| g.id == id);
             }
             Op::RemoveGroup { id } => {
+                let parent = self.group(id).and_then(|group| group.parent.clone());
                 self.groups.retain(|group| group.id != *id);
+                for group in &mut self.groups {
+                    if group.parent.as_deref() == Some(id) {
+                        group.parent = parent.clone();
+                    }
+                }
                 for host in &mut self.hosts {
                     if host.group.as_deref() == Some(id) {
-                        host.group = None;
+                        host.group = parent.clone();
                     }
                 }
             }
@@ -634,21 +774,30 @@ impl Store {
         self.groups.iter().find(|group| group.id == id)
     }
 
-    /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机用它分组的默认值
-    /// （跳板机就是它自己时不用）。
+    pub fn group_tree(&self) -> GroupTree<'_> {
+        GroupTree(&self.groups)
+    }
+
+    /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机用它分组的默认值，分组没填
+    /// 的逐级沿用上级（跳板机就是它自己时不用）。
     pub fn resolved(&self, id: &str) -> Option<Host> {
         let mut host = self.host(id)?.clone();
-        let Some(group) = host.group.as_deref().and_then(|id| self.group(id)) else {
+        let Some(group) = host.group.clone() else {
             return Some(host);
         };
-        if let Some(user) = group.user.as_deref() {
-            host.destination = crate::ssh::with_user(&host.destination, user);
+        let tree = self.group_tree();
+        let value = |field| {
+            tree.value(&group, field)
+                .map(|(value, _)| value.to_string())
+        };
+        if let Some(user) = value(GroupField::User) {
+            host.destination = crate::ssh::with_user(&host.destination, &user);
         }
         if host.identity_file.is_none() && !host.password_auth {
-            host.identity_file = group.identity_file.clone();
+            host.identity_file = value(GroupField::IdentityFile);
         }
         if host.jump.is_none() {
-            host.jump = group.jump.clone().filter(|jump| *jump != host.id);
+            host.jump = value(GroupField::Jump).filter(|jump| *jump != host.id);
         }
         Some(host)
     }
@@ -679,8 +828,8 @@ impl Store {
     }
 
     /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；SSH 页的主机不在了，它的端口转发、上次连接
-    /// 的时刻不留，选它当跳板机的主机、分组改为直接连接；起的名字只留还用得着的（列表里的仓库、
-    /// 它们目录下面的子仓库、工作区里的）。
+    /// 的时刻不留，选它当跳板机的主机、分组改为直接连接；上级不在了的分组改到顶层，绕成圈的断开；
+    /// 起的名字只留还用得着的（列表里的仓库、它们目录下面的子仓库、工作区里的）。
     fn prune(&mut self, windows: bool) {
         let servers = &self.servers;
         for workspace in &mut self.workspaces {
@@ -704,6 +853,7 @@ impl Store {
                 host.jump = None;
             }
         }
+        self.prune_group_parents();
         let repos = &self.repos;
         let workspaces = &self.workspaces;
         let inside = |path: &str| {
@@ -729,6 +879,36 @@ impl Store {
         };
         self.names
             .retain(|path, name| !name.trim().is_empty() && (inside(path) || in_workspace(path)));
+    }
+
+    /// 上级不在了的分组改到顶层；绕成圈的（手改了状态文件）在圈上先存的那个分组处断开。
+    fn prune_group_parents(&mut self) {
+        let ids: std::collections::BTreeSet<String> =
+            self.groups.iter().map(|group| group.id.clone()).collect();
+        for group in &mut self.groups {
+            if group
+                .parent
+                .as_ref()
+                .is_some_and(|parent| !ids.contains(parent))
+            {
+                group.parent = None;
+            }
+        }
+        for at in 0..self.groups.len() {
+            let start = self.groups[at].id.clone();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut next = self.groups[at].parent.clone();
+            while let Some(id) = next {
+                if id == start {
+                    self.groups[at].parent = None;
+                    break;
+                }
+                if !seen.insert(id.clone()) {
+                    break;
+                }
+                next = self.group(&id).and_then(|group| group.parent.clone());
+            }
+        }
     }
 }
 
@@ -1421,6 +1601,108 @@ mod tests {
             .unwrap();
         assert!(store.hosts.iter().all(|host| host.group.is_none()));
         assert!(store.host_route("web").unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn 分组多层级_默认值逐级沿用_删除时移到上一级() {
+        let mut store = Store::default();
+        let group = |id: &str, parent: Option<&str>| Group {
+            id: id.into(),
+            name: id.to_uppercase(),
+            parent: parent.map(Into::into),
+            ..Group::default()
+        };
+        let in_group = |id: &str, group: &str| {
+            let mut host = host(id, "203.0.113.10");
+            host.group = Some(group.into());
+            host
+        };
+        let mut top = group("co", None);
+        top.user = Some("ops".into());
+        top.jump = Some("gw".into());
+        top.color = Some("#34d399".into());
+        let mut mid = group("prod", Some("co"));
+        mid.identity_file = Some("~/.ssh/prod".into());
+        // 空白的不算填了
+        mid.user = Some(" ".into());
+        let ops = [
+            Op::PutGroup { group: top },
+            Op::PutGroup { group: mid },
+            Op::PutGroup {
+                group: group("db", Some("prod")),
+            },
+            Op::PutHost {
+                host: in_group("gw", "db"),
+            },
+            Op::PutHost {
+                host: in_group("web", "db"),
+            },
+            Op::PutHost {
+                host: in_group("cache", "prod"),
+            },
+        ];
+        store.apply(&ops, false).unwrap();
+        let tree = store.group_tree();
+        assert_eq!(tree.path("db", " / "), "CO / PROD / DB");
+        assert_eq!(tree.path_under("db", Some("co"), " › "), "PROD › DB");
+        assert_eq!(tree.path_under("db", Some("db"), " › "), "");
+        let walked: Vec<(&str, usize)> = (tree.walk().into_iter())
+            .map(|(group, depth)| (group.id.as_str(), depth))
+            .collect();
+        assert_eq!(walked, [("co", 0), ("prod", 1), ("db", 2)]);
+        assert_eq!(tree.subtree("prod"), ["prod", "db"]);
+        let (color, from) = tree.value("db", GroupField::Color).unwrap();
+        assert_eq!((color, from.id.as_str()), ("#34d399", "co"));
+        let (web, route) = store.host_route("web").unwrap();
+        assert_eq!(web.destination, "ops@203.0.113.10");
+        assert_eq!(web.identity_file.as_deref(), Some("~/.ssh/prod"));
+        assert_eq!(route.len(), 1);
+        // 跳板机也在这一支里：它自己不经自己
+        assert_eq!(route[0].jump, None);
+        // 上级不能是它自己、它下面的，也不能是没有的
+        for parent in ["co", "db", "nope"] {
+            let mut moved = store.group("co").unwrap().clone();
+            moved.parent = Some(parent.into());
+            assert!(
+                store
+                    .apply(&[Op::PutGroup { group: moved }], false)
+                    .is_err()
+            );
+        }
+        // 删中间一级：子分组、主机移到它的上级
+        let remove = |id: &str| [Op::RemoveGroup { id: id.into() }];
+        store.apply(&remove("prod"), false).unwrap();
+        assert_eq!(store.group("db").unwrap().parent.as_deref(), Some("co"));
+        assert_eq!(store.host("cache").unwrap().group.as_deref(), Some("co"));
+        // 删顶层：子分组到顶层，主机变成未分组
+        store.apply(&remove("co"), false).unwrap();
+        assert_eq!(store.group("db").unwrap().parent, None);
+        assert_eq!(store.host("cache").unwrap().group, None);
+        assert_eq!(store.host("web").unwrap().group.as_deref(), Some("db"));
+    }
+
+    #[test]
+    fn 分组的上级不在了改到顶层_绕成圈的断开() {
+        let group = |id: &str, parent: &str| Group {
+            id: id.into(),
+            name: id.into(),
+            parent: Some(parent.into()),
+            ..Group::default()
+        };
+        let mut store = Store {
+            groups: vec![group("a", "b"), group("b", "a"), group("c", "gone")],
+            ..Store::default()
+        };
+        // 绕成圈时也不死循环
+        let tree = store.group_tree();
+        assert_eq!(tree.chain("a").len(), 2);
+        assert!(tree.walk().is_empty());
+        assert_eq!(tree.below("a").len(), 1);
+        store.apply(&[], false).unwrap();
+        let parents: Vec<Option<&str>> = (store.groups.iter())
+            .map(|group| group.parent.as_deref())
+            .collect();
+        assert_eq!(parents, [None, Some("a"), None]);
     }
 
     #[test]

@@ -315,10 +315,11 @@ impl SshPage {
         let existing = app.ssh_hosts(&self.home);
         let mut groups = app.ssh_groups(&self.home);
         let mut ops = Vec::new();
-        // 没有的分组
+        // 没有的分组：按名称对顶层的分组
+        let top = |group: &&Group, name: &str| group.parent.is_none() && group.name == name;
         let mut wanted: Vec<&String> = Vec::new();
         for name in picked.iter().filter_map(|item| item.group.as_ref()) {
-            if !groups.iter().any(|group| group.name == *name) && !wanted.contains(&name) {
+            if !groups.iter().any(|group| top(&group, name.as_str())) && !wanted.contains(&name) {
                 wanted.push(name);
             }
         }
@@ -344,7 +345,7 @@ impl SshPage {
         let mut secrets: Vec<(Host, String)> = Vec::new();
         for (item, id) in picked.iter().zip(&ids) {
             let group = (item.group.as_ref())
-                .and_then(|name| groups.iter().find(|group| group.name == *name));
+                .and_then(|name| groups.iter().find(|group| top(group, name.as_str())));
             let host = Host {
                 id: id.clone(),
                 name: item.name.clone(),
