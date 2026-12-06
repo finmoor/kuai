@@ -1,7 +1,7 @@
 //! 会话页左栏底部的「额度」（原型 A，见 docs/design/quota）：窗口那台主机上登录的各个订阅已用多少。
-//! 每个订阅一行：程序图标、名字、两根细条（上面是 5 小时这样短的档、下面是每周这样长的档，各取最高
-//! 的）、最高那一档的百分比；点一行在左栏右边弹出它的各档、重置时间和匀速竖线。点标题收起，只留标题
-//! 和用了 75% 以上的（记在设置里）。
+//! 每个订阅一行：程序图标、名字、两根细条（上面是 5 小时这样短的档、下面是每周这样长的档）、本周的
+//! 百分比；只算某个模型的档（本周（Fable））不进这一行。点一行在左栏右边弹出它的各档、重置时间和匀速
+//! 竖线。点标题收起（记在设置里）：每个订阅矮一行，只写 5 小时、本周两个数。
 //!
 //! 由主机的 kuaid 去问各程序（协议 28，[`fr_core::quota`]）。问到的按主机记在全局（[`Book`]），同一台
 //! 主机的几个窗口共用；窗口开着时每 [`POLL`] 问一次（kuaid 那边也存 5 分钟），点刷新立即重读。
@@ -27,6 +27,10 @@ const WARN: u8 = 75;
 const POP_WIDTH: f32 = 324.;
 /// 一行的高度
 const ROW: f32 = 32.;
+/// 收起时一行的高度
+const ROW_SHUT: f32 = 22.;
+/// 收起时「5 小时」「本周」一列的宽度
+const COLUMN: f32 = 40.;
 
 /// 界面上认一个订阅用的：程序加名字（kuaid 合并以后第一个预设的名字）。
 type Key = (q::Program, String);
@@ -148,6 +152,26 @@ fn level(used: u8, cx: &App) -> Option<Hsla> {
         WARN.. => Some(theme.warning),
         _ => None,
     }
+}
+
+/// 短的一档（`long` 为假：5 小时这样不到一天的）或长的一档（本周这样一天以上的）已用多少，同类有几档
+/// 取最高的。只算某个模型的（本周（Fable））不算，只在详情里列；同类全是分模型的（Antigravity CLI
+/// 有几组模型时）才算它们。
+fn span_used(account: &q::Account, long: bool) -> Option<u8> {
+    let same = |window: &&q::Window| (window.minutes >= 1440) == long;
+    let plain = (account.windows.iter())
+        .filter(same)
+        .filter(|window| window.scope.is_empty())
+        .map(|window| window.used)
+        .max();
+    plain.or_else(|| account.windows.iter().filter(same).map(|w| w.used).max())
+}
+
+/// 一行写的数：本周的，没有长的一档时是短的。
+fn headline(account: &q::Account) -> u8 {
+    span_used(account, true)
+        .or_else(|| span_used(account, false))
+        .unwrap_or(0)
 }
 
 /// 条填到多宽（0～1）：用了一点的至少画 `min`%，看得出来。
@@ -397,8 +421,8 @@ impl QuotaPanel {
         cx.notify();
     }
 
-    /// 标题一行（`.qh`）：「额度」点了收起、展开；读失败了跟着「更新失败」；收起时跟着用了 75% 以上
-    /// 的；右边悬停才显示的刷新。
+    /// 标题一行（`.qh`）：「额度」点了收起、展开；读失败了跟着「更新失败」；右边悬停才显示的刷新；
+    /// 收起时最右边是「5 小时」「本周」两列的名字。
     fn render_head(&self, view: &View, shut: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (fg, warning) = (theme.foreground, theme.warning);
@@ -421,26 +445,14 @@ impl QuotaPanel {
                 .child(tr("更新失败"))
                 .tooltip(move |window, cx| ui::full_text_tip(reason.clone().into(), window, cx))
         });
-        let hot = match (shut, view) {
-            (true, View::Ready(ready)) => ready
-                .accounts
-                .iter()
-                .filter_map(|account| {
-                    let peak = account.windows.iter().map(|w| w.used).max()?;
-                    let color = level(peak, cx)?;
-                    let key = (account.program, account.name.clone());
-                    Some(
-                        h_flex()
-                            .flex_none()
-                            .gap(px(2.))
-                            .text_color(color)
-                            .child(mark(&self.host, &key, 12., cx))
-                            .child(format!("{peak}%")),
-                    )
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        // 和下面各行的数对齐：行的右边距是 10，标题是 4
+        let columns = (shut && !matches!(view, View::Failed(_))).then(|| {
+            h_flex()
+                .flex_none()
+                .mr(px(6.))
+                .child(div().w(px(COLUMN)).text_right().child(tr("5 小时")))
+                .child(div().w(px(COLUMN)).text_right().child(tr("本周")))
+        });
         let asking = self.asking(cx);
         h_flex()
             .flex_none()
@@ -475,7 +487,7 @@ impl QuotaPanel {
                     })),
             )
             .children(failed)
-            .child(h_flex().flex_1().min_w_0().gap(px(8.)).children(hot))
+            .child(div().flex_1())
             .child(
                 self.refresh_button("quota-refresh", 22., asking, cx)
                     // 读的时候一直显示，不读时悬停这一块才显示
@@ -483,6 +495,7 @@ impl QuotaPanel {
                         el.invisible().group_hover("quota", |s| s.visible())
                     }),
             )
+            .children(columns)
             .into_any_element()
     }
 
@@ -535,12 +548,14 @@ impl QuotaPanel {
         )
     }
 
-    /// 一个订阅一行（`.qrow`）。
+    /// 一个订阅一行（`.qrow`）。展开时是两根条（上 5 小时、下本周）和本周的数；收起时（`shut`）矮一些，
+    /// 只写 5 小时、本周两个数。
     fn render_row(
         &self,
         index: usize,
         account: &q::Account,
         stale: bool,
+        shut: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key: Key = (account.program, account.name.clone());
@@ -552,20 +567,8 @@ impl QuotaPanel {
             theme.list_hover,
             theme.sidebar_accent,
         );
-        // 上面一根是 5 小时这样短的档，下面一根是每周这样长的档：各取最高的
-        let short = account
-            .windows
-            .iter()
-            .filter(|w| w.minutes < 1440)
-            .map(|w| w.used)
-            .max();
-        let long = account
-            .windows
-            .iter()
-            .filter(|w| w.minutes >= 1440)
-            .map(|w| w.used)
-            .max();
-        let peak = account.windows.iter().map(|w| w.used).max().unwrap_or(0);
+        let (short, long) = (span_used(account, false), span_used(account, true));
+        let week = headline(account);
         let measure = {
             let (rows, key) = (self.rows.clone(), key.clone());
             canvas(
@@ -577,46 +580,72 @@ impl QuotaPanel {
             .absolute()
             .inset_0()
         };
-        h_flex()
+        let row = Self::row_shell(shut, cx)
             .id(("quota-row", index))
             .relative()
-            .flex_none()
-            .h(px(ROW))
-            .px(px(10.))
-            .gap(px(9.))
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
-            .text_size(ui::text_px(13.))
             .text_color(fg)
             .when(on, |row| row.bg(selected))
             .when(!on, |row| row.hover(|s| s.bg(hover)))
             .when(stale, |row| row.opacity(0.5))
             .child(measure)
             .child(mark(&self.host, &key, 13., cx))
-            .child(ui::clipped(("quota-name", index), account.name.clone()).flex_1())
-            .child(
-                v_flex()
-                    .flex_none()
-                    .w(px(52.))
-                    .gap(px(3.))
-                    .child(Self::thin_bar(short, cx))
-                    .child(Self::thin_bar(long, cx)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(36.))
-                    .text_right()
-                    .text_size(ui::text_px(12.))
-                    .text_color(level(peak, cx).unwrap_or(muted))
-                    .child(format!("{peak}%")),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.toggle(key.clone(), window, cx)))
+            .child(ui::clipped(("quota-name", index), account.name.clone()).flex_1());
+        let row = match shut {
+            true => row
+                .child(Self::number(short, ui::tones(cx).dim, cx))
+                .child(Self::number(long, muted, cx)),
+            false => row
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .w(px(52.))
+                        .gap(px(3.))
+                        .child(Self::thin_bar(short, cx))
+                        .child(Self::thin_bar(long, cx)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(36.))
+                        .text_right()
+                        .text_size(ui::text_px(12.))
+                        .text_color(level(week, cx).unwrap_or(muted))
+                        .child(format!("{week}%")),
+                ),
+        };
+        row.on_click(cx.listener(move |this, _, window, cx| this.toggle(key.clone(), window, cx)))
             .into_any_element()
     }
 
-    /// 头一次读的时候（`.skel`）：照预设的名字一行，条是闪的，百分比是「—」。
-    fn render_loading_row(&self, index: usize, key: &Key, cx: &App) -> AnyElement {
+    /// 一行的底子：高度、边距、字号（展开、收起不一样）。
+    fn row_shell(shut: bool, _: &App) -> Div {
+        let (high, size) = match shut {
+            true => (ROW_SHUT, 12.5),
+            false => (ROW, 13.),
+        };
+        h_flex()
+            .flex_none()
+            .h(px(high))
+            .px(px(10.))
+            .gap(px(9.))
+            .text_size(ui::text_px(size))
+    }
+
+    /// 收起时一行里的一个数（宽 [`COLUMN`]、靠右，75% 起变色）；没有这一档、还在读写「—」。
+    fn number(used: Option<u8>, base: Hsla, cx: &App) -> Div {
+        div()
+            .flex_none()
+            .w(px(COLUMN))
+            .text_right()
+            .text_size(ui::text_px(12.))
+            .text_color(used.and_then(|used| level(used, cx)).unwrap_or(base))
+            .child(used.map_or_else(|| "—".to_string(), |used| format!("{used}%")))
+    }
+
+    /// 头一次读的时候（`.skel`）：照预设的名字一行，条是闪的，百分比是「—」（收起时两个「—」）。
+    fn render_loading_row(&self, index: usize, key: &Key, shut: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let skeleton = |n: usize| {
@@ -625,33 +654,34 @@ impl QuotaPanel {
                 .w_full()
                 .child(Skeleton::new().h(px(3.)).rounded(px(2.)))
         };
-        h_flex()
-            .flex_none()
-            .h(px(ROW))
-            .px(px(10.))
-            .gap(px(9.))
-            .text_size(ui::text_px(13.))
+        let row = Self::row_shell(shut, cx)
             .text_color(fg)
             .child(mark(&self.host, key, 13., cx))
-            .child(div().flex_1().min_w_0().truncate().child(key.1.clone()))
-            .child(
-                v_flex()
-                    .flex_none()
-                    .w(px(52.))
-                    .gap(px(3.))
-                    .child(skeleton(0))
-                    .child(skeleton(1)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(36.))
-                    .text_right()
-                    .text_size(ui::text_px(12.))
-                    .text_color(muted)
-                    .child("—"),
-            )
-            .into_any_element()
+            .child(div().flex_1().min_w_0().truncate().child(key.1.clone()));
+        match shut {
+            true => row
+                .child(Self::number(None, muted, cx))
+                .child(Self::number(None, muted, cx)),
+            false => row
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .w(px(52.))
+                        .gap(px(3.))
+                        .child(skeleton(0))
+                        .child(skeleton(1)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(36.))
+                        .text_right()
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted)
+                        .child("—"),
+                ),
+        }
+        .into_any_element()
     }
 
     /// 详情里的一档（`.qw`）：名字和「已用 N%」、粗一点的条和匀速竖线、什么时候重置。
@@ -909,21 +939,19 @@ impl Render for QuotaPanel {
         let head = self.render_head(&view, shut, cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut pop = None;
-        if !shut {
-            match &view {
-                View::Loading(keys) => {
-                    for (index, key) in keys.iter().enumerate() {
-                        rows.push(self.render_loading_row(index, key, cx));
-                    }
+        match &view {
+            View::Loading(keys) => {
+                for (index, key) in keys.iter().enumerate() {
+                    rows.push(self.render_loading_row(index, key, shut, cx));
                 }
-                View::Failed(_) => {}
-                View::Ready(ready) => {
-                    for (index, account) in ready.accounts.iter().enumerate() {
-                        let stale = ready.stale(account).is_some();
-                        rows.push(self.render_row(index, account, stale, cx));
-                    }
-                    pop = self.render_pop(ready, cx);
+            }
+            View::Failed(_) => {}
+            View::Ready(ready) => {
+                for (index, account) in ready.accounts.iter().enumerate() {
+                    let stale = ready.stale(account).is_some();
+                    rows.push(self.render_row(index, account, stale, shut, cx));
                 }
+                pop = self.render_pop(ready, cx);
             }
         }
         v_flex()
@@ -948,7 +976,7 @@ mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
     use std::time::Instant;
 
-    use super::{Ready, fill, q, window_label};
+    use super::{Ready, fill, headline, q, span_used, window_label};
 
     #[test]
     fn 档的名字() {
@@ -997,5 +1025,34 @@ mod tests {
             ..account
         };
         assert_eq!(ready.stale(&failed), Some("无法连接"));
+    }
+
+    /// 一行写本周的；只算某个模型的（本周（Fable））不算。同类全是分模型的（Antigravity CLI 有几组
+    /// 模型）才算它们；没有长的一档写短的。
+    #[test]
+    fn 一行写本周的_不算分模型的档() {
+        let window = |minutes: u32, scope: &str, used: u8| q::Window {
+            minutes,
+            scope: scope.into(),
+            used,
+            ..Default::default()
+        };
+        let account = |windows: Vec<q::Window>| q::Account {
+            windows,
+            ..Default::default()
+        };
+        let claude = account(vec![
+            window(300, "", 0),
+            window(10_080, "", 67),
+            window(10_080, "Fable", 100),
+        ]);
+        assert_eq!(span_used(&claude, false), Some(0));
+        assert_eq!(span_used(&claude, true), Some(67));
+        assert_eq!(headline(&claude), 67);
+        let agy = account(vec![window(300, "Gemini", 40), window(300, "Claude", 90)]);
+        assert_eq!(span_used(&agy, false), Some(90));
+        assert_eq!(span_used(&agy, true), None);
+        assert_eq!(headline(&agy), 90);
+        assert_eq!(headline(&account(Vec::new())), 0);
     }
 }

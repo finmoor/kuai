@@ -152,15 +152,16 @@ pub fn tier_section(
             true => tier_detail(tier),
             false => tr("当前模型不支持此速度。").to_string(),
         };
+        let on = tier.id == current;
         section = section.child(
             row(
                 SharedString::from(format!("{prefix}-tier-{id}")),
                 *usable,
-                false,
+                on,
                 cx,
             )
             .child(tier_label(&tier.id, &tier.name))
-            .when(tier.id == current, |el| el.child(check()))
+            .when(on, |el| el.child(check(cx)))
             .when(!detail.is_empty(), |el| {
                 el.tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
             })
@@ -261,10 +262,10 @@ pub fn column_head(text: &'static str, small: Option<SharedString>, cx: &App) ->
         }))
 }
 
-/// 弹层里的一行（第六版 `.prow`）。
+/// 弹层里的一行（第六版 `.prow`）。选中的（`picked`）铺主色的淡底、行尾带主色的勾（[`check`]），
+/// 和悬停的灰底分得开。
 pub fn row(id: impl Into<ElementId>, enabled: bool, picked: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let hover = theme.list_hover;
+    let tint = ui::pick_tint(cx);
     h_flex()
         .id(id)
         .w_full()
@@ -274,17 +275,23 @@ pub fn row(id: impl Into<ElementId>, enabled: bool, picked: bool, cx: &App) -> S
         .gap(px(8.))
         .rounded(px(8.))
         .text_size(fonts::chat_px(14.))
-        .when(picked, |el| el.bg(hover))
-        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(hover)))
+        .when(picked, |el| el.bg(tint.picked))
+        .when(enabled, |el| {
+            el.cursor_pointer().hover(move |s| match picked {
+                true => s.bg(tint.picked_hover),
+                false => s.bg(tint.hover),
+            })
+        })
         .when(!enabled, |el| el.opacity(0.45))
 }
 
-/// 行尾的勾。
-pub fn check() -> Icon {
+/// 选中那一行行尾的勾（主色）。
+pub fn check(cx: &App) -> Icon {
     Icon::new(IconName::Check)
         .size(px(14.))
         .ml_auto()
         .flex_none()
+        .text_color(ui::pick_tint(cx).mark)
 }
 
 /// 行里名字后面的小字（第六版 `.sub`）。

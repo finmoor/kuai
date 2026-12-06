@@ -573,6 +573,7 @@ impl SshPage {
             found.map(|(_, name)| name.clone())
         };
         let picked = draft.host.as_deref().and_then(host_name);
+        let current = draft.host.clone();
         let choices = hosts.to_vec();
         let host = Button::new("forward-host")
             .label(picked.unwrap_or_else(|| tr("选择主机").into()))
@@ -583,8 +584,10 @@ impl SshPage {
                 }
                 menu = menu.max_h(px(360.)).scrollable(true);
                 for (id, name) in &choices {
+                    let on = current.as_ref() == Some(id);
                     let (this, id) = (this.clone(), id.clone());
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                    let item = PopupMenuItem::new(name.clone()).checked(on);
+                    menu = menu.item(item.on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| {
                             if let Some(draft) = &mut this.forwards.draft {
                                 draft.host = Some(id.clone());

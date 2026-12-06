@@ -1288,22 +1288,22 @@ fn pick3(
         let chats = ArgStyle::detect(&preset.command)
             .and_then(Agent::of_style)
             .is_some();
+        let on = now.as_ref() == Some(&preset.id);
         programs = programs.child(
-            picker::row(
-                ("new-pick-program", index),
-                true,
-                now.as_ref() == Some(&preset.id),
-                cx,
-            )
-            .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(program_name(preset, chat_on)),
-            )
-            .when(!chats, |el| el.child(terminal_tag(cx)))
-            .on_click(pick_preset(Some(preset.id.clone()))),
+            picker::row(("new-pick-program", index), true, on, cx)
+                .child(presets::icon(&preset.icon).size(px(13.)).text_color(color))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(program_name(preset, chat_on)),
+                )
+                .when(!chats, |el| el.child(terminal_tag(cx)))
+                // 有「终端」两个字时勾跟在它后面
+                .when(on, |el| {
+                    el.child(picker::check(cx).when(!chats, |check| check.ml(px(2.))))
+                })
+                .on_click(pick_preset(Some(preset.id.clone()))),
         );
     }
     // 只开 shell
@@ -1311,6 +1311,7 @@ fn pick3(
         picker::row("new-pick-shell", true, now.is_none(), cx)
             .child(Icon::new(IconName::SquareTerminal).size(px(13.)))
             .child(tr("终端"))
+            .when(now.is_none(), |el| el.child(picker::check(cx)))
             .on_click(pick_preset(None)),
     );
     let (models, efforts, first) = match chat_on {
@@ -1434,13 +1435,13 @@ fn chat_columns(
         let id = model.id.clone();
         let view = view.clone();
         models = models.child(
-            picker::row(("new-pick-model", index), true, false, cx)
+            picker::row(("new-pick-model", index), true, on, cx)
                 .child(picker::agent_icon(agent, 13., cx))
                 .child(div().flex_none().child(model.label().to_string()))
                 .when(!model.detail.is_empty(), |el| {
                     el.child(picker::sub(model.detail.clone(), cx))
                 })
-                .when(on, |el| el.child(picker::check()))
+                .when(on, |el| el.child(picker::check(cx)))
                 .on_click(move |_, _, cx| {
                     let id = id.clone();
                     view.update(cx, |this, cx| this.pick_chat_model(id, cx))
@@ -1464,11 +1465,11 @@ fn chat_columns(
             picker::row(
                 SharedString::from(format!("new-effort-{level}")),
                 true,
-                false,
+                on,
                 cx,
             )
             .child(picker::effort_label(&level))
-            .when(on, |el| el.child(picker::check()))
+            .when(on, |el| el.child(picker::check(cx)))
             .on_click(move |_, window, cx| {
                 let value = value.clone();
                 view.update(cx, |this, cx| this.pick_chat_effort(value, cx))
@@ -1541,9 +1542,9 @@ fn terminal_columns(
     let filtering = !query.is_empty();
     if !filtering {
         models = models.child(
-            picker::row("new-pick-model-default", true, false, cx)
+            picker::row("new-pick-model-default", true, now.is_empty(), cx)
                 .child(tr("默认"))
-                .when(now.is_empty(), |el| el.child(picker::check()))
+                .when(now.is_empty(), |el| el.child(picker::check(cx)))
                 .on_click(pick_model(String::new())),
         );
     } else if choices.is_empty() && all > 0 {
@@ -1557,7 +1558,7 @@ fn terminal_columns(
     for (index, (id, name)) in rows.into_iter().enumerate() {
         let on = id == now;
         models = models.child(
-            picker::row(("new-pick-model", index), true, false, cx)
+            picker::row(("new-pick-model", index), true, on, cx)
                 .child(
                     div()
                         .flex_none()
@@ -1568,7 +1569,7 @@ fn terminal_columns(
                 .when(!name.is_empty() && name != id, |el| {
                     el.child(picker::sub(name, cx))
                 })
-                .when(on, |el| el.child(picker::check()))
+                .when(on, |el| el.child(picker::check(cx)))
                 .on_click(pick_model(id)),
         );
     }
@@ -1590,11 +1591,11 @@ fn terminal_columns(
             picker::row(
                 SharedString::from(format!("new-effort-{effort}")),
                 true,
-                false,
+                on,
                 cx,
             )
             .child(picker::effort_label(effort))
-            .when(on, |el| el.child(picker::check()))
+            .when(on, |el| el.child(picker::check(cx)))
             .on_click(move |_, window, cx| {
                 let value = value.clone();
                 view.update(cx, |this, cx| {

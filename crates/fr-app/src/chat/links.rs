@@ -265,6 +265,93 @@ fn scan_plain(seg: &str, base: usize, spots: &mut Vec<Spot>) {
     }
 }
 
+/// 纯文字（不是 Markdown）里能当链接的各处，按先后：网址、路径。
+pub(super) fn scan_text(text: &str) -> Vec<Spot> {
+    let mut spots: Vec<Spot> = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    for (byte, _) in lower.match_indices("http") {
+        if spots.last().is_some_and(|last| last.range.end > byte) {
+            continue;
+        }
+        let at = text[..byte].chars().count();
+        let Some(link) = term_link::link_at(text, at) else {
+            continue;
+        };
+        if link.span.start != at || !matches!(link.target, Target::Url(_)) {
+            continue;
+        }
+        let end = text[byte..]
+            .char_indices()
+            .nth(link.span.end - at)
+            .map_or(text.len(), |(len, _)| byte + len);
+        spots.push(Spot {
+            range: byte..end,
+            target: link.target,
+        });
+    }
+    let mut paths = Vec::new();
+    scan_plain(text, 0, &mut paths);
+    paths.retain(|path| {
+        !spots
+            .iter()
+            .any(|url| url.range.start < path.range.end && path.range.start < url.range.end)
+    });
+    spots.extend(paths);
+    spots.sort_by_key(|spot| spot.range.start);
+    spots
+}
+
+/// 纯文字的一段照原样交给 Markdown：ASCII 标点前加反斜杠（Windows 路径里的 `\.`、`\_`、`<…>` 不会
+/// 被当成 Markdown），换行写成硬换行，行首的空格换成不换行空格（Markdown 会吃掉行首的空格，多行命令的
+/// 缩进就没了）。`line_start`：这一段是不是从行首开始，写完时跟着更新。
+fn escape_into(seg: &str, line_start: &mut bool, out: &mut String) {
+    for c in seg.chars() {
+        match c {
+            '\r' => continue,
+            '\n' => {
+                out.push_str("  \n");
+                *line_start = true;
+                continue;
+            }
+            ' ' if *line_start => {
+                out.push('\u{a0}');
+                continue;
+            }
+            '\t' if *line_start => {
+                out.push_str("\u{a0}\u{a0}\u{a0}\u{a0}");
+                continue;
+            }
+            c if c.is_ascii_punctuation() => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+        *line_start = false;
+    }
+}
+
+/// 纯文字改写成 Markdown：`keep` 说算数的各处变成链接（显示的字照原样），别的照原样（见
+/// [`escape_into`]）。
+pub(super) fn rewrite_plain(text: &str, spots: &[Spot], keep: impl Fn(&Spot) -> bool) -> String {
+    let mut out = String::with_capacity(text.len() + spots.len() * 32 + 16);
+    let (mut done, mut line_start) = (0, true);
+    for spot in spots {
+        if spot.range.start < done || !keep(spot) {
+            continue;
+        }
+        escape_into(&text[done..spot.range.start], &mut line_start, &mut out);
+        out.push('[');
+        escape_into(&text[spot.range.clone()], &mut line_start, &mut out);
+        out.push_str("](");
+        out.push_str(&dest(&spot.target));
+        out.push(')');
+        done = spot.range.end;
+    }
+    escape_into(&text[done..], &mut line_start, &mut out);
+    out
+}
+
 /// 把 `spots` 里 `keep` 说算数的各处改写成链接。
 pub(super) fn rewrite(text: &str, spots: &[Spot], keep: impl Fn(&Spot) -> bool) -> String {
     let mut out = String::with_capacity(text.len() + spots.len() * 32);
@@ -420,23 +507,9 @@ impl ChatView {
         // 正在写的那一条：路径可能才写了一半，先不问
         let writing = self.state.info.status.busy()
             && self.state.items.last().is_some_and(|last| last.id == key);
-        let mut asked = 0;
-        for spot in &spots {
-            let Target::Path { path, .. } = &spot.target else {
-                continue;
-            };
-            if writing
-                || asked >= PER_ITEM
-                || path.len() > PATH_MAX
-                || self.links.checked.contains_key(path)
-                || !self.links.asking.insert(path.clone())
-            {
-                continue;
-            }
-            asked += 1;
-            self.links.queue.push((path.clone(), true));
+        if !writing {
+            self.ask_spots(&spots, cx);
         }
-        self.ask_links(cx);
         let checked = &self.links.checked;
         let done: SharedString = rewrite(text, &spots, |spot| match &spot.target {
             Target::Url(_) => true,
@@ -449,6 +522,53 @@ impl ChatView {
                 .insert(key.to_string(), (text.len(), done.clone()));
         }
         done
+    }
+
+    /// 纯文字（卡片的标题、说明、程序的提问、提示）改写成交给 Markdown 组件的写法：确实在的路径、
+    /// 网址变成链接，别的照原样显示（见 [`rewrite_plain`]）。`key` 每段不同。
+    pub(super) fn linked_plain(
+        &mut self,
+        key: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> SharedString {
+        if let Some((len, done)) = self.links.cache.get(key)
+            && *len == text.len()
+        {
+            return done.clone();
+        }
+        let spots = scan_text(text);
+        self.ask_spots(&spots, cx);
+        let checked = &self.links.checked;
+        let done: SharedString = rewrite_plain(text, &spots, |spot| match &spot.target {
+            Target::Url(_) => true,
+            Target::Path { path, .. } => matches!(checked.get(path), Some(Some(_))),
+        })
+        .into();
+        self.links
+            .cache
+            .insert(key.to_string(), (text.len(), done.clone()));
+        done
+    }
+
+    /// 没问过的路径去问在不在（一段最多问 [`PER_ITEM`] 个），问到了重画。
+    fn ask_spots(&mut self, spots: &[Spot], cx: &mut Context<Self>) {
+        let mut asked = 0;
+        for spot in spots {
+            let Target::Path { path, .. } = &spot.target else {
+                continue;
+            };
+            if asked >= PER_ITEM
+                || path.len() > PATH_MAX
+                || self.links.checked.contains_key(path)
+                || !self.links.asking.insert(path.clone())
+            {
+                continue;
+            }
+            asked += 1;
+            self.links.queue.push((path.clone(), true));
+        }
+        self.ask_links(cx);
     }
 
     /// 路径 `raw` 可能指的几处，挨个问：从会话开在的目录算、从仓库根算；`a/`、`b/` 开头的去掉再试。
@@ -737,7 +857,7 @@ impl ChatView {
 #[cfg(test)]
 mod tests {
     // 不整个引进来：`gpui_kit::*` 里有一个叫 `test` 的属性宏
-    use super::{Target, dest, parse_dest, rewrite, scan};
+    use super::{Target, dest, parse_dest, rewrite, rewrite_plain, scan, scan_text};
 
     fn path(path: &str) -> Target {
         Target::Path {
@@ -850,5 +970,55 @@ mod tests {
             assert_eq!(parse_dest(&url), Some(target));
         }
         assert_eq!(parse_dest("docs/a.md"), None);
+    }
+
+    /// 纯文字（卡片、提示）：路径、网址都认，网址里的路径不另算。
+    #[test]
+    fn 纯文字里的路径和网址() {
+        let text = "截图在 C:\\Users\\dev\\.config\\shots\\v2-shut.png（五栏），见 https://x.dev/a/b.md 和 docs/架构.md。";
+        let spots: Vec<(&str, Target)> = scan_text(text)
+            .into_iter()
+            .map(|spot| (&text[spot.range], spot.target))
+            .collect();
+        assert_eq!(
+            spots,
+            vec![
+                (
+                    "C:\\Users\\dev\\.config\\shots\\v2-shut.png",
+                    path("C:\\Users\\dev\\.config\\shots\\v2-shut.png")
+                ),
+                (
+                    "https://x.dev/a/b.md",
+                    Target::Url("https://x.dev/a/b.md".into())
+                ),
+                ("docs/架构.md", path("docs/架构.md")),
+            ]
+        );
+    }
+
+    /// 纯文字交给 Markdown 前：标点转义（反斜杠、`<…>`、`*` 照原样显示），换行是硬换行；算数的变成
+    /// 链接，显示的字照原样。
+    #[test]
+    fn 纯文字照原样显示() {
+        let text = "运行 <cmd> 前看 a\\_b*c\n1. 第二行";
+        assert_eq!(
+            rewrite_plain(text, &scan_text(text), |_| false),
+            "运行 \\<cmd\\> 前看 a\\\\\\_b\\*c  \n1\\. 第二行"
+        );
+        let text = "改 C:\\a\\.b\\x.rs？";
+        let linked = rewrite_plain(text, &scan_text(text), |_| true);
+        assert_eq!(
+            linked,
+            format!(
+                "改 [C\\:\\\\a\\\\\\.b\\\\x\\.rs]({})？",
+                dest(&path("C:\\a\\.b\\x.rs"))
+            )
+        );
+        // 多行命令的缩进留着（行首空格换成不换行空格），行中间的空格、Windows 的 \r\n 照常
+        let text = "if a:\r\n  run  x\n\tend";
+        assert_eq!(
+            rewrite_plain(text, &scan_text(text), |_| false),
+            "if a\\:  \n\u{a0}\u{a0}run  x  \n\u{a0}\u{a0}\u{a0}\u{a0}end"
+        );
     }
 }

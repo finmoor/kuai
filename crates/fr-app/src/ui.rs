@@ -31,6 +31,34 @@ pub fn tones(cx: &App) -> crate::palette::Tones {
     }
 }
 
+/// 选项行的几种底色和勾的颜色，见 [`pick_tint`]。
+#[derive(Clone, Copy)]
+pub struct PickTint {
+    /// 悬停
+    pub hover: Hsla,
+    /// 选中的：主色的淡底
+    pub picked: Hsla,
+    /// 选中的又悬停
+    pub picked_hover: Hsla,
+    /// 勾：写字用的主色
+    pub mark: Hsla,
+}
+
+/// 弹层里几选一的选项行（模型、思考深度这些）的颜色：选中的铺主色的淡底，和悬停的灰底分得开。
+pub fn pick_tint(cx: &App) -> PickTint {
+    let theme = cx.theme();
+    let (picked, picked_hover) = match theme.is_dark() {
+        true => (0.2, 0.26),
+        false => (0.1, 0.14),
+    };
+    PickTint {
+        hover: theme.list_hover,
+        picked: theme.primary.opacity(picked),
+        picked_hover: theme.primary.opacity(picked_hover),
+        mark: theme.link,
+    }
+}
+
 /// 界面字号是默认的几倍：估算文字宽度时乘上。
 pub fn scale(cx: &App) -> f32 {
     f32::from(cx.theme().font_size) / crate::fonts::BASE_REM

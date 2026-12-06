@@ -96,7 +96,7 @@ impl TermOverview {
     /// 详情面板现在开着没有。
     pub(super) fn details_shown(&self, cx: &App) -> bool {
         match self.details_inline {
-            true => !self.app.read(cx).settings.layout.details_hidden,
+            true => self.app.read(cx).settings.layout.details_shown,
             false => self.details_float,
         }
     }
@@ -105,7 +105,7 @@ impl TermOverview {
     pub(super) fn toggle_details(&mut self, cx: &mut Context<Self>) {
         match self.details_inline {
             true => self.app.update(cx, |app, cx| {
-                app.edit_layout(cx, |layout| layout.details_hidden = !layout.details_hidden)
+                app.edit_layout(cx, |layout| layout.details_shown = !layout.details_shown)
             }),
             false => self.details_float = !self.details_float,
         }

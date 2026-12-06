@@ -81,10 +81,11 @@ pub struct Layout {
     /// 见 `repo::layout::side_hidden`）
     #[serde(skip)]
     pub narrow_open: bool,
-    /// 会话页收起了详情面板（窗口宽时；窄时默认收起，见 `term_overview::details`）
+    /// 会话页展开了详情面板（窗口宽时；默认收起，见 `term_overview::details`）。1.41 以前记的是
+    /// 收起了（`details_hidden`，默认展开），读的时候忽略
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub details_hidden: bool,
-    /// 会话页左栏底部的「额度」收起了：只留标题和用了 75% 以上的（见 `term_overview::quota`）
+    pub details_shown: bool,
+    /// 会话页左栏底部的「额度」收起了：每个订阅只写 5 小时、本周两个数（见 `term_overview::quota`）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quota_collapsed: bool,
     // 1.3～1.6 还有 terminal_height（仓库页底下终端的高度）。1.7 起终端单独一页、占满，
