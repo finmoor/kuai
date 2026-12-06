@@ -357,16 +357,14 @@ impl Start {
     }
 }
 
-/// 命令运行的程序：第一个词（带空格的路径加了引号的，是引号里的）去掉目录、`.exe` `.cmd` 这类
-/// 后缀，小写，和定时任务认工具的规则一样（[`fr_core::task::program_name`]）。`npm run dev` 是
-/// `npm`，`C:\bin\claude.cmd` 是 `claude`。
+/// 命令运行的程序：程序那个词（跳过前面的环境变量赋值和 `env`；带空格的路径加了引号的，是引号里的）
+/// 去掉目录、`.exe` `.cmd` 这类后缀，小写，和定时任务、kuaid 认程序的规则一样
+/// （[`fr_core::task::program_word`]、[`fr_core::task::program_name`]）。`npm run dev` 是 `npm`，
+/// `C:\bin\claude.cmd` 是 `claude`，`CLAUDE_CONFIG_DIR=~/x claude` 是 `claude`。
 pub fn program_of(command: &str) -> String {
-    let command = command.trim_start();
-    let word = match command.chars().next() {
-        Some(quote @ ('"' | '\'')) => command[1..].split(quote).next().unwrap_or_default(),
-        _ => command.split_whitespace().next().unwrap_or_default(),
-    };
-    fr_core::task::program_name(word)
+    fr_core::task::program_word(command)
+        .map(fr_core::task::program_name)
+        .unwrap_or_default()
 }
 
 // ---------- 各台主机的预设 ----------
@@ -2577,6 +2575,13 @@ mod tests {
         // npm 装的、自己写的脚本：和定时任务认工具一样去掉 .cmd、.ps1
         assert_eq!(program_of("C:\\npm\\claude.cmd --model x"), "claude");
         assert_eq!(program_of("\"D:\\my tools\\codex.ps1\""), "codex");
+        // 前面设环境变量的：跳过赋值和 env，和 kuaid 认程序一样
+        assert_eq!(
+            program_of("CLAUDE_CONFIG_DIR=C:\\Users\\x\\.claude claude --model opus"),
+            "claude"
+        );
+        assert_eq!(program_of("env CODEX_HOME=~/.codex-b codex"), "codex");
+        assert_eq!(program_of("A=1"), "");
     }
 
     #[test]
