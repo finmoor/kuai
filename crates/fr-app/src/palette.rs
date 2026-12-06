@@ -703,7 +703,11 @@ mod tests {
             // 够得着的正好是选中色；补到 0～255 以外的那一路（GitHub Dimmed 的蓝）只能走到头，稍淡
             let (r, g, b) = rgb(&lib);
             let clamped = [r, g, b].iter().any(|&c| c == 0 || c == 255);
-            assert!(clamped || gap(&shown, p.select) <= 2, "{} 选中 {shown}", p.id);
+            assert!(
+                clamped || gap(&shown, p.select) <= 2,
+                "{} 选中 {shown}",
+                p.id
+            );
             assert!(gap(&shown, p.bg) >= 12, "{} 选中看不出 {shown}", p.id);
         }
         assert_eq!(through_clamp("#252526", "#0d0d0e"), "#858586");
