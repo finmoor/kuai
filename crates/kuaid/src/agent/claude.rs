@@ -26,6 +26,16 @@ use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms};
 
 /// 不传给 Claude Code 的环境变量：在别的 Claude Code 里起的 kuaid 会带着这些
 const DROP_ENV: [&str; 2] = ["CLAUDECODE", "CLAUDE_CODE_"];
+/// 报给 Claude Code 的入口名（不设是 `sdk-cli`）。
+const ENTRYPOINT: &str = "kuai";
+/// 不是按「自动」启动的会话默认设的环境变量（预设命令里设了的照预设）：
+/// - 入口名 [`ENTRYPOINT`]。按「自动」启动的不设：入口名不是 SDK 的那几个时，自动模式每次调用工具都另发
+///   一次计费的检查请求。
+/// - 关掉 Artifact 工具：入口名不是 SDK 的那几个时它默认打开，每个新对话多约 1 万 token。
+const DEFAULT_ENV: [(&str, &str); 2] = [
+    ("CLAUDE_CODE_ENTRYPOINT", ENTRYPOINT),
+    ("CLAUDE_CODE_ARTIFACT", "0"),
+];
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
 /// 读文件、搜索这类工具的输出最多留这么多（头部）
@@ -98,27 +108,50 @@ fn args(start: &StartArgs) -> Vec<String> {
             args.push(value.to_string());
         }
     };
-    // 没选过是「自动」：不能交给配置里的 `defaultMode`，换了配置目录（`CLAUDE_CONFIG_DIR`）的
-    // 多半没设，就成了每次询问。模型、账号不支持时 Claude Code 自己退回默认并发 `status`
-    // （2.1.337 实测），root 上的「完全访问」同样退成「自动」
-    let mode = match start.mode.as_str() {
-        "" => "auto",
-        "full" if root => "auto",
-        mode => native_mode(mode).unwrap_or(""),
-    };
     push("--model", &start.model);
     push("--effort", &start.effort);
-    push("--permission-mode", mode);
+    push("--permission-mode", start_mode(start));
     // 只在选了快速时带：不带就是标准（经 SDK 起的不看设置里的 `fastMode`）
     push("--fast-mode", if start.tier == FAST { "on" } else { "" });
     push("--resume", &start.resume);
     args
 }
 
-/// 启动程序。预设命令的参数不带（cmd 里不好转义 JSON），`--settings` 里设的环境变量（换配置目录的
-/// `claude --settings '{"env":{"CLAUDE_CONFIG_DIR":…}}'`）直接设给程序。
+/// 启动时的权限模式（Claude Code 的叫法）。没选过的是「完全访问」：不能交给配置里的 `defaultMode`，
+/// 换了配置目录（`CLAUDE_CONFIG_DIR`）的多半没设，就成了每次询问。root 上不许跳过权限，没选过的和选了
+/// 「完全访问」的都退成「自动」。模型、账号不支持「自动」时 Claude Code 自己退回默认并发 `status`
+/// （2.1.337 实测）。
+fn start_mode(start: &StartArgs) -> &'static str {
+    match start.mode.as_str() {
+        "" | "full" if root() => "auto",
+        "" => "bypassPermissions",
+        mode => native_mode(mode).unwrap_or(""),
+    }
+}
+
+/// 设给程序的环境变量：预设命令里 `--settings` 设的（换配置目录的
+/// `claude --settings '{"env":{"CLAUDE_CONFIG_DIR":…}}'`），再补上 [`DEFAULT_ENV`] 里没设的。
+fn launch_env(start: &StartArgs) -> Vec<(String, String)> {
+    let mut env = fr_core::task::command_settings_env(&start.command, Some(&start.cwd));
+    let leading = fr_core::task::command_env(&start.command);
+    let defaults = start_mode(start) != "auto";
+    for (name, default) in DEFAULT_ENV {
+        if env.iter().any(|(key, _)| key == name) {
+            continue;
+        }
+        // 命令前面设的照它的：继承来的 CLAUDE_CODE_* 都不传（[`DROP_ENV`]），要在这里补上
+        match leading.iter().rev().find(|(key, _)| key == name) {
+            Some((_, value)) => env.push((name.to_string(), value.clone())),
+            None if defaults => env.push((name.to_string(), default.to_string())),
+            None => {}
+        }
+    }
+    env
+}
+
+/// 启动程序。预设命令的参数不带（cmd 里不好转义 JSON），环境变量见 [`launch_env`]。
 fn spawn(start: &StartArgs) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes)> {
-    let env = fr_core::task::command_settings_env(&start.command, Some(&start.cwd));
+    let env = launch_env(start);
     let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     crate::launch_env::spawn(&start.command, &args(start), &start.cwd, &DROP_ENV, &env)
 }

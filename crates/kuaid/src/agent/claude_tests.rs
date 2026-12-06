@@ -500,26 +500,72 @@ fn 工具的类别() {
     assert_eq!(our_mode("acceptEdits"), "edits");
 }
 
-/// 没选模式时按「自动」启动，不交给配置里的 `defaultMode`（换了配置目录的多半没设）；选了的照选的。
+fn start_args(command: &str, mode: &str) -> StartArgs {
+    StartArgs {
+        command: command.into(),
+        cwd: std::path::PathBuf::from("."),
+        model: String::new(),
+        effort: String::new(),
+        mode: mode.into(),
+        tier: String::new(),
+        resume: String::new(),
+    }
+}
+
+/// 没选模式时按「完全访问」启动（root 上退成「自动」），不交给配置里的 `defaultMode`（换了配置目录的
+/// 多半没设）；选了的照选的。
 #[test]
-fn 没选模式时是自动() {
+fn 没选模式时是完全访问() {
     let mode_of = |mode: &str| {
-        let args = args(&StartArgs {
-            command: "claude".into(),
-            cwd: std::path::PathBuf::from("."),
-            model: String::new(),
-            effort: String::new(),
-            mode: mode.into(),
-            tier: String::new(),
-            resume: String::new(),
-        });
+        let args = args(&start_args("claude", mode));
         let at = args.iter().position(|arg| arg == "--permission-mode")?;
         args.get(at + 1).cloned()
     };
-    assert_eq!(mode_of("").as_deref(), Some("auto"));
+    let full = if root() { "auto" } else { "bypassPermissions" };
+    assert_eq!(mode_of("").as_deref(), Some(full));
+    assert_eq!(mode_of("full").as_deref(), Some(full));
+    assert_eq!(mode_of("auto").as_deref(), Some("auto"));
     assert_eq!(mode_of("supervised").as_deref(), Some("default"));
     assert_eq!(mode_of("edits").as_deref(), Some("acceptEdits"));
     assert_eq!(mode_of("plan").as_deref(), Some("plan"));
+}
+
+/// 入口名设成 kuai、关掉 Artifact 工具；按「自动」启动的不设；预设命令里设了的（命令前面、`--settings`）
+/// 照预设的。
+#[test]
+fn 入口名和_artifact() {
+    let env_of = |command: &str, mode: &str| {
+        let env = launch_env(&start_args(command, mode));
+        let get = |name: &str| {
+            env.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        (get("CLAUDE_CODE_ENTRYPOINT"), get("CLAUDE_CODE_ARTIFACT"))
+    };
+    let custom =
+        |entry: &str, artifact: &str| (Some(entry.to_string()), Some(artifact.to_string()));
+    if !root() {
+        assert_eq!(env_of("claude", ""), custom("kuai", "0"));
+        assert_eq!(env_of("claude", "full"), custom("kuai", "0"));
+    }
+    assert_eq!(env_of("claude", "supervised"), custom("kuai", "0"));
+    assert_eq!(env_of("claude", "auto"), (None, None));
+    assert_eq!(
+        env_of("CLAUDE_CODE_ENTRYPOINT=sdk-cli claude", "edits"),
+        custom("sdk-cli", "0")
+    );
+    assert_eq!(
+        env_of("CLAUDE_CODE_ENTRYPOINT=sdk-cli claude", "auto"),
+        (Some("sdk-cli".into()), None)
+    );
+    assert_eq!(
+        env_of(
+            r#"claude --settings '{"env":{"CLAUDE_CODE_ARTIFACT":"1","CLAUDE_CONFIG_DIR":"x"}}'"#,
+            "edits"
+        ),
+        custom("kuai", "1")
+    );
 }
 
 /// 快速模式只在选了时带 `--fast-mode on`（经 SDK 起的不看设置里的 `fastMode`），标准、没选都不带。
