@@ -3,7 +3,8 @@
 //!
 //! 左栏：顶上「新建连接」「快捷命令」「密钥」，下面是这台主机上开着的 SSH 终端，按连的主机归拢；
 //! 主机那一行悬停出「+」（再开一个终端）。右边：主机页（[`hosts`]：搜索、分组筛选、卡片、详情）、
-//! 添加和编辑主机的表单（[`form`]）、快捷命令页（[`snippets`]）、密钥页（[`keys`]）、终端。
+//! 添加和编辑主机的表单（[`form`]）、快捷命令页（[`snippets`]）、密钥页（[`keys`]）、终端。主机页和
+//! 表单时左栏缩一半，分组栏滑出叠在上面（[`SshPage::render_left`]）。
 //!
 //! 终端是发起连接的那台电脑的 kuaid 里的一个会话，里面跑 ssh（见 kuaid 的 `sshx`），所以关掉
 //! Kuai、换一台电脑连上来它都还在。画面用 [`TerminalView`]；连接中、连不上、断开三种样子由这一页
@@ -63,6 +64,18 @@ const INDENT: f32 = 36.;
 const ROW_RADIUS: f32 = 9.;
 /// 左栏不拖时的宽度
 const SIDE_DEFAULT: f32 = 272.;
+/// 分组栏（主机页叠在左栏上的卡片，见 [`SshPage::render_left`]）的宽度
+const GROUPS_WIDTH: f32 = 236.;
+/// 分组栏压住左栏右边多宽
+const GROUPS_OVERLAP: f32 = 14.;
+/// 有分组栏时左栏缩到一半，最窄这么宽
+const SIDE_HALF_MIN: f32 = 128.;
+/// 有分组栏时左栏里终端行的缩进（整宽时是 [`INDENT`]）
+const NARROW_INDENT: f32 = 22.;
+/// 分组栏滑出、收回的弹簧：临界阻尼，不回弹，约 0.3 秒到位
+const GROUPS_SPRING: SpringConfig = SpringConfig::new(400., 40., 1.);
+/// 离开主机页后分组树再画这么久，让弹簧把它收完
+const GROUPS_LEAVE: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// 右边显示着什么。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,6 +165,10 @@ pub struct SshPage {
     collapsed: HashSet<String>,
     /// 拖着主机卡片停在分组树的哪一项上
     drop_target: Option<hosts::Filter>,
+    /// 上一帧有分组栏
+    layered: bool,
+    /// 离开主机页时分组栏收回的动画放到什么时候（见 [`GROUPS_LEAVE`]）
+    groups_leave: Option<std::time::Instant>,
     /// 主机页选中的主机（右边的详情）
     picked: Option<String>,
     /// 主机页按住 Ctrl 多选的主机：两台以上才有，右边是多选的面板（见 [`split`]）
@@ -280,6 +297,8 @@ impl SshPage {
             filter: hosts::Filter::All,
             collapsed: HashSet::new(),
             drop_target: None,
+            layered: false,
+            groups_leave: None,
             picked: None,
             picks: Vec::new(),
             armed: None,
@@ -1025,11 +1044,13 @@ impl SshPage {
             .child(Icon::new(icon).size(px(14.)))
     }
 
+    /// 左栏里的一个终端。`narrow`：左栏缩着一半（有分组栏）。
     fn render_line(
         &self,
         index: usize,
         host: &HostLines,
         line: &Line,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -1054,7 +1075,7 @@ impl SshPage {
             .flex_none()
             .w_full()
             .h(px(ROW_HEIGHT))
-            .pl(px(INDENT))
+            .pl(px(if narrow { NARROW_INDENT } else { INDENT }))
             .pr(px(12.))
             .gap(px(10.))
             .rounded(px(ROW_RADIUS))
@@ -1173,28 +1194,39 @@ impl SshPage {
             theme.list_hover,
             theme.secondary_hover,
         );
+        let row_bg = theme.sidebar.blend(hover);
         let (for_click, for_plus) = (host.id.clone(), host.id.clone());
-        let plus = div()
-            .id(("ssh-host-plus", index))
-            .flex_none()
-            .size(px(22.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
+        // 悬停时盖在行尾，不占名称的地方：底色和悬停的行一样
+        let plus = h_flex()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(10.))
+            .pl(px(4.))
+            .bg(row_bg)
             .invisible()
             .group_hover("ssh-host", |s| s.visible())
-            .hover(|s| s.bg(button_hover).text_color(fg))
-            .child(Icon::new(IconName::Plus).size(px(14.)))
-            .tooltip(|window, cx| ui::tip(tr("新建终端"), window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_terminal(&for_plus, window, cx);
-            }));
+            .child(
+                div()
+                    .id(("ssh-host-plus", index))
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted)
+                    .hover(|s| s.bg(button_hover).text_color(fg))
+                    .child(Icon::new(IconName::Plus).size(px(14.)))
+                    .tooltip(|window, cx| ui::tip(tr("新建终端"), window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_terminal(&for_plus, window, cx);
+                    })),
+            );
         h_flex()
             .id(("ssh-host", index))
             .group("ssh-host")
+            .relative()
             .flex_none()
             .w_full()
             .h(px(FOLDER_HEIGHT))
@@ -1219,7 +1251,9 @@ impl SshPage {
             .into_any_element()
     }
 
-    fn render_side(&self, width: f32, lines: &[HostLines], cx: &mut Context<Self>) -> AnyElement {
+    /// 左栏，宽度跟着外面那一层（见 [`Self::render_left`]）。`narrow`：缩着一半，右边叠着分组栏，
+    /// 不出端口转发的个数和拖宽度的分隔条。
+    fn render_side(&self, lines: &[HostLines], narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (panel, border) = (theme.sidebar, theme.sidebar_border);
         let mut items: Vec<AnyElement> = Vec::new();
@@ -1228,15 +1262,13 @@ impl SshPage {
             items.push(self.render_host_head(index, host, cx));
             index += 1;
             for line in &host.lines {
-                items.push(self.render_line(index, host, line, cx));
+                items.push(self.render_line(index, host, line, narrow, cx));
                 index += 1;
             }
         }
         v_flex()
-            .w(px(width))
-            .flex_none()
+            .size_full()
             .relative()
-            .h_full()
             .bg(panel)
             .border_r_1()
             .border_color(border)
@@ -1264,7 +1296,7 @@ impl SshPage {
                             self.scene == Scene::Forwards,
                             cx,
                         )
-                        .children(self.render_forwards_count(cx))
+                        .children(self.render_forwards_count(cx).filter(|_| !narrow))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.show_forwards(window, cx)),
                         ),
@@ -1304,7 +1336,83 @@ impl SshPage {
                         .children(items),
                 ),
             )
-            .child(crate::side_split::handle("ssh-side-split", &self.app))
+            .children((!narrow).then(|| crate::side_split::handle("ssh-side-split", &self.app)))
+            .into_any_element()
+    }
+
+    /// 左栏和分组栏。有分组栏时（主机页、添加主机的表单）左栏从整宽 `full` 缩到一半 `half`，分组栏
+    /// 从左边滑出、叠在左栏上；离开时反过来。用弹簧：中途换页从当时的位置接着走，系统设了减少动态
+    /// 效果时直接到位。分组栏是圆角卡片、往左投影，宽度跟着滑出的多少变，里面的树不跟着挤，从左边
+    /// 带进来；左栏收起时（`side` 是 None）贴着窗口左边。
+    fn render_left(
+        &self,
+        side: Option<AnyElement>,
+        groups: Option<AnyElement>,
+        layered: bool,
+        (full, half): (f32, f32),
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, card) = (theme.border, ui::tones(cx).card);
+        let shadow = hsla(0., 0., 0., if theme.is_dark() { 0.5 } else { 0.12 });
+        let docked = side.is_none();
+        let spring = SpringAnimation::new(GROUPS_SPRING).to(if layered { 1. } else { 0. });
+        h_flex()
+            .flex_none()
+            .h_full()
+            .with_spring("ssh-groups-slide", spring, move |this, value| {
+                let value = value.clamp(0., 1.);
+                let this = match side {
+                    Some(side) => this.child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .w(px(full + (half - full) * value))
+                            .child(side),
+                    ),
+                    None => this,
+                };
+                let Some(groups) = groups.filter(|_| value > 0.01) else {
+                    return this;
+                };
+                let (margin, cast) = match docked {
+                    true => (
+                        8.,
+                        BoxShadow::new(px(0.), px(6.), shadow).blur_radius(px(20.)),
+                    ),
+                    false => (
+                        -GROUPS_OVERLAP,
+                        BoxShadow::new(px(-14.), px(0.), shadow).blur_radius(px(30.)),
+                    ),
+                };
+                this.child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .py(px(8.))
+                        .ml(px(margin * value))
+                        .w(px(GROUPS_WIDTH * value))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(px(14.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(card)
+                                .shadow(vec![cast])
+                                .overflow_hidden()
+                                .opacity(value)
+                                .child(
+                                    div()
+                                        .relative()
+                                        .left(px(-48. * (1. - value)))
+                                        .w(px(GROUPS_WIDTH - 2.))
+                                        .h_full()
+                                        .child(groups),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1709,13 +1817,30 @@ impl Render for SshPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = f32::from(window.viewport_size().width);
         let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;
-        let width = match collapsed {
+        let full = match collapsed {
             true => 0.,
             false => self.side_width(viewport, cx),
         };
+        let half = (full / 2.).round().max(SIDE_HALF_MIN).min(full);
+        // 主机页、添加主机的表单：左栏缩一半，分组栏叠在上面
+        let layered = matches!(self.scene, Scene::Hosts | Scene::Form) && self.has_group_tree(cx);
+        let now = std::time::Instant::now();
+        if self.layered && !layered {
+            self.groups_leave = Some(now + GROUPS_LEAVE);
+        }
+        self.layered = layered;
+        let leaving = !layered && self.groups_leave.is_some_and(|until| now < until);
+        // 右边这一块的宽度：按滑到位以后算
+        let width = match (layered, collapsed) {
+            (false, _) => full,
+            (true, true) => GROUPS_WIDTH + 8.,
+            (true, false) => half + GROUPS_WIDTH - GROUPS_OVERLAP,
+        };
         let lines = self.lines(cx);
         self.sync_load(&lines, cx);
-        let sidebar = (!collapsed).then(|| self.render_side(width, &lines, cx));
+        let sidebar = (!collapsed).then(|| self.render_side(&lines, layered, cx));
+        let groups = (layered || leaving).then(|| self.render_group_tree(cx));
+        let left = self.render_left(sidebar, groups, layered, (full, half), cx);
         let main = match (self.scene, &self.form) {
             (Scene::Form, Some(form)) => div()
                 .flex_1()
@@ -1739,7 +1864,7 @@ impl Render for SshPage {
                     cx.notify();
                 },
             ))
-            .children(sidebar)
+            .child(left)
             .child(main)
     }
 }
