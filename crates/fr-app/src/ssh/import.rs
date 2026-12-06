@@ -3,14 +3,15 @@
 //!
 //! - `~/.ssh/config` 里的主机存的是别名：连接时 ssh 照那份设置连（地址、端口、用户名、私钥、跳板都在
 //!   那里），面板里的地址只是给人认的。
-//! - electerm 的书签存地址、端口、用户名、登录方式、分类（按名字并进分组）、备注、初始目录、密码
-//!   （本机窗口进系统的凭据管理器，别的主机的窗口存在那台主机上）；只有一级跳转、跳的那台也在主机表
-//!   或这一批里时设成跳板机。写在书签里的私钥内容、多级跳转不导入；不是 SSH 的书签跳过。
+//! - electerm 的书签存地址、端口、用户名、登录方式、分类（多级的照样建成各级分组，同一上级下同名的
+//!   并进已有的）、备注、初始目录、密码（本机窗口进系统的凭据管理器，别的主机的窗口存在那台主机上）；
+//!   只有一级跳转、跳的那台也在主机表或这一批里时设成跳板机。写在书签里的私钥内容、多级跳转不导入；
+//!   不是 SSH 的书签跳过。
 
 use std::path::Path;
 
 use fr_core::protocol::SshConfigHost;
-use fr_core::store::{Group, Op};
+use fr_core::store::{Group, GroupTree, Op};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
@@ -37,8 +38,8 @@ pub(super) struct Candidate {
     destination: String,
     /// 给人认的地址（和名字一样就不写）
     detail: String,
-    /// 分组的名字
-    group: Option<String>,
+    /// 分组：从顶层起各级的名称，空的是未分组
+    groups: Vec<String>,
     password_auth: bool,
     password: Option<String>,
     /// 跳板机的目标
@@ -134,15 +135,27 @@ pub(super) fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
         }
         Some((destination, detail))
     };
-    // 书签在哪个分类里；默认的那个分类不算分组
-    let group_of = |id: &str| -> Option<String> {
-        let holds = |group: &&Value| {
-            let ids = group["bookmarkIds"].as_array();
-            !id.is_empty()
-                && ids.is_some_and(|ids| ids.iter().any(|item| item.as_str() == Some(id)))
-        };
-        let group = groups.iter().find(holds)?;
-        filled(text_of(group, "title")).filter(|_| group["id"].as_str() != Some("default"))
+    // 书签所在的分类和它的各级上级（子分类记在上级的 bookmarkGroupIds 里），从顶层起的名称；默认的
+    // 那个分类在顶层、不算分组；绕成圈的到重复处为止
+    let lists = |group: &Value, key: &str, id: &str| {
+        !id.is_empty()
+            && (group[key].as_array())
+                .is_some_and(|ids| ids.iter().any(|item| item.as_str() == Some(id)))
+    };
+    let groups_of = |id: &str| -> Vec<String> {
+        let (mut names, mut seen) = (Vec::new(), Vec::new());
+        let mut next = groups.iter().find(|group| lists(group, "bookmarkIds", id));
+        while let Some(group) = next {
+            let at = group["id"].as_str().unwrap_or_default();
+            if at == "default" || seen.contains(&at) {
+                break;
+            }
+            seen.push(at);
+            names.extend(filled(text_of(group, "title")));
+            next = groups.iter().find(|up| lists(up, "bookmarkGroupIds", at));
+        }
+        names.reverse();
+        names
     };
     let (mut items, mut skipped) = (Vec::new(), 0);
     for bookmark in &bookmarks {
@@ -167,7 +180,7 @@ pub(super) fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
             name: filled(text_of(bookmark, "title")).unwrap_or_else(|| text_of(bookmark, "host")),
             destination,
             detail,
-            group: group_of(bookmark["id"].as_str().unwrap_or_default()),
+            groups: groups_of(bookmark["id"].as_str().unwrap_or_default()),
             password_auth,
             password: filled(password.to_string()).filter(|_| password_auth),
             jump,
@@ -190,6 +203,49 @@ fn read_electerm(path: &Path) -> Result<(Vec<Candidate>, usize), String> {
         false => String::new(),
     };
     parse_electerm(&text).ok_or_else(|| tr("所选文件不是 electerm 导出的书签").to_string())
+}
+
+/// 路径（从顶层起各级的名称）对到的分组：逐级在上一级的子分组里按名称找。空路径是 None。
+fn group_at<'a>(groups: &'a [Group], path: &[String]) -> Option<&'a Group> {
+    let tree = GroupTree(groups);
+    let mut found: Option<&'a Group> = None;
+    for name in path {
+        let under = found.map(|group| group.id.as_str());
+        found = Some(
+            tree.children(under)
+                .into_iter()
+                .find(|group| &group.name == name)?,
+        );
+    }
+    found
+}
+
+/// 各条路径上还没有的分组逐级新建（上级在前，id 依次取 `ids`），加进 `groups`。返回新建的。
+fn add_groups(
+    groups: &mut Vec<Group>,
+    paths: &[Vec<String>],
+    mut ids: impl Iterator<Item = String>,
+) -> Vec<Group> {
+    let mut added = Vec::new();
+    for path in paths {
+        for depth in 1..=path.len() {
+            if group_at(groups, &path[..depth]).is_some() {
+                continue;
+            }
+            let Some(id) = ids.next() else {
+                return added;
+            };
+            let group = Group {
+                id,
+                name: path[depth - 1].clone(),
+                parent: group_at(groups, &path[..depth - 1]).map(|group| group.id.clone()),
+                ..Group::default()
+            };
+            groups.push(group.clone());
+            added.push(group);
+        }
+    }
+    added
 }
 
 impl SshPage {
@@ -300,7 +356,7 @@ impl SshPage {
         cx.notify();
     }
 
-    /// 「导入 N 台」：勾着的一批存进主机表，分组按名字并（没有的新建），密码另存。
+    /// 「导入 N 台」：勾着的一批存进主机表，分组按路径逐级对（没有的新建），密码另存。
     fn apply_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.import.as_mut().and_then(|import| import.items.take());
         let picked: Vec<Candidate> = (items.into_iter().flatten())
@@ -314,27 +370,19 @@ impl SshPage {
         let app = self.app.read(cx);
         let existing = app.ssh_hosts(&self.home);
         let mut groups = app.ssh_groups(&self.home);
-        let mut ops = Vec::new();
-        // 没有的分组：按名称对顶层的分组
-        let top = |group: &&Group, name: &str| group.parent.is_none() && group.name == name;
-        let mut wanted: Vec<&String> = Vec::new();
-        for name in picked.iter().filter_map(|item| item.group.as_ref()) {
-            if !groups.iter().any(|group| top(&group, name.as_str())) && !wanted.contains(&name) {
-                wanted.push(name);
-            }
-        }
-        let group_ids = app.ssh_new_ids(&self.home, 'g', wanted.len());
-        for (name, id) in wanted.into_iter().zip(group_ids) {
-            let group = Group {
-                id,
-                name: name.clone(),
-                ..Group::default()
-            };
-            ops.push(Op::PutGroup {
-                group: group.clone(),
-            });
-            groups.push(group);
-        }
+        // kuaid 不认得上级时只按最后一级对顶层的分组
+        let tree_ok = app.ssh_tree(&self.home);
+        let paths: Vec<Vec<String>> = (picked.iter())
+            .map(|item| match tree_ok {
+                true => item.groups.clone(),
+                false => item.groups.last().cloned().into_iter().collect(),
+            })
+            .collect();
+        let group_ids = app.ssh_new_ids(&self.home, 'g', paths.iter().map(Vec::len).sum());
+        let mut ops: Vec<Op> = add_groups(&mut groups, &paths, group_ids.into_iter())
+            .into_iter()
+            .map(|group| Op::PutGroup { group })
+            .collect();
         let ids = app.ssh_new_ids(&self.home, 'h', picked.len());
         // 跳板机：按地址对到主机表里的、这一批里的
         let jump_of = |target: &str| {
@@ -343,9 +391,8 @@ impl SshPage {
             (known.map(|host| host.id.clone())).or_else(|| batch.map(|at| ids[at].clone()))
         };
         let mut secrets: Vec<(Host, String)> = Vec::new();
-        for (item, id) in picked.iter().zip(&ids) {
-            let group = (item.group.as_ref())
-                .and_then(|name| groups.iter().find(|group| top(group, name.as_str())));
+        for ((item, id), path) in picked.iter().zip(&ids).zip(&paths) {
+            let group = group_at(&groups, path);
             let host = Host {
                 id: id.clone(),
                 name: item.name.clone(),
@@ -506,9 +553,9 @@ impl SshPage {
                     )
                     .into_any_element(),
             };
-            let second: Vec<&str> = [Some(item.detail.as_str()), item.group.as_deref()]
+            let path = item.groups.join(" / ");
+            let second: Vec<&str> = [item.detail.as_str(), path.as_str()]
                 .into_iter()
-                .flatten()
                 .filter(|text| !text.is_empty())
                 .collect();
             let text = v_flex()
@@ -570,8 +617,9 @@ impl SshPage {
 #[cfg(test)]
 mod tests {
     use fr_core::protocol::SshConfigHost;
+    use fr_core::store::Group;
 
-    use super::{from_config, parse_electerm};
+    use super::{add_groups, from_config, group_at, parse_electerm};
 
     #[test]
     fn ssh_config_里的主机存别名_地址只给人看() {
@@ -632,8 +680,8 @@ mod tests {
         assert!(web.password_auth && web.on);
         assert_eq!(web.password.as_deref(), Some(" p w "));
         assert_eq!(
-            (web.group.as_deref(), web.note.as_deref()),
-            (None, Some("前端"))
+            (web.groups.is_empty(), web.note.as_deref()),
+            (true, Some("前端"))
         );
         // 没起名字的用地址；带端口的写成 ssh://；私钥登录的不带密码；一级跳转记下跳的那台
         let db = &items[1];
@@ -641,7 +689,7 @@ mod tests {
         assert_eq!(db.destination, "ssh://ops@198.51.100.5:2222");
         assert_eq!(db.detail, "ops@198.51.100.5:2222");
         assert!(!db.password_auth && db.password.is_none());
-        assert_eq!(db.group.as_deref(), Some("生产"));
+        assert_eq!(db.groups, ["生产"]);
         assert_eq!(db.start_dir.as_deref(), Some("/srv"));
         assert_eq!(db.jump.as_deref(), Some("deploy@203.0.113.7"));
         // 多级跳转不认
@@ -660,5 +708,86 @@ mod tests {
         assert!(parse_electerm(r#"{"bookmarks": [{"name": "x"}]}"#).is_none());
         assert!(parse_electerm("not json").is_none());
         assert!(parse_electerm("").is_none());
+    }
+
+    #[test]
+    fn electerm_的多级分类_从顶层起各级的名称() {
+        let text = r#"{
+          "bookmarkGroups": [
+            {"id": "default", "title": "default", "bookmarkIds": ["b1"], "bookmarkGroupIds": ["g9"]},
+            {"id": "g1", "title": "客户", "bookmarkIds": [], "bookmarkGroupIds": ["g2"], "level": 1},
+            {"id": "g2", "title": "甲公司", "bookmarkIds": ["b2"], "bookmarkGroupIds": ["g3"], "level": 2},
+            {"id": "g3", "title": "生产", "bookmarkIds": ["b3"]},
+            {"id": "g9", "title": "默认下面的", "bookmarkIds": ["b4"]},
+            {"id": "g7", "title": "甲", "bookmarkIds": ["b5"], "bookmarkGroupIds": ["g8"]},
+            {"id": "g8", "title": "乙", "bookmarkGroupIds": ["g7"]}
+          ],
+          "bookmarks": [
+            {"id": "b1", "host": "192.0.2.1"}, {"id": "b2", "host": "192.0.2.2"},
+            {"id": "b3", "host": "192.0.2.3"}, {"id": "b4", "host": "192.0.2.4"},
+            {"id": "b5", "host": "192.0.2.5"}, {"id": "b6", "host": "192.0.2.6"}
+          ]
+        }"#;
+        let (items, _) = parse_electerm(text).unwrap();
+        let groups: Vec<Vec<&str>> = (items.iter())
+            .map(|item| item.groups.iter().map(String::as_str).collect())
+            .collect();
+        // 默认的分类、没有分类的是未分组；默认分类下面的子分类算顶层
+        assert_eq!(groups[0], Vec::<&str>::new());
+        assert_eq!(groups[1], ["客户", "甲公司"]);
+        assert_eq!(groups[2], ["客户", "甲公司", "生产"]);
+        assert_eq!(groups[3], ["默认下面的"]);
+        // 绕成圈的到重复处为止
+        assert_eq!(groups[4], ["乙", "甲"]);
+        assert_eq!(groups[5], Vec::<&str>::new());
+    }
+
+    #[test]
+    fn 导入的分组按路径逐级对_没有的新建() {
+        let group = |id: &str, name: &str, parent: Option<&str>| Group {
+            id: id.into(),
+            name: name.into(),
+            parent: parent.map(Into::into),
+            ..Group::default()
+        };
+        let mut groups = vec![
+            group("c", "客户", None),
+            group("a", "甲公司", Some("c")),
+            // 同名的顶层分组不算「客户 / 甲公司 / 生产」里的那一级
+            group("p", "生产", None),
+        ];
+        let path =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        let paths = [
+            path(&["客户", "甲公司", "生产"]),
+            path(&["客户", "乙公司"]),
+            path(&[]),
+            path(&["客户", "甲公司", "生产"]),
+            path(&["实验室"]),
+        ];
+        let ids = (1..).map(|n| format!("n{n}"));
+        let added = add_groups(&mut groups, &paths, ids);
+        let shown: Vec<(&str, &str, Option<&str>)> = (added.iter())
+            .map(|group| {
+                (
+                    group.id.as_str(),
+                    group.name.as_str(),
+                    group.parent.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("n1", "生产", Some("a")),
+                ("n2", "乙公司", Some("c")),
+                ("n3", "实验室", None)
+            ]
+        );
+        let at = |names: &[&str]| group_at(&groups, &path(names)).map(|group| group.id.clone());
+        assert_eq!(at(&["客户", "甲公司", "生产"]).as_deref(), Some("n1"));
+        assert_eq!(at(&["生产"]).as_deref(), Some("p"));
+        assert_eq!(at(&[]), None);
+        assert_eq!(at(&["客户", "丙公司"]), None);
     }
 }
