@@ -23,7 +23,7 @@ use gpui_kit::*;
 
 use super::model;
 use super::picker::{self, Trigger};
-use super::render::{COLUMN, code_block, diff_view, tool_name};
+use super::render::{COLUMN, diff_view, tool_name};
 use super::{ChatView, attach};
 use crate::{fonts, ui};
 
@@ -642,13 +642,17 @@ impl ChatView {
     /// 卡片最上面的确认、计划、提问。
     fn render_ask(&mut self, ask: &fr_core::agent::Ask, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (warning, muted, border, primary, fg) = (
+        let (warning, muted, border, primary, fg, background, list_hover) = (
             theme.warning,
             theme.muted_foreground,
             theme.border,
             theme.primary,
             theme.foreground,
+            theme.background,
+            theme.list_hover,
         );
+        // 卡片里的字（标题、说明、计划、题目）里的路径也能点，同回复
+        let key = |part: &str| format!("ask-{}-{part}", ask.id);
         let head = |icon: IconName, text: String, color: Hsla| {
             h_flex()
                 .gap(px(6.))
@@ -673,35 +677,34 @@ impl ChatView {
                     true => String::new(),
                     false => detail.clone(),
                 };
-                let what: Option<AnyElement> =
-                    self.state
-                        .item(&ask.item)
-                        .and_then(|item| match &item.body {
-                            Body::Command { command, .. } => Some(command_box(command, cx)),
-                            Body::Edit { files, .. } => {
-                                let hunks: Vec<fr_core::agent::Hunk> =
-                                    files.iter().flat_map(|file| file.hunks.clone()).collect();
-                                (!hunks.is_empty()).then(|| {
-                                    div()
-                                        .rounded(px(6.))
-                                        .overflow_hidden()
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(theme.background)
-                                        .child(diff_view(&hunks, cx))
-                                        .into_any_element()
-                                })
-                            }
-                            Body::Tool { target, .. } if !target.is_empty() => Some(
-                                div()
-                                    .font_family(fonts::mono())
-                                    .text_size(fonts::chat_px(13.))
-                                    .whitespace_normal()
-                                    .child(target.clone())
-                                    .into_any_element(),
-                            ),
-                            _ => None,
-                        });
+                let body = self.state.item(&ask.item).map(|item| item.body.clone());
+                let what: Option<AnyElement> = match body {
+                    Some(Body::Command { command, .. }) => {
+                        let code = self.linked_code(&key("command"), &command, cx);
+                        Some(command_box(code, cx))
+                    }
+                    Some(Body::Edit { files, .. }) => {
+                        let hunks: Vec<fr_core::agent::Hunk> =
+                            files.iter().flat_map(|file| file.hunks.clone()).collect();
+                        (!hunks.is_empty()).then(|| {
+                            div()
+                                .rounded(px(6.))
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(border)
+                                .bg(background)
+                                .child(diff_view(&hunks, cx))
+                                .into_any_element()
+                        })
+                    }
+                    Some(Body::Tool { target, .. }) if !target.is_empty() => Some(
+                        self.plain_text(&key("target"), &target, cx)
+                            .font_family(fonts::mono())
+                            .text_size(fonts::chat_px(13.))
+                            .into_any_element(),
+                    ),
+                    _ => None,
+                };
                 let what = what.map(|what| {
                     div()
                         .id("chat-ask-what")
@@ -709,34 +712,26 @@ impl ChatView {
                         .overflow_y_scroll()
                         .child(what)
                 });
+                let title = self
+                    .plain_text(&key("title"), &title, cx)
+                    .text_size(fonts::chat_px(14.));
+                let detail = (!detail.is_empty()).then(|| {
+                    self.plain_text(&key("detail"), &detail, cx)
+                        .text_size(fonts::chat_px(12.5))
+                        .text_color(muted)
+                });
                 shell
                     .child(head(IconName::ShieldAlert, tr("需要确认").into(), warning))
-                    .child(div().text_size(fonts::chat_px(14.)).child(title))
+                    .child(title)
                     .children(what)
-                    .when(!detail.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(fonts::chat_px(12.5))
-                                .text_color(muted)
-                                .child(detail),
-                        )
-                    })
+                    .children(detail)
                     .into_any_element()
             }
             AskKind::Plan { text, .. } => {
-                let view = cx.entity().downgrade();
-                let plan = gpui_kit::component::text::TextView::markdown(
-                    SharedString::from(format!("chat-ask-plan-{}", ask.id)),
-                    text.clone(),
-                )
-                .selectable(true)
-                .w_full()
-                .text_size(fonts::chat_px(14.))
-                .line_height(relative(1.6))
-                .on_link_click(move |url, event, window, cx| {
-                    view.update(cx, |this, cx| this.link_clicked(url, event, window, cx))
-                        .ok();
-                });
+                let plan = self
+                    .linked_text(&key("plan"), text, cx)
+                    .text_size(fonts::chat_px(14.))
+                    .line_height(relative(1.6));
                 shell
                     .child(head(IconName::ListTodo, tr("执行此计划？").into(), primary))
                     .child(
@@ -770,7 +765,7 @@ impl ChatView {
                             .border_1()
                             .border_color(if on { primary } else { border })
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme.list_hover))
+                            .hover(|s| s.bg(list_hover))
                             .child(
                                 div()
                                     .flex_none()
@@ -824,6 +819,9 @@ impl ChatView {
                                 })),
                         );
                     }
+                    let text = self
+                        .plain_text(&key(&format!("q{q}")), &question.text, cx)
+                        .text_size(fonts::chat_px(14.));
                     body = body
                         .when(!question.header.is_empty(), |el| {
                             el.child(
@@ -834,11 +832,7 @@ impl ChatView {
                                     .child(question.header.clone()),
                             )
                         })
-                        .child(
-                            div()
-                                .text_size(fonts::chat_px(14.))
-                                .child(question.text.clone()),
-                        )
+                        .child(text)
                         .when(!question.options.is_empty(), |el| el.child(options));
                 }
                 body.into_any_element()
@@ -1042,15 +1036,15 @@ pub(crate) fn reset_label(at: u64) -> String {
     }
 }
 
-/// 等确认的命令。
-fn command_box(command: &str, cx: &App) -> AnyElement {
+/// 等确认的命令（`code` 是 [`ChatView::linked_code`] 排好的）外面的框。
+fn command_box(code: AnyElement, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .rounded(px(6.))
         .border_1()
         .border_color(theme.border)
         .bg(theme.background)
-        .child(code_block(command, cx))
+        .child(code)
         .into_any_element()
 }
 
@@ -1129,13 +1123,13 @@ fn model_picker(
     for &(index, model) in &shown {
         let on = model.id == current_id;
         model_list = model_list.child(
-            picker::row(("chat-pick-model", index), true, false, cx)
+            picker::row(("chat-pick-model", index), true, on, cx)
                 .child(picker::agent_icon(agent, 13., cx))
                 .child(div().flex_none().child(model.label().to_string()))
                 .when(!model.detail.is_empty(), |el| {
                     el.child(picker::sub(model.detail.clone(), cx))
                 })
-                .when(on, |el| el.child(picker::check()))
+                .when(on, |el| el.child(picker::check(cx)))
                 .on_click(pick(pick_model(model.id.clone()))),
         );
     }
@@ -1165,11 +1159,11 @@ fn model_picker(
             picker::row(
                 SharedString::from(format!("chat-effort-{level}")),
                 true,
-                false,
+                on,
                 cx,
             )
             .child(picker::effort_label(&level))
-            .when(on, |el| el.child(picker::check()))
+            .when(on, |el| el.child(picker::check(cx)))
             .on_click(pick(Rc::new(move |this, _, cx| {
                 let set = Set {
                     effort: Some(value.clone()),

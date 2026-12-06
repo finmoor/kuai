@@ -366,6 +366,27 @@ pub fn mix(a: &str, b: &str, t: f32) -> String {
     )
 }
 
+/// 组件库把列表选中色（`list.active.background`）压到最多两成不透明。给它这个颜色，压完叠在 `bg` 上
+/// 正好是 `select`：x = bg + 5 × (select − bg)，超出范围的截到 0～255。
+fn through_clamp(select: &str, bg: &str) -> String {
+    let (s, b) = (rgb(select), rgb(bg));
+    let ch = |s: u8, b: u8| {
+        (b as f32 + (s as f32 - b as f32) * 5.)
+            .round()
+            .clamp(0., 255.) as u8
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        ch(s.0, b.0),
+        ch(s.1, b.1),
+        ch(s.2, b.2)
+    )
+}
+
+/// 深色主题的悬停底：正文色加透明度（`0f` 约 6%），叠在侧栏、弹层上都看得出。实色的 `hover` 是按侧栏
+/// 底色定的，深色主题里和弹层的底色一样或只差一点，菜单、弹层里悬停看不出来。
+const DARK_HOVER_ALPHA: &str = "0f";
+
 /// 相对亮度（WCAG），算对比度用。
 #[cfg(test)]
 fn luminance(hex: &str) -> f32 {
@@ -407,11 +428,17 @@ impl Palette {
             false => p.accent.to_string(),
         };
         let overlay = if p.dark { "#00000080" } else { "#00000033" };
+        // 悬停（菜单项、列表行、幽灵按钮）：深色主题用半透明的，见 DARK_HOVER_ALPHA
+        let hover = match p.dark {
+            true => format!("{}{DARK_HOVER_ALPHA}", p.fg),
+            false => p.hover.to_string(),
+        };
+        let select = through_clamp(p.select, p.bg);
         let colors: Vec<(&str, String)> = vec![
             ("background", p.bg.to_string()),
             ("foreground", p.fg.to_string()),
             ("border", p.border.to_string()),
-            ("accent.background", p.hover.to_string()),
+            ("accent.background", hover.clone()),
             ("accent.foreground", p.fg.to_string()),
             ("muted.background", p.hover.to_string()),
             ("muted.foreground", p.muted.to_string()),
@@ -438,14 +465,14 @@ impl Palette {
             ("link.hover", mix(&link, toward, 0.15)),
             ("link.active", mix(&link, toward, 0.25)),
             ("list.background", p.bg.to_string()),
-            ("list.hover.background", p.hover.to_string()),
-            ("list.active.background", p.select.to_string()),
+            ("list.hover.background", hover.clone()),
+            ("list.active.background", select.clone()),
             ("list.active.border", p.accent.to_string()),
             ("list.even.background", p.bg.to_string()),
             ("list.head.background", p.panel.to_string()),
             ("table.background", p.bg.to_string()),
-            ("table.hover.background", p.hover.to_string()),
-            ("table.active.background", p.select.to_string()),
+            ("table.hover.background", hover),
+            ("table.active.background", select),
             ("table.active.border", p.accent.to_string()),
             ("table.even.background", p.bg.to_string()),
             ("table.head.background", p.panel.to_string()),
@@ -576,7 +603,7 @@ impl gpui_kit::Global for Tones {}
 
 #[cfg(test)]
 mod tests {
-    use super::{PALETTES, contrast, default_for, find, mix};
+    use super::{DARK_HOVER_ALPHA, PALETTES, contrast, default_for, find, mix, rgb, through_clamp};
 
     #[test]
     fn 每套配色都能推出主题配置() {
@@ -654,5 +681,47 @@ mod tests {
     fn 颜色混合() {
         assert_eq!(mix("#000000", "#ffffff", 0.5), "#808080");
         assert_eq!(mix("#102030", "#ffffff", 0.0), "#102030");
+    }
+
+    /// 两个颜色各通道差得最多的那一个（0～255）。
+    fn gap(a: &str, b: &str) -> i32 {
+        let (a, b) = (rgb(a), rgb(b));
+        [(a.0, b.0), (a.1, b.1), (a.2, b.2)]
+            .into_iter()
+            .map(|(x, y)| (i32::from(x) - i32::from(y)).abs())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// 组件库把列表选中色压到两成不透明：压完叠在主背景上要和配色定的选中色差不多（原来给的是实色的
+    /// 选中色，压完几乎看不出），也要比悬停明显。
+    #[test]
+    fn 列表选中色压完还看得出() {
+        for p in PALETTES {
+            let lib = through_clamp(p.select, p.bg);
+            let shown = mix(p.bg, &lib, 0.2);
+            // 够得着的正好是选中色；补到 0～255 以外的那一路（GitHub Dimmed 的蓝）只能走到头，稍淡
+            let (r, g, b) = rgb(&lib);
+            let clamped = [r, g, b].iter().any(|&c| c == 0 || c == 255);
+            assert!(clamped || gap(&shown, p.select) <= 2, "{} 选中 {shown}", p.id);
+            assert!(gap(&shown, p.bg) >= 12, "{} 选中看不出 {shown}", p.id);
+        }
+        assert_eq!(through_clamp("#252526", "#0d0d0e"), "#858586");
+    }
+
+    /// 深色主题的悬停底是半透明的：叠在弹层（菜单）上也看得出。原来的实色和弹层底色一样或只差一点。
+    #[test]
+    fn 深色主题弹层里的悬停看得出() {
+        let alpha = f32::from(u8::from_str_radix(DARK_HOVER_ALPHA, 16).unwrap()) / 255.;
+        for p in PALETTES.iter().filter(|p| p.dark) {
+            let on_raised = mix(p.raised, p.fg, alpha);
+            let on_panel = mix(p.panel, p.fg, alpha);
+            assert!(
+                gap(&on_raised, p.raised) >= 6,
+                "{} 弹层上 {on_raised}",
+                p.id
+            );
+            assert!(gap(&on_panel, p.panel) >= 6, "{} 侧栏上 {on_panel}", p.id);
+        }
     }
 }

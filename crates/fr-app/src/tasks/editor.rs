@@ -1917,12 +1917,8 @@ impl TaskEditor {
     fn model_list(editor: &Entity<Self>, cx: &mut App) -> AnyElement {
         let this = editor.read(cx);
         let theme = cx.theme();
-        let (muted, primary, hover, border) = (
-            theme.muted_foreground,
-            theme.primary,
-            theme.secondary,
-            theme.border,
-        );
+        let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
+        let tint = ui::pick_tint(cx);
         let current = this.model_text(cx);
         let host = this
             .machine
@@ -2018,6 +2014,7 @@ impl TaskEditor {
                         let on = model.id == current;
                         let pick = editor.clone();
                         let id = model.id.clone();
+                        // 选中的同新建会话页的模型弹层：主色淡底、行尾主色的勾
                         body = body.child(
                             h_flex()
                                 .id(SharedString::from(format!("task-model-item-{}", model.id)))
@@ -2027,8 +2024,11 @@ impl TaskEditor {
                                 .py(px(4.))
                                 .rounded(px(5.))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(hover))
-                                .when(on, |row| row.text_color(primary))
+                                .when(on, |row| row.bg(tint.picked))
+                                .hover(move |s| match on {
+                                    true => s.bg(tint.picked_hover),
+                                    false => s.bg(tint.hover),
+                                })
                                 .child(
                                     div()
                                         .flex_none()
@@ -2045,6 +2045,14 @@ impl TaskEditor {
                                         .text_color(muted)
                                         .child(model.name.clone()),
                                 )
+                                .when(on, |row| {
+                                    row.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(13.))
+                                            .flex_none()
+                                            .text_color(tint.mark),
+                                    )
+                                })
                                 .on_click(move |_, window, cx| {
                                     let id = id.clone();
                                     pick.update(cx, |this, cx| this.pick_model(id, window, cx));

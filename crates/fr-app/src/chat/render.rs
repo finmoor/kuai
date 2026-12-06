@@ -443,20 +443,71 @@ impl ChatView {
         }
     }
 
-    /// 回复里的 Markdown。里面的路径、网址变成链接（见 `links.rs`），点了见 [`ChatView::link_clicked`]。
+    /// 回复里的 Markdown（见 [`ChatView::linked_text`]）。
     fn markdown(&mut self, key: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
-        let text = self.linked(key, &text, cx);
+        self.linked_text(key, &text, cx)
+            .text_size(fonts::chat_px(15.))
+            .line_height(relative(1.7))
+            .into_any_element()
+    }
+
+    /// 一段 Markdown（回复、计划）。路径、网址变成链接（见 `links.rs`），点了见
+    /// [`ChatView::link_clicked`]。`key` 每段不同（改写的结果按它存）；字号、颜色由外面接着设。
+    pub(super) fn linked_text(
+        &mut self,
+        key: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> TextView {
+        let text = self.linked(key, text, cx);
+        self.link_view(key, text, cx)
+    }
+
+    /// 一段纯文字（卡片的标题、说明、程序的提问、提示）：照原样显示，路径、网址同样变成链接。
+    pub(super) fn plain_text(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> TextView {
+        let text = self.linked_plain(key, text, cx);
+        self.link_view(key, text, cx)
+    }
+
+    /// 等确认的命令：样子同 [`code_block`]，里面确实在的路径、网址能点。
+    pub(super) fn linked_code(
+        &mut self,
+        key: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (shown, cut) = head_lines(text, MAX_LINES);
+        let body = self
+            .plain_text(key, &shown, cx)
+            .font_family(fonts::mono())
+            .text_size(fonts::chat_px(12.5))
+            .line_height(relative(1.55));
+        let muted = cx.theme().muted_foreground;
+        div()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .child(body)
+            .when(cut > 0, |el| {
+                el.child(
+                    div()
+                        .text_size(fonts::chat_px(12.))
+                        .text_color(muted)
+                        .child(tf!("{n} 行未显示", n = cut.to_string())),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn link_view(&self, key: &str, text: SharedString, cx: &mut Context<Self>) -> TextView {
         let view = cx.entity().downgrade();
         TextView::markdown(SharedString::from(format!("chat-md-{key}")), text)
             .selectable(true)
             .w_full()
-            .text_size(fonts::chat_px(15.))
-            .line_height(relative(1.7))
             .on_link_click(move |url, event, window, cx| {
                 view.update(cx, |this, cx| this.link_clicked(url, event, window, cx))
                     .ok();
             })
-            .into_any_element()
     }
 
     /// 计划：卡片里的 Markdown，默认展开。
@@ -490,25 +541,40 @@ impl ChatView {
     fn render_note(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, danger, warning) = (theme.muted_foreground, theme.danger, theme.warning);
-        match &self.state.items[at].body {
+        let key = self.state.items[at].id.clone();
+        // 字里的路径也能点（同回复）
+        match self.state.items[at].body.clone() {
             Body::Error { text } => h_flex()
                 .gap(px(6.))
                 .items_start()
                 .text_size(fonts::chat_px(13.))
                 .text_color(danger)
                 .child(div().pt(px(2.)).child(ui::icon(IconName::CircleAlert)))
-                .child(div().flex_1().min_w_0().child(text.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.plain_text(&key, &text, cx).text_color(danger)),
+                )
                 .into_any_element(),
-            Body::Notice { text, warn } => h_flex()
-                .gap(px(6.))
-                .items_start()
-                .text_size(fonts::chat_px(13.))
-                .text_color(if *warn { warning } else { muted })
-                .when(*warn, |el| {
-                    el.child(div().pt(px(2.)).child(ui::icon(IconName::TriangleAlert)))
-                })
-                .child(div().flex_1().min_w_0().child(text.clone()))
-                .into_any_element(),
+            Body::Notice { text, warn } => {
+                let color = if warn { warning } else { muted };
+                h_flex()
+                    .gap(px(6.))
+                    .items_start()
+                    .text_size(fonts::chat_px(13.))
+                    .text_color(color)
+                    .when(warn, |el| {
+                        el.child(div().pt(px(2.)).child(ui::icon(IconName::TriangleAlert)))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.plain_text(&key, &text, cx).text_color(color)),
+                    )
+                    .into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }

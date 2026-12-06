@@ -1864,12 +1864,11 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
-        // 键盘作用的那一栏，选中用侧栏选中行的颜色；另一栏用淡的（`list_active` 被组件库压到两成
-        // 不透明，比悬停还淡）
+        // 键盘作用的那一栏，选中用侧栏选中行的颜色；另一栏用淡一半的
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let active = match self.active == side {
             true => theme.sidebar_accent,
-            false => theme.list_active,
+            false => theme.list_active.opacity(0.5),
         };
         let folder = ui::folder_color(cx);
         let fit = fit(self.width.get());
