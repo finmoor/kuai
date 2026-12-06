@@ -1,9 +1,10 @@
 //! 主机页（左栏「新建连接」）：窗口的那台主机上保存的主机。
 //!
-//! 顶上搜索框（输入 `用户名@主机地址` 回车直接连，不用先添加）和「添加 SSH 主机」。下面左边是分组树
-//! （全部主机、最近、各级分组、未分组），右边列出选中的那一项和它下面各级的主机，按分组分段，段的
-//! 标题写相对选中分组的路径；搜索时列出全部主机里对上的。单击卡片在右边看详情，双击、卡片上的按钮
-//! 是连接，拖到左边的分组上是移过去。设计见 `docs/design/ssh/`（分组多层级选的方向 B）。
+//! 顶上搜索框（输入 `用户名@主机地址` 回车直接连，不用先添加）和「添加 SSH 主机」。分组树（全部主机、
+//! 最近、各级分组、未分组）在分组栏里：叠在缩了一半的左栏上（见 `super` 的 `render`）。下面列出选中的
+//! 那一项和它下面各级的主机，按分组分段，段的标题写相对选中分组的路径；搜索时列出全部主机里对上的。
+//! 单击卡片在右边看详情，双击、卡片上的按钮是连接，拖到分组树上是移过去。设计见 `docs/design/ssh/`
+//! （分组多层级选的方向 B，分组栏选的方向 E）。
 //!
 //! 分组可以有上级（kuaid 认得时，见 `fr_core::protocol::SSH_TREE_SINCE`），可以设默认的用户名、密钥、
 //! 跳板机、颜色：组里的主机没填的用它，它没填的逐级沿用上级（kuaid 连接时套，见
@@ -22,8 +23,6 @@ const CARD_MIN: f32 = 250.;
 const CARD_GAP: f32 = 10.;
 /// 右边详情、分组面板的宽度
 const PANEL_WIDTH: f32 = 320.;
-/// 左边分组树的宽度
-const TREE_WIDTH: f32 = 228.;
 /// 分组树一行的高度
 const TREE_ROW: f32 = 31.;
 /// 分组树里下一级往右缩进多少
@@ -344,6 +343,10 @@ impl SshPage {
 
     /// 点了左边树里的一项：搜索框清空，选中的分组露出来（各级上级展开）。
     fn select_node(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        // 添加主机的表单开着时分组栏也在：点了回到列表
+        if self.scene == Scene::Form {
+            self.show_hosts(window, cx);
+        }
         if !self.search.read(cx).value().is_empty() {
             self.clear_search(window, cx);
         }
@@ -490,6 +493,10 @@ impl SshPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 分组面板在主机列表右边：从添加主机的表单里打开时先回到列表
+        if self.scene == Scene::Form {
+            self.show_hosts(window, cx);
+        }
         let (groups, tree_ok) = {
             let app = self.app.read(cx);
             (app.ssh_groups(&self.home), app.ssh_tree(&self.home))
@@ -760,7 +767,8 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (primary, background) = (theme.primary, theme.background);
+        // 树在分组栏那张卡片上
+        let (primary, background) = (theme.primary, ui::tones(cx).card);
         let row_bg = match on {
             true => theme.list_active,
             false => theme.list_hover,
@@ -879,7 +887,31 @@ impl SshPage {
             .into_any_element()
     }
 
-    /// 左边的分组树：全部主机、最近、各级分组（有子分组的能收起）、未分组。
+    /// 分组栏出不出：主机表读到了，有主机或分组（都没有时主机页是「暂无主机」，没有树）。
+    pub(super) fn has_group_tree(&self, cx: &App) -> bool {
+        let app = self.app.read(cx);
+        app.machine(&self.home).is_some()
+            && !(app.ssh_hosts(&self.home).is_empty()
+                && app.ssh_groups(&self.home).is_empty()
+                && self.group_form.is_none()
+                && self.import.is_none())
+    }
+
+    /// 分组栏里的分组树。
+    pub(super) fn render_group_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app = self.app.read(cx);
+        let (all, groups, tree_ok) = (
+            app.ssh_hosts(&self.home),
+            app.ssh_groups(&self.home),
+            app.ssh_tree(&self.home),
+        );
+        let tree = GroupTree(&groups);
+        let filter = self.current_filter(tree);
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        self.render_tree(&all, tree, &filter, searching, tree_ok, cx)
+    }
+
+    /// 分组树：全部主机、最近、各级分组（有子分组的能收起）、未分组。
     #[allow(clippy::too_many_arguments)]
     fn render_tree(
         &self,
@@ -890,18 +922,14 @@ impl SshPage {
         tree_ok: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
         let on = |node: &Filter| !searching && filter == node;
         let mut column = v_flex()
             .id("ssh-tree")
-            .w(px(TREE_WIDTH))
-            .flex_none()
-            .h_full()
+            .size_full()
             .px(px(8.))
+            .pt(px(8.))
             .pb(px(12.))
-            .border_r_1()
-            .border_color(border)
             .overflow_y_scroll()
             .child(self.tree_top(
                 "ssh-tree-all",
@@ -1810,7 +1838,7 @@ impl SshPage {
         };
         let import = self.render_import_button(cx);
         // 一行排几张卡片
-        let avail = room - TREE_WIDTH - 40. - if panel.is_some() { PANEL_WIDTH } else { 0. };
+        let avail = room - 40. - if panel.is_some() { PANEL_WIDTH } else { 0. };
         let columns = (((avail + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor()).max(1.);
         let card_width = ((avail - (columns - 1.) * CARD_GAP) / columns)
             .floor()
@@ -1873,7 +1901,6 @@ impl SshPage {
                 .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
         });
         let list_head = self.render_list_head(&filter, searching, shown.len(), tree, tree_ok, cx);
-        let tree_view = self.render_tree(&all, tree, &filter, searching, tree_ok, cx);
         page.capture_any_mouse_down(cx.listener(Self::double_click))
             .child(
                 h_flex()
@@ -1882,23 +1909,28 @@ impl SshPage {
                     .pt(px(14.))
                     .pb(px(12.))
                     .gap(px(8.))
+                    // 搜索框先占满（最宽 560），剩下的空白把右边的按钮推到头
                     .child(
                         div()
                             .flex_1()
                             .max_w(px(560.))
                             .child(ui::filter_field(&self.search, cx)),
                     )
-                    .child(div().flex_1())
-                    .children(via)
-                    .child(import)
-                    .child(add),
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .ml_auto()
+                            .gap(px(8.))
+                            .children(via)
+                            .child(import)
+                            .child(add),
+                    ),
             )
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(tree_view)
                     .child(
                         v_flex().flex_1().min_w_0().h_full().child(list_head).child(
                             div()
