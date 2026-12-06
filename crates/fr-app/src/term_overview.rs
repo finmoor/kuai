@@ -1705,6 +1705,27 @@ impl TermOverview {
         self.cursor = Cursor::Pinned;
     }
 
+    /// 点了侧栏里的一个会话（`pinned`：「已固定」里那一行）：显示它、焦点进去，马上算看过。程序自动
+    /// 选中的要等选到别的、离开这一页才算（见 [`crate::term_board`] 的说明）。
+    fn click_term(
+        &mut self,
+        slot: TermSlot,
+        pinned: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        match pinned {
+            true => self.select_pinned(slot.clone(), window, cx),
+            false => self.select_term(slot.clone(), window, cx),
+        }
+        self.type_in(window, cx);
+        if let Some(row) = self.find(&slot, cx) {
+            self.board
+                .update(cx, |board, cx| board.mark_seen(&row.id, cx));
+        }
+    }
+
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
             Pick::Pinned(slot) => self.select_pinned(slot, window, cx),
@@ -4453,9 +4474,7 @@ impl TermOverview {
         let line = self.term_line(("hub-pinned-name", index), row, true, tail, cx);
         outer
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.focus.focus(window, cx);
-                this.select_pinned(for_click.clone(), window, cx);
-                this.type_in(window, cx);
+                this.click_term(for_click.clone(), true, window, cx);
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             .child(line)
@@ -4511,9 +4530,7 @@ impl TermOverview {
         let repo = self.app.read(cx).repo_name(&row.entry);
         outer
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.focus.focus(window, cx);
-                this.select_term(for_click.clone(), window, cx);
-                this.type_in(window, cx);
+                this.click_term(for_click.clone(), false, window, cx);
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             // 对话会话不能并排：没有勾选框
