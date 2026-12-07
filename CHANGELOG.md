@@ -2,6 +2,12 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.1.0
+
+- 命令行改名为 `kuai`（原 `kuaid`），常驻进程仍叫 kuaid
+- `kuai` 自动加入 PATH（Windows 为用户 Path，Linux 为 `~/.local/bin`），自己打开的终端中也能直接运行
+- Linux 的 .deb 不再提供 `/usr/bin/kuai`，终端中的 `kuai` 即命令行
+
 ## 2.0.0
 
 - 新增命令行 `kuaid`：在主机上查看和操作会话、终端、对话、归档、仓库、工作区、预设、定时任务、SSH 主机和文件
