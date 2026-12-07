@@ -72,11 +72,12 @@ pub fn from_clipboard(item: &ClipboardItem) -> Vec<Attachment> {
     }
 }
 
-/// 粘贴的东西里有没有字（有字的话字照样贴进输入框）。
+/// 粘贴的东西里有没有要贴进输入框的字（「[图片]」这种不算，见
+/// [`crate::terminal::placeholder_text`]）。
 pub fn has_text(item: &ClipboardItem) -> bool {
-    item.entries()
-        .iter()
-        .any(|entry| matches!(entry, ClipboardEntry::String(_)))
+    item.entries().iter().any(|entry| {
+        matches!(entry, ClipboardEntry::String(text) if !crate::terminal::placeholder_text(text.text()))
+    })
 }
 
 /// 准备好要发的：图片、别的文件（本机的路径，或者要传到主机上的）。

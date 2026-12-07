@@ -41,6 +41,7 @@ mod files;
 mod inspect;
 mod launch_env;
 mod models;
+mod names;
 mod out;
 #[cfg(windows)]
 mod pipe;

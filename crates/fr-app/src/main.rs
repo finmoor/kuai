@@ -48,7 +48,6 @@ mod tasks;
 mod term_board;
 mod term_end;
 mod term_memory;
-mod term_names;
 mod term_overview;
 mod term_split;
 mod terminal;

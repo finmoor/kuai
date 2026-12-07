@@ -601,6 +601,31 @@ fn 命令行_逐条() {
     ok(&["archive", "delete", &archived, "--yes"]);
     assert_eq!(ok(&["archive", "list", "-q"]), "");
 
+    // 名字：预设开的叫预设的名字，重名的第二个起加序号；起名、按名字找、改回默认；归档带着起的名字
+    let first = ok(&["term", "new", "--cwd", repo, "--preset", "构建", "-q"]);
+    let second = ok(&["term", "new", "--cwd", repo, "--preset", "构建", "-q"]);
+    let shown = |term: &str| -> Value {
+        serde_json::from_str(&ok(&["session", "show", term, "--json"])).unwrap()
+    };
+    assert_eq!(shown(&first)["label"], "构建");
+    assert_eq!(shown(&second)["label"], "构建 #2");
+    assert_eq!(shown(&second)["start"]["name"], "构建");
+    ok(&["session", "rename", &second, "部署"]);
+    let info = shown("部署");
+    assert_eq!(
+        (&info["term"], &info["label"]),
+        (&json!(second), &json!("部署"))
+    );
+    ok(&["session", "rename", &second]);
+    assert_eq!(shown(&second)["label"], "构建 #2");
+    let named = ok(&["term", "new", "--cwd", repo, "--name", "后端", "-q"]);
+    assert_eq!(shown(&named)["name"], "后端");
+    let archived = ok(&["session", "archive", "后端", "-q"]);
+    let info: Value = serde_json::from_str(&ok(&["archive", "show", &archived, "--json"])).unwrap();
+    assert_eq!(info["name"], "后端");
+    ok(&["archive", "delete", &archived, "--yes"]);
+    ok(&["session", "close", &first, &second, "--yes"]);
+
     // SSH 页：分组、主机（经标准输入批量删）
     let group = ok(&["ssh", "group", "add", "生产", "-q"]);
     let host = ok(&[

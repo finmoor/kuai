@@ -153,6 +153,8 @@ pub enum RepoEvent {
     Window(RepoEntry),
     /// 到会话页看这个会话（详情面板里点的）
     Terminal(crate::term_board::TermId),
+    /// 换了一页（Git、终端、文件）：主窗口记下显示着的是哪一页
+    Page,
 }
 
 impl EventEmitter<RepoEvent> for RepoView {}

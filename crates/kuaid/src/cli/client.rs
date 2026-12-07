@@ -256,7 +256,7 @@ fn answer(ask: &Ask) -> Value {
         AskKind::Password | AskKind::Passphrase => super::tty::secret(&prompt_text(&ask.prompt)),
         AskKind::HostKey => {
             let host = ask.host.as_deref().unwrap_or_default();
-            eprintln!(
+            errln!(
                 "{}",
                 tf!(
                     "首次连接 {host} · 密钥类型 {kind} · 指纹 {fingerprint}",

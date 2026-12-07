@@ -89,7 +89,7 @@ fn created(ctx: &Ctx, id: &str) -> Result<()> {
         (true, _) => out::json(&json!({ "id": id })),
         (_, true) => out::ids([id]),
         _ => {
-            println!("{}", tf!("已新建 {id}", id = id));
+            outln!("{}", tf!("已新建 {id}", id = id));
             Ok(())
         }
     }
@@ -170,7 +170,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 return out::ids(hosts.iter().map(|host| host.id.as_str()));
             }
             if hosts.is_empty() {
-                eprintln!("{}", tr("暂无 SSH 主机"));
+                errln!("{}", tr("暂无 SSH 主机"));
                 return Ok(());
             }
             let mut table = Table::new(&[
@@ -346,7 +346,7 @@ fn group(ctx: &Ctx, client: &mut Client, cmd: SshGroupCmd) -> Result<()> {
                 return out::ids(store.groups.iter().map(|group| group.id.as_str()));
             }
             if store.groups.is_empty() {
-                eprintln!("{}", tr("暂无分组"));
+                errln!("{}", tr("暂无分组"));
                 return Ok(());
             }
             let mut table = Table::new(&[
@@ -445,7 +445,7 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
                 return out::ids(saved.iter().map(String::as_str));
             }
             if saved.is_empty() {
-                eprintln!("{}", tr("暂无已保存的密码"));
+                errln!("{}", tr("暂无已保存的密码"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("编号"), tr("名称")]);
@@ -460,7 +460,9 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
                 true => {
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line)?;
-                    line.trim_end_matches(['\r', '\n']).to_string()
+                    line.trim_start_matches('\u{feff}')
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string()
                 }
                 false => super::tty::secret(&tf!("{host} 的密码：", host = host.name))?,
             };
@@ -540,7 +542,7 @@ fn forward(ctx: &Ctx, client: &mut Client, cmd: SshForwardCmd) -> Result<()> {
                 return out::ids(store.forwards.iter().map(|forward| forward.id.as_str()));
             }
             if store.forwards.is_empty() {
-                eprintln!("{}", tr("暂无端口转发"));
+                errln!("{}", tr("暂无端口转发"));
                 return Ok(());
             }
             let mut table = Table::new(&[
@@ -656,7 +658,7 @@ fn snippet(ctx: &Ctx, client: &mut Client, cmd: SshSnippetCmd) -> Result<()> {
                 return out::ids(store.snippets.iter().map(|snippet| snippet.id.as_str()));
             }
             if store.snippets.is_empty() {
-                eprintln!("{}", tr("暂无快捷命令"));
+                errln!("{}", tr("暂无快捷命令"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("编号"), tr("名称"), tr("命令")]).cap(2, 60);
@@ -738,7 +740,7 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
                 return out::ids(keys.iter().map(|key| key.name.as_str()));
             }
             if keys.is_empty() {
-                eprintln!("{}", tr("暂无密钥"));
+                errln!("{}", tr("暂无密钥"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("名称"), tr("类型"), tr("指纹")]);
@@ -816,7 +818,7 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
                 json!({ "name": key.name, "host": host.id }),
             )?;
             if !ctx.quiet && !ctx.json {
-                println!(
+                outln!(
                     "{}",
                     tf!(
                         "已将公钥 {key} 安装到 {host}",
@@ -863,7 +865,7 @@ fn import(ctx: &Ctx, client: &mut Client, cmd: SshImportCmd) -> Result<()> {
         table.print()?;
     }
     if !dry_run {
-        println!(
+        outln!(
             "{}",
             tf!(
                 "已导入 {hosts} 台主机，新建 {groups} 个分组",
@@ -873,7 +875,7 @@ fn import(ctx: &Ctx, client: &mut Client, cmd: SshImportCmd) -> Result<()> {
         );
     }
     if done.skipped > 0 {
-        println!("{}", tf!("已跳过 {n} 条非 SSH 书签", n = done.skipped));
+        outln!("{}", tf!("已跳过 {n} 条非 SSH 书签", n = done.skipped));
     }
     Ok(())
 }

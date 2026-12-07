@@ -888,6 +888,8 @@ impl Session {
             programs: None,
             agent: Some(info.brief()),
             ssh: None,
+            // 起的名字、列表里写的名字由登记表填（见 `crate::names`）
+            ..TermInfo::default()
         }
     }
 }

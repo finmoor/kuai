@@ -3,6 +3,36 @@
 //! 经本机常驻进程的接口办事，和桌面端用同一套接口；没在跑就拉起来（看状态、日志、停止的不拉）。
 //! 帮助、报错跟着系统语言，`KUAI_LANG` 可改。`--json` 是给脚本用的稳定输出，表格不保证格式。
 
+// 替代 `println!`、`print!`、`eprintln!`、`eprint!`：读的是 PowerShell 时按它的代码页写
+// （见 `out::Text`）。写不出去（读的一方先关了）不管。
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!($crate::cli::out::stdout(), $($arg)*);
+    }};
+}
+
+macro_rules! out {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!($crate::cli::out::stdout(), $($arg)*);
+    }};
+}
+
+macro_rules! errln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!($crate::cli::out::stderr(), $($arg)*);
+    }};
+}
+
+macro_rules! err {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!($crate::cli::out::stderr(), $($arg)*);
+    }};
+}
+
 mod args;
 mod client;
 mod daemon;
@@ -46,7 +76,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
             // 已经说过的（`status` 的「常驻进程未运行」）不再说
             let text = format!("{err:#}");
             if !text.is_empty() {
-                eprintln!("kuaid: {text}");
+                errln!("kuaid: {text}");
             }
             out::exit_code(&err)
         }
@@ -75,7 +105,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Help { command } => help(&command),
         Cmd::Completion { shell } => {
             let mut cmd = command();
-            clap_complete::generate(shell, &mut cmd, "kuaid", &mut std::io::stdout());
+            clap_complete::generate(shell, &mut cmd, "kuaid", &mut out::stdout());
             Ok(())
         }
         Cmd::Man { out } => man(out),
@@ -165,7 +195,7 @@ fn help(path: &[String]) -> anyhow::Result<()> {
         };
         current = next;
     }
-    print!("{}", help_text(&current.render_help().to_string()));
+    out!("{}", help_text(&current.render_help().to_string()));
     Ok(())
 }
 
@@ -173,7 +203,7 @@ fn help(path: &[String]) -> anyhow::Result<()> {
 fn man(out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     let cmd = command();
     let Some(dir) = out else {
-        clap_mangen::Man::new(cmd).render(&mut std::io::stdout())?;
+        clap_mangen::Man::new(cmd).render(&mut out::stdout())?;
         return Ok(());
     };
     std::fs::create_dir_all(&dir)?;
@@ -193,17 +223,17 @@ fn man(out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
 fn clap_error(err: &clap::Error) -> i32 {
     match err.kind() {
         ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-            print!("{}", help_text(&err.render().to_string()));
+            out!("{}", help_text(&err.render().to_string()));
             return 0;
         }
         ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand => {
-            eprint!("{}", help_text(&err.render().to_string()));
+            err!("{}", help_text(&err.render().to_string()));
             return out::USAGE;
         }
         _ => {}
     }
     if fr_core::i18n::lang() == Lang::En {
-        eprint!("{}", err.render());
+        err!("{}", err.render());
         return out::USAGE;
     }
     let text = |kind: ContextKind| -> String {
@@ -246,7 +276,7 @@ fn clap_error(err: &clap::Error) -> i32 {
         | ErrorKind::TooManyValues
         | ErrorKind::WrongNumberOfValues => tf!("{arg} 的值数量不正确", arg = arg),
         _ => {
-            eprint!("{}", err.render());
+            err!("{}", err.render());
             return out::USAGE;
         }
     };
@@ -261,12 +291,12 @@ fn clap_error(err: &clap::Error) -> i32 {
     if let Some(suggested) = suggested {
         message.push_str(&tf!("。是指 {name} 吗？", name = suggested));
     }
-    eprintln!("kuaid: {message}");
+    errln!("kuaid: {message}");
     let usage = text(ContextKind::Usage);
     if let Some(usage) = usage.strip_prefix("Usage: ") {
-        eprintln!("{}{}", tr("用法："), help_text(usage));
+        errln!("{}{}", tr("用法："), help_text(usage));
     }
-    eprintln!("{}", tr("请使用 --help 查看帮助。"));
+    errln!("{}", tr("请使用 --help 查看帮助。"));
     out::USAGE
 }
 

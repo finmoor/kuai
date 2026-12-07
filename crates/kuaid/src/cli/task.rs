@@ -132,7 +132,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 return out::ids(file.tasks.iter().map(|task| task.id.as_str()));
             }
             if file.tasks.is_empty() {
-                eprintln!("{}", tr("暂无定时任务"));
+                errln!("{}", tr("暂无定时任务"));
                 return Ok(());
             }
             let mut table = Table::new(&[
@@ -215,7 +215,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 return out::ids(runs.iter().map(|run| run.id.as_str()));
             }
             if runs.is_empty() {
-                eprintln!("{}", tr("暂无运行记录"));
+                errln!("{}", tr("暂无运行记录"));
                 return Ok(());
             }
             let name = |id: &str| {
@@ -260,7 +260,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     (_, true) => out::ids([run.id.as_str()]),
                     _ => {
                         let term = run.term.clone().unwrap_or_default();
-                        println!(
+                        outln!(
                             "{}",
                             tf!("已开始运行 {run}，会话 {term}", run = run.id, term = term)
                         );
@@ -281,7 +281,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             match ctx.json {
                 true => out::json(&run_json(&ended)),
                 false => {
-                    println!("{}", ended.last);
+                    outln!("{}", ended.last);
                     Ok(())
                 }
             }
@@ -308,7 +308,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 (true, _) => out::json(&json!({ "id": id })),
                 (_, true) => out::ids([id.as_str()]),
                 _ => {
-                    println!("{}", tf!("已新建 {id}", id = id));
+                    outln!("{}", tf!("已新建 {id}", id = id));
                     Ok(())
                 }
             }
@@ -361,7 +361,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 &[],
             )?;
             use std::io::Write as _;
-            let mut stdout = std::io::stdout();
+            let mut stdout = out::stdout();
             stdout.write_all(&bytes)?;
             stdout.write_all(b"\x1b[0m\r\n")?;
             Ok(())
@@ -431,12 +431,7 @@ fn edit(
     }
     if let Some(prompt) = &fields.prompt {
         task.prompt = match prompt.as_str() {
-            "-" => {
-                use std::io::Read as _;
-                let mut text = String::new();
-                std::io::stdin().read_to_string(&mut text)?;
-                text
-            }
+            "-" => out::stdin_text()?,
             text => text.to_string(),
         };
     }

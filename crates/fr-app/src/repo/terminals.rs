@@ -40,7 +40,7 @@ use gpui_kit::*;
 
 use super::{HEAD_HEIGHT, Page, RepoView};
 use crate::presets::{self, Start};
-use crate::settings::{RepoEntry, TermSlot};
+use crate::settings::RepoEntry;
 use crate::term_board::{BoardHandle, Row as TermRow, TermBoard, free_number};
 use crate::term_overview::TermOverview;
 use crate::term_split::{self, Handler};
@@ -77,8 +77,8 @@ struct Waiting {
     alive: bool,
     /// kuaid 给它的编号：接上时按编号接（见 [`TerminalView::attach_to`]）
     term: String,
-    /// 开了多久（秒，问到的那一刻）：认上次存下的从预设开的终端用（见 `presets::confirm`）
-    age: u64,
+    /// 开它的预设（kuaid 记着的）：接上以后还不在列表里时叫它的名字，重启时再输入一遍
+    start: Option<Start>,
 }
 
 /// 一个仓库的终端们。
@@ -582,8 +582,7 @@ impl RepoView {
                 number: row.number,
                 alive: row.alive,
                 term: row.id.term.clone(),
-                // 实时列表到的时候已经对过存下的预设了（`TermBoard::arrived`），用不着
-                age: 0,
+                start: row.start.clone(),
             })
             .collect();
         if waiting != self.terminals.waiting {
@@ -684,7 +683,7 @@ impl RepoView {
                         number: terminal::session_number(&repo, &term.key)?,
                         alive: term.alive,
                         term: term.term.clone(),
-                        age: term.age,
+                        start: term.start.clone(),
                     })
                 })
                 .collect();
@@ -697,14 +696,6 @@ impl RepoView {
     /// 记下问到的留着的终端（[`Self::waiting_list`]），到终端页时接上。
     fn set_waiting(&mut self, mut found: Vec<Waiting>, cx: &mut Context<Self>) {
         self.terminals.listed = true;
-        // 上次运行时存下的从预设开的终端：对上了，接回来时叫预设的名字
-        for waiting in &found {
-            let slot = TermSlot {
-                entry: self.entry.clone(),
-                number: waiting.number,
-            };
-            presets::confirm(&slot, &waiting.term, waiting.age, cx);
-        }
         // 实时列表读到了就以它为准（它一直跟着变，这里问到的只是这一刻的）
         if self.board_rows(cx).is_some() {
             return;
@@ -716,37 +707,18 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 加一个接 kuaid 里留着的会话 `term` 的终端，返回它在第几个。`restored`：里面的程序还在跑。
+    /// 加一个接 kuaid 里留着的会话的终端，返回它在第几个。`restored`：里面的程序还在跑。`start`：
+    /// 开它的预设（kuaid 记着的）。
     fn add_terminal(
         &mut self,
         number: u32,
         restored: bool,
-        term: &str,
+        start: Option<Start>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
-        self.add_terminal_in(number, restored, String::new(), Some(term), window, cx)
-    }
-
-    /// 加一个终端，开在仓库里的 `dir` 目录（相对仓库根），返回它在第几个。`term`：要接的是 kuaid 里的
-    /// 哪个会话；新开的是 None。
-    fn add_terminal_in(
-        &mut self,
-        number: u32,
-        restored: bool,
-        dir: String,
-        term: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> usize {
-        let (entry, app, sub) = (self.entry.clone(), self.app.clone(), dir.clone());
-        // 从预设开的（见 [`Self::open_new_terminal`]）：新开出来的 shell 里替用户输入命令。接的是别处
-        // 开的会话（这个序号原来那个结束了，别处又用它开了一个）就不算，不叫预设的名字，重启也不输入
-        let slot = TermSlot {
-            entry: entry.clone(),
-            number,
-        };
-        let start = presets::started(&slot, term, cx);
+        let (entry, app) = (self.entry.clone(), self.app.clone());
+        let dir = String::new();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
                 move |cx| crate::shell::terminal_launch(&entry, &app, number, &dir, cx),
@@ -756,10 +728,10 @@ impl RepoView {
             if restored {
                 view.mark_restored();
             }
-            view.run_on_start(start, Some(slot));
+            view.set_start(start);
             view
         });
-        self.insert_terminal(number, view, sub, window, cx)
+        self.insert_terminal(number, view, String::new(), window, cx)
     }
 
     /// 把终端按序号排进去，返回它在第几个。`sub`：终端开在仓库里的哪个目录（相对仓库根，认终端里
@@ -821,7 +793,8 @@ impl RepoView {
         let before = self.terminals.tabs.len();
         self.adopt_parked(window, cx);
         for waiting in std::mem::take(&mut self.terminals.waiting) {
-            let at = self.add_terminal(waiting.number, waiting.alive, &waiting.term, window, cx);
+            let start = waiting.start.clone();
+            let at = self.add_terminal(waiting.number, waiting.alive, start, window, cx);
             let tab = &mut self.terminals.tabs[at];
             tab.adopted = true;
             // 列表里它是这个编号：列表里没有它了就是结束了（接上以前也算）
@@ -904,6 +877,9 @@ impl RepoView {
                 }
             }
             Page::Git => {}
+        }
+        if from != page {
+            cx.emit(super::RepoEvent::Page);
         }
         cx.notify();
     }
@@ -1220,13 +1196,6 @@ impl RepoView {
         // 留着、还没接上的（没选中过）`kill` 说不了：照编号去结束
         let unattached = self.close_unattached(index, archive, cx);
         let tab = self.terminals.tabs.remove(index);
-        if let Some(term) = tab.view.read(cx).term_id() {
-            let slot = TermSlot {
-                entry: self.entry.clone(),
-                number,
-            };
-            presets::ended(&slot, &term, cx);
-        }
         // 服务器上的终端不说一声的话会接着跑
         let closing = tab
             .view
@@ -1291,32 +1260,21 @@ impl RepoView {
         // 还没接上的：先照编号关掉 kuaid 里的那个会话，关掉了再开（`restart` 自己关不了，原来重启
         // 只是接回了原来那个）
         let closing = self.close_unattached(index, false, cx);
-        // 从预设开的：记着的是这个会话的，重启以后新开的再输入一遍；是别的会话的去掉。还没接上的按它
-        // 等着接的那个会话认（关的也是它）：原来这时不说，新开的会话就认不出是这个预设的了
+        // 起的名字跟到新开的那个上（列表里这个位置上是它的那一行才算）
         let term = self.tab_term(index, cx);
+        let name = self
+            .board_row(index, cx)
+            .filter(|row| row.named && term.as_ref() == Some(&row.id.term))
+            .map(|row| row.label.to_string())
+            .unwrap_or_default();
         let Some(tab) = self.terminals.tabs.get_mut(index) else {
             return;
         };
         // 重开以后是新的终端，不再是「留着、接回来的」
         tab.adopted = false;
         let view = tab.view.clone();
-        let slot = TermSlot {
-            entry: self.entry.clone(),
-            number: tab.number,
-        };
-        if let Some(term) = term {
-            presets::restarting(&slot, &term, cx);
-            // 起的名字跟到新开的那个上
-            if let Some(board) = self.terminals.board.clone() {
-                let id = crate::term_board::TermId {
-                    machine: crate::machines::machine_of(&self.entry).to_string(),
-                    term,
-                };
-                board.update(cx, |board, cx| board.restarting(&id, cx));
-            }
-        }
         self.select_terminal(index, window, cx);
-        view.update(cx, |view, cx| view.restart(closing, cx));
+        view.update(cx, |view, cx| view.restart(closing, name, cx));
     }
 
     // ---------- 改名 ----------
@@ -1377,7 +1335,7 @@ impl RepoView {
             let name = input.read(cx).value().to_string();
             // 和默认的名字一样（没改）不算起了名字：程序自己设的标题还会变
             if row.named || row.label.as_ref() != name.trim() {
-                board.update(cx, |board, cx| board.rename(&row.id, &name, cx));
+                board.update(cx, |board, cx| board.rename(&row.id, &name, window, cx));
             }
         }
         if refocus {

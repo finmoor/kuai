@@ -151,7 +151,43 @@ impl Shared {
             weak.upgrade()
                 .is_some_and(|shared| Archive::ended(&shared, session))
         }));
+        // 会话的名字：记在哪（单元测试不往用户的目录里存），起名字用到的会话以外的
+        if !cfg!(test) {
+            let file = shared.workspaces.path().with_file_name("names.json");
+            shared.terms.names().load(file);
+        }
+        let weak = Arc::downgrade(&shared);
+        shared.terms.set_context(Box::new(move || {
+            weak.upgrade()
+                .map(|shared| shared.name_context())
+                .unwrap_or_default()
+        }));
         shared
+    }
+
+    /// 起名字用到的会话以外的：主机的预设、在跑的定时任务、主机现在的本地时间。
+    fn name_context(&self) -> crate::names::Context {
+        let presets = (self.workspaces.get().presets).unwrap_or_else(fr_core::preset::builtins);
+        let file = self.tasks.get();
+        let runs = (file.runs.iter())
+            .filter(|run| run.ended.is_none())
+            .filter_map(|run| {
+                let task = file.task(&run.task)?;
+                Some(crate::names::RunOf {
+                    term: run.term.clone()?,
+                    task: task.id.clone(),
+                    name: task.name.clone(),
+                    run: run.id.clone(),
+                    at: run.at,
+                    started: run.started,
+                })
+            })
+            .collect();
+        crate::names::Context {
+            presets,
+            runs,
+            now: Some(crate::clock::now().wall),
+        }
     }
 
     /// 常驻进程启动后：补存上次意外退出时在跑的会话，开始记在跑的。
@@ -680,8 +716,16 @@ fn subscribe(shared: &Shared, conn: &Conn, id: u64, params: Value) -> Result<()>
     Ok(())
 }
 
-/// `session.archive`：存下再结束。对话会话没说过话、没什么可存的回 `{}`。
+/// `session.archive`：存下再结束。对话会话没说过话、没什么可存的回 `{}`。没给名字用会话起的名字。
 fn archive_session(shared: &Shared, id: &str, name: &str) -> Result<Value> {
+    let given = match name.trim().is_empty() {
+        true => (shared.terms.sessions().into_iter())
+            .find(|info| info.term == id)
+            .map(|info| info.name)
+            .unwrap_or_default(),
+        false => name.to_string(),
+    };
+    let name = given.as_str();
     if fr_core::agent::is_agent_id(id) {
         return match shared.agents.close(id, true) {
             Some(info) => Ok(serde_json::to_value(
@@ -916,15 +960,32 @@ fn handle(
             }
         }
         m::SESSION_LIST => {
-            let items = shared.terms.with_extra(shared.terms.list());
+            let items = shared.terms.sessions();
             conn.reply(id, Ok(json!({ "items": items })));
+        }
+        m::SESSION_SET => {
+            let set = (|| {
+                let wanted = required(&request.params, "id")?;
+                let name = match param("name") {
+                    None => None,
+                    Some(value) => Some(value.as_str().ok_or_else(|| bad_param("name"))?),
+                };
+                // null 是去掉
+                let start = match param("start") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(value) => Some(Some(serde_json::from_value(value.clone()).map_err(bad)?)),
+                };
+                shared.terms.set(&wanted, name, start)
+            })();
+            conn.reply(id, set.map(|()| json!({})));
         }
         m::SESSION_GET => {
             let found = required(&request.params, "id")
                 .and_then(|wanted| {
                     shared
                         .terms
-                        .with_extra(shared.terms.list())
+                        .sessions()
                         .into_iter()
                         .find(|info| info.term == wanted)
                         .ok_or_else(|| gone(tr("会话已结束")))

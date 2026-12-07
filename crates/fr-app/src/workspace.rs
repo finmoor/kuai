@@ -785,15 +785,23 @@ impl Workspace {
                 crate::windows::note_place(this.handle, &this.host, state, cx);
             });
         }
-        // 主窗口恢复上次显示着的那一页：看着仓库的回到那个仓库，别的回到会话页（管理页不恢复）
+        // 主窗口恢复上次显示着的那一页：仓库的 Git 页、文件页回到那个仓库的那一页，SSH 页、任务页照旧，
+        // 别的回到会话页（管理页不恢复）
         let front = match primary {
             true => app.read(cx).tabs().front.clone(),
             false => Front::Terms,
         };
+        let files = matches!(front, Front::Files(_));
         this.page = match front {
             Front::Tasks => Page::Tasks,
-            Front::Repo(entry) => {
+            Front::Ssh => Page::Ssh,
+            Front::Repo(entry) | Front::Files(entry) => {
                 let tab = this.build_tab(entry, window, cx);
+                if files {
+                    tab.shown(cx)
+                        .update(cx, |view, cx| view.show_files(window, cx));
+                }
+                this.want_files = files;
                 this.tabs.push(tab);
                 Page::Repo(0)
             }
@@ -1965,6 +1973,7 @@ impl Workspace {
                     overview.new_terminal_in(entry, dir, start, window, cx)
                 });
             }
+            RepoEvent::Page => this.persist(cx),
         })
         .detach();
         // 上次关这个仓库的标签页时说明框里还有没提交的内容：放回去
@@ -2739,10 +2748,14 @@ impl Workspace {
         let repos: Vec<RepoEntry> = self.front_repo().into_iter().collect();
         let front = match self.page {
             Page::Servers => Front::Servers,
-            // SSH 页不记：下次启动回到会话页
-            Page::Terms | Page::Empty | Page::Ssh => Front::Terms,
+            Page::Ssh => Front::Ssh,
+            Page::Terms | Page::Empty => Front::Terms,
             Page::Tasks => Front::Tasks,
-            Page::Repo(_) => repos.first().cloned().map_or(Front::Terms, Front::Repo),
+            Page::Repo(_) => match (repos.first().cloned(), self.side(cx)) {
+                (Some(entry), Some(bar::Side::Files)) => Front::Files(entry),
+                (Some(entry), _) => Front::Repo(entry),
+                (None, _) => Front::Terms,
+            },
         };
         self.app.update(cx, |app, _| app.set_tabs(repos, front));
     }

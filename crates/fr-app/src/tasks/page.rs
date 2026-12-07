@@ -595,7 +595,7 @@ impl TaskPage {
             this.update_in(cx, |this, window, cx| {
                 // 会话页里按任务的名字认得出是哪一个
                 this.board
-                    .update(cx, |board, cx| board.rename(&id, &label, cx));
+                    .update(cx, |board, cx| board.rename(&id, &label, window, cx));
                 // 还开着的是这一次才回到任务（运行记录推过来时 `sync_run` 也会关）
                 // 挪到了哪里，转之前的说明和确认框里写着，不另提示
                 if this.open_run.as_ref() == Some(&(machine, run)) {

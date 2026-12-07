@@ -1,7 +1,7 @@
 //! 输出和交互：表格、JSON、时间的写法、确认、退出码、按名字找目标。
 
 use std::fmt;
-use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
@@ -67,6 +67,16 @@ pub fn exit_code(err: &anyhow::Error) -> i32 {
     }
 }
 
+/// 读完标准输入。Windows PowerShell 5.1 往程序的管道里写的开头带 UTF-8 的 BOM，去掉。
+pub fn stdin_text() -> Result<String> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
+}
+
 pub fn stdin_tty() -> bool {
     std::io::stdin().is_terminal()
 }
@@ -113,7 +123,7 @@ pub fn targets(list: Vec<String>) -> Result<Vec<String>> {
         }
         for line in std::io::stdin().lock().lines() {
             let line = line?;
-            let line = line.trim();
+            let line = line.trim_start_matches('\u{feff}').trim();
             if !line.is_empty() {
                 out.push(line.to_string());
             }
@@ -178,26 +188,230 @@ pub fn not_found(what: &str, query: &str) -> anyhow::Error {
     .into()
 }
 
+/// 标准输出。读它的是 PowerShell 时按控制台代码页写（见 [`Text`]）。
+pub fn stdout() -> Text<io::StdoutLock<'static>> {
+    Text::new(io::stdout().lock(), code_page::stdout())
+}
+
+/// 标准错误，同 [`stdout`]。
+pub fn stderr() -> Text<io::StderrLock<'static>> {
+    Text::new(io::stderr().lock(), code_page::stderr())
+}
+
+/// 写字的地方：PowerShell 按控制台代码页（`[Console]::OutputEncoding`）解码外部程序的输出，
+/// 读的是它、代码页又不是 UTF-8 时转成那个代码页，不然中文全乱。
+pub struct Text<W: Write> {
+    inner: W,
+    cp: Option<u32>,
+    /// 末尾还没写完的字
+    rest: Vec<u8>,
+}
+
+impl<W: Write> Text<W> {
+    fn new(inner: W, cp: Option<u32>) -> Text<W> {
+        Text {
+            inner,
+            cp,
+            rest: Vec::new(),
+        }
+    }
+}
+
+impl<W: Write> Write for Text<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(cp) = self.cp else {
+            return self.inner.write(buf);
+        };
+        self.rest.extend_from_slice(buf);
+        let bytes = std::mem::take(&mut self.rest);
+        let mut at = 0;
+        while at < bytes.len() {
+            let (valid, bad) = match std::str::from_utf8(&bytes[at..]) {
+                Ok(text) => (text.len(), None),
+                Err(err) => (err.valid_up_to(), Some(err.error_len())),
+            };
+            let text = std::str::from_utf8(&bytes[at..at + valid]).unwrap_or_default();
+            self.inner.write_all(&code_page::encode(cp, text))?;
+            at += valid;
+            match bad {
+                None => {}
+                // 不是 UTF-8 的原样写
+                Some(Some(len)) => {
+                    self.inner.write_all(&bytes[at..at + len])?;
+                    at += len;
+                }
+                // 末尾的字不完整，等后面的
+                Some(None) => {
+                    self.rest = bytes[at..].to_vec();
+                    break;
+                }
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Write> Drop for Text<W> {
+    fn drop(&mut self) {
+        let _ = self.inner.write_all(&self.rest);
+    }
+}
+
+/// 读标准输出（错误）的 PowerShell 用的代码页。不是它读、代码页是 UTF-8 的是 None。
+#[cfg(windows)]
+mod code_page {
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Globalization::{CP_UTF8, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    use windows_sys::Win32::System::Console::{
+        GetConsoleOutputCP, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+
+    pub fn stdout() -> Option<u32> {
+        static CP: OnceLock<Option<u32>> = OnceLock::new();
+        *CP.get_or_init(|| reader_cp(STD_OUTPUT_HANDLE))
+    }
+
+    pub fn stderr() -> Option<u32> {
+        static CP: OnceLock<Option<u32>> = OnceLock::new();
+        *CP.get_or_init(|| reader_cp(STD_ERROR_HANDLE))
+    }
+
+    /// PowerShell 的 `|`、`$x = …`、`> 文件` 用的管道是它自己建、自己读的；它把自己的输出
+    /// 直接交给我们时（脚本里的最后一条命令）读的是外面的程序，不转。
+    fn reader_cp(which: STD_HANDLE) -> Option<u32> {
+        // SAFETY: 只查询标准句柄，不关
+        let handle = unsafe { GetStdHandle(which) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: 同上
+        if unsafe { GetFileType(handle) } != FILE_TYPE_PIPE {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: 同上；pid 是有效的指针
+        if unsafe { GetNamedPipeServerProcessId(handle, &mut pid) } == 0 {
+            return None;
+        }
+        let image = crate::term::process_image(pid)?;
+        let name = std::path::Path::new(&image).file_name()?.to_str()?;
+        if !["pwsh.exe", "powershell.exe"]
+            .iter()
+            .any(|shell| name.eq_ignore_ascii_case(shell))
+        {
+            return None;
+        }
+        // SAFETY: 无参数
+        let cp = unsafe { GetConsoleOutputCP() };
+        (cp != 0 && cp != CP_UTF8).then_some(cp)
+    }
+
+    /// 转成代码页 `cp`，没有的字写成 `?`。转不了的照原样。
+    pub fn encode(cp: u32, text: &str) -> Vec<u8> {
+        if text.is_ascii() {
+            return text.as_bytes().to_vec();
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let convert = |flags, out: &mut [u8]| {
+            // SAFETY: 两块缓冲区和它们的长度如实给了；out 为空时只问要多长
+            unsafe {
+                WideCharToMultiByte(
+                    cp,
+                    flags,
+                    wide.as_ptr(),
+                    wide.len() as i32,
+                    if out.is_empty() {
+                        std::ptr::null_mut()
+                    } else {
+                        out.as_mut_ptr()
+                    },
+                    out.len() as i32,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                )
+            }
+        };
+        // 不「近似」：∕ 不能变成 /。有的代码页不认这个标志，再不带试一次
+        for flags in [WC_NO_BEST_FIT_CHARS, 0] {
+            let need = convert(flags, &mut []);
+            if need > 0 {
+                let mut out = vec![0; need as usize];
+                if convert(flags, &mut out) == need {
+                    return out;
+                }
+            }
+        }
+        text.as_bytes().to_vec()
+    }
+}
+
+#[cfg(not(windows))]
+mod code_page {
+    pub fn stdout() -> Option<u32> {
+        None
+    }
+
+    pub fn stderr() -> Option<u32> {
+        None
+    }
+
+    pub fn encode(_cp: u32, text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+}
+
+/// JSON 写出去的样子：读的一方按别的代码页解码时只写 ASCII（别的字写成 `\uXXXX`），
+/// `ConvertFrom-Json`、存成文件、交给 jq 都不乱。
+pub fn json_text(text: String) -> String {
+    match code_page::stdout() {
+        Some(_) => ascii_json(&text),
+        None => text,
+    }
+}
+
+/// JSON 里只有字符串会有非 ASCII 的字，整段换成 `\uXXXX` 还是同一个 JSON。
+fn ascii_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+            continue;
+        }
+        let mut units = [0u16; 2];
+        for unit in ch.encode_utf16(&mut units) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    out
+}
+
 /// 输出 JSON（单个结果）。
 pub fn json(value: &impl Serialize) -> Result<()> {
-    let mut out = std::io::stdout().lock();
-    serde_json::to_writer_pretty(&mut out, value)?;
-    writeln!(out)?;
+    let text = json_text(serde_json::to_string_pretty(value)?);
+    writeln!(stdout(), "{text}")?;
     Ok(())
 }
 
 /// 输出一行 JSON（持续输出用 JSON Lines）。
 pub fn json_line(value: &impl Serialize) -> Result<()> {
-    let mut out = std::io::stdout().lock();
-    serde_json::to_writer(&mut out, value)?;
-    writeln!(out)?;
+    let text = json_text(serde_json::to_string(value)?);
+    let mut out = stdout();
+    writeln!(out, "{text}")?;
     out.flush()?;
     Ok(())
 }
 
 /// 输出编号，一行一个（`-q`）。
 pub fn ids<'a>(list: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    let mut out = std::io::stdout().lock();
+    let mut out = stdout();
     for id in list {
         writeln!(out, "{id}")?;
     }
@@ -256,7 +470,7 @@ impl Table {
                     .unwrap_or(0)
             })
             .collect();
-        let mut out = std::io::stdout().lock();
+        let mut out = stdout();
         for row in &rows {
             let mut line = String::new();
             for (i, cell) in row.iter().enumerate() {
@@ -297,7 +511,7 @@ pub fn fields(pairs: &[(&str, String)]) -> Result<()> {
         .map(|(name, _)| name.width())
         .max()
         .unwrap_or(0);
-    let mut out = std::io::stdout().lock();
+    let mut out = stdout();
     for (name, value) in pairs {
         if value.is_empty() {
             continue;
@@ -441,6 +655,46 @@ pub fn parse_since(text: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 只写_ascii_的_json_还是同一个() {
+        let value = serde_json::json!({ "name": "前端😀", "id": "t1" });
+        let text = ascii_json(&serde_json::to_string_pretty(&value).unwrap());
+        assert!(text.is_ascii());
+        assert!(text.contains(r#""\u524d\u7aef\ud83d\ude00""#));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 按代码页写() {
+        let write = |cp, parts: &[&[u8]]| {
+            let mut bytes = Vec::new();
+            let mut text = Text::new(&mut bytes, Some(cp));
+            for part in parts {
+                text.write_all(part).unwrap();
+            }
+            drop(text);
+            bytes
+        };
+        let gbk = b"\xc7\xb0\xb6\xcb ok\n".to_vec();
+        assert_eq!(write(936, &["前端 ok\n".as_bytes()]), gbk);
+        // 一个字拆在两次写里
+        let utf8 = "前端 ok\n".as_bytes();
+        assert_eq!(write(936, &[&utf8[..2], &utf8[2..]]), gbk);
+        // 不是 UTF-8 的原样写
+        assert_eq!(write(936, &[&b"a\xffb"[..]]), b"a\xffb");
+        // 没有的字是 ?，也不「近似」成别的字
+        let emoji = write(936, &["😀".as_bytes()]);
+        assert!(!emoji.is_empty() && emoji.iter().all(|byte| *byte == b'?'));
+        assert_eq!(write(437, &["a∕b".as_bytes()]), b"a?b");
+        // 不转的原样
+        let mut bytes = Vec::new();
+        Text::new(&mut bytes, None)
+            .write_all("前端".as_bytes())
+            .unwrap();
+        assert_eq!(bytes, "前端".as_bytes());
+    }
 
     #[test]
     fn 表格按显示宽度截断() {

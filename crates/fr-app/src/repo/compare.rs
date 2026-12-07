@@ -308,7 +308,7 @@ impl Compare {
 
 /// 一段界面文字大概多宽：汉字、全角标点、箭头按字号算，字母、数字、间隔号这些按一半多一点
 /// （估得偏宽）。只用来定顶上一条放不放得下。
-fn text_width(text: &str, size: f32) -> f32 {
+pub(super) fn text_width(text: &str, size: f32) -> f32 {
     let wide = text
         .chars()
         .filter(|c| *c >= '\u{2e80}' || ('\u{2190}'..='\u{21ff}').contains(c))

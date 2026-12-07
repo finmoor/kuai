@@ -26,12 +26,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use fr_core::events::Topic;
-use fr_core::protocol::{Response, TermExit, TermInfo, TermMark, TermMarks, TermOpen, TermOpened};
+use fr_core::protocol::{
+    Response, SessionStart, TermExit, TermInfo, TermMark, TermMarks, TermOpen, TermOpened,
+};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
+#[cfg(windows)]
+pub use programs::process_image;
 pub use programs::{Procs, descendants, descends, process_args, process_cwd, process_env};
 use screen::Screen;
 pub use screen::Size;
@@ -682,6 +686,8 @@ impl Session {
             programs: Some(programs),
             agent: None,
             ssh: self.ssh.as_ref().map(|link| link.brief()),
+            // 起的名字、列表里写的名字由登记表填（见 `crate::names`）
+            ..TermInfo::default()
         }
     }
 
@@ -892,7 +898,14 @@ struct Inner {
     on_end: Mutex<Option<EndHook>>,
     /// 列表里另外加上的（对话会话）
     extra: Mutex<Option<ExtraList>>,
+    /// 会话起的名字、开它的预设（见 `crate::names`）
+    names: crate::names::Names,
+    /// 起名字用到的会话以外的（预设、定时任务、主机时间）；没有是空的
+    context: Mutex<Option<ContextFn>>,
 }
+
+/// 起名字用到的会话以外的（见 [`crate::names::Context`]）。
+pub type ContextFn = Box<dyn Fn() -> crate::names::Context + Send + Sync>;
 
 /// 列表里另外加上的会话（对话会话）。
 pub type ExtraList = Box<dyn Fn() -> Vec<TermInfo> + Send + Sync>;
@@ -960,10 +973,16 @@ struct Brief {
     programs: Option<Vec<String>>,
     agent: Option<fr_core::agent::Brief>,
     ssh: Option<fr_core::protocol::SshBrief>,
+    name: String,
+    label: String,
+    start: Option<SessionStart>,
 }
 
 fn brief(info: &TermInfo, beat: u64) -> Brief {
     Brief {
+        name: info.name.clone(),
+        label: info.label.clone(),
+        start: info.start.clone(),
         title: info.title.clone(),
         size: (info.cols, info.rows),
         alive: info.alive,
@@ -1007,7 +1026,7 @@ fn watch_loop(inner: Weak<Inner>, events: Arc<Events>) {
             return;
         }
         watch.beat += 1;
-        let all = registry.with_extra(registry.list());
+        let all = registry.sessions();
         events.publish(Topic::Sessions, Now::Items(session_items(&all, watch.beat)));
     }
 }
@@ -1023,7 +1042,49 @@ impl Registry {
             watch: Mutex::default(),
             on_end: Mutex::default(),
             extra: Mutex::default(),
+            names: crate::names::Names::default(),
+            context: Mutex::default(),
         }))
+    }
+
+    /// 会话起的名字、开它的预设记在哪（见 `crate::names`）。
+    pub fn names(&self) -> &crate::names::Names {
+        &self.0.names
+    }
+
+    /// 起名字用到的会话以外的从 `context` 拿。
+    pub fn set_context(&self, context: ContextFn) {
+        *self.0.context.lock().unwrap() = Some(context);
+    }
+
+    /// 会话列表（终端加对话会话）：填上起的名字、开它的预设，算好列表里写的名字（`label`）。
+    pub fn sessions(&self) -> Vec<TermInfo> {
+        let mut list = self.with_extra(self.list());
+        let context = match self.0.context.lock().unwrap().as_ref() {
+            Some(context) => context(),
+            None => crate::names::Context::default(),
+        };
+        self.0.names.apply(&mut list, &context, now_secs());
+        list
+    }
+
+    /// `session.set`：改会话起的名字（空的是改回默认的）、开它的预设（None 是去掉），没给的不变。
+    pub fn set(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        start: Option<Option<SessionStart>>,
+    ) -> Result<()> {
+        let now = now_secs();
+        let created = match self.get(id) {
+            Some(session) => session.created,
+            None => (self.with_extra(Vec::new()).iter())
+                .find(|info| info.term == id)
+                .map(|info| now.saturating_sub(info.age))
+                .ok_or_else(|| ApiError::not_found(tr("会话已结束")))?,
+        };
+        self.0.names.set(id, created, name, start);
+        Ok(())
     }
 
     /// 列表里另外加上 `extra` 给的（对话会话）。
@@ -1094,6 +1155,8 @@ impl Registry {
         let session = self.create(New {
             env,
             shell: params.shell.clone(),
+            name: params.name.clone(),
+            start: params.start.clone(),
             ..New::new(key, params.cwd.clone(), size)
         })?;
         // 先接上再开始读输出：第一个字也不会漏
@@ -1174,6 +1237,8 @@ impl Registry {
             shell,
             program,
             ssh,
+            name,
+            start,
         } = new;
         let cwd = cwd.as_str();
         let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
@@ -1207,6 +1272,10 @@ impl Registry {
             discard: AtomicBool::new(false),
             ssh,
         });
+        // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
+        if !name.trim().is_empty() || start.is_some() {
+            self.0.names.opened(&id, session.created, &name, start);
+        }
         self.0.sessions.lock().unwrap().insert(id, session.clone());
         Ok(session)
     }
@@ -1219,6 +1288,7 @@ impl Registry {
         size: Size,
         env: Vec<(String, String)>,
         shell: Vec<String>,
+        start: Option<SessionStart>,
     ) -> Result<Arc<Session>> {
         let key = session_key(key);
         {
@@ -1245,6 +1315,7 @@ impl Registry {
         let session = self.create(New {
             env,
             shell,
+            start,
             ..New::new(key, cwd.to_string(), size)
         })?;
         session.backend.start(session.clone());
@@ -1281,7 +1352,7 @@ impl Registry {
     /// 订阅 `sessions`：推快照，没在盯着就开始盯（见 [`watch_loop`]）。
     pub fn join(&self, events: &Arc<Events>, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
         let mut watch = self.0.watch.lock().unwrap();
-        let all = self.with_extra(self.list());
+        let all = self.sessions();
         let now = Now::Items(session_items(&all, watch.beat));
         events.join(conn, id, out, Topic::Sessions, now, since);
         if !watch.running {
@@ -1503,6 +1574,9 @@ struct New {
     shell: Vec<String>,
     program: Vec<String>,
     ssh: Option<Arc<crate::sshx::Link>>,
+    /// 开它时给的名字、预设（见 `crate::names`）
+    name: String,
+    start: Option<SessionStart>,
 }
 
 impl New {
@@ -1515,6 +1589,8 @@ impl New {
             shell: Vec::new(),
             program: Vec::new(),
             ssh: None,
+            name: String::new(),
+            start: None,
         }
     }
 }
@@ -1618,8 +1694,7 @@ pub(crate) mod tests {
             cwd: "/repo".into(),
             cols: 20,
             rows: 4,
-            shell: Vec::new(),
-            launch: None,
+            ..TermOpen::default()
         };
         registry
             .open(&params, Vec::new(), caller(conn, request), out)
@@ -2091,8 +2166,7 @@ pub(crate) mod tests {
             cwd: "/repo".into(),
             cols: 20,
             rows: 4,
-            shell: Vec::new(),
-            launch: None,
+            ..TermOpen::default()
         };
         let refused = registry.open(&params, Vec::new(), caller(1, 1), &out);
         assert!(refused.is_err());

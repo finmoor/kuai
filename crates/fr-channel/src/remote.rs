@@ -1151,25 +1151,23 @@ impl Connection {
     /// 开（或者接上）一个终端：kuaid 里有名字是 `key` 的终端会话就接上它，没有就在 `cwd` 里开一个
     /// 登录 shell。返回的流先给会话的编号，再是程序的输出（接上已有会话时，开头是还原屏幕的那一段），
     /// 程序结束时给退出码。丢弃这个流只是断开，里面的程序接着跑；要结束它用 [`Self::term_close`]。
-    /// `shell`：新开时用哪个 shell（程序和参数），空着由 kuaid 定。
-    pub fn term_open(
-        &self,
-        key: &str,
-        cwd: &str,
-        shell: &[String],
-        launch: Option<fr_core::protocol::TermLaunch>,
-        cols: u16,
-        rows: u16,
-    ) -> TermStream {
-        let params = TermOpen {
-            key: key.to_string(),
-            cwd: cwd.to_string(),
-            cols,
-            rows,
-            shell: shell.to_vec(),
-            launch,
-        };
+    pub fn term_open(&self, params: &TermOpen) -> TermStream {
         self.term_stream(m::TERM_OPEN, json!(params))
+    }
+
+    /// 给会话起名字（空的是改回默认的）。
+    pub fn session_rename(&self, id: &str, name: &str) -> BoxFuture<'static, Result<()>> {
+        self.session_set(json!({ "id": id, "name": name }))
+    }
+
+    /// 会话不再算从预设开的（程序没起来，只是个 shell）：不叫预设的名字。
+    pub fn session_drop_start(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        self.session_set(json!({ "id": id, "start": null }))
+    }
+
+    fn session_set(&self, params: serde_json::Value) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::SESSION_SET, params, Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
     }
 
     /// 接上指定编号的终端会话。

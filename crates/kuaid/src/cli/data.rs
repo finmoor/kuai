@@ -112,7 +112,7 @@ pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
                 return out::ids(list.iter().map(|repo| repo.path.as_str()));
             }
             if list.is_empty() {
-                eprintln!("{}", tr("暂无仓库"));
+                errln!("{}", tr("暂无仓库"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("名称"), tr("路径")]);
@@ -158,7 +158,7 @@ fn done(ctx: &Ctx, items: &[String], text: impl Fn(&str) -> String) -> Result<()
         return Ok(());
     }
     for item in items {
-        println!("{}", text(item));
+        outln!("{}", text(item));
     }
     Ok(())
 }
@@ -206,7 +206,7 @@ pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
                 return out::ids(store.workspaces.iter().map(|ws| ws.id.as_str()));
             }
             if store.workspaces.is_empty() {
-                eprintln!("{}", tr("暂无工作区"));
+                errln!("{}", tr("暂无工作区"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("编号"), tr("名称"), tr("仓库")]);
@@ -306,7 +306,7 @@ fn created(ctx: &Ctx, id: &str) -> Result<()> {
         (true, _) => out::json(&json!({ "id": id })),
         (_, true) => out::ids([id]),
         _ => {
-            println!("{}", tf!("已新建 {id}", id = id));
+            outln!("{}", tf!("已新建 {id}", id = id));
             Ok(())
         }
     }
@@ -473,12 +473,12 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 Some(id) => save(&mut client, store.presets.clone(), id),
                 None if ctx.json => out::json(&json!({ "default": default })),
                 None if default.is_empty() => {
-                    println!("{}", tr("未设置默认预设"));
+                    outln!("{}", tr("未设置默认预设"));
                     Ok(())
                 }
                 None => {
                     let name = list.iter().find(|preset| preset.id == default);
-                    println!(
+                    outln!(
                         "{}",
                         name.map_or(default.as_str(), |preset| preset.name.as_str())
                     );
@@ -511,7 +511,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 return out::ids(store.servers.iter().map(|server| server.id.as_str()));
             }
             if store.servers.is_empty() {
-                eprintln!("{}", tr("暂无主机"));
+                errln!("{}", tr("暂无主机"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("编号"), tr("名称"), tr("目标"), tr("跳板机")]);
