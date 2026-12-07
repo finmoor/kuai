@@ -37,7 +37,7 @@ mod prefs;
 mod preview;
 mod scroll;
 
-pub use attach::{Attachment, Pasted, from_clipboard};
+pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
 pub(crate) use attach::{image_bytes, local_paths, uploads};
 pub use links::LinkBase;
 pub use prefs::{font_choices, set_prefs, set_prefs_writer};
@@ -68,7 +68,7 @@ use alacritty_terminal::tty::{self, Options, Shell};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
 use fr_channel::{Connection, TermItem, TermMark, TermStream, UploadItem};
 use fr_core::i18n::tr;
-use fr_core::protocol::SshBrief;
+use fr_core::protocol::{SshBrief, TermOpen};
 use fr_core::tf;
 use futures::channel::mpsc;
 use futures::future::LocalBoxFuture;
@@ -93,24 +93,15 @@ const MIN_WATCH_FONT: f32 = 8.;
 const RUN_QUIET: Duration = Duration::from_millis(300);
 /// 新终端等提示符最多等这么久，看不出来也照样输入预设的命令
 const RUN_GIVE_UP: Duration = Duration::from_secs(8);
+/// 输入预设的命令以后看这么久有没有「找不到命令」：Windows PowerShell 5.1 第一次找不到命令时
+/// 要先扫一遍模块，十几秒才报
+const MISSING_CHECK: Duration = Duration::from_secs(30);
 
 /// 服务器上终端会话的名字里，仓库路径和序号之间的分隔符（路径里不会有的一个控制字符）
 const KEY_SEPARATOR: char = '\u{1f}';
 
 /// 请 kuaid 结束一个终端的请求（已经发出去了，等的是它的回答）。
 pub type Closing = futures::future::BoxFuture<'static, anyhow::Result<()>>;
-
-/// 显示终端的标题：Windows 上 shell 刚启动时标题是它自己的完整路径
-/// （`C:\Program Files\PowerShell\7\pwsh.exe`），只留程序名（`pwsh`，不带 `.exe`），别的照原样。
-/// 仓库的终端页、会话页、停下的提醒都这样写。
-pub fn short_title(title: &str) -> SharedString {
-    let is_program_path = title.to_lowercase().ends_with(".exe") && title.contains(['\\', '/']);
-    match title.rsplit(['\\', '/']).next() {
-        // 结尾的 .exe 是 ASCII，按字节截不会截到半个字
-        Some(name) if is_program_path => name[..name.len() - 4].to_string().into(),
-        _ => title.to_string().into(),
-    }
-}
 
 /// 仓库的第 `number` 个终端在 kuaid 里的会话名字。第 1 个就是仓库路径（1.5 只有一个终端时
 /// 用的就是它，升上来以后接得上），之后的在后面加分隔符和序号。
@@ -353,16 +344,12 @@ impl Session {
         })
     }
 
-    /// 接上开在 kuaid 里的终端：请 kuaid 接上（或者新开）名字是 `key` 的会话，它的输出喂给这里的
-    /// 仿真器。给了 `id` 就只按编号接那一个，不在了也不新开。
-    #[allow(clippy::too_many_arguments)]
+    /// 接上开在 kuaid 里的终端：请 kuaid 接上（或者按 `open` 新开）名字是 `open.key` 的会话，它的
+    /// 输出喂给这里的仿真器。给了 `id` 就只按编号接那一个，不在了也不新开。
     fn attach(
         conn: Arc<Connection>,
-        key: &str,
-        cwd: &str,
-        shell: &[String],
+        mut open: TermOpen,
         id: Option<&str>,
-        first: Option<fr_core::protocol::TermLaunch>,
         ssh: Option<SshLaunch>,
         grid: Grid,
         cell: Size<Pixels>,
@@ -371,10 +358,18 @@ impl Session {
         let (cols, rows) = (grid.cols as u16, grid.rows as u16);
         let stream = match (id, ssh) {
             (Some(id), _) => conn.term_attach(id, cols, rows),
-            (None, Some(ssh)) => {
-                conn.ssh_open(&ssh.host, key, ssh.secrets, ssh.dir.as_deref(), cols, rows)
+            (None, Some(ssh)) => conn.ssh_open(
+                &ssh.host,
+                &open.key,
+                ssh.secrets,
+                ssh.dir.as_deref(),
+                cols,
+                rows,
+            ),
+            (None, None) => {
+                (open.cols, open.rows) = (cols, rows);
+                conn.term_open(&open)
             }
-            (None, None) => conn.term_open(key, cwd, shell, first, cols, rows),
         };
         Self::remote(conn, stream, id.map(str::to_string), grid, cell, cx)
     }
@@ -751,10 +746,10 @@ pub struct TerminalView {
     scroll: scroll::ScrollUi,
     /// 按住 Ctrl 指着的链接、认路径要的东西（见 [`links`]）
     links: links::LinkUi,
-    /// 新开的 shell 里要替用户输入的命令（新建终端时选的预设，见 `presets.rs`）
+    /// 新开的 shell 里要替用户输入的命令（新建终端时选的预设，见 `presets.rs`）；接上的会话是它开的预设
     run: Option<Start>,
-    /// 这是哪个仓库的第几个终端：开好了告诉 `presets` 是 kuaid 里的哪个会话（见 [`crate::presets::opened`]）
-    run_slot: Option<crate::settings::TermSlot>,
+    /// 下一次新开的会话叫什么（重启时留着原来起的名字），开出来时交给 kuaid
+    run_name: String,
     /// 下一次开出来的是新的会话就输入 `run`：刚建好、重启以后。接上的是已有的会话（重开 Kuai、
     /// 别处开着的）就不输入；断线重连后 kuaid 里那个会话没了、开了个新的也不输入（`npm run deploy`
     /// 这种命令不能自己再跑一遍）
@@ -1029,7 +1024,7 @@ impl TerminalView {
             run_due: false,
             run_check: None,
             missing: None,
-            run_slot: None,
+            run_name: String::new(),
             run_quiet: None,
             run_give_up: None,
             ssh: false,
@@ -1200,12 +1195,17 @@ impl TerminalView {
         crate::presets::display_name(self.title.as_deref(), self.run.as_ref())
     }
 
-    /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设）。接上的是已有的会话就不输入。
-    /// 要在第一次画出来（开始连接）之前调用。`slot`：这是哪个仓库的第几个终端。
-    pub fn run_on_start(&mut self, start: Option<Start>, slot: Option<crate::settings::TermSlot>) {
+    /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设），会话叫 `name`（空的是默认的）。
+    /// 接上的是已有的会话就不输入。要在第一次画出来（开始连接）之前调用。
+    pub fn run_on_start(&mut self, start: Option<Start>, name: String) {
         self.run_armed = start.is_some();
         self.run = start;
-        self.run_slot = slot;
+        self.run_name = name;
+    }
+
+    /// 接上的已有会话是从哪个预设开的（kuaid 记着的）：还不在列表里时叫它的名字，重启时再输入一遍。
+    pub fn set_start(&mut self, start: Option<Start>) {
+        self.run = start;
     }
 
     /// 已经开始开了（在连、开好了），预设的命令还没输入：这时放掉画面，kuaid 里开好的 shell 就等不到它。
@@ -1248,12 +1248,14 @@ impl TerminalView {
         }
     }
 
-    /// 结束里面的进程，重新开一个（下一帧知道大小了再启动）。kuaid 里的会话要等它关掉了再开，
-    /// 不然按名字开接上的还是它；`closing` 是调用的另外去关的（还没接上的终端 [`Self::kill`]
-    /// 关不了，见仓库终端页的 `close_unattached`）。关不掉就不开，说一声，按 Enter 再试。
-    pub fn restart(&mut self, closing: Option<Closing>, cx: &mut Context<Self>) {
+    /// 结束里面的进程，重新开一个（下一帧知道大小了再启动），新开的叫 `name`（原来起的名字，空的是
+    /// 默认的）。kuaid 里的会话要等它关掉了再开，不然按名字开接上的还是它；`closing` 是调用的另外
+    /// 去关的（还没接上的终端 [`Self::kill`] 关不了，见仓库终端页的 `close_unattached`）。关不掉就
+    /// 不开，说一声，按 Enter 再试。
+    pub fn restart(&mut self, closing: Option<Closing>, name: String, cx: &mut Context<Self>) {
         let closing = self.kill().or(closing);
         self.reopen(cx);
+        self.run_name = name;
         // 从预设开的：新开的 shell 里再输入一遍
         self.run_armed = self.run.is_some();
         let Some(closing) = closing else {
@@ -1395,18 +1397,21 @@ impl TerminalView {
                             this.run_armed = false;
                             this.run_remote = true;
                         }
-                        let session = Session::attach(
-                            conn,
-                            &key,
-                            &cwd,
-                            &shell,
-                            attach.as_deref(),
-                            first,
-                            ssh,
-                            grid,
-                            cell,
-                            cx,
-                        );
+                        // 新开的会话叫什么、从哪个预设开的交给 kuaid 记（接上已有的会话时不管）。
+                        // 不再输入命令的（断线重连）不算那个预设的
+                        let start =
+                            (this.run.clone()).filter(|_| this.run_armed || this.run_remote);
+                        let open = TermOpen {
+                            key,
+                            cwd,
+                            shell,
+                            launch: first,
+                            start,
+                            name: std::mem::take(&mut this.run_name),
+                            ..TermOpen::default()
+                        };
+                        let session =
+                            Session::attach(conn, open, attach.as_deref(), ssh, grid, cell, cx);
                         this.session = Some(session);
                     }
                     // 本机的 kuaid 用不了：这个终端还没在它里面开过，就开在 Kuai 进程里
@@ -1443,14 +1448,10 @@ impl TerminalView {
             // 只看的不改那个终端的大小，编号也早就知道
             Feed::Opened(..) if self.watch.is_some() => {}
             Feed::Opened(id, created) => {
-                if self.run.is_some()
-                    && let Some(slot) = &self.run_slot
-                {
-                    crate::presets::opened(slot, &id, created, cx);
-                    // 照接上的会话再认一遍：记着的是别的会话的（序号被别处重用了，接上的是别处开的；
-                    // 断线后那个会话没了、开了个新的），这个终端就不算从预设开的，不叫预设的名字，
-                    // 重启时也不再输入它的命令。和会话页的认法一样（见 `presets::started`）
-                    self.run = crate::presets::started(slot, Some(&id), cx);
+                // 要新开、接上的却是已有的会话（序号被别处重用了），或者断线后那个会话没了、新开了
+                // 一个：这个终端不算从预设开的，重启时不再输入它的命令
+                if (self.run_armed || self.run_remote) != created {
+                    self.run = None;
                 }
                 self.run_opened(created, cx);
                 if let Some(Session {
@@ -1564,7 +1565,7 @@ impl TerminalView {
             if let Some(start) = &self.run
                 && let Some(word) = start.command.split_whitespace().next()
             {
-                let until = Instant::now() + Duration::from_secs(30);
+                let until = Instant::now() + MISSING_CHECK;
                 self.run_check = Some((word.to_string(), start.name.clone(), until));
             }
             return;
@@ -1614,9 +1615,9 @@ impl TerminalView {
             // 只记是哪个预设，不记命令：命令里可能带着密码、令牌（日志会转给别人看）
             log::info!("新终端里输入预设「{}」的命令", start.name);
             self.write(format!("{}\r", start.command).into_bytes());
-            // 程序没装时 shell 只留一行「command not found」：看几秒，认出来了在终端上面说清楚
+            // 程序没装时 shell 只留一行「command not found」：看一会儿，认出来了在终端上面说清楚
             if let Some(word) = start.command.split_whitespace().next() {
-                let until = Instant::now() + Duration::from_secs(10);
+                let until = Instant::now() + MISSING_CHECK;
                 self.run_check = Some((word.to_string(), start.name.clone(), until));
             }
         }
@@ -1644,8 +1645,14 @@ impl TerminalView {
             (top..=cursor)
                 .map(|line| {
                     let row = &grid[GridLine(line)];
+                    // 两格宽的字后面那一格是占位的空格，留着的话「无法将」这些中文说法对不上
                     (0..cols)
-                        .map(|col| row[GridColumn(col)].c)
+                        .map(|col| &row[GridColumn(col)])
+                        .filter(|cell| {
+                            let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                            !cell.flags.intersects(spacer)
+                        })
+                        .map(|cell| cell.c)
                         .collect::<String>()
                 })
                 .collect::<Vec<_>>()
@@ -1657,8 +1664,15 @@ impl TerminalView {
             self.missing = Some(missing_tool(&word, &name, remote, windows));
             // 程序没起来，这个终端只是个 shell：不再算这个预设的，不叫它的名字（原来标签页、会话页
             // 一直写着「Claude Code」），重启时也不再输入那条命令
-            if let Some(slot) = &self.run_slot {
-                crate::presets::remember(slot.clone(), None, cx);
+            if let (Some(conn), Some(term)) = (self.conn(), self.term_id()) {
+                let call = conn.session_drop_start(&term);
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(err) = call.await {
+                            log::warn!("无法去掉会话的预设：{err:#}");
+                        }
+                    })
+                    .detach();
             }
             self.run = None;
             cx.notify();
@@ -2106,15 +2120,8 @@ impl TerminalView {
         if !self.is_alive() {
             // 正在连的时候按回车不管；连接断了是重新接上，别的是重新开
             if key == "enter" && self.connecting.is_none() && self.watch.is_none() {
-                // 进程结束了按 Enter 是重新启动：从预设开的再输入一遍（和「重启」一样，先告诉
-                // `presets` 要重启的是哪个会话，新开的会话才认得出是这个预设的）；连接断了只是重新
-                // 接上，不再输入
+                // 进程结束了按 Enter 是重新启动：从预设开的再输入一遍；连接断了只是重新接上，不再输入
                 if self.exited.is_some() {
-                    if self.run.is_some()
-                        && let (Some(slot), Some(term)) = (&self.run_slot, self.term_id())
-                    {
-                        crate::presets::restarting(slot, &term, cx);
-                    }
                     self.run_armed = self.run.is_some();
                 }
                 self.reopen(cx);
@@ -2568,6 +2575,7 @@ fn not_found_line(line: &str, word: &str) -> bool {
             || lower.contains("is not recognized as")
             || lower.contains("未找到命令")
             || lower.contains("无法将")
+            || lower.contains("不会被识别为")
             || lower.contains("不是内部或外部命令"))
 }
 
@@ -2655,10 +2663,8 @@ impl TerminalView {
             theme.border,
         );
         div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top_0()
+            .flex_none()
+            .w_full()
             .px(px(PADDING))
             .py_1()
             .bg(bar)
@@ -2860,10 +2866,14 @@ impl Render for TerminalView {
 
         // 鼠标在网址、路径上停着：下面一个提示
         let tip = self.link_tip(window, cx);
+        // 「程序没装」的提示条在终端上面，不盖住终端里的字（要看 shell 的报错）
+        let missing = (self.missing.clone()).map(|missing| self.render_missing(missing, cx));
         let panel = div()
             .id("terminal")
             .relative()
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .pl(px(scroll::GUTTER))
             .pr(px(PADDING))
             .pt(px(scroll::TOP))
@@ -2903,9 +2913,6 @@ impl Render for TerminalView {
                 .size_full(),
             )
             .children(overlays)
-            .when_some(self.missing.clone(), |this, missing| {
-                this.child(self.render_missing(missing, cx))
-            })
             .when_some(self.notice(), |this, notice| {
                 this.child(
                     div()
@@ -2922,8 +2929,9 @@ impl Render for TerminalView {
                 )
             });
         // 右键菜单：点在网址、路径上，或者设置里选了菜单时才弹（不弹的在 `on_right_click` 里拦下）
-        div()
+        v_flex()
             .size_full()
+            .children(missing)
             .child(
                 panel.context_menu(move |menu, window, cx| {
                     links::open_menu(&view, menu, window, cx)
@@ -3632,7 +3640,7 @@ mod tests {
     // 不能 `use super::*`：那样 `#[test]` 会变成界面库里同名的那个宏
     use super::{
         CursorShape, Feed, Grid, Palette, Processor, Proxy, Restore, Term, TermEvent, session_key,
-        session_number, short_title, snapshot,
+        session_number, snapshot,
     };
     use std::sync::atomic::Ordering;
 
@@ -3688,22 +3696,6 @@ mod tests {
         drop(rx);
         assert!(!proxy.send(Feed::Term(TermEvent::Wakeup)));
         assert!(!proxy.send(Feed::Exited(None)));
-    }
-
-    #[test]
-    fn 标题是程序的完整路径时只留程序名() {
-        assert_eq!(
-            short_title(r"C:\Program Files\PowerShell\7\pwsh.exe"),
-            "pwsh"
-        );
-        assert_eq!(short_title(r"C:\WINDOWS\system32\cmd.EXE"), "cmd");
-        // 不是路径、路径后面还跟着别的：照原样
-        assert_eq!(short_title("✳ Claude Code"), "✳ Claude Code");
-        assert_eq!(short_title("me@dev: ~/src"), "me@dev: ~/src");
-        assert_eq!(
-            short_title(r"C:\WINDOWS\system32\cmd.exe - git status"),
-            r"C:\WINDOWS\system32\cmd.exe - git status"
-        );
     }
 
     /// 喂一段程序的输出，看光标记在哪、什么形状。
@@ -3911,6 +3903,11 @@ mod missing_tests {
             "claude"
         ));
         assert!(not_found_line("bash: claude：未找到命令", "claude"));
+        // PowerShell 7 的中文说法和 5.1 不同
+        assert!(not_found_line(
+            "codex: 术语 'codex' 不会被识别为 cmdlet、函数、脚本文件或可执行程序的名称。",
+            "codex"
+        ));
         // 程序自己的输出：没提到这个命令，或者没有 shell 的说法
         assert!(!not_found_line("bash: vim: command not found", "claude"));
         assert!(!not_found_line("claude is thinking…", "claude"));

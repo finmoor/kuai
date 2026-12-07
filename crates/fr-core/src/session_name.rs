@@ -1,0 +1,611 @@
+//! 会话在列表里叫什么：kuaid 算好放进 [`TermInfo::label`]，桌面端、命令行都照它写。
+//!
+//! 起过名字的用起的；定时任务开的叫任务的名字（同一个任务开着几次的，后面写开始时间）；别的按程序
+//! 设的标题、开它的预设，同一个仓库里重名的，序号最小的那个不加，别的后面加上「#」和自己的序号（和仓库
+//! 终端页侧栏里那一格的序号一样；不直接写数字：「pwsh 7」像版本号）。起了名字的照样占着默认的名字：改一个的名字、结束一个，别的都不变。
+//! 不绑仓库的会话（[`is_session_dir`]）各在各的目录里，后面写建它的时间。都没有时是空的，客户端按
+//! 自己的语言写「终端 N」（[`fallback`]）：列表推给所有客户端，不能带哪一种语言的字。
+
+use crate::i18n::tr;
+use crate::preset::{Preset, builtins, program_of};
+use crate::protocol::{SessionStart, TermInfo, is_session_dir};
+use crate::schedule::Wall;
+use crate::task::TERM_KEY_SEPARATOR;
+use crate::tf;
+
+/// 认作 AI 助手的程序名（小写，Windows 上去掉了 `.exe`；Linux 上是 `comm`，最长 15 个字符）。
+pub const AGENTS: &[&str] = &[
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "agy",
+    "aider",
+    "qwen",
+    "codebuddy",
+    "cursor-agent",
+    "copilot",
+    "amp",
+    "goose",
+    "crush",
+    "kimi",
+    "droid",
+    "auggie",
+];
+
+/// 进程名是不是认得出的 AI 助手（见 [`AGENTS`]）。
+pub fn is_agent(program: &str) -> bool {
+    let name = program.trim().to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    AGENTS.contains(&name)
+}
+
+/// 会话的名字（`key`）拆成仓库路径和序号：第 1 个就是路径，之后的是路径、分隔符和序号。
+pub fn split_key(key: &str) -> (&str, u32) {
+    match key.rsplit_once(TERM_KEY_SEPARATOR) {
+        Some((path, number)) => match number.parse() {
+            Ok(number) if number >= 2 => (path, number),
+            _ => (key, 1),
+        },
+        None => (key, 1),
+    }
+}
+
+/// 定时任务开的会话：哪个任务的哪次运行。
+#[derive(Debug, Clone, Copy)]
+pub struct TaskOf<'a> {
+    /// 任务的编号
+    pub task: &'a str,
+    pub name: &'a str,
+    /// 运行的编号
+    pub run: &'a str,
+    /// 本该运行的时间（主机的本地时间）
+    pub at: &'a Wall,
+    /// 实际开始的时间（1970 年以来的秒数）
+    pub started: u64,
+}
+
+/// 算名字用的一个会话。
+#[derive(Debug, Clone, Copy)]
+pub struct Item<'a> {
+    pub info: &'a TermInfo,
+    pub task: Option<TaskOf<'a>>,
+}
+
+/// 各个会话列表里写的名字，和 `items` 一一对应；空的是交给客户端写（[`fallback`]）。`presets`：
+/// 这台主机的预设（手敲启动的 AI 程序按它起名，没有的再按内置的）；`now`：主机现在的本地时间，
+/// 同一个任务开着几次时写开始时间用，不知道时只写时分。
+pub fn labels(items: &[Item], presets: &[Preset], now: Option<&Wall>) -> Vec<String> {
+    // 先算各个会话默认叫什么，再看同一个仓库里有没有重名的
+    let places: Vec<(&str, u32)> = items.iter().map(|item| split_key(&item.info.key)).collect();
+    let bases: Vec<Option<String>> = items
+        .iter()
+        .zip(&places)
+        .map(|(item, (path, _))| base(item, path, presets))
+        .collect();
+    let same_path = |a: &str, b: &str| a.replace('\\', "/") == b.replace('\\', "/");
+    items
+        .iter()
+        .enumerate()
+        .map(|(ix, item)| {
+            if !item.info.name.is_empty() {
+                return item.info.name.clone();
+            }
+            if let Some(task) = &item.task {
+                return task_label(task, items, now);
+            }
+            let (path, number) = places[ix];
+            let base = bases[ix].as_deref();
+            if is_session_dir(path) {
+                let when = session_dir_when(path);
+                return match base.filter(|base| !base.contains(['/', '\\', '~'])) {
+                    Some(base) if number >= 2 => format!("{base} {when} ({number})"),
+                    Some(base) => format!("{base} {when}"),
+                    None => String::new(),
+                };
+            }
+            let Some(base) = base else {
+                return String::new();
+            };
+            let first = (0..items.len())
+                .filter(|&other| {
+                    same_path(places[other].0, path) && bases[other].as_deref() == Some(base)
+                })
+                .map(|other| places[other].1)
+                .min();
+            match first == Some(number) {
+                true => base.to_string(),
+                false => format!("{base} #{number}"),
+            }
+        })
+        .collect()
+}
+
+/// 没起名字时默认叫什么。
+fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
+    let info = item.info;
+    if let Some(task) = &item.task {
+        return Some(task.name.to_string());
+    }
+    let title = info.title.as_deref().filter(|title| !title.is_empty());
+    // 对话会话：程序起的标题（kuaid 先拿第一句话当标题），没有就叫程序的名字
+    if let Some(brief) = &info.agent {
+        return Some(match title {
+            Some(title) => title.to_string(),
+            None => brief.agent.label().to_string(),
+        });
+    }
+    // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
+    let folder = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path);
+    let title = title.map(|title| without_folder(title, folder));
+    // 不是从预设开的：里面跑着认得出的 AI 程序时叫它的预设名，不叫 shell 的名字（它不设标题的话）
+    let program = match &info.start {
+        Some(_) => None,
+        None => (info.programs.as_deref())
+            .filter(|programs| programs.iter().any(|name| is_agent(name)))
+            .and_then(|programs| program_start(programs, presets)),
+    };
+    display_name(title, info.start.as_ref().or(program.as_ref()))
+}
+
+/// 定时任务开的：叫任务的名字；同一个任务开着几次的，后面写开始时间（比序号好认），同一分钟里
+/// 开了几次的（手动连着点）再带上秒。
+fn task_label(task: &TaskOf, items: &[Item], now: Option<&Wall>) -> String {
+    let siblings: Vec<&TaskOf> = items
+        .iter()
+        .filter_map(|item| item.task.as_ref())
+        .filter(|other| other.task == task.task)
+        .collect();
+    if siblings.len() < 2 {
+        return task.name.to_string();
+    }
+    let mut when = crate::task_text::short_when(task.at, now);
+    if siblings
+        .iter()
+        .any(|other| other.run != task.run && other.at == task.at)
+    {
+        when.push_str(&format!(":{:02}", task.started % 60));
+    }
+    format!("{} {when}", task.name)
+}
+
+/// 客户端写的名字：kuaid 算好的，没有就按客户端的语言写「终端 N」（不绑仓库的写「终端」和建它的时间）。
+pub fn shown(info: &TermInfo) -> String {
+    match info.label.is_empty() {
+        true => fallback(&info.key),
+        false => info.label.clone(),
+    }
+}
+
+/// 没有名字的会话叫什么：「终端 N」；不绑仓库的写「终端」和建它的时间。
+pub fn fallback(key: &str) -> String {
+    let (path, number) = split_key(key);
+    if is_session_dir(path) {
+        let when = session_dir_when(path);
+        return match number {
+            0 | 1 => format!("{} {when}", tr("终端")),
+            n => format!("{} {when} ({n})", tr("终端")),
+        };
+    }
+    tf!("终端 {n}", n = number.to_string())
+}
+
+/// 不绑仓库的会话的目录（`~/.kuai/sessions/20261124-1530`，同一分钟里的第二个是 `…-2`）写成
+/// 「11-24 15:30」「11-24 15:30 #2」；不是这种写法的原样写目录名。
+pub fn session_dir_when(path: &str) -> String {
+    let name = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path);
+    let mut parts = name.splitn(3, '-');
+    let (day, time, more) = (parts.next(), parts.next(), parts.next());
+    let digits = |text: &str, n: usize| text.len() == n && text.bytes().all(|b| b.is_ascii_digit());
+    match (day, time) {
+        (Some(day), Some(time)) if digits(day, 8) && digits(time, 4) => {
+            let base = format!(
+                "{}-{} {}:{}",
+                &day[4..6],
+                &day[6..8],
+                &time[..2],
+                &time[2..]
+            );
+            match more {
+                Some(n) => format!("{base} #{n}"),
+                None => base,
+            }
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// 终端叫什么：从预设开的，标题还是 shell 自己的（见 [`shell_title`]）或者没有标题时叫预设的名字；
+/// 程序自己设了标题（Claude Code 会写在做的事）就用标题，去掉前面的状态符（见 [`without_status`]）。
+/// 都没有是 None。`start` 也可以是按在跑的程序认出来的预设（[`program_start`]）。
+pub fn display_name(title: Option<&str>, start: Option<&SessionStart>) -> Option<String> {
+    let title = title.map(without_status).filter(|title| !title.is_empty());
+    match (title, start) {
+        (Some(title), Some(start)) if shell_title(title) => Some(start.name.clone()),
+        // shell 提示符设的「用户@主机: 目录」：同一个仓库的终端用户、主机都一样，只留目录。不然名字很长，
+        // 同一个目录开两个时区分用的序号常被截掉
+        (Some(title), None) => match prompt_dir(title) {
+            Some("") => None,
+            Some(dir) => Some(dir.to_string()),
+            None => Some(short_title(title)),
+        },
+        (Some(title), _) => Some(short_title(title)),
+        (None, Some(start)) => Some(start.name.clone()),
+        (None, None) => None,
+    }
+}
+
+/// AI 助手写在标题前面、表示在干活还是闲着的符号。Claude Code（2.1.332）干活时 ◐、◑ 每秒轮换，闲着
+/// 是 ✳；Codex（0.172）干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写。行上、标签上已经有形状认程序、
+/// 颜色表示状态的图标，名字里再带它就重复了，而且状态一变名字跟着变。
+fn status_mark(c: char) -> bool {
+    matches!(c, '\u{25D0}' | '\u{25D1}' | '\u{2733}') || ('\u{2800}'..='\u{28FF}').contains(&c)
+}
+
+/// 写在会话名前面表示是哪个程序的：OpenCode（2.3.2）的「OC | 会话名」。和图标重复，去掉。
+const PROGRAM_TAGS: [&str; 1] = ["OC | "];
+
+/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`PROGRAM_TAGS`]）；
+/// 都没有的原样。
+pub fn without_status(title: &str) -> &str {
+    let title = title.trim_start();
+    let rest = match title.chars().next() {
+        Some(mark) if status_mark(mark) => {
+            let after = &title[mark.len_utf8()..];
+            let after = after.strip_prefix('\u{FE0F}').unwrap_or(after);
+            match after.is_empty() || after.starts_with(char::is_whitespace) {
+                true => after.trim_start(),
+                false => title,
+            }
+        }
+        _ => title,
+    };
+    PROGRAM_TAGS
+        .iter()
+        .find_map(|tag| rest.strip_prefix(tag))
+        .map_or(rest, str::trim_start)
+}
+
+/// 去掉标题末尾和 `folder` 同名的「 | 目录名」。Codex（0.172）的标题是「会话标题 | 目录名」，终端开在
+/// 仓库根上时目录名就是仓库名：会话页按仓库分组、仓库标签页上都写着，再写一遍重复，还把会话标题挤成
+/// 省略号。开在子目录里的（目录名和仓库名不同）、不是这种写法的原样。不分大小写：Windows 上 kuaid
+/// 报的路径是小写的。
+pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
+    let title = title.trim_end();
+    let folder = folder.trim();
+    match title.rsplit_once(" | ") {
+        Some((head, tail))
+            if !folder.is_empty() && tail.trim().to_lowercase() == folder.to_lowercase() =>
+        {
+            head.trim_end()
+        }
+        _ => title,
+    }
+}
+
+/// 在跑的程序按哪个预设起名：先按 `presets` 里预设的命令认（第一个词是这个程序），再按内置的认。
+/// 认不出是 None。只拿它给 AI 程序起名：别的命令按第一个词对上预设不一定是那个预设（`npm test` 和
+/// 叫「开发服务器」的 `npm run dev`）。
+pub fn program_start(programs: &[String], presets: &[Preset]) -> Option<SessionStart> {
+    let builtins = builtins();
+    programs.iter().find_map(|name| {
+        let name = program_of(name);
+        if name.is_empty() {
+            return None;
+        }
+        presets
+            .iter()
+            .chain(&builtins)
+            .find(|preset| program_of(&preset.command) == name)
+            .map(SessionStart::of)
+    })
+}
+
+/// Windows 上 shell 刚启动时标题是它的完整路径（`C:\...\pwsh.exe`）：只留程序名。
+pub fn short_title(title: &str) -> String {
+    let is_program_path = title.to_lowercase().ends_with(".exe") && title.contains(['\\', '/']);
+    match title.rsplit(['\\', '/']).next() {
+        // 结尾的 .exe 是 ASCII，按字节截不会截到半个字
+        Some(name) if is_program_path => name[..name.len() - 4].to_string(),
+        _ => title.to_string(),
+    }
+}
+
+/// 「用户@主机: 目录」这种标题里的目录；不是这种写法的是 None。
+fn prompt_dir(title: &str) -> Option<&str> {
+    let (head, rest) = title.trim().split_once(':')?;
+    (head.contains('@') && !head.contains(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// 这是 shell 自己设的标题：Windows 上刚启动时是它的程序路径（`C:\...\pwsh.exe`）；Linux 上常见的
+/// 是「用户@主机: 目录」，或者就是 shell 的名字。npm 装的 Codex 这类程序不设标题，标题一直是 shell 的。
+pub fn shell_title(title: &str) -> bool {
+    const SHELLS: [&str; 9] = [
+        "pwsh",
+        "powershell",
+        "cmd",
+        "bash",
+        "zsh",
+        "fish",
+        "sh",
+        "nu",
+        "dash",
+    ];
+    let title = title.trim();
+    let program_path = title.to_lowercase().ends_with(".exe") && title.contains(['\\', '/']);
+    let user_at_host = title
+        .split_once(':')
+        .is_some_and(|(head, _)| head.contains('@') && !head.contains(char::is_whitespace));
+    program_path
+        || user_at_host
+        || SHELLS.contains(&program_of(title).as_str()) && !title.contains(' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::term_key;
+
+    fn term(id: &str, key: &str, title: &str) -> TermInfo {
+        TermInfo {
+            term: id.into(),
+            key: key.into(),
+            title: (!title.is_empty()).then(|| title.to_string()),
+            alive: true,
+            ..TermInfo::default()
+        }
+    }
+
+    fn named(items: &[TermInfo]) -> Vec<String> {
+        let items: Vec<Item> = items.iter().map(|info| Item { info, task: None }).collect();
+        labels(&items, &builtins(), None)
+    }
+
+    #[test]
+    fn 同一个仓库里重名的_序号最小的不加() {
+        let pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        let list = [
+            term("t1", &term_key("c:/work/app", 1), pwsh),
+            term("t2", &term_key("c:/work/app", 2), pwsh),
+            term("t3", &term_key("c:/work/app", 3), "构建中"),
+            term("t4", &term_key("c:/work/lib", 1), pwsh),
+            term("t5", &term_key("c:/work/app", 4), ""),
+        ];
+        assert_eq!(
+            named(&list),
+            ["pwsh", "pwsh #2", "构建中", "pwsh", ""].map(String::from)
+        );
+        // 起了名字的用起的，照样占着默认的名字：别的不变
+        let mut list = list;
+        list[0].name = "前端".into();
+        assert_eq!(
+            named(&list)[..2],
+            ["前端".to_string(), "pwsh #2".to_string()]
+        );
+    }
+
+    #[test]
+    fn 预设开的和手敲启动的_ai_程序() {
+        let pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        let mut codex = term("t1", "c:/work/app", pwsh);
+        codex.start = Some(SessionStart::command("codex --no-alt-screen"));
+        let mut agy = term("t2", &term_key("c:/work/app", 2), pwsh);
+        agy.programs = Some(vec!["agy".into()]);
+        let mut npm = term("t3", &term_key("c:/work/app", 3), pwsh);
+        npm.programs = Some(vec!["npm".into()]);
+        assert_eq!(
+            named(&[codex, agy, npm]),
+            ["codex", "Antigravity CLI", "pwsh"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn 定时任务开的_几次运行写开始时间() {
+        let at = |hour: u32| Wall {
+            year: 2026,
+            month: 12,
+            day: 7,
+            hour,
+            minute: 0,
+        };
+        let (nine, ten) = (at(9), at(10));
+        let list = [
+            term("t1", "c:/work/app", ""),
+            term("t2", &term_key("c:/work/app", 2), ""),
+            term("t3", &term_key("c:/work/app", 3), ""),
+            term("t4", &term_key("c:/work/app", 4), ""),
+        ];
+        // (任务, 运行, 本该运行的时间, 实际开始的秒数)
+        let runs = [
+            ("task1", "r1", &nine, 100),
+            ("task1", "r2", &ten, 200),
+            ("task1", "r3", &ten, 245),
+            ("task2", "r4", &ten, 300),
+        ];
+        let items: Vec<Item> = list
+            .iter()
+            .zip(runs)
+            .map(|(info, (task, run, at, started))| Item {
+                info,
+                task: Some(TaskOf {
+                    task,
+                    name: "巡检",
+                    run,
+                    at,
+                    started,
+                }),
+            })
+            .collect();
+        assert_eq!(
+            labels(&items, &[], Some(&nine)),
+            ["巡检 09:00", "巡检 10:00:20", "巡检 10:00:05", "巡检"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn 不绑仓库的会话写建它的时间_没名字的交给客户端() {
+        let dir = "/home/u/.kuai/sessions/20261124-1530";
+        let list = [
+            term("t1", dir, "Claude Code"),
+            term("t2", &term_key(dir, 2), "~/x"),
+        ];
+        assert_eq!(
+            named(&list),
+            ["Claude Code 11-24 15:30", ""].map(String::from)
+        );
+        assert_eq!(session_dir_when(dir), "11-24 15:30");
+        assert_eq!(session_dir_when("/x/20261124-1530-2"), "11-24 15:30 #2");
+        assert_eq!(session_dir_when("/x/repo"), "repo");
+    }
+
+    #[test]
+    fn 标题是程序的完整路径时只留程序名() {
+        assert_eq!(
+            short_title(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            "pwsh"
+        );
+        assert_eq!(short_title(r"C:\WINDOWS\system32\cmd.EXE"), "cmd");
+        // 不是路径、路径后面还跟着别的：照原样
+        assert_eq!(short_title("✳ Claude Code"), "✳ Claude Code");
+        assert_eq!(short_title("me@dev: ~/src"), "me@dev: ~/src");
+        assert_eq!(
+            short_title(r"C:\WINDOWS\system32\cmd.exe - git status"),
+            r"C:\WINDOWS\system32\cmd.exe - git status"
+        );
+    }
+
+    #[test]
+    fn 名字的拆法() {
+        assert_eq!(split_key("c:/a"), ("c:/a", 1));
+        assert_eq!(split_key(&term_key("c:/a", 3)), ("c:/a", 3));
+        assert_eq!(split_key("c:/a\u{1f}x"), ("c:/a\u{1f}x", 1));
+    }
+
+    #[test]
+    fn 从预设开的终端_标题是_shell_的就叫预设的名字() {
+        let start = SessionStart::command("codex --no-alt-screen");
+        let name = |title: Option<&str>| display_name(title, Some(&start));
+        assert_eq!(name(None).as_deref(), Some("codex"));
+        assert_eq!(
+            name(Some("C:\\Program Files\\PowerShell\\7\\pwsh.exe")).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(name(Some("dev@box: ~/src/kuai")).as_deref(), Some("codex"));
+        assert_eq!(name(Some("bash")).as_deref(), Some("codex"));
+        // 程序自己设的标题照用，Claude Code 写在前面的状态符去掉：干活时 ◐、◑ 轮换，闲着是 ✳
+        assert_eq!(name(Some("✳ 改设置页")).as_deref(), Some("改设置页"));
+        assert_eq!(name(Some("\u{25D0} 改设置页")).as_deref(), Some("改设置页"));
+        assert_eq!(name(Some("\u{25D1} 改设置页")).as_deref(), Some("改设置页"));
+        assert_eq!(
+            name(Some("✳\u{FE0F} 改设置页")).as_deref(),
+            Some("改设置页")
+        );
+        // Codex 干活时的转圈（盲文点阵），OpenCode 的「OC | 」
+        assert_eq!(
+            name(Some("⠼ Count to 15 | repo")).as_deref(),
+            Some("Count to 15 | repo")
+        );
+        assert_eq!(name(Some("OC | 数到 15")).as_deref(), Some("数到 15"));
+        assert_eq!(name(Some("OpenCode")).as_deref(), Some("OpenCode"));
+        // 只有状态符：当作没有标题
+        assert_eq!(name(Some("✳ ")).as_deref(), Some("codex"));
+        assert_eq!(display_name(Some("\u{25D1}"), None), None);
+        // 不在最前面的、后面没跟空格的（标题本身就是盲文）不动
+        assert_eq!(name(Some("改 ✳ 设置页")).as_deref(), Some("改 ✳ 设置页"));
+        assert_eq!(name(Some("⠼⠼ 点字")).as_deref(), Some("⠼⠼ 点字"));
+        assert_eq!(name(Some("OC|x")).as_deref(), Some("OC|x"));
+        assert_eq!(
+            name(Some("bash 脚本说明")).as_deref(),
+            Some("bash 脚本说明")
+        );
+        assert_eq!(
+            display_name(Some("✳ Claude Code"), None).as_deref(),
+            Some("Claude Code")
+        );
+        // 不是从预设开的：照原来的写法
+        assert_eq!(
+            display_name(Some("C:\\Windows\\pwsh.exe"), None).as_deref(),
+            Some("pwsh")
+        );
+        assert_eq!(display_name(None, None), None);
+        // 提示符设的「用户@主机: 目录」只留目录
+        assert_eq!(
+            display_name(Some("dev@box: ~/src/kuai"), None).as_deref(),
+            Some("~/src/kuai")
+        );
+        assert_eq!(
+            display_name(Some("me@devbox:~/proj"), None).as_deref(),
+            Some("~/proj")
+        );
+        assert_eq!(display_name(Some("dev@box:"), None), None);
+        // 带空格的不算（「a@b 的会话: x」是程序自己设的）
+        assert_eq!(
+            display_name(Some("fix bug @ login: done"), None).as_deref(),
+            Some("fix bug @ login: done")
+        );
+    }
+
+    #[test]
+    fn codex_标题末尾的仓库目录名去掉() {
+        let title = "Count to 15 and finish | repo-codex";
+        assert_eq!(
+            without_folder(title, "repo-codex"),
+            "Count to 15 and finish"
+        );
+        // Windows 上 kuaid 报的路径是小写的；末尾带空格的
+        assert_eq!(without_folder("修 bug | Kuai ", "kuai"), "修 bug");
+        assert_eq!(without_folder("a | b | kuai", "kuai"), "a | b");
+        // 开在子目录里（目录名不是仓库名）、不是这种写法、没有目录名的，原样
+        assert_eq!(without_folder(title, "crates"), title);
+        assert_eq!(without_folder("repo-codex", "repo-codex"), "repo-codex");
+        assert_eq!(without_folder("x|repo-codex", "repo-codex"), "x|repo-codex");
+        assert_eq!(without_folder(title, ""), title);
+        // 和去状态符一起：干活时的标题
+        let start = SessionStart::command("codex");
+        let working = without_folder("⠼ Count to 15 and finish | repo-codex", "repo-codex");
+        assert_eq!(
+            display_name(Some(working), Some(&start)).as_deref(),
+            Some("Count to 15 and finish")
+        );
+    }
+
+    #[test]
+    fn 手敲启动的_ai_程序按预设起名() {
+        let presets = builtins();
+        let start = |programs: &[&str]| {
+            let programs: Vec<String> = programs.iter().map(|p| p.to_string()).collect();
+            program_start(&programs, &presets).map(|start| start.name)
+        };
+        assert_eq!(start(&["agy"]).as_deref(), Some("Antigravity CLI"));
+        assert_eq!(start(&["codex.exe"]).as_deref(), Some("Codex"));
+        assert_eq!(start(&["pwsh"]), None);
+        assert_eq!(start(&[]), None);
+        // agy 不设标题，标题一直是 shell 的：叫预设的名字；程序设了标题的照用标题
+        let agy = program_start(&["agy".to_string()], &presets);
+        let shell = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        assert_eq!(
+            display_name(Some(shell), agy.as_ref()).as_deref(),
+            Some("Antigravity CLI")
+        );
+        assert_eq!(
+            display_name(Some("Count to 15"), agy.as_ref()).as_deref(),
+            Some("Count to 15")
+        );
+        // 改过名字的预设、删掉了内置的：先按自己的列表，没有再按内置的
+        let mut mine = builtins();
+        mine.retain(|preset| preset.id != "agy");
+        mine[0].name = "Claude".to_string();
+        let named =
+            |program: &str| program_start(&[program.to_string()], &mine).map(|start| start.name);
+        assert_eq!(named("claude").as_deref(), Some("Claude"));
+        assert_eq!(named("agy").as_deref(), Some("Antigravity CLI"));
+    }
+}

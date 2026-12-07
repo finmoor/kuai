@@ -890,7 +890,9 @@ impl SshPage {
             None,
             window,
             cx,
-            move |name, _, cx| board.update(cx, |board, cx| board.rename(&id, &name, cx)),
+            move |name, window, cx| {
+                board.update(cx, |board, cx| board.rename(&id, &name, window, cx))
+            },
         );
     }
 

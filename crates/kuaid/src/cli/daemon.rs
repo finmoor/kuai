@@ -1,6 +1,6 @@
 //! 常驻进程本身：`status`、`daemon`、`autostart`、`paths`、`log`、`quota`、`api`、`version`。
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ pub fn status(ctx: &Ctx) -> Result<()> {
         if ctx.json {
             out::json(&json!({ "running": false }))?;
         } else if !ctx.quiet {
-            eprintln!("{}", tr("常驻进程未运行"));
+            errln!("{}", tr("常驻进程未运行"));
         }
         return Err(out::Fail {
             code: out::FAILED,
@@ -142,7 +142,7 @@ pub fn daemon(ctx: &Ctx, cmd: DaemonCmd) -> Result<()> {
 /// 一句话的结果：`-q`、`--json` 时不说。
 fn say(ctx: &Ctx, text: &str) {
     if !ctx.quiet && !ctx.json {
-        println!("{text}");
+        outln!("{text}");
     }
 }
 
@@ -312,7 +312,7 @@ pub fn autostart(ctx: &Ctx, cmd: AutostartCmd) -> Result<()> {
             true => tr("开机时启动：已开启"),
             false => tr("开机时启动：已关闭"),
         };
-        println!("{text}");
+        outln!("{text}");
     }
     Ok(())
 }
@@ -370,13 +370,11 @@ pub fn log(ctx: &Ctx, args: LogArgs) -> Result<()> {
     };
     let (lines, offset, last) = crate::inspect::read(&path, &ask)?;
     let print = |lines: Vec<String>| -> bool {
-        let mut out = std::io::stdout().lock();
+        let mut out = out::stdout();
         for line in lines {
             let written = match ctx.json {
-                true => {
-                    serde_json::to_writer(&mut out, &log_json(&line)).is_ok()
-                        && writeln!(out).is_ok()
-                }
+                true => serde_json::to_string(&log_json(&line))
+                    .is_ok_and(|text| writeln!(out, "{}", out::json_text(text)).is_ok()),
                 false => writeln!(out, "{}", log_text(&line)).is_ok(),
             };
             if !written {
@@ -444,7 +442,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
         return out::json(&value);
     }
     if quota.accounts.is_empty() {
-        eprintln!("{}", tr("暂无提供额度数据的订阅"));
+        errln!("{}", tr("暂无提供额度数据的订阅"));
         return Ok(());
     }
     let mut table = Table::new(&[tr("订阅"), tr("档"), tr("已用"), tr("重置时间")]);
@@ -482,12 +480,8 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
 pub fn api(_ctx: &Ctx, args: ApiArgs) -> Result<()> {
     let params: Value = match args.params.as_deref() {
         None => json!({}),
-        Some("-") => {
-            let mut text = String::new();
-            std::io::stdin().read_to_string(&mut text)?;
-            serde_json::from_str(&text)
-                .map_err(|err| out::usage(tf!("JSON 无效：{err}", err = err)))?
-        }
+        Some("-") => serde_json::from_str(&out::stdin_text()?)
+            .map_err(|err| out::usage(tf!("JSON 无效：{err}", err = err)))?,
         Some(text) => serde_json::from_str(text)
             .map_err(|err| out::usage(tf!("JSON 无效：{err}", err = err)))?,
     };
@@ -521,7 +515,7 @@ pub fn api(_ctx: &Ctx, args: ApiArgs) -> Result<()> {
         std::fs::write(path, &saved)
             .with_context(|| tf!("无法写入 {path}", path = path.display()))?;
     } else if !saved.is_empty() {
-        eprintln!(
+        errln!(
             "{}",
             tf!(
                 "响应数据：{n} 字节。请使用 --output 保存。",
@@ -545,16 +539,16 @@ pub fn version(ctx: &Ctx) -> Result<()> {
             "daemon": daemon,
         }));
     }
-    println!("kuaid {}", version_text(crate::VERSION, &crate::build()));
+    outln!("kuaid {}", version_text(crate::VERSION, &crate::build()));
     match daemon {
-        Some(hello) => println!(
+        Some(hello) => outln!(
             "{}",
             tf!(
                 "常驻进程：{version}",
                 version = version_text(&hello.version, &hello.build)
             )
         ),
-        None => println!("{}", tr("常驻进程：未运行")),
+        None => outln!("{}", tr("常驻进程：未运行")),
     }
     Ok(())
 }

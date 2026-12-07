@@ -2643,6 +2643,30 @@ impl RepoView {
             .collect()
     }
 
+    /// 提交框底下那一行放得下「修改上次提交」几个字（放不下只留图标）。估的：有没有作者头像、按钮
+    /// 上的字多长、语言和界面字号都不一样。
+    fn amend_words_fit(&self, label: &str, author: bool, cx: &App) -> bool {
+        let sizes = self.sizes(cx);
+        let width = match self.stacked_changes() {
+            true => f32::from(self.content_viewport().width) - sizes.sidebar,
+            false => sizes.changes_list,
+        };
+        let scale = ui::scale(cx);
+        let text_width = |text: &str, size: f32| super::compare::text_width(text, size * scale);
+        // 提交框两边的留白、卡片的内边距和边框
+        let room = width - 48.;
+        // 开关（两边留白、图标、字）、「最近使用」、作者头像、提交按钮（两边留白、字、右边的小箭头）、
+        // 几样之间的空隙
+        let need = 36.
+            + text_width(tr("修改上次提交"), 13.)
+            + 24. * scale
+            + if author { 24. } else { 0. }
+            + 40. * scale
+            + text_width(label, 14.)
+            + 14.;
+        need <= room
+    }
+
     fn render_commit_box(&mut self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.op.is_some();
         let amend = self.changes.amend;
@@ -2854,8 +2878,8 @@ impl RepoView {
                 .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.author_dialog(None, window, cx)))
         });
-        // 「修改上次提交」（第五版 `.tgl`）：开着时打勾、垫底色；文件列表窄时只留图标
-        let amend_words = self.sizes(cx).changes_list >= 330.;
+        // 「修改上次提交」（第五版 `.tgl`）：开着时打勾、垫底色；这一行放不下时只留图标
+        let amend_words = self.amend_words_fit(&label, author.is_some(), cx);
         let amend_toggle = h_flex()
             .id("amend")
             .flex_none()

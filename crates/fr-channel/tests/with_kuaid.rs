@@ -19,7 +19,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection, TermItem, TermStream};
-use fr_core::protocol::{Archived, FsExpect, FsWrite, TermInfo};
+use fr_core::protocol::{Archived, FsExpect, FsWrite, TermInfo, TermLaunch, TermOpen};
 use fr_core::store::{Op, Store};
 use fr_core::tasks::TaskFile;
 use futures::StreamExt as _;
@@ -189,6 +189,19 @@ fn opened(stream: &mut TermStream) -> (String, bool, u64) {
 }
 
 /// 终端里开的 shell：不读用户的配置，免得各台电脑不一样；不存输入历史，测试敲的命令不进用户的 PowerShell 历史。
+/// 在 `cwd` 里开名字是 `key` 的终端（100×30，用 [`shell`]）。
+fn open_term(conn: &Connection, key: &str, cwd: &str, launch: Option<TermLaunch>) -> TermStream {
+    conn.term_open(&TermOpen {
+        key: key.into(),
+        cwd: cwd.into(),
+        cols: 100,
+        rows: 30,
+        shell: shell(),
+        launch,
+        ..TermOpen::default()
+    })
+}
+
 fn shell() -> Vec<String> {
     [
         "powershell.exe",
@@ -246,7 +259,7 @@ fn 线路断了_在路上的请求报错不卡住_之后的请求马上失败() 
 fn 线路断了再连上_终端还在_断线前的输出还原得出来() {
     let home = Home::new();
     let conn = home.connect();
-    let mut stream = conn.term_open("reconnect", &home.files(), &shell(), None, 100, 30);
+    let mut stream = open_term(&conn, "reconnect", &home.files(), None);
     let (term, created, _) = opened(&mut stream);
     assert!(created);
     // 等 shell 起来，打一句话
@@ -293,7 +306,7 @@ fn 新开的会话带着要输入的命令_第一句话原样给到程序() {
     // 用 git 当程序（原生程序，经 PowerShell 的原生传参）：屏幕上输入的那一行里只有变量名，
     // 输出里出现了原文（引号没被拆开）才说明给到了。PowerShell 里只有运行完就退出的程序作为参数传
     let prompt = "first words & \"quoted\" $notvar";
-    let launch = fr_core::protocol::TermLaunch {
+    let launch = TermLaunch {
         launch: fr_core::task::Launch {
             command: "git rev-parse --sq-quote".into(),
             prompt: fr_core::task::PromptVia::Arg,
@@ -302,7 +315,7 @@ fn 新开的会话带着要输入的命令_第一句话原样给到程序() {
         },
         prompt: prompt.into(),
     };
-    let mut stream = conn.term_open("launch", &home.files(), &shell(), Some(launch), 100, 30);
+    let mut stream = open_term(&conn, "launch", &home.files(), Some(launch));
     let (term, created, _) = opened(&mut stream);
     assert!(created);
     let (_stream, got) = read_until(stream, prompt);
@@ -471,7 +484,7 @@ fn 订阅推来的快照和改动_还原成和主机上一样的整份() {
     let (sessions, _) = next_until(sessions, |_: &Vec<TermInfo>| true);
     let (archives, before) = next_until(archives, |_: &Vec<Archived>| true);
     assert!(before.is_empty());
-    let mut stream = conn.term_open("watched", &home.files(), &shell(), None, 100, 30);
+    let mut stream = open_term(&conn, "watched", &home.files(), None);
     let (term, _, _) = opened(&mut stream);
     let (_stream, _) = read_until(stream, "PS ");
     let id = term.clone();

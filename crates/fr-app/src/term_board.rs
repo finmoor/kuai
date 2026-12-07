@@ -50,9 +50,11 @@ use std::time::{Duration, Instant};
 
 use fr_channel::{Connection, TermInfo};
 use fr_core::i18n::tr;
-use fr_core::protocol::Archived;
+use fr_core::protocol::{Archived, SESSION_NAME_MAX};
 use fr_core::tf;
 use futures::StreamExt as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
@@ -60,7 +62,6 @@ use crate::machines::{LOCAL, WorkspaceKey, machine_of};
 use crate::presets;
 use crate::settings::{RepoEntry, TermAlerts, TermSlot};
 use crate::term_memory::{self, MachineMemo, Memory, SeenMemo};
-use crate::term_names;
 use crate::terminal;
 
 /// 这么久没有新输出就不算在运行了
@@ -278,8 +279,8 @@ pub struct Row {
     pub entry: RepoEntry,
     /// 那个仓库的第几个终端
     pub number: u32,
-    /// 列表、标签、提醒里写的名字：起过的名字；没起过是程序的标题或预设的名字（同一个仓库里重名的
-    /// 第二个起加序号），都没有是「终端 N」
+    /// 列表、标签、提醒里写的名字（kuaid 算好的）：起过的名字；没起过是程序的标题或预设的名字（同一个
+    /// 仓库里重名的第二个起加序号），都没有是「终端 N」
     pub label: SharedString,
     /// 名字是起的（重命名过）
     pub named: bool,
@@ -312,6 +313,8 @@ pub struct Row {
     pub asking: bool,
     /// SSH 页的终端：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
     pub ssh: Option<fr_core::protocol::SshBrief>,
+    /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
+    pub start: Option<presets::Start>,
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
@@ -342,25 +345,7 @@ pub enum Program {
     Unknown,
 }
 
-/// 认作 AI 助手的程序名（小写，Windows 上去掉了 `.exe`；Linux 上是 `comm`，最长 15 个字符）。
-pub const AGENTS: &[&str] = &[
-    "claude",
-    "codex",
-    "gemini",
-    "opencode",
-    "agy",
-    "aider",
-    "qwen",
-    "codebuddy",
-    "cursor-agent",
-    "copilot",
-    "amp",
-    "goose",
-    "crush",
-    "kimi",
-    "droid",
-    "auggie",
-];
+pub use fr_core::session_name::AGENTS;
 
 impl Row {
     pub fn program(&self) -> Program {
@@ -464,9 +449,6 @@ pub struct RepoGroup {
 /// 一个不在眼前的 AI 终端静默久了，等人看一眼（提醒，带「前往」）。
 pub struct Waiting(pub Row);
 
-/// [`TermBoard::gone_names`] 最多留这么多个
-const GONE_NAMES: usize = 200;
-
 pub struct TermBoard {
     app: Entity<AppState>,
     lists: HashMap<String, Vec<Listed>>,
@@ -475,8 +457,6 @@ pub struct TermBoard {
     /// 各台主机的归档（最近结束的在前）和它是哪个仓库的，订阅它的连接、任务。断开了列表留着
     archives: HashMap<String, Vec<(RepoEntry, Archived)>>,
     archive_watches: HashMap<String, (Arc<Connection>, Task<()>)>,
-    /// 终端不在列表里了、名字刚从设置里去掉的：归档列表可能晚到，从这里给归档找回名字
-    gone_names: Vec<term_names::TermName>,
     /// 断开了、列表还留着的主机（上面的终端状态未知）
     offline: HashSet<String>,
     /// 心跳发出去还没回的：哪台、什么时候发的、经哪个连接发的
@@ -551,7 +531,6 @@ impl TermBoard {
             watches: HashMap::new(),
             archives: HashMap::new(),
             archive_watches: HashMap::new(),
-            gone_names: Vec::new(),
             offline: HashSet::new(),
             beats: HashMap::new(),
             unstable: HashSet::new(),
@@ -692,7 +671,7 @@ impl TermBoard {
                     let mut updates = conn.archive_watch();
                     while let Some(Ok(list)) = updates.next().await {
                         let arrived = this.update(cx, |this, cx| {
-                            this.archives_arrived(&key, &conn, list, cx);
+                            this.archives_arrived(&key, list, cx);
                         });
                         if arrived.is_err() {
                             return;
@@ -706,28 +685,9 @@ impl TermBoard {
         changed
     }
 
-    /// 一台主机推来了整份归档。刚归档的没带名字、这边给它起过名字的，把名字存到主机上。
-    fn archives_arrived(
-        &mut self,
-        machine: &str,
-        conn: &Arc<Connection>,
-        mut list: Vec<Archived>,
-        cx: &mut Context<Self>,
-    ) {
+    /// 一台主机推来了整份归档。
+    fn archives_arrived(&mut self, machine: &str, list: Vec<Archived>, cx: &mut Context<Self>) {
         let app = self.app.read(cx);
-        let names = &app.settings.term_names;
-        let mut renames = Vec::new();
-        for info in list.iter_mut().filter(|info| info.name.is_empty()) {
-            let name = term_names::find(names, machine, &info.term, info.created)
-                .or_else(|| term_names::find(&self.gone_names, machine, &info.term, info.created));
-            if let Some(name) = name {
-                info.name = name.to_string();
-                renames.push(conn.archive_rename(&info.id, name));
-            }
-        }
-        for rename in renames {
-            cx.background_executor().spawn(rename).detach();
-        }
         let list: Vec<(RepoEntry, Archived)> = list
             .into_iter()
             .rev()
@@ -807,24 +767,7 @@ impl TermBoard {
 
     /// 一台电脑推来一份终端列表。`first`：这次订阅的第一份。
     fn arrived(&mut self, machine: &str, list: Vec<TermInfo>, first: bool, cx: &mut Context<Self>) {
-        // 上次运行时存下的从预设开的终端，趁「开了多久」还是这一刻的对一遍
-        presets::reconcile(machine, &list, cx);
         let secs = now_secs();
-        let gone = self.app.update(cx, |app, cx| {
-            let mut names = app.settings.term_names.clone();
-            if !term_names::reconcile(&mut names, machine, &list, secs) {
-                return Vec::new();
-            }
-            let gone: Vec<term_names::TermName> = (app.settings.term_names.iter())
-                .filter(|name| !names.contains(name))
-                .cloned()
-                .collect();
-            app.update_settings(cx, |settings| settings.term_names = names);
-            gone
-        });
-        self.gone_names.extend(gone);
-        let extra = self.gone_names.len().saturating_sub(GONE_NAMES);
-        self.gone_names.drain(..extra);
         let now = Instant::now();
         let old = self.lists.remove(machine).unwrap_or_default();
         let app = self.app.read(cx);
@@ -938,32 +881,20 @@ impl TermBoard {
         self.dirty = true;
     }
 
-    /// 各终端提醒上算哪一类、列表里写什么名字：起过名字的用起的；别的按程序的标题、预设的名字，同一个
-    /// 仓库里重名的，序号最小的那个不加，别的后面加上自己的序号（Claude Code、Claude Code 2，和仓库终端页
-    /// 侧栏里那一格序号一样）。起了名字的照样占着默认名字：改一个的名字、结束一个，别的名字都不变。
+    /// 各终端提醒上算哪一类、列表里写什么名字（kuaid 算好的，见 [`fr_core::session_name`]；空的写
+    /// 「终端 N」）。
     fn refresh_meta(&mut self, cx: &App) {
         let app = self.app.read(cx);
-        let names = &app.settings.term_names;
         self.kinds.clear();
         self.labels.clear();
         self.task_marks.clear();
         for (machine, list) in &self.lists {
-            let mut order: Vec<&Listed> = list.iter().collect();
-            order.sort_by(|a, b| (&a.owner.0.path, a.owner.1).cmp(&(&b.owner.0.path, b.owner.1)));
-            // 先算各个终端默认叫什么，再看同一个仓库里有没有重名的
-            let mut bases: Vec<(TermId, &Listed, Option<SharedString>)> = Vec::new();
-            for listed in order {
+            for listed in list {
                 let id = TermId {
                     machine: machine.clone(),
                     term: listed.info.term.clone(),
                 };
-                let slot = TermSlot {
-                    entry: listed.owner.0.clone(),
-                    number: listed.owner.1,
-                };
-                // 定时任务开出来的：叫任务的名字，按它的预设认是哪家程序
-                let run_of = app.task_run_of(machine, &listed.info.term);
-                if let Some((task, run)) = run_of {
+                if let Some((task, run)) = app.task_run_of(machine, &listed.info.term) {
                     self.task_marks.insert(
                         id.clone(),
                         TaskMark {
@@ -976,128 +907,14 @@ impl TermBoard {
                         },
                     );
                 }
-                let task = run_of.map(|(task, _)| task);
-                let start = match task {
-                    Some(task) => Some(presets::Start {
-                        name: task.name.clone(),
-                        command: task.program_command().to_string(),
-                        icon: task.preset.icon.clone(),
-                        hue: task.preset.hue,
-                    }),
-                    None => presets::started(&slot, Some(&listed.info.term), cx),
-                };
-                let kind = match &listed.info.agent {
+                let info = &listed.info;
+                let kind = match &info.agent {
                     Some(brief) => Kind::Agent(Agent::of_chat(brief.agent)),
-                    None => kind_of(
-                        listed.info.programs.as_deref(),
-                        listed.info.alive,
-                        start.as_ref(),
-                    ),
+                    None => kind_of(info.programs.as_deref(), info.alive, info.start.as_ref()),
                 };
                 self.kinds.insert(id.clone(), kind);
-                let title = listed
-                    .info
-                    .title
-                    .as_deref()
-                    .filter(|title| !title.is_empty());
-                let base = match (task, &listed.info.agent) {
-                    (Some(task), _) => Some(task.name.clone().into()),
-                    // 对话会话：程序起的标题（kuaid 先拿第一句话当标题），没有就叫程序的名字
-                    (None, Some(brief)) => Some(match title {
-                        Some(title) => SharedString::from(title.to_string()),
-                        None => brief.agent.label().into(),
-                    }),
-                    (None, None) => {
-                        // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
-                        let title = title
-                            .map(|title| presets::without_folder(title, listed.owner.0.name()));
-                        // 不是从预设开的：里面跑着认得出的 AI 程序、它又没设标题（Antigravity）时，
-                        // 叫它的预设名，不叫 shell 的名字
-                        let program = match (&start, kind) {
-                            (None, Kind::Agent(_)) => {
-                                listed.info.programs.as_deref().and_then(|programs| {
-                                    presets::program_start(machine, programs, cx)
-                                })
-                            }
-                            _ => None,
-                        };
-                        presets::display_name(title, start.as_ref().or(program.as_ref()))
-                    }
-                };
-                bases.push((id, listed, base));
-            }
-            let host_now = app
-                .task_book(machine)
-                .and_then(|book| book.file.clock.as_ref())
-                .map(crate::tasks::host_now);
-            for (id, listed, base) in &bases {
-                if let Some(name) = term_names::find(names, machine, &listed.info.term, listed.born)
-                {
-                    self.labels
-                        .insert(id.clone(), (name.to_string().into(), true));
-                    continue;
-                }
-                // 同一个定时任务开着好几次运行：后面写开始时间（比终端的序号好认），只有一次时就叫任务名
-                if let Some(mark) = self.task_marks.get(id) {
-                    let siblings: Vec<&TaskMark> = self
-                        .task_marks
-                        .iter()
-                        .filter(|(other, other_mark)| {
-                            other.machine == id.machine && other_mark.task == mark.task
-                        })
-                        .map(|(_, other_mark)| other_mark)
-                        .collect();
-                    let label: SharedString = match siblings.len() > 1 {
-                        true => {
-                            let mut when =
-                                crate::tasks::text::short_when(&mark.at, host_now.as_ref());
-                            // 同一分钟里运行了几次（手动连着点）：再带上秒
-                            if siblings
-                                .iter()
-                                .any(|other| other.run != mark.run && other.at == mark.at)
-                            {
-                                when.push_str(&format!(":{:02}", mark.started % 60));
-                            }
-                            format!("{} {when}", mark.name).into()
-                        }
-                        false => mark.name.clone(),
-                    };
-                    self.labels.insert(id.clone(), (label, false));
-                    continue;
-                }
-                let label = match base {
-                    Some(base) => {
-                        let first = bases
-                            .iter()
-                            .filter(|(_, other, other_base)| {
-                                other.owner.0 == listed.owner.0 && other_base.as_ref() == Some(base)
-                            })
-                            .map(|(_, other, _)| other.owner.1)
-                            .min();
-                        match first == Some(listed.owner.1) {
-                            true => base.clone(),
-                            false => format!("{base} {}", listed.owner.1).into(),
-                        }
-                    }
-                    None => tf!("终端 {n}", n = listed.owner.1.to_string()).into(),
-                };
-                // 不绑仓库的会话：各在各的目录里，名字后面写建它的时间才分得清；shell 把标题设成
-                // 当前目录时（一长串临时目录的路径）不用它
-                let label = match fr_core::protocol::is_session_dir(&listed.owner.0.path) {
-                    true => {
-                        let when = crate::machines::session_dir_when(&listed.owner.0.path);
-                        let name: SharedString = match base {
-                            Some(base) if !base.contains(['/', '\\', '~']) => base.clone(),
-                            _ => tr("终端").into(),
-                        };
-                        match listed.owner.1 {
-                            0 | 1 => format!("{name} {when}").into(),
-                            n => format!("{name} {when} ({n})").into(),
-                        }
-                    }
-                    false => label,
-                };
-                self.labels.insert(id.clone(), (label, false));
+                let label = fr_core::session_name::shown(info).into();
+                self.labels.insert(id, (label, !info.name.is_empty()));
             }
         }
     }
@@ -1375,30 +1192,34 @@ impl TermBoard {
         self.watches.get(machine).map(|(conn, _)| conn.clone())
     }
 
-    /// 给终端起名字（空的是去掉起的名字）。
-    pub fn rename(&mut self, id: &TermId, name: &str, cx: &mut Context<Self>) {
-        let Some(row) = self.row(id) else {
+    /// 给终端起名字（空的是改回默认的）：交给 kuaid 记，所有客户端都跟着变。起了名字的这边先写上，
+    /// 不等 kuaid 推来新的列表。改不了（连接断了）说一声。
+    pub fn rename(&mut self, id: &TermId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.conn(&id.machine) else {
             return;
         };
-        let slot = row.slot();
-        self.app.update(cx, |app, cx| {
-            let mut names = app.settings.term_names.clone();
-            if term_names::rename(&mut names, &id.machine, &slot, &id.term, row.born, name) {
-                app.update_settings(cx, |settings| settings.term_names = names);
+        let name: String = name.trim().chars().take(SESSION_NAME_MAX).collect();
+        let listed = (self.lists.get_mut(&id.machine))
+            .and_then(|list| list.iter_mut().find(|listed| listed.info.term == id.term));
+        if let Some(listed) = listed
+            && !name.is_empty()
+        {
+            listed.info.name = name.clone();
+            listed.info.label = name.clone();
+            self.refresh_meta(cx);
+            cx.notify();
+        }
+        let call = conn.session_rename(&id.term, &name);
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = call.await {
+                let text = tf!("重命名失败：{err}", err = format!("{err:#}"));
+                cx.update(|window, cx| {
+                    window.push_notification(Notification::error(text), cx);
+                })
+                .ok();
             }
-        });
-        self.refresh_meta(cx);
-        cx.notify();
-    }
-
-    /// 要在 Kuai 里重启 kuaid 里的 `term`：起的名字跟到新开的那个上。
-    pub fn restarting(&mut self, id: &TermId, cx: &mut Context<Self>) {
-        self.app.update(cx, |app, cx| {
-            let mut names = app.settings.term_names.clone();
-            if term_names::restarting(&mut names, &id.machine, &id.term) {
-                app.update_settings(cx, |settings| settings.term_names = names);
-            }
-        });
+        })
+        .detach();
     }
 
     /// 把看过的时刻、各台主机最后一次还在收列表的时刻存盘（隔一会儿、退出时）。这次没连过的主机
@@ -1487,6 +1308,7 @@ impl TermBoard {
                 .as_ref()
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting),
             ssh: listed.info.ssh.clone(),
+            start: listed.info.start.clone(),
         }
     }
 
@@ -1819,6 +1641,7 @@ pub(crate) mod tests {
             ssh: None,
             agent: None,
             asking: false,
+            start: None,
         }
     }
 

@@ -537,15 +537,23 @@ impl Tasks {
         static OPEN: Mutex<()> = Mutex::new(());
         let opened = {
             let _open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-            let key = free_key(&shared.terms.keys(), &key_base);
+            // 从 2 起：1.5 里第 1 个是仓库页自己开的
+            let key = free_key(&shared.terms.keys(), &key_base, 2);
             let env = vec![
                 (PROMPT_ENV.to_string(), task.prompt.clone()),
                 (TASK_ENV.to_string(), task.id.clone()),
             ];
             let size = Size::new(SIZE.0, SIZE.1);
+            // 会话叫任务的名字，图标照它的预设
+            let start = fr_core::protocol::SessionStart {
+                name: task.name.clone(),
+                command: task.program_command().to_string(),
+                icon: task.preset.icon.clone(),
+                hue: task.preset.hue,
+            };
             shared
                 .terms
-                .open_detached(&key, &cwd, size, env, task.shell.clone())
+                .open_detached(&key, &cwd, size, env, task.shell.clone(), Some(start))
         };
         let session = match opened {
             Ok(session) => session,
@@ -1179,8 +1187,8 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// 这个仓库的终端还没用过的序号（从 2 起：第 1 个留给仓库页自己开的），拼成会话的名字。
-pub(crate) fn free_key(keys: &[String], repo: &str) -> String {
+/// 这个仓库的终端从 `from` 起还没用过的最小序号，拼成会话的名字。
+pub(crate) fn free_key(keys: &[String], repo: &str, from: u32) -> String {
     let normalized = session_key(repo);
     let used: Vec<u32> = keys
         .iter()
@@ -1192,7 +1200,7 @@ pub(crate) fn free_key(keys: &[String], repo: &str) -> String {
             }
         })
         .collect();
-    let number = (2..).find(|n| !used.contains(n)).unwrap_or(2);
+    let number = (from..).find(|n| !used.contains(n)).unwrap_or(from);
     task::term_key(repo, number)
 }
 
@@ -1576,17 +1584,18 @@ mod tests {
     }
 
     #[test]
-    fn 挑没用过的序号_从_2_起() {
+    fn 挑没用过的最小序号() {
         let sep = TERM_KEY_SEPARATOR;
         let repo = "/home/me/app";
-        assert_eq!(free_key(&[], repo), format!("{repo}{sep}2"));
+        assert_eq!(free_key(&[], repo, 2), format!("{repo}{sep}2"));
+        assert_eq!(free_key(&[format!("{repo}{sep}2")], repo, 1), repo);
         let keys = vec![
             repo.to_string(),
             format!("{repo}{sep}2"),
             format!("{repo}{sep}4"),
             format!("/home/me/app2{sep}3"),
         ];
-        assert_eq!(free_key(&keys, repo), format!("{repo}{sep}3"));
+        assert_eq!(free_key(&keys, repo, 1), format!("{repo}{sep}3"));
     }
 
     #[test]

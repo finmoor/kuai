@@ -262,8 +262,12 @@ pub enum Front {
     Workspaces,
     /// 任务页
     Tasks,
-    /// 一个仓库（或子仓库）的标签页
+    /// 一个仓库（或子仓库）的 Git 页
     Repo(RepoEntry),
+    /// 一个仓库（或子仓库）的文件页
+    Files(RepoEntry),
+    /// SSH 页
+    Ssh,
 }
 
 /// 读显示着的那一页：读不懂的（1.17 的终端标签页 `term`，2026-11-20 去掉了）当作工作区页，
@@ -331,7 +335,7 @@ impl Tabs {
         self.pinned.retain(|e| repos.contains(e));
         self.pinned_first();
         let open = match &self.front {
-            Front::Repo(entry) => self.repos.contains(entry),
+            Front::Repo(entry) | Front::Files(entry) => self.repos.contains(entry),
             _ => true,
         };
         if !open {
@@ -529,9 +533,6 @@ pub struct Settings {
     /// AI 终端静默多久算「待查看」，离开期间的新输出要不要标出，终端行带不带最后一行字
     #[serde(default, skip_serializing_if = "TermAlerts::is_default")]
     pub term_alerts: TermAlerts,
-    /// 起过名字的终端（见 `term_names.rs`）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub term_names: Vec<crate::term_names::TermName>,
     /// 本机仓库的终端用哪个程序（`shell::local_shells` 里的 id）；空着自动挑
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub terminal_shell: String,
@@ -545,10 +546,6 @@ pub struct Settings {
     /// 1.39 以前「默认运行」的预设（它的 id）；和上面那一份一起并过去，不再改
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub terminal_default: String,
-    /// 从预设开的、还开着的终端（见 `presets.rs` 的 `Started`）：重开 Kuai 以后接回来的终端还叫
-    /// 预设的名字、画它的图标，重启时再输入它的命令。只记这台电脑上开的
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub started_terms: Vec<crate::presets::StartedRecord>,
     /// 改过的快捷键：操作（`keymap.rs` 里的 id）→ 现在的键（GPUI 的写法，空的是去掉了）。没改过的
     /// 不存，用默认的
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -996,12 +993,10 @@ impl Default for Settings {
             notify_terminal_stopped: true,
             notify_terminal_system: true,
             term_alerts: TermAlerts::default(),
-            term_names: Vec::new(),
             terminal_shell: String::new(),
             terminal: TerminalSettings::default(),
             terminal_presets: None,
             terminal_default: String::new(),
-            started_terms: Vec::new(),
             keymap: std::collections::BTreeMap::new(),
             layout: Layout::default(),
             folded_subs: Vec::new(),
@@ -1099,8 +1094,6 @@ impl Settings {
         // 仓库记的东西：空的不留，服务器移除了它上面的仓库的也不留。仓库从列表里移除时另外清掉
         self.repo_memos
             .retain(|memo| !memo.is_empty() && memo.repo.server.as_deref().is_none_or(known));
-        self.started_terms
-            .retain(|record| record.slot.entry.server.as_deref().is_none_or(known));
         let mut seen = std::collections::HashSet::new();
         self.folded_subs
             .retain(|e| e.server.as_deref().is_none_or(known) && seen.insert(e.clone()));
@@ -2511,5 +2504,13 @@ mod tests {
         let text = r#"{"tabs": {"front": "servers"}}"#;
         let settings: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(settings.tabs().front, Front::Servers);
+        // 文件页、SSH 页
+        let text =
+            r#"{"tabs": {"repos": [{"path": "C:/a"}], "front": {"files": {"path": "C:/a"}}}}"#;
+        let settings: Settings = serde_json::from_str(text).unwrap();
+        assert!(matches!(settings.tabs().front, Front::Files(_)));
+        let text = r#"{"tabs": {"front": "ssh"}}"#;
+        let settings: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(settings.tabs().front, Front::Ssh);
     }
 }

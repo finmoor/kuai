@@ -344,6 +344,8 @@ pub struct TermOverview {
     start_dirs: Vec<(TermSlot, String)>,
     /// 新建会话页写了第一句话的：开出来时交给 kuaid 输入（只在新开的那一次用）
     first_runs: Vec<(TermSlot, fr_core::protocol::TermLaunch)>,
+    /// 刚新建、重启的会话要输入的预设命令和起的名字（重启时留着原来的）：开出来时用一次
+    fresh: Vec<(TermSlot, Option<presets::Start>, String)>,
     /// 右边显示着新建会话页（左边的「新建」）
     composer: Option<Entity<crate::session_new::NewSession>>,
     _composer: Option<Subscription>,
@@ -900,6 +902,7 @@ impl TermOverview {
             aside: None,
             start_dirs: Vec::new(),
             first_runs: Vec::new(),
+            fresh: Vec::new(),
             composer: None,
             _composer: None,
             repo: None,
@@ -2133,7 +2136,7 @@ impl TermOverview {
                         entry,
                         number: free_number(&used),
                     };
-                    presets::remember(slot.clone(), start, cx);
+                    this.fresh.push((slot.clone(), start, String::new()));
                     if !dir.is_empty() {
                         this.start_dirs.push((slot.clone(), dir));
                     }
@@ -2298,7 +2301,7 @@ impl TermOverview {
                         path: dir.path.replace('\\', "/"),
                     };
                     let slot = TermSlot { entry, number: 1 };
-                    presets::remember(slot.clone(), start, cx);
+                    this.fresh.push((slot.clone(), start, String::new()));
                     if let Some(first) = first {
                         this.first_runs.push((slot.clone(), first));
                     }
@@ -2530,8 +2533,16 @@ impl TermOverview {
     /// 建一个正经接着的画面：kuaid 里没有这个名字的终端就开一个。
     fn open_view(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         let (entry, app, number) = (slot.entry.clone(), self.app.clone(), slot.number);
-        // 从预设开的（新建、重启）：新开出来的 shell 里替用户输入命令
-        let start = presets::started(&slot, None, cx);
+        // 新建、重启的：新开出来的 shell 里替用户输入预设的命令，起的名字带过去。接上已有的会话的
+        // 照 kuaid 记着的预设（重启时再输入）
+        let fresh = match self.fresh.iter().position(|(at, ..)| *at == slot) {
+            Some(at) => Some(self.fresh.remove(at)),
+            None => None,
+        };
+        let listed = match &fresh {
+            Some(_) => None,
+            None => self.find(&slot, cx).and_then(|row| row.start),
+        };
         // 要开在仓库里的哪个目录（只在新开时有）
         let dir = match self.start_dirs.iter().position(|(at, _)| *at == slot) {
             Some(at) => self.start_dirs.remove(at).1,
@@ -2555,7 +2566,10 @@ impl TermOverview {
                 window,
                 cx,
             );
-            view.run_on_start(start, Some(slot.clone()));
+            match fresh {
+                Some((_, start, name)) => view.run_on_start(start, name),
+                None => view.set_start(listed),
+            }
             view
         });
         view.focus_handle(cx).focus(window, cx);
@@ -2713,7 +2727,6 @@ impl TermOverview {
         let Some(closing) = self.close(&row, archive, cx) else {
             return Self::failed(false, tr("未连接"), window, cx);
         };
-        presets::ended(slot, &row.id.term, cx);
         if let Some(next) = next {
             self.shown = next;
         }
@@ -2785,12 +2798,14 @@ impl TermOverview {
         if Self::changed(row.as_ref(), id, window, cx) {
             return;
         }
-        // 从预设开的：重启以后新开的再输入一遍（记着的是别的会话的就不输入）；起的名字跟到新开的上
-        if let Some(row) = &row {
-            presets::restarting(slot, &row.id.term, cx);
-            self.board
-                .update(cx, |board, cx| board.restarting(&row.id, cx));
-        }
+        // 从预设开的：重启以后新开的再输入一遍；起的名字跟到新开的上
+        let fresh = row.as_ref().map(|row| {
+            let name = match row.named {
+                true => row.label.to_string(),
+                false => String::new(),
+            };
+            (slot.clone(), row.start.clone(), name)
+        });
         // 问的这一会儿它自己没了（结束以后被清掉了）：不用关，直接在这个位置上开一个新的
         let closing = match &row {
             Some(row) => match self.close(row, false, cx) {
@@ -2807,6 +2822,7 @@ impl TermOverview {
         self.focus.focus(window, cx);
         let slot = slot.clone();
         let Some(closing) = closing else {
+            self.fresh.extend(fresh);
             self.open(slot, window, cx);
             return;
         };
@@ -2817,7 +2833,10 @@ impl TermOverview {
                 // 等的这一会儿没换到别的终端上去
                 let waiting = this.opening.as_ref() == Some(&slot);
                 match closed {
-                    Ok(()) if waiting => this.open(slot, window, cx),
+                    Ok(()) if waiting => {
+                        this.fresh.extend(fresh);
+                        this.open(slot, window, cx);
+                    }
                     Ok(()) => {}
                     // 没结束掉：它还在，不开新的（按名字开接上的还是它），说一声
                     Err(err) => {
@@ -3061,8 +3080,9 @@ impl TermOverview {
                 .as_ref()
                 .is_some_and(|row| !row.named && row.label.as_ref() == name.trim());
             if !unchanged {
-                self.board
-                    .update(cx, |board, cx| board.rename(&renaming.id, &name, cx));
+                self.board.update(cx, |board, cx| {
+                    board.rename(&renaming.id, &name, window, cx)
+                });
             }
         }
         if refocus {
@@ -4164,10 +4184,7 @@ impl TermOverview {
                 .as_deref()
                 .and_then(|programs| presets::program_icon(&row.id.machine, programs, cx))
                 .map(|icon| (icon, None))
-                .or_else(|| {
-                    presets::started(&row.slot(), Some(&row.id.term), cx)
-                        .map(|start| (start.icon, start.hue))
-                }),
+                .or_else(|| (row.start.as_ref()).map(|start| (start.icon.clone(), start.hue))),
             Program::Shell | Program::Unknown => None,
         };
         if let Some((icon, hue)) = known.filter(|(icon, _)| !icon.is_empty()) {
@@ -4266,9 +4283,7 @@ impl TermOverview {
                 .programs
                 .as_deref()
                 .and_then(|programs| presets::program_icon(&row.id.machine, programs, cx))
-                .or_else(|| {
-                    presets::started(&row.slot(), Some(&row.id.term), cx).map(|start| start.icon)
-                }),
+                .or_else(|| row.start.as_ref().map(|start| start.icon.clone())),
             Program::Shell | Program::Unknown => None,
         };
         if let Some(icon) = known {
@@ -4301,7 +4316,9 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let started = presets::started(slot, term, cx);
+        let started = (self.find(slot, cx))
+            .filter(|row| term.is_none_or(|term| row.id.term == term))
+            .and_then(|row| row.start);
         let preset = started.and_then(|start| {
             presets::all(crate::machines::machine_of(&slot.entry), cx)
                 .into_iter()

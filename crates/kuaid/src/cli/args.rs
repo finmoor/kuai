@@ -166,6 +166,13 @@ pub enum SessionCmd {
         #[arg(long, help = tr("当前终端（KUAI_TERM）"))]
         current: bool,
     },
+    #[command(about = tr("重命名会话"))]
+    Rename {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(value_name = trc("参数名", "名称"), help = tr("省略时恢复默认名称"))]
+        name: Option<String>,
+    },
     #[command(about = tr("归档后结束会话"))]
     Archive {
         #[command(flatten)]
@@ -267,6 +274,8 @@ pub struct TermNew {
     pub cwd: Option<String>,
     #[arg(long, value_name = trc("参数名", "预设"), help = tr("运行此预设的命令"))]
     pub preset: Option<String>,
+    #[arg(long, value_name = trc("参数名", "名称"))]
+    pub name: Option<String>,
     #[arg(long, help = tr("新建后接入"))]
     pub attach: bool,
 }

@@ -3513,6 +3513,8 @@
   "选项": "Options",
   "重命名分组": "Rename a group",
   "重命名归档": "Rename an archive",
+  "重命名会话": "Rename a session",
+  "省略时恢复默认名称": "Omit to restore the default name",
   "错过的运行": "Missed runs",
   "键|参数名": "key",
   "键名|参数名": "key-name",

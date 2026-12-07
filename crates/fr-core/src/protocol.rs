@@ -52,6 +52,7 @@ pub mod method {
     pub const SESSION_GET: &str = "session.get";
     pub const SESSION_CLOSE: &str = "session.close";
     pub const SESSION_ARCHIVE: &str = "session.archive";
+    pub const SESSION_SET: &str = "session.set";
     pub const SESSION_DIR: &str = "session.dir";
 
     pub const TERM_OPEN: &str = "term.open";
@@ -513,7 +514,58 @@ pub struct TermOpen {
     /// 会话时不管
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<TermLaunch>,
+    /// 从哪个预设开的（见 [`SessionStart`]）。只在新开会话时记下
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<SessionStart>,
+    /// 起的名字（见 [`TermInfo::name`]）。只在新开会话时记下
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
+
+/// 会话是从哪个预设开的：会话的名字、图标照它（[`TermInfo::start`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionStart {
+    /// 预设的名字（程序自己没设标题时会话叫它）
+    pub name: String,
+    /// 在 shell 里输入的命令
+    pub command: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<usize>,
+}
+
+impl SessionStart {
+    pub fn of(preset: &crate::preset::Preset) -> SessionStart {
+        SessionStart {
+            name: preset.name.clone(),
+            command: preset.command.clone(),
+            icon: preset.icon.clone(),
+            hue: preset.hue,
+        }
+    }
+
+    /// 继续上次的对话；这个预设没有这条命令是 None。
+    pub fn resume_of(preset: &crate::preset::Preset) -> Option<SessionStart> {
+        (!preset.resume.trim().is_empty()).then(|| SessionStart {
+            command: preset.resume.clone(),
+            ..SessionStart::of(preset)
+        })
+    }
+
+    /// 当场敲的一条命令：会话叫程序的名字。
+    pub fn command(command: &str) -> SessionStart {
+        SessionStart {
+            name: crate::preset::program_of(command),
+            command: command.to_string(),
+            icon: "play".to_string(),
+            hue: None,
+        }
+    }
+}
+
+/// 会话起的名字最长几个字（多了侧栏也放不下）。
+pub const SESSION_NAME_MAX: usize = 40;
 
 /// 新开的会话里由 kuaid 输入的那一行：和定时任务一样，提示词经环境变量
 /// [`crate::task::PROMPT_ENV`] 交给程序（认不出的程序等它起来以后粘贴），kuaid 知道开的是哪种
@@ -933,6 +985,16 @@ pub struct TermInfo {
     /// 程序自己设的标题
     #[serde(default)]
     pub title: Option<String>,
+    /// 起的名字（`session.set`、开会话时给的）；没起是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// 列表里写的名字（kuaid 照 [`crate::session_name::labels`] 算的）。空着是还没有名字，
+    /// 客户端写「终端 N」这样的（[`crate::session_name::fallback`]，按客户端的语言）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// 从哪个预设开的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<SessionStart>,
     #[serde(default)]
     pub cols: u16,
     #[serde(default)]

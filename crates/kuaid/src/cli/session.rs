@@ -1,7 +1,7 @@
 //! 会话：`session`、`term`、`chat`、`archive`，和 `ssh connect`（开出来的也是会话）。
 
 use std::collections::HashMap;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,7 +11,8 @@ use fr_core::agent::{self, Body, Event as ChatEvent, Status};
 use fr_core::events::{Event, Items, Subscribe, Topic};
 use fr_core::i18n::{tr, trc};
 use fr_core::protocol::{
-    ArchiveReason, Archived, SessionKind, TermExit, TermInfo, TermLaunch, TermOpened, method as m,
+    ArchiveReason, Archived, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch, TermOpened,
+    method as m,
 };
 use fr_core::task::{Launch, PromptVia};
 use fr_core::tf;
@@ -60,9 +61,20 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             for info in &picked {
                 client.call(m::SESSION_CLOSE, json!({ "id": info.term }))?;
                 if !ctx.quiet && !ctx.json {
-                    println!("{}", tf!("已结束 {term}", term = info.term));
+                    outln!("{}", tf!("已结束 {term}", term = info.term));
                 }
             }
+            Ok(())
+        }
+        SessionCmd::Rename { mut target, name } => {
+            let name = match (target.current, name) {
+                (true, None) => target.session.take(),
+                (_, name) => name,
+            };
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            let name = name.unwrap_or_default();
+            client.call(m::SESSION_SET, json!({ "id": info.term, "name": name }))?;
             Ok(())
         }
         SessionCmd::Archive { target, name } => {
@@ -75,7 +87,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 (true, _) => out::json(&archive_json(&archived)),
                 (_, true) => out::ids([archived.id.as_str()]),
                 _ => {
-                    println!("{}", tf!("已归档：{id}", id = archived.id));
+                    outln!("{}", tf!("已归档：{id}", id = archived.id));
                     Ok(())
                 }
             }
@@ -122,31 +134,9 @@ fn chat_status(status: Status) -> &'static str {
     }
 }
 
-/// 给人看的名字：程序设的标题，没有就看在跑的程序、对话的程序、SSH 的主机。
+/// 列表里写的名字，和桌面端的一样。
 fn name_of(info: &TermInfo) -> String {
-    if let Some(title) = info
-        .title
-        .as_deref()
-        .filter(|title| !title.trim().is_empty())
-    {
-        return short_title(title);
-    }
-    if let Some(brief) = &info.agent {
-        return brief.agent.label().into();
-    }
-    if let Some(program) = (info.programs.iter().flatten()).find(|name| !name.is_empty()) {
-        return program.clone();
-    }
-    String::new()
-}
-
-/// Windows 上 shell 刚启动时标题是它的完整路径：只留程序名。
-fn short_title(title: &str) -> String {
-    let is_path = title.to_lowercase().ends_with(".exe") && title.contains(['\\', '/']);
-    match title.rsplit(['\\', '/']).next() {
-        Some(name) if is_path => name[..name.len() - 4].to_string(),
-        _ => title.to_string(),
-    }
+    fr_core::session_name::shown(info)
 }
 
 /// 主目录写成 `~`。Windows 上主目录报的是正斜杠、会话的目录是反斜杠，两种都认，不分大小写。
@@ -166,7 +156,17 @@ pub fn shown(path: &str, home: &str) -> String {
 
 pub fn list_sessions(client: &mut Client) -> Result<Vec<TermInfo>> {
     let listed = client.call(m::SESSION_LIST, json!({}))?;
-    serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))
+    let mut all: Vec<TermInfo> =
+        serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))?;
+    // 按编号的数排：t2 在 t10 前面
+    all.sort_by_key(|info| id_order(&info.term));
+    Ok(all)
+}
+
+fn id_order(id: &str) -> (String, u64) {
+    let digits = id.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let prefix = &id[..id.len() - digits.len()];
+    (prefix.to_string(), digits.parse().unwrap_or(u64::MAX))
 }
 
 /// 终端里的 `KUAI_TERM`。
@@ -276,7 +276,7 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
             ]);
         }
         if table.is_empty() && !args.watch {
-            eprintln!("{}", tr("暂无会话"));
+            errln!("{}", tr("暂无会话"));
             return Ok(());
         }
         table.print()
@@ -307,7 +307,7 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
                 })
                 .collect();
             if tty {
-                print!("\x1b[H\x1b[2J");
+                out!("\x1b[H\x1b[2J");
             }
             print(&list)?;
             std::io::stdout().flush()?;
@@ -388,6 +388,9 @@ fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
     if info.cols > 0 {
         pairs.push((tr("大小"), format!("{}×{}", info.cols, info.rows)));
     }
+    if let Some(start) = &info.start {
+        pairs.push((tr("预设"), start.name.clone()));
+    }
     if let Some(programs) = &info.programs {
         pairs.push((tr("程序"), programs.join(tr("、"))));
     }
@@ -443,7 +446,7 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
                 let n = (snapshot.as_array().into_iter().flatten())
                     .filter(|item| mine(item))
                     .count();
-                println!(
+                outln!(
                     "{stamp}  {}",
                     tf!("修订号 {rev}：{n} 个会话", rev = event.rev, n = n)
                 );
@@ -465,7 +468,7 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
                         format!("{id}  {}  {}", state_label(&info), info.last)
                     }
                 };
-                println!("{stamp}  {line}");
+                outln!("{stamp}  {line}");
             }
             std::io::stdout().flush()?;
             Ok(true)
@@ -501,7 +504,7 @@ pub fn term(ctx: &Ctx, cmd: TermCmd) -> Result<()> {
             match ctx.json {
                 true => out::json(&json!({ "term": info.term, "text": text })),
                 false => {
-                    println!("{text}");
+                    outln!("{text}");
                     Ok(())
                 }
             }
@@ -516,11 +519,7 @@ pub fn term(ctx: &Ctx, cmd: TermCmd) -> Result<()> {
             let mut rest: Vec<String> = text.into_iter().collect();
             shift_current(&mut target, &mut rest);
             let text = match (stdin, rest.len()) {
-                (true, 0) => {
-                    let mut text = String::new();
-                    std::io::stdin().read_to_string(&mut text)?;
-                    text
-                }
+                (true, 0) => out::stdin_text()?,
                 (false, 1) => rest.remove(0),
                 (false, 0) if enter => String::new(),
                 _ => return Err(out::usage(tr("请指定要输入的文字，或使用 --stdin"))),
@@ -594,26 +593,29 @@ pub fn find_preset(store: &fr_core::store::Store, query: &str) -> Result<fr_core
     .cloned()
 }
 
-/// 新会话的名字：这个目录还没用过的序号。
+/// 新会话的名字：这个目录还没用过的最小序号（和桌面端一样从 1 起）。
 fn free_key(client: &mut Client, cwd: &str) -> Result<String> {
     let keys: Vec<String> = list_sessions(client)?
         .into_iter()
         .map(|info| info.key)
         .collect();
-    Ok(crate::tasks::free_key(&keys, cwd))
+    Ok(crate::tasks::free_key(&keys, cwd, 1))
 }
 
 fn term_new(ctx: &Ctx, args: TermNew) -> Result<()> {
     let mut client = Client::connect(true)?;
     let cwd = absolute(args.cwd.as_deref().unwrap_or("."));
-    let command = match (&args.preset, args.command.is_empty()) {
+    let (command, start) = match (&args.preset, args.command.is_empty()) {
         (Some(_), false) => return Err(out::usage(tr("无法同时使用 --preset 和命令"))),
         (Some(query), true) => {
-            let store = client.store()?;
-            Some(find_preset(&store, query)?.command)
+            let preset = find_preset(&client.store()?, query)?;
+            (
+                Some(preset.command.clone()),
+                Some(SessionStart::of(&preset)),
+            )
         }
-        (None, false) => Some(command_line(&args.command, client.windows())),
-        (None, true) => None,
+        (None, false) => (Some(command_line(&args.command, client.windows())), None),
+        (None, true) => (None, None),
     };
     // 只输入命令，不带第一句话
     let launch = command.map(|command| TermLaunch {
@@ -628,7 +630,7 @@ fn term_new(ctx: &Ctx, args: TermNew) -> Result<()> {
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
     let params = json!({
         "key": free_key(&mut client, &cwd)?, "cwd": cwd, "cols": cols, "rows": rows,
-        "launch": launch,
+        "launch": launch, "start": start, "name": args.name.unwrap_or_default(),
     });
     if args.attach {
         return attach(
@@ -648,7 +650,7 @@ fn report_opened(ctx: &Ctx, term: &str) -> Result<()> {
         (true, _) => out::json(&json!({ "term": term })),
         (_, true) => out::ids([term]),
         _ => {
-            println!("{}", tf!("已新建 {term}", term = term));
+            outln!("{}", tf!("已新建 {term}", term = term));
             Ok(())
         }
     }
@@ -801,12 +803,12 @@ fn attach(
                 .exit
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "-".into());
-            eprintln!(
+            errln!(
                 "{}",
                 tf!("{term} 已结束（退出码 {code}）", term = term, code = code)
             );
         }
-        None => eprintln!("{}", tf!("已断开与 {term} 的连接", term = term)),
+        None => errln!("{}", tf!("已断开与 {term} 的连接", term = term)),
     }
     Ok(())
 }
@@ -949,11 +951,7 @@ pub fn chat(ctx: &Ctx, cmd: ChatCmd) -> Result<()> {
             wait,
         } => {
             let text = match text.as_str() {
-                "-" => {
-                    let mut text = String::new();
-                    std::io::stdin().read_to_string(&mut text)?;
-                    text
-                }
+                "-" => out::stdin_text()?,
                 _ => text,
             };
             let mut client = Client::connect(true)?;
@@ -1038,7 +1036,7 @@ fn chat_follow(ctx: &Ctx, client: &mut Client, id: &str, send: Option<agent::Sen
                 ChatEvent::Ask(_) if !ctx.json && !asked => {
                     asked = true;
                     printer.finish();
-                    eprintln!("{}", tr("程序正在等待确认。请在 Kuai 中处理。"));
+                    errln!("{}", tr("程序正在等待确认。请在 Kuai 中处理。"));
                     None
                 }
                 _ => None,
@@ -1102,17 +1100,17 @@ impl Printer {
         }
         self.finish();
         match &item.body {
-            Body::User { text, .. } => println!("> {}", text.trim()),
+            Body::User { text, .. } => outln!("> {}", text.trim()),
             Body::Assistant { text } => {
-                print!("{text}");
+                out!("{text}");
                 self.open = !text.is_empty() && !text.ends_with('\n');
             }
-            Body::Command { command, .. } => println!("$ {command}"),
+            Body::Command { command, .. } => outln!("$ {command}"),
             Body::Edit { files, .. } => {
                 let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-                println!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
+                outln!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
             }
-            Body::Tool { name, target, .. } => println!("· {name} {target}"),
+            Body::Tool { name, target, .. } => outln!("· {name} {target}"),
             _ => {}
         }
         let _ = std::io::stdout().flush();
@@ -1122,14 +1120,14 @@ impl Printer {
         if self.kinds.get(id) != Some(&true) {
             return;
         }
-        print!("{text}");
+        out!("{text}");
         self.open = !text.ends_with('\n');
         let _ = std::io::stdout().flush();
     }
 
     fn finish(&mut self) {
         if self.open {
-            println!();
+            outln!();
             self.open = false;
         }
     }
@@ -1162,7 +1160,7 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
                 return out::ids(list.iter().map(|item| item.id.as_str()));
             }
             if list.is_empty() {
-                eprintln!("{}", tr("暂无归档"));
+                errln!("{}", tr("暂无归档"));
                 return Ok(());
             }
             let mut table = Table::new(&[
@@ -1190,7 +1188,7 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
         ArchiveCmd::Show { archive, screen } => {
             let item = find(&archive)?;
             if screen {
-                let mut stdout = std::io::stdout();
+                let mut stdout = out::stdout();
                 client.stream(m::ARCHIVE_VIEW, json!({ "id": item.id }), |chunk| {
                     if chunk.result.is_none() {
                         stdout.write_all(&chunk.bytes)?;
@@ -1231,8 +1229,8 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
                 .map(|item| format!("  {}  {}", item.id, archive_name(item)))
                 .collect();
             if dry_run {
-                println!("{}", tf!("将删除 {n} 条归档：", n = picked.len()));
-                println!("{}", impact.join("\n"));
+                outln!("{}", tf!("将删除 {n} 条归档：", n = picked.len()));
+                outln!("{}", impact.join("\n"));
                 return Ok(());
             }
             out::confirm(
@@ -1250,7 +1248,7 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
 
 fn archive_name(item: &Archived) -> String {
     match item.name.is_empty() {
-        true => short_title(&item.title),
+        true => fr_core::session_name::short_title(&item.title),
         false => item.name.clone(),
     }
 }
@@ -1274,6 +1272,13 @@ fn archive_json(item: &Archived) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 会话按编号的数排() {
+        let mut ids = vec!["t10", "c2", "t3", "t1", "c10"];
+        ids.sort_by_key(|id| id_order(id));
+        assert_eq!(ids, ["c2", "c10", "t1", "t3", "t10"]);
+    }
 
     #[test]
     fn 命令拼成一行() {

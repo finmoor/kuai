@@ -21,7 +21,7 @@ pub fn secret(prompt: &str) -> Result<String> {
         std::io::stdin().lock().read_line(&mut line)?;
         line
     };
-    eprintln!();
+    errln!();
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 

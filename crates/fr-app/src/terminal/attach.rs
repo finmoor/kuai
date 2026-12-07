@@ -53,8 +53,8 @@ pub enum Pasted {
     Send(Vec<Attachment>),
 }
 
-/// 剪贴板里的东西怎么贴。Ctrl+V：有文字贴文字；没有文字时有文件（资源管理器里复制的）发文件，只有
-/// 图片（截图）发图片。`skip_text`（Alt+V，见 `TerminalView::paste_image`）：不看文字，有文件或
+/// 剪贴板里的东西怎么贴。Ctrl+V：有文字贴文字；没有文字（或者只有「[图片]」这种，见
+/// [`placeholder_text`]）时有文件（资源管理器里复制的）发文件，只有图片（截图）发图片。`skip_text`（Alt+V，见 `TerminalView::paste_image`）：不看文字，有文件或
 /// 图片就发。没有能贴的返回 `None`。不用 `ClipboardItem::text()`：剪贴板里只有文件时它会把几个路径
 /// 连在一起当文字。
 pub fn from_clipboard(
@@ -74,7 +74,8 @@ pub fn from_clipboard(
             ClipboardEntry::Image(found) => image = image.or(Some(found)),
         }
     }
-    if !skip_text && !text.is_empty() {
+    let attached = image.is_some() || !files.is_empty();
+    if !skip_text && !text.is_empty() && !(attached && placeholder_text(&text)) {
         return Some(Pasted::Text(text));
     }
     // 图片转格式（截图的位图转成 PNG）在发的时候放到后台做
@@ -84,6 +85,28 @@ pub fn from_clipboard(
         files.push(image_attachment(image, now));
     }
     (!files.is_empty()).then_some(Pasted::Send(files))
+}
+
+/// 微信、QQ 这些复制图片、文件时连带放进剪贴板的字：只有方括号里的几个字（「[图片]」，几张就几个）。
+/// 有图片、文件时不当字贴。
+pub fn placeholder_text(text: &str) -> bool {
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some((token, after)) = rest
+            .strip_prefix('[')
+            .and_then(|inner| inner.split_once(']'))
+        else {
+            return false;
+        };
+        if token.is_empty() || token.chars().count() > 20 || token.contains(['[', '\n', '\r']) {
+            return false;
+        }
+        rest = after.trim_start();
+    }
+    true
 }
 
 /// 剪贴板里的图片变成要发的东西：这里只起名字，转格式放到后台（见 [`image_bytes`]）。
@@ -339,6 +362,35 @@ mod tests {
         assert_eq!(pick(vec![text(), png()], true), "发 paste-1121-113000.png");
         assert_eq!(pick(vec![text(), file()], true), "发 b.png");
         assert_eq!(pick(vec![text()], true), "无");
+        // 微信复制的图片连带一个「[图片]」：Ctrl+V 也发图；只有这几个字时照样贴字
+        let note = || ClipboardEntry::String(gpui_kit::ClipboardString::new("[图片]".into()));
+        assert_eq!(pick(vec![note(), png()], false), "发 paste-1121-113000.png");
+        assert_eq!(pick(vec![note(), file()], false), "发 b.png");
+        assert_eq!(pick(vec![note()], false), "文字 [图片]");
+    }
+
+    #[test]
+    fn 认出复制图片时连带的字() {
+        for text in [
+            "[图片]",
+            "[图片][图片]",
+            "[图片]\r\n[图片]",
+            " [Photo] ",
+            "[Animated Sticker]",
+        ] {
+            assert!(placeholder_text(text), "{text}");
+        }
+        for text in [
+            "",
+            "看这个[图片]",
+            "[图片] 看这个",
+            "[]",
+            "[图片",
+            "[[图片]]",
+            "[这一段话太长了不像是复制图片时连带的那几个字]",
+        ] {
+            assert!(!placeholder_text(text), "{text}");
+        }
     }
 
     #[test]

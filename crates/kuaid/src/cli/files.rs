@@ -134,8 +134,8 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
                 .collect();
             let impact: Vec<String> = paths.iter().map(|path| format!("  {path}")).collect();
             if dry_run {
-                println!("{}", tf!("将删除 {n} 项：", n = paths.len()));
-                println!("{}", impact.join("\n"));
+                outln!("{}", tf!("将删除 {n} 项：", n = paths.len()));
+                outln!("{}", impact.join("\n"));
                 return Ok(());
             }
             out::confirm(
@@ -172,7 +172,7 @@ pub fn drop_files(ctx: &Ctx, cmd: DropCmd) -> Result<()> {
                 return out::ids(items.iter().map(|item| item.name.as_str()));
             }
             if items.is_empty() {
-                eprintln!("{}", tr("暂无发送到终端的文件"));
+                errln!("{}", tr("暂无发送到终端的文件"));
                 return Ok(());
             }
             let mut table = Table::new(&[tr("名称"), tr("大小"), tr("传入时间"), tr("路径")]);

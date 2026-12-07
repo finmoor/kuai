@@ -472,7 +472,13 @@ fn terminal(
 ) -> Result<()> {
     use std::io::Write as _;
     const KEYS_AFTER: Duration = Duration::from_secs(2);
-    let mut stream = conn.term_open(repo, repo, &[], None, cols, rows);
+    let mut stream = conn.term_open(&fr_core::protocol::TermOpen {
+        key: repo.into(),
+        cwd: repo.into(),
+        cols,
+        rows,
+        ..Default::default()
+    });
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         block_on(async {

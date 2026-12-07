@@ -259,6 +259,12 @@ pub fn process_args(pid: u32) -> Vec<String> {
     }
 }
 
+/// 进程的程序文件的完整路径。打不开是 None。
+#[cfg(windows)]
+pub fn process_image(pid: u32) -> Option<String> {
+    win::image(pid)
+}
+
 /// 进程当前的工作目录。只有 Linux 读得到（`/proc/<pid>/cwd`），别的系统是 None。
 pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     #[cfg(target_os = "linux")]

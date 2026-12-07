@@ -5,9 +5,8 @@
 //!   在主机上运行的，连着它的电脑看到、改的是同一份。「新终端」按钮、Ctrl+Shift+` 开哪个看那台主机的
 //!   「默认运行」。界面各处按主机读全局的一份副本（[`sync`]），在「管理此主机 → 预设」里改
 //!   （[`host_section`]）。旧设置里的预设第一次连上每台主机时并进去一次（`machines.rs`）。
-//! - 哪个仓库的第几个终端是从哪个预设开的，记下来（[`remember`]），开好的存进设置：重启这个终端时
-//!   再输入一遍，程序没设标题时终端叫预设的名字，重开 Kuai 以后接回来的也是（存下的要和终端列表
-//!   对上才算，见 [`Started`]）。接上已有的会话（重开 Kuai、在别处开着的）不再输入。
+//! - 会话是从哪个预设开的由 kuaid 记（开会话时交给它，[`Start`]）：重启这个终端时再输入一遍，程序没设
+//!   标题时会话叫预设的名字，各个客户端看到的一样。接上已有的会话（重开 Kuai、在别处开着的）不再输入。
 //! - 内置的四个用各家的图标（`assets/logos/`，单色，画的时候填颜色）；自己加的从一组线条图标里挑。
 //! - 内置的命令都不用备用屏（`CSI ?1049h`）：用了的话程序的画面不进往回翻的记录，往回翻、消息刻度、
 //!   固定输入区都用不上。所以 Codex 带 `--no-alt-screen`。OpenCode 例外，用完整的界面：不占满屏幕的
@@ -38,12 +37,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use serde::{Deserialize, Serialize};
 
 use crate::app_state::AppState;
-use crate::settings::TermSlot;
 use crate::ui;
-use fr_channel::TermInfo;
 
 /// 命令里的变量换成什么。没有的（比如在提交上点的没有 `$file`）换成空的。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -247,47 +243,9 @@ fn examples() -> Vec<Preset> {
     ]
 }
 
-/// 新开的终端要替用户输入的命令：从预设开的，或者「运行命令」当场敲的。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Start {
-    /// 终端叫什么（程序自己没设标题时）
-    pub name: String,
-    /// 在 shell 里输入的命令
-    pub command: String,
-    #[serde(default)]
-    pub icon: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hue: Option<usize>,
-}
-
-impl Start {
-    pub fn of(preset: &Preset) -> Start {
-        Start {
-            name: preset.name.clone(),
-            command: preset.command.clone(),
-            icon: preset.icon.clone(),
-            hue: preset.hue,
-        }
-    }
-
-    /// 继续上次的对话；这个预设没有这条命令是 None。
-    pub fn resume_of(preset: &Preset) -> Option<Start> {
-        (!preset.resume.trim().is_empty()).then(|| Start {
-            command: preset.resume.clone(),
-            ..Start::of(preset)
-        })
-    }
-
-    /// 当场敲的一条命令：终端叫程序的名字。
-    pub fn command(command: &str) -> Start {
-        Start {
-            name: program_of(command),
-            command: command.to_string(),
-            icon: "play".to_string(),
-            hue: None,
-        }
-    }
-}
+/// 新开的终端要替用户输入的命令：从预设开的，或者「运行命令」当场敲的。kuaid 记着它：会话叫它的
+/// 名字、画它的图标，重启时再输入一遍。
+pub use fr_core::protocol::SessionStart as Start;
 
 // ---------- 各台主机的预设 ----------
 
@@ -375,10 +333,8 @@ struct Store(WeakEntity<AppState>);
 
 impl Global for Store {}
 
-/// 程序启动时调用一次：上次存下的从预设开的终端先读进来（对上终端列表以前不算，见 [`Started`]）。
+/// 程序启动时调用一次。
 pub fn init(app: &Entity<AppState>, cx: &mut App) {
-    let started = Started::load(&app.read(cx).settings.started_terms);
-    cx.set_global(started);
     cx.set_global(Store(app.downgrade()));
 }
 
@@ -463,390 +419,17 @@ fn copy_into(list: &mut Vec<Preset>, mut preset: Preset) -> Option<(String, Stri
     }
 }
 
-// ---------- 哪个终端是从哪个预设开的 ----------
-
-/// 仓库的第几个终端是从哪个预设开的。按序号记，再记下开出来的是 kuaid 里的哪个会话：序号会被重用
-/// （这个结束了，别的 Kuai 在同一个仓库又开了一个，拿到同一个序号），别人的那个不按这个预设显示，
-/// 重启它时也不输入这条命令。
-///
-/// 开好了的存进设置（[`StartedRecord`]）：重开 Kuai 以后接回来的终端还叫预设的名字、画它的图标，
-/// 重启时还输入它的命令。存下的先不算，等那台电脑的终端列表到了，会话编号和开出来的时刻都对上了
-/// 才算（[`reconcile`]、[`confirm`]）：kuaid 重新启动以后编号从 t1 重新数，光看编号会认错。
-#[derive(Default)]
-struct Started(HashMap<TermSlot, Launched>);
-
-struct Launched {
-    start: Start,
-    /// 开出来的会话（kuaid 给的编号）；刚开、还没回话，或者正在重启，是 None
-    term: Option<String>,
-    /// 会话开出来的时刻（这台电脑的 Unix 秒）；还没开好是 0
-    born: u64,
-    /// 上次运行时存下的，还没和终端列表对上：对上以前不算
-    pending: bool,
-}
-
-impl Global for Started {}
-
-/// 存在设置里的一条：哪个仓库的第几个终端，是 kuaid 里的哪个会话、什么时候开的，从哪个预设开的。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StartedRecord {
-    pub slot: TermSlot,
-    pub term: String,
-    pub born: u64,
-    pub start: Start,
-}
-
-/// 存下的开出来的时刻和终端列表里倒推的差这么多秒以内算同一个会话：列表里的「开了多久」按整秒
-/// 给，两台电脑的钟也可能差一点。编号重用的是 kuaid 重新启动以后新开的，差得远
-const BORN_SLACK: u64 = 30;
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-impl Started {
-    fn load(records: &[StartedRecord]) -> Started {
-        Started(
-            records
-                .iter()
-                .map(|record| {
-                    let launched = Launched {
-                        start: record.start.clone(),
-                        term: Some(record.term.clone()),
-                        born: record.born,
-                        pending: true,
-                    };
-                    (record.slot.clone(), launched)
-                })
-                .collect(),
-        )
-    }
-
-    /// 要存的：开好了的（还没对上的也留着，那台电脑可能还没连上）。按仓库、序号排，设置文件不乱跳。
-    fn records(&self) -> Vec<StartedRecord> {
-        let mut records: Vec<StartedRecord> = self
-            .0
-            .iter()
-            .filter_map(|(slot, found)| {
-                Some(StartedRecord {
-                    slot: slot.clone(),
-                    term: found.term.clone()?,
-                    born: found.born,
-                    start: found.start.clone(),
-                })
-            })
-            .collect();
-        records.sort_by(|a, b| {
-            (&a.slot.entry.server, &a.slot.entry.path, a.slot.number).cmp(&(
-                &b.slot.entry.server,
-                &b.slot.entry.path,
-                b.slot.number,
-            ))
-        });
-        records
-    }
-
-    fn remember(&mut self, slot: TermSlot, start: Option<Start>) {
-        match start {
-            Some(start) => {
-                let launched = Launched {
-                    start,
-                    term: None,
-                    born: 0,
-                    pending: false,
-                };
-                self.0.insert(slot, launched);
-            }
-            None => {
-                self.0.remove(&slot);
-            }
-        }
-    }
-
-    fn get(&self, slot: &TermSlot, term: Option<&str>) -> Option<Start> {
-        let found = self.0.get(slot).filter(|found| !found.pending)?;
-        match (&found.term, term) {
-            (Some(bound), Some(term)) if bound != term => None,
-            _ => Some(found.start.clone()),
-        }
-    }
-
-    fn opened(&mut self, slot: &TermSlot, term: &str, created: bool) {
-        let Some(found) = self.0.get_mut(slot) else {
-            return;
-        };
-        match (&found.term, created) {
-            (None, true) => {
-                found.term = Some(term.to_string());
-                found.born = now_secs();
-            }
-            (None, false) => {
-                self.0.remove(slot);
-            }
-            // 断线后接回自己的那个；别的会话不动它
-            (Some(_), _) => {}
-        }
-    }
-
-    /// 开了 `age` 秒的会话和存下的这一条开出来的时刻差不多。
-    fn same_birth(found: &Launched, age: u64, now: u64) -> bool {
-        now.saturating_sub(age).abs_diff(found.born) <= BORN_SLACK
-    }
-
-    /// 存下的这一条和列表里的会话 `info` 对得上：同一个仓库的同一个序号、开出来的时刻差不多。
-    fn matches(slot: &TermSlot, found: &Launched, info: &TermInfo, now: u64) -> bool {
-        crate::terminal::session_number(&slot.entry.path, &info.key) == Some(slot.number)
-            && Self::same_birth(found, info.age, now)
-    }
-
-    /// 一台电脑的完整终端列表到了：这台电脑上还没对上的，对上了算数，编号对上了别的对不上、列表里
-    /// 没有了的去掉。列表是空的不动：kuaid 刚起来时可能先推一份空的。返回去掉了没有。
-    fn reconcile(&mut self, machine: &str, list: &[TermInfo], now: u64) -> bool {
-        let before = self.0.len();
-        self.0.retain(|slot, found| {
-            if !found.pending || crate::machines::machine_of(&slot.entry) != machine {
-                return true;
-            }
-            let Some(term) = found.term.clone() else {
-                return false;
-            };
-            match list.iter().find(|info| info.term == term) {
-                Some(info) if Self::matches(slot, found, info, now) => {
-                    found.pending = false;
-                    true
-                }
-                Some(_) => false,
-                None => list.is_empty(),
-            }
-        });
-        self.0.len() != before
-    }
-
-    /// 仓库终端页问到了这个仓库第几个终端是会话 `term`、开了 `age` 秒：存下的那一条对得上就算数
-    /// （对不上的留给完整的列表去掉）。
-    fn confirm(&mut self, slot: &TermSlot, term: &str, age: u64, now: u64) {
-        if let Some(found) = self.0.get_mut(slot)
-            && found.pending
-            && found.term.as_deref() == Some(term)
-            && Self::same_birth(found, age, now)
-        {
-            found.pending = false;
-        }
-    }
-
-    /// 记着的是 `term` 的（或者还没开好）。
-    fn owns(&self, slot: &TermSlot, term: &str) -> Option<bool> {
-        let found = self.0.get(slot)?;
-        Some(found.term.as_deref().is_none_or(|bound| bound == term))
-    }
-
-    fn restarting(&mut self, slot: &TermSlot, term: &str) {
-        match self.owns(slot, term) {
-            Some(true) => {
-                if let Some(found) = self.0.get_mut(slot) {
-                    found.term = None;
-                }
-            }
-            Some(false) => {
-                self.0.remove(slot);
-            }
-            None => {}
-        }
-    }
-
-    fn ended(&mut self, slot: &TermSlot, term: &str) {
-        if self.owns(slot, term) == Some(true) {
-            self.0.remove(slot);
-        }
-    }
-}
-
-/// 存下的从预设开的终端有变化：写回设置。推迟到这一轮处理完再写，调用的地方可能正在改别的实体。
-fn save_started(cx: &mut App) {
-    let Some(app) = cx.try_global::<Store>().and_then(|store| store.0.upgrade()) else {
-        return;
-    };
-    let records = cx.default_global::<Started>().records();
-    cx.defer(move |cx| {
-        app.update(cx, |app, cx| {
-            if app.settings.started_terms != records {
-                app.update_settings(cx, |settings| settings.started_terms = records);
-            }
-        });
-    });
-}
-
-/// 新开了一个终端：记下它要输入什么（只开 shell 的是 None，把这个编号以前记的去掉）。
-pub fn remember(slot: TermSlot, start: Option<Start>, cx: &mut App) {
-    cx.default_global::<Started>().remember(slot, start);
-    save_started(cx);
-}
-
-/// 一台电脑（`machine`，见 [`crate::machines::machine_of`]）推来了完整的终端列表：上次运行时存下的
-/// 这台电脑上的从预设开的终端，对上了算数，对不上、已经不在了的去掉。列表一到就调（「开了多久」
-/// 是推来的那一刻的）。
-pub fn reconcile(machine: &str, list: &[TermInfo], cx: &mut App) {
-    if cx
-        .default_global::<Started>()
-        .reconcile(machine, list, now_secs())
-    {
-        save_started(cx);
-    }
-}
-
-/// 仓库终端页问到 `slot` 是会话 `term`、开了 `age` 秒：上次运行时存下的这一条对得上就算数。
-pub fn confirm(slot: &TermSlot, term: &str, age: u64, cx: &mut App) {
-    cx.default_global::<Started>()
-        .confirm(slot, term, age, now_secs());
-}
-
-/// 这个终端是从哪个预设开的。`term`：问的是 kuaid 里的哪个会话，不知道是 None；记着的是别的会话的
-/// 就不算。
-pub fn started(slot: &TermSlot, term: Option<&str>, cx: &App) -> Option<Start> {
-    cx.try_global::<Started>()?.get(slot, term)
-}
-
-/// 从预设开的终端开好了（kuaid 回了话，会话是 `term`）。`created`：是新开的，记下是哪个会话；接上的
-/// 是已有的（不是这次开的，比如别处刚用这个序号开了一个）就不算这个预设的。
-pub fn opened(slot: &TermSlot, term: &str, created: bool, cx: &mut App) {
-    cx.default_global::<Started>().opened(slot, term, created);
-    save_started(cx);
-}
-
-/// 要重启 kuaid 里的 `term` 这个终端：记着的是它的，重启以后新开的接着算这个预设的（再输入一遍）；
-/// 不是它的就去掉。
-pub fn restarting(slot: &TermSlot, term: &str, cx: &mut App) {
-    cx.default_global::<Started>().restarting(slot, term);
-    save_started(cx);
-}
-
-/// kuaid 里的 `term` 这个终端结束了：记着的是它的就去掉。
-pub fn ended(slot: &TermSlot, term: &str, cx: &mut App) {
-    cx.default_global::<Started>().ended(slot, term);
-    save_started(cx);
-}
-
-/// 终端叫什么：从预设开的，标题还是 shell 自己的（见 [`shell_title`]）或者没有标题时叫预设的名字；
-/// 程序自己设了标题（Claude Code 会写在做的事）就用标题，去掉前面的状态符（见 [`without_status`]）。
-/// 都没有是 None。`start` 也可以是按在跑的程序认出来的预设（[`program_start`]）。
+/// 终端叫什么：开在 Kuai 进程里的、还不在会话列表里的用（列表里的由 kuaid 算好），见
+/// [`fr_core::session_name::display_name`]。
 pub fn display_name(title: Option<&str>, start: Option<&Start>) -> Option<SharedString> {
-    let title = title.map(without_status).filter(|title| !title.is_empty());
-    match (title, start) {
-        (Some(title), Some(start)) if shell_title(title) => Some(start.name.clone().into()),
-        // shell 提示符设的「用户@主机: 目录」：同一个仓库的终端用户、主机都一样，只留目录。不然名字很长，
-        // 同一个目录开两个时区分用的序号（见 `term_board.rs` 的 `refresh_meta`）常被截掉
-        (Some(title), None) => match prompt_dir(title) {
-            Some("") => None,
-            Some(dir) => Some(dir.to_string().into()),
-            None => Some(crate::terminal::short_title(title)),
-        },
-        (Some(title), _) => Some(crate::terminal::short_title(title)),
-        (None, Some(start)) => Some(start.name.clone().into()),
-        (None, None) => None,
-    }
+    fr_core::session_name::display_name(title, start).map(SharedString::from)
 }
 
-/// AI 助手写在标题前面、表示在干活还是闲着的符号。Claude Code（2.1.332）干活时 ◐、◑ 每秒轮换，闲着
-/// 是 ✳；Codex（0.172）干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写。行上、标签上已经有形状认程序、
-/// 颜色表示状态的图标，名字里再带它就重复了，而且状态一变名字跟着变。
-fn status_mark(c: char) -> bool {
-    matches!(c, '\u{25D0}' | '\u{25D1}' | '\u{2733}') || ('\u{2800}'..='\u{28FF}').contains(&c)
-}
+pub use fr_core::session_name::{shell_title, without_folder};
 
-/// 写在会话名前面表示是哪个程序的：OpenCode（2.3.2）的「OC | 会话名」。和图标重复，去掉。
-const PROGRAM_TAGS: [&str; 1] = ["OC | "];
-
-/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`PROGRAM_TAGS`]）；
-/// 都没有的原样。
-fn without_status(title: &str) -> &str {
-    let title = title.trim_start();
-    let rest = match title.chars().next() {
-        Some(mark) if status_mark(mark) => {
-            let after = &title[mark.len_utf8()..];
-            let after = after.strip_prefix('\u{FE0F}').unwrap_or(after);
-            match after.is_empty() || after.starts_with(char::is_whitespace) {
-                true => after.trim_start(),
-                false => title,
-            }
-        }
-        _ => title,
-    };
-    PROGRAM_TAGS
-        .iter()
-        .find_map(|tag| rest.strip_prefix(tag))
-        .map_or(rest, str::trim_start)
-}
-
-/// 去掉标题末尾和 `folder` 同名的「 | 目录名」。Codex（0.172）的标题是「会话标题 | 目录名」，终端开在
-/// 仓库根上时目录名就是仓库名：会话页按仓库分组、仓库标签页上都写着，再写一遍重复，还把会话标题挤成
-/// 省略号。开在子目录里的（目录名和仓库名不同）、不是这种写法的原样。不分大小写：Windows 上 kuaid
-/// 报的路径是小写的。
-pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
-    let title = title.trim_end();
-    let folder = folder.trim();
-    match title.rsplit_once(" | ") {
-        Some((head, tail))
-            if !folder.is_empty() && tail.trim().to_lowercase() == folder.to_lowercase() =>
-        {
-            head.trim_end()
-        }
-        _ => title,
-    }
-}
-
-/// 不是从预设开的终端里，在跑的程序按哪个预设起名：先按预设的命令认（第一个词是这个程序，和
-/// [`program_icon`] 一样），再按内置的认。手敲启动、自己不设标题的 AI 程序（Antigravity）不然就叫
-/// shell 的名字（见 [`display_name`]）。认不出是 None。调用的只拿它给 AI 程序起名：别的命令按第一个
-/// 词对上预设不一定是那个预设（`npm test` 和叫「开发服务器」的 `npm run dev`）。
+/// 在跑的程序按主机 `machine` 的哪个预设起名，见 [`fr_core::session_name::program_start`]。
 pub fn program_start(machine: &str, programs: &[String], cx: &App) -> Option<Start> {
-    program_start_in(programs, &all(machine, cx))
-}
-
-fn program_start_in(programs: &[String], presets: &[Preset]) -> Option<Start> {
-    let builtins = builtins();
-    programs.iter().find_map(|name| {
-        let name = program_of(name);
-        if name.is_empty() {
-            return None;
-        }
-        presets
-            .iter()
-            .chain(&builtins)
-            .find(|preset| program_of(&preset.command) == name)
-            .map(Start::of)
-    })
-}
-
-/// 「用户@主机: 目录」这种标题里的目录；不是这种写法的是 None。
-fn prompt_dir(title: &str) -> Option<&str> {
-    let (head, rest) = title.trim().split_once(':')?;
-    (head.contains('@') && !head.contains(char::is_whitespace)).then(|| rest.trim())
-}
-
-/// 这是 shell 自己设的标题：Windows 上刚启动时是它的程序路径（`C:\...\pwsh.exe`）；Linux 上常见的
-/// 是「用户@主机: 目录」，或者就是 shell 的名字。npm 装的 Codex 这类程序不设标题，标题一直是 shell 的。
-pub(crate) fn shell_title(title: &str) -> bool {
-    const SHELLS: [&str; 9] = [
-        "pwsh",
-        "powershell",
-        "cmd",
-        "bash",
-        "zsh",
-        "fish",
-        "sh",
-        "nu",
-        "dash",
-    ];
-    let title = title.trim();
-    let program_path = title.to_lowercase().ends_with(".exe") && title.contains(['\\', '/']);
-    let user_at_host = title
-        .split_once(':')
-        .is_some_and(|(head, _)| head.contains('@') && !head.contains(char::is_whitespace));
-    program_path
-        || user_at_host
-        || SHELLS.contains(&program_of(title).as_str()) && !title.contains(' ')
+    fr_core::session_name::program_start(programs, &all(machine, cx))
 }
 
 // ---------- 图标 ----------
@@ -2319,9 +1902,8 @@ mod tests {
     use fr_core::task::Shell;
 
     use super::{
-        Compared, Preset, Start, Started, Vars, builtins, compare, copy_into, display_name,
-        drop_index, expand, logo, new_id, program_of, program_start_in, restore_builtins,
-        upgrade_builtins, without_folder,
+        Compared, Preset, Start, Vars, builtins, compare, copy_into, drop_index, expand, logo,
+        new_id, program_of, restore_builtins, upgrade_builtins,
     };
 
     #[test]
@@ -2342,113 +1924,6 @@ mod tests {
     }
 
     #[test]
-    fn 预设按会话记_序号被别人重用了不算() {
-        let slot = crate::settings::TermSlot {
-            entry: crate::settings::RepoEntry {
-                server: None,
-                path: "/work".into(),
-            },
-            number: 1,
-        };
-        let start = Start::command("npm run dev");
-        let mut started = Started::default();
-        started.remember(slot.clone(), Some(start.clone()));
-        // 还没开好：谁问都算
-        assert!(started.get(&slot, Some("t1")).is_some());
-        started.opened(&slot, "t1", true);
-        assert!(started.get(&slot, Some("t1")).is_some());
-        // 别处用同一个序号开的另一个会话
-        assert!(started.get(&slot, Some("t2")).is_none());
-        // 重启别人的那个：不输入这条命令
-        started.restarting(&slot, "t2");
-        assert!(started.get(&slot, None).is_none());
-        // 自己的重启：新开的接着算
-        started.remember(slot.clone(), Some(start.clone()));
-        started.opened(&slot, "t1", true);
-        started.restarting(&slot, "t1");
-        assert!(started.get(&slot, None).is_some());
-        started.opened(&slot, "t3", true);
-        assert!(started.get(&slot, Some("t3")).is_some());
-        // 结束别人的不动，结束自己的去掉
-        started.ended(&slot, "t9");
-        assert!(started.get(&slot, Some("t3")).is_some());
-        started.ended(&slot, "t3");
-        assert!(started.get(&slot, None).is_none());
-        // 想新开、接上的却是已有的：不算这个预设的
-        started.remember(slot.clone(), Some(start));
-        started.opened(&slot, "t4", false);
-        assert!(started.get(&slot, None).is_none());
-    }
-
-    #[test]
-    fn 重开以后_存下的从预设开的终端对上列表才算() {
-        use fr_channel::TermInfo;
-        let slot = |path: &str, number: u32| crate::settings::TermSlot {
-            entry: crate::settings::RepoEntry {
-                server: None,
-                path: path.into(),
-            },
-            number,
-        };
-        let info = |term: &str, path: &str, number: u32, age: u64| TermInfo {
-            term: term.into(),
-            key: crate::terminal::session_key(path, number),
-            age,
-            ..TermInfo::default()
-        };
-        let now = 10_000;
-        // 开好了才存；存的按仓库、序号排
-        let mut started = Started::default();
-        started.remember(slot("/b", 1), Some(Start::command("codex")));
-        started.remember(slot("/a", 2), Some(Start::command("claude")));
-        started.remember(slot("/a", 3), Some(Start::command("agy")));
-        assert!(started.records().is_empty());
-        started.opened(&slot("/b", 1), "t1", true);
-        started.opened(&slot("/a", 2), "t2", true);
-        started.opened(&slot("/a", 3), "t3", true);
-        let mut records = started.records();
-        assert_eq!(
-            records.iter().map(|r| r.term.as_str()).collect::<Vec<_>>(),
-            ["t2", "t3", "t1"]
-        );
-        for record in &mut records {
-            record.born = now - 600;
-        }
-        // 重开 Kuai：读进来的先不算
-        let mut loaded = Started::load(&records);
-        assert!(loaded.get(&slot("/a", 2), Some("t2")).is_none());
-        // 空的列表不动
-        assert!(!loaded.reconcile("", &[], now));
-        // 同一个编号、开出来的时刻对得上：算；编号对上但是新开的（kuaid 重新启动过）：去掉；
-        // 列表里没有了：去掉
-        let list = [info("t2", "/a", 2, 600), info("t1", "/b", 1, 5)];
-        assert!(loaded.reconcile("", &list, now));
-        assert_eq!(
-            loaded.get(&slot("/a", 2), Some("t2")).map(|s| s.command),
-            Some("claude".into())
-        );
-        assert!(!loaded.0.contains_key(&slot("/b", 1)));
-        assert!(!loaded.0.contains_key(&slot("/a", 3)));
-        // 别的电脑上的不动
-        let mut remote = records.clone();
-        remote[0].slot.entry.server = Some("s1".into());
-        let mut loaded = Started::load(&remote);
-        loaded.reconcile("", &list, now);
-        assert!(
-            loaded
-                .0
-                .get(&remote[0].slot)
-                .is_some_and(|found| found.pending)
-        );
-        // 仓库终端页问到的：对得上的算，对不上的不动
-        let mut loaded = Started::load(&records);
-        loaded.confirm(&slot("/b", 1), "t1", 5, now);
-        assert!(loaded.get(&slot("/b", 1), Some("t1")).is_none());
-        loaded.confirm(&slot("/a", 2), "t2", 590, now);
-        assert!(loaded.get(&slot("/a", 2), Some("t2")).is_some());
-    }
-
-    #[test]
     fn 程序名取命令的第一个词() {
         assert_eq!(program_of("npm run dev"), "npm");
         assert_eq!(program_of("codex --no-alt-screen"), "codex");
@@ -2465,126 +1940,6 @@ mod tests {
         );
         assert_eq!(program_of("env CODEX_HOME=~/.codex-b codex"), "codex");
         assert_eq!(program_of("A=1"), "");
-    }
-
-    #[test]
-    fn 从预设开的终端_标题是_shell_的就叫预设的名字() {
-        let start = Start::command("codex --no-alt-screen");
-        let name = |title: Option<&str>| display_name(title, Some(&start)).map(|n| n.to_string());
-        assert_eq!(name(None).as_deref(), Some("codex"));
-        assert_eq!(
-            name(Some("C:\\Program Files\\PowerShell\\7\\pwsh.exe")).as_deref(),
-            Some("codex")
-        );
-        assert_eq!(name(Some("dev@box: ~/src/kuai")).as_deref(), Some("codex"));
-        assert_eq!(name(Some("bash")).as_deref(), Some("codex"));
-        // 程序自己设的标题照用，Claude Code 写在前面的状态符去掉：干活时 ◐、◑ 轮换，闲着是 ✳
-        assert_eq!(name(Some("✳ 改设置页")).as_deref(), Some("改设置页"));
-        assert_eq!(name(Some("\u{25D0} 改设置页")).as_deref(), Some("改设置页"));
-        assert_eq!(name(Some("\u{25D1} 改设置页")).as_deref(), Some("改设置页"));
-        assert_eq!(
-            name(Some("✳\u{FE0F} 改设置页")).as_deref(),
-            Some("改设置页")
-        );
-        // Codex 干活时的转圈（盲文点阵），OpenCode 的「OC | 」
-        assert_eq!(
-            name(Some("⠼ Count to 15 | repo")).as_deref(),
-            Some("Count to 15 | repo")
-        );
-        assert_eq!(name(Some("OC | 数到 15")).as_deref(), Some("数到 15"));
-        assert_eq!(name(Some("OpenCode")).as_deref(), Some("OpenCode"));
-        // 只有状态符：当作没有标题
-        assert_eq!(name(Some("✳ ")).as_deref(), Some("codex"));
-        assert_eq!(display_name(Some("\u{25D1}"), None), None);
-        // 不在最前面的、后面没跟空格的（标题本身就是盲文）不动
-        assert_eq!(name(Some("改 ✳ 设置页")).as_deref(), Some("改 ✳ 设置页"));
-        assert_eq!(name(Some("⠼⠼ 点字")).as_deref(), Some("⠼⠼ 点字"));
-        assert_eq!(name(Some("OC|x")).as_deref(), Some("OC|x"));
-        assert_eq!(
-            name(Some("bash 脚本说明")).as_deref(),
-            Some("bash 脚本说明")
-        );
-        assert_eq!(
-            display_name(Some("✳ Claude Code"), None).map(|n| n.to_string()),
-            Some("Claude Code".to_string())
-        );
-        // 不是从预设开的：照原来的写法
-        assert_eq!(
-            display_name(Some("C:\\Windows\\pwsh.exe"), None).map(|n| n.to_string()),
-            Some("pwsh".to_string())
-        );
-        assert_eq!(display_name(None, None), None);
-        // 提示符设的「用户@主机: 目录」只留目录
-        assert_eq!(
-            display_name(Some("dev@box: ~/src/kuai"), None).map(|n| n.to_string()),
-            Some("~/src/kuai".to_string())
-        );
-        assert_eq!(
-            display_name(Some("me@devbox:~/proj"), None).map(|n| n.to_string()),
-            Some("~/proj".to_string())
-        );
-        assert_eq!(display_name(Some("dev@box:"), None), None);
-        // 带空格的不算（「a@b 的会话: x」是程序自己设的）
-        assert_eq!(
-            display_name(Some("fix bug @ login: done"), None).map(|n| n.to_string()),
-            Some("fix bug @ login: done".to_string())
-        );
-    }
-
-    #[test]
-    fn codex_标题末尾的仓库目录名去掉() {
-        let title = "Count to 15 and finish | repo-codex";
-        assert_eq!(
-            without_folder(title, "repo-codex"),
-            "Count to 15 and finish"
-        );
-        // Windows 上 kuaid 报的路径是小写的；末尾带空格的
-        assert_eq!(without_folder("修 bug | Kuai ", "kuai"), "修 bug");
-        assert_eq!(without_folder("a | b | kuai", "kuai"), "a | b");
-        // 开在子目录里（目录名不是仓库名）、不是这种写法、没有目录名的，原样
-        assert_eq!(without_folder(title, "crates"), title);
-        assert_eq!(without_folder("repo-codex", "repo-codex"), "repo-codex");
-        assert_eq!(without_folder("x|repo-codex", "repo-codex"), "x|repo-codex");
-        assert_eq!(without_folder(title, ""), title);
-        // 和去状态符一起：干活时的标题
-        let start = Start::command("codex");
-        let working = without_folder("⠼ Count to 15 and finish | repo-codex", "repo-codex");
-        assert_eq!(
-            display_name(Some(working), Some(&start)).map(|n| n.to_string()),
-            Some("Count to 15 and finish".to_string())
-        );
-    }
-
-    #[test]
-    fn 手敲启动的_ai_程序按预设起名() {
-        let presets = builtins();
-        let start = |programs: &[&str]| {
-            let programs: Vec<String> = programs.iter().map(|p| p.to_string()).collect();
-            program_start_in(&programs, &presets).map(|start| start.name)
-        };
-        assert_eq!(start(&["agy"]).as_deref(), Some("Antigravity CLI"));
-        assert_eq!(start(&["codex.exe"]).as_deref(), Some("Codex"));
-        assert_eq!(start(&["pwsh"]), None);
-        assert_eq!(start(&[]), None);
-        // agy 不设标题，标题一直是 shell 的：叫预设的名字；程序设了标题的照用标题
-        let agy = program_start_in(&["agy".to_string()], &presets);
-        let shell = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
-        assert_eq!(
-            display_name(Some(shell), agy.as_ref()).map(|n| n.to_string()),
-            Some("Antigravity CLI".to_string())
-        );
-        assert_eq!(
-            display_name(Some("Count to 15"), agy.as_ref()).map(|n| n.to_string()),
-            Some("Count to 15".to_string())
-        );
-        // 改过名字的预设、删掉了内置的：先按自己的列表，没有再按内置的
-        let mut mine = builtins();
-        mine.retain(|preset| preset.id != "agy");
-        mine[0].name = "Claude".to_string();
-        let named =
-            |program: &str| program_start_in(&[program.to_string()], &mine).map(|start| start.name);
-        assert_eq!(named("claude").as_deref(), Some("Claude"));
-        assert_eq!(named("agy").as_deref(), Some("Antigravity CLI"));
     }
 
     #[test]
@@ -2641,7 +1996,7 @@ mod tests {
         list.retain(|p| p.id != "codex" && p.id != "claude");
         list.push(Preset {
             id: "custom-1".into(),
-            ..Start::command("npm run dev").into_preset()
+            ..preset_of(Start::command("npm run dev"))
         });
         restore_builtins(&mut list, &mut String::new());
         let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
@@ -2713,19 +2068,17 @@ mod tests {
         assert_eq!(ids, ["claude", "custom-9", "custom-2", "custom-5"]);
     }
 
-    impl Start {
-        fn into_preset(self) -> Preset {
-            Preset {
-                id: String::new(),
-                name: self.name,
-                command: self.command,
-                resume: String::new(),
-                icon: self.icon,
-                hue: self.hue,
-                shown: true,
-                places: Vec::new(),
-                background: false,
-            }
+    fn preset_of(start: Start) -> Preset {
+        Preset {
+            id: String::new(),
+            name: start.name,
+            command: start.command,
+            resume: String::new(),
+            icon: start.icon,
+            hue: start.hue,
+            shown: true,
+            places: Vec::new(),
+            background: false,
         }
     }
 

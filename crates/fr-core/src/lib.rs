@@ -29,6 +29,7 @@ pub mod quota;
 pub mod rebase;
 pub mod refs;
 pub mod schedule;
+pub mod session_name;
 pub mod show;
 pub mod ssh;
 pub mod ssh_import;
