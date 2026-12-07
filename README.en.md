@@ -28,6 +28,7 @@ Builds, tests and several AI assistants at once use the server's CPU and memory;
 <p>
 <a href="#download"><b>Download</b></a> ·
 <a href="#three-jobs-one-window">Features</a> ·
+<a href="#command-line">Command line</a> ·
 <a href="#up-and-running-in-five-minutes">Getting started</a> ·
 <a href="#how-it-works">How it works</a> ·
 <a href="#security">Security</a> ·
@@ -131,6 +132,22 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 
 Also: Chinese and English UI, 13 color themes, start at sign-in, several windows per host, customizable shortcuts, and one-click updates verified by SHA-256.
 
+## Command line
+
+The sessions, repositories, workspaces, presets, scheduled tasks, SSH hosts and files you see in the window can also be listed and changed with the `kuaid` command on the host. In a terminal opened by Kuai, just run `kuaid` (the entry point is `~/.kuai/bin/kuaid`); `--current` means the terminal you are in.
+
+```bash
+kuaid session list                          # sessions on this host: terminals, SSH, chats
+kuaid term new --cwd ~/app -- claude        # open a terminal running Claude Code
+kuaid term send t3 "Run the tests and fix the failing ones" --enter
+kuaid term capture t3 --tail 20             # the last 20 lines on t3's screen
+kuaid task run nightly-review --wait        # run a scheduled task now and wait for it
+```
+
+- **For AI assistants too**: Claude Code can open terminals of its own to hand out work, and read the screens of other terminals
+- **For scripts**: `--json` gives stable fields and `-q` prints only IDs; deleting, stopping and the like list what will be affected and ask first in a terminal, and need `--yes` in a script
+- Changes made on the command line show up in Kuai's window right away; help follows the system language, and `kuaid completion` generates completions for bash, zsh, fish and PowerShell
+
 ## Leave the heavy lifting to the server
 
 Running Claude Code on your own computer takes more than a terminal window: each Claude Code process uses a few hundred MB of memory, and the installs, builds, tests and dev servers it starts each take their share. Put them on a server and drive them from Kuai:
@@ -223,6 +240,7 @@ flowchart LR
 - **git runs on the host.** The client only receives the output and draws it; the code that parses it and lays out the commit graph (`fr-core`) is shared by the client and `kuaid`.
 - **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot under the host button in the title bar → "Manage …" → "Daemon" (on Linux through the user's crontab, no root needed).
 - **All traffic goes through the stdin and stdout of SSH**, using the keys and configuration you already have: no port to open in a firewall, no extra account.
+- **One interface for the window and the command line.** The client reaches `kuaid` on the host over SSH; the `kuaid` command reaches it on the host through a local channel (a Unix socket on Linux, a named pipe on Windows). Whatever the window can do, the command line can too.
 - **A native UI.** The client is written in Rust with [GPUI](https://www.gpui.rs/) (via [gpui-kit](https://github.com/longbridge/gpui-kit)) and drawn on the GPU. In the feasibility test, on a repository with 200,000 commits and up to 13 parallel lanes, parsing the history took 79 ms, laying out the lanes 14 ms, and a frame while scrolling 2.7 ms on average.
 
 ## Security
@@ -231,14 +249,14 @@ Kuai does not implement its own connection or authentication; it leaves both to 
 
 - **The connection is SSH.** Kuai runs the system OpenSSH client (the one that ships with Windows, or ssh on Linux), which does the authentication and encryption with your `~/.ssh/config`, keys and ssh-agent. Everything between Kuai and `kuaid` travels through the stdin and stdout of that SSH connection.
 - **No relay server, no account.** Data moves only between your computer and your host, never through a third-party server. Kuai collects no usage data; apart from the SSH connections and git's own operations, it only contacts GitHub to check for and download updates, which you can turn off in Settings.
-- **No root and no port open to the network on the host.** `kuaid` lives in the user's home directory and runs as the signed-in user, with no more rights than that user already has over SSH. On Linux hosts it listens on no port at all, only on a Unix socket in `~/.kuai/run`; the directory and the socket are accessible to that user alone. On Windows hosts it listens only on a random port on 127.0.0.1 and requires a random token stored in the user's profile.
+- **No root and no port open to the network on the host.** `kuaid` lives in the user's home directory and runs as the signed-in user, with no more rights than that user already has over SSH. On Linux hosts it listens on no port at all, only on a Unix socket in `~/.kuai/run`; the directory and the socket are accessible to that user alone, and it checks that whoever connects is that user. On Windows hosts it accepts connections only from that user's account through a named pipe; it listens on no port and refuses connections from the network.
 - **Programs on the host cannot reach your computer.** In Kuai's protocol only your computer sends requests to the host (the host side only ever asks you to type a password when one is needed), so programs on the host, Claude Code included, cannot read or write files on your computer; files on the host arrive on your computer only when you open, download or map them. Clipboard read requests from the terminal (OSC 52) go unanswered: a program can write to the clipboard but cannot read what is in it. URLs and paths printed in a terminal open only when you click them, and Kuai asks before forwarding a `localhost` port from the host. The exception is ssh-agent forwarding: when it is on (the option in the host's settings, or `ForwardAgent yes` in `~/.ssh/config`), programs on the host can use your keys to sign in to other machines for as long as you are connected, so leave it off unless you need it.
 - **Host keys.** The first time you connect to a host, Kuai shows its key fingerprint and records it in `known_hosts` only after you confirm; if the key later changes, Kuai refuses to connect. To look up a fingerprint, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host (the file name depends on the key type).
 - **Passwords and key passphrases** are kept in Windows Credential Manager or the Linux keyring (Secret Service), not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
 - **Updates.** New versions are downloaded from GitHub Releases and checked against their SHA-256 before installing; a file that does not match is not installed. `kuaid` ships inside the client and is uploaded over SSH, so the host downloads nothing. The installers are not code-signed yet.
 - **Open source.** The client and `kuaid` are both in this repository, to read and to build yourself.
 
-Keep in mind: Kuai does not restrict what programs in a terminal do on the host. Claude Code and the like have all the rights of the signed-in user there, exactly as when you run them over plain SSH; keys and tokens stored on the host (git credentials, API keys and so on) are theirs to use as well, so keep only what the project needs on the host.
+Keep in mind: Kuai does not restrict what programs in a terminal do on the host. Claude Code and the like have all the rights of the signed-in user there, exactly as when you run them over plain SSH, and can use `kuaid` to work with the other sessions on that host (typing into another terminal, for example); keys and tokens stored on the host (git credentials, API keys and so on) are theirs to use as well, so keep only what the project needs on the host.
 
 Found a security issue? Please report it privately through [Report a vulnerability](https://github.com/finmoor/kuai/security/advisories/new) on the Security tab rather than in a public issue.
 
@@ -331,7 +349,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-core` | Runs git, parses its output, lays out the commit graph; protocol and UI strings. Shared by the client and `kuaid` |
 | `crates/fr-channel` | Repository channel: in-process for local repositories, over SSH to `kuaid` for remote ones |
 | `crates/fr-app` | The GPUI client |
-| `crates/kuaid` | The resident program for Linux and Windows hosts: runs git, hosts terminal sessions |
+| `crates/kuaid` | The resident program and command line `kuaid` for Linux and Windows hosts: runs git, hosts terminal sessions; the command line is in `src/cli/` |
 | `crates/fr-mount` | Maps a directory on a host to a drive letter or folder (WinFsp on Windows, FUSE on Linux) |
 | `tools/` | Packaging, installer script, UI test scripts |
 

@@ -17,6 +17,7 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
+use fr_core::protocol::CaptureArea;
 use fr_core::term_text::{Row, Shade};
 
 /// 往回翻的内容留多少行。客户端接上时全部还原，所以不能太多
@@ -170,6 +171,83 @@ impl Screen {
         let at = grid.cursor.point;
         let row = &grid[at.line];
         at.column.0 == 0 && (0..grid.columns()).all(|col| row[Column(col)].c == ' ')
+    }
+
+    /// 程序开了括号粘贴（粘贴的字前后包上标记）。
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// 程序把方向键切到了「应用模式」（vim、less 会切）。
+    pub fn app_cursor(&self) -> bool {
+        self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// `term.capture`：一块画面上的字，一行一行，末尾的空行去掉（参数见
+    /// [`fr_core::protocol::TermCapture`]）。全屏程序用的备用屏没有往回翻的。
+    pub fn capture(
+        &mut self,
+        area: CaptureArea,
+        tail: Option<usize>,
+        ansi: bool,
+        join: bool,
+    ) -> String {
+        // 同步刷新攒着没画的先画上
+        self.parser.stop_sync(&mut self.term);
+        self.take_events();
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let (history, screen) = (grid.history_size() as i32, grid.screen_lines() as i32);
+        let (top, bottom) = match area {
+            CaptureArea::Screen => (0, screen - 1),
+            CaptureArea::History => (-history, -1),
+            CaptureArea::All => (-history, screen - 1),
+        };
+        let mut lines = Vec::new();
+        let mut text = Vec::new();
+        let mut pen = Pen::default();
+        for line in top..=bottom {
+            let row = &grid[Line(line)];
+            let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            // 不带样式时，只有底色的空格也不要
+            let shown = |cell: &Cell| match ansi {
+                true => !is_blank(cell),
+                false => cell.c != ' ',
+            };
+            let end = match wrapped {
+                true => cols,
+                false => (0..cols)
+                    .rev()
+                    .find(|&col| shown(&row[Column(col)]))
+                    .map_or(0, |col| col + 1),
+            };
+            for col in 0..end {
+                let cell = &row[Column(col)];
+                // 宽字后面的占位格
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                match ansi {
+                    true => write_cell(&mut text, &mut pen, cell),
+                    false => write_char(&mut text, cell),
+                }
+            }
+            if join && wrapped && line != bottom {
+                continue;
+            }
+            pen.reset(&mut text);
+            lines.push(String::from_utf8_lossy(&std::mem::take(&mut text)).into_owned());
+        }
+        while lines.last().is_some_and(|line| line.is_empty()) {
+            lines.pop();
+        }
+        if let Some(tail) = tail {
+            lines.drain(..lines.len().saturating_sub(tail));
+        }
+        lines.join("\n")
     }
 
     /// 光标在第几列（0 起）。用的是备用屏（全屏程序）时是 None。定时任务拿它看提示符出来没有。
@@ -664,6 +742,11 @@ fn is_blank(cell: &Cell) -> bool {
 
 fn write_cell(out: &mut Vec<u8>, pen: &mut Pen, cell: &Cell) {
     pen.set(out, Style::of(cell));
+    write_char(out, cell);
+}
+
+/// 一格里的字（连同叠在上面的组合字符）。
+fn write_char(out: &mut Vec<u8>, cell: &Cell) {
     // 制表符在格子里是原样存着的（复制时用），照写的话光标会多跳一次
     let c = if cell.c == '\t' { ' ' } else { cell.c };
     let mut buf = [0u8; 4];

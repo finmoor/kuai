@@ -156,7 +156,7 @@ impl ArgStyle {
         self != ArgStyle::OpenCode
     }
 
-    /// 能不能去主机上读它的模型列表（协议 21 起的 `task_models`）：Codex 读它自己记下的模型，
+    /// 能不能去主机上读它的模型列表（`models.list`）：Codex 读它自己记下的模型，
     /// OpenCode、Antigravity CLI 运行 `models`。Claude Code 没有列模型的命令，客户端列它内置的别名。
     pub fn lists_models(self) -> bool {
         self != ArgStyle::Claude

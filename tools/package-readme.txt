@@ -23,7 +23,7 @@ Git 部分的界面和操作方式接近 Fork。
      kuaid 在主机上常驻运行；所有客户端断开、终端全部结束且没有启用的定时任务时，
      10 分钟后自动退出，下次连接时重新启动。
      主机可以是 Linux，也可以是开启了 OpenSSH 服务的 Windows 电脑（64 位，Windows 10 1803 及以上），
-     连接时自动识别。Windows 上的 kuaid 只监听本机回环地址，凭保存在用户目录中的口令连接。
+     连接时自动识别。Windows 上的 kuaid 只接受本账号经命名管道的连接，不监听端口。
    - 「管理 <主机名>…」（本机为「管理本机…」）打开当前主机的管理页。左侧为「仓库」「连接」「常驻进程」
      「目录映射」（本机只有「仓库」「常驻进程」），底部为「移除主机…」。
      「仓库」列出该主机上的仓库，上方可按工作区筛选。「打开仓库…」（本机为「添加本机仓库…」）选择目录，
@@ -310,16 +310,15 @@ Ctrl+C 中断（选中文字时为复制）；Ctrl+Shift+C 复制；Ctrl+V、Shi
   会询问是否删除；如本机有 kuaid 的文件夹（%USERPROFILE%\.kuai），会询问是否同时停止 kuaid 并删除该文件夹
   （默认保留：其他电脑连接到本机后打开的终端也在其中）；设置文件会保留，如不再需要，请删除上述文件夹。
 - 卸载解压版：先在设置中关闭「开机时自动启动」，移除保存了密码的主机，然后删除此文件夹和上述设置文件。
-- 远程主机上：开了「开机时启动」的，先在主机的「管理… → 常驻进程」中关掉（或用 crontab -e 删掉 @reboot …/.kuai/boot.sh 那一行；
-  Windows 主机删掉当前用户启动项中的「Kuai kuaid」），再运行 ~/.kuai/"$(cat ~/.kuai/run/current)"/kuaid --stop
-  （结束终端并退出常驻进程），显示「常驻进程已退出」后删除 ~/.kuai。
-  ~/.kuai 下可能有几个版本，常驻进程用的那个记在 ~/.kuai/run/current 中。
-- 查看主机上的常驻进程和终端：~/.kuai/"$(cat ~/.kuai/run/current)"/kuaid --status；日志位于 ~/.kuai/run/kuaid.log。
+- 远程主机上：先运行 ~/.kuai/bin/kuaid autostart disable 关闭开机时启动，再运行 ~/.kuai/bin/kuaid daemon stop
+  （结束会话并停止常驻进程），显示「常驻进程已停止」后删除 ~/.kuai。
+- 命令行：主机上的 ~/.kuai/bin/kuaid 可查看和操作会话、仓库、定时任务、SSH 主机等，Kuai 打开的终端中直接运行 kuaid 即可。
+  kuaid --help 列出全部命令，kuaid status 查看常驻进程，kuaid log 查看日志（~/.kuai/run/kuaid.log）。
 - kuaid\x86_64-pc-windows-msvc 中的 conpty.dll、OpenConsole.exe 是微软 Windows Terminal 项目发布的
   新版 ConPTY（MIT 许可），供 Windows 上的终端使用。
-- 本机和 Windows 主机上的 kuaid 位于 %USERPROFILE%\.kuai 下，用法相同：在命令行中运行其中的
-  kuaid.exe --status 或 kuaid.exe --stop。卸载安装版时可选择一并停止并删除；解压版或选择保留时，
-  如不再需要，请先运行 kuaid.exe --stop，然后删除此文件夹。
+- 本机和 Windows 主机上的 kuaid 位于 %USERPROFILE%\.kuai 下，命令行入口为 %USERPROFILE%\.kuai\bin\kuaid.exe。
+  卸载安装版时可选择一并停止并删除；解压版或选择保留时，如不再需要，请先运行
+  %USERPROFILE%\.kuai\bin\kuaid.exe daemon stop，然后删除此文件夹。
 - 解压版移动位置后，需重新开启「开机时自动启动」（启动项中记录的是原来的路径）。
 - 查看日志：在命令行中设置环境变量 FR_LOG=1，并将标准错误重定向到文件，例如
     set FR_LOG=1 && kuai.exe 2> log.txt

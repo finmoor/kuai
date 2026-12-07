@@ -1,4 +1,4 @@
-//! 开机时启动常驻进程（协议 18 起，定时任务要它：主机重启后没有客户端来连，常驻进程不在，
+//! 开机时启动常驻进程（定时任务要它：主机重启后没有客户端来连，常驻进程不在，
 //! 任务到点也不会运行）。
 //!
 //! - Linux 等：该用户的 crontab 里加一行 `@reboot '<~/.kuai/boot.sh>'`，不需要 root。脚本里写着
@@ -12,6 +12,7 @@
 //! 照实报。`kuaid --boot`（[`crate::bridge::boot`]）：常驻进程没在跑就拉起来，然后退出。
 
 use anyhow::Result;
+use fr_core::i18n::tr;
 
 /// 现在开没开。设不了的（没有 crontab 命令）是 `Err`，说明原因。
 pub fn enabled() -> Result<bool> {
@@ -37,7 +38,7 @@ fn isolated_home() -> Option<String> {
 
 fn current_exe() -> Result<String> {
     use anyhow::Context as _;
-    let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
+    let exe = crate::exe().context(tr("无法确定 kuaid 路径"))?;
     let exe = exe.to_string_lossy();
     Ok(exe.strip_prefix(r"\\?\").unwrap_or(&exe).to_string())
 }
@@ -225,9 +226,10 @@ mod imp {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("sh.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("无法写入 {}", tmp.display()))?;
+        std::fs::write(&tmp, text).with_context(|| tf!("无法写入 {path}", path = tmp.display()))?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("无法写入 {}", path.display()))?;
+        std::fs::rename(&tmp, &path)
+            .with_context(|| tf!("无法写入 {path}", path = path.display()))?;
         Ok(())
     }
 
@@ -255,7 +257,7 @@ mod imp {
         if super::crontab::missing(&err) {
             return Ok(Vec::new());
         }
-        bail!("{}", tf!("无法读取 crontab：{err}", err = err.trim()))
+        bail!("{}", tf!("读取 crontab 失败：{err}", err = err.trim()))
     }
 
     /// `crontab -`：整份换掉。
@@ -273,7 +275,7 @@ mod imp {
         let out = child.wait_with_output()?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            bail!("{}", tf!("无法写入 crontab：{err}", err = err.trim()));
+            bail!("{}", tf!("写入 crontab 失败：{err}", err = err.trim()));
         }
         Ok(())
     }
@@ -323,7 +325,7 @@ mod imp {
             break;
         }
         if !done {
-            bail!(tr("crontab 正被修改，请稍后重试"));
+            bail!(tr("crontab 正被修改。请稍后重试。"));
         }
         if !on {
             let _ = std::fs::remove_file(script());

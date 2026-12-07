@@ -19,6 +19,12 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 # 终端仿真：记住每个终端会话的屏幕，客户端重新接上时还原。和客户端画终端用的是同一个库、
 # 同一个版本，两边对同一串输出的理解才一样
 alacritty_terminal = "0.26"
+# 命令行：命令定义、补全脚本、man 页由同一份生成。帮助文字跟着界面语言，见 `cli`
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "wrap_help", "string", "unicode"] }
+clap_complete = "4.5"
+clap_mangen = "0.2"
+# 表格按显示宽度对齐（中文占两格）
+unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 # 伪终端、套接字的锁、给进程发信号
@@ -32,6 +38,8 @@ windows-sys = { version = "0.59", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Security",
+    # 本机通道（命名管道）只给本人：安全描述符、核对管道的所有者
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     # 终端里除了 shell 还有什么程序在跑（列进程）

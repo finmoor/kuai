@@ -1,7 +1,8 @@
 //! 常驻进程：听 `~/.kuai/run/kuaid.sock`，每个连上来的客户端一个线程。
 //!
-//! 同一个账号下只跑一个（靠 `kuaid.lock` 上的文件锁）。不开网络端口：套接字文件只有本人能连，
-//! 客户端经 ssh 登录后由转接程序（`kuaid --connect`）接进来。客户端都断开、终端会话也都没了、
+//! 同一个账号下只跑一个（靠 `kuaid.lock` 上的文件锁）。不开网络端口：套接字文件只有本人能连
+//! （目录 0700，连上来的再核一遍是不是本人），客户端经 ssh 登录后由转接程序（`kuaid --connect`）
+//! 接进来。客户端都断开、终端会话也都没了、
 //! 也没有启用的定时任务，过 [`IDLE`] 这么久自己退出。服务器重启后，开了开机时启动的由 crontab
 //! 拉起（`autostart.rs`），没开的等下次有客户端连接时再由转接程序拉起。
 //!
@@ -10,6 +11,8 @@
 //! 每个终端的屏幕拍下来写进一个交接文件，新程序读了接着管。连着的客户端会断开，自己重连。
 //! 交接文件的格式只加字段：永远是旧程序写、新程序读。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -56,7 +59,7 @@ impl Paths {
     pub fn new() -> Result<Paths> {
         let isolated = std::env::var_os("FR_KUAID_HOME").is_some_and(|dir| !dir.is_empty());
         if !isolated && std::env::var_os("HOME").is_none() {
-            bail!("未设置 HOME 环境变量");
+            bail!(tr("未设置 HOME 环境变量"));
         }
         Ok(Paths {
             run: crate::dirs::kuai_root().join("run"),
@@ -69,7 +72,7 @@ impl Paths {
             .recursive(true)
             .mode(0o700)
             .create(&self.run)
-            .with_context(|| format!("无法创建 {}", self.run.display()))?;
+            .with_context(|| tf!("无法创建 {path}", path = self.run.display()))?;
         // 已经有的话把权限收紧（目录可能是别的版本建的）
         let _ = std::fs::set_permissions(&self.run, std::fs::Permissions::from_mode(0o700));
         Ok(())
@@ -154,19 +157,19 @@ struct HandoffSession {
     /// 还原屏幕用的字节有多长
     #[serde(default)]
     dump: u64,
-    /// 发出去的消息（协议 16 起）
+    /// 发出去的消息
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     marks: Vec<TermMark>,
-    /// 屏幕上的字多久没变了，毫秒（协议 18 起；没变过的、更早的程序交过来的没有）
+    /// 屏幕上的字多久没变了，毫秒（没变过的没有）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quiet_ms: Option<u64>,
-    /// 多久没干活了，毫秒（协议 19 起，见 `term::Frozen::work`；没干过的、更早的程序交过来的没有）
+    /// 多久没干活了，毫秒（见 `term::Frozen::work`；没干过的、更早的程序交过来的没有）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_ms: Option<u64>,
     /// 写了 `work_ms`（这一版起总是 true，None 就是没干过）；更早的程序交过来的没有这个字段
     #[serde(default)]
     work_known: bool,
-    /// 是一条 SSH 连接（协议 27 起）：连到哪一步了
+    /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
 }
@@ -201,10 +204,10 @@ impl Control for Daemon {
             && exe.file_name().is_some_and(|name| name == "kuaid")
             && exe.is_file();
         if !ours {
-            return anyhow!("{} 不是 kuaid 程序", exe.display());
+            return anyhow!(tf!("{path} 不是 kuaid 程序", path = exe.display()));
         }
         if self.upgrading.swap(true, Ordering::AcqRel) {
-            return anyhow!("正在升级");
+            return anyhow!(tr("正在更新"));
         }
         log(&format!("升级：替换为 {}", exe.display()));
         shared.kill_git();
@@ -233,7 +236,7 @@ impl Control for Daemon {
                 for fd in &kept {
                     pty::set_cloexec(*fd, true);
                 }
-                anyhow!(err).context(format!("无法启动 {}", exe.display()))
+                anyhow!(err).context(tf!("无法启动 {program}", program = exe.display()))
             }
             Err(err) => err,
         };
@@ -311,6 +314,10 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     };
     let build = crate::build();
     let _ = std::fs::write(paths.current(), &build);
+    let linked = crate::exe().map_err(anyhow::Error::from);
+    if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
+        log(&format!("无法更新固定入口：{err:#}"));
+    }
     log(&format!(
         "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端",
         if resume.is_some() {
@@ -372,6 +379,9 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 continue;
             }
         };
+        if !same_user(&stream) {
+            continue;
+        }
         let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("kuaid-conn".into())
@@ -386,6 +396,31 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// 连上来的是不是本人（常驻进程只为这个账号服务，root 也不行）。
+fn same_user(stream: &Stream) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: ucred 全零是合法初值；getsockopt 只往里写，长度是它的长度
+        unsafe {
+            let mut cred: libc::ucred = std::mem::zeroed();
+            let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+            let got = libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            );
+            got == 0 && cred.uid == libc::getuid()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = stream;
+        true
+    }
+}
+
 /// 头一回启动：拿文件锁、开监听。已经有别的常驻进程在跑时返回 None。
 fn start_fresh(paths: &Paths) -> Result<Option<(UnixListener, File)>> {
     let lock = OpenOptions::new()
@@ -394,7 +429,7 @@ fn start_fresh(paths: &Paths) -> Result<Option<(UnixListener, File)>> {
         .write(true)
         .mode(0o600)
         .open(paths.lock())
-        .with_context(|| format!("无法打开 {}", paths.lock().display()))?;
+        .with_context(|| tf!("无法打开 {path}", path = paths.lock().display()))?;
     // SAFETY: lock 是刚打开的文件
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(None);
@@ -402,8 +437,8 @@ fn start_fresh(paths: &Paths) -> Result<Option<(UnixListener, File)>> {
     // 拿到锁了：套接字文件要是还在，是上一个进程没来得及删的
     let socket = paths.socket();
     let _ = std::fs::remove_file(&socket);
-    let listener =
-        UnixListener::bind(&socket).with_context(|| format!("无法创建 {}", socket.display()))?;
+    let listener = UnixListener::bind(&socket)
+        .with_context(|| tf!("无法创建 {path}", path = socket.display()))?;
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
     Ok(Some((listener, lock)))
 }
@@ -449,7 +484,7 @@ fn write_handoff(
         .write(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("无法写入 {}", path.display()))?;
+        .with_context(|| tf!("无法写入 {path}", path = path.display()))?;
     serde_json::to_writer(&mut file, &handoff)?;
     file.write_all(b"\n")?;
     for f in frozen {

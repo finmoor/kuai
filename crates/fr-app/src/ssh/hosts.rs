@@ -6,7 +6,7 @@
 //! 单击卡片在右边看详情，双击、卡片上的按钮是连接，拖到分组树上是移过去。设计见 `docs/design/ssh/`
 //! （分组多层级选的方向 B，分组栏选的方向 E）。
 //!
-//! 分组可以有上级（kuaid 认得时，见 `fr_core::protocol::SSH_TREE_SINCE`），可以设默认的用户名、密钥、
+//! 分组可以有上级，可以设默认的用户名、密钥、
 //! 跳板机、颜色：组里的主机没填的用它，它没填的逐级沿用上级（kuaid 连接时套，见
 //! `fr_core::store::Store::resolved`）。
 
@@ -182,7 +182,6 @@ fn sections<'a>(
 fn group_menu(
     page: WeakEntity<SshPage>,
     id: String,
-    tree_ok: bool,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, _| {
         let act = |run: fn(&mut SshPage, &str, &mut Window, &mut Context<SshPage>)| {
@@ -191,12 +190,9 @@ fn group_menu(
                 page.update(cx, |page, cx| run(page, &id, window, cx)).ok();
             }
         };
-        let mut menu = menu.item(PopupMenuItem::new(tr("打开")).on_click(act(SshPage::open_node)));
-        if tree_ok {
-            menu = menu
-                .item(PopupMenuItem::new(tr("新建子分组")).on_click(act(SshPage::new_subgroup)));
-        }
-        menu.item(PopupMenuItem::new(tr("编辑分组")).on_click(act(SshPage::edit_group)))
+        menu.item(PopupMenuItem::new(tr("打开")).on_click(act(SshPage::open_node)))
+            .item(PopupMenuItem::new(tr("新建子分组")).on_click(act(SshPage::new_subgroup)))
+            .item(PopupMenuItem::new(tr("编辑分组")).on_click(act(SshPage::edit_group)))
             .separator()
             .item(PopupMenuItem::new(tr("删除分组…")).on_click(act(SshPage::remove_group)))
     }
@@ -497,14 +493,11 @@ impl SshPage {
         if self.scene == Scene::Form {
             self.show_hosts(window, cx);
         }
-        let (groups, tree_ok) = {
-            let app = self.app.read(cx);
-            (app.ssh_groups(&self.home), app.ssh_tree(&self.home))
-        };
+        let groups = self.app.read(cx).ssh_groups(&self.home);
         let tree = GroupTree(&groups);
         let parent = match &group {
             Some(group) => group.parent.clone(),
-            None => parent.filter(|_| tree_ok),
+            None => parent,
         };
         // 子分组没设自己的颜色时沿用上级的
         let (color, own_color) = match (&group, &parent) {
@@ -763,7 +756,6 @@ impl SshPage {
         open: Option<bool>,
         on: bool,
         tree: GroupTree,
-        tree_ok: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -798,7 +790,7 @@ impl SshPage {
                     }))
             });
         // 盖在行尾的按钮：底色和行一样（不透明），挡住下面的名称、主机数
-        let sub = tree_ok.then(|| {
+        let sub = {
             let parent = group.id.clone();
             Self::row_button(("ssh-tree-sub", index), IconName::Plus, cx)
                 .size(px(22.))
@@ -807,7 +799,7 @@ impl SshPage {
                     cx.stop_propagation();
                     this.new_subgroup(&parent, window, cx);
                 }))
-        });
+        };
         let more = div()
             .id(("ssh-tree-more-tip", index))
             .flex_none()
@@ -818,7 +810,7 @@ impl SshPage {
                     .ghost()
                     .xsmall()
                     .icon(ui::icon(IconName::Ellipsis))
-                    .dropdown_menu(group_menu(page.clone(), group.id.clone(), tree_ok)),
+                    .dropdown_menu(group_menu(page.clone(), group.id.clone())),
             );
         let actions = h_flex()
             .absolute()
@@ -830,7 +822,7 @@ impl SshPage {
             .bg(background.blend(row_bg))
             .invisible()
             .group_hover("ssh-tree-row", |s| s.visible())
-            .children(sub)
+            .child(sub)
             .child(more);
         let node = Filter::Group(group.id.clone());
         let (on_move, on_drop) = (node.clone(), Some(group.id.clone()));
@@ -856,7 +848,7 @@ impl SshPage {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.select_node(node.clone(), window, cx)),
             )
-            .context_menu(group_menu(page, group.id.clone(), tree_ok))
+            .context_menu(group_menu(page, group.id.clone()))
             .into_any_element()
     }
 
@@ -900,15 +892,11 @@ impl SshPage {
     /// 分组栏里的分组树。
     pub(super) fn render_group_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let (all, groups, tree_ok) = (
-            app.ssh_hosts(&self.home),
-            app.ssh_groups(&self.home),
-            app.ssh_tree(&self.home),
-        );
+        let (all, groups) = (app.ssh_hosts(&self.home), app.ssh_groups(&self.home));
         let tree = GroupTree(&groups);
         let filter = self.current_filter(tree);
         let searching = !self.search.read(cx).value().trim().is_empty();
-        self.render_tree(&all, tree, &filter, searching, tree_ok, cx)
+        self.render_tree(&all, tree, &filter, searching, cx)
     }
 
     /// 分组树：全部主机、最近、各级分组（有子分组的能收起）、未分组。
@@ -919,7 +907,6 @@ impl SshPage {
         tree: GroupTree,
         filter: &Filter,
         searching: bool,
-        tree_ok: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -990,7 +977,6 @@ impl SshPage {
                 has_children.then_some(open),
                 on(&node),
                 tree,
-                tree_ok,
                 cx,
             ));
         }
@@ -1011,7 +997,6 @@ impl SshPage {
         searching: bool,
         count: usize,
         tree: GroupTree,
-        tree_ok: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
@@ -1044,18 +1029,16 @@ impl SshPage {
         }
         if let (false, Filter::Group(id)) = (searching, filter) {
             row = row.child(div().flex_1());
-            if tree_ok {
-                let parent = id.clone();
-                row = row.child(
-                    Button::new("ssh-list-sub")
-                        .small()
-                        .icon(ui::icon(IconName::FolderPlus))
-                        .label(tr("新建子分组"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.new_subgroup(&parent, window, cx)
-                        })),
-                );
-            }
+            let parent = id.clone();
+            row = row.child(
+                Button::new("ssh-list-sub")
+                    .small()
+                    .icon(ui::icon(IconName::FolderPlus))
+                    .label(tr("新建子分组"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_subgroup(&parent, window, cx)
+                    })),
+            );
             let edit = id.clone();
             row = row.child(
                 Button::new("ssh-list-edit")
@@ -1461,7 +1444,6 @@ impl SshPage {
         let app = self.app.read(cx);
         let hosts = app.ssh_hosts(&self.home);
         let groups = app.ssh_groups(&self.home);
-        let tree_ok = app.ssh_tree(&self.home);
         let tree = GroupTree(&groups);
         // 组里的主机（含下面各级）
         let count = match &form.id {
@@ -1511,7 +1493,7 @@ impl SshPage {
                         }))
                 }));
         // 上级分组：不能选它自己和它下面的
-        let parent_field = tree_ok.then(|| {
+        let parent_field = {
             let shown: SharedString = match &form.parent {
                 Some(parent) => tree.path(parent, FIELD_SEP).into(),
                 None => tr("无（顶层）").into(),
@@ -1560,7 +1542,7 @@ impl SshPage {
                 .gap(px(5.))
                 .child(label(tr("上级分组")))
                 .child(button)
-        });
+        };
         // 跳板机：这台主机上保存的别的主机；没选的沿用上级的
         let choices: Vec<(String, SharedString)> = hosts
             .iter()
@@ -1646,7 +1628,7 @@ impl SshPage {
         let body = v_flex()
             .child(field(tr("名称"), &form.name))
             .child(v_flex().gap(px(5.)).child(label(tr("颜色"))).child(dots))
-            .children(parent_field)
+            .child(parent_field)
             .child(
                 h_flex()
                     .pt(px(8.))
@@ -1672,10 +1654,7 @@ impl SshPage {
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
                     .whitespace_normal()
-                    .child(match tree_ok {
-                        true => tr("留空沿用上级；主机留空沿用所在分组。"),
-                        false => tr("主机留空的项使用分组默认值。"),
-                    }),
+                    .child(tr("留空沿用上级；主机留空沿用所在分组。")),
             );
         let named = !form.name.read(cx).value().trim().is_empty();
         let remove = form.id.clone();
@@ -1731,7 +1710,6 @@ impl SshPage {
         let loaded = app.machine(&self.home).is_some();
         let all = app.ssh_hosts(&self.home);
         let groups = app.ssh_groups(&self.home);
-        let tree_ok = app.ssh_tree(&self.home);
         let tree = GroupTree(&groups);
         let filter = self.current_filter(tree);
         let shown = self.listed(cx);
@@ -1900,7 +1878,7 @@ impl SshPage {
                 .child(tf!("由 {home} 发起连接", home))
                 .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
         });
-        let list_head = self.render_list_head(&filter, searching, shown.len(), tree, tree_ok, cx);
+        let list_head = self.render_list_head(&filter, searching, shown.len(), tree, cx);
         page.capture_any_mouse_down(cx.listener(Self::double_click))
             .child(
                 h_flex()

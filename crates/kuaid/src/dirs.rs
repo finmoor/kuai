@@ -52,7 +52,7 @@ pub fn real(path: &str) -> String {
     }
 }
 
-/// `list_dir`：列出子目录。
+/// `dir.list`：列出子目录。
 pub fn list_dir(path: &str, hidden: bool) -> Result<DirListing> {
     #[cfg(windows)]
     {
@@ -115,7 +115,7 @@ mod windows {
             path: "/".into(),
             parent: None,
             repo: false,
-            entries,
+            items: entries,
             root: None,
         }
     }
@@ -142,7 +142,7 @@ mod windows {
             assert_eq!(root.parent.as_deref(), Some("/"));
             let top = list_dir("/", false).unwrap();
             assert!(top.parent.is_none());
-            assert!(top.entries.iter().any(|entry| entry.name == drive));
+            assert!(top.items.iter().any(|entry| entry.name == drive));
             // 主目录：正斜杠
             let home = list_dir("~", false).unwrap();
             assert!(!home.path.contains('\\'), "{}", home.path);

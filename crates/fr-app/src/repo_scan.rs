@@ -1,7 +1,7 @@
 //! 工作区页、服务器页上每个仓库的子仓库，和仓库、子仓库各自在哪个分支、有几个改动（子仓库跟着
 //! 仓库一起列出来，设计见 `docs/design/server-workspace/` 第二版）。
 //!
-//! 和仓库里的子仓库总览（`repo::subs`）是同一种数据、同一套读法：子仓库用 `fs_repos` 找（服务器上
+//! 和仓库里的子仓库总览（`repo::subs`）是同一种数据、同一套读法：子仓库用 `repo.subrepos` 找（服务器上
 //! 由 kuaid 找），每个仓库、子仓库读一次状态和最近一次提交（两条 git 命令），同时最多 6 个。
 //! 仓库自己的工作树建在它目录里面时也会被找出来，按工作树清单去掉（和子仓库总览一样）。
 //!
@@ -204,8 +204,8 @@ impl RepoScan {
     }
 }
 
-/// 找仓库目录里的子仓库，去掉建在里面的工作树；第二项是没找全（到了上限）。找不了（旧的 kuaid
-/// 不认识这个请求、目录一时读不了）是 None。
+/// 找仓库目录里的子仓库，去掉建在里面的工作树；第二项是没找全（到了上限）。找不了（目录一时读不了）
+/// 是 None。
 async fn find_subs(channel: &Channel, entry: &RepoEntry) -> Option<(Vec<String>, bool)> {
     let found = channel.fs_repos(&entry.path);
     let nul = fr_core::worktree::has_nul(channel.git_version());

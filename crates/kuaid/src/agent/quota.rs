@@ -1,4 +1,4 @@
-//! 订阅额度（协议 28，`agent_quota`，见 [`fr_core::quota`]）。
+//! 订阅额度（`quota.get`，见 [`fr_core::quota`]）。
 //!
 //! 客户端给的预设按运行时的环境分成登录（[`Login`]：程序加配置目录），每个登录启动一次程序问：
 //! Claude Code 用控制请求 `get_usage`，Codex 用 `account/rateLimits/read`，Antigravity CLI 用
@@ -122,7 +122,7 @@ fn due(login: &Login, now: u64) -> bool {
     now.saturating_sub(entry.tried) >= wait
 }
 
-/// `agent_quota`。
+/// `quota.get`。
 pub(crate) fn get(ask: &QuotaAsk) -> Quota {
     // 按登录分组，照预设的先后
     let mut logins: Vec<(Login, String, Vec<String>)> = Vec::new();
@@ -259,7 +259,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
     }
 }
 
-/// 开着的对话会话读到的额度（每轮结束时）：记进去，下次 `agent_quota` 直接用。没带的（Codex 的推送
+/// 开着的对话会话读到的额度（每轮结束时）：记进去，下次 `quota.get` 直接用。没带的（Codex 的推送
 /// 里没有重置次数、订阅）照旧。算登录要读终端的环境（Linux 上头一次要起登录 shell），另开线程做，
 /// 不耽误会话。
 pub(crate) fn update(program: Program, command: String, read: Read) {
@@ -360,7 +360,7 @@ pub(crate) fn claude_read(init: &Value, usage: &Value) -> Result<Read> {
             .collect();
     }
     if windows.is_empty() {
-        bail!("{}", tr("没有读到额度"));
+        bail!("{}", tr("未返回额度数据"));
     }
     let plan = usage["subscription_type"]
         .as_str()
@@ -407,7 +407,7 @@ pub(crate) fn codex_read(account: &Value, limits: &Value) -> Result<Read> {
     let rate = &limits["rateLimits"];
     let windows = codex_windows(rate);
     if windows.is_empty() {
-        bail!("{}", tr("没有读到额度"));
+        bail!("{}", tr("未返回额度数据"));
     }
     let plan = rate["planType"]
         .as_str()
@@ -494,7 +494,7 @@ pub(crate) fn agy_read(output: &Value) -> Result<Read> {
         })
         .collect();
     if windows.is_empty() {
-        bail!("{}", tr("没有读到额度"));
+        bail!("{}", tr("未返回额度数据"));
     }
     Ok(Read {
         identity: "agy".to_string(),

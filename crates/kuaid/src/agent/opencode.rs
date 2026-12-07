@@ -123,8 +123,8 @@ impl Server {
             killer.kill();
             let tail = lock(&tail).join("\n");
             match tail.is_empty() {
-                true => bail!(tr("OpenCode 服务没有启动")),
-                false => bail!("{}\n{tail}", tr("OpenCode 服务没有启动")),
+                true => bail!(tr("OpenCode 服务启动失败")),
+                false => bail!("{}\n{tail}", tr("OpenCode 服务启动失败")),
             }
         }
         let server = Arc::new(Server {
@@ -386,7 +386,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             server
                 .http
                 .call("GET", &format!("/api/session/{}", start.resume), None)
-                .context(tr("OpenCode 里找不到原来的会话"))?;
+                .context(tr("未找到原 OpenCode 会话"))?;
             start.resume.clone()
         }
         true => {
@@ -401,7 +401,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             created["data"]["id"]
                 .as_str()
                 .or_else(|| created["id"].as_str())
-                .context(tr("OpenCode 没有给会话号"))?
+                .context(tr("OpenCode 未返回会话 ID"))?
                 .to_string()
         }
     };
@@ -526,7 +526,7 @@ impl Driver for OpenCode {
         let pending = lock(&self.handler)
             .asks
             .remove(&ask.id)
-            .context(tr("这个问题已经回答过了"))?;
+            .context(tr("此问题已回答"))?;
         match pending {
             Pending::Permission(request) => {
                 let kind = match &ask.kind {

@@ -1,0 +1,879 @@
+//! SSH 页的东西：`ssh connect`、主机、分组、密码、端口转发、快捷命令、密钥、导入。主机表经
+//! `state.apply` 改，和桌面端的 SSH 页是同一份；密码存在这台主机上。
+
+use anyhow::{Context as _, Result};
+use fr_core::i18n::{tr, trc};
+use fr_core::protocol::{ForwardState, SshImported, SshKey, method as m};
+use fr_core::ssh_import::Candidate;
+use fr_core::store::{Forward, ForwardKind, Group, Host, Op, Snippet, Store};
+use fr_core::tf;
+use serde_json::{Value, json};
+
+use super::args::{
+    ForwardFields, ForwardKindArg, GroupFields, HostFields, KeyKindArg, ServerFields, SshCmd,
+    SshForwardCmd, SshGroupCmd, SshHostCmd, SshImportCmd, SshKeyCmd, SshSecretCmd, SshSnippetCmd,
+};
+use super::client::Client;
+use super::data::{read_json, toggle};
+use super::out::{self, Ctx, Table};
+
+pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    match cmd {
+        SshCmd::Connect { host, attach } => {
+            let store = client.store()?;
+            let id = find_host(&store, &host)?.id.clone();
+            super::session::ssh_connect(ctx, &mut client, &id, attach)
+        }
+        SshCmd::Host(cmd) => host(ctx, &mut client, cmd),
+        SshCmd::Group(cmd) => group(ctx, &mut client, cmd),
+        SshCmd::Secret(cmd) => secret(ctx, &mut client, cmd),
+        SshCmd::Forward(cmd) => forward(ctx, &mut client, cmd),
+        SshCmd::Snippet(cmd) => snippet(ctx, &mut client, cmd),
+        SshCmd::Key(cmd) => key(ctx, &mut client, cmd),
+        SshCmd::Import(cmd) => import(ctx, &mut client, cmd),
+    }
+}
+
+fn find_host<'a>(store: &'a Store, query: &str) -> Result<&'a Host> {
+    out::resolve(&store.hosts, query, trc("对象", "SSH 主机"), |host| {
+        (&host.id, &host.name)
+    })
+}
+
+/// 分组：编号、完整路径（`生产/web`）或名字。
+fn find_group<'a>(store: &'a Store, query: &str) -> Result<&'a Group> {
+    let tree = store.group_tree();
+    if let Some(found) = (store.groups.iter()).find(|group| tree.path(&group.id, "/") == query) {
+        return Ok(found);
+    }
+    out::resolve(&store.groups, query, trc("对象", "分组"), |group| {
+        (&group.id, &group.name)
+    })
+}
+
+fn find_snippet<'a>(store: &'a Store, query: &str) -> Result<&'a Snippet> {
+    out::resolve(
+        &store.snippets,
+        query,
+        trc("对象", "快捷命令"),
+        |snippet| (&snippet.id, &snippet.name),
+    )
+}
+
+fn find_forward<'a>(store: &'a Store, query: &str) -> Result<&'a Forward> {
+    out::resolve(
+        &store.forwards,
+        query,
+        trc("对象", "端口转发"),
+        |forward| (&forward.id, &forward.name),
+    )
+}
+
+/// 新记录的 id（和桌面端一样：前缀加毫秒数）。
+fn new_id(store: &Store, prefix: char) -> String {
+    fr_core::ssh_import::new_ids(store, prefix, 1, |_| false).remove(0)
+}
+
+/// `-` 是清空，空白也是。
+fn optional(value: &str) -> Option<String> {
+    match value.trim() {
+        "" | "-" => None,
+        text => Some(text.to_string()),
+    }
+}
+
+/// 新建的：输出编号。
+fn created(ctx: &Ctx, id: &str) -> Result<()> {
+    match (ctx.json, ctx.quiet) {
+        (true, _) => out::json(&json!({ "id": id })),
+        (_, true) => out::ids([id]),
+        _ => {
+            println!("{}", tf!("已新建 {id}", id = id));
+            Ok(())
+        }
+    }
+}
+
+fn name_of_host(store: &Store, id: &Option<String>) -> String {
+    (id.as_deref())
+        .map(|id| {
+            store
+                .host(id)
+                .map_or(id, |host| host.name.as_str())
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// 照选项改连接的那几项（主机菜单的主机、SSH 主机共用）。
+fn edit_server(store: &Store, host: &mut Host, fields: &ServerFields) -> Result<()> {
+    if let Some(jump) = &fields.jump {
+        host.jump = match optional(jump) {
+            None => None,
+            Some(query) => Some(find_host(store, &query)?.id.clone()),
+        };
+    }
+    if let Some(file) = &fields.identity_file {
+        host.identity_file = optional(file);
+    }
+    host.forward_agent = toggle(fields.forward_agent, host.forward_agent);
+    host.password_auth = toggle(fields.password_auth, host.password_auth);
+    Ok(())
+}
+
+fn edit_host(store: &Store, host: &mut Host, fields: &HostFields) -> Result<()> {
+    if let Some(group) = &fields.group {
+        host.group = match optional(group) {
+            None => None,
+            Some(query) => Some(find_group(store, &query)?.id.clone()),
+        };
+    }
+    edit_server(store, host, &fields.server)?;
+    if let Some(note) = &fields.note {
+        host.note = optional(note);
+    }
+    if let Some(dir) = &fields.start_dir {
+        host.start_dir = optional(dir);
+    }
+    if let Some(run) = &fields.run {
+        host.run = match optional(run) {
+            None => None,
+            Some(query) => Some(find_snippet(store, &query)?.id.clone()),
+        };
+    }
+    Ok(())
+}
+
+fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
+    let store = client.store()?;
+    let tree = store.group_tree();
+    match cmd {
+        SshHostCmd::List { group } => {
+            let within = match group {
+                Some(query) => Some(tree.subtree(&find_group(&store, &query)?.id)),
+                None => None,
+            };
+            let hosts: Vec<&Host> = (store.hosts.iter())
+                .filter(|host| {
+                    within.as_ref().is_none_or(|ids| {
+                        host.group
+                            .as_deref()
+                            .is_some_and(|group| ids.contains(&group))
+                    })
+                })
+                .collect();
+            if ctx.json {
+                return out::json(&json!({ "items": hosts }));
+            }
+            if ctx.quiet {
+                return out::ids(hosts.iter().map(|host| host.id.as_str()));
+            }
+            if hosts.is_empty() {
+                eprintln!("{}", tr("暂无 SSH 主机"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[
+                tr("编号"),
+                tr("名称"),
+                tr("目标"),
+                tr("分组"),
+                tr("上次连接"),
+            ]);
+            let now = out::now();
+            for host in hosts {
+                let group = host
+                    .group
+                    .as_deref()
+                    .map(|id| tree.path(id, "/"))
+                    .unwrap_or_default();
+                let recent = (store.recent.get(&host.id))
+                    .map(|at| out::ago(now.saturating_sub(*at)))
+                    .unwrap_or_default();
+                table.row(vec![
+                    host.id.clone(),
+                    host.name.clone(),
+                    host.destination.clone(),
+                    group,
+                    recent,
+                ]);
+            }
+            table.print()
+        }
+        SshHostCmd::Show { host } => {
+            let host = find_host(&store, &host)?;
+            if ctx.json {
+                return out::json(host);
+            }
+            let secrets = saved_secrets(client)?;
+            let run = (host.run.as_deref())
+                .map(|id| {
+                    store
+                        .snippets
+                        .iter()
+                        .find(|s| s.id == id)
+                        .map_or(id, |s| s.name.as_str())
+                })
+                .unwrap_or_default();
+            out::fields(&[
+                (tr("编号"), host.id.clone()),
+                (tr("名称"), host.name.clone()),
+                (tr("目标"), host.destination.clone()),
+                (
+                    tr("分组"),
+                    host.group
+                        .as_deref()
+                        .map(|id| tree.path(id, "/"))
+                        .unwrap_or_default(),
+                ),
+                (tr("跳板机"), name_of_host(&store, &host.jump)),
+                (
+                    tr("私钥文件"),
+                    host.identity_file.clone().unwrap_or_default(),
+                ),
+                (tr("转发 ssh-agent"), out::yes_no(host.forward_agent)),
+                (tr("用密码登录"), out::yes_no(host.password_auth)),
+                (tr("已保存密码"), out::yes_no(secrets.contains(&host.id))),
+                (tr("初始目录"), host.start_dir.clone().unwrap_or_default()),
+                (tr("连接后运行"), run.to_string()),
+                (tr("备注"), host.note.clone().unwrap_or_default()),
+            ])
+        }
+        SshHostCmd::Add {
+            name,
+            destination,
+            fields,
+        } => {
+            let mut host: Host = match &fields.from {
+                Some(path) => read_json(path)?,
+                None => Host::default(),
+            };
+            if let Some(name) = name {
+                host.name = name;
+            }
+            if let Some(destination) = destination {
+                host.destination = destination;
+            }
+            edit_host(&store, &mut host, &fields)?;
+            if host.name.trim().is_empty() || host.destination.trim().is_empty() {
+                return Err(out::usage(tr("请指定名称和目标")));
+            }
+            if host.id.is_empty() || store.host(&host.id).is_some() {
+                host.id = new_id(&store, 'h');
+            }
+            let id = host.id.clone();
+            client.apply(vec![Op::PutHost { host }])?;
+            created(ctx, &id)
+        }
+        SshHostCmd::Set {
+            host,
+            name,
+            destination,
+            fields,
+        } => {
+            let mut host = find_host(&store, &host)?.clone();
+            if let Some(path) = &fields.from {
+                let mut read: Host = read_json(path)?;
+                read.id = host.id.clone();
+                host = read;
+            }
+            if let Some(name) = name {
+                host.name = name;
+            }
+            if let Some(destination) = destination {
+                host.destination = destination;
+            }
+            edit_host(&store, &mut host, &fields)?;
+            client.apply(vec![Op::PutHost { host }])?;
+            Ok(())
+        }
+        SshHostCmd::Delete { hosts } => {
+            let picked = (out::targets(hosts)?.iter())
+                .map(|query| find_host(&store, query))
+                .collect::<Result<Vec<_>>>()?;
+            let impact: Vec<String> = (picked.iter())
+                .map(|host| format!("  {}  {}  {}", host.id, host.name, host.destination))
+                .collect();
+            let question = tf!(
+                "删除这 {n} 台 SSH 主机吗？已保存的密码将一并删除。",
+                n = picked.len()
+            );
+            out::confirm(ctx, &impact, &question)?;
+            let ops = (picked.iter())
+                .map(|host| Op::RemoveHost {
+                    id: host.id.clone(),
+                })
+                .collect();
+            client.apply(ops)?;
+            Ok(())
+        }
+    }
+}
+
+fn saved_secrets(client: &mut Client) -> Result<Vec<String>> {
+    let listed = client.call(m::SSH_SECRET_LIST, json!({}))?;
+    serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))
+}
+
+fn edit_group(store: &Store, group: &mut Group, fields: &GroupFields) -> Result<()> {
+    if let Some(color) = &fields.color {
+        group.color = optional(color);
+    }
+    if let Some(user) = &fields.user {
+        group.user = optional(user);
+    }
+    if let Some(file) = &fields.identity_file {
+        group.identity_file = optional(file);
+    }
+    if let Some(jump) = &fields.jump {
+        group.jump = match optional(jump) {
+            None => None,
+            Some(query) => Some(find_host(store, &query)?.id.clone()),
+        };
+    }
+    Ok(())
+}
+
+fn group(ctx: &Ctx, client: &mut Client, cmd: SshGroupCmd) -> Result<()> {
+    let store = client.store()?;
+    let tree = store.group_tree();
+    match cmd {
+        SshGroupCmd::List => {
+            if ctx.json {
+                return out::json(&json!({ "items": store.groups }));
+            }
+            if ctx.quiet {
+                return out::ids(store.groups.iter().map(|group| group.id.as_str()));
+            }
+            if store.groups.is_empty() {
+                eprintln!("{}", tr("暂无分组"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[
+                tr("编号"),
+                tr("名称"),
+                tr("主机"),
+                tr("默认用户"),
+                tr("跳板机"),
+            ]);
+            for (group, depth) in tree.walk() {
+                let hosts = (store.hosts.iter())
+                    .filter(|host| host.group.as_deref() == Some(group.id.as_str()))
+                    .count();
+                table.row(vec![
+                    group.id.clone(),
+                    format!("{}{}", "  ".repeat(depth), group.name),
+                    hosts.to_string(),
+                    group.user.clone().unwrap_or_default(),
+                    name_of_host(&store, &group.jump),
+                ]);
+            }
+            table.print()
+        }
+        SshGroupCmd::Add {
+            name,
+            parent,
+            fields,
+        } => {
+            let mut group = Group {
+                id: new_id(&store, 'g'),
+                name,
+                ..Group::default()
+            };
+            if let Some(parent) = parent {
+                group.parent = Some(find_group(&store, &parent)?.id.clone());
+            }
+            edit_group(&store, &mut group, &fields)?;
+            let id = group.id.clone();
+            client.apply(vec![Op::PutGroup { group }])?;
+            created(ctx, &id)
+        }
+        SshGroupCmd::Set { group, fields } => {
+            let mut group = find_group(&store, &group)?.clone();
+            edit_group(&store, &mut group, &fields)?;
+            client.apply(vec![Op::PutGroup { group }])?;
+            Ok(())
+        }
+        SshGroupCmd::Rename { group, name } => {
+            let mut group = find_group(&store, &group)?.clone();
+            group.name = name;
+            client.apply(vec![Op::PutGroup { group }])?;
+            Ok(())
+        }
+        SshGroupCmd::Move { group, parent, top } => {
+            let mut group = find_group(&store, &group)?.clone();
+            group.parent = match (parent, top) {
+                (_, true) => None,
+                (Some(query), false) => Some(find_group(&store, &query)?.id.clone()),
+                (None, false) => return Err(out::usage(tr("请指定 --parent 或 --top"))),
+            };
+            client.apply(vec![Op::PutGroup { group }])?;
+            Ok(())
+        }
+        SshGroupCmd::Delete { groups } => {
+            let picked = (out::targets(groups)?.iter())
+                .map(|query| find_group(&store, query))
+                .collect::<Result<Vec<_>>>()?;
+            let impact: Vec<String> = (picked.iter())
+                .map(|group| format!("  {}  {}", group.id, tree.path(&group.id, "/")))
+                .collect();
+            let question = tf!(
+                "删除这 {n} 个分组吗？所属主机和子分组将移至上一级。",
+                n = picked.len()
+            );
+            out::confirm(ctx, &impact, &question)?;
+            let ops = (picked.iter())
+                .map(|group| Op::RemoveGroup {
+                    id: group.id.clone(),
+                })
+                .collect();
+            client.apply(ops)?;
+            Ok(())
+        }
+    }
+}
+
+fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
+    let store = client.store()?;
+    match cmd {
+        SshSecretCmd::List => {
+            let saved = saved_secrets(client)?;
+            if ctx.json {
+                return out::json(&json!({ "items": saved }));
+            }
+            if ctx.quiet {
+                return out::ids(saved.iter().map(String::as_str));
+            }
+            if saved.is_empty() {
+                eprintln!("{}", tr("暂无已保存的密码"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("编号"), tr("名称")]);
+            for id in &saved {
+                table.row(vec![id.clone(), name_of_host(&store, &Some(id.clone()))]);
+            }
+            table.print()
+        }
+        SshSecretCmd::Set { host, stdin } => {
+            let host = find_host(&store, &host)?;
+            let secret = match stdin || !out::can_ask() {
+                true => {
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+                false => super::tty::secret(&tf!("{host} 的密码：", host = host.name))?,
+            };
+            if secret.is_empty() {
+                return Err(out::usage(tr("请提供密码")));
+            }
+            client.call(
+                m::SSH_SECRET_SET,
+                json!({ "host": host.id, "secret": secret }),
+            )?;
+            Ok(())
+        }
+        SshSecretCmd::Delete { hosts } => {
+            let picked = (out::targets(hosts)?.iter())
+                .map(|query| find_host(&store, query).map(|host| host.id.clone()))
+                .collect::<Result<Vec<_>>>()?;
+            for id in picked {
+                client.call(m::SSH_SECRET_DELETE, json!({ "host": id }))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn edit_forward(store: &Store, forward: &mut Forward, fields: &ForwardFields) -> Result<()> {
+    if let Some(via) = &fields.via {
+        forward.host = find_host(store, via)?.id.clone();
+    }
+    if let Some(kind) = fields.kind {
+        forward.kind = match kind {
+            ForwardKindArg::Local => ForwardKind::Local,
+            ForwardKindArg::Remote => ForwardKind::Remote,
+            ForwardKindArg::Dynamic => ForwardKind::Dynamic,
+        };
+    }
+    if let Some(port) = fields.port {
+        forward.port = port;
+    }
+    if let Some(target) = &fields.target {
+        forward.target = fr_core::store::forward_target(target)
+            .ok_or_else(|| out::usage(tf!("转发目标无效：{target}", target = target)))?;
+    }
+    if forward.kind == ForwardKind::Dynamic {
+        forward.target.clear();
+    }
+    let missing = forward.host.is_empty()
+        || forward.port == 0
+        || (forward.kind != ForwardKind::Dynamic && forward.target.is_empty());
+    if missing {
+        return Err(out::usage(tr(
+            "请指定 --via 和 --port；本地和远程转发还须指定 --target",
+        )));
+    }
+    Ok(())
+}
+
+fn forward(ctx: &Ctx, client: &mut Client, cmd: SshForwardCmd) -> Result<()> {
+    let store = client.store()?;
+    match cmd {
+        SshForwardCmd::List => {
+            let states: Vec<ForwardState> = {
+                let listed = client.call(m::SSH_FORWARD_STATES, json!({}))?;
+                serde_json::from_value(listed["items"].clone()).unwrap_or_default()
+            };
+            if ctx.json {
+                let items: Vec<Value> = (store.forwards.iter())
+                    .map(|forward| {
+                        let mut value = serde_json::to_value(forward).unwrap_or_default();
+                        let state = states.iter().find(|state| state.id == forward.id);
+                        value["state"] = serde_json::to_value(state).unwrap_or_default();
+                        value
+                    })
+                    .collect();
+                return out::json(&json!({ "items": items }));
+            }
+            if ctx.quiet {
+                return out::ids(store.forwards.iter().map(|forward| forward.id.as_str()));
+            }
+            if store.forwards.is_empty() {
+                eprintln!("{}", tr("暂无端口转发"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[
+                tr("编号"),
+                tr("名称"),
+                tr("经"),
+                tr("种类"),
+                tr("端口"),
+                tr("目标"),
+                tr("状态"),
+            ]);
+            for forward in &store.forwards {
+                let state = states.iter().find(|state| state.id == forward.id);
+                let status = match state {
+                    Some(state) if state.on => tr("转发中").to_string(),
+                    Some(ForwardState {
+                        reason: Some(reason),
+                        ..
+                    }) => reason.clone(),
+                    Some(_) => tr("正在连接").into(),
+                    None if forward.on => tr("正在连接").into(),
+                    None => tr("已停止").into(),
+                };
+                let kind = match forward.kind {
+                    ForwardKind::Local => tr("本地"),
+                    ForwardKind::Remote => tr("远程"),
+                    ForwardKind::Dynamic => tr("动态"),
+                };
+                table.row(vec![
+                    forward.id.clone(),
+                    forward.name.clone(),
+                    name_of_host(&store, &Some(forward.host.clone())),
+                    kind.into(),
+                    forward.port.to_string(),
+                    forward.target.clone(),
+                    status,
+                ]);
+            }
+            table.print()
+        }
+        SshForwardCmd::Add { name, fields } => {
+            let mut forward = Forward {
+                id: new_id(&store, 'f'),
+                name,
+                ..Forward::default()
+            };
+            edit_forward(&store, &mut forward, &fields)?;
+            let id = forward.id.clone();
+            client.apply(vec![Op::PutForward { forward }])?;
+            created(ctx, &id)
+        }
+        SshForwardCmd::Set {
+            forward,
+            name,
+            fields,
+        } => {
+            let mut forward = find_forward(&store, &forward)?.clone();
+            if let Some(name) = name {
+                forward.name = name;
+            }
+            edit_forward(&store, &mut forward, &fields)?;
+            client.apply(vec![Op::PutForward { forward }])?;
+            Ok(())
+        }
+        SshForwardCmd::Start { forwards } => switch(client, &store, forwards, true),
+        SshForwardCmd::Stop { forwards } => switch(client, &store, forwards, false),
+        SshForwardCmd::Delete { forwards } => {
+            let picked = (out::targets(forwards)?.iter())
+                .map(|query| find_forward(&store, query))
+                .collect::<Result<Vec<_>>>()?;
+            let impact: Vec<String> = (picked.iter())
+                .map(|forward| format!("  {}  {}", forward.id, forward.name))
+                .collect();
+            out::confirm(
+                ctx,
+                &impact,
+                &tf!("删除这 {n} 条端口转发吗？", n = picked.len()),
+            )?;
+            let ops = (picked.iter())
+                .map(|forward| Op::RemoveForward {
+                    id: forward.id.clone(),
+                })
+                .collect();
+            client.apply(ops)?;
+            Ok(())
+        }
+    }
+}
+
+/// 开始、停止转发（记着开没开，常驻进程重启后照旧）。
+fn switch(client: &mut Client, store: &Store, forwards: Vec<String>, on: bool) -> Result<()> {
+    let picked = (out::targets(forwards)?.iter())
+        .map(|query| find_forward(store, query).map(|forward| forward.id.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    let method = match on {
+        true => m::SSH_FORWARD_START,
+        false => m::SSH_FORWARD_STOP,
+    };
+    for id in picked {
+        client.call(method, json!({ "id": id }))?;
+    }
+    Ok(())
+}
+
+fn snippet(ctx: &Ctx, client: &mut Client, cmd: SshSnippetCmd) -> Result<()> {
+    let store = client.store()?;
+    match cmd {
+        SshSnippetCmd::List => {
+            if ctx.json {
+                return out::json(&json!({ "items": store.snippets }));
+            }
+            if ctx.quiet {
+                return out::ids(store.snippets.iter().map(|snippet| snippet.id.as_str()));
+            }
+            if store.snippets.is_empty() {
+                eprintln!("{}", tr("暂无快捷命令"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("命令")]).cap(2, 60);
+            for snippet in &store.snippets {
+                table.row(vec![
+                    snippet.id.clone(),
+                    snippet.name.clone(),
+                    snippet.command.clone(),
+                ]);
+            }
+            table.print()
+        }
+        SshSnippetCmd::Add { name, command } => {
+            let snippet = Snippet {
+                id: new_id(&store, 'c'),
+                name,
+                command,
+            };
+            let id = snippet.id.clone();
+            client.apply(vec![Op::PutSnippet { snippet }])?;
+            created(ctx, &id)
+        }
+        SshSnippetCmd::Set {
+            snippet,
+            name,
+            command,
+        } => {
+            let mut snippet = find_snippet(&store, &snippet)?.clone();
+            if let Some(name) = name {
+                snippet.name = name;
+            }
+            if let Some(command) = command {
+                snippet.command = command;
+            }
+            client.apply(vec![Op::PutSnippet { snippet }])?;
+            Ok(())
+        }
+        SshSnippetCmd::Delete { snippets } => {
+            let picked = (out::targets(snippets)?.iter())
+                .map(|query| find_snippet(&store, query))
+                .collect::<Result<Vec<_>>>()?;
+            let impact: Vec<String> = (picked.iter())
+                .map(|snippet| format!("  {}  {}", snippet.id, snippet.name))
+                .collect();
+            out::confirm(
+                ctx,
+                &impact,
+                &tf!("删除这 {n} 条快捷命令吗？", n = picked.len()),
+            )?;
+            let ops = (picked.iter())
+                .map(|snippet| Op::RemoveSnippet {
+                    id: snippet.id.clone(),
+                })
+                .collect();
+            client.apply(ops)?;
+            Ok(())
+        }
+    }
+}
+
+fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
+    let list = |client: &mut Client| -> Result<Vec<SshKey>> {
+        let listed = client.call(m::SSH_KEY_LIST, json!({}))?;
+        serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))
+    };
+    let find = |keys: &[SshKey], query: &str| -> Result<SshKey> {
+        out::resolve(keys, query, trc("对象", "密钥"), |key| {
+            (&key.name, &key.name)
+        })
+        .cloned()
+    };
+    match cmd {
+        SshKeyCmd::List => {
+            let keys = list(client)?;
+            if ctx.json {
+                return out::json(&json!({ "items": keys }));
+            }
+            if ctx.quiet {
+                return out::ids(keys.iter().map(|key| key.name.as_str()));
+            }
+            if keys.is_empty() {
+                eprintln!("{}", tr("暂无密钥"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("名称"), tr("类型"), tr("指纹")]);
+            for key in &keys {
+                table.row(vec![
+                    key.name.clone(),
+                    key.kind.clone(),
+                    key.fingerprint.clone(),
+                ]);
+            }
+            table.print()
+        }
+        SshKeyCmd::Show { key } => {
+            let key = find(&list(client)?, &key)?;
+            if ctx.json {
+                return out::json(&key);
+            }
+            out::fields(&[
+                (tr("名称"), key.name.clone()),
+                (tr("类型"), key.kind.clone()),
+                (tr("指纹"), key.fingerprint.clone()),
+                (tr("ssh 默认尝试"), out::yes_no(key.default)),
+                (tr("公钥"), key.public.clone()),
+            ])
+        }
+        SshKeyCmd::New {
+            name,
+            kind,
+            passphrase,
+        } => {
+            let passphrase = match passphrase {
+                false => String::new(),
+                true => {
+                    if !out::can_ask() {
+                        return Err(out::usage(tr("设置口令须在终端中运行此命令")));
+                    }
+                    let first = super::tty::secret(tr("口令："))?;
+                    let again = super::tty::secret(tr("再次输入口令："))?;
+                    if first != again {
+                        return Err(out::usage(tr("两次输入的口令不一致")));
+                    }
+                    first
+                }
+            };
+            let kind = match kind {
+                KeyKindArg::Ed25519 => "ed25519",
+                KeyKindArg::Rsa => "rsa",
+            };
+            let params = json!({ "name": name, "kind": kind, "passphrase": passphrase });
+            client.call(m::SSH_KEY_CREATE, params)?;
+            created(ctx, &name)
+        }
+        SshKeyCmd::Import { file, name } => {
+            let bytes = std::fs::read(&file)
+                .with_context(|| tf!("无法读取 {path}", path = file.display()))?;
+            let name = name.unwrap_or_else(|| {
+                file.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            // 旁边有 .pub 就一起带上（设了口令的私钥取不出公钥）
+            let mut public = file.as_os_str().to_owned();
+            public.push(".pub");
+            let public = std::fs::read_to_string(public).unwrap_or_default();
+            let params = json!({ "name": name, "public": public.trim() });
+            client.call_with(m::SSH_KEY_IMPORT, params, &bytes)?;
+            created(ctx, &name)
+        }
+        SshKeyCmd::Install { key, to } => {
+            let key = find(&list(client)?, &key)?;
+            let store = client.store()?;
+            let host = find_host(&store, &to)?;
+            client.call(
+                m::SSH_KEY_INSTALL,
+                json!({ "name": key.name, "host": host.id }),
+            )?;
+            if !ctx.quiet && !ctx.json {
+                println!(
+                    "{}",
+                    tf!(
+                        "已将公钥 {key} 安装到 {host}",
+                        key = key.name,
+                        host = host.name
+                    )
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn import(ctx: &Ctx, client: &mut Client, cmd: SshImportCmd) -> Result<()> {
+    let (source, text, dry_run) = match cmd {
+        SshImportCmd::SshConfig { dry_run } => ("ssh_config", String::new(), dry_run),
+        SshImportCmd::Electerm { file, dry_run } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| tf!("无法读取 {path}", path = file.display()))?;
+            ("electerm", text, dry_run)
+        }
+    };
+    let params = json!({ "source": source, "text": text, "apply": !dry_run });
+    let done: SshImported = client.call_as(m::SSH_IMPORT, params)?;
+    if ctx.json {
+        return out::json(&done);
+    }
+    let mark = |item: &Candidate| match (item.exists, dry_run, item.on) {
+        (true, true, _) => tr("已有"),
+        (true, false, _) => tr("已导入"),
+        (false, true, true) => tr("将导入"),
+        _ => tr("跳过"),
+    };
+    let mut table = Table::new(&[tr("名称"), tr("目标"), tr("分组"), tr("结果")]);
+    for item in &done.items {
+        table.row(vec![
+            item.name.clone(),
+            item.destination.clone(),
+            item.groups.join("/"),
+            mark(item).into(),
+        ]);
+    }
+    if !table.is_empty() && !ctx.quiet {
+        table.print()?;
+    }
+    if !dry_run {
+        println!(
+            "{}",
+            tf!(
+                "已导入 {hosts} 台主机，新建 {groups} 个分组",
+                hosts = done.hosts,
+                groups = done.groups
+            )
+        );
+    }
+    if done.skipped > 0 {
+        println!("{}", tf!("已跳过 {n} 条非 SSH 书签", n = done.skipped));
+    }
+    Ok(())
+}

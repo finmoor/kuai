@@ -264,7 +264,7 @@ impl RemoteBrowser {
             return Vec::new();
         };
         listing
-            .entries
+            .items
             .iter()
             .filter(|entry| entry.repo)
             .map(|entry| join(&listing.path, &entry.name))
@@ -657,7 +657,7 @@ impl Render for RemoteBrowser {
                         .into_any_element(),
                 );
             }
-            for (ix, entry) in listing.entries.iter().enumerate() {
+            for (ix, entry) in listing.items.iter().enumerate() {
                 let target = join(&listing.path, &entry.name);
                 let checkbox = (pickable && entry.repo).then(|| {
                     let path = target.clone();
@@ -698,7 +698,7 @@ impl Render for RemoteBrowser {
                         .into_any_element(),
                 );
             }
-            if listing.entries.is_empty() && self.creating.is_none() {
+            if listing.items.is_empty() && self.creating.is_none() {
                 rows.push(
                     div()
                         .px_3()

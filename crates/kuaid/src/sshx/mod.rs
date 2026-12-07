@@ -1,4 +1,4 @@
-//! SSH 页的连接（协议 27）：这台电脑的 kuaid 用系统的 ssh 连 `Store` 里的主机。
+//! SSH 页的连接：这台电脑的 kuaid 用系统的 ssh 连 `Store` 里的主机。
 //!
 //! 终端是一个会话，里面跑的是 `ssh -t`，不是 shell（[`plan`]），客户端断开、退出以后连接还在。ssh 的
 //! 标准错误不进终端的画面，另接到运行目录的一个日志文件里（[`run`]，各台跳板机的 ssh 也写在这里）：
@@ -14,6 +14,8 @@ pub mod record;
 pub mod secrets;
 pub mod sftp;
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -266,13 +268,13 @@ pub fn run_dir() -> PathBuf {
 /// `run` 里一个新的日志文件：先建出来，只有自己能读（里面有主机地址和用户名）。
 fn log_path(run: &Path) -> Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    std::fs::create_dir_all(run).with_context(|| format!("无法创建 {}", run.display()))?;
+    std::fs::create_dir_all(run).with_context(|| tf!("无法创建 {path}", path = run.display()))?;
     let log = run.join(format!(
         "ssh-{}-{}.log",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    open_log(&log, true).with_context(|| format!("无法写入 {}", log.display()))?;
+    open_log(&log, true).with_context(|| tf!("无法写入 {path}", path = log.display()))?;
     Ok(log)
 }
 
@@ -316,8 +318,9 @@ pub fn sweep(run: &Path, keep: &[PathBuf]) {
 pub fn run(log: &str, program: &[&str]) -> Result<()> {
     let (exe, args) = program
         .split_first()
-        .context("--ssh-run 缺少要启动的程序")?;
-    let file = open_log(Path::new(log), false).with_context(|| format!("无法写入 {log}"))?;
+        .context(tr("未为 --ssh-run 指定程序"))?;
+    let file =
+        open_log(Path::new(log), false).with_context(|| tf!("无法写入 {path}", path = log))?;
     let report = file.try_clone();
     let mut cmd = Command::new(exe);
     cmd.args(args).stderr(Stdio::from(file));

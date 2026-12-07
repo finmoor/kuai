@@ -2,12 +2,16 @@
 //! 套接字上。接之前先办三件事：
 //!
 //! 1. 常驻进程没在跑就把它拉起来（Windows 上运行着 Kuai 的话请它来拉，常驻进程落在桌面上）。
+//!    还是 1.x 的就请它原地换成自己这一版（过渡用，只留一版，见 [`upgrade_legacy`]）。
 //! 2. 常驻进程不是自己这一版、而且不比自己新，就让它原地换成自己这一版（终端会话留着）。
 //!    比自己新就不动它：别的电脑上有更新的客户端，新的 kuaid 认得旧客户端。
 //! 3. 告诉常驻进程这条 ssh 连接转发过来的 ssh-agent 在哪。
 //!
 //! 之后只是原样搬字节，协议由客户端和常驻进程自己说。
 
+use fr_core::i18n::tr;
+#[cfg(unix)]
+use fr_core::tf;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::mem::ManuallyDrop;
@@ -15,7 +19,8 @@ use std::net::Shutdown;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::protocol::{self, DaemonInfo, Request, Response, TermInfo};
+use fr_core::protocol::{self, DaemonInfo, Frame, Request, method as m};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::daemon::{Paths, Stream, dial};
@@ -67,29 +72,40 @@ pub fn connect() -> Result<()> {
     #[cfg(windows)]
     let _ = std::env::set_current_dir(crate::dirs::home_dir());
     let mine = crate::build();
-    let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
+    let exe = crate::exe().context(tr("无法确定 kuaid 路径"))?;
     let deadline = Instant::now() + WAIT;
     let mut started: Option<Child> = None;
     let mut asked_upgrade = false;
     let stream = loop {
         let mut stream = connect_or_start(&paths, &mut started, deadline)?;
-        // 常驻进程刚好在退出、或者正在换程序时，问不到：重来
-        let Ok(info) = call(&mut stream, "info", json!({})) else {
-            ensure_time(deadline, "常驻进程无响应")?;
+        // 常驻进程刚好在退出、或者正在换程序时，问不到：重来。1.x 的常驻进程不认 v1 的名字，
+        // 用它的名字问（过渡用，只留一版）
+        let asked = call(&mut stream, m::DAEMON_INFO, json!({}))
+            .map(|info| (info, false))
+            .or_else(|_| call(&mut stream, LEGACY_INFO, json!({})).map(|info| (info, true)));
+        let Ok((info, legacy)) = asked else {
+            ensure_time(deadline, tr("常驻进程无响应"))?;
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
-        let info: DaemonInfo = serde_json::from_value(info).context("无法解析常驻进程的响应")?;
+        let info: DaemonInfo =
+            serde_json::from_value(info).context(tr("无法解析常驻进程的响应"))?;
         if asked_upgrade {
             break stream;
         }
         let replace = info.build != mine && !mine.is_empty() && should_replace(&info.build, &mine);
         let request = if replace {
             // 让它换成我们这一版
-            Some(("upgrade", json!({ "exe": exe })))
+            let method = if legacy {
+                LEGACY_UPGRADE
+            } else {
+                m::DAEMON_UPGRADE
+            };
+            Some((method, json!({ "exe": exe })))
         } else if misplaced(&paths, &info) {
             // 版本不用换，只是该搬到桌面上：让它用自己那一版重新起一遍
-            Some(("move", json!({})))
+            let method = if legacy { LEGACY_MOVE } else { m::DAEMON_MOVE };
+            Some((method, json!({})))
         } else {
             None
         };
@@ -107,10 +123,23 @@ pub fn connect() -> Result<()> {
     let auth_sock = std::env::var("SSH_AUTH_SOCK")
         .ok()
         .filter(|s| !s.is_empty());
-    send(&mut stream, "bridge", json!({ "auth_sock": auth_sock }))?;
+    send(
+        &mut stream,
+        m::BRIDGE_AGENT,
+        json!({ "auth_sock": auth_sock }),
+    )?;
     // 开头这几步可能设了读超时（Windows），之后客户端多久不说话都行
     let _ = stream.set_read_timeout(None);
     pump(stream)
+}
+
+/// 命令行连常驻进程：没在跑就拉起来（和 `--connect` 一样，只是不换版本：换版本是
+/// `kuaid daemon upgrade`）。
+pub fn open() -> Result<Stream> {
+    let paths = Paths::new()?;
+    paths.create()?;
+    let mut started = None;
+    connect_or_start(&paths, &mut started, Instant::now() + WAIT)
 }
 
 /// `kuaid --boot`：开机时（Windows 上是登录时）由启动项运行。常驻进程没在跑就拉起来，然后退出。
@@ -194,26 +223,42 @@ fn ensure_time(deadline: Instant, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// 连上常驻进程的套接字；连不上就拉起常驻进程再连。
+/// 连上常驻进程；连不上就拉起常驻进程再连。
 fn connect_or_start(
     paths: &Paths,
     started: &mut Option<Child>,
     deadline: Instant,
 ) -> Result<Stream> {
+    // 请 1.x 的常驻进程换了：等它起的新程序，不另起。1.x 在 Windows 上听的是端口，连管道连不上它，
+    // 只找一回（端口文件是旧的、端口被别的程序占着时一回要等满读超时）；Linux 上是同一个套接字，
+    // 连上以后再认
+    #[cfg(windows)]
+    let mut legacy_checked = false;
+    #[cfg_attr(unix, allow(unused_mut))]
+    let mut handed = false;
     loop {
         if let Ok(stream) = dial(paths) {
             return Ok(stream);
         }
+        #[cfg(windows)]
+        if !legacy_checked {
+            legacy_checked = true;
+            handed = crate::exe().is_ok_and(|exe| upgrade_legacy(paths, &exe));
+        }
         // 没拉起过，或者拉起的那个已经退出了（比如另一个转接程序抢先拉起了一个）：再拉
-        let need_start = match started {
-            None => true,
-            Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
-        };
+        let need_start = !handed
+            && match started {
+                None => true,
+                Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+            };
         if need_start {
             let first = started.is_none();
             *started = Some(start_daemon(paths, first)?);
         }
-        ensure_time(deadline, "常驻进程启动失败，详见 ~/.kuai/run/kuaid.log")?;
+        ensure_time(
+            deadline,
+            tr("常驻进程启动失败。请查看 ~/.kuai/run/kuaid.log。"),
+        )?;
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -232,8 +277,8 @@ fn start_daemon(paths: &Paths, _first: bool) -> Result<Child> {
         .write(true)
         .truncate(too_big)
         .open(&log_path)
-        .with_context(|| format!("无法写入 {}", log_path.display()))?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+        .with_context(|| tf!("无法写入 {path}", path = log_path.display()))?;
+    let mut cmd = Command::new(crate::exe()?);
     cmd.arg("--daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
@@ -246,7 +291,7 @@ fn start_daemon(paths: &Paths, _first: bool) -> Result<Child> {
             Ok(())
         });
     }
-    cmd.spawn().context("无法启动常驻进程")
+    cmd.spawn().context(tr("无法启动常驻进程"))
 }
 
 /// 拉起常驻进程。这台电脑上运行着 Kuai 就先请它来拉（常驻进程落在桌面上，见
@@ -254,34 +299,87 @@ fn start_daemon(paths: &Paths, _first: bool) -> Result<Child> {
 /// sshd 杀掉），不带着我们的标准输入输出（它自己把输出接到日志文件上）。
 #[cfg(windows)]
 fn start_daemon(paths: &Paths, first: bool) -> Result<Child> {
-    let exe = std::env::current_exe()?;
+    let exe = crate::exe()?;
     if first && crate::win::ask_kuai(&paths.run, &exe, None) {
         return Ok(Started::ByKuai(Instant::now()));
     }
     crate::win::spawn_detached(&exe, &["--daemon"])
         .map(Started::Own)
-        .context("无法启动常驻进程")
+        .context(tr("无法启动常驻进程"))
 }
 
-fn send(stream: &mut Stream, method: &str, params: Value) -> Result<()> {
+fn send(stream: &mut impl Write, method: &str, params: Value) -> Result<()> {
     let request = Request {
         id: OWN_ID,
         method: method.into(),
         params,
         bytes: 0,
     };
-    protocol::write_message(stream, &request, &[]).context("常驻进程连接已断开")
+    protocol::write_message(stream, &request, &[]).context(tr("常驻进程连接已断开"))
+}
+
+/// 1.x 常驻进程的方法名：新版转接程序遇到它时，用这几个让它原地换成新版（过渡用，只留一版）。
+const LEGACY_INFO: &str = "info";
+const LEGACY_UPGRADE: &str = "upgrade";
+const LEGACY_MOVE: &str = "move";
+const LEGACY_SHUTDOWN: &str = "shutdown";
+
+/// 1.x 的常驻进程还在跑的话，请它原地换成 `exe`（终端带过去），之后照常连新的那个。请了返回
+/// true。Windows 上 1.x 听回环端口（`kuaid.port`），Linux 上和现在是同一个套接字，认得新名字的
+/// 就不是 1.x。过渡用，只留一版。
+pub fn upgrade_legacy(paths: &Paths, exe: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    let Ok(mut stream) = crate::daemon::legacy::dial(paths) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let Ok(mut stream) = dial(paths) else {
+        return false;
+    };
+    #[cfg(unix)]
+    if call(&mut stream, m::DAEMON_INFO, json!({})).is_ok() {
+        return false;
+    }
+    if call(&mut stream, LEGACY_INFO, json!({})).is_err() {
+        return false;
+    }
+    // 换成了的话它不回答，连接直接断
+    let _ = call(&mut stream, LEGACY_UPGRADE, json!({ "exe": exe }));
+    true
+}
+
+/// 转接程序自己要的回应：1.x 的错误是一句话，v1 是对象，都认。
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<Value>,
+    #[serde(default)]
+    bytes: u64,
+}
+
+impl Frame for Reply {
+    fn payload_len(&self) -> u64 {
+        self.bytes
+    }
 }
 
 /// 发一个请求，等它的响应。只在开始搬字节之前用：这时连接上没有别的消息。
-fn call(stream: &mut Stream, method: &str, params: Value) -> Result<Value> {
+fn call<S: Read + Write>(stream: &mut S, method: &str, params: Value) -> Result<Value> {
     send(stream, method, params)?;
     // 一个字节一个字节地读：不能多读，后面的字节是客户端的
-    let mut reader = BufReader::with_capacity(1, &*stream);
+    let mut reader = BufReader::with_capacity(1, &mut *stream);
     let (response, _) =
-        protocol::read_message::<_, Response>(&mut reader)?.context("常驻进程已断开连接")?;
+        protocol::read_message::<_, Reply>(&mut reader)?.context(tr("常驻进程连接已断开"))?;
     match response.error {
-        Some(err) => bail!("{err}"),
+        Some(Value::String(message)) => bail!("{message}"),
+        Some(err) => bail!(
+            "{}",
+            err["message"]
+                .as_str()
+                .unwrap_or_else(|| tr("常驻进程出错"))
+        ),
         None => Ok(response.result.unwrap_or(Value::Null)),
     }
 }
@@ -290,7 +388,7 @@ fn call(stream: &mut Stream, method: &str, params: Value) -> Result<Value> {
 fn pump(stream: Stream) -> Result<()> {
     // 直接用标准输入输出底下的文件：标准库的标准输出会按行攒着，这里要来多少马上写多少
     let (mut stdin, mut stdout) = raw_stdio();
-    let mut to_daemon = stream.try_clone().context("套接字不可用")?;
+    let mut to_daemon = stream.try_clone().context(tr("套接字不可用"))?;
     std::thread::Builder::new()
         .name("kuaid-bridge-in".into())
         .spawn(move || {
@@ -341,54 +439,37 @@ fn copy(from: &mut impl Read, to: &mut impl Write) -> std::io::Result<()> {
     }
 }
 
-/// 连上正在跑的常驻进程；没在跑就报错（不拉起）。
-fn existing() -> Result<Stream> {
+/// `kuaid --stop`：结束所有终端会话，让常驻进程退出。1.x 的常驻进程用它的名字叫停（卸载时
+/// 可能还是它；过渡用，只留一版）。
+pub fn stop() -> Result<()> {
     let paths = Paths::new()?;
-    dial(&paths).context("常驻进程未运行")
-}
-
-/// `kuaid --status`：常驻进程和终端会话的情况。
-pub fn status() -> Result<()> {
-    let mut stream = existing()?;
-    let info: DaemonInfo = serde_json::from_value(call(&mut stream, "info", json!({}))?)?;
-    println!(
-        "kuaid {} {}，进程号 {}，已连接 {} 个客户端",
-        info.version,
-        info.build,
-        info.pid,
-        // 自己这一条不算
-        info.clients.saturating_sub(1),
-    );
-    let listed = call(&mut stream, "term_list", json!({}))?;
-    let terms: Vec<TermInfo> = serde_json::from_value(listed["terms"].clone()).unwrap_or_default();
-    if terms.is_empty() {
-        println!("暂无终端会话");
+    match dial(&paths) {
+        Ok(mut stream) => {
+            let asked = call(&mut stream, m::DAEMON_SHUTDOWN, json!({}));
+            if asked.is_err() {
+                call(&mut stream, LEGACY_SHUTDOWN, json!({}))?;
+            }
+            wait_closed(stream);
+        }
+        Err(err) => {
+            #[cfg(windows)]
+            let legacy = crate::daemon::legacy::dial(&paths).map_err(|_| err);
+            #[cfg(unix)]
+            let legacy: std::io::Result<std::net::TcpStream> = Err(err);
+            let mut stream = legacy.context(tr("常驻进程未运行"))?;
+            call(&mut stream, LEGACY_SHUTDOWN, json!({}))?;
+            let _ = stream.set_read_timeout(None);
+            wait_closed(stream);
+        }
     }
-    for term in terms {
-        println!(
-            "{}  {}  {}×{}  {}  已连接 {} 个客户端  已运行 {} 分钟{}",
-            term.term,
-            term.cwd,
-            term.cols,
-            term.rows,
-            if term.alive { "运行中" } else { "已结束" },
-            term.attached,
-            term.age / 60,
-            term.title.map(|t| format!("  {t}")).unwrap_or_default(),
-        );
-    }
+    println!("{}", tr("常驻进程已停止"));
     Ok(())
 }
 
-/// `kuaid --stop`：结束所有终端会话，让常驻进程退出。
-pub fn stop() -> Result<()> {
-    let mut stream = existing()?;
-    call(&mut stream, "shutdown", json!({}))?;
-    // 等它真的退出：连接被关掉
+/// 等常驻进程真的退出：连接被关掉。
+fn wait_closed(mut stream: impl Read) {
     let mut rest = Vec::new();
     let _ = stream.read_to_end(&mut rest);
-    println!("常驻进程已退出");
-    Ok(())
 }
 
 #[cfg(test)]

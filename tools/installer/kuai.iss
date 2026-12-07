@@ -87,8 +87,8 @@ zh.RemoveKuaid=是否同时停止 kuaid 并删除 %1？本机的终端将全部�
 en.SelectTasksLabel2=Select additional tasks, then click Install.
 zh.SelectTasksLabel2=选择附加任务，然后点击「安装」。
 ; 卸载完了说一句主机那一头：主机上的 kuaid 和终端照常运行（这是卖点），不说的话不知道还要去主机上删
-en.UninstalledAll=%1 was removed.%n%nkuaid and its terminals keep running on remote hosts. To remove them, on each host turn off Start at boot (Manage … > Daemon), run kuaid --stop, then delete ~/.kuai. Scheduled tasks keep running until then.
-zh.UninstalledAll=已移除 %1。%n%n远程主机上的 kuaid 和终端仍在运行；如需清理，请在各主机上先关闭「开机时启动」（管理… → 常驻进程），运行 kuaid --stop，再删除 ~/.kuai 目录；在此之前定时任务仍会运行。
+en.UninstalledAll=%1 was removed.%n%nkuaid and its terminals keep running on remote hosts. To remove them, on each host run ~/.kuai/bin/kuaid autostart disable and ~/.kuai/bin/kuaid daemon stop, then delete ~/.kuai. Scheduled tasks keep running until then.
+zh.UninstalledAll=已移除 %1。%n%n远程主机上的 kuaid 和终端仍在运行；如需清理，请在各主机上依次运行 ~/.kuai/bin/kuaid autostart disable、~/.kuai/bin/kuaid daemon stop，再删除 ~/.kuai 目录；在此之前定时任务仍会运行。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

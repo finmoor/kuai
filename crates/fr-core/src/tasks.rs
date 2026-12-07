@@ -1,4 +1,4 @@
-//! 定时任务和它们的运行记录（协议 18 起）。
+//! 定时任务和它们的运行记录。
 //!
 //! 任务存在仓库所在的主机上，由那台主机的 kuaid 保存（[`path`]）、按时运行；连上来的各台电脑看到
 //! 的都是这一份。改动按动作（[`TaskOp`]）发给 kuaid，改完它把整份（连同运行记录和主机现在的时间）
@@ -38,16 +38,16 @@ pub struct Task {
     pub name: String,
     /// 每次运行时发给程序的第一条消息
     pub prompt: String,
-    /// 仓库（这台主机上的路径，客户端看到的写法）；空着是没选仓库（协议 21 起），在 `dir` 里运行
+    /// 仓库（这台主机上的路径，客户端看到的写法）；空着是没选仓库，在 `dir` 里运行
     pub repo: String,
-    /// 没选仓库时运行的目录（协议 21 起）：kuaid 的 `~/.kuai/tasks/` 下的这个名字（[`task_dir_name`]），
+    /// 没选仓库时运行的目录：kuaid 的 `~/.kuai/tasks/` 下的这个名字（[`task_dir_name`]），
     /// 第一次运行时新建。选了仓库的是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
     /// 每次运行新建一个工作树；None 是直接在仓库里运行
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeBase>,
-    /// 替程序信任运行的目录（协议 21 起）：每次运行前 kuaid 看程序信任了没有，没有就写进它自己记
+    /// 替程序信任运行的目录：每次运行前 kuaid 看程序信任了没有，没有就写进它自己记
     /// 信任的地方（Claude Code 的 `~/.claude.json` 这些），和在它的确认框上选「信任」一样；新建的
     /// 工作树也先信任。不然没人在场时程序停在确认上
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -63,7 +63,7 @@ pub struct Task {
     pub confirm: Confirm,
     /// 拼好的命令（[`crate::task::compose`]）；`custom` 时是人写的（[`crate::task::custom_launch`]）
     pub launch: Launch,
-    /// 命令是自定义的（协议 19 起）：模型、思考深度、需要确认时不加进命令，编辑时也不按预设重新拼
+    /// 命令是自定义的：模型、思考深度、需要确认时不加进命令，编辑时也不按预设重新拼
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom: bool,
     /// Windows 主机上用哪个 shell（程序和参数，本机的 Kuai 设置里选的）；空着由 kuaid 定
@@ -82,7 +82,7 @@ pub struct Task {
     /// 停下时通知
     #[serde(default = "yes")]
     pub notify: bool,
-    /// 修订号：每改一次加一，由 kuaid 维护（[`TaskFile::apply_as`]）。保存时带着打开时的号，
+    /// 修订号：每改一次加一，由 kuaid 维护（[`TaskFile::apply`]）。保存时带着打开时的号，
     /// 号对不上说明别处改过或删了，保存被拒；0 是没有号（新建的、旧客户端发来的），不检查
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rev: u64,
@@ -109,7 +109,7 @@ impl Task {
         }
     }
 
-    /// 没选仓库，在任务自己的目录里运行（协议 21 起）。
+    /// 没选仓库，在任务自己的目录里运行。
     pub fn in_task_dir(&self) -> bool {
         self.repo.is_empty()
     }
@@ -215,7 +215,7 @@ pub struct Run {
     /// 跳过、失败的原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
-    /// 终端会话的编号（`term_list` 里的 `term`）
+    /// 终端会话的编号（`session.list` 里的 `term`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub term: Option<String>,
     /// 会话已经结束（1970 年以来的秒数）
@@ -230,7 +230,7 @@ pub struct Run {
     /// 记到结束
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
-    /// 存了会话结束时的画面（`task_screen` 读）
+    /// 存了会话结束时的画面（`task.screen` 读）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
     /// 新建的工作树（路径）
@@ -246,7 +246,7 @@ pub struct Run {
     /// None 是还没结束或者没有工作树
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<u32>,
-    /// 运行前替程序信任了新建的工作树（协议 21 起）：删工作树时把这条信任一起删掉
+    /// 运行前替程序信任了新建的工作树：删工作树时把这条信任一起删掉
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted: bool,
     /// 会话开出来的时刻（1970 年以来的秒数）：终端编号在 kuaid 重启后会从头再用，认会话时一起比对。
@@ -262,7 +262,7 @@ pub struct Run {
     /// 替程序信任工作树时写的是哪个配置文件：撤销就去那个文件，不重新推算
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_file: Option<String>,
-    /// 会话转成了普通会话（协议 19 起，[`TaskOp::Detach`]）：会话照常开着、列在会话页里，不再算这个
+    /// 会话转成了普通会话（[`TaskOp::Detach`]）：会话照常开着、列在会话页里，不再算这个
     /// 任务的。`ended` 记的是转的时候，所以「保留会话」、跟着会话记最后一行这些都不再管它
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
@@ -278,7 +278,7 @@ pub enum TaskOp {
     Remove { id: String },
     /// 启用、暂停
     Enable { id: String, enabled: bool },
-    /// 把一次运行的会话转成普通会话（协议 19 起）：会话不结束，运行记成结束（[`Run::detached`]）
+    /// 把一次运行的会话转成普通会话：会话不结束，运行记成结束（[`Run::detached`]）
     Detach { run: String },
 }
 
@@ -287,7 +287,7 @@ pub enum TaskOp {
 pub struct Clock {
     /// 主机现在的本地时间
     pub now: Wall,
-    /// `now` 那一分钟的第几秒（旧的 kuaid 不报，是 0）
+    /// `now` 那一分钟的第几秒
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub second: u32,
     /// 客户端收到的时刻（不传）：客户端按它从 `now` 往后数，不用自己的钟，两台电脑的钟差多少都不影响
@@ -356,9 +356,9 @@ pub struct TaskFile {
     /// 推给客户端时带上的主机的钟，不存盘
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<Clock>,
-    /// 推给客户端时带上：常驻进程以 root 运行（Claude Code 不许 root 跳过全部确认，见
-    /// [`crate::task::ArgStyle::confirm_usable`]），不存盘
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// 常驻进程以 root 运行（Claude Code 不许 root 跳过全部确认，见
+    /// [`crate::task::ArgStyle::confirm_usable`]）：客户端按握手的 `root` 填，不传不存
+    #[serde(skip)]
     pub root: bool,
 }
 
@@ -382,13 +382,6 @@ impl TaskFile {
 
     /// 依次执行这串动作，返回有没有改动（有就把版本号加一）。做不了的报错，这时 `self` 不动。
     pub fn apply(&mut self, ops: &[TaskOp]) -> Result<bool> {
-        self.apply_as(ops, u32::MAX)
-    }
-
-    /// 同 [`TaskFile::apply`]，`protocol` 是发来动作的客户端的协议版本：旧客户端的任务结构里没有
-    /// 后来加的字段（`custom` 协议 19、`trust` 和 `dir` 协议 21），整个换掉时这些字段按已存的保留，
-    /// 不被清成默认值。
-    pub fn apply_as(&mut self, ops: &[TaskOp], protocol: u32) -> Result<bool> {
         let mut next = self.clone();
         for op in ops {
             match op {
@@ -398,7 +391,6 @@ impl TaskFile {
                         if task.rev != 0 && task.rev != old.rev {
                             bail!(tr("任务已在别处修改，请关闭后重新打开"));
                         }
-                        keep_unknown(&mut task, old, protocol);
                     }
                     check(&task)?;
                     if !task.dir.is_empty()
@@ -506,24 +498,7 @@ impl TaskFile {
     }
 }
 
-/// 旧客户端不认得的字段按已存的 `old` 保留（见 [`TaskFile::apply_as`]）。
-fn keep_unknown(task: &mut Task, old: &Task, protocol: u32) {
-    if protocol < 19 {
-        // 命令是自定义的：旧客户端按预设重拼了命令，换回已存的
-        if old.custom {
-            task.custom = true;
-            task.launch = old.launch.clone();
-        }
-    }
-    if protocol < 21 {
-        task.trust = old.trust;
-        if task.repo.is_empty() {
-            task.dir = old.dir.clone();
-        }
-    }
-}
-
-/// `task_models` 的参数（协议 21 起）。
+/// `models.list` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelAsk {
     pub style: ArgStyle,
@@ -534,7 +509,7 @@ pub struct ModelAsk {
     pub refresh: bool,
 }
 
-/// `task_models` 的回答：一个程序在主机上能用的模型，按程序列的先后。
+/// `models.list` 的回答：一个程序在主机上能用的模型，按程序列的先后。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelList {
     pub models: Vec<ModelInfo>,
@@ -553,7 +528,7 @@ pub struct ModelInfo {
     pub name: String,
 }
 
-/// `task_trust` 的参数（协议 21 起）：`repo` 和 `dir` 只给一个，和 [`Task`] 一样。
+/// `task_trust` 的参数：`repo` 和 `dir` 只给一个，和 [`Task`] 一样。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustAsk {
     pub style: ArgStyle,
@@ -578,7 +553,7 @@ pub struct TrustState {
     pub trusted: Option<bool>,
 }
 
-/// `session_dir` 的参数（协议 22 起）。
+/// `session.dir` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDirAsk {
     /// 会话里要运行的命令（预设的）；只开 shell 是空的。认得出是哪家 AI 助手、它会问信任的，就替它
@@ -587,7 +562,7 @@ pub struct SessionDirAsk {
     pub command: String,
 }
 
-/// `session_dir` 的回答。
+/// `session.dir` 的回答。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDir {
     /// 新建的目录（主机上的写法，和握手时报的主目录一样）
@@ -697,13 +672,12 @@ fn read(path: &Path) -> Result<Option<TaskFile>> {
         .with_context(|| tf!("{path} 格式错误", path = path.display()))
 }
 
-/// 写任务文件：先写临时文件再改名，原来那份留作上一份。主机的钟、是不是 root 不存。
+/// 写任务文件：先写临时文件再改名，原来那份留作上一份。主机的钟不存。
 pub fn save(path: &Path, file: &TaskFile) -> Result<()> {
     let dir = path.parent().context(tr("状态文件的路径无效"))?;
     std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     let mut file = file.clone();
     file.clock = None;
-    file.root = false;
     let text = serde_json::to_string_pretty(&file)?;
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, text).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
@@ -726,7 +700,7 @@ pub fn worktree_name(task_name: &str, at: &Wall) -> String {
     )
 }
 
-/// 没选仓库的任务运行的目录名（kuaid 的 `~/.kuai/tasks/` 下的，协议 21 起）：和工作树一样把任务名
+/// 没选仓库的任务运行的目录名（kuaid 的 `~/.kuai/tasks/` 下的）：和工作树一样把任务名
 /// 里路径用不了的字符换成横线，不加时间；和 `taken`（这台主机上别的任务的）重了的加 `-2`、`-3`
 /// （不分大小写，Windows 上是同一个目录）。Windows 的设备名（`con`、`nul` 这些）后面加 `-task`。
 pub fn task_dir_name(task_name: &str, taken: &[&str]) -> String {
@@ -1267,51 +1241,6 @@ mod tests {
         let same = file.task("a").unwrap().clone();
         assert!(!file.apply(&[set(&same)]).unwrap());
         assert_eq!(file.task("a").unwrap().rev, 1);
-    }
-
-    #[test]
-    fn 旧协议的客户端保存不清掉新字段() {
-        let mut file = TaskFile::default();
-        let mut stored = task("a");
-        stored.trust = true;
-        stored.custom = true;
-        stored.launch = crate::task::custom_launch("claude --my-flag");
-        file.apply(&[set(&stored)]).unwrap();
-        // 协议 18 的客户端：结构里没有 custom、trust，按预设重拼了命令，只改了名字
-        let mut old_client = task("a");
-        old_client.name = "新名字".into();
-        file.apply_as(&[set(&old_client)], 18).unwrap();
-        let now = file.task("a").unwrap();
-        assert_eq!(now.name, "新名字");
-        assert!(now.custom && now.trust);
-        assert_eq!(now.launch.command, "claude --my-flag");
-        // 协议 20 的客户端有 custom、没有 trust
-        let mut client20 = file.task("a").unwrap().clone();
-        client20.trust = false;
-        client20.name = "再改".into();
-        file.apply_as(&[set(&client20)], 20).unwrap();
-        assert!(file.task("a").unwrap().trust);
-        // 新协议的客户端可以关掉信任
-        let mut client21 = file.task("a").unwrap().clone();
-        client21.trust = false;
-        file.apply_as(&[set(&client21)], 21).unwrap();
-        assert!(!file.task("a").unwrap().trust);
-    }
-
-    #[test]
-    fn 旧协议的客户端改没有仓库的任务_目录保留() {
-        let mut file = TaskFile::default();
-        let mut free = task("a");
-        free.repo = String::new();
-        free.dir = "夜间整理".into();
-        file.apply(&[set(&free)]).unwrap();
-        // 协议 20 的客户端不认得 dir，发来的 repo、dir 都是空的
-        let mut old_client = free.clone();
-        old_client.dir = String::new();
-        old_client.name = "改名".into();
-        file.apply_as(&[set(&old_client)], 20).unwrap();
-        assert_eq!(file.task("a").unwrap().dir, "夜间整理");
-        assert_eq!(file.task("a").unwrap().name, "改名");
     }
 
     #[test]

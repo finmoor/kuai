@@ -3,6 +3,8 @@
 //! 每个会话两个线程：一个读输出交给会话，顺便看 shell 结束了没有；一个把用户敲的字写进去
 //! （写可能卡住：程序不读输入时缓冲区会满，不能让它卡住处理请求的线程）。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -54,7 +56,7 @@ impl Pty {
             .write(true)
             .custom_flags(libc::O_NOCTTY)
             .open("/dev/ptmx")
-            .context("无法打开 /dev/ptmx")?;
+            .with_context(|| tf!("无法打开 {path}", path = "/dev/ptmx"))?;
         let fd = master.as_raw_fd();
         let mut name = [0 as libc::c_char; 128];
         // SAFETY: fd 是刚打开的伪终端主端；name 的长度如实给了
@@ -64,12 +66,12 @@ impl Pty {
                 && libc::ptsname_r(fd, name.as_mut_ptr(), name.len()) == 0
         };
         if !ready {
-            return Err(std::io::Error::last_os_error()).context("伪终端不可用");
+            return Err(std::io::Error::last_os_error()).context(tr("伪终端不可用"));
         }
         // SAFETY: ptsname_r 成功后 name 里是以 0 结尾的字符串
         let slave_path = unsafe { CStr::from_ptr(name.as_ptr()) }
             .to_str()
-            .context("伪终端名称不是 UTF-8")?
+            .context(tr("伪终端名称不是 UTF-8"))?
             .to_string();
         set_size(fd, spawn.size);
         let slave = OpenOptions::new()
@@ -77,7 +79,7 @@ impl Pty {
             .write(true)
             .custom_flags(libc::O_NOCTTY)
             .open(&slave_path)
-            .with_context(|| format!("无法打开 {slave_path}"))?;
+            .with_context(|| tf!("无法打开 {path}", path = slave_path))?;
 
         let shell = login_shell();
         let mut cmd = match spawn.program.split_first() {
@@ -114,7 +116,9 @@ impl Pty {
                 Ok(())
             });
         }
-        let child = cmd.spawn().with_context(|| format!("无法启动 {started}"))?;
+        let child = cmd
+            .spawn()
+            .with_context(|| tf!("无法启动 {program}", program = started))?;
         // 不留 Child：结束没结束自己按进程号查（升级换程序后也只剩进程号）
         Ok(Pty::new(master, child.id() as i32))
     }
@@ -492,6 +496,7 @@ pub(crate) fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String,
         ]
         .map(|(key, value)| (key.to_string(), value.to_string())),
     );
+    super::add_kuai_env(&mut env);
     env.extend(extra.iter().cloned());
     env
 }

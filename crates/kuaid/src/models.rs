@@ -1,4 +1,4 @@
-//! 定时任务可选的模型（协议 21 起的 `task_models`）：各台主机装的版本、登录的账号不一样，所以在
+//! 定时任务可选的模型（`models.list`）：各台主机装的版本、登录的账号不一样，所以在
 //! 主机上读。
 //!
 //! - Codex：读它自己记下的账号可用模型 `~/.codex/models_cache.json`（设了 `CODEX_HOME` 的在那里），
@@ -47,7 +47,7 @@ pub fn list(ask: &ModelAsk) -> Result<ModelList> {
         ArgStyle::Codex => codex(&ask.command)?,
         ArgStyle::OpenCode => run_models(&ask.command, parse_opencode)?,
         ArgStyle::Antigravity => run_models(&ask.command, parse_agy)?,
-        ArgStyle::Claude => bail!(tr("Claude Code 没有列出模型的命令")),
+        ArgStyle::Claude => bail!(tr("Claude Code 不支持列出模型")),
     };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache
@@ -79,7 +79,7 @@ fn codex(command: &str) -> Result<ModelList> {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            bail!(tr("未找到 Codex 的模型记录，请先在此主机上登录 Codex"))
+            bail!(tr("未找到 Codex 的模型记录。请先在此主机上登录 Codex。"))
         }
         Err(err) => return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display())),
     };
@@ -101,7 +101,7 @@ fn parse_codex(text: &str) -> Result<Vec<ModelInfo>> {
     let mut listed: Vec<(i64, ModelInfo)> = value
         .get("models")
         .and_then(Value::as_array)
-        .context("没有 models")?
+        .context(tr("模型记录缺少有效的 models 字段"))?
         .iter()
         .filter(|model| model.get("visibility").and_then(Value::as_str) != Some("hide"))
         .filter_map(|model| {
@@ -151,7 +151,7 @@ fn run_models(command: &str, parse: fn(&str) -> Vec<ModelInfo>) -> Result<ModelL
             false => bail!(
                 "{}",
                 tf!(
-                    "{program} models 运行失败：{err}",
+                    "运行 {program} models 失败：{err}",
                     program = program.as_str(),
                     err = out.stderr.as_str()
                 )

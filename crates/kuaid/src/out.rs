@@ -1,13 +1,14 @@
 //! 发给一个客户端的消息队列。
 //!
 //! 每个客户端一个写线程，别的线程只往队列里放，不直接写连接：客户端那头网络卡住时，
-//! 终端的输出不能跟着卡住（不然里面的程序会停在写屏幕上）。两种放法：
+//! 终端的输出不能跟着卡住（不然里面的程序会停在写屏幕上）。几种放法：
 //!
 //! - [`Outbox::send`]：队列里积得多了就等。git 的输出用它，客户端收得慢 git 就慢下来。
 //! - [`Outbox::try_send`]：积得太多就不放、返回 false。终端的输出用它，由调用方决定怎么办
 //!   （先停发，积着的发掉了再接着，见 [`Outbox::queued`]）。
-//! - [`Outbox::push_latest`]：订阅推的整份（终端列表、主机状态、仓库有变化），同一个订阅只留
-//!   还没发出去的最新一份。
+//! - [`Outbox::push_latest`]：只要最新一份的（仓库有变化、传文件的进度），同一个请求只留还没
+//!   发出去的最新一份。
+//! - [`Outbox::push_change`]：订阅推的改动（见 `events`），上一条还没发出去就换成整份。
 //! - [`Outbox::push`]：不等也不丢，只有一个很高的总量上限，过了就当对方不收了，断开。
 
 use std::collections::VecDeque;
@@ -35,6 +36,9 @@ const RATE_WINDOW: Duration = Duration::from_millis(200);
 /// 连上时还原很多个终端屏幕的量大得多
 const PUSH_LIMIT: usize = 128 << 20;
 
+/// 队列里一条消息的键：请求编号，和这个请求里的哪一路（订阅的各个主题各算一路）。
+pub type Key = (u64, u8);
+
 #[derive(Clone)]
 pub struct Outbox(Arc<Inner>);
 
@@ -48,8 +52,8 @@ struct Inner {
 
 #[derive(Default)]
 struct Queue {
-    /// 要发的消息；带编号的是订阅推的整份（见 [`Outbox::push_latest`]）
-    frames: VecDeque<(Option<u64>, Vec<u8>)>,
+    /// 要发的消息；带键的只留一条没发的（见 [`Outbox::push_latest`]、[`Outbox::push_change`]）
+    frames: VecDeque<(Option<Key>, Vec<u8>)>,
     bytes: usize,
     closed: bool,
     /// 对方收得多快（字节每秒），还没量出来是 0。写线程积着活干的时候量，见 [`RATE_WINDOW`]
@@ -138,25 +142,38 @@ impl Outbox {
         self.enqueue_capped(queue, None, encode(response, payload));
     }
 
-    /// 订阅推的整份（`key` 是订阅的请求编号）：队列里还有这个订阅没发出去的那份就换成这份，不再
-    /// 多排一份。原来每秒一份终端列表、每次改动一份主机状态都排进去，对方收得慢时越积越多。
-    pub fn push_latest(&self, key: u64, response: &Response, payload: &[u8]) {
+    /// 放一条不是 [`Response`] 的消息，同 [`Self::push`]（1.x 的 Kuai 读得懂的，过渡用，见 `conn` 的
+    /// `legacy`）。
+    pub fn push_raw(&self, message: &serde_json::Value) {
+        let queue = self.0.queue.lock().unwrap();
+        self.enqueue_capped(queue, None, encode(message, &[]));
+    }
+
+    /// 只要最新一份的（`id` 是请求编号）：队列里还有这个请求没发出去的那条就换成这条，不再多排，
+    /// 对方收得慢时不越积越多。
+    pub fn push_latest(&self, id: u64, response: &Response, payload: &[u8]) {
         let frame = encode(response, payload);
         let mut queue = self.0.queue.lock().unwrap();
-        let queued = queue.frames.iter().position(|(k, _)| *k == Some(key));
-        if let Some(at) = queued {
-            let old = std::mem::replace(&mut queue.frames[at].1, frame);
-            let new = queue.frames[at].1.len();
-            queue.bytes = queue.bytes - old.len() + new;
-            return;
+        match queue.frames.iter().position(|(k, _)| *k == Some((id, 0))) {
+            Some(at) => replace_at(&mut queue, at, frame),
+            None => self.enqueue_capped(queue, Some((id, 0)), frame),
         }
-        self.enqueue_capped(queue, Some(key), frame);
+    }
+
+    /// 订阅推的一次改动：同一个键还有没发出去的，那条换成 `snapshot()`（现在的整份，两次改动都在
+    /// 里面），这次的不再排；不然排进这条。对方收得慢时不越积越多，也不漏改动。
+    pub fn push_change(&self, key: Key, change: &Response, snapshot: impl FnOnce() -> Response) {
+        let mut queue = self.0.queue.lock().unwrap();
+        match queue.frames.iter().position(|(k, _)| *k == Some(key)) {
+            Some(at) => replace_at(&mut queue, at, encode(&snapshot(), &[])),
+            None => self.enqueue_capped(queue, Some(key), encode(change, &[])),
+        }
     }
 
     fn enqueue_capped(
         &self,
         queue: std::sync::MutexGuard<'_, Queue>,
-        key: Option<u64>,
+        key: Option<Key>,
         frame: Vec<u8>,
     ) {
         if queue.bytes > PUSH_LIMIT && !queue.closed {
@@ -171,7 +188,7 @@ impl Outbox {
     fn enqueue(
         &self,
         mut queue: std::sync::MutexGuard<'_, Queue>,
-        key: Option<u64>,
+        key: Option<Key>,
         frame: Vec<u8>,
     ) {
         if queue.closed {
@@ -211,6 +228,12 @@ impl Outbox {
     }
 }
 
+/// 队列里第 `at` 条换成 `frame`（还没发出去的）。
+fn replace_at(queue: &mut Queue, at: usize, frame: Vec<u8>) {
+    let old = std::mem::replace(&mut queue.frames[at].1, frame);
+    queue.bytes = queue.bytes - old.len() + queue.frames[at].1.len();
+}
+
 fn close(inner: &Inner) {
     let mut queue = inner.queue.lock().unwrap();
     queue.closed = true;
@@ -221,10 +244,10 @@ fn close(inner: &Inner) {
     inner.room.notify_all();
 }
 
-fn encode(response: &Response, payload: &[u8]) -> Vec<u8> {
+fn encode(message: &impl serde::Serialize, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(payload.len() + 96);
     // 往内存里写不会失败
-    let _ = protocol::write_message(&mut frame, response, payload);
+    let _ = protocol::write_message(&mut frame, message, payload);
     frame
 }
 
@@ -339,7 +362,9 @@ mod tests {
             out.push_latest(5, &snapshot, &payload);
         }
         let queue = out.0.queue.lock().unwrap();
-        let snapshots: Vec<_> = queue.frames.iter().filter(|(k, _)| *k == Some(5)).collect();
+        let snapshots: Vec<_> = (queue.frames.iter())
+            .filter(|(k, _)| *k == Some((5, 0)))
+            .collect();
         assert_eq!(snapshots.len(), 1);
         // 写线程可能正拿着一份在写（还没算发掉），队列里只排着一份：一百份只多出一两份的量
         assert!(
@@ -364,6 +389,40 @@ mod tests {
         out.drain(Duration::from_secs(10));
         out.close();
         assert_eq!(reading.join().unwrap(), 1099);
+    }
+
+    #[test]
+    fn 改动还没发出去又有改动_换成整份() {
+        // 同上：写线程卡住，后面的都积着
+        let (reader, writer) = std::io::pipe().unwrap();
+        let out = Outbox::new(writer);
+        let (big, payload) = chunk(9, 1 << 20);
+        while out.try_send(&big, &payload) {}
+        let tagged = |n: u64| Response {
+            id: 5,
+            chunk: true,
+            result: Some(serde_json::json!(n)),
+            ..Default::default()
+        };
+        out.push_change((5, 1), &tagged(1), || unreachable!());
+        out.push_change((5, 1), &tagged(2), || tagged(100));
+        out.push_change((5, 1), &tagged(3), || tagged(101));
+        // 别的路、只要最新一份的各排各的
+        out.push_change((5, 2), &tagged(7), || unreachable!());
+        out.push_latest(5, &tagged(8), &[]);
+        let reading = std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut got = Vec::new();
+            while let Ok(Some((response, _))) = protocol::read_message::<_, Response>(&mut reader) {
+                if response.id == 5 {
+                    got.push(response.result.and_then(|n| n.as_u64()).unwrap());
+                }
+            }
+            got
+        });
+        out.drain(Duration::from_secs(10));
+        out.close();
+        assert_eq!(reading.join().unwrap(), [101, 7, 8]);
     }
 
     #[test]

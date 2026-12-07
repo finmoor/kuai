@@ -8,8 +8,8 @@
 //!
 //! 线程：一个写线程把请求依次写进 ssh 的标准输入；一个读线程读响应，按编号交给等待的 future。
 //!
-//! 协议 10 起还可以经另一台电脑的 kuaid 连它配置的服务器（[`Connection::connect_via`]）：ssh 由那台
-//! 电脑起，标准输入输出经和它的连接转（`relay_open`），这边在上面做的和直接连一样。
+//! 还可以经另一台电脑的 kuaid 连它配置的服务器（[`Connection::connect_via`]）：ssh 由那台
+//! 电脑起，标准输入输出经和它的连接转（`relay.open`），这边在上面做的和直接连一样。
 
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -25,11 +25,12 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use fr_core::events::{Event, Items, StateFeed, Subscribe, Topic};
 use fr_core::hop;
 use fr_core::protocol::{
     self, Archived, DaemonStatus, DirListing, FilePut, FilePutReply, FsEntry, FsStat, FsWrite,
-    FsWritten, GitResult, Hello, PROTOCOL_VERSION, Request, Response, SubRepos, TermExit, TermInfo,
-    TermMarks, TermOpen, TermOpened,
+    FsWritten, GitResult, Hello, HelloAsk, Request, Response, SessionKind, SubRepos, TermExit,
+    TermInfo, TermMarks, TermOpen, TermOpened, method as m,
 };
 use fr_core::ssh::{
     ACCEPT_NEW_HOSTS, KEEP_OPTIONS, STAGE_OPTIONS, no_window, program as ssh_program,
@@ -97,23 +98,23 @@ enum Pending {
     Watch(mpsc::UnboundedSender<()>),
     /// 终端的输出，和积着还没取走的有多少（见 [`crate::TERM_BACKLOG`]）
     Term(mpsc::UnboundedSender<Result<TermItem>>, Arc<Backlog>),
-    /// `state_watch`：每次推来的整份
-    State(mpsc::UnboundedSender<Result<Store>>),
-    /// `term_watch`：每次推来的整份终端列表
-    TermList(mpsc::UnboundedSender<Result<Vec<TermInfo>>>),
-    /// `archive_watch`：每次推来的整份归档
-    Archives(mpsc::UnboundedSender<Result<Vec<Archived>>>),
-    /// `task_watch`：每次推来的整份定时任务
-    Tasks(mpsc::UnboundedSender<Result<TaskFile>>),
-    /// `agent_watch`：对话会话推来的一批批改动
+    /// 订阅 `state`：推来的快照、改动照做，交出整份
+    State(mpsc::UnboundedSender<Result<Store>>, StateFeed),
+    /// 订阅 `sessions`：同上，交出整份会话列表
+    TermList(mpsc::UnboundedSender<Result<Vec<TermInfo>>>, Items),
+    /// 订阅 `archives`：同上，交出整份归档
+    Archives(mpsc::UnboundedSender<Result<Vec<Archived>>>, Items),
+    /// 订阅 `tasks`：同上，交出整份定时任务；`bool` 是主机以 root 运行（见 [`TaskFile::root`]）
+    Tasks(mpsc::UnboundedSender<Result<TaskFile>>, Items, bool),
+    /// `chat.watch`：对话会话推来的一批批改动
     Agent(mpsc::UnboundedSender<Result<Vec<fr_core::agent::Event>>>),
-    /// `relay_open`：经这条连接连的另一台服务器，ssh 的输出交给那条连接
+    /// `relay.open`：经这条连接连的另一台服务器，ssh 的输出交给那条连接
     Relay(RelaySink),
-    /// `sftp_copy`：传到哪了，最后是结果
+    /// `sftp.copy`：传到哪了，最后是结果
     Copy(mpsc::UnboundedSender<Result<crate::CopyItem>>),
-    /// `ssh_forward_open`：开起来了来一个端口，出了错来一个错误
+    /// `ssh.forward.open`：开起来了来一个端口，出了错来一个错误
     Forward(mpsc::UnboundedSender<Result<u16>>),
-    /// `ssh_load`：隔几秒来一份，出了错来一个错误
+    /// `ssh.load`：隔几秒来一份，出了错来一个错误
     Load(mpsc::UnboundedSender<Result<fr_core::protocol::SshLoad>>),
 }
 
@@ -121,7 +122,7 @@ enum Pending {
 enum Link {
     /// 本机起的进程：ssh，或者本机的 kuaid
     Process(Mutex<Child>),
-    /// 经另一台电脑的 kuaid 转接（协议 10）
+    /// 经另一台电脑的 kuaid 转接
     Relay(RelayLink),
 }
 
@@ -154,11 +155,11 @@ impl Link {
     }
 }
 
-/// 经另一台电脑的 kuaid 转接：那边的 ssh 是它的 `relay_open` 请求。
+/// 经另一台电脑的 kuaid 转接：那边的 ssh 是它的 `relay.open` 请求。
 struct RelayLink {
     /// 转接的那台电脑的连接：这条连接用着，它就不能断
     via: Arc<Connection>,
-    /// `relay_open` 的请求编号
+    /// `relay.open` 的请求编号
     id: u64,
     exit: Arc<RelayExit>,
 }
@@ -171,7 +172,7 @@ impl RelayLink {
         if removed.is_some() {
             let cancel = Request {
                 id: 0,
-                method: "cancel".into(),
+                method: m::CANCEL.into(),
                 params: json!({ "id": self.id }),
                 bytes: 0,
             };
@@ -273,7 +274,7 @@ impl Read for ChannelReader {
     }
 }
 
-/// 往转接那边的 ssh 的标准输入写：每次写变成一条 `relay_input`。丢弃时关掉那边的标准输入。
+/// 往转接那边的 ssh 的标准输入写：每次写变成一条 `relay.input`。丢弃时关掉那边的标准输入。
 struct RelayWriter {
     via: Arc<Connection>,
     id: u64,
@@ -283,7 +284,7 @@ impl RelayWriter {
     fn send(&self, bytes: &[u8], eof: bool) -> std::io::Result<()> {
         let request = Request {
             id: 0,
-            method: "relay_input".into(),
+            method: m::RELAY_INPUT.into(),
             params: json!({ "relay": self.id, "eof": eof }),
             bytes: bytes.len() as u64,
         };
@@ -353,7 +354,7 @@ fn spawn_pipes(mut cmd: Command) -> Result<Pipes> {
 
 /// 请 `via` 那台电脑的 kuaid 起 ssh 连它配置的服务器 `server`，在上面执行 `command`。
 /// `quiet`：不许那边问人（后台自己重连时，见 [`ConnectOptions::no_prompt`]），那边的 ssh 要密码、要确认
-/// 主机密钥就失败（协议 17；旧的 kuaid 不认，照样问）。
+/// 主机密钥就失败。
 fn relay_pipes(via: &Arc<Connection>, server: &str, command: &str, quiet: bool) -> Result<Pipes> {
     let (out_tx, out_rx) = std::sync::mpsc::channel();
     let (err_tx, err_rx) = std::sync::mpsc::channel();
@@ -372,7 +373,7 @@ fn relay_pipes(via: &Arc<Connection>, server: &str, command: &str, quiet: bool) 
         .insert(id, Pending::Relay(sink));
     let request = Request {
         id,
-        method: "relay_open".into(),
+        method: m::RELAY_OPEN.into(),
         params: match quiet {
             true => json!({ "server": server, "command": command, "quiet": true }),
             false => json!({ "server": server, "command": command }),
@@ -403,7 +404,7 @@ fn relay_pipes(via: &Arc<Connection>, server: &str, command: &str, quiet: bool) 
 enum Route<'a> {
     /// 本机起 ssh
     Direct,
-    /// 经 `via` 那台电脑的 kuaid 连它配置的服务器 `server`（协议 10）
+    /// 经 `via` 那台电脑的 kuaid 连它配置的服务器 `server`
     Via {
         via: &'a Arc<Connection>,
         server: &'a str,
@@ -675,15 +676,6 @@ impl Connection {
         destination: &str,
         options: &ConnectOptions,
     ) -> Result<Connection> {
-        if via.hello.protocol < 10 {
-            bail!(
-                "{}",
-                tf!(
-                    "{destination} 上的 kuaid 过旧，无法转发连接",
-                    destination = via.destination
-                )
-            );
-        }
         Self::connect_on(Route::Via { via, server }, destination, options)
     }
 
@@ -889,12 +881,12 @@ impl Connection {
         }
     }
 
-    /// 这台电脑上的 kuaid 常驻进程多半在跑（它在跑的时候留着这个文件：Windows 上是记着端口的
-    /// `kuaid.port`，Linux 上是 `kuaid.sock`）：里面可能有留着的终端。只是看一眼，不拉起它。
+    /// 这台电脑上的 kuaid 常驻进程多半在跑（它在跑的时候留着这个文件：Windows 上是记着它那一版的
+    /// `current`，Linux 上是 `kuaid.sock`）：里面可能有留着的终端。只是看一眼，不拉起它。
     pub fn local_daemon_running() -> bool {
         let run = local_kuai_root().join("run");
         match cfg!(windows) {
-            true => run.join("kuaid.port").is_file(),
+            true => run.join("current").is_file(),
             false => run.join("kuaid.sock").exists(),
         }
     }
@@ -932,9 +924,9 @@ impl Connection {
         }
     }
 
-    /// 这台电脑保存的仓库列表和工作区（协议 10）。
+    /// 这台电脑保存的仓库列表和工作区。
     pub fn state_get(&self) -> BoxFuture<'static, Result<Store>> {
-        let call = self.call("state_get", json!({}), Vec::new());
+        let call = self.call(m::STATE_GET, json!({}), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -942,123 +934,97 @@ impl Connection {
     /// 给一份新的。连接断了，流以一个错误结束。
     pub fn state_watch(&self) -> StateStream {
         let (tx, rx) = mpsc::unbounded();
-        let id = self.inner.next_id();
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id, Pending::State(tx.clone()));
-        let request = Request {
-            id,
-            method: "state_watch".into(),
-            params: json!({}),
-            bytes: 0,
-        };
-        if let Err(err) = self.inner.send(request, Vec::new()) {
-            self.inner.pending.lock().unwrap().remove(&id);
+        let pending = Pending::State(tx.clone(), StateFeed::new(self.hello.os == "windows"));
+        let _cancel = self.subscribe(Topic::State, pending, move |err| {
             let _ = tx.unbounded_send(Err(err));
-        }
-        StateStream {
-            rx,
-            _cancel: Box::new(CancelOnDrop {
-                inner: Arc::downgrade(&self.inner),
-                id,
-            }),
-        }
+        });
+        StateStream { rx, _cancel }
     }
 
     /// 依次执行这串改动，返回改完的整份。有一个做不了就都不算。
     pub fn state_apply(&self, ops: Vec<Op>) -> BoxFuture<'static, Result<Store>> {
-        let call = self.call("state_apply", json!({ "ops": ops }), Vec::new());
+        let call = self.call(m::STATE_APPLY, json!({ "ops": ops }), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 订阅这台主机上的定时任务（协议 18）：先给现在的整份（带着主机现在的钟），之后每次有改动
+    /// 订阅这台主机上的定时任务：先给现在的整份（带着主机现在的钟），之后每次有改动
     /// （改了任务、开始或结束一次运行、运行中的会话有了新的输出）给一份新的。连接断了，流以一个错误结束。
     pub fn task_watch(&self) -> TaskStream {
         let (tx, rx) = mpsc::unbounded();
-        let id = self.inner.next_id();
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id, Pending::Tasks(tx.clone()));
-        let request = Request {
-            id,
-            method: "task_watch".into(),
-            params: json!({}),
-            bytes: 0,
-        };
-        if let Err(err) = self.inner.send(request, Vec::new()) {
-            self.inner.pending.lock().unwrap().remove(&id);
+        let pending = Pending::Tasks(tx.clone(), Items::default(), self.hello.root);
+        let _cancel = self.subscribe(Topic::Tasks, pending, move |err| {
             let _ = tx.unbounded_send(Err(err));
-        }
-        TaskStream {
-            rx,
-            _cancel: Box::new(CancelOnDrop {
-                inner: Arc::downgrade(&self.inner),
-                id,
-            }),
-        }
+        });
+        TaskStream { rx, _cancel }
     }
 
     /// 依次执行这串对定时任务的改动，返回改完的整份。有一个做不了就都不算。
     pub fn task_apply(&self, ops: Vec<TaskOp>) -> BoxFuture<'static, Result<TaskFile>> {
-        let call = self.call("task_apply", json!({ "ops": ops }), Vec::new());
-        async move { parsed(call.await?.0) }.boxed()
+        let call = self.call(m::TASK_APPLY, json!({ "ops": ops }), Vec::new());
+        let root = self.hello.root;
+        async move {
+            let file: TaskFile = parsed(call.await?.0)?;
+            Ok(TaskFile { root, ..file })
+        }
+        .boxed()
     }
 
     /// 立即运行一次。跳过、启动失败也返回这次的记录（`outcome` 写着），不算出错。
     pub fn task_run(&self, id: &str) -> BoxFuture<'static, Result<Run>> {
-        let call = self.call("task_run", json!({ "id": id }), Vec::new());
+        let call = self.call(m::TASK_RUN, json!({ "id": id }), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 一次运行结束时存下的画面：还原屏幕用的输出。
     pub fn task_screen(&self, run: &str) -> BoxFuture<'static, Result<Vec<u8>>> {
-        let call = self.call("task_screen", json!({ "run": run }), Vec::new());
+        let call = self.call(m::TASK_SCREEN, json!({ "run": run }), Vec::new());
         async move { Ok(call.await?.1) }.boxed()
     }
 
-    /// 所选程序在这台主机上能用的模型（协议 21）。读不到回错误。
+    /// 所选程序在这台主机上能用的模型。读不到回错误。
     pub fn task_models(&self, ask: &ModelAsk) -> BoxFuture<'static, Result<ModelList>> {
-        let call = self.call("task_models", json!(ask), Vec::new());
+        let call = self.call(m::MODELS_LIST, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 所选程序信任了任务运行的目录没有；`grant` 时替它信任（协议 21）。
+    /// 所选程序信任了任务运行的目录没有；`grant` 时替它信任。
     pub fn task_trust(&self, ask: &TrustAsk) -> BoxFuture<'static, Result<TrustState>> {
-        let call = self.call("task_trust", json!(ask), Vec::new());
+        let method = if ask.grant {
+            m::TRUST_GRANT
+        } else {
+            m::TRUST_GET
+        };
+        let call = self.call(method, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 给一个不绑仓库的会话新建目录（协议 22）。
+    /// 给一个不绑仓库的会话新建目录。
     pub fn session_dir(&self, ask: &SessionDirAsk) -> BoxFuture<'static, Result<SessionDir>> {
-        let call = self.call("session_dir", json!(ask), Vec::new());
+        let call = self.call(m::SESSION_DIR, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 常驻进程的情况：运行了多久、时区、开机时启动开没开（协议 18）。
+    /// 常驻进程的情况：运行了多久、时区、开机时启动开没开。
     pub fn daemon_status(&self) -> BoxFuture<'static, Result<DaemonStatus>> {
-        let call = self.call("daemon_status", json!({}), Vec::new());
+        let call = self.call(m::DAEMON_STATUS, json!({}), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 打开或关掉开机时启动，返回改完的情况。
     pub fn autostart_set(&self, enabled: bool) -> BoxFuture<'static, Result<DaemonStatus>> {
-        let call = self.call("autostart_set", json!({ "enabled": enabled }), Vec::new());
+        let call = self.call(m::AUTOSTART_SET, json!({ "enabled": enabled }), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 让常驻进程结束所有终端会话并退出（重启常驻进程的前一半；之后重连时转接程序拉起新的）。
     /// 它回了话就算办成，连接随后断开。
     pub fn shutdown(&self) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("shutdown", json!({}), Vec::new());
+        let call = self.call(m::DAEMON_SHUTDOWN, json!({}), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
     pub fn ping(&self) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("ping", json!({}), Vec::new());
+        let call = self.call(m::PING, json!({}), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
@@ -1068,7 +1034,7 @@ impl Connection {
         hidden: bool,
     ) -> BoxFuture<'static, Result<DirListing>> {
         let call = self.call(
-            "list_dir",
+            m::DIR_LIST,
             json!({ "path": path, "hidden": hidden }),
             Vec::new(),
         );
@@ -1086,7 +1052,7 @@ impl Connection {
         stdin: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<GitOutput>> {
         let call = self.call(
-            "git",
+            m::GIT_EXEC,
             json!({ "repo": repo, "args": args }),
             stdin.unwrap_or_default(),
         );
@@ -1101,7 +1067,7 @@ impl Connection {
         args: Vec<String>,
     ) -> (BoxFuture<'static, Result<GitOutput>>, GitCancel) {
         let params = json!({ "repo": repo, "args": args });
-        let (id, call) = self.inner.call_with_id("git", params, Vec::new());
+        let (id, call) = self.inner.call_with_id(m::GIT_EXEC, params, Vec::new());
         let inner = Arc::downgrade(&self.inner);
         let cancel = GitCancel(Arc::new(move || {
             let Some(inner) = inner.upgrade() else {
@@ -1110,7 +1076,7 @@ impl Connection {
             if inner.pending.lock().unwrap().contains_key(&id) {
                 let cancel = Request {
                     id: 0,
-                    method: "cancel".into(),
+                    method: m::CANCEL.into(),
                     params: json!({ "id": id }),
                     bytes: 0,
                 };
@@ -1130,7 +1096,7 @@ impl Connection {
             .insert(id, Pending::Watch(tx));
         let request = Request {
             id,
-            method: "watch".into(),
+            method: m::REPO_WATCH.into(),
             params: json!({ "repo": repo }),
             bytes: 0,
         };
@@ -1165,7 +1131,7 @@ impl Connection {
         let payload = stdin.unwrap_or_default();
         let request = Request {
             id,
-            method: "git".into(),
+            method: m::GIT_EXEC.into(),
             params: json!({ "repo": repo, "args": args, "stream": true, "progress": progress }),
             bytes: payload.len() as u64,
         };
@@ -1201,119 +1167,112 @@ impl Connection {
             cols,
             rows,
             shell: shell.to_vec(),
-            // 旧的 kuaid 不认这一项：不带（调用的地方自己输入命令）
-            launch: launch.filter(|_| self.hello.protocol >= fr_core::protocol::TERM_LAUNCH_SINCE),
+            launch,
         };
-        self.term_stream("term_open", json!(params))
+        self.term_stream(m::TERM_OPEN, json!(params))
     }
 
     /// 接上指定编号的终端会话。
     pub fn term_attach(&self, term: &str, cols: u16, rows: u16) -> TermStream {
         self.term_stream(
-            "term_attach",
+            m::TERM_ATTACH,
             json!({ "term": term, "cols": cols, "rows": rows }),
         )
     }
 
-    /// 只看指定编号的终端会话（协议 11）：不改它的大小，先收到按它现在的大小还原的屏幕，再是之后的
+    /// 只看指定编号的终端会话：不改它的大小，先收到按它现在的大小还原的屏幕，再是之后的
     /// 输出。kuaid 不指望看的这一头回答程序的话（问光标位置、颜色），这一头的仿真器也不要答；用户敲的字
     /// 照样用 [`Self::term_input`] 写。
     pub fn term_view(&self, term: &str) -> TermStream {
-        self.term_stream("term_attach", json!({ "term": term, "watch": true }))
+        self.term_stream(m::TERM_ATTACH, json!({ "term": term, "watch": true }))
     }
 
-    /// 订阅这台电脑上的终端列表（协议 11）：先给现在的整份，之后有变化再给。
+    /// 订阅这台电脑上的终端列表：先给现在的整份，之后有变化再给。
     pub fn term_watch(&self) -> TermListStream {
         let (tx, rx) = mpsc::unbounded();
-        let id = self.inner.next_id();
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id, Pending::TermList(tx.clone()));
-        let request = Request {
-            id,
-            method: "term_watch".into(),
-            params: json!({}),
-            bytes: 0,
-        };
-        if let Err(err) = self.inner.send(request, Vec::new()) {
-            self.inner.pending.lock().unwrap().remove(&id);
+        let pending = Pending::TermList(tx.clone(), Items::default());
+        let _cancel = self.subscribe(Topic::Sessions, pending, move |err| {
             let _ = tx.unbounded_send(Err(err));
-        }
-        TermListStream {
-            rx,
-            _cancel: Box::new(CancelOnDrop {
-                inner: Arc::downgrade(&self.inner),
-                id,
-            }),
-        }
+        });
+        TermListStream { rx, _cancel }
     }
 
-    /// 订阅这台主机上的归档（协议 24）：先给现在的整份，之后有变化再给。
+    /// 订阅这台主机上的归档：先给现在的整份，之后有变化再给。
     pub fn archive_watch(&self) -> ArchiveStream {
         let (tx, rx) = mpsc::unbounded();
+        let pending = Pending::Archives(tx.clone(), Items::default());
+        let _cancel = self.subscribe(Topic::Archives, pending, move |err| {
+            let _ = tx.unbounded_send(Err(err));
+        });
+        ArchiveStream { rx, _cancel }
+    }
+
+    /// 订阅一个主题（`events.subscribe`），推来的交给 `pending` 还原；发不出去交给 `fail`。返回的
+    /// 丢弃时取消订阅。
+    fn subscribe(
+        &self,
+        topic: Topic,
+        pending: Pending,
+        fail: impl FnOnce(anyhow::Error),
+    ) -> Box<dyn Send> {
         let id = self.inner.next_id();
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id, Pending::Archives(tx.clone()));
+        self.inner.pending.lock().unwrap().insert(id, pending);
+        let params = Subscribe {
+            topics: vec![topic],
+            ..Default::default()
+        };
         let request = Request {
             id,
-            method: "archive_watch".into(),
-            params: json!({}),
+            method: m::EVENTS_SUBSCRIBE.into(),
+            params: serde_json::to_value(params).unwrap_or_default(),
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
             self.inner.pending.lock().unwrap().remove(&id);
-            let _ = tx.unbounded_send(Err(err));
+            fail(err);
         }
-        ArchiveStream {
-            rx,
-            _cancel: Box::new(CancelOnDrop {
-                inner: Arc::downgrade(&self.inner),
-                id,
-            }),
-        }
+        Box::new(CancelOnDrop {
+            inner: Arc::downgrade(&self.inner),
+            id,
+        })
     }
 
-    /// 一条归档存下的画面（协议 24）：和只看的 [`Self::term_view`] 一样的终端流，最后是退出码。
+    /// 一条归档存下的画面：和只看的 [`Self::term_view`] 一样的终端流，最后是退出码。
     pub fn archive_view(&self, id: &str) -> TermStream {
-        self.term_stream("archive_view", json!({ "id": id }))
+        self.term_stream(m::ARCHIVE_VIEW, json!({ "id": id }))
     }
 
-    /// 存下终端 `term` 再结束它（协议 24）；`name` 是这边起的名字。
+    /// 存下终端 `term` 再结束它；`name` 是这边起的名字。
     pub fn term_archive(&self, term: &str, name: &str) -> BoxFuture<'static, Result<Archived>> {
         let call = self.call(
-            "term_archive",
-            json!({ "term": term, "name": name }),
+            m::SESSION_ARCHIVE,
+            json!({ "id": term, "name": name }),
             Vec::new(),
         );
         async move { parsed(call.await?.0) }.boxed()
     }
 
     pub fn archive_delete(&self, id: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("archive_delete", json!({ "id": id }), Vec::new());
+        let call = self.call(m::ARCHIVE_DELETE, json!({ "id": id }), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
     pub fn archive_rename(&self, id: &str, name: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(
-            "archive_rename",
+            m::ARCHIVE_RENAME,
             json!({ "id": id, "name": name }),
             Vec::new(),
         );
         async move { call.await.map(|_| ()) }.boxed()
     }
 
-    /// 开一个对话会话（协议 25，见 [`fr_core::agent`]），返回它的编号。程序在 kuaid 里启动，起不来时
+    /// 开一个对话会话（见 [`fr_core::agent`]），返回它的编号。程序在 kuaid 里启动，起不来时
     /// 会话里写着原因。
     pub fn agent_open(
         &self,
         open: &fr_core::agent::Open,
     ) -> BoxFuture<'static, Result<fr_core::agent::Opened>> {
-        let call = self.call("agent_open", json!(open), Vec::new());
+        let call = self.call(m::CHAT_OPEN, json!(open), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -1328,7 +1287,7 @@ impl Connection {
             .insert(request_id, Pending::Agent(tx.clone()));
         let request = Request {
             id: request_id,
-            method: "agent_watch".into(),
+            method: m::CHAT_WATCH.into(),
             params: json!({ "id": id }),
             bytes: 0,
         };
@@ -1347,24 +1306,24 @@ impl Connection {
 
     /// 说一句话（干活时说的排队或插进这一轮）。
     pub fn agent_send(&self, send: &fr_core::agent::Send) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("agent_send", json!(send), Vec::new());
+        let call = self.call(m::CHAT_SEND, json!(send), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
     pub fn agent_answer(&self, answer: &fr_core::agent::Answer) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("agent_answer", json!(answer), Vec::new());
+        let call = self.call(m::CHAT_ANSWER, json!(answer), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
     /// 换模型、思考深度、权限模式。
     pub fn agent_set(&self, set: &fr_core::agent::Set) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("agent_set", json!(set), Vec::new());
+        let call = self.call(m::CHAT_SET, json!(set), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
     /// 停下这一轮。
     pub fn agent_stop(&self, id: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("agent_stop", json!({ "id": id }), Vec::new());
+        let call = self.call(m::CHAT_CANCEL, json!({ "id": id }), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
@@ -1374,7 +1333,11 @@ impl Connection {
         id: &str,
         name: &str,
     ) -> BoxFuture<'static, Result<Option<Archived>>> {
-        let call = self.call("agent_close", json!({ "id": id, "name": name }), Vec::new());
+        let call = self.call(
+            m::SESSION_ARCHIVE,
+            json!({ "id": id, "name": name }),
+            Vec::new(),
+        );
         async move {
             let (result, _) = call.await?;
             match result.get("id").is_some() {
@@ -1392,7 +1355,7 @@ impl Connection {
         image: &str,
     ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
         let call = self.call(
-            "agent_image",
+            m::CHAT_IMAGE,
             json!({ "id": id, "image": image }),
             Vec::new(),
         );
@@ -1409,7 +1372,7 @@ impl Connection {
         &self,
         ask: &fr_core::agent::HistoryAsk,
     ) -> BoxFuture<'static, Result<fr_core::agent::History>> {
-        let call = self.call("agent_history", json!(ask), Vec::new());
+        let call = self.call(m::CHAT_HISTORY, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -1418,16 +1381,16 @@ impl Connection {
         &self,
         ask: &fr_core::agent::CapsAsk,
     ) -> BoxFuture<'static, Result<fr_core::agent::Caps>> {
-        let call = self.call("agent_caps", json!(ask), Vec::new());
+        let call = self.call(m::CHAT_CAPS, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 各个订阅的额度（协议 28）。没存着的要启动程序问，第一次要几秒。
+    /// 各个订阅的额度。没存着的要启动程序问，第一次要几秒。
     pub fn agent_quota(
         &self,
         ask: &fr_core::quota::QuotaAsk,
     ) -> BoxFuture<'static, Result<fr_core::quota::Quota>> {
-        let call = self.call("agent_quota", json!(ask), Vec::new());
+        let call = self.call(m::QUOTA_GET, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -1436,11 +1399,11 @@ impl Connection {
         &self,
         ask: &fr_core::agent::FilesAsk,
     ) -> BoxFuture<'static, Result<fr_core::agent::Files>> {
-        let call = self.call("agent_files", json!(ask), Vec::new());
+        let call = self.call(m::CHAT_FILES, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 开一个 SSH 会话（协议 27）：有叫 `key` 的会话就接上，没有就由这台电脑的 kuaid 起 ssh 连
+    /// 开一个 SSH 会话：有叫 `key` 的会话就接上，没有就由这台电脑的 kuaid 起 ssh 连
     /// `host`（它保存的主机的 id）。`secrets` 是这边存着的密码、口令（按主机 id，目标和跳板机），
     /// 没带的用那台电脑自己存的。返回的流和 [`Self::term_open`] 一样，多了 [`TermItem::Ssh`]。
     pub fn ssh_open(
@@ -1460,7 +1423,7 @@ impl Connection {
             secrets,
             dir: dir.map(str::to_string),
         };
-        self.term_stream("ssh_open", json!(params))
+        self.term_stream(m::SSH_OPEN, json!(params))
     }
 
     /// 在这台电脑上存下主机 `host` 的密码或私钥口令（`secret` 为 None 是删掉）。返回现在存着密码
@@ -1470,20 +1433,27 @@ impl Connection {
         host: &str,
         secret: Option<&str>,
     ) -> BoxFuture<'static, Result<Vec<String>>> {
-        let params = json!({ "host": host, "secret": secret });
-        saved_hosts(self.call("ssh_secret", params, Vec::new()))
+        let call = match secret {
+            Some(secret) => self.call(
+                m::SSH_SECRET_SET,
+                json!({ "host": host, "secret": secret }),
+                Vec::new(),
+            ),
+            None => self.call(m::SSH_SECRET_DELETE, json!({ "host": host }), Vec::new()),
+        };
+        saved_hosts(call)
     }
 
     /// 这台电脑上哪些主机存着密码。
     pub fn ssh_secrets(&self) -> BoxFuture<'static, Result<Vec<String>>> {
-        saved_hosts(self.call("ssh_secrets", json!({}), Vec::new()))
+        saved_hosts(self.call(m::SSH_SECRET_LIST, json!({}), Vec::new()))
     }
 
-    /// 这台电脑的 `~/.ssh/config` 里写的主机（协议 27，导入用）。
+    /// 这台电脑的 `~/.ssh/config` 里写的主机（导入用）。
     pub fn ssh_config(&self) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshConfigHost>>> {
-        let call = self.call("ssh_config", json!({}), Vec::new());
+        let call = self.call(m::SSH_CONFIG_LIST, json!({}), Vec::new());
         async move {
-            match call.await?.0["hosts"].take() {
+            match call.await?.0["items"].take() {
                 Value::Null => Ok(Vec::new()),
                 hosts => parsed(hosts),
             }
@@ -1491,8 +1461,8 @@ impl Connection {
         .boxed()
     }
 
-    /// SSH 页的「密钥」（协议 27）：`ssh_keys` 列出这台电脑 `~/.ssh` 里的私钥；`ssh_key_new` 生成、
-    /// `ssh_key_import` 导入（私钥的内容是 `payload`），返回新的一份；`ssh_key_install` 把公钥装到
+    /// SSH 页的「密钥」：`ssh.key.list` 列出这台电脑 `~/.ssh` 里的私钥；`ssh.key.create` 生成、
+    /// `ssh.key.import` 导入（私钥的内容是 `payload`），返回新的一份；`ssh.key.install` 把公钥装到
     /// 主机 `ask.host` 上，返回空的。
     pub fn ssh_key(
         &self,
@@ -1502,7 +1472,7 @@ impl Connection {
     ) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshKey>>> {
         let call = self.call(method, json!(ask), payload);
         async move {
-            match call.await?.0["keys"].take() {
+            match call.await?.0["items"].take() {
                 Value::Null => Ok(Vec::new()),
                 keys => parsed(keys),
             }
@@ -1510,7 +1480,7 @@ impl Connection {
         .boxed()
     }
 
-    /// SSH 页的端口转发（协议 27）：开、关这台电脑保存的一条，开着的由它的 kuaid 一直开着。
+    /// SSH 页的端口转发：开、关这台电脑保存的一条，开着的由它的 kuaid 一直开着。
     /// `secrets` 同 [`Self::ssh_open`]。返回新的整份状态。
     pub fn ssh_forward_set(
         &self,
@@ -1520,18 +1490,22 @@ impl Connection {
     ) -> BoxFuture<'static, Result<Store>> {
         let ask = fr_core::protocol::ForwardAsk {
             id: id.to_string(),
-            on,
             secrets,
         };
-        let call = self.call("ssh_forward_set", json!(ask), Vec::new());
+        let method = if on {
+            m::SSH_FORWARD_START
+        } else {
+            m::SSH_FORWARD_STOP
+        };
+        let call = self.call(method, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 这台电脑开着的各条端口转发连上没有。
     pub fn ssh_forwards(&self) -> BoxFuture<'static, Result<Vec<fr_core::protocol::ForwardState>>> {
-        let call = self.call("ssh_forwards", json!({}), Vec::new());
+        let call = self.call(m::SSH_FORWARD_STATES, json!({}), Vec::new());
         async move {
-            match call.await?.0["states"].take() {
+            match call.await?.0["items"].take() {
                 Value::Null => Ok(Vec::new()),
                 states => parsed(states),
             }
@@ -1547,7 +1521,6 @@ impl Connection {
     ) -> crate::ForwardStream {
         let ask = fr_core::protocol::ForwardAsk {
             id: id.to_string(),
-            on: true,
             secrets,
         };
         let (tx, rx) = mpsc::unbounded();
@@ -1559,7 +1532,7 @@ impl Connection {
             .insert(id, Pending::Forward(tx.clone()));
         let request = Request {
             id,
-            method: "ssh_forward_open".into(),
+            method: m::SSH_FORWARD_OPEN.into(),
             params: json!(ask),
             bytes: 0,
         };
@@ -1576,7 +1549,7 @@ impl Connection {
         }
     }
 
-    /// 这台电脑保存的主机 `host` 的负载（协议 27）：隔几秒来一份。`secrets` 同 [`Self::ssh_open`]；
+    /// 这台电脑保存的主机 `host` 的负载：隔几秒来一份。`secrets` 同 [`Self::ssh_open`]；
     /// 不问人，连不上就结束。丢弃返回的流就是停下。
     pub fn ssh_load(
         &self,
@@ -1596,7 +1569,7 @@ impl Connection {
             .insert(id, Pending::Load(tx.clone()));
         let request = Request {
             id,
-            method: "ssh_load".into(),
+            method: m::SSH_LOAD.into(),
             params: json!(ask),
             bytes: 0,
         };
@@ -1613,29 +1586,28 @@ impl Connection {
         }
     }
 
-    /// 开、关 SSH 终端 `term` 的「记录输出」（协议 27）：输出去掉控制序列，记到那台电脑的一个文件里
+    /// 开、关 SSH 终端 `term` 的「记录输出」：输出去掉控制序列，记到那台电脑的一个文件里
     /// （路径在返回的 [`fr_core::protocol::SshBrief::record`] 里）。
     pub fn ssh_record(
         &self,
         term: &str,
         on: bool,
     ) -> BoxFuture<'static, Result<fr_core::protocol::SshBrief>> {
-        let call = self.call("ssh_record", json!({ "term": term, "on": on }), Vec::new());
+        let call = self.call(
+            m::TERM_RECORD,
+            json!({ "term": term, "on": on }),
+            Vec::new(),
+        );
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 这台电脑的 kuaid 有没有 SSH 页的东西（协议 27）。
-    pub fn has_ssh(&self) -> bool {
-        self.hello.protocol >= fr_core::protocol::SSH_SINCE
-    }
-
-    /// SSH 页的「文件」（协议 27）：列出一个目录。`ask.place.host` 是这台电脑保存的主机的 id，由它的
+    /// SSH 页的「文件」：列出一个目录。`ask.place.host` 是这台电脑保存的主机的 id，由它的
     /// kuaid 经 SFTP 去读写；为空是这台电脑自己的文件。`ask.secrets` 同 [`Self::ssh_open`]。
     pub fn sftp_list(
         &self,
         ask: fr_core::protocol::SftpAsk,
     ) -> BoxFuture<'static, Result<fr_core::protocol::SftpListing>> {
-        let call = self.call("sftp_list", json!(ask), Vec::new());
+        let call = self.call(m::SFTP_LIST, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -1644,12 +1616,12 @@ impl Connection {
         &self,
         ask: fr_core::protocol::SftpAsk,
     ) -> BoxFuture<'static, Result<Option<fr_core::protocol::SftpEntry>>> {
-        let call = self.call("sftp_stat", json!(ask), Vec::new());
+        let call = self.call(m::SFTP_STAT, json!(ask), Vec::new());
         async move { parsed(call.await?.0["entry"].take()) }.boxed()
     }
 
-    /// `sftp_mkdir`、`sftp_remove`（目录连同里面的全部内容）、`sftp_rename`（到 `ask.to`，同一台上的完整
-    /// 路径；目标已有时报错）、`sftp_chmod`（`ask.mode`）。
+    /// `sftp.mkdir`、`sftp.remove`（目录连同里面的全部内容）、`sftp.rename`（到 `ask.to`，同一台上的完整
+    /// 路径；目标已有时报错）、`sftp.chmod`（`ask.mode`）。
     pub fn sftp_do(
         &self,
         method: &'static str,
@@ -1666,7 +1638,7 @@ impl Connection {
         &self,
         ask: fr_core::protocol::SftpAsk,
     ) -> BoxFuture<'static, Result<(u64, Option<fr_core::protocol::SftpEntry>)>> {
-        let call = self.call("sftp_open", json!(ask), Vec::new());
+        let call = self.call(m::SFTP_OPEN, json!(ask), Vec::new());
         async move {
             let mut result = call.await?.0;
             let handle = result["handle"]
@@ -1679,13 +1651,13 @@ impl Connection {
 
     /// 接着读一块；空的是读完了。
     pub fn sftp_read(&self, handle: u64) -> BoxFuture<'static, Result<Vec<u8>>> {
-        let call = self.call("sftp_read", json!({ "handle": handle }), Vec::new());
+        let call = self.call(m::SFTP_READ, json!({ "handle": handle }), Vec::new());
         async move { Ok(call.await?.1) }.boxed()
     }
 
     /// 接着写一块。
     pub fn sftp_write(&self, handle: u64, data: Vec<u8>) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("sftp_write", json!({ "handle": handle }), data);
+        let call = self.call(m::SFTP_WRITE, json!({ "handle": handle }), data);
         async move { call.await.map(drop) }.boxed()
     }
 
@@ -1696,7 +1668,7 @@ impl Connection {
         from: Option<fr_core::protocol::SftpEntry>,
     ) -> BoxFuture<'static, Result<()>> {
         let params = fr_core::protocol::SftpHandle { handle, from };
-        let call = self.call("sftp_close", json!(params), Vec::new());
+        let call = self.call(m::SFTP_CLOSE, json!(params), Vec::new());
         async move { call.await.map(drop) }.boxed()
     }
 
@@ -1711,7 +1683,7 @@ impl Connection {
             .insert(id, Pending::Copy(tx.clone()));
         let request = Request {
             id,
-            method: "sftp_copy".into(),
+            method: m::SFTP_COPY.into(),
             params: json!(ask),
             bytes: 0,
         };
@@ -1762,7 +1734,7 @@ impl Connection {
     pub fn term_input(&self, term: &str, bytes: Vec<u8>) {
         let request = Request {
             id: 0,
-            method: "term_input".into(),
+            method: m::TERM_INPUT.into(),
             params: json!({ "term": term }),
             bytes: bytes.len() as u64,
         };
@@ -1772,7 +1744,7 @@ impl Connection {
     pub fn term_resize(&self, term: &str, cols: u16, rows: u16) {
         let request = Request {
             id: 0,
-            method: "term_resize".into(),
+            method: m::TERM_RESIZE.into(),
             params: json!({ "term": term, "cols": cols, "rows": rows }),
             bytes: 0,
         };
@@ -1781,27 +1753,30 @@ impl Connection {
 
     /// 结束终端里的程序，kuaid 不再留着这个会话。
     pub fn term_close(&self, term: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call("term_close", json!({ "term": term }), Vec::new());
+        let call = self.call(m::SESSION_CLOSE, json!({ "id": term }), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 
     /// 终端里除了 shell 还有哪些程序在跑（名字，查不到名字的是空串）。shell 闲着时是空的。
     pub fn term_programs(&self, term: &str) -> BoxFuture<'static, Result<Vec<String>>> {
-        let call = self.call("term_programs", json!({ "term": term }), Vec::new());
+        let call = self.call(m::TERM_PROGRAMS, json!({ "term": term }), Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["programs"].take())
-                .context(tr("kuaid 返回的结果格式错误"))
+            serde_json::from_value(result["items"].take()).context(tr("kuaid 返回的结果格式错误"))
         }
         .boxed()
     }
 
-    /// kuaid 里现在有哪些终端会话。
+    /// kuaid 里现在有哪些终端会话（含 SSH 会话，不含对话会话）。
     pub fn term_list(&self) -> BoxFuture<'static, Result<Vec<TermInfo>>> {
-        let call = self.call("term_list", json!({}), Vec::new());
+        let call = self.call(m::SESSION_LIST, json!({}), Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["terms"].take()).context(tr("kuaid 返回的结果格式错误"))
+            let sessions: Vec<TermInfo> = parsed(result["items"].take())?;
+            Ok(sessions
+                .into_iter()
+                .filter(|info| info.kind != SessionKind::Chat)
+                .collect())
         }
         .boxed()
     }
@@ -1818,7 +1793,7 @@ impl Connection {
         UploadStream::spawn(move |tx| upload_blocking(&inner, first, source, tx))
     }
 
-    /// `confine`：只认仓库里的（协议 17，见 `fr_core::files::confined`）。
+    /// `confine`：只认仓库里的（见 `fr_core::files::confined`）。
     pub(crate) fn fs_list(
         &self,
         repo: &str,
@@ -1829,16 +1804,16 @@ impl Connection {
         if confine {
             params["confine"] = json!(true);
         }
-        let call = self.call("fs_list", params, Vec::new());
+        let call = self.call(m::FS_LIST, params, Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["entries"].take()).context(tr("kuaid 返回的结果格式错误"))
+            serde_json::from_value(result["items"].take()).context(tr("kuaid 返回的结果格式错误"))
         }
         .boxed()
     }
 
     pub(crate) fn fs_repos(&self, repo: &str) -> BoxFuture<'static, Result<SubRepos>> {
-        let call = self.call("fs_repos", json!({ "repo": repo }), Vec::new());
+        let call = self.call(m::REPO_SUBREPOS, json!({ "repo": repo }), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -1852,7 +1827,7 @@ impl Connection {
         if confine {
             params["confine"] = json!(true);
         }
-        let call = self.call("fs_stat", params, Vec::new());
+        let call = self.call(m::FS_STAT, params, Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 
@@ -1871,7 +1846,7 @@ impl Connection {
         if confine {
             params["confine"] = json!(true);
         }
-        let call = self.call("fs_read", params, Vec::new());
+        let call = self.call(m::FS_READ, params, Vec::new());
         async move {
             let (result, bytes) = call.await?;
             Ok((parsed(result)?, bytes))
@@ -1884,11 +1859,11 @@ impl Connection {
         params: FsWrite,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<FsWritten>> {
-        let call = self.call("fs_write", json!(params), bytes);
+        let call = self.call(m::FS_WRITE, json!(params), bytes);
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 结果是一个 JSON 对象、别的没有的那几个（映射到本机用的 `fs_pwrite`、`fs_space` 这些）。
+    /// 结果是一个 JSON 对象、别的没有的那几个（映射到本机用的 `fs.pwrite`、`fs.space` 这些）。
     pub(crate) fn fs_call<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         method: &str,
@@ -1905,10 +1880,10 @@ impl Connection {
         dir: &str,
     ) -> BoxFuture<'static, Result<Vec<FsEntry>>> {
         let params = json!({ "repo": repo, "path": dir, "all": true });
-        let call = self.call("fs_list", params, Vec::new());
+        let call = self.call(m::FS_LIST, params, Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["entries"].take()).context(tr("kuaid 返回的结果格式错误"))
+            serde_json::from_value(result["items"].take()).context(tr("kuaid 返回的结果格式错误"))
         }
         .boxed()
     }
@@ -1933,7 +1908,7 @@ impl Connection {
             loop {
                 let connection = inner.upgrade().context(tr("连接已关闭"))?;
                 let params = json!({ "repo": repo, "path": path, "offset": sent });
-                let call = connection.call("fs_read", params, Vec::new());
+                let call = connection.call(m::FS_READ, params, Vec::new());
                 drop(connection);
                 let (result, bytes) = futures::executor::block_on(call)?;
                 let stat: FsStat = parsed(result)?;
@@ -2012,19 +1987,54 @@ fn git_output(
     .boxed()
 }
 
-/// `ssh_secret`、`ssh_secrets` 的结果：`{hosts: [id]}`。
+/// `ssh.secret.*` 的结果：`{items: [id]}`。
 fn saved_hosts(
     call: BoxFuture<'static, Result<(Value, Vec<u8>)>>,
 ) -> BoxFuture<'static, Result<Vec<String>>> {
     async move {
         let (mut result, _) = call.await?;
-        parsed(result["hosts"].take())
+        parsed(result["items"].take())
     }
     .boxed()
 }
 
 fn parsed<T: serde::de::DeserializeOwned>(result: Value) -> Result<T> {
     serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))
+}
+
+/// 订阅推来的一条。
+fn event(response: &mut Response) -> Result<Event> {
+    parsed(response.result.take().unwrap_or_default())
+}
+
+/// 会话列表：没再推的那几个，相对的时间加上收到以后过了多久。
+fn sessions(items: &Items) -> Result<Vec<TermInfo>> {
+    let list = items.list_aged::<TermInfo>("session")?;
+    Ok((list.into_iter())
+        .map(|(mut info, age)| {
+            let ms = age.as_millis() as u64;
+            info.age += age.as_secs();
+            info.idle_ms = info.idle_ms.map(|idle| idle + ms);
+            info.work_ms = info.work_ms.map(|work| work + ms);
+            info
+        })
+        .collect())
+}
+
+/// 定时任务的整份。主机的钟按收到的时刻往后数（见 [`fr_core::tasks::Clock::seen`]）。
+fn task_file(items: &Items, root: bool) -> Result<TaskFile> {
+    let clock = items.list_aged::<fr_core::tasks::Clock>("clock")?;
+    let clock = clock.into_iter().next().map(|(mut clock, age)| {
+        clock.seen = Instant::now().checked_sub(age).unwrap_or(clock.seen);
+        clock
+    });
+    Ok(TaskFile {
+        tasks: items.list("task")?,
+        runs: items.list("run")?,
+        clock,
+        root,
+        ..TaskFile::default()
+    })
 }
 
 /// 上传的那个线程：一块块读、一块块发，每块等 kuaid 回一声。`first` 是第一块带的参数：
@@ -2074,7 +2084,7 @@ fn upload_blocking(
             },
         };
         let connection = inner.upgrade().context(tr("连接已关闭"))?;
-        let call = connection.call("file_put", json!(params), current);
+        let call = connection.call(m::FS_UPLOAD, json!(params), current);
         drop(connection);
         let (result, _) = futures::executor::block_on(call)?;
         let reply: FilePutReply =
@@ -2094,7 +2104,7 @@ fn upload_blocking(
                 };
                 let request = Request {
                     id: 0,
-                    method: "file_put".into(),
+                    method: m::FS_UPLOAD.into(),
                     params: json!(abort),
                     bytes: 0,
                 };
@@ -2265,7 +2275,7 @@ impl Inner {
     fn cancel(&self, id: u64) {
         let cancel = Request {
             id: 0,
-            method: "cancel".into(),
+            method: m::CANCEL.into(),
             params: json!({ "id": id }),
             bytes: 0,
         };
@@ -2283,7 +2293,7 @@ impl Inner {
             if let Some(inner) = inner.upgrade() {
                 let reply = Request {
                     id: 0,
-                    method: "answer".into(),
+                    method: m::ANSWER.into(),
                     params: json!({ "id": ask_id, "answer": answer }),
                     bytes: 0,
                 };
@@ -2294,14 +2304,16 @@ impl Inner {
 
     /// 把一条响应交给等它的 future 或流。
     fn dispatch(self: &Arc<Self>, mut response: Response, payload: Vec<u8>) {
-        if let Some(prompt) = response.ask.take() {
-            return self.ask(response.id, prompt);
+        if let Some(ask) = response.ask.take() {
+            return self.ask(ask.id, ask.prompt);
         }
         let mut pending = self.pending.lock().unwrap();
         if response.chunk {
             // 终端那一头取得太慢（见 [`TermItem::Lagging`]）：不再收，告诉 kuaid 别发了
             let mut lagging = false;
-            match pending.get(&response.id) {
+            // 订阅推来的还原不了：流以错误结束，不再订阅
+            let mut broken = false;
+            match pending.get_mut(&response.id) {
                 Some(Pending::Stream(tx)) => {
                     let item = if response.err {
                         StreamItem::Progress(payload)
@@ -2342,25 +2354,31 @@ impl Inner {
                     };
                     let _ = tx.unbounded_send(item);
                 }
-                Some(Pending::State(tx)) => {
-                    if let Some(store) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(store));
-                    }
+                Some(Pending::State(tx, feed)) => {
+                    let store = event(&mut response).and_then(|e| feed.apply(e).cloned());
+                    broken = store.is_err();
+                    let _ = tx.unbounded_send(store);
                 }
-                Some(Pending::TermList(tx)) => {
-                    if let Some(mut result) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(result["terms"].take()));
-                    }
+                Some(Pending::TermList(tx, items)) => {
+                    let list = event(&mut response)
+                        .and_then(|e| items.apply(e))
+                        .and_then(|()| sessions(items));
+                    broken = list.is_err();
+                    let _ = tx.unbounded_send(list);
                 }
-                Some(Pending::Archives(tx)) => {
-                    if let Some(mut result) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(result["archives"].take()));
-                    }
+                Some(Pending::Archives(tx, items)) => {
+                    let list = event(&mut response)
+                        .and_then(|e| items.apply(e))
+                        .and_then(|()| items.list("archive"));
+                    broken = list.is_err();
+                    let _ = tx.unbounded_send(list);
                 }
-                Some(Pending::Tasks(tx)) => {
-                    if let Some(file) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(file));
-                    }
+                Some(Pending::Tasks(tx, items, root)) => {
+                    let file = event(&mut response)
+                        .and_then(|e| items.apply(e))
+                        .and_then(|()| task_file(items, *root));
+                    broken = file.is_err();
+                    let _ = tx.unbounded_send(file);
                 }
                 Some(Pending::Agent(tx)) => {
                     if let Some(mut result) = response.result.take() {
@@ -2385,7 +2403,7 @@ impl Inner {
                 }
                 _ => {}
             }
-            if lagging {
+            if lagging || broken {
                 pending.remove(&response.id);
                 drop(pending);
                 self.cancel(response.id);
@@ -2398,7 +2416,7 @@ impl Inner {
         };
         drop(pending);
         let outcome = match response.error {
-            Some(err) => Err(anyhow!(err)),
+            Some(err) => Err(anyhow::Error::from(err)),
             None => Ok(response.result.unwrap_or(Value::Null)),
         };
         match waiter {
@@ -2429,22 +2447,22 @@ impl Inner {
                 let _ = tx.unbounded_send(item);
             }
             // 订阅只会以出错结束
-            Pending::State(tx) => {
+            Pending::State(tx, _) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
-            Pending::TermList(tx) => {
+            Pending::TermList(tx, _) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
-            Pending::Archives(tx) => {
+            Pending::Archives(tx, _) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
-            Pending::Tasks(tx) => {
+            Pending::Tasks(tx, _, _) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
@@ -2500,16 +2518,16 @@ impl Inner {
                 Pending::Term(tx, _) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::State(tx) => {
+                Pending::State(tx, _) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::TermList(tx) => {
+                Pending::TermList(tx, _) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::Archives(tx) => {
+                Pending::Archives(tx, _) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::Tasks(tx) => {
+                Pending::Tasks(tx, _, _) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Agent(tx) => {
@@ -2581,8 +2599,13 @@ fn start(
     // 拼好了一次写：经转接时一次写是一条消息
     let hello = Request {
         id: 0,
-        method: "hello".into(),
-        params: json!({ "protocol": PROTOCOL_VERSION }),
+        method: m::HELLO.into(),
+        params: json!(HelloAsk {
+            api: protocol::API,
+            client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
+            lang: fr_core::i18n::lang().code().into(),
+            protocol: None,
+        }),
         bytes: 0,
     };
     let mut first = Vec::new();
@@ -2656,19 +2679,14 @@ fn start(
         bail!("{}", tf!("kuaid 握手失败：{err}", err));
     }
     let result = response.result.unwrap_or_default();
-    // 常驻的 kuaid 可以比客户端新（别的电脑上的客户端把它升上去了），它认得旧客户端；比客户端旧不行。
-    // 先看版本再按这一版的格式读：旧的 kuaid 回的少几项，读不成也该报这一句
-    let protocol = result
-        .get("protocol")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    if protocol < u64::from(PROTOCOL_VERSION) {
+    // 主版本不同的 kuaid 回 `unsupported`（上面）；没换成新版的 1.x 常驻进程不认 `api`，回的是旧格式
+    if result.get("api").and_then(Value::as_u64) != Some(u64::from(protocol::API)) {
+        let version = result.get("version").and_then(Value::as_str).unwrap_or("?");
         bail!(
             "{}",
             tf!(
-                "kuaid 过旧，无法自动替换（协议 {protocol}，客户端 {PROTOCOL_VERSION}）。请在主机上运行 ~/.kuai/*/kuaid --stop 后重连。",
-                protocol,
-                PROTOCOL_VERSION
+                "主机 kuaid {version} 过旧，无法自动替换。请在主机上运行 ~/.kuai/*/kuaid --stop 后重新连接。",
+                version
             )
         );
     }

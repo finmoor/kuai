@@ -25,7 +25,7 @@ use crate::ui;
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon_status`）的不画。
+/// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。
 pub fn render(
     app: &Entity<AppState>,
     key: &str,
@@ -46,11 +46,9 @@ pub fn render(
             },
         };
         let restarting = state.daemon_restarting(key);
-        match conn {
-            Some(conn) if conn.hello.protocol < 18 => return None,
-            // 重启时连接断开一会儿：这一栏留着，写「正在重启…」，不然整栏消失、下面的仓库往上跳
-            None if !restarting => return None,
-            _ => {}
+        // 重启时连接断开一会儿：这一栏留着，写「正在重启…」，不然整栏消失、下面的仓库往上跳
+        if conn.is_none() && !restarting {
+            return None;
         }
         (
             restarting,

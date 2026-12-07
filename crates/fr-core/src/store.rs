@@ -1,4 +1,4 @@
-//! 一台电脑保存的仓库列表和工作区（协议 10 起）。
+//! 一台电脑保存的仓库列表和工作区。
 //!
 //! 每台电脑（本机、各台服务器）的仓库列表、工作区由它自己的 kuaid 保存在一个文件里（[`path`]），
 //! 连上来的电脑看到的都是这一份：哪一边改了，kuaid 把改完的整份推给所有订阅着的客户端。
@@ -9,8 +9,8 @@
 //! 和这台电脑上的 Kuai 配置的服务器（不含密码，连上来的电脑经这台连接它们）。开着哪些标签页、
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
 //!
-//! 协议 26 起还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。
-//! 协议 27 起还有 SSH 页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
+//! 还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。
+//! 还有 SSH 页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
 //! 连着这台的哪个 Kuai 都能改；密码、口令另存（见 kuaid 的 `sshx::secrets`）。SSH 页的主机和
 //! `servers`（这台电脑的 Kuai 管理的主机）是两张表，互不相干。
 //!
@@ -54,13 +54,13 @@ pub struct Store {
     /// 这台电脑上的 Kuai 配置的服务器（不含密码）。连上来的电脑经这台连接它们
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<Server>,
-    /// 新建终端的预设（协议 26，见 [`crate::preset`]）；没改过是 None，各客户端用自己内置的那几个
+    /// 新建终端的预设（见 [`crate::preset`]）；没改过是 None，各客户端用自己内置的那几个
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<Preset>>,
     /// 「默认运行」的预设（它的 id）；空着是只开 shell
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset_default: String,
-    /// SSH 页的主机（协议 27）：由这台电脑发起连接，连着这台的 Kuai 都能改
+    /// SSH 页的主机：由这台电脑发起连接，连着这台的 Kuai 都能改
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<Host>,
     /// 主机的分组
@@ -120,7 +120,7 @@ pub struct Server {
     pub machine: Option<String>,
 }
 
-/// SSH 页的一台主机（协议 27）：只用 SSH 连，密码、口令不在这里。
+/// SSH 页的一台主机：只用 SSH 连，密码、口令不在这里。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub id: String,
@@ -156,7 +156,7 @@ pub struct Host {
 pub struct Group {
     pub id: String,
     pub name: String,
-    /// 上级分组（协议 29 起，见 [`crate::protocol::SSH_TREE_SINCE`]）；没有是顶层
+    /// 上级分组；没有是顶层
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// `#rrggbb`；没设的沿用上级
@@ -401,7 +401,7 @@ pub enum Op {
     SetServers {
         servers: Vec<Server>,
     },
-    /// 换掉预设列表和「默认运行」（协议 26，见 [`crate::protocol::PRESETS_SINCE`]）。`presets` 为 None
+    /// 换掉预设列表和「默认运行」。`presets` 为 None
     /// 是没改过，用客户端内置的
     SetPresets {
         #[serde(default)]
@@ -409,7 +409,7 @@ pub enum Op {
         #[serde(default)]
         default: String,
     },
-    /// 一台电脑旧设置里的预设第一次交给这台主机（协议 26）：这台还没改过预设就整份用它；改过了就把
+    /// 一台电脑旧设置里的预设第一次交给这台主机：这台还没改过预设就整份用它；改过了就把
     /// 没有的加进来（见 [`crate::preset::merge`]）。「默认运行」这台没设过才用它的
     MergePresets {
         #[serde(default)]
@@ -417,7 +417,7 @@ pub enum Op {
         #[serde(default)]
         default: String,
     },
-    /// 加一台 SSH 页的主机，或者按 id 换掉它的设置（协议 27）
+    /// 加一台 SSH 页的主机，或者按 id 换掉它的设置
     PutHost {
         host: Host,
     },
@@ -979,17 +979,30 @@ fn read(path: &Path) -> Result<Option<Store>> {
         .with_context(|| tf!("{path} 格式错误", path = path.display()))
 }
 
-/// 在跨进程的锁里改状态文件：读最新的、执行改动、有变化就存回去，返回改完的和有没有变化。
-/// kuaid 和连不上 kuaid 时直接写文件的 Kuai 都走这里：原来 kuaid 拿第一次读到、一直留在内存
-/// 里的那份当底子，Kuai 直接写进去的改动会被它下一次保存盖掉。
-pub fn update(path: &Path, ops: &[Op], windows: bool) -> Result<(Store, bool)> {
+/// [`update`] 的结果。
+pub struct Updated {
+    /// 改之前，从文件读出来的
+    pub before: Store,
+    pub after: Store,
+    pub changed: bool,
+}
+
+/// 在跨进程的锁里改状态文件：读最新的、执行改动、有变化就存回去。kuaid 和连不上 kuaid 时直接
+/// 写文件的 Kuai 都走这里：原来 kuaid 拿第一次读到、一直留在内存里的那份当底子，Kuai 直接写进去的
+/// 改动会被它下一次保存盖掉。
+pub fn update(path: &Path, ops: &[Op], windows: bool) -> Result<Updated> {
     let _lock = lock(path)?;
-    let mut store = load(path);
-    let changed = store.apply(ops, windows)?;
+    let before = load(path);
+    let mut after = before.clone();
+    let changed = after.apply(ops, windows)?;
     if changed {
-        save(path, &store)?;
+        save(path, &after)?;
     }
-    Ok((store, changed))
+    Ok(Updated {
+        before,
+        after,
+        changed,
+    })
 }
 
 /// 状态文件旁边的锁文件，拿到独占锁才返回；返回的文件关掉时锁就放了。
@@ -1100,21 +1113,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join(FILE);
         let add = |path: &str| Op::AddRepo { path: path.into() };
-        let (first, changed) = update(&path, &[add("/a")], false).unwrap();
-        assert!(changed);
-        assert_eq!(first.repos, ["/a"]);
+        let first = update(&path, &[add("/a")], false).unwrap();
+        assert!(first.changed);
+        assert_eq!(first.after.repos, ["/a"]);
         // 别的进程（连不上 kuaid 的 Kuai）直接改了文件
         let mut other = load(&path);
         other.repos.push("/x".into());
         save(&path, &other).unwrap();
         // 接着改的这一边以文件里的为底，不拿自己记着的旧的盖掉
-        let (next, _) = update(&path, &[add("/y")], false).unwrap();
-        assert_eq!(next.repos, ["/a", "/x", "/y"]);
-        assert_eq!(load(&path), next);
+        let next = update(&path, &[add("/y")], false).unwrap();
+        assert_eq!(next.before.repos, ["/a", "/x"], "改之前的是文件里的");
+        assert_eq!(next.after.repos, ["/a", "/x", "/y"]);
+        assert_eq!(load(&path), next.after);
         // 没有变化：不写
-        let (same, changed) = update(&path, &[add("/a")], false).unwrap();
-        assert!(!changed);
-        assert_eq!(same, next);
+        let same = update(&path, &[add("/a")], false).unwrap();
+        assert!(!same.changed);
+        assert_eq!(same.after, next.after);
         // 几个线程同时改：一个都不丢
         let threads: Vec<_> = (0..8)
             .map(|n| {

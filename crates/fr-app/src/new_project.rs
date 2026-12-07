@@ -255,7 +255,7 @@ async fn make(channel: &Channel, parent: &str, name: &str, target: &str) -> Resu
         .map_err(|err| tf!("无法访问位置：{err}", err = format!("{err:#}")))?;
     if let Ok(listing) = channel.list_dir_with(parent, true).await
         && listing
-            .entries
+            .items
             .iter()
             .any(|entry| entry.name.eq_ignore_ascii_case(name))
     {

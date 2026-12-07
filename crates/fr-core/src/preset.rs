@@ -1,6 +1,6 @@
 //! 新建终端的预设：开一个终端替人输入的一条命令（Claude Code、Codex，或者自己加的 `npm run dev`）。
 //!
-//! 协议 26 起存在主机上（[`crate::store::Store::presets`]）：命令是在主机上运行的，装没装、怎么写都
+//! 存在主机上（[`crate::store::Store::presets`]）：命令是在主机上运行的，装没装、怎么写都
 //! 随主机；连着这台主机的电脑、手机看到、改的是同一份。内置的那几个和界面在客户端（fr-app 的
 //! `presets.rs`）；主机上没改过时不存列表，各客户端用自己内置的。
 
@@ -69,6 +69,90 @@ impl Place {
     }
 }
 
+/// 内置的预设。命令核对过的版本和出处见 `docs/design/terminal-presets/product-facts.md`。
+pub fn builtins() -> Vec<Preset> {
+    let preset = |id: &str, name: &str, command: &str, resume: &str, icon: &str| Preset {
+        id: id.to_string(),
+        name: name.to_string(),
+        command: command.to_string(),
+        resume: resume.to_string(),
+        icon: icon.to_string(),
+        hue: None,
+        shown: true,
+        places: Vec::new(),
+        background: false,
+    };
+    vec![
+        preset(
+            "claude",
+            "Claude Code",
+            "claude",
+            "claude -c",
+            "claude-code",
+        ),
+        preset(
+            "codex",
+            "Codex",
+            "codex --no-alt-screen",
+            "codex resume --last --no-alt-screen",
+            "openai",
+        ),
+        // 完整的界面（用备用屏）：`opencode mini` 不占满屏幕，可是进去以后换不了模型
+        preset(
+            "opencode",
+            "OpenCode",
+            "opencode",
+            "opencode -c",
+            "opencode",
+        ),
+        preset("agy", "Antigravity CLI", "agy", "agy -c", "antigravity"),
+    ]
+}
+
+/// 内置预设换过的命令：(id, 以前的命令, 以前的继续命令, 现在的命令, 现在的继续命令)。
+const RETIRED: [(&str, &str, &str, &str, &str); 1] = [(
+    "opencode",
+    "opencode mini",
+    "opencode mini -c",
+    "opencode",
+    "opencode -c",
+)];
+
+/// 改过预设列表的设置里还存着内置预设以前的命令（[`RETIRED`]）：还是原样的换成现在的，自己改过的
+/// 不动。读设置时调用。
+pub fn upgrade_builtins(list: &mut [Preset]) {
+    for preset in list {
+        for (id, command, resume, new_command, new_resume) in RETIRED {
+            if preset.id != id {
+                continue;
+            }
+            if preset.command == command {
+                preset.command = new_command.to_string();
+            }
+            if preset.resume == resume {
+                preset.resume = new_resume.to_string();
+            }
+        }
+    }
+}
+
+/// 命令运行的程序：程序那个词（跳过前面的环境变量赋值和 `env`；带空格的路径加了引号的，是引号里的）
+/// 去掉目录、`.exe` `.cmd` 这类后缀，小写，和定时任务、kuaid 认程序的规则一样
+/// （[`crate::task::program_word`]、[`crate::task::program_name`]）。`npm run dev` 是 `npm`，
+/// `C:\bin\claude.cmd` 是 `claude`，`CLAUDE_CONFIG_DIR=~/x claude` 是 `claude`。
+pub fn program_of(command: &str) -> String {
+    crate::task::program_word(command)
+        .map(crate::task::program_name)
+        .unwrap_or_default()
+}
+
+/// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的。
+pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
+    let mut presets = store.presets.clone().unwrap_or_else(builtins);
+    upgrade_builtins(&mut presets);
+    presets
+}
+
 /// 自己加的预设的 id 的开头。
 pub const CUSTOM: &str = "custom-";
 
@@ -78,6 +162,34 @@ pub fn free_id(list: &[Preset]) -> String {
         .map(|n| format!("{CUSTOM}{n}"))
         .find(|id| !list.iter().any(|preset| preset.id == *id))
         .unwrap_or_default()
+}
+
+/// 新加的预设的 id：`custom-` 加六个随机的字。不按序号起：各台主机各起各的，复制到别的主机时会和
+/// 那边的撞上（复制过去的要留着原来的 id，快捷键、记住的模型两边都认）。
+pub fn new_id(list: &[Preset]) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    let mut seed = (nanos ^ (u64::from(std::process::id()) << 32)) | 1;
+    loop {
+        // xorshift
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let mut rest = seed;
+        let tail: String = (0..6)
+            .map(|_| {
+                let digit = DIGITS[(rest % 36) as usize] as char;
+                rest /= 36;
+                digit
+            })
+            .collect();
+        let id = format!("{CUSTOM}{tail}");
+        if !list.iter().any(|preset| preset.id == id) {
+            return id;
+        }
+    }
 }
 
 /// 把 `incoming`（一台电脑旧设置里的预设）并进 `list`：名称和命令都一样的算同一个，不重复加；id 被

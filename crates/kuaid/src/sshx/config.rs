@@ -1,4 +1,4 @@
-//! 导入 `~/.ssh/config`（协议 27，`ssh_config`）：这台电脑的 ssh 设置里写的主机。`Include` 的文件
+//! 导入 `~/.ssh/config`（`ssh.config.list`）：这台电脑的 ssh 设置里写的主机。`Include` 的文件
 //! 一并读。
 
 use std::path::{Path, PathBuf};

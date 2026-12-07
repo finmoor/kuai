@@ -1,0 +1,246 @@
+//! 按键变成发给终端里程序的字节（xterm 的那一套转义序列）。桌面端的按键、`term.keys` 的键名、
+//! `term.send` 的粘贴都走这里。
+
+use anyhow::{Result, bail};
+
+use crate::tf;
+
+/// 一次按键。`key` 是小写的键名（`enter`、`up`、`f5`），字母、符号键是那个字本身。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Press {
+    pub key: String,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// 按着 Alt 时实际打出来的字（上档的符号）；不知道为空
+    pub typed: Option<String>,
+}
+
+/// 「不是直接打字」的键要发的字节：回车、方向键、功能键、Ctrl 和 Alt 的组合。`None` 表示普通打字
+/// （桌面端由系统当文字送进来）。`app_cursor`：程序把方向键切到了「应用模式」（vim、less 会切）。
+pub fn encode(press: &Press, app_cursor: bool) -> Option<Vec<u8>> {
+    let (ctrl, alt, shift) = (press.ctrl, press.alt, press.shift);
+    // xterm 的修饰键编号：1 加上 Shift 1、Alt 2、Ctrl 4
+    let code = 1 + shift as u8 + 2 * alt as u8 + 4 * ctrl as u8;
+    let plain = code == 1;
+    let text = |s: &str| Some(s.as_bytes().to_vec());
+    // 前面带 ESC 就是 Alt
+    let with_alt = |mut bytes: Vec<u8>| {
+        if alt {
+            bytes.insert(0, 0x1b);
+        }
+        Some(bytes)
+    };
+
+    let key = press.key.as_str();
+    match key {
+        // Shift+回车、Alt+回车发 ESC 加回车：写提示词的程序（Claude Code 等）拿它当「换行不提交」
+        "enter" if shift || alt => text("\x1b\r"),
+        "enter" => text("\r"),
+        "tab" if shift => text("\x1b[Z"),
+        "tab" => with_alt(vec![b'\t']),
+        "escape" => with_alt(vec![0x1b]),
+        "backspace" if ctrl => with_alt(vec![0x08]),
+        "backspace" => with_alt(vec![0x7f]),
+        "space" if ctrl => with_alt(vec![0]),
+        "space" if alt => text("\x1b "),
+        "up" | "down" | "right" | "left" | "home" | "end" => {
+            let letter = match key {
+                "up" => 'A',
+                "down" => 'B',
+                "right" => 'C',
+                "left" => 'D',
+                "home" => 'H',
+                _ => 'F',
+            };
+            if !plain {
+                Some(format!("\x1b[1;{code}{letter}").into_bytes())
+            } else if app_cursor {
+                Some(format!("\x1bO{letter}").into_bytes())
+            } else {
+                Some(format!("\x1b[{letter}").into_bytes())
+            }
+        }
+        "insert" | "delete" | "pageup" | "pagedown" => {
+            let number = match key {
+                "insert" => 2,
+                "delete" => 3,
+                "pageup" => 5,
+                _ => 6,
+            };
+            tilde(number, code)
+        }
+        "f1" | "f2" | "f3" | "f4" => {
+            let letter = (b'P' + key.as_bytes()[1] - b'1') as char;
+            if plain {
+                Some(format!("\x1bO{letter}").into_bytes())
+            } else {
+                Some(format!("\x1b[1;{code}{letter}").into_bytes())
+            }
+        }
+        "f5" => tilde(15, code),
+        "f6" => tilde(17, code),
+        "f7" => tilde(18, code),
+        "f8" => tilde(19, code),
+        "f9" => tilde(20, code),
+        "f10" => tilde(21, code),
+        "f11" => tilde(23, code),
+        "f12" => tilde(24, code),
+        _ => {
+            let mut chars = key.chars();
+            let (Some(ch), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
+            if ctrl {
+                // Ctrl+字母是 1 到 26 号控制字符，另外几个符号各有对应
+                let byte = match ch.to_ascii_lowercase() {
+                    c @ 'a'..='z' => c as u8 - b'a' + 1,
+                    '@' | '2' => 0,
+                    '[' | '3' => 0x1b,
+                    '\\' | '4' => 0x1c,
+                    ']' | '5' => 0x1d,
+                    '^' | '6' => 0x1e,
+                    '_' | '/' | '-' | '7' => 0x1f,
+                    '8' | '?' => 0x7f,
+                    _ => return None,
+                };
+                with_alt(vec![byte])
+            } else if alt {
+                // Alt+字：ESC 加上这个字（按了 Shift 就是大写或上档的符号）
+                let typed = press.typed.clone().unwrap_or_else(|| match shift {
+                    true => ch.to_uppercase().to_string(),
+                    false => ch.to_string(),
+                });
+                Some(format!("\x1b{typed}").into_bytes())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// `ESC [ 数字 ~` 这一类键（Insert、Delete、翻页、F5 以后的功能键）。
+fn tilde(number: u8, code: u8) -> Option<Vec<u8>> {
+    Some(if code == 1 {
+        format!("\x1b[{number}~").into_bytes()
+    } else {
+        format!("\x1b[{number};{code}~").into_bytes()
+    })
+}
+
+/// 键名解析成按键：`Enter`、`Esc`、`Ctrl+C`、`Shift+Tab`、`Alt+Enter`、`F5`、`PageUp`、`a`。不分
+/// 大小写（单个字照原样），修饰键用 `+` 连在前面。
+pub fn parse(name: &str) -> Result<Press> {
+    let unknown = || anyhow::anyhow!(tf!("未知按键：{name}", name = name));
+    // 最后一段是键本身，`+` 自己也能当键（`+`、`Shift++`）
+    let (mods, key) = match name.strip_suffix("++") {
+        _ if name == "+" => ("", "+"),
+        Some(mods) => (mods, "+"),
+        None => name.rsplit_once('+').unwrap_or(("", name)),
+    };
+    if key.is_empty() {
+        bail!(unknown());
+    }
+    let mut press = Press::default();
+    for part in mods.split('+').filter(|_| !mods.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => press.ctrl = true,
+            "alt" | "meta" => press.alt = true,
+            "shift" => press.shift = true,
+            _ => bail!(unknown()),
+        }
+    }
+    let lower = key.to_ascii_lowercase();
+    press.key = match lower.as_str() {
+        "enter" | "return" => "enter".into(),
+        "esc" | "escape" => "escape".into(),
+        "tab" | "backspace" | "space" | "up" | "down" | "left" | "right" | "home" | "end" => lower,
+        "insert" | "ins" => "insert".into(),
+        "delete" | "del" => "delete".into(),
+        "pageup" | "pgup" => "pageup".into(),
+        "pagedown" | "pgdn" => "pagedown".into(),
+        f if f.len() > 1
+            && f.starts_with('f')
+            && f[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)) =>
+        {
+            lower
+        }
+        _ if key.chars().count() == 1 => key.to_string(),
+        _ => bail!(unknown()),
+    };
+    Ok(press)
+}
+
+/// 照键名要发的字节（`term.keys`）：普通的字发它本身（按着 Shift 是大写）。终端里表示不了的组合
+/// （`Ctrl+.`）报错。
+pub fn bytes(name: &str, app_cursor: bool) -> Result<Vec<u8>> {
+    let press = parse(name)?;
+    if let Some(bytes) = encode(&press, app_cursor) {
+        return Ok(bytes);
+    }
+    if press.ctrl || press.alt {
+        bail!(tf!("终端无法发送此组合键：{name}", name = name));
+    }
+    let text = match press.key.as_str() {
+        "space" => " ".to_string(),
+        key if press.shift => key.to_uppercase(),
+        key => key.to_string(),
+    };
+    Ok(text.into_bytes())
+}
+
+/// 粘贴进去的文字：程序开了「括号粘贴」就包上标记（它知道这是粘贴的，不会一行行当命令执行），
+/// 没开就把换行换成回车。文字里的 ESC 去掉，免得粘贴的内容冒充按键。
+pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace('\x1b', "");
+    if bracketed {
+        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+    } else {
+        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(name: &str) -> String {
+        String::from_utf8(bytes(name, false).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn 键名() {
+        assert_eq!(sent("Enter"), "\r");
+        assert_eq!(sent("Esc"), "\x1b");
+        assert_eq!(sent("Ctrl+C"), "\x03");
+        assert_eq!(sent("ctrl+alt+c"), "\x1b\x03");
+        assert_eq!(sent("Shift+Tab"), "\x1b[Z");
+        assert_eq!(sent("Alt+Enter"), "\x1b\r");
+        assert_eq!(sent("PageDown"), "\x1b[6~");
+        assert_eq!(sent("F5"), "\x1b[15~");
+        assert_eq!(sent("Ctrl+Up"), "\x1b[1;5A");
+        assert_eq!(
+            String::from_utf8(bytes("Up", true).unwrap()).unwrap(),
+            "\x1bOA"
+        );
+        // 普通的字：本身，Shift 是大写；+ 自己也是键
+        assert_eq!(sent("a"), "a");
+        assert_eq!(sent("Shift+a"), "A");
+        assert_eq!(sent("Space"), " ");
+        assert_eq!(sent("+"), "+");
+        assert_eq!(sent("Shift++"), "+");
+        for bad in ["", "Ctrl+", "Hyper+a", "F13", "abc", "Ctrl+Foo"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        // 终端里表示不了的组合
+        assert!(bytes("Ctrl+.", false).is_err());
+    }
+
+    #[test]
+    fn 粘贴() {
+        assert_eq!(paste("a\r\nb\nc", false), b"a\rb\rc");
+        assert_eq!(paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
+        // 里面的 ESC 去掉，冒充不了「粘贴结束」
+        assert_eq!(paste("x\x1b[201~y", true), b"\x1b[200~x[201~y\x1b[201~");
+    }
+}

@@ -1,8 +1,8 @@
 //! 所有工作区里的终端现在怎么样了（会话页、「待查看」的提醒都从这里读）。
 //!
-//! 终端开在各台电脑的 kuaid 里。连着哪台就订阅哪台的终端列表（`term_watch`，协议 11）：开了、结束了、
-//! 有输出变成没输出时 kuaid 推一份过来，每个终端带着「多久没有输出了」、屏幕上最后一行字和除了 shell
-//! 还在跑的程序。不用把每个终端都接上。
+//! 终端开在各台电脑的 kuaid 里。连着哪台就订阅哪台的会话列表（`events.subscribe` 的 `sessions`）：
+//! 开了、结束了、有输出变成没输出时 kuaid 推过来，每个终端带着「多久没有输出了」、屏幕上最后一行
+//! 字和除了 shell 还在跑的程序。不用把每个终端都接上。
 //!
 //! 状态（[`TermState`]，`docs/design/sessions-status/` 第 1 节，方向 B）看输出和里面跑的程序：
 //!
@@ -13,7 +13,7 @@
 //! - 待查看：AI 终端（[`Kind::Agent`]）静默超过设置里给这家定的时长，之后还没看过。只有它标记在会话行上、
 //!   弹右下角提示和系统通知。时长默认 Claude Code、Codex 3 分钟，别的 2 分钟（设置 → 终端 → 提醒）。
 //!
-//! AI 终端的「输出」只算干活（kuaid 的 `work_ms`，协议 19 起，见 [`Listed::active`]）：屏幕上的字
+//! AI 终端的「输出」只算干活（kuaid 的 `work_ms`，见 [`Listed::active`]）：屏幕上的字
 //! 连续变了几秒以上，冒出了「esc to interrupt」（Claude Code、Codex 干活时写着），或者有人按过回车
 //! 之后的变化。闲着的 Claude Code 自己会改屏幕：检查更新时底栏闪一秒、闲久了底栏加提示、加一段回顾、
 //! 快到提示缓存过期时自己压缩对话。原来这些都算输出，看过的终端过一阵又成了待查看，「待查看 · N 分钟」
@@ -41,7 +41,7 @@
 //! 离开期间停下的都算看过。从来没记过的（第一次用这一版）也都算看过：只提醒这次运行期间停下来的。
 //!
 //! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看（悬停的提示里说了）；kuaid 认不出
-//! node 运行的是什么（旧版 kuaid 在 Windows 上把 npm 装的命令都报成 node，Git Bash 里敲的 npm 命令
+//! node 运行的是什么（kuaid 在 Windows 上可能把 npm 装的命令报成 node，Git Bash 里敲的 npm 命令
 //! 也查不到）时，要靠「从哪个预设开的」认出是哪家（[`kind_of`]）。
 
 use std::collections::{HashMap, HashSet};
@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 
 use fr_channel::{Connection, TermInfo};
 use fr_core::i18n::tr;
-use fr_core::protocol::{ARCHIVE_SINCE, Archived, WORK_SINCE};
+use fr_core::protocol::Archived;
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -141,7 +141,7 @@ impl Agent {
 pub enum Kind {
     /// 只有 shell（回到了提示符），或者程序已经结束
     Shell,
-    /// 别的命令，不提醒；不知道在跑什么（旧版 kuaid）也算这一类
+    /// 别的命令，不提醒；不知道在跑什么也算这一类
     Command,
     Agent(Agent),
 }
@@ -250,7 +250,7 @@ struct Listed {
     /// 最近一次输出的时刻，按收到时的「多久没有输出」倒推的；不知道是 None
     last_output: Option<Instant>,
     /// 最近一次干活的时刻，按 kuaid 给的「多久没干活了」（[`TermInfo::work_ms`]）倒推的；还没干过
-    /// 是 None。kuaid 比 [`WORK_SINCE`] 旧时没有这一项，和 `last_output` 一样
+    /// 是 None
     last_work: Option<Instant>,
     /// 它是哪个仓库的第几个终端（见 [`owner`]）。列表推过来、工作区和仓库列表变了时算好：原来每次
     /// 画都给每个终端把所有工作区的仓库对一遍，一帧里还要算好几遍
@@ -302,7 +302,7 @@ pub struct Row {
     pub last_output: Option<Instant>,
     /// 开出来的时刻（这台电脑的 Unix 秒）
     pub born: u64,
-    /// 除了 shell 还在跑的程序（协议 14 起 kuaid 随列表推）。空着是不知道：旧版 kuaid
+    /// 除了 shell 还在跑的程序（kuaid 随列表推）。空着是不知道
     pub programs: Option<Vec<String>>,
     /// 定时任务开出来的：哪个任务的哪一次
     pub task: Option<TaskMark>,
@@ -310,7 +310,7 @@ pub struct Row {
     pub agent: Option<fr_core::agent::Brief>,
     /// 对话会话在等人确认、回答
     pub asking: bool,
-    /// SSH 页的终端（协议 27）：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
+    /// SSH 页的终端：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
     pub ssh: Option<fr_core::protocol::SshBrief>,
 }
 
@@ -338,7 +338,7 @@ pub enum Program {
     Command,
     /// 只有 shell，或者程序已经结束
     Shell,
-    /// 不知道（旧版 kuaid 不报）
+    /// 不知道（kuaid 没报）
     Unknown,
 }
 
@@ -364,7 +364,7 @@ pub const AGENTS: &[&str] = &[
 
 impl Row {
     pub fn program(&self) -> Program {
-        // 已经结束的不用 kuaid 报也知道：旧版 kuaid 的也画成 shell，不画成「不知道」的状态点
+        // 已经结束的不用 kuaid 报也知道：没报的也画成 shell，不画成「不知道」的状态点
         if !self.alive {
             return Program::Shell;
         }
@@ -472,7 +472,7 @@ pub struct TermBoard {
     lists: HashMap<String, Vec<Listed>>,
     /// 订阅各台电脑终端列表的任务，和订阅用的连接；丢弃就不订阅了
     watches: HashMap<String, (Arc<Connection>, Task<()>)>,
-    /// 各台主机的归档（协议 24，最近结束的在前）和它是哪个仓库的，订阅它的连接、任务。断开了列表留着
+    /// 各台主机的归档（最近结束的在前）和它是哪个仓库的，订阅它的连接、任务。断开了列表留着
     archives: HashMap<String, Vec<(RepoEntry, Archived)>>,
     archive_watches: HashMap<String, (Arc<Connection>, Task<()>)>,
     /// 终端不在列表里了、名字刚从设置里去掉的：归档列表可能晚到，从这里给归档找回名字
@@ -605,8 +605,7 @@ impl TermBoard {
         }
         let mut changed = self.watches.len() != before;
         for (key, conn) in links {
-            // 旧版 kuaid 不会有（连接时就升级了），保险起见
-            if self.watches.contains_key(&key) || conn.hello.protocol < 11 {
+            if self.watches.contains_key(&key) {
                 continue;
             }
             let task = cx.spawn({
@@ -670,14 +669,13 @@ impl TermBoard {
         changed
     }
 
-    /// 跟着连上的主机订阅归档（协议 24 起）。返回有没有变。
+    /// 跟着连上的主机订阅归档。返回有没有变。
     fn sync_archive_watches(&mut self, cx: &mut Context<Self>) -> bool {
         let links: Vec<(String, Arc<Connection>)> = self
             .app
             .read(cx)
             .links
             .iter()
-            .filter(|(_, conn)| conn.hello.protocol >= ARCHIVE_SINCE)
             .map(|(key, conn)| (key.clone(), conn.clone()))
             .collect();
         let before = self.archive_watches.len();
@@ -829,39 +827,31 @@ impl TermBoard {
         self.gone_names.drain(..extra);
         let now = Instant::now();
         let old = self.lists.remove(machine).unwrap_or_default();
-        // kuaid 算得出多久没干活
-        let works = self
-            .watches
-            .get(machine)
-            .is_some_and(|(conn, _)| conn.hello.protocol >= WORK_SINCE);
         let app = self.app.read(cx);
-        let listed: Vec<Listed> =
-            list.into_iter()
-                .map(|info| {
-                    let before = old.iter().find(|listed| listed.info.term == info.term);
-                    // 正在输出时 kuaid 隔几秒才推一次，这个时刻会落后几秒；输出停下以后它还会推一次，
-                    // 到判断状态的时候（停下 10 秒后）已经是准的
-                    let ago = |ms: u64| now.checked_sub(Duration::from_millis(ms));
-                    let last_output = (info.idle_ms.and_then(ago))
-                        .or(before.and_then(|listed| listed.last_output));
-                    let last_work = match works {
-                        true => (info.work_ms.and_then(ago))
-                            .or(before.and_then(|listed| listed.last_work)),
-                        false => last_output,
-                    };
-                    let born = before
-                        .map(|listed| listed.born)
-                        .unwrap_or_else(|| secs.saturating_sub(info.age));
-                    let owner = owner(app, machine, &info.key, &info.cwd);
-                    Listed {
-                        info,
-                        last_output,
-                        last_work,
-                        owner,
-                        born,
-                    }
-                })
-                .collect();
+        let listed: Vec<Listed> = list
+            .into_iter()
+            .map(|info| {
+                let before = old.iter().find(|listed| listed.info.term == info.term);
+                // 正在输出时 kuaid 隔几秒才推一次，这个时刻会落后几秒；输出停下以后它还会推一次，
+                // 到判断状态的时候（停下 10 秒后）已经是准的
+                let ago = |ms: u64| now.checked_sub(Duration::from_millis(ms));
+                let last_output =
+                    (info.idle_ms.and_then(ago)).or(before.and_then(|listed| listed.last_output));
+                let last_work =
+                    (info.work_ms.and_then(ago)).or(before.and_then(|listed| listed.last_work));
+                let born = before
+                    .map(|listed| listed.born)
+                    .unwrap_or_else(|| secs.saturating_sub(info.age));
+                let owner = owner(app, machine, &info.key, &info.cwd);
+                Listed {
+                    info,
+                    last_output,
+                    last_work,
+                    owner,
+                    born,
+                }
+            })
+            .collect();
         // 不在了的终端不用再记着
         let here = |id: &TermId| {
             id.machine != machine || listed.iter().any(|listed| listed.info.term == id.term)
@@ -1913,11 +1903,11 @@ pub(crate) mod tests {
                 ..plain_row(id, entry, 1)
             }
         };
-        assert_eq!(row(true, None).program(), Program::Unknown, "旧版 kuaid");
+        assert_eq!(row(true, None).program(), Program::Unknown, "没报程序");
         assert_eq!(
             row(false, None).program(),
             Program::Shell,
-            "旧版 kuaid、已结束"
+            "没报程序、已结束"
         );
         assert_eq!(row(true, Some(&[])).program(), Program::Shell);
         assert_eq!(row(true, Some(&["claude"])).program(), Program::Agent);
@@ -2027,7 +2017,7 @@ pub(crate) mod tests {
         assert_eq!(Agent::of("gemini"), Some(Agent::Other));
         assert_eq!(Agent::of("cargo"), None);
         assert_eq!(kind_of(Some(&names(&[])), true, None), Kind::Shell);
-        assert_eq!(kind_of(None, true, None), Kind::Command, "旧版 kuaid");
+        assert_eq!(kind_of(None, true, None), Kind::Command, "没报程序");
         assert_eq!(
             kind_of(Some(&names(&["claude"])), false, None),
             Kind::Shell,

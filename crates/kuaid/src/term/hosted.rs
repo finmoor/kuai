@@ -4,6 +4,8 @@
 //! （[`Backend::pause`]），等它回「停好了」：这之前的输出都进了屏幕，这之后的留在托管进程手里，
 //! 新的常驻进程连上去接着收，一个字节也不丢。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,7 +41,7 @@ pub struct Hosted {
 impl Hosted {
     /// 起一个托管进程，在里面开终端。`token` 是连它要交的口令。
     pub fn spawn(spawn: &Spawn, token: &str) -> Result<Hosted> {
-        let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
+        let exe = crate::exe().context(tr("无法确定 kuaid 路径"))?;
         let launch = Launch {
             token: token.to_string(),
             program: match (spawn.program.is_empty(), spawn.shell.is_empty()) {
@@ -56,7 +58,8 @@ impl Hosted {
         // 启动参数放在运行目录的一个文件里（托管进程不继承我们的句柄，见 `crate::win`），它读完就删
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let run = crate::dirs::kuai_root().join("run");
-        std::fs::create_dir_all(&run).with_context(|| format!("无法创建 {}", run.display()))?;
+        std::fs::create_dir_all(&run)
+            .with_context(|| tf!("无法创建 {path}", path = run.display()))?;
         let launch_path = run.join(format!(
             "host-{}-{}.json",
             std::process::id(),
@@ -65,24 +68,24 @@ impl Hosted {
         let answer = answer_path(&launch_path);
         let _ = std::fs::remove_file(&answer);
         std::fs::write(&launch_path, serde_json::to_string(&launch)?)
-            .context("写入启动参数失败")?;
+            .context(tr("写入启动参数失败"))?;
         let launched =
             crate::win::spawn_detached(&exe, &["--pty-host", &launch_path.to_string_lossy()])
-                .with_context(|| format!("无法启动 {}", exe.display()))
+                .with_context(|| tf!("无法启动 {program}", program = exe.display()))
                 .and_then(|mut child| {
                     let deadline = Instant::now() + LAUNCH_WAIT;
                     loop {
                         if let Ok(text) = std::fs::read_to_string(&answer) {
                             return serde_json::from_str::<Launched>(&text)
-                                .context("托管进程启动失败");
+                                .context(tr("终端托管进程启动失败"));
                         }
                         let gone = matches!(child.try_wait(), Ok(Some(())));
                         // 退出前可能刚写完回答：再看一眼
                         if gone && !answer.exists() {
-                            bail!("终端托管进程启动失败，详见 ~/.kuai/run/kuaid.log");
+                            bail!(tr("终端托管进程启动失败。请查看 ~/.kuai/run/kuaid.log。"));
                         }
                         if Instant::now() >= deadline {
-                            bail!("终端托管进程无响应");
+                            bail!(tr("终端托管进程无响应"));
                         }
                         std::thread::sleep(Duration::from_millis(10));
                     }
@@ -103,12 +106,13 @@ impl Hosted {
     }
 
     fn connect(port: u16, pid: u32, token: &str) -> Result<Hosted> {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).context("无法连接终端托管进程")?;
+        let mut stream =
+            TcpStream::connect(("127.0.0.1", port)).context(tr("无法连接终端托管进程"))?;
         let _ = stream.set_nodelay(true);
         stream
             .write_all(wire::greeting(token).as_bytes())
-            .context("无法连接终端托管进程")?;
-        let reader = stream.try_clone().context("连接不可用")?;
+            .context(tr("无法连接终端托管进程"))?;
+        let reader = stream.try_clone().context(tr("连接不可用"))?;
         let (paused_tx, paused_rx) = mpsc::channel();
         Ok(Hosted {
             port,
@@ -347,6 +351,7 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
         ]
         .map(|(key, value)| (key.to_string(), value.to_string())),
     );
+    super::add_kuai_env(&mut env);
     env.extend(extra.iter().cloned());
     env
 }

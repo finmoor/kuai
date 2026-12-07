@@ -383,7 +383,7 @@ impl RepoView {
                         let paths = &this.subs.paths;
                         this.subs.summaries.retain(|path, _| paths.contains(path));
                     }
-                    // 旧的 kuaid 不认识这个请求、目录读不了：当成没有子仓库
+                    // 目录读不了：当成没有子仓库
                     Err(err) => log::info!("{}：找子仓库失败：{err:#}", this.entry.path),
                 }
                 // 正在看总览表、子仓库却都没了：回到提交历史

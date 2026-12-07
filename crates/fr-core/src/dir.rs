@@ -31,7 +31,7 @@ pub fn list_dir(path: &str) -> Result<DirListing> {
     list_dir_with(path, false)
 }
 
-/// 同 [`list_dir`]；`hidden` 时以 `.` 开头的目录（`.git` 除外）也列，标上 [`DirEntry::hidden`]。
+/// 同 [`dir.list`]；`hidden` 时以 `.` 开头的目录（`.git` 除外）也列，标上 [`DirEntry::hidden`]。
 /// 顺带往上找这个目录在哪个仓库里（[`DirListing::root`]）。
 pub fn list_dir_with(path: &str, hidden: bool) -> Result<DirListing> {
     let home = home();
@@ -70,7 +70,7 @@ pub fn list_dir_with(path: &str, hidden: bool) -> Result<DirListing> {
         parent: dir.parent().map(show),
         repo: dir.join(".git").exists(),
         root: enclosing_repo(&dir).map(|root| show(&root)),
-        entries,
+        items: entries,
     })
 }
 
@@ -113,10 +113,10 @@ mod tests {
         std::fs::write(root.join("file.txt"), "x").unwrap();
 
         let listing = list_dir(&root.to_string_lossy()).unwrap();
-        let names: Vec<_> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        let names: Vec<_> = listing.items.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["A-plain", "b-repo"]);
-        assert!(!listing.entries[0].repo);
-        assert!(listing.entries[1].repo);
+        assert!(!listing.items[0].repo);
+        assert!(listing.items[1].repo);
         assert!(!listing.repo);
         assert!(listing.parent.is_some());
 

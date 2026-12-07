@@ -279,12 +279,12 @@ fn no_answer(stderr: &mut impl std::io::Read) -> anyhow::Error {
         .take(3)
         .collect();
     match tail.is_empty() {
-        true => anyhow::anyhow!("{}", tr("Claude 没有回应")),
+        true => anyhow::anyhow!("{}", tr("Claude 未响应")),
         false => anyhow::anyhow!("{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")),
     }
 }
 
-/// 额度（`agent_quota`，见 `quota.rs`）：启动一次，`initialize` 以后问 `get_usage`（不花额度），
+/// 额度（`quota.get`，见 `quota.rs`）：启动一次，`initialize` 以后问 `get_usage`（不花额度），
 /// 返回两个回答。
 pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
     let start = StartArgs {
@@ -343,7 +343,7 @@ pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
             bail!("{}", response["error"].as_str().unwrap_or_default());
         }
     }
-    let usage = usage.ok_or_else(|| anyhow::anyhow!("{}", tr("Claude 没有回应")))?;
+    let usage = usage.ok_or_else(|| anyhow::anyhow!("{}", tr("Claude 未响应")))?;
     Ok((init["response"].clone(), usage["response"].clone()))
 }
 
@@ -554,7 +554,7 @@ impl Driver for Claude {
             .handler
             .asks
             .remove(&ask.id)
-            .context(tr("这个问题已经回答过了"))?;
+            .context(tr("此问题已回答"))?;
         let response = permission_response(&pending, ask, answer);
         if response["behavior"] == "deny" {
             inner.handler.declined.insert(pending.tool_use_id.clone());
@@ -994,7 +994,7 @@ impl Handler {
                 .filter(|text| !text.is_empty())
                 .map(str::to_string)
                 .or_else(|| value["errors"].as_array().map(|e| join_strings(e)))
-                .unwrap_or_else(|| tr("出错了").to_string());
+                .unwrap_or_else(|| tr("未知错误").to_string());
             let id = sink.local_id();
             let mut item = sink.new_item(id, ItemStatus::Failed, Body::Error { text });
             item.end = Some(item.at);
@@ -1719,9 +1719,9 @@ fn on_fast_mode(sink: &Sink, value: &Value) {
 fn fast_off_text(reason: Option<&str>) -> Option<&'static str> {
     Some(match reason? {
         "sdk_opt_in_required" | "pending" => return None,
-        "extra_usage_disabled" => tr("快速模式要先开启额外用量，已改用标准速度。"),
+        "extra_usage_disabled" => tr("快速模式需要开启额外用量。已改用标准速度。"),
         "free" => tr("快速模式需要付费订阅，已改用标准速度。"),
-        "preference" => tr("组织关闭了快速模式，已改用标准速度。"),
+        "preference" => tr("组织已停用快速模式。已改用标准速度。"),
         "model_not_allowed" => tr("此模型不能使用快速模式，已改用标准速度。"),
         _ => tr("快速模式暂不可用，已改用标准速度。"),
     })

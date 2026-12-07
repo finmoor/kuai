@@ -1,7 +1,7 @@
-//! 定时任务（协议 18，格式见 `fr_core::tasks`）：保存、推给订阅的客户端、到点运行。
+//! 定时任务（格式见 `fr_core::tasks`）：保存、推给订阅的客户端、到点运行。
 //!
-//! - 所有客户端共用一份：`task_apply` 改完存盘，把整份（连同运行记录、主机现在的时间）推给每个
-//!   `task_watch` 着的客户端。只有常驻进程写这个文件，不用跨进程的锁。
+//! - 所有客户端共用一份：`task.apply` 改完存盘，推给订阅 `tasks` 的客户端（任务、运行记录、主机
+//!   现在的时间，见 `events`）。只有常驻进程写这个文件，不用跨进程的锁。
 //! - 调度（[`Tasks::start`]，只在常驻进程里）：隔几秒看一次本地时间，到了新的一分钟就运行这一分钟
 //!   该运行的任务。两次之间隔了好几分钟（kuaid 没在运行、主机睡着了）时，按任务的设置补运行错过的
 //!   最近一次，或者记一条「已跳过」。调度线程只登记到期的任务，开终端、建工作树（可能要等网络）放在
@@ -12,18 +12,18 @@
 //!   工作树里没有改动的连同分支删除（读不出有没有改动、有新提交、有改动的都留着，绝不强删）。
 //! - 跟着：每次看时间顺便看一遍各次运行的会话，记下最后一行、用了多久、结束没有。会话按「编号加开出
 //!   来的时刻」认，kuaid 重启后编号会重用，旧记录认不到新开的终端。
-//! - 转为普通会话（协议 19，`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
+//! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::events::Topic;
 use fr_core::i18n::tr;
-use fr_core::protocol::Response;
 use fr_core::schedule::{Schedule, Wall};
 use fr_core::task::{self, ArgStyle, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
 use fr_core::tasks::{
@@ -34,6 +34,7 @@ use fr_core::tf;
 
 use crate::clock;
 use crate::conn::Shared;
+use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
 use crate::term::screen::is_reply;
 use crate::term::{Session, Size, session_key};
@@ -71,13 +72,7 @@ const SETTLED: Duration = Duration::from_secs(10);
 /// （见 `settle`）
 const RESUMED: Duration = Duration::from_secs(60);
 /// 提示词没送到的原因（记在运行记录的 `reason`）
-const NOT_DELIVERED: &str = "提示词未送达：程序没有起来或已退出";
-
-struct Watcher {
-    conn: u64,
-    id: u64,
-    out: Outbox,
-}
+const NOT_DELIVERED: &str = fr_core::i18n::tr_key("提示词发送失败：程序未启动或已退出");
 
 /// 到期、等着启动的一次运行。
 struct Job {
@@ -105,7 +100,8 @@ pub struct Tasks {
     /// 结束的会话最后的画面放在这里，一次运行一个文件
     screens: PathBuf,
     file: Mutex<TaskFile>,
-    watchers: Mutex<Vec<Watcher>>,
+    /// 改动推给哪（见 [`Self::attach`]）
+    events: OnceLock<Arc<Events>>,
     /// 还没记成结束的各次运行的会话（终端编号 → 会话）。程序结束时正好有人接着看的会话，会立刻
     /// 从登记表里拿掉（见 `Session::finish`），自己留一份才存得下它最后的画面。只放认过是这次运行
     /// 的会话（见 [`mine`]）。只在持着 `file` 的锁时动它
@@ -162,7 +158,7 @@ impl Tasks {
             screens: path.with_file_name("task-screens"),
             path,
             file: Mutex::new(file),
-            watchers: Mutex::default(),
+            events: OnceLock::new(),
             held: Mutex::default(),
             offset: Mutex::default(),
             first: AtomicBool::new(true),
@@ -170,6 +166,11 @@ impl Tasks {
             hold: Mutex::default(),
             starting: Mutex::default(),
         }
+    }
+
+    /// 改动推给 `events`（建 `Shared` 时接上）。
+    pub fn attach(&self, events: Arc<Events>) {
+        let _ = self.events.set(events);
     }
 
     /// 一次运行的会话：先找自己留着的，再找登记表（重启、升级后接手的会话只在登记表里，找到了
@@ -215,31 +216,17 @@ impl Tasks {
         (scheduled, terms)
     }
 
-    /// 订阅：马上推一份现在的，之后每次有改动推一份。
-    pub fn watch(&self, conn: u64, id: u64, out: &Outbox) {
-        // 持着锁登记、发第一份：和改动的推送不会交错
+    /// 订阅 `tasks`：持着锁登记、推快照，和改动的推送不会交错。
+    pub fn join(&self, events: &Events, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
         let file = self.file.lock().unwrap();
-        self.watchers.lock().unwrap().push(Watcher {
-            conn,
-            id,
-            out: out.clone(),
-        });
-        out.push(&update(id, &pushed(&file)), &[]);
+        events.join(conn, id, out, Topic::Tasks, Now::Items(items(&file)), since);
     }
 
-    /// 不订阅了：`id` 为 None 是这个客户端的全部（断开了）。
-    pub fn unwatch(&self, conn: u64, id: Option<u64>) {
-        self.watchers
-            .lock()
-            .unwrap()
-            .retain(|w| !(w.conn == conn && id.is_none_or(|id| id == w.id)));
-    }
-
-    /// 执行一串改动，存盘，推给订阅的。`protocol` 是发来改动的客户端的协议版本。
-    pub fn apply(&self, ops: &[TaskOp], protocol: u32) -> Result<TaskFile> {
+    /// 执行一串改动，存盘，推给订阅的。
+    pub fn apply(&self, ops: &[TaskOp]) -> Result<TaskFile> {
         let mut file = self.file.lock().unwrap();
         let mut next = file.clone();
-        let changed = next.apply_as(ops, protocol)?;
+        let changed = next.apply(ops)?;
         if changed {
             // 第一次有任务：从现在算起，之前的不算错过
             if next.checked.is_none() {
@@ -274,16 +261,14 @@ impl Tasks {
         self.notify(file);
     }
 
+    /// 推给订阅的。持着 `file` 的锁调用：推出去的先后和改的先后一致。
     fn notify(&self, file: &TaskFile) {
-        let copy = pushed(file);
-        for watcher in self.watchers.lock().unwrap().iter() {
-            watcher
-                .out
-                .push_latest(watcher.id, &update(watcher.id, &copy), &[]);
+        if let Some(events) = self.events.get() {
+            events.publish(Topic::Tasks, Now::Items(items(file)));
         }
     }
 
-    /// `task_screen`：一次运行结束时存下的画面。
+    /// `task.screen`：一次运行结束时存下的画面。
     pub fn screen(&self, run: &str) -> Result<Vec<u8>> {
         if !run.starts_with('r') || !run[1..].bytes().all(|b| b.is_ascii_digit()) {
             bail!(tr("运行记录不存在"));
@@ -321,7 +306,7 @@ impl Tasks {
         }
     }
 
-    /// `task_run`：立即运行一次。
+    /// `task.run`：立即运行一次。
     pub fn run_now(&self, shared: &Arc<Shared>, id: &str) -> Result<Run> {
         let task = self
             .file
@@ -789,7 +774,7 @@ impl Tasks {
         })
     }
 
-    /// `term_close`：是哪次运行的终端，就先存下画面再结束它、收拾工作树，返回 true；不是的不动。
+    /// `session.close`：是哪次运行的终端，就先存下画面再结束它、收拾工作树，返回 true；不是的不动。
     /// 编号对得上、开出来的时刻对不上的，是 kuaid 重启前遗留的旧记录：只把它记成结束，终端交给
     /// 调用的人照常结束。
     pub fn close_term(&self, shared: &Shared, term: &str) -> bool {
@@ -935,7 +920,7 @@ fn derive(
     (due, skipped, spent)
 }
 
-/// `task_trust`（协议 21）：所选程序信任了任务运行的目录没有，`grant` 时没信任就替它信任。
+/// `task_trust`：所选程序信任了任务运行的目录没有，`grant` 时没信任就替它信任。
 pub fn trust(ask: &TrustAsk) -> Result<TrustState> {
     let dir = run_dir(&ask.repo, &ask.dir)?;
     let trusted = match ask.grant {
@@ -948,12 +933,13 @@ pub fn trust(ask: &TrustAsk) -> Result<TrustState> {
     Ok(TrustState { trusted })
 }
 
-/// `session_dir`（协议 22）：给一个不绑仓库的会话新建目录 `~/.kuai/sessions/<日期-时间>`（重名就在
+/// `session.dir`：给一个不绑仓库的会话新建目录 `~/.kuai/sessions/<日期-时间>`（重名就在
 /// 后面加序号），要运行的程序会问信任的就替它信任（信任不了只记日志，会停在程序的确认上）。
 /// 目录会话结束后留着（里面可能有程序的产物），卸载时也不删。
 pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks::SessionDir> {
     let root = crate::dirs::kuai_root().join(fr_core::protocol::SESSION_DIR);
-    std::fs::create_dir_all(&root).with_context(|| format!("无法新建 {}", root.display()))?;
+    std::fs::create_dir_all(&root)
+        .with_context(|| tf!("无法创建 {path}", path = root.display()))?;
     let now = clock::now().wall;
     let base = format!(
         "{:04}{:02}{:02}-{:02}{:02}",
@@ -965,7 +951,7 @@ pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks
             n => root.join(format!("{base}-{n}")),
         })
         .find(|dir| std::fs::create_dir(dir).is_ok())
-        .with_context(|| format!("无法在 {} 中新建目录", root.display()))?;
+        .with_context(|| tf!("无法在 {dir} 中新建目录", dir = root.display()))?;
     if let Some(style) = ArgStyle::detect(&ask.command).filter(|style| style.asks_trust())
         && let Err(err) = crate::trust::grant(style, &ask.command, &dir)
     {
@@ -998,7 +984,7 @@ fn claim_dir(dir: &Path, id: &str, ran: bool) -> Result<()> {
         anyhow::anyhow!(
             "{}",
             tf!(
-                "任务目录 {path} 已被占用，请改任务名称",
+                "任务目录 {path} 已被占用。请重命名任务。",
                 path = dir.display()
             )
         )
@@ -1050,7 +1036,7 @@ fn ensure_trust(task: &Task, dir: &str, run: &mut Run) -> Option<String> {
         }
         Ok((Granted::Already, _)) => None,
         Ok((Granted::NoConfig, _)) => {
-            Some(tr("程序的配置还没有，未替它信任目录，可能停在信任确认上").to_string())
+            Some(tr("未找到程序配置，无法信任运行目录。运行时可能需要确认。").to_string())
         }
         Err(err) => {
             let err = format!("{err:#}");
@@ -1058,7 +1044,7 @@ fn ensure_trust(task: &Task, dir: &str, run: &mut Run) -> Option<String> {
                 "定时任务「{}」无法替程序信任 {dir}：{err}",
                 task.name
             ));
-            Some(tf!("无法替程序信任目录：{err}", err = err.as_str()))
+            Some(tf!("无法信任此目录：{err}", err = err.as_str()))
         }
     }
 }
@@ -1155,22 +1141,36 @@ fn settle(run: &mut Run, quiet: Option<Duration>, entered: Option<Duration>, now
 fn pushed(file: &TaskFile) -> TaskFile {
     let mut copy = file.clone();
     copy.clock = Some(clock::now().clock);
-    #[cfg(unix)]
-    {
-        // SAFETY: 没有参数，只读进程的有效用户
-        copy.root = unsafe { libc::geteuid() } == 0;
-    }
     copy
 }
 
-/// 推给订阅者的一条：流里的一块，`result` 是整份。
-fn update(id: u64, file: &TaskFile) -> Response {
-    Response {
-        id,
-        chunk: true,
-        result: serde_json::to_value(file).ok(),
-        ..Default::default()
-    }
+/// 订阅 `tasks` 推的对象：任务、运行记录（新的在前）、主机的钟（编号为空）。
+fn items(file: &TaskFile) -> Vec<Item> {
+    let item = |kind, id: &str, data| Item {
+        kind,
+        id: id.to_string(),
+        data,
+        mark: None,
+    };
+    let tasks = (file.tasks.iter()).map(|task| {
+        item(
+            "task",
+            &task.id,
+            serde_json::to_value(task).unwrap_or_default(),
+        )
+    });
+    let runs = (file.runs.iter()).map(|run| {
+        item(
+            "run",
+            &run.id,
+            serde_json::to_value(run).unwrap_or_default(),
+        )
+    });
+    let clock = serde_json::to_value(clock::now().clock).unwrap_or_default();
+    tasks
+        .chain(runs)
+        .chain([item("clock", "", clock)])
+        .collect()
 }
 
 fn now_secs() -> u64 {
@@ -1180,7 +1180,7 @@ fn now_secs() -> u64 {
 }
 
 /// 这个仓库的终端还没用过的序号（从 2 起：第 1 个留给仓库页自己开的），拼成会话的名字。
-fn free_key(keys: &[String], repo: &str) -> String {
+pub(crate) fn free_key(keys: &[String], repo: &str) -> String {
     let normalized = session_key(repo);
     let used: Vec<u32> = keys
         .iter()
@@ -1225,7 +1225,7 @@ fn shell_kind(shell: &[String]) -> Shell {
     }
 }
 
-/// 新建会话页开的会话（协议 23 起的 `term_open` 的 `launch`）：和任务的运行一样替用户输入命令和
+/// 新建会话页开的会话（`term.open` 的 `launch`）：和任务的运行一样替用户输入命令和
 /// 第一句话。
 pub(crate) fn type_first(
     session: Arc<Session>,
@@ -1410,7 +1410,7 @@ fn remote_default(repo: &Path) -> String {
 /// `base..rev` 之间有几个提交。
 fn commits_beyond(dir: &Path, base: &str, rev: &str) -> Result<u32> {
     let out = fr_core::git::run(dir, &["rev-list", "--count", &format!("{base}..{rev}")])?;
-    text(out).parse::<u32>().context(tr("无法读出提交数"))
+    text(out).parse::<u32>().context(tr("无法读取提交数"))
 }
 
 /// 工作树、分支相对开出来的那个提交 `base` 改了什么：改了的文件（已提交的、暂存的、没提交的、新加的
@@ -1423,7 +1423,7 @@ fn count_changes(
     base: Option<&str>,
     branch: Option<&str>,
 ) -> Result<u32> {
-    let base = base.context(tr("没有记录工作树的起点"))?;
+    let base = base.context(tr("未记录工作树的起点"))?;
     // 起点在仓库里还认得：认不得说明仓库不对（改名、移走了）
     fr_core::git::run(
         repo,

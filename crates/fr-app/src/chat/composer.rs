@@ -98,7 +98,7 @@ impl ChatView {
             .current_model()
             .filter(|model| !model.tiers.is_empty())?;
         let tier = &self.state.info.tier;
-        // 旧版 kuaid 不报：按程序设置里的算
+        // 会话没报：按程序设置里的算
         let fallback = match tier.is_empty() {
             true => self.state.caps.tier.as_str(),
             false => "",

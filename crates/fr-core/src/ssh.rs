@@ -1,5 +1,5 @@
 //! 起 ssh 用的那几样：系统的 ssh 在哪、每次都带的选项、登录一台服务器的选项。
-//! 客户端连服务器、kuaid 替客户端连它配置的服务器（协议 10，见 kuaid 的 `relay`）共用。
+//! 客户端连服务器、kuaid 替客户端连它配置的服务器（见 kuaid 的 `relay`）共用。
 
 use crate::i18n::tr;
 use std::path::PathBuf;
@@ -286,9 +286,167 @@ pub fn local_user() -> String {
     std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
 }
 
+/// ssh 目标拆开的三段；没有的那段是空串。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Target {
+    /// 主机名、IP，或者 `~/.ssh/config` 里的主机别名
+    pub host: String,
+    pub user: String,
+    pub port: String,
+}
+
+impl Target {
+    /// 拆开 `host`、`user@host`、`ssh://user@host:port`；`host:端口`、`[IPv6]:端口` 也认。
+    pub fn parse(destination: &str) -> Target {
+        let text = destination.trim();
+        let rest = text
+            .strip_prefix("ssh://")
+            .map_or(text, |rest| rest.trim_end_matches('/'));
+        // 用户名里可以有 @（比如域账号），以最后一个为界
+        let (user, rest) = rest.rsplit_once('@').unwrap_or(("", rest));
+        let (host, port) = match rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            Some((host, tail)) => (host, tail.strip_prefix(':').unwrap_or("")),
+            None => match rest.rsplit_once(':') {
+                // 只有一个冒号、后面全是数字才是端口；冒号多的是不带方括号的 IPv6 地址
+                Some((host, port))
+                    if !host.contains(':')
+                        && !port.is_empty()
+                        && port.chars().all(|c| c.is_ascii_digit()) =>
+                {
+                    (host, port)
+                }
+                _ => (rest, ""),
+            },
+        };
+        Target {
+            host: host.to_string(),
+            user: user.to_string(),
+            port: port.to_string(),
+        }
+    }
+
+    /// 地址里有没有 [`Self::parse`] 解释不了、会悄悄丢掉或者原样交给 ssh 的部分：方括号后面跟的
+    /// 不是「:端口」、只有左方括号、一个冒号后面不是端口、主机名里有空白。表单保存和测试连接前拿它
+    /// 校验，免得填错的地址被改成另一个目标。
+    pub fn well_formed(destination: &str) -> bool {
+        let text = destination.trim();
+        let rest = text
+            .strip_prefix("ssh://")
+            .map_or(text, |rest| rest.trim_end_matches('/'));
+        let (_, rest) = rest.rsplit_once('@').unwrap_or(("", rest));
+        let port = |port: &str| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+        if rest.chars().any(char::is_whitespace) {
+            return false;
+        }
+        match rest.strip_prefix('[') {
+            Some(inner) => inner.split_once(']').is_some_and(|(host, tail)| {
+                !host.is_empty() && (tail.is_empty() || tail.strip_prefix(':').is_some_and(port))
+            }),
+            None if rest.contains(']') => false,
+            // 只有一个冒号：后面得是端口；冒号多的是不带方括号的 IPv6 地址
+            None => match rest.split_once(':') {
+                Some((_, tail)) if !tail.contains(':') => port(tail),
+                _ => true,
+            },
+        }
+    }
+
+    /// `user@host:port`，没有的段不写。VS Code 的 Remote-SSH 认这种写法。
+    pub fn authority(&self) -> String {
+        let mut text = String::new();
+        if !self.user.is_empty() {
+            text.push_str(&self.user);
+            text.push('@');
+        }
+        if self.port.is_empty() {
+            text.push_str(&self.host);
+        } else if self.host.contains(':') {
+            text.push_str(&format!("[{}]:{}", self.host, self.port));
+        } else {
+            text.push_str(&format!("{}:{}", self.host, self.port));
+        }
+        text
+    }
+
+    /// 拼成交给 ssh 的目标：有端口的写成 `ssh://…`（ssh 只在这种写法里认端口）。
+    pub fn compose(&self) -> String {
+        if self.port.is_empty() {
+            self.authority()
+        } else {
+            format!("ssh://{}", self.authority())
+        }
+    }
+
+    /// 端口是不是 1～65535 的数字。
+    pub fn port_ok(&self) -> bool {
+        self.port.parse::<u16>().is_ok_and(|port| port > 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh目标拆开再拼回去() {
+        let target = |host: &str, user: &str, port: &str| Target {
+            host: host.into(),
+            user: user.into(),
+            port: port.into(),
+        };
+        for (text, parts) in [
+            ("dev", target("dev", "", "")),
+            ("root@192.0.2.8", target("192.0.2.8", "root", "")),
+            (
+                "ssh://root@192.0.2.8:2222",
+                target("192.0.2.8", "root", "2222"),
+            ),
+            (
+                "ssh://git.example.com:2222",
+                target("git.example.com", "", "2222"),
+            ),
+            (
+                "u@corp.example.com@bastion",
+                target("bastion", "u@corp.example.com", ""),
+            ),
+            (
+                "ssh://u@[2001:db8::1]:2222",
+                target("2001:db8::1", "u", "2222"),
+            ),
+            ("u@2001:db8::1", target("2001:db8::1", "u", "")),
+        ] {
+            assert_eq!(Target::parse(text), parts, "{text}");
+            assert_eq!(parts.compose(), text, "{text}");
+        }
+        // 这几种写法也认，拼回去是规范的写法
+        assert_eq!(Target::parse(" ssh://dev/ "), target("dev", "", ""));
+        assert_eq!(Target::parse("dev:2200"), target("dev", "", "2200"));
+        assert_eq!(target("dev", "", "2200").compose(), "ssh://dev:2200");
+        // Remote-SSH 用的写法不带 ssh://
+        assert_eq!(target("dev", "root", "2200").authority(), "root@dev:2200");
+
+        for good in [
+            "dev",
+            "u@dev:2200",
+            "ssh://u@[2001:db8::1]:2222",
+            "[::1]",
+            "u@2001:db8::1",
+        ] {
+            assert!(Target::well_formed(good), "{good}");
+        }
+        // 方括号后面多了东西、只有左方括号、一个冒号后面不是端口、有空格：parse 会丢掉或者原样交给 ssh
+        for bad in [
+            "[::1]xyz", "[::1]:", "[::1", "::1]", "dev:abc", "dev:", "my host",
+        ] {
+            assert!(!Target::well_formed(bad), "{bad}");
+        }
+
+        assert!(target("dev", "", "22").port_ok());
+        assert!(target("dev", "", "65535").port_ok());
+        for bad in ["", "0", "65536", "22a", "-1"] {
+            assert!(!target("dev", "", bad).port_ok(), "{bad}");
+        }
+    }
 
     #[test]
     fn 私钥和密码登录变成_ssh_的选项() {

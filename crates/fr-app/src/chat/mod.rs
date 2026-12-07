@@ -1,12 +1,12 @@
 //! 对话页（`docs/design/chat-view/` 第六版，照 T3 Code）。
 //!
-//! Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（协议 25 的 `agent_*`，条目和事件见
-//! [`fr_core::agent`]）。这里订阅一个会话（`agent_watch`：先整份，之后逐条、逐字），排成一行行（按轮
+//! Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（`chat.*`，条目和事件见
+//! [`fr_core::agent`]）。这里订阅一个会话（`chat.watch`：先整份，之后逐条、逐字），排成一行行（按轮
 //! 分见 [`model`]，画见 [`render`]），输入框见 [`composer`]：
 //!
-//! - 发消息：`agent_send`。程序干活时说的话由 kuaid 插进这一轮（Codex、OpenCode）或者排队（Claude）。
-//! - 确认、提问由程序发来（[`fr_core::agent::Ask`]），固定在输入框上方，`agent_answer` 回答。
-//! - 停止 `agent_stop`；换模型、思考深度、模式 `agent_set`。
+//! - 发消息：`chat.send`。程序干活时说的话由 kuaid 插进这一轮（Codex、OpenCode）或者排队（Claude）。
+//! - 确认、提问由程序发来（[`fr_core::agent::Ask`]），固定在输入框上方，`chat.answer` 回答。
+//! - 停止 `chat.cancel`；换模型、思考深度、模式 `chat.set`。
 //!
 //! 归档的会话只读：订阅推完整份就结束，没有输入框。
 

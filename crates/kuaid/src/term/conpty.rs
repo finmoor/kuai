@@ -7,6 +7,8 @@
 //! 随 Kuai 带来，见 `vendor/conpty`），没有或开不了才用系统自带的。系统自带的把程序要鼠标的请求
 //! （`ESC[?1000h` 等）吞掉，终端就不知道程序要了鼠标，Claude Code 这类程序收不到滚轮；新版照转。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt as _;
@@ -60,7 +62,7 @@ fn system_api() -> Api {
 fn bundled_api() -> Option<Api> {
     static BUNDLED: OnceLock<Option<Api>> = OnceLock::new();
     *BUNDLED.get_or_init(|| {
-        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let dir = crate::exe().ok()?.parent()?.to_path_buf();
         if !dir.join("OpenConsole.exe").is_file() {
             return None;
         }
@@ -130,7 +132,7 @@ impl Console {
         size: Size,
     ) -> Result<(Console, File, File)> {
         if program.is_empty() {
-            bail!("没有可启动的 shell");
+            bail!(tr("未找到可用的 shell"));
         }
         let (in_read, in_write) = pipe()?;
         let (out_read, out_write) = pipe()?;
@@ -158,7 +160,10 @@ impl Console {
             )
         };
         if created < 0 {
-            bail!("无法创建伪控制台（0x{created:08x}）");
+            bail!(tf!(
+                "无法创建伪控制台（{code}）",
+                code = format!("0x{created:08x}")
+            ));
         }
         let started = start_process(hpc, program, cwd, env);
         let (process, pid) = match started {
@@ -255,7 +260,7 @@ fn start_process(
             ) != 0
     };
     if !ready {
-        return Err(std::io::Error::last_os_error()).context("无法准备进程属性");
+        return Err(std::io::Error::last_os_error()).context(tr("无法准备进程属性"));
     }
     // SAFETY: 全零是这个结构体的合法初值
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -288,7 +293,7 @@ fn start_process(
     // SAFETY: list 是上面初始化过的
     unsafe { DeleteProcThreadAttributeList(list) };
     if created == 0 {
-        return Err(error).with_context(|| format!("无法启动 {}", program[0]));
+        return Err(error).with_context(|| tf!("无法启动 {program}", program = program[0]));
     }
     // 先放进作业再让它跑：它起的子进程都在作业里
     // SAFETY: 句柄都是刚拿到的；作业开不了也照常用，只是结束时带不走孙进程
@@ -323,7 +328,7 @@ fn pipe() -> Result<(HANDLE, HANDLE)> {
     let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
     // SAFETY: 两个输出位置都合法
     if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) } == 0 {
-        return Err(std::io::Error::last_os_error()).context("无法创建管道");
+        return Err(std::io::Error::last_os_error()).context(tr("无法创建管道"));
     }
     Ok((read, write))
 }

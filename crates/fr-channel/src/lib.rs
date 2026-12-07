@@ -18,6 +18,7 @@ mod local;
 mod remote;
 
 use fr_core::i18n::tr;
+use fr_core::protocol::method as m;
 use fr_core::tf;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -133,9 +134,9 @@ pub enum TermItem {
     },
     /// 程序的一块输出（接上已有会话时，开头几块是还原屏幕用的）
     Output(Vec<u8>),
-    /// 这个会话记着的全部发出去的消息，从早到晚（协议 16 起：接上时一次，之后每多一条一次）
+    /// 这个会话记着的全部发出去的消息，从早到晚（接上时一次，之后每多一条一次）
     Marks(Vec<TermMark>),
-    /// SSH 会话连到哪一步了（协议 27 起：接上时一次，之后每变一次；结束前的那一次带着是怎么断的）
+    /// SSH 会话连到哪一步了（接上时一次，之后每变一次；结束前的那一次带着是怎么断的）
     Ssh(fr_core::protocol::SshBrief),
     /// 程序结束了：退出码
     Exited(Option<i32>),
@@ -311,7 +312,7 @@ impl Stream for TermListStream {
     }
 }
 
-/// 一台主机上的归档（协议 24，见 [`Connection::archive_watch`]）：先来现在的整份，之后有变化来一份
+/// 一台主机上的归档（见 [`Connection::archive_watch`]）：先来现在的整份，之后有变化来一份
 /// 新的。连接断了，流以一个错误结束。丢弃就不订阅了。
 pub struct ArchiveStream {
     rx: mpsc::UnboundedReceiver<Result<Vec<fr_core::protocol::Archived>>>,
@@ -326,7 +327,7 @@ impl Stream for ArchiveStream {
     }
 }
 
-/// 一个对话会话推来的（协议 25，见 [`Connection::agent_watch`]）：第一块里是整份，之后是改动。会话
+/// 一个对话会话推来的（见 [`Connection::agent_watch`]）：第一块里是整份，之后是改动。会话
 /// 结束了流就结束；连接断了，流以一个错误结束。丢弃就不订阅了。
 pub struct AgentStream {
     rx: mpsc::UnboundedReceiver<Result<Vec<fr_core::agent::Event>>>,
@@ -691,7 +692,7 @@ impl Channel {
         self.list_dir_with(path, false)
     }
 
-    /// 同 [`Self::list_dir`]；`hidden` 时以 `.` 开头的目录也列（旧版 kuaid 不认，照样不列）。
+    /// 同 [`Self::list_dir`]；`hidden` 时以 `.` 开头的目录也列。
     pub fn list_dir_with(
         &self,
         path: &str,
@@ -891,7 +892,7 @@ impl Channel {
                 local::blocking(move || fr_core::files::make_dir(&repo, &path))
             }
             Channel::Remote(conn) => {
-                conn.fs_simple("fs_mkdir", json!({ "repo": repo, "path": path }))
+                conn.fs_simple(m::FS_MKDIR, json!({ "repo": repo, "path": path }))
             }
         }
     }
@@ -904,7 +905,7 @@ impl Channel {
                 local::blocking(move || local::trash(&repo, &path))
             }
             Channel::Remote(conn) => {
-                conn.fs_simple("fs_remove", json!({ "repo": repo, "path": path }))
+                conn.fs_simple(m::FS_REMOVE, json!({ "repo": repo, "path": path }))
             }
         }
     }
@@ -916,9 +917,10 @@ impl Channel {
                 let (repo, from, to) = (repo.to_string(), from.to_string(), to.to_string());
                 local::blocking(move || fr_core::files::rename(&repo, &from, &to))
             }
-            Channel::Remote(conn) => {
-                conn.fs_simple("fs_rename", json!({ "repo": repo, "path": from, "to": to }))
-            }
+            Channel::Remote(conn) => conn.fs_simple(
+                m::FS_RENAME,
+                json!({ "repo": repo, "path": from, "to": to }),
+            ),
         }
     }
 
@@ -935,7 +937,7 @@ impl Channel {
 
     /// 把 `bytes` 写到文件的 `offset` 那里，别的地方不动；`create` 为真时文件不在就新建。
     ///
-    /// 同一个文件的写入按调用的先后做：kuaid 那边排着队（协议 17），本机的当场写完。
+    /// 同一个文件的写入按调用的先后做：kuaid 那边排着队，本机的当场写完。
     pub fn fs_pwrite(
         &self,
         repo: &str,
@@ -952,18 +954,17 @@ impl Channel {
             Channel::Remote(conn) => {
                 let params =
                     json!({ "repo": repo, "path": path, "offset": offset, "create": create });
-                conn.fs_call("fs_pwrite", params, bytes)
+                conn.fs_call(m::FS_PWRITE, params, bytes)
             }
         }
     }
 
     /// 把 `bytes` 接到文件末尾，按主机上这时候的末尾（见 [`fr_core::files::append`]）。先后同
-    /// [`Self::fs_pwrite`]。`offset` 是这边估的末尾：旧的 kuaid（协议 17 以前）不认追加，照它写。
+    /// [`Self::fs_pwrite`]。
     pub fn fs_append(
         &self,
         repo: &str,
         path: &str,
-        offset: u64,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<FsStat>> {
         match self {
@@ -971,9 +972,8 @@ impl Channel {
                 futures::future::ready(fr_core::files::append(repo, path, &bytes)).boxed()
             }
             Channel::Remote(conn) => {
-                let params =
-                    json!({ "repo": repo, "path": path, "offset": offset, "append": true });
-                conn.fs_call("fs_pwrite", params, bytes)
+                let params = json!({ "repo": repo, "path": path, "append": true });
+                conn.fs_call(m::FS_PWRITE, params, bytes)
             }
         }
     }
@@ -992,7 +992,7 @@ impl Channel {
             }
             Channel::Remote(conn) => {
                 let params = json!({ "repo": repo, "path": path, "mode": mode });
-                conn.fs_call("fs_chmod", params, Vec::new())
+                conn.fs_call(m::FS_CHMOD, params, Vec::new())
             }
         }
     }
@@ -1012,7 +1012,7 @@ impl Channel {
             }
             Channel::Remote(conn) => {
                 let params = json!({ "repo": repo, "path": path, "size": size, "new": new });
-                conn.fs_call("fs_resize", params, Vec::new())
+                conn.fs_call(m::FS_RESIZE, params, Vec::new())
             }
         }
     }
@@ -1026,7 +1026,7 @@ impl Channel {
             }
             Channel::Remote(conn) => {
                 let params = json!({ "repo": repo, "path": path });
-                conn.fs_call("fs_sync", params, Vec::new())
+                conn.fs_call(m::FS_SYNC, params, Vec::new())
             }
         }
     }
@@ -1045,7 +1045,7 @@ impl Channel {
             }
             Channel::Remote(conn) => {
                 let params = json!({ "repo": repo, "path": path, "mtime": mtime });
-                conn.fs_call("fs_touch", params, Vec::new())
+                conn.fs_call(m::FS_TOUCH, params, Vec::new())
             }
         }
     }
@@ -1057,7 +1057,7 @@ impl Channel {
                 let repo = repo.to_string();
                 local::blocking(move || fr_core::files::space(&repo))
             }
-            Channel::Remote(conn) => conn.fs_call("fs_space", json!({ "repo": repo }), Vec::new()),
+            Channel::Remote(conn) => conn.fs_call(m::FS_SPACE, json!({ "repo": repo }), Vec::new()),
         }
     }
 
@@ -1075,7 +1075,7 @@ impl Channel {
             }
             Channel::Remote(conn) => {
                 let params = json!({ "repo": repo, "path": from, "to": to, "replace": true });
-                conn.fs_simple("fs_rename", params)
+                conn.fs_simple(m::FS_RENAME, params)
             }
         }
     }
@@ -1095,7 +1095,7 @@ impl Channel {
             Channel::Remote(conn) => {
                 let kind = if dir { "dir" } else { "file" };
                 let params = json!({ "repo": repo, "path": path, "kind": kind });
-                conn.fs_simple("fs_remove", params)
+                conn.fs_simple(m::FS_REMOVE, params)
             }
         }
     }
@@ -1109,7 +1109,7 @@ impl Channel {
             }
             Channel::Remote(conn) => {
                 let params = json!({ "repo": repo, "path": path, "shallow": true });
-                conn.fs_simple("fs_remove", params)
+                conn.fs_simple(m::FS_REMOVE, params)
             }
         }
     }

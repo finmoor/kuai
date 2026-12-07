@@ -386,15 +386,7 @@ fn fill_connected(
     if conn.installed {
         note.push(tr("本次连接时安装").to_string());
     }
-    steps[layout.kuaid()].set(
-        State::Ok,
-        tf!(
-            "{version}，协议 {protocol}",
-            version = &hello.version,
-            protocol = hello.protocol
-        ),
-        note.join(" · "),
-    );
+    steps[layout.kuaid()].set(State::Ok, hello.version.clone(), note.join(" · "));
     fill_git(&mut steps[layout.git()], &hello.git);
 }
 
@@ -1237,9 +1229,8 @@ impl Summary {
                 ConnStatus::Idle => tr("未连接").to_string(),
                 ConnStatus::Connecting => tr("正在连接").to_string(),
                 ConnStatus::Ready(conn) => tf!(
-                    "已连接 · kuaid {version}，协议 {protocol} · {git}",
+                    "已连接 · kuaid {version} · {git}",
                     version = &conn.hello.version,
-                    protocol = conn.hello.protocol,
                     git = conn.hello.git.trim()
                 ),
                 ConnStatus::Failed(err) => tf!("连接失败：{err}", err = err.to_string()),

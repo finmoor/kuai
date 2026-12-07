@@ -1,4 +1,4 @@
-//! 对话会话（协议 25 起，见 [`AGENT_SINCE`]）：kuaid 直接驱动 Claude Code（stream-json）、Codex
+//! 对话会话：kuaid 直接驱动 Claude Code（stream-json）、Codex
 //! （app-server）、OpenCode（serve），把三家各自的输出换成同一套条目（[`Item`]）和要人回答的事
 //! （[`Ask`]），客户端照着画对话页。
 //!
@@ -11,14 +11,10 @@
 
 use serde::{Deserialize, Serialize};
 
-/// kuaid 的协议从这一版起有对话会话（`agent_*`），终端列表里带着它们。更旧的 kuaid 回「未知方法」，
-/// 客户端新建会话时只能开终端。
-pub const AGENT_SINCE: u32 = 25;
-
 /// 对话会话的编号的开头（终端是 `t`）。
 pub const ID_PREFIX: &str = "a";
 
-/// 订阅时先发的整份里最多带最后这么多条，更早的用 `agent_history` 取。
+/// 订阅时先发的整份里最多带最后这么多条，更早的用 `chat.history` 取。
 pub const SNAPSHOT_ITEMS: usize = 300;
 
 /// 一次发的图片最多这么大（解开以后的字节数）。
@@ -550,7 +546,7 @@ pub struct Hunk {
     pub lines: Vec<String>,
 }
 
-/// 一张图（存在 kuaid 那边，用 `agent_image` 取）。
+/// 一张图（存在 kuaid 那边，用 `chat.image` 取）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
     pub id: String,
@@ -825,7 +821,7 @@ pub enum Changed {
     Item(usize),
 }
 
-/// `agent_open` 的参数。
+/// `chat.open` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
     pub agent: Agent,
@@ -862,7 +858,7 @@ pub struct Open {
     pub no_resume: bool,
 }
 
-/// `agent_open` 的回答。
+/// `chat.open` 的回答。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened {
     pub id: String,
@@ -878,7 +874,7 @@ pub struct NewImage {
     pub name: String,
 }
 
-/// `agent_send` 的参数：说一句话。干活时说的按程序的做法排队或插进这一轮（[`Caps::steer`]）。
+/// `chat.send` 的参数：说一句话。干活时说的按程序的做法排队或插进这一轮（[`Caps::steer`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Send {
     pub id: String,
@@ -891,7 +887,7 @@ pub struct Send {
     pub no_resume: bool,
 }
 
-/// `agent_answer` 的参数。
+/// `chat.answer` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     pub id: String,
@@ -907,7 +903,7 @@ pub struct Answer {
     pub answers: Vec<Vec<String>>,
 }
 
-/// `agent_set` 的参数：换模型、思考深度、权限模式、速度档（给了的才换）。
+/// `chat.set` 的参数：换模型、思考深度、权限模式、速度档（给了的才换）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Set {
     pub id: String,
@@ -924,7 +920,7 @@ pub struct Set {
     pub cancel_resume: bool,
 }
 
-/// `agent_history` 的参数：第 `before` 条之前的最多 `limit` 条。
+/// `chat.history` 的参数：第 `before` 条之前的最多 `limit` 条。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryAsk {
     pub id: String,
@@ -932,7 +928,7 @@ pub struct HistoryAsk {
     pub limit: usize,
 }
 
-/// `agent_history` 的回答。
+/// `chat.history` 的回答。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     pub items: Vec<Item>,
@@ -940,7 +936,7 @@ pub struct History {
     pub first: usize,
 }
 
-/// `agent_caps` 的参数：新建会话页列模型用，会话还没开。
+/// `chat.caps` 的参数：新建会话页列模型用，会话还没开。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapsAsk {
     pub agent: Agent,
@@ -951,7 +947,7 @@ pub struct CapsAsk {
     pub refresh: bool,
 }
 
-/// `agent_files` 的参数：`@` 菜单找文件。
+/// `chat.files` 的参数：`@` 菜单找文件。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesAsk {
     pub cwd: String,
@@ -961,7 +957,7 @@ pub struct FilesAsk {
     pub limit: usize,
 }
 
-/// `agent_files` 的回答：相对 `cwd` 的路径，`/` 分隔，目录以 `/` 结尾。
+/// `chat.files` 的回答：相对 `cwd` 的路径，`/` 分隔，目录以 `/` 结尾。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Files {
     pub paths: Vec<String>,

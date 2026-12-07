@@ -15,6 +15,7 @@
 //!   「先停一下」，它回「停好了」之后不再发，直到「接着发」或者新的连接。
 //! - 没人管：超过 [`ORPHAN`] 没有常驻进程连着（它崩了），结束里面的程序，自己退出。
 
+use fr_core::i18n::tr;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -323,7 +324,7 @@ pub fn run(launch_path: &str) -> Result<()> {
         }
     };
     let prepared = (|| -> Result<_> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).context("无法打开监听端口")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).context(tr("无法打开监听端口"))?;
         let port = listener.local_addr()?.port();
         let size = Size::new(launch.cols, launch.rows);
         let (console, output, input) =

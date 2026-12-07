@@ -105,7 +105,7 @@ fn reason(output: &str) -> String {
         .to_string()
 }
 
-/// `git rev-parse --git-path FETCH_HEAD` 的输出换成 `fs_stat` 要的（目录，文件名）：相对的（主工作树
+/// `git rev-parse --git-path FETCH_HEAD` 的输出换成 `fs.stat` 要的（目录，文件名）：相对的（主工作树
 /// 里是 `.git/FETCH_HEAD`）以仓库目录为准；绝对的（工作树、子模块）拆成所在目录和文件名。
 fn fetch_head_at(repo: &str, out: &str) -> Option<(String, String)> {
     let path = out.lines().next()?.trim();
@@ -115,7 +115,7 @@ fn fetch_head_at(repo: &str, out: &str) -> Option<(String, String)> {
     let absolute =
         path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':');
     if !absolute {
-        // `fs_stat` 只认一段段普通的名字
+        // `fs.stat` 只认一段段普通的名字
         if path
             .split(['/', '\\'])
             .any(|part| part == ".." || part == ".")

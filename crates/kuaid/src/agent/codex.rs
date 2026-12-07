@@ -157,7 +157,7 @@ fn handshake(
     })();
     done.store(true, Ordering::SeqCst);
     if timed_out.load(Ordering::SeqCst) {
-        bail!(tr("Codex 没有回应"));
+        bail!(tr("Codex 未响应"));
     }
     run.map(|()| results)
 }
@@ -253,7 +253,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         .to_string();
     let thread_id = results[1]["thread"]["id"]
         .as_str()
-        .context(tr("Codex 没有给会话号"))?
+        .context(tr("Codex 未返回会话 ID"))?
         .to_string();
     // 实际的速度档：没指定时是配置里的；模型不支持指定的那档时 Codex 去掉它（标准）
     let tier = tier_of(&results[1]["serviceTier"]);
@@ -421,7 +421,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     })
 }
 
-/// 额度（`agent_quota`，见 `quota.rs`）：启动一次 `app-server`，返回 `account/read`、
+/// 额度（`quota.get`，见 `quota.rs`）：启动一次 `app-server`，返回 `account/read`、
 /// `account/rateLimits/read` 的回答（不花额度）。
 pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
     let home = std::path::PathBuf::from(fr_core::dir::home());
@@ -684,7 +684,7 @@ impl Driver for Codex {
             .handler
             .asks
             .remove(&ask.id)
-            .context(tr("这个问题已经回答过了"))?;
+            .context(tr("此问题已回答"))?;
         let result = match &pending.kind {
             AskSource::Question => {
                 let mut answers = serde_json::Map::new();

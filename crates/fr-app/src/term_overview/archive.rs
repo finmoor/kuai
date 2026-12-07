@@ -1,12 +1,12 @@
-//! 会话归档（协议 24）在会话页里的样子（`docs/design/session-archive/`）：侧栏仓库下面「已归档 N」，
+//! 会话归档在会话页里的样子（`docs/design/session-archive/`）：侧栏仓库下面「已归档 N」，
 //! 展开列出归档的会话；点一条右边显示存下的画面，对话会话显示它的对话（只读）；「继续」接着对话（终端
 //! 在原目录新开会话，对话会话照原样恢复），「删除」不留。
 //!
-//! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（终端 `term_archive`，对话会话
+//! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（终端 `session.archive`，对话会话
 //! `agent_close`）；程序自己退出、kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
 
 use chrono::TimeZone as _;
-use fr_core::protocol::{ARCHIVE_SINCE, ArchiveReason, Archived};
+use fr_core::protocol::{ArchiveReason, Archived};
 
 use super::*;
 use crate::term_board::Program;
@@ -579,10 +579,9 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 主机的 kuaid 能归档（协议 24 起）。
+    /// 连着主机：能归档。
     pub(super) fn can_archive(&self, row: &Row, cx: &App) -> bool {
-        (self.board.read(cx).conn(&row.id.machine))
-            .is_some_and(|conn| conn.hello.protocol >= ARCHIVE_SINCE)
+        self.board.read(cx).conn(&row.id.machine).is_some()
     }
 
     /// 点行上的 × 是归档：在跑 AI 程序的会话（主机的 kuaid 能归档的话）。别的是结束。

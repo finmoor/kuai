@@ -6,7 +6,7 @@
 //!   多了，列目录、别的文件、终端的输出都得排在后面。等回音时不锁着文件，同一个文件别的读、查属性、
 //!   再打开都不用等；回音由一个线程收（[`collect`]），放进那个文件的缓存，再叫醒等着的读。每个打开
 //!   的文件最多留 16 MiB。
-//! - 写：直接按偏移写到服务器上（`fs_pwrite`），不等回音就告诉系统写好了，同一个文件在路上的写入
+//! - 写：直接按偏移写到服务器上（`fs.pwrite`），不等回音就告诉系统写好了，同一个文件在路上的写入
 //!   最多 8 MiB，满了才等。写坏了（磁盘满、没权限）在下一次写、Flush、关文件时报出来，同时经
 //!   `on_error` 告诉界面。和在路上的写入重叠的写、读、截断、改名都先等它们落地：服务器上每个请求
 //!   各在各的线程里做，不等的话先后会乱。
@@ -874,7 +874,7 @@ impl Mount {
             return Ok(entries.clone());
         }
         let listing = self.channel()?.fs_list_all(&self.root, dir);
-        let mut entries = self.wait("fs_list", dir, listing)?;
+        let mut entries = self.wait("fs.list", dir, listing)?;
         entries
             .retain(|entry| representable(&entry.name) && !entry.name.starts_with(HIDDEN_PREFIX));
         let entries = Arc::new(entries);
@@ -913,7 +913,7 @@ impl Mount {
             return Ok(FsStat::default());
         }
         let asking = self.channel()?.fs_stat(&self.root, path);
-        let stat = self.wait("fs_stat", path, asking)?;
+        let stat = self.wait("fs.stat", path, asking)?;
         self.remember(path, stat);
         Ok(stat)
     }
@@ -979,7 +979,7 @@ impl Mount {
         drop(state);
         let asked = self
             .channel()
-            .and_then(|channel| self.wait("fs_stat", &path, channel.fs_stat(&self.root, &path)));
+            .and_then(|channel| self.wait("fs.stat", &path, channel.fs_stat(&self.root, &path)));
         let mut state = lock(&node.state);
         // 等的时候这边写了、改了名：以这边的为准
         if let Ok(stat) = asked
@@ -1039,7 +1039,7 @@ impl Mount {
         }
         let channel = self.channel()?;
         let stat = if dir {
-            self.wait("fs_mkdir", path, channel.fs_mkdir(&self.root, path))?;
+            self.wait("fs.mkdir", path, channel.fs_mkdir(&self.root, path))?;
             FsStat {
                 exists: true,
                 dir: true,
@@ -1049,7 +1049,7 @@ impl Mount {
         } else {
             // 马上在服务器上建出来：别的程序接着就会来查它在不在
             let making = channel.fs_resize(&self.root, path, 0, true);
-            self.wait("fs_resize", path, making)?
+            self.wait("fs.resize", path, making)?
         };
         self.invalidate(path);
         self.remember(path, stat);
@@ -1073,7 +1073,7 @@ impl Mount {
             && let Ok(channel) = self.channel()
         {
             let path = state.path.clone();
-            if let Ok(stat) = self.wait("fs_stat", &path, channel.fs_stat(&self.root, &path)) {
+            if let Ok(stat) = self.wait("fs.stat", &path, channel.fs_stat(&self.root, &path)) {
                 state.stat = stat;
                 state.checked = Instant::now();
                 self.remember(&path, stat);
@@ -1380,7 +1380,7 @@ impl Mount {
             // 也在追加），按它算偏移会盖掉人家刚写的。同一个文件的写入 kuaid 按先后做，连着追加的几段
             // 不会乱
             let writing = match to_end {
-                true => channel.fs_append(&self.root, &state.path, at, chunk.to_vec()),
+                true => channel.fs_append(&self.root, &state.path, chunk.to_vec()),
                 false => channel.fs_pwrite(&self.root, &state.path, at, chunk.to_vec(), false),
             };
             self.counters.calls.fetch_add(1, Relaxed);
@@ -1434,7 +1434,7 @@ impl Mount {
         if state.unsynced && !state.stat.dir {
             let path = state.path.clone();
             let syncing = self.channel()?.fs_sync(&self.root, &path);
-            state.stat = self.wait("fs_sync", &path, syncing)?;
+            state.stat = self.wait("fs.sync", &path, syncing)?;
             state.unsynced = false;
             self.remember(&path, state.stat);
         }
@@ -1543,7 +1543,7 @@ impl Mount {
         };
         let channel = self.channel()?;
         self.wait(
-            "fs_rename",
+            "fs.rename",
             &from,
             channel.fs_rename(&self.root, &from, &to),
         )?;
@@ -1588,7 +1588,7 @@ impl Mount {
             let parent = split(&path).0;
             // 映射的根目录 `lookup` 不问主机（当它一直在），这里要真的问一次
             let parent = match parent.is_empty() {
-                true => self.wait("fs_stat", "", self.channel()?.fs_stat(&self.root, ""))?,
+                true => self.wait("fs.stat", "", self.channel()?.fs_stat(&self.root, ""))?,
                 false => self.lookup(parent)?,
             };
             if parent.readonly {
@@ -1600,7 +1600,7 @@ impl Mount {
             return Ok(());
         }
         let listing = self.channel()?.fs_list_all(&self.root, &state.path);
-        match self.wait("fs_list", &state.path, listing)?.is_empty() {
+        match self.wait("fs.list", &state.path, listing)?.is_empty() {
             true => Ok(()),
             false => Err(STATUS_DIRECTORY_NOT_EMPTY),
         }
@@ -1623,7 +1623,7 @@ impl Mount {
         };
         let to = to.as_str();
         let channel = self.channel()?;
-        let target = self.wait("fs_stat", to, channel.fs_stat(&self.root, to))?;
+        let target = self.wait("fs.stat", to, channel.fs_stat(&self.root, to))?;
         let moving = if target.exists && !self.same_name(&from, to) {
             if !replace {
                 return Err(STATUS_OBJECT_NAME_COLLISION);
@@ -1645,7 +1645,7 @@ impl Mount {
         } else {
             channel.fs_rename(&self.root, &from, to)
         };
-        self.wait("fs_rename", &from, moving)?;
+        self.wait("fs.rename", &from, moving)?;
         state.path = to.to_string();
         drop(state);
         self.moved(&from, to);
@@ -1699,7 +1699,7 @@ impl Mount {
         }
         let path = state.path.clone();
         let resizing = self.channel()?.fs_resize(&self.root, &path, size, false);
-        state.stat = self.wait("fs_resize", &path, resizing)?;
+        state.stat = self.wait("fs.resize", &path, resizing)?;
         state.checked = Instant::now();
         state.cache.renew();
         node.arrived.notify_all();
@@ -1717,7 +1717,7 @@ impl Mount {
         };
         let path = state.path.clone();
         let touching = self.channel()?.fs_touch(&self.root, &path, mtime);
-        state.stat = self.wait("fs_touch", &path, touching)?;
+        state.stat = self.wait("fs.touch", &path, touching)?;
         state.dirty = true;
         state.unsynced = true;
         self.remember(&path, state.stat);
@@ -1732,7 +1732,7 @@ impl Mount {
         let mut state = self.settled(node, lock(&node.state))?;
         let path = state.path.clone();
         let changing = self.channel()?.fs_chmod(&self.root, &path, mode);
-        let stat = self.wait("fs_chmod", &path, changing)?;
+        let stat = self.wait("fs.chmod", &path, changing)?;
         // 大小、时间用这边的：这边可能写长了，主机给的是落地以后的，一样
         state.stat.readonly = stat.readonly;
         state.stat.mode = stat.mode;
@@ -1770,7 +1770,7 @@ impl Mount {
         if let Some(path) = orphan.filter(|_| last) {
             let removed = self.channel().and_then(|channel| {
                 self.wait(
-                    "fs_remove",
+                    "fs.remove",
                     &path,
                     channel.fs_remove_kind(&self.root, &path, false),
                 )
@@ -1796,7 +1796,7 @@ impl Mount {
         }
     }
 
-    /// 盘的大小。问不到（旧的 kuaid、目录没了）时给一个假的，免得系统以为盘满了。
+    /// 盘的大小。问不到（目录没了）时给一个假的，免得系统以为盘满了。
     fn volume(&self) -> FsSpace {
         if let Some((at, space)) = *lock(&self.space)
             && at.elapsed() < SPACE_TTL
@@ -1805,7 +1805,7 @@ impl Mount {
         }
         let asked = self
             .channel()
-            .and_then(|channel| self.wait("fs_space", "", channel.fs_space(&self.root)));
+            .and_then(|channel| self.wait("fs.space", "", channel.fs_space(&self.root)));
         let space = asked.unwrap_or(FsSpace {
             total: 1 << 40,
             free: 1 << 39,

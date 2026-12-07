@@ -7,7 +7,7 @@
 //!
 //! 任务开出来的终端只在这一页里看（第四版原型 `scheduled-tasks-v4.html` 的方向 A，会话页、仓库的
 //! 终端页不列）：运行记录里点会话还在的那一次，右边换成它的终端，可以接着输入，「←」回到任务。
-//! 要长期接着用就「转为普通会话」（协议 19）：那次运行记成结束，终端挪进会话页，不再计入「保留会话」。
+//! 要长期接着用就「转为普通会话」：那次运行记成结束，终端挪进会话页，不再计入「保留会话」。
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,8 +41,6 @@ use crate::ui;
 const HEAD_HEIGHT: f32 = 52.;
 /// 隔这么久重画一遍：「21 小时后」「现在 12:14」要跟着走
 const TICK: std::time::Duration = std::time::Duration::from_secs(20);
-/// 主机上的常驻进程从这一版协议起才能「转为普通会话」
-const DETACH_SINCE: u32 = 19;
 
 pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
@@ -86,7 +84,7 @@ pub struct TaskPage {
     /// 关掉终端画面时焦点放回这里，不然键盘没人接
     focus: FocusHandle,
     tick: Option<Task<()>>,
-    /// 上次去问信任的（选中的任务的仓库，协议 21）：换了任务、重新显示时再问
+    /// 上次去问信任的（选中的任务的仓库）：换了任务、重新显示时再问
     looked_trust: Option<TrustKey>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1114,7 +1112,7 @@ impl TaskPage {
     }
 
     /// 选中的任务（选了仓库、运行的程序会问信任的）：问一下程序信任了它的仓库没有，详情上面提示
-    /// （协议 21）。换了任务、重新显示这一页时再问。没选仓库的任务目录每次运行前都会信任，不问。
+    /// 。换了任务、重新显示这一页时再问。没选仓库的任务目录每次运行前都会信任，不问。
     fn sync_trust(&mut self, current: Option<&(String, TaskDef)>, cx: &mut Context<Self>) {
         let key = current
             .filter(|(_, task)| !task.in_task_dir())
@@ -1713,10 +1711,9 @@ impl TaskPage {
             );
         if runs.is_empty() {
             // AI 程序第一次在一个仓库里运行时先问信任不信任这个文件夹（OpenCode 不问）：没人在场的运行
-            // 会停在那里。常驻进程认得协议 21 的替程序信任（选了仓库又没信任的，上面有一条提示），不用
-            // 再说；旧的常驻进程先试一次
+            // 会停在那里。连着时常驻进程替程序信任（选了仓库又没信任的，上面有一条提示），不用再说
             let asks = task.style().is_some_and(|style| style.asks_trust())
-                && !app.task_dir_usable(machine);
+                && app.live_conn(machine).is_none();
             let empty = match asks {
                 true => {
                     tr("暂无运行记录。首次运行可能需要信任目录，请点击「立即运行」并在会话中确认。")
@@ -1987,9 +1984,6 @@ impl TaskPage {
         let host = app.machine_name(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let repo = place_name(app, machine, windows, task);
-        let detachable = app
-            .task_protocol(machine)
-            .is_some_and(|protocol| protocol >= DETACH_SINCE);
         // 没选仓库的：会话页按仓库分组，放不进去，运行只在这里看
         let in_task_dir = task.in_task_dir();
         let meta_place = match in_task_dir {
@@ -2065,10 +2059,7 @@ impl TaskPage {
                         .small()
                         .icon(ui::icon(IconName::SquareArrowOutUpRight))
                         .label(tr("转为普通会话"))
-                        .disabled(!live || !detachable)
-                        .when(live && !detachable, |b| {
-                            b.tooltip(tr("请更新主机的常驻进程，再转为普通会话。"))
-                        })
+                        .disabled(!live)
                         .on_click(cx.listener(|this, _, window, cx| this.detach_run(window, cx))),
                 )
             })

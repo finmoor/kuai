@@ -6,8 +6,10 @@
 //! 译文里可以调换占位符的先后。
 //!
 //! 语言是进程级的：切换以后重画界面，各处的 `tr` 就返回新语言的文字。已经显示出来的通知、
-//! 存进状态里的字符串不会跟着变。
+//! 存进状态里的字符串不会跟着变。kuaid 同时服务说不同语言的客户端：处理一个客户端的请求时用
+//! [`scoped`] 把这个线程换成它的语言。
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::OnceLock;
@@ -79,7 +81,43 @@ pub fn set_lang(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
+thread_local! {
+    /// 这个线程临时用的语言（[`scoped`]），没设时用进程的
+    static SCOPED: Cell<Option<Lang>> = const { Cell::new(None) };
+}
+
+/// 这个线程在这期间用 `lang`（`None` 是用进程的），离开作用域时换回原来的。
+pub fn scoped(lang: Option<Lang>) -> LangScope {
+    LangScope(SCOPED.with(|scoped| scoped.replace(lang)))
+}
+
+/// [`scoped`] 的作用域，丢掉时换回原来的语言。
+pub struct LangScope(Option<Lang>);
+
+impl Drop for LangScope {
+    fn drop(&mut self) {
+        SCOPED.with(|scoped| scoped.set(self.0));
+    }
+}
+
+impl Lang {
+    /// 从语言代码认：`zh`、`zh-CN`、`zh_CN.UTF-8` 是中文，`en`、`en-US` 是英文，别的不认。
+    pub fn parse(code: &str) -> Option<Lang> {
+        let code = code.trim().to_ascii_lowercase();
+        if code.starts_with("zh") {
+            Some(Lang::Zh)
+        } else if code.starts_with("en") {
+            Some(Lang::En)
+        } else {
+            None
+        }
+    }
+}
+
 pub fn lang() -> Lang {
+    if let Some(lang) = SCOPED.with(Cell::get) {
+        return lang;
+    }
     if CURRENT.load(Ordering::Relaxed) == Lang::En as u8 {
         Lang::En
     } else {
@@ -203,9 +241,14 @@ fn system_is_chinese() -> bool {
     id & 0x3ff == 0x04
 }
 
+/// 按 POSIX 的先后：`LC_ALL`、`LC_MESSAGES`、`LANG`，第一个不空的说了算。
 #[cfg(not(windows))]
 fn system_is_chinese() -> bool {
-    std::env::var("LANG").is_ok_and(|lang| lang.starts_with("zh"))
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty())
+        .is_some_and(|lang| lang.starts_with("zh"))
 }
 
 #[cfg(test)]
@@ -233,11 +276,65 @@ mod tests {
         assert_eq!(fill(plural, &[("n", &12)]), "12 files");
     }
 
+    /// `text`（从一个属性开始）是不是测试模块：属性后面是 `mod`。单个测试用的函数不算。
+    fn opens_test_module(text: &str) -> bool {
+        let mut item = text;
+        while let Some(rest) = item.strip_prefix("#[") {
+            item = rest
+                .split_once(']')
+                .map_or("", |(_, rest)| rest)
+                .trim_start();
+        }
+        if let Some(rest) = item.strip_prefix("pub") {
+            item = rest.trim_start();
+            if item.starts_with('(') {
+                item = item
+                    .split_once(')')
+                    .map_or("", |(_, rest)| rest)
+                    .trim_start();
+            }
+        }
+        item.starts_with("mod ")
+    }
+
+    /// 去掉测试模块（`#[cfg(test)]`、`#[cfg(all(test, …))]` 下面的 `mod`），到同样缩进的 `}` 为止。
+    /// 测试模块可能嵌在别的模块里、后面还有代码；源码都经过 rustfmt，按缩进找结尾就够了。
+    fn strip_test_modules(source: &str) -> String {
+        let lines: Vec<&str> = source.lines().collect();
+        let mut kept = Vec::with_capacity(lines.len());
+        let mut i = 0;
+        while i < lines.len() {
+            let trimmed = lines[i].trim_start();
+            let attr =
+                trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,");
+            if attr && opens_test_module(lines[i..].join("\n").trim_start()) {
+                let indent = &lines[i][..lines[i].len() - trimmed.len()];
+                let close = format!("{indent}}}");
+                // `mod` 那一行自己写完了（`mod tests { … }`）就到那一行
+                let head = lines[i..]
+                    .iter()
+                    .position(|line| line.contains("mod "))
+                    .unwrap_or(0);
+                let end = match lines[i + head].trim_end().ends_with('}') {
+                    true => Some(head),
+                    false => lines[i..].iter().position(|line| *line == close),
+                };
+                match end {
+                    Some(n) => i += n + 1,
+                    None => break,
+                }
+                continue;
+            }
+            kept.push(lines[i]);
+            i += 1;
+        }
+        kept.join("\n")
+    }
+
     /// 一段源码里拿去翻译的话：`tr("…")`、`tf!("…"`、`tr_key("…")` 的第一个参数。
     /// 注释行和测试模块不算。
     fn keys_in(source: &str) -> Vec<String> {
-        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
-        let code: String = source
+        let code: String = strip_test_modules(source)
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
@@ -351,7 +448,17 @@ mod tests {
             let f = tr(name);
             let g = trc("分组", "分支");
             #[cfg(test)]
-            mod tests { fn x() { tr("测试里的不算"); } }
+            fn helper() {}
+            let h = tr("测试函数后面的照算");
+            mod inner {
+                #[cfg(test)]
+                mod tests {
+                    fn y() { tr("嵌着的测试模块不算"); }
+                }
+                fn z() { tr("测试模块后面的照算"); }
+            }
+            #[cfg(test)]
+            pub(crate) mod tests { fn x() { tr("测试里的不算"); } }
         "#;
         let mut keys = keys_in(source);
         keys.sort();
@@ -361,13 +468,15 @@ mod tests {
                 "分支|分组",
                 "折了行的一句话",
                 "提交",
+                "测试函数后面的照算",
+                "测试模块后面的照算",
                 "还有 {n} 个",
                 "默认浅色"
             ]
         );
     }
 
-    /// 界面上的每一句话都要有英文：扫客户端各个 crate 的源码，一句一句查。
+    /// 每一句话都要有英文：扫各个 crate 的源码，一句一句查。kuaid 按连接握手时的语言回话，也算。
     /// 新写了 `tr("…")` 没补英文，这个测试会把缺的列出来。
     #[test]
     fn 界面上的每句话都有英文() {
@@ -375,8 +484,7 @@ mod tests {
             .parent()
             .unwrap();
         let (mut total, mut missing) = (0, Vec::new());
-        // kuaid 跑在服务器上，说的话不跟客户端的语言
-        for name in ["fr-app", "fr-core", "fr-channel", "fr-mount"] {
+        for name in ["fr-app", "fr-core", "fr-channel", "fr-mount", "kuaid"] {
             let mut files = Vec::new();
             rust_files(&crates.join(name).join("src"), &mut files);
             for file in files {

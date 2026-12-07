@@ -53,8 +53,8 @@ fn main() -> Result<()> {
             command.arg("--stdio");
             let conn = Connection::spawn_stdio(command)?;
             println!(
-                "kuaid：{} {} · 协议 {}",
-                conn.hello.os, conn.hello.arch, conn.hello.protocol
+                "kuaid {}：{} {}",
+                conn.hello.version, conn.hello.os, conn.hello.arch
             );
             let remote_windows = windows || conn.hello.os == "windows";
             (Channel::Remote(Arc::new(conn)), remote_windows, root, place)
@@ -72,11 +72,11 @@ fn main() -> Result<()> {
             let conn = Connection::connect(target, &options)?;
             let remote_windows = windows || conn.hello.os == "windows";
             println!(
-                "连接 {target}：{} ms · {} {} · 协议 {}",
+                "连接 {target}：{} ms · kuaid {} · {} {}",
                 conn.connect_time.as_millis(),
+                conn.hello.version,
                 conn.hello.os,
-                conn.hello.arch,
-                conn.hello.protocol
+                conn.hello.arch
             );
             (Channel::Remote(Arc::new(conn)), remote_windows, root, place)
         }

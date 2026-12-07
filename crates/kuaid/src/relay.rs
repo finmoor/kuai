@@ -1,4 +1,4 @@
-//! 替客户端连这台电脑配置的服务器（协议 10）。
+//! 替客户端连这台电脑配置的服务器。
 //!
 //! 别的电脑连着这台、打开的工作区里有这台配置的服务器上的仓库时（比如本机连 A，A 的工作区里
 //! 有 B 上的仓库），那台电脑不用配置 B：由这里起 ssh 连过去，ssh 的标准输入输出经客户端这条连接
@@ -7,6 +7,7 @@
 //! 怎么连照这台电脑的 Kuai 的配置（[`Store::servers`]，跳板机也照它串起来）。要密码、口令时问
 //! 发起的那个客户端（askpass 的标记是它的）；这台电脑的 Kuai 存着的密码不用，那是它的用户的。
 
+use fr_core::i18n::tr;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
@@ -113,10 +114,10 @@ impl Relays {
             .stderr(Stdio::piped());
         ssh::no_window(&mut cmd);
         // 结束时转接跳板机的那几层一起结束（见 [`Tree`]）
-        let (tree, pipes) = Tree::spawn(&mut cmd).context("无法启动 ssh")?;
-        let stdin = pipes.stdin.context("无法获取 ssh 的标准输入")?;
-        let stdout = pipes.stdout.context("无法获取 ssh 的标准输出")?;
-        let stderr = pipes.stderr.context("无法获取 ssh 的标准错误")?;
+        let (tree, pipes) = Tree::spawn(&mut cmd).context(tr("无法启动 ssh"))?;
+        let stdin = pipes.stdin.context(tr("无法获取 ssh 的标准输入"))?;
+        let stdout = pipes.stdout.context(tr("无法获取 ssh 的标准输出"))?;
+        let stderr = pipes.stderr.context(tr("无法获取 ssh 的标准错误"))?;
         let (input, inputs) = mpsc::channel();
         let relay = Relay {
             input,

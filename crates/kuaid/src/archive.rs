@@ -1,22 +1,27 @@
-//! 归档的会话（协议 24，什么时候归档见 `fr_core::protocol` 开头「归档」一节）。
+//! 归档的会话（什么时候归档见 `fr_core::protocol` 开头「归档」一节）。
 //!
 //! - 存在 `~/.kuai/archive/`：一条一个 `<编号>.json`（[`Stored`]）和 `<编号>.bin`（还原画面用的输出）。
 //! - 在跑的会话每 [`TICK`] 看一次里面的 AI 程序和它的会话号（Claude Code 按登记文件，Codex 按会话
 //!   记录，见 [`codex_session`]），每 [`SAVE_EVERY`] 次把画面变了的存进 `live/<会话编号>.*`：常驻进程
 //!   意外退出时来不及归档，下次启动按它补（[`Archive::recover`]）。
 //! - 定时任务的终端不归档（任务页自己存画面）。
+//! - 有变化推给订阅 `archives` 的客户端（见 `events`）。
 
+use fr_core::i18n::tr;
+use fr_core::protocol::ApiError;
+use fr_core::tf;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, bail};
-use fr_core::protocol::{ARCHIVE_KEEP, ArchiveReason, Archived, Response};
+use anyhow::{Context as _, Result};
+use fr_core::events::Topic;
+use fr_core::protocol::{ARCHIVE_KEEP, ArchiveReason, Archived};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::conn::Shared;
+use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
 use crate::term::{Procs, Session};
 
@@ -76,19 +81,14 @@ struct State {
     list: Vec<Stored>,
     /// 在跑的会话（按会话编号）
     live: HashMap<String, Live>,
-    watchers: Vec<Watcher>,
-}
-
-struct Watcher {
-    conn: u64,
-    id: u64,
-    out: Outbox,
 }
 
 pub struct Archive {
     /// 空着是不归档（单元测试）
     dir: Option<PathBuf>,
     state: Mutex<State>,
+    /// 改动推给哪（见 [`Self::attach`]）
+    events: OnceLock<Arc<Events>>,
 }
 
 impl Archive {
@@ -111,6 +111,7 @@ impl Archive {
                 list,
                 ..Default::default()
             }),
+            events: OnceLock::new(),
         }
     }
 
@@ -119,7 +120,13 @@ impl Archive {
         Archive {
             dir: None,
             state: Mutex::default(),
+            events: OnceLock::new(),
         }
+    }
+
+    /// 改动推给 `events`（建 `Shared` 时接上）。
+    pub fn attach(&self, events: Arc<Events>) {
+        let _ = self.events.set(events);
     }
 
     /// 默认的目录：`~/.kuai/archive`。
@@ -127,11 +134,16 @@ impl Archive {
         crate::dirs::kuai_root().join("archive")
     }
 
+    /// 存在哪；不归档时为空。
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     fn live_dir(dir: &Path) -> PathBuf {
         dir.join("live")
     }
 
-    #[cfg(test)]
+    /// `archive.list`：按结束的先后。
     pub fn list(&self) -> Vec<Archived> {
         let state = self.state.lock().unwrap();
         state
@@ -141,31 +153,23 @@ impl Archive {
             .collect()
     }
 
-    /// `archive_watch`：先推一份，之后有变化推整份。
-    pub fn watch(&self, conn: u64, id: u64, out: &Outbox) {
-        let mut state = self.state.lock().unwrap();
-        out.push(&listing(id, &state.list), &[]);
-        state.watchers.push(Watcher {
+    /// 订阅 `archives`：持着锁登记、推快照，和改动的推送不会交错。
+    pub fn join(&self, events: &Events, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
+        let state = self.state.lock().unwrap();
+        events.join(
             conn,
             id,
-            out: out.clone(),
-        });
+            out,
+            Topic::Archives,
+            Now::Items(items(&state.list)),
+            since,
+        );
     }
 
-    pub fn unwatch(&self, conn: u64, id: Option<u64>) {
-        self.state
-            .lock()
-            .unwrap()
-            .watchers
-            .retain(|w| !(w.conn == conn && id.is_none_or(|id| id == w.id)));
-    }
-
-    fn notify(state: &mut State) {
-        state.watchers.retain(|w| !w.out.is_closed());
-        for watcher in &state.watchers {
-            watcher
-                .out
-                .push_latest(watcher.id, &listing(watcher.id, &state.list), &[]);
+    /// 推给订阅的。持着 `state` 的锁调用：推出去的先后和改的先后一致。
+    fn notify(&self, state: &State) {
+        if let Some(events) = self.events.get() {
+            events.publish(Topic::Archives, Now::Items(items(&state.list)));
         }
     }
 
@@ -248,13 +252,13 @@ impl Archive {
             remove_pair(dir, id);
         }
         state.list.retain(|other| !extra.contains(&other.info.id));
-        Self::notify(&mut state);
+        self.notify(&state);
     }
 
     /// 存下一个对话会话（[`crate::agent::Agents::close`] 给的）：对话记录留在会话自己的目录里，这里
     /// 只记一条，画面是空的。`name` 是客户端起的名字。
     pub fn save_agent(&self, mut info: Archived, name: &str) -> Result<Archived> {
-        let dir = self.dir.as_ref().context("当前主机未开启归档")?;
+        let dir = self.dir.as_ref().context(tr("当前主机未开启归档"))?;
         info.name = name.trim().to_string();
         let stored = Stored { info: info.clone() };
         write_pair(dir, &info.id, &stored, &[])?;
@@ -270,7 +274,7 @@ impl Archive {
             .iter()
             .find(|stored| stored.info.id == id && stored.info.agent.is_some())
             .map(|stored| stored.info.clone())
-            .context("没有这条归档")
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))
     }
 
     /// 对话会话恢复了：去掉这条归档，对话记录不删（会话接着用）。
@@ -281,10 +285,10 @@ impl Archive {
         let mut state = self.state.lock().unwrap();
         state.list.retain(|stored| stored.info.id != id);
         remove_pair(dir, id);
-        Self::notify(&mut state);
+        self.notify(&state);
     }
 
-    /// 在跑的会话不用再记了（`term_close` 结束的）。
+    /// 在跑的会话不用再记了（`session.close` 结束的）。
     pub fn forget_live(&self, term: &str) {
         let Some(dir) = &self.dir else {
             return;
@@ -296,40 +300,43 @@ impl Archive {
     /// 删掉一条，返回删掉的。
     pub fn delete(&self, id: &str) -> Result<Archived> {
         let Some(dir) = &self.dir else {
-            bail!("没有这条归档");
+            return Err(ApiError::not_found(tr("未找到归档")));
         };
         let mut state = self.state.lock().unwrap();
         let at = state
             .list
             .iter()
             .position(|stored| stored.info.id == id)
-            .context("没有这条归档")?;
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         let removed = state.list.remove(at);
         remove_pair(dir, id);
-        Self::notify(&mut state);
+        self.notify(&state);
         Ok(removed.info)
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<()> {
         let Some(dir) = &self.dir else {
-            bail!("没有这条归档");
+            return Err(ApiError::not_found(tr("未找到归档")));
         };
         let mut state = self.state.lock().unwrap();
         let stored = state
             .list
             .iter_mut()
             .find(|stored| stored.info.id == id)
-            .context("没有这条归档")?;
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         stored.info.name = name.trim().to_string();
         let text = serde_json::to_string_pretty(stored)?;
         write_atomic(&dir.join(format!("{id}.json")), text.as_bytes())?;
-        Self::notify(&mut state);
+        self.notify(&state);
         Ok(())
     }
 
     /// 一条归档和它存下的画面。
     pub fn screen(&self, id: &str) -> Result<(Archived, Vec<u8>)> {
-        let dir = self.dir.as_ref().context("没有这条归档")?;
+        let dir = self
+            .dir
+            .as_ref()
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         let info = self
             .state
             .lock()
@@ -338,7 +345,7 @@ impl Archive {
             .iter()
             .find(|stored| stored.info.id == id)
             .map(|stored| stored.info.clone())
-            .context("没有这条归档")?;
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         let dump = std::fs::read(dir.join(format!("{id}.bin"))).unwrap_or_default();
         Ok((info, dump))
     }
@@ -562,14 +569,16 @@ impl Archive {
     }
 }
 
-fn listing(id: u64, list: &[Stored]) -> Response {
-    let archives: Vec<&Archived> = list.iter().map(|stored| &stored.info).collect();
-    Response {
-        id,
-        chunk: true,
-        result: Some(json!({ "archives": archives })),
-        ..Default::default()
-    }
+/// 订阅 `archives` 推的对象，按结束的先后。
+fn items(list: &[Stored]) -> Vec<Item> {
+    (list.iter())
+        .map(|stored| Item {
+            kind: "archive",
+            id: stored.info.id.clone(),
+            data: serde_json::to_value(&stored.info).unwrap_or_default(),
+            mark: None,
+        })
+        .collect()
 }
 
 /// 进程名是哪个 AI 程序；不是的是 None。
@@ -589,7 +598,7 @@ fn place_key(cwd: &str) -> String {
 
 /// 写 `<name>.json` 和 `<name>.bin`（先写临时文件再改名）。
 fn write_pair(dir: &Path, name: &str, meta: &impl Serialize, dump: &[u8]) -> Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("无法创建 {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     write_atomic(&dir.join(format!("{name}.bin")), dump)?;
     let text = serde_json::to_string_pretty(meta)?;
     write_atomic(&dir.join(format!("{name}.json")), text.as_bytes())
@@ -597,8 +606,8 @@ fn write_pair(dir: &Path, name: &str, meta: &impl Serialize, dump: &[u8]) -> Res
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
-    std::fs::write(&temp, bytes).with_context(|| format!("无法写入 {}", temp.display()))?;
-    std::fs::rename(&temp, path).with_context(|| format!("无法写入 {}", path.display()))
+    std::fs::write(&temp, bytes).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
+    std::fs::rename(&temp, path).with_context(|| tf!("无法写入 {path}", path = path.display()))
 }
 
 fn remove_pair(dir: &Path, name: &str) {
@@ -695,6 +704,7 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::files::tests::TempDir;
+    use serde_json::json;
 
     fn stored(id: &str, cwd: &str, ended: u64) -> Stored {
         Stored {

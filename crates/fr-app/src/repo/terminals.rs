@@ -1082,7 +1082,7 @@ impl RepoView {
         }
         let term = self.tab_term(index, cx)?;
         let conn = self.board_conn(cx)?;
-        if archive && conn.hello.protocol >= fr_core::protocol::ARCHIVE_SINCE {
+        if archive {
             let call = conn.term_archive(&term, &self.saved_name(index, cx));
             return Some(futures::FutureExt::boxed(
                 async move { call.await.map(|_| ()) },
@@ -1099,15 +1099,13 @@ impl RepoView {
             .unwrap_or_default()
     }
 
-    /// 主机的 kuaid 能归档（协议 24 起）：第 `index` 个终端是 kuaid 里的。
+    /// 主机的 kuaid 能归档：第 `index` 个终端是 kuaid 里的。
     fn can_archive(&self, index: usize, cx: &App) -> bool {
         let Some(tab) = self.terminals.tabs.get(index) else {
             return false;
         };
         let view = tab.view.read(cx);
-        !view.in_process()
-            && (view.conn().or_else(|| self.board_conn(cx)))
-                .is_some_and(|conn| conn.hello.protocol >= fr_core::protocol::ARCHIVE_SINCE)
+        !view.in_process() && (view.conn().or_else(|| self.board_conn(cx))).is_some()
     }
 
     /// 关掉（×）是归档：在跑 AI 程序的（主机的 kuaid 能归档的话）。别的是结束。

@@ -1,6 +1,7 @@
 //! 连本机 OpenCode 服务用的 HTTP/1.1（只连 127.0.0.1，不要 TLS，所以自己写，不加依赖）：一问一答的
 //! JSON 请求，和读事件流（SSE）。
 
+use fr_core::i18n::tr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
@@ -139,7 +140,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head> {
         .split_whitespace()
         .nth(1)
         .and_then(|code| code.parse().ok())
-        .context("HTTP 回答无效")?;
+        .context(tr("HTTP 响应无效"))?;
     let mut head = Head {
         status,
         length: None,

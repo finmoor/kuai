@@ -116,8 +116,8 @@ fn examples() -> [(&'static str, &'static str); 3] {
     ]
 }
 
-/// 各程序常用的几个模型，点了填进去（也可以自己输入）。主机的常驻进程旧于协议 21 时只有这几个；
-/// 新的列主机上读到的，这几个在列表里有的排在前面。
+/// 各程序常用的几个模型，点了填进去（也可以自己输入）。主机没连着时只有这几个；
+/// 连着的列主机上读到的，这几个在列表里有的排在前面。
 fn models(style: Option<ArgStyle>) -> &'static [&'static str] {
     match style {
         Some(ArgStyle::Claude) => &["fable", "opus", "sonnet", "haiku"],
@@ -168,8 +168,8 @@ impl RenderOnce for ListAnchor {
 enum ListState<'a> {
     /// Claude Code：内置的别名
     Aliases,
-    /// 认不出程序、主机的常驻进程旧于协议 21：只有几个常用的
-    Old,
+    /// 认不出程序、主机没连着：只有几个常用的
+    Common,
     /// 还没选主机
     NoHost,
     Loading,
@@ -186,11 +186,11 @@ pub fn open(
     cx: &mut App,
 ) {
     ui::cancel_pending_tip(window, cx);
-    // 主机不在这里选（窗口定了）：新建时那台建不了任务（没连着、常驻进程太旧）就说一声，不开对话框
+    // 主机不在这里选（窗口定了）：新建时那台没连着就说一声，不开对话框
     if let Start::New { machine, .. } = &start {
         let hosts = app.read(cx).task_hosts();
         if !machine.as_ref().is_some_and(|m| hosts.contains(m)) {
-            let text = tr("主机未连接或 kuaid 版本过旧，无法新建定时任务。");
+            let text = tr("主机未连接，无法新建定时任务。");
             let note = gpui_kit::component::notification::Notification::warning(text);
             window.push_notification(note, cx);
             return;
@@ -369,7 +369,7 @@ impl TaskEditor {
                 preset,
                 prompt,
             ),
-            // 没选仓库的任务（协议 21）：仓库空着
+            // 没选仓库的任务：仓库空着
             Start::Edit { machine, task } => {
                 let repo = (!task.repo.is_empty()).then(|| task.repo.clone());
                 let prompt = task.prompt.clone();
@@ -682,11 +682,11 @@ impl TaskEditor {
             .and_then(|style| style.effort_in_model(&self.model_text(cx)))
     }
 
-    /// 所选主机的常驻进程认得协议 21：仓库可以不选、提示信任、列主机上的模型。
-    fn new_protocol(&self, cx: &App) -> bool {
+    /// 所选主机连着：问信任、列主机上的模型要它。
+    fn host_live(&self, cx: &App) -> bool {
         self.machine
             .as_deref()
-            .is_some_and(|machine| self.app.read(cx).task_dir_usable(machine))
+            .is_some_and(|machine| self.app.read(cx).live_conn(machine).is_some())
     }
 
     /// 没选仓库时运行的目录名：编辑的任务原来就没选仓库的用原来的，别的按名称起、后面加随机字符
@@ -749,7 +749,7 @@ impl TaskEditor {
 
     /// 去问信任、读模型列表：要问的变了才问。画的时候看，推到这一轮之后去做。
     fn sync_lookups(&mut self, cx: &mut Context<Self>) {
-        if !self.new_protocol(cx) {
+        if !self.host_live(cx) {
             return;
         }
         let now = Some((self.trust_key(cx), self.models_at()));
@@ -776,7 +776,7 @@ impl TaskEditor {
     /// 模型能从哪儿列。
     fn list_state<'a>(&self, cx: &'a App) -> ListState<'a> {
         let Some(style) = self.style() else {
-            return ListState::Old;
+            return ListState::Common;
         };
         if style == ArgStyle::Claude {
             return ListState::Aliases;
@@ -784,8 +784,8 @@ impl TaskEditor {
         let Some(machine) = self.machine.as_deref() else {
             return ListState::NoHost;
         };
-        if !self.new_protocol(cx) {
-            return ListState::Old;
+        if !self.host_live(cx) {
+            return ListState::Common;
         }
         match self
             .app
@@ -880,7 +880,7 @@ impl TaskEditor {
             }
         };
         match self.list_state(cx) {
-            ListState::Aliases | ListState::Old => {
+            ListState::Aliases | ListState::Common => {
                 for id in models(style) {
                     push(&mut chips, id);
                 }
@@ -1025,25 +1025,10 @@ impl TaskEditor {
         })
     }
 
-    /// 所选主机的常驻进程认得协议 19 的自定义命令（旧的会丢掉 `custom`，之后按预设重拼、换掉原命令）。
-    /// 还没连上、不知道版本的不拦。
-    fn custom_supported(&self, cx: &App) -> bool {
-        self.machine
-            .as_deref()
-            .and_then(|machine| self.app.read(cx).task_protocol(machine))
-            .is_none_or(|protocol| protocol >= 19)
-    }
-
     /// 「将运行」在「自动」和「自定义」之间切。切到自定义时输入框里先放拼好的命令（每次都重新放：
     /// 切回自动时写过的不留），焦点进去。
     fn set_custom(&mut self, custom: bool, window: &mut Window, cx: &mut Context<Self>) {
         if custom == self.custom {
-            return;
-        }
-        if custom && !self.custom_supported(cx) {
-            self.problem =
-                Some(tr("该主机的常驻进程版本过旧，不支持自定义命令，请先更新。").into());
-            cx.notify();
             return;
         }
         if custom {
@@ -1092,20 +1077,15 @@ impl TaskEditor {
         let Some(machine) = self.machine.clone() else {
             return Err(tr("请选择主机").into());
         };
-        // 常驻进程认得协议 21 的，仓库可以不选：在任务目录里运行
-        let optional = self.new_protocol(cx);
-        let (repo, dir) = match (&self.repo, optional) {
-            (Some(repo), _) => (repo.clone(), String::new()),
-            (None, true) => (String::new(), self.dir_name(cx)),
-            (None, false) => return Err(tr("请选择仓库").into()),
+        // 仓库可以不选：在任务目录里运行
+        let (repo, dir) = match &self.repo {
+            Some(repo) => (repo.clone(), String::new()),
+            None => (String::new(), self.dir_name(cx)),
         };
         if self.preset.command.trim().is_empty() {
             return Err(tr("请选择终端预设").into());
         }
         let launch = self.launch(cx);
-        if self.custom && !self.custom_supported(cx) {
-            return Err(tr("该主机的常驻进程版本过旧，不支持自定义命令，请先更新。").into());
-        }
         if self.custom && launch.command.is_empty() {
             return Err(tr("请填写命令").into());
         }
@@ -1144,8 +1124,7 @@ impl TaskEditor {
             .run_program(cx)
             .0
             .is_some_and(|style| style.asks_trust());
-        let trust = optional
-            && asks
+        let trust = asks
             && match &self.editing {
                 // 编辑：没提示「尚未信任」时保持原来的，提示了按勾的来
                 Some(old) if !repo.is_empty() && !self.untrusted(cx) => old.trust,
@@ -1351,8 +1330,6 @@ impl TaskEditor {
             .iter()
             .map(|entry| (entry.path.clone(), app.repo_name(entry).to_string()))
             .collect();
-        // 常驻进程认得协议 21 的，仓库可以不选（在任务目录里运行）
-        let optional = self.new_protocol(cx);
         let current_repo = self
             .repo
             .as_ref()
@@ -1362,10 +1339,7 @@ impl TaskEditor {
                     .find(|(p, _)| p == path)
                     .map_or_else(|| path.clone(), |(_, name)| name.clone())
             })
-            .unwrap_or_else(|| match optional {
-                true => tr("仓库（可选）").to_string(),
-                false => tr("选择仓库").to_string(),
-            });
+            .unwrap_or_else(|| tr("仓库（可选）").to_string());
         let repo_pick = this.clone();
         let repo_now = self.repo.clone();
         // 主机是窗口定的，这里只写出来，不选
@@ -1383,42 +1357,39 @@ impl TaskEditor {
             .child(current_host)
             .tooltip(|window, cx| ui::tip(tr("任务由此主机保存和运行"), window, cx));
         let chosen = self.machine.is_some();
-        let no_repos = chosen && repo_items.is_empty() && !optional;
         let muted = cx.theme().muted_foreground;
         let none_pick = this.clone();
         let repo_button = Button::new("task-repo")
             .small()
             .label(current_repo)
             .dropdown_caret(true)
-            .disabled(!chosen || no_repos)
+            .disabled(!chosen)
             .when(!chosen, |button| button.tooltip(tr("先选择主机")))
             .dropdown_menu(move |mut menu, _, _| {
                 // 第一项「不选仓库」：在任务自己的目录里运行
-                if optional {
-                    let pick = none_pick.clone();
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            h_flex().gap(px(10.)).child(tr("不选仓库")).child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(tr("在任务目录中运行")),
-                            )
+                let pick = none_pick.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        h_flex().gap(px(10.)).child(tr("不选仓库")).child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(tr("在任务目录中运行")),
+                        )
+                    })
+                    .checked(repo_now.is_none())
+                    .on_click(move |_, _, cx| {
+                        pick.update(cx, |this, cx| {
+                            this.repo = None;
+                            this.worktree = false;
+                            this.problem = None;
+                            cx.notify();
                         })
-                        .checked(repo_now.is_none())
-                        .on_click(move |_, _, cx| {
-                            pick.update(cx, |this, cx| {
-                                this.repo = None;
-                                this.worktree = false;
-                                this.problem = None;
-                                cx.notify();
-                            })
-                            .ok();
-                        }),
-                    );
-                    if !repo_items.is_empty() {
-                        menu = menu.separator();
-                    }
+                        .ok();
+                    }),
+                );
+                if !repo_items.is_empty() {
+                    menu = menu.separator();
                 }
                 for (path, label) in repo_items.clone() {
                     let pick = repo_pick.clone();
@@ -1453,7 +1424,7 @@ impl TaskEditor {
             repo = repo_name
         );
         // 没选仓库就没有工作树
-        let no_worktree = optional && self.repo.is_none();
+        let no_worktree = self.repo.is_none();
         v_flex()
             .gap(px(6.))
             .child(Self::label(tr("位置"), cx))
@@ -1463,16 +1434,6 @@ impl TaskEditor {
                     .child(host_shown)
                     .child(div().min_w_0().child(repo_button)),
             )
-            // 仓库从这台主机的仓库列表里选：列表是空的时说一声，不然只看到一个点不了的按钮
-            .when(no_repos, |col| {
-                col.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .whitespace_normal()
-                        .child(tr("此主机暂无仓库，请先添加仓库。")),
-                )
-            })
             .children(self.render_place_note(cx))
             .child(
                 Checkbox::new("task-worktree")
@@ -1538,7 +1499,7 @@ impl TaskEditor {
     /// 位置下面：没选仓库时说在哪运行；选了仓库、程序还没信任它时提示，「保存时信任此目录」。
     fn render_place_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let machine = self.machine.as_deref()?;
-        if !self.new_protocol(cx) {
+        if !self.host_live(cx) {
             return None;
         }
         let theme = cx.theme();

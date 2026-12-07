@@ -1,5 +1,6 @@
 //! 用真的 kuaid 测客户端这一头（[`Connection`]）：线路断了以后在路上的请求报错、不卡住；重新连上，
-//! 终端还在，断线前的输出还原得出来；保存时主机上的文件被别人改过就不写。
+//! 终端还在，断线前的输出还原得出来；保存时主机上的文件被别人改过就不写；订阅推来的快照和改动
+//! 还原成整份。
 //!
 //! kuaid 那一头的常驻、升级不断终端在 `crates/kuaid/tests/` 里测；这里测的是客户端怎么对待它。
 //! 和 Kuai 连本机 kuaid 一样经转接程序（`kuaid --connect`）说协议；「线路断了」是把转接程序强行
@@ -18,7 +19,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection, TermItem, TermStream};
-use fr_core::protocol::{FsExpect, FsWrite};
+use fr_core::protocol::{Archived, FsExpect, FsWrite, TermInfo};
+use fr_core::store::{Op, Store};
+use fr_core::tasks::TaskFile;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 
@@ -411,4 +414,85 @@ fn 流式执行时标准输入照样送到_提交的说明和钩子的输出都�
         String::from_utf8_lossy(&said)
     );
     assert_eq!(git(&["log", "-1", "--format=%B"]).trim(), message);
+}
+
+/// 从订阅流里一直收，直到收到的那份满足 `want`。返回流（接着用）和那一份。
+fn next_until<S, T>(stream: S, want: impl Fn(&T) -> bool + Send + 'static) -> (S, T)
+where
+    S: futures::Stream<Item = anyhow::Result<T>> + Unpin + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stream = stream;
+        while let Some(item) = futures::executor::block_on(stream.next()) {
+            match item {
+                Ok(item) if want(&item) => {
+                    let _ = tx.send(Ok((stream, item)));
+                    return;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let _ = tx.send(Err(format!("{err:#}")));
+                    return;
+                }
+            }
+        }
+    });
+    match rx.recv_timeout(TIMEOUT).expect("订阅流里等不到要的那一份") {
+        Ok(got) => got,
+        Err(err) => panic!("订阅流报错：{err}"),
+    }
+}
+
+#[test]
+fn 订阅推来的快照和改动_还原成和主机上一样的整份() {
+    let home = Home::new();
+    let conn = home.connect();
+    let other = home.connect();
+    let (state, sessions) = (conn.state_watch(), conn.term_watch());
+    let (archives, tasks) = (conn.archive_watch(), conn.task_watch());
+
+    // 主机状态：另一条连接改了，这边收到改动，照做以后和改完的一样
+    let (state, _) = next_until(state, |_: &Store| true);
+    let ops = vec![
+        Op::AddWorkspace {
+            id: "w1".into(),
+            name: "demo".into(),
+        },
+        Op::AddRepo { path: home.files() },
+    ];
+    let applied = wait(other.state_apply(ops), TIMEOUT).unwrap().unwrap();
+    let version = applied.version;
+    let (_state, now) = next_until(state, move |store: &Store| store.version == version);
+    assert_eq!(now, applied);
+
+    // 会话列表：开了出现；存成归档以后从列表里没了，归档多一条
+    let (sessions, _) = next_until(sessions, |_: &Vec<TermInfo>| true);
+    let (archives, before) = next_until(archives, |_: &Vec<Archived>| true);
+    assert!(before.is_empty());
+    let mut stream = conn.term_open("watched", &home.files(), &shell(), None, 100, 30);
+    let (term, _, _) = opened(&mut stream);
+    let (_stream, _) = read_until(stream, "PS ");
+    let id = term.clone();
+    let listed = move |list: &Vec<TermInfo>| list.iter().any(|t| t.term == id);
+    let (sessions, _) = next_until(sessions, listed);
+    let saved = wait(conn.term_archive(&term, "demo"), TIMEOUT)
+        .unwrap()
+        .unwrap();
+    let id = term.clone();
+    next_until(sessions, move |list: &Vec<TermInfo>| {
+        list.iter().all(|t| t.term != id)
+    });
+    let (_archives, list) = next_until(archives, |list: &Vec<Archived>| !list.is_empty());
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].id.as_str(), list[0].name.as_str()),
+        (saved.id.as_str(), "demo")
+    );
+
+    // 定时任务：快照里带着主机的钟；root 照握手
+    let (_tasks, file) = next_until(tasks, |_: &TaskFile| true);
+    assert!(file.clock.is_some());
+    assert_eq!(file.root, conn.hello.root);
 }

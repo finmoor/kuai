@@ -193,7 +193,7 @@ impl ManagerView {
         }
     }
 
-    /// 在主机主目录下找仓库（列表还空着时找一次，结果留着）。找法同子仓库总览（`fs_repos`）：
+    /// 在主机主目录下找仓库（列表还空着时找一次，结果留着）。找法同子仓库总览（`repo.subrepos`）：
     /// 以 `.` 开头的目录和 node_modules 不进去，层数、目录数有上限。
     fn discover(&mut self, key: &str, cx: &mut Context<Self>) {
         if key == LOCAL || self.discovered.contains_key(key) {
