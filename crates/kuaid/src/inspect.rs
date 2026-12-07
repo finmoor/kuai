@@ -25,7 +25,7 @@ pub fn paths(shared: &Shared) -> Vec<DaemonPath> {
     })
 }
 
-/// 常驻进程没在跑时（命令行的 `kuaid paths`）：按默认的位置列。
+/// 常驻进程没在跑时（命令行的 `kuai paths`）：按默认的位置列。
 pub fn local_paths() -> Vec<DaemonPath> {
     let state = fr_core::store::path();
     describe(Dirs {

@@ -57,8 +57,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Result<Paths> {
-        let isolated = std::env::var_os("FR_KUAID_HOME").is_some_and(|dir| !dir.is_empty());
-        if !isolated && std::env::var_os("HOME").is_none() {
+        if !crate::dirs::isolated() && std::env::var_os("HOME").is_none() {
             bail!(tr("未设置 HOME 环境变量"));
         }
         Ok(Paths {
@@ -317,6 +316,9 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     let linked = crate::exe().map_err(anyhow::Error::from);
     if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
         log(&format!("无法更新固定入口：{err:#}"));
+    }
+    if let Err(err) = crate::entry::publish() {
+        log(&format!("无法把 kuai 加进 PATH：{err:#}"));
     }
     log(&format!(
         "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端",

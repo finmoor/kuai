@@ -43,6 +43,7 @@ pub mod task_text;
 pub mod tasks;
 pub mod term_link;
 pub mod term_text;
+pub mod user_path;
 pub mod watch;
 pub mod workfile;
 pub mod worktree;

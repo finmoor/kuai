@@ -313,15 +313,15 @@ Ctrl+C 中断（选中文字时为复制）；Ctrl+Shift+C 复制；Ctrl+V、Shi
   会询问是否删除；如本机有 kuaid 的文件夹（%USERPROFILE%\.kuai），会询问是否同时停止 kuaid 并删除该文件夹
   （默认保留：其他电脑连接到本机后打开的终端也在其中）；设置文件会保留，如不再需要，请删除上述文件夹。
 - 卸载解压版：先在设置中关闭「开机时自动启动」，移除保存了密码的主机，然后删除此文件夹和上述设置文件。
-- 远程主机上：先运行 ~/.kuai/bin/kuaid autostart disable 关闭开机时启动，再运行 ~/.kuai/bin/kuaid daemon stop
-  （结束会话并停止常驻进程），显示「常驻进程已停止」后删除 ~/.kuai。
-- 命令行：主机上的 ~/.kuai/bin/kuaid 可查看和操作会话、仓库、定时任务、SSH 主机等，Kuai 打开的终端中直接运行 kuaid 即可。
-  kuaid --help 列出全部命令，kuaid status 查看常驻进程，kuaid log 查看日志（~/.kuai/run/kuaid.log）。
+- 远程主机上：先运行 ~/.kuai/bin/kuai autostart disable 关闭开机时启动，再运行 ~/.kuai/bin/kuai daemon stop
+  （结束会话并停止常驻进程），显示「常驻进程已停止」后删除 ~/.kuai（Linux 主机上还有 ~/.local/bin/kuai）。
+- 命令行：主机上的 kuai 命令可查看和操作会话、仓库、定时任务、SSH 主机等，入口 ~/.kuai/bin/kuai 已加进 PATH（Linux 主机上经 ~/.local/bin），终端中直接运行 kuai 即可。
+  kuai --help 列出全部命令，kuai status 查看常驻进程，kuai log 查看日志（~/.kuai/run/kuaid.log）。
 - kuaid\x86_64-pc-windows-msvc 中的 conpty.dll、OpenConsole.exe 是微软 Windows Terminal 项目发布的
   新版 ConPTY（MIT 许可），供 Windows 上的终端使用。
-- 本机和 Windows 主机上的 kuaid 位于 %USERPROFILE%\.kuai 下，命令行入口为 %USERPROFILE%\.kuai\bin\kuaid.exe。
+- 本机和 Windows 主机上的 kuaid 位于 %USERPROFILE%\.kuai 下，命令行入口为 %USERPROFILE%\.kuai\bin\kuai.exe（已加进用户的 PATH）。
   卸载安装版时可选择一并停止并删除；解压版或选择保留时，如不再需要，请先运行
-  %USERPROFILE%\.kuai\bin\kuaid.exe daemon stop，然后删除此文件夹。
+  %USERPROFILE%\.kuai\bin\kuai.exe daemon stop，然后删除此文件夹，并从用户的 Path 环境变量中删去它的 bin 子文件夹。
 - 解压版移动位置后，需重新开启「开机时自动启动」（启动项中记录的是原来的路径）。
 - 查看日志：在命令行中设置环境变量 FR_LOG=1，并将标准错误重定向到文件，例如
     set FR_LOG=1 && kuai.exe 2> log.txt

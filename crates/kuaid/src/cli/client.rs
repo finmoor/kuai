@@ -96,7 +96,7 @@ impl Client {
                 return Some(Ok(client));
             }
             if Instant::now() >= deadline {
-                let message = tr("常驻进程启动超时。请运行 kuaid log 查看日志。");
+                let message = tr("常驻进程启动超时。请运行 kuai log 查看日志。");
                 return Some(Err(anyhow!("{message}")));
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -108,7 +108,7 @@ impl Client {
         dial(&paths).map_err(|_| {
             super::out::Fail {
                 code: super::out::FAILED,
-                message: tr("常驻进程未运行。请运行 kuaid daemon start。").into(),
+                message: tr("常驻进程未运行。请运行 kuai daemon start。").into(),
             }
             .into()
         })
@@ -126,17 +126,17 @@ impl Client {
         };
         let ask = json!({
             "api": protocol::API,
-            "client": format!("kuaid-cli/{}", crate::VERSION),
+            "client": format!("kuai-cli/{}", crate::VERSION),
             "lang": lang().code(),
         });
         client.hello = client.call_as(m::HELLO, ask)?;
         // 1.x 的常驻进程也认 hello，回的没有 api（是 0）：报错，调用的人接着请它原地换成这一版
         let theirs = client.hello.api;
         if theirs > protocol::API {
-            anyhow::bail!("{}", tr("当前 kuaid 版本低于常驻进程。请使用新版 kuaid。"));
+            anyhow::bail!("{}", tr("当前 kuai 版本低于常驻进程。请使用新版 kuai。"));
         }
         if theirs < protocol::API {
-            anyhow::bail!("{}", tr("常驻进程版本过低。请运行 kuaid daemon upgrade。"));
+            anyhow::bail!("{}", tr("常驻进程版本过低。请运行 kuai daemon upgrade。"));
         }
         Ok(client)
     }

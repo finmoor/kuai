@@ -134,19 +134,19 @@ Git 页是一个完整的图形化 Git 客户端，界面和操作向 [Fork](htt
 
 ## 命令行
 
-窗口里的会话、仓库、工作区、预设、定时任务、SSH 主机和文件，在主机上用 `kuaid` 命令同样能查看和操作。Kuai 打开的终端中直接运行 `kuaid` 即可（入口是 `~/.kuai/bin/kuaid`），`--current` 指当前终端。
+窗口里的会话、仓库、工作区、预设、定时任务、SSH 主机和文件，在主机上用 `kuai` 命令同样能查看和操作。入口 `~/.kuai/bin/kuai` 已加进 PATH（Linux 上经 `~/.local/bin`），终端中直接运行 `kuai` 即可，`--current` 指当前终端。
 
 ```bash
-kuaid session list                          # 这台主机上的会话：终端、SSH、对话
-kuaid term new --cwd ~/app -- claude        # 新开一个终端运行 Claude Code
-kuaid term send t3 "运行测试，修复失败的用例" --enter
-kuaid term capture t3 --tail 20             # t3 屏幕上的最后 20 行
-kuaid task run nightly-review --wait        # 立即运行定时任务，等它结束
+kuai session list                           # 这台主机上的会话：终端、SSH、对话
+kuai term new --cwd ~/app -- claude         # 新开一个终端运行 Claude Code
+kuai term send t3 "运行测试，修复失败的用例" --enter
+kuai term capture t3 --tail 20              # t3 屏幕上的最后 20 行
+kuai task run nightly-review --wait         # 立即运行定时任务，等它结束
 ```
 
 - **AI 助手也能用**：Claude Code 可以自己新开终端分派任务，读取其他终端的屏幕
 - **给脚本用**：`--json` 输出稳定的字段，`-q` 只输出编号；删除、停止等操作在终端中先列出影响再确认，在脚本中须加 `--yes`
-- 命令行中的改动，Kuai 窗口中即时可见；帮助跟随系统语言，`kuaid completion` 生成 bash、zsh、fish、PowerShell 的补全
+- 命令行中的改动，Kuai 窗口中即时可见；帮助跟随系统语言，`kuai completion` 生成 bash、zsh、fish、PowerShell 的补全
 
 ## 重活交给服务器，把电脑还给你
 
@@ -240,7 +240,7 @@ flowchart LR
 - **git 在主机上执行。** 客户端只接收结果并负责显示；解析输出、计算提交图布局的代码（`fr-core`）由客户端和 kuaid 共用。
 - **kuaid 是一个静态链接的单文件程序**（Linux 版约 3 MB），经 SSH 上传到 `~/.kuai` 下。所有客户端断开、终端全部结束且没有启用的定时任务时，10 分钟后它自动退出；可在标题栏的主机按钮 →「管理…」→「常驻进程」中设为开机时启动（Linux 写当前用户的 crontab，不需要 root）。
 - **通信只经过 SSH 的标准输入输出**，沿用系统已有的密钥和配置，不需要在防火墙上另开端口，也不需要额外的账号。
-- **窗口和命令行，同一套接口。** 客户端经 SSH 连到主机上的 kuaid，命令行 `kuaid` 在主机上经本机通道连它（Linux 是 Unix 套接字，Windows 是命名管道）：窗口里能做的，命令行也能做。
+- **窗口和命令行，同一套接口。** 客户端经 SSH 连到主机上的 kuaid，命令行 `kuai` 在主机上经本机通道连它（Linux 是 Unix 套接字，Windows 是命名管道）：窗口里能做的，命令行也能做。
 - **原生界面。** 客户端使用 Rust 和 [GPUI](https://www.gpui.rs/)（经 [gpui-kit](https://github.com/longbridge/gpui-kit) 引入）编写，由显卡绘制。技术验证时，在 20 万个提交、13 条并行泳道的测试仓库上，解析历史用时 79 ms，计算泳道布局用时 14 ms，滚动时每帧绘制平均 2.7 ms。
 
 ## 安全
@@ -256,7 +256,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 - **更新。** 新版本从 GitHub Releases 下载，安装前核对 SHA-256，核对不通过不安装。主机上的 kuaid 随客户端一同发布，经 SSH 上传，主机无需联网下载。安装包目前没有代码签名。
 - **开源。** 客户端和 kuaid 的源码都在本仓库中，可自行审阅和构建。
 
-需要留意：Kuai 不限制终端中程序在主机上的行为。Claude Code 等程序在主机上拥有登录用户的全部权限，这一点与经 SSH 直接运行它们相同，也可以用 `kuaid` 操作这台主机上的其他会话（例如向其他终端输入）；存放在主机上的密钥和令牌（git 凭据、API 密钥等）它同样可以使用，主机上只放项目需要的。
+需要留意：Kuai 不限制终端中程序在主机上的行为。Claude Code 等程序在主机上拥有登录用户的全部权限，这一点与经 SSH 直接运行它们相同，也可以用 `kuai` 操作这台主机上的其他会话（例如向其他终端输入）；存放在主机上的密钥和令牌（git 凭据、API 密钥等）它同样可以使用，主机上只放项目需要的。
 
 发现安全问题，请经本仓库 Security 页的 [Report a vulnerability](https://github.com/finmoor/kuai/security/advisories/new) 私下报告，不要公开提 Issue。
 
@@ -343,7 +343,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-core` | 调用 git、解析输出、计算提交图布局、通信协议、界面语言（`i18n.rs`，英文译文在 `locales/en.json`）；不依赖界面，客户端和 kuaid 共用 |
 | `crates/fr-channel` | 仓库通道：本机仓库在进程内执行 git，远程主机上的仓库经 ssh 交给 kuaid（连接复用、自动安装 kuaid、终端接口）；测试工具 `fr-probe` |
 | `crates/fr-app` | GPUI 客户端 |
-| `crates/kuaid` | 常驻程序和命令行 `kuaid`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
+| `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
 | `crates/fr-mount` | 把主机上的目录映射成本机的盘符或文件夹，读写变成 kuaid 的 `fs.*` 请求：Windows 上是 WinFsp 的薄绑定（运行时加载它的 DLL），Linux 上是 FUSE（fuser，经系统的 fusermount3） |
 | `tools/gen-test-repo.py` | 生成性能测试用的大仓库 |
 | `tools/ui-test/` | 界面测试脚本：建测试仓库、截窗口、往测试窗口投递点击和输入（不动真实鼠标） |

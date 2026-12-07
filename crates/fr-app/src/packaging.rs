@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// .deb 装的程序。包名是 `kuai`，`/usr/bin/kuai` 链接到它
+/// .deb 装的程序。包名是 `kuai`；不链接到 `/usr/bin`（`kuai` 是命令行的名字）
 pub const DEB_EXE: &str = "/opt/kuai/kuai";
 /// dpkg 记这个包装了哪些文件的地方：有它才算是 .deb 装的（不是有人把解压版放在了 /opt/kuai）
 const DEB_LIST: &str = "/var/lib/dpkg/info/kuai.list";

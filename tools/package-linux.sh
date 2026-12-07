@@ -4,8 +4,9 @@
 # - kuaid/<编译目标>/：常驻程序，和 Windows 版的包里的是同一批文件（见下）；
 # - 使用说明.txt（tools/package-readme-linux.txt）、许可证、第三方库的许可证清单。
 # 同样的东西也放在 dist/kuai-<版本>-linux-x64/Kuai/ 下，本机直接试。
-# 带 --deb 时另打 dist/kuai_<版本>_amd64.deb：装在 /opt/kuai，/usr/bin/kuai 链接过去，应用菜单项和
-# 图标放在系统目录；Kuai 升级时下新的 .deb 经 pkexec 交给 apt 装（crates/fr-app/src/update.rs）。
+# 带 --deb 时另打 dist/kuai_<版本>_amd64.deb：装在 /opt/kuai，应用菜单项和图标放在系统目录（不链接到
+# /usr/bin：kuai 是命令行的名字，见 crates/kuaid/src/entry.rs）；Kuai 升级时下新的 .deb 经 pkexec 交给
+# apt 装（crates/fr-app/src/update.rs）。
 # 带 --appimage <appimagetool> <runtime> 时另打 dist/kuai-<版本>-linux-x64.AppImage：AppImage 的
 # 程序（appimagetool 1.9.1）和运行时（type2-runtime 20251108）由调用的地方下好、核对过校验值再给；
 # 运行时和它静态链接的库的许可证见 vendor/appimage-runtime/，写进 THIRD-PARTY-LICENSES.txt。
@@ -126,12 +127,11 @@ EOF
 if [ "$deb" = 1 ]; then
   pkg="$dist/deb-root"
   rm -rf "${dist:?}/deb-root"
-  mkdir -p "$pkg/DEBIAN" "$pkg/opt" "$pkg/usr/bin" "$pkg/usr/share/applications" \
+  mkdir -p "$pkg/DEBIAN" "$pkg/opt" "$pkg/usr/share/applications" \
     "$pkg/usr/share/icons/hicolor/256x256/apps" "$pkg/usr/share/doc/kuai"
   cp -R "$out" "$pkg/opt/kuai"
   # 使用说明是给解压版看的
   rm -f "$pkg/opt/kuai/使用说明.txt"
-  ln -s /opt/kuai/kuai "$pkg/usr/bin/kuai"
   desktop_entry /opt/kuai/kuai > "$pkg/usr/share/applications/kuai.desktop"
   install -m 644 crates/fr-app/assets/icon.png "$pkg/usr/share/icons/hicolor/256x256/apps/kuai.png"
   # Debian 的写法：GPL 全文不抄进来，指向系统自带的 /usr/share/common-licenses/GPL-3

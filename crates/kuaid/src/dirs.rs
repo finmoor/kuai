@@ -18,6 +18,11 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(fr_core::dir::home())
 }
 
+/// 测试实例（设了 `FR_KUAID_HOME`）：用户的 PATH 这类平时那一套的东西不碰。
+pub fn isolated() -> bool {
+    std::env::var_os("FR_KUAID_HOME").is_some_and(|dir| !dir.is_empty())
+}
+
 /// `~/.kuai`。
 pub fn kuai_root() -> PathBuf {
     home_dir().join(".kuai")
