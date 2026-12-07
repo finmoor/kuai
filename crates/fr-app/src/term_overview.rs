@@ -2566,8 +2566,9 @@ impl TermOverview {
                 window,
                 cx,
             );
+            view.set_machine(machine);
             match fresh {
-                Some((_, start, name)) => view.run_on_start(start, name, machine),
+                Some((_, start, name)) => view.run_on_start(start, name),
                 None => view.set_start(listed),
             }
             view
