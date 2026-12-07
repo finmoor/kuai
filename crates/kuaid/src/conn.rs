@@ -1182,7 +1182,11 @@ fn handle(
                         .open(&params, env, conn.caller(id), &conn.out)?;
                     // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
                     if let (Some(session), Some(first)) = (created, params.launch) {
-                        crate::tasks::type_first(session, first, &params.shell);
+                        let name = params
+                            .start
+                            .as_ref()
+                            .map_or("", |start| start.name.as_str());
+                        crate::tasks::type_first(session, first, name, &params.shell);
                     }
                     Ok(())
                 });

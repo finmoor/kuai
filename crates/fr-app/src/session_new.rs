@@ -528,7 +528,6 @@ impl NewSession {
                 let first = (!text.is_empty() || !drafts.is_empty()).then_some(TermLaunch {
                     launch,
                     prompt: text.clone(),
-                    name: preset.name.clone(),
                 });
                 (Some(start), first)
             }

@@ -1353,10 +1353,14 @@ fn 代理没就绪时_命令等它就绪再输入一次_大小写的变量都设
     client.call("state.apply", ops);
     let command =
         r#"echo "PROXY=$HTTPS_PROXY|$https_proxy|$HTTP_PROXY|$http_proxy|NO=$NO_PROXY|$no_proxy""#;
-    let launch = json!({ "launch": { "command": command, "prompt": "paste" }, "name": "测试程序" });
+    let launch = json!({ "launch": { "command": command, "prompt": "paste" } });
+    let start = json!({ "name": "测试程序", "command": command });
     let id = client.send(
         "term.open",
-        json!({ "key": "/repo", "cwd": home.dir, "cols": 200, "rows": 24, "launch": launch }),
+        json!({
+            "key": "/repo", "cwd": home.dir, "cols": 200, "rows": 24,
+            "launch": launch, "start": start,
+        }),
         &[],
     );
     let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
@@ -1364,12 +1368,16 @@ fn 代理没就绪时_命令等它就绪再输入一次_大小写的变量都设
     let term = serde_json::from_value::<TermOpened>(response.result.unwrap())
         .unwrap()
         .term;
+    let mut wait = None;
     wait_until("列表里写着在等代理", || {
         let terms = client.terms();
-        terms
-            .iter()
-            .any(|info| info.term == term && info.wait.is_some())
+        wait = (terms.into_iter())
+            .find(|info| info.term == term)
+            .and_then(|info| info.wait);
+        wait.is_some()
     });
+    // 界面上写「就绪后运行」开它的预设
+    assert_eq!(wait.unwrap().run, "测试程序");
     // 画面上命令输出的那几行（输入的那一行以提示符开头，不算）
     let outputs = |client: &mut Client| {
         let capture = client.call("term.capture", json!({ "term": term }));
