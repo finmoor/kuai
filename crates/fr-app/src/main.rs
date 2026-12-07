@@ -31,6 +31,7 @@ mod palette;
 mod port_forward;
 mod presets;
 mod prompt;
+mod proxy;
 mod redirect_guard;
 mod repo;
 mod repo_rows;

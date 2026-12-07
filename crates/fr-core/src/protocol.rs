@@ -22,7 +22,13 @@ use serde_json::Value;
 pub const API: u32 = 1;
 
 /// v1 之后新加的功能，握手时报给客户端（[`Hello::capabilities`]）。客户端用某项新功能前先看名单。
-pub const CAPABILITIES: &[&str] = &[];
+///
+/// - `proxy`：主机的代理（[`crate::store::Op::SetProxy`]、[`crate::store::Op::SetOpencodeStandalone`]、
+///   `daemon.status` 的 `proxy`、等代理的 [`crate::proxy::Wait`]、`session.cancel_launch`、`task.cancel`）
+pub const CAPABILITIES: &[&str] = &[CAP_PROXY];
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PROXY: &str = "proxy";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -54,6 +60,7 @@ pub mod method {
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_SET: &str = "session.set";
     pub const SESSION_DIR: &str = "session.dir";
+    pub const SESSION_CANCEL_LAUNCH: &str = "session.cancel_launch";
 
     pub const TERM_OPEN: &str = "term.open";
     pub const TERM_ATTACH: &str = "term.attach";
@@ -136,6 +143,7 @@ pub mod method {
     pub const TASK_GET: &str = "task.get";
     pub const TASK_APPLY: &str = "task.apply";
     pub const TASK_RUN: &str = "task.run";
+    pub const TASK_CANCEL: &str = "task.cancel";
     pub const TASK_SCREEN: &str = "task.screen";
     pub const MODELS_LIST: &str = "models.list";
     pub const TRUST_GET: &str = "trust.get";
@@ -460,6 +468,9 @@ pub struct DaemonStatus {
     /// 定时任务开出来、还没结束的终端有几个（重启前的确认里说）
     #[serde(default)]
     pub task_terms: usize,
+    /// 设了代理时：它就绪了没有、有几个在等它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<crate::proxy::State>,
 }
 
 /// `daemon.paths` 里的一项：kuaid 用的一个文件或目录。
@@ -569,12 +580,16 @@ pub const SESSION_NAME_MAX: usize = 40;
 
 /// 新开的会话里由 kuaid 输入的那一行：和定时任务一样，提示词经环境变量
 /// [`crate::task::PROMPT_ENV`] 交给程序（认不出的程序等它起来以后粘贴），kuaid 知道开的是哪种
-/// shell、提示符什么时候出来。
+/// shell、提示符什么时候出来。主机设了代理、还没就绪时，等它就绪再输入（见 [`crate::proxy`]）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermLaunch {
     pub launch: crate::task::Launch,
-    /// 第一句话
+    /// 第一句话；空着只输入命令
+    #[serde(default)]
     pub prompt: String,
+    /// 运行的是什么（预设的名称）：等代理时界面上写「就绪后运行 {name}」，空着用程序名
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 /// 终端流的第一条消息。
@@ -1031,6 +1046,9 @@ pub struct TermInfo {
     /// 是一条 SSH 连接
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshBrief>,
+    /// 在等代理就绪：就绪后才输入命令（终端）、启动程序（对话会话）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<crate::proxy::Wait>,
 }
 
 /// 一条归档。

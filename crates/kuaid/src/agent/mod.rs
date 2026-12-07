@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -202,6 +203,33 @@ pub struct Session {
     starting: Mutex<()>,
     /// 排着队的话：交出去时成为一条
     queued_bodies: Mutex<HashMap<String, Body>>,
+    /// 程序没在运行、代理没就绪时排着的事（见 [`Session::hold`]）
+    held: Mutex<Hold>,
+    /// 第几回等代理：点了取消加一，在等的线程看到变了就停下、不再碰会话
+    wait_gen: AtomicU64,
+}
+
+/// 等代理时排着的事。
+#[derive(Default)]
+struct Hold {
+    /// 有线程在等代理或在依次交出：这时说的话一律排在后面，先后不乱
+    busy: bool,
+    /// 已就绪、在依次交出：不能再取消
+    ready: bool,
+    /// 就绪后启动程序（新会话没带首条消息：读模型列表、命令）
+    start: bool,
+    /// 有人在等：一直等。只有自动继续排着的最多等 [`crate::proxy::background_limit`]
+    patient: bool,
+    /// 排着的话（列在 [`Info::queued`] 里），就绪后依次交给程序
+    items: Vec<Held>,
+}
+
+/// 等代理时排着的一句话。
+struct Held {
+    /// [`Info::queued`] 里的编号
+    id: String,
+    text: String,
+    images: Vec<SavedImage>,
 }
 
 /// 驱动改会话用的。会话没了就什么也不做。
@@ -674,8 +702,9 @@ impl Session {
                     info.resume = None;
                     session.apply(&mut core, vec![Event::Info(Box::new(info))]);
                 }
+                // 开机后到点的：代理可能还没起来，最多等它 10 分钟
                 if now - at <= RESUME_STALE
-                    && let Err(err) = session.send(tr("继续").to_string(), Vec::new())
+                    && let Err(err) = session.send_as(tr("继续").to_string(), Vec::new(), true)
                 {
                     debug_log("resume", &format!("{} {err:#}", session.id));
                 }
@@ -796,8 +825,191 @@ impl Session {
         Ok(saved)
     }
 
-    /// 说一句话。
+    /// 说一句话。程序没在运行、设了代理还没就绪时先排着，等代理就绪再启动程序交给它（一直等）。
     fn send(self: &Arc<Self>, text: String, images: Vec<SavedImage>) -> Result<()> {
+        self.send_as(text, images, false)
+    }
+
+    /// 同 [`Self::send`]；`background`（自动继续）的等代理最多等 [`crate::proxy::background_limit`]。
+    fn send_as(
+        self: &Arc<Self>,
+        text: String,
+        images: Vec<SavedImage>,
+        background: bool,
+    ) -> Result<()> {
+        match self.hold(text, images, background) {
+            Some((text, images)) => self.deliver(text, images),
+            None => Ok(()),
+        }
+    }
+
+    /// 新会话没带首条消息：启动程序（读模型列表、命令）。设了代理还没就绪的等它就绪再启动（一直等）。
+    fn start(self: &Arc<Self>) -> Result<()> {
+        {
+            let mut hold = lock(&self.held);
+            if hold.busy || crate::proxy::blocked().is_some() {
+                hold.start = true;
+                hold.patient = true;
+                self.wait_once(&mut hold);
+                return Ok(());
+            }
+        }
+        self.driver().map(|_| ())
+    }
+
+    /// 程序没在运行、设了代理还没就绪，或者已经有排着的：这句话排进 [`Info::queued`]，没在等的起一个
+    /// 线程等代理（[`Self::wait_proxy`]），返回 None。不用等的原样还回来。
+    fn hold(
+        self: &Arc<Self>,
+        text: String,
+        images: Vec<SavedImage>,
+        background: bool,
+    ) -> Option<(String, Vec<SavedImage>)> {
+        let mut hold = lock(&self.held);
+        if !hold.busy && (lock(&self.driver).is_some() || crate::proxy::blocked().is_none()) {
+            return Some((text, images));
+        }
+        let id = {
+            let mut core = lock(&self.core);
+            core.next_local += 1;
+            let id = format!("u{}", core.next_local);
+            let mut info = core.state.info.clone();
+            info.queued.push(Queued {
+                id: id.clone(),
+                text: text.clone(),
+                images: images.len(),
+            });
+            info.error.clear();
+            info.resume = None;
+            if info.title.is_empty() {
+                info.title = default_title(&text);
+            }
+            self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+            id
+        };
+        hold.items.push(Held { id, text, images });
+        hold.patient |= !background;
+        self.wait_once(&mut hold);
+        None
+    }
+
+    /// 没有线程在等代理就起一个（[`Self::wait_proxy`]）。
+    fn wait_once(self: &Arc<Self>, hold: &mut Hold) {
+        if hold.busy {
+            return;
+        }
+        hold.busy = true;
+        let round = self.wait_gen.load(Ordering::SeqCst);
+        let session = self.clone();
+        std::thread::spawn(move || session.wait_proxy(round));
+    }
+
+    /// 等代理就绪（见 [`crate::proxy::wait_ready`]），再依次交出排着的话（要启动的先启动）。超时的
+    /// 不交、记下原因；会话关了的作罢；取消了的由 [`Self::cancel_wait`] 收拾，这里不再碰。
+    fn wait_proxy(self: &Arc<Self>, round: u64) {
+        let begun = Instant::now();
+        let mut timed_out = false;
+        let waited = crate::proxy::wait_ready(
+            self.agent.label(),
+            None,
+            || {
+                if self.wait_gen.load(Ordering::SeqCst) != round || lock(&self.core).closed {
+                    return true;
+                }
+                timed_out = !lock(&self.held).patient
+                    && begun.elapsed() >= crate::proxy::background_limit();
+                timed_out
+            },
+            |wait| {
+                let mut core = lock(&self.core);
+                if self.wait_gen.load(Ordering::SeqCst) != round {
+                    return;
+                }
+                let mut info = core.state.info.clone();
+                if wait.is_some() {
+                    core.base = Status::Starting;
+                }
+                info.wait = wait;
+                self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+            },
+        );
+        let start = {
+            let mut hold = lock(&self.held);
+            if self.wait_gen.load(Ordering::SeqCst) != round {
+                return;
+            }
+            if waited != crate::proxy::Waited::Ready {
+                let items = std::mem::take(&mut *hold).items;
+                drop(hold);
+                self.drop_held(&items, timed_out);
+                return;
+            }
+            hold.ready = true;
+            std::mem::take(&mut hold.start)
+        };
+        if start && let Err(err) = self.driver() {
+            debug_log("proxy", &format!("{} {err:#}", self.id));
+        }
+        loop {
+            let next = {
+                let mut hold = lock(&self.held);
+                if hold.items.is_empty() {
+                    *hold = Hold::default();
+                    return;
+                }
+                hold.items.remove(0)
+            };
+            self.drop_held(std::slice::from_ref(&next), false);
+            if let Err(err) = self.deliver(next.text, next.images) {
+                debug_log("proxy", &format!("{} {err:#}", self.id));
+                let items = std::mem::take(&mut *lock(&self.held)).items;
+                self.drop_held(&items, false);
+                return;
+            }
+        }
+    }
+
+    /// 排着的这几句从 [`Info::queued`] 里拿掉（要交出去了，或者作罢了）。`timed_out`：等代理超时，
+    /// 会话里写上原因。
+    fn drop_held(self: &Arc<Self>, items: &[Held], timed_out: bool) {
+        if items.is_empty() && !timed_out {
+            return;
+        }
+        let mut core = lock(&self.core);
+        let mut info = core.state.info.clone();
+        info.queued
+            .retain(|queued| !items.iter().any(|held| held.id == queued.id));
+        if timed_out {
+            let proxy = crate::proxy::current().map(|proxy| proxy.addr());
+            info.error = crate::proxy::timed_out(&proxy.unwrap_or_default());
+            core.base = Status::Failed;
+        }
+        self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+    }
+
+    /// `session.cancel_launch`：不再等代理，程序不启动；排着的话（原文）还回去，客户端放回输入框。
+    fn cancel_wait(self: &Arc<Self>) -> Result<Vec<String>> {
+        let mut hold = lock(&self.held);
+        if !hold.busy || hold.ready {
+            bail!(ApiError::new(
+                fr_core::protocol::ErrorCode::Conflict,
+                tr("未在等待代理")
+            ));
+        }
+        let items = std::mem::take(&mut *hold).items;
+        let mut core = lock(&self.core);
+        self.wait_gen.fetch_add(1, Ordering::SeqCst);
+        let mut info = core.state.info.clone();
+        info.queued
+            .retain(|queued| !items.iter().any(|held| held.id == queued.id));
+        info.wait = None;
+        core.base = Status::Stopped;
+        self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+        Ok(items.into_iter().map(|held| held.text).collect())
+    }
+
+    /// 交给程序（没在运行就启动它）。
+    fn deliver(self: &Arc<Self>, text: String, images: Vec<SavedImage>) -> Result<()> {
         let driver = self.driver()?;
         let id = {
             let mut core = lock(&self.core);
@@ -888,6 +1100,7 @@ impl Session {
             programs: None,
             agent: Some(info.brief()),
             ssh: None,
+            wait: info.wait.clone(),
             // 起的名字、列表里写的名字由登记表填（见 `crate::names`）
             ..TermInfo::default()
         }
@@ -1053,7 +1266,7 @@ impl Agents {
                 Some((text, images)) => starter
                     .save_images(&images)
                     .and_then(|saved| starter.send(text, saved)),
-                None => starter.driver().map(|_| ()),
+                None => starter.start(),
             };
             if let Err(err) = result {
                 crate::daemon::log(&format!("对话会话 {} 启动失败：{err:#}", starter.id));
@@ -1199,6 +1412,11 @@ impl Agents {
         session.send(send.text, images)?;
         self.remember_caps(&session);
         Ok(())
+    }
+
+    /// `session.cancel_launch`（对话会话）：不再等代理；返回排着的话的原文。
+    pub fn cancel_wait(&self, id: &str) -> Result<Vec<String>> {
+        self.session(id)?.cancel_wait()
     }
 
     /// `chat.answer`。
@@ -1565,6 +1783,8 @@ impl Session {
             driver: Mutex::new(None),
             starting: Mutex::new(()),
             queued_bodies: Mutex::default(),
+            held: Mutex::default(),
+            wait_gen: AtomicU64::new(0),
         })
     }
 

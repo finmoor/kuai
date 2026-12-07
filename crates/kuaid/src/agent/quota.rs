@@ -191,8 +191,11 @@ fn refresh(login: &Login, command: &str, force: bool) {
     }
 }
 
-/// 启动程序问一次。
+/// 启动程序问一次。设了代理、还没就绪的不问（问也是失败），留着上次的、写明原因。
 fn probe(program: Program, command: &str) -> Result<Read> {
+    if let Some(proxy) = crate::proxy::blocked() {
+        bail!("{}", tf!("代理 {proxy} 尚未就绪", proxy = proxy.as_str()));
+    }
     match program {
         Program::Claude => {
             let (init, usage) = super::claude::usage(command)?;

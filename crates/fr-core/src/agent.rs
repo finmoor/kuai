@@ -173,6 +173,9 @@ pub struct Info {
     /// 那个工作树里时空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub work: String,
+    /// 在等代理就绪，就绪后才启动程序；发的话排在 `queued` 里（见 [`crate::proxy`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<crate::proxy::Wait>,
 }
 
 impl Info {

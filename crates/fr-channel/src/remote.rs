@@ -969,10 +969,40 @@ impl Connection {
         .boxed()
     }
 
-    /// 立即运行一次。跳过、启动失败也返回这次的记录（`outcome` 写着），不算出错。
+    /// 立即运行一次。跳过、启动失败也返回这次的记录（`outcome` 写着），不算出错；代理没就绪时
+    /// 返回在等代理的那一条，之后的结果随订阅推来。
     pub fn task_run(&self, id: &str) -> BoxFuture<'static, Result<Run>> {
         let call = self.call(m::TASK_RUN, json!({ "id": id }), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 在等代理的那次运行不再等（记成「已跳过」）。
+    pub fn task_cancel(&self, run: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::TASK_CANCEL, json!({ "run": run }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 会话不再等代理：终端里要输入的命令不输入，对话会话不启动程序。对话会话交回排着的话（原文）。
+    pub fn cancel_launch(&self, id: &str) -> BoxFuture<'static, Result<Vec<String>>> {
+        let call = self.call(m::SESSION_CANCEL_LAUNCH, json!({ "id": id }), Vec::new());
+        async move {
+            let (result, _) = call.await?;
+            Ok(result
+                .get("texts")
+                .cloned()
+                .map(parsed)
+                .transpose()?
+                .unwrap_or_default())
+        }
+        .boxed()
+    }
+
+    /// 这台的 kuaid 有这项新功能（握手时报的 [`Hello::capabilities`]）。
+    pub fn can(&self, capability: &str) -> bool {
+        self.hello
+            .capabilities
+            .iter()
+            .any(|have| have == capability)
     }
 
     /// 一次运行结束时存下的画面：还原屏幕用的输出。

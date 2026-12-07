@@ -45,6 +45,7 @@ mod names;
 mod out;
 #[cfg(windows)]
 mod pipe;
+mod proxy;
 mod relay;
 mod sshx;
 mod tasks;

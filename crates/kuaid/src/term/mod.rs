@@ -287,6 +287,29 @@ pub struct Session {
     discard: AtomicBool,
     /// 是一条 SSH 连接：连到哪一步了、为什么断的
     pub ssh: Option<Arc<crate::sshx::Link>>,
+    /// 新开时要替用户输入的命令在等代理就绪（见 [`Session::wait_launch`]）
+    launch: Launch,
+}
+
+/// 新开时要输入的命令等代理的情况。
+#[derive(Default)]
+struct Launch {
+    /// 在等：界面上写「等待代理就绪」
+    wait: Mutex<Option<fr_core::proxy::Wait>>,
+    /// 点了取消（`session.cancel_launch`）
+    cancelled: AtomicBool,
+    /// 客户端敲进来的键（不含终端的应答，见 [`is_keystroke`]）：等的时候有人敲了键就不再替他输入，
+    /// 免得命令敲进他打了一半的那一行
+    keys: std::sync::atomic::AtomicU64,
+}
+
+/// 是人敲的：可显示的字、回车、退格、Ctrl 加字母、粘贴。终端的应答（光标位置、颜色、焦点的报告都以
+/// ESC 开头）和方向键不算。
+fn is_keystroke(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\x1b[200~") {
+        return true;
+    }
+    !bytes.starts_with(b"\x1b") && !bytes.is_empty()
 }
 
 struct State {
@@ -578,7 +601,37 @@ impl Session {
         if bytes.contains(&b'\r') {
             self.state.lock().unwrap().entered = Some(Instant::now());
         }
+        if is_keystroke(&bytes) {
+            self.launch.keys.fetch_add(1, Ordering::SeqCst);
+        }
         self.input(bytes);
+    }
+
+    /// 新开时要替用户输入的命令先等代理就绪（见 [`crate::proxy::wait_ready`]），等的时候列表里带上
+    /// [`TermInfo::wait`]。`run`：就绪后运行什么；`limit`：最多等多久。点了取消、等的时候有人在这个
+    /// 终端里敲了键、会话结束了，都算取消。
+    pub fn wait_launch(&self, run: &str, limit: Option<Duration>) -> crate::proxy::Waited {
+        let keys = self.launch.keys.load(Ordering::SeqCst);
+        self.launch.cancelled.store(false, Ordering::SeqCst);
+        crate::proxy::wait_ready(
+            run,
+            limit,
+            || {
+                self.launch.cancelled.load(Ordering::SeqCst)
+                    || self.launch.keys.load(Ordering::SeqCst) != keys
+                    || !self.is_alive()
+            },
+            |wait| *self.launch.wait.lock().unwrap() = wait,
+        )
+    }
+
+    /// `session.cancel_launch`：在等代理的不再等，命令不输入。没在等的返回假。
+    pub fn cancel_launch(&self) -> bool {
+        let waiting = self.launch.wait.lock().unwrap().is_some();
+        if waiting {
+            self.launch.cancelled.store(true, Ordering::SeqCst);
+        }
+        waiting
     }
 
     /// `term.capture`：一块画面上的字（见 [`Screen::capture`]）。
@@ -686,6 +739,7 @@ impl Session {
             programs: Some(programs),
             agent: None,
             ssh: self.ssh.as_ref().map(|link| link.brief()),
+            wait: self.launch.wait.lock().unwrap().clone(),
             // 起的名字、列表里写的名字由登记表填（见 `crate::names`）
             ..TermInfo::default()
         }
@@ -752,8 +806,10 @@ pub struct Glance {
 
 /// 终端里多带的 kuaid 环境：固定入口的目录（见 `entry`）放在 PATH 最前面，终端里打 `kuaid` 就是
 /// 常驻进程这一版；常驻进程用的是隔离的主目录（`FR_KUAID_HOME`，测试实例）时也带上，终端里运行的
-/// `kuaid` 连的才是它，`--current`（`KUAI_TERM`）才对得上。
+/// `kuaid` 连的才是它，`--current`（`KUAI_TERM`）才对得上。这台主机设了代理的，代理的变量也带上
+/// （见 `crate::proxy`）：终端、对话会话的程序和读额度、模型列表起的程序的环境都从这里过。
 pub fn add_kuai_env(env: &mut Vec<(String, String)>) {
+    crate::proxy::add_env(env);
     if let Some(home) = std::env::var("FR_KUAID_HOME")
         .ok()
         .filter(|home| !home.is_empty())
@@ -976,6 +1032,7 @@ struct Brief {
     name: String,
     label: String,
     start: Option<SessionStart>,
+    wait: Option<fr_core::proxy::Wait>,
 }
 
 fn brief(info: &TermInfo, beat: u64) -> Brief {
@@ -996,6 +1053,7 @@ fn brief(info: &TermInfo, beat: u64) -> Brief {
         programs: info.programs.clone(),
         agent: info.agent.clone(),
         ssh: info.ssh.clone(),
+        wait: info.wait.clone(),
     }
 }
 
@@ -1271,6 +1329,7 @@ impl Registry {
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
             ssh,
+            launch: Launch::default(),
         });
         // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
         if !name.trim().is_empty() || start.is_some() {
@@ -1548,6 +1607,8 @@ impl Registry {
             // SSH 会话不归档
             discard: AtomicBool::new(frozen.ssh.is_some()),
             ssh: (frozen.ssh).map(|kept| crate::sshx::Link::adopt(kept, cols, line)),
+            // 升级前在等代理的命令跟着旧程序走了，不再输入
+            launch: Launch::default(),
         });
         self.0
             .sessions

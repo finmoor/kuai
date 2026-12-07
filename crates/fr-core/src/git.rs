@@ -4,7 +4,7 @@ use crate::tf;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use anyhow::{Result, bail};
 
@@ -31,6 +31,26 @@ pub fn set_extra_env(env: Vec<(String, String)>) {
 /// [`set_extra_env`] 设的环境变量；没设是空的。kuaid 起 ssh 时也带上（要密码时一样来问）。
 pub fn extra_env() -> &'static [(String, String)] {
     EXTRA_ENV.get().map_or(&[], Vec::as_slice)
+}
+
+/// 每个 git 进程带的代理变量（这台主机设的代理，见 [`crate::proxy`]）：随设置变，和 [`EXTRA_ENV`]
+/// 分开放。git 自己配了 `http.proxy` 的以它为准；SSH 的远程不受影响。
+static PROXY_ENV: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+
+/// 换掉 git 用的代理；`None` 是不设，照进程原有的环境。
+pub fn set_proxy(proxy: Option<&crate::proxy::Proxy>) {
+    let vars = match proxy {
+        Some(proxy) => {
+            let existing: Vec<String> = std::env::vars()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("NO_PROXY"))
+                .map(|(_, value)| value)
+                .collect();
+            let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
+            crate::proxy::vars(proxy, &existing, !cfg!(windows))
+        }
+        None => Vec::new(),
+    };
+    *PROXY_ENV.write().unwrap_or_else(|e| e.into_inner()) = vars;
 }
 
 /// 构造在指定仓库里执行 git 的命令：统一的配置和环境变量，Windows 上不弹控制台窗口。
@@ -158,6 +178,13 @@ pub fn command<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Command {
     if let Some(extra) = EXTRA_ENV.get() {
         cmd.envs(extra.iter().map(|(k, v)| (k, v)));
     }
+    cmd.envs(
+        PROXY_ENV
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k, v)),
+    );
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -86,6 +86,10 @@ impl Shared {
         if control.is_some() && !cfg!(test) {
             crate::sshx::sweep(&crate::sshx::run_dir(), &terms.ssh_logs());
         }
+        // 设了代理的，git 从一开始就带上
+        if !cfg!(test) {
+            crate::proxy::init(Workspaces::default_file().path().to_path_buf());
+        }
         Self::build(
             terms,
             control,
@@ -264,6 +268,7 @@ impl Shared {
             autostart_error,
             tasks,
             task_terms,
+            proxy: crate::proxy::state(),
         }
     }
 
@@ -945,6 +950,32 @@ fn handle(
                 });
             }
         },
+        // 不再等代理：终端里的命令不输入；对话会话不启动程序，排着的话还给客户端（放回输入框）
+        m::SESSION_CANCEL_LAUNCH => {
+            let cancelled = required(&request.params, "id").and_then(|session| {
+                if fr_core::agent::is_agent_id(&session) {
+                    let texts = shared.agents.cancel_wait(&session)?;
+                    return Ok(json!({ "texts": texts }));
+                }
+                let term = shared
+                    .terms
+                    .get(&session)
+                    .ok_or_else(|| gone(tr("终端已结束")))?;
+                if !term.cancel_launch() {
+                    bail!(ApiError::new(ErrorCode::Conflict, tr("未在等待代理")));
+                }
+                // 命令不输入了：不再算从预设开的（列表里不叫预设的名字，重启也不再输入）
+                shared.terms.set(&session, None, Some(None))?;
+                Ok(json!({}))
+            });
+            conn.reply(id, cancelled);
+        }
+        m::TASK_CANCEL => {
+            let cancelled = required(&request.params, "run")
+                .and_then(|run| shared.tasks.cancel(&run))
+                .map(|()| json!({}));
+            conn.reply(id, cancelled);
+        }
         "task.screen" => {
             match required(&request.params, "run").and_then(|run| shared.tasks.screen(&run)) {
                 Ok(bytes) => {
@@ -1074,6 +1105,12 @@ fn handle(
                     };
                     if params.ops.iter().any(rerouted) {
                         shared.sync_forwards(None);
+                    }
+                    // 代理改了：git 马上换，新开的会话用新的
+                    if params.ops.iter().any(|op| {
+                        matches!(op, Op::SetProxy { .. } | Op::SetOpencodeStandalone { .. })
+                    }) {
+                        crate::proxy::refresh();
                     }
                     Ok(serde_json::to_value(store)?)
                 });
@@ -1261,6 +1298,11 @@ fn handle(
             conn.reply(id, hello(shared, &ask));
         }
         legacy::INFO => legacy::info(shared, conn, id),
+        // 带着代理的状态：要连一下代理（连不上的等到超时），不卡住这条连接
+        m::DAEMON_STATUS | m::AUTOSTART_SET => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || conn.reply(id, simple(&shared, &request)));
+        }
         _ => conn.reply(id, simple(shared, &request)),
     }
 }
@@ -2173,7 +2215,7 @@ mod tests {
             serde_json::from_value(client.call("hello", json!({ "api": 1, "lang": "en" })))
                 .unwrap();
         assert_eq!(hello.api, protocol::API);
-        assert!(hello.capabilities.is_empty());
+        assert_eq!(hello.capabilities, [protocol::CAP_PROXY]);
         assert_eq!(hello.build, "1.0.0-abc");
         assert!(!hello.daemon);
         // 这台电脑的标识：和状态文件放在一起的那个，再握手一次还是它

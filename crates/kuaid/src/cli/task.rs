@@ -111,6 +111,10 @@ fn outcome_text(run: &Run) -> String {
         Outcome::Started => tr("运行中").into(),
         Outcome::Skipped => tf!("已跳过：{reason}", reason = task_text::reason(&run.reason)),
         Outcome::Failed => tf!("失败：{reason}", reason = task_text::reason(&run.reason)),
+        Outcome::Waiting => match &run.wait {
+            Some(wait) => tf!("等待代理就绪 · {proxy}", proxy = wait.proxy.as_str()),
+            None => tr("等待代理就绪").into(),
+        },
     }
 }
 

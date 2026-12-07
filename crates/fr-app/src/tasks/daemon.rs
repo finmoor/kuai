@@ -2,8 +2,8 @@
 //!
 //! 第一行：正在运行、运行了多久、几个终端、几个启用的定时任务、时区和现在几点，右边「重启…」。
 //! 第二行：开机时启动（远程 Linux 写 crontab，远程 Windows 写登录启动项；本机是 Kuai 的开机自启，
-//! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。最下面一行小字说什么时候
-//! 退出。重启要先确认：会结束这台上的终端。
+//! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。第三行是这台的代理（见
+//! `crate::proxy`）。最下面一行小字说什么时候退出。重启要先确认：会结束这台上的终端。
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
@@ -25,10 +25,12 @@ use crate::ui;
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。
+/// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。`proxy` 是代理那一行
+/// （`crate::proxy::ProxyField`，那台的常驻进程认得代理才有）。
 pub fn render(
     app: &Entity<AppState>,
     key: &str,
+    proxy: Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -301,6 +303,7 @@ pub fn render(
                     .bg(secondary.opacity(0.5))
                     .child(first)
                     .child(second)
+                    .children(proxy)
                     .child(third),
             )
             .into_any_element(),

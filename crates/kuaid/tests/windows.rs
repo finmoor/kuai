@@ -2161,3 +2161,278 @@ fn 开机时启动_写进启动项_启动项拉起常驻进程() {
             .output();
     }
 }
+
+// ---- 主机的代理 ----
+
+/// 一个空着的端口（这时没人监听）：当还没起来的代理。
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// 开一个终端，新开时由 kuaid 输入 `command`（像预设那样，叫 `name`）。返回流的编号和终端的编号。
+fn open_running(
+    client: &mut Client,
+    key: &str,
+    cwd: &Path,
+    command: &str,
+    name: &str,
+) -> (u64, String) {
+    let launch = json!({ "launch": { "command": command, "prompt": "paste" }, "name": name });
+    let id = client.send(
+        "term.open",
+        json!({ "key": key, "cwd": cwd, "cols": 220, "rows": 30, "shell": shell(), "launch": launch }),
+        &[],
+    );
+    let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
+    assert_eq!(response.error, None, "开不了终端");
+    let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+    (id, opened.term)
+}
+
+/// 终端画面上的字。
+fn screen_of(client: &mut Client, term: &str) -> String {
+    let capture = client.call("term.capture", json!({ "term": term }));
+    capture["text"].as_str().unwrap().to_string()
+}
+
+/// 会话列表里这个终端在等代理没有。
+fn proxy_wait(client: &mut Client, term: &str) -> Option<fr_core::proxy::Wait> {
+    let info = client.terms().into_iter().find(|info| info.term == term);
+    info.and_then(|info| info.wait)
+}
+
+/// 画面上命令输出的那几行（`PROXY=` 开头的；输入的那一行以提示符开头，不算）。
+fn proxy_lines(screen: &str) -> Vec<String> {
+    (screen.lines())
+        .filter(|line| line.starts_with("PROXY=http"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn 代理没就绪时_命令等它就绪再输入一次_取消和敲了键的不输入() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-proxy");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let addr = format!("127.0.0.1:{}", free_port());
+    // 省掉 http://、末尾带 / 的存成规整的写法
+    let ops = json!({ "ops": [{ "op": "set_proxy", "proxy": format!("{addr}/") }] });
+    assert_eq!(
+        client.call("state.apply", ops)["proxy"],
+        format!("http://{addr}")
+    );
+    let status = client.call("daemon.status", json!({}));
+    assert_eq!(status["proxy"]["ready"], false, "{status}");
+    assert_eq!(status["proxy"]["url"], format!("http://{addr}"));
+
+    let command = r#"Write-Output "PROXY=$env:HTTPS_PROXY|$env:HTTP_PROXY|NO=$env:NO_PROXY""#;
+    let (stream, term) = open_running(&mut client, r"C:\Repo", &home.dir, command, "测试程序");
+    client.output_until(stream, "PS ");
+    let mut wait = None;
+    wait_until("列表里写着在等代理", || {
+        wait = proxy_wait(&mut client, &term);
+        wait.is_some()
+    });
+    let wait = wait.unwrap();
+    assert_eq!(wait.proxy, addr);
+    assert_eq!(wait.run, "测试程序");
+    let status = client.call("daemon.status", json!({}));
+    assert_eq!(status["proxy"]["waiting"], 1, "{status}");
+    std::thread::sleep(Duration::from_secs(2));
+    let text = screen_of(&mut client, &term);
+    assert!(!text.contains("PROXY="), "代理没就绪就输入了：{text}");
+
+    // 代理起来了：输入一次，程序的环境里有代理，本机地址不走代理
+    let listener = std::net::TcpListener::bind(&addr).unwrap();
+    wait_until("代理就绪后输入的命令的输出", || {
+        !proxy_lines(&screen_of(&mut client, &term)).is_empty()
+    });
+    assert_eq!(proxy_wait(&mut client, &term), None);
+    std::thread::sleep(Duration::from_secs(3));
+    let text = screen_of(&mut client, &term);
+    let lines = proxy_lines(&text);
+    assert_eq!(lines.len(), 1, "只输入一次：{text}");
+    assert!(
+        lines[0].starts_with(&format!("PROXY=http://{addr}|http://{addr}|NO=")),
+        "{text}"
+    );
+    assert!(lines[0].contains("127.0.0.1,::1"), "{text}");
+    let status = client.call("daemon.status", json!({}));
+    assert_eq!(status["proxy"]["ready"], true, "{status}");
+    assert_eq!(status["proxy"]["waiting"], 0, "{status}");
+    client.send("cancel", json!({ "id": stream }), &[]);
+    drop(listener);
+    wait_until("代理停了", || {
+        client.call("daemon.status", json!({}))["proxy"]["ready"] == false
+    });
+
+    // 点了取消：不再输入，之后代理起来了也不输入，不再记开它的预设；没在等的再取消报错
+    let (second, term2) = open_running(&mut client, r"C:\Repo2", &home.dir, command, "测试程序");
+    client.output_until(second, "PS ");
+    wait_until("第二个在等代理", || {
+        proxy_wait(&mut client, &term2).is_some()
+    });
+    let start_of = |client: &mut Client| {
+        let info = client.terms().into_iter().find(|info| info.term == term2);
+        info.and_then(|info| info.start)
+    };
+    let start = json!({ "name": "测试程序", "command": command });
+    client.call("session.set", json!({ "id": term2, "start": start }));
+    assert_eq!(start_of(&mut client).unwrap().name, "测试程序");
+    client.call("session.cancel_launch", json!({ "id": term2 }));
+    wait_until("取消以后不再等", || {
+        proxy_wait(&mut client, &term2).is_none()
+    });
+    assert_eq!(start_of(&mut client), None, "取消以后还记着开它的预设");
+    let id = client.send("session.cancel_launch", json!({ "id": term2 }), &[]);
+    let (response, _) = client.reply(id, "再取消一次的回答");
+    assert!(response.error.is_some(), "没在等的取消应当报错");
+
+    // 等的时候敲了键：不再替他输入
+    let (third, term3) = open_running(&mut client, r"C:\Repo3", &home.dir, command, "测试程序");
+    client.output_until(third, "PS ");
+    wait_until("第三个在等代理", || {
+        proxy_wait(&mut client, &term3).is_some()
+    });
+    client.line(&term3, "echo typed-$(1+1)");
+    client.output_until(third, "typed-2");
+    wait_until("敲了键以后不再等", || {
+        proxy_wait(&mut client, &term3).is_none()
+    });
+
+    let listener = std::net::TcpListener::bind(&addr).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    for term in [&term2, &term3] {
+        let text = screen_of(&mut client, term);
+        assert!(proxy_lines(&text).is_empty(), "不该输入：{text}");
+    }
+    drop(listener);
+
+    // 清掉：不再报代理的状态
+    let ops = json!({ "ops": [{ "op": "set_proxy", "proxy": "" }] });
+    assert!(client.call("state.apply", ops)["proxy"].is_null());
+    assert!(client.call("daemon.status", json!({}))["proxy"].is_null());
+}
+
+#[test]
+fn 设了代理_勾了_opencode_以_standalone_启动_输入时加上() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-proxy-opencode");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let ops = json!({ "ops": [
+        { "op": "set_proxy", "proxy": addr },
+        { "op": "set_opencode_standalone", "on": true },
+    ] });
+    assert_eq!(client.call("state.apply", ops)["opencode_standalone"], true);
+    // 假的 opencode：shell 里的同名函数，打出输入的那一行（不运行真的）
+    let open = |client: &mut Client, key: &str| {
+        let mut shell = shell();
+        shell[5] = json!(
+            "Set-PSReadLineOption -HistorySaveStyle SaveNothing; function opencode { Write-Output ('OPENCODE-LINE=' + $MyInvocation.Line) }"
+        );
+        let launch =
+            json!({ "launch": { "command": "opencode", "prompt": "paste" }, "name": "OpenCode" });
+        let id = client.send(
+            "term.open",
+            json!({ "key": key, "cwd": home.dir, "cols": 160, "rows": 30, "shell": shell, "launch": launch }),
+            &[],
+        );
+        let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
+        assert_eq!(response.error, None, "开不了终端");
+        let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+        (id, opened.term)
+    };
+    let ran = |client: &mut Client, term: &str| {
+        let screen = screen_of(client, term);
+        (screen.lines()).find_map(|line| {
+            line.trim_end()
+                .strip_prefix("OPENCODE-LINE=")
+                .map(str::to_string)
+        })
+    };
+    let (stream, term) = open(&mut client, r"C:\Repo");
+    let mut line = None;
+    wait_until("运行了 opencode", || {
+        line = ran(&mut client, &term);
+        line.is_some()
+    });
+    assert_eq!(line.as_deref(), Some("opencode --standalone"));
+    client.send("cancel", json!({ "id": stream }), &[]);
+
+    // 取消勾选：原样输入
+    let ops = json!({ "ops": [{ "op": "set_opencode_standalone", "on": false }] });
+    assert!(client.call("state.apply", ops)["opencode_standalone"].is_null());
+    let (stream, term) = open(&mut client, r"C:\Repo2");
+    wait_until("又运行了 opencode", || {
+        line = ran(&mut client, &term);
+        line.is_some()
+    });
+    assert_eq!(line.as_deref(), Some("opencode"));
+    client.send("cancel", json!({ "id": stream }), &[]);
+    drop(listener);
+}
+
+#[test]
+fn 定时任务_代理没就绪时先等_取消记成跳过_等不到记成失败() {
+    let mut home = Home::new();
+    // 后台的最多等 4 秒（平时 10 分钟）
+    home.env = vec![("FR_KUAID_PROXY_WAIT".into(), "4000".into())];
+    let exe = home.install("1.0.0-proxy-task");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let mut client = home.connect(&exe);
+    client.hello();
+    let addr = format!("127.0.0.1:{}", free_port());
+    let ops = json!({ "ops": [{ "op": "set_proxy", "proxy": addr }] });
+    client.call("state.apply", ops);
+    client.call("task.apply", echo_task(&repo, json!({})));
+    let newest = |client: &mut Client| client.call("task.get", json!({}))["runs"][0].clone();
+
+    // 立即运行：马上回「在等代理」，运行记录最前面是它
+    let run = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "waiting", "{run}");
+    assert_eq!(run["wait"]["proxy"], addr);
+    let mut waiting = Value::Null;
+    wait_until("运行记录里有在等代理的", || {
+        waiting = newest(&mut client);
+        waiting["outcome"] == "waiting"
+    });
+    assert!(waiting["term"].is_null());
+    // 取消：记成跳过，没开终端
+    let id = waiting["id"].as_str().unwrap().to_string();
+    client.call("task.cancel", json!({ "run": id }));
+    let mut run = Value::Null;
+    wait_until("取消的记成跳过", || {
+        run = newest(&mut client);
+        run["outcome"] == "skipped"
+    });
+    assert_eq!(run["reason"], "已取消等待代理");
+    assert!(run["term"].is_null());
+
+    // 等不到：记成启动失败，写着哪个代理
+    client.call("task.run", json!({ "id": "t1" }));
+    wait_until("等不到的记成启动失败", || {
+        run = newest(&mut client);
+        run["outcome"] == "failed"
+    });
+    assert!(run["reason"].as_str().unwrap().contains(&addr), "{run}");
+    assert!(run["term"].is_null());
+
+    // 代理就绪：照常开终端运行
+    let listener = std::net::TcpListener::bind(&addr).unwrap();
+    wait_until("代理就绪", || {
+        client.call("daemon.status", json!({}))["proxy"]["ready"] == true
+    });
+    let started = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(started["outcome"], "started", "{started}");
+    assert!(started["term"].is_string(), "{started}");
+    drop(listener);
+}
