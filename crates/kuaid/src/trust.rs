@@ -1,4 +1,4 @@
-//! 替定时任务运行的程序信任目录（协议 21 起：`task_trust`，每次运行前）。
+//! 替定时任务运行的程序信任目录（`task_trust`，每次运行前）。
 //!
 //! Claude Code、Codex、Antigravity CLI 第一次在一个目录里运行时问信任不信任它，没人在场就停在那里。
 //! 信任就是写进程序自己记信任的地方，和在它的确认框上选「信任」一样（Claude Code 报缺信任时给的
@@ -59,7 +59,7 @@ pub fn check(style: ArgStyle, command: &str, dir: &Path) -> Result<Option<bool>>
     Ok(Some(config.trusted(&native(dir))))
 }
 
-/// 同一进程里改信任配置的都排队：调度、`task_trust`、`session_dir`、清理工作树的线程会同时来
+/// 同一进程里改信任配置的都排队：调度、`task_trust`、`session.dir`、清理工作树的线程会同时来
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// 换上去之前文件被别人改过。
@@ -68,7 +68,7 @@ struct Changed;
 
 impl std::fmt::Display for Changed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(tr("配置文件正被程序更新，请稍后重试").as_ref())
+        f.write_str(tr("配置文件正在更新。请稍后重试。").as_ref())
     }
 }
 

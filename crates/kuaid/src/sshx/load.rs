@@ -1,8 +1,9 @@
-//! 主机的负载（协议 27）：经 ssh 在主机上跑一小段脚本，隔几秒报一次 CPU、内存、磁盘。
+//! 主机的负载：经 ssh 在主机上跑一小段脚本，隔几秒报一次 CPU、内存、磁盘。
 //!
 //! 只认 Linux（读 `/proc`），别的系统不报。登录同 [`super::command`]，不问人：密码存着、
 //! 或者这个客户端连着的期间输入过才连得上。一个请求一条 ssh，请求取消（面板关了、客户端断开）就结束。
 
+use fr_core::tf;
 use std::io::{BufRead as _, BufReader};
 use std::process::Stdio;
 
@@ -86,7 +87,7 @@ pub fn watch(
     let forget = || tags.iter().for_each(|tag| answers::forget(tag));
     let log = super::log_path(&dial.run).inspect_err(|_| forget())?;
     let started = super::open_log(&log, false)
-        .with_context(|| format!("无法写入 {}", log.display()))
+        .with_context(|| tf!("无法写入 {path}", path = log.display()))
         .and_then(|file| {
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::piped())

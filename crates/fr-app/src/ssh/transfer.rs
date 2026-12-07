@@ -1,6 +1,6 @@
 //! 传文件。文件在哪一处由「哪台电脑的 kuaid 管着」定（[`Site`]）：两头归同一个 kuaid 的交给它直接传
-//! （`sftp_copy`，数据不经过这里）；不归同一个的（本机的文件传到另一台主机保存的主机上）由这边在
-//! 中间一块块传（`sftp_open`、`sftp_read`、`sftp_write`）。
+//! （`sftp.copy`，数据不经过这里）；不归同一个的（本机的文件传到另一台主机保存的主机上）由这边在
+//! 中间一块块传（`sftp.open`、`sftp.read`、`sftp.write`）。
 //!
 //! 传输放在后台跑，进度从 [`start`] 给的流里来。取消是丢掉 [`Stopper`]：后台那边自己收尾（关上打开的
 //! 文件，传了一半的删掉）。
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use fr_channel::{Connection, CopyItem};
 use fr_core::i18n::tr;
+use fr_core::protocol::method as m;
 use fr_core::protocol::{Place, SftpAsk, SftpCopy, SftpEntry, SftpProgress};
 use fr_core::tf;
 use futures::channel::{mpsc, oneshot};
@@ -152,7 +153,7 @@ async fn copy(
     }
 }
 
-/// 两头不归同一个 kuaid：这边在中间传。做法同 kuaid 的 `sftp_copy`。
+/// 两头不归同一个 kuaid：这边在中间传。做法同 kuaid 的 `sftp.copy`。
 async fn relay(
     from: &Spot,
     to: &Spot,
@@ -208,7 +209,7 @@ async fn relay(
     }
     items.sort_by(|a, b| a.0.cmp(&b.0));
     if target.is_none() {
-        or_stop(stop, to.conn.sftp_do("sftp_mkdir", to.ask(&to.path))).await?;
+        or_stop(stop, to.conn.sftp_do(m::SFTP_MKDIR, to.ask(&to.path))).await?;
     }
     let total: u64 = (items.iter().filter(|(_, entry)| !entry.dir))
         .map(|(_, entry)| entry.size)
@@ -226,7 +227,7 @@ async fn relay(
             match or_stop(stop, to.conn.sftp_stat(to.ask(&dest))).await? {
                 Some(there) if there.dir => {}
                 Some(_) => bail!(tf!("目标已存在同名文件：{path}", path = rel)),
-                None => or_stop(stop, to.conn.sftp_do("sftp_mkdir", to.ask(&dest))).await?,
+                None => or_stop(stop, to.conn.sftp_do(m::SFTP_MKDIR, to.ask(&dest))).await?,
             }
             continue;
         }

@@ -3,14 +3,14 @@
 //! 百分比；只算某个模型的档（本周（Fable））不进这一行。点一行在左栏右边弹出它的各档、重置时间和匀速
 //! 竖线。点标题收起（记在设置里）：每个订阅矮一行，只写 5 小时、本周两个数。
 //!
-//! 由主机的 kuaid 去问各程序（协议 28，[`fr_core::quota`]）。问到的按主机记在全局（[`Book`]），同一台
+//! 由主机的 kuaid 去问各程序（[`fr_core::quota`]）。问到的按主机记在全局（[`Book`]），同一台
 //! 主机的几个窗口共用；窗口开着时每 [`POLL`] 问一次（kuaid 那边也存 5 分钟），点刷新立即重读。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use fr_core::quota::{self as q, QUOTA_SINCE};
+use fr_core::quota as q;
 use gpui_kit::component::skeleton::Skeleton;
 
 use super::*;
@@ -89,18 +89,7 @@ impl Ready {
 
 /// 主机 `host` 上能查额度的预设（Claude Code、Codex、Antigravity CLI），按排的先后；隐藏了的不算。
 fn sources(host: &str, cx: &App) -> Vec<q::Source> {
-    presets::all(host, cx)
-        .into_iter()
-        .filter(|preset| preset.shown)
-        .filter_map(|preset| {
-            let program = q::Program::of(&presets::program_of(&preset.command))?;
-            Some(q::Source {
-                name: preset.name,
-                program,
-                command: preset.command,
-            })
-        })
-        .collect()
+    q::sources(&presets::all(host, cx))
 }
 
 /// 去问主机 `host` 的 kuaid（`refresh`：kuaid 存着的也不用，都重新读）。正在问的不再问。
@@ -301,12 +290,9 @@ impl QuotaPanel {
         cx.notify();
     }
 
-    /// 连着主机、它的 kuaid 认 `agent_quota` 时的连接。
+    /// 连着主机时的连接。
     fn conn(&self, cx: &App) -> Option<Arc<Connection>> {
-        self.board
-            .read(cx)
-            .conn(&self.host)
-            .filter(|conn| conn.hello.protocol >= QUOTA_SINCE)
+        self.board.read(cx).conn(&self.host)
     }
 
     /// 该问了就去问：还没问过、预设变了、上次问过 [`POLL`]（失败的 [`RETRY`]）了。

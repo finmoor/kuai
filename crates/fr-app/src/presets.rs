@@ -1,7 +1,7 @@
 //! 新建终端的预设：开一个终端，等 shell 的提示符出来替你输入一条命令、回车，比如 Claude Code、Codex
 //! 这些命令行工具，或者自己加的 `npm run dev`。程序退出后终端留在 shell 里，可以接着敲命令。
 //!
-//! - 预设存在主机上（`fr_core::store::Store::presets`，协议 26；没改过是 None，用 [`builtins`]）：命令是
+//! - 预设存在主机上（`fr_core::store::Store::presets`；没改过是 None，用 [`builtins`]）：命令是
 //!   在主机上运行的，连着它的电脑看到、改的是同一份。「新终端」按钮、Ctrl+Shift+` 开哪个看那台主机的
 //!   「默认运行」。界面各处按主机读全局的一份副本（[`sync`]），在「管理此主机 → 预设」里改
 //!   （[`host_section`]）。旧设置里的预设第一次连上每台主机时并进去一次（`machines.rs`）。
@@ -22,8 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
-use fr_core::preset::CUSTOM;
-pub use fr_core::preset::{Place, Preset};
+pub use fr_core::preset::{Place, Preset, builtins, new_id, program_of, upgrade_builtins};
 use fr_core::task::Shell;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -248,73 +247,6 @@ fn examples() -> Vec<Preset> {
     ]
 }
 
-/// 内置的预设。命令核对过的版本和出处见 `docs/design/terminal-presets/product-facts.md`。
-pub fn builtins() -> Vec<Preset> {
-    let preset = |id: &str, name: &str, command: &str, resume: &str, icon: &str| Preset {
-        id: id.to_string(),
-        name: name.to_string(),
-        command: command.to_string(),
-        resume: resume.to_string(),
-        icon: icon.to_string(),
-        hue: None,
-        shown: true,
-        places: Vec::new(),
-        background: false,
-    };
-    vec![
-        preset(
-            "claude",
-            "Claude Code",
-            "claude",
-            "claude -c",
-            "claude-code",
-        ),
-        preset(
-            "codex",
-            "Codex",
-            "codex --no-alt-screen",
-            "codex resume --last --no-alt-screen",
-            "openai",
-        ),
-        // 完整的界面（用备用屏）：`opencode mini` 不占满屏幕，可是进去以后换不了模型
-        preset(
-            "opencode",
-            "OpenCode",
-            "opencode",
-            "opencode -c",
-            "opencode",
-        ),
-        preset("agy", "Antigravity CLI", "agy", "agy -c", "antigravity"),
-    ]
-}
-
-/// 内置预设换过的命令：(id, 以前的命令, 以前的继续命令, 现在的命令, 现在的继续命令)。
-const RETIRED: [(&str, &str, &str, &str, &str); 1] = [(
-    "opencode",
-    "opencode mini",
-    "opencode mini -c",
-    "opencode",
-    "opencode -c",
-)];
-
-/// 改过预设列表的设置里还存着内置预设以前的命令（[`RETIRED`]）：还是原样的换成现在的，自己改过的
-/// 不动。读设置时调用。
-pub fn upgrade_builtins(list: &mut [Preset]) {
-    for preset in list {
-        for (id, command, resume, new_command, new_resume) in RETIRED {
-            if preset.id != id {
-                continue;
-            }
-            if preset.command == command {
-                preset.command = new_command.to_string();
-            }
-            if preset.resume == resume {
-                preset.resume = new_resume.to_string();
-            }
-        }
-    }
-}
-
 /// 新开的终端要替用户输入的命令：从预设开的，或者「运行命令」当场敲的。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
@@ -357,16 +289,6 @@ impl Start {
     }
 }
 
-/// 命令运行的程序：程序那个词（跳过前面的环境变量赋值和 `env`；带空格的路径加了引号的，是引号里的）
-/// 去掉目录、`.exe` `.cmd` 这类后缀，小写，和定时任务、kuaid 认程序的规则一样
-/// （[`fr_core::task::program_word`]、[`fr_core::task::program_name`]）。`npm run dev` 是 `npm`，
-/// `C:\bin\claude.cmd` 是 `claude`，`CLAUDE_CONFIG_DIR=~/x claude` 是 `claude`。
-pub fn program_of(command: &str) -> String {
-    fr_core::task::program_word(command)
-        .map(fr_core::task::program_name)
-        .unwrap_or_default()
-}
-
 // ---------- 各台主机的预设 ----------
 
 /// 一台主机现在的预设和「默认运行」。
@@ -384,10 +306,8 @@ impl Global for Current {}
 
 /// 主机状态里存的：没改过用内置的；内置预设以前的命令换成现在的。
 fn resolved(store: &fr_core::store::Store) -> Host {
-    let mut presets = store.presets.clone().unwrap_or_else(builtins);
-    upgrade_builtins(&mut presets);
     Host {
-        presets,
+        presets: fr_core::preset::resolved(store),
         default: store.preset_default.clone(),
     }
 }
@@ -514,34 +434,6 @@ fn drop_index(from: usize, index: usize) -> usize {
     match from < index {
         true => index - 1,
         false => index,
-    }
-}
-
-/// 新加的预设的 id：`custom-` 加六个随机的字。不按序号起：各台主机各起各的，复制到别的主机时会和
-/// 那边的撞上（复制过去的要留着原来的 id，快捷键、记住的模型两边都认）。
-fn new_id(list: &[Preset]) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos() as u64);
-    let mut seed = (nanos ^ (u64::from(std::process::id()) << 32)) | 1;
-    loop {
-        // xorshift
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        let mut rest = seed;
-        let tail: String = (0..6)
-            .map(|_| {
-                let digit = DIGITS[(rest % 36) as usize] as char;
-                rest /= 36;
-                digit
-            })
-            .collect();
-        let id = format!("{CUSTOM}{tail}");
-        if !list.iter().any(|preset| preset.id == id) {
-            return id;
-        }
     }
 }
 
@@ -1492,7 +1384,6 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
     let state = app.read(cx);
     let name = state.machine_name(machine);
     let loaded = state.machine(machine).is_some();
-    let too_old = state.presets_too_old(machine);
     let writable = state.presets_writable(machine);
     let has_sources = !copy_sources(state, machine, cx).is_empty();
     let key: SharedString = machine.to_string().into();
@@ -1538,16 +1429,10 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
     );
     // 改不了时上面一条说明原因：断开了的带「重新连接」
     let banner = (!writable).then(|| {
-        let text = match too_old {
-            false => tf!(
-                "与 {name} 的连接已断开，暂时无法修改。",
-                name = name.clone()
-            ),
-            true => tf!(
-                "{name} 的常驻进程版本过低，无法修改预设。",
-                name = name.clone()
-            ),
-        };
+        let text = tf!(
+            "与 {name} 的连接已断开，暂时无法修改。",
+            name = name.clone()
+        );
         h_flex()
             .px_3()
             .py_2()
@@ -1558,14 +1443,12 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
             .bg(warning.opacity(0.12))
             .text_sm()
             .child(div().flex_1().min_w_0().child(text))
-            .when(!too_old, |row| {
-                row.child(
-                    Button::new("preset-reconnect")
-                        .small()
-                        .label(tr("重新连接"))
-                        .on_click(connect.clone()),
-                )
-            })
+            .child(
+                Button::new("preset-reconnect")
+                    .small()
+                    .label(tr("重新连接"))
+                    .on_click(connect.clone()),
+            )
     });
     // 默认运行
     let chosen = default_preset(machine, cx);

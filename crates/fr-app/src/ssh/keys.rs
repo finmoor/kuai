@@ -1,11 +1,12 @@
 //! 密钥页（左栏「密钥」）：窗口的那台主机 `~/.ssh` 里的私钥。
 //!
-//! 打开这一页时向那台主机的 kuaid 读一遍（`ssh_keys`），「生成…」「导入…」之后它回新的一份。
+//! 打开这一页时向那台主机的 kuaid 读一遍（`ssh.key.list`），「生成…」「导入…」之后它回新的一份。
 //! 「安装到主机」把公钥加进所选主机的 `authorized_keys`，登录照那台主机现在的设置，要密码照常问。
 //! 主机表单的「私钥文件」能直接选这里的（表单自己读一遍，见 `host_form`）。
 
 use std::path::Path;
 
+use fr_core::protocol::method as m;
 use fr_core::protocol::{SshKey, SshKeyAsk};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::Input;
@@ -98,11 +99,17 @@ impl SshPage {
     pub(super) fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scene = Scene::Keys;
         self.focus.focus(window, cx);
-        self.ask_keys("ssh_keys", SshKeyAsk::default(), Vec::new(), window, cx);
+        self.ask_keys(
+            m::SSH_KEY_LIST,
+            SshKeyAsk::default(),
+            Vec::new(),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
-    /// 向窗口的那台主机要一份密钥列表；`method` 不是 `ssh_keys` 的先生成、导入。
+    /// 向窗口的那台主机要一份密钥列表；`method` 不是 `ssh.key.list` 的先生成、导入。
     fn ask_keys(
         &mut self,
         method: &'static str,
@@ -139,7 +146,7 @@ impl SshPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let changing = method != "ssh_keys";
+        let changing = method != m::SSH_KEY_LIST;
         self.keys.saving &= !changing;
         match listed {
             Ok(list) => {
@@ -147,7 +154,7 @@ impl SshPage {
                     self.keys.list = Some(list);
                     self.keys.error = None;
                 }
-                if method == "ssh_key_new" {
+                if method == m::SSH_KEY_CREATE {
                     self.close_key_draft(window, cx);
                 }
             }
@@ -220,7 +227,7 @@ impl SshPage {
             ..Default::default()
         };
         self.keys.saving = true;
-        self.ask_keys("ssh_key_new", ask, Vec::new(), window, cx);
+        self.ask_keys(m::SSH_KEY_CREATE, ask, Vec::new(), window, cx);
         cx.notify();
     }
 
@@ -245,7 +252,7 @@ impl SshPage {
             this.update_in(cx, |this, window, cx| match read {
                 Ok((ask, private)) => {
                     this.keys.saving = true;
-                    this.ask_keys("ssh_key_import", ask, private, window, cx);
+                    this.ask_keys(m::SSH_KEY_IMPORT, ask, private, window, cx);
                     cx.notify();
                 }
                 Err(text) => {
@@ -277,7 +284,7 @@ impl SshPage {
         cx.spawn_in(window, async move |this, cx| {
             let installed = async {
                 let conn = connecting.await.map_err(|err| err.to_string())?;
-                let installed = conn.ssh_key("ssh_key_install", ask, Vec::new()).await;
+                let installed = conn.ssh_key(m::SSH_KEY_INSTALL, ask, Vec::new()).await;
                 installed.map_err(|err| err.to_string())
             }
             .await;

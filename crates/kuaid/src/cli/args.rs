@@ -1,0 +1,986 @@
+//! 命令的定义。帮助文字写成 `tr("…")`：建命令时按当时的语言取（见 [`super::command`]），检查译文的
+//! 测试也扫得到。文字照 `docs/界面文案规范.md`：短、书面语。
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use fr_core::i18n::{tr, trc};
+
+#[derive(Parser)]
+#[command(
+    name = "kuaid",
+    bin_name = "kuaid",
+    about = tr("Kuai 的常驻进程和命令行"),
+    disable_version_flag = true,
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Cmd,
+    #[arg(long, global = true, help = tr("以 JSON 输出"))]
+    pub json: bool,
+    #[arg(short, long, global = true, help = tr("只输出编号"))]
+    pub quiet: bool,
+    #[arg(short, long, global = true, help = tr("不再确认"))]
+    pub yes: bool,
+}
+
+#[derive(Subcommand)]
+pub enum Cmd {
+    #[command(about = tr("常驻进程状态"))]
+    Status,
+    #[command(subcommand, about = tr("启动、停止、重启、更新常驻进程"))]
+    Daemon(DaemonCmd),
+    #[command(subcommand, about = tr("开机时启动常驻进程"))]
+    Autostart(AutostartCmd),
+    #[command(about = tr("程序和数据文件的位置"))]
+    Paths,
+    #[command(about = tr("常驻进程日志"))]
+    Log(LogArgs),
+    #[command(about = tr("订阅额度"))]
+    Quota(QuotaArgs),
+    #[command(about = tr("直接调用接口"))]
+    Api(ApiArgs),
+    #[command(about = tr("版本"))]
+    Version,
+    #[command(about = tr("显示命令帮助"))]
+    Help {
+        #[arg(value_name = trc("参数名", "命令"), help = tr("如 term attach"))]
+        command: Vec<String>,
+    },
+    #[command(about = tr("生成命令补全脚本"))]
+    Completion {
+        #[arg(value_enum, value_name = trc("参数名", "shell"))]
+        shell: clap_complete::Shell,
+    },
+    /// 生成 man 页（发布时用）
+    #[command(hide = true)]
+    Man {
+        #[arg(long, value_name = trc("参数名", "目录"))]
+        out: Option<PathBuf>,
+    },
+
+    #[command(subcommand, about = tr("会话：列出、查看、结束、归档"))]
+    Session(SessionCmd),
+    #[command(subcommand, about = tr("终端"))]
+    Term(TermCmd),
+    #[command(subcommand, about = tr("对话会话"))]
+    Chat(ChatCmd),
+    #[command(subcommand, about = tr("归档"))]
+    Archive(ArchiveCmd),
+
+    #[command(subcommand, about = tr("仓库列表"))]
+    Repo(RepoCmd),
+    #[command(subcommand, about = tr("工作区"))]
+    Workspace(WorkspaceCmd),
+    #[command(subcommand, about = tr("新建终端的预设"))]
+    Preset(PresetCmd),
+    #[command(subcommand, about = tr("主机菜单中的主机"))]
+    Host(HostCmd),
+    #[command(subcommand, about = tr("SSH：主机、分组、密码、端口转发、快捷命令、密钥"))]
+    Ssh(SshCmd),
+    #[command(subcommand, about = tr("定时任务"))]
+    Task(TaskCmd),
+    #[command(subcommand, about = tr("文件"))]
+    Fs(FsCmd),
+    #[command(subcommand, about = tr("发送到终端的文件"))]
+    Drop(DropCmd),
+}
+
+// ---------- 常驻进程 ----------
+
+#[derive(Subcommand)]
+pub enum DaemonCmd {
+    #[command(about = tr("启动常驻进程"))]
+    Start,
+    #[command(about = tr("停止常驻进程，结束全部会话"))]
+    Stop,
+    #[command(about = tr("重启常驻进程，保留会话"))]
+    Restart,
+    #[command(about = tr("使用此程序替换常驻进程，保留会话"))]
+    Upgrade {
+        #[arg(long, value_name = trc("参数名", "文件"), help = tr("使用此文件中的 kuaid"))]
+        from: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AutostartCmd {
+    #[command(about = tr("开机时启动的状态"))]
+    Status,
+    #[command(about = tr("开启开机时启动"))]
+    Enable,
+    #[command(about = tr("关闭开机时启动"))]
+    Disable,
+}
+
+#[derive(Args)]
+pub struct LogArgs {
+    #[arg(short, long, help = tr("持续输出新增日志"))]
+    pub follow: bool,
+    #[arg(short = 'n', long, value_name = "N", help = tr("末尾行数"))]
+    pub tail: Option<usize>,
+    #[arg(long, value_name = trc("参数名", "时间"), help = tr("仅显示指定时间之后的日志，例如 10m、2h、2026-12-07 09:00"))]
+    pub since: Option<String>,
+}
+
+#[derive(Args)]
+pub struct QuotaArgs {
+    #[arg(long, value_enum, value_name = trc("参数名", "程序"), help = tr("仅显示指定提供方"))]
+    pub provider: Option<Provider>,
+    #[arg(long, help = tr("重新读取，不使用缓存"))]
+    pub refresh: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Provider {
+    Claude,
+    Codex,
+    Agy,
+}
+
+#[derive(Args)]
+pub struct ApiArgs {
+    #[arg(value_name = trc("参数名", "方法"), help = tr("如 session.list"))]
+    pub method: String,
+    #[arg(value_name = "JSON", help = tr("参数；- 表示从标准输入读取"))]
+    pub params: Option<String>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("随请求发送的数据"))]
+    pub input: Option<PathBuf>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("将响应数据保存到指定文件"))]
+    pub output: Option<PathBuf>,
+}
+
+// ---------- 会话 ----------
+
+#[derive(Subcommand)]
+pub enum SessionCmd {
+    #[command(about = tr("列出会话"))]
+    List(SessionList),
+    #[command(about = tr("查看会话"))]
+    Show(SessionTarget),
+    #[command(about = tr("结束会话"))]
+    Close {
+        #[arg(required_unless_present = "current", value_name = trc("参数名", "会话"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        sessions: Vec<String>,
+        #[arg(long, help = tr("当前终端（KUAI_TERM）"))]
+        current: bool,
+    },
+    #[command(about = tr("归档后结束会话"))]
+    Archive {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, value_name = trc("参数名", "名称"), help = tr("归档名称"))]
+        name: Option<String>,
+    },
+    #[command(about = tr("持续输出会话的变化"))]
+    Events {
+        #[arg(long, value_name = trc("参数名", "会话"), help = tr("仅显示指定会话的事件"))]
+        target: Option<String>,
+        #[arg(long, value_name = trc("参数名", "修订号"), help = tr("从指定修订号之后继续输出"))]
+        since: Option<u64>,
+    },
+}
+
+#[derive(Args)]
+pub struct SessionList {
+    #[arg(long, value_enum, value_name = trc("参数名", "种类"), help = tr("仅列出指定种类的会话"))]
+    pub kind: Option<KindArg>,
+    #[arg(long, value_name = trc("参数名", "仓库"), help = tr("仅列出指定仓库的会话"))]
+    pub repo: Option<String>,
+    #[arg(short, long, help = tr("有变化时重新列出"))]
+    pub watch: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KindArg {
+    #[value(help = tr("终端"))]
+    Terminal,
+    #[value(help = tr("SSH 会话"))]
+    Ssh,
+    #[value(help = tr("对话会话"))]
+    Chat,
+}
+
+/// 一个会话：编号、名字，或者 `--current`。
+#[derive(Args)]
+pub struct SessionTarget {
+    #[arg(required_unless_present = "current", value_name = trc("参数名", "会话"), help = tr("编号或名称"))]
+    pub session: Option<String>,
+    #[arg(long, help = tr("当前终端（KUAI_TERM）"))]
+    pub current: bool,
+}
+
+#[derive(Subcommand)]
+pub enum TermCmd {
+    #[command(about = tr("新建终端"))]
+    New(TermNew),
+    #[command(about = tr("截取终端画面上的文字"))]
+    Capture {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, value_enum, default_value = "screen", value_name = trc("参数名", "区域"), help = tr("截取范围"))]
+        area: AreaArg,
+        #[arg(short = 'n', long, value_name = "N", help = tr("末尾行数"))]
+        tail: Option<usize>,
+        #[arg(long, help = tr("保留颜色等样式"))]
+        ansi: bool,
+        #[arg(long, help = tr("合并自动折行"))]
+        join_wrapped: bool,
+    },
+    #[command(about = tr("向终端输入文字"))]
+    Send {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(value_name = trc("参数名", "文字"), help = tr("要输入的文字"))]
+        text: Option<String>,
+        #[arg(long, conflicts_with = "text", help = tr("从标准输入读取文字"))]
+        stdin: bool,
+        #[arg(long, help = tr("不使用粘贴模式"))]
+        no_paste: bool,
+        #[arg(long, help = tr("发送文字后按 Enter"))]
+        enter: bool,
+    },
+    #[command(about = tr("发送按键"))]
+    Keys {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(value_name = trc("参数名", "键名"), help = tr("如 Enter、Ctrl+C、Shift+Tab、F5、a"))]
+        keys: Vec<String>,
+    },
+    #[command(about = tr("接入终端"))]
+    Attach {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, help = tr("以只读模式接入"))]
+        read_only: bool,
+        #[arg(long, value_name = trc("参数名", "键"), default_value = "Ctrl+]", help = tr("断开连接的按键"))]
+        detach_key: String,
+    },
+}
+
+#[derive(Args)]
+pub struct TermNew {
+    #[arg(last = true, value_name = trc("参数名", "命令"), help = tr("在终端中运行的命令"))]
+    pub command: Vec<String>,
+    #[arg(long, value_name = trc("参数名", "目录"), help = tr("在此目录打开；默认为当前目录"))]
+    pub cwd: Option<String>,
+    #[arg(long, value_name = trc("参数名", "预设"), help = tr("运行此预设的命令"))]
+    pub preset: Option<String>,
+    #[arg(long, help = tr("新建后接入"))]
+    pub attach: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum AreaArg {
+    #[value(help = tr("屏幕可见区域"))]
+    Screen,
+    #[value(help = tr("滚动历史"))]
+    History,
+    #[value(help = tr("全部"))]
+    All,
+}
+
+#[derive(Subcommand)]
+pub enum ChatCmd {
+    #[command(about = tr("新建对话会话"))]
+    New {
+        #[arg(value_name = trc("参数名", "文字"), help = tr("首条消息"))]
+        text: Option<String>,
+        #[arg(long, value_enum, required_unless_present = "preset", value_name = trc("参数名", "程序"), help = tr("要运行的程序"))]
+        agent: Option<AgentArg>,
+        #[arg(long, value_name = trc("参数名", "预设"), conflicts_with = "agent", help = tr("用此预设的程序和环境"))]
+        preset: Option<String>,
+        #[arg(long, value_name = trc("参数名", "目录"), help = tr("在此目录运行；默认为当前目录"))]
+        cwd: Option<String>,
+        #[arg(long, value_name = trc("参数名", "模型"))]
+        model: Option<String>,
+        #[arg(long, value_name = trc("参数名", "深度"), help = tr("思考深度"))]
+        effort: Option<String>,
+        #[arg(long, help = tr("持续输出回复"))]
+        attach: bool,
+    },
+    #[command(about = tr("对话记录"))]
+    History {
+        #[arg(value_name = trc("参数名", "会话"))]
+        session: String,
+        #[arg(short = 'n', long, value_name = "N", default_value_t = 50, help = tr("最近消息条数"))]
+        tail: usize,
+    },
+    #[command(about = tr("发送对话消息"))]
+    Send {
+        #[arg(value_name = trc("参数名", "会话"))]
+        session: String,
+        #[arg(value_name = trc("参数名", "文字"), help = tr("要发送的消息；- 表示从标准输入读取"))]
+        text: String,
+        #[arg(long, help = tr("等待本轮结束后输出回复"))]
+        wait: bool,
+    },
+    #[command(about = tr("持续输出回复"))]
+    Attach {
+        #[arg(value_name = trc("参数名", "会话"))]
+        session: String,
+    },
+    #[command(about = tr("停下这一轮"))]
+    Cancel {
+        #[arg(value_name = trc("参数名", "会话"))]
+        session: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum AgentArg {
+    Claude,
+    Codex,
+    Opencode,
+}
+
+#[derive(Subcommand)]
+pub enum ArchiveCmd {
+    #[command(about = tr("列出归档"))]
+    List,
+    #[command(about = tr("查看归档"))]
+    Show {
+        #[arg(value_name = trc("参数名", "归档"))]
+        archive: String,
+        #[arg(long, help = tr("输出已保存的终端画面"))]
+        screen: bool,
+    },
+    #[command(about = tr("重命名归档"))]
+    Rename {
+        #[arg(value_name = trc("参数名", "归档"))]
+        archive: String,
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("删除归档"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "归档"), help = tr("编号；- 表示从标准输入读取"))]
+        archives: Vec<String>,
+        #[arg(long, help = tr("仅列出待删除项"))]
+        dry_run: bool,
+    },
+}
+
+// ---------- 数据 ----------
+
+#[derive(Subcommand)]
+pub enum RepoCmd {
+    #[command(about = tr("列出仓库"))]
+    List,
+    #[command(about = tr("添加仓库"))]
+    Add {
+        #[arg(required = true, value_name = trc("参数名", "目录"))]
+        paths: Vec<String>,
+    },
+    #[command(about = tr("从列表中移除，保留目录"))]
+    Remove {
+        #[arg(required = true, value_name = trc("参数名", "仓库"), help = tr("路径或名称；- 表示从标准输入读取"))]
+        repos: Vec<String>,
+    },
+    #[command(about = tr("设置显示名称"))]
+    Rename {
+        #[arg(value_name = trc("参数名", "仓库"))]
+        repo: String,
+        #[arg(value_name = trc("参数名", "名称"), help = tr("省略时将显示名称恢复为目录名"))]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum WorkspaceCmd {
+    #[command(about = tr("列出工作区"))]
+    List,
+    #[command(about = tr("查看工作区"))]
+    Show {
+        #[arg(value_name = trc("参数名", "工作区"))]
+        workspace: String,
+    },
+    #[command(about = tr("新建工作区"))]
+    Add {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("重命名工作区"))]
+    Rename {
+        #[arg(value_name = trc("参数名", "工作区"))]
+        workspace: String,
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("删除工作区，仓库仍在列表中"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "工作区"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        workspaces: Vec<String>,
+    },
+    #[command(about = tr("将仓库添加到工作区"))]
+    AddRepo {
+        #[arg(value_name = trc("参数名", "工作区"))]
+        workspace: String,
+        #[arg(required = true, value_name = trc("参数名", "目录"))]
+        paths: Vec<String>,
+    },
+    #[command(about = tr("从工作区移除仓库"))]
+    RemoveRepo {
+        #[arg(value_name = trc("参数名", "工作区"))]
+        workspace: String,
+        #[arg(required = true, value_name = trc("参数名", "仓库"), help = tr("路径或名称"))]
+        repos: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PresetCmd {
+    #[command(about = tr("列出预设"))]
+    List,
+    #[command(about = tr("查看预设"))]
+    Show {
+        #[arg(value_name = trc("参数名", "预设"))]
+        preset: String,
+    },
+    #[command(about = tr("添加预设"))]
+    Add(PresetFields),
+    #[command(about = tr("修改预设"))]
+    Set {
+        #[arg(value_name = trc("参数名", "预设"))]
+        preset: String,
+        #[command(flatten)]
+        fields: PresetFields,
+    },
+    #[command(about = tr("删除预设"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "预设"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        presets: Vec<String>,
+    },
+    #[command(about = tr("查看或设置默认运行的预设"))]
+    Default {
+        #[arg(value_name = trc("参数名", "预设"), conflicts_with = "none")]
+        preset: Option<String>,
+        #[arg(long, help = tr("仅打开 shell，不运行默认预设"))]
+        none: bool,
+    },
+}
+
+#[derive(Args)]
+pub struct PresetFields {
+    #[arg(long, value_name = trc("参数名", "名称"))]
+    pub name: Option<String>,
+    #[arg(long, value_name = trc("参数名", "命令"), help = tr("在 shell 中运行的命令"))]
+    pub command: Option<String>,
+    #[arg(long, value_name = trc("参数名", "命令"), help = tr("继续上次对话的命令"))]
+    pub resume: Option<String>,
+    #[arg(long, value_name = "yes|no", help = tr("是否在「新建终端」菜单中显示"))]
+    pub shown: Option<Toggle>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
+    pub from: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Toggle {
+    Yes,
+    No,
+}
+
+/// 主机菜单里的主机：名单现在由桌面端保存，第 2 期挪进 kuaid 后再加增删改。
+#[derive(Subcommand)]
+pub enum HostCmd {
+    #[command(about = tr("列出主机"))]
+    List,
+    #[command(about = tr("查看主机"))]
+    Show {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+    },
+}
+
+#[derive(Args)]
+pub struct ServerFields {
+    #[arg(long, value_name = trc("参数名", "主机"), help = tr("经此跳板机连接；- 表示不经跳板机"))]
+    pub jump: Option<String>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("私钥文件；- 表示使用 ssh 的默认私钥"))]
+    pub identity_file: Option<String>,
+    #[arg(long, value_name = "yes|no", help = tr("转发 ssh-agent"))]
+    pub forward_agent: Option<Toggle>,
+    #[arg(long, value_name = "yes|no", help = tr("仅使用密码登录"))]
+    pub password_auth: Option<Toggle>,
+}
+
+// ---------- SSH ----------
+
+#[derive(Subcommand)]
+pub enum SshCmd {
+    #[command(about = tr("连接 SSH 主机"))]
+    Connect {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(long, help = tr("连接后接入"))]
+        attach: bool,
+    },
+    #[command(subcommand, about = tr("SSH 主机"))]
+    Host(SshHostCmd),
+    #[command(subcommand, about = tr("分组"))]
+    Group(SshGroupCmd),
+    #[command(subcommand, about = tr("此主机上保存的密码"))]
+    Secret(SshSecretCmd),
+    #[command(subcommand, about = tr("端口转发"))]
+    Forward(SshForwardCmd),
+    #[command(subcommand, about = tr("快捷命令"))]
+    Snippet(SshSnippetCmd),
+    #[command(subcommand, about = tr("~/.ssh 中的密钥"))]
+    Key(SshKeyCmd),
+    #[command(subcommand, about = tr("导入主机"))]
+    Import(SshImportCmd),
+}
+
+#[derive(Subcommand)]
+pub enum SshHostCmd {
+    #[command(about = tr("列出 SSH 主机"))]
+    List {
+        #[arg(long, value_name = trc("参数名", "分组"), help = tr("仅列出指定分组及其子分组中的主机"))]
+        group: Option<String>,
+    },
+    #[command(about = tr("查看 SSH 主机"))]
+    Show {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+    },
+    #[command(about = tr("添加 SSH 主机"))]
+    Add {
+        #[arg(value_name = trc("参数名", "名称"), required_unless_present = "from")]
+        name: Option<String>,
+        #[arg(value_name = trc("参数名", "目标"), required_unless_present = "from", help = tr("user@host、ssh://user@host:port 或 ~/.ssh/config 中的别名"))]
+        destination: Option<String>,
+        #[command(flatten)]
+        fields: HostFields,
+    },
+    #[command(about = tr("修改 SSH 主机"))]
+    Set {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "目标"))]
+        destination: Option<String>,
+        #[command(flatten)]
+        fields: HostFields,
+    },
+    #[command(about = tr("删除 SSH 主机"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        hosts: Vec<String>,
+    },
+}
+
+#[derive(Args)]
+pub struct HostFields {
+    #[arg(long, value_name = trc("参数名", "分组"), help = tr("所在分组；- 表示未分组"))]
+    pub group: Option<String>,
+    #[command(flatten)]
+    pub server: ServerFields,
+    #[arg(long, value_name = trc("参数名", "备注"))]
+    pub note: Option<String>,
+    #[arg(long, value_name = trc("参数名", "目录"), help = tr("登录后进入的目录"))]
+    pub start_dir: Option<String>,
+    #[arg(long, value_name = trc("参数名", "快捷命令"), help = tr("连接后运行的快捷命令；- 表示不运行"))]
+    pub run: Option<String>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
+    pub from: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub enum SshGroupCmd {
+    #[command(about = tr("列出分组"))]
+    List,
+    #[command(about = tr("新建分组"))]
+    Add {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(long, value_name = trc("参数名", "分组"), help = tr("上级分组"))]
+        parent: Option<String>,
+        #[command(flatten)]
+        fields: GroupFields,
+    },
+    #[command(about = tr("修改分组的默认值"))]
+    Set {
+        #[arg(value_name = trc("参数名", "分组"))]
+        group: String,
+        #[command(flatten)]
+        fields: GroupFields,
+    },
+    #[command(about = tr("重命名分组"))]
+    Rename {
+        #[arg(value_name = trc("参数名", "分组"))]
+        group: String,
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("移到其他分组下"))]
+    Move {
+        #[arg(value_name = trc("参数名", "分组"))]
+        group: String,
+        #[arg(long, value_name = trc("参数名", "分组"), required_unless_present = "top", help = tr("新的上级分组"))]
+        parent: Option<String>,
+        #[arg(long, conflicts_with = "parent", help = tr("移到顶层"))]
+        top: bool,
+    },
+    #[command(about = tr("删除分组，所属主机和子分组将移至上一级"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "分组"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        groups: Vec<String>,
+    },
+}
+
+#[derive(Args)]
+pub struct GroupFields {
+    #[arg(long, value_name = "#rrggbb", help = tr("颜色；- 表示沿用上级"))]
+    pub color: Option<String>,
+    #[arg(long, value_name = trc("参数名", "用户"), help = tr("默认用户；- 表示沿用上级"))]
+    pub user: Option<String>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("默认私钥文件；- 表示沿用上级"))]
+    pub identity_file: Option<String>,
+    #[arg(long, value_name = trc("参数名", "主机"), help = tr("默认跳板机；- 表示沿用上级"))]
+    pub jump: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum SshSecretCmd {
+    #[command(about = tr("列出已保存密码的主机"))]
+    List,
+    #[command(about = tr("保存密码"))]
+    Set {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(long, help = tr("从标准输入读取密码"))]
+        stdin: bool,
+    },
+    #[command(about = tr("删除已保存的密码"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        hosts: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SshForwardCmd {
+    #[command(about = tr("列出端口转发"))]
+    List,
+    #[command(about = tr("添加端口转发"))]
+    Add {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[command(flatten)]
+        fields: ForwardFields,
+    },
+    #[command(about = tr("修改端口转发"))]
+    Set {
+        #[arg(value_name = trc("参数名", "转发"))]
+        forward: String,
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[command(flatten)]
+        fields: ForwardFields,
+    },
+    #[command(about = tr("开始转发"))]
+    Start {
+        #[arg(required = true, value_name = trc("参数名", "转发"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        forwards: Vec<String>,
+    },
+    #[command(about = tr("停止转发"))]
+    Stop {
+        #[arg(required = true, value_name = trc("参数名", "转发"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        forwards: Vec<String>,
+    },
+    #[command(about = tr("删除端口转发"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "转发"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        forwards: Vec<String>,
+    },
+}
+
+#[derive(Args)]
+pub struct ForwardFields {
+    #[arg(long, value_name = trc("参数名", "主机"), help = tr("经由的 SSH 主机"))]
+    pub via: Option<String>,
+    #[arg(long, value_enum, value_name = trc("参数名", "种类"), help = tr("端口转发方式，对应 ssh 的 -L、-R、-D"))]
+    pub kind: Option<ForwardKindArg>,
+    #[arg(long, value_name = trc("参数名", "端口"), help = tr("监听的端口"))]
+    pub port: Option<u16>,
+    #[arg(long, value_name = trc("参数名", "地址:端口"), help = tr("转发目标；动态转发无需指定"))]
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ForwardKindArg {
+    #[value(help = tr("监听此主机的端口，转发至 SSH 主机一侧的地址"))]
+    Local,
+    #[value(help = tr("监听 SSH 主机的端口，转发至此主机的地址"))]
+    Remote,
+    #[value(help = tr("此主机的端口作为 SOCKS5 代理"))]
+    Dynamic,
+}
+
+#[derive(Subcommand)]
+pub enum SshSnippetCmd {
+    #[command(about = tr("列出快捷命令"))]
+    List,
+    #[command(about = tr("添加快捷命令"))]
+    Add {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(value_name = trc("参数名", "命令"))]
+        command: String,
+    },
+    #[command(about = tr("修改快捷命令"))]
+    Set {
+        #[arg(value_name = trc("参数名", "快捷命令"))]
+        snippet: String,
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "命令"))]
+        command: Option<String>,
+    },
+    #[command(about = tr("删除快捷命令"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "快捷命令"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        snippets: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SshKeyCmd {
+    #[command(about = tr("列出密钥"))]
+    List,
+    #[command(about = tr("查看密钥"))]
+    Show {
+        #[arg(value_name = trc("参数名", "密钥"))]
+        key: String,
+    },
+    #[command(about = tr("生成密钥"))]
+    New {
+        #[arg(value_name = trc("参数名", "名称"), help = tr("文件名，如 id_ed25519"))]
+        name: String,
+        #[arg(long = "type", value_enum, default_value = "ed25519", value_name = trc("参数名", "类型"), help = tr("类型"))]
+        kind: KeyKindArg,
+        #[arg(long, help = tr("交互式设置口令"))]
+        passphrase: bool,
+    },
+    #[command(about = tr("导入私钥文件"))]
+    Import {
+        #[arg(value_name = trc("参数名", "文件"))]
+        file: PathBuf,
+        #[arg(long, value_name = trc("参数名", "名称"), help = tr("保存为指定文件名；默认沿用原文件名"))]
+        name: Option<String>,
+    },
+    #[command(about = tr("将公钥安装到 SSH 主机"))]
+    Install {
+        #[arg(value_name = trc("参数名", "密钥"))]
+        key: String,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("安装公钥的 SSH 主机"))]
+        to: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum KeyKindArg {
+    Ed25519,
+    #[value(help = tr("4096 位"))]
+    Rsa,
+}
+
+#[derive(Subcommand)]
+pub enum SshImportCmd {
+    #[command(name = "ssh-config", about = tr("从 ~/.ssh/config 导入主机"))]
+    SshConfig {
+        #[arg(long, help = tr("仅列出待导入项"))]
+        dry_run: bool,
+    },
+    #[command(about = tr("导入 electerm 导出的书签"))]
+    Electerm {
+        #[arg(value_name = trc("参数名", "文件"))]
+        file: PathBuf,
+        #[arg(long, help = tr("仅列出待导入项"))]
+        dry_run: bool,
+    },
+}
+
+// ---------- 定时任务 ----------
+
+#[derive(Subcommand)]
+pub enum TaskCmd {
+    #[command(about = tr("列出定时任务"))]
+    List,
+    #[command(about = tr("查看定时任务"))]
+    Show {
+        #[arg(value_name = trc("参数名", "任务"))]
+        task: String,
+    },
+    #[command(about = tr("运行记录"))]
+    Runs {
+        #[arg(value_name = trc("参数名", "任务"), help = tr("省略时列出所有任务的运行记录"))]
+        task: Option<String>,
+        #[arg(short = 'n', long, value_name = "N", help = tr("最近运行记录条数"))]
+        tail: Option<usize>,
+    },
+    #[command(about = tr("立即运行"))]
+    Run {
+        #[arg(value_name = trc("参数名", "任务"))]
+        task: String,
+        #[arg(long, help = tr("等待会话结束后输出最后一行"))]
+        wait: bool,
+    },
+    #[command(about = tr("启用"))]
+    Enable {
+        #[arg(required = true, value_name = trc("参数名", "任务"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        tasks: Vec<String>,
+    },
+    #[command(about = tr("暂停"))]
+    Disable {
+        #[arg(required = true, value_name = trc("参数名", "任务"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        tasks: Vec<String>,
+    },
+    #[command(about = tr("新建定时任务"))]
+    Add(TaskFields),
+    #[command(about = tr("修改定时任务"))]
+    Set {
+        #[arg(value_name = trc("参数名", "任务"))]
+        task: String,
+        #[command(flatten)]
+        fields: TaskFields,
+    },
+    #[command(about = tr("删除定时任务和运行记录"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "任务"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        tasks: Vec<String>,
+    },
+    #[command(about = tr("输出运行结束时的终端画面"))]
+    Screen {
+        #[arg(value_name = trc("参数名", "运行"))]
+        run: String,
+    },
+}
+
+#[derive(Args)]
+pub struct TaskFields {
+    #[arg(long, value_name = trc("参数名", "名称"))]
+    pub name: Option<String>,
+    #[arg(long, value_name = trc("参数名", "文字"), help = tr("每次运行发送给程序的首条消息；- 表示从标准输入读取"))]
+    pub prompt: Option<String>,
+    #[arg(long, value_name = trc("参数名", "仓库"), help = tr("在此仓库运行；- 表示不选仓库"))]
+    pub repo: Option<String>,
+    #[arg(long, value_name = trc("参数名", "预设"), help = tr("要运行的预设"))]
+    pub preset: Option<String>,
+    #[arg(long, value_name = trc("参数名", "模型"), help = tr("模型；- 表示按程序设置"))]
+    pub model: Option<String>,
+    #[arg(long, value_name = trc("参数名", "深度"), help = tr("思考深度；- 表示默认"))]
+    pub effort: Option<String>,
+    #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("需要确认时"))]
+    pub confirm: Option<ConfirmArg>,
+    #[arg(long, value_name = trc("参数名", "命令"), help = tr("自定义运行命令；- 表示按预设生成"))]
+    pub command: Option<String>,
+    #[arg(long, value_name = trc("参数名", "时间"), help = tr("manual、hourly、daily 09:00、weekdays 09:00、weekly 1,3,5 09:00、once 2026-12-24 09:00，或 cron 表达式"))]
+    pub schedule: Option<String>,
+    #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("每次运行新建工作树"))]
+    pub worktree: Option<WorktreeArg>,
+    #[arg(long, value_name = "yes|no", help = tr("替程序信任运行的目录"))]
+    pub trust: Option<Toggle>,
+    #[arg(long, value_name = "N", help = tr("保留最近 N 次运行的会话；0 表示全部保留"))]
+    pub keep: Option<u32>,
+    #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("错过的运行"))]
+    pub missed: Option<MissedArg>,
+    #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("上次运行尚未结束时"))]
+    pub overlap: Option<OverlapArg>,
+    #[arg(long, value_name = "yes|no", help = tr("停下时通知"))]
+    pub notify: Option<Toggle>,
+    #[arg(long, value_name = "yes|no", help = tr("启用"))]
+    pub enabled: Option<Toggle>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
+    pub from: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ConfirmArg {
+    #[value(help = tr("按程序设置"))]
+    Default,
+    #[value(help = tr("只读，不修改文件"))]
+    ReadOnly,
+    #[value(help = tr("自动接受文件修改"))]
+    AcceptEdits,
+    #[value(help = tr("由程序判断"))]
+    Auto,
+    #[value(help = tr("全部跳过"))]
+    SkipAll,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum WorktreeArg {
+    #[value(help = tr("在原仓库中运行，不新建工作树"))]
+    No,
+    #[value(help = tr("从当前检出的提交新建工作树"))]
+    Head,
+    #[value(help = tr("获取后从远程默认分支新建工作树"))]
+    Remote,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum MissedArg {
+    #[value(help = tr("恢复后补运行最近的一次"))]
+    CatchUp,
+    #[value(help = tr("跳过"))]
+    Skip,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum OverlapArg {
+    #[value(help = tr("跳过本次运行"))]
+    Skip,
+    #[value(help = tr("照常运行"))]
+    Run,
+}
+
+// ---------- 文件 ----------
+
+#[derive(Subcommand)]
+pub enum FsCmd {
+    #[command(about = tr("列出目录内容"))]
+    List {
+        #[arg(value_name = trc("参数名", "路径"), default_value = ".")]
+        path: String,
+        #[arg(short, long, help = tr("包括 .git"))]
+        all: bool,
+    },
+    #[command(about = tr("查看文件的大小、修改时间"))]
+    Stat {
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+    },
+    #[command(about = tr("将文件内容写入标准输出"))]
+    Read {
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+    },
+    #[command(about = tr("将标准输入写入文件"))]
+    Write {
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+        #[arg(long, help = tr("文件已存在则失败"))]
+        create: bool,
+    },
+    #[command(about = tr("删除文件或目录"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "路径"), help = tr("- 表示从标准输入读取"))]
+        paths: Vec<String>,
+        #[arg(long, help = tr("仅列出待删除项"))]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DropCmd {
+    #[command(about = tr("列出发送到终端的文件"))]
+    List,
+    #[command(about = tr("删除发送到终端的文件"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "名称"), help = tr("- 表示从标准输入读取"))]
+        names: Vec<String>,
+    },
+}

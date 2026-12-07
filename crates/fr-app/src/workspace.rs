@@ -96,9 +96,9 @@ impl RepoTab {
 enum Page {
     Servers,
     Terms,
-    /// 定时任务（协议 18，见 `tasks`）：算在会话页里，右边换成任务卡片
+    /// 定时任务（见 `tasks`）：算在会话页里，右边换成任务卡片
     Tasks,
-    /// SSH（协议 27，见 `ssh`）
+    /// SSH（见 `ssh`）
     Ssh,
     /// `tabs` 里的第几个
     Repo(usize),

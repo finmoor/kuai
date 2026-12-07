@@ -22,8 +22,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use fr_core::protocol::{
-    self, ArchiveReason, Archived, DaemonInfo, FilePutReply, Hello, PROTOCOL_VERSION, Request,
-    Response, TermExit, TermInfo, TermOpened,
+    self, ArchiveReason, Archived, DaemonInfo, FilePutReply, Hello, Request, Response, TermExit,
+    TermInfo, TermOpened,
 };
 use serde_json::{Value, json};
 
@@ -75,6 +75,7 @@ impl Home {
 
     fn command(&self, exe: &Path) -> Command {
         let mut cmd = Command::new(exe);
+        cmd.env("KUAI_LANG", "zh-CN");
         // 状态文件和机器标识也在临时主目录下（~/.config/kuai/），不碰跑测试的人自己的
         cmd.env("HOME", &self.dir)
             .env("SHELL", "/bin/sh")
@@ -123,8 +124,8 @@ impl Home {
         }
     }
 
-    fn run(&self, exe: &Path, arg: &str) -> (bool, String) {
-        let out = self.command(exe).arg(arg).output().unwrap();
+    fn run(&self, exe: &Path, args: &[&str]) -> (bool, String) {
+        let out = self.command(exe).args(args).output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -212,29 +213,32 @@ impl Client {
     }
 
     fn hello(&mut self) -> Hello {
-        serde_json::from_value(self.call("hello", json!({ "protocol": PROTOCOL_VERSION }))).unwrap()
+        serde_json::from_value(self.call("hello", json!({ "api": 1 }))).unwrap()
     }
 
     fn info(&mut self) -> DaemonInfo {
-        serde_json::from_value(self.call("info", json!({}))).unwrap()
+        serde_json::from_value(self.call("daemon.info", json!({}))).unwrap()
     }
 
     fn terms(&mut self) -> Vec<TermInfo> {
-        serde_json::from_value(self.call("term_list", json!({}))["terms"].clone()).unwrap()
+        serde_json::from_value(self.call("session.list", json!({}))["items"].clone()).unwrap()
     }
 
-    /// 现在的归档（订阅一下取第一份，再取消）。
+    /// 现在的归档（订阅一下取快照，再取消）。
     fn archives(&mut self) -> Vec<Archived> {
-        let id = self.send("archive_watch", json!({}), &[]);
+        let id = self.send("events.subscribe", json!({ "topics": ["archives"] }), &[]);
         let (response, _) = self.take("归档列表", |r| r.id == id && r.chunk);
         self.send("cancel", json!({ "id": id }), &[]);
         assert_eq!(response.error, None);
-        serde_json::from_value(response.result.unwrap()["archives"].clone()).unwrap()
+        let snapshot = &response.result.unwrap()["snapshot"];
+        (snapshot.as_array().unwrap().iter())
+            .map(|item| serde_json::from_value(item["data"].clone()).unwrap())
+            .collect()
     }
 
     /// 一条归档存下的画面里的字。
     fn archive_screen(&mut self, id: &str) -> String {
-        let stream = self.send("archive_view", json!({ "id": id }), &[]);
+        let stream = self.send("archive.view", json!({ "id": id }), &[]);
         let (response, _) = self.take("archive_view 的回答", |r| r.id == stream);
         assert_eq!(response.error, None, "{response:?}");
         let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
@@ -246,12 +250,12 @@ impl Client {
     /// 开（或者接上）名字是 `key` 的终端。返回流的编号和开头那条消息。
     fn open(&mut self, key: &str, cwd: &Path) -> (u64, TermOpened) {
         let id = self.send(
-            "term_open",
+            "term.open",
             json!({ "key": key, "cwd": cwd, "cols": 80, "rows": 24 }),
             &[],
         );
         // 这个流上的第一条：开好了，或者开不了的报错
-        let (response, _) = self.take("term_open 的回答", |r| r.id == id && r.ask.is_none());
+        let (response, _) = self.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
         assert_eq!(response.error, None, "开不了终端");
         (
             id,
@@ -260,7 +264,7 @@ impl Client {
     }
 
     fn input(&mut self, term: &str, text: &str) {
-        self.send("term_input", json!({ "term": term }), text.as_bytes());
+        self.send("term.input", json!({ "term": term }), text.as_bytes());
     }
 
     /// 收这个流上的输出，直到里面出现 `needle`。返回收到的全部。
@@ -311,7 +315,8 @@ impl Client {
     /// 等常驻进程来要密码：询问的编号和它问的话。
     fn next_ask(&mut self) -> (u64, String) {
         let (response, _) = self.take("要密码的询问", |r| r.ask.is_some());
-        (response.id, response.ask.unwrap())
+        let ask = response.ask.unwrap();
+        (ask.id, ask.prompt)
     }
 
     /// 像 ssh 断开那样走掉：关掉标准输入，转接程序应当自己退出。
@@ -374,7 +379,7 @@ fn 拉起常驻进程_终端在客户端走了以后还在() {
     let hello = first.hello();
     assert!(hello.daemon);
     assert_eq!(hello.build, "1.0.0-aaaaaaaaaaaa");
-    assert_eq!(hello.protocol, PROTOCOL_VERSION);
+    assert_eq!(hello.api, protocol::API);
     let daemon_pid = first.info().pid;
 
     let (stream, opened) = first.open("repo", &home.dir);
@@ -403,6 +408,13 @@ fn 拉起常驻进程_终端在客户端走了以后还在() {
         std::fs::read_link(&link).unwrap(),
         Path::new("/nonexistent/first-connection")
     );
+    // 固定入口指向常驻进程这一版，终端里直接打得到
+    let entry = home.dir.join(".kuai/bin/kuaid");
+    let target = std::fs::canonicalize(std::fs::read_link(&entry).unwrap()).unwrap();
+    assert_eq!(target, std::fs::canonicalize(&exe).unwrap());
+    first.input(&opened.term, "command -v kuaid; echo found-$((2+5))\n");
+    let seen = first.output_until(stream, "found-7");
+    assert!(seen.contains(&entry.display().to_string()), "{seen}");
     let shell_pid = pid_of_shell(&mut first, stream, &opened.term);
     // 起一个一直跑着的程序（测完收掉：shell 正常退出时不挂断后台作业，它会一直留着）
     first.input(&opened.term, "sleep 600 & echo bg=$! ok-$((3+3))\n");
@@ -415,7 +427,7 @@ fn 拉起常驻进程_终端在客户端走了以后还在() {
 
     // 改大小
     first.send(
-        "term_resize",
+        "term.resize",
         json!({ "term": opened.term, "cols": 100, "rows": 30 }),
         &[],
     );
@@ -448,13 +460,10 @@ fn 拉起常驻进程_终端在客户端走了以后还在() {
     assert!(seen.contains("KUAID-42"), "{seen}");
     assert_eq!(pid_of_shell(&mut second, stream, &again.term), shell_pid);
 
-    // 状态命令看得到它
-    let (ok, status) = home.run(&exe, "--status");
-    assert!(ok, "{status}");
-    assert!(
-        status.contains(&again.term) && status.contains("运行中"),
-        "{status}"
-    );
+    // 命令行看得到它
+    let (ok, listed) = home.run(&exe, &["session", "list", "-q"]);
+    assert!(ok, "{listed}");
+    assert!(listed.lines().any(|id| id == again.term), "{listed}");
 
     // 这条连接没带 ssh-agent 转发：它新开的终端里没有，常驻进程没记着拉起它的那条连接的
     let (plain_stream, plain) = second.open("plain", &home.dir);
@@ -462,7 +471,7 @@ fn 拉起常驻进程_终端在客户端走了以后还在() {
     let seen = second.output_until(plain_stream, "done-2");
     assert!(seen.contains("auth=[]"), "{seen}");
     assert_eq!(
-        second.call("term_close", json!({ "term": plain.term }))["closed"],
+        second.call("session.close", json!({ "id": plain.term }))["closed"],
         true
     );
     second.exit_of(plain_stream);
@@ -483,7 +492,7 @@ fn 结束终端会把里面的程序都带走() {
     let (stream, opened) = client.open("repo", &home.dir);
     let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
     let programs = |client: &mut Client| {
-        client.call("term_programs", json!({ "term": opened.term }))["programs"].clone()
+        client.call("term.programs", json!({ "term": opened.term }))["items"].clone()
     };
     assert_eq!(programs(&mut client), json!([]), "shell 闲着时没有别的程序");
     // 前台跑着一个不会自己结束的程序
@@ -491,17 +500,17 @@ fn 结束终端会把里面的程序都带走() {
     wait_until("看到前台的 sleep", || {
         programs(&mut client) == json!(["sleep"])
     });
-    // 终端列表里也带着（协议 14）
+    // 终端列表里也带着
     let listed = client.terms();
     assert_eq!(listed[0].programs, Some(vec!["sleep".to_string()]));
-    let closed = client.call("term_close", json!({ "term": opened.term }));
+    let closed = client.call("session.close", json!({ "id": opened.term }));
     assert_eq!(closed["closed"], true);
     client.exit_of(stream);
     wait_until("shell 退出", || !process_exists(&shell_pid));
     assert!(client.terms().is_empty());
     // 开在不存在的目录里：回错误，连接照常
     let id = client.send(
-        "term_open",
+        "term.open",
         json!({ "key": "x", "cwd": "/nonexistent/dir", "cols": 80, "rows": 24 }),
         &[],
     );
@@ -546,8 +555,8 @@ fn 归档_手动归档_结束不留_叫停时归档() {
     client.input(&opened.term, "echo ONE-$((1+1))\r");
     client.output_until(stream, "ONE-2");
     let saved: Archived = serde_json::from_value(client.call(
-        "term_archive",
-        json!({ "term": opened.term, "name": "评审" }),
+        "session.archive",
+        json!({ "id": opened.term, "name": "评审" }),
     ))
     .unwrap();
     assert_eq!(
@@ -560,14 +569,14 @@ fn 归档_手动归档_结束不留_叫停时归档() {
     let (stream, opened) = client.open("repo#2", &home.dir);
     client.input(&opened.term, "echo TWO-$((1+1))\r");
     client.output_until(stream, "TWO-2");
-    client.call("term_close", json!({ "term": opened.term }));
+    client.call("session.close", json!({ "id": opened.term }));
     client.exit_of(stream);
     assert_eq!(client.archives().len(), 1);
 
     let (stream, opened) = client.open("repo#3", &home.dir);
     client.input(&opened.term, "echo THREE-$((1+1))\r");
     client.output_until(stream, "THREE-2");
-    let (ok, text) = home.run(&exe, "--stop");
+    let (ok, text) = home.run(&exe, &["--stop"]);
     assert!(ok, "{text}");
     client.wait_closed();
     let mut client = home.connect(&exe);
@@ -671,7 +680,11 @@ fn 两个客户端同时连_只拉起一个常驻进程() {
     assert_eq!(clients[0].info().clients, 4);
     // 各自执行 git，互不相干
     for client in &mut clients {
-        let id = client.send("git", json!({ "repo": ".", "args": ["--version"] }), &[]);
+        let id = client.send(
+            "git.exec",
+            json!({ "repo": ".", "args": ["--version"] }),
+            &[],
+        );
         let (_, payload) = client.reply(id, "git 的结果");
         assert!(String::from_utf8_lossy(&payload).starts_with("git version"));
     }
@@ -687,8 +700,12 @@ fn 两个客户端的_git_要密码_各问各的() {
     bob.hello();
     // 不联网就能让 git 来要用户名和密码：没有凭据助手时 `git credential fill` 会经 askpass 问
     let args = json!({ "repo": ".", "args": ["-c", "credential.helper=", "credential", "fill"] });
-    let a = alice.send("git", args.clone(), b"protocol=https\nhost=a.example\n\n");
-    let b = bob.send("git", args, b"protocol=https\nhost=b.example\n\n");
+    let a = alice.send(
+        "git.exec",
+        args.clone(),
+        b"protocol=https\nhost=a.example\n\n",
+    );
+    let b = bob.send("git.exec", args, b"protocol=https\nhost=b.example\n\n");
     // 两个 git 同时在等；各自的客户端被问到的是自己那个地址的
     for (client, host, name) in [
         (&mut bob, "b.example", "bob"),
@@ -724,7 +741,7 @@ fn 叫停以后终端里的程序也结束_套接字删掉() {
     let home = Home::new();
     let exe = home.install("1.0.0-aaaaaaaaaaaa");
     // 没在跑的时候：状态命令报错，不会顺手拉起来
-    let (ok, _) = home.run(&exe, "--status");
+    let (ok, _) = home.run(&exe, &["status"]);
     assert!(!ok);
     assert!(!home.dir.join(".kuai/run/kuaid.sock").exists());
 
@@ -732,7 +749,7 @@ fn 叫停以后终端里的程序也结束_套接字删掉() {
     client.hello();
     let (stream, opened) = client.open("repo", &home.dir);
     let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
-    let (ok, text) = home.run(&exe, "--stop");
+    let (ok, text) = home.run(&exe, &["--stop"]);
     assert!(ok, "{text}");
     client.wait_closed();
     wait_until("shell 退出", || !process_exists(&shell_pid));
@@ -771,7 +788,7 @@ fn 叫停时不理挂断的前台程序也被强杀() {
         .take_while(char::is_ascii_digit)
         .collect();
     assert!(process_exists(&pid), "{seen}");
-    let (ok, text) = home.run(&exe, "--stop");
+    let (ok, text) = home.run(&exe, &["--stop"]);
     assert!(ok, "{text}");
     client.wait_closed();
     wait_until("不理挂断的程序被强杀", || !process_exists(&pid));
@@ -810,7 +827,7 @@ fn ssh_agent_的固定地址跟着连接改指() {
 
 /// 传一块文件上去，返回 kuaid 的回答。
 fn put(client: &mut Client, params: Value, bytes: &[u8]) -> FilePutReply {
-    let id = client.send("file_put", params, bytes);
+    let id = client.send("fs.upload", params, bytes);
     let (response, _) = client.reply(id, "file_put 的回答");
     assert_eq!(response.error, None, "file_put 失败");
     serde_json::from_value(response.result.unwrap()).unwrap()
@@ -856,7 +873,7 @@ fn 传上来的文件_终端里的程序读得到_没传完的客户端走了就
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(&drop_dir), 0o700);
     // 传完的那次上传不在了，不能接着往里写
-    let id = client.send("file_put", json!({ "upload": first.upload }), b"more");
+    let id = client.send("fs.upload", json!({ "upload": first.upload }), b"more");
     let (response, _) = client.reply(id, "传完以后再传的回答");
     assert!(response.error.is_some());
 
@@ -920,12 +937,12 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
     let exe = home.install("1.0.0-boot");
     let mut client = home.connect(&exe);
     client.hello();
-    let status = client.call("daemon_status", json!({}));
+    let status = client.call("daemon.status", json!({}));
     assert_eq!(status["autostart"], false, "{status}");
     assert!(status["clock"]["now"]["year"].as_u64().unwrap() >= 2026);
     let before = crontab(&store);
 
-    let status = client.call("autostart_set", json!({ "enabled": true }));
+    let status = client.call("autostart.set", json!({ "enabled": true }));
     assert_eq!(status["autostart"], true, "{status}");
     let listed_bytes = crontab(&store);
     let listed = String::from_utf8_lossy(&listed_bytes).into_owned();
@@ -939,10 +956,10 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
     assert!(text.contains(&*exe.to_string_lossy()), "{text}");
 
     // 常驻进程停了；像开机时那样跑脚本（cron 给的 SHELL 是 /bin/sh）：拉起来了
-    let (ok, text) = home.run(&exe, "--stop");
+    let (ok, text) = home.run(&exe, &["--stop"]);
     assert!(ok, "{text}");
     client.wait_closed();
-    wait_until("常驻进程退出", || !home.run(&exe, "--status").0);
+    wait_until("常驻进程退出", || !home.run(&exe, &["status"]).0);
     // PATH 带上假的 crontab：脚本拉起的常驻进程后面要关开机时启动，不能碰真的 crontab
     let path = home.env.iter().find(|(name, _)| name == "PATH").unwrap();
     let out = Command::new("/bin/sh")
@@ -959,7 +976,7 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let (ok, text) = home.run(&exe, "--status");
+    let (ok, text) = home.run(&exe, &["status"]);
     assert!(ok, "{text}");
 
     let mut client = home.connect(&exe);
@@ -979,11 +996,11 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
         client.input(&opened.term, "echo shell=$0 ok-$((1+1))\n");
         let seen = client.output_until(stream, "ok-2");
         assert!(seen.contains(&format!("shell=-{name}")), "{passwd}：{seen}");
-        client.call("term_close", json!({ "term": opened.term }));
+        client.call("session.close", json!({ "id": opened.term }));
     }
 
     // 关掉：那一行和脚本都删掉，别的行逐字节不动
-    let status = client.call("autostart_set", json!({ "enabled": false }));
+    let status = client.call("autostart.set", json!({ "enabled": false }));
     assert_eq!(status["autostart"], false);
     assert_eq!(crontab(&store), before);
     assert!(!script.exists());
@@ -1041,10 +1058,10 @@ fn 定时任务_sh_里提示词原样传进去_工作树用完删掉() {
         "worktree": "head",
     });
     client.call(
-        "task_apply",
+        "task.apply",
         json!({ "ops": [{ "op": "set", "task": task }] }),
     );
-    let run = client.call("task_run", json!({ "id": "t1" }));
+    let run = client.call("task.run", json!({ "id": "t1" }));
     assert_eq!(run["outcome"], "started", "{run}");
     let term = run["term"].as_str().unwrap().to_string();
     let worktree = PathBuf::from(run["worktree"].as_str().unwrap());
@@ -1058,7 +1075,7 @@ fn 定时任务_sh_里提示词原样传进去_工作树用完删掉() {
     let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
     assert_eq!(PathBuf::from(&info.cwd), worktree);
     let stream = client.send(
-        "term_attach",
+        "term.attach",
         json!({ "term": term, "cols": 120, "rows": 36, "watch": true }),
         &[],
     );
@@ -1067,8 +1084,8 @@ fn 定时任务_sh_里提示词原样传进去_工作树用完删掉() {
     assert!(seen.contains("KUAI_TASK_PROMPT"), "{seen:?}");
     client.send("cancel", json!({ "id": stream }), &[]);
 
-    client.call("term_close", json!({ "term": term }));
-    let ended = client.call("task_get", json!({}))["runs"][0].clone();
+    client.call("session.close", json!({ "id": term }));
+    let ended = client.call("task.get", json!({}))["runs"][0].clone();
     assert!(ended["ended"].is_u64(), "{ended}");
     assert_eq!(ended["screen"], true, "{ended}");
     assert_eq!(ended["changes"], 0, "{ended}");
@@ -1086,8 +1103,8 @@ fn 定时任务_sh_里提示词原样传进去_工作树用完删掉() {
         !String::from_utf8_lossy(&branches.stdout).contains("夜间"),
         "分支没删"
     );
-    let id = client.send("task_screen", json!({ "run": ended["id"] }), &[]);
-    let (response, screen) = client.reply(id, "task_screen 的回答");
+    let id = client.send("task.screen", json!({ "run": ended["id"] }), &[]);
+    let (response, screen) = client.reply(id, "task.screen 的回答");
     assert_eq!(response.error, None);
     let screen = String::from_utf8_lossy(&screen);
     assert!(screen.contains("$HOME 'x' `id`"), "{screen:?}");
@@ -1116,8 +1133,8 @@ fn 定时任务_没选仓库的在任务目录里运行_不能转为普通会话
     let exe = home.install("1.0.0-taskdir");
     let mut client = home.connect(&exe);
     client.hello();
-    client.call("task_apply", printf_task(json!({ "dir": "夜间-测试" })));
-    let run = client.call("task_run", json!({ "id": "t1" }));
+    client.call("task.apply", printf_task(json!({ "dir": "夜间-测试" })));
+    let run = client.call("task.run", json!({ "id": "t1" }));
     assert_eq!(run["outcome"], "started", "{run}");
     // 第一次运行时新建 `~/.kuai/tasks/夜间-测试`，终端开在里面
     let dir = home.dir.join(".kuai").join("tasks").join("夜间-测试");
@@ -1126,7 +1143,7 @@ fn 定时任务_没选仓库的在任务目录里运行_不能转为普通会话
     let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
     assert_eq!(PathBuf::from(&info.cwd), dir);
     let stream = client.send(
-        "term_attach",
+        "term.attach",
         json!({ "term": term, "cols": 120, "rows": 36, "watch": true }),
         &[],
     );
@@ -1134,15 +1151,15 @@ fn 定时任务_没选仓库的在任务目录里运行_不能转为普通会话
     client.send("cancel", json!({ "id": stream }), &[]);
     // 会话页按仓库分组，放不进去：不能转为普通会话
     let id = client.send(
-        "task_apply",
+        "task.apply",
         json!({ "ops": [{ "op": "detach", "run": run["id"] }] }),
         &[],
     );
     let (response, _) = client.reply(id, "转为普通会话的回答");
     assert!(response.error.is_some(), "{response:?}");
-    client.call("term_close", json!({ "term": term }));
+    client.call("session.close", json!({ "id": term }));
     // 名字不对的任务目录存不进去
-    let id = client.send("task_apply", printf_task(json!({ "dir": "../x" })), &[]);
+    let id = client.send("task.apply", printf_task(json!({ "dir": "../x" })), &[]);
     let (response, _) = client.reply(id, "任务目录名字不对的回答");
     assert!(response.error.is_some(), "{response:?}");
 }
@@ -1171,7 +1188,11 @@ fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() 
     let ask = |style: &str, grant: bool| json!({ "style": style, "command": style, "repo": repo, "grant": grant });
     // Claude Code：记在 `.claude.json` 的 projects 里，原来的设置留着
     let trusted = |client: &mut Client, style: &str, grant: bool| {
-        client.call("task_trust", ask(style, grant))["trusted"].clone()
+        client.call(
+            if grant { "trust.grant" } else { "trust.get" },
+            ask(style, grant),
+        )["trusted"]
+            .clone()
     };
     assert_eq!(trusted(&mut client, "claude", false), false);
     assert_eq!(trusted(&mut client, "claude", true), true);
@@ -1203,24 +1224,24 @@ fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() 
             "preset": { "name": style, "command": style, "style": style },
         }))
     };
-    client.call("task_apply", task("claude"));
-    let run = client.call("task_run", json!({ "id": "t1" }));
+    client.call("task.apply", task("claude"));
+    let run = client.call("task.run", json!({ "id": "t1" }));
     assert_eq!(run["outcome"], "started", "{run}");
     assert_eq!(run["trusted"], true, "{run}");
     let worktree = run["worktree"].as_str().unwrap().to_string();
     assert_eq!(projects()[&worktree]["hasTrustDialogAccepted"], true);
-    client.call("term_close", json!({ "term": run["term"] }));
+    client.call("session.close", json!({ "id": run["term"] }));
     wait_until("工作树删掉、信任记录一起删掉", || {
         !Path::new(&worktree).exists() && projects().get(&worktree).is_none()
     });
     // 仓库自己那条留着
     assert_eq!(projects()[&key]["hasTrustDialogAccepted"], true);
     // Codex 在工作树里看主仓库：仓库信任了，就不再写
-    client.call("task_apply", task("codex"));
-    let run = client.call("task_run", json!({ "id": "t1" }));
+    client.call("task.apply", task("codex"));
+    let run = client.call("task.run", json!({ "id": "t1" }));
     assert_eq!(run["outcome"], "started", "{run}");
     assert!(run.get("trusted").is_none(), "{run}");
-    client.call("term_close", json!({ "term": run["term"] }));
+    client.call("session.close", json!({ "id": run["term"] }));
 }
 
 /// 写一个可执行的 sh 脚本。
@@ -1282,7 +1303,7 @@ fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
     };
     let models = |client: &mut Client, style: &str, command: &str| {
         client.call(
-            "task_models",
+            "models.list",
             json!({ "style": style, "command": command, "refresh": true }),
         )
     };
@@ -1306,11 +1327,11 @@ fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
     assert_eq!(ids(&list), ["z"], "{list}");
     // 没装的程序：说找不到
     let id = client.send(
-        "task_models",
+        "models.list",
         json!({ "style": "opencode", "command": "kuai-no-such-opencode", "refresh": true }),
         &[],
     );
     let (response, _) = client.reply(id, "没装的程序的回答");
-    let error = response.error.unwrap_or_default();
+    let error = response.error.expect("没装的程序该报错").message;
     assert!(error.contains("kuai-no-such-opencode"), "{error}");
 }

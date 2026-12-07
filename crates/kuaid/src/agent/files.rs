@@ -1,4 +1,4 @@
-//! `agent_files`：输入框 `@` 菜单找文件。仓库里用 `git ls-files`（含未跟踪、不含忽略的），别的目录
+//! `chat.files`：输入框 `@` 菜单找文件。仓库里用 `git ls-files`（含未跟踪、不含忽略的），别的目录
 //! 自己往下找（跳过隐藏的、`node_modules` 这类）。读到的存一会儿，打字时不每次都重读。
 
 use std::collections::HashMap;

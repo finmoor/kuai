@@ -7,7 +7,7 @@
 //! 这一层按第几台取出来用。几台跳板机就这样一层套一层。
 //!
 //! 所以用到跳板机的程序，`main` 的开头要调用 [`run_helper`]：客户端、fr-probe，还有替客户端连它
-//! 配置的服务器的 kuaid（协议 10）。
+//! 配置的服务器的 kuaid。
 
 use std::path::Path;
 use std::process::Command;

@@ -1,4 +1,4 @@
-//! SSH 页的端口转发（协议 27）：这台电脑的 kuaid 起一个只做转发的 ssh（`-N`），照
+//! SSH 页的端口转发：这台电脑的 kuaid 起一个只做转发的 ssh（`-N`），照
 //! [`fr_core::store::Forward`]。
 //!
 //! 存着「开着」的由 [`Forwards`] 一直开着：常驻进程启动时起，连上以后断了自己重连（不再问人）；
@@ -107,7 +107,7 @@ fn attempt(
         }
     };
     let started = super::open_log(&log, false)
-        .with_context(|| format!("无法写入 {}", log.display()))
+        .with_context(|| tf!("无法写入 {path}", path = log.display()))
         .and_then(|file| {
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -351,7 +351,7 @@ pub fn open(
     up: &mut dyn FnMut(u16),
 ) -> Result<()> {
     if forward.kind == ForwardKind::Remote {
-        bail!("远程转发不经客户端");
+        bail!(tr("无法通过客户端设置远程转发"));
     }
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())

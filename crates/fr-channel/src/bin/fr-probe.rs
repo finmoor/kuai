@@ -45,14 +45,14 @@
 //! 测找子仓库（子仓库总览走的那条路，本机、服务器都能测，只读）：
 //!     --repos                    列出仓库目录里面的仓库，和每个的分支、改动数
 //!
-//! 测对话会话（协议 25，连 kuaid 时；会真的启动程序、花它的额度）：
+//! 测对话会话（连 kuaid 时；会真的启动程序、花它的额度）：
 //!     --agent <claude|codex|opencode>  在 `--repo` 目录里开一个对话会话，说 `--text` 这句话，`--secs` 秒内
 //!                                收到的每件事打一行；要批准的选第一个选项。看完结束会话（不归档）
 //!     --text <话>                `--agent` 说的话
 //!     --agent-command <命令>     `--agent`、`--agent-caps` 用的预设命令；不写用程序的默认
 //!     --agent-caps <程序>        列出这个程序在主机上能用的模型、模式、命令
 //!
-//! 测订阅额度（协议 28，连 kuaid 时；会启动程序问，不花额度）：
+//! 测订阅额度（连 kuaid 时；会启动程序问，不花额度）：
 //!     --quota <名字=命令>        一个预设（可以写几次，按先后），打出 kuaid 合并后的各个订阅和各档
 //!     --quota-refresh            不用 kuaid 存着的，都重新读
 
@@ -938,7 +938,7 @@ async fn probe(channel: &Channel, repo: &str) -> Result<()> {
     println!(
         "list_dir {}：{} 个子目录，本身是仓库：{}，{} ms",
         listing.path,
-        listing.entries.len(),
+        listing.items.len(),
         listing.repo,
         t.elapsed().as_millis()
     );

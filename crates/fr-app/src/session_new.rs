@@ -4,16 +4,16 @@
 //! 主体是输入框，能贴图、拖文件；左下角选开成「对话」还是「终端」，右下角一个按钮选程序、模型、
 //! 思考深度（三栏），下面选仓库。都记住上次选的（按主机记在 `HostView::form`），默认对话。
 //!
-//! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（协议 25，见 [`crate::chat`]）。模型、
-//!   思考深度列主机上的程序报的（`agent_caps`），第一句话和附件一起交给程序。别的程序只能开终端。
+//! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`crate::chat`]）。模型、
+//!   思考深度列主机上的程序报的（`chat.caps`），第一句话和附件一起交给程序。别的程序只能开终端。
 //! - 终端：照预设开终端。命令照定时任务的拼法（`fr_core::task::compose`），模型、思考深度是命令的
-//!   参数；写了第一句话的交给 kuaid 输入（协议 23 的 `TermOpen::launch`），附件的路径接在后面。
+//!   参数；写了第一句话的交给 kuaid 输入（`TermOpen::launch`），附件的路径接在后面。
 
 use std::rc::Rc;
 
-use fr_core::agent::{AGENT_SINCE, Agent, Caps, Model};
+use fr_core::agent::{Agent, Caps, Model};
 use fr_core::i18n::tr;
-use fr_core::protocol::{TERM_LAUNCH_SINCE, TermLaunch};
+use fr_core::protocol::TermLaunch;
 use fr_core::task::{self, ArgStyle, Confirm, EFFORTS};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -337,17 +337,9 @@ impl NewSession {
         self.style(cx).and_then(Agent::of_style)
     }
 
-    /// 开在哪台电脑上的 kuaid 认对话会话（还没连上、不知道版本的先当认得）。
-    fn host_chats(&self, cx: &App) -> bool {
-        self.app
-            .read(cx)
-            .task_protocol(&self.target())
-            .is_none_or(|protocol| protocol >= AGENT_SINCE)
-    }
-
-    /// 这次开成对话会话：想开对话、程序能开、主机认得。
+    /// 这次开成对话会话：想开对话、程序能开。
     fn chat_on(&self, cx: &App) -> bool {
-        self.chat && self.agent(cx).is_some() && self.host_chats(cx)
+        self.chat && self.agent(cx).is_some()
     }
 
     /// 终端：这个程序的模型、思考深度能不能在交互会话里指定。Claude Code、Codex、Antigravity CLI 有
@@ -367,16 +359,9 @@ impl NewSession {
         }
     }
 
-    /// 能写第一句话：对话会话都能；终端要选了程序，实际开会话的那台的 kuaid 认协议 23（还没连上、
-    /// 不知道版本的照样给输入框，写的字不丢）。
+    /// 能写第一句话：对话会话都能；终端要选了程序。
     fn takes_text(&self, cx: &App) -> bool {
-        self.chat_on(cx)
-            || (self.preset.is_some()
-                && self
-                    .app
-                    .read(cx)
-                    .task_protocol(&self.target())
-                    .is_none_or(|protocol| protocol >= TERM_LAUNCH_SINCE))
+        self.chat_on(cx) || self.preset.is_some()
     }
 
     /// 按快捷键带来的 `start` 选程序（没有是只开 shell）。
@@ -447,9 +432,6 @@ impl NewSession {
         let Some(conn) = self.app.read(cx).live_conn(&target) else {
             return;
         };
-        if conn.hello.protocol < AGENT_SINCE {
-            return;
-        }
         let command = picker::chat_command(&preset.command);
         cx.defer(move |cx| chat_caps::load(conn, &target, agent, &command, false, cx));
     }
@@ -680,7 +662,7 @@ impl NewSession {
         }
         let (app, host) = (self.app.clone(), self.target());
         // 连接还没就绪时读不了：不记成「读过」，连上后重画再来
-        if !app.read(cx).task_dir_usable(&host) {
+        if app.read(cx).live_conn(&host).is_none() {
             return;
         }
         self.looked = now.clone();
@@ -778,11 +760,10 @@ impl NewSession {
         let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         let lift = ui::tones(cx).lift;
         let chat_on = self.chat_on(cx);
-        let why_not = match (self.agent(cx), self.host_chats(cx)) {
-            (None, _) => Some(tr("此程序只能在终端中运行")),
-            (Some(_), false) => Some(tr("主机上的 kuaid 版本较旧，不支持对话会话。")),
-            _ => None,
-        };
+        let why_not = self
+            .agent(cx)
+            .is_none()
+            .then(|| tr("此程序只能在终端中运行"));
         let item =
             |id: &'static str, icon: IconName, label: &'static str, on: bool, enabled: bool| {
                 // `label` 已经翻译过
@@ -1069,15 +1050,9 @@ impl Render for NewSession {
                 .into_any_element(),
             false => {
                 let app = self.app.read(cx);
-                let text = match (self.chosen(cx), &self.repo) {
-                    (Some(preset), _) => tf!(
-                        "将运行 {name}。主机上的 kuaid 版本过旧，不支持首条消息。",
-                        name = preset.name.as_str()
-                    ),
-                    (None, Some(entry)) => {
-                        tf!("在 {repo} 中打开终端。", repo = app.repo_name(entry))
-                    }
-                    (None, None) => tr("在临时目录中打开终端。").to_string(),
+                let text = match &self.repo {
+                    Some(entry) => tf!("在 {repo} 中打开终端。", repo = app.repo_name(entry)),
+                    None => tr("在临时目录中打开终端。").to_string(),
                 };
                 div()
                     .min_h(px(66.))

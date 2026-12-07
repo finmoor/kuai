@@ -1,0 +1,330 @@
+//! 命令行：`kuaid <对象> <动作> [目标] [选项]`（规范见 `docs/design/kuaid/设计.md`「命令行」）。
+//!
+//! 经本机常驻进程的接口办事，和桌面端用同一套接口；没在跑就拉起来（看状态、日志、停止的不拉）。
+//! 帮助、报错跟着系统语言，`KUAI_LANG` 可改。`--json` 是给脚本用的稳定输出，表格不保证格式。
+
+mod args;
+mod client;
+mod daemon;
+mod data;
+mod files;
+mod out;
+mod session;
+mod ssh;
+mod task;
+mod tty;
+
+use std::ffi::OsString;
+
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{Arg, ArgAction, Command, CommandFactory as _, FromArgMatches as _};
+use fr_core::i18n::{Lang, tr, trc};
+use fr_core::tf;
+
+use args::{Cli, Cmd};
+pub use out::Ctx;
+
+/// 运行命令行，返回退出码。
+pub fn run(args: Vec<OsString>) -> i32 {
+    set_lang();
+    let matches = match command().try_get_matches_from(args) {
+        Ok(matches) => matches,
+        Err(err) => return clap_error(&err),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(err) => return clap_error(&err),
+    };
+    let ctx = Ctx {
+        json: cli.json,
+        quiet: cli.quiet,
+        yes: cli.yes,
+    };
+    match dispatch(cli.command, &ctx) {
+        Ok(()) => 0,
+        Err(err) => {
+            // 已经说过的（`status` 的「常驻进程未运行」）不再说
+            let text = format!("{err:#}");
+            if !text.is_empty() {
+                eprintln!("kuaid: {text}");
+            }
+            out::exit_code(&err)
+        }
+    }
+}
+
+/// 语言：`KUAI_LANG`，没设跟系统。
+fn set_lang() {
+    let lang = std::env::var("KUAI_LANG")
+        .ok()
+        .and_then(|code| Lang::parse(&code))
+        .unwrap_or_else(|| fr_core::i18n::Language::System.resolve());
+    fr_core::i18n::set_lang(lang);
+}
+
+fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
+    match which {
+        Cmd::Status => daemon::status(ctx),
+        Cmd::Daemon(cmd) => daemon::daemon(ctx, cmd),
+        Cmd::Autostart(cmd) => daemon::autostart(ctx, cmd),
+        Cmd::Paths => daemon::paths(ctx),
+        Cmd::Log(args) => daemon::log(ctx, args),
+        Cmd::Quota(args) => daemon::quota(ctx, args),
+        Cmd::Api(args) => daemon::api(ctx, args),
+        Cmd::Version => daemon::version(ctx),
+        Cmd::Help { command } => help(&command),
+        Cmd::Completion { shell } => {
+            let mut cmd = command();
+            clap_complete::generate(shell, &mut cmd, "kuaid", &mut std::io::stdout());
+            Ok(())
+        }
+        Cmd::Man { out } => man(out),
+        Cmd::Session(cmd) => session::session(ctx, cmd),
+        Cmd::Term(cmd) => session::term(ctx, cmd),
+        Cmd::Chat(cmd) => session::chat(ctx, cmd),
+        Cmd::Archive(cmd) => session::archive(ctx, cmd),
+        Cmd::Repo(cmd) => data::repo(ctx, cmd),
+        Cmd::Workspace(cmd) => data::workspace(ctx, cmd),
+        Cmd::Preset(cmd) => data::preset(ctx, cmd),
+        Cmd::Host(cmd) => data::host(ctx, cmd),
+        Cmd::Ssh(cmd) => ssh::ssh(ctx, cmd),
+        Cmd::Task(cmd) => task::task(ctx, cmd),
+        Cmd::Fs(cmd) => files::fs(ctx, cmd),
+        Cmd::Drop(cmd) => files::drop_files(ctx, cmd),
+    }
+}
+
+/// 完整的命令定义：标题、帮助按钮这些换成当前语言的。
+pub fn command() -> Command {
+    localize(Cli::command())
+}
+
+fn localize(cmd: Command) -> Command {
+    let template = format!(
+        "{{before-help}}{{about-with-newline}}\n{}{{usage}}\n\n{{all-args}}{{after-help}}",
+        tr("用法：")
+    );
+    let has_subcommands = cmd.has_subcommands();
+    // 放进自己的标题下以后参数按名字排：按定义的先后排回来
+    let mut order = 0;
+    let cmd = cmd
+        .help_template(template)
+        .subcommand_help_heading(trc("帮助标题", "命令"))
+        .subcommand_value_name(trc("参数名", "命令"))
+        .disable_help_flag(true)
+        .disable_help_subcommand(true)
+        .arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                // -h、--help 一样：长格式每项占两行、空行隔开，可选值的说明在补全和 man 页里有
+                .action(ArgAction::HelpShort)
+                .help(tr("显示帮助")),
+        )
+        // 参数在前、选项在后（各自一组，标题换成当前语言的）
+        .mut_args(|arg| {
+            order += 1;
+            // 值名已经是 yes|no，不再列可选值
+            let yes_no = (arg.get_value_names()).is_some_and(|names| names == ["yes|no"]);
+            let arg = arg.hide_possible_values(yes_no);
+            match arg.is_positional() {
+                true => arg.help_heading(tr("参数")).display_order(order),
+                false => arg.help_heading(tr("选项")),
+            }
+        });
+    let cmd = match has_subcommands {
+        true => cmd.subcommand_required(true).arg_required_else_help(true),
+        false => cmd,
+    };
+    cmd.mut_subcommands(localize)
+}
+
+/// 帮助的文字：clap 写死的英文（`[OPTIONS]`、标题后的冒号、默认值、可选值）换成当前语言的。
+fn help_text(text: &str) -> String {
+    let mut text = text.replace("[OPTIONS]", tr("[选项]"));
+    if fr_core::i18n::lang() == Lang::Zh {
+        for heading in ["参数", "选项", "命令"] {
+            text = text.replace(&format!("\n{heading}:\n"), &format!("\n{heading}：\n"));
+        }
+        text = text
+            .replace("[default: ", "[默认：")
+            .replace("[possible values: ", "[可选：");
+    }
+    text
+}
+
+/// `kuaid help [<命令>…]`。
+fn help(path: &[String]) -> anyhow::Result<()> {
+    let mut cmd = command();
+    cmd.build();
+    let mut current = &mut cmd;
+    for name in path {
+        let next = current.find_subcommand_mut(name);
+        let Some(next) = next else {
+            return Err(out::usage(tf!("未知命令：{name}", name = name)));
+        };
+        current = next;
+    }
+    print!("{}", help_text(&current.render_help().to_string()));
+    Ok(())
+}
+
+/// `kuaid man`：每个命令一页（发布时生成）。不给目录就把总的那页写到标准输出。
+fn man(out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+    let cmd = command();
+    let Some(dir) = out else {
+        clap_mangen::Man::new(cmd).render(&mut std::io::stdout())?;
+        return Ok(());
+    };
+    std::fs::create_dir_all(&dir)?;
+    fn walk(cmd: &Command, name: &str, dir: &std::path::Path) -> anyhow::Result<()> {
+        let page = cmd.clone().name(name.to_string());
+        let mut file = std::fs::File::create(dir.join(format!("{name}.1")))?;
+        clap_mangen::Man::new(page).render(&mut file)?;
+        for sub in cmd.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            walk(sub, &format!("{name}-{}", sub.get_name()), dir)?;
+        }
+        Ok(())
+    }
+    walk(&cmd, "kuaid", &dir)
+}
+
+/// clap 解析不了的：帮助照常输出；报错按当前语言写，退出码 2。
+fn clap_error(err: &clap::Error) -> i32 {
+    match err.kind() {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+            print!("{}", help_text(&err.render().to_string()));
+            return 0;
+        }
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand => {
+            eprint!("{}", help_text(&err.render().to_string()));
+            return out::USAGE;
+        }
+        _ => {}
+    }
+    if fr_core::i18n::lang() == Lang::En {
+        eprint!("{}", err.render());
+        return out::USAGE;
+    }
+    let text = |kind: ContextKind| -> String {
+        match err.get(kind) {
+            Some(ContextValue::String(value)) => value.clone(),
+            Some(ContextValue::Strings(values)) => values.join(tr("、")),
+            Some(ContextValue::StyledStr(value)) => value.to_string(),
+            Some(ContextValue::StyledStrs(values)) => (values.iter())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(tr("、")),
+            Some(ContextValue::Number(value)) => value.to_string(),
+            _ => String::new(),
+        }
+    };
+    let (arg, value) = (
+        text(ContextKind::InvalidArg),
+        text(ContextKind::InvalidValue),
+    );
+    let mut message = match err.kind() {
+        ErrorKind::InvalidSubcommand => tf!(
+            "未知命令：{name}",
+            name = text(ContextKind::InvalidSubcommand)
+        ),
+        ErrorKind::UnknownArgument if arg.starts_with('-') => tf!("未知选项：{arg}", arg = arg),
+        ErrorKind::UnknownArgument => tf!("多余的参数：{arg}", arg = arg),
+        ErrorKind::InvalidValue if value.is_empty() => tf!("{arg} 缺少值", arg = arg),
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
+            tf!("{arg} 的值无效：{value}", arg = arg, value = value)
+        }
+        ErrorKind::MissingRequiredArgument => tf!("缺少参数：{arg}", arg = arg),
+        ErrorKind::ArgumentConflict => tf!(
+            "无法同时使用 {arg} 和 {other}",
+            arg = arg,
+            other = text(ContextKind::PriorArg)
+        ),
+        ErrorKind::InvalidUtf8 => tr("参数须为有效的 UTF-8").to_string(),
+        ErrorKind::NoEquals
+        | ErrorKind::TooFewValues
+        | ErrorKind::TooManyValues
+        | ErrorKind::WrongNumberOfValues => tf!("{arg} 的值数量不正确", arg = arg),
+        _ => {
+            eprint!("{}", err.render());
+            return out::USAGE;
+        }
+    };
+    let valid = text(ContextKind::ValidValue);
+    if !valid.is_empty() {
+        message.push_str(&tf!("。可选：{values}", values = valid));
+    }
+    let suggested = [ContextKind::SuggestedSubcommand, ContextKind::SuggestedArg]
+        .into_iter()
+        .map(text)
+        .find(|text| !text.is_empty());
+    if let Some(suggested) = suggested {
+        message.push_str(&tf!("。是指 {name} 吗？", name = suggested));
+    }
+    eprintln!("kuaid: {message}");
+    let usage = text(ContextKind::Usage);
+    if let Some(usage) = usage.strip_prefix("Usage: ") {
+        eprintln!("{}{}", tr("用法："), help_text(usage));
+    }
+    eprintln!("{}", tr("请使用 --help 查看帮助。"));
+    out::USAGE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 命令定义自洽() {
+        command().debug_assert();
+    }
+
+    #[test]
+    fn 中文帮助() {
+        fr_core::i18n::set_lang(Lang::Zh);
+        let mut cmd = command();
+        cmd.build();
+        let term = cmd.find_subcommand_mut("term").unwrap();
+        let capture = term.find_subcommand_mut("capture").unwrap();
+        let text = help_text(&capture.render_help().to_string());
+        assert!(
+            text.contains("用法：kuaid term capture [选项] [会话]"),
+            "{text}"
+        );
+        assert!(text.contains("参数：") && text.contains("选项："), "{text}");
+        assert!(
+            text.contains("--json") && text.contains("显示帮助"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Options") && !text.contains("Usage"),
+            "{text}"
+        );
+        // 可选值带说明的命令，--help 也是短格式
+        let err = (command().try_get_matches_from(["kuaid", "task", "add", "--help"])).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        let text = help_text(&err.render().to_string());
+        assert!(
+            text.contains("[可选：") && !text.contains("Possible"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn 用法错的退出码是_2() {
+        fr_core::i18n::set_lang(Lang::Zh);
+        let parse = |args: &[&str]| {
+            let args = std::iter::once("kuaid").chain(args.iter().copied());
+            command().try_get_matches_from(args)
+        };
+        let err = parse(&["sesion", "list"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
+        assert_eq!(clap_error(&err), out::USAGE);
+        let err = parse(&["term", "capture", "t1", "--area", "nope"]).unwrap_err();
+        assert_eq!(clap_error(&err), out::USAGE);
+        // 不带目标、也没有 --current
+        assert!(parse(&["term", "capture"]).is_err());
+        assert!(parse(&["term", "capture", "--current"]).is_ok());
+        assert!(parse(&["session", "list", "--json", "-q"]).is_ok());
+    }
+}

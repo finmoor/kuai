@@ -1,4 +1,4 @@
-//! SSH 页的「文件」（协议 27）：这台电脑的 kuaid 起 `ssh -s … sftp` 连 `Store` 里的主机，自己说 SFTP
+//! SSH 页的「文件」：这台电脑的 kuaid 起 `ssh -s … sftp` 连 `Store` 里的主机，自己说 SFTP
 //! 第 3 版（OpenSSH 的 sftp-server 说的就是这一版）。登录见 [`super::subsystem`]：
 //! 存着的密码自动回答，别的问发起的客户端。
 //!
@@ -305,7 +305,7 @@ impl Client {
             }
         };
         let started = super::open_log(&log, false)
-            .with_context(|| format!("无法写入 {}", log.display()))
+            .with_context(|| tf!("无法写入 {path}", path = log.display()))
             .and_then(|file| {
                 cmd.stdin(Stdio::piped())
                     .stdout(Stdio::piped())
@@ -653,7 +653,7 @@ pub mod local {
         #[cfg(windows)]
         if path.trim() == "/" {
             let drives = crate::dirs::list_dir("/", true)?;
-            let entries = (drives.entries.into_iter())
+            let entries = (drives.items.into_iter())
                 .map(|drive| SftpEntry {
                     name: drive.name,
                     dir: true,
@@ -942,7 +942,7 @@ impl Pool {
     }
 }
 
-/// `sftp_list`：列出一个目录。
+/// `sftp.list`：列出一个目录。
 pub fn list(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<SftpListing> {
     let Some(host) = &place.host else {
         return local::list(&place.path);
@@ -959,7 +959,7 @@ pub fn list(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<SftpListing>
     })
 }
 
-/// `sftp_stat`：一个文件或目录；不存在是 None。
+/// `sftp.stat`：一个文件或目录；不存在是 None。
 pub fn stat(pool: &Arc<Pool>, dial: &Dial, place: &Place) -> Result<Option<SftpEntry>> {
     let Some(host) = &place.host else {
         return Ok(local::stat(&place.path));
@@ -1436,7 +1436,7 @@ fn copy_file(
     }
 }
 
-/// `sftp_copy`：把 `from` 传到 `to`（完整的目标路径）。文件，或者目录连同里面的全部内容。返回传了
+/// `sftp.copy`：把 `from` 传到 `to`（完整的目标路径）。文件，或者目录连同里面的全部内容。返回传了
 /// 几个文件、多少字节。`progress` 不会调用得太密。
 pub fn copy(
     pool: &Arc<Pool>,
@@ -1578,7 +1578,7 @@ impl Opened {
     }
 }
 
-/// `sftp_open`：打开一个文件，之后一块块读（[`read`]）或者写（[`write`]），最后 [`close`]。两头不在
+/// `sftp.open`：打开一个文件，之后一块块读（[`read`]）或者写（[`write`]），最后 [`close`]。两头不在
 /// 同一个 kuaid 这边的传输用它，客户端在中间传。读的返回文件的大小、修改时间、权限。
 pub fn open(
     pool: &Arc<Pool>,
@@ -1622,7 +1622,7 @@ pub fn open(
     Ok((handle, entry))
 }
 
-/// `sftp_read`：接着读一块；读完了是空的。
+/// `sftp.read`：接着读一块；读完了是空的。
 pub fn read(pool: &Pool, handle: u64) -> Result<Vec<u8>> {
     let file = pool.file(handle)?;
     let mut live = file.live.lock().unwrap();
@@ -1639,7 +1639,7 @@ pub fn read(pool: &Pool, handle: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// `sftp_write`：接着写一块。
+/// `sftp.write`：接着写一块。
 pub fn write(pool: &Pool, handle: u64, data: &[u8]) -> Result<()> {
     let file = pool.file(handle)?;
     let mut live = file.live.lock().unwrap();
@@ -1649,7 +1649,7 @@ pub fn write(pool: &Pool, handle: u64, data: &[u8]) -> Result<()> {
     end.write(writing, data)
 }
 
-/// `sftp_close`：见 [`Opened::close`]。
+/// `sftp.close`：见 [`Opened::close`]。
 pub fn close(pool: &Arc<Pool>, handle: u64, from: Option<&SftpEntry>) -> Result<()> {
     let file = pool.opened.lock().unwrap().remove(&handle);
     match file {

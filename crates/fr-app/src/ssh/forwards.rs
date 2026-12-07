@@ -1,8 +1,8 @@
 //! 端口转发页（左栏「端口转发」）：窗口的那台主机上保存的转发规则。
 //!
 //! 开着的由那台主机的 kuaid 一直开着（`ssh_forward_set`；关了 Kuai 还在，断了它自己重连），这一页
-//! 显示着时隔一会儿问一遍各条连上没有（`ssh_forwards`）。别的主机的窗口里监听在本机的
-//! （[`Forward::client`]）分两段：那台主机起到目标的一段（`ssh_forward_open`），本机再用 ssh 把它
+//! 显示着时隔一会儿问一遍各条连上没有（`ssh.forward.states`）。别的主机的窗口里监听在本机的
+//! （[`Forward::client`]）分两段：那台主机起到目标的一段（`ssh.forward.open`），本机再用 ssh 把它
 //! 接到自己的端口上（[`fr_channel::forward`]）；开没开只在这一页记着，换主机、关窗口就停。
 
 use std::collections::{BTreeMap, HashMap};

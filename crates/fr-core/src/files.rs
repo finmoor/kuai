@@ -755,7 +755,7 @@ pub fn space(repo: &str) -> Result<FsSpace> {
 
 /// 同 [`rename`]，`to` 已经有文件时直接盖掉（一步完成，中间没有两个都不在的时候）。
 ///
-/// `to` 是目录时照 Linux 的 rename 来（协议 17，Linux 上的映射盘要）：目录盖空目录可以，不空的报
+/// `to` 是目录时照 Linux 的 rename 来（Linux 上的映射盘要）：目录盖空目录可以，不空的报
 /// 「目录不是空的」，文件、目录互相盖不了。Linux 上系统本来就是这样，一步完成；Windows 上系统盖不了
 /// 目录，空目录先删掉再改名。
 ///
@@ -792,7 +792,7 @@ pub fn rename_over(repo: &str, from: &str, to: &str) -> Result<()> {
     fs::rename(&source, &target).with_context(|| tf!("无法重命名 {path}", path = from))
 }
 
-/// 只删这一种：`dir` 为真只删空目录，为假只删文件（协议 17）。Linux 上的映射盘删之前看过是哪一种，
+/// 只删这一种：`dir` 为真只删空目录，为假只删文件。Linux 上的映射盘删之前看过是哪一种，
 /// 交给 [`remove_shallow`] 的话，看过以后主机上同名的换成了另一种（文件换成了空目录）也会删掉。
 /// 是另一种时报系统的错（`unlink` 一个目录是 EISDIR，`rmdir` 一个文件是 ENOTDIR）。
 pub fn remove_kind(repo: &str, path: &str, dir: bool) -> Result<()> {
@@ -1103,7 +1103,7 @@ mod tests {
         assert!(write_at(root, "", 0, b"x", true).is_err());
     }
 
-    /// 映射盘（Linux 上的 FUSE）要的那几样（协议 17）。
+    /// 映射盘（Linux 上的 FUSE）要的那几样。
     #[test]
     fn 目录盖空目录_追加_改权限_按种类删() {
         let repo = TempRepo::new();

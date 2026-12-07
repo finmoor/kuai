@@ -5,15 +5,15 @@
 //! 列表：装常驻进程，能切换过去）是两回事：互不列出，跳板机也只在各自那张表里选。同一台机器两边
 //! 都要用就各加一次。
 //!
-//! 密码、私钥口令：本机窗口存系统的凭据管理器（`secrets`），开终端时随 `ssh_open` 带上；别的主机的
+//! 密码、私钥口令：本机窗口存系统的凭据管理器（`secrets`），开终端时随 `ssh.open` 带上；别的主机的
 //! 窗口存在那台主机上（`ssh_secret`）。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use fr_channel::Connection;
-use fr_core::store::{Forward, Group, Host, Op, Snippet};
+use fr_core::ssh_import::{Candidate, Plan};
+use fr_core::store::{Forward, Group, Host, Op, Snippet, Store};
 use gpui_kit::*;
 
 use crate::app_state::{AppState, ConnStatus, Connecting};
@@ -75,12 +75,6 @@ pub fn host_of(entry: &RepoEntry) -> Option<&str> {
     entry.path.strip_prefix(KEY)
 }
 
-fn millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-}
-
 impl AppState {
     /// 电脑 `home` 现在连着的连接。
     pub fn ssh_conn(&self, home: &str) -> Option<Arc<Connection>> {
@@ -113,15 +107,6 @@ impl AppState {
         self.machine(home)
             .map(|machine| machine.store.groups.clone())
             .unwrap_or_default()
-    }
-
-    /// 电脑 `home` 的分组能不能有上级：它的常驻进程认得（见 [`fr_core::protocol::SSH_TREE_SINCE`]）。
-    /// 本机的还没接上时先攒着，算能。
-    pub fn ssh_tree(&self, home: &str) -> bool {
-        match self.task_protocol(home) {
-            Some(protocol) => protocol >= fr_core::protocol::SSH_TREE_SINCE,
-            None => home == LOCAL,
-        }
     }
 
     pub fn ssh_snippets(&self, home: &str) -> Vec<Snippet> {
@@ -173,25 +158,20 @@ impl AppState {
 
     /// 一次起 `count` 个（导入一批主机），互相也不重。
     pub fn ssh_new_ids(&self, home: &str, prefix: char, count: usize) -> Vec<String> {
-        let store = self.machine(home).map(|machine| &machine.store);
-        let taken = |id: &str| {
-            self.settings.server(id).is_some()
-                || store.is_some_and(|store| {
-                    store.host(id).is_some()
-                        || store.group(id).is_some()
-                        || store.snippets.iter().any(|snippet| snippet.id == id)
-                        || store.forwards.iter().any(|forward| forward.id == id)
-                })
-        };
-        let (mut at, mut ids) = (millis(), Vec::with_capacity(count));
-        while ids.len() < count {
-            let id = format!("{prefix}{at}");
-            if !taken(&id) {
-                ids.push(id);
-            }
-            at += 1;
-        }
-        ids
+        let taken = |id: &str| self.settings.server(id).is_some();
+        fr_core::ssh_import::new_ids(self.ssh_store(home), prefix, count, taken)
+    }
+
+    /// 把导入勾选的一批存进 `home` 的主机表的改动（见 [`fr_core::ssh_import::plan`]）。
+    pub fn ssh_import_plan(&self, home: &str, picked: &[Candidate]) -> Plan {
+        let taken = |id: &str| self.settings.server(id).is_some();
+        fr_core::ssh_import::plan(self.ssh_store(home), picked, taken)
+    }
+
+    /// `home` 的状态；还没读到是空的。
+    fn ssh_store(&self, home: &str) -> &Store {
+        static EMPTY: std::sync::LazyLock<Store> = std::sync::LazyLock::new(Store::default);
+        self.machine(home).map_or(&EMPTY, |machine| &machine.store)
     }
 
     /// 本机窗口开 SSH 终端时带上的密码、口令：目标和跳板机各自存在系统凭据管理器里的。别的主机的
@@ -297,7 +277,6 @@ impl AppState {
     ) -> Option<String> {
         let id = self.ssh_new_id(home, 'g');
         let taken = self.ssh_groups(home).len();
-        let parent = parent.filter(|_| self.ssh_tree(home));
         let group = Group {
             id: id.clone(),
             name,

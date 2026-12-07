@@ -178,10 +178,10 @@ pub struct Launch {
     pub shell: Vec<String>,
     /// 这是这台电脑上的终端：kuaid 用不了（找不到、被安全软件拦下）时改为开在 Kuai 进程里
     pub fallback: Option<LocalLaunch>,
-    /// 新开的会话里由 kuaid 输入的命令和第一句话（新建会话页写了第一句话的；协议 23 起）。kuaid 认
-    /// 的话这边就不再自己输入预设的命令
+    /// 新开的会话里由 kuaid 输入的命令和第一句话（新建会话页写了第一句话的）。这边不再
+    /// 自己输入预设的命令
     pub first: Option<fr_core::protocol::TermLaunch>,
-    /// SSH 页的终端（协议 27）：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
+    /// SSH 页的终端：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
     pub ssh: Option<SshLaunch>,
 }
 
@@ -429,7 +429,7 @@ impl Session {
         *self = Self::remote(conn, stream, Some(id), self.grid, self.cell, cx);
     }
 
-    /// 接上 kuaid 里编号是 `id` 的终端，用「只看」的接法（`term_attach` 带 `watch`）：不改它的大小，
+    /// 接上 kuaid 里编号是 `id` 的终端，用「只看」的接法（`term.attach` 带 `watch`）：不改它的大小，
     /// 这里的仿真器按它现在的行列数 `grid` 建。敲的字照样写得进去（按编号写，和怎么接的无关）。
     fn view(
         conn: Arc<Connection>,
@@ -547,7 +547,7 @@ struct Restore {
 }
 
 impl Restore {
-    /// 接上了：后面还原屏幕的输出分这几段（空的是新开的会话，或者旧的 kuaid 不说）。
+    /// 接上了：后面还原屏幕的输出分这几段（空的是新开的会话）。
     fn start(&mut self, parts: Vec<u64>) {
         self.parts = parts
             .into_iter()
@@ -759,7 +759,7 @@ pub struct TerminalView {
     /// 别处开着的）就不输入；断线重连后 kuaid 里那个会话没了、开了个新的也不输入（`npm run deploy`
     /// 这种命令不能自己再跑一遍）
     run_armed: bool,
-    /// `run` 交给主机上的 kuaid 输入了（带着第一句话，协议 23）：这边不输入，只看程序装了没有
+    /// `run` 交给主机上的 kuaid 输入了（带着第一句话）：这边不输入，只看程序装了没有
     run_remote: bool,
     /// 会话是新开的，`run` 还没输入：等 shell 的提示符出来（见 [`Self::run_output`]）
     run_due: bool,
@@ -872,7 +872,7 @@ impl TerminalView {
         this
     }
 
-    /// 归档存下的画面（协议 24 的 `archive_view`）：按存下时的 `cols` 列 `rows` 行画，能往回翻、选字复制，
+    /// 归档存下的画面（`archive.view`）：按存下时的 `cols` 列 `rows` 行画，能往回翻、选字复制，
     /// 不能输入。
     pub fn archived(
         conn: &Arc<Connection>,
@@ -1177,7 +1177,7 @@ impl TerminalView {
         self.hosted = true;
     }
 
-    /// 第一次接上时按 kuaid 给的编号接（`term_attach`），不按名字开。接回列表里看到的终端用：
+    /// 第一次接上时按 kuaid 给的编号接（`term.attach`），不按名字开。接回列表里看到的终端用：
     /// 它刚在别处结束、列表还没跟上的那一会儿，按名字开就是新开一个 shell；按编号接，不在了就
     /// 接不上（显示已断开），列表跟上以后那一行自己去掉。之后断开重连、重启还是按名字。
     pub fn attach_to(&mut self, term: String) {
@@ -1291,14 +1291,14 @@ impl TerminalView {
         closing
     }
 
-    /// 同 [`Self::kill`]，先请 kuaid 存下（协议 24 的 `term_archive`，`name` 是起过的名字）。kuaid
+    /// 同 [`Self::kill`]，先请 kuaid 存下（`session.archive`，`name` 是起过的名字）。kuaid
     /// 不支持归档、开在 Kuai 进程里的照 [`Self::kill`]。
     pub fn kill_archived(&mut self, name: &str) -> Option<Closing> {
         let archive = match &self.session {
             Some(Session {
                 link: Link::Remote { conn, term, .. },
                 ..
-            }) if conn.hello.protocol >= fr_core::protocol::ARCHIVE_SINCE => term
+            }) => term
                 .borrow()
                 .as_deref()
                 .map(|term| conn.term_archive(term, name)),
@@ -1389,11 +1389,8 @@ impl TerminalView {
                     (Ok(conn), _) => {
                         this.hosted |= conn.local;
                         let attach = this.attach.take();
-                        // 第一句话交给 kuaid 输入（它认的话）：这边不再输入预设的命令
-                        let first = first.filter(|_| {
-                            attach.is_none()
-                                && conn.hello.protocol >= fr_core::protocol::TERM_LAUNCH_SINCE
-                        });
+                        // 第一句话交给 kuaid 输入：这边不再输入预设的命令
+                        let first = first.filter(|_| attach.is_none());
                         if first.is_some() {
                             this.run_armed = false;
                             this.run_remote = true;
@@ -1683,8 +1680,8 @@ impl TerminalView {
         }
     }
 
-    /// 按了回车：开在 Kuai 进程里的终端自己从屏幕上读出这条消息记下（kuaid 里的由 kuaid 记，见
-    /// 协议 16）。
+    /// 按了回车：开在 Kuai 进程里的终端自己从屏幕上读出这条消息记下（kuaid 里的由
+    /// kuaid 记）。
     fn record_mark(&mut self) {
         let Some(session) = self.session.as_ref().filter(|session| session.in_process()) else {
             return;
@@ -3659,7 +3656,7 @@ mod tests {
         assert_eq!(got, [&b"abc"[..], b"defg", b"HI"]);
         assert!(restore.parts.is_empty() && restore.buf.is_empty());
         assert_eq!(take(&mut restore, b"J").1.last().unwrap(), b"J");
-        // 没有要还原的（新开的、旧的 kuaid）：收到多少交多少
+        // 没有要还原的（新开的）：收到多少交多少
         let mut plain = Restore::default();
         let mut out = Vec::new();
         assert!(plain.take(b"xy", |part| out.extend_from_slice(part)));

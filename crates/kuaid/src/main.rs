@@ -1,13 +1,15 @@
 //! kuaid：Kuai 放在服务器上的常驻程序。替客户端在服务器上执行 git、托管终端会话。
 //!
-//! 不开网络端口、不要 root。几种运行方式：
+//! 不开网络端口、不要 root。`kuaid <对象> <动作>` 是命令行（见 `cli`），下面这些以 `--` 开头的是
+//! 内部的运行方式：
 //!
 //! - `kuaid --connect`：客户端每次经 ssh 启动的转接程序。把 ssh 的标准输入输出接到常驻进程的
-//!   套接字上；常驻进程没在跑就先把它拉起来，比自己旧就让它原地换成自己这一版（见 `bridge`）。
-//! - `kuaid --daemon`：常驻进程，由转接程序拉起来，听 `~/.kuai/run/kuaid.sock`。
+//!   本机通道上；常驻进程没在跑就先把它拉起来，比自己旧就让它原地换成自己这一版（见 `bridge`）。
+//! - `kuaid --daemon`：常驻进程，由转接程序拉起来，听本机通道（Linux 是 `~/.kuai/run/kuaid.sock`，
+//!   Windows 是命名管道，见 `pipe`）。固定入口 `~/.kuai/bin/kuaid` 指向它这一版（见 `entry`）。
 //!   客户端都断开、终端会话也都结束了，过一阵自己退出（见 `daemon`）。
 //! - `kuaid --stdio`：不常驻，只服务标准输入输出这一个客户端，读到头就退出。测试协议用。
-//! - `kuaid --status`、`kuaid --stop`：在服务器上看常驻进程的情况、让它结束。
+//! - `kuaid --stop`：让常驻进程结束（卸载程序用，不问）。
 //! - `kuaid --boot`：开机时（Windows 上是登录时）由启动项运行，常驻进程没在跑就拉起来（见 `autostart`）。
 //!
 //! Linux 和 Windows 都能跑。Windows 上多两种：`kuaid --pty-host` 是终端托管进程，一个终端一个，
@@ -16,7 +18,7 @@
 //! kuaid 尽量少做事：`git` 方法执行客户端给的任意 git 参数，原样回传输出，解析和布局都在
 //! 客户端做。协议见 `fr_core::protocol`。
 //!
-//! 协议 10 起还保存这台电脑的仓库列表和工作区（见 `workspaces`），并替连上来的客户端连这台电脑
+//! 还保存这台电脑的仓库列表和工作区（见 `workspaces`），并替连上来的客户端连这台电脑
 //! 配置的服务器（见 `relay`）：经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。
 
 mod agent;
@@ -24,6 +26,7 @@ mod archive;
 mod autostart;
 mod bridge;
 mod claude_code;
+mod cli;
 mod clock;
 mod conn;
 #[cfg(unix)]
@@ -32,10 +35,15 @@ mod daemon;
 #[path = "daemon_win.rs"]
 mod daemon;
 mod dirs;
+mod entry;
+mod events;
 mod files;
+mod inspect;
 mod launch_env;
 mod models;
 mod out;
+#[cfg(windows)]
+mod pipe;
 mod relay;
 mod sshx;
 mod tasks;
@@ -47,9 +55,6 @@ mod workspaces;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const USAGE: &str =
-    "用法：kuaid --connect | --daemon | --stdio | --status | --stop | --boot | --version";
-
 fn main() {
     // 被 git 或 ssh 当作 askpass 启动时：去问主进程，打出回答就退出
     if let Some(code) = fr_core::askpass::run_helper() {
@@ -59,7 +64,10 @@ fn main() {
     if let Some(code) = fr_core::hop::run_helper() {
         std::process::exit(code);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let args: Vec<String> = (raw.iter().skip(1))
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result: anyhow::Result<()> = match args.as_slice() {
         ["--version"] => {
@@ -75,7 +83,6 @@ fn main() {
         ["--connect"] => bridge::connect(),
         ["--daemon"] => daemon::run(None),
         ["--daemon", "--resume", state] => daemon::run(Some(state)),
-        ["--status"] => bridge::status(),
         ["--stop"] => bridge::stop(),
         ["--boot"] => bridge::boot(),
         // 测试实例的开机时启动：带着它自己的 `~/.kuai` 在哪
@@ -97,10 +104,8 @@ fn main() {
         ["--spawn-daemon"] => daemon::spawn(&["--daemon"]),
         #[cfg(windows)]
         ["--spawn-daemon", "--resume", state] => daemon::spawn(&["--daemon", "--resume", state]),
-        _ => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
-        }
+        // 其余的是命令行
+        _ => std::process::exit(cli::run(raw)),
     };
     if let Err(err) = result {
         eprintln!("kuaid: {err:#}");
@@ -117,7 +122,7 @@ fn stdio() {
     let shared = conn::Shared::new(terms, None, build());
     // 以前传上来、已经过期的文件
     files::sweep(&shared.drop_dir);
-    if let Ok(exe) = std::env::current_exe()
+    if let Ok(exe) = exe()
         && let Some(dir) = exe.parent()
     {
         shared.start_askpass(dir);
@@ -130,9 +135,20 @@ fn stdio() {
     shared.terms.close_all(std::time::Duration::from_secs(3));
 }
 
+/// 这个程序在哪：从固定入口运行时是入口指向的那一版（Linux 上 `current_exe` 已经顺着符号链接
+/// 找到了；Windows 上入口是硬链接，见 [`entry::resolve`]）。
+pub fn exe() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(windows)]
+    if let Some(real) = entry::resolve(&exe) {
+        return Ok(real);
+    }
+    Ok(exe)
+}
+
 /// 自己装在哪个目录里：`~/.kuai/<版本>-<哈希>/kuaid` 的那一段目录名。不是装出来的就是空的。
 pub fn build() -> String {
-    std::env::current_exe()
+    exe()
         .ok()
         .and_then(|exe| {
             let name = exe.parent()?.file_name()?.to_str()?.to_string();

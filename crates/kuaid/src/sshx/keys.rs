@@ -1,4 +1,4 @@
-//! SSH 页的「密钥」（协议 27）：这台电脑 `~/.ssh` 里的私钥。
+//! SSH 页的「密钥」：这台电脑 `~/.ssh` 里的私钥。
 //!
 //! 类型、指纹、生成都用系统的 ssh-keygen。「安装到主机」照那台主机的设置登录过去（同
 //! [`super::command`]，要密码照常问发起的客户端），把公钥加进它的
@@ -203,7 +203,7 @@ fn fresh(dir: &Path, name: &str) -> Result<PathBuf> {
     }
     builder
         .create(dir)
-        .with_context(|| format!("无法创建 {}", dir.display()))?;
+        .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     let path = dir.join(name);
     if path.exists() || public_path(&path).exists() {
         bail!(tf!("{name} 已存在", name = name));
@@ -216,7 +216,7 @@ pub fn generate(dir: &Path, name: &str, kind: &str, passphrase: &str) -> Result<
     let kind: &[&str] = match kind {
         "ed25519" => &["-t", "ed25519"],
         "rsa" => &["-t", "rsa", "-b", "4096"],
-        other => bail!("未知的密钥类型：{other}"),
+        other => bail!(tf!("未知密钥类型：{kind}", kind = other)),
     };
     // ssh-keygen 自己的规矩，这里先说清楚
     if (1..5).contains(&passphrase.len()) {
@@ -276,7 +276,7 @@ fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     options
         .open(path)
         .and_then(|mut file| file.write_all(bytes))
-        .with_context(|| format!("无法写入 {}", path.display()))
+        .with_context(|| tf!("无法写入 {path}", path = path.display()))
 }
 
 /// 把 `dir` 里密钥 `name` 的公钥装到主机 `host` 上。
@@ -300,8 +300,8 @@ pub fn install(dial: &Dial, dir: &Path, name: &str, host: &str) -> Result<()> {
 fn push(mut cmd: Command, run: &Path, public: &str) -> Result<()> {
     let log = super::log_path(run)?;
     let result = (|| {
-        let file =
-            super::open_log(&log, false).with_context(|| format!("无法写入 {}", log.display()))?;
+        let file = super::open_log(&log, false)
+            .with_context(|| tf!("无法写入 {path}", path = log.display()))?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::from(file));

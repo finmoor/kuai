@@ -19,6 +19,7 @@
 
 use fr_channel::TermItem;
 use fr_core::i18n::tr;
+use fr_core::protocol::method as m;
 use fr_core::store::{GroupField, GroupTree, Host, Op};
 use fr_core::tf;
 use futures::StreamExt as _;
@@ -471,7 +472,7 @@ impl HostForm {
         this.load(&old, window, cx);
         let conn = (this.ssh.as_ref()).and_then(|ssh| this.app.read(cx).ssh_conn(&ssh.home));
         if let Some(conn) = conn {
-            let listing = conn.ssh_key("ssh_keys", Default::default(), Vec::new());
+            let listing = conn.ssh_key(m::SSH_KEY_LIST, Default::default(), Vec::new());
             cx.spawn(async move |this, cx| {
                 let keys = listing.await.unwrap_or_default();
                 this.update(cx, |this, cx| {

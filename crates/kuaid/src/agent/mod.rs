@@ -1,4 +1,4 @@
-//! 对话会话（协议 25，格式见 [`fr_core::agent`]）：kuaid 直接驱动 Claude Code、Codex、OpenCode。
+//! 对话会话（格式见 [`fr_core::agent`]）：kuaid 直接驱动 Claude Code、Codex、OpenCode。
 //!
 //! - 每个会话一个 [`Session`]：记着整份状态（[`State`]），订阅的客户端收到同样的 [`Event`]。程序
 //!   由各家的驱动（[`Driver`]）管，驱动读程序的输出，经 [`Sink`] 改会话。
@@ -15,6 +15,7 @@ mod opencode;
 pub(crate) mod quota;
 mod shell;
 
+use fr_core::protocol::ApiError;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead as _, Write as _};
@@ -44,7 +45,7 @@ const RESUME_MARGIN: u64 = 30;
 const RESUME_POLL: u64 = 30;
 /// 自动继续的时刻过了这么久（秒，kuaid 当时没在运行）就不再发
 const RESUME_STALE: u64 = 24 * 3600;
-/// `agent_caps` 读到的存多久
+/// `chat.caps` 读到的存多久
 const CAPS_KEPT: Duration = Duration::from_secs(600);
 
 /// 设了环境变量 `FR_AGENT_LOG` 时把程序的原始输出记进日志（查驱动的问题用），每条最多 2000 字。
@@ -722,7 +723,7 @@ impl Session {
         let args = {
             let mut core = lock(&self.core);
             if core.closed {
-                bail!(tr("会话已结束"));
+                return Err(ApiError::not_found(tr("会话已结束")));
             }
             core.base = Status::Starting;
             let mut info = core.state.info.clone();
@@ -763,7 +764,7 @@ impl Session {
         for (n, image) in images.iter().enumerate() {
             let bytes = fr_core::b64::decode(&image.data).context(tr("图片数据无效"))?;
             if bytes.len() > fr_core::agent::IMAGE_MAX {
-                bail!(tr("图片太大"));
+                bail!(tr("图片过大"));
             }
             let ext = match image.mime.as_str() {
                 "image/png" => "png",
@@ -870,6 +871,7 @@ impl Session {
         let created = UNIX_EPOCH + Duration::from_secs(self.created);
         TermInfo {
             term: self.id.clone(),
+            kind: fr_core::protocol::SessionKind::Chat,
             key: self.key.clone(),
             cwd: self.cwd.clone(),
             title: (!info.title.is_empty()).then(|| info.title.clone()),
@@ -989,7 +991,8 @@ impl Agents {
     }
 
     fn session(&self, id: &str) -> Result<Arc<Session>> {
-        self.get(id).context(tr("会话已结束"))
+        self.get(id)
+            .ok_or_else(|| ApiError::not_found(tr("会话已结束")))
     }
 
     /// 在跑的会话，或者只读地读出一个归档了的（看归档、取它的图、翻更早的）。
@@ -997,17 +1000,22 @@ impl Agents {
         if let Some(session) = self.get(id) {
             return Ok(session);
         }
-        let root = self.0.dir.as_ref().context(tr("会话已结束"))?;
+        let root = self
+            .0
+            .dir
+            .as_ref()
+            .ok_or_else(|| ApiError::not_found(tr("会话已结束")))?;
         if !fr_core::agent::is_agent_id(id) || id.contains(['/', '\\', '.']) {
-            bail!(tr("会话已结束"));
+            return Err(ApiError::not_found(tr("会话已结束")));
         }
         let dir = root.join(id);
-        let bytes = std::fs::read(dir.join("meta.json")).context(tr("会话已结束"))?;
+        let bytes = std::fs::read(dir.join("meta.json"))
+            .map_err(|_| ApiError::not_found(tr("会话已结束")))?;
         let meta: Meta = serde_json::from_slice(&bytes)?;
         Ok(Session::load(meta, dir))
     }
 
-    /// `agent_open`。
+    /// `chat.open`。
     pub fn open(&self, open: Open, archive: Option<&crate::archive::Archive>) -> Result<String> {
         let cwd = PathBuf::from(&open.cwd);
         if !cwd.is_dir() {
@@ -1108,9 +1116,14 @@ impl Agents {
     /// 从归档恢复：同一个编号、同一份记录。`key` 是客户端给的新名字（原来的序号可能已经被别的会话
     /// 用了）；空着照旧。
     fn restore(&self, archived: &Archived, key: &str) -> Result<Arc<Session>> {
-        let root = self.0.dir.as_ref().context(tr("没有这条归档"))?;
+        let root = self
+            .0
+            .dir
+            .as_ref()
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         let path = root.join(&archived.term);
-        let bytes = std::fs::read(path.join("meta.json")).context(tr("归档的对话记录不在了"))?;
+        let bytes = std::fs::read(path.join("meta.json"))
+            .map_err(|_| ApiError::not_found(tr("未找到归档的对话记录")))?;
         let mut meta: Meta = serde_json::from_slice(&bytes)?;
         meta.archived = false;
         meta.resume = None;
@@ -1136,7 +1149,7 @@ impl Agents {
         }
     }
 
-    /// `agent_watch`：先推整份，之后推改动。归档了的只推整份，返回 false（订阅就此结束）。
+    /// `chat.watch`：先推整份，之后推改动。归档了的只推整份，返回 false（订阅就此结束）。
     pub fn watch(&self, conn: u64, request: u64, id: &str, out: &Outbox) -> Result<bool> {
         if self.get(id).is_none() {
             let session = self.session_or_archived(id)?;
@@ -1173,11 +1186,11 @@ impl Agents {
         }
     }
 
-    /// `agent_send`。
+    /// `chat.send`。
     pub fn send(&self, send: fr_core::agent::Send) -> Result<()> {
         let session = self.session(&send.id)?;
         if send.text.trim().is_empty() && send.images.is_empty() {
-            bail!(tr("消息为空"));
+            bail!(tr("消息不能为空"));
         }
         let images = session.save_images(&send.images)?;
         session.set_no_resume(send.no_resume);
@@ -1186,7 +1199,7 @@ impl Agents {
         Ok(())
     }
 
-    /// `agent_answer`。
+    /// `chat.answer`。
     pub fn answer(&self, answer: Answer) -> Result<()> {
         let session = self.session(&answer.id)?;
         let ask = lock(&session.core)
@@ -1195,14 +1208,14 @@ impl Agents {
             .iter()
             .find(|ask| ask.id == answer.ask)
             .cloned()
-            .context(tr("这个问题已经回答过了"))?;
-        let driver = lock(&session.driver).clone().context(tr("程序没在运行"))?;
+            .context(tr("此问题已回答"))?;
+        let driver = lock(&session.driver).clone().context(tr("程序未运行"))?;
         driver.answer(&ask, &answer)?;
         session.sink().answered(&ask.id);
         Ok(())
     }
 
-    /// `agent_stop`：停下这一轮。
+    /// `chat.cancel`：停下这一轮。
     pub fn stop(&self, id: &str) -> Result<()> {
         let session = self.session(id)?;
         let driver = lock(&session.driver).clone();
@@ -1212,7 +1225,7 @@ impl Agents {
         }
     }
 
-    /// `agent_set`。程序没在运行就记下，下次启动时用。
+    /// `chat.set`。程序没在运行就记下，下次启动时用。
     pub fn set(&self, set: Set) -> Result<()> {
         let session = self.session(&set.id)?;
         if set.cancel_resume {
@@ -1248,7 +1261,7 @@ impl Agents {
         }
     }
 
-    /// 结束会话。`archive`：存成归档（目录留着），否则连目录删掉（`term_close`）。返回存下的归档
+    /// 结束会话。`archive`：存成归档（目录留着），否则连目录删掉（`session.close`）。返回存下的归档
     /// 要的信息；没说过话的不存。
     pub fn close(&self, id: &str, archive: bool) -> Option<Archived> {
         let session = lock(&self.0.sessions).remove(id)?;
@@ -1316,14 +1329,18 @@ impl Agents {
         }
     }
 
-    /// `agent_image`。
+    /// `chat.image`。
     pub fn image(&self, id: &str, image: &str) -> Result<(String, Vec<u8>)> {
         let session = self.session_or_archived(id)?;
-        let dir = session.dir.as_ref().context(tr("没有这张图"))?;
+        let dir = session
+            .dir
+            .as_ref()
+            .ok_or_else(|| ApiError::not_found(tr("未找到图片")))?;
         if image.contains(['/', '\\']) || image.starts_with('.') {
-            bail!(tr("没有这张图"));
+            return Err(ApiError::not_found(tr("未找到图片")));
         }
-        let bytes = std::fs::read(dir.join("img").join(image)).context(tr("没有这张图"))?;
+        let bytes = std::fs::read(dir.join("img").join(image))
+            .map_err(|_| ApiError::not_found(tr("未找到图片")))?;
         let mime = match image.rsplit('.').next().unwrap_or_default() {
             "png" => "image/png",
             "jpg" => "image/jpeg",
@@ -1334,7 +1351,7 @@ impl Agents {
         Ok((mime.to_string(), bytes))
     }
 
-    /// `agent_history`。
+    /// `chat.history`。
     pub fn history(&self, ask: &HistoryAsk) -> Result<History> {
         let session = self.session_or_archived(&ask.id)?;
         let core = lock(&session.core);
@@ -1347,7 +1364,7 @@ impl Agents {
         })
     }
 
-    /// `agent_caps`：新建会话页列模型用。开着的会话读到过就用它的，没有就启动程序问一次。
+    /// `chat.caps`：新建会话页列模型用。开着的会话读到过就用它的，没有就启动程序问一次。
     pub fn caps(&self, ask: &CapsAsk) -> Result<Caps> {
         let command = match ask.command.trim() {
             "" => ask.agent.program().to_string(),

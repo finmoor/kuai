@@ -4,9 +4,11 @@
 //! 客户端先把文件传到这里，拿到它在服务器上的路径，再把路径贴进终端，程序自己去读。
 //! 放在仓库外面：不弄脏仓库的状态。
 //!
-//! 文件页往仓库里传文件走的也是这里（`file_put` 带着 `repo`、`path`）：没传完的放在目标旁边，
+//! 文件页往仓库里传文件走的也是这里（`fs.upload` 带着 `repo`、`path`）：没传完的放在目标旁边，
 //! 传完才改成正式的名字，传到一半断了不会留下半个文件顶着正式的名字。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
@@ -15,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::protocol::{FilePut, FilePutReply};
+use fr_core::protocol::{ApiError, DropFile, FilePut, FilePutReply};
 
 /// 传上来的文件留这么久
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -64,7 +66,7 @@ impl Uploads {
         }
     }
 
-    /// 处理一条 `file_put`：`bytes` 是文件的下一块。
+    /// 处理一条 `fs.upload`：`bytes` 是文件的下一块。
     pub fn put(&mut self, params: FilePut, bytes: &[u8]) -> Result<FilePutReply> {
         if params.abort {
             self.open.remove(&params.upload);
@@ -80,11 +82,11 @@ impl Uploads {
         let upload = self
             .open
             .get_mut(&id)
-            .context("上传会话不存在（连接断开或上传完成）")?;
+            .context(tr("未找到上传会话（连接已断开或上传已完成）"))?;
         if let Err(err) = upload.file.write_all(bytes) {
             // 多半是盘满了：已经收到的不留
             self.open.remove(&id);
-            return Err(err).context("写入文件失败");
+            return Err(err).context(tr("写入文件失败"));
         }
         upload.received += bytes.len() as u64;
         let received = upload.received;
@@ -122,14 +124,14 @@ impl Uploads {
             false => {
                 let target = fr_core::files::resolve_inside(&params.repo, &params.path)?;
                 if target.is_dir() {
-                    bail!("{} 是目录", params.path);
+                    bail!(tf!("{path} 是目录", path = params.path));
                 }
                 if !params.overwrite && std::fs::symlink_metadata(&target).is_ok() {
-                    bail!("{} 已存在", params.path);
+                    bail!(tf!("{path} 已存在", path = params.path));
                 }
-                let dir = target.parent().context("路径无效")?;
+                let dir = target.parent().context(tr("路径无效"))?;
                 std::fs::create_dir_all(dir)
-                    .with_context(|| format!("无法创建 {}", dir.display()))?;
+                    .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
                 (dir.to_path_buf(), Some((target, params.overwrite)))
             }
         };
@@ -165,16 +167,18 @@ fn create_part(dir: &Path, options: &OpenOptions) -> Result<(PathBuf, File)> {
         match options.open(&part) {
             Ok(file) => return Ok((part, file)),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err).with_context(|| format!("无法创建 {}", part.display())),
+            Err(err) => {
+                return Err(err).with_context(|| tf!("无法创建 {path}", path = part.display()));
+            }
         }
     }
-    bail!("无法在 {} 中创建临时文件", dir.display())
+    bail!(tf!("无法在 {dir} 中创建临时文件", dir = dir.display()))
 }
 
 impl Upload {
     /// 传完了：给它起正式的名字，返回完整路径。重名的在后面加 -2、-3……
     fn finish(self, dir: &Path) -> Result<String> {
-        self.file.sync_all().context("写入文件失败")?;
+        self.file.sync_all().context(tr("写入文件失败"))?;
         if let Some((target, overwrite)) = &self.dest {
             let shown = target.to_string_lossy().into_owned();
             let placed = match overwrite {
@@ -186,7 +190,7 @@ impl Upload {
                     _ => fr_core::files::rename_noreplace(&self.part, target),
                 }),
             };
-            placed.with_context(|| format!("无法保存到 {shown}"))?;
+            placed.with_context(|| tf!("无法保存到 {path}", path = shown))?;
             return Ok(shown);
         }
         let (stem, ext) = match self.name.rfind('.') {
@@ -204,16 +208,17 @@ impl Upload {
                 Ok(()) => return Ok(path.to_string_lossy().into_owned()),
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
                 Err(err) => {
-                    return Err(err).with_context(|| format!("无法保存到 {}", path.display()));
+                    return Err(err)
+                        .with_context(|| tf!("无法保存到 {path}", path = path.display()));
                 }
             }
         }
-        bail!("同名文件过多：{}", self.name)
+        bail!(tf!("同名文件过多：{name}", name = self.name))
     }
 }
 
 fn create_private_dir(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("无法创建 {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -256,6 +261,53 @@ pub fn safe_name(name: &str) -> String {
     safe
 }
 
+/// 没传完的那种临时文件。
+fn is_partial(name: &str) -> bool {
+    name.starts_with(PARTIAL_PREFIX) && name.ends_with(PARTIAL_SUFFIX)
+}
+
+/// `drop.list`：传上来的文件，新的在前；没传完的不算。
+pub fn list(dir: &Path) -> Vec<DropFile> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<DropFile> = (entries.flatten())
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
+            let name = entry.file_name().into_string().ok()?;
+            if is_partial(&name) {
+                return None;
+            }
+            let modified = (meta.modified().ok())
+                .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_secs());
+            Some(DropFile {
+                path: crate::dirs::shown(&entry.path().to_string_lossy()),
+                name,
+                size: meta.len(),
+                modified,
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    files
+}
+
+/// `drop.delete`：删掉一个传上来的文件。只认这个目录里直接放着的、传完了的。
+pub fn delete(dir: &Path, name: &str) -> Result<()> {
+    let plain =
+        !name.is_empty() && !name.contains(['/', '\\']) && name != ".." && !is_partial(name);
+    let path = dir.join(name);
+    if !plain || !path.is_file() {
+        return Err(ApiError::not_found(tf!("文件不存在：{path}", path = name)));
+    }
+    std::fs::remove_file(&path).with_context(|| tf!("无法删除 {path}", path = path.display()))
+}
+
 /// 清掉过期的：传好的文件留 [`KEEP`]，没传完的留 [`KEEP_PARTIAL`]。常驻进程启动时和之后隔一阵调用。
 pub fn sweep(dir: &Path) {
     sweep_at(dir, SystemTime::now());
@@ -274,7 +326,7 @@ fn sweep_at(dir: &Path, now: SystemTime) {
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let partial = name.starts_with(PARTIAL_PREFIX) && name.ends_with(PARTIAL_SUFFIX);
+        let partial = is_partial(&name);
         let keep = if partial { KEEP_PARTIAL } else { KEEP };
         let age = meta
             .modified()

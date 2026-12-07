@@ -1,19 +1,19 @@
-//! Windows 上的常驻进程：听 127.0.0.1 的一个随机端口，每个连上来的客户端一个线程。
+//! Windows 上的常驻进程：听一个命名管道（见 `pipe`），每个连上来的客户端一个线程。
 //!
 //! 和 Linux 上（`daemon.rs`）做的是同一件事，系统给的东西不一样的地方：
 //!
-//! - **谁能连**：Windows 没有带权限的套接字文件。端口和一段随机口令写在 `~/.kuai/run/kuaid.port`
-//!   里（在用户自己的目录下），连上来先交口令。经 ssh 登录后由转接程序（`kuaid --connect`）接进来，
-//!   本机的 Kuai 也是启动转接程序来接。
+//! - **谁能连**：管道只许本人连、拒绝网络上的连接，名字由账号和 `~/.kuai` 的位置算出来。经 ssh
+//!   登录后由转接程序（`kuaid --connect`）接进来，本机的 Kuai 也是启动转接程序来接。
 //! - **只跑一个**：独占打开 `kuaid.lock`，开着就是锁着。
 //! - **升级**：没有 `exec`，换不了自己。终端都开在托管进程里（`term::host`），升级时先让它们停止
 //!   发输出、把每个终端的屏幕拍进交接文件，再启动新程序、自己退出；新程序读交接文件，重新连上
-//!   各个托管进程。终端里的程序一直是托管进程的子进程，不受影响。进程号会变，端口也会变。
+//!   各个托管进程。终端里的程序一直是托管进程的子进程，不受影响。进程号会变。
 //!   交接文件的格式只加字段：永远是旧程序写、新程序读。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +29,7 @@ use crate::term::{Backend, Ended, Frozen, Registry, Size};
 use fr_core::protocol::TermMark;
 
 /// 转接程序和常驻进程之间的连接。
-pub type Stream = TcpStream;
+pub type Stream = crate::pipe::Pipe;
 
 /// 没有客户端、没有终端会话这么久就退出
 const IDLE: Duration = Duration::from_secs(600);
@@ -43,38 +43,29 @@ const HANDOFF_FORMAT: u32 = 1;
 const HANDOFF_FRESH: Duration = Duration::from_secs(30);
 /// 升级换过来的新程序等旧程序放开锁，最多等这么久
 const LOCK_WAIT: Duration = Duration::from_secs(15);
-/// 连上来以后交口令、问版本这几步，最多等这么久
+/// 连上来以后问版本、换程序这几步，最多等这么久
 const GREETING_WAIT: Duration = Duration::from_secs(10);
+/// 管道的实例都占着时，最多等这么久
+const DIAL_WAIT: Duration = Duration::from_secs(2);
 
-/// `~/.kuai/run` 里的几个文件。
+/// `~/.kuai/run` 里的几个文件，和常驻进程听的管道。
 pub struct Paths {
     pub run: PathBuf,
-}
-
-/// `kuaid.port` 的内容。
-#[derive(Serialize, Deserialize)]
-struct Port {
-    port: u16,
-    token: String,
-    #[serde(default)]
-    pid: u32,
+    pub pipe: String,
 }
 
 impl Paths {
     pub fn new() -> Result<Paths> {
+        let root = crate::dirs::kuai_root();
         Ok(Paths {
-            run: crate::dirs::kuai_root().join("run"),
+            pipe: crate::pipe::name(&root)?,
+            run: root.join("run"),
         })
     }
 
     pub fn create(&self) -> Result<()> {
         std::fs::create_dir_all(&self.run)
-            .with_context(|| format!("无法创建 {}", self.run.display()))
-    }
-
-    /// 里面写着常驻进程听的端口和连它要交的口令
-    fn port(&self) -> PathBuf {
-        self.run.join("kuaid.port")
+            .with_context(|| tf!("无法创建 {path}", path = self.run.display()))
     }
 
     fn lock(&self) -> PathBuf {
@@ -97,53 +88,43 @@ impl Paths {
 
     /// 退出前删掉只在跑着的时候有用的文件。锁文件和日志留着。
     fn clear(&self) {
-        for path in [self.port(), self.current()] {
-            let _ = std::fs::remove_file(path);
-        }
+        let _ = std::fs::remove_file(self.current());
     }
 }
 
-/// 连上常驻进程：按 `kuaid.port` 里写的端口连，交上口令。没在跑就连不上。
-/// 开头这几步设了读超时（那个端口万一已经是别的程序在用），开始搬字节前由调用方取消。
+/// 连上常驻进程的管道。没在跑就连不上（`NotFound`）。开头这几步设了读超时（常驻进程万一卡住了），
+/// 开始搬字节前由调用方取消。
 pub fn dial(paths: &Paths) -> std::io::Result<Stream> {
-    let text = std::fs::read_to_string(paths.port())?;
-    let port: Port = serde_json::from_str(&text).map_err(std::io::Error::other)?;
-    let mut stream = TcpStream::connect(("127.0.0.1", port.port))?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(GREETING_WAIT))?;
-    stream.write_all(greeting(&port.token).as_bytes())?;
-    Ok(stream)
+    let pipe = crate::pipe::connect(&paths.pipe, DIAL_WAIT)?;
+    pipe.set_read_timeout(Some(GREETING_WAIT))?;
+    Ok(pipe)
 }
 
-fn greeting(token: &str) -> String {
-    format!("KUAID {token}\n")
-}
+/// 1.x 的常驻进程听回环端口，端口和口令写在 `kuaid.port` 里（过渡用，只留一版）。
+pub mod legacy {
+    use std::io::Write as _;
+    use std::net::{SocketAddr, TcpStream};
 
-/// 读连接开头的那一行，对上口令才算数。一个字节一个字节地读：后面的字节是协议的。整行共用
-/// 一个期限：读超时管的只是一次读，一个字节一个字节慢慢发的能把线程一直占着。
-fn greeted(stream: &mut TcpStream, token: &str) -> bool {
-    let expected = greeting(token);
-    let deadline = Instant::now() + GREETING_WAIT;
-    let mut line = Vec::new();
-    let mut byte = [0u8; 1];
-    while line.len() <= expected.len() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
-            return false;
-        }
-        match stream.read(&mut byte) {
-            Ok(1) => {
-                line.push(byte[0]);
-                if byte[0] == b'\n' {
-                    break;
-                }
-            }
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            _ => return false,
-        }
+    use serde::Deserialize;
+
+    use super::{GREETING_WAIT, Paths};
+
+    #[derive(Deserialize)]
+    struct Port {
+        port: u16,
+        token: String,
     }
-    let _ = stream.set_read_timeout(None);
-    line == expected.as_bytes()
+
+    /// 连上 1.x 的常驻进程、交上口令。没有在跑的是 Err。
+    pub fn dial(paths: &Paths) -> std::io::Result<TcpStream> {
+        let text = std::fs::read_to_string(paths.run.join("kuaid.port"))?;
+        let port: Port = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+        let address = SocketAddr::from(([127, 0, 0, 1], port.port));
+        let mut stream = TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))?;
+        stream.set_read_timeout(Some(GREETING_WAIT))?;
+        stream.write_all(format!("KUAID {}\n", port.token).as_bytes())?;
+        Ok(stream)
+    }
 }
 
 /// 交接文件开头的那一行 JSON；后面依次跟着每个会话还原屏幕用的字节。
@@ -184,19 +165,19 @@ struct HandoffSession {
     /// 还原屏幕用的字节有多长
     #[serde(default)]
     dump: u64,
-    /// 发出去的消息（协议 16 起）
+    /// 发出去的消息
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     marks: Vec<TermMark>,
-    /// 屏幕上的字多久没变了，毫秒（协议 18 起；没变过的、更早的程序交过来的没有）
+    /// 屏幕上的字多久没变了，毫秒（没变过的没有）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quiet_ms: Option<u64>,
-    /// 多久没干活了，毫秒（协议 19 起，见 `term::Frozen::work`；没干过的、更早的程序交过来的没有）
+    /// 多久没干活了，毫秒（见 `term::Frozen::work`；没干过的、更早的程序交过来的没有）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_ms: Option<u64>,
     /// 写了 `work_ms`（这一版起总是 true，None 就是没干过）；更早的程序交过来的没有这个字段
     #[serde(default)]
     work_known: bool,
-    /// 是一条 SSH 连接（协议 27 起）：连到哪一步了
+    /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
 }
@@ -232,10 +213,10 @@ impl Control for Daemon {
                 .is_some_and(|name| name.eq_ignore_ascii_case("kuaid.exe"))
             && exe.is_file();
         if !ours {
-            return anyhow!("{} 不是 kuaid 程序", exe.display());
+            return anyhow!(tf!("{path} 不是 kuaid 程序", path = exe.display()));
         }
         if self.upgrading.swap(true, Ordering::AcqRel) {
-            return anyhow!("正在升级");
+            return anyhow!(tr("正在更新"));
         }
         log(&format!("升级：替换为 {}", exe.display()));
         shared.kill_git();
@@ -247,7 +228,7 @@ impl Control for Daemon {
             shared.terms.release_opens();
             self.upgrading.store(false, Ordering::Release);
             log("升级失败：终端托管进程没有确认暂停");
-            return anyhow!("终端托管进程没有确认暂停，未升级");
+            return anyhow!(tr("无法更新：终端托管进程未确认暂停"));
         }
         let (next_term, frozen) = shared.terms.freeze();
         let path = self.paths.handoff();
@@ -260,7 +241,7 @@ impl Control for Daemon {
             }
             crate::win::spawn_detached(exe, &["--daemon", "--resume", &state])
                 .map(drop)
-                .with_context(|| format!("无法启动 {}", exe.display()))
+                .with_context(|| tf!("无法启动 {program}", program = exe.display()))
         });
         match started {
             Ok(()) => {
@@ -306,10 +287,10 @@ impl Control for Daemon {
 
 /// `kuaid --spawn-daemon`：用这个程序再起一个常驻进程（`args` 是给它的参数），自己马上退出。
 pub fn spawn(args: &[&str]) -> Result<()> {
-    let exe = std::env::current_exe().context("无法获取 kuaid 路径")?;
+    let exe = crate::exe().context(tr("无法确定 kuaid 路径"))?;
     crate::win::spawn_detached(&exe, args)
         .map(drop)
-        .context("无法启动常驻进程")
+        .context(tr("无法启动常驻进程"))
 }
 
 /// 常驻进程的入口。`resume` 是交接文件：有的话是升级换过来的，接着管原来的终端。
@@ -348,6 +329,8 @@ pub fn run(resume: Option<&str>) -> Result<()> {
             (lock, None)
         }
     };
+    // 1.x 听端口时留下的（过渡用，只留一版）
+    let _ = std::fs::remove_file(paths.run.join("kuaid.port"));
     let host_token = match &handoff {
         Some((handoff, _)) if !handoff.host_token.is_empty() => handoff.host_token.clone(),
         _ => fr_core::askpass::random_token(),
@@ -358,11 +341,13 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         None => 0,
     };
 
-    let listener = TcpListener::bind(("127.0.0.1", 0)).context("无法打开监听端口")?;
-    let token = fr_core::askpass::random_token();
-    write_port(&paths, listener.local_addr()?.port(), &token)?;
+    let mut listener = crate::pipe::Listener::bind(&paths.pipe).context("无法打开本机通道")?;
     let build = crate::build();
     let _ = std::fs::write(paths.current(), &build);
+    let linked = crate::exe().map_err(anyhow::Error::from);
+    if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
+        log(&format!("无法更新固定入口：{err:#}"));
+    }
     log(&format!(
         "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端，终端用{}的 ConPTY",
         if resume.is_some() {
@@ -419,8 +404,8 @@ pub fn run(resume: Option<&str>) -> Result<()> {
 
     // 锁跟着这个句柄，留到进程结束
     std::mem::forget(lock);
-    for stream in listener.incoming() {
-        let mut stream = match stream {
+    loop {
+        let stream = match listener.accept() {
             Ok(stream) => stream,
             Err(err) => {
                 log(&format!("无法接受新连接：{err}"));
@@ -428,38 +413,18 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 continue;
             }
         };
-        // 还没对上口令的连接太多：新来的直接断开（本机别的用户也连得到这个端口）
-        if GREETING.fetch_add(1, Ordering::AcqRel) >= MAX_GREETING {
-            GREETING.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let (shared, token) = (shared.clone(), token.clone());
+        let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("kuaid-conn".into())
-            .spawn(move || {
-                let _ = stream.set_nodelay(true);
-                // 本机上别的用户也连得到这个端口：口令不对的不理
-                let ok = greeted(&mut stream, &token);
-                GREETING.fetch_sub(1, Ordering::AcqRel);
-                if !ok {
-                    return;
-                }
-                match stream.try_clone() {
-                    Ok(reader) => conn::serve(&shared, reader, stream),
-                    Err(err) => log(&format!("新连接不可用：{err}")),
-                }
+            .spawn(move || match stream.try_clone() {
+                Ok(reader) => conn::serve(&shared, reader, stream),
+                Err(err) => log(&format!("新连接不可用：{err}")),
             });
         if let Err(err) = spawned {
-            GREETING.fetch_sub(1, Ordering::AcqRel);
             log(&format!("无法创建线程：{err}"));
         }
     }
-    Ok(())
 }
-
-/// 正在读开头那一行（还没对上口令）的连接有几个；最多 [`MAX_GREETING`] 个。
-static GREETING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-const MAX_GREETING: usize = 16;
 
 /// 独占打开锁文件：开着就是锁着，进程一结束系统自己放开。已经被别的常驻进程拿着时返回 None。
 fn try_lock(paths: &Paths) -> Option<File> {
@@ -496,19 +461,6 @@ fn handoff_is_fresh(paths: &Paths) -> bool {
         })
 }
 
-/// 先写临时文件再改名：转接程序不会读到半个。
-fn write_port(paths: &Paths, port: u16, token: &str) -> Result<()> {
-    let content = serde_json::to_string(&Port {
-        port,
-        token: token.to_string(),
-        pid: std::process::id(),
-    })?;
-    let temp = paths.run.join(format!("kuaid.port.{}", std::process::id()));
-    std::fs::write(&temp, content)
-        .and_then(|()| std::fs::rename(&temp, paths.port()))
-        .with_context(|| format!("无法写入 {}", paths.port().display()))
-}
-
 fn write_handoff(path: &Path, host_token: &str, next_term: u64, frozen: &[Frozen]) -> Result<()> {
     let handoff = Handoff {
         format: HANDOFF_FORMAT,
@@ -537,7 +489,8 @@ fn write_handoff(path: &Path, host_token: &str, next_term: u64, frozen: &[Frozen
             .collect(),
     };
     // 里面有屏幕上的内容和连托管进程的口令：放在用户自己的目录下，新程序读完就删
-    let mut file = File::create(path).with_context(|| format!("无法写入 {}", path.display()))?;
+    let mut file =
+        File::create(path).with_context(|| tf!("无法写入 {path}", path = path.display()))?;
     serde_json::to_writer(&mut file, &handoff)?;
     file.write_all(b"\n")?;
     for f in frozen {

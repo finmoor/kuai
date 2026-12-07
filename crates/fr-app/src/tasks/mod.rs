@@ -1,10 +1,11 @@
-//! 定时任务（协议 18，格式见 `fr_core::tasks`）：客户端这一边。设计见 `docs/design/scheduled-tasks/`。
+//! 定时任务（格式见 `fr_core::tasks`）：客户端这一边。设计见 `docs/design/scheduled-tasks/`。
 //!
 //! 任务存在仓库所在的主机上，由那台的 kuaid 保存、到点运行；Kuai 连上一台就订阅它的
-//! （`task_watch`），哪台电脑改的都推过来整份。和仓库列表一样只放这次运行里读到的，断开了留着、只读。
+//! （`events.subscribe` 的 `tasks`），哪台电脑改的都推过来。和仓库列表一样只放这次运行里读到的，断开了
+//! 留着、只读。
 //!
 //! - 标题栏「任务」页（[`page`]）：按主机列出任务，右边是详情和运行记录；运行记录里点会话还开着的
-//!   那一次，右边换成它的终端，可以接着输入、「转为普通会话」（协议 19）。
+//!   那一次，右边换成它的终端，可以接着输入、「转为普通会话」。
 //! - 新建、编辑的对话框（[`editor`]）：保存时按终端预设拼好命令（`fr_core::task::compose`）一起存进
 //!   任务，主机上没有预设；「将运行」切到「自定义」时存的是人写的命令（`fr_core::task::custom_launch`）。
 //! - 主机页「常驻进程」一栏（[`daemon`]）：在运行多久、时区、开机时启动、重启。
@@ -39,13 +40,13 @@ pub struct Book {
     pub live: bool,
 }
 
-/// 一台主机的常驻进程的情况（`daemon_status`）和问到的时刻。
+/// 一台主机的常驻进程的情况（`daemon.status`）和问到的时刻。
 pub struct Daemon {
     pub status: DaemonStatus,
     pub at: Instant,
 }
 
-/// 主机上读到的一个程序的模型列表（协议 21，`task_models`）。
+/// 主机上读到的一个程序的模型列表（`models.list`）。
 pub enum Models {
     Loading,
     Ready(ModelList),
@@ -58,7 +59,7 @@ pub enum Models {
 /// 模型列表按主机、程序、命令里到程序名为止的那段分开存（同一个程序的几个预设共用）。
 type ModelKey = (String, ArgStyle, String);
 
-/// 问程序信任了一个目录没有（协议 21，`task_trust`）：按主机、程序、命令里到程序名为止的那段
+/// 问程序信任了一个目录没有（`task_trust`）：按主机、程序、命令里到程序名为止的那段
 /// （前面设的 `CLAUDE_CONFIG_DIR` 决定信任记在哪）、仓库或任务目录分开存。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrustKey {
@@ -133,7 +134,7 @@ pub struct TaskState {
     books: HashMap<String, Book>,
     watches: HashMap<String, Task<()>>,
     daemons: HashMap<String, Daemon>,
-    /// 正在问 `daemon_status` 的
+    /// 正在问 `daemon.status` 的
     asking: HashSet<String>,
     /// 正在重启常驻进程的（等它断开、重连上）
     restarting: HashSet<String>,
@@ -195,11 +196,8 @@ pub fn local_now() -> (Wall, i32) {
 }
 
 impl AppState {
-    /// 和一台主机接上了（`machine_connected`）：订阅它的任务。kuaid 旧于协议 18 的没有。
+    /// 和一台主机接上了（`machine_connected`）：订阅它的任务。
     pub(crate) fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
-        if conn.hello.protocol < 18 {
-            return;
-        }
         let key = key.to_string();
         self.tasks.restarting.remove(&key);
         let task = cx.spawn({
@@ -278,12 +276,6 @@ impl AppState {
             .into_iter()
             .filter(|key| self.tasks.books.get(key).is_some_and(|book| book.live))
             .collect()
-    }
-
-    /// 主机 `key` 的常驻进程说的协议版本（连着时）：新加的操作看它能不能用。
-    pub fn task_protocol(&self, key: &str) -> Option<u32> {
-        let conn = self.links.get(key).filter(|conn| conn.is_alive())?;
-        Some(conn.hello.protocol)
     }
 
     /// 主机 `key` 现在连着的连接；没连着是 None。
@@ -374,12 +366,6 @@ impl AppState {
         .detach();
     }
 
-    /// 主机 `key` 的常驻进程认得协议 21 的：不选仓库、替程序信任目录、主机上的模型列表。
-    pub fn task_dir_usable(&self, key: &str) -> bool {
-        self.task_protocol(key)
-            .is_some_and(|protocol| protocol >= fr_core::protocol::TASK_DIR_SINCE)
-    }
-
     /// 主机 `machine` 上程序 `style`（预设的命令是 `command`）的模型列表；还没去读过是 None。
     pub fn task_models(&self, machine: &str, style: ArgStyle, command: &str) -> Option<&Models> {
         let prefix = fr_core::task::program_prefix(command)?;
@@ -415,7 +401,7 @@ impl AppState {
             Some(_) => !refresh,
             None => false,
         };
-        if skip || !style.lists_models() || !self.task_dir_usable(machine) {
+        if skip || !style.lists_models() || self.live_conn(machine).is_none() {
             return;
         }
         let Some(conn) = self.links.get(machine).filter(|c| c.is_alive()).cloned() else {
@@ -470,7 +456,7 @@ impl AppState {
         let fresh = self.tasks.trust.get(key).is_some_and(|look| {
             look.asking || look.at.is_some_and(|at| at.elapsed() < TRUST_STALE)
         });
-        if fresh || !self.task_dir_usable(&key.machine) {
+        if fresh || self.live_conn(&key.machine).is_none() {
             return;
         }
         let Some(conn) = self
@@ -571,7 +557,7 @@ impl AppState {
         let Some(conn) = self.links.get(key).filter(|conn| conn.is_alive()).cloned() else {
             return;
         };
-        if conn.hello.protocol < 18 || !self.tasks.asking.insert(key.to_string()) {
+        if !self.tasks.asking.insert(key.to_string()) {
             return;
         }
         let key = key.to_string();

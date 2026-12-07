@@ -1,15 +1,12 @@
-//! 订阅额度（协议 28 起，见 [`QUOTA_SINCE`]）：会话页左栏底部列出窗口那台主机上登录的各个订阅用了
+//! 订阅额度：会话页左栏底部列出窗口那台主机上登录的各个订阅用了
 //! 多少（Claude Code、Codex、Antigravity CLI）。
 //!
-//! 客户端把这台主机上这几个程序的预设（名字和命令）交给 kuaid（`agent_quota`，参数 [`QuotaAsk`]），
+//! 客户端把这台主机上这几个程序的预设（名字和命令）交给 kuaid（`quota.get`，参数 [`QuotaAsk`]），
 //! kuaid 按预设命令运行时的环境分出各个登录（同一个程序、同一个配置目录是同一个登录），逐个去问程序，
 //! 存 5 分钟；同一个订阅的几个登录（Claude Code 按组织、Codex 按账号认）合成一项。开着的对话会话每轮
 //! 结束时顺带更新。都不花额度。账号的邮箱、组织不发给客户端。
 
 use serde::{Deserialize, Serialize};
-
-/// kuaid 的协议从这一版起有 `agent_quota`。更旧的 kuaid 不认，客户端不显示额度。
-pub const QUOTA_SINCE: u32 = 28;
 
 /// 认得出额度的程序。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,7 +31,22 @@ impl Program {
     }
 }
 
-/// `agent_quota` 的参数。
+/// 能查额度的预设（Claude Code、Codex、Antigravity CLI），按排的先后；隐藏了的不算。
+pub fn sources(presets: &[crate::preset::Preset]) -> Vec<Source> {
+    (presets.iter())
+        .filter(|preset| preset.shown)
+        .filter_map(|preset| {
+            let program = Program::of(&crate::preset::program_of(&preset.command))?;
+            Some(Source {
+                name: preset.name.clone(),
+                program,
+                command: preset.command.clone(),
+            })
+        })
+        .collect()
+}
+
+/// `quota.get` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaAsk {
     /// 这台主机上这几个程序的预设，按排的先后
@@ -53,7 +65,7 @@ pub struct Source {
     pub command: String,
 }
 
-/// `agent_quota` 的回答：一个订阅一项，按预设的先后。没装、没登录的不列。
+/// `quota.get` 的回答：一个订阅一项，按预设的先后。没装、没登录的不列。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quota {
     pub accounts: Vec<Account>,

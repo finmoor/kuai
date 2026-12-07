@@ -2252,7 +2252,7 @@ impl TermOverview {
         .detach();
     }
 
-    /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机建一个临时目录（协议 22，要运行的
+    /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机建一个临时目录（要运行的
     /// 程序会问信任的由主机替它信任），会话开在里面。`first` 是写的第一句话（由 kuaid 输入）。
     fn new_bare_first(
         &mut self,
@@ -2283,13 +2283,10 @@ impl TermOverview {
         };
         cx.spawn_in(window, async move |this, cx| {
             let made = match connecting.await {
-                Ok(conn) => match conn.hello.protocol >= fr_core::protocol::SESSION_DIR_SINCE {
-                    true => conn
-                        .session_dir(&ask)
-                        .await
-                        .map_err(|err| format!("{err:#}")),
-                    false => Err(tr("主机上的 kuaid 版本较旧，不支持不选仓库的会话。").to_string()),
-                },
+                Ok(conn) => conn
+                    .session_dir(&ask)
+                    .await
+                    .map_err(|err| format!("{err:#}")),
                 Err(err) => Err(err.to_string()),
             };
             this.update_in(cx, |this, window, cx| match made {
@@ -3164,7 +3161,7 @@ impl TermOverview {
         });
     }
 
-    /// 新开的对话会话（`agent_open` 回来了）：显示它，光标进输入框。
+    /// 新开的对话会话（`chat.open` 回来了）：显示它，光标进输入框。
     fn show_agent(
         &mut self,
         slot: TermSlot,
@@ -3214,9 +3211,6 @@ impl TermOverview {
         cx.spawn_in(window, async move |this, cx| {
             let opened: Result<(TermSlot, TermId, Arc<Connection>), String> = async {
                 let conn = connecting.await.map_err(|err| err.to_string())?;
-                if conn.hello.protocol < fr_core::agent::AGENT_SINCE {
-                    return Err(tr("主机上的 kuaid 版本较旧，不支持对话会话。").to_string());
-                }
                 // 不选仓库：请主机建一个临时目录（目录照主机报的写，见 `new_bare_first`）
                 let entry = match repo.clone() {
                     Some(entry) => entry,
@@ -4154,7 +4148,7 @@ impl TermOverview {
     }
 
     /// 会话前面的程序图标（第五版 `.ag`，15 见方）：认得出的程序画它的标志、用它的颜色，别的是星芒
-    /// （AI 助手）、三角（别的命令）、提示符（只有 shell）。旧版 kuaid 不报程序，画状态圆点。主机没
+    /// （AI 助手）、三角（别的命令）、提示符（只有 shell）。没报程序的画状态圆点。主机没
     /// 连着、程序结束了的淡一档。
     pub(crate) fn agent_icon(row: &Row, cx: &App) -> Div {
         let muted = cx.theme().muted_foreground;
@@ -4252,8 +4246,8 @@ impl TermOverview {
     }
 
     /// 终端前面的图标（占 14 像素宽）：形状看里面跑的程序（AI 助手是星芒，别的命令是三角，只有
-    /// shell 是提示符），颜色看状态（运行中主色、已停下警示色、空闲和已结束灰色）。旧版 kuaid 不报
-    /// 程序，退回状态圆点。
+    /// shell 是提示符），颜色看状态（运行中主色、已停下警示色、空闲和已结束灰色）。没报程序的
+    /// 退回状态圆点。
     pub(crate) fn term_icon(row: &Row, cx: &App) -> Div {
         let theme = cx.theme();
         let color = match (row.alive && row.online, row.wants_look(), row.state) {

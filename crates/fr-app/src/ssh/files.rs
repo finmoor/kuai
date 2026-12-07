@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::anyhow;
 use chrono::{Datelike as _, Local, TimeZone as _};
 use fr_core::i18n::tr;
+use fr_core::protocol::method as m;
 use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress};
 use fr_core::tf;
 use futures::StreamExt as _;
@@ -1383,7 +1384,7 @@ impl FilesView {
                     let site = this.pane(side).site.clone();
                     let ask = this.ask(&site, &join(&dir, &name), cx);
                     let failed = |err: String| tf!("新建文件夹失败：{err}", err);
-                    this.run(side, "sftp_mkdir", vec![ask], failed, window, cx);
+                    this.run(side, m::SFTP_MKDIR, vec![ask], failed, window, cx);
                     this.pick_only(side, &name);
                 })
                 .ok();
@@ -1418,7 +1419,7 @@ impl FilesView {
                         ..this.ask(&site, &join(&dir, &old), cx)
                     };
                     let failed = |err: String| tf!("重命名失败：{err}", err);
-                    this.run(side, "sftp_rename", vec![ask], failed, window, cx);
+                    this.run(side, m::SFTP_RENAME, vec![ask], failed, window, cx);
                     this.pick_only(side, &name);
                 })
                 .ok();
@@ -1454,7 +1455,7 @@ impl FilesView {
                         ..this.ask(&site, &path, cx)
                     };
                     let failed = |err: String| tf!("修改权限失败：{err}", err);
-                    this.run(side, "sftp_chmod", vec![ask], failed, window, cx);
+                    this.run(side, m::SFTP_CHMOD, vec![ask], failed, window, cx);
                 })
                 .ok();
             },
@@ -1498,7 +1499,7 @@ impl FilesView {
                         .map(|name| this.ask(&site, &join(&dir, name), cx))
                         .collect();
                     let failed = |err: String| tf!("删除失败：{err}", err);
-                    this.run(side, "sftp_remove", asks, failed, window, cx);
+                    this.run(side, m::SFTP_REMOVE, asks, failed, window, cx);
                 })
                 .ok();
             },

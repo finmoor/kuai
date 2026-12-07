@@ -1,10 +1,11 @@
-//! 「记录输出」（协议 27）：SSH 终端的输出去掉控制序列，写成纯文本文件。
+//! 「记录输出」：SSH 终端的输出去掉控制序列，写成纯文本文件。
 //!
 //! 文件在 kuaid 目录的 `logs` 下（[`dir`]），每次开记录新起一个，名字是主机名加开始的时间，只有自己
 //! 能读。记的是程序的输出（敲的字靠回显进来），从光标所在的那一行记起（[`Seed`]）。行内的编辑（回车
 //! 回到行首、退格、清到行尾、插入删除几格）照着做，一行到换行才写出去：进度条只留最后的样子，改过的
 //! 命令是改完的样子。全屏程序（vim、htop）的画面不是一行一行的，记下来是乱的。
 
+use fr_core::tf;
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -61,7 +62,8 @@ pub struct Recorder {
 impl Recorder {
     /// 在 `dir` 里新起一个文件，名字是 `name`（主机名）加现在的时间。
     pub fn start(dir: &Path, name: &str, cols: usize, seed: Option<Seed>) -> Result<Recorder> {
-        std::fs::create_dir_all(dir).with_context(|| format!("无法创建 {}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
         let stem = format!("{}-{}", file_stem(name), stamp());
         let mut path = dir.join(format!("{stem}.log"));
         let mut next = 2;
@@ -69,8 +71,8 @@ impl Recorder {
             path = dir.join(format!("{stem}-{next}.log"));
             next += 1;
         }
-        let file =
-            super::open_log(&path, true).with_context(|| format!("无法写入 {}", path.display()))?;
+        let file = super::open_log(&path, true)
+            .with_context(|| tf!("无法写入 {path}", path = path.display()))?;
         Ok(Recorder {
             path,
             file,

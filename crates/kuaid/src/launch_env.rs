@@ -1,4 +1,4 @@
-//! 定时任务的终端里运行的程序看到的环境（协议 21 起）：读模型列表（`models`）、找程序把信任记在哪
+//! 定时任务的终端里运行的程序看到的环境：读模型列表（`models`）、找程序把信任记在哪
 //! （`trust`）都要照着终端里的来，不然读到的、写进去的和程序实际用的对不上。
 //!
 //! - Linux：终端开的是登录 shell，`~/.profile`、`~/.bashrc` 里设的（nvm 加的 PATH、
@@ -125,7 +125,7 @@ impl Env {
                 bail!("{}", tr("含命令替换"));
             }
             let (name, after) = match tail[1..].strip_prefix('{') {
-                Some(braced) => braced.split_once('}').context(tr("括号不完整"))?,
+                Some(braced) => braced.split_once('}').context(tr("花括号未闭合"))?,
                 None => {
                     let len = tail[1..]
                         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -134,11 +134,11 @@ impl Env {
                 }
             };
             if name.is_empty() {
-                bail!("{}", tr("变量名为空"));
+                bail!("{}", tr("变量名不能为空"));
             }
             match name {
                 "HOME" => out.push_str(&self.home().to_string_lossy()),
-                _ => out.push_str(self.get(name).context(tr("引用了未知的变量"))?),
+                _ => out.push_str(self.get(name).context(tr("引用未知变量"))?),
             }
             rest = after;
         }
@@ -224,11 +224,11 @@ fn probe() -> Result<Vec<(String, String)>> {
     let rest = text
         .split_once("__KUAI_ENV__\0")
         .map(|(_, rest)| rest)
-        .context(tr("shell 没有打印出环境变量"))?;
+        .context(tr("shell 未输出环境变量"))?;
     let values: Vec<&str> = rest.split('\0').collect();
     // 最后一段后面还有一个 0 隔出的空串，所以至少比变量多一段
     if values.len() <= WANTED.len() {
-        bail!(tr("shell 打印的环境变量不完整"));
+        bail!(tr("shell 输出的环境变量不完整"));
     }
     Ok(WANTED
         .iter()
@@ -253,13 +253,13 @@ pub struct Output {
 pub fn run(command: &str, args: &str, wait: Duration) -> Result<Output> {
     #[cfg(unix)]
     {
-        let prefix = fr_core::task::program_prefix(command).context(tr("命令为空"))?;
+        let prefix = fr_core::task::program_prefix(command).context(tr("命令不能为空"))?;
         run_shell(&format!("{prefix} {args}"), wait)
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        let program = fr_core::task::program_word(command).context(tr("命令为空"))?;
+        let program = fr_core::task::program_word(command).context(tr("命令不能为空"))?;
         let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
         let mut cmd = Command::new(comspec);
         cmd.raw_arg(format!("/d /s /c \"{program} {args}\""))
@@ -406,7 +406,7 @@ pub fn spawn(
     #[cfg(unix)]
     let mut cmd = {
         use std::os::unix::process::CommandExt as _;
-        let prefix = fr_core::task::program_prefix(command).context(tr("命令为空"))?;
+        let prefix = fr_core::task::program_prefix(command).context(tr("命令不能为空"))?;
         let mut script = prefix.to_string();
         for arg in args {
             script.push(' ');
@@ -428,7 +428,7 @@ pub fn spawn(
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt as _;
-        let program = fr_core::task::program_word(command).context(tr("命令为空"))?;
+        let program = fr_core::task::program_word(command).context(tr("命令不能为空"))?;
         let mut line = program.to_string();
         for arg in args {
             line.push(' ');
@@ -468,7 +468,7 @@ fn cmd_quote(arg: &str) -> Result<String> {
     if arg.chars().all(|c| plain(c) || c == ' ') {
         return Ok(format!("\"{arg}\""));
     }
-    bail!("{}", tf!("参数里有不支持的字符：{arg}", arg = arg))
+    bail!("{}", tf!("参数含不支持的字符：{arg}", arg = arg))
 }
 
 /// 交互的 shell 没有终端时打的几句，和命令无关，报错时不说。

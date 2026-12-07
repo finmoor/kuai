@@ -1,8 +1,10 @@
-//! 这台电脑上存着的 SSH 主机的密码、私钥口令（协议 27）。
+//! 这台电脑上存着的 SSH 主机的密码、私钥口令。
 //!
 //! 一个文件，放在状态文件旁边，按主机 id 存；只有当前用户能读（Linux 上权限 0600，Windows 上在用户
 //! 自己的配置目录里）。本机的 Kuai 不用它：它的密码存在系统的凭据管理器里，连接时随请求带过来。
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -59,15 +61,15 @@ fn write(path: &Path, all: &BTreeMap<String, String>) -> Result<()> {
     if all.is_empty() {
         return match std::fs::remove_file(path) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                Err(err).with_context(|| format!("无法写入 {}", path.display()))
+                Err(err).with_context(|| tf!("无法删除 {path}", path = path.display()))
             }
             _ => Ok(()),
         };
     }
-    let dir = path.parent().context("密码文件的路径无效")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("无法创建 {}", dir.display()))?;
+    let dir = path.parent().context(tr("密码文件的路径无效"))?;
+    std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     let temp = path.with_extension("json.tmp");
-    let failed = || format!("无法写入 {}", path.display());
+    let failed = || tf!("无法写入 {path}", path = path.display());
     {
         use std::io::Write as _;
         let mut options = std::fs::OpenOptions::new();
