@@ -1237,7 +1237,6 @@ impl TerminalView {
                 exits: false,
             },
             prompt: String::new(),
-            name: start.name.clone(),
         })
     }
 

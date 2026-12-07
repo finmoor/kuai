@@ -2173,7 +2173,7 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// 开一个终端，新开时由 kuaid 输入 `command`（像预设那样，叫 `name`）。返回流的编号和终端的编号。
+/// 开一个终端，新开时由 kuaid 输入 `command`（从叫 `name` 的预设开的）。返回流的编号和终端的编号。
 fn open_running(
     client: &mut Client,
     key: &str,
@@ -2181,10 +2181,14 @@ fn open_running(
     command: &str,
     name: &str,
 ) -> (u64, String) {
-    let launch = json!({ "launch": { "command": command, "prompt": "paste" }, "name": name });
+    let launch = json!({ "launch": { "command": command, "prompt": "paste" } });
+    let start = json!({ "name": name, "command": command });
     let id = client.send(
         "term.open",
-        json!({ "key": key, "cwd": cwd, "cols": 220, "rows": 30, "shell": shell(), "launch": launch }),
+        json!({
+            "key": key, "cwd": cwd, "cols": 220, "rows": 30, "shell": shell(),
+            "launch": launch, "start": start,
+        }),
         &[],
     );
     let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
@@ -2281,8 +2285,6 @@ fn 代理没就绪时_命令等它就绪再输入一次_取消和敲了键的不
         let info = client.terms().into_iter().find(|info| info.term == term2);
         info.and_then(|info| info.start)
     };
-    let start = json!({ "name": "测试程序", "command": command });
-    client.call("session.set", json!({ "id": term2, "start": start }));
     assert_eq!(start_of(&mut client).unwrap().name, "测试程序");
     client.call("session.cancel_launch", json!({ "id": term2 }));
     wait_until("取消以后不再等", || {

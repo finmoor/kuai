@@ -525,7 +525,7 @@ pub struct TermOpen {
     /// 会话时不管
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<TermLaunch>,
-    /// 从哪个预设开的（见 [`SessionStart`]）。只在新开会话时记下
+    /// 从哪个预设开的（见 [`SessionStart`]）。只在新开会话时记下；`launch` 等代理时界面上写它的名称
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SessionStart>,
     /// 起的名字（见 [`TermInfo::name`]）。只在新开会话时记下
@@ -580,16 +580,14 @@ pub const SESSION_NAME_MAX: usize = 40;
 
 /// 新开的会话里由 kuaid 输入的那一行：和定时任务一样，提示词经环境变量
 /// [`crate::task::PROMPT_ENV`] 交给程序（认不出的程序等它起来以后粘贴），kuaid 知道开的是哪种
-/// shell、提示符什么时候出来。主机设了代理、还没就绪时，等它就绪再输入（见 [`crate::proxy`]）。
+/// shell、提示符什么时候出来。主机设了代理、还没就绪时，等它就绪再输入（见 [`crate::proxy`]），
+/// 界面上写「就绪后运行」`term.open` 的 `start` 的名称，没有时写程序名。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermLaunch {
     pub launch: crate::task::Launch,
     /// 第一句话；空着只输入命令
     #[serde(default)]
     pub prompt: String,
-    /// 运行的是什么（预设的名称）：等代理时界面上写「就绪后运行 {name}」，空着用程序名
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
 }
 
 /// 终端流的第一条消息。

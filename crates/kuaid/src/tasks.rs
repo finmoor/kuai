@@ -1338,14 +1338,16 @@ fn shell_kind(shell: &[String]) -> Shell {
 
 /// 新开的会话里要运行的命令（`term.open` 的 `launch`：新建会话页、预设、归档的「继续」）：和任务
 /// 的运行一样替用户输入命令和第一句话。设了代理、还没就绪时先等它，一直等到就绪；点了取消、等的时候
-/// 有人在这个终端里敲了键、会话结束了就不输入。
+/// 有人在这个终端里敲了键、会话结束了就不输入。`name`：开它的预设的名称（`term.open` 的 `start`），
+/// 等代理时界面上写，空着写程序名。
 pub(crate) fn type_first(
     session: Arc<Session>,
     first: fr_core::protocol::TermLaunch,
+    name: &str,
     shell: &[String],
 ) {
     let shell = shell_kind(shell);
-    let run = match first.name.trim() {
+    let run = match name.trim() {
         "" => task::program_word(&first.launch.command)
             .map(task::program_name)
             .unwrap_or_default(),
