@@ -62,12 +62,8 @@ pub enum Cmd {
         out: Option<PathBuf>,
     },
 
-    #[command(subcommand, about = tr("会话：列出、查看、结束、归档"))]
+    #[command(subcommand, about = tr("会话：终端、SSH、对话"))]
     Session(SessionCmd),
-    #[command(subcommand, about = tr("终端"))]
-    Term(TermCmd),
-    #[command(subcommand, about = tr("对话会话"))]
-    Chat(ChatCmd),
     #[command(subcommand, about = tr("归档"))]
     Archive(ArchiveCmd),
 
@@ -173,12 +169,61 @@ pub struct ApiArgs {
 
 // ---------- 会话 ----------
 
+/// 会话的种类（终端、SSH、对话）不同，同一个动作对应的做法不同；只对一种有用的选项标明。
 #[derive(Subcommand)]
 pub enum SessionCmd {
     #[command(about = tr("列出会话"))]
     List(SessionList),
     #[command(about = tr("查看会话"))]
     Show(SessionTarget),
+    #[command(about = tr("新建终端或对话会话"))]
+    New(SessionNew),
+    #[command(about = tr("截取终端画面或对话记录"))]
+    Capture {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, value_enum, value_name = trc("参数名", "区域"), help = tr("截取范围（仅终端）"))]
+        area: Option<AreaArg>,
+        #[arg(short = 'n', long, value_name = "N", help = tr("末尾行数；对话为最近的消息条数，默认 50"))]
+        tail: Option<usize>,
+        #[arg(long, help = tr("保留颜色等样式（仅终端）"))]
+        ansi: bool,
+        #[arg(long, help = tr("合并自动折行（仅终端）"))]
+        join_wrapped: bool,
+    },
+    #[command(about = tr("输入文字或发送对话消息"))]
+    Send {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(value_name = trc("参数名", "文字"), help = tr("要输入或发送的文字"))]
+        text: Option<String>,
+        #[arg(long, conflicts_with = "text", help = tr("从标准输入读取文字"))]
+        stdin: bool,
+        #[arg(long, help = tr("不使用粘贴模式（仅终端）"))]
+        no_paste: bool,
+        #[arg(long, help = tr("发送文字后按 Enter（仅终端）"))]
+        enter: bool,
+        #[arg(long, help = tr("等待本轮结束后输出回复（仅对话）"))]
+        wait: bool,
+    },
+    #[command(about = tr("向终端发送按键"))]
+    Keys {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(value_name = trc("参数名", "键名"), help = tr("如 Enter、Ctrl+C、Shift+Tab、F5、a"))]
+        keys: Vec<String>,
+    },
+    #[command(about = tr("接入终端或持续输出对话回复"))]
+    Attach {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, help = tr("以只读模式接入"))]
+        read_only: bool,
+        #[arg(long, value_name = trc("参数名", "键"), help = tr("断开连接的按键，默认 Ctrl+]（仅终端）"))]
+        detach_key: Option<String>,
+    },
+    #[command(about = tr("停下对话的这一轮"))]
+    Cancel(SessionTarget),
     #[command(about = tr("结束会话"))]
     Close {
         #[arg(required_unless_present = "current", value_name = trc("参数名", "会话"), help = tr("编号或名称；- 表示从标准输入读取"))]
@@ -238,130 +283,37 @@ pub struct SessionTarget {
     pub current: bool,
 }
 
-#[derive(Subcommand)]
-pub enum TermCmd {
-    #[command(about = tr("新建终端"))]
-    New(TermNew),
-    #[command(about = tr("截取终端画面上的文字"))]
-    Capture {
-        #[command(flatten)]
-        target: SessionTarget,
-        #[arg(long, value_enum, default_value = "screen", value_name = trc("参数名", "区域"), help = tr("截取范围"))]
-        area: AreaArg,
-        #[arg(short = 'n', long, value_name = "N", help = tr("末尾行数"))]
-        tail: Option<usize>,
-        #[arg(long, help = tr("保留颜色等样式"))]
-        ansi: bool,
-        #[arg(long, help = tr("合并自动折行"))]
-        join_wrapped: bool,
-    },
-    #[command(about = tr("向终端输入文字"))]
-    Send {
-        #[command(flatten)]
-        target: SessionTarget,
-        #[arg(value_name = trc("参数名", "文字"), help = tr("要输入的文字"))]
-        text: Option<String>,
-        #[arg(long, conflicts_with = "text", help = tr("从标准输入读取文字"))]
-        stdin: bool,
-        #[arg(long, help = tr("不使用粘贴模式"))]
-        no_paste: bool,
-        #[arg(long, help = tr("发送文字后按 Enter"))]
-        enter: bool,
-    },
-    #[command(about = tr("发送按键"))]
-    Keys {
-        #[command(flatten)]
-        target: SessionTarget,
-        #[arg(value_name = trc("参数名", "键名"), help = tr("如 Enter、Ctrl+C、Shift+Tab、F5、a"))]
-        keys: Vec<String>,
-    },
-    #[command(about = tr("接入终端"))]
-    Attach {
-        #[command(flatten)]
-        target: SessionTarget,
-        #[arg(long, help = tr("以只读模式接入"))]
-        read_only: bool,
-        #[arg(long, value_name = trc("参数名", "键"), default_value = "Ctrl+]", help = tr("断开连接的按键"))]
-        detach_key: String,
-    },
-}
-
+/// `session new`：默认新建终端；`--chat` 新建对话会话。
 #[derive(Args)]
-pub struct TermNew {
-    #[arg(last = true, value_name = trc("参数名", "命令"), help = tr("在终端中运行的命令"))]
+pub struct SessionNew {
+    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：claude、codex、opencode 或预设的名称"))]
+    pub chat: Option<String>,
+    #[arg(value_name = trc("参数名", "文字"), help = tr("对话的首条消息"))]
+    pub text: Option<String>,
+    #[arg(last = true, value_name = trc("参数名", "命令"), conflicts_with = "chat", help = tr("在终端中运行的命令"))]
     pub command: Vec<String>,
     #[arg(long, value_name = trc("参数名", "目录"), help = tr("在此目录打开；默认为当前目录"))]
     pub cwd: Option<String>,
-    #[arg(long, value_name = trc("参数名", "预设"), help = tr("运行此预设的命令"))]
+    #[arg(long, value_name = trc("参数名", "预设"), conflicts_with = "chat", help = tr("运行此预设的命令"))]
     pub preset: Option<String>,
     #[arg(long, value_name = trc("参数名", "名称"))]
     pub name: Option<String>,
+    #[arg(long, value_name = trc("参数名", "模型"), requires = "chat")]
+    pub model: Option<String>,
+    #[arg(long, value_name = trc("参数名", "深度"), requires = "chat", help = tr("思考深度"))]
+    pub effort: Option<String>,
     #[arg(long, help = tr("新建后接入"))]
     pub attach: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum AreaArg {
-    #[value(help = tr("屏幕可见区域"))]
+    #[value(help = tr("屏幕可见区域（默认）"))]
     Screen,
     #[value(help = tr("滚动历史"))]
     History,
     #[value(help = tr("全部"))]
     All,
-}
-
-#[derive(Subcommand)]
-pub enum ChatCmd {
-    #[command(about = tr("新建对话会话"))]
-    New {
-        #[arg(value_name = trc("参数名", "文字"), help = tr("首条消息"))]
-        text: Option<String>,
-        #[arg(long, value_enum, required_unless_present = "preset", value_name = trc("参数名", "程序"), help = tr("要运行的程序"))]
-        agent: Option<AgentArg>,
-        #[arg(long, value_name = trc("参数名", "预设"), conflicts_with = "agent", help = tr("用此预设的程序和环境"))]
-        preset: Option<String>,
-        #[arg(long, value_name = trc("参数名", "目录"), help = tr("在此目录运行；默认为当前目录"))]
-        cwd: Option<String>,
-        #[arg(long, value_name = trc("参数名", "模型"))]
-        model: Option<String>,
-        #[arg(long, value_name = trc("参数名", "深度"), help = tr("思考深度"))]
-        effort: Option<String>,
-        #[arg(long, help = tr("持续输出回复"))]
-        attach: bool,
-    },
-    #[command(about = tr("对话记录"))]
-    History {
-        #[arg(value_name = trc("参数名", "会话"))]
-        session: String,
-        #[arg(short = 'n', long, value_name = "N", default_value_t = 50, help = tr("最近消息条数"))]
-        tail: usize,
-    },
-    #[command(about = tr("发送对话消息"))]
-    Send {
-        #[arg(value_name = trc("参数名", "会话"))]
-        session: String,
-        #[arg(value_name = trc("参数名", "文字"), help = tr("要发送的消息；- 表示从标准输入读取"))]
-        text: String,
-        #[arg(long, help = tr("等待本轮结束后输出回复"))]
-        wait: bool,
-    },
-    #[command(about = tr("持续输出回复"))]
-    Attach {
-        #[arg(value_name = trc("参数名", "会话"))]
-        session: String,
-    },
-    #[command(about = tr("停下这一轮"))]
-    Cancel {
-        #[arg(value_name = trc("参数名", "会话"))]
-        session: String,
-    },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub enum AgentArg {
-    Claude,
-    Codex,
-    Opencode,
 }
 
 #[derive(Subcommand)]

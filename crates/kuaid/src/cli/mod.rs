@@ -1,4 +1,4 @@
-//! 命令行：`kuaid <对象> <动作> [目标] [选项]`（规范见 `docs/design/kuaid/设计.md`「命令行」）。
+//! 命令行：`kuai <对象> <动作> [目标] [选项]`（规范见 `docs/design/kuaid/设计.md`「命令行」）。
 //!
 //! 经本机常驻进程的接口办事，和桌面端用同一套接口；没在跑就拉起来（看状态、日志、停止的不拉）。
 //! 帮助、报错跟着系统语言，`KUAI_LANG` 可改。`--json` 是给脚本用的稳定输出，表格不保证格式。
@@ -111,8 +111,6 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         }
         Cmd::Man { out } => man(out),
         Cmd::Session(cmd) => session::session(ctx, cmd),
-        Cmd::Term(cmd) => session::term(ctx, cmd),
-        Cmd::Chat(cmd) => session::chat(ctx, cmd),
         Cmd::Archive(cmd) => session::archive(ctx, cmd),
         Cmd::Repo(cmd) => data::repo(ctx, cmd),
         Cmd::Workspace(cmd) => data::workspace(ctx, cmd),
@@ -315,11 +313,11 @@ mod tests {
         fr_core::i18n::set_lang(Lang::Zh);
         let mut cmd = command();
         cmd.build();
-        let term = cmd.find_subcommand_mut("term").unwrap();
-        let capture = term.find_subcommand_mut("capture").unwrap();
+        let session = cmd.find_subcommand_mut("session").unwrap();
+        let capture = session.find_subcommand_mut("capture").unwrap();
         let text = help_text(&capture.render_help().to_string());
         assert!(
-            text.contains("用法：kuai term capture [选项] [会话]"),
+            text.contains("用法：kuai session capture [选项] [会话]"),
             "{text}"
         );
         assert!(text.contains("参数：") && text.contains("选项："), "{text}");
@@ -351,11 +349,30 @@ mod tests {
         let err = parse(&["sesion", "list"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
         assert_eq!(clap_error(&err), out::USAGE);
-        let err = parse(&["term", "capture", "t1", "--area", "nope"]).unwrap_err();
+        let err = parse(&["session", "capture", "t1", "--area", "nope"]).unwrap_err();
         assert_eq!(clap_error(&err), out::USAGE);
         // 不带目标、也没有 --current
-        assert!(parse(&["term", "capture"]).is_err());
-        assert!(parse(&["term", "capture", "--current"]).is_ok());
+        assert!(parse(&["session", "capture"]).is_err());
+        assert!(parse(&["session", "capture", "--current"]).is_ok());
         assert!(parse(&["session", "list", "--json", "-q"]).is_ok());
+    }
+
+    #[test]
+    fn 新建会话的参数() {
+        let parse = |args: &[&str]| {
+            let args = std::iter::once("kuai").chain(args.iter().copied());
+            command().try_get_matches_from(args)
+        };
+        assert!(parse(&["session", "new", "--", "npm", "run", "dev"]).is_ok());
+        assert!(
+            parse(&[
+                "session", "new", "--chat", "claude", "你好", "--model", "opus"
+            ])
+            .is_ok()
+        );
+        // 模型、思考深度只给对话；对话不跟预设、命令
+        assert!(parse(&["session", "new", "--model", "opus"]).is_err());
+        assert!(parse(&["session", "new", "--chat", "claude", "--preset", "构建"]).is_err());
+        assert!(parse(&["session", "new", "--chat", "claude", "--", "ls"]).is_err());
     }
 }

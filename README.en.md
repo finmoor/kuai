@@ -138,9 +138,9 @@ The sessions, repositories, workspaces, presets, scheduled tasks, SSH hosts and 
 
 ```bash
 kuai session list                           # sessions on this host: terminals, SSH, chats
-kuai term new --cwd ~/app -- claude         # open a terminal running Claude Code
-kuai term send t3 "Run the tests and fix the failing ones" --enter
-kuai term capture t3 --tail 20              # the last 20 lines on t3's screen
+kuai session new --cwd ~/app -- claude      # open a terminal running Claude Code
+kuai session send t3 "Run the tests and fix the failing ones" --enter
+kuai session capture t3 --tail 20           # the last 20 lines on t3's screen
 kuai task run nightly-review --wait         # run a scheduled task now and wait for it
 ```
 

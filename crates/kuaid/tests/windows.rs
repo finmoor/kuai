@@ -518,24 +518,34 @@ fn 命令行_逐条() {
     assert_eq!(ok(&["preset", "default"]), "构建");
 
     // 终端：新建、送字、画面上的字、按键、列表
-    let term = ok(&["term", "new", "--cwd", repo, "-q"]);
+    let term = ok(&["session", "new", "--cwd", repo, "-q"]);
     assert!(term.starts_with('t'), "{term}");
-    ok(&["term", "send", &term, r#"echo "CLI-$(6*7)""#, "--enter"]);
+    ok(&["session", "send", &term, r#"echo "CLI-$(6*7)""#, "--enter"]);
     wait_until("画面上有送进去的命令的输出", || {
-        ok(&["term", "capture", &term])
+        ok(&["session", "capture", &term])
             .lines()
             .any(|line| line.trim() == "CLI-42")
     });
     ok(&[
-        "term", "keys", &term, "e", "c", "h", "o", "Space", "K", "E", "Y", "S", "Enter",
+        "session", "keys", &term, "e", "c", "h", "o", "Space", "K", "E", "Y", "S", "Enter",
     ]);
     wait_until("画面上有按键敲出的输出", || {
-        ok(&["term", "capture", &term])
+        ok(&["session", "capture", &term])
             .lines()
             .any(|line| line.trim() == "KEYS")
     });
-    let (code, _, err) = run(&["term", "keys", &term, "Hyper+x"]);
+    let (code, _, err) = run(&["session", "keys", &term, "Hyper+x"]);
     assert_eq!(code, 2, "不认识的键名是用法错：{err}");
+    // 只对对话会话有用的选项、动作，用在终端上是用法错
+    let (code, _, err) = run(&["session", "send", &term, "x", "--wait"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--wait 仅用于对话会话"), "{err}");
+    let (code, _, err) = run(&["session", "cancel", &term]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(&format!("kuai session keys {term} Ctrl+C")),
+        "{err}"
+    );
     let listed: Value = serde_json::from_str(&ok(&["session", "list", "--json"])).unwrap();
     let item = &listed["items"].as_array().unwrap()[0];
     assert_eq!(item["term"], term.as_str());
@@ -548,17 +558,17 @@ fn 命令行_逐条() {
     ok(&["session", "close", &term, "--yes"]);
     assert_eq!(ok(&["session", "list", "-q"]), "");
 
-    // 接入：在一个终端里运行 `kuai term attach 另一个`（真的控制台、原始模式），按键经它送过去，
+    // 接入：在一个终端里运行 `kuai session attach 另一个`（真的控制台、原始模式），按键经它送过去，
     // Ctrl+] 断开
-    let outer = ok(&["term", "new", "--cwd", repo, "-q"]);
-    let inner = ok(&["term", "new", "--cwd", repo, "-q"]);
-    let prompt = |term: &str| ok(&["term", "capture", term]).contains("PS ");
+    let outer = ok(&["session", "new", "--cwd", repo, "-q"]);
+    let inner = ok(&["session", "new", "--cwd", repo, "-q"]);
+    let prompt = |term: &str| ok(&["session", "capture", term]).contains("PS ");
     wait_until("两个终端都出了提示符", || {
         prompt(&outer) && prompt(&inner)
     });
     // 终端的 PATH 里最前面是固定入口：直接打 kuai
-    let attach = format!("kuai term attach {inner}");
-    ok(&["term", "send", &outer, &attach, "--enter"]);
+    let attach = format!("kuai session attach {inner}");
+    ok(&["session", "send", &outer, &attach, "--enter"]);
     wait_until(
         "接入了：外面的终端里看到的是里面那个",
         || {
@@ -567,16 +577,16 @@ fn 命令行_逐条() {
         },
     );
     ok(&[
-        "term", "keys", &outer, "e", "c", "h", "o", "Space", "V", "I", "A", "Enter",
+        "session", "keys", &outer, "e", "c", "h", "o", "Space", "V", "I", "A", "Enter",
     ]);
     wait_until("按键经接入的终端送到了里面", || {
-        ok(&["term", "capture", &inner])
+        ok(&["session", "capture", &inner])
             .lines()
             .any(|line| line.trim() == "VIA")
     });
-    ok(&["term", "keys", &outer, "Ctrl+]"]);
+    ok(&["session", "keys", &outer, "Ctrl+]"]);
     wait_until("断开了，回到外面的终端", || {
-        ok(&["term", "capture", &outer]).contains(&format!("已断开与 {inner} 的连接"))
+        ok(&["session", "capture", &outer]).contains(&format!("已断开与 {inner} 的连接"))
     });
     let (_, listed, _) = run(&["session", "show", &inner, "--json"]);
     let info: Value = serde_json::from_str(&listed).unwrap();
@@ -585,9 +595,9 @@ fn 命令行_逐条() {
     ok(&["session", "close", &outer, &inner, "--yes"]);
 
     // 带着命令新建：预设的命令替用户输入
-    let built = ok(&["term", "new", "--cwd", repo, "--preset", "构建", "-q"]);
+    let built = ok(&["session", "new", "--cwd", repo, "--preset", "构建", "-q"]);
     wait_until("预设的命令运行了", || {
-        ok(&["term", "capture", &built])
+        ok(&["session", "capture", &built])
             .lines()
             .any(|line| line.trim() == "built")
     });
@@ -602,8 +612,8 @@ fn 命令行_逐条() {
     assert_eq!(ok(&["archive", "list", "-q"]), "");
 
     // 名字：预设开的叫预设的名字，重名的第二个起加序号；起名、按名字找、改回默认；归档带着起的名字
-    let first = ok(&["term", "new", "--cwd", repo, "--preset", "构建", "-q"]);
-    let second = ok(&["term", "new", "--cwd", repo, "--preset", "构建", "-q"]);
+    let first = ok(&["session", "new", "--cwd", repo, "--preset", "构建", "-q"]);
+    let second = ok(&["session", "new", "--cwd", repo, "--preset", "构建", "-q"]);
     let shown = |term: &str| -> Value {
         serde_json::from_str(&ok(&["session", "show", term, "--json"])).unwrap()
     };
@@ -618,7 +628,7 @@ fn 命令行_逐条() {
     );
     ok(&["session", "rename", &second]);
     assert_eq!(shown(&second)["label"], "构建 #2");
-    let named = ok(&["term", "new", "--cwd", repo, "--name", "后端", "-q"]);
+    let named = ok(&["session", "new", "--cwd", repo, "--name", "后端", "-q"]);
     assert_eq!(shown(&named)["name"], "后端");
     let archived = ok(&["session", "archive", "后端", "-q"]);
     let info: Value = serde_json::from_str(&ok(&["archive", "show", &archived, "--json"])).unwrap();

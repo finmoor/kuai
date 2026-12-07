@@ -138,9 +138,9 @@ Git 页是一个完整的图形化 Git 客户端，界面和操作向 [Fork](htt
 
 ```bash
 kuai session list                           # 这台主机上的会话：终端、SSH、对话
-kuai term new --cwd ~/app -- claude         # 新开一个终端运行 Claude Code
-kuai term send t3 "运行测试，修复失败的用例" --enter
-kuai term capture t3 --tail 20              # t3 屏幕上的最后 20 行
+kuai session new --cwd ~/app -- claude      # 新开一个终端运行 Claude Code
+kuai session send t3 "运行测试，修复失败的用例" --enter
+kuai session capture t3 --tail 20           # t3 屏幕上的最后 20 行
 kuai task run nightly-review --wait         # 立即运行定时任务，等它结束
 ```
 
