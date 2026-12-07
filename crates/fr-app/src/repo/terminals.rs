@@ -718,6 +718,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> usize {
         let (entry, app) = (self.entry.clone(), self.app.clone());
+        let machine = crate::machines::machine_of(&entry).to_string();
         let dir = String::new();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
@@ -729,6 +730,7 @@ impl RepoView {
                 view.mark_restored();
             }
             view.set_start(start);
+            view.set_machine(machine);
             view
         });
         self.insert_terminal(number, view, String::new(), window, cx)

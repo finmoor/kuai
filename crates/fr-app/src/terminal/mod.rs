@@ -752,7 +752,8 @@ pub struct TerminalView {
     run: Option<Start>,
     /// 下一次新开的会话叫什么（重启时留着原来起的名字），开出来时交给 kuaid
     run_name: String,
-    /// 自己开的：开在哪台电脑（`TermId.machine` 的写法，找它在不在等代理，见 [`Self::proxy_wait`]）
+    /// 正经接着的（会话页、仓库页）：开在哪台电脑（`TermId.machine` 的写法，找它在不在等代理，见
+    /// [`Self::proxy_wait`]）
     machine: Option<String>,
     /// 「只看」接着的：它在终端列表里是哪个（找它在不在等代理，见 [`Self::proxy_wait`]）
     listed: Option<crate::term_board::TermId>,
@@ -1207,12 +1208,16 @@ impl TerminalView {
         crate::presets::display_name(self.title.as_deref(), self.run.as_ref())
     }
 
-    /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设），会话叫 `name`（空的是默认的），
-    /// 开在 `machine`。接上的是已有的会话就不输入。要在第一次画出来（开始连接）之前调用。
-    pub fn run_on_start(&mut self, start: Option<Start>, name: String, machine: String) {
+    /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设），会话叫 `name`（空的是默认的）。
+    /// 接上的是已有的会话就不输入。要在第一次画出来（开始连接）之前调用。
+    pub fn run_on_start(&mut self, start: Option<Start>, name: String) {
         self.run_armed = start.is_some();
         self.run = start;
         self.run_name = name;
+    }
+
+    /// 开在哪台电脑（`TermId.machine` 的写法）：新开的、接上已有的都要，在等代理时显示提示条。
+    pub fn set_machine(&mut self, machine: String) {
         self.machine = Some(machine);
     }
 
@@ -1237,7 +1242,7 @@ impl TerminalView {
     }
 
     /// 要运行的命令在等主机的代理就绪（主窗口的终端列表里报的）。「只看」接着的按列表里的编号找，
-    /// 自己开的按电脑和 kuaid 给的编号找。
+    /// 正经接着的按电脑（[`Self::set_machine`]）和 kuaid 给的编号找。
     fn proxy_wait(&self, cx: &App) -> Option<fr_core::proxy::Wait> {
         let id = match (&self.listed, &self.machine) {
             (Some(id), _) => id.clone(),
