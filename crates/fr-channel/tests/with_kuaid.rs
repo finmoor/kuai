@@ -314,6 +314,7 @@ fn 新开的会话带着要输入的命令_第一句话原样给到程序() {
             exits: true,
         },
         prompt: prompt.into(),
+        name: String::new(),
     };
     let mut stream = open_term(&conn, "launch", &home.files(), Some(launch));
     let (term, created, _) = opened(&mut stream);

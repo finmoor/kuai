@@ -33,6 +33,8 @@ pub enum Cmd {
     Daemon(DaemonCmd),
     #[command(subcommand, about = tr("开机时启动常驻进程"))]
     Autostart(AutostartCmd),
+    #[command(subcommand, about = tr("此主机的代理"))]
+    Proxy(ProxyCmd),
     #[command(about = tr("程序和数据文件的位置"))]
     Paths,
     #[command(about = tr("常驻进程日志"))]
@@ -112,6 +114,24 @@ pub enum AutostartCmd {
     Enable,
     #[command(about = tr("关闭开机时启动"))]
     Disable,
+}
+
+#[derive(Subcommand)]
+pub enum ProxyCmd {
+    #[command(about = tr("代理的地址和状态"))]
+    Status,
+    #[command(about = tr("设置代理，对新建的会话生效"))]
+    Set {
+        #[arg(value_name = trc("参数名", "地址"), help = tr("如 http://127.0.0.1:7890"))]
+        address: String,
+    },
+    #[command(about = tr("清除代理"))]
+    Clear,
+    #[command(about = tr("设置 OpenCode 是否以 --standalone 启动，设有代理时生效"))]
+    Opencode {
+        #[arg(value_name = "yes|no")]
+        on: Toggle,
+    },
 }
 
 #[derive(Args)]

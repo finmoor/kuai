@@ -2013,9 +2013,18 @@ impl Workspace {
 
     /// 到「管理此主机」的预设那一项（新建终端菜单里的「管理预设…」、设置里「新建终端」那一行）。
     pub fn open_host_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.manager.update(cx, |manager, cx| {
-            manager.show_section(crate::manager::Section::Presets, None, cx)
-        });
+        self.open_host_section(crate::manager::Section::Presets, window, cx);
+    }
+
+    /// 到「管理此主机」的某一项（预设、常驻进程里的代理……）。
+    pub fn open_host_section(
+        &mut self,
+        section: crate::manager::Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.manager
+            .update(cx, |manager, cx| manager.show_section(section, None, cx));
         if self.showing_settings {
             self.toggle_settings(window, cx);
         }

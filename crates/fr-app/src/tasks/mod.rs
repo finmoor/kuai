@@ -332,6 +332,24 @@ impl AppState {
         })
     }
 
+    /// 在等代理的那次运行不再等（记成「已跳过」，随订阅推来）。
+    pub fn cancel_task_wait(&mut self, key: &str, run: &str, cx: &mut Context<Self>) {
+        let Some(conn) = self.task_conn(key, cx) else {
+            return;
+        };
+        let call = conn.task_cancel(run);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |_, cx| {
+                    let text = tf!("取消失败：{err}", err = format!("{err:#}"));
+                    cx.emit(Notice::Error(text.into()));
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// 立即运行一次。跳过了、没运行成的说一声原因。
     pub fn run_task(&mut self, key: &str, id: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {

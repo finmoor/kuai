@@ -973,6 +973,37 @@ impl ChatView {
         .detach();
     }
 
+    /// 不再等代理：程序不启动，排着的话放回输入框（已有的字接在后面）。
+    fn cancel_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("对话页：不再等代理");
+        let call = self.conn.cancel_launch(&self.id.term);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(texts) if !texts.is_empty() => {
+                        let mut text = texts.join("\n\n");
+                        let typed = this.input.read(cx).value().to_string();
+                        if !typed.trim().is_empty() {
+                            text.push_str("\n\n");
+                            text.push_str(&typed);
+                        }
+                        this.input
+                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        let text = tf!("取消失败：{err}", err = format!("{err:#}"));
+                        this.notice = Some(text.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 不要到点自动继续了。
     fn cancel_resume(&mut self, cx: &mut Context<Self>) {
         let call = self.conn.agent_set(&Set {

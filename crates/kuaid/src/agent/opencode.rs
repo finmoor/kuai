@@ -44,17 +44,22 @@ struct Server {
 
 static SERVERS: Mutex<Option<HashMap<String, Arc<Server>>>> = Mutex::new(None);
 
-/// 这个预设命令的服务；没有就启动一个。
+/// 这个预设命令的服务；没有就启动一个。代理的环境变量在启动服务时定：改了代理的另起一个，新会话
+/// 用新的，旧的没人用了自己停（[`IDLE_STOP`]）。
 fn server(command: &str) -> Result<Arc<Server>> {
+    let key = match crate::proxy::current() {
+        Some(proxy) => format!("{command}\n{}", proxy.url),
+        None => command.to_string(),
+    };
     let mut servers = lock(&SERVERS);
     let servers = servers.get_or_insert_default();
-    if let Some(server) = servers.get(command)
+    if let Some(server) = servers.get(&key)
         && server.alive.load(Ordering::SeqCst)
     {
         return Ok(server.clone());
     }
     let server = Server::start(command)?;
-    servers.insert(command.to_string(), server.clone());
+    servers.insert(key, server.clone());
     Ok(server)
 }
 

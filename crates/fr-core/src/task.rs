@@ -586,6 +586,41 @@ fn subcommand(command: &str) -> Option<&str> {
     (!word.is_empty()).then_some(word)
 }
 
+/// OpenCode 管理用的子命令（不是打开会话）：不加 `--standalone`。
+const OPENCODE_MANAGE: &[&str] = &[
+    "upgrade",
+    "update",
+    "uninstall",
+    "acp",
+    "api",
+    "debug",
+    "auth",
+    "mcp",
+    "plugin",
+    "models",
+    "stats",
+    "session",
+    "service",
+    "reload",
+    "pair",
+    "serve",
+];
+
+/// OpenCode 的命令加上 `--standalone`：用自己的服务，不连这台电脑上已在运行的后台服务（主机设了
+/// 代理、选了以 `--standalone` 启动时 kuaid 输入前加，见 `Store::opencode_standalone`）。不是
+/// OpenCode、管理用的子命令、已带 `--standalone` 或 `--server` 的原样返回。
+pub fn opencode_standalone(command: &str) -> String {
+    let keep = ArgStyle::detect(command) != Some(ArgStyle::OpenCode)
+        || subcommand(command).is_some_and(|word| OPENCODE_MANAGE.contains(&word))
+        || command.split_whitespace().any(|word| {
+            word == "--standalone" || word == "--server" || word.starts_with("--server=")
+        });
+    match keep {
+        true => command.to_string(),
+        false => format!("{} --standalone", command.trim_end()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,6 +1024,39 @@ mod tests {
         );
         assert!(ArgStyle::OpenCode.effort_needs_model());
         assert!(!ArgStyle::Claude.effort_needs_model());
+    }
+
+    #[test]
+    fn opencode_加_standalone_管理命令和已指定服务的不加() {
+        assert_eq!(opencode_standalone("opencode"), "opencode --standalone");
+        assert_eq!(
+            opencode_standalone("XDG_CONFIG_HOME=~/alt opencode mini "),
+            "XDG_CONFIG_HOME=~/alt opencode mini --standalone"
+        );
+        // 加在提示词前面
+        let mut launch = compose(
+            "opencode",
+            Some(ArgStyle::OpenCode),
+            "openai/gpt-6-astra",
+            "high",
+            Confirm::Default,
+        );
+        launch.command = opencode_standalone(&launch.command);
+        assert_eq!(
+            launch.line(Shell::Posix),
+            r#"opencode run -m openai/gpt-6-astra#high --standalone " $KUAI_TASK_PROMPT""#
+        );
+        for same in [
+            "opencode --standalone",
+            "opencode --server http://127.0.0.1:4096",
+            "opencode --server=http://127.0.0.1:4096",
+            "opencode models",
+            "opencode serve",
+            "claude",
+            "codex --yolo",
+        ] {
+            assert_eq!(opencode_standalone(same), same);
+        }
     }
 
     #[test]

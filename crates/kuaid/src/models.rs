@@ -45,8 +45,12 @@ pub fn list(ask: &ModelAsk) -> Result<ModelList> {
     }
     let list = match ask.style {
         ArgStyle::Codex => codex(&ask.command)?,
-        ArgStyle::OpenCode => run_models(&ask.command, parse_opencode)?,
-        ArgStyle::Antigravity => run_models(&ask.command, parse_agy)?,
+        // 主机的代理设置要 OpenCode 用自己的服务时，列模型也一样
+        ArgStyle::OpenCode => match crate::proxy::opencode_standalone() {
+            true => run_models(&ask.command, "models --standalone", parse_opencode)?,
+            false => run_models(&ask.command, "models", parse_opencode)?,
+        },
+        ArgStyle::Antigravity => run_models(&ask.command, "models", parse_agy)?,
         ArgStyle::Claude => bail!(tr("Claude Code 不支持列出模型")),
     };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -129,12 +133,12 @@ fn parse_codex(text: &str) -> Result<Vec<ModelInfo>> {
     Ok(listed.into_iter().map(|(_, model)| model).collect())
 }
 
-/// 运行 `<程序> models`，按 `parse` 读出模型。
-fn run_models(command: &str, parse: fn(&str) -> Vec<ModelInfo>) -> Result<ModelList> {
+/// 运行 `<程序> <args>`（`models`），按 `parse` 读出模型。
+fn run_models(command: &str, args: &str, parse: fn(&str) -> Vec<ModelInfo>) -> Result<ModelList> {
     let program = task::program_word(command)
         .map(task::program_name)
         .unwrap_or_default();
-    let out = launch_env::run(command, "models", WAIT)
+    let out = launch_env::run(command, args, WAIT)
         .with_context(|| tf!("运行 {program} models 失败", program = program.as_str()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let models = parse(&strip_ansi(&text));

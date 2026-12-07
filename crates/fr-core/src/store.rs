@@ -9,7 +9,8 @@
 //! 和这台电脑上的 Kuai 配置的服务器（不含密码，连上来的电脑经这台连接它们）。开着哪些标签页、
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
 //!
-//! 还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。
+//! 还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。代理
+//! （[`Store::proxy`]）同理：这台电脑上启动的程序经它访问网络。
 //! 还有 SSH 页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
 //! 连着这台的哪个 Kuai 都能改；密码、口令另存（见 kuaid 的 `sshx::secrets`）。SSH 页的主机和
 //! `servers`（这台电脑的 Kuai 管理的主机）是两张表，互不相干。
@@ -75,6 +76,14 @@ pub struct Store {
     /// 各主机上次连接的时刻（Unix 秒），按主机 id
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recent: BTreeMap<String, u64>,
+    /// 这台电脑的代理（规整过的 `http://主机:端口`，见 [`crate::proxy`]）：Kuai 在这台电脑上启动的
+    /// 终端、对话会话和 git 经它访问网络。空着不设
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proxy: String,
+    /// 设了代理时，Kuai 启动 OpenCode 加 `--standalone`：用自己的服务，不连这台电脑上已在运行的
+    /// 后台服务（那个服务不一定经代理）。见 [`crate::task::opencode_standalone`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opencode_standalone: bool,
 }
 
 /// 一个工作区。
@@ -452,6 +461,15 @@ pub enum Op {
         id: String,
         at: u64,
     },
+    /// 设代理（写法见 [`crate::proxy::Proxy::parse`]，存规整过的）；空的是不设
+    SetProxy {
+        #[serde(default)]
+        proxy: String,
+    },
+    /// 设了代理时 OpenCode 以 `--standalone` 启动（[`Store::opencode_standalone`]）
+    SetOpencodeStandalone {
+        on: bool,
+    },
 }
 
 impl Op {
@@ -689,8 +707,23 @@ impl Store {
                     self.recent.insert(id.clone(), *at);
                 }
             }
+            Op::SetProxy { proxy } => {
+                self.proxy = match proxy.trim() {
+                    "" => String::new(),
+                    text => crate::proxy::Proxy::parse(text)?.url,
+                };
+            }
+            Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
         }
         Ok(())
+    }
+
+    /// 设了的代理；没设、写法不对（手改过文件）是 None。
+    pub fn proxy(&self) -> Option<crate::proxy::Proxy> {
+        match self.proxy.is_empty() {
+            true => None,
+            false => crate::proxy::Proxy::parse(&self.proxy).ok(),
+        }
     }
 
     fn add_repo(&mut self, path: &str, windows: bool) {

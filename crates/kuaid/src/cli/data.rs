@@ -8,7 +8,7 @@ use fr_core::store::{Op, RepoRef, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{HostCmd, PresetCmd, PresetFields, RepoCmd, Toggle, WorkspaceCmd};
+use super::args::{HostCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, Toggle, WorkspaceCmd};
 use super::client::Client;
 use super::out::{self, Ctx, Table};
 use super::session::absolute;
@@ -487,6 +487,54 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
             }
         }
     }
+}
+
+/// `kuaid proxy`：看、设、清此主机的代理（存在状态文件里，和桌面端「常驻进程」页的是同一项）。
+pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    let store = match cmd {
+        ProxyCmd::Status => client.store()?,
+        ProxyCmd::Set { address } => client.apply(vec![Op::SetProxy { proxy: address }])?,
+        ProxyCmd::Clear => client.apply(vec![Op::SetProxy {
+            proxy: String::new(),
+        }])?,
+        ProxyCmd::Opencode { on } => client.apply(vec![Op::SetOpencodeStandalone {
+            on: on == Toggle::Yes,
+        }])?,
+    };
+    let state = match store.proxy.is_empty() {
+        true => None,
+        false => {
+            let status: fr_core::protocol::DaemonStatus =
+                client.call_as(fr_core::protocol::method::DAEMON_STATUS, json!({}))?;
+            status.proxy
+        }
+    };
+    if ctx.json {
+        return out::json(&json!({
+            "proxy": store.proxy,
+            "ready": state.as_ref().map(|state| state.ready),
+            "waiting": state.as_ref().map_or(0, |state| state.waiting),
+            "opencode_standalone": store.opencode_standalone,
+        }));
+    }
+    if ctx.quiet {
+        return Ok(());
+    }
+    let line = match (store.proxy(), state) {
+        (None, _) => tr("代理：未设置").to_string(),
+        (Some(proxy), Some(state)) if !state.ready => tf!(
+            "代理：{url} · 无法连接 · {n} 个等待中",
+            url = proxy.url.as_str(),
+            n = state.waiting.to_string()
+        ),
+        (Some(proxy), _) => tf!("代理：{url} · 已就绪", url = proxy.url.as_str()),
+    };
+    println!("{line}");
+    if store.opencode_standalone {
+        println!("{}", tr("OpenCode：以 --standalone 启动"));
+    }
+    Ok(())
 }
 
 pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {

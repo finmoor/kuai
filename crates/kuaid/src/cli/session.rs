@@ -105,8 +105,11 @@ fn kind_label(kind: SessionKind) -> &'static str {
     }
 }
 
-/// 现在怎么样：运行中、已结束；对话会话按程序的状态；SSH 按连到哪一步。
+/// 现在怎么样：等待代理、运行中、已结束；对话会话按程序的状态；SSH 按连到哪一步。
 fn state_label(info: &TermInfo) -> String {
+    if let Some(wait) = &info.wait {
+        return tf!("等待代理 · {proxy}", proxy = wait.proxy.as_str());
+    }
     if let Some(brief) = &info.agent {
         return chat_status(brief.status).into();
     }
@@ -605,17 +608,22 @@ fn free_key(client: &mut Client, cwd: &str) -> Result<String> {
 fn term_new(ctx: &Ctx, args: TermNew) -> Result<()> {
     let mut client = Client::connect(true)?;
     let cwd = absolute(args.cwd.as_deref().unwrap_or("."));
-    let (command, start) = match (&args.preset, args.command.is_empty()) {
+    let (command, start, name) = match (&args.preset, args.command.is_empty()) {
         (Some(_), false) => return Err(out::usage(tr("无法同时使用 --preset 和命令"))),
         (Some(query), true) => {
             let preset = find_preset(&client.store()?, query)?;
             (
                 Some(preset.command.clone()),
                 Some(SessionStart::of(&preset)),
+                preset.name,
             )
         }
-        (None, false) => (Some(command_line(&args.command, client.windows())), None),
-        (None, true) => (None, None),
+        (None, false) => (
+            Some(command_line(&args.command, client.windows())),
+            None,
+            String::new(),
+        ),
+        (None, true) => (None, None, String::new()),
     };
     // 只输入命令，不带第一句话
     let launch = command.map(|command| TermLaunch {
@@ -626,6 +634,7 @@ fn term_new(ctx: &Ctx, args: TermNew) -> Result<()> {
             exits: false,
         },
         prompt: String::new(),
+        name,
     });
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
     let params = json!({

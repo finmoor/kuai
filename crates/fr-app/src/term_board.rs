@@ -315,6 +315,8 @@ pub struct Row {
     pub ssh: Option<fr_core::protocol::SshBrief>,
     /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
     pub start: Option<presets::Start>,
+    /// 要运行的命令、对话会话的程序在等主机的代理就绪（见 `crate::proxy`）
+    pub wait: Option<fr_core::proxy::Wait>,
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
@@ -1309,6 +1311,7 @@ impl TermBoard {
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting),
             ssh: listed.info.ssh.clone(),
             start: listed.info.start.clone(),
+            wait: listed.info.wait.clone(),
         }
     }
 
@@ -1332,6 +1335,17 @@ impl TermBoard {
             .iter()
             .find(|listed| listed.info.term == id.term)?;
         Some(self.make_row(&id.machine, listed))
+    }
+
+    /// 这个会话在等代理就绪（[`Row::wait`]，不另算整行）。
+    pub fn wait_of(&self, id: &TermId) -> Option<&fr_core::proxy::Wait> {
+        self.lists
+            .get(&id.machine)?
+            .iter()
+            .find(|listed| listed.info.term == id.term)?
+            .info
+            .wait
+            .as_ref()
     }
 }
 
@@ -1642,6 +1656,7 @@ pub(crate) mod tests {
             agent: None,
             asking: false,
             start: None,
+            wait: None,
         }
     }
 

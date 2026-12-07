@@ -114,6 +114,12 @@ pub struct Tasks {
     hold: Mutex<Hold>,
     /// 「上一次仍在运行」就跳过的任务，正在检查、启动中的：检查和登记之间没有空隙
     starting: Mutex<HashSet<String>>,
+    /// 在等代理的运行（[`Outcome::Waiting`]，编号 `w…`）：不存盘，推给订阅的、`task.get` 时放在
+    /// 运行记录的最前面。只在持着 `file` 的锁时动它
+    waiting: Mutex<Vec<Run>>,
+    /// 点了取消（`task.cancel`）、还没停下的等代理的运行
+    cancelled: Mutex<HashSet<String>>,
+    next_wait: std::sync::atomic::AtomicU64,
 }
 
 /// `starting` 里的一个占位，离开时拿掉。
@@ -165,6 +171,9 @@ impl Tasks {
             queue: Mutex::default(),
             hold: Mutex::default(),
             starting: Mutex::default(),
+            waiting: Mutex::default(),
+            cancelled: Mutex::default(),
+            next_wait: Default::default(),
         }
     }
 
@@ -190,9 +199,10 @@ impl Tasks {
         Some(session)
     }
 
-    /// 现在的整份，带上主机的钟。
+    /// 现在的整份，带上主机的钟和在等代理的运行。
     pub fn get(&self) -> TaskFile {
-        pushed(&self.file.lock().unwrap())
+        let file = self.file.lock().unwrap();
+        pushed(&file, &self.waiting.lock().unwrap())
     }
 
     /// 有没有启用的、会按时运行的任务：有就不空闲退出。
@@ -219,7 +229,8 @@ impl Tasks {
     /// 订阅 `tasks`：持着锁登记、推快照，和改动的推送不会交错。
     pub fn join(&self, events: &Events, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
         let file = self.file.lock().unwrap();
-        events.join(conn, id, out, Topic::Tasks, Now::Items(items(&file)), since);
+        let now = Now::Items(items(&file, &self.waiting.lock().unwrap()));
+        events.join(conn, id, out, Topic::Tasks, now, since);
     }
 
     /// 执行一串改动，存盘，推给订阅的。
@@ -237,7 +248,7 @@ impl Tasks {
             self.notify(&file);
             self.prune_screens(&file);
         }
-        Ok(pushed(&file))
+        Ok(pushed(&file, &self.waiting.lock().unwrap()))
     }
 
     /// 存盘。到期的还没启动完时，游标停在登记之前（见 [`Hold`]）。
@@ -264,7 +275,8 @@ impl Tasks {
     /// 推给订阅的。持着 `file` 的锁调用：推出去的先后和改的先后一致。
     fn notify(&self, file: &TaskFile) {
         if let Some(events) = self.events.get() {
-            events.publish(Topic::Tasks, Now::Items(items(file)));
+            let now = Now::Items(items(file, &self.waiting.lock().unwrap()));
+            events.publish(Topic::Tasks, now);
         }
     }
 
@@ -315,6 +327,28 @@ impl Tasks {
             .task(id)
             .cloned()
             .with_context(|| tf!("任务 {id} 不存在", id))?;
+        // 设了代理、还没就绪：先回「等待代理就绪」，在后台等（最多 10 分钟）再照常启动、记录
+        if let Some(proxy) = crate::proxy::blocked() {
+            let at = clock::now().wall;
+            let waiting = Run {
+                task: task.id.clone(),
+                at,
+                started: now_secs(),
+                trigger: Trigger::Manual,
+                outcome: Outcome::Waiting,
+                wait: Some(fr_core::proxy::Wait {
+                    proxy,
+                    since: now_secs() * 1000,
+                    run: run_name(&task),
+                }),
+                ..Default::default()
+            };
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                shared.tasks.start_run(&shared, &task, at, Trigger::Manual);
+            });
+            return Ok(waiting);
+        }
         Ok(self.start_run(shared, &task, clock::now().wall, Trigger::Manual))
     }
 
@@ -475,6 +509,12 @@ impl Tasks {
             },
             _ => None,
         };
+        // 设了代理、还没就绪：先等它，再建工作树、开终端（等的时候占着上面的位，算「仍在运行」）
+        if let Some((outcome, reason)) = self.wait_proxy(task, &run) {
+            run.outcome = outcome;
+            run.reason = reason;
+            return self.record(shared, task, run);
+        }
         match self.launch(shared, task, &at, &mut run) {
             Ok(()) => {}
             Err(err) => {
@@ -484,6 +524,61 @@ impl Tasks {
             }
         }
         self.record(shared, task, run)
+    }
+
+    /// 启动前等代理就绪（最多 [`crate::proxy::background_limit`]）：等的时候这次运行以
+    /// [`Outcome::Waiting`] 推给订阅的（不存盘）。就绪了是 None；取消了、超时了是要记的结果和原因。
+    fn wait_proxy(&self, task: &Task, run: &Run) -> Option<(Outcome, String)> {
+        let id = format!("w{}", self.next_wait.fetch_add(1, Ordering::SeqCst) + 1);
+        let waited = crate::proxy::wait_ready(
+            &run_name(task),
+            Some(crate::proxy::background_limit()),
+            || self.cancelled.lock().unwrap().contains(&id),
+            |wait| {
+                let file = self.file.lock().unwrap();
+                {
+                    let mut waiting = self.waiting.lock().unwrap();
+                    waiting.retain(|shown| shown.id != id);
+                    if let Some(wait) = wait {
+                        let shown = Run {
+                            id: id.clone(),
+                            outcome: Outcome::Waiting,
+                            wait: Some(wait),
+                            ..run.clone()
+                        };
+                        waiting.insert(0, shown);
+                    }
+                }
+                self.notify(&file);
+            },
+        );
+        self.cancelled.lock().unwrap().remove(&id);
+        match waited {
+            crate::proxy::Waited::Ready => None,
+            crate::proxy::Waited::Cancelled => {
+                Some((Outcome::Skipped, tr("已取消等待代理").to_string()))
+            }
+            crate::proxy::Waited::TimedOut(proxy) => {
+                Some((Outcome::Failed, crate::proxy::timed_out(&proxy)))
+            }
+        }
+    }
+
+    /// `task.cancel`：在等代理的那次运行不再等，记成「已跳过」。
+    pub fn cancel(&self, run: &str) -> Result<()> {
+        let waiting = self
+            .waiting
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|shown| shown.id == run);
+        if !waiting {
+            bail!(fr_core::protocol::ApiError::not_found(tr(
+                "该运行未在等待代理"
+            )));
+        }
+        self.cancelled.lock().unwrap().insert(run.to_string());
+        Ok(())
     }
 
     /// 占位：这个任务已经有一次在启动、或者上一次仍在运行时没有。
@@ -575,9 +670,9 @@ impl Tasks {
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
         let shell = shell_kind(&task.shell);
-        let line = task.launch.typed_line(shell);
-        let paste =
-            (task.launch.prompt_via(shell) == PromptVia::Paste).then(|| task.prompt.clone());
+        let launch = crate::proxy::adjust(&task.launch);
+        let line = launch.typed_line(shell);
+        let paste = (launch.prompt_via(shell) == PromptVia::Paste).then(|| task.prompt.clone());
         let weak = Arc::downgrade(shared);
         let (term, term_at) = (session.id.clone(), session.created_at());
         std::thread::spawn(move || {
@@ -1145,15 +1240,23 @@ fn settle(run: &mut Run, quiet: Option<Duration>, entered: Option<Duration>, now
     }
 }
 
-/// 给客户端的一份：带上主机的钟、常驻进程是不是 root（这两样不存盘）。
-fn pushed(file: &TaskFile) -> TaskFile {
+/// 任务运行的程序叫什么（等代理时界面上写「就绪后运行 …」）。
+fn run_name(task: &Task) -> String {
+    task::program_word(task.program_command())
+        .map(task::program_name)
+        .unwrap_or_default()
+}
+
+/// 给客户端的一份：带上主机的钟、常驻进程是不是 root、在等代理的运行（这几样不存盘）。
+fn pushed(file: &TaskFile, waiting: &[Run]) -> TaskFile {
     let mut copy = file.clone();
     copy.clock = Some(clock::now().clock);
+    copy.runs.splice(0..0, waiting.iter().cloned());
     copy
 }
 
-/// 订阅 `tasks` 推的对象：任务、运行记录（新的在前）、主机的钟（编号为空）。
-fn items(file: &TaskFile) -> Vec<Item> {
+/// 订阅 `tasks` 推的对象：任务、运行记录（新的在前，在等代理的最前）、主机的钟（编号为空）。
+fn items(file: &TaskFile, waiting: &[Run]) -> Vec<Item> {
     let item = |kind, id: &str, data| Item {
         kind,
         id: id.to_string(),
@@ -1167,7 +1270,7 @@ fn items(file: &TaskFile) -> Vec<Item> {
             serde_json::to_value(task).unwrap_or_default(),
         )
     });
-    let runs = (file.runs.iter()).map(|run| {
+    let runs = (waiting.iter().chain(&file.runs)).map(|run| {
         item(
             "run",
             &run.id,
@@ -1233,19 +1336,34 @@ fn shell_kind(shell: &[String]) -> Shell {
     }
 }
 
-/// 新建会话页开的会话（`term.open` 的 `launch`）：和任务的运行一样替用户输入命令和
-/// 第一句话。
+/// 新开的会话里要运行的命令（`term.open` 的 `launch`：新建会话页、预设、归档的「继续」）：和任务
+/// 的运行一样替用户输入命令和第一句话。设了代理、还没就绪时先等它，一直等到就绪；点了取消、等的时候
+/// 有人在这个终端里敲了键、会话结束了就不输入。
 pub(crate) fn type_first(
     session: Arc<Session>,
     first: fr_core::protocol::TermLaunch,
     shell: &[String],
 ) {
     let shell = shell_kind(shell);
-    let line = first.launch.typed_line(shell);
-    let paste = (first.launch.prompt_via(shell) == PromptVia::Paste
-        && !first.prompt.trim().is_empty())
-    .then_some(first.prompt);
+    let run = match first.name.trim() {
+        "" => task::program_word(&first.launch.command)
+            .map(task::program_name)
+            .unwrap_or_default(),
+        name => name.to_string(),
+    };
     std::thread::spawn(move || {
+        if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
+            return;
+        }
+        // 等完再拼：等的时候代理的设置可能改了
+        let launch = crate::proxy::adjust(&first.launch);
+        let asked = !first.prompt.trim().is_empty();
+        // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
+        let line = match asked {
+            true => launch.typed_line(shell),
+            false => launch.line(shell),
+        };
+        let paste = (asked && launch.prompt_via(shell) == PromptVia::Paste).then_some(first.prompt);
         type_when_ready(session, line, paste);
     });
 }

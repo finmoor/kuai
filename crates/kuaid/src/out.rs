@@ -303,6 +303,13 @@ mod tests {
         (response, vec![b'x'; len])
     }
 
+    /// 等写线程把队列里的拿走（之后卡在写上）：不等的话它可能连后面放的一起拿走。
+    fn wait_taken(out: &Outbox) {
+        while !out.0.queue.lock().unwrap().frames.is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn 消息按放进去的顺序写出来() {
         let (reader, writer) = std::io::pipe().unwrap();
@@ -356,6 +363,7 @@ mod tests {
         let out = Outbox::new(writer);
         let (big, payload) = chunk(9, 1 << 20);
         while out.try_send(&big, &payload) {}
+        wait_taken(&out);
         let before = out.0.queue.lock().unwrap().bytes;
         for round in 0..100u64 {
             let (snapshot, payload) = chunk(5, 1000 + round as usize);
@@ -398,6 +406,7 @@ mod tests {
         let out = Outbox::new(writer);
         let (big, payload) = chunk(9, 1 << 20);
         while out.try_send(&big, &payload) {}
+        wait_taken(&out);
         let tagged = |n: u64| Response {
             id: 5,
             chunk: true,

@@ -1335,3 +1335,71 @@ fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
     let error = response.error.expect("没装的程序该报错").message;
     assert!(error.contains("kuai-no-such-opencode"), "{error}");
 }
+
+#[test]
+fn 代理没就绪时_命令等它就绪再输入一次_大小写的变量都设() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-proxy");
+    let mut client = home.connect(&exe);
+    client.hello();
+    // 一个空着的端口当还没起来的代理
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let ops = json!({ "ops": [{ "op": "set_proxy", "proxy": addr }] });
+    client.call("state.apply", ops);
+    let command =
+        r#"echo "PROXY=$HTTPS_PROXY|$https_proxy|$HTTP_PROXY|$http_proxy|NO=$NO_PROXY|$no_proxy""#;
+    let launch = json!({ "launch": { "command": command, "prompt": "paste" }, "name": "测试程序" });
+    let id = client.send(
+        "term.open",
+        json!({ "key": "/repo", "cwd": home.dir, "cols": 200, "rows": 24, "launch": launch }),
+        &[],
+    );
+    let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
+    assert_eq!(response.error, None, "开不了终端");
+    let term = serde_json::from_value::<TermOpened>(response.result.unwrap())
+        .unwrap()
+        .term;
+    wait_until("列表里写着在等代理", || {
+        let terms = client.terms();
+        terms
+            .iter()
+            .any(|info| info.term == term && info.wait.is_some())
+    });
+    // 画面上命令输出的那几行（输入的那一行以提示符开头，不算）
+    let outputs = |client: &mut Client| {
+        let capture = client.call("term.capture", json!({ "term": term }));
+        let text = capture["text"].as_str().unwrap().to_string();
+        let lines: Vec<String> = (text.lines())
+            .filter(|line| line.starts_with("PROXY=http"))
+            .map(str::to_string)
+            .collect();
+        (lines, text)
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    let (lines, text) = outputs(&mut client);
+    assert!(lines.is_empty(), "代理没就绪就输入了：{text}");
+
+    // 代理起来了：输入一次；大写、小写的都设了，本机地址不走代理
+    let listener = std::net::TcpListener::bind(&addr).unwrap();
+    wait_until("代理就绪后输入的命令的输出", || {
+        !outputs(&mut client).0.is_empty()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let (lines, text) = outputs(&mut client);
+    assert_eq!(lines.len(), 1, "只输入一次：{text}");
+    let url = format!("http://{addr}");
+    assert!(
+        lines[0].starts_with(&format!("PROXY={url}|{url}|{url}|{url}|NO=")),
+        "{text}"
+    );
+    assert!(lines[0].contains("127.0.0.1,::1|"), "{text}");
+    assert!(lines[0].ends_with("127.0.0.1,::1"), "{text}");
+    let terms = client.terms();
+    assert!(terms.iter().all(|info| info.wait.is_none()));
+    drop(listener);
+}

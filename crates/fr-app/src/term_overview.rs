@@ -1498,8 +1498,7 @@ impl TermOverview {
             self.set_peek(Some(peek), cx);
             return;
         }
-        let view =
-            cx.new(|cx| TerminalView::watch(&conn, &row.id.term, row.cols, row.rows, window, cx));
+        let view = cx.new(|cx| TerminalView::watch(&conn, &row.id, row.cols, row.rows, window, cx));
         let events = self.link_view(&view, &row.entry, cx);
         // 正往里输入时它改了大小、被别处重启了：换上新建的那个，焦点跟过去。大小是别处改的，跟着它，
         // 这边打字、点画面时再要回来（不然两台电脑焦点都停在这个终端里时一直来回改，见
@@ -2554,6 +2553,7 @@ impl TermOverview {
             None => None,
         };
         let first = std::cell::Cell::new(first);
+        let machine = crate::machines::machine_of(&slot.entry).to_string();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
                 move |cx| {
@@ -2567,7 +2567,7 @@ impl TermOverview {
                 cx,
             );
             match fresh {
-                Some((_, start, name)) => view.run_on_start(start, name),
+                Some((_, start, name)) => view.run_on_start(start, name, machine),
                 None => view.set_start(listed),
             }
             view
@@ -3669,8 +3669,8 @@ impl TermOverview {
             }
         }
         for (at, row, conn) in stale {
-            let view = cx
-                .new(|cx| TerminalView::watch(&conn, &row.id.term, row.cols, row.rows, window, cx));
+            let view =
+                cx.new(|cx| TerminalView::watch(&conn, &row.id, row.cols, row.rows, window, cx));
             let events = self.link_view(&view, &row.entry, cx);
             let old = self
                 .split
@@ -4216,8 +4216,8 @@ impl TermOverview {
         Self::row_status(row, cx)
     }
 
-    /// 会话的状态（行尾）：未连接、已退出、待查看、运行中，别的写多久以前有过输出。仓库页的详情面板
-    /// 也用它。
+    /// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中，别的写多久以前有过输出。仓库页的
+    /// 详情面板也用它。
     pub(crate) fn row_status(row: &Row, cx: &App) -> Div {
         let theme = cx.theme();
         let base = h_flex()
@@ -4231,6 +4231,13 @@ impl TermOverview {
         }
         if !row.alive {
             return base.child(tr("已退出"));
+        }
+        // 要运行的命令、对话会话的程序在等主机的代理就绪
+        if row.wait.is_some() {
+            return base
+                .text_color(theme.warning)
+                .child(icon(IconName::LoaderCircle))
+                .child(tr("等待代理"));
         }
         if row.wants_look() {
             return base

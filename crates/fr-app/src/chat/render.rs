@@ -1489,10 +1489,45 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 进行中（第六版 `.live`）：转圈、在做什么、干了多久，后面「停止」；在等确认、等回答时写这个。
+    /// 进行中（第六版 `.live`）：转圈、在做什么、干了多久，后面「停止」；在等确认、等回答时写这个；
+    /// 程序还没启动、在等主机的代理就绪时写等了多久，后面「代理设置…」「取消」。
     fn render_working(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, warning) = (theme.muted_foreground, theme.foreground, theme.warning);
+        if let Some(wait) = self.state.info.wait.clone() {
+            let waited = self.host_now().saturating_sub(wait.since) / 1000;
+            let text = tf!(
+                "等待代理就绪 · {proxy} · {time}",
+                proxy = wait.proxy,
+                time = fr_core::task_text::duration(waited)
+            );
+            let link = |id: &'static str, label: &'static str| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .ml(px(4.))
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(label)
+            };
+            return h_flex()
+                .gap(px(9.))
+                .min_h(px(26.))
+                .text_size(fonts::chat_px(14.))
+                .text_color(muted)
+                .child(Busy::new().xsmall().color(muted))
+                .child(ui::clipped("chat-live-proxy", text).flex_shrink(1.))
+                .child(
+                    link("chat-proxy-settings", tr("代理设置…"))
+                        .on_click(|_, _, cx| crate::proxy::open_settings(cx)),
+                )
+                .child(
+                    link("chat-proxy-cancel", tr("取消"))
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_wait(window, cx))),
+                )
+                .into_any_element();
+        }
         if let Some(ask) = self.current_ask() {
             let (icon, text) = match &ask.kind {
                 fr_core::agent::AskKind::Question { .. } => {

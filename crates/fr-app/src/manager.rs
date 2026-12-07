@@ -76,6 +76,8 @@ pub struct ManagerView {
     adding: Option<Entity<crate::host_add::HostAdd>>,
     /// 「连接」里的表单：哪台主机的、表单（见 [`Self::conn_form`]）
     conn_form: Option<(String, Entity<HostForm>)>,
+    /// 「常驻进程」里代理那一行（见 [`Self::proxy_field`]）
+    proxy_field: Option<Entity<crate::proxy::ProxyField>>,
     /// 主机主目录下找到的仓库（连上、列表还空着时找一次，见 [`Self::discover`]）
     discovered: std::collections::HashMap<String, Discovered>,
     _subscriptions: Vec<Subscription>,
@@ -188,6 +190,7 @@ impl ManagerView {
             me: cx.weak_entity(),
             adding: None,
             conn_form: None,
+            proxy_field: None,
             discovered: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         }
@@ -708,6 +711,32 @@ impl ManagerView {
             }
             cx.notify();
         }
+    }
+
+    /// 常驻进程页上代理那一行：那台连着、常驻进程认得代理（握手时报了 `proxy`）才有。换了主机重新建
+    /// （输入框里没存的字不带过去）。
+    fn proxy_field(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::proxy::ProxyField>> {
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROXY));
+        if !can {
+            return None;
+        }
+        if let Some(field) = self
+            .proxy_field
+            .as_ref()
+            .filter(|f| f.read(cx).key() == key)
+        {
+            return Some(field.clone());
+        }
+        let app = self.app.clone();
+        let field = cx.new(|cx| crate::proxy::ProxyField::new(app, key, window, cx));
+        self.proxy_field = Some(field.clone());
+        Some(field)
     }
 
     /// 到左边的某一项；`filter` 是仓库列表先筛哪个工作区（工作区的 id，None 不动）。
@@ -2566,8 +2595,11 @@ impl Render for ManagerView {
             );
         }
         if relay || self.section == Section::Daemon {
-            // 在运行多久、开机时启动、重启（定时任务要它在）
-            match crate::tasks::daemon::render(&self.app, &selected, window, cx) {
+            // 在运行多久、开机时启动、代理、重启（定时任务要它在）
+            let proxy = self
+                .proxy_field(&selected, window, cx)
+                .map(|field| field.into_any_element());
+            match crate::tasks::daemon::render(&self.app, &selected, proxy, window, cx) {
                 Some(daemon) => parts.push(daemon),
                 None if !relay => parts.push(
                     div()

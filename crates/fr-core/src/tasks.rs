@@ -195,6 +195,9 @@ pub enum Outcome {
     Skipped,
     /// 运行不了（工作树建不了、终端开不了）：原因在 [`Run::reason`]
     Failed,
+    /// 在等代理就绪（[`Run::wait`]），还没开终端。只出现在推给客户端的那份里，不存盘：常驻进程中途
+    /// 退出时，到期的运行在重启后照「错过的」重新排
+    Waiting,
 }
 
 /// 一次运行。
@@ -266,6 +269,9 @@ pub struct Run {
     /// 任务的。`ended` 记的是转的时候，所以「保留会话」、跟着会话记最后一行这些都不再管它
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
+    /// [`Outcome::Waiting`] 时：等的是哪个代理、从什么时候开始等
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<crate::proxy::Wait>,
 }
 
 /// 一个修改动作。

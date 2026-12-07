@@ -41,6 +41,8 @@ use crate::ui;
 const HEAD_HEIGHT: f32 = 52.;
 /// 隔这么久重画一遍：「21 小时后」「现在 12:14」要跟着走
 const TICK: std::time::Duration = std::time::Duration::from_secs(20);
+/// 有运行在等代理时隔这么久重画一遍（[`TaskPage::wait_tick`]）
+const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
@@ -84,6 +86,8 @@ pub struct TaskPage {
     /// 关掉终端画面时焦点放回这里，不然键盘没人接
     focus: FocusHandle,
     tick: Option<Task<()>>,
+    /// 有运行在等代理时每秒重画：「用时」跟着走
+    wait_tick: Option<Task<()>>,
     /// 上次去问信任的（选中的任务的仓库）：换了任务、重新显示时再问
     looked_trust: Option<TrustKey>,
     _subscriptions: Vec<Subscription>,
@@ -109,6 +113,8 @@ pub enum RunState {
     Detached,
     Skipped,
     Failed,
+    /// 在等主机的代理就绪，还没开终端（见 `crate::proxy`）
+    Proxy,
 }
 
 impl RunState {
@@ -124,6 +130,7 @@ impl RunState {
             RunState::Detached => tr("已转为会话"),
             RunState::Skipped => tr("已跳过"),
             RunState::Failed => tr("启动失败"),
+            RunState::Proxy => tr("等待代理就绪"),
         }
     }
 
@@ -144,7 +151,7 @@ impl RunState {
         let theme = cx.theme();
         match self {
             RunState::Running => theme.primary,
-            RunState::Waiting => theme.warning,
+            RunState::Waiting | RunState::Proxy => theme.warning,
             RunState::Seen => theme.success,
             RunState::Failed => theme.danger,
             _ => theme.muted_foreground,
@@ -157,6 +164,7 @@ pub fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard) -> Run
     match run.outcome {
         Outcome::Skipped => return RunState::Skipped,
         Outcome::Failed => return RunState::Failed,
+        Outcome::Waiting => return RunState::Proxy,
         Outcome::Started => {}
     }
     if run.detached {
@@ -224,6 +232,7 @@ impl TaskPage {
             visible: false,
             focus: cx.focus_handle(),
             tick: None,
+            wait_tick: None,
             looked_trust: None,
             _subscriptions: subscriptions,
         }
@@ -255,6 +264,7 @@ impl TaskPage {
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.tick = None;
+        self.wait_tick = None;
         self.peek = None;
         cx.notify();
     }
@@ -417,7 +427,7 @@ impl TaskPage {
             return;
         }
         let same = self.peek.as_ref().is_some_and(|peek| peek.id == id);
-        let view = cx.new(|cx| TerminalView::watch(&conn, &id.term, cols, rows, window, cx));
+        let view = cx.new(|cx| TerminalView::watch(&conn, &id, cols, rows, window, cx));
         // 没选仓库的：终端里的路径不认（文件页是按仓库打开的）
         let events = match task.in_task_dir() {
             true => cx.subscribe(&view, |_, _, _: &TerminalEvent, _| {}),
@@ -1764,10 +1774,11 @@ impl TaskPage {
                 Trigger::Manual => Some(tr("手动")),
                 Trigger::Scheduled => None,
             };
-            let took = run
-                .seconds
-                .map(text::duration)
-                .unwrap_or_else(|| "—".into());
+            let took = match (&run.wait, run.seconds) {
+                (Some(wait), _) => crate::proxy::waited(wait.since),
+                (None, Some(seconds)) => text::duration(seconds),
+                (None, None) => "—".into(),
+            };
             // 工作树：会话还在写「工作树」，结束了有改动写改了几个文件（点了打开），没改动写已删除
             let tree: Option<AnyElement> = run.worktree.as_ref().map(|path| {
                 let chip = h_flex()
@@ -1808,6 +1819,13 @@ impl TaskPage {
                 }
             });
             let last: (String, Option<Hsla>) = match state {
+                RunState::Proxy => {
+                    let proxy = run.wait.as_ref().map(|wait| wait.proxy.as_str());
+                    (
+                        tf!("{proxy} 无法连接", proxy = proxy.unwrap_or_default()),
+                        Some(muted),
+                    )
+                }
                 RunState::Skipped => (text::reason(&run.reason).to_string(), Some(muted)),
                 RunState::Failed => (run.reason.clone(), Some(danger)),
                 // 运行了但要人处理（信任没写上、提示词没送到）：显示原因
@@ -1841,6 +1859,19 @@ impl TaskPage {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 open(this, window, cx)
+                            }))
+                            .into_any_element(),
+                    )
+                }
+                RunState::Proxy => {
+                    let (machine, run_id) = (machine.to_string(), run.id.clone());
+                    Some(
+                        link_text(("task-run-cancel", ix), tr("取消"), accent)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let (machine, run_id) = (machine.clone(), run_id.clone());
+                                this.app.update(cx, |app, cx| {
+                                    app.cancel_task_wait(&machine, &run_id, cx)
+                                });
                             }))
                             .into_any_element(),
                     )
@@ -1920,14 +1951,19 @@ impl TaskPage {
                             .gap(px(5.))
                             .items_center()
                             .text_color(color)
-                            .child(
-                                div()
+                            .child(match state {
+                                RunState::Proxy => Icon::new(IconName::LoaderCircle)
+                                    .size(px(11.))
+                                    .flex_none()
+                                    .into_any_element(),
+                                _ => div()
                                     .flex_none()
                                     .size(px(7.))
                                     .rounded_full()
                                     .when(hollow, |dot| dot.border_1().border_color(color))
-                                    .when(!hollow, |dot| dot.bg(color)),
-                            )
+                                    .when(!hollow, |dot| dot.bg(color))
+                                    .into_any_element(),
+                            })
                             .child(state.label()),
                     )
                     .child(col(84.).text_color(muted).child(took))
@@ -2264,6 +2300,28 @@ pub fn screen_lines(bytes: &[u8]) -> Vec<String> {
 
 impl Render for TaskPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = self.visible && {
+            let app = self.app.read(cx);
+            (self.machines(cx).iter()).any(|machine| {
+                app.task_book(machine).is_some_and(|book| {
+                    (book.file.runs.iter()).any(|run| run.outcome == Outcome::Waiting)
+                })
+            })
+        };
+        match (waiting, self.wait_tick.is_some()) {
+            (true, false) => {
+                self.wait_tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(WAIT_TICK).await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
+                }));
+            }
+            (false, true) => self.wait_tick = None,
+            _ => {}
+        }
         let (background, muted, fg) = {
             let theme = cx.theme();
             (theme.background, theme.muted_foreground, theme.foreground)

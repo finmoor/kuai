@@ -85,6 +85,8 @@ use keys::WheelTarget;
 
 /// 字和面板边缘之间留的空
 const PADDING: f32 = 8.;
+/// 等代理的提示条（[`TerminalView::render_wait`]）一行时的高度：上下各 4、按钮 20、底边 1
+const WAIT_BAR: f32 = 29.;
 /// 按终端自己的行列数画（见 [`TerminalView::watch`]）时字最小缩到这么大，再小看不清；还放不下就只
 /// 显示左上角那一块
 const MIN_WATCH_FONT: f32 = 8.;
@@ -750,6 +752,10 @@ pub struct TerminalView {
     run: Option<Start>,
     /// 下一次新开的会话叫什么（重启时留着原来起的名字），开出来时交给 kuaid
     run_name: String,
+    /// 自己开的：开在哪台电脑（`TermId.machine` 的写法，找它在不在等代理，见 [`Self::proxy_wait`]）
+    machine: Option<String>,
+    /// 「只看」接着的：它在终端列表里是哪个（找它在不在等代理，见 [`Self::proxy_wait`]）
+    listed: Option<crate::term_board::TermId>,
     /// 下一次开出来的是新的会话就输入 `run`：刚建好、重启以后。接上的是已有的会话（重开 Kuai、
     /// 别处开着的）就不输入；断线重连后 kuaid 里那个会话没了、开了个新的也不输入（`npm run deploy`
     /// 这种命令不能自己再跑一遍）
@@ -767,6 +773,8 @@ pub struct TerminalView {
     run_check: Option<(String, String, Instant)>,
     /// 预设的程序在主机上找不到：终端上面一条提示，带安装命令（见 [`missing_tool`]）
     missing: Option<MissingTool>,
+    /// 要运行的命令在等代理就绪时每秒重画（等了多久）
+    wait_tick: Option<Task<()>>,
     /// SSH 页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
     /// 连不上、断开后按 Enter 是重新连接
     ssh: bool,
@@ -848,7 +856,7 @@ impl TerminalView {
     /// - 程序结束、连接断了只说一声，不能在这里重新开、重新接。
     pub fn watch(
         conn: &Arc<Connection>,
-        term: &str,
+        id: &crate::term_board::TermId,
         cols: u16,
         rows: u16,
         window: &mut Window,
@@ -863,7 +871,8 @@ impl TerminalView {
         this.local = conn.local;
         // 每格多大画的时候才知道，这里只有回答程序「终端多大」时用得上，而那个不回答
         let cell = size(px(0.), px(0.));
-        this.session = Some(Session::view(conn.clone(), term, grid, cell, cx));
+        this.session = Some(Session::view(conn.clone(), &id.term, grid, cell, cx));
+        this.listed = Some(id.clone());
         this
     }
 
@@ -1025,6 +1034,9 @@ impl TerminalView {
             run_check: None,
             missing: None,
             run_name: String::new(),
+            wait_tick: None,
+            machine: None,
+            listed: None,
             run_quiet: None,
             run_give_up: None,
             ssh: false,
@@ -1195,17 +1207,75 @@ impl TerminalView {
         crate::presets::display_name(self.title.as_deref(), self.run.as_ref())
     }
 
-    /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设），会话叫 `name`（空的是默认的）。
-    /// 接上的是已有的会话就不输入。要在第一次画出来（开始连接）之前调用。
-    pub fn run_on_start(&mut self, start: Option<Start>, name: String) {
+    /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设），会话叫 `name`（空的是默认的），
+    /// 开在 `machine`。接上的是已有的会话就不输入。要在第一次画出来（开始连接）之前调用。
+    pub fn run_on_start(&mut self, start: Option<Start>, name: String, machine: String) {
         self.run_armed = start.is_some();
         self.run = start;
         self.run_name = name;
+        self.machine = Some(machine);
     }
 
     /// 接上的已有会话是从哪个预设开的（kuaid 记着的）：还不在列表里时叫它的名字，重启时再输入一遍。
     pub fn set_start(&mut self, start: Option<Start>) {
         self.run = start;
+    }
+
+    /// 交给 kuaid 输入的 `run`（新开、重启时；接上已有的会话不输入）。
+    fn run_launch(&self) -> Option<fr_core::protocol::TermLaunch> {
+        let start = self.run.as_ref().filter(|_| self.run_armed)?;
+        Some(fr_core::protocol::TermLaunch {
+            launch: fr_core::task::Launch {
+                command: start.command.clone(),
+                prompt: fr_core::task::PromptVia::Paste,
+                prompt_flag: String::new(),
+                exits: false,
+            },
+            prompt: String::new(),
+            name: start.name.clone(),
+        })
+    }
+
+    /// 要运行的命令在等主机的代理就绪（主窗口的终端列表里报的）。「只看」接着的按列表里的编号找，
+    /// 自己开的按电脑和 kuaid 给的编号找。
+    fn proxy_wait(&self, cx: &App) -> Option<fr_core::proxy::Wait> {
+        let id = match (&self.listed, &self.machine) {
+            (Some(id), _) => id.clone(),
+            (None, Some(machine)) => crate::term_board::TermId {
+                machine: machine.clone(),
+                term: self.term_id()?,
+            },
+            (None, None) => return None,
+        };
+        let board = &cx.try_global::<crate::term_board::BoardHandle>()?.0;
+        board.read(cx).wait_of(&id).cloned()
+    }
+
+    /// 不再等代理：命令不输入，这个终端只是 shell，不再叫预设的名字（kuaid 也不再记开它的预设）。
+    fn cancel_wait(&mut self, cx: &mut Context<Self>) {
+        let (Some(conn), Some(term)) = (self.conn(), self.term_id()) else {
+            return;
+        };
+        log::info!("终端：不再等代理");
+        let call = conn.cancel_launch(&term);
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        this.run = None;
+                        this.run_check = None;
+                    }
+                    Err(err) => {
+                        let text = tf!("取消失败：{err}", err = format!("{err:#}"));
+                        this.flash = Some(text.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 已经开始开了（在连、开好了），预设的命令还没输入：这时放掉画面，kuaid 里开好的 shell 就等不到它。
@@ -1391,8 +1461,12 @@ impl TerminalView {
                     (Ok(conn), _) => {
                         this.hosted |= conn.local;
                         let attach = this.attach.take();
-                        // 第一句话交给 kuaid 输入：这边不再输入预设的命令
-                        let first = first.filter(|_| attach.is_none());
+                        // 新开时要运行的命令一律交给 kuaid 输入（主机设了代理时它先等代理就绪）：
+                        // 带第一句话的照新建会话页给的，别的（预设、默认运行、继续、重启）照 `run`
+                        let first = match attach {
+                            Some(_) => None,
+                            None => first.or_else(|| this.run_launch()),
+                        };
                         if first.is_some() {
                             this.run_armed = false;
                             this.run_remote = true;
@@ -2653,6 +2727,71 @@ fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) -> MissingT
 }
 
 impl TerminalView {
+    /// 要运行的命令在等代理：终端最上面一条，等了多久，去设置、取消。
+    fn render_wait(&self, wait: &fr_core::proxy::Wait, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (bar, fg, muted, border, warning) = (
+            theme.secondary,
+            theme.foreground,
+            theme.muted_foreground,
+            theme.border,
+            theme.warning,
+        );
+        let text = match wait.run.is_empty() {
+            true => tf!(
+                "代理 {proxy} 尚未就绪，就绪后运行命令。",
+                proxy = wait.proxy
+            ),
+            false => tf!(
+                "代理 {proxy} 尚未就绪，就绪后运行 {run}。",
+                proxy = wait.proxy,
+                run = wait.run
+            ),
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top_0()
+            .px(px(PADDING))
+            .py_1()
+            .bg(bar)
+            .border_b_1()
+            .border_color(border)
+            .text_xs()
+            .text_color(fg)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::LoaderCircle)
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(warning),
+                    )
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(muted)
+                            .child(crate::proxy::waited(wait.since)),
+                    )
+                    .child(
+                        gpui_kit::component::button::Button::new("proxy-settings")
+                            .xsmall()
+                            .label(tr("代理设置…"))
+                            .on_click(|_, _, cx| crate::proxy::open_settings(cx)),
+                    )
+                    .child(
+                        gpui_kit::component::button::Button::new("proxy-cancel")
+                            .xsmall()
+                            .label(tr("取消"))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_wait(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// 预设的程序没装：终端最上面一条，写清楚、给安装命令（可复制），右边可以关掉。
     fn render_missing(&self, missing: MissingTool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -2868,6 +3007,31 @@ impl Render for TerminalView {
         let tip = self.link_tip(window, cx);
         // 「程序没装」的提示条在终端上面，不盖住终端里的字（要看 shell 的报错）
         let missing = (self.missing.clone()).map(|missing| self.render_missing(missing, cx));
+        // 要运行的命令在等代理：每秒重画；输入以后再看程序装了没有，从就绪那一刻算起
+        let wait = self.proxy_wait(cx);
+        match (&wait, self.wait_tick.is_some()) {
+            (Some(_), false) => {
+                self.wait_tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            (None, true) => self.wait_tick = None,
+            _ => {}
+        }
+        if wait.is_some()
+            && let Some(check) = &mut self.run_check
+        {
+            check.2 = Instant::now() + MISSING_CHECK;
+        }
+        // 等代理时提示条压在最上面：画面往下挪出它的高度，提示符露在提示条下面（原型
+        // `docs/design/proxy/`）。只挪不改大小，终端的行列数不变；挪出去的最下面几行等完再显示
+        let shift = px(if wait.is_some() { WAIT_BAR } else { 0. });
+        let wait = wait.map(|wait| self.render_wait(&wait, cx));
         let panel = div()
             .id("terminal")
             .relative()
@@ -2877,6 +3041,7 @@ impl Render for TerminalView {
             .pl(px(scroll::GUTTER))
             .pr(px(PADDING))
             .pt(px(scroll::TOP))
+            .when(wait.is_some(), |panel| panel.overflow_hidden())
             .bg(background)
             // 按住 Ctrl 指着链接时是手形（见 [`links`]）
             .when(self.links.pointer(), |panel| panel.cursor_pointer())
@@ -2910,9 +3075,11 @@ impl Render for TerminalView {
                     move |bounds, window, cx| prepaint(&for_prepaint, bounds, window, cx),
                     move |bounds, frame, window, cx| paint(&for_paint, bounds, frame, window, cx),
                 )
-                .size_full(),
+                .size_full()
+                .top(shift),
             )
             .children(overlays)
+            .children(wait)
             .when_some(self.notice(), |this, notice| {
                 this.child(
                     div()

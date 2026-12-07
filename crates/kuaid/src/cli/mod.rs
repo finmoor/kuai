@@ -97,6 +97,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Status => daemon::status(ctx),
         Cmd::Daemon(cmd) => daemon::daemon(ctx, cmd),
         Cmd::Autostart(cmd) => daemon::autostart(ctx, cmd),
+        Cmd::Proxy(cmd) => data::proxy(ctx, cmd),
         Cmd::Paths => daemon::paths(ctx),
         Cmd::Log(args) => daemon::log(ctx, args),
         Cmd::Quota(args) => daemon::quota(ctx, args),

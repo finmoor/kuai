@@ -742,6 +742,9 @@ impl AppState {
             }
             cx.notify();
         }
+        if machine == LOCAL {
+            self.sync_git_proxy();
+        }
         self.sync_presets(cx);
         match self
             .links
@@ -771,10 +774,17 @@ impl AppState {
     /// 交给那台电脑；那边做不了（比如工作区刚被别的电脑删了）就说一声，重新读一份。
     fn send(&mut self, machine: &str, conn: Arc<Connection>, ops: Vec<Op>, cx: &mut Context<Self>) {
         let key = machine.to_string();
+        // 改了代理：存好以后再问一次常驻进程，代理那一行马上写上就绪没有
+        let proxy = ops.iter().any(|op| matches!(op, Op::SetProxy { .. }));
         cx.spawn(async move |this, cx| {
             let result = conn.state_apply(ops).await;
             this.update(cx, |this, cx| match result {
-                Ok(store) => this.store_arrived(&key, store, cx),
+                Ok(store) => {
+                    this.store_arrived(&key, store, cx);
+                    if proxy {
+                        this.refresh_daemon(&key, cx);
+                    }
+                }
                 Err(err) => {
                     let text = tf!("保存失败：{err}", err = format!("{err:#}"));
                     cx.emit(Notice::Error(text.into()));
@@ -822,6 +832,12 @@ impl AppState {
         if merging {
             self.note_presets_merged(LOCAL);
         }
+    }
+
+    /// 本机仓库的 git 在这个进程里运行：跟着本机存的代理（远程仓库的 git 由那台的常驻进程带上）。
+    fn sync_git_proxy(&self) {
+        let proxy = (self.machines.get(LOCAL)).and_then(|machine| machine.store.proxy());
+        fr_core::git::set_proxy(proxy.as_ref());
     }
 
     // ---- 预设（见 `presets.rs`） ----
@@ -989,6 +1005,9 @@ impl AppState {
             .or_insert_with(|| Machine::new(Store::default(), windows));
         machine.store = store;
         machine.live = true;
+        if key == LOCAL {
+            fr_core::git::set_proxy(machine.store.proxy().as_ref());
+        }
         if key == LOCAL && machine.store.workspaces.is_empty() {
             // 每台电脑至少有一个工作区（别的电脑删光了也补一个）
             let id = new_workspace_id(&machine.store);

@@ -23,6 +23,7 @@ pub mod patch;
 pub mod patchfile;
 pub mod preset;
 pub mod protocol;
+pub mod proxy;
 pub mod pull;
 pub mod pwsh;
 pub mod quota;
