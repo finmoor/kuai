@@ -15,9 +15,8 @@ use serde_json::{Value, json};
 
 use super::args::{ConfirmArg, MissedArg, OverlapArg, TaskCmd, TaskFields, WorktreeArg};
 use super::client::Client;
-use super::data::{read_json, toggle};
+use super::data::{read_json, repo_path, toggle};
 use super::out::{self, Ctx, Table};
-use super::session::absolute;
 
 /// 等运行结束时多久看一次
 const POLL: Duration = Duration::from_secs(2);
@@ -85,6 +84,14 @@ fn cron(expr: &str) -> Result<Schedule> {
     })
 }
 
+/// 启用着还是暂停了（列表、详情同一种写法）。
+fn state_of(task: &Task) -> &'static str {
+    match task.enabled {
+        true => tr("已启用"),
+        false => tr("已暂停"),
+    }
+}
+
 /// 下次运行（主机的本地时间）。
 fn next_run(file: &TaskFile, task: &Task) -> String {
     let Some(clock) = &file.clock else {
@@ -141,14 +148,10 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 let last = (file.runs_of(&task.id).next())
                     .map(|run| format!("{} {}", out::local(run.started), outcome_text(run)))
                     .unwrap_or_default();
-                let state = match task.enabled {
-                    true => tr("已启用"),
-                    false => tr("已暂停"),
-                };
                 table.row(vec![
                     task.id.clone(),
                     task.name.clone(),
-                    state.into(),
+                    state_of(task).into(),
                     task_text::schedule(&task.schedule),
                     next_run(&file, task),
                     last,
@@ -173,7 +176,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             out::fields(&[
                 (tr("编号"), task.id.clone()),
                 (tr("名称"), task.name.clone()),
-                (tr("状态"), out::yes_no(task.enabled)),
+                (tr("状态"), state_of(task).into()),
                 (tr("时间"), task_text::schedule(&task.schedule)),
                 (tr("下次运行"), next_run(&file, task)),
                 (tr("运行目录"), place),
@@ -440,17 +443,7 @@ fn edit(
     if let Some(repo) = &fields.repo {
         task.repo = match repo.trim() {
             "-" | "" => String::new(),
-            path => {
-                // 列表里的仓库按名字也认
-                let full = absolute(path);
-                let named = (store.repos.iter())
-                    .find(|have| store.names.get(*have).is_some_and(|name| name == path));
-                let repo = named.cloned().unwrap_or(full);
-                if !std::path::Path::new(&repo).is_dir() {
-                    return Err(out::not_found(trc("对象", "仓库"), &repo));
-                }
-                repo
-            }
+            query => repo_path(store, query, client.windows())?,
         };
     }
     if let Some(query) = &fields.preset {

@@ -262,13 +262,16 @@ pub fn run(command: &str, args: &str, wait: Duration) -> Result<Output> {
         let program = fr_core::task::program_word(command).context(tr("命令不能为空"))?;
         let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
         let mut cmd = Command::new(comspec);
-        cmd.raw_arg(format!("/d /s /c \"{program} {args}\""))
-            .env_clear()
-            .envs(Env::for_command(command).vars)
-            .env("NO_COLOR", "1")
-            .current_dir(fr_core::dir::home())
-            // CREATE_NO_WINDOW
-            .creation_flags(0x0800_0000);
+        // 找不到命令时 `cmd /c` 的退出码是 1，命令的 errorlevel 才是 9009：把它当退出码
+        cmd.raw_arg(format!(
+            "/d /v:on /s /c \"{program} {args} & exit /b !errorlevel!\""
+        ))
+        .env_clear()
+        .envs(Env::for_command(command).vars)
+        .env("NO_COLOR", "1")
+        .current_dir(fr_core::dir::home())
+        // CREATE_NO_WINDOW
+        .creation_flags(0x0800_0000);
         finish(cmd, wait)
     }
 }
@@ -377,8 +380,7 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
         );
     }
     let stdout = got[0].take().unwrap_or_default();
-    let stderr = got[1].take().unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&stderr);
+    let stderr = text_of(&got[1].take().unwrap_or_default());
     let tail: Vec<&str> = stderr
         .lines()
         .map(str::trim)
@@ -390,6 +392,34 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
         stdout,
         stderr: tail[start..].join("\n"),
     })
+}
+
+/// 程序输出的文字：不是 UTF-8 的，Windows 上按 OEM 代码页解（cmd.exe 的报错，中文系统是 GBK）。
+fn text_of(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => oem_text(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+#[cfg(windows)]
+fn oem_text(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+    let len = i32::try_from(bytes.len()).ok().filter(|len| *len > 0)?;
+    // SAFETY: 先问要多少个 u16，再写进这么长的缓冲区
+    let need =
+        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    let mut wide = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 0)?];
+    // SAFETY: 同上，缓冲区有 `need` 个
+    let got =
+        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), need) };
+    wide.truncate(usize::try_from(got).ok().filter(|n| *n > 0)?);
+    Some(String::from_utf16_lossy(&wide))
+}
+
+#[cfg(not(windows))]
+fn oem_text(_bytes: &[u8]) -> Option<String> {
+    None
 }
 
 /// 像 [`run`] 那样在 `cwd` 里启动预设的命令 `command` 里的那个程序，后面跟 `args`，标准输入输出
@@ -502,6 +532,34 @@ mod tests {
 
     fn home_var() -> &'static str {
         if cfg!(windows) { "USERPROFILE" } else { "HOME" }
+    }
+
+    /// Windows 上经 cmd 运行：找不到命令是 9009（`models.rs` 靠它报「未找到」），别的退出码照传。
+    #[cfg(windows)]
+    #[test]
+    fn 经_cmd_运行的退出码() {
+        let wait = Duration::from_secs(20);
+        let missing = run("kuai-no-such-program", "models", wait).unwrap();
+        assert_eq!(missing.code, Some(9009));
+        assert!(missing.stdout.is_empty());
+        let exited = run("cmd", "/d /c exit 2", wait).unwrap();
+        assert_eq!(exited.code, Some(2));
+        let echoed = run("cmd", "/d /c echo 中文", wait).unwrap();
+        assert_eq!(echoed.code, Some(0));
+        assert!(!echoed.stdout.is_empty());
+    }
+
+    #[test]
+    fn 输出不是_utf8_的按代码页解() {
+        assert_eq!(text_of("找不到 agy".as_bytes()), "找不到 agy");
+        // GBK 的「不是」
+        let gbk = [0xB2, 0xBB, 0xCA, 0xC7];
+        assert!(!text_of(&gbk).is_empty());
+        #[cfg(windows)]
+        // SAFETY: 只读系统设置
+        if unsafe { windows_sys::Win32::Globalization::GetOEMCP() } == 936 {
+            assert_eq!(text_of(&gbk), "不是");
+        }
     }
 
     #[test]

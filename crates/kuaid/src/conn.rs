@@ -295,7 +295,7 @@ impl Shared {
         match started {
             Ok(env) => fr_core::git::set_extra_env(env),
             // 开不了也照常工作，只是要密码的操作会直接失败
-            Err(err) => eprintln!("kuaid: 密码转发不可用：{err:#}"),
+            Err(err) => crate::daemon::log(&format!("密码转发不可用：{err:#}")),
         }
     }
 }
@@ -625,7 +625,7 @@ pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send 
             }
             Ok(None) => break,
             Err(err) => {
-                eprintln!("kuaid: 客户端 {} 发来的消息读不了：{err:#}", conn.id);
+                crate::daemon::log(&format!("客户端 {} 发来的消息读不了：{err:#}", conn.id));
                 break;
             }
         }
@@ -1278,7 +1278,7 @@ fn ssh_connected(shared: &Shared, session: &Arc<crate::term::Session>) {
     let store = match shared.workspaces.apply(&[touch]) {
         Ok(store) => store,
         Err(err) => {
-            eprintln!("kuaid: {err:#}");
+            crate::daemon::log(&format!("{err:#}"));
             return;
         }
     };

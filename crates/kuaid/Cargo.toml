@@ -37,6 +37,8 @@ windows-sys = { version = "0.59", features = [
     # 读别的进程的命令行：node 运行的是哪个 npm 装的命令
     "Wdk_System_Threading",
     "Win32_Foundation",
+    # cmd.exe 的报错按 OEM 代码页解码
+    "Win32_Globalization",
     "Win32_Security",
     # 本机通道（命名管道）只给本人：安全描述符、核对管道的所有者
     "Win32_Security_Authorization",

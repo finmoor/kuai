@@ -54,7 +54,7 @@ impl Workspaces {
     pub fn machine(&self) -> &str {
         self.machine.get_or_init(|| {
             store::machine_id(&self.path).unwrap_or_else(|err| {
-                eprintln!("kuaid: {err:#}");
+                crate::daemon::log(&format!("{err:#}"));
                 store::new_machine_id()
             })
         })

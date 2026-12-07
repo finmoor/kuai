@@ -67,6 +67,25 @@ fn find_repo<'a>(list: &'a [Repo], query: &str, windows: bool) -> Result<&'a Rep
     })
 }
 
+/// 选项里给的仓库：列表里的照路径或名称找（没起名的是目录名），不在列表里的要是已有的目录。
+pub(super) fn repo_path(store: &Store, query: &str, windows: bool) -> Result<String> {
+    let list = repos(store);
+    let full = absolute(query);
+    let lower = query.to_lowercase();
+    let listed = list.iter().any(|repo| {
+        repo.path == query
+            || same_path(&repo.path, &full, windows)
+            || repo.name.to_lowercase() == lower
+    });
+    if listed {
+        return find_repo(&list, query, windows).map(|repo| repo.path.clone());
+    }
+    match std::path::Path::new(&full).is_dir() {
+        true => Ok(full),
+        false => Err(out::not_found(trc("对象", "仓库"), query)),
+    }
+}
+
 /// 本机的目录：要存在。
 fn local_dir(path: &str) -> Result<String> {
     let full = absolute(path);
@@ -526,5 +545,37 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 (tr("用密码登录"), out::yes_no(server.password_auth)),
             ])
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::protocol::{ApiError, ErrorCode};
+
+    #[test]
+    fn 选项里的仓库照路径或名称找() {
+        let mut store = Store::default();
+        store.repos = ["C:/work/app", "C:/work/lib", "D:/x/lib", "E:/y/core"]
+            .map(String::from)
+            .to_vec();
+        store.names.insert("E:/y/core".into(), "核心".into());
+        let find = |query: &str| repo_path(&store, query, true);
+        // 没起名的是目录名，起过的用起的名字
+        assert_eq!(find("app").unwrap(), "C:/work/app");
+        assert_eq!(find("APP").unwrap(), "C:/work/app");
+        assert_eq!(find("核心").unwrap(), "E:/y/core");
+        assert_eq!(find("C:/work/lib").unwrap(), "C:/work/lib");
+        if cfg!(windows) {
+            assert_eq!(find(r"c:\work\APP").unwrap(), "C:/work/app");
+        }
+        // 重名的要用路径
+        let err = find("lib").unwrap_err();
+        assert_eq!(out::exit_code(&err), out::USAGE, "{err}");
+        // 不在列表里的已有目录照收，都不是的报找不到
+        let dir = std::env::temp_dir().to_string_lossy().to_string();
+        assert_eq!(find(&dir).unwrap(), absolute(&dir));
+        let err = find("没有这个仓库").unwrap_err();
+        assert_eq!(ApiError::code_of(&err), Some(ErrorCode::NotFound), "{err}");
     }
 }

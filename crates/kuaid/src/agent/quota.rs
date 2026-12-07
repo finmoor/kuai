@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::quota::{Account, Program, Quota, QuotaAsk, Window, parse_time, span_of};
+use fr_core::tf;
 use serde_json::Value;
 
 use super::{lock, now_ms};
@@ -176,8 +177,16 @@ fn refresh(login: &Login, command: &str, force: bool) {
             entry.error.clear();
         }
         Err(err) => {
-            eprintln!("kuaid: 读额度失败（{login:?}）：{err:#}");
-            entry.error = format!("{err:#}");
+            let reason = format!("{err:#}");
+            // 原因变了才记：没装的程序每次问都失败，日志会越积越多
+            if entry.error != reason {
+                let who = match login.home.is_empty() {
+                    true => format!("{:?}", login.program),
+                    false => format!("{:?} {}", login.program, login.home),
+                };
+                crate::daemon::log(&format!("读额度失败（{who}）：{reason}"));
+            }
+            entry.error = reason;
         }
     }
 }
@@ -195,6 +204,16 @@ fn probe(program: Program, command: &str) -> Result<Read> {
         }
         Program::Agy => {
             let mut output = crate::launch_env::run(command, AGY_ARGS, AGY_WAIT)?;
+            // 找不到命令：sh 是 127，cmd 是 9009
+            if matches!(output.code, Some(127 | 9009)) {
+                let program = fr_core::task::program_word(command)
+                    .map(fr_core::task::program_name)
+                    .unwrap_or_default();
+                bail!(
+                    "{}",
+                    tf!("未找到 {program} 命令", program = program.as_str())
+                );
+            }
             // 不认 `--log-file` 的（参数不对，Go 的 flag 退出码是 2）照普通的写法再问一次
             if output.code == Some(2) && output.stdout.is_empty() {
                 output = crate::launch_env::run(command, "usage --json", AGY_WAIT)?;
