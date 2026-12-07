@@ -1,4 +1,5 @@
-//! 会话：`session`、`term`、`chat`、`archive`，和 `ssh connect`（开出来的也是会话）。
+//! 会话：`session`（终端、SSH、对话都在这里，同一个动作按会话的种类做）、`archive`，和
+//! `ssh connect`（开出来的也是会话）。
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -19,8 +20,7 @@ use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    AgentArg, ArchiveCmd, AreaArg, ChatCmd, KindArg, SessionCmd, SessionList, SessionTarget,
-    TermCmd, TermNew,
+    ArchiveCmd, AreaArg, KindArg, SessionCmd, SessionList, SessionNew, SessionTarget,
 };
 use super::client::{Chunk, Client};
 use super::out::{self, Ctx, Table};
@@ -34,6 +34,116 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
             show(ctx, &client, &info)
+        }
+        SessionCmd::New(args) => match args.chat.clone() {
+            Some(program) => chat_new(ctx, args, &program),
+            None => term_new(ctx, args),
+        },
+        SessionCmd::Capture {
+            target,
+            area,
+            tail,
+            ansi,
+            join_wrapped,
+        } => {
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            let options = [
+                ("--area", area.is_some()),
+                ("--ansi", ansi),
+                ("--join-wrapped", join_wrapped),
+            ];
+            for_terminal(&info, &options)?;
+            match info.kind {
+                SessionKind::Chat => chat_history(ctx, &mut client, &info.term, tail.unwrap_or(50)),
+                _ => {
+                    let area = area.unwrap_or(AreaArg::Screen);
+                    capture(ctx, &mut client, &info.term, area, tail, ansi, join_wrapped)
+                }
+            }
+        }
+        SessionCmd::Send {
+            mut target,
+            text,
+            stdin,
+            no_paste,
+            enter,
+            wait,
+        } => {
+            let mut rest: Vec<String> = text.into_iter().collect();
+            shift_current(&mut target, &mut rest);
+            let text = match (stdin, rest.len()) {
+                (true, 0) => out::stdin_text()?,
+                (false, 1) => rest.remove(0),
+                (false, 0) if enter => String::new(),
+                _ => return Err(out::usage(tr("请指定要输入的文字，或使用 --stdin"))),
+            };
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            for_terminal(&info, &[("--no-paste", no_paste), ("--enter", enter)])?;
+            for_chat(&info, &[("--wait", wait)])?;
+            if info.kind == SessionKind::Chat {
+                let send = agent::Send {
+                    id: info.term.clone(),
+                    text,
+                    ..agent::Send::default()
+                };
+                if !wait {
+                    client.call(m::CHAT_SEND, json!(send))?;
+                    return Ok(());
+                }
+                return chat_follow(ctx, &mut client, &info.term, Some(send));
+            }
+            let params =
+                json!({ "term": info.term, "text": text, "paste": !no_paste, "enter": enter });
+            client.call(m::TERM_SEND, params)?;
+            Ok(())
+        }
+        SessionCmd::Keys {
+            mut target,
+            mut keys,
+        } => {
+            shift_current(&mut target, &mut keys);
+            if keys.is_empty() {
+                return Err(out::usage(tr("请指定键名")));
+            }
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            if info.kind == SessionKind::Chat {
+                return Err(out::usage(tr("对话会话不支持按键")));
+            }
+            client.call(m::TERM_KEYS, json!({ "term": info.term, "keys": keys }))?;
+            Ok(())
+        }
+        SessionCmd::Attach {
+            target,
+            read_only,
+            detach_key,
+        } => {
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            for_terminal(&info, &[("--detach-key", detach_key.is_some())])?;
+            if info.kind == SessionKind::Chat {
+                return chat_follow(ctx, &mut client, &info.term, None);
+            }
+            let detach = detach_bytes(detach_key.as_deref().unwrap_or("Ctrl+]"))?;
+            let params = match read_only {
+                true => json!({ "term": info.term, "watch": true }),
+                false => json!({ "term": info.term }),
+            };
+            attach(&mut client, m::TERM_ATTACH, params, read_only, &detach)
+        }
+        SessionCmd::Cancel(target) => {
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            if info.kind != SessionKind::Chat {
+                return Err(out::usage(tf!(
+                    "仅用于对话会话。终端可发送 Ctrl+C：kuai session keys {id} Ctrl+C",
+                    id = info.term
+                )));
+            }
+            client.call(m::CHAT_CANCEL, json!({ "id": info.term }))?;
+            Ok(())
         }
         SessionCmd::Close { sessions, current } => {
             let mut client = Client::connect(true)?;
@@ -205,7 +315,7 @@ fn find(client: &mut Client, target: &SessionTarget) -> Result<TermInfo> {
     pick(&all, &query).cloned()
 }
 
-/// `--current` 时第一个位置参数其实是后面的参数（`kuai term send --current 文字`）。
+/// `--current` 时第一个位置参数其实是后面的参数（`kuai session send --current 文字`）。
 fn shift_current(target: &mut SessionTarget, rest: &mut Vec<String>) {
     if target.current
         && let Some(first) = target.session.take()
@@ -481,85 +591,51 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
 
 // ---------- term ----------
 
-pub fn term(ctx: &Ctx, cmd: TermCmd) -> Result<()> {
-    match cmd {
-        TermCmd::New(args) => term_new(ctx, args),
-        TermCmd::Capture {
-            target,
-            area,
-            tail,
-            ansi,
-            join_wrapped,
-        } => {
-            let mut client = Client::connect(true)?;
-            let info = find(&mut client, &target)?;
-            let area = match area {
-                AreaArg::Screen => "screen",
-                AreaArg::History => "history",
-                AreaArg::All => "all",
-            };
-            let params = json!({
-                "term": info.term, "area": area, "tail": tail, "ansi": ansi,
-                "join_wrapped": join_wrapped,
-            });
-            let captured = client.call(m::TERM_CAPTURE, params)?;
-            let text = captured["text"].as_str().unwrap_or_default();
-            match ctx.json {
-                true => out::json(&json!({ "term": info.term, "text": text })),
-                false => {
-                    outln!("{text}");
-                    Ok(())
-                }
-            }
+/// 只对终端（SSH 会话也算）有用的选项：用在对话会话上时报错。
+fn for_terminal(info: &TermInfo, options: &[(&str, bool)]) -> Result<()> {
+    match options.iter().find(|(_, used)| *used) {
+        Some((option, _)) if info.kind == SessionKind::Chat => {
+            Err(out::usage(tf!("{option} 仅用于终端", option = *option)))
         }
-        TermCmd::Send {
-            mut target,
-            text,
-            stdin,
-            no_paste,
-            enter,
-        } => {
-            let mut rest: Vec<String> = text.into_iter().collect();
-            shift_current(&mut target, &mut rest);
-            let text = match (stdin, rest.len()) {
-                (true, 0) => out::stdin_text()?,
-                (false, 1) => rest.remove(0),
-                (false, 0) if enter => String::new(),
-                _ => return Err(out::usage(tr("请指定要输入的文字，或使用 --stdin"))),
-            };
-            let mut client = Client::connect(true)?;
-            let info = find(&mut client, &target)?;
-            let params =
-                json!({ "term": info.term, "text": text, "paste": !no_paste, "enter": enter });
-            client.call(m::TERM_SEND, params)?;
+        _ => Ok(()),
+    }
+}
+
+/// 只对对话会话有用的选项：用在终端上时报错。
+fn for_chat(info: &TermInfo, options: &[(&str, bool)]) -> Result<()> {
+    match options.iter().find(|(_, used)| *used) {
+        Some((option, _)) if info.kind != SessionKind::Chat => {
+            Err(out::usage(tf!("{option} 仅用于对话会话", option = *option)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 终端画面上的文字。
+fn capture(
+    ctx: &Ctx,
+    client: &mut Client,
+    term: &str,
+    area: AreaArg,
+    tail: Option<usize>,
+    ansi: bool,
+    join_wrapped: bool,
+) -> Result<()> {
+    let area = match area {
+        AreaArg::Screen => "screen",
+        AreaArg::History => "history",
+        AreaArg::All => "all",
+    };
+    let params = json!({
+        "term": term, "area": area, "tail": tail, "ansi": ansi, "join_wrapped": join_wrapped,
+    });
+    let captured = client.call(m::TERM_CAPTURE, params)?;
+    let text = captured["text"].as_str().unwrap_or_default();
+    match ctx.json {
+        true => out::json(&json!({ "term": term, "text": text })),
+        false => {
+            outln!("{text}");
             Ok(())
-        }
-        TermCmd::Keys {
-            mut target,
-            mut keys,
-        } => {
-            shift_current(&mut target, &mut keys);
-            if keys.is_empty() {
-                return Err(out::usage(tr("请指定键名")));
-            }
-            let mut client = Client::connect(true)?;
-            let info = find(&mut client, &target)?;
-            client.call(m::TERM_KEYS, json!({ "term": info.term, "keys": keys }))?;
-            Ok(())
-        }
-        TermCmd::Attach {
-            target,
-            read_only,
-            detach_key,
-        } => {
-            let mut client = Client::connect(true)?;
-            let info = find(&mut client, &target)?;
-            let detach = detach_bytes(&detach_key)?;
-            let params = match read_only {
-                true => json!({ "term": info.term, "watch": true }),
-                false => json!({ "term": info.term }),
-            };
-            attach(&mut client, m::TERM_ATTACH, params, read_only, &detach)
         }
     }
 }
@@ -605,7 +681,12 @@ fn free_key(client: &mut Client, cwd: &str) -> Result<String> {
     Ok(crate::tasks::free_key(&keys, cwd, 1))
 }
 
-fn term_new(ctx: &Ctx, args: TermNew) -> Result<()> {
+fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
+    if args.text.is_some() {
+        return Err(out::usage(tr(
+            "终端要运行的命令写在 -- 之后；新建对话会话请加 --chat",
+        )));
+    }
     let mut client = Client::connect(true)?;
     let cwd = absolute(args.cwd.as_deref().unwrap_or("."));
     let (command, start) = match (&args.preset, args.command.is_empty()) {
@@ -880,116 +961,72 @@ fn start_input(
 
 // ---------- chat ----------
 
-pub fn chat(ctx: &Ctx, cmd: ChatCmd) -> Result<()> {
-    match cmd {
-        ChatCmd::New {
-            text,
-            agent,
-            preset,
-            cwd,
-            model,
-            effort,
-            attach,
-        } => {
-            let mut client = Client::connect(true)?;
-            let (agent, command) = match (agent, preset) {
-                (_, Some(query)) => {
-                    let preset = find_preset(&client.store()?, &query)?;
-                    let program = fr_core::preset::program_of(&preset.command);
-                    let agent = agent::Agent::ALL
-                        .into_iter()
-                        .find(|agent| agent.program() == program)
-                        .ok_or_else(|| {
-                            out::usage(tf!(
-                                "预设「{name}」须运行 Claude、Codex 或 OpenCode",
-                                name = preset.name
-                            ))
-                        })?;
-                    (agent, preset.command)
-                }
-                (Some(AgentArg::Claude), None) => (agent::Agent::Claude, String::new()),
-                (Some(AgentArg::Codex), None) => (agent::Agent::Codex, String::new()),
-                (Some(AgentArg::Opencode), None) => (agent::Agent::OpenCode, String::new()),
-                (None, None) => return Err(out::usage(tr("请用 --agent 或 --preset 指定程序"))),
-            };
-            let cwd = absolute(cwd.as_deref().unwrap_or("."));
-            let open = agent::Open {
-                agent,
-                command,
-                key: free_key(&mut client, &cwd)?,
-                cwd,
-                model: model.unwrap_or_default(),
-                effort: effort.unwrap_or_default(),
-                text: text.unwrap_or_default(),
-                ..agent::Open::default()
-            };
-            let opened: agent::Opened = client.call_as(m::CHAT_OPEN, json!(open))?;
-            if attach {
-                return chat_follow(ctx, &mut client, &opened.id, None);
+/// `session new --chat`：程序（claude、codex、opencode）或运行其中之一的预设。
+fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    let named =
+        (agent::Agent::ALL.into_iter()).find(|agent| agent.program().eq_ignore_ascii_case(program));
+    let (agent, command) = match named {
+        Some(agent) => (agent, String::new()),
+        None => {
+            let store = client.store()?;
+            let known = (fr_core::preset::resolved(&store).iter()).any(|preset| {
+                preset.id == program || preset.name.to_lowercase() == program.to_lowercase()
+            });
+            if !known {
+                return Err(out::usage(tf!("未找到程序或预设：{name}", name = program)));
             }
-            report_opened(ctx, &opened.id)
+            let preset = find_preset(&store, program)?;
+            let wanted = fr_core::preset::program_of(&preset.command);
+            let agent = (agent::Agent::ALL.into_iter())
+                .find(|agent| agent.program() == wanted)
+                .ok_or_else(|| {
+                    out::usage(tf!(
+                        "预设「{name}」须运行 Claude、Codex 或 OpenCode",
+                        name = preset.name
+                    ))
+                })?;
+            (agent, preset.command)
         }
-        ChatCmd::History { session, tail } => {
-            let mut client = Client::connect(true)?;
-            let id = chat_id(&mut client, &session)?;
-            let ask = agent::HistoryAsk {
-                id: id.clone(),
-                before: usize::MAX,
-                limit: tail,
-            };
-            let history: agent::History = client.call_as(m::CHAT_HISTORY, json!(ask))?;
-            if ctx.json {
-                return out::json(&history);
-            }
-            let mut printer = Printer::default();
-            for item in &history.items {
-                printer.item(item);
-            }
-            printer.finish();
-            Ok(())
-        }
-        ChatCmd::Send {
-            session,
-            text,
-            wait,
-        } => {
-            let text = match text.as_str() {
-                "-" => out::stdin_text()?,
-                _ => text,
-            };
-            let mut client = Client::connect(true)?;
-            let id = chat_id(&mut client, &session)?;
-            let send = agent::Send {
-                id: id.clone(),
-                text,
-                ..agent::Send::default()
-            };
-            if !wait {
-                client.call(m::CHAT_SEND, json!(send))?;
-                return Ok(());
-            }
-            chat_follow(ctx, &mut client, &id, Some(send))
-        }
-        ChatCmd::Attach { session } => {
-            let mut client = Client::connect(true)?;
-            let id = chat_id(&mut client, &session)?;
-            chat_follow(ctx, &mut client, &id, None)
-        }
-        ChatCmd::Cancel { session } => {
-            let mut client = Client::connect(true)?;
-            let id = chat_id(&mut client, &session)?;
-            client.call(m::CHAT_CANCEL, json!({ "id": id }))?;
-            Ok(())
-        }
+    };
+    let cwd = absolute(args.cwd.as_deref().unwrap_or("."));
+    let open = agent::Open {
+        agent,
+        command,
+        key: free_key(&mut client, &cwd)?,
+        cwd,
+        model: args.model.unwrap_or_default(),
+        effort: args.effort.unwrap_or_default(),
+        text: args.text.unwrap_or_default(),
+        ..agent::Open::default()
+    };
+    let opened: agent::Opened = client.call_as(m::CHAT_OPEN, json!(open))?;
+    if let Some(name) = args.name.filter(|name| !name.is_empty()) {
+        client.call(m::SESSION_SET, json!({ "id": opened.id, "name": name }))?;
     }
+    if args.attach {
+        return chat_follow(ctx, &mut client, &opened.id, None);
+    }
+    report_opened(ctx, &opened.id)
 }
 
-/// 对话会话：照编号或名字找，只认对话会话。
-fn chat_id(client: &mut Client, query: &str) -> Result<String> {
-    let all: Vec<TermInfo> = (list_sessions(client)?.into_iter())
-        .filter(|info| info.kind == SessionKind::Chat)
-        .collect();
-    Ok(pick(&all, query)?.term.clone())
+/// 对话会话最近的 `limit` 条。
+fn chat_history(ctx: &Ctx, client: &mut Client, id: &str, limit: usize) -> Result<()> {
+    let ask = agent::HistoryAsk {
+        id: id.to_string(),
+        before: usize::MAX,
+        limit,
+    };
+    let history: agent::History = client.call_as(m::CHAT_HISTORY, json!(ask))?;
+    if ctx.json {
+        return out::json(&history);
+    }
+    let mut printer = Printer::default();
+    for item in &history.items {
+        printer.item(item);
+    }
+    printer.finish();
+    Ok(())
 }
 
 /// 跟着对话会话：回复逐字写出来，`--json` 时每件事原样一行。`send` 给了就先说这句话，等这一轮
@@ -1323,5 +1360,25 @@ mod tests {
         assert!(in_repo(&info("x", "/r/app/src"), "/r/app", false));
         assert!(!in_repo(&info("x", "/r/apple"), "/r/app", false));
         assert!(in_repo(&info("c:/r/app", "C:\\other"), "C:\\R\\App", true));
+    }
+
+    #[test]
+    fn 只对一种会话有用的选项() {
+        let of = |kind| TermInfo {
+            kind,
+            ..TermInfo::default()
+        };
+        let (term, ssh, chat) = (
+            of(SessionKind::Terminal),
+            of(SessionKind::Ssh),
+            of(SessionKind::Chat),
+        );
+        assert!(for_terminal(&chat, &[("--ansi", true)]).is_err());
+        assert!(for_terminal(&chat, &[("--ansi", false)]).is_ok());
+        assert!(for_terminal(&term, &[("--ansi", true)]).is_ok());
+        assert!(for_terminal(&ssh, &[("--enter", true)]).is_ok());
+        assert!(for_chat(&term, &[("--wait", true)]).is_err());
+        assert!(for_chat(&ssh, &[("--wait", true)]).is_err());
+        assert!(for_chat(&chat, &[("--wait", true)]).is_ok());
     }
 }
