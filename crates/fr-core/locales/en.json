@@ -3679,10 +3679,10 @@
   "已将公钥 {key} 安装到 {host}": "Public key {key} installed on {host}",
   "已断开与 {term} 的连接": "Detached from {term}",
   "运行时长": "Uptime",
-  "常驻进程启动失败。请运行 kuaid log 查看日志。": "Failed to start the daemon. Run kuaid log to view the log.",
-  "常驻进程启动超时。请运行 kuaid log 查看日志。": "The daemon did not start in time. Run kuaid log to view the log.",
+  "常驻进程启动失败。请运行 kuai log 查看日志。": "Failed to start the daemon. Run kuai log to view the log.",
+  "常驻进程启动超时。请运行 kuai log 查看日志。": "The daemon did not start in time. Run kuai log to view the log.",
   "常驻进程未切换到新程序": "Daemon did not switch to the new executable",
-  "常驻进程未运行。请运行 kuaid daemon start。": "The daemon is not running. Run kuaid daemon start.",
+  "常驻进程未运行。请运行 kuai daemon start。": "The daemon is not running. Run kuai daemon start.",
   "常驻进程日志": "Daemon logs",
   "常驻进程状态": "Daemon status",
   "关闭开机时启动": "Turn off start at boot",
@@ -3760,7 +3760,7 @@
   "端口转发方式，对应 ssh 的 -L、-R、-D": "Port forwarding type, as in ssh -L, -R, -D",
   "{name} 并非由本账号创建": "{name} was not created by this account",
   "{name} 已被其他账号占用": "{name} is in use by another account",
-  "当前 kuaid 版本低于常驻进程。请使用新版 kuaid。": "This kuaid is older than the daemon. Use a newer kuaid.",
-  "常驻进程版本过低。请运行 kuaid daemon upgrade。": "The daemon is outdated. Run kuaid daemon upgrade.",
+  "当前 kuai 版本低于常驻进程。请使用新版 kuai。": "This kuai is older than the daemon. Use a newer kuai.",
+  "常驻进程版本过低。请运行 kuai daemon upgrade。": "The daemon is outdated. Run kuai daemon upgrade.",
   "开启开机时启动": "Turn on start at boot"
 }

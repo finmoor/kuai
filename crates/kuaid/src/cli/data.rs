@@ -489,7 +489,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
     }
 }
 
-/// `kuaid proxy`：看、设、清此主机的代理（存在状态文件里，和桌面端「常驻进程」页的是同一项）。
+/// `kuai proxy`：看、设、清此主机的代理（存在状态文件里，和桌面端「常驻进程」页的是同一项）。
 pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = match cmd {

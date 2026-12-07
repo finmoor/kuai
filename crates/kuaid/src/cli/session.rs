@@ -205,7 +205,7 @@ fn find(client: &mut Client, target: &SessionTarget) -> Result<TermInfo> {
     pick(&all, &query).cloned()
 }
 
-/// `--current` 时第一个位置参数其实是后面的参数（`kuaid term send --current 文字`）。
+/// `--current` 时第一个位置参数其实是后面的参数（`kuai term send --current 文字`）。
 fn shift_current(target: &mut SessionTarget, rest: &mut Vec<String>) {
     if target.current
         && let Some(first) = target.session.take()

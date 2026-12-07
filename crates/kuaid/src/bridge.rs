@@ -134,7 +134,7 @@ pub fn connect() -> Result<()> {
 }
 
 /// 命令行连常驻进程：没在跑就拉起来（和 `--connect` 一样，只是不换版本：换版本是
-/// `kuaid daemon upgrade`）。
+/// `kuai daemon upgrade`）。
 pub fn open() -> Result<Stream> {
     let paths = Paths::new()?;
     paths.create()?;

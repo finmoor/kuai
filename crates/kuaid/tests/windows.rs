@@ -548,7 +548,7 @@ fn 命令行_逐条() {
     ok(&["session", "close", &term, "--yes"]);
     assert_eq!(ok(&["session", "list", "-q"]), "");
 
-    // 接入：在一个终端里运行 `kuaid term attach 另一个`（真的控制台、原始模式），按键经它送过去，
+    // 接入：在一个终端里运行 `kuai term attach 另一个`（真的控制台、原始模式），按键经它送过去，
     // Ctrl+] 断开
     let outer = ok(&["term", "new", "--cwd", repo, "-q"]);
     let inner = ok(&["term", "new", "--cwd", repo, "-q"]);
@@ -556,8 +556,8 @@ fn 命令行_逐条() {
     wait_until("两个终端都出了提示符", || {
         prompt(&outer) && prompt(&inner)
     });
-    // 终端的 PATH 里最前面是固定入口：直接打 kuaid
-    let attach = format!("kuaid term attach {inner}");
+    // 终端的 PATH 里最前面是固定入口：直接打 kuai
+    let attach = format!("kuai term attach {inner}");
     ok(&["term", "send", &outer, &attach, "--enter"]);
     wait_until(
         "接入了：外面的终端里看到的是里面那个",
@@ -698,7 +698,7 @@ fn 命令行_逐条() {
             .clone()
     };
     assert!(item("log")["path"].is_string());
-    let entry = home.dir.join(r".kuai\bin\kuaid.exe");
+    let entry = home.dir.join(r".kuai\bin\kuai.exe");
     assert_eq!(
         item("entry")["path"],
         entry.to_string_lossy().replace('\\', "/")
@@ -1088,7 +1088,7 @@ fn 新版本连上来_常驻进程换成新的_终端留着() {
     let current = std::fs::read_to_string(home.run_dir().join("current")).unwrap();
     assert_eq!(current, "1.0.1-bbbbbbbbbbbb");
     assert!(
-        home.dir.join(r".kuai\bin\kuaid.exe").is_file(),
+        home.dir.join(r".kuai\bin\kuai.exe").is_file(),
         "换过来的也建好入口"
     );
     // 交接文件读完就删

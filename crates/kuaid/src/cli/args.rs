@@ -8,8 +8,8 @@ use fr_core::i18n::{tr, trc};
 
 #[derive(Parser)]
 #[command(
-    name = "kuaid",
-    bin_name = "kuaid",
+    name = "kuai",
+    bin_name = "kuai",
     about = tr("Kuai 的常驻进程和命令行"),
     disable_version_flag = true,
     disable_help_subcommand = true

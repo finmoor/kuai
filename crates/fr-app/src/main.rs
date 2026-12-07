@@ -320,7 +320,7 @@ fn uninstall_command() -> Option<i32> {
 
 /// 卸载时选了「同时停止本机的 kuaid」：让常驻进程结束所有终端、退出（`kuaid --stop`），再删掉
 /// `~/.kuai`（各版本的 kuaid 和它运行时的文件，`tasks`、`sessions` 里的产物留着；仓库列表、工作区在
-/// `%APPDATA%\kuai`，和设置一起留着）。
+/// `%APPDATA%\kuai`，和设置一起留着），从用户的 PATH 里去掉命令行入口所在的目录。
 /// 这台电脑的 kuaid 也给连到这台电脑的别的电脑用，它们在这里开的终端一起结束，所以卸载程序先问。
 /// 程序退出、文件解开要一会儿：删不掉的隔一会儿再试，最多等 15 秒，还删不掉的留着。
 fn remove_local_kuaid() {
@@ -383,6 +383,9 @@ fn remove_local_kuaid() {
     while remove_kuai_files(&root) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(500));
     }
+    // kuaid 启动时加进用户 PATH 的命令行入口目录
+    #[cfg(windows)]
+    let _ = fr_core::user_path::remove(&root.join("bin"));
 }
 
 /// `~/.kuai` 下用户的产物：定时任务（`tasks`）和不绑仓库的会话（`sessions`）的工作目录。

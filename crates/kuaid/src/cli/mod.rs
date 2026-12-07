@@ -76,7 +76,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
             // 已经说过的（`status` 的「常驻进程未运行」）不再说
             let text = format!("{err:#}");
             if !text.is_empty() {
-                errln!("kuaid: {text}");
+                errln!("kuai: {text}");
             }
             out::exit_code(&err)
         }
@@ -106,7 +106,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Help { command } => help(&command),
         Cmd::Completion { shell } => {
             let mut cmd = command();
-            clap_complete::generate(shell, &mut cmd, "kuaid", &mut out::stdout());
+            clap_complete::generate(shell, &mut cmd, "kuai", &mut out::stdout());
             Ok(())
         }
         Cmd::Man { out } => man(out),
@@ -184,7 +184,7 @@ fn help_text(text: &str) -> String {
     text
 }
 
-/// `kuaid help [<命令>…]`。
+/// `kuai help [<命令>…]`。
 fn help(path: &[String]) -> anyhow::Result<()> {
     let mut cmd = command();
     cmd.build();
@@ -217,7 +217,7 @@ fn man(out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         }
         Ok(())
     }
-    walk(&cmd, "kuaid", &dir)
+    walk(&cmd, "kuai", &dir)
 }
 
 /// clap 解析不了的：帮助照常输出；报错按当前语言写，退出码 2。
@@ -292,7 +292,7 @@ fn clap_error(err: &clap::Error) -> i32 {
     if let Some(suggested) = suggested {
         message.push_str(&tf!("。是指 {name} 吗？", name = suggested));
     }
-    errln!("kuaid: {message}");
+    errln!("kuai: {message}");
     let usage = text(ContextKind::Usage);
     if let Some(usage) = usage.strip_prefix("Usage: ") {
         errln!("{}{}", tr("用法："), help_text(usage));
@@ -319,7 +319,7 @@ mod tests {
         let capture = term.find_subcommand_mut("capture").unwrap();
         let text = help_text(&capture.render_help().to_string());
         assert!(
-            text.contains("用法：kuaid term capture [选项] [会话]"),
+            text.contains("用法：kuai term capture [选项] [会话]"),
             "{text}"
         );
         assert!(text.contains("参数：") && text.contains("选项："), "{text}");
@@ -332,7 +332,7 @@ mod tests {
             "{text}"
         );
         // 可选值带说明的命令，--help 也是短格式
-        let err = (command().try_get_matches_from(["kuaid", "task", "add", "--help"])).unwrap_err();
+        let err = (command().try_get_matches_from(["kuai", "task", "add", "--help"])).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         let text = help_text(&err.render().to_string());
         assert!(
@@ -345,7 +345,7 @@ mod tests {
     fn 用法错的退出码是_2() {
         fr_core::i18n::set_lang(Lang::Zh);
         let parse = |args: &[&str]| {
-            let args = std::iter::once("kuaid").chain(args.iter().copied());
+            let args = std::iter::once("kuai").chain(args.iter().copied());
             command().try_get_matches_from(args)
         };
         let err = parse(&["sesion", "list"]).unwrap_err();

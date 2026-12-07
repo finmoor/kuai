@@ -348,6 +348,12 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
         log(&format!("无法更新固定入口：{err:#}"));
     }
+    // 改了 PATH 要通知各程序，有窗口卡着时会等一会儿：不耽误启动
+    std::thread::spawn(|| {
+        if let Err(err) = crate::entry::publish() {
+            log(&format!("无法把 kuai 加进 PATH：{err:#}"));
+        }
+    });
     log(&format!(
         "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端，终端用{}的 ConPTY",
         if resume.is_some() {

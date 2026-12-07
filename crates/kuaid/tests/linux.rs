@@ -409,10 +409,13 @@ fn 拉起常驻进程_终端在客户端走了以后还在() {
         Path::new("/nonexistent/first-connection")
     );
     // 固定入口指向常驻进程这一版，终端里直接打得到
-    let entry = home.dir.join(".kuai/bin/kuaid");
+    let entry = home.dir.join(".kuai/bin/kuai");
     let target = std::fs::canonicalize(std::fs::read_link(&entry).unwrap()).unwrap();
     assert_eq!(target, std::fs::canonicalize(&exe).unwrap());
-    first.input(&opened.term, "command -v kuaid; echo found-$((2+5))\n");
+    // 自己开的终端（新登录的 shell）经 ~/.local/bin 找得到
+    let local = home.dir.join(".local/bin/kuai");
+    assert_eq!(std::fs::read_link(&local).unwrap(), entry);
+    first.input(&opened.term, "command -v kuai; echo found-$((2+5))\n");
     let seen = first.output_until(stream, "found-7");
     assert!(seen.contains(&entry.display().to_string()), "{seen}");
     let shell_pid = pid_of_shell(&mut first, stream, &opened.term);

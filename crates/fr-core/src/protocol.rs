@@ -304,7 +304,7 @@ pub struct HelloAsk {
     /// 客户端说的主版本（[`API`]）
     #[serde(default)]
     pub api: u32,
-    /// `<名字>/<版本>`，比如 `kuai/2.0.0`、`kuaid-cli/2.0.0`
+    /// `<名字>/<版本>`，比如 `kuai/2.0.0`、`kuai-cli/2.0.0`
     #[serde(default)]
     pub client: String,
     /// 给人看的文字用哪种语言：`zh-CN`、`en`；空着按 kuaid 自己的

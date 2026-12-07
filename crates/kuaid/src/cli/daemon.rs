@@ -167,7 +167,7 @@ fn wait_for(build: &str) -> Result<Client> {
             return Ok(client);
         }
         if Instant::now() >= deadline {
-            bail!("{}", tr("常驻进程启动超时。请运行 kuaid log 查看日志。"));
+            bail!("{}", tr("常驻进程启动超时。请运行 kuai log 查看日志。"));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -205,7 +205,7 @@ fn upgrade(ctx: &Ctx, from: Option<PathBuf>) -> Result<()> {
                 .status()
                 .with_context(|| tf!("无法启动 {program}", program = exe.display()))?;
             if !status.success() {
-                bail!("{}", tr("常驻进程启动失败。请运行 kuaid log 查看日志。"));
+                bail!("{}", tr("常驻进程启动失败。请运行 kuai log 查看日志。"));
             }
         }
     }
@@ -539,7 +539,7 @@ pub fn version(ctx: &Ctx) -> Result<()> {
             "daemon": daemon,
         }));
     }
-    outln!("kuaid {}", version_text(crate::VERSION, &crate::build()));
+    outln!("kuai {}", version_text(crate::VERSION, &crate::build()));
     match daemon {
         Some(hello) => outln!(
             "{}",
