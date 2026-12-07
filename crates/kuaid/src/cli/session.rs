@@ -225,7 +225,10 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
     let mut client = Client::connect(true)?;
     let windows = client.windows();
     let home = client.hello.home.clone();
-    let repo = args.repo.as_deref().map(absolute);
+    let repo = match args.repo.as_deref() {
+        Some(query) => Some(super::data::repo_path(&client.store()?, query, windows)?),
+        None => None,
+    };
     let wanted = |info: &TermInfo| {
         let kind = match info.kind {
             SessionKind::Terminal => KindArg::Terminal,

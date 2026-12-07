@@ -1054,7 +1054,7 @@ impl Agents {
                 None => starter.driver().map(|_| ()),
             };
             if let Err(err) = result {
-                eprintln!("kuaid: 对话会话 {} 启动失败：{err:#}", starter.id);
+                crate::daemon::log(&format!("对话会话 {} 启动失败：{err:#}", starter.id));
             }
             agents.remember_caps(&starter);
         });

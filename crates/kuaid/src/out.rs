@@ -178,7 +178,7 @@ impl Outbox {
     ) {
         if queue.bytes > PUSH_LIMIT && !queue.closed {
             drop(queue);
-            eprintln!("kuaid: 客户端很久没收消息了，断开");
+            crate::daemon::log("客户端很久没收消息了，断开");
             close(&self.0);
             return;
         }
