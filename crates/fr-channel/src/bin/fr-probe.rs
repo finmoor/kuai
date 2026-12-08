@@ -147,8 +147,10 @@ fn main() -> Result<()> {
         }
         [host] => {
             // 没有界面：本机的 kuaid 替 ssh 问的话没有存着的答案，打出来并当作取消
-            fr_channel::init_prompts(|prompt, jump, _retry| {
-                let who = jump.map(|name| format!("（{name}）")).unwrap_or_default();
+            fr_channel::init_prompts(|prompt, host, _retry| {
+                let who = host
+                    .map(|host| format!("（{}）", host.name))
+                    .unwrap_or_default();
                 println!("ssh 问了没有存着答案的{who}：{}", prompt.trim());
                 None
             })?;

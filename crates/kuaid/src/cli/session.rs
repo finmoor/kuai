@@ -96,6 +96,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 }
                 return chat_follow(ctx, &mut client, &info.term, Some(send), limit);
             }
+            wait_ready(&mut client, &info)?;
             let params =
                 json!({ "term": info.term, "text": text, "paste": !no_paste, "enter": enter });
             if wait {
@@ -1260,6 +1261,29 @@ const POLL: Duration = Duration::from_millis(250);
 const SETTLE: Duration = Duration::from_secs(1);
 /// 给正在运行的程序（AI 程序、ssh、REPL）的输入：输出停了这么久，算它答完了
 const QUIET: Duration = Duration::from_secs(5);
+/// 刚开的终端：屏幕上有了字、停了这么久，算 shell 起来了
+const READY_QUIET: Duration = Duration::from_millis(500);
+/// 等 shell 起来最多等这么久（Windows 上 PowerShell 起得慢）
+const READY_LIMIT: Duration = Duration::from_secs(20);
+/// 开了这么久还没输出过的不是刚开的（常驻进程换过程序），不等
+const FRESH_SECS: u64 = 30;
+
+/// 刚开、屏幕上还没有字的终端，等 shell 画出提示符再送：不然 `--wait` 看它没动静，当成已经跑完。
+fn wait_ready(client: &mut Client, info: &TermInfo) -> Result<()> {
+    if info.idle_ms.is_some() || info.age >= FRESH_SECS {
+        return Ok(());
+    }
+    let started = Instant::now();
+    while started.elapsed() < READY_LIMIT {
+        std::thread::sleep(POLL);
+        let now = client.call_as::<TermInfo>(m::SESSION_GET, json!({ "id": info.term }))?;
+        let settled = (now.idle_ms).is_some_and(|idle| Duration::from_millis(idle) >= READY_QUIET);
+        if !now.alive || settled {
+            break;
+        }
+    }
+    Ok(())
+}
 
 /// 终端的 `send --wait`：送进去，等跑完，输出这期间新增的内容。
 ///

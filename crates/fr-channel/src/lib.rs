@@ -390,9 +390,17 @@ impl Stream for UploadStream {
     }
 }
 
-/// 回答密码请求的函数：参数是提示文字、「是哪台跳板机在问」（不是跳板机问的为 None）、「是不是答错了
-/// 以后再问」；返回 None 表示用户取消。在后台线程里调用，可以一直等。
-type PromptHandler = Arc<dyn Fn(&str, Option<&str>, bool) -> Option<String> + Send + Sync>;
+/// 替哪台主机问的（连主机、测试连接、转发端口途中）：弹窗里写明，不然分不清是哪台的密码。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptHost {
+    pub name: String,
+    /// 是途中的跳板机，不是要连的那台
+    pub jump: bool,
+}
+
+/// 回答密码请求的函数：参数是提示文字、替哪台主机问的（不知道为 None）、「是不是答错了以后再问」；
+/// 返回 None 表示用户取消。在后台线程里调用，可以一直等。
+type PromptHandler = Arc<dyn Fn(&str, Option<&PromptHost>, bool) -> Option<String> + Send + Sync>;
 
 static PROMPT_HANDLER: OnceLock<PromptHandler> = OnceLock::new();
 
@@ -402,7 +410,7 @@ static PROMPT_HANDLER: OnceLock<PromptHandler> = OnceLock::new();
 /// 本机这边把当前程序设成 askpass 程序，所以 `main` 的开头要先调用
 /// `fr_core::askpass::run_helper`。
 pub fn init_prompts(
-    handler: impl Fn(&str, Option<&str>, bool) -> Option<String> + Send + Sync + 'static,
+    handler: impl Fn(&str, Option<&PromptHost>, bool) -> Option<String> + Send + Sync + 'static,
 ) -> Result<()> {
     let handler: PromptHandler = Arc::new(handler);
     if PROMPT_HANDLER.set(handler.clone()).is_err() {

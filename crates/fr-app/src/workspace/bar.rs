@@ -68,10 +68,20 @@ impl Workspace {
         }
     }
 
-    /// 窗口换到主机 `host`，回到会话页。已经是它就只回到会话页。
+    /// 窗口换到主机 `host`，回到会话页；开着管理页时换成那台的管理页，停在同一栏。已经是它就只回到
+    /// 会话页。
     pub fn set_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        let managing = (self.page == Page::Servers && !self.showing_settings)
+            .then(|| self.manager.read(cx))
+            .filter(|manager| !manager.adding())
+            .map(|manager| manager.section());
         if host != self.host {
             self.adopt_host(host, window, cx);
+            if let Some(section) = managing {
+                self.manager
+                    .update(cx, |manager, cx| manager.keep_section(section, cx));
+                return;
+            }
         }
         self.show_terms(window, cx);
     }

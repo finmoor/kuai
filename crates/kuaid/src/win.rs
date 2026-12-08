@@ -87,6 +87,22 @@ pub fn spawn_detached(exe: &Path, args: &[&str]) -> std::io::Result<Detached> {
     spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(base))
 }
 
+/// Windows 版 sshd 起用户的命令时放进环境的两个变量，给用它那套移植层的程序（ssh.exe 等）看：
+/// 标准输入输出是什么样的、限定的根目录。我们起的程序会一路继承下去，ssh.exe 读到这份不属于它的
+/// 说明，把我们给的管道当成异步的读，没有输入时整个卡住（经这台转接时握手不通）。
+pub const SSHD_STATE: [&str; 2] = [
+    "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE",
+    "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_CHROOT",
+];
+
+/// 去掉 [`SSHD_STATE`]。只在 main 开头、还没有别的线程时调用。
+pub fn forget_sshd_state() {
+    for name in SSHD_STATE {
+        // SAFETY: 这时只有一个线程，没有别人同时读写环境
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
 /// 这个进程在哪个登录会话里：经 sshd 进来的在会话 0（没有桌面，开不了带窗口的程序），
 /// 在桌面上启动的是 1、2……
 pub fn session_id() -> u32 {

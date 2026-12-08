@@ -549,6 +549,10 @@ pub struct HostForward {
     /// 那个端口用不了（被占着）就算失败，回 `conflict`；不然换一个空着的
     #[serde(default, skip_serializing_if = "is_false")]
     pub strict: bool,
+    /// 连主机上的 127.0.0.1，不连 localhost：`port` 是另一台 kuaid 转出来的，只听 127.0.0.1
+    /// （Windows 版 sshd 连 localhost 只试 ::1）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ipv4: bool,
 }
 
 /// 带 `host` 的 `hello`、`host.test`、`host.forward` 途中回的一块（`chunk` 的 `result`）。

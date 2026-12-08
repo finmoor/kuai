@@ -3,19 +3,25 @@
 //! 取消、前端断开就停。名单里这台主机的设置改了、停用了、删了（[`Hosts::follow`]），常驻进程要退出、
 //! 升级（[`Hosts::stop_all`]），开着的也停。
 //!
-//! 每条转发另登录一次；别的主机名下的主机（`sa>sb`）转不了。之后可以改成在链路上搬字节（不另登录，
-//! `sa>sb` 也能用），要先有按 `scope` 的流量控制。
+//! 别的主机名下的主机（`sa>sb`）：请 `sa` 把 `sb` 上的端口转到它那边一个空着的端口（它的
+//! `host.forward`，发在到它的链路上），再把那个端口转过来；更往后的一层层往前转。各段各登录各的，
+//! 一段停了整条停。
+//!
+//! 每条转发另登录一次。之后可以改成在链路上搬字节（不另登录），要先有按 `scope` 的流量控制。
 
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
-use fr_core::protocol::{ApiError, DialFailure, ErrorCode, HostEvent, HostForward};
+use fr_core::protocol::{ApiError, DialFailure, ErrorCode, HostEvent, HostForward, method as m};
 use fr_core::store::Store;
 use fr_core::tf;
+use serde_json::{Value, json};
 
-use super::link::Down;
+use super::link::{Down, Stream, Streamed};
 use super::pipes::Ctl;
 use super::{Front, Hop, Hosts, Local, Node, Plan, Way, start};
 
@@ -102,17 +108,13 @@ impl Hosts {
         if key.is_empty() || key.split('>').any(|part| part.trim().is_empty()) {
             bail!(ApiError::new(ErrorCode::BadRequest, "host"));
         }
-        if key.contains('>') {
-            bail!(ApiError::new(
-                ErrorCode::Unsupported,
-                tr("暂不支持为其他主机名下的主机转发端口")
-            ));
-        }
         if ask.port == 0 || (ask.strict && ask.listen == Some(0)) {
             bail!(ApiError::new(ErrorCode::BadRequest, "port"));
         }
         let way = Way::of(&local.store, key)?.plain();
-        let plan = Plan::new(key, front, local, (None, false))?;
+        // 这台电脑起的 ssh 连的总是名单里的那台：别的主机名下的，是最前面那台
+        let first = key.split('>').next().unwrap_or(key);
+        let plan = Plan::new(first, front, local, (None, false))?;
         let listen = pick_port(ask)?;
         let live = Arc::new(Live {
             key: key.to_string(),
@@ -120,11 +122,101 @@ impl Hosts {
             state: Mutex::default(),
         });
         self.forwards.lock().unwrap().push(live.clone());
-        let ended = self.retry_plain(&plan, front, |plain| {
-            self.forward_once(&plan, front, plain, (listen, ask.port), &live)
-        });
+        let to = (if ask.ipv4 { "127.0.0.1" } else { "localhost" }, ask.port);
+        let ended = self.forward_to(&plan, front, key, (listen, to), &live);
         (self.forwards.lock().unwrap()).retain(|other| !Arc::ptr_eq(other, &live));
         ended
+    }
+
+    /// 把 `key` 上的 `to`（地址、端口）转到这台电脑的 `listen`，到结束为止（`plan`：怎么连名单里
+    /// 最前面那台）。名单里的主机另起一个 ssh；别的主机名下的（`via>server`），先请 `via` 把它转到
+    /// `via` 上一个空着的端口，再把那个端口转过来（`via` 也可以是名下的，一层层往前）。
+    fn forward_to(
+        &self,
+        plan: &Plan,
+        front: &Front,
+        key: &str,
+        (listen, to): (u16, (&str, u16)),
+        live: &Arc<Live>,
+    ) -> Result<()> {
+        let (host, port) = to;
+        let Some((via, server)) = key.rsplit_once('>') else {
+            return self.retry_plain(plan, front, |plain| {
+                self.forward_once(plan, front, plain, (listen, (host, port)), live)
+            });
+        };
+        let stream = self.forward_on(plan.local, front, (via, server), to)?;
+        // 等它那边开起来：第一块是它那边监听的端口
+        let far = loop {
+            if front.abort.fired() {
+                return Ok(());
+            }
+            match stream.next(Duration::from_millis(100)) {
+                Ok(Streamed::Chunk(event)) => {
+                    let port = event.get("port").and_then(Value::as_u64);
+                    if let Some(port) = port.and_then(|port| u16::try_from(port).ok()) {
+                        break port;
+                    }
+                }
+                Ok(Streamed::End(Err(err))) => return Err(err.into()),
+                Ok(Streamed::End(Ok(_))) => {
+                    bail!(ApiError::new(ErrorCode::Failed, tr("主机连接已断开")))
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    bail!(ApiError::new(ErrorCode::Failed, stream.down().message()))
+                }
+            }
+        };
+        // 它那边停了（ssh 断了、它的名单改了、到它的链路断了）：这边的也停，带上原因
+        let stream = Arc::new(stream);
+        let watcher = (stream.clone(), live.clone());
+        std::thread::spawn(move || {
+            let (stream, live) = watcher;
+            if let Some(why) = stream.ended() {
+                live.halt(why);
+            }
+        });
+        // 它那边只听 127.0.0.1：写 localhost 的话，Windows 版的 sshd 先连 ::1，连不上不再试 127.0.0.1
+        let ended = self.forward_to(plan, front, via, (listen, ("127.0.0.1", far)), live);
+        stream.close();
+        ended
+    }
+
+    /// 请 `via` 把它名单里 `server` 上的 `to`（地址、端口）转到它那边（随便一个空着的端口）：在到它
+    /// 的链路上发 `host.forward`。
+    fn forward_on(
+        &self,
+        local: &Local,
+        front: &Front,
+        (via, server): (&str, &str),
+        (host, port): (&str, u16),
+    ) -> Result<Stream> {
+        let way = Way::of(&local.store, via)?;
+        let ask = HostForward {
+            host: server.to_string(),
+            port,
+            listen: Some(0),
+            strict: false,
+            ipv4: host == "127.0.0.1",
+        };
+        let mut retried = false;
+        loop {
+            // 接不通的是 `via`：细节（卡在登录的哪一步）不带，免得算到要转的这台头上（同拨号）
+            let (link, dialed) = self.link((via, &way), front, local).map_err(|err| {
+                let ApiError { code, message, .. } = ApiError::from_anyhow(&err);
+                ApiError::new(code, message)
+            })?;
+            match link.stream(m::HOST_FORWARD, json!(ask), front.relay_asker(via)) {
+                Ok(stream) => return Ok(stream),
+                // 拿到的是一条刚断、正在收的旧链路：重新拨一次
+                Err(_) if link.is_down() && !dialed && !retried => {
+                    retried = true;
+                    self.drop_link(via, &link);
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     /// 起一次转发用的 ssh，等到它结束。`plain`：用密钥登录的那几台不自动回答知道的口令。
@@ -133,7 +225,7 @@ impl Hosts {
         plan: &Plan,
         front: &Front,
         plain: bool,
-        (listen, port): (u16, u16),
+        (listen, (host, port)): (u16, (&str, u16)),
         live: &Live,
     ) -> Result<()> {
         // 只做转发的不带 ssh-agent
@@ -147,7 +239,7 @@ impl Hosts {
         let (cmd, tags) = self.login(plan, front, (&target, route), "", plain);
         let rule = [
             "-L".to_string(),
-            format!("127.0.0.1:{listen}:localhost:{port}"),
+            format!("127.0.0.1:{listen}:{host}:{port}"),
         ];
         let pipes = (self.runner).spawn(crate::sshx::forward::forwarding(&cmd, &rule))?;
         front.abort.watch(&pipes.ctl);

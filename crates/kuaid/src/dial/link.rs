@@ -6,7 +6,8 @@
 //! 时发的那个前端跟着慢下来。
 //!
 //! 连那台主机名下的主机（`sa>sb`）也在链路自己的连接上：请它起 ssh 连过去（[`Link::relay`]），这个
-//! ssh 的标准输入输出经这条链路来回转，在上面照常装、启动、握手，成了另一条链路。
+//! ssh 的标准输入输出经这条链路来回转，在上面照常装、启动、握手，成了另一条链路。转发名下那台的端口
+//! 也是：请它转到它那边（[`Link::stream`]）。
 
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -32,8 +33,8 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// 要一条转接结束以后，那头这么久还不回话就不等了
 const RELAY_REAP: Duration = Duration::from_secs(5);
 
-/// 那台主机替转接的 ssh 问的话（密码、口令、主机密钥）问谁：返回回答，None 是不答。要等人，在自己
-/// 的线程里调
+/// 那台主机替转接、转发的 ssh 问的话（密码、口令、主机密钥）问谁：返回回答，None 是不答。要等人，
+/// 在自己的线程里调
 pub type Asker = Arc<dyn Fn(Ask) -> Option<String> + Send + Sync>;
 
 /// 虚拟连接这一头接着的前端。
@@ -56,6 +57,8 @@ pub enum Down {
     Retired,
     /// 名单里它的地址、登录方式、跳板机改了，或者它停用、删掉了：照旧设置连着的不算数了
     Changed,
+    /// 那台主机报的原因（已经是给人看的话）：经它转发它名下主机的端口，它那边停了
+    Far(String),
 }
 
 impl Down {
@@ -67,6 +70,7 @@ impl Down {
             Down::Broken(err) => tf!("主机连接出错：{err}", err),
             Down::Retired => tr("主机连接已关闭").to_string(),
             Down::Changed => tr("主机设置已更改，已断开").to_string(),
+            Down::Far(said) => said.clone(),
         }
     }
 }
@@ -89,7 +93,9 @@ struct State {
     calls: HashMap<u64, mpsc::Sender<Result<Value, ApiError>>>,
     /// 开着的转接，按 `relay.open` 的请求编号
     relays: HashMap<u64, RelayEnd>,
-    /// 用着它的：开着的虚拟连接，加上正在开的，加上开着的转接
+    /// 开着的流式请求，按请求编号
+    streams: HashMap<u64, StreamEnd>,
+    /// 用着它的：开着的虚拟连接，加上正在开的，加上开着的转接、流式请求
     users: usize,
     /// 从什么时候起没人用了
     idle_since: Option<Instant>,
@@ -111,6 +117,21 @@ struct RelayEnd {
     stderr: mpsc::Sender<Vec<u8>>,
     exit: Arc<RelayExit>,
     ask: Asker,
+}
+
+/// 一个流式请求这一头：一块块的结果、最后的结果送到哪，那台主机替它问的话问谁。
+struct StreamEnd {
+    tx: mpsc::Sender<Streamed>,
+    ask: Asker,
+}
+
+/// 流式请求那头来的。
+#[derive(Debug)]
+pub enum Streamed {
+    /// 一块结果
+    Chunk(Value),
+    /// 到头了：结果，或者出的错
+    End(Result<Value, ApiError>),
 }
 
 /// 转接的 ssh 结束了没有。
@@ -150,6 +171,7 @@ impl Link {
                 scopes: HashMap::new(),
                 calls: HashMap::new(),
                 relays: HashMap::new(),
+                streams: HashMap::new(),
                 users: 0,
                 idle_since: Some(Instant::now()),
             }),
@@ -233,17 +255,27 @@ impl Link {
                     false => &end.stdout,
                 };
                 let _ = pipe.send(frame.payload);
+            } else if let Some(end) = state.streams.get(&response.id) {
+                let chunk = response.result.take().unwrap_or_default();
+                let _ = end.tx.send(Streamed::Chunk(chunk));
             }
             return;
         }
-        let (call, relay) = {
+        let (call, relay, stream) = {
             let mut state = self.state.lock().unwrap();
             let relay = state.relays.remove(&response.id);
-            if relay.is_some() {
+            let stream = state.streams.remove(&response.id);
+            if relay.is_some() || stream.is_some() {
                 state.release();
             }
-            (state.calls.remove(&response.id), relay)
+            (state.calls.remove(&response.id), relay, stream)
         };
+        if let Some(end) = stream {
+            let _ = end.tx.send(Streamed::End(match response.error.clone() {
+                Some(err) => Err(err),
+                None => Ok(response.result.clone().unwrap_or_default()),
+            }));
+        }
         if let Some(end) = relay {
             let code = match &response.error {
                 // 没起来（名单里没有这台、那台电脑上没有 ssh）：原因当作 ssh 说的话
@@ -266,10 +298,14 @@ impl Link {
         }
     }
 
-    /// 那台主机替转接的 ssh 问的话：问开这条转接的一方（要等人回答，另起线程），回答发回去。
+    /// 那台主机替转接、转发的 ssh 问的话：问开这条转接、发这个请求的一方（要等人回答，另起线程），
+    /// 回答发回去。
     fn relay_ask(self: &Arc<Self>, ask: Ask) {
-        let asker =
-            (self.state.lock().unwrap().relays.get(&ask.request)).map(|end| end.ask.clone());
+        let asker = {
+            let state = self.state.lock().unwrap();
+            (state.relays.get(&ask.request).map(|end| end.ask.clone()))
+                .or_else(|| state.streams.get(&ask.request).map(|end| end.ask.clone()))
+        };
         let link = self.clone();
         std::thread::spawn(move || {
             let id = ask.id;
@@ -290,6 +326,7 @@ impl Link {
             state.idle_since = None;
             // 丢掉等结果的那一头：等着的马上返回
             state.calls.clear();
+            state.streams.clear();
             (
                 std::mem::take(&mut state.scopes),
                 std::mem::take(&mut state.relays),
@@ -454,6 +491,45 @@ impl Link {
         }
     }
 
+    /// 在链路自己的连接上发一个结果一块块来的请求（经那台主机转发它名下主机的端口）。那台主机替它问
+    /// 的话交给 `ask`。开着的时候这条链路算有人用。
+    pub fn stream(self: &Arc<Self>, method: &str, params: Value, ask: Asker) -> Result<Stream> {
+        let (id, line) = self.request(method, params);
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(down) = &state.down {
+                bail!("{}", down.message());
+            }
+            state.streams.insert(id, StreamEnd { tx, ask });
+            state.users += 1;
+            state.idle_since = None;
+        }
+        // 写不进去的不在这里返回：链路跟着断，等着的看到到头了（见 [`Self::fail`]）
+        let _ = self.write(protocol::ROOT, &line, &[]);
+        Ok(Stream {
+            link: self.clone(),
+            id,
+            rx: Mutex::new(rx),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    /// 一个流式请求这一头先收掉（再来的不收），请那头停下。已经到头了的不管。
+    fn drop_stream(&self, id: u64) {
+        let open = {
+            let mut state = self.state.lock().unwrap();
+            let open = state.streams.remove(&id).is_some();
+            if open {
+                state.release();
+            }
+            open
+        };
+        if open {
+            let _ = self.notify(m::CANCEL, json!({ "id": id }), &[]);
+        }
+    }
+
     /// 在链路自己的连接上发一个请求，等结果。
     pub(super) fn call(&self, method: &str, params: Value) -> Result<Value> {
         let (id, line) = self.request(method, params);
@@ -534,6 +610,61 @@ impl Link {
         // 不等结果
         let (_, line) = self.request(m::SCOPE_CLOSE, json!({ "scope": scope }));
         let _ = self.write(protocol::ROOT, &line, &[]);
+    }
+}
+
+/// 链路自己的连接上开着的一个流式请求（见 [`Link::stream`]）。丢掉就是不要了。
+pub struct Stream {
+    link: Arc<Link>,
+    id: u64,
+    rx: Mutex<mpsc::Receiver<Streamed>>,
+    /// 这一头收掉了（[`Self::close`]）
+    closed: AtomicBool,
+}
+
+impl Stream {
+    /// 等下一块，最多等 `wait`：没等到是 `Timeout`，不会再有了（这一头收掉了、链路断了）是
+    /// `Disconnected`。
+    pub fn next(&self, wait: Duration) -> Result<Streamed, mpsc::RecvTimeoutError> {
+        self.rx.lock().unwrap().recv_timeout(wait)
+    }
+
+    /// 等到头：那头停了、出错了、链路断了的原因（结果正常也算那头停了）。这一头收掉的是 None。
+    pub fn ended(&self) -> Option<Down> {
+        let rx = self.rx.lock().unwrap();
+        let end = loop {
+            match rx.recv() {
+                Ok(Streamed::Chunk(_)) => {}
+                Ok(Streamed::End(end)) => break Some(end),
+                Err(_) => break None,
+            }
+        };
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(match end {
+            Some(Err(err)) => Down::Far(err.message),
+            Some(Ok(_)) => Down::Closed(String::new()),
+            None => (self.link.state.lock().unwrap().down.clone())
+                .unwrap_or(Down::Closed(String::new())),
+        })
+    }
+
+    /// 链路为什么断了（还没断是空的那句）。
+    pub fn down(&self) -> Down {
+        (self.link.state.lock().unwrap().down.clone()).unwrap_or(Down::Closed(String::new()))
+    }
+
+    /// 不要了：这一头收掉，请那头停下。
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.link.drop_stream(self.id);
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

@@ -70,6 +70,10 @@ fn main() {
     if let Some(code) = fr_core::hop::run_helper() {
         std::process::exit(code);
     }
+    // 上面两种不去掉：askpass 不起程序；ProxyCommand 起的 ssh 用的就是 ssh 交给它的那几根管子，
+    // 说明是对的
+    #[cfg(windows)]
+    win::forget_sshd_state();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let args: Vec<String> = (raw.iter().skip(1))
         .map(|arg| arg.to_string_lossy().into_owned())

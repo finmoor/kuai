@@ -560,7 +560,7 @@ pub enum HostCmd {
     },
     #[command(about = tr("将主机的端口转发到此主机，按 Ctrl+C 停止"))]
     Forward {
-        #[arg(value_name = trc("参数名", "主机"))]
+        #[arg(value_name = trc("参数名", "主机"), help = tr("编号或名称，其名下的主机写作 A>B"))]
         host: String,
         #[arg(value_name = trc("参数名", "端口"), value_parser = clap::value_parser!(u16).range(1..), help = tr("主机上的端口"))]
         port: u16,

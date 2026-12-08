@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 
 use crate::binaries::Binaries;
 use crate::{
-    AgentStream, ArchiveStream, Backlog, ChangeStream, GitCancel, GitOutput, GitStream,
+    AgentStream, ArchiveStream, Backlog, ChangeStream, GitCancel, GitOutput, GitStream, PromptHost,
     StateStream, StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem,
     UploadSource, UploadStream,
 };
@@ -102,9 +102,9 @@ enum Pending {
     Agent(mpsc::UnboundedSender<Result<Vec<fr_core::agent::Event>>>),
     /// `sftp.copy`：传到哪了，最后是结果
     Copy(mpsc::UnboundedSender<Result<crate::CopyItem>>),
-    /// `ssh.forward.open`、`host.forward`：开起来了来一个端口，出了错来一个错误。后面是
-    /// `host.forward` 依次经过的跳板机的 id 和名字（途中替它们问的话写明是哪一台）
-    Forward(mpsc::UnboundedSender<Result<u16>>, Vec<(String, String)>),
+    /// `ssh.forward.open`、`host.forward`：开起来了来一个端口，出了错来一个错误。后面是途中替哪几台
+    /// 问的话写明是哪一台（`host.forward` 要转的那台、依次经过的跳板机）
+    Forward(mpsc::UnboundedSender<Result<u16>>, Names),
     /// `ssh.load`：隔几秒来一份，出了错来一个错误
     Load(mpsc::UnboundedSender<Result<fr_core::protocol::SshLoad>>),
     /// 连主机、测试连接（握手带 `host`、`host.test`）：途中来进度，最后是结果
@@ -117,28 +117,45 @@ struct Dial {
     on_stage: Option<StageHandler>,
     /// 途中说过正在往主机上装 kuaid
     installing: Arc<AtomicBool>,
-    /// 连的是名单里哪台主机（它的 id）
-    target: String,
-    /// 依次经过的跳板机的 id 和名字
-    jumps: Vec<(String, String)>,
-    /// 用户在弹窗里答的 `target` 的密码、口令记在这里
+    /// 连的是名单里哪台主机，途中替哪几台问的话写明是哪一台
+    names: Names,
+    /// 用户在弹窗里答的目标主机的密码、口令记在这里
     typed: TypedSecret,
 }
 
 impl Dial {
-    /// 登录 `server`（kuaid 报的主机 id）时问的话该怎么问：是跳板机就给它的名字（弹窗里写明是哪
-    /// 一台），是目标主机就给记回答的地方。
-    fn asker(&self, server: Option<&str>) -> (Option<String>, Option<TypedSecret>) {
-        let typed = (server == Some(self.target.as_str())).then(|| self.typed.clone());
-        (jump_name(&self.jumps, server), typed)
+    /// 登录 `server`（kuaid 报的主机 id）时问的话该怎么问：弹窗里写明是哪一台；是目标主机就给记回答
+    /// 的地方。
+    fn asker(&self, server: Option<&str>) -> (Option<PromptHost>, Option<TypedSecret>) {
+        let typed = (server == Some(self.names.target.as_str())).then(|| self.typed.clone());
+        (self.names.of(server), typed)
     }
 }
 
-/// `server`（kuaid 报的主机 id）是 `jumps`（id 和名字）里的哪台跳板机：它的名字。
-fn jump_name(jumps: &[(String, String)], server: Option<&str>) -> Option<String> {
-    (jumps.iter())
-        .find(|(id, _)| Some(id.as_str()) == server)
-        .map(|(_, name)| name.clone())
+/// 连主机、测试连接、转发端口途中替 ssh 问的话是替哪台问的：要连的那台（id、名字），依次经过的
+/// 跳板机（id、名字）。
+#[derive(Clone, Default)]
+struct Names {
+    target: String,
+    name: Option<String>,
+    jumps: Vec<(String, String)>,
+}
+
+impl Names {
+    /// `server`（kuaid 报的主机 id）是哪台：名字，是不是跳板机。
+    fn of(&self, server: Option<&str>) -> Option<PromptHost> {
+        let server = server?;
+        if server == self.target {
+            let name = self.name.clone()?;
+            return Some(PromptHost { name, jump: false });
+        }
+        (self.jumps.iter())
+            .find(|(id, _)| id == server)
+            .map(|(_, name)| PromptHost {
+                name: name.clone(),
+                jump: true,
+            })
+    }
 }
 
 /// 连接底下的那个进程：这台电脑上 kuaid 的转接程序。
@@ -269,7 +286,8 @@ pub struct HostOptions {
     /// 经跳板机时报告走到哪了：参数是已经登录上的台数（跳板机按顺序算，最后是目标主机）。在后台
     /// 线程里调用
     pub on_stage: Option<StageHandler>,
-    /// 依次经过的跳板机的 id 和名字：它们要密码时弹窗里写明是哪一台
+    /// 要连的那台的名字、依次经过的跳板机的 id 和名字：它们要密码时弹窗里写明是哪一台
+    pub name: Option<String>,
     pub jumps: Vec<(String, String)>,
     /// 随带的各平台 kuaid：主机上没有这一版时装它。空着用 [`bundle`] 找到的
     pub bundle: Option<Bundle>,
@@ -1174,34 +1192,36 @@ impl Connection {
             id: id.to_string(),
             secrets,
         };
-        self.forward_stream(m::SSH_FORWARD_OPEN, json!(ask), Vec::new())
+        self.forward_stream(m::SSH_FORWARD_OPEN, json!(ask), Names::default())
     }
 
-    /// 把这台电脑的 kuaid 名单里一台主机上的端口转到这台电脑上（见 [`HostForward`]）：它另起一个
-    /// 只做转发的 ssh，登录要密码、口令、确认主机密钥时照旧在这边问（`jumps` 是依次经过的跳板机的
-    /// id 和名字：问的是哪一台写得明白）。开起来了来它监听的端口，之后一直开着；ssh 断了、名单里
-    /// 这台主机的设置改了，以一个错误结束。丢弃返回的流就是停下。
+    /// 把这台电脑的 kuaid 名单里一台主机（或它名下的 `sa>sb`）上的端口转到这台电脑上（见
+    /// [`HostForward`]）：它另起只做转发的 ssh，登录要密码、口令、确认主机密钥时照旧在这边问（`name`
+    /// 是那台的名字，`jumps` 是依次经过的跳板机的 id 和名字：问的是哪一台写得明白）。开起来了来它
+    /// 监听的端口，之后一直开着；ssh 断了、名单里这台主机的设置改了，以一个错误结束。丢弃返回的流
+    /// 就是停下。
     pub fn host_forward(
         &self,
         ask: &HostForward,
+        name: Option<&str>,
         jumps: &[(String, String)],
     ) -> crate::ForwardStream {
-        self.forward_stream(m::HOST_FORWARD, json!(ask), jumps.to_vec())
+        let names = Names {
+            target: ask.host.clone(),
+            name: name.map(str::to_string),
+            jumps: jumps.to_vec(),
+        };
+        self.forward_stream(m::HOST_FORWARD, json!(ask), names)
     }
 
-    fn forward_stream(
-        &self,
-        method: &str,
-        params: Value,
-        jumps: Vec<(String, String)>,
-    ) -> crate::ForwardStream {
+    fn forward_stream(&self, method: &str, params: Value, names: Names) -> crate::ForwardStream {
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();
         self.inner
             .pending
             .lock()
             .unwrap()
-            .insert(id, Pending::Forward(tx.clone(), jumps));
+            .insert(id, Pending::Forward(tx.clone(), names));
         let request = Request {
             id,
             method: method.into(),
@@ -1956,8 +1976,11 @@ impl Inner {
             done,
             on_stage: options.on_stage.clone(),
             installing,
-            target: target.to_string(),
-            jumps: options.jumps.clone(),
+            names: Names {
+                target: target.to_string(),
+                name: options.name.clone(),
+                jumps: options.jumps.clone(),
+            },
             typed,
         };
         self.pending.lock().unwrap().insert(id, Pending::Dial(dial));
@@ -2011,17 +2034,17 @@ impl Inner {
     /// kuaid 替主机上的 git、替连主机的 ssh 要密码、口令、确认主机密钥：在另一个线程里问用户（要等
     /// 用户填），再把回答发回去。
     fn ask(self: &Arc<Self>, ask: Ask) {
-        // 连主机、测试连接、转发端口途中问的：写明是哪台跳板机在问；连主机时目标主机的回答记下，
-        // 连上以后问要不要存
-        let (jump, typed) = match self.pending.lock().unwrap().get(&ask.request) {
+        // 连主机、测试连接、转发端口途中问的：写明是替哪台问的；连主机时目标主机的回答记下，连上
+        // 以后问要不要存
+        let (host, typed) = match self.pending.lock().unwrap().get(&ask.request) {
             Some(Pending::Dial(dial)) => dial.asker(ask.server.as_deref()),
-            Some(Pending::Forward(_, jumps)) => (jump_name(jumps, ask.server.as_deref()), None),
+            Some(Pending::Forward(_, names)) => (names.of(ask.server.as_deref()), None),
             _ => (None, None),
         };
         let inner = Arc::downgrade(self);
         std::thread::spawn(move || {
             let answer = crate::prompt_handler()
-                .and_then(|handler| handler(&ask.prompt, jump.as_deref(), ask.retry));
+                .and_then(|handler| handler(&ask.prompt, host.as_ref(), ask.retry));
             if let (Some(answer), Some(typed)) = (&answer, typed)
                 && let Some(kind) = crate::login_secret(&ask.prompt)
             {
@@ -2603,26 +2626,29 @@ mod tests {
     }
 
     #[test]
-    fn 连主机途中的提问_跳板机写明是哪台_目标主机的回答记下() {
+    fn 连主机途中的提问_写明是哪台_目标主机的回答记下() {
         let (done, _result) = oneshot::channel();
         let dial = Dial {
             done,
             on_stage: None,
             installing: Arc::default(),
-            target: "s2".into(),
-            jumps: vec![
-                ("j1".into(), "入口".into()),
-                ("j2".into(), "内网跳板".into()),
-            ],
+            names: Names {
+                target: "s2".into(),
+                name: Some("内网主机".into()),
+                jumps: vec![
+                    ("j1".into(), "入口".into()),
+                    ("j2".into(), "内网跳板".into()),
+                ],
+            },
             typed: TypedSecret::default(),
         };
-        // 跳板机问的：给名字，回答不记（连上以后问要不要保存的只是目标主机的）
-        let (jump, typed) = dial.asker(Some("j2"));
-        assert_eq!(jump.as_deref(), Some("内网跳板"));
+        // 跳板机问的：写明是哪台跳板机，回答不记（连上以后问要不要保存的只是目标主机的）
+        let (host, typed) = dial.asker(Some("j2"));
+        assert_eq!(host, Some(jump("内网跳板")));
         assert!(typed.is_none());
-        // 目标主机问的：不带名字，回答记在这次连接上
-        let (jump, typed) = dial.asker(Some("s2"));
-        assert_eq!(jump, None);
+        // 目标主机问的：写明是哪台，回答记在这次连接上
+        let (host, typed) = dial.asker(Some("s2"));
+        assert_eq!(host, Some(target("内网主机")));
         let typed = typed.expect("目标主机的回答要记下");
         *typed.lock().unwrap() = Some((crate::PromptKind::Password, "pw".into()));
         assert_eq!(
@@ -2631,8 +2657,22 @@ mod tests {
         );
         // 没说是哪台、说的是别的主机：都不认
         for server in [None, Some("s9"), Some("")] {
-            let (jump, typed) = dial.asker(server);
-            assert!(jump.is_none() && typed.is_none(), "{server:?}");
+            let (host, typed) = dial.asker(server);
+            assert!(host.is_none() && typed.is_none(), "{server:?}");
+        }
+    }
+
+    fn jump(name: &str) -> PromptHost {
+        PromptHost {
+            name: name.into(),
+            jump: true,
+        }
+    }
+
+    fn target(name: &str) -> PromptHost {
+        PromptHost {
+            name: name.into(),
+            jump: false,
         }
     }
 
@@ -2706,10 +2746,10 @@ mod tests {
 
     /// 测试里回答提问的函数（整个进程只能设一次）：记下问了什么、是哪台跳板机、是不是重问；提示里
     /// 带「取消」的不答，别的答 `答:<提示>`。
-    fn prompts() -> &'static Mutex<Vec<(String, Option<String>, bool)>> {
-        static ASKED: Mutex<Vec<(String, Option<String>, bool)>> = Mutex::new(Vec::new());
-        let handler: crate::PromptHandler = Arc::new(|prompt, jump, retry| {
-            let asked = (prompt.to_string(), jump.map(str::to_string), retry);
+    fn prompts() -> &'static Mutex<Vec<(String, Option<PromptHost>, bool)>> {
+        static ASKED: Mutex<Vec<(String, Option<PromptHost>, bool)>> = Mutex::new(Vec::new());
+        let handler: crate::PromptHandler = Arc::new(|prompt, host, retry| {
+            let asked = (prompt.to_string(), host.cloned(), retry);
             ASKED.lock().unwrap().push(asked);
             (!prompt.contains("取消")).then(|| format!("答:{prompt}"))
         });
@@ -2794,6 +2834,7 @@ mod tests {
         let log = stages.clone();
         let options = HostOptions {
             on_stage: Some(Arc::new(move |stage| log.lock().unwrap().push(stage))),
+            name: Some("内网主机".into()),
             jumps: vec![("j1".into(), "入口".into())],
             ..HostOptions::default()
         };
@@ -2803,16 +2844,16 @@ mod tests {
         assert_eq!(conn.destination, "s2");
         assert!(!conn.local && conn.installed && conn.is_alive());
         assert_eq!(*stages.lock().unwrap(), vec![1]);
-        // 提问：跳板机的写明是哪台；目标主机的带着「答错了再问」，回答记在这条连接上
-        let mine = |(prompt, ..): &&(String, Option<String>, bool)| {
+        // 提问：写明是哪台；目标主机的带着「答错了再问」，回答记在这条连接上
+        let mine = |(prompt, ..): &&(String, Option<PromptHost>, bool)| {
             prompt == jump_prompt || prompt == target_prompt
         };
         let asked: Vec<_> = asked.lock().unwrap().iter().filter(mine).cloned().collect();
         assert_eq!(
             asked,
             vec![
-                (jump_prompt.to_string(), Some("入口".to_string()), false),
-                (target_prompt.to_string(), None, true),
+                (jump_prompt.to_string(), Some(jump("入口")), false),
+                (target_prompt.to_string(), Some(target("内网主机")), true),
             ]
         );
         assert_eq!(
@@ -2882,7 +2923,7 @@ mod tests {
         assert!(!local_trouble(&err));
         assert_eq!(err.to_string(), "无法登录");
         assert_eq!(*quiet.lock().unwrap(), vec![(true, true)]);
-        let mine = |(asked, ..): &&(String, Option<String>, bool)| asked == prompt;
+        let mine = |(asked, ..): &&(String, Option<PromptHost>, bool)| asked == prompt;
         assert_eq!(asked.lock().unwrap().iter().filter(mine).count(), 1);
     }
 
@@ -3082,9 +3123,10 @@ mod tests {
             port: 3000,
             listen: Some(8080),
             strict: true,
+            ..HostForward::default()
         };
         let jumps = [("j1".to_string(), "入口".to_string())];
-        let stream = conn.host_forward(&ask, &jumps);
+        let stream = conn.host_forward(&ask, Some("内网主机"), &jumps);
         let items = within(stream.collect::<Vec<_>>().boxed());
         // 只带进度的那块不算一项；端口、断开的原因各一项，然后到头
         assert_eq!(items.len(), 2, "{items:?}");
@@ -3101,11 +3143,11 @@ mod tests {
             next().params,
             json!({ "id": 31, "answer": format!("答:{jump_prompt}") })
         );
-        let mine = |(prompt, ..): &&(String, Option<String>, bool)| prompt == jump_prompt;
+        let mine = |(prompt, ..): &&(String, Option<PromptHost>, bool)| prompt == jump_prompt;
         let asked: Vec<_> = asked.lock().unwrap().iter().filter(mine).cloned().collect();
         assert_eq!(
             asked,
-            vec![(jump_prompt.to_string(), Some("入口".to_string()), false)]
+            vec![(jump_prompt.to_string(), Some(jump("入口")), false)]
         );
 
         // 开起来了、不要了（丢弃流）：发取消，带着那个请求的编号
@@ -3114,7 +3156,7 @@ mod tests {
             port: 3000,
             ..HostForward::default()
         };
-        let mut stream = conn.host_forward(&ask, &[]);
+        let mut stream = conn.host_forward(&ask, None, &[]);
         let sent = next();
         assert!(sent.params.get("listen").is_none() && sent.params.get("strict").is_none());
         let (port, stream) = within(async move { (stream.next().await, stream) }.boxed());
@@ -3125,7 +3167,11 @@ mod tests {
         assert_eq!(cancel.params, json!({ "id": sent.id }));
 
         // 开不起来：错误原样（带着错误码），流到头
-        let items = within(conn.host_forward(&ask, &[]).collect::<Vec<_>>().boxed());
+        let items = within(
+            conn.host_forward(&ask, None, &[])
+                .collect::<Vec<_>>()
+                .boxed(),
+        );
         assert_eq!(items.len(), 1, "{items:?}");
         let err = items[0].as_ref().unwrap_err();
         assert_eq!(ApiError::code_of(err), Some(ErrorCode::Conflict));
