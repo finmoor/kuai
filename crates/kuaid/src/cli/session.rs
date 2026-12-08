@@ -24,6 +24,7 @@ use super::args::{
 };
 use super::client::{Chunk, Client};
 use super::out::{self, Ctx, Table};
+use super::path::absolute;
 
 // ---------- session ----------
 
@@ -282,7 +283,7 @@ fn id_order(id: &str) -> (String, u64) {
     (prefix.to_string(), digits.parse().unwrap_or(u64::MAX))
 }
 
-/// 终端里的 `KUAI_TERM`。
+/// 终端里的 `KUAI_TERM`：这台电脑上的会话（带 `--host` 的在解析完命令行时就拦下了）。
 fn current_term() -> Result<String> {
     std::env::var("KUAI_TERM")
         .ok()
@@ -339,7 +340,11 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
     let windows = client.windows();
     let home = client.hello.home.clone();
     let repo = match args.repo.as_deref() {
-        Some(query) => Some(super::data::repo_path(&client.store()?, query, windows)?),
+        Some(query) => {
+            let store = client.store()?;
+            let is_dir = |full: &str| super::data::is_dir(&mut client, full);
+            Some(super::data::repo_path(&store, query, windows, is_dir)?)
+        }
         None => None,
     };
     let wanted = |info: &TermInfo| {
@@ -450,35 +455,6 @@ fn in_repo(info: &TermInfo, repo: &str, windows: bool) -> bool {
         .next()
         .unwrap_or_default();
     inside(key) || inside(&info.cwd)
-}
-
-/// 相对当前目录的路径写成绝对路径。
-pub fn absolute(path: &str) -> String {
-    let path = std::path::Path::new(path);
-    let full = match path.is_absolute() {
-        true => path.to_path_buf(),
-        false => std::env::current_dir()
-            .map(|dir| dir.join(path))
-            .unwrap_or_else(|_| path.to_path_buf()),
-    };
-    // 去掉 `.`、`..`（不碰磁盘：目录可能不存在）
-    let mut parts: Vec<std::path::Component> = Vec::new();
-    for part in full.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if matches!(parts.last(), Some(std::path::Component::Normal(_))) {
-                    parts.pop();
-                }
-            }
-            other => parts.push(other),
-        }
-    }
-    let joined: std::path::PathBuf = parts.iter().collect();
-    let text = joined.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map(str::to_string)
-        .unwrap_or(text)
 }
 
 fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {

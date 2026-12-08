@@ -10,6 +10,7 @@ pub mod config;
 pub mod forward;
 pub mod keys;
 pub mod load;
+pub mod login;
 pub mod record;
 pub mod secrets;
 pub mod sftp;
@@ -179,70 +180,24 @@ fn build(
     quiet: bool,
 ) -> Result<(Command, Vec<String>)> {
     let (target, route) = dial.store.host_route(host)?;
-    // 开不了密码转发（见 `Shared::start_askpass`）就只用密钥，要密码直接失败
-    let available = !askpass_env.is_empty();
-    let client_tag = (dial.env.iter())
-        .find(|(name, _)| name == fr_core::askpass::TAG_ENV)
-        .map(|(_, tag)| tag.clone());
-    let mut tags: Vec<String> = Vec::new();
-    // 一台主机的登录选项和 askpass 的标记。能问的都另起标记：存着密码、口令的自动回答一次（那一次
-    // 只用公钥，见 `ssh::login_args`），没存的问发起的客户端。不能问的用客户端的标记
-    let mut login = |server: &Host, forward_agent: bool| {
-        let saved = dial.secrets.get(&server.id).cloned();
-        let secret = answers::known(dial.conn, &server.id, saved);
-        let saved = secret.is_some();
-        let asking = available && (saved || !quiet);
-        let args = ssh::login_args(
-            server.identity_file.as_deref(),
-            server.password_auth,
-            saved && !server.password_auth,
-            forward_agent,
-            asking,
-        );
-        let tag = match asking {
-            true => {
-                let password = server.password_auth;
-                let tag = answers::register_with(dial.conn, &server.id, secret, password, !quiet);
-                tags.push(tag.clone());
-                Some(tag)
-            }
-            false => client_tag.clone(),
-        };
-        (args, tag)
+    let route: Vec<login::Node> = route.iter().map(login::Node::from).collect();
+    // 存着的，没有就是这个客户端连着的期间输入过的
+    let secret_of = |id: &str| answers::known(dial.conn, id, dial.secrets.get(id).cloned());
+    let asker = login::Asker {
+        conn: dial.conn,
+        request: 0,
+        env: &dial.env,
+        helper: &dial.helper,
+        quiet,
     };
-    let hops: Vec<Hop> = route
-        .iter()
-        .map(|jump| {
-            let (mut args, tag) = login(jump, false);
-            args.extend(ssh::STAGE_OPTIONS.iter().map(|item| item.to_string()));
-            Hop {
-                destination: jump.destination.clone(),
-                args,
-                tag,
-            }
-        })
-        .collect();
-    let (args, tag) = login(&target, target.forward_agent);
-    let mut cmd = Command::new(ssh::program());
-    cmd.args(args);
-    cmd.envs(askpass_env.iter().map(|(key, value)| (key, value)));
-    cmd.envs(dial.env.iter().map(|(key, value)| (key, value)));
-    if let Some(tag) = tag {
-        cmd.env(fr_core::askpass::TAG_ENV, tag);
-    }
-    if hops.is_empty() {
-        cmd.args(["-o", "ConnectTimeout=10"]);
-    } else {
-        cmd.env(hop::HOPS_ENV, hop::encode(&hops));
-        let proxy = hop::proxy_command(&dial.helper, hops.len() - 1);
-        cmd.args(["-o", &format!("ProxyCommand={proxy}")]);
-        // 每登录上一台打一行，拿来报进度、看超时
-        cmd.args(ssh::STAGE_OPTIONS);
-    }
-    cmd.arg("-T");
-    cmd.args(ssh::KEEP_OPTIONS);
-    cmd.args(["--", target.destination.as_str(), remote]);
-    Ok((cmd, tags))
+    let nodes = (&login::Node::from(&target), route.as_slice());
+    Ok(login::command(
+        nodes,
+        &secret_of,
+        &asker,
+        askpass_env,
+        remote,
+    ))
 }
 
 /// 登录后先进 `dir` 再开登录 shell 的那条远程命令。`~` 开头的留给远程的 shell 展开。
@@ -635,17 +590,17 @@ mod tests {
         // 没存密码的跳板机也另起标记：问发起的客户端（它答的先记在标记上）
         let hops = env_of(&cmd, hop::HOPS_ENV).unwrap();
         assert!(hops.contains(&format!("\"tag\":\"{}\"", tags[0])), "{hops}");
-        assert_eq!(
-            answers::reply(&tags[0], password),
-            Some(answers::Reply::Ask(7))
-        );
+        let asks = |host: &str, retry: bool| {
+            Some(answers::Reply::Ask(answers::Asked::new(7, 0, host, retry)))
+        };
+        assert_eq!(answers::reply(&tags[0], password), asks("bastion", false));
         answers::forget(&tags[0]);
         assert_eq!(
             answers::reply(&tag, password),
             Some(answers::Reply::Saved("pw".into()))
         );
         // 答错了再问、主机密钥：问发起的客户端
-        assert_eq!(answers::reply(&tag, password), Some(answers::Reply::Ask(7)));
+        assert_eq!(answers::reply(&tag, password), asks("web", true));
         answers::forget(&tag);
 
         // 不许问人：存着的照答，别的不答；没存密码的跳板机直接失败（用客户端的标记，不问）
@@ -731,7 +686,7 @@ mod tests {
         let ask = "deploy@203.0.113.10's password: ";
         assert!(matches!(
             answers::reply(tag, ask),
-            Some(answers::Reply::Ask(7))
+            Some(answers::Reply::Ask(asked)) if asked.conn == 7 && !asked.retry
         ));
         let brief = plan.link.brief();
         assert_eq!((brief.hops, brief.stage, brief.connected), (1, 0, false));
@@ -793,7 +748,7 @@ mod tests {
         ));
         assert!(matches!(
             answers::reply(&jump_tag, ask),
-            Some(answers::Reply::Ask(3))
+            Some(answers::Reply::Ask(asked)) if asked.conn == 3 && asked.retry
         ));
         // 日志里跳板机登录上了、目标没有
         assert_eq!(plan.link.brief().hops, 2);

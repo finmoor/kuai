@@ -525,7 +525,12 @@ impl Workspace {
     fn render_host_button(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
         let mut hosts: Vec<String> = vec![LOCAL.to_string()];
-        hosts.extend(app.settings.servers.iter().map(|server| server.id.clone()));
+        hosts.extend(
+            app.settings
+                .servers()
+                .iter()
+                .map(|server| server.id.clone()),
+        );
         let rows: Vec<(String, SharedString, SharedString, Hsla)> = hosts
             .iter()
             .map(|host| {

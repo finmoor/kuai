@@ -1,13 +1,19 @@
 //! 连本机的常驻进程，说和桌面端一样的接口（`fr_core::protocol`）。kuaid 问密码、要确认主机密钥时
 //! 在终端里问人；不在终端里就取消。
+//!
+//! 带 `--host` 时再经它通到名单里的那台主机（握手带 `host`）：之后这条连接上的消息由本机的常驻进程
+//! 原样转过去，各个命令照旧办，办在那台主机上。
 
-use std::io::BufReader;
-use std::sync::{Arc, Mutex};
+use std::fmt;
+use std::io::{BufReader, IsTerminal as _};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
-use fr_core::i18n::{lang, tr};
-use fr_core::protocol::{self, Ask, AskKind, Hello, Request, Response, method as m};
+use fr_core::i18n::{lang, tr, trc};
+use fr_core::protocol::{
+    self, Ask, AskKind, Hello, HelloAsk, HostEvent, Request, Response, method as m,
+};
 use fr_core::tf;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -16,6 +22,43 @@ use crate::daemon::{Paths, Stream, dial};
 
 /// 请 1.x 的常驻进程换成这一版以后，等新的那个最多这么久
 const LEGACY_WAIT: Duration = Duration::from_secs(15);
+
+/// `--host` 给的主机。
+static TARGET: OnceLock<Option<String>> = OnceLock::new();
+/// 经 `--host` 连上的那台主机。
+static REMOTE: OnceLock<Remote> = OnceLock::new();
+
+/// 经 `--host` 办事的那台主机：路径照它的写法、从它的主目录算（见 [`super::path`]）。
+pub struct Remote {
+    pub windows: bool,
+    pub home: String,
+}
+
+/// 记下 `--host`：这次运行的命令都办在那台主机上。解析完命令行设一次。
+pub fn set_target(host: Option<String>) {
+    let _ = TARGET.set(host);
+}
+
+pub fn target() -> Option<&'static str> {
+    TARGET.get().and_then(|host| host.as_deref())
+}
+
+/// 经 `--host` 连上的主机；在这台电脑上办事的是 None。
+pub fn remote() -> Option<&'static Remote> {
+    REMOTE.get()
+}
+
+/// 通到别的主机的连接断了，消息是原因。不是接口回的错误（`ApiError`）：这条连接不能再用。
+#[derive(Debug)]
+pub struct Lost(String);
+
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Lost {}
 
 /// 写请求的那一头：接入终端时另一个线程也要写（按键）。
 #[derive(Clone)]
@@ -55,20 +98,29 @@ pub struct Chunk {
 }
 
 impl Client {
-    /// 连上常驻进程。`start`：没在跑就拉起来；不拉的连不上报「常驻进程未运行」。
+    /// 连上常驻进程。`start`：没在跑就拉起来；不拉的连不上报「常驻进程未运行」。带 `--host` 的接着
+    /// 通到那台主机。
     pub fn connect(start: bool) -> Result<Client> {
         let stream = match start {
             true => crate::bridge::open(),
             false => Client::existing(),
         };
-        match stream.and_then(Client::over) {
-            Ok(client) => Ok(client),
-            Err(err) => Client::after_legacy().unwrap_or(Err(err)),
+        let mut client = match stream.and_then(Client::over) {
+            Ok(client) => client,
+            Err(err) => Client::after_legacy().unwrap_or(Err(err))?,
+        };
+        if let Some(host) = target() {
+            client.onward(host)?;
         }
+        Ok(client)
     }
 
-    /// 只连正在跑的：没在跑是 None。
+    /// 只连正在跑的：没在跑是 None。带 `--host` 的不分：本机的常驻进程要转接，没在跑就拉起来；那台
+    /// 主机上的由它连接时拉起来。
     pub fn running() -> Result<Option<Client>> {
+        if target().is_some() {
+            return Client::connect(true).map(Some);
+        }
         let paths = Paths::new()?;
         let result = match dial(&paths) {
             Ok(stream) => Client::over(stream).map(Some),
@@ -141,6 +193,66 @@ impl Client {
         Ok(client)
     }
 
+    /// 通到 `--host` 给的主机（照编号或名称在本机的名单里找）。`A>B` 是 A 名下的 B：B 在 A 的名单里
+    /// 找，可以再往后。
+    fn onward(&mut self, query: &str) -> Result<()> {
+        let named = |server: &'_ fr_core::store::Server| (server.id.clone(), server.name.clone());
+        let find = |store: &fr_core::store::Store, query: &str| {
+            let what = trc("对象", "主机");
+            super::out::resolve(&store.servers, query, what, |server| {
+                (&server.id, &server.name)
+            })
+            .map(named)
+        };
+        let mut parts = query.split('>').map(str::trim);
+        let (mut key, mut name) = find(&self.store()?, parts.next().unwrap_or_default())?;
+        for part in parts {
+            // 这一段在前一台的名单里：另开一条连接通到它，读它的名单（到它的 ssh 接着还用）
+            let mut via = Client::over(crate::bridge::open()?)?;
+            via.join(&key, &name)?;
+            let (id, next) = find(&via.store()?, part)?;
+            (key, name) = (format!("{key}>{id}"), next);
+        }
+        self.join(&key, &name)?;
+        let _ = REMOTE.set(Remote {
+            windows: self.windows(),
+            home: self.hello.home.clone(),
+        });
+        Ok(())
+    }
+
+    /// 把这条连接通到主机 `key`（本机名单里的 id，它名下的是 `sa>sb`；`name` 是给人看的名字）：再握
+    /// 一次手、带上它，本机的常驻进程连过去（要密码、要确认主机密钥照旧在终端里问），握手的结果换成
+    /// 那台主机的。
+    fn join(&mut self, key: &str, name: &str) -> Result<()> {
+        let ask = HelloAsk {
+            api: protocol::API,
+            client: format!("kuai-cli/{}", crate::VERSION),
+            lang: lang().code().into(),
+            host: key.to_string(),
+            ..HelloAsk::default()
+        };
+        let id = self.send(m::HELLO, serde_json::to_value(&ask)?, &[])?;
+        let (mut hello, mut said) = (Value::Null, false);
+        self.follow(id, &mut |chunk| {
+            let result = chunk.result.unwrap_or_default();
+            if chunk.last {
+                hello = result;
+                return Ok(true);
+            }
+            // 装要等一会儿：有人看着就说一声
+            let installing =
+                serde_json::from_value::<HostEvent>(result).is_ok_and(|event| event.installing);
+            if installing && !said && std::io::stderr().is_terminal() {
+                said = true;
+                errln!("{}", tf!("正在 {host} 上安装 kuaid…", host = name));
+            }
+            Ok(true)
+        })?;
+        self.hello = serde_json::from_value(hello).context(tr("kuaid 返回的结果格式错误"))?;
+        Ok(())
+    }
+
     /// 发一个请求，返回它的编号。
     pub fn send(&mut self, method: &str, params: Value, payload: &[u8]) -> Result<u64> {
         let id = self.next;
@@ -159,6 +271,12 @@ impl Client {
                 let params = json!({ "id": ask.id, "answer": answer });
                 self.writer.send(0, m::ANSWER, params, &[])?;
                 continue;
+            }
+            // 通到别的主机的连接：那头断了，本机的常驻进程回一条编号为 0 的错误（原因）再挂断
+            if response.id == 0
+                && let Some(error) = response.error
+            {
+                return Err(Lost(error.message).into());
             }
             return Ok((response, payload));
         }

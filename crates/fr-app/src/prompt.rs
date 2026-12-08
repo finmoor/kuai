@@ -33,7 +33,7 @@ pub type Prompts = UnboundedReceiver<Request>;
 pub fn init() -> Prompts {
     let (tx, rx) = mpsc::unbounded();
     // 不许弹窗的（自动获取、自己在重连）在发问的那一头就当作取消了，到不了这里：见
-    // `fr_core::askpass::NO_PROMPT` 和 `ConnectOptions::no_prompt`
+    // `fr_core::askpass::NO_PROMPT` 和 `HostOptions::quiet`
     let started = fr_channel::init_prompts(move |prompt, jump, retry| {
         let (reply, answer) = std::sync::mpsc::channel();
         tx.unbounded_send(Request {

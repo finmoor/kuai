@@ -665,6 +665,112 @@ fn 命令行_逐条() {
     assert!(delete.wait_with_output().unwrap().status.success());
     assert_eq!(ok(&["ssh", "host", "list", "-q"]), "");
 
+    // 主机名单：加、改、看、存密码、删（都不用连得上）
+    let jump = ok(&["host", "add", "跳板", "user@198.51.100.8", "-q"]);
+    assert!(jump.starts_with('s'), "{jump}");
+    let web = ok(&[
+        "host",
+        "add",
+        "web",
+        "user@198.51.100.9",
+        "--jump",
+        "跳板",
+        "--start-dir",
+        "/srv",
+        "--auto-connect",
+        "no",
+        "-q",
+    ]);
+    let shown = |host: &str| -> Value {
+        serde_json::from_str(&ok(&["host", "show", host, "--json"])).unwrap()
+    };
+    let info = shown("web");
+    assert_eq!((&info["id"], &info["jump"]), (&json!(web), &json!(jump)));
+    assert_eq!(
+        (&info["start_dir"], &info["manual_connect"], &info["secret"]),
+        (&json!("/srv"), &json!(true), &json!("absent"))
+    );
+    ok(&[
+        "host",
+        "set",
+        "web",
+        "--password-auth",
+        "yes",
+        "--enabled",
+        "no",
+    ]);
+    let listed = ok(&["host", "list"]);
+    let row = listed.lines().find(|line| line.contains("web")).unwrap();
+    assert!(row.contains("已停用") && row.contains("跳板"), "{listed}");
+    // 密码从标准输入读（不在终端里）；登录方式改了，存着的不再作数、一起清掉
+    let mut set = home
+        .command(&exe)
+        .args(["host", "secret", "set", "web"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(set.stdin.take().unwrap(), "pw-1").unwrap();
+    assert!(set.wait_with_output().unwrap().status.success());
+    assert_eq!(shown("web")["secret"], "usable");
+    ok(&["host", "set", "web", "--password-auth", "no"]);
+    assert_eq!(shown("web")["secret"], "absent");
+    ok(&["host", "secret", "delete", "web"]);
+    // 找不到的主机；移除要确认；跳板机移除后，经它连的改成直接连
+    let (code, _, err) = run(&["host", "show", "没有"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("未找到主机"), "{err}");
+    let (code, _, err) = run(&["host", "delete", "跳板"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--yes"), "{err}");
+    ok(&["host", "delete", "跳板", "--yes"]);
+    assert!(shown("web").get("jump").is_none());
+
+    // --host：经本机的常驻进程办在名单里的主机上。名单里没有、和 --current 同用、换程序的不用连就
+    // 报错；连不上的（本机没人在听的端口）把原因报出来，测试连接也是
+    let (code, _, err) = run(&["--host", "没有", "status"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("未找到主机"), "{err}");
+    let (code, _, err) = run(&["--host", "web", "session", "show", "--current"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--current") && err.contains("--host"), "{err}");
+    let (code, _, err) = run(&["--host", "web", "daemon", "upgrade"]);
+    assert_eq!(code, 2, "{err}");
+    ok(&[
+        "host",
+        "set",
+        "web",
+        "--destination",
+        "ssh://user@127.0.0.1:1",
+        "--enabled",
+        "yes",
+    ]);
+    let (code, out, err) = run(&["--host", "web", "session", "list"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(!err.is_empty() && !err.contains("未找到主机"), "{err}");
+    // 名下的主机（A>B）：前一段照本机的名单找；找不到、连不上，到这一段就报了
+    let (code, _, err) = run(&["--host", "没有>x", "status"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("未找到主机"), "{err}");
+    let (code, out, err) = run(&["--host", "web>x", "session", "list"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(!err.is_empty() && !err.contains("未找到主机"), "{err}");
+    let (code, _, err) = run(&["host", "test", "web"]);
+    assert_eq!(code, 1, "{err}");
+    // 转发端口：连不上的也把原因报出来；点名要的这边的端口被占着，不用连就报
+    let (code, out, err) = run(&["host", "forward", "web", "3000"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(!err.is_empty(), "{err}");
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let taken = held.local_addr().unwrap().port().to_string();
+    let (code, _, err) = run(&["host", "forward", "web", "3000", "--listen", &taken]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("已被占用"), "{err}");
+    drop(held);
+    ok(&["host", "delete", &web, "--yes"]);
+    assert_eq!(ok(&["host", "list", "-q"]), "");
+
     // 定时任务
     let task = ok(&[
         "task",

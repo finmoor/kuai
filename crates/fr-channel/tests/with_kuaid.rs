@@ -1,6 +1,6 @@
 //! 用真的 kuaid 测客户端这一头（[`Connection`]）：线路断了以后在路上的请求报错、不卡住；重新连上，
 //! 终端还在，断线前的输出还原得出来；保存时主机上的文件被别人改过就不写；订阅推来的快照和改动
-//! 还原成整份。
+//! 还原成整份；经它通到名单里的主机时，连不上的、停用的、名单里没有的各报各的。
 //!
 //! kuaid 那一头的常驻、升级不断终端在 `crates/kuaid/tests/` 里测；这里测的是客户端怎么对待它。
 //! 和 Kuai 连本机 kuaid 一样经转接程序（`kuaid --connect`）说协议；「线路断了」是把转接程序强行
@@ -18,9 +18,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fr_channel::{Channel, Connection, TermItem, TermStream};
-use fr_core::protocol::{Archived, FsExpect, FsWrite, TermInfo, TermLaunch, TermOpen};
-use fr_core::store::{Op, Store};
+use fr_channel::{
+    Channel, Connection, FailedAt, HostOptions, SecretKind, SecretStatus, TermItem, TermStream,
+    TestSecret, local_trouble, login_failure,
+};
+use fr_core::protocol::{
+    ApiError, Archived, Bundle, ErrorCode, FsExpect, FsWrite, TermInfo, TermLaunch, TermOpen,
+};
+use fr_core::store::{Op, Server, Store};
 use fr_core::tasks::TaskFile;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -66,7 +71,8 @@ impl Home {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let build = dir.join(".kuai").join("test");
+        // 目录名照装出来的样子（数字开头）：不是这样的 kuaid 不替人连主机
+        let build = dir.join(".kuai").join("1.0.0-test");
         std::fs::create_dir_all(&build).unwrap();
         let exe = build.join("kuaid.exe");
         let conpty = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/conpty/x64");
@@ -96,9 +102,14 @@ impl Home {
 
     /// 像 Kuai 那样连上来：经转接程序。
     fn connect(&self) -> Arc<Connection> {
+        Arc::new(self.open())
+    }
+
+    /// 同 [`Self::connect`]，交出连接本身：要接着通到名单里的主机的。
+    fn open(&self) -> Connection {
         let mut cmd = self.command();
         cmd.arg("--connect");
-        Arc::new(Connection::spawn_stdio(cmd).unwrap())
+        Connection::spawn_stdio(cmd).unwrap()
     }
 
     /// 线路断了：强行结束这个主目录里的转接程序（常驻进程不动）。
@@ -508,4 +519,163 @@ fn 订阅推来的快照和改动_还原成和主机上一样的整份() {
     let (_tasks, file) = next_until(tasks, |_: &TaskFile| true);
     assert!(file.clock.is_some());
     assert_eq!(file.root, conn.hello.root);
+}
+
+/// 一台连不上的主机：这台电脑上没人在听的端口。
+fn dead_host(id: &str, port: u16) -> Server {
+    Server {
+        id: id.into(),
+        name: id.into(),
+        destination: format!("ssh://nobody@127.0.0.1:{port}"),
+        ..Server::default()
+    }
+}
+
+fn add_hosts(conn: &Connection, servers: Vec<Server>) {
+    let ops = servers
+        .into_iter()
+        .map(|server| Op::AddServer { server })
+        .collect();
+    wait(conn.state_apply(ops), TIMEOUT).unwrap().unwrap();
+}
+
+#[test]
+fn 通到名单里的主机_没有的_停用的_连不上的各报各的_别的连接照常() {
+    let home = Home::new();
+    let conn = home.connect();
+    add_hosts(
+        &conn,
+        vec![
+            dead_host("s1", 1),
+            Server {
+                disabled: true,
+                ..dead_host("s2", 1)
+            },
+            Server {
+                jump: Some("s1".into()),
+                ..dead_host("s3", 2)
+            },
+        ],
+    );
+    let onward = |host: &str, options: HostOptions| {
+        wait(home.open().onward(host, options), TIMEOUT)
+            .expect("连主机卡住了")
+            .err()
+            .unwrap_or_else(|| panic!("{host} 不该连得上"))
+    };
+
+    // 名单里没有、停用的：不去连，不是登录阶段的失败，也不是本机这一段出的毛病
+    let err = onward("没有", HostOptions::default());
+    assert_eq!(
+        ApiError::code_of(&err),
+        Some(ErrorCode::NotFound),
+        "{err:#}"
+    );
+    assert!(login_failure(&err).is_none() && !local_trouble(&err));
+    let err = onward("s2", HostOptions::default());
+    assert_eq!(
+        ApiError::code_of(&err),
+        Some(ErrorCode::Conflict),
+        "{err:#}"
+    );
+    assert!(login_failure(&err).is_none());
+
+    // 连不上：登录阶段的失败，说得出在哪一步、ssh 的原话；不用人来处理（过一会儿可以再试）
+    let quiet = HostOptions {
+        quiet: true,
+        ..HostOptions::default()
+    };
+    let err = onward("s1", quiet.clone());
+    let failure = login_failure(&err).unwrap_or_else(|| panic!("不是登录阶段的失败：{err:#}"));
+    assert_eq!(failure.at, FailedAt::Login, "{err:#}");
+    assert!(!failure.denied() && !failure.needs_user(), "{err:#}");
+    assert!(failure.ssh.contains("refused"), "{}", failure.ssh);
+    assert!(err.to_string().contains(&failure.ssh), "{err:#}");
+
+    // 经连不上的跳板机：停在跳板机那一步
+    let via = HostOptions {
+        jumps: vec![("s1".into(), "s1".into())],
+        ..quiet
+    };
+    let err = onward("s3", via);
+    let failure = login_failure(&err).unwrap_or_else(|| panic!("不是登录阶段的失败：{err:#}"));
+    assert_eq!(failure.at, FailedAt::Jump(0), "{err:#}");
+    assert!(!failure.needs_user(), "{err:#}");
+
+    // 原来那条连接照常；名单没被动过
+    wait(conn.ping(), TIMEOUT).unwrap().unwrap();
+    let store = wait(conn.state_get(), TIMEOUT).unwrap().unwrap();
+    assert_eq!(store.servers.len(), 3);
+    assert!(store.servers.iter().all(|server| server.machine.is_none()));
+}
+
+#[test]
+fn 测试连接不成说得出在哪一步_名单不动_密码存得上删得掉() {
+    let home = Home::new();
+    let conn = home.connect();
+
+    // 还没存进名单的设置：连不上的照样说在哪一步；名单里没多出来，这条连接照常
+    let options = HostOptions {
+        quiet: true,
+        bundle: Some(Bundle {
+            build: "1.0.0-test".into(),
+            kits: Vec::new(),
+        }),
+        ..HostOptions::default()
+    };
+    let draft = dead_host("draft", 1);
+    let given = TestSecret::Given("pw".into());
+    let err = wait(conn.host_test(&draft, &given, &options), TIMEOUT)
+        .expect("测试连接卡住了")
+        .unwrap_err();
+    let failure = login_failure(&err).unwrap_or_else(|| panic!("不是登录阶段的失败：{err:#}"));
+    assert_eq!(failure.at, FailedAt::Login, "{err:#}");
+    assert!(failure.ssh.contains("refused"), "{}", failure.ssh);
+    let store = wait(conn.state_get(), TIMEOUT).unwrap().unwrap();
+    assert!(store.servers.is_empty());
+
+    // 密码：存在这台电脑上，只问得出存没存、用不用得上
+    add_hosts(
+        &conn,
+        vec![Server {
+            password_auth: true,
+            ..dead_host("s1", 1)
+        }],
+    );
+    let status = || {
+        wait(conn.host_secret_status("s1"), TIMEOUT)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(status(), SecretStatus::Absent);
+    // 填的时候当它是私钥口令、主机其实用密码登录：不存
+    let err = wait(
+        conn.host_secret_set("s1", "pw", Some(SecretKind::Passphrase)),
+        TIMEOUT,
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(
+        ApiError::code_of(&err),
+        Some(ErrorCode::Conflict),
+        "{err:#}"
+    );
+    assert_eq!(status(), SecretStatus::Absent);
+    let set = wait(
+        conn.host_secret_set("s1", "pw", Some(SecretKind::Password)),
+        TIMEOUT,
+    );
+    assert_eq!(set.unwrap().unwrap(), SecretStatus::Usable);
+    assert_eq!(status(), SecretStatus::Usable);
+    let deleted = wait(conn.host_secret_delete("s1"), TIMEOUT);
+    assert_eq!(deleted.unwrap().unwrap(), SecretStatus::Absent);
+    // 名单里没有的主机
+    let err = wait(conn.host_secret_status("没有"), TIMEOUT)
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        ApiError::code_of(&err),
+        Some(ErrorCode::NotFound),
+        "{err:#}"
+    );
 }

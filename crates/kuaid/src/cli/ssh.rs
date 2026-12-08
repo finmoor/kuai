@@ -14,7 +14,7 @@ use super::args::{
     SshForwardCmd, SshGroupCmd, SshHostCmd, SshImportCmd, SshKeyCmd, SshSecretCmd, SshSnippetCmd,
 };
 use super::client::Client;
-use super::data::{read_json, toggle};
+use super::data::{optional, read_json, read_secret, toggle};
 use super::out::{self, Ctx, Table};
 
 pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
@@ -75,14 +75,6 @@ fn new_id(store: &Store, prefix: char) -> String {
     fr_core::ssh_import::new_ids(store, prefix, 1, |_| false).remove(0)
 }
 
-/// `-` 是清空，空白也是。
-fn optional(value: &str) -> Option<String> {
-    match value.trim() {
-        "" | "-" => None,
-        text => Some(text.to_string()),
-    }
-}
-
 /// 新建的：输出编号。
 fn created(ctx: &Ctx, id: &str) -> Result<()> {
     match (ctx.json, ctx.quiet) {
@@ -106,7 +98,7 @@ fn name_of_host(store: &Store, id: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// 照选项改连接的那几项（主机菜单的主机、SSH 主机共用）。
+/// 照选项改连接的那几项；跳板机在 SSH 主机里找。
 fn edit_server(store: &Store, host: &mut Host, fields: &ServerFields) -> Result<()> {
     if let Some(jump) = &fields.jump {
         host.jump = match optional(jump) {
@@ -456,16 +448,7 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
         }
         SshSecretCmd::Set { host, stdin } => {
             let host = find_host(&store, &host)?;
-            let secret = match stdin || !out::can_ask() {
-                true => {
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    line.trim_start_matches('\u{feff}')
-                        .trim_end_matches(['\r', '\n'])
-                        .to_string()
-                }
-                false => super::tty::secret(&tf!("{host} 的密码：", host = host.name))?,
-            };
+            let secret = read_secret(stdin, &tf!("{host} 的密码：", host = host.name))?;
             if secret.is_empty() {
                 return Err(out::usage(tr("请提供密码")));
             }

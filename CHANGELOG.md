@@ -2,6 +2,17 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.2.0
+
+- 主机名单、密码和到主机的 SSH 连接改由本机的 kuaid 管理，Kuai 的各个窗口和命令行共用，每台主机只建一条 SSH 连接
+- 新增 `kuai host`：在命令行中添加、修改、删除、测试主机，保存密码，转发端口
+- 新增全局选项 `--host <主机>`：在电脑上直接操作该主机上的会话、仓库等，`--host A>B` 指经 A 连接的 B
+- 经其他主机连接的主机，由那台主机用它保存的密码登录
+- Linux 上主机的密码改存在 `~/.kuai` 下仅本人可读的文件中
+- 命令行中终端、对话的命令并入 `session`，去掉 `term`、`chat`
+- 修复在密码框点「取消」后又弹出一次
+- 修复 Windows 主机设有 NoDefaultCurrentDirectoryInExePath 时无法连接
+
 ## 2.1.0
 
 - 命令行改名为 `kuai`（原 `kuaid`），常驻进程仍叫 kuaid

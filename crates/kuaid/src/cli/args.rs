@@ -23,6 +23,15 @@ pub struct Cli {
     pub quiet: bool,
     #[arg(short, long, global = true, help = tr("不再确认"))]
     pub yes: bool,
+    // 字段不叫 host、target：子命令里有同名的参数
+    #[arg(
+        long = "host",
+        global = true,
+        value_name = trc("参数名", "主机"),
+        value_parser = clap::builder::NonEmptyStringValueParser::new(),
+        help = tr("在指定主机上执行，其名下的主机写作 A>B；相对路径从其主目录起算")
+    )]
+    pub at_host: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -462,7 +471,7 @@ pub enum Toggle {
     No,
 }
 
-/// 主机菜单里的主机：名单现在由桌面端保存，第 2 期挪进 kuaid 后再加增删改。
+/// 主机菜单里的主机：名单存在常驻进程那台电脑上，和桌面端改的是同一份。
 #[derive(Subcommand)]
 pub enum HostCmd {
     #[command(about = tr("列出主机"))]
@@ -471,6 +480,78 @@ pub enum HostCmd {
     Show {
         #[arg(value_name = trc("参数名", "主机"))]
         host: String,
+    },
+    #[command(about = tr("添加主机"))]
+    Add {
+        #[arg(value_name = trc("参数名", "名称"), required_unless_present = "from")]
+        name: Option<String>,
+        #[arg(value_name = trc("参数名", "目标"), required_unless_present = "from", help = tr("user@host、ssh://user@host:port 或 ~/.ssh/config 中的别名"))]
+        destination: Option<String>,
+        #[command(flatten)]
+        fields: ServerSettings,
+    },
+    #[command(about = tr("修改主机"))]
+    Set {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "目标"))]
+        destination: Option<String>,
+        #[command(flatten)]
+        fields: ServerSettings,
+    },
+    #[command(about = tr("移除主机，主机上的内容不受影响"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        hosts: Vec<String>,
+    },
+    #[command(about = tr("测试连接，不安装、不启动 kuaid"))]
+    Test {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+    },
+    #[command(about = tr("将主机的端口转发到此主机，按 Ctrl+C 停止"))]
+    Forward {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "端口"), value_parser = clap::value_parser!(u16).range(1..), help = tr("主机上的端口"))]
+        port: u16,
+        #[arg(long, value_name = trc("参数名", "端口"), value_parser = clap::value_parser!(u16).range(1..), help = tr("监听的端口，被占用则失败；未指定时优先使用相同的端口"))]
+        listen: Option<u16>,
+    },
+    #[command(subcommand, about = tr("登录主机的密码或私钥口令"))]
+    Secret(HostSecretCmd),
+}
+
+/// 主机菜单里的主机在连接之外的那几项。
+#[derive(Args)]
+pub struct ServerSettings {
+    #[command(flatten)]
+    pub server: ServerFields,
+    #[arg(long, value_name = trc("参数名", "目录"), help = tr("浏览目录的起点；- 表示主目录"))]
+    pub start_dir: Option<String>,
+    #[arg(long, value_name = "yes|no", help = tr("启动时自动连接"))]
+    pub auto_connect: Option<Toggle>,
+    #[arg(long, value_name = "yes|no", help = tr("启用"))]
+    pub enabled: Option<Toggle>,
+    #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
+    pub from: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub enum HostSecretCmd {
+    #[command(about = tr("保存密码或私钥口令"))]
+    Set {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(long, help = tr("从标准输入读取密码或口令"))]
+        stdin: bool,
+    },
+    #[command(about = tr("删除已保存的密码或私钥口令"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        hosts: Vec<String>,
     },
 }
 

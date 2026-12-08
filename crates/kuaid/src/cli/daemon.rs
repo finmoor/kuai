@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
-use fr_core::protocol::{DaemonPath, DaemonStatus, LogAsk, SessionKind, method as m};
+use fr_core::protocol::{DaemonPath, DaemonStatus, LogAsk, LogLines, SessionKind, method as m};
 use fr_core::quota::{Program, Quota, QuotaAsk};
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{ApiArgs, AutostartCmd, DaemonCmd, LogArgs, Provider, QuotaArgs};
-use super::client::Client;
+use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
 
 /// 换程序、重启后等新的常驻进程最多这么久
@@ -176,6 +176,12 @@ fn wait_for(build: &str) -> Result<Client> {
 /// `daemon upgrade`：把常驻进程换成这个程序（或 `--from` 给的），会话留着。程序先装到
 /// `~/.kuai/<版本>-<哈希>/`：常驻进程靠所在的目录认版本。
 fn upgrade(ctx: &Ctx, from: Option<PathBuf>) -> Result<()> {
+    // 换的是这台电脑上的程序文件；别的主机上的由本机的常驻进程在连接时换成和它一样的版本
+    if client::target().is_some() {
+        return Err(out::usage(tr(
+            "其他主机的常驻进程在连接时自动更新，无需 daemon upgrade",
+        )));
+    }
     let source = match from {
         Some(path) => std::fs::canonicalize(&path)
             .with_context(|| tf!("无法读取 {path}", path = path.display()))?,
@@ -359,16 +365,14 @@ fn path_label(name: &str) -> &str {
     }
 }
 
-/// `log`：在这里读常驻进程的日志文件（常驻进程停了也能看）。
+/// `log`：在这里读常驻进程的日志文件（常驻进程停了也能看）；别的主机上的经接口读。
 pub fn log(ctx: &Ctx, args: LogArgs) -> Result<()> {
-    let path = crate::daemon::Paths::new()?.log();
     let since = args.since.as_deref().map(out::parse_since).transpose()?;
     let ask = LogAsk {
         tail: args.tail,
         since,
         follow: false,
     };
-    let (lines, offset, last) = crate::inspect::read(&path, &ask)?;
     let print = |lines: Vec<String>| -> bool {
         let mut out = out::stdout();
         for line in lines {
@@ -383,6 +387,20 @@ pub fn log(ctx: &Ctx, args: LogArgs) -> Result<()> {
         }
         out.flush().is_ok()
     };
+    if client::target().is_some() {
+        let ask = LogAsk {
+            follow: args.follow,
+            ..ask
+        };
+        // 不跟着的回一次；跟着的一块一块来，写不出去了（读的一方关了）就取消
+        return Client::connect(true)?.stream(m::DAEMON_LOG, json!(ask), |chunk| {
+            let lines: LogLines = serde_json::from_value(chunk.result.unwrap_or_default())
+                .context(tr("kuaid 返回的结果格式错误"))?;
+            Ok(print(lines.lines))
+        });
+    }
+    let path = crate::daemon::Paths::new()?.log();
+    let (lines, offset, last) = crate::inspect::read(&path, &ask)?;
     if !print(lines) || !args.follow {
         return Ok(());
     }

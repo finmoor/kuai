@@ -2780,7 +2780,7 @@ impl Workspace {
             // 点「添加主机…」会切到主机页，不能再被欢迎页盖住
             && self.page != Page::Servers
             && !app.settings.welcome_skipped
-            && app.settings.servers.is_empty()
+            && app.settings.servers().is_empty()
             && self.tabs.is_empty()
             && app
                 .repos_on(crate::machines::LOCAL)

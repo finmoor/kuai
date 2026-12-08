@@ -3,13 +3,12 @@
 //! 用法：
 //!     mount local <目录> <盘符或文件夹> [选项]             本机目录，进程内读写（只测挂载这一层）
 //!     mount --kuaid <kuaid 程序> <目录> <盘符或文件夹> [选项]   经本机的 kuaid 进程（协议那一段也走到）
-//!     mount <ssh 目标> <目录> <盘符或文件夹> [选项]        服务器上的目录
+//!     mount <主机> <目录> <盘符或文件夹> [选项]            主机上的目录（主机是本机 kuaid 名单里的 id）
 //! `--kuaid` 给的程序会带一个 `--stdio` 参数启动，也可以是一个 .cmd：在里面 ssh 到服务器，
 //! 跑放在临时目录里的 kuaid（`HOME` 也指到临时目录），测服务器又不装进它的 `~/.kuai`。
 //! 选项：
 //!     --read-only          只读
-//!     --windows            那边是 Windows（不给的话：local 按本机算，--kuaid、ssh 目标按连上后报的算）
-//!     --key <私钥文件>     登录服务器用这把私钥
+//!     --windows            那边是 Windows（不给的话：local 按本机算，--kuaid、主机按连上后报的算）
 //!     --stop-file <文件>   这个文件一出现就取消映射并退出
 //!     --drop-file <文件>   这个文件在的时候当作断线（盘还在，读写都出错），删掉就算重连上了
 //! 每秒看一次那两个文件；写入、删除落不到服务器上时打一行「没成：」加原因。退出时打出发了多少请求。
@@ -20,13 +19,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use fr_channel::{Channel, ConnectOptions, Connection};
+use fr_channel::{Channel, Connection, HostOptions};
 
 fn main() -> Result<()> {
     if let Some(code) = fr_core::askpass::run_helper() {
-        std::process::exit(code);
-    }
-    if let Some(code) = fr_channel::run_ssh_hop() {
         std::process::exit(code);
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,7 +38,6 @@ fn main() -> Result<()> {
         args.drain(at..(at + 2).min(args.len()));
         value
     };
-    let key = value("--key");
     let stop_file = value("--stop-file");
     let drop_file = value("--drop-file");
     let kuaid = value("--kuaid");
@@ -63,13 +58,9 @@ fn main() -> Result<()> {
             (Channel::Local, cfg!(windows), root, place)
         }
         (None, [target, root, place]) => {
-            let options = ConnectOptions {
-                identity_file: key,
-                // 没有界面可以核对指纹：没见过的主机直接记下
-                accept_new_host_keys: true,
-                ..ConnectOptions::default()
-            };
-            let conn = Connection::connect(target, &options)?;
+            // 由这台电脑的 kuaid 去连：`target` 是它名单里的主机的 id（`kuai host list`）
+            let connecting = Connection::connect_host(target, HostOptions::default());
+            let conn = futures::executor::block_on(connecting)?;
             let remote_windows = windows || conn.hello.os == "windows";
             println!(
                 "连接 {target}：{} ms · kuaid {} · {} {}",
@@ -81,7 +72,7 @@ fn main() -> Result<()> {
             (Channel::Remote(Arc::new(conn)), remote_windows, root, place)
         }
         _ => bail!(
-            "用法：mount (local | --kuaid <kuaid 程序> | <ssh 目标>) <目录> <盘符或文件夹> [选项]"
+            "用法：mount (local | --kuaid <kuaid 程序> | <主机>) <目录> <盘符或文件夹> [选项]"
         ),
     };
 

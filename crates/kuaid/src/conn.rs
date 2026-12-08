@@ -1,6 +1,8 @@
 //! 服务一个客户端：读它的请求，执行，把结果放进它的发送队列。
 //!
-//! 常驻时每个客户端（一条 ssh 连接经转接程序接进来）一个线程跑 [`serve`]；`--stdio` 时就一个。
+//! 常驻时每条链路（一条 ssh 连接经转接程序接进来）一个线程跑 [`serve`]；`--stdio` 时就一个。一条链路
+//! 通常就是一个客户端；别的电脑的 kuaid 连过来时，它那边的各个客户端共用这一条，各开一个虚拟连接
+//! （`scope.open`），在这里各是一个 [`Conn`]。
 //! 终端会话不属于哪个客户端，记在 [`Shared`] 里，客户端断开时只是从会话上断开。
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,19 +19,24 @@ use fr_core::exec::{self, Killer, OnStderr};
 use fr_core::i18n::{Lang, tr};
 use fr_core::protocol::{
     self, ARCHIVE_TERM, ApiError, Ask, DaemonInfo, DaemonStatus, ErrorCode, FilePut, FsWrite,
-    GitResult, Hello, HelloAsk, LogAsk, LogLines, Request, Response, SshOpen, TermCapture,
-    TermKeys, TermOpen, TermOpened, TermSend, method as m,
+    GitResult, Hello, HelloAsk, HostForward, HostSecret, HostSecretSet, HostTest, LogAsk, LogLines,
+    Request, Response, Scope, ScopeOpen, SecretKind, SshOpen, TermCapture, TermKeys, TermOpen,
+    TermOpened, TermSend, method as m,
 };
+use fr_core::store::Store;
 use fr_core::tf;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::VERSION;
 use crate::archive::Archive;
+use crate::dial::link::{Down, Sink};
+use crate::dial::{Abort, Front, Hosts, Local, Tunnel};
 use crate::events::Events;
 use crate::files::{self, Uploads};
-use crate::out::Outbox;
-use crate::relay::Relays;
+use crate::out::{Outbox, Wire};
+use crate::relay::{Login, Relays};
+use crate::secrets::Secrets;
 use crate::tasks::Tasks;
 use crate::term::{Caller, Registry, Size};
 use crate::workspaces::Workspaces;
@@ -67,6 +74,10 @@ pub struct Shared {
     pub agents: crate::agent::Agents,
     /// SSH 页开着的端口转发
     pub forwards: crate::sshx::forward::Forwards,
+    /// 到名单里各台主机的链路
+    pub hosts: Arc<Hosts>,
+    /// 名单里的主机存着的密码、口令
+    pub secrets: Arc<Secrets>,
     /// 订阅（`events.subscribe`）
     pub events: Arc<Events>,
     /// 最近一次有客户端连着的时间：闲了多久从它算
@@ -97,6 +108,7 @@ impl Shared {
             files::default_dir(),
             Workspaces::default_file(),
             archive,
+            Box::new(crate::dial::Ssh),
         )
     }
 
@@ -110,7 +122,21 @@ impl Shared {
         workspaces: Workspaces,
     ) -> Arc<Shared> {
         let archive = Archive::new(workspaces.path().with_file_name("archive"));
-        Self::build(terms, control, build, drop_dir, workspaces, archive)
+        let runner = Box::new(crate::dial::Ssh);
+        Self::build(terms, control, build, drop_dir, workspaces, archive, runner)
+    }
+
+    /// 同 [`Self::with_dirs`]，连主机时不经 ssh：起 ssh 的事交给 `runner`（测试用）。
+    #[cfg(test)]
+    pub fn with_runner(
+        terms: Registry,
+        build: String,
+        drop_dir: PathBuf,
+        workspaces: Workspaces,
+        runner: Box<dyn crate::dial::Runner>,
+    ) -> Arc<Shared> {
+        let archive = Archive::new(workspaces.path().with_file_name("archive"));
+        Self::build(terms, None, build, drop_dir, workspaces, archive, runner)
     }
 
     fn build(
@@ -120,7 +146,10 @@ impl Shared {
         drop_dir: PathBuf,
         workspaces: Workspaces,
         archive: Archive,
+        runner: Box<dyn crate::dial::Runner>,
     ) -> Arc<Shared> {
+        let secrets = Arc::new(Secrets::new(workspaces.path()));
+        let hosts = Hosts::with_runner(runner, secrets.clone());
         let tasks = Tasks::new(workspaces.path().with_file_name("tasks.json"));
         // 单元测试不往用户的目录里存
         let agents = crate::agent::Agents::new(match cfg!(test) {
@@ -145,6 +174,8 @@ impl Shared {
             archive,
             agents,
             forwards: Default::default(),
+            hosts,
+            secrets,
             events,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
@@ -206,20 +237,25 @@ impl Shared {
         Archive::start(self);
     }
 
+    /// 连着几个客户端。别的电脑的 kuaid 连过来的那条链路自己不算，算它上面开的虚拟连接。
     pub fn clients(&self) -> usize {
-        self.conns.lock().unwrap().len()
+        let conns = self.conns.lock().unwrap();
+        (conns.values())
+            .filter(|conn| !conn.carrier.load(Ordering::Relaxed))
+            .count()
     }
 
     /// 没有客户端连着、也没有终端会话，已经这样多久了。还有的话是 0。
     pub fn idle_for(&self) -> Duration {
         let mut last_busy = self.last_busy.lock().unwrap();
-        // 有按时运行的任务、干着活的对话会话、开着的端口转发也不算闲着：退出了就没人按时运行、
-        // 干活和转发也断了
-        if self.clients() > 0
+        // 有按时运行的任务、干着活的对话会话、开着的端口转发、到别的主机的链路也不算闲着：退出了
+        // 就没人按时运行、干活和转发也断了
+        if !self.conns.lock().unwrap().is_empty()
             || self.terms.count() > 0
             || self.tasks.has_scheduled()
             || self.agents.busy()
             || self.forwards.busy()
+            || self.hosts.busy()
         {
             *last_busy = Instant::now();
             return Duration::ZERO;
@@ -272,6 +308,36 @@ impl Shared {
         }
     }
 
+    /// 名单变了（从 `before` 到 `after`），跟着收拾：照旧设置连着的链路断开；删掉的主机、登录方式
+    /// 改了的主机，存着的和输入过的密码、口令不留（旧密码不交给新地址）。
+    pub fn follow_servers(&self, before: &Store, after: &Store) {
+        if before.servers == after.servers {
+            return;
+        }
+        self.hosts.follow(after);
+        // 替别的电脑连着名单里的主机的（转接）也一样
+        let conns: Vec<Arc<Conn>> = self.conns.lock().unwrap().values().cloned().collect();
+        for conn in conns {
+            conn.relays.follow(after);
+        }
+        for old in &before.servers {
+            let dropped = match after.server(&old.id) {
+                None => {
+                    self.hosts.forget(&old.id);
+                    self.secrets.delete(&old.id)
+                }
+                Some(new) if !crate::secrets::same_login(old, new) => {
+                    self.hosts.forget_stale(new);
+                    self.secrets.drop_stale(new)
+                }
+                Some(_) => continue,
+            };
+            if let Err(err) = dropped {
+                crate::daemon::log(&format!("删不掉主机 {} 存着的密码、口令：{err:#}", old.id));
+            }
+        }
+    }
+
     /// SSH 主机的密码、口令存在哪（状态文件旁边，见 [`crate::sshx::secrets`]）。
     pub fn ssh_secrets(&self) -> PathBuf {
         crate::sshx::secrets::path(self.workspaces.path())
@@ -319,25 +385,39 @@ impl Shared {
         };
         let shared = Arc::downgrade(self);
         let started = fr_core::askpass::serve_tagged_in(dir, &exe, move |prompt, tag| {
-            let shared = shared.upgrade()?;
-            let tag = tag?;
-            // SSH 会话、转接的 ssh：存着的密码、口令先答一次，别的问发起的客户端
-            let id: u64 = match crate::sshx::answers::reply(tag, prompt) {
-                Some(crate::sshx::answers::Reply::Saved(secret)) => return Some(secret),
-                Some(crate::sshx::answers::Reply::Refuse) => return None,
-                Some(crate::sshx::answers::Reply::Ask(conn)) => conn,
-                None => tag.strip_prefix('c')?.parse().ok()?,
-            };
-            let conn = shared.conns.lock().unwrap().get(&id).cloned()?;
-            let answer = conn.ask(prompt)?;
-            crate::sshx::answers::answered(tag, prompt, &answer);
-            Some(answer)
+            shared.upgrade()?.prompted(tag?, prompt)
         });
         match started {
             Ok(env) => fr_core::git::set_extra_env(env),
             // 开不了也照常工作，只是要密码的操作会直接失败
             Err(err) => crate::daemon::log(&format!("密码转发不可用：{err:#}")),
         }
+    }
+}
+
+impl Shared {
+    /// 带着标记 `tag` 的 git、ssh 问了 `prompt`：怎么答。None 是不答（它的这次认证失败）。
+    fn prompted(&self, tag: &str, prompt: &str) -> Option<String> {
+        use crate::sshx::answers::{self, Asked, Reply};
+        // SSH 会话、连主机、转接的 ssh：存着的密码、口令先答一次，别的问发起的客户端
+        let asked = match answers::reply(tag, prompt) {
+            Some(Reply::Saved(secret)) => return Some(secret),
+            Some(Reply::Refuse) => return None,
+            Some(Reply::Ask(asked)) => asked,
+            // 客户端自己的标记：它的 git 在问
+            None => Asked {
+                conn: tag.strip_prefix('c')?.parse().ok()?,
+                ..Asked::default()
+            },
+        };
+        // 先放开连接表再问：等人回答的时候别的客户端也在问、在连
+        let conn = self.conns.lock().unwrap().get(&asked.conn).cloned();
+        let answer = conn.and_then(|conn| conn.ask(&asked, prompt));
+        match &answer {
+            Some(answer) => answers::answered(tag, prompt, answer),
+            None => answers::declined(tag),
+        }
+        answer
     }
 }
 
@@ -350,8 +430,12 @@ pub struct Conn {
     /// 发给客户端、还没得到回答的密码请求，按询问的编号记
     asks: Mutex<HashMap<u64, mpsc::Sender<Option<String>>>>,
     next_ask: AtomicU64,
-    /// 这条 ssh 连接转发过来的 ssh-agent 套接字
-    auth_sock: Mutex<Option<String>>,
+    /// 这条 ssh 连接转发过来的 ssh-agent 套接字（链路上的虚拟连接和链路共用一份）
+    auth_sock: Arc<Mutex<Option<String>>>,
+    /// 是在别的连接的链路上开的虚拟连接
+    scoped: bool,
+    /// 链路自己的连接上开过虚拟连接：它是别的电脑的 kuaid，不算客户端
+    carrier: AtomicBool,
     /// 正在传上来的文件；连接断开时没传完的跟着删掉
     uploads: Mutex<Uploads>,
     /// 替它连这台电脑配置的服务器的 ssh，断开时跟着结束
@@ -362,6 +446,22 @@ pub struct Conn {
     writes: Arc<Writes>,
     /// SSH 页「文件」用的 SFTP 连接，断开时跟着结束
     sftp: Arc<crate::sshx::sftp::Pool>,
+    /// 把这条链路挂断（虚拟连接的什么也不做）
+    hangup: Hangup,
+    /// 这条连接通到别的主机（握手带了 `host`）
+    via: Mutex<Via>,
+}
+
+/// 把一条链路挂断：两头都读到结尾。
+type Hangup = Arc<dyn Fn() + Send + Sync>;
+
+/// 一条连接通没通到别的主机。
+enum Via {
+    No,
+    /// 通着：之后这条连接上的消息都原样转过去
+    Open(Arc<Tunnel>),
+    /// 客户端已经断开了：这以后拨好的不要
+    Gone,
 }
 
 /// 取消（`cancel`、客户端断开）时怎么停下一个在跑的请求。
@@ -371,6 +471,8 @@ enum Stop {
     Kill(Killer),
     /// 自己的线程：看到标记就退出
     Flag(Arc<AtomicBool>),
+    /// 正在连别的主机：结束它的 ssh
+    Abort(Arc<Abort>),
 }
 
 impl Stop {
@@ -378,6 +480,7 @@ impl Stop {
         match self {
             Stop::Kill(killer) => killer.kill(),
             Stop::Flag(flag) => flag.store(true, Ordering::Relaxed),
+            Stop::Abort(abort) => abort.fire(),
         }
     }
 }
@@ -567,13 +670,48 @@ impl Conn {
         env
     }
 
-    /// 问这个客户端要密码，等它回答。
-    fn ask(&self, prompt: &str) -> Option<String> {
+    /// 替这个客户端去登录主机（连接、测试连接）时的那一头：`request` 是引起的请求，提问、进度带它的
+    /// 编号；`abort` 停下它。许问人、不带安装包，要改的自己改。
+    fn front<'a>(self: &Arc<Self>, request: u64, abort: &'a Abort) -> Front<'a> {
+        let (progress, asking, asker) = (self.clone(), self.clone(), self.clone());
+        Front {
+            ask: Arc::new(move |ask| asker.put(Ask { request, ..ask })),
+            conn: self.id,
+            request,
+            quiet: false,
+            bundle: None,
+            env: self.env(),
+            abort,
+            progress: Arc::new(move |event| {
+                let chunk = Response {
+                    id: request,
+                    chunk: true,
+                    result: Some(json!(event)),
+                    ..Default::default()
+                };
+                progress.out.push(&chunk, &[]);
+            }),
+            asking: Arc::new(move || !asking.asks.lock().unwrap().is_empty()),
+        }
+    }
+
+    /// 问这个客户端要密码，等它回答。`asked` 里是引起这次提问的请求、登录的是哪台主机、是不是
+    /// 答错了再问。
+    fn ask(&self, asked: &crate::sshx::answers::Asked, prompt: &str) -> Option<String> {
+        self.put(Ask {
+            server: Some(asked.host.clone()).filter(|host| !host.is_empty()),
+            retry: asked.retry,
+            ..Ask::new(0, asked.request, prompt)
+        })
+    }
+
+    /// 把一句话（`ask`，编号由这里编）问这个客户端，等它回答。
+    fn put(&self, ask: Ask) -> Option<String> {
         let id = self.next_ask.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.asks.lock().unwrap().insert(id, tx);
         let ask = Response {
-            ask: Some(Ask::new(id, 0, prompt)),
+            ask: Some(Ask { id, ..ask }),
             ..Default::default()
         };
         self.out.push(&ask, &[]);
@@ -639,65 +777,337 @@ struct TermParams {
     watch: bool,
 }
 
-/// 服务一个客户端，直到它断开（`reader` 读到头）。
-pub fn serve(shared: &Arc<Shared>, reader: impl Read, writer: impl Write + Send + 'static) {
-    let conn = Arc::new(Conn {
-        id: shared.next_conn.fetch_add(1, Ordering::Relaxed),
-        out: Outbox::new(writer),
-        running: Mutex::default(),
-        asks: Mutex::default(),
-        next_ask: AtomicU64::new(1),
-        auth_sock: Mutex::default(),
-        uploads: Mutex::new(Uploads::new(shared.drop_dir.clone())),
-        relays: Arc::default(),
-        lang: Mutex::default(),
-        writes: Arc::default(),
-        sftp: Arc::default(),
-    });
-    shared.conns.lock().unwrap().insert(conn.id, conn.clone());
-    let mut watchers: HashMap<u64, fr_core::watch::Watcher> = HashMap::new();
-    let mut input = BufReader::with_capacity(1 << 16, reader);
-    loop {
-        match protocol::read_message::<_, Request>(&mut input) {
-            Ok(Some((request, payload))) => {
-                // 这个请求里写的错误、提示照这个客户端的语言（另起线程做的见 [`spawn`]）
-                let _lang = fr_core::i18n::scoped(*conn.lang.lock().unwrap());
-                handle(shared, &conn, request, payload, &mut watchers);
+/// 一个客户端装的仓库监听，按请求编号记。
+type Watchers = HashMap<u64, fr_core::watch::Watcher>;
+
+impl Conn {
+    /// 新来一个客户端：`out` 是发给它的队列。`link` 是它所在链路自己的连接（虚拟连接才有），
+    /// `hangup` 把它的链路挂断。
+    fn join(shared: &Shared, out: Outbox, link: Option<&Conn>, hangup: Hangup) -> Arc<Conn> {
+        let conn = Arc::new(Conn {
+            id: shared.next_conn.fetch_add(1, Ordering::Relaxed),
+            out,
+            running: Mutex::default(),
+            asks: Mutex::default(),
+            next_ask: AtomicU64::new(1),
+            auth_sock: link.map_or_else(Arc::default, |link| link.auth_sock.clone()),
+            scoped: link.is_some(),
+            carrier: AtomicBool::new(false),
+            uploads: Mutex::new(Uploads::new(shared.drop_dir.clone())),
+            relays: Arc::default(),
+            lang: Mutex::default(),
+            writes: Arc::default(),
+            sftp: Arc::default(),
+            hangup,
+            via: Mutex::new(Via::No),
+        });
+        shared.conns.lock().unwrap().insert(conn.id, conn.clone());
+        conn
+    }
+
+    /// 客户端断开了：它的 git 杀掉、监听停掉、等着的密码请求当作取消；终端会话留着。
+    fn leave(&self, shared: &Shared, watchers: Watchers) {
+        self.kill_git();
+        // 通到别的主机的：那头的虚拟连接关掉
+        if let Via::Open(tunnel) = std::mem::replace(&mut *self.via.lock().unwrap(), Via::Gone) {
+            tunnel.close();
+        }
+        self.sftp.close();
+        crate::sshx::answers::drop_conn(self.id);
+        // 这条链路转发过 ssh-agent：固定地址可能正指着它，改指到别的还连着、也转发了的连接上
+        if !self.scoped
+            && self.auth_sock.lock().unwrap().is_some()
+            && let Some(control) = &shared.control
+        {
+            let other = shared
+                .conns
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|other| !Arc::ptr_eq(&other.auth_sock, &self.auth_sock))
+                .find_map(|other| other.auth_sock.lock().unwrap().clone());
+            if let Some(sock) = other {
+                control.auth_sock(&sock);
             }
+        }
+        drop(watchers);
+        shared.events.leave(self.id, None);
+        shared.terms.detach(self.id, None);
+        shared.agents.unwatch(self.id, None);
+        self.asks.lock().unwrap().clear();
+        let left = {
+            let mut conns = shared.conns.lock().unwrap();
+            conns.remove(&self.id);
+            conns.len()
+        };
+        // 没有客户端连着了：连主机时输入过、没保存的密码不留
+        if left == 0 {
+            shared.hosts.forget_typed();
+        }
+        *shared.last_busy.lock().unwrap() = Instant::now();
+        self.out.close();
+    }
+
+    /// 这条连接通到的主机（握手带了 `host`、已经接通）。
+    fn tunnel(&self) -> Option<Arc<Tunnel>> {
+        match &*self.via.lock().unwrap() {
+            Via::Open(tunnel) => Some(tunnel.clone()),
+            Via::No | Via::Gone => None,
+        }
+    }
+}
+
+/// 服务一条链路，直到它断开（`reader` 读到头）：链路自己的连接，和在它上面开的虚拟连接。
+/// `hangup` 把这条链路挂断（两头都读到结尾）：它通到别的主机、那头断了的时候用。
+pub fn serve(
+    shared: &Arc<Shared>,
+    reader: impl Read,
+    writer: impl Write + Send + 'static,
+    hangup: impl Fn() + Send + Sync + 'static,
+) {
+    let wire = Wire::new(writer);
+    let root = Conn::join(shared, wire.outbox(protocol::ROOT), None, Arc::new(hangup));
+    let mut root_watchers = Watchers::new();
+    let mut scopes: HashMap<Scope, (Arc<Conn>, Watchers)> = HashMap::new();
+    let mut input = BufReader::with_capacity(1 << 16, reader);
+    let mut tunnel: Option<Arc<Tunnel>> = None;
+    loop {
+        let frame = match protocol::read_frame(&mut input) {
+            Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(err) => {
-                crate::daemon::log(&format!("客户端 {} 发来的消息读不了：{err:#}", conn.id));
+                crate::daemon::log(&format!("客户端 {} 发来的消息读不了：{err:#}", root.id));
                 break;
+            }
+        };
+        // 通到别的主机的连接：不解析，原样转过去（主机收得慢时在这里等，客户端跟着慢下来）。写不进去
+        // 是那头断了：等它把原因告诉客户端、挂断这条连接（见 [`FrontSink`]），这里不抢着收尾
+        if tunnel.is_none() {
+            tunnel = root.tunnel();
+        }
+        if let Some(tunnel) = &tunnel {
+            if frame.scope == protocol::ROOT {
+                let _ = tunnel.send(&frame.line, &frame.payload);
+            }
+            continue;
+        }
+        let request: Request = match serde_json::from_str(&frame.line) {
+            Ok(request) => request,
+            Err(err) => {
+                crate::daemon::log(&format!("客户端 {} 发来的消息读不了：{err}", root.id));
+                break;
+            }
+        };
+        let (scope, payload) = (frame.scope, frame.payload);
+        let (conn, watchers) = match scopes.get_mut(&scope) {
+            Some((conn, watchers)) => (&*conn, watchers),
+            None if scope == protocol::ROOT => (&root, &mut root_watchers),
+            // 没开、已经关了的：要回话的回一句，输入、取消这些丢掉
+            None => {
+                if request.id != 0 {
+                    let _lang = fr_core::i18n::scoped(*root.lang.lock().unwrap());
+                    let closed = Response {
+                        id: request.id,
+                        error: Some(ApiError::new(ErrorCode::NotFound, tr("连接已关闭"))),
+                        ..Default::default()
+                    };
+                    wire.write_now(scope, &closed);
+                }
+                continue;
+            }
+        };
+        // 这个请求里写的错误、提示照这个客户端的语言（另起线程做的见 [`spawn`]）
+        let _lang = fr_core::i18n::scoped(*conn.lang.lock().unwrap());
+        match (scope, request.method.as_str()) {
+            (protocol::ROOT, m::SCOPE_OPEN) => {
+                let opened = open_scope(shared, &root, &wire, &mut scopes, request.params);
+                root.reply(request.id, opened);
+            }
+            (protocol::ROOT, m::SCOPE_CLOSE) => {
+                let closed = (request.params.get("scope").and_then(Value::as_u64))
+                    .and_then(|scope| scopes.remove(&scope));
+                if let Some((conn, watchers)) = closed {
+                    conn.leave(shared, watchers);
+                }
+                root.reply(request.id, Ok(json!({})));
+            }
+            _ => handle(shared, conn, request, payload, watchers),
+        }
+    }
+    for (_, (conn, watchers)) in scopes {
+        conn.leave(shared, watchers);
+    }
+    root.leave(shared, root_watchers);
+}
+
+/// 通到别的主机的连接这一头：主机发来的消息原样放进这个客户端的队列。
+struct FrontSink {
+    out: Outbox,
+    hangup: Hangup,
+    lang: Option<Lang>,
+}
+
+impl Sink for FrontSink {
+    fn frame(&self, line: &str, payload: &[u8]) -> bool {
+        self.out.forward(line, payload)
+    }
+
+    /// 那头断了：回一条 `id` 为 0 的错误（原因），等它发出去，再挂断这条连接。
+    fn down(&self, down: Option<&Down>) {
+        if let Some(down) = down {
+            let _lang = fr_core::i18n::scoped(self.lang);
+            let gone = Response {
+                error: Some(ApiError::new(ErrorCode::Failed, down.message())),
+                ..Default::default()
+            };
+            self.out.push(&gone, &[]);
+            self.out.drain(Duration::from_secs(2));
+        }
+        (self.hangup)();
+    }
+}
+
+/// 带 `host` 的 `hello`：接通那台主机（没连着就拨，见 [`crate::dial`]），结果是它的握手结果；之后这条
+/// 连接上的消息都原样转给它。途中的提问、进度发到这条连接上。要等，在自己的线程里做。
+fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk) {
+    let abort = Arc::new(Abort::default());
+    (conn.running.lock().unwrap()).insert(id, Stop::Abort(abort.clone()));
+    let store = shared.workspaces.get();
+    let known = (store.server(ask.host.trim())).map(|server| server.machine.clone());
+    let opened = own_exe().and_then(|exe| {
+        let local = Local {
+            store,
+            build: shared.build.clone(),
+            exe,
+        };
+        let front = Front {
+            quiet: ask.quiet,
+            bundle: ask.bundle.as_ref(),
+            ..conn.front(id, &abort)
+        };
+        let sink = Arc::new(FrontSink {
+            out: conn.out.clone(),
+            hangup: conn.hangup.clone(),
+            lang: *conn.lang.lock().unwrap(),
+        });
+        shared.hosts.open(&front, &local, ask, sink)
+    });
+    conn.running.lock().unwrap().remove(&id);
+    let tunnel = match opened {
+        Ok(tunnel) => tunnel,
+        Err(err) => return conn.reply(id, Err(err)),
+    };
+    let hello = tunnel.hello.clone();
+    // 它是哪台电脑，连上了才知道：和名单里记的不一样就记下（别的电脑靠它认出同一台）
+    let machine = hello.get("machine").and_then(Value::as_str);
+    if let (Some(known), Some(machine)) = (known, machine.filter(|machine| !machine.is_empty()))
+        && known.as_deref() != Some(machine)
+    {
+        let seen = fr_core::store::Op::SeenServer {
+            id: ask.host.trim().to_string(),
+            machine: machine.to_string(),
+        };
+        if let Err(err) = shared.workspaces.apply(&[seen]) {
+            crate::daemon::log(&format!("记不下主机的标识：{err:#}"));
+        }
+    }
+    {
+        // 先接通再回话：客户端收到结果以后发的头一条就要转过去
+        let mut via = conn.via.lock().unwrap();
+        match &*via {
+            Via::No => *via = Via::Open(Arc::new(tunnel)),
+            // 等的时候客户端走了，或者这条连接已经通到一台主机了
+            Via::Gone | Via::Open(_) => {
+                let again = matches!(&*via, Via::Open(_));
+                drop(via);
+                tunnel.close();
+                if again {
+                    conn.reply(id, Err(bad_param("host")));
+                }
+                return;
             }
         }
     }
-    // 客户端断开了：它的 git 杀掉、监听停掉、等着的密码请求当作取消；终端会话留着
-    conn.kill_git();
-    conn.sftp.close();
-    crate::sshx::answers::drop_conn(conn.id);
-    // 它转发过 ssh-agent：固定地址可能正指着它，改指到别的还连着、也转发了的连接上
-    if conn.auth_sock.lock().unwrap().is_some()
-        && let Some(control) = &shared.control
-    {
-        let other = shared
-            .conns
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|other| other.id != conn.id)
-            .find_map(|other| other.auth_sock.lock().unwrap().clone());
-        if let Some(sock) = other {
-            control.auth_sock(&sock);
-        }
-    }
-    drop(watchers);
+    // 这条连接上原来订阅的、接着的终端都放掉：之后只转那台主机的消息
     shared.events.leave(conn.id, None);
     shared.terms.detach(conn.id, None);
     shared.agents.unwatch(conn.id, None);
-    conn.asks.lock().unwrap().clear();
-    shared.conns.lock().unwrap().remove(&conn.id);
-    *shared.last_busy.lock().unwrap() = Instant::now();
-    conn.out.close();
+    conn.reply(id, Ok(hello));
+}
+
+/// `host.test`：照给的设置登录一次，回主机的情况（见 [`Hosts::test`]）。途中的提问、进度发到这条连接
+/// 上，可以取消。要等，在自己的线程里做。
+fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
+    let abort = Arc::new(Abort::default());
+    (conn.running.lock().unwrap()).insert(id, Stop::Abort(abort.clone()));
+    let tested = (|| {
+        let test: HostTest = serde_json::from_value(params).map_err(bad)?;
+        let local = Local {
+            store: shared.workspaces.get(),
+            build: shared.build.clone(),
+            exe: own_exe()?,
+        };
+        let front = Front {
+            bundle: test.bundle.as_ref(),
+            ..conn.front(id, &abort)
+        };
+        let given = test.secret.as_deref().filter(|secret| !secret.is_empty());
+        let secret = (given, test.no_saved);
+        let tested = shared.hosts.test(&front, &local, &test.server, secret)?;
+        Ok(serde_json::to_value(tested)?)
+    })();
+    conn.running.lock().unwrap().remove(&id);
+    conn.reply(id, tested);
+}
+
+/// `host.forward`：把主机上的端口转到这台电脑上（见 [`Hosts::forward`]），一直开到取消、这条连接断开，
+/// 或者 ssh 结束。途中的提问、进度、开起来以后监听的端口发到这条连接上。在自己的线程里做。
+fn forward_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
+    let abort = Arc::new(Abort::default());
+    (conn.running.lock().unwrap()).insert(id, Stop::Abort(abort.clone()));
+    let ended = (|| {
+        let ask: HostForward = serde_json::from_value(params).map_err(bad)?;
+        let local = Local {
+            store: shared.workspaces.get(),
+            build: shared.build.clone(),
+            exe: own_exe()?,
+        };
+        shared
+            .hosts
+            .forward(&conn.front(id, &abort), &local, &ask)?;
+        Ok(json!({}))
+    })();
+    conn.running.lock().unwrap().remove(&id);
+    conn.reply(id, ended);
+}
+
+/// `scope.open`：在这条链路上开一个虚拟连接。握手和单独连上来的一样（主版本对得上才开）。
+fn open_scope(
+    shared: &Shared,
+    root: &Conn,
+    wire: &Wire,
+    scopes: &mut HashMap<Scope, (Arc<Conn>, Watchers)>,
+    params: Value,
+) -> Result<Value> {
+    let open: ScopeOpen = serde_json::from_value(params).map_err(bad)?;
+    if open.scope == protocol::ROOT || scopes.contains_key(&open.scope) {
+        bail!(bad_param("scope"));
+    }
+    let lang = Lang::parse(&open.lang);
+    let _lang = fr_core::i18n::scoped(lang);
+    let greeted = hello(
+        shared,
+        &HelloAsk {
+            api: open.api,
+            client: open.client,
+            ..Default::default()
+        },
+    )?;
+    let conn = Conn::join(shared, wire.outbox(open.scope), Some(root), Arc::new(|| {}));
+    *conn.lang.lock().unwrap() = lang;
+    root.carrier.store(true, Ordering::Relaxed);
+    scopes.insert(open.scope, (conn, Watchers::new()));
+    Ok(greeted)
 }
 
 /// `events.subscribe`：各主题推快照（或者补发 `since` 以后的改动），之后推改动，直到取消或断开。
@@ -773,7 +1183,7 @@ fn handle(
     conn: &Arc<Conn>,
     request: Request,
     payload: Vec<u8>,
-    watchers: &mut HashMap<u64, fr_core::watch::Watcher>,
+    watchers: &mut Watchers,
 ) {
     let id = request.id;
     let param = |name: &str| request.params.get(name);
@@ -861,14 +1271,33 @@ fn handle(
                 .and_then(|params| {
                     let helper = own_exe()?;
                     let store = shared.workspaces.get();
-                    let cmd = crate::relay::command(
-                        &store,
-                        (&params.server, &params.command),
-                        &conn.env(),
-                        &helper,
-                        params.quiet,
-                    )?;
-                    conn.relays.open(id, cmd, &conn.out)
+                    let env = conn.env();
+                    let asker = crate::sshx::login::Asker {
+                        conn: conn.id,
+                        request: id,
+                        env: &env,
+                        helper: &helper,
+                        quiet: params.quiet,
+                    };
+                    let secret_of = |host: &str| {
+                        let server = store.server(host)?;
+                        shared.hosts.secret(server)
+                    };
+                    let server = (params.server.as_str(), params.command.as_str());
+                    let askpass = shared.hosts.askpass_env();
+                    let (cmd, tags, way) =
+                        crate::relay::command(&store, &secret_of, server, &asker, &askpass)?;
+                    // 标记在转接结束、起不来时撤掉
+                    let tags = crate::dial::Tags(tags);
+                    let pipes = shared.hosts.spawn(cmd)?;
+                    // 客户端答的密码、口令登录上了就记着：它这次连接后面的 ssh、之后重连不用再问
+                    let hosts = shared.hosts.clone();
+                    conn.relays
+                        .open(id, (pipes, way), &conn.out, move |login| match login {
+                            Login::Passed => hosts.remember(&store, &tags.0),
+                            Login::Denied => hosts.distrust(&tags.0, |_| false),
+                        });
+                    Ok(())
                 });
             if let Err(err) = opened {
                 conn.reply(id, Err(err));
@@ -1082,8 +1511,9 @@ fn handle(
                 .map_err(bad)
                 .and_then(|params| {
                     use fr_core::store::Op;
-                    let store = shared.workspaces.apply_at(&params.ops, params.rev)?;
-                    // 主机删了，存着的密码不留
+                    let (before, store) = shared.workspaces.apply_seen(&params.ops, params.rev)?;
+                    shared.follow_servers(&before, &store);
+                    // SSH 页的主机删了，存着的密码不留
                     let removed = |op: &Op| matches!(op, Op::RemoveHost { .. });
                     if params.ops.iter().any(removed) {
                         crate::sshx::secrets::prune(&shared.ssh_secrets(), |id| {
@@ -1299,7 +1729,24 @@ fn handle(
             *conn.lang.lock().unwrap() = lang;
             // 握手时说的语言马上就用：版本对不上的错误也照它的语言写
             let _lang = fr_core::i18n::scoped(lang);
-            conn.reply(id, hello(shared, &ask));
+            if ask.host.is_empty() {
+                conn.reply(id, hello(shared, &ask));
+            } else if conn.scoped {
+                // 别的电脑的 kuaid 经这台去连再往后一台，走的是转接（`relay.open`），不在虚拟连接里套
+                let nested = ApiError::new(ErrorCode::Unsupported, tr("此连接不能再连其他主机"));
+                conn.reply(id, Err(nested.into()));
+            } else {
+                let (shared, conn) = (shared.clone(), conn.clone());
+                spawn(move || connect_host(&shared, &conn, id, &ask));
+            }
+        }
+        m::HOST_TEST => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || test_host(&shared, &conn, id, request.params));
+        }
+        m::HOST_FORWARD => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || forward_host(&shared, &conn, id, request.params));
         }
         legacy::INFO => legacy::info(shared, conn, id),
         // 带着代理的状态：要连一下代理（连不上的等到超时），不卡住这条连接
@@ -1528,6 +1975,43 @@ fn ssh_import(shared: &Shared, params: &Value) -> Result<Value> {
     Ok(serde_json::to_value(done)?)
 }
 
+/// `host.secret.*`：名单里的主机存着的密码、口令。只能存、删、问有没有，取只给拨号用。结果都是它
+/// 现在的情况。
+fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
+    let id = required(&request.params, "host")?;
+    let store = shared.workspaces.get();
+    let server = (store.server(&id)).ok_or_else(|| gone(&tf!("未找到主机 {id}", id = id)))?;
+    match request.method.as_str() {
+        m::HOST_SECRET_SET => {
+            let set: HostSecretSet = serde_json::from_value(request.params.clone()).map_err(bad)?;
+            if set.secret.is_empty() {
+                bail!(bad_param("secret"));
+            }
+            // 填的时候是密码还是口令：主机的登录方式在别处改过了就不存，不把密码存成口令
+            let kind = match server.password_auth {
+                true => SecretKind::Password,
+                false => SecretKind::Passphrase,
+            };
+            if set.kind.is_some_and(|given| given != kind) {
+                bail!(ApiError::new(
+                    ErrorCode::Conflict,
+                    tr("主机的登录方式已更改。请重新填写。")
+                ));
+            }
+            shared.secrets.set(server, &set.secret)?;
+            // 存了新的：这次运行里输入过的那个不再排在它前面
+            shared.hosts.forget(&id);
+        }
+        m::HOST_SECRET_DELETE => {
+            shared.secrets.delete(&id)?;
+            shared.hosts.forget(&id);
+        }
+        _ => {}
+    }
+    let status = shared.secrets.status(server);
+    Ok(serde_json::to_value(HostSecret { status })?)
+}
+
 /// 马上就有结果的那些方法。
 fn simple(shared: &Shared, request: &Request) -> Result<Value> {
     let param = |name: &str| request.params.get(name).and_then(Value::as_str);
@@ -1549,6 +2033,9 @@ fn simple(shared: &Shared, request: &Request) -> Result<Value> {
         m::SSH_SECRET_LIST => {
             let saved = crate::sshx::secrets::load(&shared.ssh_secrets());
             Ok(json!({ "items": saved.into_keys().collect::<Vec<_>>() }))
+        }
+        m::HOST_SECRET_SET | m::HOST_SECRET_DELETE | m::HOST_SECRET_STATUS => {
+            host_secret(shared, request)
         }
         m::SSH_FORWARD_STATES => Ok(json!({ "items": shared.forwards.states() })),
         m::SSH_CONFIG_LIST => Ok(json!({ "items": crate::sshx::config::hosts() })),
@@ -2070,35 +2557,38 @@ fn git_version() -> String {
 }
 
 #[cfg(test)]
+#[path = "conn_tunnel_tests.rs"]
+mod tunnel_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::term::tests::fake_registry;
     use fr_core::events::StateFeed;
     use fr_core::protocol::{TermExit, TermOpened};
     use fr_core::store::Store;
-    use std::io::{PipeReader, PipeWriter};
 
     /// 测试里的一个客户端：往 `to` 写请求，从 `from` 读响应。
-    struct Client {
-        to: PipeWriter,
-        from: BufReader<PipeReader>,
-        next: u64,
+    pub(super) struct Client {
+        pub(super) to: Box<dyn Write + Send>,
+        pub(super) from: BufReader<Box<dyn Read + Send>>,
+        pub(super) next: u64,
     }
 
-    fn connect(shared: &Arc<Shared>) -> Client {
+    pub(super) fn connect(shared: &Arc<Shared>) -> Client {
         let (request_reader, request_writer) = std::io::pipe().unwrap();
         let (response_reader, response_writer) = std::io::pipe().unwrap();
         let shared = shared.clone();
-        std::thread::spawn(move || serve(&shared, request_reader, response_writer));
+        std::thread::spawn(move || serve(&shared, request_reader, response_writer, || {}));
         Client {
-            to: request_writer,
-            from: BufReader::new(response_reader),
+            to: Box::new(request_writer),
+            from: BufReader::new(Box::new(response_reader)),
             next: 1,
         }
     }
 
     impl Client {
-        fn send(&mut self, method: &str, params: Value, payload: &[u8]) -> u64 {
+        pub(super) fn send(&mut self, method: &str, params: Value, payload: &[u8]) -> u64 {
             let id = self.next;
             self.next += 1;
             let request = Request {
@@ -2111,10 +2601,15 @@ mod tests {
             id
         }
 
-        fn next(&mut self) -> (Response, Vec<u8>) {
+        pub(super) fn next(&mut self) -> (Response, Vec<u8>) {
             protocol::read_message::<_, Response>(&mut self.from)
                 .unwrap()
                 .expect("连接关了")
+        }
+
+        /// 下一条消息；连接到头了是 None。
+        pub(super) fn next_or_end(&mut self) -> Option<(Response, Vec<u8>)> {
+            protocol::read_message::<_, Response>(&mut self.from).unwrap()
         }
 
         /// 下一条消息照原样读（不是 v1 格式的）。
@@ -2125,7 +2620,7 @@ mod tests {
             serde_json::from_str(&line).unwrap()
         }
 
-        fn call(&mut self, method: &str, params: Value) -> Value {
+        pub(super) fn call(&mut self, method: &str, params: Value) -> Value {
             let id = self.send(method, params, &[]);
             let (response, _) = self.next();
             assert_eq!(response.id, id);
@@ -2134,12 +2629,61 @@ mod tests {
         }
     }
 
-    fn wait_until(what: &str, check: impl Fn() -> bool) {
+    pub(super) fn wait_until(what: &str, check: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !check() {
             assert!(Instant::now() < deadline, "等不到：{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn 两个客户端同时被问_一个没答不挡另一个() {
+        let dir = files::tests::TempDir::new();
+        let (terms, _) = fake_registry();
+        let shared = Shared::with_dirs(
+            terms,
+            None,
+            "1.0.0-abc".into(),
+            dir.0.clone(),
+            Workspaces::new(dir.0.join("workspaces.json")),
+        );
+        let newest = || *shared.conns.lock().unwrap().keys().max().unwrap();
+        let mut alice = connect(&shared);
+        alice.call("hello", json!({ "api": protocol::API }));
+        let a = newest();
+        let mut bob = connect(&shared);
+        bob.call("hello", json!({ "api": protocol::API }));
+        let b = newest();
+        // 两个客户端的 git 各要密码（客户端自己的标记是 `c<连接号>`）
+        let prompt = |conn: u64| {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.prompted(&format!("c{conn}"), "Password: "))
+        };
+        let for_alice = prompt(a);
+        let asked_alice = alice.next().0.ask.expect("要问 alice");
+        // alice 还没答，bob 照样被问到
+        let for_bob = prompt(b);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((bob.next().0.ask, bob));
+        });
+        let (asked_bob, mut bob) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("alice 没答，bob 就问不到");
+        let asked_bob = asked_bob.expect("要问 bob");
+        bob.send(
+            "answer",
+            json!({ "id": asked_bob.id, "answer": "pw-b" }),
+            &[],
+        );
+        assert_eq!(for_bob.join().unwrap().as_deref(), Some("pw-b"));
+        alice.send(
+            "answer",
+            json!({ "id": asked_alice.id, "answer": "pw-a" }),
+            &[],
+        );
+        assert_eq!(for_alice.join().unwrap().as_deref(), Some("pw-a"));
     }
 
     /// 仓库目录删掉了：监听以出错结束，客户端过一会儿重新装。原来一直挂在原来那个目录上，之后在
@@ -2219,7 +2763,10 @@ mod tests {
             serde_json::from_value(client.call("hello", json!({ "api": 1, "lang": "en" })))
                 .unwrap();
         assert_eq!(hello.api, protocol::API);
-        assert_eq!(hello.capabilities, [protocol::CAP_PROXY]);
+        assert_eq!(
+            hello.capabilities,
+            [protocol::CAP_PROXY, protocol::CAP_HOSTS]
+        );
         assert_eq!(hello.build, "1.0.0-abc");
         assert!(!hello.daemon);
         // 这台电脑的标识：和状态文件放在一起的那个，再握手一次还是它
@@ -2424,6 +2971,103 @@ mod tests {
     }
 
     #[test]
+    fn 主机的密码_存_问_清除_登录方式改了_主机删了就不留() {
+        let dir = files::tests::TempDir::new();
+        let (terms, _) = fake_registry();
+        let shared = Shared::with_dirs(
+            terms,
+            None,
+            String::new(),
+            dir.0.join("drop"),
+            Workspaces::new(dir.0.join("workspaces.json")),
+        );
+        let mut client = connect(&shared);
+        let server = |id: &str, destination: &str, password_auth: bool| json!({ "id": id, "name": id, "destination": destination, "password_auth": password_auth });
+        let add = |server: Value| json!({ "op": "add_server", "server": server });
+        let set = |server: Value| json!({ "ops": [{ "op": "set_server", "server": server }] });
+        let listed = json!({ "ops": [
+            add(server("s1", "u@one", true)),
+            add(server("s2", "u@two", false)),
+        ]});
+        client.call("state.apply", listed);
+        let status = |client: &mut Client, host: &str| {
+            client.call("host.secret.status", json!({ "host": host }))["status"].clone()
+        };
+        let refused = |client: &mut Client, method: &str, params: Value| {
+            client.send(method, params, &[]);
+            client.next().0.error.expect("应该不行").code
+        };
+        let kept = |id: &str| {
+            let store = shared.workspaces.get();
+            shared.hosts.secret(store.server(id).unwrap())
+        };
+        assert_eq!(status(&mut client, "s1"), "absent");
+
+        // 存：回它现在的情况；取只给拨号用
+        let ask = json!({ "host": "s1", "secret": "pw", "kind": "password" });
+        assert_eq!(client.call("host.secret.set", ask)["status"], "usable");
+        assert_eq!(kept("s1").as_deref(), Some("pw"));
+        // 填的时候当它用密码登录，其实已经改成用密钥了：不存
+        let wrong = json!({ "host": "s2", "secret": "pw", "kind": "password" });
+        assert_eq!(
+            refused(&mut client, "host.secret.set", wrong),
+            ErrorCode::Conflict
+        );
+        assert_eq!(status(&mut client, "s2"), "absent");
+        // 没说是哪一种：照主机现在的登录方式存
+        let ask = json!({ "host": "s2", "secret": "口令" });
+        assert_eq!(client.call("host.secret.set", ask)["status"], "usable");
+        assert_eq!(kept("s2").as_deref(), Some("口令"));
+        // 空的、名单里没有的主机
+        let empty = json!({ "host": "s1", "secret": "" });
+        assert_eq!(
+            refused(&mut client, "host.secret.set", empty),
+            ErrorCode::BadRequest
+        );
+        for method in [
+            "host.secret.set",
+            "host.secret.delete",
+            "host.secret.status",
+        ] {
+            let nowhere = json!({ "host": "nope", "secret": "x" });
+            assert_eq!(
+                refused(&mut client, method, nowhere),
+                ErrorCode::NotFound,
+                "{method}"
+            );
+        }
+
+        // 改名字：不动它。改了地址：旧密码不留
+        let mut renamed = server("s1", "u@one", true);
+        renamed["name"] = json!("改了名");
+        client.call("state.apply", set(renamed));
+        assert_eq!(status(&mut client, "s1"), "usable");
+        client.call("state.apply", set(server("s1", "u@elsewhere", true)));
+        assert_eq!(status(&mut client, "s1"), "absent");
+        assert_eq!(kept("s1"), None);
+        // 私钥口令：改地址照用，换了私钥文件不留
+        client.call("state.apply", set(server("s2", "u@elsewhere", false)));
+        assert_eq!(kept("s2").as_deref(), Some("口令"));
+        let mut rekeyed = server("s2", "u@elsewhere", false);
+        rekeyed["identity_file"] = json!("~/.ssh/other");
+        client.call("state.apply", set(rekeyed));
+        assert_eq!(status(&mut client, "s2"), "absent");
+
+        // 清除
+        let ask = json!({ "host": "s1", "secret": "pw2" });
+        client.call("host.secret.set", ask);
+        let cleared = client.call("host.secret.delete", json!({ "host": "s1" }));
+        assert_eq!(cleared["status"], "absent");
+        // 主机删了：存着的不留，文件也不留
+        client.call("host.secret.set", json!({ "host": "s1", "secret": "pw3" }));
+        let file = dir.0.join("host-secrets.json");
+        assert!(file.exists());
+        let remove = json!({ "ops": [{ "op": "remove_server", "id": "s1" }] });
+        client.call("state.apply", remove);
+        assert!(!file.exists());
+    }
+
+    #[test]
     fn 两个客户端_一个断开_终端留着给另一个() {
         let (terms, fakes) = fake_registry();
         let shared = Shared::new(terms, None, String::new());
@@ -2494,6 +3138,183 @@ mod tests {
         let exit: TermExit = serde_json::from_value(response.result.unwrap()).unwrap();
         assert_eq!(exit.exit, Some(0));
         assert_eq!(shared.terms.count(), 0);
+    }
+
+    /// 一条链路上各个 `scope` 收到的消息：读到别的 `scope` 的先存着。
+    struct Link {
+        client: Client,
+        seen: Vec<(Scope, Response, Vec<u8>)>,
+    }
+
+    impl Link {
+        /// 往 `scope` 发一个请求，编号自己给（各个虚拟连接各编各的）。
+        fn send(&mut self, scope: Scope, id: u64, method: &str, params: Value, payload: &[u8]) {
+            let request = Request {
+                id,
+                method: method.into(),
+                params,
+                bytes: payload.len() as u64,
+            };
+            protocol::write_scoped(&mut self.client.to, scope, &request, payload).unwrap();
+        }
+
+        fn next(&mut self, scope: Scope) -> (Response, Vec<u8>) {
+            if let Some(at) = self.seen.iter().position(|(seen, ..)| *seen == scope) {
+                let (_, response, payload) = self.seen.remove(at);
+                return (response, payload);
+            }
+            loop {
+                let (got, response, payload) =
+                    protocol::read_scoped::<_, Response>(&mut self.client.from)
+                        .unwrap()
+                        .expect("连接关了");
+                if got == scope {
+                    return (response, payload);
+                }
+                self.seen.push((got, response, payload));
+            }
+        }
+
+        fn call(&mut self, scope: Scope, id: u64, method: &str, params: Value) -> Value {
+            self.send(scope, id, method, params, &[]);
+            let (response, _) = self.next(scope);
+            assert_eq!(response.id, id);
+            assert_eq!(response.error, None);
+            response.result.unwrap()
+        }
+
+        fn fails(&mut self, scope: Scope, id: u64, method: &str, params: Value) -> ApiError {
+            self.send(scope, id, method, params, &[]);
+            let (response, _) = self.next(scope);
+            assert_eq!(response.id, id);
+            response.error.expect("应当失败")
+        }
+    }
+
+    #[test]
+    fn 一条链路上两个虚拟连接_各管各的_关一个不影响另一个() {
+        const ROOT: Scope = protocol::ROOT;
+        let dir = files::tests::TempDir::new();
+        let (terms, fakes) = fake_registry();
+        let shared = Shared::with_dirs(
+            terms,
+            None,
+            String::new(),
+            dir.0.clone(),
+            Workspaces::new(dir.0.join("kuai").join("workspaces.json")),
+        );
+        let mut link = Link {
+            client: connect(&shared),
+            seen: Vec::new(),
+        };
+        link.call(ROOT, 1, "hello", json!({ "api": 1 }));
+        // 开不了的：0 号、没说主版本
+        link.fails(ROOT, 2, "scope.open", json!({ "scope": 0, "api": 1 }));
+        let error = link.fails(ROOT, 2, "scope.open", json!({ "scope": 3 }));
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(shared.clients(), 1, "还没开虚拟连接：链路自己算一个客户端");
+        let open = json!({ "scope": 1, "api": 1, "lang": "en" });
+        let hello: Hello = serde_json::from_value(link.call(ROOT, 3, "scope.open", open)).unwrap();
+        assert_eq!(hello.api, protocol::API);
+        let open = json!({ "scope": 2, "api": 1, "lang": "zh-CN" });
+        link.call(ROOT, 4, "scope.open", open.clone());
+        // 重了的号
+        link.fails(ROOT, 5, "scope.open", open);
+        assert_eq!(shared.clients(), 2, "链路自己不算客户端");
+
+        // 两个都用 7 号开终端：各回各的
+        let term = |key: &str| json!({ "key": key, "cwd": "/repo", "cols": 20, "rows": 4 });
+        let a: TermOpened =
+            serde_json::from_value(link.call(1, 7, "term.open", term("/a"))).unwrap();
+        let b: TermOpened =
+            serde_json::from_value(link.call(2, 7, "term.open", term("/b"))).unwrap();
+        assert!(a.created && b.created);
+        assert_ne!(a.term, b.term);
+        let (fake_a, fake_b) = {
+            let fakes = fakes.lock().unwrap();
+            (fakes[0].clone(), fakes[1].clone())
+        };
+        wait_until("两个终端都开始读输出", || {
+            fake_a.session.lock().unwrap().is_some() && fake_b.session.lock().unwrap().is_some()
+        });
+        let session_a = fake_a.session.lock().unwrap().clone().unwrap();
+        let session_b = fake_b.session.lock().unwrap().clone().unwrap();
+        session_a.output(b"from-a");
+        session_b.output(b"from-b");
+        let (response, payload) = link.next(2);
+        assert_eq!((response.id, response.chunk), (7, true));
+        assert_eq!(payload, b"from-b");
+        let (response, payload) = link.next(1);
+        assert_eq!((response.id, response.chunk), (7, true));
+        assert_eq!(payload, b"from-a");
+        link.send(2, 0, "term.input", json!({ "term": b.term }), b"ls\r");
+        wait_until("输入写进 b", || {
+            *fake_b.written.lock().unwrap() == b"ls\r"
+        });
+        assert!(fake_a.written.lock().unwrap().is_empty());
+
+        // 各订阅各的；链路自己的连接改了，两个都收到
+        link.send(
+            1,
+            8,
+            "events.subscribe",
+            json!({ "topics": ["state"] }),
+            &[],
+        );
+        link.send(
+            2,
+            9,
+            "events.subscribe",
+            json!({ "topics": ["state"] }),
+            &[],
+        );
+        assert_eq!(link.next(1).0.id, 8);
+        assert_eq!(link.next(2).0.id, 9);
+        let add = json!({ "ops": [{ "op": "add_workspace", "id": "w1", "name": "交付" }] });
+        assert_eq!(link.call(ROOT, 6, "state.apply", add)["version"], 1);
+        let (pushed, _) = link.next(1);
+        assert_eq!((pushed.id, pushed.chunk), (8, true));
+        let (pushed, _) = link.next(2);
+        assert_eq!((pushed.id, pushed.chunk), (9, true));
+
+        // 各说各的语言
+        let error = link.fails(1, 10, "没有这个方法", json!({}));
+        assert!(error.message.starts_with("Unknown method"), "{error}");
+        let error = link.fails(2, 10, "没有这个方法", json!({}));
+        assert!(!error.message.starts_with("Unknown method"), "{error}");
+
+        // 关掉 1 号：它的订阅没了、从终端上断开，终端留着；2 号照常
+        link.call(ROOT, 11, "scope.close", json!({ "scope": 1 }));
+        assert_eq!(shared.clients(), 1);
+        assert_eq!(shared.terms.count(), 2);
+        let attached = |term: &str| {
+            let list = shared.terms.list();
+            list.iter().find(|info| info.term == term).unwrap().attached
+        };
+        assert_eq!((attached(&a.term), attached(&b.term)), (0, 1));
+        let rename = json!({ "ops": [{ "op": "rename_workspace", "id": "w1", "name": "WMS" }] });
+        assert_eq!(link.call(ROOT, 12, "state.apply", rename)["version"], 2);
+        assert_eq!(link.next(2).0.id, 9);
+        session_a.output(b"nobody");
+        session_b.output(b"still-b");
+        assert_eq!(link.next(2).1, b"still-b");
+        // 关了的号上再发：要回话的回「已关闭」，输入丢掉
+        link.send(1, 0, "term.input", json!({ "term": a.term }), b"x");
+        let error = link.fails(1, 13, "ping", json!({}));
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert!(fake_a.written.lock().unwrap().is_empty());
+        assert!(link.seen.is_empty(), "{:?}", link.seen);
+        // 再关一次：照常回
+        link.call(ROOT, 14, "scope.close", json!({ "scope": 1 }));
+        // 关了的号可以再开（发起的一端自己保证不重用还开着的）
+        link.call(ROOT, 15, "scope.open", json!({ "scope": 1, "api": 1 }));
+        assert_eq!(shared.clients(), 2);
+
+        // 链路断了：上面的虚拟连接一起断开，终端还在
+        drop(link);
+        wait_until("链路断开", || shared.conns.lock().unwrap().is_empty());
+        assert_eq!(shared.terms.count(), 2);
+        assert_eq!(attached(&b.term), 0);
     }
 
     #[test]

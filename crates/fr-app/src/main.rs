@@ -457,12 +457,8 @@ fn main() {
     // Linux：继承来的文件描述符不再往下传；从 AppImage 启动的话记下那个文件，去掉它的环境变量
     // （别传给终端里的程序）
     packaging::take_env();
-    // 被 git 或 ssh 当作 askpass 启动时：去问已经开着的主程序，打出回答就退出
+    // 被 git 当作 askpass 启动时：去问已经开着的主程序，打出回答就退出
     if let Some(code) = fr_core::askpass::run_helper() {
-        std::process::exit(code);
-    }
-    // 被 ssh 当作 ProxyCommand 启动时：把连接转到跳板机上，直到连接结束
-    if let Some(code) = fr_channel::run_ssh_hop() {
         std::process::exit(code);
     }
     if let Some(code) = uninstall_command() {
@@ -634,7 +630,7 @@ fn main() {
             let saved_window = settings.window;
             let saved_extra = settings.windows.clone();
             terminal::set_prefs(&settings.terminal, cx);
-            let app = cx.new(|cx| AppState::new(settings, load_issue.clone(), cx));
+            let app = cx.new(|cx| AppState::new(settings, cx));
             presets::init(&app, cx);
             // 在终端里按 Ctrl+加号、减号调了字号：存进设置
             terminal::set_prefs_writer(cx, {

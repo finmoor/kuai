@@ -1,6 +1,7 @@
 //! 命令行：`kuai <对象> <动作> [目标] [选项]`（规范见 `docs/design/kuaid/设计.md`「命令行」）。
 //!
 //! 经本机常驻进程的接口办事，和桌面端用同一套接口；没在跑就拉起来（看状态、日志、停止的不拉）。
+//! 带 `--host` 的经它办在名单里的那台主机上（见 [`client`]）。
 //! 帮助、报错跟着系统语言，`KUAI_LANG` 可改。`--json` 是给脚本用的稳定输出，表格不保证格式。
 
 // 替代 `println!`、`print!`、`eprintln!`、`eprint!`：读的是 PowerShell 时按它的代码页写
@@ -39,6 +40,7 @@ mod daemon;
 mod data;
 mod files;
 mod out;
+mod path;
 mod session;
 mod ssh;
 mod task;
@@ -70,7 +72,17 @@ pub fn run(args: Vec<OsString>) -> i32 {
         quiet: cli.quiet,
         yes: cli.yes,
     };
-    match dispatch(cli.command, &ctx) {
+    client::set_target(cli.at_host);
+    // `--current` 说的是这台电脑上的会话：带了 `--host` 的不等连上那台主机再报
+    let done = match client::target().is_some() && flagged(&matches, "current") {
+        true => Err(out::usage(tf!(
+            "无法同时使用 {arg} 和 {other}",
+            arg = "--current",
+            other = "--host"
+        ))),
+        false => dispatch(cli.command, &ctx),
+    };
+    match done {
         Ok(()) => 0,
         Err(err) => {
             // 已经说过的（`status` 的「常驻进程未运行」）不再说
@@ -81,6 +93,14 @@ pub fn run(args: Vec<OsString>) -> i32 {
             out::exit_code(&err)
         }
     }
+}
+
+/// 这条命令或它选中的子命令带没带开关 `id`。
+fn flagged(matches: &clap::ArgMatches, id: &str) -> bool {
+    matches
+        .try_get_one::<bool>(id)
+        .is_ok_and(|on| on == Some(&true))
+        || (matches.subcommand()).is_some_and(|(_, sub)| flagged(sub, id))
 }
 
 /// 语言：`KUAI_LANG`，没设跟系统。
@@ -374,5 +394,106 @@ mod tests {
         assert!(parse(&["session", "new", "--model", "opus"]).is_err());
         assert!(parse(&["session", "new", "--chat", "claude", "--preset", "构建"]).is_err());
         assert!(parse(&["session", "new", "--chat", "claude", "--", "ls"]).is_err());
+    }
+
+    #[test]
+    fn 全局的_host_选项() {
+        let parse = |args: &[&str]| {
+            let args = std::iter::once("kuai").chain(args.iter().copied());
+            let matches = command().try_get_matches_from(args)?;
+            Cli::from_arg_matches(&matches).map(|cli| (cli, matches))
+        };
+        // 写在哪一级都行
+        for args in [
+            &["--host", "dev", "session", "list"][..],
+            &["session", "--host=dev", "list"],
+            &["session", "list", "--host", "dev"],
+        ] {
+            let (cli, _) = parse(args).unwrap();
+            assert_eq!(cli.at_host.as_deref(), Some("dev"), "{args:?}");
+        }
+        assert!(parse(&["status"]).unwrap().0.at_host.is_none());
+        // 空的主机名不当成本机
+        assert!(parse(&["--host", "", "status"]).is_err());
+        // 和子命令里叫「主机」的参数不相干
+        let (cli, _) = parse(&["host", "show", "web", "--host", "dev"]).unwrap();
+        assert_eq!(cli.at_host.as_deref(), Some("dev"));
+        assert!(matches!(&cli.command, Cmd::Host(args::HostCmd::Show { host }) if host == "web"));
+        // `--current` 在哪个命令上都认得出
+        let current = |args: &[&str]| flagged(&parse(args).unwrap().1, "current");
+        assert!(current(&[
+            "session",
+            "send",
+            "--current",
+            "x",
+            "--host",
+            "dev"
+        ]));
+        assert!(current(&["--host", "dev", "session", "close", "--current"]));
+        assert!(!current(&["--host", "dev", "session", "show", "t1"]));
+        assert!(!current(&["--host", "dev", "status"]));
+    }
+
+    #[test]
+    fn 主机名单的命令() {
+        let parse = |args: &[&str]| {
+            let args = std::iter::once("kuai").chain(args.iter().copied());
+            command().try_get_matches_from(args)
+        };
+        // 添加：名称和目标都要，从文件读的除外
+        assert!(
+            parse(&[
+                "host",
+                "add",
+                "web",
+                "root@web",
+                "--jump",
+                "跳板",
+                "--identity-file",
+                "~/.ssh/id_web",
+                "--forward-agent",
+                "yes",
+                "--start-dir",
+                "/srv",
+                "--auto-connect",
+                "no",
+                "--enabled",
+                "no",
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["host", "add", "web"]).is_err());
+        assert!(parse(&["host", "add", "--from", "host.json"]).is_ok());
+        assert!(parse(&["host", "add", "web", "root@web", "--auto-connect", "maybe"]).is_err());
+        assert!(
+            parse(&[
+                "host",
+                "set",
+                "web",
+                "--name",
+                "网站",
+                "--destination",
+                "root@web2",
+                "--jump",
+                "-",
+                "--password-auth",
+                "yes",
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["host", "set"]).is_err());
+        assert!(parse(&["host", "delete", "web", "db", "--yes"]).is_ok());
+        assert!(parse(&["host", "delete"]).is_err());
+        assert!(parse(&["host", "test", "web"]).is_ok());
+        assert!(parse(&["host", "test"]).is_err());
+        assert!(parse(&["host", "forward", "web", "3000"]).is_ok());
+        assert!(parse(&["host", "forward", "web", "3000", "--listen", "8080"]).is_ok());
+        assert!(parse(&["host", "forward", "web"]).is_err());
+        assert!(parse(&["host", "forward", "web", "0"]).is_err());
+        assert!(parse(&["host", "forward", "web", "70000"]).is_err());
+        assert!(parse(&["host", "forward", "web", "3000", "--listen", "0"]).is_err());
+        assert!(parse(&["host", "secret", "set", "web", "--stdin"]).is_ok());
+        assert!(parse(&["host", "secret", "delete", "web", "db"]).is_ok());
+        assert!(parse(&["host", "secret", "delete"]).is_err());
     }
 }

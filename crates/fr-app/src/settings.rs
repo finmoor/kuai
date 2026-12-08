@@ -316,15 +316,12 @@ impl Tabs {
         self.repos.sort_by_key(|tab| !pinned.contains(tab));
     }
 
-    /// 理一遍：同一个只留一份；服务器移除了的不留；关掉的不含开着的；显示着的那一页不在了就回到
-    /// 工作区页。
-    fn normalize(&mut self, servers: &[Server]) {
+    /// 理一遍：同一个只留一份；主机移除了的不留（`known` 说一台主机还在不在）；关掉的不含开着的；
+    /// 显示着的那一页不在了就回到工作区页。
+    fn normalize(&mut self, known: &dyn Fn(&str) -> bool) {
         let known = |entry: &RepoEntry| match entry.server.as_deref() {
             None => true,
-            Some(id) => {
-                let direct = crate::machines::split_relay(id).map_or(id, |(via, _)| via);
-                known_machine(servers, direct)
-            }
+            Some(id) => known(crate::machines::split_relay(id).map_or(id, |(via, _)| via)),
         };
         let mut seen = std::collections::HashSet::new();
         self.repos.retain(|e| known(e) && seen.insert(e.clone()));
@@ -391,8 +388,25 @@ impl TabGroup {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
-    #[serde(default)]
-    pub servers: Vec<Server>,
+    /// 主机名单，界面读的那一份：名单本身由本机的 kuaid 保存（`fr_core::store::Store::servers`），
+    /// 这里是它拼上这台电脑记的偏好（[`Self::host_prefs`]）。不存盘，只由
+    /// `AppState::refresh_servers` 换（见 [`Self::set_servers`]）
+    #[serde(skip)]
+    servers: Vec<Server>,
+    /// 名单读到了没有：读到之前不按它清理标签页这些（见 [`Self::normalize`]）
+    #[serde(skip)]
+    servers_loaded: bool,
+    /// 2.1 以前存在设置里的主机名单：读进来交给本机的 kuaid（`machines::handover_ops`），交成了才
+    /// 不再写回（见 [`Self::old_servers_handed`]）
+    #[serde(default, rename = "servers", skip_serializing_if = "Vec::is_empty")]
+    old_servers: Vec<Server>,
+    /// 2.1 以前密码、口令存在这台电脑的钥匙圈里（Linux），还没交给本机 kuaid 的那几台主机的 id
+    /// （见 `AppState::hand_over_secrets`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) old_secrets: Vec<String>,
+    /// 这台电脑为各台主机记的：上次打开的目录、映射到本机的目录
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_prefs: Vec<HostPrefs>,
     /// 1.13 以前的仓库列表。1.14 起仓库列表保存在各台电脑上（见 `machines`）：本机的启动时交给本机
     /// 的 kuaid，服务器的第一次连上时并进那台服务器的列表。这一项原样留着不再改，退回旧版本还能用
     #[serde(default)]
@@ -945,6 +959,10 @@ impl Default for Settings {
     fn default() -> Self {
         let mut settings = Self {
             servers: Vec::new(),
+            servers_loaded: false,
+            old_servers: Vec::new(),
+            old_secrets: Vec::new(),
+            host_prefs: Vec::new(),
             repos: Vec::new(),
             open_tabs: Vec::new(),
             active_tab: 0,
@@ -1075,22 +1093,29 @@ impl Settings {
                 self.terminal_presets = None;
             }
         }
-        // 跳板机：指向不存在的服务器、绕回自己的（手改设置文件才会有）都去掉
-        for index in 0..self.servers.len() {
-            let Some(jump) = self.servers[index].jump.clone() else {
-                continue;
+        // 2.1 以前「上次打开的目录」、映射记在主机名单里：挪进这台电脑的偏好
+        for server in &mut self.old_servers {
+            let prefs = HostPrefs {
+                id: server.id.clone(),
+                last_dir: server.last_dir.take(),
+                mappings: std::mem::take(&mut server.mappings),
             };
-            let id = self.servers[index].id.clone();
-            if !self.can_jump(&id, &jump) {
-                self.servers[index].jump = None;
+            if !prefs.is_empty() && !self.host_prefs.iter().any(|kept| kept.id == prefs.id) {
+                self.host_prefs.push(prefs);
             }
         }
-        // 服务器移除了，记的它上面的东西就不留。经服务器连的那几台（`A>B`）跟着那台服务器
-        let servers = &self.servers;
-        let known = |key: &str| {
-            let direct = crate::machines::split_relay(key).map_or(key, |(via, _)| via);
-            servers.iter().any(|server| server.id == direct)
-        };
+        // 主机移除了，记的它上面的东西就不留。经主机连的那几台（`A>B`）跟着那台主机。名单还没
+        // 读到（刚读完设置文件，名单在本机的 kuaid 那里）时都留着，读到以后再理一遍；旧名单里还没
+        // 交出去的也算在
+        let (servers, old, loaded) = (&self.servers, &self.old_servers, self.servers_loaded);
+        let listed = |id: &str| !loaded || servers.iter().chain(old).any(|server| server.id == id);
+        let known =
+            |key: &str| listed(crate::machines::split_relay(key).map_or(key, |(via, _)| via));
+        let known_machine = |machine: &str| machine == crate::machines::LOCAL || listed(machine);
+        // 这台电脑为主机记的偏好：空的不留，主机移除了的也不留
+        let mut seen = std::collections::HashSet::new();
+        self.host_prefs
+            .retain(|prefs| !prefs.is_empty() && known(&prefs.id) && seen.insert(prefs.id.clone()));
         // 仓库记的东西：空的不留，服务器移除了它上面的仓库的也不留。仓库从列表里移除时另外清掉
         self.repo_memos
             .retain(|memo| !memo.is_empty() && memo.repo.server.as_deref().is_none_or(known));
@@ -1102,24 +1127,87 @@ impl Settings {
             .retain(|e| e.server.as_deref().is_none_or(known) && seen.insert(e.clone()));
         // 各个工作区在这台电脑上记的标签页：同一个只留一份，服务器移除了它上面的不留
         let mut seen = std::collections::HashSet::new();
-        self.views.retain(|view| {
-            known_machine(servers, &view.key.machine) && seen.insert(view.key.clone())
-        });
+        self.views
+            .retain(|view| known_machine(&view.key.machine) && seen.insert(view.key.clone()));
         for view in &mut self.views {
             view.normalize();
         }
         let mut seen = std::collections::HashSet::new();
         self.used_machines.retain(|id| {
-            known_machine(servers, id) && *id != crate::machines::LOCAL && seen.insert(id.clone())
+            known_machine(id) && *id != crate::machines::LOCAL && seen.insert(id.clone())
         });
-        self.merged_servers.retain(|id| known_machine(servers, id));
-        if !known_machine(servers, &self.current.machine) {
+        self.merged_servers.retain(|id| known_machine(id));
+        if !known_machine(&self.current.machine) {
             self.current = WorkspaceKey::default();
         }
         self.migrate_tabs();
-        let servers = &self.servers;
+        let (servers, old, loaded) = (&self.servers, &self.old_servers, self.servers_loaded);
         if let Some(tabs) = &mut self.tabs {
-            tabs.normalize(servers);
+            tabs.normalize(&|machine| {
+                machine == crate::machines::LOCAL
+                    || !loaded
+                    || servers.iter().chain(old).any(|server| server.id == machine)
+            });
+        }
+    }
+
+    /// 主机名单（见 `servers` 字段）。
+    pub fn servers(&self) -> &[Server] {
+        &self.servers
+    }
+
+    /// 换上新读到的名单：`servers` 是本机 kuaid 存着的那几项，各台拼上这台电脑记的偏好。换完按它把
+    /// 已移除的主机名下记的东西清掉。返回变没变（头一次读到也算变了）。只给
+    /// `AppState::refresh_servers` 用。
+    pub(crate) fn set_servers(&mut self, servers: &[fr_core::store::Server]) -> bool {
+        let next: Vec<Server> = servers
+            .iter()
+            .map(|server| Server::of(server, self.host_pref(&server.id)))
+            .collect();
+        if self.servers_loaded && self.servers == next {
+            return false;
+        }
+        self.servers = next;
+        self.servers_loaded = true;
+        self.normalize();
+        true
+    }
+
+    /// 2.1 以前存在设置里的主机名单，还没交给本机 kuaid 的。
+    pub(crate) fn old_servers(&self) -> &[Server] {
+        &self.old_servers
+    }
+
+    /// 旧名单交给本机的 kuaid 了：设置里不再留。
+    pub(crate) fn old_servers_handed(&mut self) {
+        self.old_servers.clear();
+    }
+
+    /// 这台电脑为主机 `id` 记的偏好；没记过是 None。
+    pub fn host_pref(&self, id: &str) -> Option<&HostPrefs> {
+        self.host_prefs.iter().find(|prefs| prefs.id == id)
+    }
+
+    /// 改这台电脑为主机 `id` 记的偏好（没记过就新建），界面读的名单跟着换。改完是空的不留。
+    pub(crate) fn edit_host_pref(&mut self, id: &str, edit: impl FnOnce(&mut HostPrefs)) {
+        let at = match self.host_prefs.iter().position(|prefs| prefs.id == id) {
+            Some(at) => at,
+            None => {
+                self.host_prefs.push(HostPrefs {
+                    id: id.to_string(),
+                    ..HostPrefs::default()
+                });
+                self.host_prefs.len() - 1
+            }
+        };
+        edit(&mut self.host_prefs[at]);
+        let prefs = self.host_prefs[at].clone();
+        if let Some(server) = self.servers.iter_mut().find(|server| server.id == id) {
+            server.last_dir = prefs.last_dir.clone();
+            server.mappings = prefs.mappings.clone();
+        }
+        if prefs.is_empty() {
+            self.host_prefs.remove(at);
         }
     }
 
@@ -1215,21 +1303,7 @@ impl Settings {
     /// 连接这台服务器要依次经过的跳板机：第一台从本机直接连，最后一台连到这台服务器。
     /// 不经跳板机的是空的。
     pub fn route(&self, id: &str) -> Vec<&Server> {
-        let mut route: Vec<&Server> = Vec::new();
-        let mut at = self.server(id);
-        while let Some(jump) = at
-            .and_then(|server| server.jump.as_deref())
-            .and_then(|jump| self.server(jump))
-        {
-            // 绕回来了（normalize 会去掉，这里只是不死循环）
-            if jump.id == id || route.iter().any(|seen| seen.id == jump.id) {
-                break;
-            }
-            route.push(jump);
-            at = Some(jump);
-        }
-        route.reverse();
-        route
+        route(&self.servers, id)
     }
 
     /// `id` 这台服务器能不能把 `jump` 当跳板机：得是另一台已配置的服务器，而且它不经 `id` 连接
@@ -1291,9 +1365,21 @@ impl Settings {
     }
 }
 
-/// 是本机，或者还配置着的服务器。
-fn known_machine(servers: &[Server], machine: &str) -> bool {
-    machine == crate::machines::LOCAL || servers.iter().any(|server| server.id == machine)
+/// 名单 `servers` 里连接主机 `id` 要依次经过的跳板机（见 [`Settings::route`]）。
+pub fn route<'a>(servers: &'a [Server], id: &str) -> Vec<&'a Server> {
+    let find = |id: &str| servers.iter().find(|server| server.id == id);
+    let mut route: Vec<&Server> = Vec::new();
+    let mut at = find(id);
+    while let Some(jump) = at.and_then(|server| server.jump.as_deref()).and_then(find) {
+        // 绕回来了（本机的 kuaid 存的时候就不收，这里只是不死循环）
+        if jump.id == id || route.iter().any(|seen| seen.id == jump.id) {
+            break;
+        }
+        route.push(jump);
+        at = Some(jump);
+    }
+    route.reverse();
+    route
 }
 
 /// 窗口的位置和大小（逻辑像素）。最大化时记的是还原后的位置。
@@ -1324,6 +1410,8 @@ impl Auth {
     }
 }
 
+/// 一台主机，界面读的样子：本机 kuaid 名单里的那几项（[`fr_core::store::Server`]），拼上这台电脑为它
+/// 记的偏好（[`HostPrefs`]）。能读写成 JSON 只为 2.1 以前的设置文件（那时名单存在设置里）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
     pub id: String,
@@ -1334,7 +1422,7 @@ pub struct Server {
     /// 连接时转发本机的 ssh-agent，服务器上的 git 推拉可以用本机的密钥
     #[serde(default)]
     pub forward_agent: bool,
-    /// 登录方式。密码、私钥口令不在这里，存在系统的凭据管理器里（见 `secrets`）
+    /// 登录方式。密码、私钥口令不在这里，由本机的 kuaid 存在系统的凭据管理器里
     #[serde(default, skip_serializing_if = "Auth::is_key")]
     pub auth: Auth,
     /// 私钥文件（只在用密钥登录时有用）；空着用 ssh 默认的密钥
@@ -1361,8 +1449,8 @@ pub struct Server {
     /// 终端、定时任务不受影响。不在表单里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
-    /// 它是哪台电脑：连上时它的 kuaid 报的标识（`fr_core::store::machine_id`），随服务器列表交给本机的
-    /// kuaid，别的电脑经本机连它时也认得。不在表单里；改了地址、跳板机就清掉，下次连上再记
+    /// 它是哪台电脑：连上时它的 kuaid 报的标识（`fr_core::store::machine_id`），本机的 kuaid 连上它
+    /// 时记下，别的电脑经本机连它时也认得。不在表单里；改了地址、跳板机就清掉，下次连上再记
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
 }
@@ -1443,7 +1531,69 @@ impl Mapping {
     }
 }
 
+/// 这台电脑为一台主机记的。主机本身的设置在本机的 kuaid 那里，各个前端共用；这几项只对这台电脑
+/// 的界面有用。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPrefs {
+    /// 主机的 id
+    pub id: String,
+    /// 「打开仓库」上次打开的仓库所在的目录，下次从这里开始；改了初始目录就清掉
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_dir: Option<String>,
+    /// 映射到本机的目录（见 `mapping`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mappings: Vec<Mapping>,
+}
+
+impl HostPrefs {
+    fn is_empty(&self) -> bool {
+        self.last_dir.is_none() && self.mappings.is_empty()
+    }
+}
+
 impl Server {
+    /// 本机 kuaid 名单里的一台，拼上这台电脑为它记的偏好。
+    pub fn of(server: &fr_core::store::Server, prefs: Option<&HostPrefs>) -> Server {
+        Server {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            destination: server.destination.clone(),
+            forward_agent: server.forward_agent,
+            auth: match server.password_auth {
+                true => Auth::Password,
+                false => Auth::Key,
+            },
+            identity_file: server.identity_file.clone(),
+            jump: server.jump.clone(),
+            start_dir: server.start_dir.clone(),
+            last_dir: prefs.and_then(|prefs| prefs.last_dir.clone()),
+            mappings: prefs
+                .map(|prefs| prefs.mappings.clone())
+                .unwrap_or_default(),
+            manual_connect: server.manual_connect,
+            disabled: server.disabled,
+            machine: server.machine.clone(),
+        }
+    }
+
+    /// 存进本机 kuaid 名单的那几项（这台电脑记的偏好不在里面）。用密码登录时填过的私钥文件也留着
+    /// （换回密钥登录时还在），连接时不带。
+    pub fn stored(&self) -> fr_core::store::Server {
+        fr_core::store::Server {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            destination: self.destination.clone(),
+            forward_agent: self.forward_agent,
+            password_auth: self.auth == Auth::Password,
+            identity_file: self.identity_file.clone(),
+            jump: self.jump.clone(),
+            machine: self.machine.clone(),
+            start_dir: self.start_dir.clone(),
+            manual_connect: self.manual_connect,
+            disabled: self.disabled,
+        }
+    }
+
     /// 「打开仓库」依次试着从哪里开始：上次打开的目录、初始目录，都进不去就是主目录（空串）。
     pub fn browse_starts(&self) -> Vec<String> {
         let mut starts: Vec<String> = Vec::new();
@@ -1606,11 +1756,6 @@ impl LoadIssue {
                 err
             ),
         }
-    }
-
-    /// 读出来的设置不全：主机列表可能是空的，不能拿它去盖掉本机 kuaid 记着的那份。
-    pub fn incomplete(&self) -> bool {
-        !matches!(self, LoadIssue::Partial { items, .. } if !items.iter().any(|item| item == "servers"))
     }
 }
 
@@ -1793,7 +1938,9 @@ mod tests {
         assert!(parse(text).is_err(), "整份读是读不出来的");
         let (settings, bad) = parse_lenient(text).unwrap();
         assert_eq!(settings.language, Language::English);
-        let ids: Vec<&str> = settings.servers.iter().map(|s| s.id.as_str()).collect();
+        let ids: Vec<&str> = (settings.old_servers.iter())
+            .map(|s| s.id.as_str())
+            .collect();
         assert_eq!(ids, ["a"], "读不出来的那台丢掉，别的留着");
         assert!(settings.diff_split);
         assert_eq!(
@@ -1801,13 +1948,6 @@ mod tests {
             Settings::default().auto_fetch_minutes
         );
         assert_eq!(bad, ["servers", "auto_fetch_minutes"]);
-        // 少了主机的不能拿去盖本机 kuaid 的那份
-        let issue = |items: &[&str]| LoadIssue::Partial {
-            items: items.iter().map(|item| item.to_string()).collect(),
-            backup: PathBuf::new(),
-        };
-        assert!(issue(&["servers"]).incomplete());
-        assert!(!issue(&["auto_fetch_minutes"]).incomplete());
         // 没有语言这一项的老设置还是中文
         let (old, _) = parse_lenient(r#"{"auto_fetch_minutes": "x"}"#).unwrap();
         assert_eq!(old.language, Language::Chinese);
@@ -2118,20 +2258,149 @@ mod tests {
             Some("/home/me/Kuai/app/docs")
         );
 
-        // 旧设置里没有映射；有映射的存了再读回来一样
-        let old = r#"{"servers":[{"id":"s1","name":"dev","destination":"root@dev"}]}"#;
-        let mut server = super::parse(old).unwrap().servers.remove(0);
-        assert!(server.mappings.is_empty());
-        assert!(!serde_json::to_string(&server).unwrap().contains("mappings"));
-        server.mappings.push(Mapping {
-            id: "m1".into(),
-            auto: true,
-            ..drive
+        // 映射记在这台电脑为主机记的偏好里：存了再读回来一样，没起名称的不写进文件
+        let mut settings = Settings::default();
+        settings.edit_host_pref("s1", |prefs| {
+            prefs.mappings.push(Mapping {
+                id: "m1".into(),
+                auto: true,
+                ..drive
+            })
         });
-        let text = serde_json::to_string(&server).unwrap();
-        assert_eq!(serde_json::from_str::<Server>(&text).unwrap(), server);
-        // 没起名称的不写进文件
-        assert!(!text.contains("\"name\":\"\""), "{text}");
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(super::parse(&text).unwrap().host_prefs, settings.host_prefs);
+        let prefs = serde_json::to_string(&settings.host_prefs).unwrap();
+        assert!(!prefs.contains("\"name\""), "{prefs}");
+        // 没记东西的主机不占地方
+        settings.edit_host_pref("s1", |prefs| prefs.mappings.clear());
+        assert!(settings.host_prefs.is_empty());
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("host_prefs")
+        );
+    }
+
+    fn listed(id: &str) -> fr_core::store::Server {
+        fr_core::store::Server {
+            id: id.into(),
+            name: id.into(),
+            destination: format!("root@{id}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn 主机名单是本机_kuaid_的那份拼上这台电脑记的偏好() {
+        let mut settings = Settings::default();
+        assert!(settings.servers().is_empty());
+        let password = fr_core::store::Server {
+            password_auth: true,
+            jump: Some("s1".into()),
+            start_dir: Some("/data".into()),
+            manual_connect: true,
+            disabled: true,
+            machine: Some("m".into()),
+            ..listed("s2")
+        };
+        // 头一次读到算变了（哪怕是空的：这以后才按名单清理）
+        assert!(Settings::default().set_servers(&[]));
+        assert!(settings.set_servers(&[listed("s1"), password.clone()]));
+        assert!(!settings.set_servers(&[listed("s1"), password.clone()]));
+        let s2 = settings.server("s2").unwrap().clone();
+        assert_eq!(s2.auth, Auth::Password);
+        assert_eq!(s2.jump.as_deref(), Some("s1"));
+        assert!(s2.manual_connect && s2.disabled);
+        // 转回去还是那一份
+        assert_eq!(s2.stored(), password);
+        assert_eq!(settings.server("s1").unwrap().stored(), listed("s1"));
+        // 用密码登录时填过的私钥文件留在名单里（换回密钥登录时还在），连接时不带
+        let with_key = Server {
+            identity_file: Some("C:/keys/id".into()),
+            ..s2.clone()
+        };
+        assert_eq!(
+            with_key.stored().identity_file.as_deref(),
+            Some("C:/keys/id")
+        );
+        assert_eq!(with_key.key_file(), None);
+        assert_eq!(Server::of(&with_key.stored(), None), with_key);
+
+        // 偏好：改了界面读的那份马上跟着变，名单再读到时还在
+        settings.edit_host_pref("s1", |prefs| prefs.last_dir = Some("/data/src".into()));
+        assert_eq!(
+            settings.server("s1").unwrap().last_dir.as_deref(),
+            Some("/data/src")
+        );
+        let renamed = fr_core::store::Server {
+            name: "开发机".into(),
+            ..listed("s1")
+        };
+        assert!(settings.set_servers(&[renamed, password]));
+        let s1 = settings.server("s1").unwrap();
+        assert_eq!(
+            (s1.name.as_str(), s1.last_dir.as_deref()),
+            ("开发机", Some("/data/src"))
+        );
+        // 主机移除了：它的偏好不留
+        assert!(settings.set_servers(&[]));
+        assert!(settings.host_prefs.is_empty());
+    }
+
+    #[test]
+    fn 旧设置里的主机名单_目录和映射挪进偏好_交出去以前都留着() {
+        let old = r#"{"servers":[
+            {"id":"s1","name":"dev","destination":"root@dev","last_dir":"/data",
+             "mappings":[{"id":"m1","remote":"/data/work","local":"K:","auto":true}]},
+            {"id":"s2","name":"box","destination":"root@box","auth":"password","start_dir":"/srv"}],
+            "merged_servers":["s1","s2"],
+            "tabs":{"repos":[{"server":"s2","path":"/srv/app"}]}}"#;
+        let mut settings = super::parse(old).unwrap();
+        assert!(settings.servers().is_empty(), "名单在本机的 kuaid 那里");
+        let ids: Vec<&str> = settings
+            .old_servers()
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["s1", "s2"]);
+        // 上次打开的目录、映射挪进偏好，旧名单里不再带；没记东西的那台没有偏好
+        assert_eq!(settings.host_prefs.len(), 1);
+        let prefs = settings.host_pref("s1").unwrap();
+        assert_eq!(prefs.last_dir.as_deref(), Some("/data"));
+        assert_eq!(prefs.mappings.len(), 1);
+        assert!(prefs.mappings[0].auto);
+        assert!(
+            (settings.old_servers().iter())
+                .all(|server| server.last_dir.is_none() && server.mappings.is_empty())
+        );
+        // 交给本机 kuaid 的那几项
+        let stored = settings.old_servers()[1].stored();
+        assert!(stored.password_auth);
+        assert_eq!(stored.start_dir.as_deref(), Some("/srv"));
+
+        // 还没交出去（这次没交成）：存下来旧名单还在，读回来偏好不重复挪
+        let text = serde_json::to_string(&settings).unwrap();
+        let again = super::parse(&text).unwrap();
+        assert_eq!(again.old_servers(), settings.old_servers());
+        assert_eq!(again.host_prefs, settings.host_prefs);
+        // 本机 kuaid 的名单里还没有它们时，它们名下记的东西照样留着
+        settings.set_servers(&[]);
+        assert_eq!(settings.host_prefs.len(), 1);
+        assert_eq!(settings.merged_servers, ["s1", "s2"]);
+        assert_eq!(settings.tabs().repos.len(), 1);
+
+        // 交成了：设置里不再有旧名单；之后按本机 kuaid 的名单清理
+        settings.old_servers_handed();
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("\"servers\"")
+        );
+        settings.set_servers(&[listed("s1")]);
+        settings.normalize();
+        assert_eq!(settings.merged_servers, ["s1"]);
+        assert!(settings.tabs().repos.is_empty());
+        assert_eq!(settings.server("s1").unwrap().mappings.len(), 1);
     }
 
     #[test]
@@ -2159,10 +2428,10 @@ mod tests {
     fn 旧设置里的服务器按密钥登录() {
         let old = r#"{"servers":[{"id":"s1","name":"dev","destination":"root@dev"}]}"#;
         let settings = super::parse(old).unwrap();
-        assert_eq!(settings.servers[0].auth, Auth::Key);
-        assert_eq!(settings.servers[0].identity_file, None);
+        assert_eq!(settings.old_servers[0].auth, Auth::Key);
+        assert_eq!(settings.old_servers[0].identity_file, None);
         // 默认值不写进文件
-        let text = serde_json::to_string(&settings.servers[0]).unwrap();
+        let text = serde_json::to_string(&settings.old_servers[0]).unwrap();
         assert!(
             !text.contains("auth") && !text.contains("identity_file"),
             "{text}"
@@ -2171,7 +2440,7 @@ mod tests {
         let server = Server {
             auth: Auth::Password,
             identity_file: Some("C:/keys/id".into()),
-            ..settings.servers[0].clone()
+            ..settings.old_servers[0].clone()
         };
         let text = serde_json::to_string(&server).unwrap();
         assert!(text.contains(r#""auth":"password""#), "{text}");
@@ -2257,17 +2526,11 @@ mod tests {
         assert!(settings.can_jump("alone", "dev"));
         assert!(settings.can_jump("dev", "alone"));
         assert!(settings.can_jump("", "dev"));
-        // 手改出来的圈、指向不存在的服务器：normalize 去掉
+        // 绕成圈的、指向不存在的主机的（本机的 kuaid 存的时候就不收，这里只是不死循环）
         settings.servers[0].jump = Some("dev".into());
         settings.servers[3].jump = Some("gone".into());
         assert!(settings.route("dev").len() <= 3);
-        settings.normalize();
-        assert_eq!(settings.servers[0].jump, None);
-        assert_eq!(settings.servers[3].jump, None);
-        assert_eq!(ids(&settings, "dev"), ["bastion", "inner"]);
-        // 没有跳板机的不写进文件
-        let text = serde_json::to_string(&settings.servers[0]).unwrap();
-        assert!(!text.contains("jump"), "{text}");
+        assert!(ids(&settings, "alone").is_empty());
     }
 
     #[test]
@@ -2359,17 +2622,17 @@ mod tests {
         // 旧的设置文件里没有这一项：自动连
         let old = r#"{"servers":[{"id":"s1","name":"dev","destination":"u@h"}]}"#;
         let mut settings = super::parse(old).unwrap();
-        assert!(!settings.servers[0].manual_connect);
+        assert!(!settings.old_servers[0].manual_connect);
         assert!(
             !serde_json::to_string(&settings)
                 .unwrap()
                 .contains("manual_connect")
         );
         // 去掉了「启动时自动连接」的勾：存下来，读回来还是不连
-        settings.servers[0].manual_connect = true;
+        settings.old_servers[0].manual_connect = true;
         let text = serde_json::to_string(&settings).unwrap();
         assert!(text.contains(r#""manual_connect":true"#));
-        assert!(super::parse(&text).unwrap().servers[0].manual_connect);
+        assert!(super::parse(&text).unwrap().old_servers[0].manual_connect);
     }
 
     #[test]
@@ -2464,10 +2727,6 @@ mod tests {
             path: path.into(),
         };
         let mut settings = Settings::default();
-        settings.servers.push(Server {
-            id: "s1".into(),
-            ..Server::default()
-        });
         let gone = entry(Some("s9"), "/x");
         let relayed = entry(Some("s1>s7"), "/y");
         let tabs = settings.tabs_mut();
@@ -2478,7 +2737,12 @@ mod tests {
             gone.clone(),
         ];
         tabs.front = Front::Repo(gone.clone());
+        // 主机名单还没读到（它在本机的 kuaid 那里）：都留着，只去掉重复的
         settings.normalize();
+        assert_eq!(settings.tabs().repos.len(), 3);
+        assert_eq!(settings.tabs().front, Front::Repo(gone.clone()));
+        // 读到了
+        settings.set_servers(&[listed("s1")]);
         let tabs = settings.tabs();
         assert_eq!(tabs.repos, [entry(None, "C:/a"), relayed]);
         assert_eq!(tabs.front, Front::Workspaces);

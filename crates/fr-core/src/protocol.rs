@@ -25,10 +25,15 @@ pub const API: u32 = 1;
 ///
 /// - `proxy`：主机的代理（[`crate::store::Op::SetProxy`]、[`crate::store::Op::SetOpencodeStandalone`]、
 ///   `daemon.status` 的 `proxy`、等代理的 [`crate::proxy::Wait`]、`session.cancel_launch`、`task.cancel`）
-pub const CAPABILITIES: &[&str] = &[CAP_PROXY];
+/// - `hosts`：主机名单、密码、到主机的连接都在 kuaid 里（`host.*`、带 [`HelloAsk::host`] 的握手、
+///   消息头的 `scope`，见 [`Scope`]）。别的 kuaid 来连，要它有这一项：一条 ssh 上分虚拟连接靠 `scope`
+pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS];
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_HOSTS: &str = "hosts";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -111,6 +116,17 @@ pub mod method {
 
     pub const RELAY_OPEN: &str = "relay.open";
     pub const RELAY_INPUT: &str = "relay.input";
+
+    /// 见 [`super::ScopeOpen`]
+    pub const SCOPE_OPEN: &str = "scope.open";
+    pub const SCOPE_CLOSE: &str = "scope.close";
+
+    /// 名单的增删改和别的记录一样走 `state.apply`（[`crate::store::Op::AddServer`] 等）
+    pub const HOST_TEST: &str = "host.test";
+    pub const HOST_SECRET_SET: &str = "host.secret.set";
+    pub const HOST_SECRET_DELETE: &str = "host.secret.delete";
+    pub const HOST_SECRET_STATUS: &str = "host.secret.status";
+    pub const HOST_FORWARD: &str = "host.forward";
 
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
@@ -267,6 +283,12 @@ pub struct Ask {
     pub key_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// 登录哪台主机时问的：kuaid 名单（或 SSH 页）里那台的 id，跳板机是跳板机自己的。git 问的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// 这一种（密码、口令）同一次登录里已经答过：上次的不对
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retry: bool,
 }
 
 impl Ask {
@@ -313,6 +335,241 @@ pub struct HelloAsk {
     /// 1.x 的客户端发的协议版本：有它说明是旧客户端，回「请升级」
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
+    /// 这条连接要通到哪台主机：kuaid 名单里的主机的 id，它名下的再往后一台写 `sa>sb`。空着是连
+    /// kuaid 自己。不空时由 kuaid 连过去（它到一台主机只有一条 ssh，各个客户端共用），握手的结果是
+    /// 那台主机的 [`Hello`]（之前可能提问、回几块 [`HostEvent`]），之后这条连接上的消息都原样转给
+    /// 它；那头断了，回一条 `id` 为 0 的错误再关掉这条连接
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// 连 `host` 时不许问人（后台重连）：要密码、要确认主机密钥就失败
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quiet: bool,
+    /// 连 `host` 时不用现成的那条 ssh：断开重拨（共用它的别的客户端跟着断开，各自再连）。给人手动
+    /// 「重新连接」用
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redial: bool,
+    /// 连 `host` 时主机上没有 kuaid、要装：客户端随带的安装包在哪。没给的话 kuaid 只装得了和自己
+    /// 同系统同架构的主机（用它自己这份）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Bundle>,
+}
+
+/// 客户端随带的各平台 kuaid（[`HelloAsk::bundle`]）。文件在 kuaid 那台电脑上：只有和 kuaid 同一台
+/// 电脑上的客户端才给得出。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundle {
+    /// 装到主机上 `~/.kuai/` 下的目录名（`<版本>-<哈希>`）
+    pub build: String,
+    pub kits: Vec<Kit>,
+}
+
+/// 一种平台的 kuaid（见 [`Bundle`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kit {
+    /// 系统：`linux`、`windows`
+    pub os: String,
+    /// 主机报的 CPU 架构：Linux 上是 `uname -m`（`x86_64`、`aarch64`），Windows 上是
+    /// `%PROCESSOR_ARCHITECTURE%`（`AMD64`、`ARM64`）
+    pub arch: String,
+    /// 要装的文件，程序（`kuaid`、`kuaid.exe`）在最前
+    pub files: Vec<KitFile>,
+}
+
+/// 安装包里的一个文件：装到主机上叫什么、现在在这台电脑的哪里。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitFile {
+    pub name: String,
+    pub path: String,
+}
+
+/// 带 `host` 的 `hello` 在登录阶段失败（连不上、登录不了、跳板机转接不过去）时错误里的 `details`。
+/// 登录上以后的失败（装不上、启动不了、握手不成）没有它。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialFailure {
+    pub at: FailedAt,
+    /// ssh 的原话（去掉了主机密钥警告四周的那圈 `@`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ssh: String,
+    /// 原因，不带是哪台、ssh 的原话（「登录被拒绝：…」「连接超时」）；跳板机转接不过去的是整句
+    pub reason: String,
+    /// ssh 说登录被拒绝：密钥、密码不对，或者取消了输入。连不上、超时不算
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub denied: bool,
+}
+
+/// 登录阶段的哪一步失败了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedAt {
+    /// 连不上、登录不了第几台跳板机（从 0 数）
+    Jump(usize),
+    /// 第几台跳板机登录上了，但从它连不到下一台（或者目标主机）
+    Forward(usize),
+    /// 连不上、登录不了目标主机
+    Login,
+}
+
+impl DialFailure {
+    /// 要人来处理：登录被拒绝、主机密钥变了或者还没信任。过一会儿自己再试也是一样，登录被拒绝的
+    /// 一直试还会被主机当成在猜密码。连不上、超时、名字解析不了（多半是断网）不算。
+    pub fn needs_user(&self) -> bool {
+        self.denied
+            || self.ssh.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+            || self.ssh.contains("Host key verification failed")
+    }
+
+    /// 错误里带着的这一份（[`ApiError::details`]）。
+    pub fn of(err: &anyhow::Error) -> Option<DialFailure> {
+        err.chain()
+            .find_map(|cause| cause.downcast_ref::<ApiError>())
+            .and_then(|api| serde_json::from_value(api.details.clone()).ok())
+    }
+}
+
+/// `host.secret.set` 的参数：存下名单里一台主机登录用的密码或私钥口令（已有就换掉）。存在 kuaid 那台
+/// 电脑上，接口读不回来。`host.secret.delete {host}` 删掉，`host.secret.status {host}` 问有没有；
+/// 三个方法的结果都是 [`HostSecret`]。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostSecretSet {
+    /// 主机的 id
+    pub host: String,
+    pub secret: String,
+    /// 这是哪一种。给了就核对：和主机现在的登录方式对不上（输入以后改过设置）回 `conflict`，不存
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SecretKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretKind {
+    /// 登录密码（主机用密码登录）
+    Password,
+    /// 私钥口令（主机用密钥登录）
+    Passphrase,
+}
+
+/// 一台主机存着的密码、口令的情况。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSecret {
+    pub status: SecretStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretStatus {
+    /// 存着，连接时会用
+    Usable,
+    /// 存着，但是给别的登录方式、地址或私钥文件存的，连接时不用
+    Stale,
+    /// 没存
+    Absent,
+    /// 读不了，不知道存没存（Windows 上常驻进程在经 ssh 登录的会话里）
+    Unknown,
+}
+
+/// `host.test` 的参数：照这份设置登录一次，看主机的情况。不装、不启动 kuaid，主机上什么都不留，
+/// 名单不动。途中可能提问（密码、口令、主机密钥），经跳板机的回几块 [`HostEvent`]（只有 `stage`）；
+/// 登录阶段失败的错误带 [`DialFailure`]；可以取消。结果是 [`HostTested`]。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HostTest {
+    /// 要试的设置：还没存进名单的，或者名单里哪一台改了没存的（`id` 相同）。跳板机照名单里的；
+    /// 它自己停用着也照试
+    pub server: crate::store::Server,
+    /// 填了、还没存的密码或口令：给了就用它，不用存着的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// 目标主机知道的密码、口令（存着的、这次运行里输入过的）不用：`secret` 没给就照常问。表单里
+    /// 点了「清除」还没保存时用
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_saved: bool,
+    /// 同 [`HelloAsk::bundle`]：连接时要装的是它的那一版
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Bundle>,
+}
+
+/// `host.test` 的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostTested {
+    /// 主机的系统：`Linux`、`Windows`，别的是它自己报的名字（`Darwin`…）
+    pub os: String,
+    /// CPU 架构，主机自己报的（`x86_64`、`AMD64`、`aarch64`…）
+    pub arch: String,
+    /// 这种系统上装不装得了 kuaid
+    pub supported: bool,
+    /// 有没有这种系统、这种架构的安装包（随带的；没带时是 kuaid 自己这份，只有同系统同架构的）
+    pub arch_supported: bool,
+    /// 连接时要用的那一版 kuaid 装了没有（只看在不在，不启动）；没查出来就没有这一项
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kuaid: Option<bool>,
+    /// 主机上 `git --version` 的输出（`git version 2.43.0`）；找不到 git 就没有这一项
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+}
+
+/// `scope.open` 的参数：在这条链路上开一个虚拟连接，之后带这个 `scope` 的消息都归它。它和单独连
+/// 上来的客户端一样：自己的请求编号、语言、订阅、提问。结果是 [`Hello`]。`scope.close {scope}` 关掉它
+/// （等于那个客户端断开）；链路断了，上面的虚拟连接一起断开。两个方法都只能在链路自己的连接上发。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScopeOpen {
+    /// 发起的一端在这条链路上编的号，不为 0，不重用
+    pub scope: Scope,
+    /// 虚拟连接的握手：主版本、客户端名、语言（见 [`HelloAsk`]）
+    #[serde(default)]
+    pub api: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+}
+
+/// `host.forward` 的参数：把名单里一台主机上的端口转到 kuaid 这台电脑上。kuaid 另起一个只做转发的
+/// ssh，登录和连接时一样：知道的密码、口令自动回答，别的问发起的客户端。开起来了回一块
+/// [`HostEvent`]（`port`），之后一直开着，到取消、客户端断开为止（结果是 `{}`）；ssh 自己结束了
+/// （断线，名单里这台主机的设置改了、停用了）以错误结束。途中的提问、进度、登录阶段的失败同
+/// [`HostTest`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostForward {
+    /// 主机的 id
+    pub host: String,
+    /// 主机上的端口（它自己那边的 localhost）
+    pub port: u16,
+    /// kuaid 这台电脑上监听哪个端口（只听 127.0.0.1）。没给就用和 `port` 一样的，1024 以下的不用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<u16>,
+    /// 那个端口用不了（被占着）就算失败，回 `conflict`；不然换一个空着的
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strict: bool,
+}
+
+/// 带 `host` 的 `hello`、`host.test`、`host.forward` 途中回的一块（`chunk` 的 `result`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEvent {
+    /// 经跳板机时：已经登录上几台了（跳板机按顺序算，最后是目标主机）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<usize>,
+    /// 正在往主机上装 kuaid
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub installing: bool,
+    /// `host.forward`：转发开起来了，kuaid 这台电脑上监听的端口
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// 一条链路上除了它自己的连接，还能分出多条虚拟连接：消息头带 `scope` 的归那一条，不带的
+/// （[`ROOT`]）归链路自己。kuaid 之间用：到一台主机只有一条 ssh，经它连那台主机的各个客户端各占
+/// 一个 `scope`（[`ScopeOpen`]）。`scope` 必须是这一行 JSON 的第一个键、不带空格（[`write_scoped`]）。
+pub type Scope = u64;
+
+/// 链路自己的连接。
+pub const ROOT: Scope = 0;
+
+/// 没解析的一条消息：转发的一端不用知道里面是什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawFrame {
+    pub scope: Scope,
+    /// 那一行 JSON，不带 `scope`、不带换行
+    pub line: String,
+    pub payload: Vec<u8>,
 }
 
 /// SSH 会话的名字（[`SshOpen::key`]）以它开头，后面是主机的 id 和序号：`ssh/<主机>/<序号>`。
@@ -1330,6 +1587,65 @@ pub fn write_message<W: Write, T: Serialize>(
     w.flush()
 }
 
+/// 写一条归 `scope` 的消息：`scope` 写在这一行 JSON 的最前面。[`ROOT`] 的和 [`write_message`] 一样。
+pub fn write_scoped<W: Write, T: Serialize>(
+    w: &mut W,
+    scope: Scope,
+    header: &T,
+    payload: &[u8],
+) -> io::Result<()> {
+    if scope == ROOT {
+        return write_message(w, header, payload);
+    }
+    write_frame(w, scope, &serde_json::to_string(header)?, payload)
+}
+
+/// 写一条没解析的消息（见 [`RawFrame`]）：`line` 是不带 `scope` 的那一行 JSON。
+pub fn write_frame<W: Write>(
+    w: &mut W,
+    scope: Scope,
+    line: &str,
+    payload: &[u8],
+) -> io::Result<()> {
+    let line = line.trim();
+    match (scope, line.strip_prefix('{')) {
+        (ROOT, _) | (_, None) => w.write_all(line.as_bytes())?,
+        (_, Some(rest)) => {
+            let comma = if rest.trim_start().starts_with('}') {
+                ""
+            } else {
+                ","
+            };
+            write!(w, "{SCOPE_KEY}{scope}{comma}{rest}")?;
+        }
+    }
+    w.write_all(b"\n")?;
+    w.write_all(payload)?;
+    w.flush()
+}
+
+/// 带 `scope` 的那一行 JSON 的开头。
+const SCOPE_KEY: &str = "{\"scope\":";
+
+/// 把 `line` 开头的 `scope` 拿掉，返回它；没有就是 [`ROOT`]。
+fn take_scope(line: &mut String) -> Scope {
+    let Some(rest) = line.strip_prefix(SCOPE_KEY) else {
+        return ROOT;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let Ok(scope) = rest[..digits].parse::<Scope>() else {
+        return ROOT;
+    };
+    // 后面是别的键（逗号），或者这一行只有它
+    let end = SCOPE_KEY.len() + digits;
+    match rest.as_bytes().get(digits).copied() {
+        Some(b',') => line.replace_range(1..=end, ""),
+        Some(b'}') => line.replace_range(1..end, ""),
+        _ => return ROOT,
+    }
+    scope
+}
+
 /// 一条消息 JSON 那一行最长多少。参数、结果都不大（git 的标准错误、主机列表这些）；坏数据、
 /// 不带换行的字节不会让它一直涨。
 const MAX_LINE: u64 = 64 << 20;
@@ -1341,29 +1657,87 @@ const MAX_PAYLOAD: u64 = 1 << 30;
 pub fn read_message<R: BufRead, T: DeserializeOwned + Frame>(
     r: &mut R,
 ) -> Result<Option<(T, Vec<u8>)>> {
+    loop {
+        match read_scoped(r)? {
+            None => return Ok(None),
+            Some((ROOT, header, payload)) => return Ok(Some((header, payload))),
+            // 不分路的一端不该收到带 `scope` 的：不当成自己的消息
+            Some(_) => continue,
+        }
+    }
+}
+
+/// 同 [`read_message`]，另外给出消息归哪个 `scope`。
+pub fn read_scoped<R: BufRead, T: DeserializeOwned + Frame>(
+    r: &mut R,
+) -> Result<Option<(Scope, T, Vec<u8>)>> {
     let mut line = String::new();
+    if !read_line(r, &mut line)? {
+        return Ok(None);
+    }
+    let scope = take_scope(&mut line);
+    let header: T = parse_line(&line)?;
+    let payload = read_payload(r, header.payload_len())?;
+    Ok(Some((scope, header, payload)))
+}
+
+/// 读一条消息，不解析（见 [`RawFrame`]）；对方正常关闭时返回 None。上限同 [`read_message`]。
+pub fn read_frame<R: BufRead>(r: &mut R) -> Result<Option<RawFrame>> {
+    /// 只看附带多少字节
+    #[derive(Deserialize)]
+    struct Len {
+        #[serde(default)]
+        bytes: u64,
+    }
+    impl Frame for Len {
+        fn payload_len(&self) -> u64 {
+            self.bytes
+        }
+    }
+    let mut line = String::new();
+    if !read_line(r, &mut line)? {
+        return Ok(None);
+    }
+    let scope = take_scope(&mut line);
+    let len: Len = parse_line(&line)?;
+    let payload = read_payload(r, len.payload_len())?;
+    line.truncate(line.trim_end().len());
+    Ok(Some(RawFrame {
+        scope,
+        line,
+        payload,
+    }))
+}
+
+/// 读下一行不空的；读到头返回 false。
+fn read_line<R: BufRead>(r: &mut R, line: &mut String) -> Result<bool> {
     loop {
         line.clear();
         let read = r
             .by_ref()
             .take(MAX_LINE)
-            .read_line(&mut line)
+            .read_line(line)
             .context(tr("读取消息失败"))?;
         if read == 0 {
-            return Ok(None);
+            return Ok(false);
         }
         if read as u64 >= MAX_LINE && !line.ends_with('\n') {
             bail!(tr("消息过长"));
         }
         if !line.trim().is_empty() {
-            break;
+            return Ok(true);
         }
     }
-    let header: T = serde_json::from_str(&line).with_context(|| {
+}
+
+fn parse_line<T: DeserializeOwned>(line: &str) -> Result<T> {
+    serde_json::from_str(line).with_context(|| {
         let shown: String = line.trim().chars().take(200).collect();
         tf!("无法解析消息：{shown}", shown)
-    })?;
-    let len = header.payload_len();
+    })
+}
+
+fn read_payload<R: BufRead>(r: &mut R, len: u64) -> Result<Vec<u8>> {
     if len > MAX_PAYLOAD {
         bail!(tf!("消息附带的数据过大（{len} 字节）", len));
     }
@@ -1376,7 +1750,7 @@ pub fn read_message<R: BufRead, T: DeserializeOwned + Frame>(
     if payload.len() as u64 != len {
         bail!(tr("读取消息附带的数据时连接中断"));
     }
-    Ok(Some((header, payload)))
+    Ok(payload)
 }
 
 #[cfg(test)]
@@ -1446,6 +1820,113 @@ mod tests {
         let mut reader = io::BufReader::new(&long[..]);
         let err = read_message::<_, Response>(&mut reader).unwrap_err();
         assert!(format!("{err:#}").contains(tr("消息过长")));
+    }
+
+    #[test]
+    fn 带_scope_的消息_写在最前面_读的时候拿掉() {
+        let mut buf = Vec::new();
+        let request = Request {
+            id: 3,
+            method: "term.input".into(),
+            params: serde_json::json!({ "term": "t1" }),
+            bytes: 2,
+        };
+        write_scoped(&mut buf, 5, &request, b"ls").unwrap();
+        write_scoped(&mut buf, ROOT, &request, b"ok").unwrap();
+        let both = buf.len();
+        // 什么都没有的一行
+        write_frame(&mut buf, u64::MAX, "{}", b"").unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        assert!(text.starts_with(r#"{"scope":5,"id":3,"#), "{text}");
+        assert!(text.contains("ls{\"id\":3,"), "{text}");
+        assert!(
+            text.ends_with("ok{\"scope\":18446744073709551615}\n"),
+            "{text}"
+        );
+
+        let mut reader = io::BufReader::new(&buf[..]);
+        let (scope, got, payload) = read_scoped::<_, Request>(&mut reader).unwrap().unwrap();
+        assert_eq!((scope, got.id, &payload[..]), (5, 3, &b"ls"[..]));
+        let (scope, _, payload) = read_scoped::<_, Request>(&mut reader).unwrap().unwrap();
+        assert_eq!((scope, &payload[..]), (ROOT, &b"ok"[..]));
+        let empty = read_frame(&mut reader).unwrap().unwrap();
+        assert_eq!((empty.scope, empty.line.as_str()), (u64::MAX, "{}"));
+        assert!(read_scoped::<_, Response>(&mut reader).unwrap().is_none());
+
+        // 不分路的一端：带 scope 的不当成自己的
+        let mut reader = io::BufReader::new(&buf[..both]);
+        let (_, payload) = read_message::<_, Request>(&mut reader).unwrap().unwrap();
+        assert_eq!(payload, b"ok");
+        assert!(read_message::<_, Request>(&mut reader).unwrap().is_none());
+    }
+
+    #[test]
+    fn 不解析的消息_换一个_scope_原样转出去() {
+        let mut buf = Vec::new();
+        let response = Response {
+            id: 9,
+            chunk: true,
+            bytes: 3,
+            ..Default::default()
+        };
+        write_scoped(&mut buf, 7, &response, b"a\nb").unwrap();
+        write_message(&mut buf, &response, b"xyz").unwrap();
+        let mut reader = io::BufReader::new(&buf[..]);
+        let first = read_frame(&mut reader).unwrap().unwrap();
+        assert_eq!(first.scope, 7);
+        assert_eq!(first.line, r#"{"id":9,"chunk":true,"bytes":3}"#);
+        assert_eq!(first.payload, b"a\nb");
+        let second = read_frame(&mut reader).unwrap().unwrap();
+        assert_eq!((second.scope, &second.line), (ROOT, &first.line));
+        assert!(read_frame(&mut reader).unwrap().is_none());
+
+        // 7 号的转成对面的 2 号，不带号的转成 4 号
+        let mut out = Vec::new();
+        write_frame(&mut out, 2, &first.line, &first.payload).unwrap();
+        write_frame(&mut out, 4, &second.line, &second.payload).unwrap();
+        write_frame(&mut out, ROOT, &first.line, &first.payload).unwrap();
+        let mut reader = io::BufReader::new(&out[..]);
+        for (scope, bytes) in [(2, &b"a\nb"[..]), (4, b"xyz"), (ROOT, b"a\nb")] {
+            let (got, header, payload) = read_scoped::<_, Response>(&mut reader).unwrap().unwrap();
+            assert_eq!((got, header.id, &payload[..]), (scope, 9, bytes));
+        }
+        // 报的长度和上限照样管
+        let forged = b"{\"scope\":1,\"id\":1,\"bytes\":1099511627776}\nab".to_vec();
+        assert!(read_frame(&mut io::BufReader::new(&forged[..])).is_err());
+    }
+
+    #[test]
+    fn scope_不在最前面的不认() {
+        for line in [
+            r#"{"id":1,"scope":5}"#,
+            r#"{ "scope":5,"id":1}"#,
+            r#"{"scope":x,"id":1}"#,
+            r#"{"scope":5"#,
+        ] {
+            let mut owned = line.to_string();
+            assert_eq!(take_scope(&mut owned), ROOT, "{line}");
+            assert_eq!(owned, line);
+        }
+        let mut line = r#"{"scope":12,"id":1}"#.to_string();
+        assert_eq!(take_scope(&mut line), 12);
+        assert_eq!(line, r#"{"id":1}"#);
+    }
+
+    #[test]
+    fn 握手的参数_不连别的主机时和原来一样() {
+        let ask = HelloAsk {
+            api: API,
+            client: "kuai/2.1.0".into(),
+            lang: "zh-CN".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&ask).unwrap(),
+            r#"{"api":1,"client":"kuai/2.1.0","lang":"zh-CN"}"#
+        );
+        let ask: HelloAsk =
+            serde_json::from_str(r#"{"api":1,"host":"s1>s2","quiet":true}"#).unwrap();
+        assert_eq!((ask.host.as_str(), ask.quiet), ("s1>s2", true));
     }
 
     #[test]
