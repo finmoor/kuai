@@ -1,12 +1,12 @@
 //! 诊断（原型见 `docs/design/reliability/` 的「诊断」）。
 //!
-//! - 仓库页连不上主机时，「重试」旁边的「诊断…」打开 [`Diagnose`]：逐步检查本机的 ssh、各台跳板机、
-//!   登录、kuaid、主机上的 git、映射用的 WinFsp，哪一步失败就停在哪，后面写「未检查」。连接走的是
-//!   平常那条路（`AppState::connect`）：诊断通过时仓库页也就连上了。哪一步失败靠
-//!   [`fr_channel::login_failure`]（登录阶段的失败带着是哪一台）。
+//! - 仓库页连不上主机时，「重试」旁边的「诊断…」打开 [`Diagnose`]：逐步检查本机的 ssh、本机的
+//!   kuaid（主机由它去连）、各台跳板机、登录、主机上的 kuaid 和 git、映射用的 WinFsp，哪一步失败就
+//!   停在哪，后面写「未检查」。连接走的是平常那条路（`AppState::connect`）：诊断通过时仓库页也就
+//!   连上了。错在哪一段看 [`Fault`]（登录阶段的失败带着是哪一台）。
 //! - 主机设置里的「测试连接」打开同一个对话框（[`Diagnose::open_form`]）：拿表单里填的（还没保存）
-//!   只登录一次（[`Connection::probe`]），看系统、主机上的 git、这一版的 kuaid 装了没有；不保存，
-//!   也不在主机上装、启动 kuaid。
+//!   请本机的 kuaid 只登录一次（[`Connection::host_test`]），看系统、主机上的 git、这一版的 kuaid
+//!   装了没有；不保存，也不在主机上装、启动 kuaid。
 //! - 设置 →「关于」里的「复制诊断信息…」打开 [`Summary`]：各主机现在的连接情况和最近的错误，不重新连。
 //! - 复制的文字默认隐藏主机地址、用户名（[`Redact`]）；密码、口令、令牌本来就不在里面。
 //! - 最近的错误（连接失败、git 命令失败）只在内存里留 [`MAX_ERRORS`] 条（[`record_error`]），不落盘。
@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
-use fr_channel::{ConnectOptions, Connection, FailedAt, LoginFailure, Probe};
+use fr_channel::{Connection, FailedAt, HostOptions, HostTested, LoginFailure, TestSecret};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -28,7 +28,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::{AppState, ConnStatus};
+use crate::app_state::{AppState, ConnStatus, Fault};
 use crate::machines::split_relay;
 use crate::settings::{Auth, Server};
 use crate::ui;
@@ -217,25 +217,27 @@ struct Layout {
 
 impl Layout {
     const SSH: usize = 0;
+    /// 本机的 kuaid：主机由它去连
+    const LOCAL: usize = 1;
     fn jump(&self, index: usize) -> usize {
-        1 + index
+        2 + index
     }
     fn login(&self) -> usize {
-        1 + self.jumps
-    }
-    fn kuaid(&self) -> usize {
         2 + self.jumps
     }
-    fn git(&self) -> usize {
+    fn kuaid(&self) -> usize {
         3 + self.jumps
     }
-    fn winfsp(&self) -> usize {
+    fn git(&self) -> usize {
         4 + self.jumps
+    }
+    fn winfsp(&self) -> usize {
+        5 + self.jumps
     }
 }
 
 fn initial_steps(target: &Target) -> Vec<Step> {
-    let mut steps = vec![Step::new(tr("本机 ssh"))];
+    let mut steps = vec![Step::new(tr("本机 ssh")), Step::new(tr("本机 kuaid"))];
     for (name, _) in &target.jumps {
         steps.push(Step::new(tf!("跳板机 {name}", name)));
     }
@@ -243,7 +245,7 @@ fn initial_steps(target: &Target) -> Vec<Step> {
         Some(via) => tf!("{via} → {name}", via, name = &target.name),
         None => tf!("登录 {name}", name = &target.name),
     }));
-    steps.push(Step::new("kuaid"));
+    steps.push(Step::new(tr("主机 kuaid")));
     steps.push(Step::new(tr("主机 git")));
     steps.push(Step::new(match cfg!(windows) {
         true => tr("映射（WinFsp）"),
@@ -287,43 +289,55 @@ fn without_raw(message: &str, raw: &str) -> String {
     }
 }
 
-/// 连接失败时按 `failure`（登录阶段在哪一步失败；None 是登录上以后出的错）填各步。
+/// 连接失败时按 `fault`（错在哪一段）填各步。
 fn fill_failure(
     steps: &mut [Step],
     layout: &Layout,
     target: &Target,
     message: &str,
-    failure: Option<&LoginFailure>,
+    fault: &Fault,
 ) {
     let ok_jump = |steps: &mut [Step], upto: usize| {
         for index in 0..upto.min(layout.jumps) {
             steps[layout.jump(index)].set(State::Ok, tr("已连接"), "");
         }
     };
+    let failure = fault.login();
     let raw = failure.map(|f| f.ssh.clone()).unwrap_or_default();
-    // 登录阶段的失败只写原因（是哪一台看这一行的名字就知道）；登录上以后的写整句
+    // 登录阶段的失败只写原因（是哪一台看这一行的名字就知道）；别的写整句
     let text = match failure.map(|f| f.reason.trim()).filter(|r| !r.is_empty()) {
         Some(reason) => reason.to_string(),
         None => without_raw(message, &raw),
     };
-    let bad_at = match failure.map(|f| f.at) {
-        Some(FailedAt::Jump(index)) => {
-            ok_jump(steps, index);
-            layout.jump(index.min(layout.jumps.saturating_sub(1)))
-        }
-        Some(FailedAt::Forward(index)) => {
-            ok_jump(steps, index + 1);
-            match index + 1 < layout.jumps {
-                true => layout.jump(index + 1),
-                false => layout.login(),
+    let bad_at = match fault {
+        Fault::Login(failure) => match failure.at {
+            FailedAt::Jump(index) => {
+                ok_jump(steps, index);
+                layout.jump(index.min(layout.jumps.saturating_sub(1)))
             }
-        }
-        Some(FailedAt::Login) => {
-            ok_jump(steps, layout.jumps);
+            FailedAt::Forward(index) => {
+                ok_jump(steps, index + 1);
+                match index + 1 < layout.jumps {
+                    true => layout.jump(index + 1),
+                    false => layout.login(),
+                }
+            }
+            FailedAt::Login => {
+                ok_jump(steps, layout.jumps);
+                layout.login()
+            }
+        },
+        // 等结果的时候和本机 kuaid 的连接断了：没走到主机
+        Fault::Local => Layout::LOCAL,
+        // 没去连（主机、跳板机停用着，名单里没有这台）：写在登录那一步，跳板机没检查
+        Fault::Refused => {
+            for index in 0..layout.jumps {
+                steps[layout.jump(index)].skip("");
+            }
             layout.login()
         }
         // 登录上以后出的错：启动不了 kuaid、握手不成……
-        None => {
+        Fault::After => {
             ok_jump(steps, layout.jumps);
             if target.via.is_none() {
                 steps[layout.login()].set(State::Ok, tr("已登录"), target.auth_text());
@@ -349,13 +363,37 @@ fn fill_failure(
     };
     steps[bad_at].set(State::Bad, text, note);
     steps[bad_at].raw = raw;
-    let why = match bad_at {
-        at if at == layout.kuaid() => tr("kuaid 未启动"),
-        at if at >= layout.login() => tr("登录失败"),
+    let why = match (fault, bad_at) {
+        (Fault::Local, _) => tr("本机 kuaid 无法使用"),
+        (Fault::Refused, _) => tr("未连接"),
+        (_, at) if at == layout.kuaid() => tr("kuaid 未启动"),
+        (_, at) if at >= layout.login() => tr("登录失败"),
         _ => tr("跳板机连接失败"),
     };
     for step in steps.iter_mut().take(layout.git() + 1).skip(bad_at + 1) {
         step.skip(why);
+    }
+}
+
+/// 本机这两步：ssh 的版本和路径，本机 kuaid 的版本。
+fn fill_local(
+    steps: &mut [Step],
+    ssh: &Result<(String, String), String>,
+    local: &Result<Arc<Connection>, SharedString>,
+) {
+    match ssh {
+        Ok((version, path)) => steps[Layout::SSH].set(State::Ok, version.clone(), path.clone()),
+        Err(err) => steps[Layout::SSH].set(State::Bad, err.clone(), ""),
+    }
+    match local {
+        Ok(conn) => {
+            let note = match conn.hello.daemon {
+                true => tr("常驻进程"),
+                false => "",
+            };
+            steps[Layout::LOCAL].set(State::Ok, conn.hello.version.clone(), note)
+        }
+        Err(err) => steps[Layout::LOCAL].set(State::Bad, err.to_string(), ""),
     }
 }
 
@@ -421,7 +459,7 @@ fn fill_git(step: &mut Step, raw: &str) {
 
 /// 表单里的「测试连接」登录上了：系统、这一版的 kuaid 装了没有、主机上的 git。没装 kuaid 不算失败：
 /// 保存后第一次连接时自动装。
-fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Probe) {
+fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &HostTested) {
     for index in 0..layout.jumps {
         steps[layout.jump(index)].set(State::Ok, tr("已连接"), "");
     }
@@ -713,18 +751,38 @@ fn errors_section() -> String {
 enum Source {
     /// 已保存的主机：走平常那条路（`AppState::connect`），诊断通过时也就连上了
     Saved,
-    /// 主机设置里的「测试连接」：拿表单里填的只登录一次（[`Connection::probe`]）
-    Form(ConnectOptions),
+    /// 主机设置里的「测试连接」：拿表单里填的只登录一次（[`Connection::host_test`]）
+    Form(Box<FormTest>),
+}
+
+/// 表单里的「测试连接」要的。
+#[derive(Clone)]
+struct FormTest {
+    /// 表单里填的这一台（还没保存）
+    server: fr_core::store::Server,
+    /// 它的密码、口令用哪个
+    secret: TestSecret,
+    /// 依次经过的跳板机的 id 和名字：它们要密码时弹窗里写明是哪一台
+    jumps: Vec<(String, String)>,
+}
+
+/// 本机这两步查完，接着做什么。
+enum Next {
+    /// 不往下连了：原因（本机没有可用的 ssh，本机的 kuaid 用不了）
+    Blocked(&'static str),
+    Connect(crate::app_state::Connecting),
+    /// 请本机的 kuaid（这条连接）照表单里填的试
+    Test(Box<FormTest>, Arc<Connection>),
 }
 
 /// 连出来的结果。
 enum Outcome {
-    /// 本机没有可用的 ssh，没连
-    NoSsh,
+    /// 没连：原因
+    Blocked(&'static str),
     Connected(Arc<Connection>, Option<usize>),
-    Probed(Probe),
-    /// 报错和登录阶段在哪一步失败的（已保存的主机从 `AppState` 读）
-    Failed(String, Option<LoginFailure>),
+    Probed(HostTested),
+    /// 报错和错在哪一段（已保存的主机从 `AppState` 读）
+    Failed(String, Fault),
 }
 
 /// 诊断一台主机的对话框。
@@ -766,14 +824,14 @@ impl Diagnose {
         Self::show(app, target, Source::Saved, on_connected, title, window, cx);
     }
 
-    /// 主机设置里的「测试连接」：`server` 是表单里填的（还没保存），`jumps` 是依次经过的跳板机的
-    /// 名字和地址，`options` 是照表单拼好的连接选项（带着这次填的密码或口令）。只登录一次，不保存，
-    /// 也不在主机上装、启动 kuaid。
+    /// 主机设置里的「测试连接」：`server` 是表单里填的（还没保存），`route` 是依次经过的跳板机
+    /// （照它们存着的设置登录），`secret` 是这台的密码、口令用哪个。请本机的 kuaid 只登录一次，
+    /// 不保存，也不在主机上装、启动 kuaid。
     pub fn open_form(
         app: Entity<AppState>,
         server: &Server,
-        jumps: Vec<(String, String)>,
-        options: ConnectOptions,
+        route: &[Server],
+        secret: TestSecret,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -781,13 +839,27 @@ impl Diagnose {
             id: server.id.clone(),
             name: server.name.clone(),
             destination: server.destination.clone(),
-            jumps,
+            jumps: (route.iter())
+                .map(|jump| (jump.name.clone(), jump.destination.clone()))
+                .collect(),
             via: None,
             auth: server.auth,
             identity_file: server.identity_file.clone(),
         };
+        let test = FormTest {
+            // 测试用不着转发 ssh-agent
+            server: fr_core::store::Server {
+                forward_agent: false,
+                ..server.stored()
+            },
+            secret,
+            jumps: (route.iter())
+                .map(|jump| (jump.id.clone(), jump.name.clone()))
+                .collect(),
+        };
         let title = tf!("测试连接 {name}", name = &target.name);
-        Self::show(app, target, Source::Form(options), None, title, window, cx);
+        let source = Source::Form(Box::new(test));
+        Self::show(app, target, source, None, title, window, cx);
     }
 
     fn show(
@@ -842,66 +914,66 @@ impl Diagnose {
         let winfsp = self.layout().winfsp();
         fill_winfsp(&mut self.steps[winfsp]);
         self.show_mapping = fr_mount::installed()
-            || (self.app.read(cx).settings.servers.iter())
+            || (self.app.read(cx).settings.servers().iter())
                 .any(|server| !server.mappings.is_empty());
         self.running = true;
         self.at = Local::now();
         let id = self.target.id.clone();
         let ssh = cx.background_executor().spawn(async { ssh_version() });
-        // 表单里的「测试连接」：和找 ssh 一起开始（没有 ssh 时它很快失败，结果不用）
-        let probing = match &self.source {
-            Source::Saved => None,
-            Source::Form(options) => {
-                let (destination, options) = (self.target.destination.clone(), options.clone());
-                Some(
-                    cx.background_executor()
-                        .spawn(async move { Connection::probe(&destination, &options) }),
-                )
-            }
-        };
+        // 本机的 kuaid：主机由它去连、去试。表单里的「测试连接」要等这边刚改的名单（跳板机照名单
+        // 登录）交到它那里
+        let (local, synced) =
+            (self.app).update(cx, |app, cx| (app.connect_local(cx), app.local_synced()));
         self.task = Some(cx.spawn(async move |this, cx| {
-            let ssh = ssh.await;
-            let ssh_ok = ssh.is_ok();
-            let probing = probing.filter(|_| ssh_ok);
-            let connecting = this.update(cx, |this, cx| {
-                match &ssh {
-                    Ok((version, path)) => {
-                        this.steps[Layout::SSH].set(State::Ok, version.clone(), path.clone())
-                    }
-                    Err(err) => this.steps[Layout::SSH].set(State::Bad, err.clone(), ""),
-                }
+            let (ssh, local) = (ssh.await, local.await);
+            let next = this.update(cx, |this, cx| {
+                fill_local(&mut this.steps, &ssh, &local);
                 cx.notify();
-                // 本机的 ssh 都没有：不用再连（经别的电脑转接的不用本机的 ssh 连目标，但要连那台）
-                let saved = matches!(this.source, Source::Saved);
-                (ssh_ok && saved).then(|| this.app.update(cx, |app, cx| app.connect(&id, cx)))
+                // 本机的 ssh、kuaid 有一样不行：不用再连（经别的电脑转接的也要先连那台）
+                match (ssh.is_ok(), &local, &this.source) {
+                    (false, ..) => Next::Blocked(tr("本机无可用的 ssh")),
+                    (true, Err(_), _) => Next::Blocked(tr("本机 kuaid 无法使用")),
+                    (true, Ok(_), Source::Saved) => {
+                        Next::Connect(this.app.update(cx, |app, cx| app.connect(&id, cx)))
+                    }
+                    (true, Ok(local), Source::Form(test)) => {
+                        Next::Test(test.clone(), local.clone())
+                    }
+                }
             });
-            let Ok(connecting) = connecting else {
+            let Ok(next) = next else {
                 return;
             };
-            let outcome = match (connecting, probing) {
-                (Some(connecting), _) => match connecting.await {
+            let outcome = match next {
+                Next::Blocked(why) => Outcome::Blocked(why),
+                Next::Connect(connecting) => match connecting.await {
                     Ok(conn) => {
                         // 连上了：问 kuaid 现在有几个终端
                         let terms = conn.term_list().await.ok().map(|list| list.len());
                         Outcome::Connected(conn, terms)
                     }
-                    Err(message) => Outcome::Failed(message.to_string(), None),
+                    // 错在哪一段下面从 `AppState` 读
+                    Err(message) => Outcome::Failed(message.to_string(), Fault::After),
                 },
-                (None, Some(probing)) => match probing.await {
-                    Ok(probe) => Outcome::Probed(probe),
-                    Err(err) => Outcome::Failed(
-                        format!("{err:#}"),
-                        fr_channel::login_failure(&err).cloned(),
-                    ),
-                },
-                (None, None) => Outcome::NoSsh,
+                Next::Test(test, local) => {
+                    synced.await;
+                    let options = HostOptions {
+                        jumps: test.jumps,
+                        ..HostOptions::default()
+                    };
+                    match local.host_test(&test.server, &test.secret, &options).await {
+                        Ok(tested) => Outcome::Probed(tested),
+                        Err(err) => Outcome::Failed(format!("{err:#}"), Fault::of(&err)),
+                    }
+                }
             };
             this.update(cx, |this, cx| {
                 let layout = this.layout();
                 match &outcome {
-                    Outcome::NoSsh => {
-                        for step in this.steps.iter_mut().take(layout.git() + 1).skip(1) {
-                            step.skip(tr("本机无可用的 ssh"));
+                    Outcome::Blocked(why) => {
+                        let after = Layout::LOCAL + 1;
+                        for step in this.steps.iter_mut().take(layout.git() + 1).skip(after) {
+                            step.skip(why);
                         }
                     }
                     Outcome::Connected(conn, terms) => {
@@ -913,18 +985,12 @@ impl Diagnose {
                     Outcome::Probed(probe) => {
                         fill_probe(&mut this.steps, &layout, &this.target, probe)
                     }
-                    Outcome::Failed(message, failure) => {
-                        let failure = match this.source {
-                            Source::Saved => this.app.read(cx).last_login_failure(&this.target.id),
-                            Source::Form(_) => failure.clone(),
+                    Outcome::Failed(message, fault) => {
+                        let fault = match this.source {
+                            Source::Saved => this.app.read(cx).last_fault(&this.target.id),
+                            Source::Form(_) => fault.clone(),
                         };
-                        fill_failure(
-                            &mut this.steps,
-                            &layout,
-                            &this.target,
-                            message,
-                            failure.as_ref(),
-                        );
+                        fill_failure(&mut this.steps, &layout, &this.target, message, &fault);
                     }
                 }
                 this.running = false;
@@ -1224,7 +1290,7 @@ impl Summary {
         let app = self.app.read(cx);
         let mut redact = Redact::new();
         let mut hosts = String::new();
-        for (ix, server) in app.settings.servers.iter().enumerate() {
+        for (ix, server) in app.settings.servers().iter().enumerate() {
             let state = match app.status(&server.id) {
                 ConnStatus::Idle => tr("未连接").to_string(),
                 ConnStatus::Connecting => tr("正在连接").to_string(),
@@ -1316,9 +1382,12 @@ impl Render for Summary {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Redact, State, Target, fill_probe, hide_ipv4, initial_steps, without_raw};
+    use super::{
+        Fault, Layout, Redact, State, Target, fill_failure, fill_probe, hide_ipv4, initial_steps,
+        without_raw,
+    };
     use crate::settings::Auth;
-    use fr_channel::Probe;
+    use fr_channel::HostTested;
 
     fn target(jumps: usize) -> Target {
         Target {
@@ -1334,8 +1403,8 @@ mod tests {
         }
     }
 
-    fn probe(os: &str, kuaid: Option<bool>, git: Option<&str>) -> Probe {
-        Probe {
+    fn probe(os: &str, kuaid: Option<bool>, git: Option<&str>) -> HostTested {
+        HostTested {
             os: os.into(),
             arch: "x86_64".into(),
             supported: os == "Linux" || os == "Windows",
@@ -1343,6 +1412,61 @@ mod tests {
             kuaid,
             git: git.map(String::from),
         }
+    }
+
+    /// 步骤依次是本机 ssh、本机 kuaid、各台跳板机、登录、主机 kuaid、主机 git、映射。
+    #[test]
+    fn 本机_kuaid_排在本机_ssh_后面_跳板机在它后面() {
+        let target = target(2);
+        let layout = Layout { jumps: 2 };
+        let steps = initial_steps(&target);
+        assert_eq!(steps.len(), layout.winfsp() + 1);
+        let at = [
+            Layout::SSH,
+            Layout::LOCAL,
+            layout.jump(0),
+            layout.jump(1),
+            layout.login(),
+            layout.kuaid(),
+            layout.git(),
+            layout.winfsp(),
+        ];
+        assert_eq!(at, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(steps[Layout::LOCAL].name, "本机 kuaid");
+        assert_eq!(steps[layout.jump(1)].name, "跳板机 j1");
+        assert_eq!(steps[layout.kuaid()].name, "主机 kuaid");
+    }
+
+    /// 没连成的各种情况写在哪一步：没走到的不写「已连接」「已登录」。
+    #[test]
+    fn 连接失败按错在哪一段填各步() {
+        let target = target(1);
+        let layout = Layout { jumps: 1 };
+        let states = |fault: &Fault, message: &str| {
+            let mut steps = initial_steps(&target);
+            fill_failure(&mut steps, &layout, &target, message, fault);
+            steps
+        };
+        let state_of = |steps: &[super::Step]| -> Vec<State> {
+            (Layout::LOCAL..=layout.git())
+                .map(|at| steps[at].state)
+                .collect()
+        };
+        use State::{Bad, Skip, Wait};
+        // 没去连（跳板机停用着）：写在登录那一步，跳板机没检查
+        let steps = states(&Fault::Refused, "跳板机 j0 已停用");
+        assert_eq!(state_of(&steps), [Wait, Skip, Bad, Skip, Skip]);
+        assert_eq!(steps[layout.login()].text, "跳板机 j0 已停用");
+        assert_eq!(steps[layout.jump(0)].why, "");
+        assert_eq!(steps[layout.kuaid()].why, "未连接");
+        // 等结果的时候和本机 kuaid 的连接断了：写在本机 kuaid 那一步
+        let steps = states(&Fault::Local, "连接已断开");
+        assert_eq!(state_of(&steps), [Bad, Skip, Skip, Skip, Skip]);
+        assert_eq!(steps[layout.git()].why, "本机 kuaid 无法使用");
+        // 登录上以后出的错：写在主机 kuaid 那一步
+        let steps = states(&Fault::After, "kuaid 启动失败");
+        assert_eq!(state_of(&steps), [Wait, State::Ok, State::Ok, Bad, Skip]);
+        assert_eq!(steps[layout.git()].why, "kuaid 未启动");
     }
 
     /// 测试连接登录上了：kuaid 没装不算失败（保存后连接时装），git 照版本判断。
@@ -1386,7 +1510,7 @@ mod tests {
         let target = target(0);
         let layout = Layout { jumps: 0 };
         let mut steps = initial_steps(&target);
-        let arm = Probe {
+        let arm = HostTested {
             arch: "aarch64".into(),
             arch_supported: false,
             ..probe("Linux", Some(false), Some("git version 2.43.0"))

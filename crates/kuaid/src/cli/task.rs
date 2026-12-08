@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::args::{ConfirmArg, MissedArg, OverlapArg, TaskCmd, TaskFields, WorktreeArg};
 use super::client::Client;
-use super::data::{read_json, repo_path, toggle};
+use super::data::{is_dir, read_json, repo_path, toggle};
 use super::out::{self, Ctx, Table};
 
 /// 等运行结束时多久看一次
@@ -300,7 +300,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             };
             task.id = new_id(&file);
             task.rev = 0;
-            edit(&mut task, &fields, &store, &file, &client, true)?;
+            edit(&mut task, &fields, &store, &file, &mut client, true)?;
             let id = task.id.clone();
             apply(
                 &mut client,
@@ -326,7 +326,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 read.rev = task.rev;
                 task = read;
             }
-            edit(&mut task, &fields, &store, &file, &client, false)?;
+            edit(&mut task, &fields, &store, &file, &mut client, false)?;
             apply(
                 &mut client,
                 vec![TaskOp::Set {
@@ -427,7 +427,7 @@ fn edit(
     fields: &TaskFields,
     store: &fr_core::store::Store,
     file: &TaskFile,
-    client: &Client,
+    client: &mut Client,
     new: bool,
 ) -> Result<()> {
     if let Some(name) = &fields.name {
@@ -442,7 +442,10 @@ fn edit(
     if let Some(repo) = &fields.repo {
         task.repo = match repo.trim() {
             "-" | "" => String::new(),
-            query => repo_path(store, query, client.windows())?,
+            query => {
+                let windows = client.windows();
+                repo_path(store, query, windows, |full| is_dir(client, full))?
+            }
         };
     }
     if let Some(query) = &fields.preset {

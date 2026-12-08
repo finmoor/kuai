@@ -1,7 +1,8 @@
-//! 找要上传到服务器的 kuaid 程序（Linux 版和 Windows 版），算出它在服务器上的目录名。
+//! 找随带的 kuaid 程序（Linux 版和 Windows 版），算出它装在 `~/.kuai/` 下的目录名：这台电脑用的装到
+//! 本机，各平台的交给本机的 kuaid，主机上没有这一版时由它装上。
 //!
 //! 目录名是 `<版本>-<程序内容的哈希>`：开发时版本号不变、程序在变，
-//! 靠哈希区分，服务器上的旧程序会被换掉。
+//! 靠哈希区分，主机上的旧程序会被换掉。
 //!
 //! Windows 版 kuaid 旁边还带着新版 ConPTY（`conpty.dll`、`OpenConsole.exe`，见 `vendor/conpty`），
 //! 和它一起装、一起传，也算进哈希。
@@ -11,6 +12,7 @@ use fr_core::tf;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::protocol::{Bundle, Kit, KitFile};
 
 /// 服务器是哪种系统。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +99,7 @@ impl Binaries {
         Ok(Binaries { found, build })
     }
 
-    /// 服务器上 `~/.kuai/` 下的目录名。
+    /// `~/.kuai/` 下的目录名。
     pub fn dir_name(&self) -> String {
         format!(
             "{}-{:012x}",
@@ -106,46 +108,30 @@ impl Binaries {
         )
     }
 
-    /// 带没带给这种系统、这种 CPU 架构用的那一份（测试连接时先说清楚，不等到连接时才报）。
-    pub fn has(&self, os: Os, arch: &str) -> bool {
-        self.found
-            .iter()
-            .any(|found| found.target.os == os && found.target.arch.eq_ignore_ascii_case(arch))
-    }
-
-    /// 这一版带了这种系统的哪几种 CPU 架构（`x86_64`、`AMD64`……）。
-    pub fn arches(&self, os: Os) -> Vec<&'static str> {
-        self.found
-            .iter()
-            .filter(|found| found.target.os == os)
-            .map(|found| found.target.arch)
-            .collect()
-    }
-
-    /// 给某种系统、某种 CPU 架构用的那一份。没有的话说清是这一版不支持这种架构、支持哪些：
-    /// 原来只说「暂无对应的 kuaid」，看不出是 ARM 的主机用不了。
-    fn found_for(&self, os: Os, arch: &str) -> Result<&Found> {
-        let found = self
-            .found
-            .iter()
-            .find(|found| found.target.os == os && found.target.arch.eq_ignore_ascii_case(arch));
-        let Some(found) = found else {
-            let system = match os {
-                Os::Linux => "Linux",
-                Os::Windows => "Windows",
-            };
-            let list = self.arches(os).join(tr("、"));
-            bail!(
-                "{}",
-                tf!(
-                    "此版本不支持 {system}（{arch}）的 CPU 架构。支持：{list}。",
-                    system,
-                    arch,
-                    list
-                )
-            );
-        };
-        Ok(found)
+    /// 随带的各平台 kuaid 在哪：连主机时交给本机的 kuaid，主机上没有这一版就由它装上。
+    pub fn bundle(&self) -> Bundle {
+        let path = |path: &Path| path.to_string_lossy().into_owned();
+        let kits = (self.found.iter())
+            .map(|found| Kit {
+                os: match found.target.os {
+                    Os::Linux => "linux".into(),
+                    Os::Windows => "windows".into(),
+                },
+                arch: found.target.arch.into(),
+                // 程序在最前，后面是带的文件
+                files: std::iter::once((found.target.file, &found.path))
+                    .chain(found.extras.iter().map(|(name, path)| (*name, path)))
+                    .map(|(name, file)| KitFile {
+                        name: name.into(),
+                        path: path(file),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Bundle {
+            build: self.dir_name(),
+            kits,
+        }
     }
 
     /// 把这台电脑用的那一份装到 `<home>/.kuai/<版本>-<哈希>/` 下，返回装好的程序和这次是不是新装的。
@@ -165,25 +151,6 @@ impl Binaries {
         let installed = dir.join(found.target.file);
         let fresh = place(&found.path, &dir, found.target.file)?;
         Ok((installed, fresh))
-    }
-
-    /// 读出给某种系统、某种 CPU 架构用的程序。
-    pub fn binary_for(&self, os: Os, arch: &str) -> Result<Vec<u8>> {
-        let path = &self.found_for(os, arch)?.path;
-        std::fs::read(path).with_context(|| tf!("无法读取 {path}", path = path.display()))
-    }
-
-    /// 读出要传上去的全部文件（名字、内容）：程序在最前，后面是带的文件。
-    pub fn files_for(&self, os: Os, arch: &str) -> Result<Vec<(&'static str, Vec<u8>)>> {
-        let found = self.found_for(os, arch)?;
-        std::iter::once((found.target.file, &found.path))
-            .chain(found.extras.iter().map(|(name, path)| (*name, path)))
-            .map(|(name, path)| {
-                let bytes = std::fs::read(path)
-                    .with_context(|| tf!("无法读取 {path}", path = path.display()))?;
-                Ok((name, bytes))
-            })
-            .collect()
     }
 }
 

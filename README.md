@@ -134,10 +134,11 @@ Git 页是一个完整的图形化 Git 客户端，界面和操作向 [Fork](htt
 
 ## 命令行
 
-窗口里的会话、仓库、工作区、预设、定时任务、SSH 主机和文件，在主机上用 `kuai` 命令同样能查看和操作。入口 `~/.kuai/bin/kuai` 已加进 PATH（Linux 上经 `~/.local/bin`），终端中直接运行 `kuai` 即可，`--current` 指当前终端。
+窗口里的会话、仓库、工作区、预设、定时任务、主机、SSH 主机和文件，用 `kuai` 命令同样能查看和操作：在主机上运行，操作的是这台主机；在电脑上加 `--host <主机>`，操作的是那台主机。入口 `~/.kuai/bin/kuai` 已加进 PATH（Linux 上经 `~/.local/bin`），终端中直接运行 `kuai` 即可，`--current` 指当前终端。
 
 ```bash
 kuai session list                           # 这台主机上的会话：终端、SSH、对话
+kuai --host vps session list                # 在电脑上查看主机 vps 上的会话
 kuai session new --cwd ~/app -- claude      # 新开一个终端运行 Claude Code
 kuai session send t3 "运行测试，修复失败的用例" --enter
 kuai session capture t3 --tail 20           # t3 屏幕上的最后 20 行
@@ -181,7 +182,7 @@ kuai task run nightly-review --wait         # 立即运行定时任务，等它�
 | 远程主机 | 要用的 AI 助手，已安装并登录 | Claude Code：`curl -fsSL https://claude.ai/install.sh \| bash`（Windows 主机在 PowerShell 中运行 `irm https://claude.ai/install.ps1 \| iex`），安装后新开一个终端运行 `claude`，按提示登录；提示找不到 `claude` 时，按安装脚本的说明将 `~/.local/bin` 加入 PATH。Codex：`npm install -g @openai/codex`。OpenCode：`npm install -g opencode-ai` |
 
 - **主机**可以是 Linux（x86_64）的 VPS、云服务器或开发机，也可以是开启了 OpenSSH 服务的 Windows 电脑；支持多级**跳板机**，跳板机上不安装任何程序。
-- **连接**使用系统的 OpenSSH 客户端，沿用 `~/.ssh/config`、密钥和 ssh-agent；密码和私钥口令保存在 Windows 凭据管理器或 Linux 的系统钥匙圈中。
+- **连接**使用系统的 OpenSSH 客户端，沿用 `~/.ssh/config`、密钥和 ssh-agent；密码和私钥口令保存在 Windows 凭据管理器中，Linux 上保存在 `~/.kuai` 下仅本人可读的文件中。
 - **工作区**是仓库上的标签，用来筛选常一起使用的仓库，保存在仓库所在的主机上：换一台电脑连接，看到的是同一份。
 - **更新**：新版 Kuai 连接时自动更新主机上的 kuaid，正在运行的终端不受影响。
 - **原来用 tmux 的**：主机上已有的 tmux 会话，在 Kuai 的终端中照常 `tmux attach` 接回即可。新任务建议直接在 Kuai 的终端中运行，不必再套一层 tmux：Kuai 的终端本身就常驻在主机上，而套在 tmux 中的程序在 Kuai 看来只是 tmux，「会话」页的停下提醒和消息刻度对它不准确。
@@ -224,6 +225,8 @@ kuai task run nightly-review --wait         # 立即运行定时任务，等它�
 flowchart LR
     subgraph pc["你的电脑 · Windows 或 Linux"]
         app["Kuai<br/>GPUI 客户端"]
+        cli["命令行 kuai"]
+        lk["kuaid<br/>连接各台主机"]
     end
     subgraph host["远程主机 · Linux 或 Windows"]
         kd["kuaid<br/>常驻，无需 root"]
@@ -231,7 +234,9 @@ flowchart LR
         term["终端会话"]
         files["文件"]
     end
-    app ==>|"SSH 的标准输入输出<br/>不对外开放端口"| kd
+    app --> lk
+    cli --> lk
+    lk ==>|"SSH 的标准输入输出<br/>每台主机一条，不对外开放端口"| kd
     kd --> git
     kd --> term
     kd --> files
@@ -240,7 +245,7 @@ flowchart LR
 - **git 在主机上执行。** 客户端只接收结果并负责显示；解析输出、计算提交图布局的代码（`fr-core`）由客户端和 kuaid 共用。
 - **kuaid 是一个静态链接的单文件程序**（Linux 版约 3 MB），经 SSH 上传到 `~/.kuai` 下。所有客户端断开、终端全部结束且没有启用的定时任务时，10 分钟后它自动退出；可在标题栏的主机按钮 →「管理…」→「常驻进程」中设为开机时启动（Linux 写当前用户的 crontab，不需要 root）。
 - **通信只经过 SSH 的标准输入输出**，沿用系统已有的密钥和配置，不需要在防火墙上另开端口，也不需要额外的账号。
-- **窗口和命令行，同一套接口。** 客户端经 SSH 连到主机上的 kuaid，命令行 `kuai` 在主机上经本机通道连它（Linux 是 Unix 套接字，Windows 是命名管道）：窗口里能做的，命令行也能做。
+- **窗口和命令行，同一套接口。** Kuai 和命令行 `kuai` 都经本机通道（Linux 是 Unix 套接字，Windows 是命名管道）连这台电脑上的 kuaid，由它经 SSH 连各台主机上的 kuaid，同一台主机只建一条连接、大家共用：窗口里能做的，命令行也能做，在电脑上、在主机上都行。
 - **原生界面。** 客户端使用 Rust 和 [GPUI](https://www.gpui.rs/)（经 [gpui-kit](https://github.com/longbridge/gpui-kit) 引入）编写，由显卡绘制。技术验证时，在 20 万个提交、13 条并行泳道的测试仓库上，解析历史用时 79 ms，计算泳道布局用时 14 ms，滚动时每帧绘制平均 2.7 ms。
 
 ## 安全
@@ -252,7 +257,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 - **主机上不需要 root，不对外开放端口。** kuaid 安装在用户目录中，以登录用户的身份运行，权限不超过该用户经 SSH 登录后原有的权限。Linux 主机上它不监听任何端口，只使用 `~/.kuai/run` 中的 Unix 套接字，目录和套接字仅本人可访问，并核对连接方是否为本人；Windows 主机上它只接受本账号经命名管道的连接，不监听端口，也不接受来自网络的连接。
 - **主机上的程序接触不到电脑。** Kuai 的协议中只有电脑向主机发请求（主机一侧只会在需要密码时请你输入），主机上的程序（包括 Claude Code）不能反过来读写电脑上的文件；主机上的文件，只在你打开、下载或映射到本机时才到电脑上。终端的剪贴板读取请求（OSC 52）不应答，程序只能写入剪贴板，读不到其中的内容；终端中打印的网址和路径，由你点击才打开，转发主机的 `localhost` 端口前先询问。例外是 ssh-agent 转发：开启后（主机设置中的选项，或 `~/.ssh/config` 中的 `ForwardAgent yes`），连接期间主机上的程序可以用你的密钥登录其他机器，非必要不要开启。
 - **主机密钥。** 首次连接一台主机时，Kuai 显示其密钥指纹，确认后才记入 `known_hosts` 并继续连接；此后密钥发生变化，Kuai 拒绝连接。指纹可在主机上用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 查看（文件名随密钥类型而定）。
-- **密码和私钥口令**保存在 Windows 凭据管理器或 Linux 的系统钥匙圈（Secret Service）中，不写入设置文件，不出现在命令行和日志中。ssh-agent 转发默认关闭，可按主机开启。
+- **密码和私钥口令**保存在 Windows 凭据管理器中，Linux 上保存在系统钥匙圈（Secret Service）或 `~/.kuai` 下仅本人可读的文件中，不写入设置文件，不出现在命令行和日志中。ssh-agent 转发默认关闭，可按主机开启。
 - **更新。** 新版本从 GitHub Releases 下载，安装前核对 SHA-256，核对不通过不安装。主机上的 kuaid 随客户端一同发布，经 SSH 上传，主机无需联网下载。安装包目前没有代码签名。
 - **开源。** 客户端和 kuaid 的源码都在本仓库中，可自行审阅和构建。
 
@@ -341,7 +346,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | 路径 | 内容 |
 |---|---|
 | `crates/fr-core` | 调用 git、解析输出、计算提交图布局、通信协议、界面语言（`i18n.rs`，英文译文在 `locales/en.json`）；不依赖界面，客户端和 kuaid 共用 |
-| `crates/fr-channel` | 仓库通道：本机仓库在进程内执行 git，远程主机上的仓库经 ssh 交给 kuaid（连接复用、自动安装 kuaid、终端接口）；测试工具 `fr-probe` |
+| `crates/fr-channel` | 仓库通道：本机仓库在进程内执行 git，远程主机上的仓库交给主机上的 kuaid（经本机的 kuaid 连过去，到一台主机的 ssh 各个窗口、命令共用）；测试工具 `fr-probe` |
 | `crates/fr-app` | GPUI 客户端 |
 | `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
 | `crates/fr-mount` | 把主机上的目录映射成本机的盘符或文件夹，读写变成 kuaid 的 `fs.*` 请求：Windows 上是 WinFsp 的薄绑定（运行时加载它的 DLL），Linux 上是 FUSE（fuser，经系统的 fusermount3） |
@@ -369,13 +374,13 @@ cargo build-kuaid
 # 已经在运行时交给运行着的那个，测试时用 FR_SETTINGS 换一个设置文件
 cargo run --release -p fr-app -- [目录]
 
-# 测通道：本机仓库，或者主机上的仓库（需要时自动上传 kuaid）
+# 测通道：本机仓库，或者主机上的仓库（<主机> 是 `kuai host list` 里的编号，由本机的 kuaid 去连）
 cargo run --release -p fr-channel --bin fr-probe -- --repo .testdata/big-repo local
-MSYS_NO_PATHCONV=1 cargo run --release -p fr-channel --bin fr-probe -- --repo <主机上的仓库路径> <ssh 目标>
+MSYS_NO_PATHCONV=1 cargo run --release -p fr-channel --bin fr-probe -- --repo <主机上的仓库路径> <主机>
 
 # 测主机上的终端：开（或者接上）这个仓库的终端敲一条命令、列出终端会话、结束它
-cargo run --release -p fr-channel --bin fr-probe -- --repo <主机上的仓库路径> <ssh 目标> --term "echo hi"
-cargo run --release -p fr-channel --bin fr-probe -- --repo <主机上的仓库路径> <ssh 目标> --term-list
+cargo run --release -p fr-channel --bin fr-probe -- --repo <主机上的仓库路径> <主机> --term "echo hi"
+cargo run --release -p fr-channel --bin fr-probe -- --repo <主机上的仓库路径> <主机> --term-list
 
 # 单元测试
 cargo test --workspace

@@ -273,7 +273,7 @@ impl AppState {
 
     /// 找一条映射：它在哪台服务器上。
     pub fn mapping(&self, id: &str) -> Option<(&Server, &Mapping)> {
-        self.settings.servers.iter().find_map(|server| {
+        self.settings.servers().iter().find_map(|server| {
             let mapping = server.mappings.iter().find(|m| m.id == id)?;
             Some((server, mapping))
         })
@@ -361,24 +361,21 @@ impl AppState {
         let before = self
             .mapping(&id)
             .map(|(server, old)| (self.settings.explorer_name(server, old), old.local.clone()));
-        let entry = self.settings.servers.iter_mut().find(|s| s.id == server)?;
+        self.server(server)?;
         // 只改了「自动映射」、名称：不用重新映射
-        let same_place = |old: &Mapping| {
-            old.remote == mapping.remote
-                && old.local == mapping.local
-                && old.read_only == mapping.read_only
+        let same_place = |old: &Mapping, new: &Mapping| {
+            old.remote == new.remote && old.local == new.local && old.read_only == new.read_only
         };
-        let remount = match entry.mappings.iter_mut().find(|m| m.id == id) {
-            Some(old) => {
-                let changed = !same_place(old);
-                *old = mapping;
-                changed
+        let mut remount = true;
+        self.settings.edit_host_pref(server, |prefs| {
+            match prefs.mappings.iter_mut().find(|m| m.id == mapping.id) {
+                Some(old) => {
+                    remount = !same_place(old, &mapping);
+                    *old = mapping;
+                }
+                None => prefs.mappings.push(mapping),
             }
-            None => {
-                entry.mappings.push(mapping);
-                true
-            }
-        };
+        });
         let after = self
             .mapping(&id)
             .map(|(server, now)| (self.settings.explorer_name(server, now), now.local.clone()));
@@ -418,8 +415,10 @@ impl AppState {
             set_explorer_label(&unc, None, &mapping.local);
         }
         self.unmount_mapping(id, cx).detach();
-        for server in &mut self.settings.servers {
-            server.mappings.retain(|mapping| mapping.id != id);
+        if let Some(server) = self.mapping(id).map(|(server, _)| server.id.clone()) {
+            self.settings.edit_host_pref(&server, |prefs| {
+                prefs.mappings.retain(|mapping| mapping.id != id)
+            });
         }
         self.save();
         cx.notify();
@@ -471,6 +470,12 @@ impl AppState {
             .server(server)
             .map(|server| server.mappings.iter().map(|m| m.id.clone()).collect())
             .unwrap_or_default();
+        self.unmount_mappings(&ids, cx)
+    }
+
+    /// 断开这几条映射（主机已经从名单里移除时，它的映射只有旧名单里还查得到）。返回的任务同
+    /// [`Self::unmount_server`]。
+    pub(crate) fn unmount_mappings(&mut self, ids: &[String], cx: &mut Context<Self>) -> Task<()> {
         let closing: Vec<Task<()>> = ids.iter().map(|id| self.unmount_mapping(id, cx)).collect();
         cx.background_executor().spawn(async move {
             for closing in closing {
@@ -522,7 +527,7 @@ impl AppState {
     fn mount_all_ready(&mut self, cx: &mut Context<Self>) {
         let ready: Vec<String> = self
             .settings
-            .servers
+            .servers()
             .iter()
             .filter(|server| {
                 matches!(
@@ -835,7 +840,7 @@ pub fn map_dialog(
     let taken: Vec<String> = app
         .read(cx)
         .settings
-        .servers
+        .host_prefs
         .iter()
         .flat_map(|s| s.mappings.iter())
         .filter(|m| m.id != old.id)
@@ -957,7 +962,7 @@ pub fn map_dialog(
                         return fail(tr("文件夹非空，请选择空文件夹或新文件夹").into(), window);
                     }
                 }
-                let clash = app.read(cx).settings.servers.iter().any(|s| {
+                let clash = app.read(cx).settings.host_prefs.iter().any(|s| {
                     s.mappings
                         .iter()
                         .any(|m| m.id != old.id && m.local.eq_ignore_ascii_case(&local))

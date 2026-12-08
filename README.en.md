@@ -134,10 +134,11 @@ Also: Chinese and English UI, 13 color themes, start at sign-in, several windows
 
 ## Command line
 
-The sessions, repositories, workspaces, presets, scheduled tasks, SSH hosts and files you see in the window can also be listed and changed with the `kuai` command on the host. Its entry point `~/.kuai/bin/kuai` is on PATH (through `~/.local/bin` on Linux), so just run `kuai` in a terminal; `--current` means the terminal you are in.
+The sessions, repositories, workspaces, presets, scheduled tasks, hosts, SSH hosts and files you see in the window can also be listed and changed with the `kuai` command: run on a host, it works on that host; run on your computer with `--host <host>`, it works on that host. Its entry point `~/.kuai/bin/kuai` is on PATH (through `~/.local/bin` on Linux), so just run `kuai` in a terminal; `--current` means the terminal you are in.
 
 ```bash
 kuai session list                           # sessions on this host: terminals, SSH, chats
+kuai --host vps session list                # from your computer: the sessions on host vps
 kuai session new --cwd ~/app -- claude      # open a terminal running Claude Code
 kuai session send t3 "Run the tests and fix the failing ones" --enter
 kuai session capture t3 --tail 20           # the last 20 lines on t3's screen
@@ -181,7 +182,7 @@ For a repository on this computer: choose "Manage this computer…" from the hos
 | Remote host | The AI assistants you want to use, installed and signed in | Claude Code: `curl -fsSL https://claude.ai/install.sh \| bash` (on a Windows host run `irm https://claude.ai/install.ps1 \| iex` in PowerShell), then open a new terminal, run `claude` and follow the prompts to sign in; if `claude` is not found, add `~/.local/bin` to PATH as the installer describes. Codex: `npm install -g @openai/codex`. OpenCode: `npm install -g opencode-ai` |
 
 - **A host** can be a Linux (x86_64) VPS, cloud server or dev box, or a Windows computer with the OpenSSH server enabled; multi-level **jump hosts** are supported, and nothing is installed on the jump host.
-- **Connections** use the system OpenSSH client, along with your `~/.ssh/config`, keys and ssh-agent; passwords and key passphrases are kept in Windows Credential Manager or the Linux keyring.
+- **Connections** use the system OpenSSH client, along with your `~/.ssh/config`, keys and ssh-agent; passwords and key passphrases are kept in Windows Credential Manager, and on Linux in a file under `~/.kuai` that only you can read.
 - **Workspaces** are labels on repositories, used to filter the ones you use together. They are stored on the host that holds the repositories: connect from another computer and you see the same list.
 - **Updates**: a newer Kuai updates `kuaid` on the host when it connects, without interrupting running terminals.
 - **Coming from tmux**: reattach existing tmux sessions on the host with `tmux attach` in a Kuai terminal as usual. Start new tasks directly in Kuai's terminal without another tmux layer: Kuai's terminals already live on the host, and a program inside tmux looks like just tmux to Kuai, so stop alerts and message marks on the Sessions page are not accurate for it.
@@ -224,6 +225,8 @@ The binaries are not code-signed: on first run Windows may show "Windows protect
 flowchart LR
     subgraph pc["Your computer · Windows or Linux"]
         app["Kuai<br/>GPUI client"]
+        cli["kuai command"]
+        lk["kuaid<br/>connects to the hosts"]
     end
     subgraph host["Remote host · Linux or Windows"]
         kd["kuaid<br/>resident, no root"]
@@ -231,7 +234,9 @@ flowchart LR
         term["terminal sessions"]
         files["files"]
     end
-    app ==>|"stdin / stdout of SSH<br/>no open port"| kd
+    app --> lk
+    cli --> lk
+    lk ==>|"stdin / stdout of SSH<br/>one per host, no open port"| kd
     kd --> git
     kd --> term
     kd --> files
@@ -240,7 +245,7 @@ flowchart LR
 - **git runs on the host.** The client only receives the output and draws it; the code that parses it and lays out the commit graph (`fr-core`) is shared by the client and `kuaid`.
 - **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot under the host button in the title bar → "Manage …" → "Daemon" (on Linux through the user's crontab, no root needed).
 - **All traffic goes through the stdin and stdout of SSH**, using the keys and configuration you already have: no port to open in a firewall, no extra account.
-- **One interface for the window and the command line.** The client reaches `kuaid` on the host over SSH; the `kuai` command reaches it on the host through a local channel (a Unix socket on Linux, a named pipe on Windows). Whatever the window can do, the command line can too.
+- **One interface for the window and the command line.** Kuai and the `kuai` command both reach the `kuaid` on your computer through a local channel (a Unix socket on Linux, a named pipe on Windows), and it reaches the `kuaid` on each host over SSH, with one connection per host that everything shares. Whatever the window can do, the command line can too, on your computer or on the host.
 - **A native UI.** The client is written in Rust with [GPUI](https://www.gpui.rs/) (via [gpui-kit](https://github.com/longbridge/gpui-kit)) and drawn on the GPU. In the feasibility test, on a repository with 200,000 commits and up to 13 parallel lanes, parsing the history took 79 ms, laying out the lanes 14 ms, and a frame while scrolling 2.7 ms on average.
 
 ## Security
@@ -252,7 +257,7 @@ Kuai does not implement its own connection or authentication; it leaves both to 
 - **No root and no port open to the network on the host.** `kuaid` lives in the user's home directory and runs as the signed-in user, with no more rights than that user already has over SSH. On Linux hosts it listens on no port at all, only on a Unix socket in `~/.kuai/run`; the directory and the socket are accessible to that user alone, and it checks that whoever connects is that user. On Windows hosts it accepts connections only from that user's account through a named pipe; it listens on no port and refuses connections from the network.
 - **Programs on the host cannot reach your computer.** In Kuai's protocol only your computer sends requests to the host (the host side only ever asks you to type a password when one is needed), so programs on the host, Claude Code included, cannot read or write files on your computer; files on the host arrive on your computer only when you open, download or map them. Clipboard read requests from the terminal (OSC 52) go unanswered: a program can write to the clipboard but cannot read what is in it. URLs and paths printed in a terminal open only when you click them, and Kuai asks before forwarding a `localhost` port from the host. The exception is ssh-agent forwarding: when it is on (the option in the host's settings, or `ForwardAgent yes` in `~/.ssh/config`), programs on the host can use your keys to sign in to other machines for as long as you are connected, so leave it off unless you need it.
 - **Host keys.** The first time you connect to a host, Kuai shows its key fingerprint and records it in `known_hosts` only after you confirm; if the key later changes, Kuai refuses to connect. To look up a fingerprint, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host (the file name depends on the key type).
-- **Passwords and key passphrases** are kept in Windows Credential Manager or the Linux keyring (Secret Service), not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
+- **Passwords and key passphrases** are kept in Windows Credential Manager, and on Linux in the keyring (Secret Service) or in a file under `~/.kuai` that only you can read, not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
 - **Updates.** New versions are downloaded from GitHub Releases and checked against their SHA-256 before installing; a file that does not match is not installed. `kuaid` ships inside the client and is uploaded over SSH, so the host downloads nothing. The installers are not code-signed yet.
 - **Open source.** The client and `kuaid` are both in this repository, to read and to build yourself.
 

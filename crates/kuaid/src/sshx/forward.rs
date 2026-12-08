@@ -53,14 +53,21 @@ fn command(
         ForwardKind::Dynamic => ["-D".to_string(), listen],
     };
     let (cmd, tags) = super::command(dial, (&forward.host, ""), quiet)?;
-    // 一样的登录参数和环境变量；`--` 前面加上转发的那几样，最后那条远程命令不要
+    Ok((forwarding(&cmd, &rule), tags, route.len() + 1))
+}
+
+/// 把登录的命令（[`super::login::command`]，末尾是「-- 地址 远程命令」）改成只做转发的：一样的登录
+/// 参数和环境变量，`--` 前面加上 `-N` 和 `rule`（`-L 监听:目标` 这样的两项），最后那条远程命令不要。
+/// 转发不了（端口被占、主机不让转发）时 ssh 退出，不会悄悄只连上一半；登录上了打一行
+/// （[`ssh::STAGE_OPTIONS`]），拿来看开没开起来。
+pub fn forwarding(cmd: &Command, rule: &[String]) -> Command {
     let mut args: Vec<_> = cmd.get_args().collect();
     args.pop();
     let mut ssh = Command::new(cmd.get_program());
     for arg in args {
         if arg == "--" {
             ssh.args(["-N", "-o", "ExitOnForwardFailure=yes"]);
-            ssh.args(ssh::STAGE_OPTIONS).args(&rule);
+            ssh.args(ssh::STAGE_OPTIONS).args(rule);
         }
         ssh.arg(arg);
     }
@@ -70,7 +77,7 @@ fn command(
             None => ssh.env_remove(name),
         };
     }
-    Ok((ssh, tags, route.len() + 1))
+    ssh
 }
 
 /// 一次 ssh 怎么结束的。

@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fr_channel::{Channel, ConnectOptions, Connection, Jump};
+use fr_channel::{Channel, Connection, HostOptions, SecretKind};
+use fr_core::store::Op;
 use futures::FutureExt as _;
 use futures::future::{LocalBoxFuture, Shared};
 use gpui_kit::*;
@@ -28,11 +29,66 @@ pub fn save_failures() -> futures::channel::mpsc::UnboundedReceiver<String> {
     rx
 }
 
-/// 一次连接在登录阶段失败的详情，见 [`AppState::last_login_failure`]。
-type FailureSlot = Arc<std::sync::Mutex<Option<fr_channel::LoginFailure>>>;
+/// 一次连接没成，错在哪一段。留给诊断和后台重连看（见 [`AppState::last_fault`]）。
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Fault {
+    /// 登录阶段：连不上、登录不了哪台跳板机或者目标主机
+    Login(fr_channel::LoginFailure),
+    /// 本机这一段：本机的 kuaid 用不了、等结果时和它的连接断了，没走到主机
+    Local,
+    /// 没去连：名单里没有这台，它或者它要经过的哪台停用着
+    Refused,
+    /// 登录上以后：装不上、启动不了 kuaid，握手不成，git 太旧……还没出结果时也是它
+    #[default]
+    After,
+}
+
+impl Fault {
+    /// 请本机的 kuaid 连主机、测试连接没成的错误是哪一种。
+    pub(crate) fn of(err: &anyhow::Error) -> Fault {
+        use fr_core::protocol::{ApiError, ErrorCode};
+        if let Some(failure) = fr_channel::login_failure(err) {
+            return Fault::Login(failure.clone());
+        }
+        if fr_channel::local_trouble(err) {
+            return Fault::Local;
+        }
+        // 本机的 kuaid 没受理（拨号以前它就回了这几种错误码）
+        match ApiError::code_of(err) {
+            Some(
+                ErrorCode::NotFound
+                | ErrorCode::Conflict
+                | ErrorCode::BadRequest
+                | ErrorCode::Unsupported,
+            ) => Fault::Refused,
+            _ => Fault::After,
+        }
+    }
+
+    /// 在登录阶段的哪一步；别的是 None。
+    pub(crate) fn login(&self) -> Option<&fr_channel::LoginFailure> {
+        match self {
+            Fault::Login(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    /// 等一下再试可能就好：登录阶段连不上（超时、连接被拒绝、对方断开），或者毛病在本机这一段。
+    /// 登录被拒绝、主机密钥不对、取消了输入的再试也一样，还会再弹窗；没去连的、登录上以后才出的错
+    /// （kuaid 起不来、git 太旧）等也等不好。
+    fn brief(&self) -> bool {
+        match self {
+            Fault::Login(failure) => !failure.needs_user(),
+            Fault::Local => true,
+            Fault::Refused | Fault::After => false,
+        }
+    }
+}
+
+type FailureSlot = Arc<std::sync::Mutex<Fault>>;
 
 /// 直接连的服务器 ssh 连不上（超时、连接被拒绝、对方断开，多半是网络抖了一下、电脑刚醒）时，同一次
-/// 连接里再试几次，都不行才算连不上。登录被拒绝、主机密钥不对的不再试（见 `connect_with`）。
+/// 连接里再试几次，都不行才算连不上。登录被拒绝、主机密钥不对的不再试（见 [`Fault::brief`]）。
 pub(crate) const CONNECT_RETRIES: u32 = 5;
 /// 每次重试前等多久
 const CONNECT_RETRY_GAP: Duration = Duration::from_secs(2);
@@ -78,9 +134,9 @@ pub struct AppState {
     stages: HashMap<String, usize>,
     /// 还在连的：连不上、在第几次重试了（见 [`CONNECT_RETRIES`]）
     retrying: HashMap<String, u32>,
-    /// 最近一次连接失败在登录阶段的哪一步（诊断用，见 `diagnose`）；登录上以后才失败的是空的。
-    /// 开始连接时就放进来，后台线程在连接结果出来之前写好：等同一个结果的诊断框读到的一定是这一次的
-    login_failures: HashMap<String, FailureSlot>,
+    /// 最近一次连接没成、错在哪一段（见 [`Fault`]）。开始连接时就放进来，后台线程在连接结果出来
+    /// 之前写好：等同一个结果的诊断框读到的一定是这一次的
+    faults: HashMap<String, FailureSlot>,
     /// 最近一次连接失败的原因，连上、改了设置时去掉。后台重连的那几轮在连的时候主机页照样显示它和
     /// 「诊断…」（原来每轮重试时整个提示框都没了，点不到）
     last_failures: HashMap<String, SharedString>,
@@ -97,6 +153,16 @@ pub struct AppState {
     pub(crate) links: HashMap<String, Arc<Connection>>,
     /// 还没接好就要交的改动（第一次连上时一起交）
     pub(crate) pending: HashMap<String, Vec<fr_core::store::Op>>,
+    /// 各台电脑上正在交、还没回话的那几批改动（各一个号，见 `AppState::sending_batch`）。这期间那台
+    /// 推过来的那份可能还不含它们，先放在 `held` 里不换上：界面、按主机名单做的事（断开、卸映射）
+    /// 不来回跳
+    pub(crate) sending: HashMap<String, Vec<u64>>,
+    /// 下一批改动的号
+    pub(crate) next_batch: u64,
+    /// 见 `sending`：交的这会儿收到的最新一份
+    pub(crate) held: HashMap<String, fr_core::store::Store>,
+    /// 等本机的改动都交到本机 kuaid 的（见 `AppState::local_synced`）
+    pub(crate) local_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     /// 订阅各台电脑改动的任务；丢弃就不订阅了
     pub(crate) watches: HashMap<String, Task<()>>,
     /// 断开、连不上以后在后台重连的任务（见 `AppState::schedule_reconnect`），连上、不用了就去掉
@@ -107,28 +173,21 @@ pub struct AppState {
     pub(crate) local_machine: Option<String>,
     /// 这次运行里连上的各台电脑握手时报的标识（直接配置的、经别的电脑连的都记）
     pub(crate) machine_ids: HashMap<String, String>,
-    /// 启动时读设置文件出的问题（见 [`settings::LoadIssue`]）
-    pub(crate) load_issue: Option<settings::LoadIssue>,
-    /// 连上时用的、在弹窗里输入的密码或口令，等用户点「保存」（见 [`SecretTyped`]）。只在内存里，
-    /// 下次连接这台时换掉。连同输入时的目标地址一起记，保存时核对：改了地址就不能绑到新地址上
-    typed_secrets: HashMap<String, (String, String)>,
+    /// 连上时用的、在弹窗里输入的密码或口令（哪一种、内容），等用户点「保存」（见 [`SecretTyped`]）。
+    /// 只在内存里，下次连接这台时换掉；主机改了地址、跳板机就丢掉，不会绑到新地址上
+    typed_secrets: HashMap<String, (SecretKind, String)>,
     /// 各台主机上的定时任务和常驻进程的情况（见 `tasks`）
     pub(crate) tasks: crate::tasks::TaskState,
 }
 
 impl AppState {
-    pub fn new(
-        settings: Settings,
-        load_issue: Option<settings::LoadIssue>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(settings: Settings, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            load_issue,
             settings,
             conns: HashMap::new(),
             stages: HashMap::new(),
             retrying: HashMap::new(),
-            login_failures: HashMap::new(),
+            faults: HashMap::new(),
             last_failures: HashMap::new(),
             conn_dropped: HashMap::new(),
             save_later: None,
@@ -136,6 +195,10 @@ impl AppState {
             machines: HashMap::new(),
             links: HashMap::new(),
             pending: HashMap::new(),
+            sending: HashMap::new(),
+            next_batch: 0,
+            held: HashMap::new(),
+            local_waiters: Vec::new(),
             watches: HashMap::new(),
             reconnects: HashMap::new(),
             reconnect_kicked: None,
@@ -152,52 +215,96 @@ impl AppState {
         self.settings.server(id)
     }
 
-    /// 连上了：用的是弹窗里输入的密码、口令（存着的答得上就不会弹窗，所以输入过就是没存或存的不对），
-    /// 而且和这台主机现在的登录方式对得上，就留在内存里，发 [`SecretTyped`] 问要不要存。原来重装、
-    /// 凭据被删以后每次启动都要输，弹窗里也没有「记住」。
-    fn offer_typed_secret(
-        &mut self,
-        id: &str,
-        typed: &fr_channel::TypedSecret,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((kind, secret)) = typed.lock().unwrap().clone() else {
+    /// 主机 `id` 依次经过的跳板机的 id 和名字：本机的 kuaid 连它、转发它的端口时替哪台跳板机问的话，
+    /// 照这个写明。
+    pub(crate) fn host_jumps(&self, id: &str) -> Vec<(String, String)> {
+        (self.settings.route(id).iter())
+            .map(|jump| (jump.id.clone(), jump.name.clone()))
+            .collect()
+    }
+
+    /// 连上了：途中用的是弹窗里输入的密码、口令（存着的答得上就不会弹窗，所以输入过就是没存或存的
+    /// 不对），而且和这台主机现在的登录方式对得上，就留在内存里，发 [`SecretTyped`] 问要不要存。
+    /// 原来重装、凭据被删以后每次启动都要输，弹窗里也没有「记住」。
+    fn offer_typed_secret(&mut self, id: &str, conn: &Connection, cx: &mut Context<Self>) {
+        let Some((kind, secret)) = conn.typed_secret() else {
             return;
         };
         let Some(server) = self.server(id) else {
             return;
         };
-        let passphrase = match (server.auth, kind) {
-            (Auth::Password, fr_core::askpass::PromptKind::Password) => false,
-            (Auth::Key, fr_core::askpass::PromptKind::Passphrase) => true,
+        let kind = match (server.auth, kind) {
+            (Auth::Password, fr_core::askpass::PromptKind::Password) => SecretKind::Password,
+            (Auth::Key, fr_core::askpass::PromptKind::Passphrase) => SecretKind::Passphrase,
             _ => return,
         };
-        let destination = server.destination.clone();
-        self.typed_secrets
-            .insert(id.to_string(), (destination, secret));
+        self.typed_secrets.insert(id.to_string(), (kind, secret));
         cx.emit(SecretTyped {
             id: id.to_string(),
-            passphrase,
+            passphrase: kind == SecretKind::Passphrase,
         });
     }
 
-    /// 把连上时输入的密码、口令存进凭据管理器（系统钥匙圈）。存在后台做：Linux 上钥匙圈锁着时会
-    /// 弹系统的框等用户。
+    /// 把连上时输入的密码、口令交给本机的 kuaid 存下（它存进系统的凭据管理器）。主机的登录方式
+    /// 这中间改过、和输入的那一种对不上时它不存。
     pub fn save_typed_secret(
         &mut self,
         id: &str,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
-        let (Some(server), Some((destination, secret))) =
-            (self.server(id).cloned(), self.typed_secrets.remove(id))
-        else {
+        let Some((kind, secret)) = self.typed_secrets.remove(id) else {
             return Task::ready(Err(tr("未找到要保存的密码").to_string()));
         };
-        if server.destination != destination {
-            return Task::ready(Err(tr("主机地址已更改，请重新输入密码").to_string()));
-        }
-        cx.background_executor()
-            .spawn(async move { crate::secrets::set(&server, &secret) })
+        self.set_host_secret(id, secret, Some(kind), cx)
+    }
+
+    /// 请本机的 kuaid 存下主机 `id` 登录用的密码或私钥口令（`kind` 给了就和主机现在的登录方式核对）。
+    /// 这边刚改的名单先等交到它那里：它只给名单里的主机存。
+    pub fn set_host_secret(
+        &mut self,
+        id: &str,
+        secret: String,
+        kind: Option<SecretKind>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let (local, synced, id) = (self.connect_local(cx), self.local_synced(), id.to_string());
+        cx.background_executor().spawn(async move {
+            let local = local.await.map_err(|err| err.to_string())?;
+            synced.await;
+            let saved = local.host_secret_set(&id, &secret, kind).await;
+            saved.map(drop).map_err(|err| format!("{err:#}"))
+        })
+    }
+
+    /// 请本机的 kuaid 删掉主机 `id` 存着的密码、口令（这次运行里输入过的也不留）。
+    pub fn delete_host_secret(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        self.typed_secrets.remove(id);
+        let (local, synced, id) = (self.connect_local(cx), self.local_synced(), id.to_string());
+        cx.background_executor().spawn(async move {
+            let local = local.await.map_err(|err| err.to_string())?;
+            synced.await;
+            let deleted = local.host_secret_delete(&id).await;
+            deleted.map(drop).map_err(|err| format!("{err:#}"))
+        })
+    }
+
+    /// 主机 `id` 的密码、口令存没存、连接时用不用得上（问本机的 kuaid）。
+    pub fn host_secret_status(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<fr_channel::SecretStatus, String>> {
+        let (local, synced, id) = (self.connect_local(cx), self.local_synced(), id.to_string());
+        cx.background_executor().spawn(async move {
+            let local = local.await.map_err(|err| err.to_string())?;
+            synced.await;
+            let status = local.host_secret_status(&id).await;
+            status.map_err(|err| format!("{err:#}"))
+        })
     }
 
     /// 正在连接时显示的那句话：经跳板机的写明走到哪一台了。
@@ -258,7 +365,21 @@ impl AppState {
 
     /// 最近一次连这台失败在登录阶段的哪一步；没失败、登录上以后才失败的是 None。
     pub fn last_login_failure(&self, id: &str) -> Option<fr_channel::LoginFailure> {
-        self.login_failures.get(id)?.lock().unwrap().clone()
+        self.last_fault(id).login().cloned()
+    }
+
+    /// 最近一次连这台没成，错在哪一段。连上了的、没连过的没人看（是 [`Fault::After`]）。
+    pub(crate) fn last_fault(&self, id: &str) -> Fault {
+        let fault = self
+            .faults
+            .get(id)
+            .map(|fault| fault.lock().unwrap().clone());
+        fault.unwrap_or_default()
+    }
+
+    /// 最近一次连这台没成，等一下再试可能就好（见 [`Fault::brief`]）。
+    pub(crate) fn failed_briefly(&self, id: &str) -> bool {
+        self.last_fault(id).brief()
     }
 
     /// 最近一次连这台失败的原因（还在重连时也留着）；连上了、改过设置的是 None。
@@ -321,6 +442,15 @@ impl AppState {
         self.connect_with(id, false, cx)
     }
 
+    /// 没连着就连，正在连的那一次不沿用（多半是后台的重连：不许问人，用的还是原来存着的密码），
+    /// 停下重新连；已经连着的不动。表单里刚存了新的密码、口令时用。
+    pub fn connect_fresh(&mut self, id: &str, cx: &mut Context<Self>) -> Connecting {
+        if !matches!(self.status(id), ConnStatus::Ready(_)) {
+            self.drop_conns(|key| key == id, cx);
+        }
+        self.connect(id, cx)
+    }
+
     /// 同 [`Self::connect`]。`no_prompt`：要密码、口令、确认主机密钥时不弹窗，存着的答不了这一次就算
     /// 连不上（启动时自动连接用）。已经在连的沿用它原来的连法。
     pub(crate) fn connect_with(
@@ -329,8 +459,22 @@ impl AppState {
         no_prompt: bool,
         cx: &mut Context<Self>,
     ) -> Connecting {
+        self.dial(id, no_prompt, false, cx)
+    }
+
+    /// [`Self::connect_with`]。`redial`：本机的 kuaid 到这台主机现成的那条 ssh 不用，断开重拨（见
+    /// [`Self::reconnect_server`]）。
+    fn dial(
+        &mut self,
+        id: &str,
+        no_prompt: bool,
+        redial: bool,
+        cx: &mut Context<Self>,
+    ) -> Connecting {
         // 停用着的不连（经它连的那几台也是）：不记成一次失败，状态还是「已停用」
         if self.server_disabled(id) {
+            let refused = Arc::new(std::sync::Mutex::new(Fault::Refused));
+            self.faults.insert(id.to_string(), refused);
             return cx
                 .background_executor()
                 .spawn(async { Err(SharedString::from(tr("主机已停用"))) })
@@ -347,8 +491,7 @@ impl AppState {
         self.stages.remove(id);
         self.retrying.remove(id);
         let failure_slot = FailureSlot::default();
-        self.login_failures
-            .insert(id.to_string(), failure_slot.clone());
+        self.faults.insert(id.to_string(), failure_slot.clone());
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Some(old) = self.conn_dropped.insert(id.to_string(), dropped.clone()) {
             old.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -390,96 +533,82 @@ impl AppState {
             }
         })
         .detach();
-        // 这次连接里用户在弹窗里输入的目标服务器的密码、口令（经别的电脑转接的不记）：连上以后问要不要存
-        let typed = fr_channel::TypedSecret::default();
+        // 上一次连接时输入、还没存的密码、口令不留：这一次要是又输入了，连上以后再问要不要存
         self.typed_secrets.remove(id);
-        let connecting = match split_relay(id) {
-            Some((via, server)) => {
-                // 自己在重连的（不许问人）：转接的那台也照这样连，那边的 ssh 也不许问（见
-                // `ConnectOptions::no_prompt`）
-                let via_connecting = self.connect_with(via, no_prompt, cx);
-                let server = server.to_string();
-                let slot = failure_slot.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        let via = via_connecting.await?;
+        // 都由本机的 kuaid 去连。名单里的主机照它那份名单（地址、登录方式、跳板机、存着的密码都在它
+        // 那里），这边刚改的（加了主机、改了地址）先等交到它那里。别的主机名下的（`sa>sb`）由它经
+        // 那台转接：先把那台连上（自己在重连、不许问人的，那台也照这样连），怎么连、密码都照那台的
+        let relay = split_relay(id).map(|(via, server)| {
+            let name = self.machine_name(via).to_string();
+            let connecting = self.connect_with(via, no_prompt, cx);
+            (via.to_string(), server.to_string(), name, connecting)
+        });
+        let synced = self.local_synced();
+        let known = relay.is_some() || self.server(id).is_some();
+        let listed_jumps = self.host_jumps(id);
+        let slot = failure_slot.clone();
+        let executor = cx.background_executor().clone();
+        let host = id.to_string();
+        let connecting = cx
+            .background_executor()
+            .spawn(async move {
+                if !known {
+                    *slot.lock().unwrap() = Fault::Refused;
+                    return Err(SharedString::from(tr("未找到主机设置")));
+                }
+                // 途中替哪几台问的话，弹窗里写明是哪一台
+                let jumps = match relay {
+                    None => listed_jumps,
+                    Some((via, server, name, connecting)) => {
+                        let conn = connecting.await?;
                         let failed = |err: anyhow::Error| SharedString::from(format!("{err:#}"));
-                        // 怎么连照那台电脑的配置：现读一份，这边只拿名字和目标来报进度、报错
-                        let store = via.state_get().await.map_err(failed)?;
-                        let (target, route) = store.route(&server).map_err(failed)?;
-                        let options = ConnectOptions {
-                            jumps: route
-                                .iter()
-                                .map(|jump| Jump {
-                                    name: jump.name.clone(),
-                                    destination: jump.destination.clone(),
-                                    ..Jump::default()
-                                })
-                                .collect(),
-                            on_stage: (!route.is_empty()).then_some(on_stage),
-                            no_prompt,
-                            ..ConnectOptions::default()
-                        };
-                        Connection::connect_via(&via, &server, &target.destination, &options)
-                            .map(Arc::new)
-                            .map_err(|err| {
-                                // 登录阶段在哪一步失败的、要不要人来处理（后台重连看它停不停）
-                                *slot.lock().unwrap() = fr_channel::login_failure(&err).cloned();
-                                failed(err)
-                            })
-                    })
-                    .shared()
-            }
-            None => {
-                let server = self.server(id).cloned();
-                let route: Vec<Server> = self.settings.route(id).into_iter().cloned().collect();
-                let slot = failure_slot.clone();
-                let executor = cx.background_executor().clone();
-                let typed = typed.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        let server =
-                            server.ok_or_else(|| SharedString::from(tr("未找到主机设置")))?;
-                        let mut options = connect_options(&server);
-                        options.jumps = route.iter().map(jump_options).collect();
-                        options.on_stage = (!route.is_empty()).then_some(on_stage);
-                        options.no_prompt = no_prompt;
-                        options.typed = typed;
-                        let mut retry = 0;
-                        loop {
-                            // 等的时候主机被改了、删了：不再按旧的设置连
-                            if is_dropped() {
-                                return Err(SharedString::from(tr("主机设置已更改，已断开")));
-                            }
-                            let started = Instant::now();
-                            let err = match Connection::connect(&server.destination, &options) {
-                                Ok(conn) => return Ok(Arc::new(conn)),
-                                Err(err) => err,
-                            };
-                            let failure = fr_channel::login_failure(&err).cloned();
-                            // 登录阶段连不上（超时、连接被拒绝、对方断开）的等一下再试。登录被拒绝、
-                            // 主机密钥不对、取消了输入的再试也一样，还会再弹窗；登录上以后才出的错
-                            // （kuaid 起不来、git 太旧）、一次就卡了很久的也不试
-                            let again = retry < CONNECT_RETRIES
-                                && started.elapsed() < CONNECT_RETRY_SLOW
-                                && failure.as_ref().is_some_and(|f| !f.needs_user());
-                            if !again {
-                                // 登录阶段在哪一步失败的，留给诊断
-                                *slot.lock().unwrap() = failure;
-                                return Err(SharedString::from(format!("{err:#}")));
-                            }
-                            retry += 1;
-                            log::info!(
-                                "连接 {} 失败，第 {retry} 次重试：{err:#}",
-                                server.destination
-                            );
-                            drop(retry_tx.unbounded_send(Progress::Retry(retry)));
-                            executor.timer(CONNECT_RETRY_GAP).await;
-                        }
-                    })
-                    .shared()
-            }
-        };
+                        // 那台的名单现读一份：它那边要经过的跳板机叫什么
+                        let store = conn.state_get().await.map_err(failed)?;
+                        let (_, route) = store.route(&server).map_err(failed)?;
+                        let beyond = (route.iter())
+                            .map(|jump| (format!("{via}>{}", jump.id), jump.name.clone()));
+                        [(via.clone(), name)].into_iter().chain(beyond).collect()
+                    }
+                };
+                synced.await;
+                let mut options = HostOptions {
+                    quiet: no_prompt,
+                    on_stage: (!jumps.is_empty()).then_some(on_stage),
+                    jumps,
+                    bundle: None,
+                    redial,
+                };
+                let mut retry = 0;
+                loop {
+                    // 等的时候主机被改了、删了：不再按旧的设置连
+                    if is_dropped() {
+                        return Err(SharedString::from(tr("主机设置已更改，已断开")));
+                    }
+                    let started = Instant::now();
+                    let connected = Connection::connect_host(&host, options.clone());
+                    let err = match connected.await {
+                        Ok(conn) => return Ok(Arc::new(conn)),
+                        Err(err) => err,
+                    };
+                    // 重拨只管头一次：再试时那条 ssh 已经是新拨的
+                    options.redial = false;
+                    let fault = Fault::of(&err);
+                    // 等一下再试可能就好的才试（见 `Fault::brief`）；一次就卡了很久的也不试
+                    let again = retry < CONNECT_RETRIES
+                        && started.elapsed() < CONNECT_RETRY_SLOW
+                        && fault.brief();
+                    if !again {
+                        // 错在哪一段，留给诊断和后台重连
+                        *slot.lock().unwrap() = fault;
+                        return Err(SharedString::from(format!("{err:#}")));
+                    }
+                    retry += 1;
+                    log::info!("连接 {host} 失败，第 {retry} 次重试：{err:#}");
+                    drop(retry_tx.unbounded_send(Progress::Retry(retry)));
+                    executor.timer(CONNECT_RETRY_GAP).await;
+                }
+            })
+            .shared();
         self.conns.insert(id.to_string(), connecting.clone());
         // 连完刷新界面上的连接状态
         let done = connecting.clone();
@@ -516,7 +645,7 @@ impl AppState {
                 if let Some(Ok(conn)) = this.conns.get(&id).and_then(|c| c.peek()) {
                     let conn = conn.clone();
                     this.last_failures.remove(&id);
-                    this.offer_typed_secret(&id, &typed, cx);
+                    this.offer_typed_secret(&id, &conn, cx);
                     this.learn_machine(&id, &conn.hello.machine, cx);
                     // 浏览器里开着的这台主机上的网页：之后的请求经新连接读
                     crate::web_serve::connected(&id, &Channel::Remote(conn.clone()));
@@ -554,75 +683,149 @@ impl AppState {
         }
     }
 
-    /// 加一台服务器，返回给它起的 id（`server.id` 传什么都不看）。
-    pub fn add_server(&mut self, mut server: Server, cx: &mut Context<Self>) -> String {
+    /// 加一台主机，返回给它起的 id（`server.id` 传什么都不看）。名单不收（比如选的跳板机刚被别处
+    /// 移除了）是 None，原因已经在界面上说了。
+    pub fn add_server(&mut self, mut server: Server, cx: &mut Context<Self>) -> Option<String> {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let id = format!("s{millis}");
         server.id = id.clone();
-        self.settings.servers.push(server);
-        // 新加的服务器没有旧设置里的仓库要并
+        let op = Op::AddServer {
+            server: server.stored(),
+        };
+        if !self.apply(LOCAL, vec![op], cx) {
+            return None;
+        }
+        // 新加的主机没有旧设置里的仓库要并
         self.settings.merged_servers.push(id.clone());
         self.save();
-        self.push_servers(cx);
-        cx.notify();
-        id
+        Some(id)
     }
 
-    /// 改一台服务器（按 `server.id` 找）；它名下登记的仓库都留着。
-    /// 返回连接参数变没变（`secret_changed`：存着的密码、口令动过）：变了就丢掉原来的连接，
-    /// 下次用的时候按新参数重连。
-    pub fn update_server(
-        &mut self,
-        server: Server,
-        secret_changed: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(old) = self.settings.servers.iter_mut().find(|s| s.id == server.id) else {
-            return false;
-        };
-        let reconnect = secret_changed
-            || old.destination != server.destination
-            || old.forward_agent != server.forward_agent
-            || old.auth != server.auth
-            || old.identity_file != server.identity_file
-            || old.jump != server.jump;
+    /// 改一台主机（按 `server.id` 找）；它名下登记的仓库都留着。停用、它是哪台电脑、这台电脑为它记
+    /// 的（上次打开的目录、映射）不在表单里，`server` 里的这几项不看。名单不收是 None（原因已经在
+    /// 界面上说了）；收了返回登录参数（见 [`login_of`]）变没变：变了原来的连接已经断开，下次用的
+    /// 时候按新参数连。只动了存着的密码、口令的不算：到主机的那条 ssh 在本机的 kuaid 手里，各个
+    /// 前端共用，不为它断开。
+    pub fn update_server(&mut self, server: Server, cx: &mut Context<Self>) -> Option<bool> {
+        let old = self.server(&server.id)?.clone();
+        let reconnect = login_of(&old) != login_of(&server);
         let id = server.id.clone();
-        // 上次打开的目录不在表单里：初始目录没改就留着，改了就从新的初始目录开始
-        let last_dir = match old.start_dir == server.start_dir {
-            true => old.last_dir.take(),
-            false => None,
+        let stored = fr_core::store::Server {
+            disabled: old.disabled,
+            ..server.stored()
         };
-        // 映射不在表单里，留着
-        let mappings = std::mem::take(&mut old.mappings);
-        // 它是哪台电脑也不在表单里：地址、跳板机没改就还是那台，改了等下次连上再认
-        let same_target = old.destination == server.destination && old.jump == server.jump;
-        let machine = old.machine.take().filter(|_| same_target);
-        // 停用不在表单里，留着
-        let disabled = old.disabled;
-        *old = server;
-        old.disabled = disabled;
-        old.last_dir = last_dir;
-        old.mappings = mappings;
-        old.machine = machine;
-        if !same_target {
-            // 经它跳转的主机、端口转发也是旧目标的
-            let hosts = self.with_jump_users(&id);
-            crate::port_forward::stop_hosts(&hosts, cx);
-            self.typed_secrets.remove(&id);
-            // 可能换了一台电脑：原来那台的东西都不能接着用（经它连的那几台也是），映射着的断开，
-            // 盘上打开的文件不会再读写到新地址那台的同名文件上
-            self.forget_target(&id, true, cx);
-            self.unmount_server(&id, cx).detach();
+        // 地址、跳板机、登录方式变了要收拾的（断开、卸映射、停端口转发）跟着名单的变化做，
+        // 见 `servers_changed`
+        if !self.apply(LOCAL, vec![Op::SetServer { server: stored }], cx) {
+            return None;
         }
-        if reconnect {
-            self.drop_conns(|key| *key == id, cx);
+        // 上次打开的目录：初始目录没改就留着，改了就从新的初始目录开始
+        if old.start_dir != server.start_dir && old.last_dir.is_some() {
+            self.settings
+                .edit_host_pref(&id, |prefs| prefs.last_dir = None);
+            self.save();
         }
-        self.save();
-        self.push_servers(cx);
         cx.notify();
-        reconnect
+        Some(reconnect)
+    }
+
+    /// 本机 kuaid 的主机名单有变化——这边改的，或者别处改的（命令行、别的前端）：界面读的那份跟着
+    /// 换（[`Settings::set_servers`]），再按变了什么收拾这次运行里跟主机有关的东西。
+    pub(crate) fn refresh_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(local) = self.machines.get(LOCAL) else {
+            return;
+        };
+        let old = self.settings.servers().to_vec();
+        if !self.settings.set_servers(&local.store.servers) {
+            return;
+        }
+        self.servers_changed(&old, cx);
+        self.save();
+        cx.notify();
+    }
+
+    /// 主机名单从 `old` 变成了现在这份：
+    ///
+    /// - 移除了的、到它的路变了的（地址、跳板机改了，或者它要经过的哪台变了）：可能换了一台电脑，
+    ///   原来那台的连接、读到的东西都不能接着用（经它连的那几台也是），映射着的断开（盘上打开的文件
+    ///   不会再读写到新地址那台的同名文件上）；
+    /// - 登录方式、私钥文件、转发 ssh-agent 变了的：断开，下次按新的连；
+    /// - 停用了的（或者它要经过的哪台停用了）：断开、不再重连，映射停掉；启用了的马上连。
+    ///
+    /// 这几种情况下开着的端口转发由本机的 kuaid 停掉（它照名单起的，名单一变就知道）。
+    fn servers_changed(&mut self, old: &[Server], cx: &mut Context<Self>) {
+        let now = self.settings.servers().to_vec();
+        let stored = |list: &[Server]| -> Vec<fr_core::store::Server> {
+            list.iter().map(Server::stored).collect()
+        };
+        let find = |list: &'_ [Server], id: &str| list.iter().position(|server| server.id == id);
+        let relayed = |id: &str| {
+            let (id, prefix) = (id.to_string(), format!("{id}>"));
+            move |key: &String| *key == id || key.starts_with(&prefix)
+        };
+        let mut removed = false;
+        for id in crate::machines::changed_routes(&stored(old), &stored(&now)) {
+            let Some(was) = find(old, &id).map(|at| &old[at]) else {
+                continue;
+            };
+            self.typed_secrets.remove(&id);
+            self.forget_target(&id, true, cx);
+            let mappings: Vec<String> = was.mappings.iter().map(|m| m.id.clone()).collect();
+            self.unmount_mappings(&mappings, cx).detach();
+            if find(&now, &id).is_none() {
+                removed = true;
+                let gone = relayed(&id);
+                self.pending.retain(|key, _| !gone(key));
+                self.reconnects.retain(|key, _| !gone(key));
+            }
+        }
+        let off = |list: &[Server], id: &str| {
+            find(list, id).is_some_and(|at| list[at].disabled)
+                || settings::route(list, id).iter().any(|jump| jump.disabled)
+        };
+        for server in &now {
+            let Some(was) = find(old, &server.id).map(|at| &old[at]) else {
+                continue;
+            };
+            let id = &server.id;
+            // 路没变（变了的上面已经断开了），登录方式、私钥文件、转发 ssh-agent 变了
+            if login_of(was) != login_of(server) {
+                self.drop_conns(|key| key == id, cx);
+            }
+            match (off(old, id), off(&now, id)) {
+                (false, true) => {
+                    let gone = relayed(id);
+                    self.reconnects.retain(|key, _| !gone(key));
+                    // 映射里还没写到主机的数据写完以后才断开连接，不然已经报成功的写入会失败
+                    let closing = self.unmount_server(id, cx);
+                    let id = id.clone();
+                    cx.spawn(async move |this, cx| {
+                        closing.await;
+                        this.update(cx, |this, cx| {
+                            // 等的这会儿又启用了的不断
+                            if this.server_disabled(&id) {
+                                this.drop_conns(gone, cx);
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+                (true, false) if was.disabled && !server.disabled => drop(self.connect(id, cx)),
+                _ => {}
+            }
+        }
+        // 现在用的就是移除了的那台上面的工作区：回到本机
+        if removed
+            && self.settings.current.machine.is_empty()
+            && self.settings.current.id.is_empty()
+        {
+            let next = self.recent_local();
+            self.set_current(next, cx);
+        }
     }
 
     /// 键是 `key` 的电脑换了（改了地址、跳板机，或者删掉了）：原来那台握手时报的标识、读到的仓库
@@ -635,6 +838,9 @@ impl AppState {
         self.machines.retain(|k, _| !gone(k));
         self.links.retain(|k, _| !gone(k));
         self.watches.retain(|k, _| !gone(k));
+        // 正在交给原来那台的改动回来了也不算（见 `sent`）
+        self.sending.retain(|k, _| !gone(k));
+        self.held.retain(|k, _| !gone(k));
         self.forget_tasks(gone);
         // 浏览器里打开过的那几台上的网页：旧地址作废，不然读到的是新那台上同一路径的仓库
         crate::web_serve::forget_servers(|server| {
@@ -681,113 +887,44 @@ impl AppState {
             || self.settings.route(direct).iter().any(|jump| jump.disabled)
     }
 
-    /// `id` 和所有要经过它连接的主机（沿跳板链，含间接的）。
-    fn with_jump_users(&self, id: &str) -> Vec<String> {
-        let mut all = vec![id.to_string()];
-        for server in &self.settings.servers {
-            if server.id != id && self.settings.route(&server.id).iter().any(|j| j.id == id) {
-                all.push(server.id.clone());
-            }
-        }
-        all
-    }
-
     /// 停用、启用一台主机。停用：断开它和经它连的那几台、映射着的目录，不再重连；配置、仓库列表
-    /// 留着，主机上的终端和定时任务照常。启用：马上连。
+    /// 留着，主机上的终端和定时任务照常。启用：马上连。收拾跟着名单的变化做，见 `servers_changed`。
     pub fn set_server_disabled(&mut self, id: &str, disabled: bool, cx: &mut Context<Self>) {
-        let Some(server) = self.settings.servers.iter_mut().find(|s| s.id == id) else {
+        let Some(server) = self.server(id).filter(|server| server.disabled != disabled) else {
             return;
         };
-        if server.disabled == disabled {
-            return;
-        }
-        server.disabled = disabled;
-        self.save();
-        if disabled {
-            // 经它跳转的主机一起停：连接、重连、映射、端口转发
-            let hosts = self.with_jump_users(id);
-            crate::port_forward::stop_hosts(&hosts, cx);
-            let is_gone = move |key: &String| {
-                hosts
-                    .iter()
-                    .any(|host| key == host || key.starts_with(&format!("{host}>")))
-            };
-            self.reconnects.retain(|key, _| !is_gone(key));
-            // 映射里还没写到主机的数据写完以后才断开连接，不然已经报成功的写入会失败
-            let closing: Vec<Task<()>> = self
-                .with_jump_users(id)
-                .iter()
-                .map(|host| self.unmount_server(host, cx))
-                .collect();
-            cx.spawn(async move |this, cx| {
-                for closing in closing {
-                    closing.await;
-                }
-                this.update(cx, |this, cx| {
-                    this.drop_conns(is_gone, cx);
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        } else {
-            drop(self.connect(id, cx));
-        }
-        cx.notify();
+        let stored = fr_core::store::Server {
+            disabled,
+            ..server.stored()
+        };
+        self.apply(LOCAL, vec![Op::SetServer { server: stored }], cx);
     }
 
-    /// 断开这台（和经它连的那几台）再连：打开着的仓库、终端看到断开，跟着接到新连接上。
+    /// 断开这台（和经它连的那几台）再连：打开着的仓库、终端看到断开，跟着接到新连接上。本机的
+    /// kuaid 到它的那条 ssh 也断开重拨（这边断开的只是经它的一条连接，那条 ssh 卡住了的话不重拨
+    /// 连上的还是它）；这台电脑上别的前端在这台主机上的连接跟着断一下，各自再连。
     pub fn reconnect_server(&mut self, id: &str, cx: &mut Context<Self>) {
         let relayed = format!("{id}>");
         let gone = |key: &String| key == id || key.starts_with(&relayed);
         self.drop_conns(gone, cx);
-        drop(self.connect(id, cx));
+        drop(self.dial(id, false, true, cx));
         cx.notify();
     }
 
-    /// 从列表里去掉服务器；服务器上的东西不动。本机工作区里它上面的仓库跟着去掉，
-    /// 用过的它上面的工作区不再列出。
+    /// 从名单里去掉主机；主机上的东西不动。本机工作区里它上面的仓库跟着去掉，用过的它上面的工作区
+    /// 不再列出，存着的密码、口令由本机的 kuaid 一并删掉；选它当跳板机的主机改为直接连接。它的连接、
+    /// 映射这些的收拾见 `servers_changed`。
     pub fn remove_server(&mut self, id: &str, cx: &mut Context<Self>) {
-        crate::port_forward::stop_hosts(&[id.to_string()], cx);
-        self.typed_secrets.remove(id);
-        self.unmount_server(id, cx).detach();
-        self.settings.servers.retain(|s| s.id != id);
-        // 经它连接的服务器改为直接连接（已经连着的不受影响，下次连接时才按新的来）
-        for server in &mut self.settings.servers {
-            if server.jump.as_deref() == Some(id) {
-                server.jump = None;
-            }
-        }
-        self.settings.normalize();
-        // 它的连接，和经它连的那几台的
-        let relayed = format!("{id}>");
-        let gone = |key: &String| key == id || key.starts_with(&relayed);
-        crate::web_serve::forget_servers(|server| server == id || server.starts_with(&relayed));
-        self.drop_conns(gone, cx);
-        self.links.retain(|key, _| !gone(key));
-        self.machines.retain(|key, _| !gone(key));
-        self.pending.retain(|key, _| !gone(key));
-        self.reconnects.retain(|key, _| !gone(key));
-        self.machine_ids.retain(|key, _| !gone(key));
-        // 存着的密码、口令跟着删掉
-        crate::host_form::drop_secret(id, cx);
-        self.save();
-        self.push_servers(cx);
-        // 现在用的就是它上面的工作区：回到本机
-        if self.settings.current.machine.is_empty() && self.settings.current.id.is_empty() {
-            let next = self.recent_local();
-            self.set_current(next, cx);
-        }
-        cx.notify();
+        let id = id.to_string();
+        self.apply(LOCAL, vec![Op::RemoveServer { id }], cx);
     }
 
-    /// 记下在这台服务器上「打开仓库」时仓库所在的目录，下次从这里开始浏览。
+    /// 记下在这台主机上「打开仓库」时仓库所在的目录，下次从这里开始浏览。
     pub fn set_browse_dir(&mut self, server: &str, dir: String, cx: &mut Context<Self>) {
-        let Some(server) = self.settings.servers.iter_mut().find(|s| s.id == server) else {
-            return;
-        };
-        if server.last_dir.as_deref() != Some(dir.as_str()) {
-            server.last_dir = Some(dir);
+        let known = self.server(server);
+        if known.is_some_and(|known| known.last_dir.as_deref() != Some(dir.as_str())) {
+            self.settings
+                .edit_host_pref(server, |prefs| prefs.last_dir = Some(dir));
             self.save();
             cx.notify();
         }
@@ -930,24 +1067,14 @@ impl AppState {
     }
 }
 
-/// 登录这台服务器用的选项：私钥、密码登录、存着的密码或口令。不含跳板机（见 [`AppState::connect`]）。
-pub(crate) fn connect_options(server: &Server) -> ConnectOptions {
-    ConnectOptions {
-        forward_agent: server.forward_agent,
-        identity_file: server.key_file().map(str::to_string),
-        password_auth: server.auth == Auth::Password,
-        secret: crate::secrets::for_server(server),
-        ..ConnectOptions::default()
-    }
-}
-
-/// 把这台服务器当跳板机时怎么登录它：沿用它自己的设置。ssh-agent 不往跳板机上转发。
-pub(crate) fn jump_options(server: &Server) -> Jump {
-    Jump {
-        name: server.name.clone(),
-        destination: server.destination.clone(),
-        identity_file: server.key_file().map(str::to_string),
-        password_auth: server.auth == Auth::Password,
-        secret: crate::secrets::for_server(server),
-    }
+/// 一台主机怎么连：地址、跳板机、登录方式、用的私钥文件、转发 ssh-agent。有一样变了，原来的连接就
+/// 不能接着用。用密码登录时留着的私钥文件（换回密钥登录时用）不算。
+fn login_of(server: &Server) -> (&str, Option<&str>, Auth, Option<&str>, bool) {
+    (
+        &server.destination,
+        server.jump.as_deref(),
+        server.auth,
+        server.key_file(),
+        server.forward_agent,
+    )
 }

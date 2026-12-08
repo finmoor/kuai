@@ -3,13 +3,13 @@
 //! 一个文件，放在状态文件旁边，按主机 id 存；只有当前用户能读（Linux 上权限 0600，Windows 上在用户
 //! 自己的配置目录里）。本机的 Kuai 不用它：它的密码存在系统的凭据管理器里，连接时随请求带过来。
 
-use fr_core::i18n::tr;
-use fr_core::tf;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
+
+use crate::private;
 
 const FILE: &str = "ssh-secrets.json";
 
@@ -24,20 +24,13 @@ pub fn path(store: &Path) -> PathBuf {
 /// 存着的全部，按主机 id。没有文件、读不了是空的。
 pub fn load(path: &Path) -> BTreeMap<String, String> {
     let _lock = LOCK.lock().unwrap();
-    read(path)
-}
-
-fn read(path: &Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    private::load(path)
 }
 
 /// 存下主机 `host` 的密码或口令；`secret` 为 None 是删掉。返回现在存着密码的主机。
 pub fn set(path: &Path, host: &str, secret: Option<&str>) -> Result<Vec<String>> {
     let _lock = LOCK.lock().unwrap();
-    let mut all = read(path);
+    let mut all: BTreeMap<String, String> = private::load(path);
     match secret {
         Some(secret) => all.insert(host.to_string(), secret.to_string()),
         None => all.remove(host),
@@ -49,7 +42,7 @@ pub fn set(path: &Path, host: &str, secret: Option<&str>) -> Result<Vec<String>>
 /// 只留 `keep` 说还在的主机的（主机删了，它的密码不留）。
 pub fn prune(path: &Path, keep: impl Fn(&str) -> bool) {
     let _lock = LOCK.lock().unwrap();
-    let mut all = read(path);
+    let mut all: BTreeMap<String, String> = private::load(path);
     let before = all.len();
     all.retain(|host, _| keep(host));
     if all.len() != before {
@@ -57,35 +50,9 @@ pub fn prune(path: &Path, keep: impl Fn(&str) -> bool) {
     }
 }
 
+/// 整份换掉；一条都没有了，文件也不留。
 fn write(path: &Path, all: &BTreeMap<String, String>) -> Result<()> {
-    if all.is_empty() {
-        return match std::fs::remove_file(path) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                Err(err).with_context(|| tf!("无法删除 {path}", path = path.display()))
-            }
-            _ => Ok(()),
-        };
-    }
-    let dir = path.parent().context(tr("密码文件的路径无效"))?;
-    std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
-    let temp = path.with_extension("json.tmp");
-    let failed = || tf!("无法写入 {path}", path = path.display());
-    {
-        use std::io::Write as _;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            // 建的时候就只有自己能读，不留先建好再改权限的空档
-            options.mode(0o600);
-        }
-        let _ = std::fs::remove_file(&temp);
-        let mut file = options.open(&temp).with_context(failed)?;
-        file.write_all(serde_json::to_string(all)?.as_bytes())
-            .with_context(failed)?;
-    }
-    std::fs::rename(&temp, path).with_context(failed)
+    private::save(path, (!all.is_empty()).then_some(all))
 }
 
 #[cfg(test)]

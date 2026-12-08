@@ -78,6 +78,11 @@ impl Workspaces {
     /// 同 [`Self::apply`]；`rev` 是发改动的一方看到的修订号，和现在的对不上就整串不做
     /// （回 `conflict`：别处改过了，几个前端不互相覆盖）。
     pub fn apply_at(&self, ops: &[Op], rev: Option<u64>) -> Result<Store> {
+        Ok(self.apply_seen(ops, rev)?.1)
+    }
+
+    /// 同 [`Self::apply_at`]，连改之前的那份一起给（前一项）。
+    pub fn apply_seen(&self, ops: &[Op], rev: Option<u64>) -> Result<(Store, Store)> {
         let mut guard = self.store.lock().unwrap();
         if let Some(rev) = rev {
             let now = store::load(&self.path).version;
@@ -112,7 +117,7 @@ impl Workspaces {
             events.publish(Topic::State, now);
         }
         drop(guard);
-        Ok(updated.after)
+        Ok((updated.before, updated.after))
     }
 
     /// 订阅 `state`：持着锁登记、推快照（从文件读，见 `get`），和改动的推送不会交错。

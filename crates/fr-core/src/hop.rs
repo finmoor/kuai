@@ -1,13 +1,12 @@
 //! 经跳板机连接：目标服务器的 ssh 不直接连过去，而是用 `ProxyCommand` 让上一台跳板机转接。
 //!
-//! `ProxyCommand` 填的是当前程序自己（客户端或 fr-probe）加 `--ssh-hop <第几台> %h %p`：ssh 启动它，
+//! `ProxyCommand` 填的是当前程序自己（kuaid）加 `--ssh-hop <第几台> %h %p`：ssh 启动它，
 //! 它再启动一个 `ssh -W 主机:端口 跳板机`，标准输入输出原样交给那个 ssh。中间隔这一层，是因为
 //! 每台跳板机各有各的登录方式（私钥、密码）和存着的密码，这些放不进一行 `ProxyCommand` 里：
 //! 各台的 ssh 选项放在环境变量 [`HOPS_ENV`] 里（一路继承下来），密码不在里面，只有 askpass 的标记，
 //! 这一层按第几台取出来用。几台跳板机就这样一层套一层。
 //!
-//! 所以用到跳板机的程序，`main` 的开头要调用 [`run_helper`]：客户端、fr-probe，还有替客户端连它
-//! 配置的服务器的 kuaid。
+//! 所以 kuaid 的 `main` 开头要调用 [`run_helper`]（2.2 起连主机的 ssh 都由它起）。
 
 use std::path::Path;
 use std::process::Command;

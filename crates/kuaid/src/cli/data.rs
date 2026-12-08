@@ -1,17 +1,23 @@
 //! 主机上存的数据：`repo`、`workspace`、`preset`、`host`。改动经 `state.apply` 交给常驻进程，
 //! 和桌面端改的是同一份。
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
 use fr_core::preset::Preset;
-use fr_core::store::{Op, RepoRef, Store};
+use fr_core::protocol::{
+    FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
+};
+use fr_core::store::{Op, RepoRef, Server, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{HostCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, Toggle, WorkspaceCmd};
-use super::client::Client;
+use super::args::{
+    HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, ServerSettings, Toggle,
+    WorkspaceCmd,
+};
+use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
-use super::session::absolute;
+use super::path::absolute;
 
 /// 一个仓库：路径和显示的名字。
 struct Repo {
@@ -53,7 +59,7 @@ fn same_path(a: &str, b: &str, windows: bool) -> bool {
     norm(a) == norm(b)
 }
 
-/// 照路径或名字找仓库：路径相对当前目录。
+/// 照路径或名字找仓库：相对路径的算法见 [`super::path`]。
 fn find_repo<'a>(list: &'a [Repo], query: &str, windows: bool) -> Result<&'a Repo> {
     let full = absolute(query);
     if let Some(found) = list
@@ -67,8 +73,14 @@ fn find_repo<'a>(list: &'a [Repo], query: &str, windows: bool) -> Result<&'a Rep
     })
 }
 
-/// 选项里给的仓库：列表里的照路径或名称找（没起名的是目录名），不在列表里的要是已有的目录。
-pub(super) fn repo_path(store: &Store, query: &str, windows: bool) -> Result<String> {
+/// 选项里给的仓库：列表里的照路径或名称找（没起名的是目录名），不在列表里的要是已有的目录
+/// （`is_dir` 查，见 [`is_dir`]）。
+pub(super) fn repo_path(
+    store: &Store,
+    query: &str,
+    windows: bool,
+    is_dir: impl FnOnce(&str) -> Result<bool>,
+) -> Result<String> {
     let list = repos(store);
     let full = absolute(query);
     let lower = query.to_lowercase();
@@ -80,16 +92,25 @@ pub(super) fn repo_path(store: &Store, query: &str, windows: bool) -> Result<Str
     if listed {
         return find_repo(&list, query, windows).map(|repo| repo.path.clone());
     }
-    match std::path::Path::new(&full).is_dir() {
+    match is_dir(&full)? {
         true => Ok(full),
         false => Err(out::not_found(trc("对象", "仓库"), query)),
     }
 }
 
-/// 本机的目录：要存在。
-fn local_dir(path: &str) -> Result<String> {
+/// 办事的那台主机上有没有这个目录（`full` 是绝对路径）：别的主机上的经 `fs.stat` 问。
+pub(super) fn is_dir(client: &mut Client, full: &str) -> Result<bool> {
+    if client::remote().is_none() {
+        return Ok(std::path::Path::new(full).is_dir());
+    }
+    let stat: FsStat = client.call_as(m::FS_STAT, super::files::place(full))?;
+    Ok(stat.exists && stat.dir)
+}
+
+/// 办事的那台主机上的目录：要存在。
+fn existing_dir(client: &mut Client, path: &str) -> Result<String> {
     let full = absolute(path);
-    if !std::path::Path::new(&full).is_dir() {
+    if !is_dir(client, &full)? {
         return Err(out::not_found(trc("对象", "目录"), &full));
     }
     Ok(full)
@@ -123,7 +144,7 @@ pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
         }
         RepoCmd::Add { paths } => {
             let paths = (paths.iter())
-                .map(|path| local_dir(path))
+                .map(|path| existing_dir(&mut client, path))
                 .collect::<Result<Vec<_>>>()?;
             let ops = paths
                 .iter()
@@ -263,7 +284,7 @@ pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
             let id = find_workspace(&store, &workspace)?.id.clone();
             let ops = (paths.iter())
                 .map(|path| {
-                    let repo = RepoRef::local(local_dir(path)?);
+                    let repo = RepoRef::local(existing_dir(&mut client, path)?);
                     Ok(Op::AddToWorkspace {
                         id: id.clone(),
                         repo,
@@ -331,6 +352,27 @@ pub fn toggle(value: Option<Toggle>, current: bool) -> bool {
         Some(Toggle::No) => false,
         None => current,
     }
+}
+
+/// `-` 是清空，空白也是。
+pub fn optional(value: &str) -> Option<String> {
+    match value.trim() {
+        "" | "-" => None,
+        text => Some(text.to_string()),
+    }
+}
+
+/// 要存的密码、口令：在终端里问（输入不显示）；`stdin` 或不在终端里时从标准输入读一行。
+pub fn read_secret(stdin: bool, prompt: &str) -> Result<String> {
+    if !stdin && out::can_ask() {
+        return super::tty::secret(prompt);
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line
+        .trim_start_matches('\u{feff}')
+        .trim_end_matches(['\r', '\n'])
+        .to_string())
 }
 
 /// 照选项改预设。
@@ -537,6 +579,60 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
     Ok(())
 }
 
+fn find_server<'a>(store: &'a Store, query: &str) -> Result<&'a Server> {
+    out::resolve(&store.servers, query, trc("对象", "主机"), |server| {
+        (&server.id, &server.name)
+    })
+}
+
+/// 照选项改主机的设置；跳板机在名单里找。
+fn edit_server(store: &Store, server: &mut Server, fields: &ServerSettings) -> Result<()> {
+    let link = &fields.server;
+    if let Some(jump) = &link.jump {
+        server.jump = match optional(jump) {
+            None => None,
+            Some(query) => Some(find_server(store, &query)?.id.clone()),
+        };
+    }
+    if let Some(file) = &link.identity_file {
+        server.identity_file = optional(file);
+    }
+    server.forward_agent = toggle(link.forward_agent, server.forward_agent);
+    server.password_auth = toggle(link.password_auth, server.password_auth);
+    if let Some(dir) = &fields.start_dir {
+        server.start_dir = optional(dir);
+    }
+    // 存的是反过来的两项
+    server.manual_connect = !toggle(fields.auto_connect, !server.manual_connect);
+    server.disabled = !toggle(fields.enabled, !server.disabled);
+    Ok(())
+}
+
+/// 存着的密码、口令的情况写给人看。
+fn secret_text(status: SecretStatus) -> &'static str {
+    match status {
+        SecretStatus::Usable => trc("密码", "已保存"),
+        SecretStatus::Stale => tr("已保存，与当前登录设置不符，连接时不使用"),
+        SecretStatus::Absent => trc("密码", "未保存"),
+        SecretStatus::Unknown => tr("无法读取"),
+    }
+}
+
+/// 主机上的 git 写给人看：版本号，太旧、没有的说明。
+fn git_text(raw: Option<&str>) -> String {
+    let version = raw.and_then(fr_core::git::parse_version);
+    let (min_major, min_minor, _) = fr_core::git::MIN_VERSION;
+    match (version, fr_core::git::too_old(version)) {
+        (None, _) => tr("主机上未找到 git").into(),
+        (Some(_), Some(old)) => format!(
+            "{}（{}）",
+            tf!("{old}，版本过低", old),
+            tf!("最低要求 {v}", v = format!("{min_major}.{min_minor}"))
+        ),
+        (Some((major, minor, patch)), None) => format!("{major}.{minor}.{patch}"),
+    }
+}
+
 pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
@@ -550,6 +646,10 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             })
             .unwrap_or_default()
     };
+    let state = |server: &Server| match server.disabled {
+        true => tr("已停用"),
+        false => tr("已启用"),
+    };
     match cmd {
         HostCmd::List => {
             if ctx.json {
@@ -562,24 +662,37 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 errln!("{}", tr("暂无主机"));
                 return Ok(());
             }
-            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("目标"), tr("跳板机")]);
+            let mut table =
+                Table::new(&[tr("编号"), tr("名称"), tr("目标"), tr("跳板机"), tr("状态")]);
             for server in &store.servers {
                 table.row(vec![
                     server.id.clone(),
                     server.name.clone(),
                     server.destination.clone(),
                     name_of(&server.jump),
+                    state(server).into(),
                 ]);
             }
             table.print()
         }
         HostCmd::Show { host } => {
-            let server = out::resolve(&store.servers, &host, trc("对象", "主机"), |server| {
-                (&server.id, &server.name)
-            })?;
+            let server = find_server(&store, &host)?;
+            let secret: HostSecret =
+                client.call_as(m::HOST_SECRET_STATUS, json!({ "host": server.id }))?;
             if ctx.json {
-                return out::json(server);
+                let mut value = serde_json::to_value(server)?;
+                value["secret"] = json!(secret.status);
+                return out::json(&value);
             }
+            // 用密钥登录的多半没有口令：没存就不提
+            let (secret_name, secret_shown) = match server.password_auth {
+                true => (tr("密码"), true),
+                false => (tr("私钥口令"), secret.status != SecretStatus::Absent),
+            };
+            let secret = match secret_shown {
+                true => secret_text(secret.status),
+                false => "",
+            };
             out::fields(&[
                 (tr("编号"), server.id.clone()),
                 (tr("名称"), server.name.clone()),
@@ -591,7 +704,188 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 ),
                 (tr("转发 ssh-agent"), out::yes_no(server.forward_agent)),
                 (tr("用密码登录"), out::yes_no(server.password_auth)),
+                (secret_name, secret.into()),
+                (tr("初始目录"), server.start_dir.clone().unwrap_or_default()),
+                (tr("启动时自动连接"), out::yes_no(!server.manual_connect)),
+                (tr("状态"), state(server).into()),
             ])
+        }
+        HostCmd::Add {
+            name,
+            destination,
+            fields,
+        } => {
+            let mut server: Server = match &fields.from {
+                Some(path) => read_json(path)?,
+                None => Server::default(),
+            };
+            if let Some(name) = name {
+                server.name = name;
+            }
+            if let Some(destination) = destination {
+                server.destination = destination;
+            }
+            edit_server(&store, &mut server, &fields)?;
+            if server.name.trim().is_empty() || server.destination.trim().is_empty() {
+                return Err(out::usage(tr("请指定名称和目标")));
+            }
+            // 编号由发起的一端起（和桌面端一样：`s` 加毫秒数）；它是哪台电脑等连上了由常驻进程记
+            if server.id.trim().is_empty() || store.server(server.id.trim()).is_some() {
+                let taken = |id: &str| store.server(id).is_some();
+                server.id = fr_core::ssh_import::new_ids(&store, 's', 1, taken).remove(0);
+            }
+            server.machine = None;
+            let id = server.id.trim().to_string();
+            client.apply(vec![Op::AddServer { server }])?;
+            created(ctx, &id)
+        }
+        HostCmd::Set {
+            host,
+            name,
+            destination,
+            fields,
+        } => {
+            let mut server = find_server(&store, &host)?.clone();
+            if let Some(path) = &fields.from {
+                let mut read: Server = read_json(path)?;
+                read.id = server.id.clone();
+                server = read;
+            }
+            if let Some(name) = name {
+                server.name = name;
+            }
+            if let Some(destination) = destination {
+                server.destination = destination;
+            }
+            edit_server(&store, &mut server, &fields)?;
+            client.apply(vec![Op::SetServer { server }])?;
+            Ok(())
+        }
+        HostCmd::Delete { hosts } => {
+            let picked = (out::targets(hosts)?.iter())
+                .map(|query| find_server(&store, query))
+                .collect::<Result<Vec<_>>>()?;
+            let gone = |id: &str| picked.iter().any(|server| server.id == id);
+            let mut impact: Vec<String> = (picked.iter())
+                .map(|server| format!("  {}  {}  {}", server.id, server.name, server.destination))
+                .collect();
+            let users: Vec<&str> = (store.servers.iter())
+                .filter(|server| !gone(&server.id) && server.jump.as_deref().is_some_and(gone))
+                .map(|server| server.name.as_str())
+                .collect();
+            if !users.is_empty() {
+                impact.push(tf!(
+                    "{names} 经上述主机连接，移除后改为直接连接。",
+                    names = users.join(tr("、"))
+                ));
+            }
+            let repos = (store.workspaces.iter())
+                .flat_map(|ws| &ws.repos)
+                .filter(|repo| repo.server.as_deref().is_some_and(gone))
+                .count();
+            if repos > 0 {
+                impact.push(tf!("{n} 个仓库将从工作区移除。", n = repos));
+            }
+            let question = tf!(
+                "移除这 {n} 台主机吗？已保存的密码将一并删除，主机上的内容不受影响。",
+                n = picked.len()
+            );
+            out::confirm(ctx, &impact, &question)?;
+            let ops = (picked.iter())
+                .map(|server| Op::RemoveServer {
+                    id: server.id.clone(),
+                })
+                .collect();
+            client.apply(ops)?;
+            Ok(())
+        }
+        HostCmd::Test { host } => {
+            let server = find_server(&store, &host)?;
+            let tested: HostTested = client.call_as(m::HOST_TEST, json!({ "server": server }))?;
+            if ctx.json {
+                out::json(&tested)?;
+            } else if !ctx.quiet {
+                let kuaid = match tested.kuaid {
+                    Some(true) => tr("已安装"),
+                    Some(false) => tr("尚未安装，连接时自动安装"),
+                    None => "",
+                };
+                out::fields(&[
+                    (tr("系统"), format!("{}（{}）", tested.os, tested.arch)),
+                    ("kuaid", kuaid.into()),
+                    ("git", git_text(tested.git.as_deref())),
+                ])?;
+            }
+            // 登录上了，但装不了 kuaid：连接会失败
+            if !tested.supported {
+                bail!(
+                    "{}",
+                    tf!("不支持 {os}，仅支持 Linux 和 Windows 主机", os = tested.os)
+                );
+            }
+            if !tested.arch_supported && tested.kuaid != Some(true) {
+                bail!(
+                    "{}",
+                    tf!(
+                        "本机没有 {system}（{arch}）的 kuaid。请先用 Kuai 连接一次该主机。",
+                        system = tested.os,
+                        arch = tested.arch
+                    )
+                );
+            }
+            Ok(())
+        }
+        HostCmd::Forward { host, port, listen } => {
+            let server = find_server(&store, &host)?;
+            let ask = HostForward {
+                host: server.id.clone(),
+                port,
+                listen,
+                // 点名要的端口用不了就算失败，不悄悄换一个
+                strict: listen.is_some(),
+            };
+            // 一直开到这个命令被结束（Ctrl+C）：连接一断，常驻进程就停掉这条转发
+            client.stream(m::HOST_FORWARD, serde_json::to_value(&ask)?, |chunk| {
+                // 途中的进度不管，只等开起来的那一块
+                let port = (chunk.result)
+                    .and_then(|result| serde_json::from_value::<HostEvent>(result).ok())
+                    .and_then(|event| event.port);
+                let Some(port) = port else {
+                    return Ok(true);
+                };
+                match (ctx.json, ctx.quiet) {
+                    (true, _) => out::json_line(&json!({ "port": port }))?,
+                    (_, true) => out::ids([port.to_string().as_str()])?,
+                    _ => outln!(
+                        "{}",
+                        tf!("已转发至 127.0.0.1:{port}，按 Ctrl+C 停止", port = port)
+                    ),
+                }
+                Ok(true)
+            })
+        }
+        HostCmd::Secret(HostSecretCmd::Set { host, stdin }) => {
+            let server = find_server(&store, &host)?;
+            let prompt = match server.password_auth {
+                true => tf!("{host} 的密码：", host = server.name),
+                false => tf!("{host} 的私钥口令：", host = server.name),
+            };
+            let secret = read_secret(stdin, &prompt)?;
+            if secret.is_empty() {
+                return Err(out::usage(tr("请提供密码或口令")));
+            }
+            let params = json!({ "host": server.id, "secret": secret });
+            client.call(m::HOST_SECRET_SET, params)?;
+            Ok(())
+        }
+        HostCmd::Secret(HostSecretCmd::Delete { hosts }) => {
+            let picked = (out::targets(hosts)?.iter())
+                .map(|query| find_server(&store, query).map(|server| server.id.clone()))
+                .collect::<Result<Vec<_>>>()?;
+            for id in picked {
+                client.call(m::HOST_SECRET_DELETE, json!({ "host": id }))?;
+            }
+            Ok(())
         }
     }
 }
@@ -608,7 +902,8 @@ mod tests {
             .map(String::from)
             .to_vec();
         store.names.insert("E:/y/core".into(), "核心".into());
-        let find = |query: &str| repo_path(&store, query, true);
+        let on_disk = |full: &str| Ok(std::path::Path::new(full).is_dir());
+        let find = |query: &str| repo_path(&store, query, true, on_disk);
         // 没起名的是目录名，起过的用起的名字
         assert_eq!(find("app").unwrap(), "C:/work/app");
         assert_eq!(find("APP").unwrap(), "C:/work/app");

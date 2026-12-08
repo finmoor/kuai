@@ -2,7 +2,7 @@
 //!
 //! 每个 ssh（目标主机的、各台跳板机的）各有一个 askpass 的标记，登记在这里：存着的密码或口令自动
 //! 回答一次（问的正是存的那一种才答），别的提问（主机密钥、答错了再问、验证码）交给发起的客户端。
-//! 经这台电脑转接到 SSH 页的主机的连接（[`crate::relay`]）也在这里登记。
+//! 连名单里的主机（[`crate::dial`]）、替别的电脑转接（[`crate::relay`]）的 ssh 也在这里登记。
 //!
 //! 没保存密码的主机：客户端输入过（弹框里答的、随请求带来的）、登录上了的那个留在内存里（[`TYPED`]），
 //! 它连着的期间再连这台主机（再开终端、开「文件」）不再问。
@@ -18,6 +18,8 @@ const PREFIX: &str = "ssh-";
 struct Entry {
     /// 发起的客户端的连接号
     conn: u64,
+    /// 引起这次连接的请求的编号（提问里带上，客户端知道是哪一次在问）；不知道是 0
+    request: u64,
     /// 是哪台主机的
     host: String,
     secret: Option<String>,
@@ -28,6 +30,8 @@ struct Entry {
     ask: bool,
     /// 客户端这次答的密码、口令：登录上了才记下（见 [`confirm`]）
     typed: Option<String>,
+    /// 已经问过客户端哪几种（密码、口令）：同一种再问就是上次答错了
+    asked: Vec<PromptKind>,
 }
 
 static ENTRIES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
@@ -56,10 +60,34 @@ fn asks_for(kind: PromptKind, prompt: &str) -> bool {
 pub enum Reply {
     /// 用存着的回答
     Saved(String),
-    /// 问这个客户端
-    Ask(u64),
+    /// 问发起的客户端
+    Ask(Asked),
     /// 不答（ssh 的这次认证失败）
     Refuse,
+}
+
+/// 要问客户端的一次提问。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// 问哪个客户端：它的连接号
+    pub conn: u64,
+    /// 引起这次连接的请求的编号；不知道是 0
+    pub request: u64,
+    /// 登录哪台主机时问的；客户端自己的 git 问的是空的
+    pub host: String,
+    /// 这一种（密码、口令）已经答过一次：上次的不对
+    pub retry: bool,
+}
+
+impl Asked {
+    pub fn new(conn: u64, request: u64, host: &str, retry: bool) -> Asked {
+        Asked {
+            conn,
+            request,
+            host: host.to_string(),
+            retry,
+        }
+    }
 }
 
 /// 登记一个连主机 `host` 的 ssh：返回要设到它的环境变量 `FR_ASKPASS_TAG` 上的标记。
@@ -76,9 +104,21 @@ pub fn register_with(
     password_auth: bool,
     ask: bool,
 ) -> String {
+    register_for((conn, 0), host, secret, password_auth, ask)
+}
+
+/// 同 [`register_with`]；`request` 是引起这次连接的请求的编号。
+pub fn register_for(
+    (conn, request): (u64, u64),
+    host: &str,
+    secret: Option<String>,
+    password_auth: bool,
+    ask: bool,
+) -> String {
     let tag = format!("{PREFIX}{}", fr_core::askpass::random_token());
     let entry = Entry {
         conn,
+        request,
         host: host.to_string(),
         secret,
         kind: match password_auth {
@@ -88,6 +128,7 @@ pub fn register_with(
         used: false,
         ask,
         typed: None,
+        asked: Vec::new(),
     };
     ENTRIES.lock().unwrap().insert(tag.clone(), entry);
     tag
@@ -100,6 +141,14 @@ pub fn answered(tag: &str, prompt: &str, answer: &str) {
         && asks_for(entry.kind, prompt)
     {
         entry.typed = Some(answer.to_string());
+    }
+}
+
+/// 客户端没答（取消了、走了）带着标记 `tag` 的 ssh 问的：它再问什么都不再问客户端。OpenSSH 先键盘交互
+/// 再密码，取消了头一种，换第二种还会再问一遍。
+pub fn declined(tag: &str) {
+    if let Some(entry) = ENTRIES.lock().unwrap().get_mut(tag) {
+        entry.ask = false;
     }
 }
 
@@ -134,6 +183,28 @@ pub fn reject(tags: &[String]) {
     }
 }
 
+/// 带着这些标记的 ssh 登录上了：各台主机这次客户端答的密码、口令，交给调用的一方自己记（名单里的
+/// 主机按主机记，不按客户端，见 [`crate::dial`]）。
+pub fn learned(tags: &[String]) -> Vec<(String, String)> {
+    let mut entries = ENTRIES.lock().unwrap();
+    (tags.iter())
+        .filter_map(|tag| {
+            let entry = entries.get_mut(tag)?;
+            Some((entry.host.clone(), entry.typed.take()?))
+        })
+        .collect()
+}
+
+/// 带着这些标记的 ssh 里，自动回答过存着的密码、口令的是哪几台主机（没登录上时拿来判断是不是它错了）。
+pub fn used(tags: &[String]) -> Vec<String> {
+    let entries = ENTRIES.lock().unwrap();
+    (tags.iter())
+        .filter_map(|tag| entries.get(tag))
+        .filter(|entry| entry.used && entry.secret.is_some())
+        .map(|entry| entry.host.clone())
+        .collect()
+}
+
 /// 客户端断开了：它输入过的不留。
 pub fn drop_conn(conn: u64) {
     TYPED.lock().unwrap().retain(|(owner, _), _| *owner != conn);
@@ -159,7 +230,23 @@ pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
             entry.used = true;
             Some(Reply::Saved(secret))
         }
-        _ if entry.ask => Some(Reply::Ask(entry.conn)),
+        _ if entry.ask => {
+            // 这一种自动答过、或者问过客户端了，ssh 还问：上次的不对。换一种认证方式时提示的写法会变
+            // （先 `(u@h) Password:` 再 `u@h's password:`），按种类认。主机密钥、验证码不算
+            let kind = prompt_kind(prompt);
+            let counted = kind != PromptKind::Other;
+            let retry =
+                counted && ((entry.used && entry.kind == kind) || entry.asked.contains(&kind));
+            if counted && !entry.asked.contains(&kind) {
+                entry.asked.push(kind);
+            }
+            Some(Reply::Ask(Asked::new(
+                entry.conn,
+                entry.request,
+                &entry.host,
+                retry,
+            )))
+        }
         _ => Some(Reply::Refuse),
     }
 }
@@ -172,22 +259,32 @@ mod tests {
     fn 存着的只答问对的那一种_只答一次() {
         let tag = register(4, "h1", Some("pp".into()), false);
         let key = "Enter passphrase for key '/home/u/.ssh/id': ";
-        // 问的是密码、主机密钥：交给客户端，存着的口令不算用掉
-        assert_eq!(reply(&tag, "u@h's password: "), Some(Reply::Ask(4)));
-        assert_eq!(
-            reply(&tag, "… (yes/no/[fingerprint])? "),
-            Some(Reply::Ask(4))
-        );
+        let host_key = "… (yes/no/[fingerprint])? ";
+        let asks = |conn: u64, retry: bool| Some(Reply::Ask(Asked::new(conn, 0, "h1", retry)));
+        // 问的是密码、主机密钥：交给客户端（带着是哪台主机），存着的口令不算用掉
+        assert_eq!(reply(&tag, "u@h's password: "), asks(4, false));
+        assert_eq!(reply(&tag, host_key), asks(4, false));
         // 服务器在键盘交互认证里问的（前面带着「(用户@主机)」）：不答
         assert_eq!(
             reply(&tag, "(u@h) Enter passphrase for key 'k': "),
-            Some(Reply::Ask(4))
+            asks(4, false)
         );
         assert_eq!(reply(&tag, key), Some(Reply::Saved("pp".into())));
-        assert_eq!(reply(&tag, key), Some(Reply::Ask(4)));
-        // 没存：问客户端
+        // 存着的答过了还问：上次的不对
+        assert_eq!(reply(&tag, key), asks(4, true));
+        // 没存：问客户端。同一种再问是上次答错了（提示换了写法也算）；主机密钥问几次都不算
         let empty = register(5, "h1", None, true);
-        assert_eq!(reply(&empty, "u@h's password: "), Some(Reply::Ask(5)));
+        assert_eq!(reply(&empty, host_key), asks(5, false));
+        assert_eq!(reply(&empty, "(u@h) Password: "), asks(5, false));
+        assert_eq!(reply(&empty, "u@h's password: "), asks(5, true));
+        assert_eq!(reply(&empty, host_key), asks(5, false));
+        forget(&empty);
+        // 客户端取消了：这个 ssh 换一种认证方式再问，也不再问客户端
+        let declining = register(8, "h1", None, true);
+        assert_eq!(reply(&declining, "(u@h) Password: "), asks(8, false));
+        declined(&declining);
+        assert_eq!(reply(&declining, "u@h's password: "), Some(Reply::Refuse));
+        forget(&declining);
         // 不是这里的标记、撤掉了的
         assert_eq!(reply("c4", key), None);
         forget(&tag);
@@ -211,7 +308,10 @@ mod tests {
         let known_now = |conn: u64| known(conn, host, None);
         // 客户端答了，还没登录上：不留
         let first = register(91, host, None, true);
-        assert_eq!(reply(&first, ask), Some(Reply::Ask(91)));
+        assert_eq!(
+            reply(&first, ask),
+            Some(Reply::Ask(Asked::new(91, 0, host, false)))
+        );
         // 答的不是登录要的那一种（主机密钥、验证码）：不记
         answered(&first, "… (yes/no/[fingerprint])? ", "yes");
         confirm(std::slice::from_ref(&first));

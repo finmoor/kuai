@@ -11,28 +11,10 @@ use serde_json::{Value, json};
 use super::args::{DropCmd, FsCmd};
 use super::client::Client;
 use super::out::{self, Ctx, Table};
-use super::session::absolute;
+use super::path::{absolute, split};
 
-/// `fs.*` 按「仓库根 + 相对路径」说：绝对路径拆成根（`/`、`C:\`）和后面的部分（用 `/`）。
-fn split(path: &str) -> (String, String) {
-    let full = absolute(path);
-    let path = std::path::Path::new(&full);
-    let mut root = String::new();
-    let mut rest = Vec::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::Prefix(prefix) => {
-                root.push_str(&prefix.as_os_str().to_string_lossy())
-            }
-            std::path::Component::RootDir => root.push(std::path::MAIN_SEPARATOR),
-            std::path::Component::Normal(name) => rest.push(name.to_string_lossy().into_owned()),
-            _ => {}
-        }
-    }
-    (root, rest.join("/"))
-}
-
-fn place(path: &str) -> Value {
+/// `fs.*` 的参数里说的是哪个文件。
+pub(super) fn place(path: &str) -> Value {
     let (repo, path) = split(path);
     json!({ "repo": repo, "path": path })
 }
@@ -192,21 +174,5 @@ pub fn drop_files(ctx: &Ctx, cmd: DropCmd) -> Result<()> {
             }
             Ok(())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn 绝对路径拆成根和其余() {
-        #[cfg(unix)]
-        assert_eq!(split("/home/a/x.txt"), ("/".into(), "home/a/x.txt".into()));
-        #[cfg(windows)]
-        assert_eq!(
-            split(r"C:\Users\a\x.txt"),
-            (r"C:\".into(), "Users/a/x.txt".into())
-        );
     }
 }

@@ -226,6 +226,7 @@ impl Control for Daemon {
                 shared.agents.stop_all();
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
                 shared.forwards.stop_all();
+                shared.hosts.stop_all();
                 // 成功的话到这里为止，后面是新程序了
                 let err = Command::new(exe)
                     .arg("--daemon")
@@ -255,6 +256,7 @@ impl Control for Daemon {
         // 还在跑的会话归档（之后结束时不再归档）
         shared.agents.stop_all();
         shared.forwards.stop_all();
+        shared.hosts.stop_all();
         shared.archive.stop_all(shared);
         // 等终端里的程序收到挂断退出，不理挂断的等它被强杀
         shared.terms.close_all(Duration::from_secs(3));
@@ -363,6 +365,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 if for_idle.idle_for() >= IDLE {
                     for_idle.agents.stop_all();
                     for_idle.forwards.stop_all();
+                    for_idle.hosts.stop_all();
                     idle_paths.clear();
                     log("空闲超时，退出");
                     std::process::exit(0);
@@ -387,9 +390,18 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("kuaid-conn".into())
-            .spawn(move || match stream.try_clone() {
-                Ok(reader) => conn::serve(&shared, reader, stream),
-                Err(err) => log(&format!("新连接不可用：{err}")),
+            .spawn(move || {
+                match stream
+                    .try_clone()
+                    .and_then(|reader| Ok((reader, stream.try_clone()?)))
+                {
+                    Ok((reader, closer)) => {
+                        // 挂断：两头都读到结尾
+                        let hangup = move || drop(closer.shutdown(std::net::Shutdown::Both));
+                        conn::serve(&shared, reader, stream, hangup)
+                    }
+                    Err(err) => log(&format!("新连接不可用：{err}")),
+                }
             });
         if let Err(err) = spawned {
             log(&format!("无法创建线程：{err}"));

@@ -10,13 +10,15 @@
 //!   发出去的最新一份。
 //! - [`Outbox::push_change`]：订阅推的改动（见 `events`），上一条还没发出去就换成整份。
 //! - [`Outbox::push`]：不等也不丢，只有一个很高的总量上限，过了就当对方不收了，断开。
+//!
+//! 一条链路上可以有几个队列（[`Wire`]）：链路自己的连接一个，在它上面开的虚拟连接各一个。
 
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use fr_core::protocol::{self, Response};
+use fr_core::protocol::{self, Response, Scope};
 
 /// 队列里积了这么多字节，[`Outbox::send`] 就等写线程发掉一些
 const HIGH_WATER: usize = 4 << 20;
@@ -34,15 +36,69 @@ const TERM_MAX: usize = 8 << 20;
 const RATE_WINDOW: Duration = Duration::from_millis(200);
 /// 队列里积了这么多字节还要 [`Outbox::push`]：对方很久没收了，断开（重连以后拿最新的）。比一次
 /// 连上时还原很多个终端屏幕的量大得多
-const PUSH_LIMIT: usize = 128 << 20;
+const PUSH_LIMIT: usize = if cfg!(test) { 16 << 20 } else { 128 << 20 };
 
 /// 队列里一条消息的键：请求编号，和这个请求里的哪一路（订阅的各个主题各算一路）。
 pub type Key = (u64, u8);
+
+/// 一条链路写的那一头。链路自己的连接和它上面的虚拟连接（`scope.open`）共用，各有各的队列和写
+/// 线程：一条消息一次写完，不和别的队列的搅在一起；一个队列积压、被关掉，不影响别的。
+#[derive(Clone)]
+pub struct Wire(Arc<Mutex<Option<Box<dyn Write + Send>>>>);
+
+impl Wire {
+    pub fn new(writer: impl Write + Send + 'static) -> Wire {
+        Wire(Arc::new(Mutex::new(Some(Box::new(writer)))))
+    }
+
+    /// 这条链路上归 `scope` 的队列：开一个写线程，把队列里的消息依次写出去。写失败（对方断开）就关掉。
+    pub fn outbox(&self, scope: Scope) -> Outbox {
+        let inner = Arc::new(Inner {
+            scope,
+            queue: Mutex::default(),
+            more: Condvar::new(),
+            room: Condvar::new(),
+        });
+        let (for_thread, wire) = (inner.clone(), self.clone());
+        let spawned = std::thread::Builder::new()
+            .name("kuaid-out".into())
+            .spawn(move || write_loop(&for_thread, &wire));
+        if spawned.is_err() {
+            inner.queue.lock().unwrap().closed = true;
+        }
+        Outbox(inner)
+    }
+
+    /// 写一条消息，不经队列（只用来回不大的、没有队列可放的）。
+    pub fn write_now(&self, scope: Scope, response: &Response) {
+        let mut frame = Vec::new();
+        let _ = protocol::write_scoped(&mut frame, scope, response, &[]);
+        let _ = self.write(&frame, true);
+    }
+
+    /// 写失败以后不再写：对方已经断开，半条消息后面接别的没法读。
+    fn write(&self, frame: &[u8], flush: bool) -> std::io::Result<()> {
+        let mut slot = self.0.lock().unwrap();
+        let Some(writer) = slot.as_mut() else {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        };
+        let written = writer.write_all(frame).and_then(|()| match flush {
+            true => writer.flush(),
+            false => Ok(()),
+        });
+        if written.is_err() {
+            *slot = None;
+        }
+        written
+    }
+}
 
 #[derive(Clone)]
 pub struct Outbox(Arc<Inner>);
 
 struct Inner {
+    /// 发出去的消息归哪个 `scope`
+    scope: Scope,
     queue: Mutex<Queue>,
     /// 有新消息，或者关了：叫醒写线程
     more: Condvar,
@@ -93,26 +149,22 @@ impl Queue {
 }
 
 impl Outbox {
-    /// 开一个写线程，把队列里的消息依次写进 `writer`。写失败（对方断开）就关掉。
+    /// 只有一个队列的链路（见 [`Wire::outbox`]）。
+    #[cfg(test)]
     pub fn new(writer: impl Write + Send + 'static) -> Outbox {
-        let inner = Arc::new(Inner {
-            queue: Mutex::default(),
-            more: Condvar::new(),
-            room: Condvar::new(),
-        });
-        let for_thread = inner.clone();
-        let spawned = std::thread::Builder::new()
-            .name("kuaid-out".into())
-            .spawn(move || write_loop(&for_thread, writer));
-        if spawned.is_err() {
-            inner.queue.lock().unwrap().closed = true;
-        }
-        Outbox(inner)
+        Wire::new(writer).outbox(protocol::ROOT)
+    }
+
+    fn encode(&self, message: &impl serde::Serialize, payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(payload.len() + 96);
+        // 往内存里写不会失败
+        let _ = protocol::write_scoped(&mut frame, self.0.scope, message, payload);
+        frame
     }
 
     /// 放一条消息；队列里积得多了先等。已经关了就丢掉。
     pub fn send(&self, response: &Response, payload: &[u8]) {
-        let frame = encode(response, payload);
+        let frame = self.encode(response, payload);
         let mut queue = self.0.queue.lock().unwrap();
         while queue.bytes > HIGH_WATER && !queue.closed {
             queue = self.0.room.wait(queue).unwrap();
@@ -126,7 +178,7 @@ impl Outbox {
         if queue.closed || queue.bytes > queue.term_limit() {
             return false;
         }
-        self.enqueue(queue, None, encode(response, payload));
+        self.enqueue(queue, None, self.encode(response, payload));
         true
     }
 
@@ -139,20 +191,40 @@ impl Outbox {
     /// [`PUSH_LIMIT`] 还没发出去就断开：原来不看积了多少，对方一直不收时只增不减。
     pub fn push(&self, response: &Response, payload: &[u8]) {
         let queue = self.0.queue.lock().unwrap();
-        self.enqueue_capped(queue, None, encode(response, payload));
+        self.enqueue_capped(queue, None, self.encode(response, payload));
     }
 
     /// 放一条不是 [`Response`] 的消息，同 [`Self::push`]（1.x 的 Kuai 读得懂的，过渡用，见 `conn` 的
     /// `legacy`）。
     pub fn push_raw(&self, message: &serde_json::Value) {
         let queue = self.0.queue.lock().unwrap();
-        self.enqueue_capped(queue, None, encode(message, &[]));
+        self.enqueue_capped(queue, None, self.encode(message, &[]));
+    }
+
+    /// 别处来的一条消息（不带 `scope` 的一行 JSON、负载），不解析，原样放进队列，同 [`Self::push`]。
+    /// 返回 false：已经关了，或者积得太多、这就关掉。
+    pub fn forward(&self, line: &str, payload: &[u8]) -> bool {
+        let mut frame = Vec::with_capacity(line.len() + payload.len() + 32);
+        // 往内存里写不会失败
+        let _ = protocol::write_frame(&mut frame, self.0.scope, line, payload);
+        let queue = self.0.queue.lock().unwrap();
+        if queue.closed {
+            return false;
+        }
+        if queue.bytes > PUSH_LIMIT {
+            drop(queue);
+            crate::daemon::log("客户端很久没收消息了，断开");
+            close(&self.0);
+            return false;
+        }
+        self.enqueue(queue, None, frame);
+        true
     }
 
     /// 只要最新一份的（`id` 是请求编号）：队列里还有这个请求没发出去的那条就换成这条，不再多排，
     /// 对方收得慢时不越积越多。
     pub fn push_latest(&self, id: u64, response: &Response, payload: &[u8]) {
-        let frame = encode(response, payload);
+        let frame = self.encode(response, payload);
         let mut queue = self.0.queue.lock().unwrap();
         match queue.frames.iter().position(|(k, _)| *k == Some((id, 0))) {
             Some(at) => replace_at(&mut queue, at, frame),
@@ -165,8 +237,8 @@ impl Outbox {
     pub fn push_change(&self, key: Key, change: &Response, snapshot: impl FnOnce() -> Response) {
         let mut queue = self.0.queue.lock().unwrap();
         match queue.frames.iter().position(|(k, _)| *k == Some(key)) {
-            Some(at) => replace_at(&mut queue, at, encode(&snapshot(), &[])),
-            None => self.enqueue_capped(queue, Some(key), encode(change, &[])),
+            Some(at) => replace_at(&mut queue, at, self.encode(&snapshot(), &[])),
+            None => self.enqueue_capped(queue, Some(key), self.encode(change, &[])),
         }
     }
 
@@ -244,14 +316,7 @@ fn close(inner: &Inner) {
     inner.room.notify_all();
 }
 
-fn encode(message: &impl serde::Serialize, payload: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(payload.len() + 96);
-    // 往内存里写不会失败
-    let _ = protocol::write_message(&mut frame, message, payload);
-    frame
-}
-
-fn write_loop(inner: &Inner, mut writer: impl Write) {
+fn write_loop(inner: &Inner, wire: &Wire) {
     loop {
         let batch = {
             let mut queue = inner.queue.lock().unwrap();
@@ -267,10 +332,7 @@ fn write_loop(inner: &Inner, mut writer: impl Write) {
         for (at, (_, frame)) in batch.into_iter().enumerate() {
             let started = Instant::now();
             let last = at + 1 == count;
-            let written = writer
-                .write_all(&frame)
-                .and_then(|()| if last { writer.flush() } else { Ok(()) });
-            if written.is_err() {
+            if wire.write(&frame, last).is_err() {
                 close(inner);
                 return;
             }

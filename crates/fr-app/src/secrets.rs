@@ -1,12 +1,17 @@
-//! 服务器的登录密码、私钥口令：存在 Windows 凭据管理器里（「控制面板 › 凭据管理器 › Windows 凭据」
-//! 的「普通凭据」），Linux 上存在钥匙圈（Secret Service）里，由系统按登录用户加密，`settings.json`
-//! 里不存。
+//! 这边（界面程序）存的登录密码、私钥口令：存在 Windows 凭据管理器里（「控制面板 › 凭据管理器 ›
+//! Windows 凭据」的「普通凭据」），Linux 上存在钥匙圈（Secret Service）里，由系统按登录用户加密，
+//! `settings.json` 里不存。
 //!
-//! 每台服务器一条，名字是 `kuai:server:<服务器 id>`。环境变量 FR_SECRETS_PREFIX 可以换掉
-//! 前面那段（测试用，免得测试留下的和真的混在一起）。存的时候还记下它对哪种登录作数（见
-//! [`binding`]），取的时候对一遍。
+//! 管理的主机的密码、口令由本机的 kuaid 存（表单经 `AppState::set_host_secret`），不走这里。这里
+//! 管的是 SSH 页本机窗口里的主机；另外端口转发还在这边起 ssh，读管理的主机存着的那条（Windows 上
+//! 本机的 kuaid 存的就是凭据管理器里的同一条）；2.1 以前 Linux 上存在钥匙圈里的从这里读出来交给
+//! 本机的 kuaid（`AppState::hand_over_secrets`）。
+//!
+//! 每台主机一条，名字是 `kuai:server:<主机 id>`。环境变量 FR_SECRETS_PREFIX 可以换掉前面那段
+//! （测试用，免得测试留下的和真的混在一起）。存的时候还记下它对哪种登录作数（见 [`binding`]），
+//! 取的时候对一遍。
 
-use sha2::{Digest as _, Sha256};
+use fr_core::secrets::{Entry, Login};
 
 use crate::settings::{Auth, Server};
 
@@ -18,16 +23,6 @@ fn prefix() -> String {
 /// 凭据的名字。
 fn target(server_id: &str) -> String {
     format!("{}{server_id}", prefix())
-}
-
-/// 存着的一条。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    secret: String,
-    /// 「用户名」一栏：存的时候的地址，给人看的
-    account: String,
-    /// 它对哪种登录作数（[`binding`]）；1.23 以前存的没有
-    binding: Option<String>,
 }
 
 /// 钥匙圈锁着、不可用，读不出来：不知道存没存。
@@ -67,31 +62,24 @@ pub fn for_server(server: &Server) -> Option<String> {
         .map(|entry| entry.secret)
 }
 
-/// 存着的对哪种登录作数：密码对地址，私钥口令对私钥文件（没指定的是默认密钥）。存的时候记下
-/// 这个摘要，取的时候对一遍，登录方式、地址、私钥文件改过就不用：私钥口令不会被当成密码交给
-/// 服务器，旧密码也不会交给新地址。表单里改的时候已经删掉了，这里防的是没删掉的：钥匙圈锁着
-/// 删不了，手改了设置文件。存摘要是因为 Windows 凭据的备注一栏最多 256 个字符，放不下长路径。
-fn binding(server: &Server) -> String {
-    let (kind, value) = match server.auth {
-        Auth::Password => ("password", server.destination.as_str()),
-        Auth::Key => ("key", server.key_file().unwrap_or_default()),
-    };
-    let digest = Sha256::digest(format!("{kind}\n{value}").as_bytes());
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("v1:{hex}")
+/// 这台服务器现在是哪种登录。
+fn login(server: &Server) -> Login<'_> {
+    Login {
+        password_auth: server.auth == Auth::Password,
+        destination: &server.destination,
+        key_file: server.key_file(),
+    }
 }
 
-/// 存着的这条能不能给这台服务器用（见 [`binding`]）。
+/// 存着的对哪种登录作数（见 [`fr_core::secrets::binding`]）。表单里改登录方式、地址、私钥文件时已经
+/// 删掉了存着的，取的时候再对一遍防的是没删掉的：钥匙圈锁着删不了，手改了设置文件。
+fn binding(server: &Server) -> String {
+    fr_core::secrets::binding(login(server))
+}
+
+/// 存着的这条能不能给这台服务器用。
 fn usable(server: &Server, entry: &Entry) -> bool {
-    match &entry.binding {
-        Some(saved) => *saved == binding(server),
-        // 1.23 以前存的没记对哪种登录作数。Windows 上存、删都是当场做完的，留下的就是最后一次保存时
-        // 那种登录方式的，按原来的规则认：密码只交给存它时的地址。Linux 上钥匙圈锁着时表单删不掉
-        // 旧的，留下的可能是另一种登录方式的，不用，连接时再问
-        None => {
-            cfg!(windows) && (server.auth != Auth::Password || entry.account == server.destination)
-        }
-    }
+    fr_core::secrets::usable(entry, login(server))
 }
 
 /// 存下（已有就换掉），记下它对哪种登录作数。可能要等：Linux 上还没有钥匙圈、钥匙圈锁着时弹系统的
@@ -134,180 +122,28 @@ pub fn forget_all() {
 
 #[cfg(windows)]
 mod imp {
-    use core::ffi::c_void;
-    use std::ptr::{null, null_mut};
+    use fr_core::secrets::credman;
 
     use super::{Entry, Unavailable};
 
-    /// `CREDENTIALW`
-    #[repr(C)]
-    struct Credential {
-        flags: u32,
-        kind: u32,
-        target_name: *const u16,
-        comment: *const u16,
-        last_written: [u32; 2],
-        blob_size: u32,
-        blob: *const u8,
-        persist: u32,
-        attribute_count: u32,
-        attributes: *const c_void,
-        target_alias: *const u16,
-        user_name: *const u16,
-    }
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn CredWriteW(credential: *const Credential, flags: u32) -> i32;
-        fn CredReadW(
-            target: *const u16,
-            kind: u32,
-            flags: u32,
-            credential: *mut *mut Credential,
-        ) -> i32;
-        fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
-        fn CredEnumerateW(
-            filter: *const u16,
-            flags: u32,
-            count: *mut u32,
-            credentials: *mut *mut *mut Credential,
-        ) -> i32;
-        fn CredFree(buffer: *const c_void);
-    }
-
-    const CRED_TYPE_GENERIC: u32 = 1;
-    /// 留在这台电脑上，不跟着漫游配置走
-    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
-    /// 系统规定一条凭据的内容最多这么多字节
-    const MAX_BLOB: usize = 5 * 512;
-
-    /// 没有这条凭据
-    const ERROR_NOT_FOUND: i32 = 1168;
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
-    }
-
-    /// 存下（同名的整条换掉，系统一次做完）。`binding` 记在备注一栏（凭据管理器里不显示）。
     pub fn write(target: &str, account: &str, binding: &str, secret: &str) -> Result<(), String> {
-        // 内容按 UTF-16 存，和系统自己、别的程序存的普通凭据一样
-        let blob: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        if blob.len() > MAX_BLOB {
-            return Err(fr_core::i18n::tr("内容过长，无法保存到 Windows 凭据管理器").into());
-        }
-        let (target, account, binding) = (wide(target), wide(account), wide(binding));
-        let credential = Credential {
-            flags: 0,
-            kind: CRED_TYPE_GENERIC,
-            target_name: target.as_ptr(),
-            comment: binding.as_ptr(),
-            last_written: [0; 2],
-            blob_size: blob.len() as u32,
-            blob: blob.as_ptr(),
-            persist: CRED_PERSIST_LOCAL_MACHINE,
-            attribute_count: 0,
-            attributes: null(),
-            target_alias: null(),
-            user_name: account.as_ptr(),
-        };
-        // SAFETY：结构里的指针都指向上面还活着的缓冲区，系统在调用期间把内容拷走
-        if unsafe { CredWriteW(&credential, 0) } != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error().to_string())
-        }
+        credman::write(target, account, binding, secret)
     }
 
-    /// 存着的那条（同名的只有一条）；没有是空的，读不了（不是「没有这条」的错）是 Err。内容不是
-    /// UTF-16 文本的当作没有。
     pub fn read(target: &str) -> Result<Vec<Entry>, Unavailable> {
-        let target = wide(target);
-        let mut found: *mut Credential = null_mut();
-        // SAFETY：成功时 found 指向系统分配的一条凭据，读完用 CredFree 还回去
-        unsafe {
-            if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 || found.is_null()
-            {
-                let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(ERROR_NOT_FOUND) {
-                    return Ok(Vec::new());
-                }
-                log::warn!("读不了凭据管理器：{err}");
-                return Err(Unavailable);
-            }
-            let credential = &*found;
-            let bytes = if credential.blob.is_null() {
-                &[][..]
-            } else {
-                std::slice::from_raw_parts(credential.blob, credential.blob_size as usize)
-            };
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes(*pair))
-                .collect();
-            let secret = String::from_utf16(&units).ok();
-            let account = from_wide(credential.user_name).unwrap_or_default();
-            let binding = from_wide(credential.comment).filter(|text| !text.is_empty());
-            CredFree(found.cast());
-            Ok(secret
-                .map(|secret| Entry {
-                    secret,
-                    account,
-                    binding,
-                })
-                .into_iter()
-                .collect())
-        }
+        credman::read(target).map_err(|err| {
+            log::warn!("读不了凭据管理器：{err}");
+            Unavailable
+        })
     }
 
-    /// 删掉；本来就没有也算成。凭据管理器不会锁，`_ask` 用不着。
+    /// 凭据管理器不会锁，`_ask` 用不着。
     pub fn delete(target: &str, _ask: bool) -> Result<(), String> {
-        let target = wide(target);
-        // SAFETY：只传一个以 0 结尾的名字
-        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        match err.raw_os_error() == Some(ERROR_NOT_FOUND) {
-            true => Ok(()),
-            false => Err(err.to_string()),
-        }
+        credman::delete(target)
     }
 
-    /// 名字和 `filter`（末尾可以带 `*`）对得上的普通凭据的名字。
     pub fn list(filter: &str) -> Vec<String> {
-        let filter = wide(filter);
-        let mut count = 0u32;
-        let mut items: *mut *mut Credential = null_mut();
-        // SAFETY：成功时 items 指向 count 个凭据指针，名字是以 0 结尾的 UTF-16；
-        // 读完整块用一次 CredFree 还回去。一条都没有时返回失败
-        unsafe {
-            if CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut items) == 0 || items.is_null() {
-                return Vec::new();
-            }
-            let names = std::slice::from_raw_parts(items, count as usize)
-                .iter()
-                .filter(|item| !item.is_null() && (***item).kind == CRED_TYPE_GENERIC)
-                .filter_map(|item| from_wide((**item).target_name))
-                .collect();
-            CredFree(items.cast());
-            names
-        }
-    }
-
-    /// SAFETY：`ptr` 为空，或者指向以 0 结尾的 UTF-16
-    unsafe fn from_wide(ptr: *const u16) -> Option<String> {
-        if ptr.is_null() {
-            return None;
-        }
-        let mut len = 0;
-        // SAFETY：见上，读到 0 为止
-        while unsafe { *ptr.add(len) } != 0 {
-            len += 1;
-        }
-        // SAFETY：前 len 个都在缓冲区里
-        String::from_utf16(unsafe { std::slice::from_raw_parts(ptr, len) }).ok()
+        credman::list(filter)
     }
 }
 
@@ -492,148 +328,6 @@ mod imp {
     }
     pub fn list(_: &str) -> Vec<String> {
         Vec::new()
-    }
-}
-
-/// 存着的对哪种登录作数，各平台一样。
-#[cfg(test)]
-mod binding_tests {
-    use super::{Entry, binding, usable};
-    use crate::settings::{Auth, Server};
-
-    fn saved_for(server: &Server) -> Entry {
-        Entry {
-            secret: "s".into(),
-            account: server.destination.clone(),
-            binding: Some(binding(server)),
-        }
-    }
-
-    #[test]
-    fn 只给存它时的那种登录用() {
-        let password = Server {
-            destination: "me@10.0.0.1".into(),
-            auth: Auth::Password,
-            identity_file: Some("~/.ssh/a".into()),
-            ..Default::default()
-        };
-        let entry = saved_for(&password);
-        assert!(usable(&password, &entry));
-        // 地址改了：旧密码不交给新地址
-        let moved = Server {
-            destination: "me@10.0.0.2".into(),
-            ..password.clone()
-        };
-        assert!(!usable(&moved, &entry));
-        // 换成私钥登录：密码不当口令用
-        let key = Server {
-            auth: Auth::Key,
-            ..password.clone()
-        };
-        assert!(!usable(&key, &entry));
-        // 私钥口令：换成密码登录不当密码交给服务器，同一个地址也不行
-        let passphrase = saved_for(&key);
-        assert!(usable(&key, &passphrase));
-        assert!(!usable(&password, &passphrase));
-        // 换了私钥文件不用；地址改了照用（口令只解本机的私钥，不发给服务器）
-        let other_key = Server {
-            identity_file: Some("~/.ssh/b".into()),
-            ..key.clone()
-        };
-        assert!(!usable(&other_key, &passphrase));
-        let key_moved = Server {
-            destination: "me@10.0.0.2".into(),
-            ..key.clone()
-        };
-        assert!(usable(&key_moved, &passphrase));
-    }
-
-    #[test]
-    fn 以前存的没记登录方式() {
-        let server = Server {
-            destination: "me@10.0.0.1".into(),
-            auth: Auth::Password,
-            ..Default::default()
-        };
-        let old = |account: &str| Entry {
-            secret: "s".into(),
-            account: account.into(),
-            binding: None,
-        };
-        // Windows 上按原来的规则认（密码只交给存它时的地址），Linux 上不用
-        assert_eq!(usable(&server, &old("me@10.0.0.1")), cfg!(windows));
-        assert!(!usable(&server, &old("me@10.0.0.2")));
-        let key = Server {
-            auth: Auth::Key,
-            ..server.clone()
-        };
-        assert_eq!(usable(&key, &old("me@10.0.0.2")), cfg!(windows));
-    }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::{Entry, imp};
-
-    fn entry(secret: &str, account: &str, binding: Option<&str>) -> Entry {
-        Entry {
-            secret: secret.into(),
-            account: account.into(),
-            binding: binding.map(str::to_string),
-        }
-    }
-
-    /// 直接给名字，不经 `target()`：测试并行跑，不去改环境变量。
-    #[test]
-    fn 存进去读得出来_删了就没有() {
-        let name = format!("kuai-test:unit-{}", std::process::id());
-        imp::delete(&name, false).unwrap();
-        assert_eq!(imp::read(&name), Ok(vec![]));
-
-        imp::write(&name, "tester@example", "v1:aa", "p@ss 字 🔑").unwrap();
-        assert_eq!(
-            imp::read(&name),
-            Ok(vec![entry("p@ss 字 🔑", "tester@example", Some("v1:aa"))])
-        );
-        // 再存一次是换掉，对哪种登录作数也跟着换
-        imp::write(&name, "tester@other", "v1:bb", "second").unwrap();
-        assert_eq!(
-            imp::read(&name),
-            Ok(vec![entry("second", "tester@other", Some("v1:bb"))])
-        );
-        // 以前存的备注一栏是空的
-        imp::write(&name, "tester@other", "", "third").unwrap();
-        assert_eq!(
-            imp::read(&name),
-            Ok(vec![entry("third", "tester@other", None)])
-        );
-
-        imp::delete(&name, false).unwrap();
-        assert_eq!(imp::read(&name), Ok(vec![]));
-        // 删两次不出错
-        imp::delete(&name, true).unwrap();
-    }
-
-    #[test]
-    fn 按前缀列出来() {
-        let prefix = format!("kuai-test:list-{}:", std::process::id());
-        for id in ["a", "b"] {
-            imp::write(&format!("{prefix}{id}"), "tester", "v1:aa", "x").unwrap();
-        }
-        let mut names = imp::list(&format!("{prefix}*"));
-        names.sort();
-        assert_eq!(names, [format!("{prefix}a"), format!("{prefix}b")]);
-        for name in names {
-            imp::delete(&name, false).unwrap();
-        }
-        assert!(imp::list(&format!("{prefix}*")).is_empty());
-    }
-
-    #[test]
-    fn 太长的存不下() {
-        let name = format!("kuai-test:long-{}", std::process::id());
-        assert!(imp::write(&name, "tester", "v1:aa", &"x".repeat(2000)).is_err());
-        assert_eq!(imp::read(&name), Ok(vec![]));
     }
 }
 

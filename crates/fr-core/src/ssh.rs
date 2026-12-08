@@ -21,10 +21,6 @@ pub const KEEP_OPTIONS: &[&str] = &[
     "ServerAliveCountMax=3",
 ];
 
-/// 没见过的主机不问，直接记进 known_hosts。只给测试工具用，界面不用
-/// （见 `fr_channel::ConnectOptions::accept_new_host_keys`）
-pub const ACCEPT_NEW_HOSTS: &[&str] = &["-o", "StrictHostKeyChecking=accept-new"];
-
 /// 经跳板机连接时每个 ssh 都带的：登录成功时打一行「Authenticated to …」，用来看进度
 pub const STAGE_OPTIONS: &[&str] = &["-o", "LogLevel=VERBOSE"];
 

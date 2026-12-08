@@ -1,14 +1,12 @@
 //! 仓库通道：界面只认 [`Channel`]，不区分本机仓库和服务器上的仓库。
 //!
 //! - 本机仓库：在进程内直接启动 git。
-//! - 服务器上的仓库：经一条 ssh 连接交给服务器上的 kuaid，见 [`Connection`]。
+//! - 主机上的仓库：交给主机上的 kuaid，由这台电脑的 kuaid 连过去，见 [`Connection`]。
 //!
 //! 调用都返回 future，不阻塞调用方；future 或流被丢弃时取消请求，对应的 git 进程会被杀掉。
 //!
 //! 服务器上的终端也开在 kuaid 里（[`Connection::term_open`]）：流被丢弃只是断开，里面的程序接着跑。
 //! 往终端里发图片、文件：先传到服务器上（[`Connection::upload`]），再把路径贴进终端。
-//!
-//! 服务器可以经跳板机连接（[`ConnectOptions::jumps`]），见 `fr_core::hop`。
 //!
 //! 仓库目录里的文件（文件页）：[`Channel::fs_list`] 这一组。本机仓库直接读写磁盘，服务器上的交给
 //! kuaid，做事的是同一份代码（`fr_core::files`），路径都相对仓库根。
@@ -20,11 +18,10 @@ mod remote;
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
 use fr_core::tf;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -36,16 +33,16 @@ use futures::future::BoxFuture;
 use serde_json::json;
 
 pub use fr_core::askpass::PromptKind;
-pub use fr_core::hop::run_helper as run_ssh_hop;
 pub use fr_core::protocol::{
     ArchiveReason, Archived, DaemonStatus, DirEntry, DirListing, FsEntry, FsExpect, FsSpace,
-    FsStat, FsWrite, FsWritten, Hello, SubRepos, TermInfo, TermMark,
+    FsStat, FsWrite, FsWritten, Hello, HostTested, SecretKind, SecretStatus, SubRepos, TermInfo,
+    TermMark,
 };
 #[cfg(unix)]
 pub use remote::local_run_dir;
 pub use remote::{
-    ConnectOptions, Connection, FailedAt, Forwarder, Jump, LoginFailure, Probe, StageHandler,
-    TypedSecret, forward, local_kuai_root, login_failure,
+    Connection, FailedAt, HostOptions, LocalTrouble, LoginFailure, StageHandler, TestSecret,
+    TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
 };
 
 /// 一次 git 调用的结果。
@@ -236,8 +233,9 @@ impl Stream for CopyStream {
     }
 }
 
-/// 监听在这台电脑上的端口转发在主机上的那一段（见 [`Connection::ssh_forward_open`]）：开起来了来它在
-/// 主机上的端口，之后一直开着；出了错以一个错误结束，那边的 ssh 自己退出了就到头。丢弃就是停下。
+/// 一条端口转发：SSH 页监听在这台电脑上的转发在主机上的那一段（[`Connection::ssh_forward_open`]），
+/// 或者主机上的端口转到 kuaid 那台电脑上（[`Connection::host_forward`]）。开起来了来 kuaid 那边监听的
+/// 端口，之后一直开着；出了错以一个错误结束，那边的 ssh 自己退出了就到头。丢弃就是停下。
 pub struct ForwardStream {
     rx: mpsc::UnboundedReceiver<Result<u16>>,
     _cancel: Box<dyn Send>,
@@ -393,15 +391,13 @@ impl Stream for UploadStream {
 }
 
 /// 回答密码请求的函数：参数是提示文字、「是哪台跳板机在问」（不是跳板机问的为 None）、「是不是答错了
-/// 以后再问」（见 [`note_retry`]）；返回 None 表示用户取消。在后台线程里调用，可以一直等。
+/// 以后再问」；返回 None 表示用户取消。在后台线程里调用，可以一直等。
 type PromptHandler = Arc<dyn Fn(&str, Option<&str>, bool) -> Option<String> + Send + Sync>;
 
 static PROMPT_HANDLER: OnceLock<PromptHandler> = OnceLock::new();
-/// 加到 ssh 进程上的环境变量：连接服务器要密码时也来问我们
-static SSH_ENV: OnceLock<Vec<(String, String)>> = OnceLock::new();
 
-/// 程序启动时调用一次：以后本机的 git、连接服务器的 ssh、服务器上的 git 要密码或密钥口令时，
-/// 都调用 `handler`。不调用的话，要密码的操作直接失败。
+/// 程序启动时调用一次：以后本机的 git、主机上的 git、本机的 kuaid 替连主机的 ssh 要密码或密钥口令
+/// 时，都调用 `handler`。不调用的话，要密码的操作直接失败。
 ///
 /// 本机这边把当前程序设成 askpass 程序，所以 `main` 的开头要先调用
 /// `fr_core::askpass::run_helper`。
@@ -418,26 +414,11 @@ pub fn init_prompts(
     let dir = local_run_dir();
     #[cfg(not(unix))]
     let dir = std::env::temp_dir();
-    // 这次连接存了密码、口令的先自动回答；没存的、答过一次还问的，才交给界面弹窗
-    let env = fr_core::askpass::serve_tagged_in(&dir, &exe, move |prompt, tag| {
-        if let Some(answer) = saved_answer(tag, prompt) {
-            return Some(answer);
-        }
-        // 这次连接说了不许弹窗（启动时自动连接）：当作取消
-        if silent(tag) {
-            return None;
-        }
-        // 等用户回答的这段时间不算连接超时
-        let _asking = Asking::start();
-        let retry = note_retry(tag, prompt);
-        let answer = handler(prompt, jump_of(tag).as_deref(), retry);
-        if let Some(answer) = &answer {
-            remember_typed(tag, prompt, answer);
-        }
-        answer
+    // 本机的 git 问的
+    let env = fr_core::askpass::serve_tagged_in(&dir, &exe, move |prompt, _tag| {
+        handler(prompt, None, false)
     })?;
-    fr_core::git::set_extra_env(env.clone());
-    let _ = SSH_ENV.set(env);
+    fr_core::git::set_extra_env(env);
     Ok(())
 }
 
@@ -445,171 +426,17 @@ pub(crate) fn prompt_handler() -> Option<PromptHandler> {
     PROMPT_HANDLER.get().cloned()
 }
 
-pub(crate) fn ssh_env() -> Option<&'static [(String, String)]> {
-    SSH_ENV.get().map(Vec::as_slice)
-}
-
-/// 正有几个密码请求在等用户回答。
-static ASKING: AtomicUsize = AtomicUsize::new(0);
-
-struct Asking;
-
-impl Asking {
-    fn start() -> Asking {
-        ASKING.fetch_add(1, Ordering::SeqCst);
-        Asking
+/// `prompt` 问的是不是登录要的密码或私钥口令，是哪一种。口令只认 ssh 自己解私钥时的那一句
+/// （`Enter passphrase for key '…'`：主机在键盘交互认证里问的话，OpenSSH 8.3 起前面都带
+/// 「(用户@主机)」，开头对不上）；用户名、主机密钥、验证码不是。
+pub(crate) fn login_secret(prompt: &str) -> Option<PromptKind> {
+    match fr_core::askpass::prompt_kind(prompt) {
+        PromptKind::Password => Some(PromptKind::Password),
+        PromptKind::Passphrase if prompt.trim_start().starts_with("Enter passphrase for key") => {
+            Some(PromptKind::Passphrase)
+        }
+        _ => None,
     }
-}
-
-impl Drop for Asking {
-    fn drop(&mut self) {
-        ASKING.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// 是不是正等着用户回答密码请求（经跳板机连接时，这段时间不算超时）。
-pub(crate) fn asking() -> bool {
-    ASKING.load(Ordering::SeqCst) > 0
-}
-
-/// 一个 ssh 进程登记的东西：可以自动回答的密码或口令，和它是哪台跳板机的。
-struct Saved {
-    /// 存着的密码或口令；没存就只能弹窗问
-    secret: Option<String>,
-    kind: PromptKind,
-    /// 只答一次：答错了 ssh 会再问，那时交给弹窗，不拿同一个错的反复答
-    used: bool,
-    /// 这个 ssh 连的是跳板机时，跳板机的名字：弹窗里写明是哪一台在要密码
-    jump: Option<String>,
-    /// 存着的答不了（没存、答过一次还问）时不弹窗，当作取消
-    silent: bool,
-    /// 这个 ssh 已经弹窗问过哪几种（密码、口令）：同一种再问就是上次答错了
-    asked: Vec<PromptKind>,
-    /// 这次连接记用户输入的密码、口令的地方（见 [`TypedSecret`]），跳板机的没有
-    typed: Option<TypedSecret>,
-}
-
-/// 标记（ssh 进程环境变量 `FR_ASKPASS_TAG` 的值）→ 它可以用的密码、口令
-static SAVED: LazyLock<Mutex<HashMap<String, Saved>>> = LazyLock::new(Mutex::default);
-
-/// 登记期间，带着这个标记的 ssh 要密码（或口令）时自动回答；丢弃就撤掉。
-pub(crate) struct SavedSecret {
-    tag: String,
-}
-
-impl SavedSecret {
-    #[cfg(test)]
-    pub(crate) fn register(secret: &str, kind: PromptKind) -> SavedSecret {
-        Self::register_for(Some(secret), kind, None, false, None)
-    }
-
-    /// `secret` 是存着的密码或口令（`kind` 说是哪一种）；`jump` 是跳板机的名字（连的是目标服务器时为 None）；
-    /// `silent`：存着的答不了时不弹窗，当作取消。
-    pub(crate) fn register_for(
-        secret: Option<&str>,
-        kind: PromptKind,
-        jump: Option<&str>,
-        silent: bool,
-        typed: Option<TypedSecret>,
-    ) -> SavedSecret {
-        let tag = fr_core::askpass::random_token();
-        let saved = Saved {
-            secret: secret.map(str::to_string),
-            kind,
-            used: false,
-            jump: jump.map(str::to_string),
-            silent,
-            asked: Vec::new(),
-            typed,
-        };
-        SAVED.lock().unwrap().insert(tag.clone(), saved);
-        SavedSecret { tag }
-    }
-
-    /// 要设到 ssh 进程环境变量 `FR_ASKPASS_TAG` 上的值。
-    pub(crate) fn tag(&self) -> &str {
-        &self.tag
-    }
-}
-
-impl Drop for SavedSecret {
-    fn drop(&mut self) {
-        SAVED.lock().unwrap().remove(&self.tag);
-    }
-}
-
-/// 这次提问能不能用存着的密码、口令回答：标记对得上、问的正是存的那一种、还没答过。
-///
-/// 私钥口令只答 ssh 自己解私钥时的那一句（`Enter passphrase for key '…'`）。带着存着的口令的 ssh
-/// 只用公钥认证（见 `remote::login`），服务器没法在键盘交互认证里问一句像这样的话骗走它；
-/// OpenSSH 8.3 起服务器问的话前面还都带「(用户@主机)」，开头也对不上。
-fn saved_answer(tag: Option<&str>, prompt: &str) -> Option<String> {
-    let mut saved = SAVED.lock().unwrap();
-    let entry = saved.get_mut(tag?)?;
-    let kind = fr_core::askpass::prompt_kind(prompt);
-    if entry.used || entry.kind != kind {
-        return None;
-    }
-    if kind == fr_core::askpass::PromptKind::Passphrase
-        && !prompt.trim_start().starts_with("Enter passphrase for key")
-    {
-        return None;
-    }
-    let secret = entry.secret.clone()?;
-    entry.used = true;
-    Some(secret)
-}
-
-/// 带着这个标记的 ssh 要密码时是不是不许弹窗。
-fn silent(tag: Option<&str>) -> bool {
-    let saved = SAVED.lock().unwrap();
-    tag.and_then(|tag| saved.get(tag))
-        .is_some_and(|entry| entry.silent)
-}
-
-/// 用户在弹窗里回答了这个 ssh 的密码、口令：记到这次连接上，后面的 ssh 用它自动回答（见
-/// [`TypedSecret`]）。口令只记 ssh 自己解私钥时那一句的回答，和 [`saved_answer`] 认的一样。
-fn remember_typed(tag: Option<&str>, prompt: &str, answer: &str) {
-    let kind = fr_core::askpass::prompt_kind(prompt);
-    let usable = match kind {
-        PromptKind::Password => true,
-        PromptKind::Passphrase => prompt.trim_start().starts_with("Enter passphrase for key"),
-        PromptKind::Other => false,
-    };
-    if !usable {
-        return;
-    }
-    let saved = SAVED.lock().unwrap();
-    if let Some(slot) = tag
-        .and_then(|tag| saved.get(tag))
-        .and_then(|entry| entry.typed.as_ref())
-    {
-        *slot.lock().unwrap() = Some((kind, answer.to_string()));
-    }
-}
-
-/// 这次弹窗是不是答错了以后再问：同一个 ssh（同一个标记）已经弹窗问过同一种（密码或口令），或者
-/// 存着的那一种已经自动答过一次。ssh 答错了会再问（换一种认证方式时提示的写法也会变，比如先
-/// `(u@h) Password:` 再 `u@h's password:`），弹窗里要说上次不对，不然用户以为是又一次连接。
-fn note_retry(tag: Option<&str>, prompt: &str) -> bool {
-    let kind = fr_core::askpass::prompt_kind(prompt);
-    if kind == PromptKind::Other {
-        return false;
-    }
-    let mut saved = SAVED.lock().unwrap();
-    let Some(entry) = tag.and_then(|tag| saved.get_mut(tag)) else {
-        return false;
-    };
-    let retry = (entry.used && entry.kind == kind) || entry.asked.contains(&kind);
-    if !entry.asked.contains(&kind) {
-        entry.asked.push(kind);
-    }
-    retry
-}
-
-/// 带着这个标记的 ssh 连的是哪台跳板机（不是跳板机就是 None）。
-fn jump_of(tag: Option<&str>) -> Option<String> {
-    SAVED.lock().unwrap().get(tag?)?.jump.clone()
 }
 
 /// 仓库所在的地方：本机，或者某台服务器的连接。
@@ -1195,137 +1022,22 @@ mod tests {
     }
 
     #[test]
-    fn 存着的密码只答一次_只答问对的那一种() {
-        let password = SavedSecret::register("pw", PromptKind::Password);
-        let tag = password.tag().to_string();
-        // 没带标记、标记不对：不答
-        assert_eq!(saved_answer(None, "u@h's password: "), None);
-        assert_eq!(saved_answer(Some("别的"), "u@h's password: "), None);
-        // 问的是私钥口令、主机指纹：不答，也不算用掉
-        let passphrase_prompt = "Enter passphrase for key 'k': ";
-        assert_eq!(saved_answer(Some(&tag), passphrase_prompt), None);
-        assert_eq!(saved_answer(Some(&tag), "… (yes/no/[fingerprint])? "), None);
+    fn 登录要的密码和口令认得出_别的不算() {
+        assert_eq!(login_secret("u@h's password: "), Some(PromptKind::Password));
+        assert_eq!(login_secret("(u@h) Password: "), Some(PromptKind::Password));
         assert_eq!(
-            saved_answer(Some(&tag), "u@h's password: ").as_deref(),
-            Some("pw")
+            login_secret("Enter passphrase for key '/home/u/.ssh/id_ed25519': "),
+            Some(PromptKind::Passphrase)
         );
-        // 答过了还问（密码不对）：不再答，交给弹窗
-        assert_eq!(saved_answer(Some(&tag), "u@h's password: "), None);
-
-        // 存的是私钥口令：只答口令
-        let passphrase = SavedSecret::register("pp", PromptKind::Passphrase);
-        let tag = passphrase.tag().to_string();
-        assert_eq!(saved_answer(Some(&tag), "u@h's password: "), None);
-        // 服务器在键盘交互认证里问的（前面带着「(用户@主机)」）：不是 ssh 自己解私钥，不答
-        assert_eq!(
-            saved_answer(Some(&tag), "(u@h) Enter passphrase for key 'k': "),
-            None
-        );
-        assert_eq!(
-            saved_answer(Some(&tag), "(u@h) Verification passphrase: "),
-            None
-        );
-        assert_eq!(
-            saved_answer(Some(&tag), passphrase_prompt).as_deref(),
-            Some("pp")
-        );
-        // 撤掉以后不答
-        let again = SavedSecret::register("pp", PromptKind::Passphrase);
-        let tag = again.tag().to_string();
-        drop(again);
-        assert_eq!(saved_answer(Some(&tag), passphrase_prompt), None);
-    }
-
-    #[test]
-    fn 跳板机的标记带着它的名字_没存密码就不自动回答() {
-        let jump =
-            SavedSecret::register_for(None, PromptKind::Password, Some("bastion"), false, None);
-        let tag = jump.tag().to_string();
-        assert_eq!(jump_of(Some(&tag)).as_deref(), Some("bastion"));
-        assert_eq!(saved_answer(Some(&tag), "u@h's password: "), None);
-        // 目标服务器的标记、没有标记：不是跳板机
-        let target = SavedSecret::register("pw", PromptKind::Password);
-        assert_eq!(jump_of(Some(target.tag())), None);
-        assert_eq!(jump_of(None), None);
-        drop(jump);
-        assert_eq!(jump_of(Some(&tag)), None);
-    }
-
-    #[test]
-    fn 这次连接里输过的密码_后面的_ssh_自动用() {
-        let slot = TypedSecret::default();
-        // 第一个 ssh：没存密码，弹窗问，用户输入的记到这次连接上
-        let first =
-            SavedSecret::register_for(None, PromptKind::Password, None, false, Some(slot.clone()));
-        let tag = first.tag().to_string();
-        assert_eq!(saved_answer(Some(&tag), "u@h's password: "), None);
-        remember_typed(Some(&tag), "u@h's password: ", "typed-pw");
-        drop(first);
-        assert_eq!(
-            slot.lock().unwrap().clone(),
-            Some((PromptKind::Password, "typed-pw".to_string()))
-        );
-        // 别的提问的回答不记；私钥口令只记 ssh 自己解私钥那一句
-        let other =
-            SavedSecret::register_for(None, PromptKind::Password, None, false, Some(slot.clone()));
-        remember_typed(Some(other.tag()), "Verification code: ", "123456");
-        remember_typed(Some(other.tag()), "(u@h) Enter passphrase: ", "phish");
-        assert_eq!(
-            slot.lock().unwrap().clone(),
-            Some((PromptKind::Password, "typed-pw".to_string()))
-        );
-        // 跳板机的标记没有这次连接的记录处：不记
-        let jump = SavedSecret::register_for(None, PromptKind::Password, Some("b"), false, None);
-        remember_typed(Some(jump.tag()), "j@b's password: ", "jump-pw");
-        assert_eq!(
-            slot.lock().unwrap().clone(),
-            Some((PromptKind::Password, "typed-pw".to_string()))
-        );
-    }
-
-    #[test]
-    fn 答错了再问时说一声() {
-        // 没存密码：第一次问不算，第二次问（哪怕提示写法变了）算答错了再问
-        let plain = SavedSecret::register_for(None, PromptKind::Password, None, false, None);
-        let tag = plain.tag().to_string();
-        assert!(!note_retry(Some(&tag), "(u@h) Password: "));
-        assert!(note_retry(Some(&tag), "u@h's password: "));
-        // 别的提问不算；没有标记的不算
-        assert!(!note_retry(Some(&tag), "Verification code: "));
-        assert!(!note_retry(None, "u@h's password: "));
-        // 口令单独算
-        assert!(!note_retry(Some(&tag), "Enter passphrase for key '/k': "));
-        assert!(note_retry(Some(&tag), "Enter passphrase for key '/k': "));
-        // 存着的密码自动答过一次还问：存的不对
-        let auto = SavedSecret::register("pw", PromptKind::Password);
-        let tag = auto.tag().to_string();
-        assert_eq!(
-            saved_answer(Some(&tag), "u@h's password: ").as_deref(),
-            Some("pw")
-        );
-        assert!(note_retry(Some(&tag), "u@h's password: "));
-    }
-
-    #[test]
-    fn 不许弹窗的连接_存着的照样答_答不了的不问() {
-        // 平常的连接、没有标记：可以弹窗
-        let plain = SavedSecret::register("pw", PromptKind::Password);
-        assert!(!silent(Some(plain.tag())));
-        assert!(!silent(None));
-        // 启动时自动连接的：存着密码的先用存着的答，答过了还问（密码不对）就不再弹窗
-        let auto = SavedSecret::register_for(Some("pw"), PromptKind::Password, None, true, None);
-        let tag = auto.tag().to_string();
-        assert!(silent(Some(&tag)));
-        assert_eq!(
-            saved_answer(Some(&tag), "u@h's password: ").as_deref(),
-            Some("pw")
-        );
-        assert_eq!(saved_answer(Some(&tag), "u@h's password: "), None);
-        // 没存的也登记着：不然不知道它不许弹窗
-        let bare = SavedSecret::register_for(None, PromptKind::Passphrase, None, true, None);
-        assert!(silent(Some(bare.tag())));
-        // 连接完了撤掉
-        drop(auto);
-        assert!(!silent(Some(&tag)));
+        // 服务器在键盘交互认证里问的口令、验证码、用户名、主机密钥：都不是
+        for prompt in [
+            "(u@h) Enter passphrase for key 'k': ",
+            "(u@h) Verification passphrase: ",
+            "Verification code: ",
+            "Username for 'https://example.com': ",
+            "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+        ] {
+            assert_eq!(login_secret(prompt), None, "{prompt}");
+        }
     }
 }

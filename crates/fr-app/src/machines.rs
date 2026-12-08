@@ -11,15 +11,19 @@
 //! - 本机的：`RepoRef { server: None }` 是本机的仓库，`Some(id)` 是本机配置的服务器上的，
 //!   和 `RepoEntry` 一样。
 //! - 服务器 `sa` 的：`RepoRef { server: None }` 是 A 自己的仓库，这边是 `server: "sa"`；
-//!   `Some("sb")` 是 A 配置的服务器上的，这边是 `server: "sa>sb"`，经 A 的 kuaid 连
-//!   （见 `fr_channel::Connection::connect_via`）。服务器的 id 是 `s` 加毫秒数，不会带 `>`。
+//!   `Some("sb")` 是 A 配置的服务器上的，这边是 `server: "sa>sb"`，由本机的 kuaid 经 A 的 kuaid
+//!   转接过去（`fr_channel::Connection::connect_host` 的主机写 `sa>sb`）。服务器的 id 是 `s` 加毫秒数，
+//!   不会带 `>`。
 //! - Windows 服务器自己的仓库：它的文件里是反斜杠（和它上面的 Kuai 自己加的一样），这边和别的
 //!   服务器上的仓库一样用正斜杠（kuaid 给出来的路径也是这样）。
 //!
 //! 同一台电脑只用一个键（[`Identities`]）：经 A 连的那台认出来就是本机、就是 A 自己或者就是本机
 //! 直接配置的某一台时，一律换成那一台的键，不重复列、不绕路连。认电脑靠 kuaid 握手时报的标识
-//! （`fr_core::store::machine_id`），本机配置的服务器连上时记下它的（`Server::machine`），随服务器
-//! 列表交给本机的 kuaid，连上本机的电脑也就认得本机配置的服务器各是哪台。
+//! （`fr_core::store::machine_id`），本机的 kuaid 连上名单里的主机时记下它的（`Server::machine`），
+//! 连上本机的电脑也就认得本机配置的主机各是哪台。
+//!
+//! 主机名单也在本机保存的东西里（`Store::servers`），由本机的 kuaid 管，连主机的也是它。界面读的
+//! 是它拼上这台电脑记的偏好（`Settings::servers`），增删改都经 [`AppState::apply`] 交给本机。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +40,47 @@ use serde::{Deserialize, Serialize};
 use crate::app_state::{AppState, ConnStatus};
 use crate::mapping::Notice;
 use crate::settings::{Auth, Front, RepoEntry, Settings, Tabs};
+
+/// 2.1 以前存在设置里的主机名单 `old` 交给本机的状态 `store` 要做的改动：名单里已有的照设置里的换
+/// （那时设置里的是准的，每次启动都拿它整表换掉本机 kuaid 记的），没有的加上。跳板机要先在名单
+/// 里，所以一轮一轮地排；排不动了（跳板机不在了、绕成了圈）就把排在前面的那台改为直接连再排，
+/// 还是写不进去的（没有地址）不交。
+pub(crate) fn handover_ops(store: &Store, old: &[crate::settings::Server]) -> Vec<Op> {
+    let mut preview = store.clone();
+    let mut ops = Vec::new();
+    let mut left: Vec<fr_core::store::Server> =
+        (old.iter()).map(crate::settings::Server::stored).collect();
+    loop {
+        let before = left.len();
+        left.retain(|server| {
+            let server = server.clone();
+            let op = match preview.server(&server.id) {
+                Some(_) => Op::SetServer { server },
+                None => Op::AddServer { server },
+            };
+            let done = (preview.apply(std::slice::from_ref(&op), cfg!(windows))).is_ok();
+            if done {
+                ops.push(op);
+            }
+            !done
+        });
+        if left.len() < before && !left.is_empty() {
+            continue;
+        }
+        match left.iter_mut().find(|server| server.jump.is_some()) {
+            Some(server) => server.jump = None,
+            None => {
+                for server in &left {
+                    log::warn!(
+                        "旧设置里的主机 {} 设置不全，没交给本机的 kuaid",
+                        server.name
+                    );
+                }
+                return ops;
+            }
+        }
+    }
+}
 
 /// 本机在各处当作「哪台电脑」的键：本机是空串，服务器是它的 id。
 pub const LOCAL: &str = "";
@@ -132,7 +177,10 @@ pub fn relay_key(via: &str, server: &str) -> String {
 
 /// 两份服务器列表之间，到哪几台的路变了：地址、跳板机改了或者删掉了的，和经它们连的（跳板机可以
 /// 套几层）。新加的不算。
-fn changed_routes(old: &[fr_core::store::Server], new: &[fr_core::store::Server]) -> Vec<String> {
+pub(crate) fn changed_routes(
+    old: &[fr_core::store::Server],
+    new: &[fr_core::store::Server],
+) -> Vec<String> {
     let route = |server: &fr_core::store::Server| (server.destination.clone(), server.jump.clone());
     let mut changed: Vec<String> = old
         .iter()
@@ -505,33 +553,24 @@ pub(crate) fn merge_ops(settings: &Settings, key: &str) -> Vec<Op> {
 impl AppState {
     // ---- 启动 ----
 
-    /// 启动时调用一次：读本机的状态文件先画出来；第一次用 1.14 时把旧设置里的仓库列表和工作区交给
-    /// 本机；本机配置的服务器也交过去（别的电脑连上这台以后经它连）。然后连本机的 kuaid 收改动。
+    /// 启动时调用一次：读本机的状态文件先画出来（主机名单也在里面）；2.1 以前存在设置里的主机名单、
+    /// 第一次用 1.14 时旧设置里的仓库列表和工作区交给本机。然后连本机的 kuaid 收改动。
     pub(crate) fn start_machines(&mut self, cx: &mut Context<Self>) {
-        let store = fr_core::store::load(&fr_core::store::path());
+        let path = fr_core::store::path();
+        let store = (self.hand_over_servers(&path)).unwrap_or_else(|| fr_core::store::load(&path));
         self.machines
             .insert(LOCAL.to_string(), Machine::new(store, cfg!(windows)));
         // 本机是哪台：先读文件，连上的服务器、经它们连的服务器是不是本机马上就认得出来
-        match fr_core::store::machine_id(&fr_core::store::path()) {
+        match fr_core::store::machine_id(&path) {
             Ok(id) => self.local_machine = Some(id),
             Err(err) => log::warn!("读不了本机的标识：{err:#}"),
         }
-        // 设置文件没读全：主机列表可能是空的、少了几台，拿它去盖本机 kuaid 记着的那份，那份也没了
-        // （原来就是这样，设置文件坏了连本机的主机列表一起清空）。设置里没有的从那份补回来：不含
-        // 密码，密码在凭据管理器里按主机 id 存着，还对得上
-        if self
-            .load_issue
-            .as_ref()
-            .is_some_and(crate::settings::LoadIssue::incomplete)
-        {
-            self.restore_servers();
-        }
+        self.refresh_servers(cx);
         let mut ops = Vec::new();
         if !self.settings.store_migrated {
             ops = migration_ops(&mut self.settings, &self.machines[LOCAL].store);
             self.settings.store_migrated = true;
         }
-        ops.extend(self.servers_op());
         // 每台电脑至少有一个工作区
         let mut preview = self.machines[LOCAL].store.clone();
         let _ = preview.apply(&ops, cfg!(windows));
@@ -550,88 +589,134 @@ impl AppState {
         self.auto_connect(cx);
     }
 
-    /// 启动时连上设了「启动时自动连接」的服务器（默认都设着），它们的仓库、工作区、终端不用等人去点
-    /// 「连接」才有。不弹窗：存着密码、用得了密钥的连得上；要问密码的这一次算连不上，卡片上有「重试」。
-    /// 用密码登录又没存密码的肯定要问，不去连。1.16 以前现在用的工作区所在的那台不在这里连（标签页
-    /// 跟着它，要密码时弹窗）；现在标签页不跟工作区走，它和别的服务器一样。
-    fn auto_connect(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self
-            .settings
-            .servers
-            .iter()
-            .filter(|server| !server.manual_connect && !server.disabled)
-            .filter(|server| {
-                server.auth != Auth::Password || crate::secrets::for_server(server).is_some()
-            })
-            .map(|server| server.id.clone())
+    /// 2.1 以前存在设置里的主机名单交给本机的 kuaid：写进它的状态文件（和它用同一把跨进程的锁，
+    /// 它在不在跑都行）。写成了设置里才不再留；没写成的留着，下次启动再交。返回写完的那一份状态；
+    /// 没有要交的、没写成是 None。
+    fn hand_over_servers(&mut self, path: &std::path::Path) -> Option<Store> {
+        let old = self.settings.old_servers().to_vec();
+        if old.is_empty() {
+            return None;
+        }
+        let handed =
+            fr_core::store::update_with(path, cfg!(windows), |store| handover_ops(store, &old));
+        match handed {
+            Ok(updated) => {
+                log::info!("旧设置里的 {} 台主机交给了本机的 kuaid", old.len());
+                self.settings.old_servers_handed();
+                // Windows 上密码、口令两边用的是凭据管理器里的同一条，不用交；Linux 上原来存在钥匙圈
+                // 里，等连上本机的 kuaid 再交（见 `hand_over_secrets`）
+                if cfg!(target_os = "linux") {
+                    self.settings.old_secrets = old.iter().map(|s| s.id.clone()).collect();
+                }
+                self.save();
+                Some(updated.after)
+            }
+            Err(err) => {
+                log::warn!("旧设置里的主机名单没交给本机的 kuaid，下次启动再试：{err:#}");
+                None
+            }
+        }
+    }
+
+    /// 2.1 以前存在这台电脑钥匙圈里的密码、口令（Linux）交给本机的 kuaid 存：对得上主机现在的登录
+    /// 方式的才交，交成了从钥匙圈里删掉。钥匙圈锁着读不了的留到下次。
+    fn hand_over_secrets(&mut self, conn: &Arc<Connection>, cx: &mut Context<Self>) {
+        if self.settings.old_secrets.is_empty() {
+            return;
+        }
+        let servers: Vec<crate::settings::Server> = (self.settings.old_secrets.iter())
+            .filter_map(|id| self.server(id).cloned())
             .collect();
-        for id in ids {
-            log::info!("启动时自动连接服务器 {id}");
+        // 名单里已经没有的主机不用交
+        self.settings.old_secrets = servers.iter().map(|s| s.id.clone()).collect();
+        let conn = conn.clone();
+        cx.spawn(async move |this, cx| {
+            for server in servers {
+                let read = {
+                    let server = server.clone();
+                    cx.background_executor().spawn(async move {
+                        use crate::secrets::{Saved, for_server, saved_for};
+                        match saved_for(&server) {
+                            Saved::Usable => for_server(&server).map(Some),
+                            Saved::Unknown => None,
+                            Saved::Stale | Saved::Absent => Some(None),
+                        }
+                    })
+                };
+                let done = match read.await {
+                    // 钥匙圈锁着：这次不交
+                    None => false,
+                    Some(None) => true,
+                    Some(Some(secret)) => {
+                        match conn.host_secret_set(&server.id, &secret, None).await {
+                            Ok(_) => {
+                                let id = server.id.clone();
+                                cx.background_executor()
+                                    .spawn(async move { crate::secrets::delete(&id) })
+                                    .await;
+                                true
+                            }
+                            Err(err) => {
+                                log::warn!("{} 的密码没交给本机的 kuaid：{err:#}", server.name);
+                                false
+                            }
+                        }
+                    }
+                };
+                if !done {
+                    continue;
+                }
+                let kept = this.update(cx, |this, _| {
+                    this.settings.old_secrets.retain(|id| *id != server.id);
+                    this.save();
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 启动时连上设了「启动时自动连接」的主机（默认都设着），它们的仓库、工作区、终端不用等人去点
+    /// 「连接」才有。不弹窗：存着密码、用得了密钥的连得上；要问密码的这一次算连不上，卡片上有「重试」。
+    /// 用密码登录又没存密码的肯定要问，不去连（存没存要问本机的 kuaid，等它连上）。
+    fn auto_connect(&mut self, cx: &mut Context<Self>) {
+        let wanted = |password: bool| -> Vec<String> {
+            (self.settings.servers().iter())
+                .filter(|server| !server.manual_connect && !server.disabled)
+                .filter(|server| (server.auth == Auth::Password) == password)
+                .map(|server| server.id.clone())
+                .collect()
+        };
+        let (keyed, passworded) = (wanted(false), wanted(true));
+        for id in keyed {
+            log::info!("启动时自动连接主机 {id}");
             drop(self.connect_with(&id, true, cx));
         }
-    }
-
-    /// 本机 kuaid 记着、设置里没有的主机补进设置（设置文件没读全时，见 `start_machines`）。初始目录、
-    /// 映射这些本机 kuaid 不记的回到默认。
-    fn restore_servers(&mut self) {
-        let Some(local) = self.machines.get(LOCAL) else {
+        if passworded.is_empty() {
             return;
-        };
-        let missing: Vec<crate::settings::Server> = local
-            .store
-            .servers
-            .iter()
-            .filter(|kept| !self.settings.servers.iter().any(|s| s.id == kept.id))
-            .map(|kept| crate::settings::Server {
-                id: kept.id.clone(),
-                name: kept.name.clone(),
-                destination: kept.destination.clone(),
-                forward_agent: kept.forward_agent,
-                auth: match kept.password_auth {
-                    true => Auth::Password,
-                    false => Auth::Key,
-                },
-                identity_file: kept.identity_file.clone(),
-                jump: kept.jump.clone(),
-                machine: kept.machine.clone(),
-                ..Default::default()
-            })
-            .collect();
-        if !missing.is_empty() {
-            log::warn!("设置文件没读全，从本机 kuaid 补回 {} 台主机", missing.len());
-            self.settings.servers.extend(missing);
         }
-    }
-
-    /// 本机配置的服务器交给本机时的样子（不含密码）；和本机记着的一样就不用交。
-    fn servers_op(&self) -> Option<Op> {
-        let servers: Vec<fr_core::store::Server> = self
-            .settings
-            .servers
-            .iter()
-            .map(|server| fr_core::store::Server {
-                id: server.id.clone(),
-                name: server.name.clone(),
-                destination: server.destination.clone(),
-                forward_agent: server.forward_agent,
-                password_auth: server.auth == Auth::Password,
-                identity_file: server.key_file().map(str::to_string),
-                jump: server.jump.clone(),
-                machine: server.machine.clone(),
-            })
-            .collect();
-        let same = self
-            .machines
-            .get(LOCAL)
-            .is_some_and(|local| local.store.servers == servers);
-        (!same).then_some(Op::SetServers { servers })
-    }
-
-    /// 服务器加了、改了、删了：交给本机。
-    pub(crate) fn push_servers(&mut self, cx: &mut Context<Self>) {
-        if let Some(op) = self.servers_op() {
-            self.apply(LOCAL, vec![op], cx);
-        }
+        let local = self.connect_local(cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(local) = local.await else {
+                return;
+            };
+            for id in passworded {
+                let status = local.host_secret_status(&id).await;
+                if !matches!(status, Ok(fr_channel::SecretStatus::Usable)) {
+                    continue;
+                }
+                let connecting = this.update(cx, |this, cx| {
+                    log::info!("启动时自动连接主机 {id}");
+                    drop(this.connect_with(&id, true, cx));
+                });
+                if connecting.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     // ---- 认电脑 ----
@@ -641,13 +726,14 @@ impl AppState {
         Identities {
             local: self.local_machine.as_deref(),
             live: &self.machine_ids,
-            servers: &self.settings.servers,
+            servers: self.settings.servers(),
             machines: &self.machines,
         }
     }
 
-    /// 记下连上的电脑 `key` 是哪台（握手时报的）。本机配置的服务器记进设置、交给本机的 kuaid，
-    /// 别的电脑经本机连它时也认得；经别的电脑连着的那几台里认出重复的，不再单独订阅。
+    /// 记下连上的电脑 `key` 是哪台（握手时报的）。名单里的主机是哪台由本机的 kuaid 连上它时记进
+    /// 名单（别的电脑经本机连它时也认得），这边不用管；经别的电脑连着的那几台里认出重复的，不再
+    /// 单独订阅。
     pub(crate) fn learn_machine(&mut self, key: &str, machine: &str, cx: &mut Context<Self>) {
         match key == LOCAL {
             true => self.local_machine = Some(machine.to_string()),
@@ -655,14 +741,6 @@ impl AppState {
                 self.machine_ids
                     .insert(key.to_string(), machine.to_string()),
             ),
-        }
-        if split_relay(key).is_none()
-            && let Some(server) = self.settings.servers.iter_mut().find(|s| s.id == key)
-            && server.machine.as_deref() != Some(machine)
-        {
-            server.machine = Some(machine.to_string());
-            self.save();
-            self.push_servers(cx);
         }
         self.drop_duplicates(cx);
     }
@@ -744,6 +822,7 @@ impl AppState {
         }
         if machine == LOCAL {
             self.sync_git_proxy();
+            self.refresh_servers(cx);
         }
         self.sync_presets(cx);
         match self
@@ -776,24 +855,116 @@ impl AppState {
         let key = machine.to_string();
         // 改了代理：存好以后再问一次常驻进程，代理那一行马上写上就绪没有
         let proxy = ops.iter().any(|op| matches!(op, Op::SetProxy { .. }));
+        let batch = self.sending_batch(&key);
         cx.spawn(async move |this, cx| {
             let result = conn.state_apply(ops).await;
             this.update(cx, |this, cx| match result {
                 Ok(store) => {
-                    this.store_arrived(&key, store, cx);
-                    if proxy {
+                    if this.sent(&key, batch, Some(store), cx) && proxy {
                         this.refresh_daemon(&key, cx);
                     }
                 }
                 Err(err) => {
-                    let text = tf!("保存失败：{err}", err = format!("{err:#}"));
-                    cx.emit(Notice::Error(text.into()));
-                    this.reload(&key, cx);
+                    if this.sent(&key, batch, None, cx) {
+                        let text = tf!("保存失败：{err}", err = format!("{err:#}"));
+                        cx.emit(Notice::Error(text.into()));
+                        this.reload(&key, cx);
+                    }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// 开始往电脑 `key` 交一批改动：给它一个号记着，有了回话拿这个号来销（[`Self::sent`]）。
+    fn sending_batch(&mut self, key: &str) -> u64 {
+        self.next_batch += 1;
+        self.sending
+            .entry(key.to_string())
+            .or_default()
+            .push(self.next_batch);
+        self.next_batch
+    }
+
+    /// 交给电脑 `key` 的那一批改动有了回话（`store` 是它改完的那一份，没改成是 None）。这台上的都
+    /// 交完了，才换上最新的一份：交的这会儿它推过来的（`held`）和回话里的，修订号大的那个。
+    /// 交的途中这台换了、移除了（见 `forget_target`）的回话是原来那台的，不算，返回假。
+    fn sent(
+        &mut self,
+        key: &str,
+        batch: u64,
+        store: Option<Store>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(batches) = self.sending.get_mut(key) else {
+            return false;
+        };
+        let Some(at) = batches.iter().position(|id| *id == batch) else {
+            return false;
+        };
+        batches.swap_remove(at);
+        let done = batches.is_empty();
+        if let Some(store) = store {
+            self.hold(key, store);
+        }
+        if !done {
+            return true;
+        }
+        self.sending.remove(key);
+        if let Some(store) = self.held.remove(key) {
+            self.store_arrived(key, store, cx);
+        }
+        if key == LOCAL {
+            self.settle_local();
+        }
+        true
+    }
+
+    /// 先留着这一份（见 `sending`）：留修订号大的。
+    fn hold(&mut self, key: &str, store: Store) {
+        match self.held.get(key) {
+            Some(held) if held.version > store.version => {}
+            _ => drop(self.held.insert(key.to_string(), store)),
+        }
+    }
+
+    /// 电脑 `key` 推来了一份现在的（订阅到的、重新读的）：正往它那里交改动时先留着（见 `sending`），
+    /// 不然换上。
+    fn store_pushed(&mut self, key: &str, store: Store, cx: &mut Context<Self>) {
+        match self.sending.contains_key(key) {
+            true => self.hold(key, store),
+            false => self.store_arrived(key, store, cx),
+        }
+    }
+
+    /// 本机的改动是不是都交到本机的 kuaid 了：没有攒着的、正在交的。
+    fn local_settled(&self) -> bool {
+        !self.sending.contains_key(LOCAL) && self.pending.get(LOCAL).is_none_or(Vec::is_empty)
+    }
+
+    /// 本机的改动都交到了（或者本机的 kuaid 用不了、直接写进了状态文件）：放行等着的。
+    fn settle_local(&mut self) {
+        if self.local_settled() {
+            for waiter in self.local_waiters.drain(..) {
+                let _ = waiter.send(());
+            }
+        }
+    }
+
+    /// 等本机的改动都交到本机的 kuaid。请它连主机、存密码之前要等：它照自己那份名单办，这边刚加的
+    /// 主机、刚改的地址它可能还没收到。
+    pub(crate) fn local_synced(&mut self) -> impl Future<Output = ()> + Send + use<> {
+        let waiting = (!self.local_settled()).then(|| {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            self.local_waiters.push(tx);
+            rx
+        });
+        async move {
+            if let Some(waiting) = waiting {
+                let _ = waiting.await;
+            }
+        }
     }
 
     /// 重新读一份那台电脑现在的。
@@ -804,7 +975,7 @@ impl AppState {
         let key = key.to_string();
         cx.spawn(async move |this, cx| {
             if let Ok(store) = conn.state_get().await {
-                this.update(cx, |this, cx| this.store_arrived(&key, store, cx))
+                this.update(cx, |this, cx| this.store_pushed(&key, store, cx))
                     .ok();
             }
         })
@@ -832,6 +1003,7 @@ impl AppState {
         if merging {
             self.note_presets_merged(LOCAL);
         }
+        self.settle_local();
     }
 
     /// 本机仓库的 git 在这个进程里运行：跟着本机存的代理（远程仓库的 git 由那台的常驻进程带上）。
@@ -929,26 +1101,46 @@ impl AppState {
         let watch_key = key.to_string();
         // 定时任务另外订阅
         self.watch_tasks(key, conn.clone(), cx);
+        if key == LOCAL {
+            self.hand_over_secrets(&conn, cx);
+        }
         let key = key.to_string();
-        let task = cx.spawn(async move |this, cx| {
-            if !ops.is_empty() {
-                let applied = conn.state_apply(ops).await;
-                this.update(cx, |this, cx| match applied {
-                    Ok(_) => {
-                        if merging {
-                            this.note_merged(&key);
+        // 攒着的先交。另起一个任务：订阅的任务可能半路被丢掉（这台换了、认出是重复的），交的这一批
+        // 照样要记完（见 `sending`）
+        let (flushed_tx, flushed) = futures::channel::oneshot::channel::<()>();
+        match ops.is_empty() {
+            true => drop(flushed_tx.send(())),
+            false => {
+                let batch = self.sending_batch(&key);
+                let (conn, key) = (conn.clone(), key.clone());
+                cx.spawn(async move |this, cx| {
+                    let applied = conn.state_apply(ops).await;
+                    this.update(cx, |this, cx| {
+                        match applied {
+                            Ok(_) => {
+                                if merging {
+                                    this.note_merged(&key);
+                                }
+                                if merging_presets {
+                                    this.note_presets_merged(&key);
+                                }
+                            }
+                            Err(err) => {
+                                let text = tf!("保存失败：{err}", err = format!("{err:#}"));
+                                cx.emit(Notice::Error(text.into()));
+                            }
                         }
-                        if merging_presets {
-                            this.note_presets_merged(&key);
-                        }
-                    }
-                    Err(err) => {
-                        let text = tf!("保存失败：{err}", err = format!("{err:#}"));
-                        cx.emit(Notice::Error(text.into()));
-                    }
+                        // 改完的那一份订阅的头一次推送就有
+                        this.sent(&key, batch, None, cx);
+                    })
+                    .ok();
+                    let _ = flushed_tx.send(());
                 })
-                .ok();
+                .detach();
             }
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let _ = flushed.await;
             let mut updates = conn.state_watch();
             while let Some(update) = updates.next().await {
                 let Ok(store) = update else {
@@ -959,7 +1151,7 @@ impl AppState {
                         .entry(key.clone())
                         .or_insert_with(|| Machine::new(Store::default(), windows))
                         .windows = windows;
-                    this.store_arrived(&key, store, cx)
+                    this.store_pushed(&key, store, cx)
                 });
                 if arrived.is_err() {
                     return;
@@ -987,8 +1179,9 @@ impl AppState {
                 conn.hello.os == "windows"
             });
         // 经它连的那几台里，它改了地址、跳板机或者删掉了的：原来握手记下的标识、接好的连接都是
-        // 原来那台的，不能再用来认电脑、交改动
-        if split_relay(key).is_none()
+        // 原来那台的，不能再用来认电脑、交改动。本机名单里的主机见 `servers_changed`
+        if key != LOCAL
+            && split_relay(key).is_none()
             && let Some(old) = self.machines.get(key)
         {
             for server in changed_routes(&old.store.servers, &store.servers) {
@@ -1013,6 +1206,9 @@ impl AppState {
             let id = new_workspace_id(&machine.store);
             let name = tr("默认").to_string();
             self.apply(LOCAL, vec![Op::AddWorkspace { id, name }], cx);
+        }
+        if key == LOCAL {
+            self.refresh_servers(cx);
         }
         if self.settings.current.machine == key {
             self.resolve_current(cx);
@@ -1060,9 +1256,10 @@ impl AppState {
         key == LOCAL || self.knows_server(key)
     }
 
-    /// 连这台刚失败了：值不值得过一会儿再试。连不上、超时、名字解析不了（多半是断网、电脑刚醒）值得；
-    /// 登录被拒绝、主机密钥不对要人来处理（见 [`fr_channel::LoginFailure::needs_user`]）；登录上以后才出的
-    /// 错（kuaid 起不来、git 太旧）等也等不好。本机的 kuaid、经别的电脑连的（错误只有一句话）一直试。
+    /// 连这台刚失败了：值不值得过一会儿再试。连不上、超时、名字解析不了（多半是断网、电脑刚醒）值得，
+    /// 毛病在本机这一段（本机的 kuaid 一时用不了）也值得；登录被拒绝、主机密钥不对要人来处理（见
+    /// [`fr_channel::LoginFailure::needs_user`]）；登录上以后才出的错（kuaid 起不来、git 太旧）等也
+    /// 等不好。本机的 kuaid、经别的电脑连的（错误只有一句话）一直试。
     pub(crate) fn worth_retrying(&self, key: &str) -> bool {
         if key == LOCAL {
             return true;
@@ -1076,9 +1273,7 @@ impl AppState {
             Some(_) => !self
                 .last_login_failure(key)
                 .is_some_and(|failure| failure.needs_user()),
-            None => self
-                .last_login_failure(key)
-                .is_some_and(|failure| !failure.needs_user()),
+            None => self.failed_briefly(key),
         }
     }
 
@@ -1696,6 +1891,7 @@ mod tests {
             identity_file: None,
             jump: jump.map(String::from),
             machine: Some("m".into()),
+            ..Default::default()
         };
         let old = vec![
             server("a", "10.0.0.1", None),
@@ -1718,6 +1914,65 @@ mod tests {
         changed.sort();
         assert_eq!(changed, ["a", "b", "c", "e"]);
         assert!(changed_routes(&old, &old).is_empty());
+    }
+
+    /// 2.1 以前设置里的主机名单交给本机的 kuaid：已有的照设置里的换，没有的加；跳板机排到经它连的
+    /// 前面；跳板机不在了、绕成圈的改为直接连；没有地址的不交。
+    #[test]
+    fn 旧设置里的主机名单交给本机_跳板机先交_交不了的改为直接连() {
+        use super::handover_ops;
+        let old = |id: &str, jump: Option<&str>| crate::settings::Server {
+            id: id.into(),
+            name: id.into(),
+            destination: format!("u@{id}"),
+            jump: jump.map(str::to_string),
+            machine: Some(format!("m-{id}")),
+            ..Default::default()
+        };
+        // 本机 kuaid 记着的（2.1 每次启动整表换给它的那份）：a 的名字还是旧的
+        let mut store = Store::default();
+        let listed = fr_core::store::Server {
+            name: "旧名字".into(),
+            ..old("a", None).stored()
+        };
+        (store.apply(&[Op::AddServer { server: listed }], false)).unwrap();
+        // 设置里：c 经 b、b 经 a，都排在 a 前面；d 的跳板机不在了；e、f 互相绕；g 没有地址
+        let mut list = vec![
+            old("c", Some("b")),
+            old("b", Some("a")),
+            old("a", None),
+            old("d", Some("gone")),
+            old("e", Some("f")),
+            old("f", Some("e")),
+            old("g", None),
+        ];
+        list[6].destination = String::new();
+        let ops = handover_ops(&store, &list);
+        assert!(store.apply(&ops, false).unwrap());
+        let got: Vec<(&str, Option<&str>)> = (store.servers.iter())
+            .map(|server| (server.id.as_str(), server.jump.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a", None),
+                ("b", Some("a")),
+                ("c", Some("b")),
+                ("d", None),
+                ("e", None),
+                ("f", Some("e")),
+            ]
+        );
+        // 已有的换成设置里的；它是哪台电脑都留着
+        assert_eq!(store.servers[0].name, "a");
+        let machines: Vec<Option<&str>> = (store.servers.iter())
+            .map(|server| server.machine.as_deref())
+            .collect();
+        let expected = ["m-a", "m-b", "m-c", "m-d", "m-e", "m-f"].map(Some);
+        assert_eq!(machines, expected);
+        // 没交成、下次启动再交一遍：名单不变
+        let again = handover_ops(&store, &list);
+        assert!(!store.apply(&again, false).unwrap());
     }
 
     const L: &str = "1111aaaa1111aaaa1111aaaa1111aaaa";

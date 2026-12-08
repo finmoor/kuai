@@ -2,26 +2,18 @@
 //!
 //! 用法：
 //!     fr-probe --repo <仓库路径> local                  本机通道（进程内启动 git）
-//!     fr-probe --repo <服务器上的仓库路径> <ssh 目标>      连服务器（需要时自动上传 kuaid）
+//!     fr-probe --repo <主机上的仓库路径> <主机>            连主机：由本机的 kuaid 去连（需要时它装 kuaid）
 //!     fr-probe --repo <仓库路径> --kuaid <kuaid 程序>   直接启动 kuaid 进程，测协议本身
 //! 最后加 `--watch <秒数>`：不测速，只监听仓库这么久，每收到一次变化通知打一行。
 //! 例如：
 //!     fr-probe --repo .testdata/big-repo local
-//!     fr-probe --repo /data/workspaces/big-repo root@my-server
+//!     fr-probe --repo /data/workspaces/big-repo s1733650000000
 //!
-//! 连服务器时可以带登录方式（和客户端「添加服务器」里填的一样），用来不开界面检查登录这一段：
-//!     --key <私钥文件>           用这把私钥
-//!     --password                 用密码登录，不试密钥
-//!     --secret-env <环境变量名>   密码（带 --password 时）或私钥口令放在这个环境变量里，ssh 问的时候自动回答；
-//!                                没给、或者答过一次 ssh 还问，就打出它问的话并当作取消
+//! `<主机>` 是本机 kuaid 名单里的主机的 id（`kuai host list`），它名下的写 `sa>sb`。怎么登录、密码都在
+//! 名单里（`kuai host add`、`kuai host set`、`kuai host secret set`）；只看登录不登录得上用
+//! `kuai host test`。它替 ssh 问的话没有存着的答案时，这里打出来并当作取消。测试时设 `FR_KUAID_HOME`，
+//! 用的就是那个目录里的 kuaid 和名单。
 //!     --connect-only             连上就退出，不测速
-//!     --jump <ssh 目标>           经这台跳板机连接（用 ssh 默认的密钥登录它）；打出登录上了几台
-//!     --jump-key <私钥文件>       跳板机用这把私钥
-//!     --jump-password            跳板机用密码登录
-//!     --jump-secret-env <环境变量名>  跳板机的密码或私钥口令放在这个环境变量里
-//!     --jump2 <ssh 目标>          第二台跳板机：经第一台连它，再经它连目标
-//!     --test-login <ssh 目标>     只做界面上「测试连接」做的事：登录上去问一句是什么系统，打出来就退出。
-//!                                不装、不启动 kuaid；不用给 `--repo`
 //!
 //! 连服务器时测终端（开在 kuaid 里，名字用 `--repo` 给的路径，和客户端里那个仓库的终端是同一个）：
 //!     --term <命令>              开（或者接上）终端，敲这条命令，把之后几秒的输出打出来，然后断开；
@@ -62,19 +54,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use fr_channel::{
-    Channel, ConnectOptions, Connection, FsWrite, StreamItem, TermItem, UploadItem, UploadSource,
+    Channel, Connection, FsWrite, HostOptions, StreamItem, TermItem, UploadItem, UploadSource,
     UploadStream,
 };
 use futures::StreamExt as _;
 use futures::executor::block_on;
 
 fn main() -> Result<()> {
-    // 被 ssh 当作 askpass 启动时：去问已经开着的那个 fr-probe，打出回答就退出
+    // 被 git 当作 askpass 启动时：去问已经开着的那个 fr-probe，打出回答就退出
     if let Some(code) = fr_core::askpass::run_helper() {
-        std::process::exit(code);
-    }
-    // 被 ssh 当作 ProxyCommand 启动时：把连接转到跳板机上
-    if let Some(code) = fr_channel::run_ssh_hop() {
         std::process::exit(code);
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -83,8 +71,7 @@ fn main() -> Result<()> {
         args.retain(|a| a != name);
         found
     };
-    let (password_auth, connect_only) = (flag("--password"), flag("--connect-only"));
-    let jump_password = flag("--jump-password");
+    let connect_only = flag("--connect-only");
     let (term_list, term_close) = (flag("--term-list"), flag("--term-close"));
     let fs = flag("--fs");
     let repos = flag("--repos");
@@ -94,53 +81,7 @@ fn main() -> Result<()> {
         .find(|w| w[0] == "--agent-caps")
         .map(|w| w[1].clone());
     let value = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
-    let options = ConnectOptions {
-        forward_agent: false,
-        identity_file: value("--key"),
-        password_auth,
-        secret: value("--secret-env").and_then(|name| std::env::var(name).ok()),
-        jumps: [value("--jump"), value("--jump2")]
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(index, destination)| fr_channel::Jump {
-                name: format!("跳板机{}", index + 1),
-                destination,
-                identity_file: value("--jump-key"),
-                password_auth: jump_password,
-                secret: value("--jump-secret-env").and_then(|name| std::env::var(name).ok()),
-            })
-            .collect(),
-        on_stage: Some(Arc::new(|n| println!("已登录 {n} 台"))),
-        no_prompt: false,
-        // 没有界面可以核对指纹：没见过的主机直接记下
-        accept_new_host_keys: true,
-        typed: Default::default(),
-    };
-    if let Some(destination) = value("--test-login") {
-        let started = Instant::now();
-        let probe = Connection::probe(&destination, &options)?;
-        println!(
-            "登录成功：{} {}，{}，这一版的 kuaid {}，{}，{} ms",
-            probe.os,
-            probe.arch,
-            if probe.supported {
-                "可以安装 kuaid"
-            } else {
-                "不支持的系统"
-            },
-            match probe.kuaid {
-                Some(true) => "已安装",
-                Some(false) => "未安装",
-                None => "没查",
-            },
-            probe.git.as_deref().unwrap_or("没有 git"),
-            started.elapsed().as_millis()
-        );
-        return Ok(());
-    }
-    let ask = password_auth || options.secret.is_some() || jump_password;
-    let usage = "用法：fr-probe --repo <仓库路径> (local | <ssh 目标> | --kuaid <kuaid 程序>)";
+    let usage = "用法：fr-probe --repo <仓库路径> (local | <主机> | --kuaid <kuaid 程序>)";
     let repo = args
         .windows(2)
         .find(|w| w[0] == "--repo")
@@ -171,18 +112,12 @@ fn main() -> Result<()> {
             a,
             "--repo"
                 | "--watch"
-                | "--key"
-                | "--secret-env"
                 | "--term"
                 | "--term-keys"
                 | "--term-size"
                 | "--secs"
                 | "--put"
                 | "--fs-size"
-                | "--jump"
-                | "--jump-key"
-                | "--jump-secret-env"
-                | "--jump2"
                 | "--agent"
                 | "--agent-caps"
                 | "--agent-command"
@@ -210,21 +145,23 @@ fn main() -> Result<()> {
             );
             Channel::Remote(Arc::new(conn))
         }
-        [destination] => {
-            if ask {
-                // 没有界面：存着的答不了的提问，打出来并当作取消
-                fr_channel::init_prompts(|prompt, jump, _retry| {
-                    let who = jump.map(|name| format!("（{name}）")).unwrap_or_default();
-                    println!("ssh 问了没有存着答案的{who}：{}", prompt.trim());
-                    None
-                })?;
-            }
-            let conn = Connection::connect(destination, &options)?;
+        [host] => {
+            // 没有界面：本机的 kuaid 替 ssh 问的话没有存着的答案，打出来并当作取消
+            fr_channel::init_prompts(|prompt, jump, _retry| {
+                let who = jump.map(|name| format!("（{name}）")).unwrap_or_default();
+                println!("ssh 问了没有存着答案的{who}：{}", prompt.trim());
+                None
+            })?;
+            let options = HostOptions {
+                on_stage: Some(Arc::new(|n| println!("已登录 {n} 台"))),
+                ..HostOptions::default()
+            };
+            let conn = block_on(Connection::connect_host(host, options))?;
             println!(
-                "连接 {destination}：{} ms（{}）· {} · {} {} · 主目录 {}",
+                "连接 {host}：{} ms（{}）· {} · {} {} · 主目录 {}",
                 conn.connect_time.as_millis(),
                 if conn.installed {
-                    "上传了 kuaid"
+                    "装了 kuaid"
                 } else {
                     "kuaid 已装好"
                 },

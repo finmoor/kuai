@@ -1,41 +1,36 @@
-//! 服务器上的仓库：经一条 ssh 连接和 kuaid 通信，所有请求按编号在这条连接上复用。
+//! 和 kuaid 的连接：所有请求按编号在一条连接上复用。
 //!
-//! 用系统自带的 ssh（Windows 上是 `System32\OpenSSH\ssh.exe`），沿用用户的 `~/.ssh/config` 和密钥。
-//! Windows 版 OpenSSH 不支持 ControlMaster，所以每台服务器只开一条连接，复用自己做。
+//! 只连这台电脑上的 kuaid：起它的转接程序（`kuaid --connect`），由它接到常驻进程上，没在跑就拉起来。
+//! 别的主机由本机的 kuaid 去连（到一台主机它只有一条 ssh，各个客户端共用）：再开一条到它的连接，握手
+//! 时带上主机（[`Connection::connect_host`]），之后这条连接上的消息它都原样转过去。连接断了，开在
+//! kuaid 里的终端还在。
 //!
-//! kuaid 在服务器上常驻：ssh 过去跑的是它的转接程序（`kuaid --connect`），由它接到常驻进程上，
-//! 没在跑就拉起来，比客户端旧就让它原地换成新的。所以这条连接断了，开在 kuaid 里的终端还在。
-//!
-//! 线程：一个写线程把请求依次写进 ssh 的标准输入；一个读线程读响应，按编号交给等待的 future。
-//!
-//! 还可以经另一台电脑的 kuaid 连它配置的服务器（[`Connection::connect_via`]）：ssh 由那台
-//! 电脑起，标准输入输出经和它的连接转（`relay.open`），这边在上面做的和直接连一样。
+//! 线程：一个写线程把请求依次写进转接程序的标准输入；一个读线程读响应，按编号交给等待的 future。
 
 use fr_core::i18n::tr;
 use fr_core::tf;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Cursor, Read, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::events::{Event, Items, StateFeed, Subscribe, Topic};
-use fr_core::hop;
 use fr_core::protocol::{
-    self, Archived, DaemonStatus, DirListing, FilePut, FilePutReply, FsEntry, FsStat, FsWrite,
-    FsWritten, GitResult, Hello, HelloAsk, Request, Response, SessionKind, SubRepos, TermExit,
-    TermInfo, TermMarks, TermOpen, TermOpened, method as m,
+    self, ApiError, Archived, Ask, Bundle, DaemonStatus, DialFailure, DirListing, FilePut,
+    FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello, HelloAsk, HostEvent,
+    HostForward, HostSecret, HostSecretSet, HostTest, HostTested, Request, Response, SecretKind,
+    SecretStatus, SessionKind, SubRepos, TermExit, TermInfo, TermMarks, TermOpen, TermOpened,
+    method as m,
 };
-use fr_core::ssh::{
-    ACCEPT_NEW_HOSTS, KEEP_OPTIONS, STAGE_OPTIONS, no_window, program as ssh_program,
-};
-use fr_core::store::{Op, Store};
+use fr_core::ssh::no_window;
+use fr_core::store::{Op, Server, Store};
 use fr_core::tasks::{
     ModelAsk, ModelList, Run, SessionDir, SessionDirAsk, TaskFile, TaskOp, TrustAsk, TrustState,
 };
@@ -44,35 +39,32 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::{self, BoxFuture};
 use serde_json::{Value, json};
 
-use crate::binaries::{Binaries, Os};
+use crate::binaries::Binaries;
 use crate::{
     AgentStream, ArchiveStream, Backlog, ChangeStream, GitCancel, GitOutput, GitStream,
     StateStream, StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem,
     UploadSource, UploadStream,
 };
 
-/// 启动脚本找到 kuaid 时先打这一行；前面的输出（比如 `.bashrc` 打印的东西）都跳过
-const START_MARKER: &str = "KUAID-START";
-/// 没装 kuaid 时打这一行，后面跟系统和 CPU 架构（Linux 上是 `uname -s` 和 `uname -m`）
-const MISSING_MARKER: &str = "KUAID-MISSING";
-/// ssh 的标准错误留最后这么多，连接失败时拿来提示
+/// 转接程序的标准错误留最后这么多，连接失败、断开时拿来提示
 const STDERR_TAIL: usize = 4096;
 /// 上传文件时一块这么大：每块等 kuaid 回一声再发下一块，进度和中止都按块算
 const UPLOAD_CHUNK: usize = 512 * 1024;
-/// 经另一台电脑转接时，写给那边 ssh 的标准输入一条消息最多带这么多
-const RELAY_CHUNK: usize = 256 * 1024;
 
-/// 和一台服务器的连接。丢弃时断开。
+/// 和一台电脑上的 kuaid 的连接。丢弃时断开。
 pub struct Connection {
-    /// ssh 的目标：主机别名、`user@host` 或 `ssh://user@host:port`
+    /// 连的是谁：经本机的 kuaid 连的主机（[`Connection::connect_host`]）是主机的 id（别的主机名下
+    /// 的是 `sa>sb`）
     pub destination: String,
     pub hello: Hello,
-    /// 从启动 ssh 到握手完成用的时间（含上传 kuaid）
+    /// 从开始连到握手完成用的时间（含安装 kuaid）
     pub connect_time: Duration,
-    /// 这次连接时上传了 kuaid
+    /// 这次连接时装了 kuaid
     pub installed: bool,
-    /// 连的是这台电脑上的 kuaid（[`Connection::connect_local`]），不经 ssh
+    /// 连的是这台电脑上的 kuaid（[`Connection::connect_local`]）
     pub local: bool,
+    /// 连接途中用户在弹窗里答的这台主机的密码、口令（见 [`Connection::typed_secret`]）
+    typed: TypedSecret,
     inner: Arc<Inner>,
 }
 
@@ -108,212 +100,64 @@ enum Pending {
     Tasks(mpsc::UnboundedSender<Result<TaskFile>>, Items, bool),
     /// `chat.watch`：对话会话推来的一批批改动
     Agent(mpsc::UnboundedSender<Result<Vec<fr_core::agent::Event>>>),
-    /// `relay.open`：经这条连接连的另一台服务器，ssh 的输出交给那条连接
-    Relay(RelaySink),
     /// `sftp.copy`：传到哪了，最后是结果
     Copy(mpsc::UnboundedSender<Result<crate::CopyItem>>),
-    /// `ssh.forward.open`：开起来了来一个端口，出了错来一个错误
-    Forward(mpsc::UnboundedSender<Result<u16>>),
+    /// `ssh.forward.open`、`host.forward`：开起来了来一个端口，出了错来一个错误。后面是
+    /// `host.forward` 依次经过的跳板机的 id 和名字（途中替它们问的话写明是哪一台）
+    Forward(mpsc::UnboundedSender<Result<u16>>, Vec<(String, String)>),
     /// `ssh.load`：隔几秒来一份，出了错来一个错误
     Load(mpsc::UnboundedSender<Result<fr_core::protocol::SshLoad>>),
+    /// 连主机、测试连接（握手带 `host`、`host.test`）：途中来进度，最后是结果
+    Dial(Dial),
 }
 
-/// 连接底下的那一段。
-enum Link {
-    /// 本机起的进程：ssh，或者本机的 kuaid
-    Process(Mutex<Child>),
-    /// 经另一台电脑的 kuaid 转接
-    Relay(RelayLink),
+/// 等着本机的 kuaid 连主机、测试连接：途中的进度报给谁，它替 ssh 问的话怎么问。
+struct Dial {
+    done: oneshot::Sender<Result<Value>>,
+    on_stage: Option<StageHandler>,
+    /// 途中说过正在往主机上装 kuaid
+    installing: Arc<AtomicBool>,
+    /// 连的是名单里哪台主机（它的 id）
+    target: String,
+    /// 依次经过的跳板机的 id 和名字
+    jumps: Vec<(String, String)>,
+    /// 用户在弹窗里答的 `target` 的密码、口令记在这里
+    typed: TypedSecret,
 }
+
+impl Dial {
+    /// 登录 `server`（kuaid 报的主机 id）时问的话该怎么问：是跳板机就给它的名字（弹窗里写明是哪
+    /// 一台），是目标主机就给记回答的地方。
+    fn asker(&self, server: Option<&str>) -> (Option<String>, Option<TypedSecret>) {
+        let typed = (server == Some(self.target.as_str())).then(|| self.typed.clone());
+        (jump_name(&self.jumps, server), typed)
+    }
+}
+
+/// `server`（kuaid 报的主机 id）是 `jumps`（id 和名字）里的哪台跳板机：它的名字。
+fn jump_name(jumps: &[(String, String)], server: Option<&str>) -> Option<String> {
+    (jumps.iter())
+        .find(|(id, _)| Some(id.as_str()) == server)
+        .map(|(_, name)| name.clone())
+}
+
+/// 连接底下的那个进程：这台电脑上 kuaid 的转接程序。
+struct Link(Mutex<Child>);
 
 impl Link {
-    /// 等它结束，返回退出码（被杀掉、经转接时转接断了为空）。
+    /// 等它结束，返回退出码（被杀掉的为空）。
     fn wait(&self) -> Option<i32> {
-        match self {
-            Link::Process(child) => child
-                .lock()
-                .unwrap()
-                .wait()
-                .ok()
-                .and_then(|status| status.code()),
-            Link::Relay(relay) => relay.exit.wait(),
-        }
+        let waited = self.0.lock().unwrap().wait();
+        waited.ok().and_then(|status| status.code())
     }
 
-    /// 结束它。`tree`：连它启动的进程一起（经跳板机的 ssh 下面挂着转接的那几层，见 [`kill_tree`]）。
-    fn kill(&self, tree: bool) {
-        match self {
-            Link::Process(child) => {
-                let mut child = child.lock().unwrap();
-                match tree {
-                    true => kill_tree(&mut child),
-                    false => drop(child.kill()),
-                }
-            }
-            Link::Relay(relay) => relay.close(),
-        }
+    /// 结束它。只结束它自己：它下面可能挂着它拉起的常驻进程和终端。
+    fn kill(&self) {
+        let _ = self.0.lock().unwrap().kill();
     }
 }
 
-/// 经另一台电脑的 kuaid 转接：那边的 ssh 是它的 `relay.open` 请求。
-struct RelayLink {
-    /// 转接的那台电脑的连接：这条连接用着，它就不能断
-    via: Arc<Connection>,
-    /// `relay.open` 的请求编号
-    id: u64,
-    exit: Arc<RelayExit>,
-}
-
-impl RelayLink {
-    /// 不要了：那边的 ssh 结束掉，这边读输出的两头随之读到结尾。
-    fn close(&self) {
-        self.exit.set(None);
-        let removed = self.via.inner.pending.lock().unwrap().remove(&self.id);
-        if removed.is_some() {
-            let cancel = Request {
-                id: 0,
-                method: m::CANCEL.into(),
-                params: json!({ "id": self.id }),
-                bytes: 0,
-            };
-            let _ = self.via.inner.send(cancel, Vec::new());
-        }
-    }
-}
-
-/// 转接那边的 ssh 的退出码：结束了才有。
-#[derive(Default)]
-struct RelayExit {
-    code: Mutex<Option<Option<i32>>>,
-    done: Condvar,
-}
-
-impl RelayExit {
-    /// 记下退出码；已经记过就不改。
-    fn set(&self, code: Option<i32>) {
-        let mut slot = self.code.lock().unwrap();
-        if slot.is_none() {
-            *slot = Some(code);
-        }
-        self.done.notify_all();
-    }
-
-    fn wait(&self) -> Option<i32> {
-        let mut slot = self.code.lock().unwrap();
-        loop {
-            if let Some(code) = *slot {
-                return code;
-            }
-            slot = self.done.wait(slot).unwrap();
-        }
-    }
-}
-
-/// 转接那边的 ssh 的输出往哪送：经它连的那条连接读的两头。丢弃就是读到结尾。
-struct RelaySink {
-    stdout: std::sync::mpsc::Sender<Vec<u8>>,
-    stderr: std::sync::mpsc::Sender<Vec<u8>>,
-    exit: Arc<RelayExit>,
-}
-
-impl RelaySink {
-    fn chunk(&self, err: bool, payload: Vec<u8>) {
-        let _ = match err {
-            true => self.stderr.send(payload),
-            false => self.stdout.send(payload),
-        };
-    }
-
-    /// ssh 结束了（`Ok` 里是结果 `{code}`），或者开不起来、转接的连接断了（`Err`，原因当作 ssh 的报错）。
-    fn finish(self, outcome: Result<Value>) {
-        match outcome {
-            Ok(result) => {
-                let code = result.get("code").and_then(Value::as_i64);
-                self.exit.set(code.map(|code| code as i32));
-            }
-            Err(err) => {
-                let _ = self.stderr.send(format!("{err:#}\n").into_bytes());
-                self.exit.set(None);
-            }
-        }
-    }
-}
-
-/// 从转接送来的一块块输出里读，像读管子一样。送的那头丢弃了就是读到结尾。
-struct ChannelReader {
-    rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    chunk: Vec<u8>,
-    at: usize,
-}
-
-impl ChannelReader {
-    fn new(rx: std::sync::mpsc::Receiver<Vec<u8>>) -> ChannelReader {
-        ChannelReader {
-            rx,
-            chunk: Vec::new(),
-            at: 0,
-        }
-    }
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        while self.at >= self.chunk.len() {
-            match self.rx.recv() {
-                Ok(chunk) => {
-                    self.chunk = chunk;
-                    self.at = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = out.len().min(self.chunk.len() - self.at);
-        out[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
-        self.at += n;
-        Ok(n)
-    }
-}
-
-/// 往转接那边的 ssh 的标准输入写：每次写变成一条 `relay.input`。丢弃时关掉那边的标准输入。
-struct RelayWriter {
-    via: Arc<Connection>,
-    id: u64,
-}
-
-impl RelayWriter {
-    fn send(&self, bytes: &[u8], eof: bool) -> std::io::Result<()> {
-        let request = Request {
-            id: 0,
-            method: m::RELAY_INPUT.into(),
-            params: json!({ "relay": self.id, "eof": eof }),
-            bytes: bytes.len() as u64,
-        };
-        self.via
-            .inner
-            .send(request, bytes.to_vec())
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::BrokenPipe, format!("{err:#}")))
-    }
-}
-
-impl Write for RelayWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let n = bytes.len().min(RELAY_CHUNK);
-        self.send(&bytes[..n], false)?;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Drop for RelayWriter {
-    fn drop(&mut self) {
-        let _ = self.send(&[], true);
-    }
-}
-
-/// 连接底下那一段的三根管子，和它本身（结束、等它退出用）。
+/// 那个进程的三根管子，和它本身（结束、等它退出用）。
 struct Pipes {
     stdin: Box<dyn Write + Send>,
     stdout: Box<dyn Read + Send>,
@@ -321,7 +165,7 @@ struct Pipes {
     link: Arc<Link>,
 }
 
-/// 起本机的进程（ssh，或者 kuaid 本身），接上它的标准输入输出。
+/// 起 kuaid 的进程，接上它的标准输入输出。
 fn spawn_pipes(mut cmd: Command) -> Result<Pipes> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -329,151 +173,22 @@ fn spawn_pipes(mut cmd: Command) -> Result<Pipes> {
     no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|err| {
         let program = std::path::Path::new(cmd.get_program());
-        if err.kind() == std::io::ErrorKind::NotFound
-            && program
-                .file_stem()
-                .is_some_and(|stem| stem.eq_ignore_ascii_case("ssh"))
-        {
-            return anyhow!("{}", fr_core::ssh::missing());
-        }
         anyhow::Error::new(err).context(tf!(
             "无法启动 {to_string_lossy}",
             to_string_lossy = program.to_string_lossy()
         ))
     })?;
-    let stdin = child.stdin.take().context(tr("无法获取 ssh 的标准输入"))?;
-    let stdout = child.stdout.take().context(tr("无法获取 ssh 的标准输出"))?;
-    let stderr = child.stderr.take().context(tr("无法获取 ssh 的标准错误"))?;
+    // 三根都要了管子，取得到
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+        bail!(tr("连接失败"));
+    };
     Ok(Pipes {
         stdin: Box::new(stdin),
         stdout: Box::new(stdout),
         stderr: Box::new(stderr),
-        link: Arc::new(Link::Process(Mutex::new(child))),
+        link: Arc::new(Link(Mutex::new(child))),
     })
-}
-
-/// 请 `via` 那台电脑的 kuaid 起 ssh 连它配置的服务器 `server`，在上面执行 `command`。
-/// `quiet`：不许那边问人（后台自己重连时，见 [`ConnectOptions::no_prompt`]），那边的 ssh 要密码、要确认
-/// 主机密钥就失败。
-fn relay_pipes(via: &Arc<Connection>, server: &str, command: &str, quiet: bool) -> Result<Pipes> {
-    let (out_tx, out_rx) = std::sync::mpsc::channel();
-    let (err_tx, err_rx) = std::sync::mpsc::channel();
-    let exit = Arc::new(RelayExit::default());
-    let sink = RelaySink {
-        stdout: out_tx,
-        stderr: err_tx,
-        exit: exit.clone(),
-    };
-    let inner = &via.inner;
-    let id = inner.next_id();
-    inner
-        .pending
-        .lock()
-        .unwrap()
-        .insert(id, Pending::Relay(sink));
-    let request = Request {
-        id,
-        method: m::RELAY_OPEN.into(),
-        params: match quiet {
-            true => json!({ "server": server, "command": command, "quiet": true }),
-            false => json!({ "server": server, "command": command }),
-        },
-        bytes: 0,
-    };
-    if let Err(err) = inner.send(request, Vec::new()) {
-        inner.pending.lock().unwrap().remove(&id);
-        return Err(err);
-    }
-    Ok(Pipes {
-        stdin: Box::new(RelayWriter {
-            via: via.clone(),
-            id,
-        }),
-        stdout: Box::new(ChannelReader::new(out_rx)),
-        stderr: Box::new(ChannelReader::new(err_rx)),
-        link: Arc::new(Link::Relay(RelayLink {
-            via: via.clone(),
-            id,
-            exit,
-        })),
-    })
-}
-
-/// 经哪条路连服务器。
-#[derive(Clone, Copy)]
-enum Route<'a> {
-    /// 本机起 ssh
-    Direct,
-    /// 经 `via` 那台电脑的 kuaid 连它配置的服务器 `server`
-    Via {
-        via: &'a Arc<Connection>,
-        server: &'a str,
-    },
-}
-
-impl Route<'_> {
-    /// 在服务器上执行 `script`。返回的第二项要留到登录完成（见 [`login`]）。
-    fn run(
-        &self,
-        destination: &str,
-        script: &str,
-        options: &ConnectOptions,
-        forward_agent: bool,
-    ) -> Result<(Pipes, Vec<crate::SavedSecret>)> {
-        match self {
-            Route::Direct => {
-                let (cmd, saved) = ssh(destination, script, options, forward_agent);
-                Ok((spawn_pipes(cmd)?, saved))
-            }
-            // 登录方式、要不要转发 ssh-agent 都照那台电脑的配置
-            Route::Via { via, server } => Ok((
-                relay_pipes(via, server, script, options.no_prompt)?,
-                Vec::new(),
-            )),
-        }
-    }
-
-    /// 记「这台是 Windows」用的键。
-    fn key(&self, destination: &str) -> String {
-        match self {
-            Route::Direct => destination.to_string(),
-            Route::Via { via, .. } => format!("{}>{destination}", via.destination),
-        }
-    }
-}
-
-enum Started {
-    Ready(Arc<Inner>, Hello),
-    Missing {
-        os: String,
-        arch: String,
-        /// 测试连接的脚本另外报的：这一版的 kuaid 装了没有（启动脚本不报，是 None）
-        installed: Option<bool>,
-        /// 测试连接的脚本在标记前打的 `git --version`；没有 git、启动脚本是 None
-        git: Option<String>,
-    },
-    /// 登录上了，但服务器跑不了启动脚本（比如拿 Linux 的写法去问 Windows）。里面是报错
-    Refused(String),
-}
-
-/// 已经知道是 Windows 的服务器（按 ssh 目标记，只在这次运行期间）：再连时直接用 Windows 的写法，
-/// 不先按 Linux 试一次。
-static WINDOWS_SERVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-fn known_windows(destination: &str) -> bool {
-    WINDOWS_SERVERS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|known| known == destination)
-}
-
-fn remember_windows(destination: &str, windows: bool) {
-    let mut known = WINDOWS_SERVERS.lock().unwrap();
-    known.retain(|item| item != destination);
-    if windows {
-        known.push(destination.to_string());
-    }
 }
 
 /// 连接在登录阶段失败了：连不上、登录不了某台跳板机或目标主机，或者跳板机转接不过去。登录上以后
@@ -492,17 +207,25 @@ pub struct LoginFailure {
 }
 
 /// 登录阶段的哪一步失败了。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailedAt {
-    /// 连不上、登录不了第几台跳板机（从 0 数）
-    Jump(usize),
-    /// 第几台跳板机登录上了，但从它连不到下一台（或者目标主机）
-    Forward(usize),
-    /// 连不上、登录不了目标主机
-    Login,
-}
+pub use fr_core::protocol::FailedAt;
 
 impl LoginFailure {
+    /// 本机的 kuaid 连主机、测试连接没成的错误：在登录阶段的（带着 [`DialFailure`]）换成这个，
+    /// 别的原样。
+    fn of(err: anyhow::Error) -> anyhow::Error {
+        let Some(failure) = DialFailure::of(&err) else {
+            return err;
+        };
+        LoginFailure {
+            at: failure.at,
+            ssh: failure.ssh,
+            reason: failure.reason,
+            message: format!("{err:#}"),
+            denied: failure.denied,
+        }
+        .into()
+    }
+
     /// ssh 说登录被拒绝（Permission denied）：密钥、密码不对，或者用户取消了输入。连不上、超时
     /// 不算。
     pub fn denied(&self) -> bool {
@@ -531,354 +254,238 @@ pub fn login_failure(err: &anyhow::Error) -> Option<&LoginFailure> {
     err.downcast_ref::<LoginFailure>()
 }
 
-/// 存着的私钥口令只在只用公钥认证的那次 ssh 里自动回答（见 [`login`]）：服务器在键盘交互认证
-/// 里也能问一句像解私钥的话，8.3 以前的 OpenSSH（Windows 10 自带的就是）分不出是谁在问。
-/// 只用公钥登录不上（服务器还要键盘交互的第二步，比如动态口令）时，不带存着的口令再连一次：
-/// ssh 问的每一句都弹窗给用户看。不许弹窗的（启动时自动连接）不再连。
-fn with_plain_retry<T>(
-    options: &ConnectOptions,
-    attempt: impl Fn(&ConnectOptions) -> Result<T>,
-) -> Result<T> {
-    let result = attempt(options);
-    let denied =
-        matches!(&result, Err(err) if login_failure(err).is_some_and(|failure| failure.denied));
-    if !denied || options.no_prompt || !options.saved_passphrase() {
-        return result;
-    }
-    let mut plain = options.clone();
-    if !plain.password_auth {
-        plain.secret = None;
-    }
-    for jump in &mut plain.jumps {
-        if !jump.password_auth {
-            jump.secret = None;
-        }
-    }
-    attempt(&plain)
-}
-
-/// 这次连接里用户在弹窗里输入的密码或口令（哪一种、内容）。只在内存里，跟着 [`ConnectOptions`]
-/// 走（克隆的共用一份），连接结束就丢：第一次连一台主机要先后起好几个 ssh（试启动、上传 kuaid、
-/// 再启动），用密码登录时原来每个都要输一遍。
+/// 连主机途中用户在弹窗里答的目标主机的密码或口令（哪一种、内容）。只在内存里：连上以后拿来问要
+/// 不要保存（见 [`Connection::typed_secret`]）。
 pub type TypedSecret = Arc<Mutex<Option<(crate::PromptKind, String)>>>;
 
-/// 连接选项。
-#[derive(Clone, Default)]
-pub struct ConnectOptions {
-    /// 转发本机的 ssh-agent（`ssh -A`）：服务器上的 git 推拉可以用本机的密钥。
-    /// 服务器上有 root 权限的人在连接期间也能用它，只对信任的服务器打开
-    pub forward_agent: bool,
-    /// 私钥文件（`ssh -i`）。空着用 ssh 默认的：`~/.ssh` 里的密钥、ssh-agent、`~/.ssh/config`
-    pub identity_file: Option<String>,
-    /// 用密码登录，不试密钥
-    pub password_auth: bool,
-    /// 存着的密码（`password_auth`）或私钥口令：ssh 问的时候自动回答一次。空着就弹窗问
-    pub secret: Option<String>,
-    /// 依次经过的跳板机：第一台从本机直接连，后一台经前一台转接，目标服务器经最后一台。
-    /// 跳板机上不装、不运行任何程序，只借它转发连接（见 `hop`）
-    pub jumps: Vec<Jump>,
-    /// 经跳板机连接时报告走到哪了：参数是已经登录上的台数（跳板机按顺序算，最后是目标服务器）。
-    /// 在后台线程里调用
-    pub on_stage: Option<StageHandler>,
-    /// 要密码、口令、确认主机密钥时不弹窗，存着的答不了就当作取消（启动时自动连接用：没人点它，
-    /// 突然弹窗问密码不合适）。跳板机也一样
-    pub no_prompt: bool,
-    /// 没见过的主机不问，直接记下它的密钥（目标服务器和跳板机都是）。只给没有界面的测试工具用：
-    /// 界面上一律让用户核对指纹
-    pub accept_new_host_keys: bool,
-    /// 这次连接里用户输入过的目标服务器的密码、口令（见 [`TypedSecret`]）。不存盘
-    pub typed: TypedSecret,
-}
-
-/// 测试连接的结果（见 [`Connection::probe`]）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Probe {
-    /// 服务器的系统：`Linux`、`Windows`，别的是它自己报的名字（`Darwin`…）
-    pub os: String,
-    /// 处理器架构，服务器自己报的（`x86_64`、`AMD64`、`aarch64`…）
-    pub arch: String,
-    /// 这种系统上装不装得了 kuaid
-    pub supported: bool,
-    /// 这一版带没带这种系统、这种 CPU 架构的 kuaid（比如 ARM 的主机）；本机找不到随带的 kuaid、
-    /// 不知道带了哪些时算带了
-    pub arch_supported: bool,
-    /// 这个客户端要的那一版 kuaid 装了没有（只看在不在，不启动）；None 是没查：本机找不到随带的
-    /// kuaid，不知道是哪一版
-    pub kuaid: Option<bool>,
-    /// 主机上 `git --version` 的输出（`git version 2.43.0`）；找不到 git 是 None
-    pub git: Option<String>,
-}
-
-/// 报告连接进度的函数，见 [`ConnectOptions::on_stage`]。
+/// 报告连接进度的函数，见 [`HostOptions::on_stage`]。
 pub type StageHandler = Arc<dyn Fn(usize) + Send + Sync>;
 
-/// 一台跳板机：登录方式各用各的。
+/// 经本机的 kuaid 连名单里的主机、测试连接时的选项（见 [`Connection::connect_host`]）。
 #[derive(Clone, Default)]
-pub struct Jump {
-    /// 显示用的名字（报错、要密码时写明是哪一台）
-    pub name: String,
-    /// ssh 的目标
-    pub destination: String,
-    pub identity_file: Option<String>,
-    pub password_auth: bool,
-    pub secret: Option<String>,
+pub struct HostOptions {
+    /// 要密码、口令、确认主机密钥时不问人，存着的答不了就算连不上（启动时自动连接、后台重连）
+    pub quiet: bool,
+    /// 经跳板机时报告走到哪了：参数是已经登录上的台数（跳板机按顺序算，最后是目标主机）。在后台
+    /// 线程里调用
+    pub on_stage: Option<StageHandler>,
+    /// 依次经过的跳板机的 id 和名字：它们要密码时弹窗里写明是哪一台
+    pub jumps: Vec<(String, String)>,
+    /// 随带的各平台 kuaid：主机上没有这一版时装它。空着用 [`bundle`] 找到的
+    pub bundle: Option<Bundle>,
+    /// 不用本机 kuaid 现成的那条 ssh：断开重拨（共用它的别的前端跟着断开，各自再连）。人点「重新
+    /// 连接」时用
+    pub redial: bool,
 }
 
-impl ConnectOptions {
-    /// 目标服务器或哪台跳板机存着私钥口令（用密钥登录、存了口令）。
-    fn saved_passphrase(&self) -> bool {
-        let key = |password_auth: bool, secret: &Option<String>| !password_auth && secret.is_some();
-        key(self.password_auth, &self.secret)
-            || self
-                .jumps
-                .iter()
-                .any(|jump| key(jump.password_auth, &jump.secret))
+/// 测试连接时目标主机的密码、口令用哪个（见 [`Connection::host_test`]）。
+#[derive(Clone, PartialEq, Eq)]
+pub enum TestSecret {
+    /// 本机 kuaid 知道的：这次运行里输入过的，没有就是存着的；都没有就问
+    Known,
+    /// 表单里填了、还没存的这一个
+    Given(String),
+    /// 知道的也不用（表单里点了「清除」还没保存），要用时问
+    Ask,
+}
+
+/// 请本机的 kuaid 连主机、测试连接没成，毛病在本机这一段：随带的 kuaid 找不到，本机的 kuaid 装不上、
+/// 起不来、连不上，或者等结果的时候和它的连接断了。主机那头没事，过一会儿再试可能就好了（见
+/// [`local_trouble`]）。
+#[derive(Debug)]
+pub struct LocalTrouble(String);
+
+impl LocalTrouble {
+    /// 本机的 kuaid 用不了（找不到、装不上、起不来）。
+    fn unusable(err: anyhow::Error) -> anyhow::Error {
+        LocalTrouble(tf!("本机 kuaid 无法使用：{err}", err = format!("{err:#}"))).into()
+    }
+
+    /// 等结果的时候和本机 kuaid 的连接断了（`err` 是断开的原因）。
+    fn lost(err: anyhow::Error) -> anyhow::Error {
+        LocalTrouble(format!("{err:#}")).into()
     }
 }
 
-impl std::fmt::Debug for ConnectOptions {
-    /// 密码不进日志：只写有没有
+impl std::fmt::Display for LocalTrouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnectOptions")
-            .field("forward_agent", &self.forward_agent)
-            .field("identity_file", &self.identity_file)
-            .field("password_auth", &self.password_auth)
-            .field("secret", &self.secret.as_ref().map(|_| "…"))
-            .field("no_prompt", &self.no_prompt)
-            .field(
-                "jumps",
-                &self
-                    .jumps
-                    .iter()
-                    .map(|jump| jump.destination.as_str())
-                    .collect::<Vec<_>>(),
-            )
-            .finish()
+        f.write_str(&self.0)
     }
+}
+
+impl std::error::Error for LocalTrouble {}
+
+/// 连主机、测试连接的错误是不是出在本机这一段（[`LocalTrouble`]）。
+pub fn local_trouble(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<LocalTrouble>().is_some()
+}
+
+/// 这个客户端随带的各平台 kuaid；找不到随带的是 None（本机的 kuaid 只装得了和它同系统同架构的主机）。
+pub fn bundle() -> Option<Bundle> {
+    Binaries::find().ok().map(|binaries| binaries.bundle())
 }
 
 impl Connection {
-    /// 连接服务器：经 ssh 启动 kuaid；没装或版本不对就先上传再连。
-    /// 会阻塞（建立连接要几百毫秒，第一次还要上传），放在后台线程里调用。
-    pub fn connect(destination: &str, options: &ConnectOptions) -> Result<Connection> {
-        with_plain_retry(options, |options| {
-            Self::connect_on(Route::Direct, destination, options)
-        })
-    }
-
-    /// 经 `via` 那台电脑的 kuaid 连它配置的服务器 `server`（那台电脑的 `Store::servers` 里的 id）：
-    /// 这台电脑不用配置那台服务器，登录方式、跳板机都照那台电脑的配置，要密码时照样在这边问。
-    /// `destination` 是那台服务器的 ssh 目标，只用来显示；`options` 只用 `jumps`（报错时写明是哪一台，
-    /// 不用里面的登录方式）和 `on_stage`。会阻塞，放在后台线程里调用。
-    pub fn connect_via(
-        via: &Arc<Connection>,
-        server: &str,
-        destination: &str,
-        options: &ConnectOptions,
-    ) -> Result<Connection> {
-        Self::connect_on(Route::Via { via, server }, destination, options)
-    }
-
-    /// 测试连接：只登录上去问一句是什么系统、有没有 git、这一版的 kuaid 装了没有。不装、不启动
-    /// kuaid，服务器上什么都不留。登录不了、连不上时的报错和 [`Self::connect`] 一样。
-    /// 会阻塞，放在后台线程里调用。
-    pub fn probe(destination: &str, options: &ConnectOptions) -> Result<Probe> {
-        with_plain_retry(options, |options| Self::probe_once(destination, options))
-    }
-
-    fn probe_once(destination: &str, options: &ConnectOptions) -> Result<Probe> {
-        // 要装的那一版 kuaid 在哪个目录：本机找不到随带的 kuaid 就不查
-        let binaries = Binaries::find().ok();
-        let dir = binaries.as_ref().map(|binaries| binaries.dir_name());
-        // 和连接时一样：先按 Linux 的写法问（已经知道是 Windows 的先按 Windows），跑不了再换另一种
-        let mut windows = known_windows(destination);
-        let (mut tried_sh, mut tried_cmd) = (false, false);
-        let mut refused: Option<String> = None;
-        // sh 那一遍问出来是 Windows（Git Bash、MSYS）时的结果：cmd 的写法跑不了就用它
-        let mut by_sh: Option<Probe> = None;
-        loop {
-            let script = match windows {
-                true => windows_probe_script(dir.as_deref()),
-                false => probe_script(dir.as_deref()),
-            };
-            let (pipes, _saved) = Route::Direct.run(destination, &script, options, false)?;
-            match start(pipes, true, destination, Some(options))? {
-                Started::Missing {
-                    os,
-                    arch,
-                    installed,
-                    git,
-                } => {
-                    let kind = server_os(&os);
-                    let mut probe = Probe {
-                        os: match kind {
-                            Some(Os::Linux) => "Linux".into(),
-                            Some(Os::Windows) => "Windows".into(),
-                            None => os,
-                        },
-                        arch_supported: match (kind, &binaries) {
-                            (Some(kind), Some(binaries)) => binaries.has(kind, &arch),
-                            _ => true,
-                        },
-                        arch,
-                        supported: kind.is_some(),
-                        kuaid: installed,
-                        git,
-                    };
-                    // Windows 主机上 ssh 进的是 sh：sh 的脚本按 $HOME 找不带 .exe 的 kuaid，和连接时
-                    // （cmd 的写法，%USERPROFILE% 下的 kuaid.exe）查的不是一个，按 Windows 的写法再问
-                    if matches!(kind, Some(Os::Windows)) && !windows && !tried_cmd {
-                        tried_sh = true;
-                        windows = true;
-                        by_sh = Some(probe);
-                        continue;
-                    }
-                    // cmd 那一遍没问出 git 的版本：用 sh 那一遍的
-                    if probe.git.is_none()
-                        && let Some(sh) = &by_sh
-                    {
-                        probe.git = sh.git.clone();
-                    }
-                    return Ok(probe);
-                }
-                Started::Refused(message) => {
-                    match windows {
-                        true => tried_cmd = true,
-                        false => tried_sh = true,
-                    }
-                    if let Some(probe) = by_sh.take() {
-                        return Ok(probe);
-                    }
-                    let first = refused.get_or_insert(message).clone();
-                    if tried_sh && tried_cmd {
-                        bail!("{first}");
-                    }
-                    windows = !windows;
-                }
-                // 这两条脚本不启动 kuaid，不会走到握手
-                Started::Ready(..) => bail!(tr("连接失败")),
-            }
-        }
-    }
-
-    fn connect_on(route: Route, destination: &str, options: &ConnectOptions) -> Result<Connection> {
-        let started = Instant::now();
-        let binaries = Binaries::find()?;
-        let dir = binaries.dir_name();
-        let mut installed = false;
-        // 服务器是 Linux 还是 Windows 事先不知道：先按 Linux 的写法问（上次是 Windows 的先按
-        // Windows），服务器跑不了这种写法再换另一种。两种都不行，报头一次的错
-        let key = route.key(destination);
-        let mut windows = known_windows(&key);
-        let (mut tried_sh, mut tried_cmd) = (false, false);
-        let mut refused: Option<String> = None;
-        loop {
-            let script = match windows {
-                true => windows_bootstrap_script(&dir),
-                false => bootstrap_script(&dir),
-            };
-            // _saved 留到握手完：登录阶段 ssh 要密码时用得上
-            let (pipes, _saved) =
-                route.run(destination, &script, options, options.forward_agent)?;
-            match start(pipes, true, destination, Some(options))? {
-                Started::Ready(inner, hello) => {
-                    remember_windows(&key, windows);
-                    return Ok(Connection {
-                        destination: destination.to_string(),
-                        hello,
-                        connect_time: started.elapsed(),
-                        installed,
-                        local: false,
-                        inner,
-                    });
-                }
-                Started::Refused(message) => {
-                    match windows {
-                        true => tried_cmd = true,
-                        false => tried_sh = true,
-                    }
-                    let first = refused.get_or_insert(message).clone();
-                    if tried_sh && tried_cmd {
-                        bail!("{first}");
-                    }
-                    windows = !windows;
-                }
-                Started::Missing { os, arch, .. } => {
-                    if installed {
-                        bail!(tr("上传 kuaid 后仍无法启动"));
-                    }
-                    match server_os(&os) {
-                        Some(Os::Linux) => {
-                            let binary = binaries.binary_for(Os::Linux, &arch)?;
-                            let script = install_script(&dir, binary.len());
-                            install(route, destination, options, &script, binary)?;
-                        }
-                        Some(Os::Windows) if windows => {
-                            let files = binaries.files_for(Os::Windows, &arch)?;
-                            let archive = tar_files(&files);
-                            let script = windows_install_script(&dir);
-                            install(route, destination, options, &script, archive)?;
-                        }
-                        // Windows 上 PATH 里有 Git 带的 sh，头一种写法跑得了：按 Windows 的写法再问一次
-                        Some(Os::Windows) => {
-                            windows = true;
-                            continue;
-                        }
-                        None => bail!("{}", tf!("不支持 {os}，仅支持 Linux 和 Windows 主机", os)),
-                    }
-                    installed = true;
-                }
-            }
-        }
-    }
-
     /// 直接启动一个 kuaid 进程（测试用，比如本机的 `kuaid --stdio`）。
     pub fn spawn_stdio(cmd: Command) -> Result<Connection> {
         let started = Instant::now();
-        match start(spawn_pipes(cmd)?, false, tr("本机 kuaid"), None)? {
-            Started::Ready(inner, hello) => Ok(Connection {
-                destination: tr("本机 kuaid").into(),
-                hello,
-                connect_time: started.elapsed(),
-                installed: false,
-                local: true,
-                inner,
-            }),
-            Started::Missing { .. } | Started::Refused(_) => bail!(tr("kuaid 未启动")),
-        }
+        let (inner, hello) = start(spawn_pipes(cmd)?)?;
+        Ok(Connection {
+            destination: tr("本机 kuaid").into(),
+            hello,
+            connect_time: started.elapsed(),
+            installed: false,
+            local: true,
+            typed: TypedSecret::default(),
+            inner,
+        })
     }
 
     /// 连这台电脑上的 kuaid：本机仓库的终端开在它里面，Kuai 退出、更新以后终端还在，从别的电脑经
     /// ssh 连上来看到的也是同一批终端。没装（或者不是这一版）就先从 Kuai 带的那份装到 `~/.kuai`
     /// 下；常驻进程没在跑由转接程序拉起。会阻塞，放在后台线程里调用。
     pub fn connect_local() -> Result<Connection> {
+        Self::local(&Binaries::find()?)
+    }
+
+    /// [`Self::connect_local`]，用找好的随带的 kuaid。
+    fn local(binaries: &Binaries) -> Result<Connection> {
         let started = Instant::now();
-        let binaries = Binaries::find()?;
-        let (exe, installed) = binaries.install_local(&local_home())?;
-        if installed {
-            // 清掉没人用的旧版本
-            let mut clean = Command::new(&exe);
-            clean
-                .arg("--installed")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            no_window(&mut clean);
-            let _ = clean.status();
-        }
+        let (exe, installed) = install_local(binaries)?;
         let mut cmd = Command::new(&exe);
         cmd.arg("--connect");
-        match start(spawn_pipes(cmd)?, false, tr("本机 kuaid"), None)? {
-            Started::Ready(inner, hello) => Ok(Connection {
-                destination: tr("本机 kuaid").into(),
-                hello,
-                connect_time: started.elapsed(),
-                installed,
-                local: true,
-                inner,
-            }),
-            Started::Missing { .. } | Started::Refused(_) => bail!(tr("kuaid 未启动")),
+        let mut conn = Self::spawn_stdio(cmd)?;
+        conn.installed = installed;
+        conn.connect_time = started.elapsed();
+        Ok(conn)
+    }
+
+    /// 连名单里的主机 `host`（本机 kuaid 的 `Store::servers` 里的 id）：再开一条到本机 kuaid 的
+    /// 连接，请它通到那台主机。到一台主机的 ssh 由本机的 kuaid 起、各个客户端共用；主机上没有这一版
+    /// kuaid 由它装；登录要密码、口令、确认主机密钥时照旧在这边问。连上以后和直接连的一样用。
+    ///
+    /// 丢弃返回的 future 就不连了。头一段（起转接程序）会阻塞一下，放在后台线程里跑。
+    pub fn connect_host(
+        host: &str,
+        mut options: HostOptions,
+    ) -> BoxFuture<'static, Result<Connection>> {
+        let host = host.to_string();
+        async move {
+            let started = Instant::now();
+            let binaries = Binaries::find().map_err(LocalTrouble::unusable)?;
+            options.bundle.get_or_insert_with(|| binaries.bundle());
+            let local = Self::local(&binaries).map_err(LocalTrouble::unusable)?;
+            let mut conn = local.onward(&host, options).await?;
+            conn.connect_time = started.elapsed();
+            Ok(conn)
         }
+        .boxed()
+    }
+
+    /// 把这条刚连上本机 kuaid 的连接通到它名单里的主机 `host`（[`Self::connect_host`] 的后一段）：
+    /// 再握一次手、带上 `host`，结果是那台主机的握手结果，之后这条连接上的请求都到那台主机。
+    /// 丢弃返回的 future 就不连了，连接跟着断开。
+    pub fn onward(
+        mut self,
+        host: &str,
+        options: HostOptions,
+    ) -> BoxFuture<'static, Result<Connection>> {
+        let ask = HelloAsk {
+            api: protocol::API,
+            client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
+            lang: fr_core::i18n::lang().code().into(),
+            host: host.to_string(),
+            quiet: options.quiet,
+            redial: options.redial,
+            bundle: options.bundle.clone(),
+            ..Default::default()
+        };
+        let began = Instant::now();
+        let installing = Arc::new(AtomicBool::new(false));
+        let typed = TypedSecret::default();
+        let joined = self.inner.dial(
+            (m::HELLO, json!(ask)),
+            host,
+            &options,
+            (installing.clone(), typed.clone()),
+        );
+        let host = host.to_string();
+        async move {
+            let hello = joined.await?;
+            self.hello = serde_json::from_value(hello).context(tr("kuaid 握手响应格式错误"))?;
+            self.destination = host;
+            self.local = false;
+            self.installed = installing.load(Ordering::Relaxed);
+            self.typed = typed;
+            self.connect_time += began.elapsed();
+            Ok(self)
+        }
+        .boxed()
+    }
+
+    /// 测试连接：请这台电脑的 kuaid 照 `server` 这份设置（还没存的，或者名单里改了没存的）登录
+    /// 一次，看主机的系统、git、这一版的 kuaid 装了没有。不装、不启动 kuaid，名单不动。`secret`：
+    /// 密码、口令用哪个（见 [`TestSecret`]）。途中的提问、进度、登录不了的错误同
+    /// [`Self::connect_host`]；丢弃返回的 future 就停下。
+    pub fn host_test(
+        &self,
+        server: &Server,
+        secret: &TestSecret,
+        options: &HostOptions,
+    ) -> BoxFuture<'static, Result<HostTested>> {
+        let test = HostTest {
+            server: server.clone(),
+            secret: match secret {
+                TestSecret::Given(secret) => Some(secret.clone()),
+                TestSecret::Known | TestSecret::Ask => None,
+            },
+            no_saved: *secret == TestSecret::Ask,
+            bundle: options.bundle.clone().or_else(bundle),
+        };
+        let tested = self.inner.dial(
+            (m::HOST_TEST, json!(test)),
+            &server.id,
+            options,
+            Default::default(),
+        );
+        async move { parsed(tested.await?) }.boxed()
+    }
+
+    /// 存下名单里的主机 `host` 登录用的密码或私钥口令（已有就换掉）：存在这台电脑上，读不回来。
+    /// `kind` 给了就和主机现在的登录方式核对，对不上不存。返回存完的情况。
+    pub fn host_secret_set(
+        &self,
+        host: &str,
+        secret: &str,
+        kind: Option<SecretKind>,
+    ) -> BoxFuture<'static, Result<SecretStatus>> {
+        let set = HostSecretSet {
+            host: host.to_string(),
+            secret: secret.to_string(),
+            kind,
+        };
+        self.host_secret(m::HOST_SECRET_SET, json!(set))
+    }
+
+    /// 删掉主机 `host` 存着的密码、口令（这次运行里输入过的也不留）。
+    pub fn host_secret_delete(&self, host: &str) -> BoxFuture<'static, Result<SecretStatus>> {
+        self.host_secret(m::HOST_SECRET_DELETE, json!({ "host": host }))
+    }
+
+    /// 主机 `host` 的密码、口令存没存、连接时用不用得上。
+    pub fn host_secret_status(&self, host: &str) -> BoxFuture<'static, Result<SecretStatus>> {
+        self.host_secret(m::HOST_SECRET_STATUS, json!({ "host": host }))
+    }
+
+    fn host_secret(&self, method: &str, params: Value) -> BoxFuture<'static, Result<SecretStatus>> {
+        let call = self.call(method, params, Vec::new());
+        async move { Ok(parsed::<HostSecret>(call.await?.0)?.status) }.boxed()
+    }
+
+    /// 连接途中用户在弹窗里答的这台主机的密码或私钥口令（哪一种、内容）：存着的答得上就不会问，
+    /// 答过就是没存或者存的不对。只在内存里，连上以后拿来问要不要保存。
+    pub fn typed_secret(&self) -> Option<(crate::PromptKind, String)> {
+        self.typed.lock().unwrap().clone()
     }
 
     /// 这台电脑上的 kuaid 常驻进程多半在跑（它在跑的时候留着这个文件：Windows 上是记着它那一版的
@@ -897,15 +504,15 @@ impl Connection {
     }
 
     /// 主动断开：别处还拿着它也一样（改了主机地址、登录方式，拿着它的地方要按新的重连）。等待中的
-    /// 请求、订阅、终端都以 `reason` 结束，之后的请求在发的时候就失败；ssh 在后台结束。
+    /// 请求、订阅、终端都以 `reason` 结束，之后的请求在发的时候就失败；转接程序在后台结束。
     pub fn close(&self, reason: String) {
         if !self.is_alive() {
             return;
         }
         self.inner.fail_all(reason);
-        let (inner, tree) = (self.inner.clone(), !self.local);
+        let inner = self.inner.clone();
         let reap = move || {
-            inner.link.kill(tree);
+            inner.link.kill();
             let _ = inner.link.wait();
         };
         let spawned = std::thread::Builder::new()
@@ -913,14 +520,6 @@ impl Connection {
             .spawn(reap.clone());
         if spawned.is_err() {
             reap();
-        }
-    }
-
-    /// 经哪台电脑的 kuaid 连的（[`Self::connect_via`]）；直接连的为空。
-    pub fn via(&self) -> Option<&Arc<Connection>> {
-        match &*self.inner.link {
-            Link::Relay(relay) => Some(&relay.via),
-            Link::Process(_) => None,
         }
     }
 
@@ -1551,17 +1150,38 @@ impl Connection {
             id: id.to_string(),
             secrets,
         };
+        self.forward_stream(m::SSH_FORWARD_OPEN, json!(ask), Vec::new())
+    }
+
+    /// 把这台电脑的 kuaid 名单里一台主机上的端口转到这台电脑上（见 [`HostForward`]）：它另起一个
+    /// 只做转发的 ssh，登录要密码、口令、确认主机密钥时照旧在这边问（`jumps` 是依次经过的跳板机的
+    /// id 和名字：问的是哪一台写得明白）。开起来了来它监听的端口，之后一直开着；ssh 断了、名单里
+    /// 这台主机的设置改了，以一个错误结束。丢弃返回的流就是停下。
+    pub fn host_forward(
+        &self,
+        ask: &HostForward,
+        jumps: &[(String, String)],
+    ) -> crate::ForwardStream {
+        self.forward_stream(m::HOST_FORWARD, json!(ask), jumps.to_vec())
+    }
+
+    fn forward_stream(
+        &self,
+        method: &str,
+        params: Value,
+        jumps: Vec<(String, String)>,
+    ) -> crate::ForwardStream {
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();
         self.inner
             .pending
             .lock()
             .unwrap()
-            .insert(id, Pending::Forward(tx.clone()));
+            .insert(id, Pending::Forward(tx.clone(), jumps));
         let request = Request {
             id,
-            method: m::SSH_FORWARD_OPEN.into(),
-            params: json!(ask),
+            method: method.into(),
+            params,
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
@@ -2151,14 +1771,14 @@ fn upload_blocking(
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        // 关掉标准输入，kuaid 读到结尾就退出；再杀掉 ssh，免得服务器那边卡住时它不退。
-        // 本机的转接程序下面挂着它拉起的常驻进程和终端：只结束它自己
+        // 关掉标准输入，转接程序读到结尾就退出；再结束它，免得它卡住不退（只结束它自己：它下面
+        // 挂着它拉起的常驻进程和终端）
         self.inner.outgoing.lock().unwrap().take();
-        // 结束 ssh 要起 taskkill（一秒多）、再等它退出：放到后台线程里做，不卡住丢弃最后一个连接的
-        // 那个线程（多半是界面线程）。线程起不来才在这里做
-        let (inner, tree) = (self.inner.clone(), !self.local);
+        // 等它退出放到后台线程里做，不卡住丢弃最后一个连接的那个线程（多半是界面线程）。线程起不来
+        // 才在这里做
+        let inner = self.inner.clone();
         let reap = move || {
-            inner.link.kill(tree);
+            inner.link.kill();
             let _ = inner.link.wait();
         };
         let spawned = std::thread::Builder::new()
@@ -2168,6 +1788,28 @@ impl Drop for Connection {
             reap();
         }
     }
+}
+
+/// 把这台电脑用的 kuaid 装到 `~/.kuai` 下（已经是这一版就不动），新装的话清掉没人用的旧版本。
+/// 返回装好的程序、这次装没装。同时来的几条连接（启动时本机和各台主机一起连）排着队装，不抢着写
+/// 同一个文件。
+fn install_local(binaries: &Binaries) -> Result<(PathBuf, bool)> {
+    static INSTALLING: Mutex<()> = Mutex::new(());
+    let _one = INSTALLING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (exe, installed) = binaries.install_local(&local_home())?;
+    if installed {
+        let mut clean = Command::new(&exe);
+        clean
+            .arg("--installed")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        no_window(&mut clean);
+        let _ = clean.status();
+    }
+    Ok((exe, installed))
 }
 
 /// 本机的 kuaid 把 `.kuai` 放在谁的主目录下：和 kuaid 自己认的一样（`FR_KUAID_HOME` 测试时用，
@@ -2227,23 +1869,6 @@ pub fn local_run_dir() -> PathBuf {
     fallback
 }
 
-/// 结束 ssh 和它启动的进程。经跳板机连接时，ssh 下面还挂着转接用的那几层（见 `hop`）：正常情况下
-/// 外面的 ssh 一走它们跟着走，但跳板机那头卡住时它们会留下，还占着我们读的那根管道，所以一起结束。
-fn kill_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let mut taskkill = Command::new("taskkill");
-        taskkill
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        no_window(&mut taskkill);
-        let _ = taskkill.status();
-    }
-    let _ = child.kill();
-}
-
 impl Inner {
     fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
@@ -2291,6 +1916,55 @@ impl Inner {
         (id, call.boxed())
     }
 
+    /// 请本机的 kuaid 连主机 `target`、测试连接，等它的结果。途中的进度报给 `options.on_stage`、
+    /// 装了 kuaid 记在 `installing` 上；它替 ssh 问的话在这边问人（见 [`Self::ask`]），`target` 的
+    /// 回答记在 `typed` 上。登录阶段失败的错误是 [`LoginFailure`]。返回的 future 被丢弃时取消。
+    fn dial(
+        self: &Arc<Self>,
+        (method, params): (&str, Value),
+        target: &str,
+        options: &HostOptions,
+        (installing, typed): (Arc<AtomicBool>, TypedSecret),
+    ) -> BoxFuture<'static, Result<Value>> {
+        let id = self.next_id();
+        let (done, result) = oneshot::channel();
+        let dial = Dial {
+            done,
+            on_stage: options.on_stage.clone(),
+            installing,
+            target: target.to_string(),
+            jumps: options.jumps.clone(),
+            typed,
+        };
+        self.pending.lock().unwrap().insert(id, Pending::Dial(dial));
+        let request = Request {
+            id,
+            method: method.into(),
+            params,
+            bytes: 0,
+        };
+        if let Err(err) = self.send(request, Vec::new()) {
+            self.pending.lock().unwrap().remove(&id);
+            return future::ready(Err(err)).boxed();
+        }
+        let guard = CancelOnDrop {
+            inner: Arc::downgrade(self),
+            id,
+        };
+        async move {
+            let result = result.await;
+            drop(guard);
+            result
+                .unwrap_or_else(|_| Err(anyhow!(tr("主机连接已断开"))))
+                // 本机 kuaid 回的错误都带错误码；不带的是和它的连接断了
+                .map_err(|err| match ApiError::code_of(&err) {
+                    Some(_) => LoginFailure::of(err),
+                    None => LocalTrouble::lost(err),
+                })
+        }
+        .boxed()
+    }
+
     fn send(&self, request: Request, payload: Vec<u8>) -> Result<()> {
         let outgoing = self.outgoing.lock().unwrap();
         let sender = outgoing.as_ref().context(tr("连接已关闭"))?;
@@ -2310,19 +1984,30 @@ impl Inner {
         let _ = self.send(cancel, Vec::new());
     }
 
-    /// kuaid 替服务器上的 git 要密码：在另一个线程里问用户（要等用户填），再把回答发回去。
-    fn ask(self: &Arc<Self>, ask_id: u64, prompt: String) {
+    /// kuaid 替主机上的 git、替连主机的 ssh 要密码、口令、确认主机密钥：在另一个线程里问用户（要等
+    /// 用户填），再把回答发回去。
+    fn ask(self: &Arc<Self>, ask: Ask) {
+        // 连主机、测试连接、转发端口途中问的：写明是哪台跳板机在问；连主机时目标主机的回答记下，
+        // 连上以后问要不要存
+        let (jump, typed) = match self.pending.lock().unwrap().get(&ask.request) {
+            Some(Pending::Dial(dial)) => dial.asker(ask.server.as_deref()),
+            Some(Pending::Forward(_, jumps)) => (jump_name(jumps, ask.server.as_deref()), None),
+            _ => (None, None),
+        };
         let inner = Arc::downgrade(self);
         std::thread::spawn(move || {
-            // 经这台电脑连别的服务器时，那边的 ssh 要密码也是这样来问：等用户回答的时间不算超时
-            let _asking = crate::Asking::start();
-            // 主机那边转来的提问认不出是不是答错了再问（标记在那边）：不说
-            let answer = crate::prompt_handler().and_then(|handler| handler(&prompt, None, false));
+            let answer = crate::prompt_handler()
+                .and_then(|handler| handler(&ask.prompt, jump.as_deref(), ask.retry));
+            if let (Some(answer), Some(typed)) = (&answer, typed)
+                && let Some(kind) = crate::login_secret(&ask.prompt)
+            {
+                *typed.lock().unwrap() = Some((kind, answer.clone()));
+            }
             if let Some(inner) = inner.upgrade() {
                 let reply = Request {
                     id: 0,
                     method: m::ANSWER.into(),
-                    params: json!({ "id": ask_id, "answer": answer }),
+                    params: json!({ "id": ask.id, "answer": answer }),
                     bytes: 0,
                 };
                 let _ = inner.send(reply, Vec::new());
@@ -2333,7 +2018,14 @@ impl Inner {
     /// 把一条响应交给等它的 future 或流。
     fn dispatch(self: &Arc<Self>, mut response: Response, payload: Vec<u8>) {
         if let Some(ask) = response.ask.take() {
-            return self.ask(ask.id, ask.prompt);
+            return self.ask(ask);
+        }
+        // 通到别的主机的连接（[`Connection::connect_host`]）：那头断了，本机的 kuaid 回一条编号为 0
+        // 的错误（原因）再挂断
+        if response.id == 0
+            && let Some(error) = response.error.take()
+        {
+            return self.fail_all(error.message);
         }
         let mut pending = self.pending.lock().unwrap();
         if response.chunk {
@@ -2341,7 +2033,18 @@ impl Inner {
             let mut lagging = false;
             // 订阅推来的还原不了：流以错误结束，不再订阅
             let mut broken = false;
+            // 连主机的进度：放了锁再报
+            let mut staged: Option<(StageHandler, usize)> = None;
             match pending.get_mut(&response.id) {
+                Some(Pending::Dial(dial)) => {
+                    let event = (response.result.take())
+                        .and_then(|event| serde_json::from_value::<HostEvent>(event).ok())
+                        .unwrap_or_default();
+                    if event.installing {
+                        dial.installing.store(true, Ordering::Relaxed);
+                    }
+                    staged = dial.on_stage.clone().zip(event.stage);
+                }
                 Some(Pending::Stream(tx)) => {
                     let item = if response.err {
                         StreamItem::Progress(payload)
@@ -2413,15 +2116,18 @@ impl Inner {
                         let _ = tx.unbounded_send(parsed(result["events"].take()));
                     }
                 }
-                Some(Pending::Relay(sink)) => sink.chunk(response.err, payload),
                 Some(Pending::Copy(tx)) => {
                     if let Some(step) = response.result.take() {
                         let _ = tx.unbounded_send(parsed(step).map(crate::CopyItem::Progress));
                     }
                 }
-                Some(Pending::Forward(tx)) => {
-                    if let Some(mut opened) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(opened["port"].take()));
+                Some(Pending::Forward(tx, _)) => {
+                    // 不带端口的是途中的进度（`host.forward` 经跳板机时），不算
+                    let port = (response.result.as_mut())
+                        .and_then(|opened| opened.get_mut("port"))
+                        .map(Value::take);
+                    if let Some(port) = port {
+                        let _ = tx.unbounded_send(parsed(port));
                     }
                 }
                 Some(Pending::Load(tx)) => {
@@ -2431,10 +2137,16 @@ impl Inner {
                 }
                 _ => {}
             }
-            if lagging || broken {
+            let stop = lagging || broken;
+            if stop {
                 pending.remove(&response.id);
-                drop(pending);
+            }
+            drop(pending);
+            if stop {
                 self.cancel(response.id);
+            }
+            if let Some((on_stage, stage)) = staged {
+                on_stage(stage);
             }
             return;
         }
@@ -2500,7 +2212,6 @@ impl Inner {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }
-            Pending::Relay(sink) => sink.finish(outcome),
             Pending::Copy(tx) => {
                 let item = outcome.map(|result| crate::CopyItem::Done {
                     files: result["files"].as_u64().unwrap_or(0) as u32,
@@ -2509,7 +2220,7 @@ impl Inner {
                 let _ = tx.unbounded_send(item);
             }
             // 正常结束（ssh 退出了）不带话：流到头就是
-            Pending::Forward(tx) => {
+            Pending::Forward(tx, _) => {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
@@ -2518,6 +2229,9 @@ impl Inner {
                 if let Err(err) = outcome {
                     let _ = tx.unbounded_send(Err(err));
                 }
+            }
+            Pending::Dial(dial) => {
+                let _ = dial.done.send(outcome);
             }
         }
     }
@@ -2561,15 +2275,17 @@ impl Inner {
                 Pending::Agent(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::Relay(sink) => sink.finish(Err(anyhow!(message.clone()))),
                 Pending::Copy(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
-                Pending::Forward(tx) => {
+                Pending::Forward(tx, _) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Load(tx) => {
                     let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
+                Pending::Dial(dial) => {
+                    let _ = dial.done.send(Err(anyhow!(message.clone())));
                 }
                 Pending::Watch(_) => {}
             }
@@ -2595,13 +2311,8 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// 在接好的管子上完成握手，开始收发。`options` 是连服务器时的连接选项。
-fn start(
-    pipes: Pipes,
-    expect_marker: bool,
-    destination: &str,
-    options: Option<&ConnectOptions>,
-) -> Result<Started> {
+/// 在接好的管子上和 kuaid 握手，开始收发。
+fn start(pipes: Pipes) -> Result<(Arc<Inner>, Hello)> {
     let Pipes {
         mut stdin,
         stdout,
@@ -2609,22 +2320,7 @@ fn start(
         link,
     } = pipes;
     let stderr = collect_stderr(stderr);
-    let jumps = options.map_or(&[][..], |options| &options.jumps);
-    // 经跳板机连接时自己看着超时（见 Watchdog）；握手完或者这个函数返回就不看了
-    let watchdog = (!jumps.is_empty()).then(|| {
-        let on_stage = options.and_then(|options| options.on_stage.clone());
-        Watchdog::start(link.clone(), stderr.clone(), jumps.len(), on_stage)
-    });
-    let limit = HANDSHAKE_TIMEOUT + STAGE_TIMEOUT * jumps.len() as u32;
-    let deadline = Deadline::start(link.clone(), limit);
-    let timed_out = || watchdog.as_ref().is_some_and(Watchdog::timed_out) || deadline.timed_out();
-    let give_up = |noise: &[String]| {
-        let _ = link.wait();
-        connect_error(destination, &stderr, noise, jumps, timed_out())
-    };
-
-    // 握手请求先发出去，省一次往返。没装 kuaid 时远程的 sh 不读它，丢掉就是了。
-    // 拼好了一次写：经转接时一次写是一条消息
+    let deadline = Deadline::start(link.clone(), HANDSHAKE_TIMEOUT);
     let hello = Request {
         id: 0,
         method: m::HELLO.into(),
@@ -2632,7 +2328,7 @@ fn start(
             api: protocol::API,
             client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
             lang: fr_core::i18n::lang().code().into(),
-            protocol: None,
+            ..Default::default()
         }),
         bytes: 0,
     };
@@ -2641,84 +2337,36 @@ fn start(
     let _ = stdin.write_all(&first).and_then(|()| stdin.flush());
 
     let mut reader: BufReader<Box<dyn Read + Send>> = BufReader::with_capacity(1 << 20, stdout);
-    if expect_marker {
-        let mut noise = Vec::new();
-        loop {
-            let mut line = String::new();
-            // 一行最多读这么多：服务器那头打了很长、不换行的东西也不会一直往内存里攒
-            let read = (&mut reader).take(64 << 10).read_line(&mut line);
-            if read.unwrap_or(0) == 0 {
-                let code = link.wait();
-                let timed_out = timed_out();
-                let failure = give_up(&noise);
-                // ssh 自己出的错（连不上、登录不了）退出码是 255；别的退出码是服务器上那条命令的：
-                // 登录上了，只是这种写法它跑不了
-                if code.is_some_and(|code| code != 255) && !timed_out {
-                    return Ok(Started::Refused(failure.message));
-                }
-                return Err(failed(&stderr, failure));
-            }
-            let line = line.trim_end();
-            if line == START_MARKER {
-                break;
-            }
-            if let Some(rest) = line.strip_prefix(MISSING_MARKER) {
-                let _ = link.wait();
-                let mut parts = rest.split_whitespace();
-                return Ok(Started::Missing {
-                    os: parts.next().unwrap_or_default().to_string(),
-                    arch: parts.next().unwrap_or_default().to_string(),
-                    installed: match parts.next() {
-                        Some("1") => Some(true),
-                        Some("0") => Some(false),
-                        _ => None,
-                    },
-                    git: noise
-                        .iter()
-                        .find(|line| line.starts_with("git version "))
-                        .cloned(),
-                });
-            }
-            if noise.len() < 10 {
-                noise.push(line.to_string());
-            }
-        }
-    }
-
     let response = match protocol::read_message::<_, Response>(&mut reader) {
         Ok(Some((response, _))) => response,
-        Err(err) if !timed_out() => return Err(err),
-        // 已经看到 kuaid 起来了（登录上了），它却没回握手：起来就退出了、卡住了。不是登录失败，
-        // 不按连不上去重试，诊断也不停在登录那一步
-        Ok(None) | Err(_) if expect_marker => {
+        Err(err) if !deadline.timed_out() => return Err(err),
+        // 读到头了（转接程序退出了），或者期限到了、它被结束了
+        Ok(None) | Err(_) => {
             let _ = link.wait();
-            let said = stderr.tail.lock().unwrap().trim().to_string();
-            match said.is_empty() {
-                true => bail!("{}", tr("主机上的 kuaid 已启动，握手未完成")),
-                false => bail!("{}", tf!("主机上的 kuaid 已启动，握手未完成：{said}", said)),
+            // 读线程可能还没把最后的报错收齐
+            std::thread::sleep(Duration::from_millis(50));
+            let hint = match deadline.timed_out() {
+                true => tr("连接超时"),
+                false => tr("连接失败"),
+            };
+            let reason = tf!(
+                "连接 {destination}：{hint}",
+                destination = tr("本机 kuaid"),
+                hint
+            );
+            let tail = stderr.tail();
+            match tail.is_empty() {
+                true => bail!("{reason}"),
+                false => bail!("{}", tf!("{reason}：{tail}", reason, tail)),
             }
         }
-        // 读到头了，或者期限到了、ssh 被结束了：按连接失败报
-        Ok(None) | Err(_) => return Err(failed(&stderr, give_up(&[]))),
     };
-    drop(watchdog);
     drop(deadline);
     if let Some(err) = response.error {
         bail!("{}", tf!("kuaid 握手失败：{err}", err));
     }
-    let result = response.result.unwrap_or_default();
-    // 主版本不同的 kuaid 回 `unsupported`（上面）；没换成新版的 1.x 常驻进程不认 `api`，回的是旧格式
-    if result.get("api").and_then(Value::as_u64) != Some(u64::from(protocol::API)) {
-        let version = result.get("version").and_then(Value::as_str).unwrap_or("?");
-        bail!(
-            "{}",
-            tf!(
-                "主机 kuaid {version} 过旧，无法自动替换。请在主机上运行 ~/.kuai/*/kuaid --stop 后重新连接。",
-                version
-            )
-        );
-    }
-    let hello: Hello = serde_json::from_value(result).context(tr("kuaid 握手响应格式错误"))?;
+    let hello: Hello = serde_json::from_value(response.result.unwrap_or_default())
+        .context(tr("kuaid 握手响应格式错误"))?;
 
     let (tx, rx) = std::sync::mpsc::channel::<(Request, Vec<u8>)>();
     let inner = Arc::new(Inner {
@@ -2731,7 +2379,7 @@ fn start(
     });
     let writer_inner = Arc::downgrade(&inner);
     std::thread::Builder::new()
-        .name("fr-ssh-writer".into())
+        .name("fr-kuaid-writer".into())
         .spawn(move || {
             let mut writer = BufWriter::with_capacity(1 << 16, stdin);
             while let Ok((request, payload)) = rx.recv() {
@@ -2743,13 +2391,13 @@ fn start(
                     break;
                 }
             }
-            // 通道关了（连接被丢弃）：退出时关掉 ssh 的标准输入
+            // 通道关了（连接被丢弃）：退出时关掉转接程序的标准输入
         })?;
     let weak = Arc::downgrade(&inner);
     std::thread::Builder::new()
-        .name("fr-ssh-reader".into())
+        .name("fr-kuaid-reader".into())
         .spawn(move || read_loop(weak, reader))?;
-    Ok(Started::Ready(inner, hello))
+    Ok((inner, hello))
 }
 
 fn read_loop(inner: Weak<Inner>, mut reader: BufReader<Box<dyn Read + Send>>) {
@@ -2768,37 +2416,16 @@ fn read_loop(inner: Weak<Inner>, mut reader: BufReader<Box<dyn Read + Send>>) {
     }
 }
 
-/// ssh 的标准错误里看到的东西。
+/// 转接程序的标准错误：留最后一段，连接失败、断开时拿来提示。
 #[derive(Default)]
 struct StderrLog {
-    /// 最后一段报错（经跳板机连接时多出来的那几种行不算），连接失败、断开时拿来提示
     tail: Mutex<String>,
-    /// 经跳板机连接时：已经登录上几台了（跳板机按顺序，最后是目标服务器）
-    authenticated: AtomicUsize,
-    /// 经跳板机连接时：最先以失败结束的是第几台跳板机的 ssh
-    failed_hop: Mutex<Option<usize>>,
 }
 
 impl StderrLog {
     fn line(&self, line: &str) {
-        let line = line.trim_end_matches('\r');
-        // 经跳板机连接时各个 ssh 都开着 LogLevel=VERBOSE，登录成功会打这一行
-        if line.starts_with("Authenticated to ") {
-            self.authenticated.fetch_add(1, Ordering::SeqCst);
-            return;
-        }
-        if let Some(index) = line.strip_prefix(hop::FAILED) {
-            if let Ok(index) = index.trim().parse() {
-                self.failed_hop.lock().unwrap().get_or_insert(index);
-            }
-            return;
-        }
-        // VERBOSE 结束时的流量统计
-        if line.starts_with("Transferred: ") || line.starts_with("Bytes per second: ") {
-            return;
-        }
         let mut tail = self.tail.lock().unwrap();
-        tail.push_str(line);
+        tail.push_str(line.trim_end_matches('\r'));
         tail.push('\n');
         if tail.len() > STDERR_TAIL {
             let mut cut = tail.len() - STDERR_TAIL;
@@ -2808,9 +2435,14 @@ impl StderrLog {
             tail.drain(..cut);
         }
     }
+
+    /// 最后一段，去掉首尾空白。
+    fn tail(&self) -> String {
+        self.tail.lock().unwrap().trim().to_string()
+    }
 }
 
-/// 在后台读 ssh 的标准错误，一行一行地记（见 [`StderrLog`]）。
+/// 在后台读转接程序的标准错误，一行一行地记（见 [`StderrLog`]）。
 fn collect_stderr(mut stderr: impl Read + Send + 'static) -> Arc<StderrLog> {
     let log = Arc::new(StderrLog::default());
     let sink = log.clone();
@@ -2837,74 +2469,10 @@ fn collect_stderr(mut stderr: impl Read + Send + 'static) -> Arc<StderrLog> {
     log
 }
 
-/// 经跳板机连接时看着进度：一段时间没有进展就结束 ssh，算超时。
-///
-/// 直接连接时 ssh 自己的 `ConnectTimeout` 就够了。经跳板机时不行：目标服务器的 ssh 从一启动就开始
-/// 计时，而跳板机可能正等着用户输密码。所以那个 ssh 不设超时，由这里看着：每登录上一台算一次进展，
-/// 等用户回答密码的时间不算。目标服务器登录上以后就不管了（后面是启动 kuaid）。
-struct Watchdog {
-    done: Arc<AtomicBool>,
-    timed_out: Arc<AtomicBool>,
-}
-
-/// 这么久没有进展就算超时
-const STAGE_TIMEOUT: Duration = Duration::from_secs(30);
-
-impl Watchdog {
-    fn start(
-        link: Arc<Link>,
-        stderr: Arc<StderrLog>,
-        jumps: usize,
-        on_stage: Option<StageHandler>,
-    ) -> Watchdog {
-        let done = Arc::new(AtomicBool::new(false));
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let (stop, flag) = (done.clone(), timed_out.clone());
-        std::thread::spawn(move || {
-            let mut seen = 0;
-            let mut progress = Instant::now();
-            while !stop.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(150));
-                let now = stderr.authenticated.load(Ordering::SeqCst);
-                if now != seen {
-                    seen = now;
-                    progress = Instant::now();
-                    if let Some(on_stage) = &on_stage {
-                        on_stage(seen);
-                    }
-                }
-                if seen > jumps {
-                    return;
-                }
-                if crate::asking() {
-                    progress = Instant::now();
-                } else if progress.elapsed() > STAGE_TIMEOUT && !stop.load(Ordering::Acquire) {
-                    flag.store(true, Ordering::Release);
-                    link.kill(true);
-                    return;
-                }
-            }
-        });
-        Watchdog { done, timed_out }
-    }
-
-    fn timed_out(&self) -> bool {
-        self.timed_out.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        self.done.store(true, Ordering::Release);
-    }
-}
-
-/// 从开始连到和 kuaid 握手完最多等这么久（等用户回答密码、口令的时间不算）。经跳板机时每一台另加
-/// [`STAGE_TIMEOUT`]：那几段由 [`Watchdog`] 看着，这里只兜底。
+/// 从起转接程序到和 kuaid 握手完最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// 握手的总期限（见 [`HANDSHAKE_TIMEOUT`]）：到了还没握手完就结束 ssh，算超时。原来登录上以后服务器
-/// 那头既不说话也不退出（启动脚本卡在挂死的网络盘上）时一直停在「连接中」，丢掉任务也取消不了。
+/// 握手的期限：到了还没握手完就结束转接程序，算超时。
 struct Deadline {
     done: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
@@ -2920,12 +2488,10 @@ impl Deadline {
             let mut waited = Duration::ZERO;
             while !stop.load(Ordering::Acquire) {
                 std::thread::sleep(step);
-                if !crate::asking() {
-                    waited += step;
-                }
+                waited += step;
                 if waited > limit && !stop.load(Ordering::Acquire) {
                     flag.store(true, Ordering::Release);
-                    link.kill(true);
+                    link.kill();
                     return;
                 }
             }
@@ -2944,584 +2510,10 @@ impl Drop for Deadline {
     }
 }
 
-/// 连接是在哪一段出的问题。
-#[derive(Debug, PartialEq, Eq)]
-enum Trouble {
-    /// 连不上、登录不了第几台跳板机
-    Jump(usize),
-    /// 第几台跳板机登录上了，但从它连不到下一台（或者目标服务器）
-    Beyond(usize),
-    /// 目标服务器（没有跳板机时都是这一种）
-    Target,
-}
-
-/// 从「登录上了几台」「最先失败的是第几台跳板机的 ssh」「是不是超时」看出问题在哪一段。
-/// `forward_failed`：ssh 报了转接失败（`-W` 的那条通道没开成）。
-fn trouble(
-    jumps: usize,
-    authenticated: usize,
-    failed_hop: Option<usize>,
-    forward_failed: bool,
-    timed_out: bool,
-) -> Trouble {
-    if jumps == 0 || authenticated > jumps {
-        return Trouble::Target;
-    }
-    // 还没登录上的第一台是第 authenticated 台（等于 jumps 时是目标服务器）
-    match failed_hop {
-        // 它自己的 ssh 先失败：连不上或者登录不了这台跳板机
-        Some(index) if index >= authenticated => Trouble::Jump(index.min(jumps - 1)),
-        // 登录上了的跳板机的 ssh 失败：转接不过去。目标服务器登录失败以后各台跳板机的 ssh 也会跟着
-        // 结束，那不算，所以要看到 ssh 明说转接失败才算
-        Some(index) if forward_failed => Trouble::Beyond(index),
-        _ if timed_out && authenticated == 0 => Trouble::Jump(0),
-        // 超时：登录上的最后一台一直没接通下一台
-        _ if timed_out => Trouble::Beyond(authenticated - 1),
-        _ if authenticated < jumps => Trouble::Jump(authenticated),
-        _ => Trouble::Target,
-    }
-}
-
-/// 登录阶段失败的错误（[`LoginFailure`]）：ssh 说登录被拒绝的，[`with_plain_retry`] 会再试一次。
-fn failed(log: &StderrLog, failure: GaveUp) -> anyhow::Error {
-    LoginFailure {
-        at: match failure.trouble {
-            Trouble::Jump(index) => FailedAt::Jump(index),
-            Trouble::Beyond(index) => FailedAt::Forward(index),
-            Trouble::Target => FailedAt::Login,
-        },
-        ssh: failure.ssh,
-        reason: failure.reason,
-        message: failure.message,
-        denied: auth_refused(&log.tail.lock().unwrap()),
-    }
-    .into()
-}
-
-/// ssh 说服务器不让登录：密钥、密码不对（Permission denied），试的密钥太多、超过了服务器的上限
-/// （Too many authentication failures：ssh-agent 里的密钥多于 MaxAuthTries 时服务器直接断开，不说
-/// Permission denied），或者能用的认证方式都试完了。再试也一样，一直试还会被当成在猜密码。
-fn auth_refused(stderr: &str) -> bool {
-    stderr.contains("Permission denied")
-        || stderr.contains("Too many authentication failures")
-        || stderr.contains("No more authentication methods")
-}
-
-/// 连接失败：给人看的话、问题在哪一段、原因、ssh 的原话。
-struct GaveUp {
-    message: String,
-    trouble: Trouble,
-    reason: String,
-    ssh: String,
-}
-
-/// 把 ssh 的报错翻译成用户看得懂的话。
-fn connect_error(
-    destination: &str,
-    log: &StderrLog,
-    noise: &[String],
-    jumps: &[Jump],
-    timed_out: bool,
-) -> GaveUp {
-    // 读线程可能还没把最后的报错收齐
-    std::thread::sleep(Duration::from_millis(50));
-    // 首次连接时 ssh 说的「已把主机记进 known_hosts」不是问题，不放进报错
-    let mut stderr = log
-        .tail
-        .lock()
-        .unwrap()
-        .lines()
-        .filter(|line| !line.starts_with("Warning: Permanently added"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string();
-    let forward_failed = stderr.contains("open failed") || stderr.contains("forwarding failed");
-    let trouble = trouble(
-        jumps.len(),
-        log.authenticated.load(Ordering::SeqCst),
-        *log.failed_hop.lock().unwrap(),
-        forward_failed,
-        timed_out,
-    );
-    if trouble != Trouble::Target {
-        // 跳板机那一段断了以后，经它连接的那个 ssh 只会说「对方关了连接」，没有用，不显示
-        stderr = stderr
-            .lines()
-            .filter(|line| !line.contains("Connection closed by"))
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    let reason = match trouble {
-        Trouble::Beyond(_) => String::new(),
-        _ => login_hint(&stderr, timed_out).to_string(),
-    };
-    let mut message = match trouble {
-        Trouble::Target => {
-            let hint = login_hint(&stderr, timed_out);
-            tf!("连接 {destination}：{hint}", destination, hint)
-        }
-        Trouble::Jump(index) => tf!(
-            "无法连接跳板机 {name}（{destination}）：{hint}",
-            name = jumps[index].name,
-            destination = jumps[index].destination,
-            hint = login_hint(&stderr, timed_out)
-        ),
-        Trouble::Beyond(index) => tf!(
-            "跳板机 {name} 无法连接 {next}：{hint}。请确认该主机地址可从跳板机访问。",
-            name = jumps[index].name,
-            next = jumps
-                .get(index + 1)
-                .map_or(destination, |jump| jump.destination.as_str()),
-            hint = forward_hint(&stderr, timed_out)
-        ),
-    };
-    let reason = match reason.is_empty() {
-        true => message.clone(),
-        false => reason,
-    };
-    let stderr = without_banner(&stderr);
-    if !stderr.is_empty() {
-        message.push_str(&tf!("（ssh：{stderr}）", stderr = &stderr));
-    }
-    if !noise.is_empty() {
-        message.push_str(&tf!("（主机输出：{join}）", join = noise.join(" / ")));
-    }
-    GaveUp {
-        message,
-        trouble,
-        reason,
-        ssh: stderr,
-    }
-}
-
-/// ssh 的大字警告（主机密钥变了那一种）四周围着一圈 `@`：去掉这一圈，只留里面的字。
-fn without_banner(stderr: &str) -> String {
-    stderr
-        .lines()
-        .map(|line| line.trim().trim_matches('@').trim())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// 连不上、登录不了一台服务器的原因。
-fn login_hint(stderr: &str, timed_out: bool) -> &'static str {
-    if stderr.contains("Too many authentication failures") {
-        tr("登录被拒绝：尝试的密钥过多。请在主机设置中指定私钥文件。")
-    } else if auth_refused(stderr) {
-        tr("登录被拒绝：密钥或密码错误，或已取消输入")
-    } else if stderr.contains("Could not resolve hostname") {
-        tr("无法解析主机名")
-    } else if timed_out || stderr.contains("timed out") {
-        tr("连接超时")
-    } else if stderr.contains("Connection refused") {
-        tr("连接被拒绝，请检查 SSH 服务和端口")
-    } else if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        tr("主机密钥与 known_hosts 记录不符。请用终端中的 ssh 确认。")
-    } else if stderr.contains("Host key verification failed") {
-        // 没见过的主机：确认框里点了取消，或者这次连接不许弹窗
-        tr("主机密钥未受信任")
-    } else {
-        tr("连接失败")
-    }
-}
-
-/// 跳板机转接不到下一台的原因。
-fn forward_hint(stderr: &str, timed_out: bool) -> &'static str {
-    if stderr.contains("administratively prohibited") {
-        tr("跳板机不允许转发连接")
-    } else if stderr.contains("Connection refused") {
-        tr("连接被拒绝")
-    } else if stderr.contains("not known") || stderr.contains("resolution") {
-        tr("无法解析主机名")
-    } else if stderr.contains("No route to host") || stderr.contains("unreachable") {
-        tr("网络不可达")
-    } else if timed_out || stderr.contains("timed out") {
-        tr("连接超时")
-    } else {
-        tr("连接失败")
-    }
-}
-
-/// 登录一台服务器用的那部分 ssh 选项和环境变量：转发 ssh-agent、私钥、密码登录、要密码时怎么问。
-/// `jump` 是跳板机的名字（登录的是目标服务器时为 None）；`silent`：存着的答不了时不弹窗。
-/// 第三项要留到登录完成：留着它，这个 ssh 要密码、口令时才会用存着的自动回答、弹窗里才写得出是哪台跳板机。
-fn login(
-    identity_file: Option<&str>,
-    password_auth: bool,
-    secret: Option<&str>,
-    jump: Option<&str>,
-    forward_agent: bool,
-    silent: bool,
-    typed: Option<&TypedSecret>,
-) -> (
-    Vec<String>,
-    Vec<(String, String)>,
-    Option<crate::SavedSecret>,
-) {
-    // 要密码或密钥口令时 ssh 启动 askpass 程序来问我们：存着的自动回答，没存的由界面弹窗。
-    // 没有界面可以弹窗（比如测试工具）：只用密钥，要密码就直接失败
-    let askpass = crate::ssh_env();
-    // 存着私钥口令：这次只用公钥认证，服务器问不了话，自动回答的只能是 ssh 自己解私钥那一句
-    let key_only = !password_auth && secret.is_some();
-    let args = fr_core::ssh::login_args(
-        identity_file,
-        password_auth,
-        key_only,
-        forward_agent,
-        askpass.is_some(),
-    );
-    let mut env: Vec<(String, String)> = Vec::new();
-    let mut saved = None;
-    if let Some(askpass) = askpass {
-        env.extend(askpass.iter().cloned());
-        // 每个 ssh 都带上标记（没存密码的也带）：认得出它答错了以后再问（见 `note_retry`）。
-        // 没存密码、这次连接里已经输过的：后面的 ssh 用输过的那个自动回答一次
-        let kind = if password_auth {
-            crate::PromptKind::Password
-        } else {
-            crate::PromptKind::Passphrase
-        };
-        let earlier = typed.and_then(|slot| slot.lock().unwrap().clone());
-        let (secret, kind) = match (secret, earlier) {
-            (Some(secret), _) => (Some(secret.to_string()), kind),
-            (None, Some((typed_kind, typed))) => (Some(typed), typed_kind),
-            (None, None) => (None, kind),
-        };
-        let entry =
-            crate::SavedSecret::register_for(secret.as_deref(), kind, jump, silent, typed.cloned());
-        env.push((
-            fr_core::askpass::TAG_ENV.to_string(),
-            entry.tag().to_string(),
-        ));
-        saved = Some(entry);
-    }
-    (args, env, saved)
-}
-
-/// 构造 ssh 命令。`--` 防止以 `-` 开头的目标被当成选项。
-/// 返回的第二项要留到登录完成（见 [`login`]）。
-fn ssh(
-    destination: &str,
-    remote_command: &str,
-    options: &ConnectOptions,
-    forward_agent: bool,
-) -> (Command, Vec<crate::SavedSecret>) {
-    let (mut cmd, held) = ssh_login(options, forward_agent);
-    cmd.arg("-T");
-    cmd.args(KEEP_OPTIONS);
-    cmd.args(["--", destination, remote_command]);
-    (cmd, held)
-}
-
-/// 起 ssh 的前一半：登录选项、跳板机、超时、要不要核对主机密钥。后面接 `-T 命令`（[`ssh`]）或者
-/// 端口转发（[`forward`]）。
-fn ssh_login(options: &ConnectOptions, forward_agent: bool) -> (Command, Vec<crate::SavedSecret>) {
-    let mut cmd = Command::new(ssh_program());
-    let (args, env, saved) = login(
-        options.identity_file.as_deref(),
-        options.password_auth,
-        options.secret.as_deref(),
-        None,
-        forward_agent,
-        options.no_prompt,
-        Some(&options.typed),
-    );
-    let mut held: Vec<crate::SavedSecret> = saved.into_iter().collect();
-    cmd.args(args);
-    cmd.envs(env);
-    if options.jumps.is_empty() {
-        cmd.args(["-o", "ConnectTimeout=10"]);
-    } else {
-        // 经跳板机：各台的登录选项放进环境变量，由转接的那一层取用（见 hop）。这里不设超时
-        let mut hops = Vec::new();
-        for jump in &options.jumps {
-            let (mut args, env, saved) = login(
-                jump.identity_file.as_deref(),
-                jump.password_auth,
-                jump.secret.as_deref(),
-                Some(&jump.name),
-                false,
-                options.no_prompt,
-                None,
-            );
-            args.extend(STAGE_OPTIONS.iter().map(|item| item.to_string()));
-            if options.accept_new_host_keys {
-                args.extend(ACCEPT_NEW_HOSTS.iter().map(|item| item.to_string()));
-            }
-            let tag = env
-                .iter()
-                .find(|(name, _)| name == fr_core::askpass::TAG_ENV)
-                .map(|(_, tag)| tag.clone());
-            held.extend(saved);
-            hops.push(hop::Hop {
-                destination: jump.destination.clone(),
-                args,
-                tag,
-            });
-        }
-        cmd.env(hop::HOPS_ENV, hop::encode(&hops));
-        // 启动时记下的路径：.deb 升级装好、还没重启时，现取的带着「(deleted)」，ssh 启动不了它
-        let helper = fr_core::exe::path().unwrap_or_else(|_| PathBuf::from("kuai"));
-        let proxy = hop::proxy_command(&helper, hops.len() - 1);
-        cmd.args(["-o", &format!("ProxyCommand={proxy}")]);
-        cmd.args(STAGE_OPTIONS);
-    }
-    if options.accept_new_host_keys {
-        cmd.args(ACCEPT_NEW_HOSTS);
-    }
-    (cmd, held)
-}
-
-/// 一个端口转发：主机上的一个端口转到本机（[`forward`]）。丢掉它就结束那个 ssh，转发跟着停。
-pub struct Forwarder {
-    child: std::process::Child,
-    /// 要密码、口令时交给 askpass 的东西：登录完以前不能丢
-    _held: Vec<crate::SavedSecret>,
-}
-
-impl Forwarder {
-    /// 那个 ssh 还在不在（登录失败、端口占用、连接断了都会退出）。退出了的话带上它说的话。
-    pub fn exited(&mut self) -> Option<String> {
-        match self.child.try_wait() {
-            Ok(None) => None,
-            Ok(Some(status)) => {
-                let mut text = String::new();
-                if let Some(mut stderr) = self.child.stderr.take() {
-                    use std::io::Read as _;
-                    let _ = stderr.read_to_string(&mut text);
-                }
-                let text = text.trim().to_string();
-                Some(match text.is_empty() {
-                    true => tf!("ssh 已退出（{status}）", status = status.to_string()),
-                    false => text,
-                })
-            }
-            Err(err) => Some(err.to_string()),
-        }
-    }
-}
-
-impl Drop for Forwarder {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// 把主机上的 `remote_port`（主机自己那边的 localhost）经 ssh 转到本机的 127.0.0.1:`local_port`：
-/// 另起一个只做转发的 ssh（`-N -L`），登录选项、跳板机和连接时一样（要密码的照样经 askpass 问）。
-/// 转发不了（端口被占、主机不让转发）时 ssh 退出，不会悄悄只连上一半（`ExitOnForwardFailure`）。
-pub fn forward(
-    destination: &str,
-    options: &ConnectOptions,
-    local_port: u16,
-    remote_port: u16,
-) -> Result<Forwarder> {
-    let (mut cmd, held) = ssh_login(options, false);
-    cmd.args(["-N", "-o", "ExitOnForwardFailure=yes", "-L"]);
-    cmd.arg(format!("127.0.0.1:{local_port}:localhost:{remote_port}"));
-    cmd.args(KEEP_OPTIONS);
-    cmd.args(["--", destination]);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    no_window(&mut cmd);
-    let child = cmd.spawn().map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("{}", fr_core::ssh::missing()),
-        _ => anyhow::Error::new(err).context(tr("无法启动 ssh")),
-    })?;
-    Ok(Forwarder { child, _held: held })
-}
-
-/// 远程执行的启动脚本：这一版的 kuaid 装了就启动它的转接程序，没装就报告系统和架构。
-/// 包一层 `sh -c`，用户的登录 shell 是 fish 之类时也能跑。
-fn bootstrap_script(dir: &str) -> String {
-    format!(
-        r#"sh -c 'A="$HOME/.kuai/{dir}/kuaid"; if [ -x "$A" ]; then echo {START_MARKER}; exec "$A" --connect; fi; echo "{MISSING_MARKER} $(uname -s) $(uname -m)"'"#
-    )
-}
-
-/// 测试连接用的脚本：先打 `git --version`（[`start`] 在标记前的几行里找它），再照 [`bootstrap_script`]
-/// 没装 kuaid 时的报法报告系统和架构，后面加一位 `dir` 那一版的 kuaid 在不在（1 或 0；`dir` 是
-/// None 时不报）。只看，不装、不启动 kuaid。
-fn probe_script(dir: Option<&str>) -> String {
-    let (check, flag) = match dir {
-        Some(dir) => (
-            format!(r#"K=0; [ -x "$HOME/.kuai/{dir}/kuaid" ] && K=1; "#),
-            " $K",
-        ),
-        None => (String::new(), ""),
-    };
-    format!(
-        r#"sh -c 'git --version 2>/dev/null; {check}echo "{MISSING_MARKER} $(uname -s) $(uname -m){flag}"'"#
-    )
-}
-
-/// Windows 服务器上测试连接用的脚本，报法和 [`probe_script`] 一样。看 kuaid 在不在时先进到版本目录
-/// （主目录带空格时路径不用加引号，同 [`windows_bootstrap_script`]）；`!K!` 要延迟展开。
-fn windows_probe_script(dir: Option<&str>) -> String {
-    match dir {
-        Some(dir) => format!(
-            r#"cmd /v:on /c "set K=0& (2>nul cd /d !USERPROFILE!\.kuai\{dir} && if exist kuaid.exe set K=1)& git --version 2>nul & echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE% !K!""#
-        ),
-        None => format!(
-            r#"cmd /c "git --version 2>nul & echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%""#
-        ),
-    }
-}
-
-/// 服务器报的系统名是哪种系统。Windows 上经 Git 带的 sh 问到的是 `MINGW64_NT-10.0-…` 这类。
-fn server_os(name: &str) -> Option<Os> {
-    let upper = name.to_uppercase();
-    if upper == "LINUX" {
-        Some(Os::Linux)
-    } else if upper == "WINDOWS"
-        || ["MINGW", "MSYS", "CYGWIN"]
-            .iter()
-            .any(|p| upper.starts_with(p))
-    {
-        Some(Os::Windows)
-    } else {
-        None
-    }
-}
-
-/// Windows 服务器上的启动脚本，做的事和 [`bootstrap_script`] 一样。
-///
-/// 包一层 `cmd /c`：sshd 的默认 shell 是命令提示符、Windows PowerShell 还是 PowerShell 7，这一行
-/// 都能原样交给 cmd（里面没有 `$`、反引号和双引号），而且经 cmd 启动的程序直接拿到 ssh 的标准输入
-/// 输出，字节原样过。先进到版本目录再按名字启动：主目录带空格时路径不用加引号。
-/// `if` 外面那层括号不能省：`if 条件 (…) & 后面的` 在条件不成立时连「后面的」也不执行。
-///
-/// 主目录用延迟展开（`/v:on` 加 `!USERPROFILE!`）：`%USERPROFILE%` 是先展开再解析的，用户名里合法的
-/// `&`、括号会被 cmd 当成语法，启动、安装都会坏；延迟展开在解析之后，里面是什么都只是路径。
-fn windows_bootstrap_script(dir: &str) -> String {
-    format!(
-        r#"cmd /v:on /c "2>nul cd /d !USERPROFILE!\.kuai\{dir} || (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0) & (if not exist kuaid.exe (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0)) & echo {START_MARKER}& kuaid.exe --connect""#
-    )
-}
-
-/// Windows 服务器上的安装脚本：标准输入进来的是一个 tar 包，里面是 `kuaid.exe` 和它带的 ConPTY，
-/// 用系统自带的 `tar.exe` 解开（Windows 10 1803 起就有；PowerShell 从标准输入收二进制会卡住，不用它）。
-/// 先解到临时目录再改名，免得留下半个文件。清掉旧版本的事交给刚装好的 kuaid 自己做
-/// （`kuaid --installed`）：正在用的那一版、还有程序占着的目录它会留着。
-fn windows_install_script(dir: &str) -> String {
-    format!(
-        r#"cmd /v:on /c "cd /d !USERPROFILE! && (if not exist .kuai mkdir .kuai) && cd .kuai && (if exist {dir}.tmp rmdir /s /q {dir}.tmp) && mkdir {dir}.tmp && tar -xf - -C {dir}.tmp && (if exist {dir} rmdir /s /q {dir}) && ren {dir}.tmp {dir} && {dir}\kuaid.exe --installed""#
-    )
-}
-
-/// 几个文件打成一个 tar 包（ustar 格式），文件名不超过 100 字节。
-fn tar_files(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    let total: usize = files.iter().map(|(_, data)| 512 + data.len() + 511).sum();
-    let mut archive = Vec::with_capacity(total + 1024);
-    for (name, data) in files {
-        let mut header = [0u8; 512];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        let mut field =
-            |at: usize, text: &str| header[at..at + text.len()].copy_from_slice(text.as_bytes());
-        field(100, "0000755\0");
-        field(108, "0000000\0");
-        field(116, "0000000\0");
-        field(124, &format!("{:011o}\0", data.len()));
-        field(136, "00000000000\0");
-        // 校验和算的时候这一格当成 8 个空格
-        field(148, "        ");
-        // 普通文件
-        field(156, "0");
-        field(257, "ustar\0");
-        field(263, "00");
-        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
-        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-        archive.extend_from_slice(&header);
-        archive.extend_from_slice(data);
-        // 内容补齐到 512 的整数倍
-        archive.resize(archive.len().div_ceil(512) * 512, 0);
-    }
-    // 最后是两块全零
-    archive.resize(archive.len() + 1024, 0);
-    archive
-}
-
-/// 安装脚本收到的程序不完整（上传中途断了）时的退出码。
-const INSTALL_INCOMPLETE: i32 = 3;
-
-/// 远程执行的安装脚本，kuaid 程序从标准输入进来，一共 `size` 字节。
-///
-/// 收完先核对大小，对不上就删掉、以 [`INSTALL_INCOMPLETE`] 退出：`ssh -T` 没有伪终端，上传中途断开时
-/// 远端只是读到标准输入的结尾，cat 照样成功，原来会把半个程序当成装好了发布出去，之后启动脚本只看
-/// 文件在不在，连不上也不会重装。临时文件名带上 shell 的进程号，同一版本同时装的两边不共用它。
-fn install_script(dir: &str, size: usize) -> String {
-    format!(
-        r#"sh -c 'set -e; R="$HOME/.kuai"; V="{dir}"; T="$R/$V/kuaid.tmp.$$"; mkdir -p "$R/$V"; cat > "$T"; if [ "$(wc -c < "$T" | tr -d " ")" != "{size}" ]; then rm -f "$T"; exit {INSTALL_INCOMPLETE}; fi; chmod 755 "$T"; mv -f "$T" "$R/$V/kuaid"; K=$(cat "$R/run/current" 2>/dev/null || true); cd "$R"; for x in *; do case "$x" in "$V"|"$K") ;; [0-9]*) rm -rf -- "$x" ;; esac; done; rm -rf -- "$HOME/.fork-remote"'"#
-    )
-}
-
-/// 经 ssh 的标准输入上传 kuaid：先写临时文件再改名，免得留下半个文件；
-/// 然后删掉 `~/.kuai/` 下其他版本的目录（名字以数字开头的），只留刚装的这一版和常驻进程正在用的
-/// 那一版（它记在 `run/current` 里：下次连接时才换成新的，换之前它的程序不能没）；
-/// 还有 1.2.2 以前产品叫 fork-remote 时装在 `~/.fork-remote` 的旧程序。
-/// `script` 是服务器上执行的安装脚本，`data` 是喂给它标准输入的内容。
-fn install(
-    route: Route,
-    destination: &str,
-    options: &ConnectOptions,
-    script: &str,
-    data: Vec<u8>,
-) -> Result<()> {
-    let (pipes, _saved) = route.run(destination, script, options, false)?;
-    let Pipes {
-        mut stdin,
-        mut stdout,
-        mut stderr,
-        link,
-    } = pipes;
-    // 写完就关掉标准输入：安装脚本读到结尾才往下走
-    let writer = std::thread::spawn(move || {
-        let written = stdin.write_all(&data).and_then(|()| stdin.flush());
-        drop(stdin);
-        written
-    });
-    let drain = std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
-    let mut errors = Vec::new();
-    let _ = stderr.read_to_end(&mut errors);
-    let _ = drain.join();
-    let code = link.wait();
-    let written = writer.join();
-    if code == Some(INSTALL_INCOMPLETE) {
-        bail!(tr("上传 kuaid 时连接中断"));
-    }
-    if code != Some(0) {
-        bail!(
-            "{}",
-            tf!(
-                "上传 kuaid 失败：{stderr}",
-                stderr = String::from_utf8_lossy(&errors).trim()
-            )
-        );
-    }
-    if !matches!(written, Ok(Ok(()))) {
-        bail!(tr("上传 kuaid 时连接中断"));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    /// 登录被拒绝的错误（测试重试用）
-    fn denied_for_test() -> super::LoginFailure {
-        super::LoginFailure {
-            at: super::FailedAt::Login,
-            ssh: String::new(),
-            reason: "登录被拒绝".into(),
-            message: "登录被拒绝".into(),
-            denied: true,
-        }
-    }
-
     use super::*;
+    use fr_core::protocol::{ApiError, ErrorCode};
 
     #[test]
     fn 要人来处理的登录失败() {
@@ -3532,7 +2524,7 @@ mod tests {
             message: String::new(),
             denied,
         };
-        assert!(denied_for_test().needs_user());
+        assert!(failure("", true).needs_user());
         let changed =
             "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.";
         assert!(failure(changed, false).needs_user());
@@ -3546,511 +2538,573 @@ mod tests {
         ] {
             assert!(!failure(ssh, false).needs_user(), "{ssh}");
         }
-        // 试的密钥太多、服务器直接断开（不说 Permission denied）：也是登录被拒绝，不再试
-        let many = "Received disconnect from 10.0.0.1 port 22:2: Too many authentication failures";
-        assert!(auth_refused(many));
-        assert!(auth_refused("user@host: Permission denied (publickey)."));
-        assert!(auth_refused("No more authentication methods to try."));
-        assert!(!auth_refused("Connection timed out during banner exchange"));
-        assert_ne!(
-            login_hint(many, false),
-            login_hint("Permission denied", false)
-        );
     }
 
     #[test]
-    fn 只用公钥被拒绝时不带存着的口令再连一次() {
-        let options = ConnectOptions {
-            secret: Some("口令".into()),
-            jumps: vec![Jump {
-                password_auth: true,
-                secret: Some("跳板机密码".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
+    fn 本机_kuaid_报的登录失败换成_login_failure_别的原样() {
+        let details = DialFailure {
+            at: FailedAt::Jump(1),
+            ssh: "user@host: Permission denied (publickey).".into(),
+            reason: "登录被拒绝".into(),
+            denied: true,
         };
-        let tried = std::cell::RefCell::new(Vec::new());
-        let result = with_plain_retry(&options, |options| -> Result<()> {
-            tried
-                .borrow_mut()
-                .push((options.secret.clone(), options.jumps[0].secret.clone()));
-            Err(denied_for_test().into())
-        });
-        assert!(result.is_err());
-        // 第二次不带私钥口令；跳板机用的是密码，照旧带着
-        assert_eq!(
-            *tried.borrow(),
-            [
-                (Some("口令".into()), Some("跳板机密码".into())),
-                (None, Some("跳板机密码".into())),
-            ]
-        );
-        // 别的失败、不许弹窗、没存口令的都不再连
-        let once = |options: &ConnectOptions, error: fn() -> anyhow::Error| {
-            let count = std::cell::Cell::new(0);
-            let _ = with_plain_retry(options, |_| -> Result<()> {
-                count.set(count.get() + 1);
-                Err(error())
-            });
-            count.get()
+        let api = ApiError::new(ErrorCode::Failed, "无法登录跳板机 b").with_details(json!(details));
+        let err = LoginFailure::of(api.into());
+        let failure = login_failure(&err).expect("带着细节的是登录阶段的失败");
+        assert_eq!(failure.at, FailedAt::Jump(1));
+        assert_eq!(failure.ssh, details.ssh);
+        assert_eq!(failure.reason, "登录被拒绝");
+        assert!(failure.denied() && failure.needs_user());
+        assert_eq!(err.to_string(), "无法登录跳板机 b");
+
+        // 连不上的不用人来处理
+        let refused = DialFailure {
+            at: FailedAt::Login,
+            ssh: "connect to host 10.0.0.1 port 22: Connection refused".into(),
+            reason: "连接被拒绝".into(),
+            denied: false,
         };
-        assert_eq!(once(&options, || anyhow!("连接超时")), 1);
-        let silent = ConnectOptions {
-            no_prompt: true,
-            ..options.clone()
-        };
-        assert_eq!(once(&silent, || denied_for_test().into()), 1);
-        let password = ConnectOptions {
-            password_auth: true,
-            ..options.clone()
-        };
-        assert_eq!(once(&password, || denied_for_test().into()), 1);
-        // 带着口令的那次只用公钥认证
-        let key = args(&options);
-        assert!(
-            key.iter()
-                .any(|arg| arg == "PreferredAuthentications=publickey")
-        );
-        assert!(
-            !args(&ConnectOptions::default())
-                .iter()
-                .any(|arg| arg == "PreferredAuthentications=publickey")
-        );
-    }
+        let api = ApiError::new(ErrorCode::Failed, "无法连接").with_details(json!(refused));
+        let err = LoginFailure::of(api.into());
+        let failure = login_failure(&err).unwrap();
+        assert!(!failure.denied() && !failure.needs_user());
 
-    fn args(options: &ConnectOptions) -> Vec<String> {
-        let (cmd, _saved) = ssh("ssh://u@h:2222", "true", options, options.forward_agent);
-        cmd.get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
+        // 不在登录阶段的（名单里没有、主机停用、装不上）原样：错误码还在
+        let err = LoginFailure::of(ApiError::new(ErrorCode::NotFound, "未找到主机").into());
+        assert!(login_failure(&err).is_none());
+        assert_eq!(ApiError::code_of(&err), Some(ErrorCode::NotFound));
+        let err = LoginFailure::of(anyhow!("主机连接已断开"));
+        assert!(login_failure(&err).is_none());
+        assert_eq!(err.to_string(), "主机连接已断开");
     }
 
     #[test]
-    fn 主机密钥的两种报错分得开_警告四周的一圈去掉() {
-        let changed = [
-            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
-            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
-            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
-            "IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!",
-            "Host key verification failed.",
-        ]
-        .join("\r\n");
-        assert!(login_hint(&changed, false).contains("known_hosts"));
-        // 没见过的主机：确认框里点了取消，或者这次连接不许弹窗
-        let untrusted = "Host key verification failed.";
-        assert_eq!(login_hint(untrusted, false), tr("主机密钥未受信任"));
-        assert_eq!(
-            without_banner(&changed).lines().collect::<Vec<_>>(),
-            [
-                "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!",
-                "IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!",
-                "Host key verification failed.",
-            ]
-        );
-        // 别的报错里的 @ 不动
-        assert_eq!(
-            without_banner("user@host: Permission denied"),
-            "user@host: Permission denied"
-        );
-    }
-
-    #[test]
-    fn 私钥文件和密码登录变成ssh的选项() {
-        let has = |args: &[String], what: &str| args.iter().any(|arg| arg == what);
-        let plain = args(&ConnectOptions::default());
-        assert!(!has(&plain, "-i") && !has(&plain, "-A"));
-        assert!(!plain.iter().any(|arg| arg.starts_with("Preferred")));
-        // 目标和命令在最后，前面有 --
-        assert_eq!(plain[plain.len() - 3..], ["--", "ssh://u@h:2222", "true"]);
-        // 主机密钥怎么核对不设：没见过的主机由 ssh 来问。测试工具才直接记下
-        assert!(
-            !plain
-                .iter()
-                .any(|arg| arg.contains("StrictHostKeyChecking"))
-        );
-        let trusting = args(&ConnectOptions {
-            accept_new_host_keys: true,
-            ..Default::default()
-        });
-        assert!(has(&trusting, "StrictHostKeyChecking=accept-new"));
-
-        let key = args(&ConnectOptions {
-            identity_file: Some("C:/keys/id".into()),
-            forward_agent: true,
-            ..Default::default()
-        });
-        let at = key.iter().position(|arg| arg == "-i").unwrap();
-        assert_eq!(key[at + 1], "C:/keys/id");
-        assert!(has(&key, "IdentitiesOnly=yes") && has(&key, "-A"));
-
-        let password = args(&ConnectOptions {
-            password_auth: true,
-            ..Default::default()
-        });
-        assert!(has(
-            &password,
-            "PreferredAuthentications=keyboard-interactive,password"
-        ));
-        assert!(!has(&password, "-i"));
-    }
-
-    #[test]
-    fn 启动脚本接到常驻进程上_安装脚本不删正在用的那一版() {
-        let boot = bootstrap_script("1.5.0-abc");
-        assert!(boot.contains(r#"exec "$A" --connect"#));
-        assert!(boot.contains("/.kuai/1.5.0-abc/kuaid"));
-        let install = install_script("1.5.0-abc", 1234);
-        assert!(install.contains(r#"!= "1234""#), "{install}");
-        assert!(install.contains(r#"K=$(cat "$R/run/current" 2>/dev/null || true)"#));
-        assert!(install.contains(r#""$V"|"$K") ;;"#));
-        // 整个脚本包在单引号里，里面不能再有单引号
-        for script in [&boot, &install] {
-            assert_eq!(script.matches('\'').count(), 2, "{script}");
-        }
-    }
-
-    /// 安装脚本真交给 sh 跑：上传中途断了（只收到一半）就删掉临时文件、以 INSTALL_INCOMPLETE 退出，
-    /// 不留下半个程序；收全了装好、可以执行。
-    #[cfg(unix)]
-    #[test]
-    fn 安装脚本收不全就不装_收全了装好() {
-        use std::io::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
-        let home = std::env::temp_dir().join(format!("fr-install-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let data = b"#!/bin/sh\necho kuaid\n".repeat(4096);
-        let run = |sent: &[u8]| {
-            let mut child = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(install_script("9.9.9-test", data.len()))
-                .env("HOME", &home)
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(sent).unwrap();
-            child.wait().unwrap().code()
-        };
-        let dir = home.join(".kuai/9.9.9-test");
-        assert_eq!(run(&data[..data.len() / 2]), Some(INSTALL_INCOMPLETE));
-        assert!(!dir.join("kuaid").exists());
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            0,
-            "临时文件没删掉"
-        );
-        assert_eq!(run(&data), Some(0));
-        assert_eq!(std::fs::read(dir.join("kuaid")).unwrap(), data);
-        let mode = std::fs::metadata(dir.join("kuaid"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o755);
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn 测试连接的脚本只看_kuaid_在不在_不装也不启动() {
-        for dir in [Some("1.20.0-abc"), None] {
-            let (sh, cmd) = (probe_script(dir), windows_probe_script(dir));
-            for script in [&sh, &cmd] {
-                assert!(script.contains(MISSING_MARKER), "{script}");
-                assert!(script.contains("git --version"), "{script}");
-                assert!(!script.contains(START_MARKER), "{script}");
-                assert!(!script.contains("--connect"), "{script}");
-                assert!(
-                    !script.contains("tar ") && !script.contains("mkdir"),
-                    "{script}"
-                );
-                assert_eq!(script.contains("1.20.0-abc"), dir.is_some(), "{script}");
-            }
-            assert_eq!(sh.matches('\'').count(), 2, "{sh}");
-            // 交给 cmd 的那一条：外面一对双引号，里面没有会被 PowerShell 改掉的字符
-            assert_eq!(cmd.matches('"').count(), 2, "{cmd}");
-            assert!(!cmd.contains('$') && !cmd.contains('`'), "{cmd}");
-            assert!(!cmd.contains("%USERPROFILE%"), "{cmd}");
-        }
-    }
-
-    /// 照 Windows 的 sshd（默认 shell 是 cmd）那样跑测试连接的脚本：`cmd /c <脚本>`。主目录里带空格、
-    /// `&` 和括号，kuaid 在不在都报得对，`git --version` 在标记之前。
-    #[cfg(windows)]
-    #[test]
-    fn windows_上测试连接的脚本报出_kuaid_在不在和_git() {
-        use std::os::windows::process::CommandExt as _;
-        let home = std::env::temp_dir().join(format!("kuai probe & (test) {}", std::process::id()));
-        let dir = "1.20.0-abc";
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let run = || {
-            let out = std::process::Command::new("cmd")
-                .raw_arg("/c")
-                .raw_arg(windows_probe_script(Some(dir)))
-                .env("USERPROFILE", &home)
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let marker = |out: &str| {
-            out.lines()
-                .find(|line| line.starts_with(MISSING_MARKER))
-                .map(|line| line.trim_end().to_string())
-        };
-        let out = run();
-        let arch = std::env::var("PROCESSOR_ARCHITECTURE").unwrap();
-        assert_eq!(
-            marker(&out),
-            Some(format!("{MISSING_MARKER} Windows {arch} 0")),
-            "{out}"
-        );
-        // 有 git 时它那一行在标记之前（CI 和开发机上都装着 git）
-        let git = out
-            .lines()
-            .position(|line| line.starts_with("git version "));
-        let at = out
-            .lines()
-            .position(|line| line.starts_with(MISSING_MARKER));
-        assert!(git.is_some() && git < at, "{out}");
-
-        let installed = home.join(".kuai").join(dir);
-        std::fs::create_dir_all(&installed).unwrap();
-        std::fs::write(installed.join("kuaid.exe"), b"").unwrap();
-        let out = run();
-        assert_eq!(
-            marker(&out),
-            Some(format!("{MISSING_MARKER} Windows {arch} 1")),
-            "{out}"
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn windows_的脚本交给_cmd_里面没有会被_powershell_改掉的字符() {
-        let boot = windows_bootstrap_script("1.11.0-abc");
-        // 主目录延迟展开：用户名里的 & 和括号不会被 cmd 当成语法
-        assert!(boot.starts_with("cmd /v:on /c "), "{boot}");
-        assert!(boot.contains(r"!USERPROFILE!\.kuai\1.11.0-abc"), "{boot}");
-        assert!(!boot.contains("%USERPROFILE%"), "{boot}");
-        assert!(
-            boot.ends_with(r#"echo KUAID-START& kuaid.exe --connect""#),
-            "{boot}"
-        );
-        let install = windows_install_script("1.11.0-abc");
-        assert!(install.contains("tar -xf - -C 1.11.0-abc.tmp"), "{install}");
-        assert!(
-            install.ends_with(r#"1.11.0-abc\kuaid.exe --installed""#),
-            "{install}"
-        );
-        for script in [&boot, &install] {
-            // 整个脚本包在一对双引号里，PowerShell 原样交给 cmd
-            assert!(script.starts_with("cmd /v:on /c \""), "{script}");
-            assert_eq!(script.matches('"').count(), 2, "{script}");
-            assert!(!script.contains(['$', '`', '\'']), "{script}");
-        }
-    }
-
-    #[test]
-    fn 认得出服务器是哪种系统() {
-        assert_eq!(server_os("Linux"), Some(Os::Linux));
-        assert_eq!(server_os("Windows"), Some(Os::Windows));
-        assert_eq!(server_os("MINGW64_NT-10.0-26300"), Some(Os::Windows));
-        assert_eq!(server_os("Darwin"), None);
-    }
-
-    #[test]
-    fn tar_包系统的_tar_解得开() {
-        let data: Vec<u8> = (0..70_001u32).map(|i| (i % 251) as u8).collect();
-        let dll: Vec<u8> = (0..1_000u32).map(|i| (i % 7) as u8).collect();
-        let archive = tar_files(&[("kuaid.exe", data.clone()), ("conpty.dll", dll.clone())]);
-        assert_eq!(archive.len() % 512, 0);
-        assert_eq!(&archive[..9], b"kuaid.exe");
-        assert_eq!(&archive[124..136], b"00000210561\0");
-        assert_eq!(&archive[512..512 + data.len()], &data[..]);
-        // 第二个文件的头从第一个文件补齐后的下一块开始
-        let second = 512 + data.len().div_ceil(512) * 512;
-        assert_eq!(&archive[second..second + 10], b"conpty.dll");
-        // 校验和对得上：按 tar 的算法重算一遍
-        for at in [0, second] {
-            let mut header = archive[at..at + 512].to_vec();
-            let stored = std::str::from_utf8(&header[148..154]).unwrap().to_string();
-            header[148..156].copy_from_slice(b"        ");
-            let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
-            assert_eq!(stored, format!("{sum:06o}"));
-        }
-        // 有 tar 的话真的解一遍（Windows 10 1803 起自带）
-        let dir = std::env::temp_dir().join(format!("fr-tar-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let spawned = Command::new("tar")
-            .args(["-xf", "-", "-C"])
-            .arg(&dir)
-            .stdin(Stdio::piped())
-            .spawn();
-        if let Ok(mut child) = spawned {
-            child.stdin.take().unwrap().write_all(&archive).unwrap();
-            assert!(child.wait().unwrap().success());
-            assert_eq!(std::fs::read(dir.join("kuaid.exe")).unwrap(), data);
-            assert_eq!(std::fs::read(dir.join("conpty.dll")).unwrap(), dll);
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn 经跳板机时用_proxy_command_转接_各台的选项放进环境变量() {
-        let options = ConnectOptions {
+    fn 连主机途中的提问_跳板机写明是哪台_目标主机的回答记下() {
+        let (done, _result) = oneshot::channel();
+        let dial = Dial {
+            done,
+            on_stage: None,
+            installing: Arc::default(),
+            target: "s2".into(),
             jumps: vec![
-                Jump {
-                    name: "bastion".into(),
-                    destination: "ops@203.0.113.10".into(),
-                    identity_file: Some("C:/keys/b".into()),
-                    ..Default::default()
-                },
-                Jump {
-                    name: "inner".into(),
-                    destination: "me@10.0.0.5".into(),
-                    password_auth: true,
-                    ..Default::default()
-                },
+                ("j1".into(), "入口".into()),
+                ("j2".into(), "内网跳板".into()),
             ],
-            ..Default::default()
+            typed: TypedSecret::default(),
         };
-        let (cmd, _held) = ssh("me@10.20.1.15", "true", &options, false);
-        let args: Vec<String> = cmd
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        // 目标服务器经最后一台跳板机（第 1 台）转接；自己不设超时，开着 VERBOSE 看进度
-        let proxy = args
-            .iter()
-            .find(|arg| arg.starts_with("ProxyCommand="))
-            .unwrap();
-        assert!(proxy.ends_with("--ssh-hop 1 %h %p"), "{proxy}");
-        assert!(!args.iter().any(|arg| arg.starts_with("ConnectTimeout")));
-        assert!(args.iter().any(|arg| arg == "LogLevel=VERBOSE"));
-        assert_eq!(args[args.len() - 3..], ["--", "me@10.20.1.15", "true"]);
-        // 各台跳板机的登录选项在环境变量里，按顺序
-        let hops = cmd
-            .get_envs()
-            .find(|(name, _)| *name == hop::HOPS_ENV)
-            .and_then(|(_, value)| value)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let hops: Value = serde_json::from_str(&hops).unwrap();
-        assert_eq!(hops[0]["destination"], "ops@203.0.113.10");
-        let first: Vec<&str> = hops[0]["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert!(first.contains(&"C:/keys/b") && first.contains(&"LogLevel=VERBOSE"));
-        assert!(
-            hops[1]["args"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|arg| arg == "PreferredAuthentications=keyboard-interactive,password")
-        );
-
-        // 不经跳板机：和以前一样
-        let (plain, _held) = ssh("u@h", "true", &ConnectOptions::default(), false);
-        assert!(plain.get_envs().all(|(name, _)| name != hop::HOPS_ENV));
-        let plain: Vec<String> = plain
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(plain.iter().any(|arg| arg == "ConnectTimeout=10"));
-        assert!(!plain.iter().any(|arg| arg.starts_with("ProxyCommand")));
-        assert!(!plain.iter().any(|arg| arg == "LogLevel=VERBOSE"));
-    }
-
-    #[test]
-    fn 看得出是哪一段连不上() {
-        use Trouble::*;
-        // 没有跳板机：都是目标服务器的事
-        assert_eq!(trouble(0, 0, None, false, false), Target);
-        // 一台跳板机：它自己连不上、登录不了
-        assert_eq!(trouble(1, 0, Some(0), false, false), Jump(0));
-        // 登录上了，转接不到目标
-        assert_eq!(trouble(1, 1, Some(0), true, false), Beyond(0));
-        // 登录上了，目标服务器拒绝登录；跳板机的 ssh 跟着结束不算它的错
-        assert_eq!(trouble(1, 1, Some(0), false, false), Target);
-        assert_eq!(trouble(1, 1, None, false, false), Target);
-        // 都登录上了以后出的事（比如 kuaid 起不来）
-        assert_eq!(trouble(1, 2, Some(0), false, false), Target);
-        // 超时：跳板机登录上了，目标一直没接通；一台都没登录上
-        assert_eq!(trouble(1, 1, None, false, true), Beyond(0));
-        assert_eq!(trouble(1, 0, None, false, true), Jump(0));
-        // 两台：第二台登录不了；第一台转接不到第二台
-        assert_eq!(trouble(2, 1, Some(1), false, false), Jump(1));
-        assert_eq!(trouble(2, 1, Some(0), true, false), Beyond(0));
-        assert_eq!(trouble(2, 2, Some(1), true, false), Beyond(1));
-    }
-
-    #[test]
-    fn 标准错误里的进度和标记不算报错() {
-        let log = StderrLog::default();
-        for line in [
-            "Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\r",
-            "channel 0: open failed: connect failed: Connection refused\r",
-            "stdio forwarding failed\r",
-            "KUAI-HOP-FAILED 0",
-            "KUAI-HOP-FAILED 1",
-            "kex_exchange_identification: Connection closed by remote host",
-            "Connection closed by UNKNOWN port 65535",
-            "Transferred: sent 2332, received 2816 bytes, in 0.4 seconds",
-        ] {
-            log.line(line);
-        }
-        assert_eq!(log.authenticated.load(Ordering::SeqCst), 1);
-        // 最先失败的那一台
-        assert_eq!(*log.failed_hop.lock().unwrap(), Some(0));
-        assert!(log.tail.lock().unwrap().starts_with(
-            "channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed\n"
-        ));
-        let jumps = [Jump {
-            name: "bastion".into(),
-            destination: "ops@203.0.113.10".into(),
-            ..Default::default()
-        }];
-        let failure = connect_error("me@10.20.1.15", &log, &[], &jumps, false);
-        assert_eq!(failure.trouble, Trouble::Beyond(0));
-        assert!(failure.ssh.starts_with("channel 0: open failed"));
-        assert!(failure.reason.starts_with("跳板机 bastion 无法连接"));
-        assert!(!failure.reason.contains("ssh"));
+        // 跳板机问的：给名字，回答不记（连上以后问要不要保存的只是目标主机的）
+        let (jump, typed) = dial.asker(Some("j2"));
+        assert_eq!(jump.as_deref(), Some("内网跳板"));
+        assert!(typed.is_none());
+        // 目标主机问的：不带名字，回答记在这次连接上
+        let (jump, typed) = dial.asker(Some("s2"));
+        assert_eq!(jump, None);
+        let typed = typed.expect("目标主机的回答要记下");
+        *typed.lock().unwrap() = Some((crate::PromptKind::Password, "pw".into()));
         assert_eq!(
-            failure.message,
-            "跳板机 bastion 无法连接 me@10.20.1.15：连接被拒绝。请确认该主机地址可从跳板机访问。\
-             （ssh：channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed）"
+            dial.typed.lock().unwrap().clone(),
+            Some((crate::PromptKind::Password, "pw".to_string()))
         );
-    }
-
-    #[test]
-    fn 首次记下主机密钥的那句不算报错() {
-        let log = StderrLog::default();
-        for line in [
-            "Warning: Permanently added '[127.0.0.1]:2232' (RSA) to the list of known hosts.\r",
-            "tester@127.0.0.1: Permission denied (publickey).\r",
-        ] {
-            log.line(line);
+        // 没说是哪台、说的是别的主机：都不认
+        for server in [None, Some("s9"), Some("")] {
+            let (jump, typed) = dial.asker(server);
+            assert!(jump.is_none() && typed.is_none(), "{server:?}");
         }
-        let failure = connect_error("ssh://tester@127.0.0.1:2232", &log, &[], &[], false);
-        assert_eq!(failure.trouble, Trouble::Target);
-        assert_eq!(
-            failure.ssh,
-            "tester@127.0.0.1: Permission denied (publickey)."
-        );
-        assert_eq!(failure.reason, "登录被拒绝：密钥或密码错误，或已取消输入");
-        assert!(!failure.message.contains("Permanently added"));
     }
 
-    #[test]
-    fn 密码不进调试输出() {
-        let options = ConnectOptions {
-            secret: Some("hunter2".into()),
-            ..Default::default()
+    /// 握手结果；`version` 拿来分清是谁答的。
+    fn hello_of(version: &str) -> Hello {
+        Hello {
+            api: protocol::API,
+            version: version.into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            machine: format!("m-{version}"),
+            ..Hello::default()
+        }
+    }
+
+    /// 假的本机 kuaid，经内存里的管子说协议：头一个握手照答，之后的请求交给 `serve`（请求、回话用
+    /// 的函数）。连接底下的「进程」是个马上就结束的子进程：连接只拿它来等、来结束。
+    fn fake_kuaid(
+        mut serve: impl FnMut(Request, &mut dyn FnMut(Response)) + Send + 'static,
+    ) -> Connection {
+        let (from_kuaid, to_client) = std::io::pipe().unwrap();
+        let (from_client, to_kuaid) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(from_client);
+            let mut writer = to_client;
+            let mut reply = |response: Response| {
+                let _ = protocol::write_message(&mut writer, &response, &[]);
+            };
+            while let Ok(Some((request, _))) = protocol::read_message::<_, Request>(&mut reader) {
+                if request.id == 0 && request.method == m::HELLO {
+                    reply(Response {
+                        result: Some(json!(hello_of("local"))),
+                        ..Response::default()
+                    });
+                    continue;
+                }
+                serve(request, &mut reply);
+            }
+        });
+        let mut idle = Command::new(std::env::current_exe().unwrap());
+        idle.arg("--list")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let pipes = Pipes {
+            stdin: Box::new(to_kuaid),
+            stdout: Box::new(from_kuaid),
+            stderr: Box::new(std::io::empty()),
+            link: Arc::new(Link(Mutex::new(idle.spawn().unwrap()))),
         };
-        assert!(!format!("{options:?}").contains("hunter2"));
+        let (inner, hello) = start(pipes).expect("和假的 kuaid 握手没成");
+        Connection {
+            destination: "本机 kuaid".into(),
+            hello,
+            connect_time: Duration::ZERO,
+            installed: false,
+            local: true,
+            typed: TypedSecret::default(),
+            inner,
+        }
+    }
+
+    /// 等一个 future，最多十秒：卡住了让测试失败，不一直挂着。
+    fn within<T: Send + 'static>(future: BoxFuture<'static, T>) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(futures::executor::block_on(future));
+        });
+        rx.recv_timeout(Duration::from_secs(10)).expect("卡住了")
+    }
+
+    /// 测试里回答提问的函数（整个进程只能设一次）：记下问了什么、是哪台跳板机、是不是重问；提示里
+    /// 带「取消」的不答，别的答 `答:<提示>`。
+    fn prompts() -> &'static Mutex<Vec<(String, Option<String>, bool)>> {
+        static ASKED: Mutex<Vec<(String, Option<String>, bool)>> = Mutex::new(Vec::new());
+        let handler: crate::PromptHandler = Arc::new(|prompt, jump, retry| {
+            let asked = (prompt.to_string(), jump.map(str::to_string), retry);
+            ASKED.lock().unwrap().push(asked);
+            (!prompt.contains("取消")).then(|| format!("答:{prompt}"))
+        });
+        let _ = crate::PROMPT_HANDLER.set(handler);
+        &ASKED
+    }
+
+    fn chunk(id: u64, event: HostEvent) -> Response {
+        Response {
+            id,
+            chunk: true,
+            result: Some(json!(event)),
+            ..Response::default()
+        }
+    }
+
+    fn done(id: u64, result: Value) -> Response {
+        Response {
+            id,
+            result: Some(result),
+            ..Response::default()
+        }
+    }
+
+    fn asking(id: u64, request: u64, prompt: &str, server: &str, retry: bool) -> Response {
+        Response {
+            ask: Some(Ask {
+                server: Some(server.into()),
+                retry,
+                ..Ask::new(id, request, prompt)
+            }),
+            ..Response::default()
+        }
+    }
+
+    #[test]
+    fn 通到名单里的主机_途中的进度和提问照办_连上以后是那台主机() {
+        let asked = prompts();
+        let (jump_prompt, target_prompt) = ("j@onward-jump's password: ", "u@onward's password: ");
+        // 假的本机 kuaid：带 host 的握手先报登录上了跳板机，替跳板机、目标主机各问一句（目标主机的
+        // 是答错了再问），答完说在装 kuaid，最后给那台主机的握手结果
+        let requests = Arc::new(Mutex::new(Vec::<Request>::new()));
+        let seen = requests.clone();
+        let mut dial = 0;
+        let conn = fake_kuaid(move |request, reply| {
+            seen.lock().unwrap().push(request.clone());
+            match request.method.as_str() {
+                m::HELLO => {
+                    dial = request.id;
+                    reply(asking(11, dial, jump_prompt, "j1", false));
+                }
+                m::ANSWER if request.params["id"] == 11 => {
+                    let stage = Some(1);
+                    reply(chunk(
+                        dial,
+                        HostEvent {
+                            stage,
+                            ..HostEvent::default()
+                        },
+                    ));
+                    reply(asking(12, dial, target_prompt, "s2", true));
+                }
+                m::ANSWER => {
+                    let installing = true;
+                    reply(chunk(
+                        dial,
+                        HostEvent {
+                            installing,
+                            ..HostEvent::default()
+                        },
+                    ));
+                    reply(done(dial, json!(hello_of("remote"))));
+                }
+                m::PING => reply(done(request.id, json!({}))),
+                _ => {}
+            }
+        });
+        assert_eq!(conn.hello.version, "local");
+        assert!(conn.local && conn.typed_secret().is_none());
+
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let log = stages.clone();
+        let options = HostOptions {
+            on_stage: Some(Arc::new(move |stage| log.lock().unwrap().push(stage))),
+            jumps: vec![("j1".into(), "入口".into())],
+            ..HostOptions::default()
+        };
+        let conn = within(conn.onward("s2", options)).unwrap();
+        // 连上以后是那台主机的：握手结果、名字，不再算本机；途中装了 kuaid
+        assert_eq!(conn.hello.version, "remote");
+        assert_eq!(conn.destination, "s2");
+        assert!(!conn.local && conn.installed && conn.is_alive());
+        assert_eq!(*stages.lock().unwrap(), vec![1]);
+        // 提问：跳板机的写明是哪台；目标主机的带着「答错了再问」，回答记在这条连接上
+        let mine = |(prompt, ..): &&(String, Option<String>, bool)| {
+            prompt == jump_prompt || prompt == target_prompt
+        };
+        let asked: Vec<_> = asked.lock().unwrap().iter().filter(mine).cloned().collect();
+        assert_eq!(
+            asked,
+            vec![
+                (jump_prompt.to_string(), Some("入口".to_string()), false),
+                (target_prompt.to_string(), None, true),
+            ]
+        );
+        assert_eq!(
+            conn.typed_secret(),
+            Some((crate::PromptKind::Password, format!("答:{target_prompt}")))
+        );
+        // 握手是个普通请求、带着主机；回答照编号发回去
+        let sent = requests.lock().unwrap().clone();
+        let hello: HelloAsk = serde_json::from_value(sent[0].params.clone()).unwrap();
+        assert_ne!(sent[0].id, 0);
+        assert_eq!((hello.host.as_str(), hello.quiet), ("s2", false));
+        assert_eq!(hello.api, protocol::API);
+        assert_eq!(
+            sent[1].params,
+            json!({ "id": 11, "answer": format!("答:{jump_prompt}") })
+        );
+        assert_eq!(
+            sent[2].params,
+            json!({ "id": 12, "answer": format!("答:{target_prompt}") })
+        );
+        // 之后这条连接上的请求照常
+        within(conn.ping()).unwrap();
+    }
+
+    #[test]
+    fn 通到主机时取消了提问_后台连接不许问_错误照原样() {
+        let asked = prompts();
+        let prompt = "u@onward-取消's password: ";
+        let quiet = Arc::new(Mutex::new(Vec::new()));
+        let seen = quiet.clone();
+        let mut dial = 0;
+        let conn = fake_kuaid(move |request, reply| match request.method.as_str() {
+            m::HELLO => {
+                let hello: HelloAsk = serde_json::from_value(request.params.clone()).unwrap();
+                seen.lock().unwrap().push((hello.quiet, hello.redial));
+                dial = request.id;
+                reply(asking(21, dial, prompt, "s3", false));
+            }
+            // 取消了（回答是空的）：登录不了，报登录阶段的失败
+            m::ANSWER => {
+                assert_eq!(request.params, json!({ "id": 21, "answer": null }));
+                let details = DialFailure {
+                    at: FailedAt::Login,
+                    ssh: "u@onward: Permission denied (password).".into(),
+                    reason: "登录被拒绝".into(),
+                    denied: true,
+                };
+                reply(Response {
+                    id: dial,
+                    error: Some(
+                        ApiError::new(ErrorCode::Failed, "无法登录").with_details(json!(details)),
+                    ),
+                    ..Response::default()
+                });
+            }
+            _ => {}
+        });
+        let options = HostOptions {
+            quiet: true,
+            redial: true,
+            ..HostOptions::default()
+        };
+        let err = within(conn.onward("s3", options)).err().expect("登录不了");
+        let failure = login_failure(&err).expect("登录阶段的失败");
+        assert_eq!(failure.at, FailedAt::Login);
+        assert!(failure.denied() && failure.needs_user());
+        assert!(!local_trouble(&err));
+        assert_eq!(err.to_string(), "无法登录");
+        assert_eq!(*quiet.lock().unwrap(), vec![(true, true)]);
+        let mine = |(asked, ..): &&(String, Option<String>, bool)| asked == prompt;
+        assert_eq!(asked.lock().unwrap().iter().filter(mine).count(), 1);
+    }
+
+    #[test]
+    fn 通到主机的连接_那头断了报出原因_之后的请求都失败() {
+        let conn = fake_kuaid(|request, reply| match request.method.as_str() {
+            m::HELLO => reply(done(request.id, json!(hello_of("remote")))),
+            // 那头断了：本机的 kuaid 回一条编号为 0 的错误（原因）再挂断
+            m::PING => reply(Response {
+                error: Some(ApiError::new(ErrorCode::Failed, "主机 s2 的连接已断开")),
+                ..Response::default()
+            }),
+            _ => {}
+        });
+        let conn = within(conn.onward("s2", HostOptions::default())).unwrap();
+        assert!(!conn.installed && conn.typed_secret().is_none());
+        let err = within(conn.ping()).unwrap_err();
+        assert_eq!(err.to_string(), "主机 s2 的连接已断开");
+        assert!(!conn.is_alive());
+        assert!(within(conn.ping()).is_err());
+    }
+
+    #[test]
+    fn 等握手时和本机_kuaid_的连接断了_算本机这一段的毛病_它回的错误不算() {
+        // 没回握手就挂断（编号为 0 的错误：这条连接到头了）
+        let conn = fake_kuaid(|request, reply| {
+            if request.method == m::HELLO {
+                reply(Response {
+                    error: Some(ApiError::new(ErrorCode::Failed, "kuaid 正在退出")),
+                    ..Response::default()
+                });
+            }
+        });
+        let err = within(conn.onward("s2", HostOptions::default()))
+            .err()
+            .expect("连不上");
+        assert!(local_trouble(&err) && login_failure(&err).is_none());
+        assert_eq!(err.to_string(), "kuaid 正在退出");
+
+        // 它说不连（名单里没有这台）：不是本机这一段的毛病，也不是登录阶段的
+        let conn = fake_kuaid(|request, reply| {
+            if request.method == m::HELLO {
+                reply(Response {
+                    id: request.id,
+                    error: Some(ApiError::new(ErrorCode::NotFound, "未找到主机 s9")),
+                    ..Response::default()
+                });
+            }
+        });
+        let err = within(conn.onward("s9", HostOptions::default()))
+            .err()
+            .expect("连不上");
+        assert!(!local_trouble(&err) && login_failure(&err).is_none());
+        assert_eq!(ApiError::code_of(&err), Some(ErrorCode::NotFound));
+    }
+
+    #[test]
+    fn 测试连接_带上填的密码和安装包_途中报进度_不等了就让_kuaid_停下() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut tests = 0;
+        let conn = fake_kuaid(move |request, reply| {
+            if request.method == m::HOST_TEST {
+                tests += 1;
+                // 头一次照答；第二次不答，等着被取消
+                if tests == 1 {
+                    let stage = Some(2);
+                    reply(chunk(
+                        request.id,
+                        HostEvent {
+                            stage,
+                            ..HostEvent::default()
+                        },
+                    ));
+                    let tested = HostTested {
+                        os: "Linux".into(),
+                        arch: "x86_64".into(),
+                        supported: true,
+                        arch_supported: true,
+                        kuaid: Some(false),
+                        git: Some("git version 2.43.0".into()),
+                    };
+                    reply(done(request.id, json!(tested)));
+                }
+            }
+            let _ = tx.send(request);
+        });
+        let next = || {
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("没等到请求")
+        };
+        let server = Server {
+            id: "s1".into(),
+            name: "web".into(),
+            destination: "user@example.com".into(),
+            ..Server::default()
+        };
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let log = stages.clone();
+        let options = HostOptions {
+            on_stage: Some(Arc::new(move |stage| log.lock().unwrap().push(stage))),
+            bundle: Some(Bundle {
+                build: "1.0.0-test".into(),
+                kits: Vec::new(),
+            }),
+            ..HostOptions::default()
+        };
+        let given = TestSecret::Given("pw".into());
+        let tested = within(conn.host_test(&server, &given, &options)).unwrap();
+        assert_eq!((tested.os.as_str(), tested.kuaid), ("Linux", Some(false)));
+        assert_eq!(tested.git.as_deref(), Some("git version 2.43.0"));
+        assert_eq!(*stages.lock().unwrap(), vec![2]);
+        let asked = next();
+        let test: HostTest = serde_json::from_value(asked.params).unwrap();
+        assert_eq!(test.server, server);
+        assert_eq!((test.secret.as_deref(), test.no_saved), (Some("pw"), false));
+        assert_eq!(test.bundle, options.bundle);
+        // 用它知道的：密码不带，也不说「不用存着的」。不等了（丢弃 future）：发取消，带着那个请求的
+        // 编号
+        let testing = conn.host_test(&server, &TestSecret::Known, &options);
+        let asked = next();
+        assert_eq!(asked.method, m::HOST_TEST);
+        assert!(asked.params.get("secret").is_none() && asked.params.get("no_saved").is_none());
+        drop(testing);
+        let cancel = next();
+        assert_eq!((cancel.id, cancel.method.as_str()), (0, m::CANCEL));
+        assert_eq!(cancel.params, json!({ "id": asked.id }));
+
+        // 知道的也不用：密码不带，说「不用存着的」。这条连接照常
+        let testing = conn.host_test(&server, &TestSecret::Ask, &options);
+        let asked = next();
+        assert!(asked.params.get("secret").is_none());
+        assert_eq!(asked.params["no_saved"], json!(true));
+        drop(testing);
+        assert_eq!(next().method, m::CANCEL);
+        assert!(conn.is_alive());
+    }
+
+    #[test]
+    fn 转发主机的端口_途中的进度不算_提问写明是哪台跳板机_出错和不要了都停() {
+        use futures::StreamExt as _;
+        let asked = prompts();
+        let jump_prompt = "j@forward-jump's password: ";
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut forwards, mut open) = (0, 0);
+        let opened = |id: u64, port: u16| {
+            let port = Some(port);
+            chunk(
+                id,
+                HostEvent {
+                    port,
+                    ..HostEvent::default()
+                },
+            )
+        };
+        let failed = |id: u64, code: ErrorCode, message: &str| Response {
+            id,
+            error: Some(ApiError::new(code, message)),
+            ..Response::default()
+        };
+        let conn = fake_kuaid(move |request, reply| {
+            match request.method.as_str() {
+                m::HOST_FORWARD => {
+                    forwards += 1;
+                    open = request.id;
+                    match forwards {
+                        // 头一条：先替跳板机问一句
+                        1 => reply(asking(31, open, jump_prompt, "j1", false)),
+                        // 第二条：开起来就不动了，等着被取消
+                        2 => reply(opened(open, 9000)),
+                        // 第三条：点名要的端口被占着
+                        _ => reply(failed(open, ErrorCode::Conflict, "端口 8080 已被占用")),
+                    }
+                }
+                // 答了：报登录上了跳板机，开起来，过后名单里这台主机改了、断开
+                m::ANSWER => {
+                    let stage = Some(1);
+                    reply(chunk(
+                        open,
+                        HostEvent {
+                            stage,
+                            ..HostEvent::default()
+                        },
+                    ));
+                    reply(opened(open, 8080));
+                    reply(failed(open, ErrorCode::Failed, "主机设置已更改，已断开"));
+                }
+                _ => {}
+            }
+            let _ = tx.send(request);
+        });
+        let next = || {
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("没等到请求")
+        };
+        let ask = HostForward {
+            host: "s2".into(),
+            port: 3000,
+            listen: Some(8080),
+            strict: true,
+        };
+        let jumps = [("j1".to_string(), "入口".to_string())];
+        let stream = conn.host_forward(&ask, &jumps);
+        let items = within(stream.collect::<Vec<_>>().boxed());
+        // 只带进度的那块不算一项；端口、断开的原因各一项，然后到头
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(*items[0].as_ref().unwrap(), 8080);
+        let err = items[1].as_ref().unwrap_err();
+        assert_eq!(err.to_string(), "主机设置已更改，已断开");
+        let sent = next();
+        assert_eq!(sent.method, m::HOST_FORWARD);
+        assert_eq!(
+            serde_json::from_value::<HostForward>(sent.params).unwrap(),
+            ask
+        );
+        assert_eq!(
+            next().params,
+            json!({ "id": 31, "answer": format!("答:{jump_prompt}") })
+        );
+        let mine = |(prompt, ..): &&(String, Option<String>, bool)| prompt == jump_prompt;
+        let asked: Vec<_> = asked.lock().unwrap().iter().filter(mine).cloned().collect();
+        assert_eq!(
+            asked,
+            vec![(jump_prompt.to_string(), Some("入口".to_string()), false)]
+        );
+
+        // 开起来了、不要了（丢弃流）：发取消，带着那个请求的编号
+        let ask = HostForward {
+            host: "s2".into(),
+            port: 3000,
+            ..HostForward::default()
+        };
+        let mut stream = conn.host_forward(&ask, &[]);
+        let sent = next();
+        assert!(sent.params.get("listen").is_none() && sent.params.get("strict").is_none());
+        let (port, stream) = within(async move { (stream.next().await, stream) }.boxed());
+        assert_eq!(port.unwrap().unwrap(), 9000);
+        drop(stream);
+        let cancel = next();
+        assert_eq!((cancel.id, cancel.method.as_str()), (0, m::CANCEL));
+        assert_eq!(cancel.params, json!({ "id": sent.id }));
+
+        // 开不起来：错误原样（带着错误码），流到头
+        let items = within(conn.host_forward(&ask, &[]).collect::<Vec<_>>().boxed());
+        assert_eq!(items.len(), 1, "{items:?}");
+        let err = items[0].as_ref().unwrap_err();
+        assert_eq!(ApiError::code_of(err), Some(ErrorCode::Conflict));
+        assert!(conn.is_alive());
     }
 }

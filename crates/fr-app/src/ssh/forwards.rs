@@ -2,16 +2,14 @@
 //!
 //! 开着的由那台主机的 kuaid 一直开着（`ssh_forward_set`；关了 Kuai 还在，断了它自己重连），这一页
 //! 显示着时隔一会儿问一遍各条连上没有（`ssh.forward.states`）。别的主机的窗口里监听在本机的
-//! （[`Forward::client`]）分两段：那台主机起到目标的一段（`ssh.forward.open`），本机再用 ssh 把它
-//! 接到自己的端口上（[`fr_channel::forward`]）；开没开只在这一页记着，换主机、关窗口就停。
+//! （[`Forward::client`]）分两段：那台主机起到目标的一段（`ssh.forward.open`），本机的 kuaid 再把它
+//! 接到本机的端口上（`host.forward`）；开没开只在这一页记着，换主机、关窗口就停。
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::net::{Ipv4Addr, TcpListener};
+use std::time::Duration;
 
-use fr_channel::ConnectOptions;
-use fr_core::protocol::ForwardState;
+use fr_core::protocol::{ForwardState, HostForward};
 use fr_core::store::{Forward, ForwardKind, forward_target};
 use futures::StreamExt as _;
 use gpui_kit::component::Disableable as _;
@@ -21,7 +19,6 @@ use gpui_kit::component::switch::Switch;
 
 use super::table::{self, Col};
 use super::*;
-use crate::app_state::{connect_options, jump_options};
 
 const NAME: Col = Col::Share(0.6, 120.);
 const KIND: Col = Col::Fixed(44.);
@@ -30,8 +27,6 @@ const STATE: Col = Col::Share(1.2, 150.);
 const ACTIONS: Col = Col::Fixed(72.);
 /// 隔多久问一遍各条连上没有
 const POLL: Duration = Duration::from_millis(1500);
-/// 本机的那一段起了以后等端口接得通，最多等这么久（要密码时还要输入）
-const READY_WAIT: Duration = Duration::from_secs(60);
 
 /// 端口转发页的状态。
 #[derive(Default)]
@@ -71,7 +66,7 @@ enum NearState {
     Failed(SharedString),
 }
 
-/// 监听在本机的一条：丢掉就停（两段的 ssh 跟着结束）。
+/// 监听在本机的一条：丢掉就停（两段的流跟着丢弃，各自的 ssh 结束）。
 struct Near {
     state: NearState,
     _task: Task<()>,
@@ -185,14 +180,12 @@ impl SshPage {
         .detach();
     }
 
-    /// 本机到窗口的那台主机怎么连（监听在本机的转发，本机的那一段用）。经别的主机转接的窗口没有。
-    fn near_route(&self, cx: &App) -> Option<(String, ConnectOptions)> {
+    /// 窗口的那台主机在本机的名单里（监听在本机的转发，本机的那一段由本机的 kuaid 照名单连过去）：
+    /// 它依次经过的跳板机的 id 和名字。经别的主机转接的窗口没有。
+    fn near_route(&self, cx: &App) -> Option<Vec<(String, String)>> {
         let app = self.app.read(cx);
-        let server = app.server(&self.home)?;
-        let mut options = connect_options(server);
-        let route = app.settings.route(&self.home);
-        options.jumps = route.into_iter().map(jump_options).collect();
-        Some((server.destination.clone(), options))
+        app.server(&self.home)?;
+        Some(app.host_jumps(&self.home))
     }
 
     /// 开关拨在哪边。
@@ -296,7 +289,7 @@ impl SshPage {
         cx.notify();
     }
 
-    /// 开、关监听在本机的一条：那台主机起到目标的一段，本机再接到自己的端口上。
+    /// 开、关监听在本机的一条：那台主机起到目标的一段，本机的 kuaid 再把它接到本机的端口上。
     fn set_near(
         &mut self,
         forward: &Forward,
@@ -307,11 +300,15 @@ impl SshPage {
         let (key, id) = (forward.id.clone(), forward.id.clone());
         self.forwards.near.remove(&key);
         cx.notify();
-        let (true, Some((destination, options))) = (on, self.near_route(cx)) else {
+        let (true, Some(jumps)) = (on, self.near_route(cx)) else {
             return;
         };
         let (home, port) = (self.home.clone(), forward.port);
-        let connecting = self.app.update(cx, |app, cx| app.ssh_connect(&home, cx));
+        // 本机的 kuaid 照自己那份名单连：这边刚改的先等交到它那里
+        let (connecting, local, synced) = self.app.update(cx, |app, cx| {
+            let connecting = app.ssh_connect(&home, cx);
+            (connecting, app.connect_local(cx), app.local_synced())
+        });
         let task = cx.spawn_in(window, async move |this, cx| {
             let ended = async {
                 // 本机的端口被占了就不用连了
@@ -325,55 +322,37 @@ impl SshPage {
                     Some(Err(err)) => return Err(err.to_string()),
                     None => return Err(tr("连接已断开").to_string()),
                 };
-                let timer = cx.background_executor().clone();
-                let near = cx.background_spawn(async move {
-                    let mut process = fr_channel::forward(&destination, &options, port, far_port)
-                        .map_err(|err| format!("{err:#}"))?;
-                    // ssh 登录上、转发开好以后本机这一头才接得通；先退出了就是没成
-                    let started = Instant::now();
-                    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-                    loop {
-                        if let Some(why) = process.exited() {
-                            return Err(why);
-                        }
-                        if TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()
-                        {
-                            return Ok(process);
-                        }
-                        if started.elapsed() > READY_WAIT {
-                            return Err(tr("等待转发超时").to_string());
-                        }
-                        timer.timer(Duration::from_millis(200)).await;
-                    }
-                });
-                let process = Arc::new(Mutex::new(Some(near.await?)));
+                // 本机的那一段：点名要这个端口，用不了就算没成
+                let local = local.await.map_err(|err| err.to_string())?;
+                synced.await;
+                let ask = HostForward {
+                    host: home,
+                    port: far_port,
+                    listen: Some(port),
+                    strict: true,
+                };
+                let mut near = local.host_forward(&ask, &jumps);
+                match near.next().await {
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => return Err(format!("{err:#}")),
+                    None => return Err(tr("连接已断开").to_string()),
+                }
                 this.update(cx, |this, cx| {
-                    crate::port_forward::hold(&home, &process, cx);
                     if let Some(near) = this.forwards.near.get_mut(&id) {
                         near.state = NearState::On;
                     }
                     cx.notify();
                 })
                 .map_err(|err| err.to_string())?;
-                // 一直开着：哪一段断了都算断了
-                loop {
-                    let ended = futures::select_biased! {
-                        item = far.next().fuse() => Some(match item {
-                            Some(Err(err)) => err.to_string(),
-                            _ => tr("连接已断开").to_string(),
-                        }),
-                        _ = cx.background_executor().timer(Duration::from_secs(1)).fuse() => {
-                            match process.lock().unwrap().as_mut() {
-                                Some(process) => process.exited(),
-                                // 主机停用、改了地址：被停掉了
-                                None => Some(tr("连接已断开").to_string()),
-                            }
-                        }
-                    };
-                    if let Some(why) = ended {
-                        return Err::<(), String>(why);
-                    }
-                }
+                // 一直开着：哪一段断了都算断了（主机停用、改了设置时本机的那一段由本机的 kuaid 停掉）
+                let ended = futures::select_biased! {
+                    item = far.next().fuse() => item,
+                    item = near.next().fuse() => item,
+                };
+                Err::<(), String>(match ended {
+                    Some(Err(err)) => err.to_string(),
+                    _ => tr("连接已断开").to_string(),
+                })
             }
             .await;
             if let Err(why) = ended {

@@ -1,91 +1,58 @@
-//! 替客户端连这台电脑配置的服务器。
+//! 替客户端连这台电脑名单里的主机。
 //!
-//! 别的电脑连着这台、打开的工作区里有这台配置的服务器上的仓库时（比如本机连 A，A 的工作区里
-//! 有 B 上的仓库），那台电脑不用配置 B：由这里起 ssh 连过去，ssh 的标准输入输出经客户端这条连接
-//! 来回转。客户端在上面做的和直接连一样：装 kuaid、启动转接程序、握手。
+//! 别的电脑的 kuaid 连着这台、要连这台名单里的主机时（比如本机连 A，再连 A 名下的 B），那台电脑不用
+//! 配置 B：由这里起 ssh 连过去，ssh 的标准输入输出经客户端这条连接来回转。客户端在上面做的和直接连
+//! 一样：装 kuaid、启动转接程序、握手。
 //!
-//! 怎么连照这台电脑的 Kuai 的配置（[`Store::servers`]，跳板机也照它串起来）。要密码、口令时问
-//! 发起的那个客户端（askpass 的标记是它的）；这台电脑的 Kuai 存着的密码不用，那是它的用户的。
+//! 怎么连照这台电脑的名单（[`Store::servers`]，跳板机也照它串起来）。要密码、口令时先用这台电脑知道
+//! 的（存着的，这次运行里输入过、登录上了的），没有、不对再问发起的那个客户端（提问里带着这条转接的
+//! 请求编号）。它答了、登录上了的由这台电脑记着（[`Login`]）：一次连接要起几个 ssh（问、装、启动），
+//! 后面的不用再问。
+//!
+//! 停用着的不给连。连着的时候名单里这台的地址、登录方式、跳板机改了，或者它停用、删了：照旧设置
+//! 起的那个 ssh 结束掉（[`Relays::follow`]），客户端那头的连接跟着断，再连照新的。
 
-use fr_core::i18n::tr;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 
-use anyhow::{Context as _, Result};
-use fr_core::exec::{Killer, Tree};
-use fr_core::hop::{self, Hop};
+use anyhow::Result;
 use fr_core::protocol::Response;
-use fr_core::ssh;
 use fr_core::store::Store;
 use serde_json::json;
 
+use crate::dial::Way;
+use crate::dial::pipes::{Ctl, Pipes};
 use crate::out::Outbox;
+use crate::sshx::login::{self, Asker};
 
-/// 起 ssh 的命令：连 `server`（这台电脑配置的服务器的 id），在上面执行 `remote`。
-/// `env` 是发起的客户端的（askpass 的标记、它那条连接转发过来的 ssh-agent）；
-/// `helper` 是转接跳板机用的程序，就是 kuaid 自己（见 [`fr_core::hop`]）。`quiet`：客户端在后台自己
-/// 重连，不许问人，要密码、要确认主机密钥都直接失败（不然每隔一会儿弹一次框）。
+/// 标准错误留最后这么多，看 ssh 是不是说登录被拒绝
+const SAID_TAIL: usize = 4096;
+
+/// 起 ssh 的命令：连 `server`（这台电脑名单里的主机的 id），在上面执行 `remote`。`secret_of` 给出
+/// 一台主机知道的密码、口令；`asker` 是发起的客户端（见 [`login::command`]）；`askpass_env` 是密码
+/// 转发要的环境变量（没开成是空的）。返回命令、它的 askpass 标记（转接结束时撤掉）、照什么连的。
+/// 名单里没有这台、它或者它要经过的哪台停用着是 Err。
 pub fn command(
     store: &Store,
+    secret_of: &dyn Fn(&str) -> Option<String>,
     (server, remote): (&str, &str),
-    env: &[(String, String)],
-    helper: &Path,
-    quiet: bool,
-) -> Result<Command> {
-    let (target, route) = store.route(server)?;
-    let askpass_env = fr_core::git::extra_env();
-    // 开不了密码转发（见 `Shared::start_askpass`）就只用密钥，要密码直接失败
-    let askpass = !askpass_env.is_empty() && !quiet;
-    let tag = env
-        .iter()
-        .find(|(name, _)| name == fr_core::askpass::TAG_ENV)
-        .map(|(_, tag)| tag.clone());
-    let mut cmd = Command::new(ssh::program());
-    // 经这里转接的连接不自动回答存着的口令（客户端那边弹窗问），不用只限公钥
-    cmd.args(ssh::login_args(
-        target.identity_file.as_deref(),
-        target.password_auth,
-        false,
-        target.forward_agent,
-        askpass,
-    ));
-    cmd.envs(askpass_env.iter().map(|(key, value)| (key, value)));
-    cmd.envs(env.iter().map(|(key, value)| (key, value)));
-    if route.is_empty() {
-        cmd.args(["-o", "ConnectTimeout=10"]);
-    } else {
-        // 跳板机的密码也问这个客户端：标记和目标服务器的一样
-        let hops: Vec<Hop> = route
-            .iter()
-            .map(|jump| {
-                let mut args = ssh::login_args(
-                    jump.identity_file.as_deref(),
-                    jump.password_auth,
-                    false,
-                    false,
-                    askpass,
-                );
-                args.extend(ssh::STAGE_OPTIONS.iter().map(|item| item.to_string()));
-                Hop {
-                    destination: jump.destination.clone(),
-                    args,
-                    tag: tag.clone(),
-                }
-            })
-            .collect();
-        cmd.env(hop::HOPS_ENV, hop::encode(&hops));
-        let proxy = hop::proxy_command(helper, hops.len() - 1);
-        cmd.args(["-o", &format!("ProxyCommand={proxy}")]);
-        // 每登录上一台打一行，客户端拿来报进度、看超时
-        cmd.args(ssh::STAGE_OPTIONS);
-    }
-    cmd.arg("-T");
-    cmd.args(ssh::KEEP_OPTIONS);
-    cmd.args(["--", target.destination.as_str(), remote]);
-    Ok(cmd)
+    asker: &Asker,
+    askpass_env: &[(String, String)],
+) -> Result<(Command, Vec<String>, Way)> {
+    let way = Way::of(store, server)?;
+    let (cmd, tags) = login::command(way.nodes(), secret_of, asker, askpass_env, remote);
+    Ok((cmd, tags, way))
+}
+
+/// 一条转接的 ssh 登录得怎么样。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    /// 登录上了：主机上的命令有了输出
+    Passed,
+    /// 没登录上就结束了，ssh 说是被拒绝
+    Denied,
 }
 
 /// 往 ssh 的标准输入写的东西。
@@ -98,7 +65,9 @@ enum Input {
 /// 一条转接。
 struct Relay {
     input: mpsc::Sender<Input>,
-    killer: Killer,
+    ctl: Arc<dyn Ctl>,
+    /// 照什么连的
+    way: Way,
 }
 
 /// 一个客户端开着的转接，按请求的编号记。
@@ -106,29 +75,33 @@ struct Relay {
 pub struct Relays(Mutex<HashMap<u64, Relay>>);
 
 impl Relays {
-    /// 起 `cmd`，它的输出作为请求 `id` 的流发给客户端：标准输出 `chunk: true`，标准错误
-    /// `chunk: true, err: true`，结束时最后一条 `result` 是 `{code}`。起不来返回错误。
-    pub fn open(self: &Arc<Self>, id: u64, mut cmd: Command, out: &Outbox) -> Result<()> {
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        ssh::no_window(&mut cmd);
-        // 结束时转接跳板机的那几层一起结束（见 [`Tree`]）
-        let (tree, pipes) = Tree::spawn(&mut cmd).context(tr("无法启动 ssh"))?;
-        let stdin = pipes.stdin.context(tr("无法获取 ssh 的标准输入"))?;
-        let stdout = pipes.stdout.context(tr("无法获取 ssh 的标准输出"))?;
-        let stderr = pipes.stderr.context(tr("无法获取 ssh 的标准错误"))?;
+    /// 接上起好的 ssh（`pipes`，照 `way` 连的），它的输出作为请求 `id` 的流发给客户端：标准输出
+    /// `chunk: true`，标准错误 `chunk: true, err: true`，结束时最后一条 `result` 是 `{code}`。登录得
+    /// 怎么样告诉 `on_login`（至多一次，「登录上了」先于那块输出发出去）；它在最后一条之前丢掉。
+    pub fn open(
+        self: &Arc<Self>,
+        id: u64,
+        (pipes, way): (Pipes, Way),
+        out: &Outbox,
+        on_login: impl Fn(Login) + Send + 'static,
+    ) {
+        let Pipes {
+            mut stdin,
+            stdout,
+            stderr,
+            ctl,
+        } = pipes;
         let (input, inputs) = mpsc::channel();
         let relay = Relay {
             input,
-            killer: tree.killer(),
+            ctl: ctl.clone(),
+            way,
         };
         self.0.lock().unwrap().insert(id, relay);
 
         // 写标准输入放在自己的线程里：ssh 收得慢时不能卡住读这个客户端的下一个请求
         // （其中可能就有 ssh 在等的密码回答）
         std::thread::spawn(move || {
-            let mut stdin = stdin;
             while let Ok(Input::Bytes(bytes)) = inputs.recv() {
                 if stdin
                     .write_all(&bytes)
@@ -140,15 +113,33 @@ impl Relays {
             }
             // 收到 Eof、或者转接结束了：丢掉 stdin 就是关掉 ssh 的标准输入
         });
-        let err_out = out.clone();
-        let errors = std::thread::spawn(move || pump(stderr, id, true, &err_out));
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let (err_out, tail) = (out.clone(), said.clone());
+        let errors = std::thread::spawn(move || {
+            pump(stderr, id, true, &err_out, |bytes| {
+                let mut tail = tail.lock().unwrap();
+                tail.extend_from_slice(bytes);
+                let over = tail.len().saturating_sub(SAID_TAIL);
+                tail.drain(..over);
+            })
+        });
         let relays = self.clone();
         let out = out.clone();
         std::thread::spawn(move || {
-            pump(stdout, id, false, &out);
+            let mut passed = false;
+            pump(stdout, id, false, &out, |_| {
+                if !std::mem::replace(&mut passed, true) {
+                    on_login(Login::Passed);
+                }
+            });
             let _ = errors.join();
             // 输出都读完了才等：ssh 这时已经结束或者正在结束
-            let code = tree.wait().ok().and_then(|status| status.code());
+            let code = ctl.wait();
+            let said = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
+            if !passed && crate::dial::start::auth_refused(&said) {
+                on_login(Login::Denied);
+            }
+            drop(on_login);
             relays.0.lock().unwrap().remove(&id);
             let done = Response {
                 id,
@@ -157,7 +148,6 @@ impl Relays {
             };
             out.push(&done, &[]);
         });
-        Ok(())
     }
 
     /// 客户端发来的字节写进 ssh 的标准输入；`eof` 为真时写完关掉它。转接已经结束就丢掉。
@@ -176,41 +166,44 @@ impl Relays {
 
     /// 结束一条转接（客户端取消了）；不是转接的编号就什么也不做。
     pub fn kill(&self, id: u64) {
-        let killer = self
-            .0
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|relay| relay.killer.clone());
+        let ctl = (self.0.lock().unwrap().get(&id)).map(|relay| relay.ctl.clone());
         // 不会卡住读下一个请求：Windows 上要启动 taskkill，kill 放在别的线程里做
-        if let Some(killer) = killer {
-            killer.kill();
+        if let Some(ctl) = ctl {
+            ctl.kill();
+        }
+    }
+
+    /// 名单变了（现在是 `store`）：照旧设置连着的转接结束掉。
+    pub fn follow(&self, store: &Store) {
+        let stale: Vec<Arc<dyn Ctl>> = (self.0.lock().unwrap().values())
+            .filter(|relay| !relay.way.holds(store))
+            .map(|relay| relay.ctl.clone())
+            .collect();
+        for ctl in stale {
+            ctl.kill();
         }
     }
 
     /// 结束所有转接（客户端断开了）。
     pub fn kill_all(&self) {
-        let killers: Vec<Killer> = self
-            .0
-            .lock()
-            .unwrap()
-            .values()
-            .map(|relay| relay.killer.clone())
+        let ctls: Vec<Arc<dyn Ctl>> = (self.0.lock().unwrap().values())
+            .map(|relay| relay.ctl.clone())
             .collect();
-        for killer in killers {
-            killer.kill();
+        for ctl in ctls {
+            ctl.kill();
         }
     }
 }
 
-/// 把一根管子里读到的原样发给客户端，读到头为止。客户端收得慢时 [`Outbox::send`] 会等，
-/// ssh 跟着慢下来。
-fn pump(mut from: impl Read, id: u64, err: bool, out: &Outbox) {
+/// 把一根管子里读到的原样发给客户端，读到头为止；每读到一块先给 `seen` 看。客户端收得慢时
+/// [`Outbox::send`] 会等，ssh 跟着慢下来。
+fn pump(mut from: impl Read, id: u64, err: bool, out: &Outbox, mut seen: impl FnMut(&[u8])) {
     let mut buf = vec![0u8; fr_core::exec::CHUNK_SIZE];
     loop {
         match from.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
+                seen(&buf[..n]);
                 let header = Response {
                     id,
                     chunk: true,
@@ -229,7 +222,11 @@ fn pump(mut from: impl Read, id: u64, err: bool, out: &Outbox) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dial::Tags;
+    use crate::sshx::answers;
+    use fr_core::hop;
     use fr_core::store::Server;
+    use std::path::Path;
 
     fn store() -> Store {
         let server = |id: &str, jump: Option<&str>| Server {
@@ -260,13 +257,38 @@ mod tests {
             .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
     }
 
+    fn asker<'a>(env: &'a [(String, String)], helper: &'a Path, quiet: bool) -> Asker<'a> {
+        Asker {
+            conn: 7,
+            request: 31,
+            env,
+            helper,
+            quiet,
+        }
+    }
+
     #[test]
-    fn 照这台的配置连_跳板机的密码也问发起的客户端() {
+    fn 照这台的名单连_开不了密码转发时只用密钥() {
         let env = vec![(fr_core::askpass::TAG_ENV.to_string(), "c7".to_string())];
         let helper = Path::new(r"C:\Users\me\.kuai\1.14.0-abc\kuaid.exe");
-        let cmd = command(&store(), ("s91", "true"), &env, helper, false).unwrap();
+        let none = |_: &str| None;
+        let run = |server: &str, quiet: bool| {
+            command(
+                &store(),
+                &none,
+                (server, "true"),
+                &asker(&env, helper, quiet),
+                &[],
+            )
+        };
+        let (cmd, tags, way) = run("s91", false).unwrap();
+        assert!(tags.is_empty());
+        // 照什么连的：跳板机在前，目标主机在后
+        assert_eq!(way.nodes().0.id, "s91");
+        assert_eq!(way.nodes().1.len(), 1);
+        assert!(way.holds(&store()));
         let list = args(&cmd);
-        // 目标服务器用密码登录，命令在最后
+        // 目标主机用密码登录，命令在最后
         assert!(list.contains(&"PreferredAuthentications=keyboard-interactive,password".into()));
         assert_eq!(
             list[list.len() - 3..],
@@ -279,6 +301,8 @@ mod tests {
             .find(|arg| arg.starts_with("ProxyCommand="))
             .unwrap();
         assert!(proxy.contains("kuaid.exe\" --ssh-hop 0 %h %p"), "{proxy}");
+        // 问不了人：不许 ssh 问，标记用客户端的
+        assert!(list.contains(&"BatchMode=yes".into()));
         assert_eq!(
             env_of(&cmd, fr_core::askpass::TAG_ENV).as_deref(),
             Some("c7")
@@ -291,15 +315,69 @@ mod tests {
         assert!(hops.contains("\"tag\":\"c7\""), "{hops}");
 
         // 直接连的：10 秒连不上就放弃
-        let direct = args(&command(&store(), ("s49", "true"), &env, helper, false).unwrap());
+        let direct = args(&run("s49", false).unwrap().0);
         assert!(direct.contains(&"ConnectTimeout=10".into()));
         assert!(direct.contains(&"IdentitiesOnly=yes".into()));
-        assert!(command(&store(), ("没有", "true"), &env, helper, false).is_err());
-        // 客户端在后台重连（quiet）：不问人，要密码、要确认主机密钥就失败；跳板机也一样
-        let quiet = command(&store(), ("s91", "true"), &env, helper, true).unwrap();
-        assert!(args(&quiet).contains(&"BatchMode=yes".into()));
-        let hops = env_of(&quiet, hop::HOPS_ENV).unwrap();
+        assert!(run("没有", false).is_err());
+    }
+
+    #[test]
+    fn 存着的密码自动回答_没存的问发起的客户端_带着转接的请求编号() {
+        use crate::sshx::answers::{Asked, Reply};
+        let env = vec![(fr_core::askpass::TAG_ENV.to_string(), "c7".to_string())];
+        let helper = Path::new("kuaid");
+        let askpass = vec![("SSH_ASKPASS".to_string(), "kuaid".to_string())];
+        // 目标主机 s91 的密码存着，跳板机 s49 的没存
+        let saved = |id: &str| (id == "s91").then(|| "pw91".to_string());
+        let run = |quiet: bool| {
+            command(
+                &store(),
+                &saved,
+                ("s91", "true"),
+                &asker(&env, helper, quiet),
+                &askpass,
+            )
+            .unwrap()
+        };
+        let (cmd, tags, _) = run(false);
+        // 各台各有标记：跳板机在前，目标主机在后
+        assert_eq!(tags.len(), 2);
+        assert_eq!(
+            env_of(&cmd, fr_core::askpass::TAG_ENV).as_deref(),
+            Some(tags[1].as_str())
+        );
+        let hops = env_of(&cmd, hop::HOPS_ENV).unwrap();
+        assert!(hops.contains(&tags[0]), "{hops}");
+        assert!(!args(&cmd).contains(&"BatchMode=yes".into()));
+        let ask = "root@s91's password: ";
+        assert_eq!(
+            answers::reply(&tags[1], ask),
+            Some(Reply::Saved("pw91".into()))
+        );
+        // 存着的不对、ssh 再问：问发起的客户端，带着转接的请求编号、是哪台、上次的不对
+        assert_eq!(
+            answers::reply(&tags[1], ask),
+            Some(Reply::Ask(Asked::new(7, 31, "s91", true)))
+        );
+        assert_eq!(
+            answers::reply(&tags[0], ask),
+            Some(Reply::Ask(Asked::new(7, 31, "s49", false)))
+        );
+        drop(Tags(tags.clone()));
+        assert_eq!(answers::reply(&tags[0], ask), None);
+
+        // 客户端在后台重连（quiet）：存着的照答，没存的那台不许 ssh 问
+        let (cmd, tags, _) = run(true);
+        assert_eq!(tags.len(), 1);
+        assert!(!args(&cmd).contains(&"BatchMode=yes".into()));
+        let hops = env_of(&cmd, hop::HOPS_ENV).unwrap();
         assert!(hops.contains("BatchMode=yes"), "{hops}");
+        assert_eq!(
+            answers::reply(&tags[0], ask),
+            Some(Reply::Saved("pw91".into()))
+        );
+        assert_eq!(answers::reply(&tags[0], ask), Some(Reply::Refuse));
+        drop(Tags(tags));
     }
 
     #[test]
@@ -310,7 +388,9 @@ mod tests {
         // 拿 git 当被连的那一头：hash-object 读完标准输入才输出
         let mut cmd = Command::new("git");
         cmd.args(["hash-object", "--stdin"]);
-        relays.open(5, cmd, &out).unwrap();
+        let pipes = crate::dial::pipes::spawn(cmd).unwrap();
+        let way = Way::of(&store(), "s49").unwrap();
+        relays.open(5, (pipes, way), &out, |_| {});
         relays.input(5, b"hel".to_vec(), false);
         relays.input(5, b"lo\n".to_vec(), true);
         let mut reader = std::io::BufReader::new(reader);

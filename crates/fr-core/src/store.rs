@@ -124,9 +124,19 @@ pub struct Server {
     /// 跳板机：另一台服务器的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
-    /// 它是哪台电脑：它的 kuaid 握手时报的标识（[`machine_id`]）。这台电脑的 Kuai 连上过它才知道
+    /// 它是哪台电脑：它的 kuaid 握手时报的标识（[`machine_id`]）。这台电脑的 kuaid 连上过它才知道
+    /// （[`Op::SeenServer`]）；改了地址、跳板机就清掉
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// 初始目录：浏览目录从这里开始；空着从主目录开始
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_dir: Option<String>,
+    /// 客户端启动时不自动连它
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual_connect: bool,
+    /// 停用：配置留着，不连它
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
 }
 
 /// SSH 页的一台主机：只用 SSH 连，密码、口令不在这里。
@@ -410,6 +420,23 @@ pub enum Op {
     SetServers {
         servers: Vec<Server>,
     },
+    /// 加一台主机。`id` 由发起的一方起，和已有的重了就失败
+    AddServer {
+        server: Server,
+    },
+    /// 按 id 换掉一台主机的设置。[`Server::machine`] 不由它改：地址、跳板机没变就留着原来的，变了清掉
+    SetServer {
+        server: Server,
+    },
+    /// 删一台主机（主机上的东西不动）：经它跳转的改成直接连，各个工作区里它上面的仓库去掉
+    RemoveServer {
+        id: String,
+    },
+    /// 记下主机是哪台电脑（[`Server::machine`]）。kuaid 连上时自己记；没有这台主机就不记
+    SeenServer {
+        id: String,
+        machine: String,
+    },
     /// 换掉预设列表和「默认运行」。`presets` 为 None
     /// 是没改过，用客户端内置的
     SetPresets {
@@ -508,6 +535,44 @@ fn same_path(a: &str, b: &str, windows: bool) -> bool {
     match windows {
         true => crate::dir::windows_key(&trim(a)) == crate::dir::windows_key(&trim(b)),
         false => trim(a) == trim(b),
+    }
+}
+
+impl Server {
+    /// 存之前规整一遍：名字、地址去掉首尾空白，空的选项当没填；缺 id、缺地址报错。
+    pub fn checked(&self) -> Result<Server> {
+        let text = |value: &Option<String>| {
+            (value.as_deref().map(str::trim))
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let server = Server {
+            id: self.id.trim().to_string(),
+            name: self.name.trim().to_string(),
+            destination: self.destination.trim().to_string(),
+            identity_file: text(&self.identity_file),
+            jump: text(&self.jump),
+            machine: text(&self.machine),
+            start_dir: text(&self.start_dir),
+            ..self.clone()
+        };
+        if server.id.is_empty() {
+            bail!(tr("主机 ID 为空"));
+        }
+        // id 写进 `sa>sb` 这样的路径里
+        if server.id.contains(['>', '/', ' ']) {
+            bail!(tr("主机 ID 无效"));
+        }
+        if server.destination.is_empty() {
+            bail!(tr("主机地址为空"));
+        }
+        if server.jump.as_deref() == Some(server.id.as_str()) {
+            bail!(
+                "{}",
+                tf!("主机 {name} 的跳板机设置有循环", name = server.name)
+            );
+        }
+        Ok(server)
     }
 }
 
@@ -611,6 +676,43 @@ impl Store {
             }
             Op::SetServers { servers } => {
                 self.servers = servers.clone();
+            }
+            Op::AddServer { server } => {
+                let server = server.checked()?;
+                if self.server(&server.id).is_some() {
+                    bail!("{}", tf!("主机 {id} 已存在", id = server.id));
+                }
+                let id = server.id.clone();
+                self.servers.push(server);
+                self.route(&id)?;
+            }
+            Op::SetServer { server } => {
+                let mut server = server.checked()?;
+                let at = (self.servers.iter())
+                    .position(|old| old.id == server.id)
+                    .with_context(|| tf!("未找到主机 {id}", id = server.id))?;
+                let old = &self.servers[at];
+                let moved = old.destination != server.destination || old.jump != server.jump;
+                server.machine = match moved {
+                    true => None,
+                    false => old.machine.clone(),
+                };
+                let id = server.id.clone();
+                self.servers[at] = server;
+                self.route(&id)?;
+            }
+            Op::RemoveServer { id } => {
+                self.servers.retain(|server| server.id != *id);
+                for server in &mut self.servers {
+                    if server.jump.as_deref() == Some(id) {
+                        server.jump = None;
+                    }
+                }
+            }
+            Op::SeenServer { id, machine } => {
+                if let Some(server) = self.servers.iter_mut().find(|server| server.id == *id) {
+                    server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
+                }
             }
             Op::SetPresets { presets, default } => {
                 self.presets = presets.clone();
@@ -1024,10 +1126,19 @@ pub struct Updated {
 /// 写文件的 Kuai 都走这里：原来 kuaid 拿第一次读到、一直留在内存里的那份当底子，Kuai 直接写进去的
 /// 改动会被它下一次保存盖掉。
 pub fn update(path: &Path, ops: &[Op], windows: bool) -> Result<Updated> {
+    update_with(path, windows, |_| ops.to_vec())
+}
+
+/// 同 [`update`]，改动由 `plan` 看着锁里读到的最新那份来定（它和文件之间不会被别处插进一次改动）。
+pub fn update_with(
+    path: &Path,
+    windows: bool,
+    plan: impl FnOnce(&Store) -> Vec<Op>,
+) -> Result<Updated> {
     let _lock = lock(path)?;
     let before = load(path);
     let mut after = before.clone();
-    let changed = after.apply(ops, windows)?;
+    let changed = after.apply(&plan(&before), windows)?;
     if changed {
         save(path, &after)?;
     }
@@ -1422,6 +1533,166 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.workspaces[0].repos, [on("s15")]);
+    }
+
+    #[test]
+    fn 主机_加_改_删_一台一台来() {
+        let server = |id: &str, jump: Option<&str>| Server {
+            id: id.into(),
+            name: format!(" {id} "),
+            destination: format!(" root@{id} "),
+            jump: jump.map(str::to_string),
+            identity_file: Some("  ".into()),
+            ..Server::default()
+        };
+        let add = |server: Server| Op::AddServer { server };
+        let mut store = Store::default();
+        store
+            .apply(
+                &[add(server("s49", None)), add(server("s15", Some("s49")))],
+                false,
+            )
+            .unwrap();
+        // 存之前规整过
+        assert_eq!(store.servers[0].name, "s49");
+        assert_eq!(store.servers[0].destination, "root@s49");
+        assert_eq!(store.servers[0].identity_file, None);
+        // 重了的 id、不在的跳板机、缺地址、id 里有路径用的字符：整串不算
+        let before = store.clone();
+        assert!(store.apply(&[add(server("s15", None))], false).is_err());
+        assert!(
+            store
+                .apply(&[add(server("s91", Some("没有")))], false)
+                .is_err()
+        );
+        let blank = Server {
+            destination: " ".into(),
+            ..server("s91", None)
+        };
+        assert!(store.apply(&[add(blank)], false).is_err());
+        assert!(store.apply(&[add(server("a>b", None))], false).is_err());
+        assert!(store.apply(&[add(server("", None))], false).is_err());
+        assert_eq!(store, before);
+
+        // 是哪台电脑由 kuaid 连上时记；改设置时不由客户端说，地址、跳板机变了才清掉
+        let seen = |id: &str, machine: &str| Op::SeenServer {
+            id: id.into(),
+            machine: machine.into(),
+        };
+        store
+            .apply(&[seen("s15", "m15"), seen("没有", "m0")], false)
+            .unwrap();
+        assert_eq!(store.server("s15").unwrap().machine.as_deref(), Some("m15"));
+        let renamed = Server {
+            name: "十五".into(),
+            machine: Some("客户端说的".into()),
+            disabled: true,
+            manual_connect: true,
+            start_dir: Some(" /data ".into()),
+            ..server("s15", Some("s49"))
+        };
+        store
+            .apply(&[Op::SetServer { server: renamed }], false)
+            .unwrap();
+        let got = store.server("s15").unwrap();
+        assert_eq!(got.machine.as_deref(), Some("m15"));
+        assert_eq!(
+            (got.name.as_str(), got.disabled, got.manual_connect),
+            ("十五", true, true)
+        );
+        assert_eq!(got.start_dir.as_deref(), Some("/data"));
+        let moved = Server {
+            destination: "root@other".into(),
+            ..server("s15", Some("s49"))
+        };
+        store
+            .apply(&[Op::SetServer { server: moved }], false)
+            .unwrap();
+        assert_eq!(store.server("s15").unwrap().machine, None);
+        // 没有的改不了；绕成圈的不让改
+        assert!(
+            store
+                .apply(
+                    &[Op::SetServer {
+                        server: server("s91", None)
+                    }],
+                    false
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .apply(
+                    &[Op::SetServer {
+                        server: server("s49", Some("s15"))
+                    }],
+                    false
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .apply(
+                    &[Op::SetServer {
+                        server: server("s49", Some("s49"))
+                    }],
+                    false
+                )
+                .is_err()
+        );
+
+        // 删跳板机：经它连的改成直接连，工作区里它上面的仓库去掉
+        let on = |id: &str| RepoRef {
+            server: Some(id.into()),
+            path: "/data/x".into(),
+        };
+        store
+            .apply(
+                &[
+                    add_workspace("w", "a"),
+                    put("w", on("s49")),
+                    put("w", on("s15")),
+                ],
+                false,
+            )
+            .unwrap();
+        store
+            .apply(&[Op::RemoveServer { id: "s49".into() }], false)
+            .unwrap();
+        assert!(store.server("s49").is_none());
+        assert_eq!(store.server("s15").unwrap().jump, None);
+        assert_eq!(store.workspaces[0].repos, [on("s15")]);
+        // 没有的再删一次：没有改动，版本号不动
+        let version = store.version;
+        assert!(
+            !store
+                .apply(&[Op::RemoveServer { id: "s49".into() }], false)
+                .unwrap()
+        );
+        assert_eq!(store.version, version);
+    }
+
+    #[test]
+    fn 主机新加的几项_默认的不写进文件() {
+        let server = Server {
+            id: "s1".into(),
+            name: "B".into(),
+            destination: "root@host-b".into(),
+            ..Server::default()
+        };
+        let text = serde_json::to_string(&server).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":"s1","name":"B","destination":"root@host-b"}"#
+        );
+        let full = Server {
+            start_dir: Some("/data".into()),
+            manual_connect: true,
+            disabled: true,
+            ..server
+        };
+        let text = serde_json::to_string(&full).unwrap();
+        assert_eq!(serde_json::from_str::<Server>(&text).unwrap(), full);
     }
 
     #[test]

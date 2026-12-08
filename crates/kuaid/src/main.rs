@@ -18,8 +18,8 @@
 //! kuaid 尽量少做事：`git` 方法执行客户端给的任意 git 参数，原样回传输出，解析和布局都在
 //! 客户端做。协议见 `fr_core::protocol`。
 //!
-//! 还保存这台电脑的仓库列表和工作区（见 `workspaces`），并替连上来的客户端连这台电脑
-//! 配置的服务器（见 `relay`）：经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。
+//! 还保存这台电脑的仓库列表、工作区和主机名单（见 `workspaces`），替前端连名单里的主机（见 `dial`），
+//! 替别的电脑连这台的名单里的主机（见 `relay`）；经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。
 
 mod agent;
 mod archive;
@@ -34,6 +34,7 @@ mod daemon;
 #[cfg(windows)]
 #[path = "daemon_win.rs"]
 mod daemon;
+mod dial;
 mod dirs;
 mod entry;
 mod events;
@@ -45,8 +46,10 @@ mod names;
 mod out;
 #[cfg(windows)]
 mod pipe;
+mod private;
 mod proxy;
 mod relay;
+mod secrets;
 mod sshx;
 mod tasks;
 mod term;
@@ -62,7 +65,7 @@ fn main() {
     if let Some(code) = fr_core::askpass::run_helper() {
         std::process::exit(code);
     }
-    // 替客户端经跳板机连服务器时（见 `relay`），被 ssh 当作 ProxyCommand 启动
+    // 经跳板机连主机时（见 `dial`、`relay`），被 ssh 当作 ProxyCommand 启动
     if let Some(code) = fr_core::hop::run_helper() {
         std::process::exit(code);
     }
@@ -129,8 +132,19 @@ fn stdio() {
     {
         shared.start_askpass(dir);
     }
-    conn::serve(&shared, std::io::stdin().lock(), std::io::stdout());
-    // 不常驻：客户端走了，终端里的程序也结束（等它们退出再走，不理挂断的等到被强杀）
+    // 挂断：标准输入没法从别的线程叫停，直接收尾退出
+    let ending = shared.clone();
+    let hangup = move || {
+        finish(&ending);
+        std::process::exit(0);
+    };
+    conn::serve(&shared, std::io::stdin().lock(), std::io::stdout(), hangup);
+    finish(&shared);
+}
+
+/// 不常驻的收尾：客户端走了，终端里的程序也结束（等它们退出再走，不理挂断的等到被强杀）。
+fn finish(shared: &conn::Shared) {
+    shared.hosts.stop_all();
     shared.agents.stop_all();
     shared.forwards.stop_all();
     shared.archive.stop_all(&shared);
