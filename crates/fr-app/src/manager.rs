@@ -78,6 +78,8 @@ pub struct ManagerView {
     conn_form: Option<(String, Entity<HostForm>)>,
     /// 「常驻进程」里代理那一行（见 [`Self::proxy_field`]）
     proxy_field: Option<Entity<crate::proxy::ProxyField>>,
+    /// 「预设」下面的「kuai 技能」（见 [`Self::skill_card`]）
+    skill_card: Option<Entity<crate::skill::SkillCard>>,
     /// 主机主目录下找到的仓库（连上、列表还空着时找一次，见 [`Self::discover`]）
     discovered: std::collections::HashMap<String, Discovered>,
     _subscriptions: Vec<Subscription>,
@@ -191,6 +193,7 @@ impl ManagerView {
             adding: None,
             conn_form: None,
             proxy_field: None,
+            skill_card: None,
             discovered: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         }
@@ -739,6 +742,27 @@ impl ManagerView {
         Some(field)
     }
 
+    /// 预设页下面的「kuai 技能」：那台的常驻进程认得技能（握手时报了 `skill`）才有。连接断开后照旧
+    /// 显示读到过的（只读）；换了主机重新建。
+    fn skill_card(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::skill::SkillCard>> {
+        if let Some(card) = self.skill_card.as_ref().filter(|c| c.read(cx).key() == key) {
+            return Some(card.clone());
+        }
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_SKILL));
+        if !can {
+            return None;
+        }
+        let app = self.app.clone();
+        let card = cx.new(|cx| crate::skill::SkillCard::new(app, key, cx));
+        self.skill_card = Some(card.clone());
+        Some(card)
+    }
+
     /// 到左边的某一项；`filter` 是仓库列表先筛哪个工作区（工作区的 id，None 不动）。
     pub fn show_section(
         &mut self,
@@ -751,6 +775,12 @@ impl ManagerView {
         self.section = section;
         if let Some(filter) = filter {
             self.filter = filter;
+        }
+        // 回到预设页时「kuai 技能」再读一次：命令行可能装过、卸过
+        if section == Section::Presets
+            && let Some(card) = self.skill_card.clone()
+        {
+            card.update(cx, |card, cx| card.reload(cx));
         }
         cx.notify();
     }
@@ -2616,6 +2646,10 @@ impl Render for ManagerView {
         }
         if !relay && self.section == Section::Presets {
             parts.push(crate::presets::host_section(&self.app, &selected, cx));
+            let loaded = self.app.read(cx).machine(&selected).is_some();
+            if loaded && let Some(card) = self.skill_card(&selected, cx) {
+                parts.push(card.into_any_element());
+            }
         }
         // 目录映射那一栏自己带标题
         if !relay

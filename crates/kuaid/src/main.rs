@@ -50,6 +50,7 @@ mod private;
 mod proxy;
 mod relay;
 mod secrets;
+mod skill;
 mod sshx;
 mod tasks;
 mod term;

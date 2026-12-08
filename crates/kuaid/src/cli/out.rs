@@ -55,6 +55,32 @@ pub fn cancelled() -> anyhow::Error {
     .into()
 }
 
+/// 没办成（退出码 1），不是接口回的错误：等超时了、程序等人确认。
+pub fn failed(message: impl Into<String>) -> anyhow::Error {
+    Fail {
+        code: FAILED,
+        message: message.into(),
+    }
+    .into()
+}
+
+/// 时长：`30s`、`10m`、`2h`，只写数是秒。
+pub fn parse_span(text: &str) -> Result<std::time::Duration> {
+    let text = text.trim();
+    let bad = || usage(tf!("时长格式无效：{text}", text = text));
+    let (number, scale) = match text.char_indices().last() {
+        Some((at, 's')) => (&text[..at], 1),
+        Some((at, 'm')) => (&text[..at], 60),
+        Some((at, 'h')) => (&text[..at], 3600),
+        _ => (text, 1),
+    };
+    let n: u64 = number.trim().parse().map_err(|_| bad())?;
+    match n {
+        0 => Err(bad()),
+        n => Ok(std::time::Duration::from_secs(n.saturating_mul(scale))),
+    }
+}
+
 /// 错误对应的退出码：自己标的、常驻进程回的错误码。
 pub fn exit_code(err: &anyhow::Error) -> i32 {
     if let Some(fail) = err.chain().find_map(|cause| cause.downcast_ref::<Fail>()) {

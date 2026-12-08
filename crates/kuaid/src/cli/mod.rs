@@ -42,6 +42,7 @@ mod files;
 mod out;
 mod path;
 mod session;
+mod skill;
 mod ssh;
 mod task;
 mod tty;
@@ -121,6 +122,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Paths => daemon::paths(ctx),
         Cmd::Log(args) => daemon::log(ctx, args),
         Cmd::Quota(args) => daemon::quota(ctx, args),
+        Cmd::Models(args) => session::models(ctx, args),
         Cmd::Api(args) => daemon::api(ctx, args),
         Cmd::Version => daemon::version(ctx),
         Cmd::Help { command } => help(&command),
@@ -140,6 +142,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Task(cmd) => task::task(ctx, cmd),
         Cmd::Fs(cmd) => files::fs(ctx, cmd),
         Cmd::Drop(cmd) => files::drop_files(ctx, cmd),
+        Cmd::Skill(cmd) => skill::skill(ctx, cmd),
     }
 }
 

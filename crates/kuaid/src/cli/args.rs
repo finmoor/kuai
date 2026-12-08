@@ -50,6 +50,8 @@ pub enum Cmd {
     Log(LogArgs),
     #[command(about = tr("订阅额度"))]
     Quota(QuotaArgs),
+    #[command(about = tr("程序在此主机上可用的模型和权限模式"))]
+    Models(ModelsArgs),
     #[command(about = tr("直接调用接口"))]
     Api(ApiArgs),
     #[command(about = tr("版本"))]
@@ -92,6 +94,8 @@ pub enum Cmd {
     Fs(FsCmd),
     #[command(subcommand, about = tr("发送到终端的文件"))]
     Drop(DropCmd),
+    #[command(subcommand, about = tr("给 AI 程序的 kuai 技能"))]
+    Skill(SkillCmd),
 }
 
 // ---------- 常驻进程 ----------
@@ -165,6 +169,14 @@ pub enum Provider {
 }
 
 #[derive(Args)]
+pub struct ModelsArgs {
+    #[arg(value_name = trc("参数名", "程序"), help = tr("claude、codex、opencode、agy 或预设的名称"))]
+    pub program: String,
+    #[arg(long, help = tr("重新读取，不使用缓存"))]
+    pub refresh: bool,
+}
+
+#[derive(Args)]
 pub struct ApiArgs {
     #[arg(value_name = trc("参数名", "方法"), help = tr("如 session.list"))]
     pub method: String,
@@ -212,8 +224,10 @@ pub enum SessionCmd {
         no_paste: bool,
         #[arg(long, help = tr("发送文字后按 Enter（仅终端）"))]
         enter: bool,
-        #[arg(long, help = tr("等待本轮结束后输出回复（仅对话）"))]
+        #[arg(long, help = tr("等待结束后输出：对话为本轮的回复，终端为命令运行完后新增的内容"))]
         wait: bool,
+        #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
+        timeout: Option<String>,
     },
     #[command(about = tr("向终端发送按键"))]
     Keys {
@@ -311,8 +325,41 @@ pub struct SessionNew {
     pub model: Option<String>,
     #[arg(long, value_name = trc("参数名", "深度"), requires = "chat", help = tr("思考深度"))]
     pub effort: Option<String>,
+    #[arg(long, value_enum, value_name = trc("参数名", "模式"), requires = "chat", help = tr("权限模式；可用的和默认的见 kuai models"))]
+    pub mode: Option<ModeArg>,
     #[arg(long, help = tr("新建后接入"))]
     pub attach: bool,
+    #[arg(long, requires = "chat", conflicts_with = "attach", help = tr("等待首轮结束后输出回复（仅对话）"))]
+    pub wait: bool,
+    #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
+    pub timeout: Option<String>,
+}
+
+/// 对话会话的权限模式（`fr_core::agent::Mode` 的编号），各程序支持的见 `kuai models`。
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ModeArg {
+    #[value(help = tr("每次询问"))]
+    Supervised,
+    #[value(help = tr("自动接受修改"))]
+    Edits,
+    #[value(help = tr("规划"))]
+    Plan,
+    #[value(help = tr("自动"))]
+    Auto,
+    #[value(help = tr("完全访问"))]
+    Full,
+}
+
+impl ModeArg {
+    pub fn id(self) -> &'static str {
+        match self {
+            ModeArg::Supervised => "supervised",
+            ModeArg::Edits => "edits",
+            ModeArg::Plan => "plan",
+            ModeArg::Auto => "auto",
+            ModeArg::Full => "full",
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1045,4 +1092,27 @@ pub enum DropCmd {
         #[arg(required = true, value_name = trc("参数名", "名称"), help = tr("- 表示从标准输入读取"))]
         names: Vec<String>,
     },
+}
+
+// ---------- 技能 ----------
+
+/// 给 AI 程序的 kuai 技能：写进程序读技能的目录（`~/.claude/skills` 这样的）下的 `kuai/`。
+#[derive(Subcommand)]
+pub enum SkillCmd {
+    #[command(about = tr("列出技能目录和安装状态"))]
+    List,
+    #[command(about = tr("安装到技能目录；已安装的更新为此版本"))]
+    Install {
+        #[arg(required_unless_present = "preset", value_name = trc("参数名", "目录"), help = tr("如 ~/.claude/skills；装在其中的 kuai 子目录"))]
+        dirs: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "预设"), conflicts_with = "dirs", help = tr("安装到此预设的程序读取的目录"))]
+        preset: Option<String>,
+    },
+    #[command(about = tr("卸载"))]
+    Uninstall {
+        #[arg(required = true, value_name = trc("参数名", "目录"), help = tr("技能目录；- 表示从标准输入读取"))]
+        dirs: Vec<String>,
+    },
+    #[command(about = tr("输出技能的内容"))]
+    Show,
 }

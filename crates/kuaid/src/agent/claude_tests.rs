@@ -504,6 +504,7 @@ fn start_args(command: &str, mode: &str) -> StartArgs {
     StartArgs {
         command: command.into(),
         cwd: std::path::PathBuf::from("."),
+        term: String::new(),
         model: String::new(),
         effort: String::new(),
         mode: mode.into(),
@@ -575,6 +576,7 @@ fn 快速模式只在选了时带() {
         let args = args(&StartArgs {
             command: "claude".into(),
             cwd: std::path::PathBuf::from("."),
+            term: String::new(),
             model: String::new(),
             effort: String::new(),
             mode: String::new(),
@@ -720,6 +722,7 @@ fn settings_里设的环境变量交给程序() {
             program.display()
         ),
         cwd: dir.clone(),
+        term: String::new(),
         model: String::new(),
         effort: String::new(),
         mode: String::new(),

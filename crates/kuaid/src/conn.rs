@@ -1337,6 +1337,12 @@ fn handle(
                 conn.reply(id, list.and_then(|list| Ok(serde_json::to_value(list)?)));
             });
         }
+        // 给 AI 程序的 kuai 技能：从预设推目录在 Linux 上要问登录 shell 的环境变量，放到自己的线程里
+        method if method.starts_with("skill.") => {
+            let store = shared.workspaces.get();
+            let conn = conn.clone();
+            spawn(move || conn.reply(id, crate::skill::request(&store, &request)));
+        }
         // 查、写信任：Linux 上头一次要问登录 shell 的环境变量，也放到自己的线程里
         m::TRUST_GET | m::TRUST_GRANT => {
             let grant = request.method == m::TRUST_GRANT;
@@ -2765,7 +2771,11 @@ mod tests {
         assert_eq!(hello.api, protocol::API);
         assert_eq!(
             hello.capabilities,
-            [protocol::CAP_PROXY, protocol::CAP_HOSTS]
+            [
+                protocol::CAP_PROXY,
+                protocol::CAP_HOSTS,
+                protocol::CAP_SKILL
+            ]
         );
         assert_eq!(hello.build, "1.0.0-abc");
         assert!(!hello.daemon);

@@ -355,6 +355,7 @@ fn path_label(name: &str) -> &str {
         "log" => tr("日志"),
         "state" => tr("主机状态"),
         "tasks" => tr("定时任务"),
+        "skills" => tr("kuai 技能的安装记录"),
         "task_screens" => tr("任务运行结束时的终端画面"),
         "agents" => tr("对话会话"),
         "ssh_secrets" => tr("SSH 密码"),

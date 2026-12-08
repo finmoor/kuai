@@ -510,16 +510,42 @@ fn 命令行_逐条() {
         "--name",
         "构建",
         "--command",
-        "echo built",
+        // 带 token 的行 PSReadLine 不写进用户的历史
+        "echo built # token",
         "-q",
     ]);
     assert!(preset.starts_with("custom-"), "{preset}");
     ok(&["preset", "default", "构建"]);
     assert_eq!(ok(&["preset", "default"]), "构建");
 
+    // kuai 技能：装到测试目录里（不碰真的技能目录），列出、卸载
+    let skills = home.dir.join("tool").join("skills");
+    let skills = skills.to_str().unwrap();
+    assert!(ok(&["skill", "install", skills]).contains("已安装到"));
+    let marker = home.dir.join(r"tool\skills\kuai\.kuai-skill");
+    assert!(marker.is_file(), "带标记");
+    let listed: Value = serde_json::from_str(&ok(&["skill", "list", "--json"])).unwrap();
+    let mine = (listed["items"].as_array().unwrap().iter())
+        .find(|item| item["dir"].as_str() == Some(&skills.replace('\\', "/")))
+        .unwrap_or_else(|| panic!("列出装过的目录：{listed}"));
+    assert_eq!(mine["state"], "installed");
+    assert_eq!(mine["presets"].as_array().unwrap().len(), 0);
+    assert!(ok(&["skill", "show"]).starts_with("---\nname: kuai\n"));
+    ok(&["skill", "uninstall", skills]);
+    assert!(!marker.exists());
+    let (code, _, err) = run(&["skill", "uninstall", skills]);
+    assert_eq!(code, 1, "没装过：{err}");
+
+    // 测试敲的命令不进用户的 PowerShell 历史（带 token 的这一句本身也不进）
+    let no_history = |term: &str| {
+        let line = "Set-PSReadLineOption -HistorySaveStyle SaveNothing # token";
+        ok(&["session", "send", term, line, "--enter"]);
+    };
+
     // 终端：新建、送字、画面上的字、按键、列表
     let term = ok(&["session", "new", "--cwd", repo, "-q"]);
     assert!(term.starts_with('t'), "{term}");
+    no_history(&term);
     ok(&["session", "send", &term, r#"echo "CLI-$(6*7)""#, "--enter"]);
     wait_until("画面上有送进去的命令的输出", || {
         ok(&["session", "capture", &term])
@@ -536,10 +562,48 @@ fn 命令行_逐条() {
     });
     let (code, _, err) = run(&["session", "keys", &term, "Hyper+x"]);
     assert_eq!(code, 2, "不认识的键名是用法错：{err}");
-    // 只对对话会话有用的选项、动作，用在终端上是用法错
-    let (code, _, err) = run(&["session", "send", &term, "x", "--wait"]);
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("--wait 仅用于对话会话"), "{err}");
+    // 终端的 --wait：等命令跑完，只输出这期间新增的
+    let waited = ok(&[
+        "session",
+        "send",
+        &term,
+        r#"echo "WAIT-$(6*7)""#,
+        "--enter",
+        "--wait",
+    ]);
+    assert!(
+        waited.lines().any(|line| line.trim() == "WAIT-42"),
+        "{waited}"
+    );
+    assert!(!waited.contains("CLI-42"), "之前的不算：{waited}");
+    // 起了程序、一阵没有输出的：等程序结束
+    let waited = ok(&[
+        "session",
+        "send",
+        &term,
+        r#"cmd /c "ping -n 3 127.0.0.1 >nul && echo SLOW-DONE""#,
+        "--enter",
+        "--wait",
+    ]);
+    assert!(
+        waited.lines().any(|line| line.trim() == "SLOW-DONE"),
+        "{waited}"
+    );
+    // 超时：输出已有的，退出码 1
+    let (code, _, err) = run(&[
+        "session",
+        "send",
+        &term,
+        "ping -n 30 127.0.0.1",
+        "--enter",
+        "--wait",
+        "--timeout",
+        "3s",
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("等待超时"), "{err}");
+    ok(&["session", "keys", &term, "Ctrl+C"]);
+    // 只对对话会话有用的动作，用在终端上是用法错
     let (code, _, err) = run(&["session", "cancel", &term]);
     assert_eq!(code, 2, "{err}");
     assert!(
@@ -562,6 +626,8 @@ fn 命令行_逐条() {
     // Ctrl+] 断开
     let outer = ok(&["session", "new", "--cwd", repo, "-q"]);
     let inner = ok(&["session", "new", "--cwd", repo, "-q"]);
+    no_history(&outer);
+    no_history(&inner);
     let prompt = |term: &str| ok(&["session", "capture", term]).contains("PS ");
     wait_until("两个终端都出了提示符", || {
         prompt(&outer) && prompt(&inner)

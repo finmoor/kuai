@@ -33,6 +33,7 @@ pub mod schedule;
 pub mod secrets;
 pub mod session_name;
 pub mod show;
+pub mod skill;
 pub mod ssh;
 pub mod ssh_import;
 pub mod stash;
