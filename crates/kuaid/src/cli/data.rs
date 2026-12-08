@@ -836,13 +836,15 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             Ok(())
         }
         HostCmd::Forward { host, port, listen } => {
-            let server = find_server(&store, &host)?;
+            // `A>B`：A 名下的 B，B 在 A 的名单里找
+            let (key, _) = client.locate(&host)?;
             let ask = HostForward {
-                host: server.id.clone(),
+                host: key,
                 port,
                 listen,
                 // 点名要的端口用不了就算失败，不悄悄换一个
                 strict: listen.is_some(),
+                ..HostForward::default()
             };
             // 一直开到这个命令被结束（Ctrl+C）：连接一断，常驻进程就停掉这条转发
             client.stream(m::HOST_FORWARD, serde_json::to_value(&ask)?, |chunk| {

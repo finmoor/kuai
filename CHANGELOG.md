@@ -8,6 +8,7 @@
 - 新增 `kuai host`：在命令行中添加、修改、删除、测试主机，保存密码，转发端口
 - 新增全局选项 `--host <主机>`：在电脑上直接操作该主机上的会话、仓库等，`--host A>B` 指经 A 连接的 B
 - 经其他主机连接的主机，由那台主机用它保存的密码登录
+- 经其他主机连接的主机也能转发端口
 - Linux 上主机的密码改存在 `~/.kuai` 下仅本人可读的文件中
 - 命令行中终端、对话的命令并入 `session`，去掉 `term`、`chat`
 - 新增 kuai 技能：在「管理此主机 → 预设」或用 `kuai skill install` 装给 Claude Code、Codex、OpenCode、Antigravity CLI 等，它们就会用 `kuai`
@@ -15,8 +16,11 @@
 - `kuai session new --chat` 新增 `--mode`（权限模式）、`--wait`（等首轮回复）
 - 终端也能 `kuai session send --wait`：等命令运行完，输出新增的内容；`--timeout` 限定最长等待
 - Claude Code、Codex 的对话会话中也设有 `KUAI_TERM`
+- 登录时的密码框写明是哪台主机
+- 在管理页切换主机时，转到该主机的管理页
 - 修复在密码框点「取消」后又弹出一次
 - 修复 Windows 主机设有 NoDefaultCurrentDirectoryInExePath 时无法连接
+- 修复经 Windows 主机连接其名下的主机时卡住
 
 ## 2.1.0
 

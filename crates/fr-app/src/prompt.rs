@@ -19,8 +19,8 @@ use gpui_kit::*;
 /// 一个密码请求：提示文字，和把回答送回去的口子（None 表示取消）。
 pub struct Request {
     prompt: String,
-    /// 是跳板机在问时，它的名字
-    jump: Option<String>,
+    /// 替哪台主机问的（连主机、测试连接、转发端口途中）
+    host: Option<fr_channel::PromptHost>,
     /// 同一次登录里又问了同一种：上次输入的不对
     retry: bool,
     reply: Sender<Option<String>>,
@@ -34,11 +34,11 @@ pub fn init() -> Prompts {
     let (tx, rx) = mpsc::unbounded();
     // 不许弹窗的（自动获取、自己在重连）在发问的那一头就当作取消了，到不了这里：见
     // `fr_core::askpass::NO_PROMPT` 和 `HostOptions::quiet`
-    let started = fr_channel::init_prompts(move |prompt, jump, retry| {
+    let started = fr_channel::init_prompts(move |prompt, host, retry| {
         let (reply, answer) = std::sync::mpsc::channel();
         tx.unbounded_send(Request {
             prompt: prompt.to_string(),
-            jump: jump.map(str::to_string),
+            host: host.cloned(),
             retry,
             reply,
         })
@@ -78,14 +78,21 @@ pub fn show_in_front(mut prompts: Prompts, cx: &mut App) -> Task<()> {
 fn open(request: Request, window: &mut Window, cx: &mut App) {
     let Request {
         prompt,
-        jump,
+        host,
         retry,
         reply,
     } = request;
-    // 跳板机在问：写明是哪一台，不然用户会当成是目标服务器的密码
-    let jump: Option<SharedString> = jump.map(|name| fr_core::tf!("跳板机：{name}", name).into());
+    // 写明是替哪台问的：跳板机问的尤其要写，不然用户会当成是要连的那台的密码
+    let host: Option<SharedString> = host.map(|host| {
+        let name = host.name;
+        match host.jump {
+            true => fr_core::tf!("跳板机：{name}", name),
+            false => fr_core::tf!("主机：{name}", name),
+        }
+        .into()
+    });
     if fr_core::askpass::is_confirm(&prompt) {
-        return open_host_key(&prompt, jump, reply, window, cx);
+        return open_host_key(&prompt, host, reply, window, cx);
     }
     let secret = fr_core::askpass::is_secret(&prompt);
     let input = cx.new(|cx| InputState::new(window, cx).masked(secret));
@@ -133,8 +140,8 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
             .child(
                 v_flex()
                     .gap_3()
-                    .when_some(jump.clone(), |body, jump| {
-                        body.child(div().text_sm().child(jump))
+                    .when_some(host.clone(), |body, host| {
+                        body.child(div().text_sm().child(host))
                     })
                     .when_some(explain.clone(), |body, explain| {
                         body.child(div().text_sm().whitespace_normal().child(explain))
@@ -283,7 +290,7 @@ fn classify(prompt: &str, secret: bool) -> (&'static str, Option<SharedString>) 
 /// ssh 放弃这次连接。回车不算确认：弹窗可能在用户正往别处打字时出来，点了按钮才信任。
 fn open_host_key(
     prompt: &str,
-    jump: Option<SharedString>,
+    host: Option<SharedString>,
     reply: Sender<Option<String>>,
     window: &mut Window,
     cx: &mut App,
@@ -296,8 +303,8 @@ fn open_host_key(
     window.open_dialog(cx, move |dialog, _, cx| {
         let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
         let (trust, cancel, dismiss) = (reply.clone(), reply.clone(), reply.clone());
-        let body = v_flex().gap_3().when_some(jump.clone(), |body, jump| {
-            body.child(div().text_sm().child(jump))
+        let body = v_flex().gap_3().when_some(host.clone(), |body, host| {
+            body.child(div().text_sm().child(host))
         });
         let body = match &key {
             Some(key) => {

@@ -87,6 +87,8 @@ pub struct Client {
     pub writer: Writer,
     next: u64,
     pub hello: Hello,
+    /// 通到了哪台主机（本机名单里的键，见 [`Self::join`]）；本机是 None
+    joined: Option<String>,
 }
 
 /// 流里的一块。
@@ -175,6 +177,7 @@ impl Client {
             writer: Writer(Arc::new(Mutex::new(stream))),
             next: 1,
             hello: Hello::default(),
+            joined: None,
         };
         let ask = json!({
             "api": protocol::API,
@@ -193,9 +196,21 @@ impl Client {
         Ok(client)
     }
 
-    /// 通到 `--host` 给的主机（照编号或名称在本机的名单里找）。`A>B` 是 A 名下的 B：B 在 A 的名单里
-    /// 找，可以再往后。
+    /// 通到 `--host` 给的主机（见 [`Self::locate`]）。
     fn onward(&mut self, query: &str) -> Result<()> {
+        let (key, name) = self.locate(query)?;
+        self.join(&key, &name)?;
+        let _ = REMOTE.set(Remote {
+            windows: self.windows(),
+            home: self.hello.home.clone(),
+        });
+        Ok(())
+    }
+
+    /// 照编号或名称找主机，在这条连接通到的那台的名单里找。`A>B` 是 A 名下的 B：B 在 A 的名单里找
+    /// （另开一条连接通到 A，读它的名单），可以再往后。返回键（`sa>sb`，从这条连接通到的那台算）和
+    /// 给人看的名字。
+    pub fn locate(&mut self, query: &str) -> Result<(String, String)> {
         let named = |server: &'_ fr_core::store::Server| (server.id.clone(), server.name.clone());
         let find = |store: &fr_core::store::Store, query: &str| {
             let what = trc("对象", "主机");
@@ -209,16 +224,15 @@ impl Client {
         for part in parts {
             // 这一段在前一台的名单里：另开一条连接通到它，读它的名单（到它的 ssh 接着还用）
             let mut via = Client::over(crate::bridge::open()?)?;
-            via.join(&key, &name)?;
+            let full = match &self.joined {
+                Some(base) => format!("{base}>{key}"),
+                None => key.clone(),
+            };
+            via.join(&full, &name)?;
             let (id, next) = find(&via.store()?, part)?;
             (key, name) = (format!("{key}>{id}"), next);
         }
-        self.join(&key, &name)?;
-        let _ = REMOTE.set(Remote {
-            windows: self.windows(),
-            home: self.hello.home.clone(),
-        });
-        Ok(())
+        Ok((key, name))
     }
 
     /// 把这条连接通到主机 `key`（本机名单里的 id，它名下的是 `sa>sb`；`name` 是给人看的名字）：再握
@@ -250,6 +264,7 @@ impl Client {
             Ok(true)
         })?;
         self.hello = serde_json::from_value(hello).context(tr("kuaid 返回的结果格式错误"))?;
+        self.joined = Some(key.to_string());
         Ok(())
     }
 

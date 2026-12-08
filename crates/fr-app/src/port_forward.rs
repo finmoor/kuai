@@ -8,7 +8,7 @@
 //!   停用了由本机的 kuaid 停掉）下次点重新转。
 //! - 转发一直开着，退出 Kuai 时结束（[`stop_all`]）；主机页右上角的 ⋯ 里可以停掉一个（[`stop`]、
 //!   [`active`]）。
-//! - 经由别的主机连接的主机（它的 kuaid 替这边连）不在本机的名单里，不转发，说一声、复制地址。
+//! - 经由别的主机连接的主机（`sa>sb`）也一样：本机的 kuaid 请那台把端口转过去，再转过来。
 //!
 //! [`Connection::host_forward`]: fr_channel::Connection::host_forward
 
@@ -100,14 +100,11 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
     if let Some(local) = existing {
         return open_local(local, &tail, window, cx);
     }
-    let Some(server) = app.read(cx).server(&host).cloned() else {
-        // 经由别的主机连接的：不在本机的名单里，本机的 kuaid 连不过去
-        cx.write_to_clipboard(ClipboardItem::new_string(url));
-        let text = tr("经跳板机连接时暂不支持端口转发，已复制地址。");
+    let Some((name, _)) = app.read(cx).forward_names(&host) else {
+        let text = tr("未找到主机设置");
         window.push_notification(Notification::warning(text), cx);
         return;
     };
-    let name = server.name.clone();
     let description = tf!(
         "将通过 SSH 把 {name} 的端口 {port} 转发到本机，再在浏览器中打开地址。退出 Kuai 时停止转发。",
         name = &name,
@@ -133,10 +130,12 @@ fn start(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if app.read(cx).server(&host).is_none() || app.read(cx).server_disabled(&host) {
+    let Some((name, jumps)) = app.read(cx).forward_names(&host) else {
+        return;
+    };
+    if app.read(cx).server_disabled(&host) {
         return;
     }
-    let jumps = app.read(cx).host_jumps(&host);
     // 它照自己那份名单连：这边刚改的先等交到它那里
     let (local, synced) = app.update(cx, |app, cx| (app.connect_local(cx), app.local_synced()));
     let ask = HostForward {
@@ -149,7 +148,7 @@ fn start(
         let opened = async {
             let local = local.await.map_err(|err| err.to_string())?;
             synced.await;
-            let mut stream = local.host_forward(&ask, &jumps);
+            let mut stream = local.host_forward(&ask, Some(&name), &jumps);
             match stream.next().await {
                 Some(Ok(local)) => Ok((local, stream)),
                 Some(Err(err)) => Err(format!("{err:#}")),

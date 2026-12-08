@@ -958,6 +958,7 @@ impl Diagnose {
                 Next::Test(test, local) => {
                     synced.await;
                     let options = HostOptions {
+                        name: Some(test.server.name.clone()),
                         jumps: test.jumps,
                         ..HostOptions::default()
                     };

@@ -223,6 +223,19 @@ impl AppState {
             .collect()
     }
 
+    /// 请本机的 kuaid 转发主机 `key` 的端口时，途中替哪几台问的话怎么写明：它的名字，依次经过的
+    /// 跳板机（id、名字）。经别的主机连的（`sa>sb`）：`sa` 和它的跳板机算途中的。不认得的是 None。
+    pub(crate) fn forward_names(&self, key: &str) -> Option<(String, Vec<(String, String)>)> {
+        match split_relay(key) {
+            None => Some((self.server(key)?.name.clone(), self.host_jumps(key))),
+            Some((via, _)) => {
+                let mut jumps = self.host_jumps(via);
+                jumps.push((via.to_string(), self.server(via)?.name.clone()));
+                Some((self.machine_name(key).to_string(), jumps))
+            }
+        }
+    }
+
     /// 连上了：途中用的是弹窗里输入的密码、口令（存着的答得上就不会弹窗，所以输入过就是没存或存的
     /// 不对），而且和这台主机现在的登录方式对得上，就留在内存里，发 [`SecretTyped`] 问要不要存。
     /// 原来重装、凭据被删以后每次启动都要输，弹窗里也没有「记住」。
@@ -544,7 +557,8 @@ impl AppState {
             (via.to_string(), server.to_string(), name, connecting)
         });
         let synced = self.local_synced();
-        let known = relay.is_some() || self.server(id).is_some();
+        let listed = self.server(id).map(|server| server.name.clone());
+        let known = relay.is_some() || listed.is_some();
         let listed_jumps = self.host_jumps(id);
         let slot = failure_slot.clone();
         let executor = cx.background_executor().clone();
@@ -557,23 +571,25 @@ impl AppState {
                     return Err(SharedString::from(tr("未找到主机设置")));
                 }
                 // 途中替哪几台问的话，弹窗里写明是哪一台
-                let jumps = match relay {
-                    None => listed_jumps,
+                let (name, jumps) = match relay {
+                    None => (listed, listed_jumps),
                     Some((via, server, name, connecting)) => {
                         let conn = connecting.await?;
                         let failed = |err: anyhow::Error| SharedString::from(format!("{err:#}"));
-                        // 那台的名单现读一份：它那边要经过的跳板机叫什么
+                        // 那台的名单现读一份：要连的这台、它那边要经过的跳板机叫什么
                         let store = conn.state_get().await.map_err(failed)?;
-                        let (_, route) = store.route(&server).map_err(failed)?;
+                        let (target, route) = store.route(&server).map_err(failed)?;
                         let beyond = (route.iter())
                             .map(|jump| (format!("{via}>{}", jump.id), jump.name.clone()));
-                        [(via.clone(), name)].into_iter().chain(beyond).collect()
+                        let jumps = [(via.clone(), name)].into_iter().chain(beyond).collect();
+                        (Some(target.name.clone()), jumps)
                     }
                 };
                 synced.await;
                 let mut options = HostOptions {
                     quiet: no_prompt,
                     on_stage: (!jumps.is_empty()).then_some(on_stage),
+                    name,
                     jumps,
                     bundle: None,
                     redial,

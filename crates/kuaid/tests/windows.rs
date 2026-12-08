@@ -834,6 +834,13 @@ fn 命令行_逐条() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("已被占用"), "{err}");
     drop(held);
+    // 名下的主机：前一段照本机的名单找，找不到、连不上各报各的
+    let (code, _, err) = run(&["host", "forward", "没有>x", "3000"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("未找到主机"), "{err}");
+    let (code, out, err) = run(&["host", "forward", "web>x", "3000"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(!err.is_empty() && !err.contains("未找到主机"), "{err}");
     ok(&["host", "delete", &web, "--yes"]);
     assert_eq!(ok(&["host", "list", "-q"]), "");
 
@@ -900,6 +907,46 @@ fn 命令行_逐条() {
     assert_eq!(run(&["daemon", "stop"]).0, 2);
     assert!(ok(&["daemon", "stop", "--yes"]).contains("常驻进程已停止"));
     assert_eq!(run(&["status"]).0, 1);
+}
+
+/// 刚开、shell 起得慢的终端（这里晚 2 秒才有提示符）：`send --wait` 等它起来再送，等得到输出。
+#[test]
+fn 命令行_刚开的终端等_shell_起来再送() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-slowshell");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let slow = "Set-PSReadLineOption -HistorySaveStyle SaveNothing; Start-Sleep 2";
+    let shell = json!([
+        "powershell.exe",
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        slow
+    ]);
+    let params = json!({ "key": "x", "cwd": home.dir, "cols": 120, "rows": 30, "shell": shell });
+    let id = client.send("term.open", params, &[]);
+    let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
+    assert_eq!(response.error, None, "开不了终端");
+    let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+    let line = r#"echo "FRESH-$(6*7)""#;
+    let term = opened.term.as_str();
+    let send = [
+        "session",
+        "send",
+        term,
+        line,
+        "--enter",
+        "--wait",
+        "--timeout",
+        "30s",
+    ];
+    let waited = ok(&home, &exe, &send);
+    assert!(
+        waited.lines().any(|line| line.trim() == "FRESH-42"),
+        "{waited}"
+    );
 }
 
 #[test]
@@ -1032,6 +1079,22 @@ fn 不点名时开系统的默认_shell() {
         true
     );
     client.exit_of(id);
+}
+
+/// 经 Windows 版 sshd 拉起时，环境里有它写给 ssh.exe 那套程序的标准句柄说明。常驻进程起的程序不能
+/// 带着：ssh.exe 读到会把给它的管道当成异步的读，没有输入时卡住。
+#[test]
+fn 经_sshd_拉起时_它写的句柄说明不传给起的程序() {
+    const FD_STATE: &str = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE";
+    let mut home = Home::new();
+    home.env = vec![(FD_STATE.into(), "AQAAAAEAAAA=".into())];
+    let exe = home.install("1.0.0-sshdstate");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let (stream, opened) = client.open(r"C:\Repo", &home.dir);
+    client.output_until(stream, "PS ");
+    client.line(&opened.term, &format!("echo \"S<$env:{FD_STATE}>E\""));
+    client.output_until(stream, "S<>E");
 }
 
 #[test]

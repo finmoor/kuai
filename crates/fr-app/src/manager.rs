@@ -700,6 +700,25 @@ impl ManagerView {
         }
     }
 
+    /// 现在看的是哪一栏。
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
+    /// 开着这一页时窗口换了主机：停在原来那一栏。那台没有这一栏的（本机没有「连接」，经别的主机
+    /// 连的没有「目录映射」）留在「仓库」。
+    pub fn keep_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let has = match section {
+            Section::Conn => self.host != LOCAL,
+            Section::Maps => self.app.read(cx).server(&self.host).is_some(),
+            _ => true,
+        };
+        if has && self.section != section {
+            self.section = section;
+            cx.notify();
+        }
+    }
+
     /// 窗口换了主机：这一页跟着管那台，回到「仓库」。
     pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
         if self.host != host {

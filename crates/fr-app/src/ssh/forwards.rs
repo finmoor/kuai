@@ -180,12 +180,10 @@ impl SshPage {
         .detach();
     }
 
-    /// 窗口的那台主机在本机的名单里（监听在本机的转发，本机的那一段由本机的 kuaid 照名单连过去）：
-    /// 它依次经过的跳板机的 id 和名字。经别的主机转接的窗口没有。
-    fn near_route(&self, cx: &App) -> Option<Vec<(String, String)>> {
-        let app = self.app.read(cx);
-        app.server(&self.home)?;
-        Some(app.host_jumps(&self.home))
+    /// 监听在本机的转发，本机的那一段由本机的 kuaid 连到窗口的那台主机（经别的主机连的也行）：途中
+    /// 替哪几台问的话怎么写明（它的名字，依次经过的跳板机）。窗口的主机已经不在名单里的是 None。
+    fn near_route(&self, cx: &App) -> Option<(String, Vec<(String, String)>)> {
+        self.app.read(cx).forward_names(&self.home)
     }
 
     /// 开关拨在哪边。
@@ -300,7 +298,7 @@ impl SshPage {
         let (key, id) = (forward.id.clone(), forward.id.clone());
         self.forwards.near.remove(&key);
         cx.notify();
-        let (true, Some(jumps)) = (on, self.near_route(cx)) else {
+        let (true, Some((name, jumps))) = (on, self.near_route(cx)) else {
             return;
         };
         let (home, port) = (self.home.clone(), forward.port);
@@ -330,8 +328,9 @@ impl SshPage {
                     port: far_port,
                     listen: Some(port),
                     strict: true,
+                    ..HostForward::default()
                 };
-                let mut near = local.host_forward(&ask, &jumps);
+                let mut near = local.host_forward(&ask, Some(&name), &jumps);
                 match near.next().await {
                     Some(Ok(_)) => {}
                     Some(Err(err)) => return Err(format!("{err:#}")),
@@ -380,7 +379,7 @@ impl SshPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 别的主机的窗口里先选监听在本机（连不过去的选不了）
+        // 别的主机的窗口里先选监听在本机
         let near = !self.is_local() && self.near_route(cx).is_some();
         let mut field = |hint: &'static str, value: String| {
             let input = cx.new(|cx| {
@@ -719,7 +718,7 @@ impl SshPage {
                     )
             }
         };
-        // 经别的主机转接的窗口：本机连不过去，监听在本机的开不了
+        // 窗口的主机已经不在名单里：监听在本机的开不了
         let blocked = forward.client && self.near_route(cx).is_none();
         let toggled = forward.clone();
         let mut switch = Switch::new(("forward-on", index))
@@ -730,7 +729,7 @@ impl SshPage {
                 this.set_forward(&toggled, *on, window, cx)
             }));
         if blocked {
-            switch = switch.tooltip(tr("经其他主机连接时无法在本机监听"));
+            switch = switch.tooltip(tr("未找到主机设置"));
         }
         let this = cx.entity().downgrade();
         let (for_edit, for_remove) = (forward.clone(), forward.clone());

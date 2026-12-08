@@ -233,6 +233,18 @@ pub struct Front<'a> {
     pub ask: RelayAsker,
 }
 
+impl Front<'_> {
+    /// 经 `via` 转接、转发时，它替 ssh 问的话怎么问：问的是它名单里的哪台，前面加上它的键，前端认得
+    /// 出是目标主机还是它那边的跳板机。
+    fn relay_asker(&self, via: &str) -> RelayAsker {
+        let (ask, via) = (self.ask.clone(), via.to_string());
+        Arc::new(move |asked: Ask| {
+            let server = (asked.server.as_deref()).map(|server| format!("{via}>{server}"));
+            ask(Ask { server, ..asked })
+        })
+    }
+}
+
 /// 这台电脑自己的情况。
 pub struct Local {
     /// 名单
@@ -925,12 +937,7 @@ impl Hosts {
             Hop::Relay {
                 link, server, via, ..
             } => {
-                // 问的是它名单里的哪台：前面加上它自己的键，前端认得出是目标主机还是它那边的跳板机
-                let (ask, via) = (front.ask.clone(), via.clone());
-                let asker: RelayAsker = Arc::new(move |asked: Ask| {
-                    let server = (asked.server.as_deref()).map(|server| format!("{via}>{server}"));
-                    ask(Ask { server, ..asked })
-                });
+                let asker = front.relay_asker(via);
                 (link.relay((server, script), front.quiet, asker)?, None)
             }
         };

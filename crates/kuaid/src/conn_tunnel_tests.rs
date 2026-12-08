@@ -1669,6 +1669,20 @@ fn forwarded(client: &mut Client, params: Value) -> (u64, u16) {
     (id, port as u16)
 }
 
+/// 转的是另一台 kuaid 开出来、只听 127.0.0.1 的端口（`ipv4`）：直接连这个地址，不写 localhost。
+#[test]
+fn 端口转发_转另一台_kuaid_开的端口时连_127_0_0_1() {
+    let world = world(false);
+    let service = echo();
+    let (mut a, _) = world.front();
+    let ask = json!({ "host": "s1", "port": service, "ipv4": true });
+    let (id, port) = forwarded(&mut a, ask);
+    assert!(echoed(port));
+    let rule = format!("127.0.0.1:{port}:127.0.0.1:{service}");
+    assert_eq!(world.host.forwards(), [rule]);
+    a.send("cancel", json!({ "id": id }), &[]);
+}
+
 #[test]
 fn 端口转发_开起来回本机端口_接得通_取消就停() {
     let world = world(false);
@@ -1831,7 +1845,7 @@ fn 端口转发_ssh_断了_名单改了_带着原因结束() {
         (off.code, off.message.as_str()),
         (ErrorCode::Conflict, "主机已停用")
     );
-    // 名单里没有的、别的主机名下的
+    // 名单里没有的；经停用的这台连的也不给开
     let missing = failed(
         &mut a,
         "host.forward",
@@ -1840,7 +1854,10 @@ fn 端口转发_ssh_断了_名单改了_带着原因结束() {
     assert_eq!(missing.code, ErrorCode::NotFound);
     let nested = json!({ "host": "s1>s2", "port": 80 });
     let nested = failed(&mut a, "host.forward", nested);
-    assert_eq!(nested.code, ErrorCode::Unsupported);
+    assert_eq!(
+        (nested.code, nested.message.as_str()),
+        (ErrorCode::Conflict, "主机已停用")
+    );
     assert_eq!(world.host.forwards().len(), 3);
 }
 
@@ -1869,6 +1886,123 @@ fn 端口转发_登录途中取消_常驻进程要退出_都停() {
     assert_eq!(ended.error.unwrap().message, "主机连接已关闭");
     wait_until("不再听", || !echoed(port));
     assert!(!world.local.hosts.busy());
+}
+
+/// 只做转发的 ssh 的规则（`127.0.0.1:本机端口:localhost:主机上的端口`）里的两个端口。
+fn rule_ports(rule: &str) -> (u16, u16) {
+    let ports: Vec<u16> = rule
+        .split(':')
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    (ports[0], ports[1])
+}
+
+#[test]
+fn 名下的主机转发端口_主机转到它那边_这边再转过来_取消两段都停() {
+    let world = world(false);
+    world.list_far(false);
+    let service = echo();
+    // 到主机的链路先有着（前端连过它）
+    let (mut keeper, _) = world.front();
+    let hello = world.hello(json!({ "bundle": world.bundle.clone() }));
+    assert_eq!(joined(&mut keeper, hello)["build"], "9.9.9-remote");
+    let (mut a, _) = world.front();
+    let (id, port) = forwarded(&mut a, json!({ "host": "s1>s2", "port": service }));
+    assert!(echoed(port));
+    // 主机照自己的名单起 ssh，把名下那台的端口转到它那边一个空着的端口；这边再转那个端口
+    let far = world.far.forwards();
+    assert_eq!(far.len(), 1);
+    let (middle, target) = rule_ports(&far[0]);
+    assert_eq!(target, service);
+    // 要转的是用户的端口：主机那边照样连 localhost（只听 ::1 的服务也连得上）
+    assert!(
+        far[0].ends_with(&format!(":localhost:{service}")),
+        "{}",
+        far[0]
+    );
+    assert_eq!(world.far.targets(), ["u@far"]);
+    // 它那边的端口只听 127.0.0.1，直接写这个地址
+    let near = format!("127.0.0.1:{port}:127.0.0.1:{middle}");
+    assert_eq!(world.host.forwards(), [near]);
+    // 名下那台不用连 kuaid；到主机的链路开着时不算没人用
+    assert_eq!(world.far.conns(), 0);
+    drop(keeper);
+    world.local.hosts.sweep(Duration::ZERO);
+    assert!(echoed(port));
+
+    // 取消：两段的 ssh 都结束
+    a.send("cancel", json!({ "id": id }), &[]);
+    let (ended, _) = a.next();
+    assert_eq!((ended.id, ended.error), (id, None));
+    wait_until("两段都停", || {
+        world.host.last().exit().is_some() && world.far.last().exit().is_some()
+    });
+    wait_until("不再听", || !echoed(port));
+    // 转发不再占着到主机的链路：没人用了就收掉
+    wait_until("到主机的链路收掉", || {
+        world.local.hosts.sweep(Duration::ZERO);
+        !world.local.hosts.busy()
+    });
+}
+
+#[test]
+fn 名下的主机转发端口_要密码经这边问_它那边停了这边跟着停() {
+    let world = world(false);
+    world.list_far(true);
+    world.far.require("pw2");
+    let service = echo();
+    let (mut keeper, _) = world.front();
+    let hello = world.hello(json!({ "bundle": world.bundle.clone() }));
+    joined(&mut keeper, hello);
+    let (mut a, _) = world.front();
+    let ask = json!({ "host": "s1>s2", "port": service });
+
+    // 名下那台的密码：主机替它的 ssh 问，经这边问前端，问的是哪台写成主机的键加它名单里的 id
+    let id = a.send("host.forward", ask.clone(), &[]);
+    let asked = a.next().0.ask.expect("要问密码");
+    assert_eq!(asked.request, id);
+    assert_eq!(
+        (asked.server.as_deref(), asked.retry),
+        (Some("s1>s2"), false)
+    );
+    a.send("answer", json!({ "id": asked.id, "answer": "pw2" }), &[]);
+    let (opened, _) = a.next();
+    assert_eq!((opened.id, opened.chunk, opened.error), (id, true, None));
+    let port = opened.result.unwrap()["port"].as_u64().unwrap() as u16;
+    assert!(echoed(port));
+
+    // 主机那边的 ssh 断了：这边的也停，带着它说的原因
+    world
+        .far
+        .last()
+        .die("client_loop: send disconnect: Connection reset");
+    let (ended, _) = a.next();
+    assert_eq!(ended.id, id);
+    let error = ended.error.expect("停下的原因");
+    assert!(
+        error.message.contains("Connection reset"),
+        "{}",
+        error.message
+    );
+    wait_until("这边的 ssh 也结束", || {
+        world.host.last().exit().is_some()
+    });
+    wait_until("不再听", || !echoed(port));
+
+    // 再开：主机记着答对的密码，不再问；主机的名单里名下那台改了地址，它那边停，这边跟着停
+    let (id, port) = forwarded(&mut a, ask);
+    assert!(echoed(port));
+    let listed = world.host.remote.workspaces.get();
+    let moved = Server {
+        destination: "u@far2".into(),
+        ..listed.server("s2").unwrap().clone()
+    };
+    // 经通到主机的那条连接改它的名单
+    keeper.call("state.apply", set_server(&moved));
+    let (ended, _) = a.next();
+    assert_eq!(ended.id, id);
+    assert_eq!(ended.error.unwrap().message, "主机设置已更改，已断开");
+    wait_until("不再听", || !echoed(port));
 }
 
 #[test]
