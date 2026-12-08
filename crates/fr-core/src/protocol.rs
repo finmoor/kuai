@@ -27,13 +27,17 @@ pub const API: u32 = 1;
 ///   `daemon.status` 的 `proxy`、等代理的 [`crate::proxy::Wait`]、`session.cancel_launch`、`task.cancel`）
 /// - `hosts`：主机名单、密码、到主机的连接都在 kuaid 里（`host.*`、带 [`HelloAsk::host`] 的握手、
 ///   消息头的 `scope`，见 [`Scope`]）。别的 kuaid 来连，要它有这一项：一条 ssh 上分虚拟连接靠 `scope`
-pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS];
+/// - `skill`：给 AI 程序的 kuai 技能（`skill.*`，见 [`crate::skill`]）
+pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS, CAP_SKILL];
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_HOSTS: &str = "hosts";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SKILL: &str = "skill";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -162,6 +166,12 @@ pub mod method {
     pub const TASK_CANCEL: &str = "task.cancel";
     pub const TASK_SCREEN: &str = "task.screen";
     pub const MODELS_LIST: &str = "models.list";
+
+    /// 给 AI 程序的 kuai 技能（见 [`crate::skill`]）
+    pub const SKILL_LIST: &str = "skill.list";
+    pub const SKILL_INSTALL: &str = "skill.install";
+    pub const SKILL_UNINSTALL: &str = "skill.uninstall";
+    pub const SKILL_SHOW: &str = "skill.show";
     pub const TRUST_GET: &str = "trust.get";
     pub const TRUST_GRANT: &str = "trust.grant";
 }

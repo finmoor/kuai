@@ -633,6 +633,30 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// kuai 技能：此主机上的程序读技能的目录、装没装（`skill.list`）。
+    pub fn skill_list(&self) -> BoxFuture<'static, Result<fr_core::skill::SkillList>> {
+        let call = self.call(m::SKILL_LIST, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 装 kuai 技能（`skill.install`）：装到技能目录或预设读的目录，已装的换成这一版。
+    pub fn skill_install(
+        &self,
+        ask: &fr_core::skill::InstallAsk,
+    ) -> BoxFuture<'static, Result<fr_core::skill::SkillDir>> {
+        let call = self.call(m::SKILL_INSTALL, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 卸载 kuai 技能（`skill.uninstall`）。
+    pub fn skill_uninstall(&self, dir: &str) -> BoxFuture<'static, Result<()>> {
+        let ask = fr_core::skill::UninstallAsk {
+            dir: dir.to_string(),
+        };
+        let call = self.call(m::SKILL_UNINSTALL, json!(ask), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 常驻进程的情况：运行了多久、时区、开机时启动开没开。
     pub fn daemon_status(&self) -> BoxFuture<'static, Result<DaemonStatus>> {
         let call = self.call(m::DAEMON_STATUS, json!({}), Vec::new());

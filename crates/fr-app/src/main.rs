@@ -44,6 +44,7 @@ mod shell;
 mod side_split;
 #[cfg(target_os = "linux")]
 mod signals;
+mod skill;
 mod ssh;
 mod tasks;
 mod term_board;
@@ -289,7 +290,8 @@ pub(crate) fn with_main_workspace(
 /// - `--has-local-kuaid`：这台电脑上有本机 kuaid 的目录（`~/.kuai`）时退出码 0，没有是 1；
 /// - `--uninstall`：开机自启指向这个程序的话删掉（指向别处的，比如另一份解压版，不动）；
 ///   再带 `--forget-passwords` 时把存的密码、口令也删掉；再带 `--remove-local-kuaid` 时停掉本机的
-///   kuaid、删掉 `~/.kuai`（见 [`remove_local_kuaid`]）；发系统通知用的标识和图标也删掉。
+///   kuaid、删掉 `~/.kuai` 和装进各程序的 kuai 技能（见 [`remove_local_kuaid`]）；发系统通知用的标识和
+///   图标也删掉。
 fn uninstall_command() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -378,6 +380,8 @@ fn remove_local_kuaid() {
             break;
         }
     }
+    // 装进各程序技能目录的 kuai 技能：命令没了，技能也删掉（只删 Kuai 装的）
+    fr_core::skill::remove_all(&fr_core::skill::path());
     let deadline = Instant::now() + Duration::from_secs(15);
     // 任务、不绑仓库的会话的工作目录是用户的产物，不删
     while remove_kuai_files(&root) && Instant::now() < deadline {

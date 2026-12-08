@@ -98,6 +98,9 @@ pub(crate) enum Delivery {
 pub(crate) struct StartArgs {
     pub command: String,
     pub cwd: PathBuf,
+    /// Kuai 的会话编号（`a…`）：设成程序的 `KUAI_TERM`，程序里运行的 `kuai` 认得出自己在哪个会话里
+    /// （`--current`）。问模型、额度时起的没有
+    pub term: String,
     pub model: String,
     pub effort: String,
     pub mode: String,
@@ -105,6 +108,15 @@ pub(crate) struct StartArgs {
     pub tier: String,
     /// 接着程序那边的这个会话
     pub resume: String,
+}
+
+/// 给程序多设的环境变量：会话编号（`KUAI_TERM`，见 [`StartArgs::term`]）。OpenCode 的服务几个会话
+/// 共用，设不了。
+pub(crate) fn kuai_env(start: &StartArgs) -> Vec<(&'static str, String)> {
+    match start.term.is_empty() {
+        true => Vec::new(),
+        false => vec![("KUAI_TERM", start.term.clone())],
+    }
 }
 
 /// 一家程序的驱动。方法里可以调 [`Sink`]。
@@ -761,6 +773,7 @@ impl Session {
             StartArgs {
                 command: self.command.clone(),
                 cwd: PathBuf::from(&self.cwd),
+                term: self.id.clone(),
                 model: info.model,
                 effort: info.effort,
                 mode: info.mode,

@@ -356,6 +356,8 @@ pub fn run(resume: Option<&str>) -> Result<()> {
             log(&format!("无法把 kuai 加进 PATH：{err:#}"));
         }
     });
+    // 装过的 kuai 技能换成这一版
+    std::thread::spawn(crate::skill::refresh);
     log(&format!(
         "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端，终端用{}的 ConPTY",
         if resume.is_some() {

@@ -1,0 +1,204 @@
+---
+name: kuai
+description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, and OpenCode chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories and workspaces, presets, hosts and SSH hosts, port forwarding, files sent to terminals, and the proxy; check subscription quotas and available models. Use --host to do the same on other hosts. Use this skill in a terminal or chat session opened by Kuai (when the KUAI_TERM environment variable is set), or when the user mentions Kuai, other terminals or sessions, delegating tasks to other AIs, scheduled tasks, port forwarding, or quotas."
+---
+
+# kuai
+
+`kuai` controls the Kuai daemon (`kuaid`) on the host where the command runs. The daemon stores sessions, scheduled tasks, and lists. The Kuai desktop app displays the same data, and changes appear immediately.
+
+## Basics
+
+- If `kuai` is not found, use `~/.kuai/bin/kuai` (Windows: `%USERPROFILE%\.kuai\bin\kuai.exe`). If it reports that it cannot connect to the daemon, run `kuai daemon start` first.
+- Check the help for supported options: `kuai help <command>`, for example `kuai help session send`.
+- Add `--json` to parse output. Field names use English snake_case, timestamps use RFC 3339, and streaming output contains one JSON value per line. Tables are for human readers; their format is not guaranteed. `-q` prints only IDs. Use `-` as the target of a batch command to read targets from standard input, one per line.
+- Exit codes: 0 for success; 1 for failure (including timeouts and programs waiting for approval); 2 for incorrect usage, ambiguous targets, or missing confirmation; 3 for cancellation. Errors go to standard error.
+- IDs are the most reliable way to specify an item (session IDs start with `t…` for terminals and `a…` for chats). Names must be unique; ambiguous names produce an error listing the candidates.
+- In terminals opened by Kuai and in Claude Code and Codex chat sessions, `KUAI_TERM` holds the current session ID, and `--current` refers to it. OpenCode chat sessions do not set it.
+- CLI text follows the system language. Set `KUAI_LANG=en` to switch to English. This does not affect `--json`.
+- Examples use Bash. In PowerShell, write `id=$(…)` as `$id = …`.
+
+## Rules
+
+- Use inspection commands (`list`, `show`, `capture`, `runs`, `screen`, `status`, `quota`, `models`, `log`) at any time.
+- Use `send` and `keys` only with sessions you created for the current task or sessions the user explicitly named. Other sessions may be terminals the user is using or AI sessions already doing work.
+- Close, delete, or archive sessions or modify user data (presets, tasks, hosts, SSH hosts, proxies, etc.) only when the user explicitly specifies the target. Outside a terminal, these commands require `--yes`; otherwise they refuse to run and exit with code 2. Add it only after the user explicitly agrees. Preview the changes first with `--dry-run` where supported.
+- Keep sessions you create after you finish so the user can inspect them in Kuai. Close them only when the user asks.
+- Pass passwords and passphrases through standard input (`--stdin`). Do not put them in command-line arguments, files, or output.
+- `kuai daemon stop` closes all sessions on this host. Run it only if the user explicitly asks. `restart` and `upgrade` preserve sessions but still require the user's approval.
+
+## Sessions
+
+There are three kinds of sessions: terminals (`terminal`), SSH connections (`ssh`), and chats (`chat`: Claude Code, Codex, or OpenCode driven directly by Kuai, with no terminal screen).
+
+```sh
+kuai session list --json        # --kind terminal|ssh|chat, --repo <repo>
+```
+
+Common fields: `term` is the ID; `kind`; `label` is the name shown in the list; `cwd`; `alive`; `programs` lists running programs other than the shell; `last` is the last line; `idle_ms` is the number of milliseconds since the last output; `agent.status` is the chat status (`starting`, `idle`, `running`, `waiting` for approval, `stopped`, `failed`).
+
+Inspect the contents of other sessions:
+
+```sh
+kuai session capture <terminal>                                        # Current screen
+kuai session capture <terminal> --area history -n 200 --join-wrapped   # Last 200 lines of scrollback, joining wrapped lines
+kuai session capture <chat> -n 20                                      # Chat: last 20 messages
+```
+
+Run commands in a terminal the user can see (tests, builds, development servers, etc.), not in your own background process:
+
+```sh
+id=$(kuai session new -q --cwd <dir> --name <name>)
+kuai session send "$id" 'npm test' --enter --wait --timeout 10m   # Wait for the command to finish and print new output
+kuai session send "$id" 'npm run dev' --enter                     # Omit --wait for commands that keep running (dev servers, REPLs, AI programs)
+kuai session capture "$id" --area history -n 100
+kuai session keys "$id" Ctrl+C
+```
+
+- `--wait` (terminal): Wait for all programs started by the command to exit and for output to stop, then print the output produced since sending the command. When `--timeout` expires, print the output so far and exit with code 1. Commands that do not start a program, such as PowerShell's `Start-Sleep`, count as finished as soon as output stops. If a program is already running in the terminal (an AI program, ssh, or a REPL), send the text as input to that program and wait until it has produced no output for 5 seconds.
+- To run a command when creating a terminal: `kuai session new -q --cwd <dir> -- <command>` (does not wait).
+
+Send input to a terminal:
+
+```sh
+kuai session send <terminal> '<text>' --enter    # Pastes by default; --no-paste types one character at a time
+kuai session keys <terminal> Up Enter            # Key names include Enter, Esc, Tab, Shift+Tab, Up, Ctrl+C, F5, and a; if any key is unrecognized, none are sent
+```
+
+Create a terminal from a preset: `kuai session new --preset <preset>` (see `kuai preset list` for presets).
+
+Delegate a task to another AI and wait for its reply:
+
+```sh
+kuai session new --chat codex --cwd <dir> --name <name> '<task-description>' --wait   # The ID goes to standard error: Created a…
+kuai session send <chat> '<follow-up>' --wait
+```
+
+- `--chat` accepts `claude`, `codex`, `opencode`, or the name of a preset that runs one of them. Antigravity CLI (`agy`) has no chat sessions. Run it in a terminal (`kuai session new --preset agy`), then send input with `send --wait`.
+- Set the model with `--model`, reasoning effort with `--effort`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex, `edits` for OpenCode. Check what is available on this host with `kuai models <program-or-preset>`.
+- State in the task description whether file changes are allowed and what may be changed. Use `--mode plan` if you only need findings (Codex has no plan mode; say in the task description that no changes are allowed).
+- For long tasks, omit `--wait` (or add `--timeout`). Later, check `agent.status` in `kuai session show <chat> --json`. Once it is `idle`, retrieve the reply with `kuai session capture <chat> -n 20`.
+- Stop the current turn: `kuai session cancel <chat>`.
+- When the program is waiting for approval (`agent.status` is `waiting`), `--wait` stops and exits with code 1. Tell the user to handle it in Kuai. Do not approve on their behalf.
+- New sessions appear in the Kuai sidebar, where the user can view them and join the conversation.
+
+Other operations:
+
+- SSH session: `kuai ssh connect <ssh-host>`. If a password is required but none is saved, only the user can connect from a terminal.
+- Rename: `kuai session rename <session> [<name>]`. Omit the name to restore the default.
+- Archive and close: `kuai session archive <session> [--name <name>]`; close: `kuai session close <session>… --yes`.
+- `kuai session attach` is for interactive use and does not exit on its own. Do not use it. `kuai session events --json` and `kuai session list --watch` stream output continuously, so set a timeout.
+
+## Archives
+
+Sessions saved before closing: terminal contents or chat transcripts.
+
+```sh
+kuai archive list --json
+kuai archive show <archive>              # --screen: print the saved terminal screen
+kuai archive rename <archive> <name>
+kuai archive delete <archive>… --dry-run
+```
+
+## Scheduled Tasks
+
+At the scheduled time, Kuai creates a session on this host, runs the selected preset, and sends the first message. Schedules use this host's time zone.
+
+```sh
+kuai task list --json
+kuai task show <task>
+kuai task runs [<task>] -n 10 --json    # Runs
+kuai task screen <run>                  # Terminal screen at the end of the run
+kuai task run <task> --wait             # Run now and print the last line after the session ends
+kuai task enable|disable <task>…
+kuai task add --name <name> --preset <preset> --prompt '<first-message>' --repo <repo> --schedule 'weekdays 09:00'
+kuai task set <task> <options-to-change>
+kuai task delete <task>… --yes          # Delete the runs too
+```
+
+- `--schedule`: `manual`, `hourly`, `daily 09:00`, `weekdays 09:00`, `weekly 1,3,5 09:00`, `once 2026-12-24 09:00`, or a cron expression.
+- Other options: `--model`, `--effort`; `--confirm default|read-only|accept-edits|auto|skip-all` (when the program requires approval); `--worktree no|head|remote` (create a worktree for each run); `--trust yes|no` (trust the working directory on the program's behalf); `--keep N` (keep the sessions from the last N runs; 0 keeps all); `--missed catch-up|skip`; `--overlap skip|run`; `--notify yes|no`; `--enabled yes|no`; `--command` (custom command to run); `--from <json-file>`. Some options accept `-` to clear the value or use the default. See `kuai help task add`.
+
+## Repositories, Workspaces, and Presets
+
+These are lists in Kuai. Adding or removing entries does not move or delete directories or perform Git operations (use `git` directly).
+
+```sh
+kuai repo list | add <dir>… | remove <repo>… | rename <repo> [<name>]
+kuai workspace list | show <workspace> | add <name> | rename <workspace> <name> | delete <workspace>…
+kuai workspace add-repo <workspace> <dir>… | remove-repo <workspace> <repo>…
+kuai preset list | show <preset> | add | set <preset> | delete <preset>…
+kuai preset default [<preset> | --none]
+```
+
+A preset defines the command to run when creating a terminal: `--name`, `--command` (the command to run in the shell), `--resume` (the command to resume the previous chat), `--shown yes|no` (whether to show it in the New Terminal menu), `--from <json-file>`. Use `preset default` to view or set the preset that runs by default.
+
+## Hosts
+
+Hosts in the Kuai host menu are accessed over SSH and each have their own `kuaid` installation. The list is stored on this host.
+
+```sh
+kuai host list | show <host>
+kuai host add <name> <target> | set <host> | delete <host>…   # Target: user@host, ssh://user@host:port, or an alias in ~/.ssh/config
+kuai host test <host>                                        # Test the connection without installing or starting kuaid
+kuai host secret set <host> --stdin | delete <host>…          # Login password or private key passphrase; can only be saved or deleted
+kuai host forward <host> <port>                               # Forward a port on the host to this host; press Ctrl+C to stop
+```
+
+- Add `--host <host>` to any command to run it on that host, for example `kuai --host dev session list`. Refer to B under A in the list as `A>B`. Relative paths and `~` are resolved against that host's home directory. Do not combine `--host` with `--current`.
+- Host options: `--jump` (jump host), `--identity-file`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--auto-connect yes|no`, `--enabled yes|no`, `--from <json-file>`.
+- `host forward` does not exit on its own. Run it in the background with a timeout and stop it when done.
+
+## SSH
+
+Data on the SSH page in Kuai. Connections originate from this host.
+
+```sh
+kuai ssh host list [--group <group>] | show <host> | add <name> <target> | set <host> | delete <host>…
+kuai ssh group list | add <name> [--parent <group>] | set | rename | move | delete
+kuai ssh secret list | set <host> --stdin | delete <host>…    # List only hosts with saved passwords; passwords cannot be retrieved
+kuai ssh forward list | add <name> | set | start <forward>… | stop <forward>… | delete <forward>…
+kuai ssh snippet list | add <name> <command> | set | delete
+kuai ssh key list | show <key> | new <file-name> [--type ed25519|rsa] | import <file> | install <key> --to <host>
+kuai ssh import ssh-config [--dry-run]
+kuai ssh import electerm <file> [--dry-run]
+```
+
+- Target: `user@host`, `ssh://user@host:port`, or an alias in `~/.ssh/config`. Host options: `--group`, `--jump`, `--identity-file`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--run <snippet>`, `--note`.
+- Port forwarding: `--via <ssh-host> --kind local|remote|dynamic --port <listen-port> --target <host:port>`. `local` listens on a port on this host and forwards to the SSH host side; `remote` does the reverse; `dynamic` is a SOCKS5 proxy. For example, forward port 3000 on the SSH host dev to this host:
+
+  ```sh
+  kuai ssh forward add web --via dev --kind local --port 3000 --target 127.0.0.1:3000
+  kuai ssh forward start web
+  ```
+
+- `ssh key new --passphrase` requires interactive input. Do not use it. `ssh key install` may prompt for a password.
+
+## Files
+
+```sh
+kuai fs list [<path>] [-a] | stat <path> | read <path> | delete <path>… [--dry-run]
+kuai fs write <path> [--create] < content   # Write from standard input; --create fails if the file already exists
+kuai drop list --json                      # Files the user dragged or pasted into terminals (such as images), newest first, with paths
+kuai drop delete <name>…
+```
+
+Check `drop list` first when the user says “the image I just sent” or “the file I just dragged in.”
+
+## Proxy, Quotas, Models, and Daemon
+
+```sh
+kuai proxy status | set <address> | clear | opencode yes|no  # HTTP proxy for new sessions, programs, and git on this host; change only at the user's request
+kuai quota [--provider claude|codex|agy] [--refresh] --json   # Subscription quota: check what remains before delegating tasks
+kuai models <program-or-preset> [--refresh] --json            # Available models, reasoning effort, and permission modes
+kuai status                                                 # Version, uptime, terminals, tasks, and autostart
+kuai paths | version
+kuai log [-f] [-n 100] [--since 10m]
+kuai autostart status | enable | disable
+kuai daemon start | stop | restart | upgrade
+kuai skill list | install <dir>… | install --preset <preset> | uninstall <dir>… | show   # Where this skill is installed
+```
+
+## Direct API Calls
+
+For features without a corresponding command, use `kuai api <method> '<json-params>'`. It outputs JSON. Method names use `object.action`, for example `session.list`, `chat.caps`, and `task.get`. PowerShell 5.1 strips quotes from arguments, so pass the JSON through standard input instead: `'{"agent":"codex"}' | kuai api chat.caps -`.

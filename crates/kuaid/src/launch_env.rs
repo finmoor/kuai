@@ -93,6 +93,11 @@ impl Env {
         let Some(value) = self.get(name) else {
             return Ok(None);
         };
+        self.path(name, value).map(Some)
+    }
+
+    /// 变量 `name` 的值 `value`（环境里的，或 Claude Code `--settings` 里写的）照 [`Self::dir`] 展开。
+    pub fn path(&self, name: &str, value: &str) -> Result<PathBuf> {
         let unresolved = || {
             tf!(
                 "无法确定 {name} 的位置：{value}",
@@ -105,7 +110,7 @@ impl Env {
         if !path.is_absolute() {
             bail!("{}", unresolved());
         }
-        Ok(Some(path))
+        Ok(path)
     }
 
     /// 像 shell 那样展开开头的 `~`、`$变量`、`${变量}`；别的写法（反引号、`$(`）展开不了。

@@ -363,6 +363,26 @@ impl Client {
     pub fn windows(&self) -> bool {
         self.hello.os == "windows"
     }
+
+    /// 常驻进程有这项新功能（握手时报的 `capabilities`）；没有就报错，说是哪一版（经 `--host` 连的
+    /// 主机可能还是旧版）。
+    pub fn require(&self, capability: &str) -> Result<()> {
+        if self
+            .hello
+            .capabilities
+            .iter()
+            .any(|have| have == capability)
+        {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "{}",
+            fr_core::tf!(
+                "此主机的 kuaid {version} 不支持此功能，请更新",
+                version = self.hello.version.as_str()
+            )
+        )
+    }
 }
 
 /// kuaid 问的话：在终端里问人，回答原样给；不在终端里取消（null）。

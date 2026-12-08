@@ -181,7 +181,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         &["app-server".to_string()],
         &start.cwd,
         &[],
-        &[],
+        &super::kuai_env(start),
     )?;
     let killer = tree.killer();
     let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;

@@ -152,7 +152,8 @@ fn launch_env(start: &StartArgs) -> Vec<(String, String)> {
 /// 启动程序。预设命令的参数不带（cmd 里不好转义 JSON），环境变量见 [`launch_env`]。
 fn spawn(start: &StartArgs) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes)> {
     let env = launch_env(start);
-    let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let mut env: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    env.extend(super::kuai_env(start));
     crate::launch_env::spawn(&start.command, &args(start), &start.cwd, &DROP_ENV, &env)
 }
 
@@ -225,6 +226,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     let start = StartArgs {
         command: command.to_string(),
         cwd: std::path::PathBuf::from(fr_core::dir::home()),
+        term: String::new(),
         model: String::new(),
         effort: String::new(),
         mode: String::new(),
@@ -290,6 +292,7 @@ pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
     let start = StartArgs {
         command: command.to_string(),
         cwd: std::path::PathBuf::from(fr_core::dir::home()),
+        term: String::new(),
         model: String::new(),
         effort: String::new(),
         mode: String::new(),
