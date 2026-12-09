@@ -944,6 +944,28 @@ mod tests {
     }
 
     #[test]
+    fn 看过闲置结束的运行_去掉待查看() {
+        let mut file = TaskFile::default();
+        file.apply(&[TaskOp::Set {
+            task: Box::new(task("a")),
+        }])
+        .unwrap();
+        let run = file.add_run(Run {
+            task: "a".into(),
+            ended: Some(now_secs()),
+            idle_closed: true,
+            unseen: true,
+            ..Default::default()
+        });
+        assert!(file.apply(&[TaskOp::Seen { run: run.clone() }]).unwrap());
+        let seen = file.runs.iter().find(|r| r.id == run).unwrap();
+        assert!(!seen.unseen && seen.idle_closed);
+        // 再看一遍不算改动；不存在的报错
+        assert!(!file.apply(&[TaskOp::Seen { run }]).unwrap());
+        assert!(file.apply(&[TaskOp::Seen { run: "r99".into() }]).is_err());
+    }
+
+    #[test]
     fn 转为普通会话_运行记成结束_会话不算任务的了() {
         let mut file = TaskFile::default();
         file.apply(&[TaskOp::Set {
