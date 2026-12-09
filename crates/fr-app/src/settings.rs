@@ -68,6 +68,9 @@ pub struct Layout {
     /// 左栏收起了（会话、Git、文件三页共用）；展开时还是上面的宽度
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sidebar_collapsed: bool,
+    /// SSH 页左栏的宽度：只放导航和 SSH 终端，用不着别的页那么宽，单独记（见 `ssh::SIDE_DEFAULT`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_sidebar: Option<f32>,
     /// 本地修改里文件列表的宽度
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_list: Option<f32>,
