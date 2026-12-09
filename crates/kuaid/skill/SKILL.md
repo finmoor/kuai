@@ -117,7 +117,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 ```
 
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
-- 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify yes|no`；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
+- 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify yes|no`；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
 
 ## 仓库、工作区、预设
 

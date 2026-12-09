@@ -734,7 +734,7 @@ impl Tasks {
     }
 
     /// 记下一次运行；正式的一次性触发用掉计划，任务停用（点「立即运行」的试运行不算）；超出「保留
-    /// 会话」的旧会话结束掉。
+    /// 会话」的旧会话结束掉（交互的 AI 程序不算：闲置久了自己结束，见 [`idle_out`]）。
     fn record(&self, shared: &Shared, task: &Task, run: Run) -> Run {
         let mut file = self.file.lock().unwrap();
         // 刚开的会话还没人接过，不会被拿掉，这时一定在登记表里
@@ -747,7 +747,7 @@ impl Tasks {
             task.rev += 1;
         }
         let keep = file.task(&task.id).map_or(task.keep, |task| task.keep);
-        if keep > 0 {
+        if keep > 0 && !stays(task) {
             let old: Vec<String> = file
                 .runs_of(&task.id)
                 .filter(|run| run.term.is_some() && run.ended.is_none())
@@ -1229,7 +1229,7 @@ fn replies(task: &Task) -> bool {
 /// 运行的是交互的 AI 助手：回答完不退出，停在输入框上等下一句。`opencode run` 这类运行结束即退出的
 /// 不算。
 fn stays(task: &Task) -> bool {
-    replies(task) && !task.launch.exits
+    task.stays()
 }
 
 /// 一次运行算不算仍在运行：会话还活着，刚开（命令还没敲完、程序还没起来），或者还在干。交互的

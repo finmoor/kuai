@@ -101,7 +101,9 @@ fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Sta
     Some(start)
 }
 
-fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
+/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令。认不出的程序是
+/// None。定时任务的「继续对话」也用。
+pub(crate) fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
     let command = command.trim();
     match program {
         "claude" => Some(format!("{command} --resume {id}")),

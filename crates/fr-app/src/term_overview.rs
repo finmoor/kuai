@@ -74,7 +74,7 @@ use crate::terminal::{self, LinkBase, TerminalEvent, TerminalView};
 use crate::ui;
 use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
-mod archive;
+pub(crate) mod archive;
 mod details;
 mod quota;
 

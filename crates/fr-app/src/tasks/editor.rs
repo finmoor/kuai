@@ -960,6 +960,16 @@ impl TaskEditor {
         }
     }
 
+    /// 现在选的是交互的 AI 程序（同 [`TaskDef::stays`]）：闲置久了由 kuaid 结束，没有「保留会话」。
+    fn stays(&self, cx: &App) -> bool {
+        let launch = self.launch(cx);
+        let style = match self.custom {
+            true => ArgStyle::detect(&launch.command),
+            false => self.style(),
+        };
+        style.is_some() && !launch.exits
+    }
+
     /// 现在要运行的命令：自定义的是写的那条（提示词怎么给看它运行的是哪个程序），不然按预设拼。
     fn launch(&self, cx: &App) -> task::Launch {
         match self.custom {
@@ -2406,7 +2416,7 @@ impl TaskEditor {
                 } else if self.confirm != Confirm::Default {
                     changed.push(text::confirm(self.confirm).to_string());
                 }
-                if self.keep != 3 {
+                if self.keep != 3 && !self.stays(cx) {
                     changed.push(tf!("保留会话：{n}", n = text::keep(self.keep)));
                 }
                 if !self.notify {
@@ -2428,6 +2438,7 @@ impl TaskEditor {
             return header.into_any_element();
         }
         let style = self.style();
+        let stays = self.stays(cx);
         // 控件只占标签右边剩下的宽度：窗口窄、英文长时下拉按钮截断，勾选框的字换行，不伸出对话框
         let row = |label: &'static str, control: AnyElement, note: Option<&'static str>| {
             v_flex()
@@ -2584,12 +2595,26 @@ impl TaskEditor {
             ))
             .child(row(tr("错过运行时间"), missed_button, None))
             .child(row(tr("上一次仍在运行"), overlap_button, None))
-            .child(row(
-                tr("保留会话"),
-                keep_button,
-                Some(tr("更早的会话结束，只留最后的画面。")),
-            ))
+            // 交互的 AI 程序闲置久了由 kuaid 结束，不按「保留会话」结束
+            .when(!stays, |list| {
+                list.child(row(
+                    tr("保留会话"),
+                    keep_button,
+                    Some(tr("更早的会话结束，只留最后的画面。")),
+                ))
+            })
             .child(row(trc("选项", "通知"), notify, None))
+            .when(stays, |list| {
+                list.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .whitespace_normal()
+                        .child(tr(
+                            "回答完闲置 10 分钟后结束程序，仅保留最终画面，可在运行记录中继续对话。",
+                        )),
+                )
+            })
             .into_any_element()
     }
 

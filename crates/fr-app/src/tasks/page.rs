@@ -8,6 +8,10 @@
 //! 任务开出来的终端只在这一页里看（第四版原型 `scheduled-tasks-v4.html` 的方向 A，会话页、仓库的
 //! 终端页不列）：运行记录里点会话还在的那一次，右边换成它的终端，可以接着输入，「←」回到任务。
 //! 要长期接着用就「转为普通会话」：那次运行记成结束，终端挪进会话页，不再计入「保留会话」。
+//!
+//! 交互的 AI 程序回答完闲置久了由 kuaid 结束（第六版原型 `scheduled-tasks-v6.html`）：没人看过的照旧
+//! 写「待查看」，「查看画面」以后才算看过；画面对话框里「继续对话」到会话页新开会话，用记下的会话号
+//! 接着对话。
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -47,6 +51,8 @@ const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
     OpenTerminal(TermId),
+    /// 「继续对话」：到会话页，在这个仓库里新开会话运行这条命令
+    Continue(RepoEntry, crate::presets::Start),
     /// 到主机页看这台（设开机时启动）
     ShowHost(String),
     /// 在标签页中打开（工作树里有改动的那一次）
@@ -106,6 +112,8 @@ pub enum RunState {
     Quiet,
     /// 还没看过，回到了 shell 的提示符（程序跑完退出了）
     Idle,
+    /// AI 程序回答完闲置久了由 kuaid 结束、最后的画面还没人看过（[`Run::unseen`]）
+    Unseen,
     /// 主机没连着，不知道
     Unknown,
     Ended,
@@ -121,7 +129,7 @@ impl RunState {
     pub fn label(self) -> &'static str {
         match self {
             RunState::Running => tr("运行中"),
-            RunState::Waiting => tr("待查看"),
+            RunState::Waiting | RunState::Unseen => tr("待查看"),
             RunState::Seen => tr("已查看"),
             RunState::Quiet => tr("静默"),
             RunState::Idle => tr("空闲"),
@@ -151,7 +159,7 @@ impl RunState {
         let theme = cx.theme();
         match self {
             RunState::Running => theme.primary,
-            RunState::Waiting | RunState::Proxy => theme.warning,
+            RunState::Waiting | RunState::Unseen | RunState::Proxy => theme.warning,
             RunState::Seen => theme.success,
             RunState::Failed => theme.danger,
             _ => theme.muted_foreground,
@@ -171,7 +179,10 @@ pub fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard) -> Run
         return RunState::Detached;
     }
     if run.ended.is_some() {
-        return RunState::Ended;
+        return match run.unseen {
+            true => RunState::Unseen,
+            false => RunState::Ended,
+        };
     }
     let row = run.term.as_ref().and_then(|term| {
         board.row(&TermId {
@@ -714,10 +725,12 @@ impl TaskPage {
             .detach();
     }
 
-    /// 查看一次运行结束时存下的画面。
+    /// 查看一次运行结束时存下的画面；认得出程序、有会话号的，底下「继续对话」。闲置结束、没人看过的，
+    /// 打开就算看过（告诉 kuaid，各客户端都不再写「待查看」）。
     fn show_screen(
         &mut self,
         machine: String,
+        task: TaskDef,
         run: Run,
         title: SharedString,
         window: &mut Window,
@@ -726,6 +739,21 @@ impl TaskPage {
         let Some(fetch) = self.app.read(cx).task_screen(&machine, &run.id) else {
             return;
         };
+        if run.unseen {
+            let ops = vec![TaskOp::Seen {
+                run: run.id.clone(),
+            }];
+            self.app
+                .update(cx, |app, cx| app.apply_tasks(&machine, ops, cx))
+                .detach();
+        }
+        let resume = self
+            .continue_start(&machine, &task, &run, cx)
+            .map(|(entry, start)| {
+                let place = self.app.read(cx).repo_name(&entry);
+                (entry, start, place)
+            });
+        let page = cx.entity().downgrade();
         let lines: Entity<Option<Result<Vec<String>, String>>> = cx.new(|_| None);
         let fill = lines.clone();
         cx.spawn(async move |_, cx| {
@@ -783,8 +811,84 @@ impl TaskPage {
                         )))
                         .into_any_element(),
                 };
-            dialog.title(title.clone()).w(px(1000.)).child(body)
+            // 底下一行：在哪新开会话、运行什么（放不下截断，悬停看全文），右边「继续对话」
+            let foot = resume.clone().map(|(entry, start, place)| {
+                let page = page.clone();
+                h_flex()
+                    .pt(px(10.))
+                    .gap(px(8.))
+                    .text_xs()
+                    .child(div().flex_none().text_color(muted).child(tf!(
+                        "在「{place}」中新开会话并运行：",
+                        place = place.as_ref()
+                    )))
+                    .child(
+                        ui::clipped("task-screen-command", start.command.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(crate::fonts::mono()),
+                    )
+                    .child(
+                        Button::new("task-screen-continue")
+                            .small()
+                            .primary()
+                            .label(tr("继续对话"))
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let event = TaskPageEvent::Continue(entry.clone(), start.clone());
+                                page.update(cx, |_, cx| cx.emit(event)).ok();
+                            }),
+                    )
+            });
+            dialog
+                .title(title.clone())
+                .w(px(1000.))
+                .child(body)
+                .children(foot)
         });
+    }
+
+    /// 「继续对话」：在哪个仓库里新开会话（工作树还在的开在工作树里）、运行什么（任务的命令带上会话号，
+    /// 见 `term_overview::archive::resume_command`）。认不出程序、没有会话号、没选仓库的是 None；工作树
+    /// 已删除的 Claude Code 也是：它的会话记录按目录存，换了目录接不上。
+    fn continue_start(
+        &self,
+        machine: &str,
+        task: &TaskDef,
+        run: &Run,
+        cx: &App,
+    ) -> Option<(RepoEntry, crate::presets::Start)> {
+        let id = (run.resume.as_deref()).filter(|id| fr_core::claude_code::valid_session(id))?;
+        if task.in_task_dir() {
+            return None;
+        }
+        let kept = (run.worktree.as_deref()).filter(|_| run.changes.is_some_and(|n| n > 0));
+        if run.worktree.is_some() && kept.is_none() && run.program == "claude" {
+            return None;
+        }
+        // 交互的用任务自己的命令（带着模型、思考深度）；运行结束即退出的（`opencode run`）换成这个程序
+        // 的预设
+        let command = match task.stays() {
+            true => task.launch.command.clone(),
+            false => {
+                let programs = std::slice::from_ref(&run.program);
+                crate::presets::program_start(machine, programs, cx)?.command
+            }
+        };
+        let command = crate::term_overview::archive::resume_command(&run.program, &command, id)?;
+        let windows = self
+            .app
+            .read(cx)
+            .machine(machine)
+            .is_some_and(|m| m.windows);
+        let entry = own_entry(machine, windows, kept.unwrap_or(&task.repo));
+        let start = crate::presets::Start {
+            name: task.name.clone(),
+            command,
+            icon: task.preset.icon.clone(),
+            hue: task.preset.hue,
+        };
+        Some((entry, start))
     }
 
     // ---- 画 ----
@@ -809,7 +913,9 @@ impl TaskPage {
                             .collect()
                     })
                     .unwrap_or_default();
-                waiting += states.iter().filter(|s| **s == RunState::Waiting).count();
+                waiting += (states.iter())
+                    .filter(|s| matches!(s, RunState::Waiting | RunState::Unseen))
+                    .count();
                 running += usize::from(states.contains(&RunState::Running));
             }
             let can_add = app
@@ -994,7 +1100,12 @@ impl TaskPage {
             book.file
                 .runs_of(&task.id)
                 .map(|run| run_state(run, machine, live, board))
-                .find(|state| matches!(state, RunState::Running | RunState::Waiting))
+                .find(|state| {
+                    matches!(
+                        state,
+                        RunState::Running | RunState::Waiting | RunState::Unseen
+                    )
+                })
         });
         let now = book.and_then(|book| book.file.clock.as_ref()).map(host_now);
         let (right, color): (Option<String>, Hsla) = match latest {
@@ -1690,6 +1801,13 @@ impl TaskPage {
             .map(|book| book.file.runs_of(&task.id).cloned().collect())
             .unwrap_or_default();
         let explain = match (task.keep, task.worktree.is_some()) {
+            (_, false) if task.stays() => {
+                tr("回答完闲置 10 分钟后结束程序，仅保留最终画面，可继续对话。").to_string()
+            }
+            (_, true) if task.stays() => tr(
+                "回答完闲置 10 分钟后结束程序，仅保留最终画面，可继续对话。删除会话时一并删除无改动的工作树。",
+            )
+            .to_string(),
             (0, false) => tr("保留全部运行会话。").to_string(),
             (0, true) => tr("保留全部运行会话；删除会话时一并删除无改动的工作树。").to_string(),
             (n, false) => tf!("保留最近 {n} 次运行的会话，更早的仅保留最终画面。", n),
@@ -1883,9 +2001,10 @@ impl TaskPage {
                         }))
                         .into_any_element()
                 }),
-                RunState::Ended if run.screen && live => {
-                    let (machine, run, title) = (
+                RunState::Ended | RunState::Unseen if run.screen && live => {
+                    let (machine, task, run, title) = (
                         machine.to_string(),
+                        task.clone(),
                         run.clone(),
                         SharedString::from(tf!(
                             "「{name}」{when} 的画面",
@@ -1898,6 +2017,7 @@ impl TaskPage {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_screen(
                                     machine.clone(),
+                                    task.clone(),
                                     run.clone(),
                                     title.clone(),
                                     window,
