@@ -686,13 +686,14 @@ impl Session {
     }
 
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
-    /// None）、客户端多久以前按过回车。
+    /// None）、多久没干活了、客户端多久以前按过回车。
     pub fn glance(&self) -> Glance {
         let state = self.state.lock().unwrap();
         Glance {
             alive: state.exit.is_none(),
             column: state.screen.cursor_column(),
             quiet: state.activity.last_change.map(|at| at.elapsed()),
+            work: state.activity.work.map(|at| at.elapsed()),
             entered: state.entered.map(|at| at.elapsed()),
         }
     }
@@ -800,6 +801,8 @@ pub struct Glance {
     pub alive: bool,
     pub column: Option<usize>,
     pub quiet: Option<Duration>,
+    /// 多久没干活了（见 [`Activity::work`]；没干过是 None）
+    pub work: Option<Duration>,
     /// 客户端多久以前在这个终端里按过回车（见 [`Session::typed`]；没按过是 None）
     pub entered: Option<Duration>,
 }

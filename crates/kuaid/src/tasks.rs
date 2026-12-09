@@ -37,7 +37,7 @@ use crate::conn::Shared;
 use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
 use crate::term::screen::is_reply;
-use crate::term::{Session, Size, session_key};
+use crate::term::{Glance, Session, Size, session_key};
 use crate::trust::Granted;
 
 /// 隔这么久看一次时间（`FR_KUAID_TASK_TICK` 毫秒可以改，测试用）
@@ -60,8 +60,11 @@ const PROMPT_QUIET: Duration = Duration::from_millis(300);
 const PASTE_QUIET: Duration = Duration::from_secs(3);
 /// 刚开的会话这么久之内算「仍在运行」（命令还没敲完、程序还没起来）
 const LAUNCHING: Duration = Duration::from_secs(20);
-/// 刚开的会话还没输出过时，这么久之内也算「仍在运行」
+/// 刚开的会话还没输出过（AI 助手还没干过活）时，这么久之内也算「仍在运行」
 const STARTING: Duration = Duration::from_secs(120);
+/// 交互的 AI 助手这么久以内干过活才算「仍在运行」，和客户端终端列表的「运行中」一样长
+/// （`term_board::QUIET`）。干活时转圈、计时每秒都在变
+const WORKING: Duration = Duration::from_secs(10);
 /// 旧版本的记录没存会话开出来的时刻：会话是在运行开始后这么久之内开的才认
 const LEGACY_SPAN: u64 = 60;
 /// 没选仓库的任务目录里记着归哪个任务（内容是任务编号）的文件
@@ -499,7 +502,7 @@ impl Tasks {
         let only_chance =
             trigger != Trigger::Manual && matches!(task.schedule, Schedule::Once { .. });
         let _slot = match task.overlap {
-            Overlap::Skip if !only_chance => match self.reserve(shared, &task.id) {
+            Overlap::Skip if !only_chance => match self.reserve(shared, task) {
                 Some(slot) => Some(slot),
                 None => {
                     run.outcome = Outcome::Skipped;
@@ -582,15 +585,15 @@ impl Tasks {
     }
 
     /// 占位：这个任务已经有一次在启动、或者上一次仍在运行时没有。
-    fn reserve(&self, shared: &Shared, id: &str) -> Option<Slot<'_>> {
+    fn reserve(&self, shared: &Shared, task: &Task) -> Option<Slot<'_>> {
         let mut starting = self.starting.lock().unwrap();
-        if starting.contains(id) || self.still_running(shared, id) {
+        if starting.contains(&task.id) || self.still_running(shared, task) {
             return None;
         }
-        starting.insert(id.to_string());
+        starting.insert(task.id.clone());
         Some(Slot {
             tasks: self,
-            id: id.to_string(),
+            id: task.id.clone(),
         })
     }
 
@@ -702,13 +705,12 @@ impl Tasks {
         self.commit(&file);
     }
 
-    /// 这个任务有没有一次还在运行：开着的运行里，会话还活着、里面还有程序在跑（不输出也算）；刚开的
-    /// 还没来得及起程序、没输出过的，在一小会儿之内也算。屏幕最近有没有变不作数：静默的程序不是
-    /// 停了，空闲时程序重画一下也不是还在干。
-    fn still_running(&self, shared: &Shared, task: &str) -> bool {
+    /// 这个任务有没有一次还在运行（开着的运行里有一次 [`running`]）。
+    fn still_running(&self, shared: &Shared, task: &Task) -> bool {
+        let stays = stays(task);
         let file = self.file.lock().unwrap();
         let open: Vec<Run> = file
-            .runs_of(task)
+            .runs_of(&task.id)
             .filter(|run| run.outcome == Outcome::Started && run.ended.is_none())
             .cloned()
             .collect();
@@ -716,12 +718,8 @@ impl Tasks {
             let Some(session) = self.session_of(shared, run) else {
                 return false;
             };
-            let glance = session.glance();
             let age = now_secs().saturating_sub(run.started);
-            glance.alive
-                && (age < LAUNCHING.as_secs()
-                    || (glance.quiet.is_none() && age < STARTING.as_secs())
-                    || session.busy())
+            running(stays, &session.glance(), age, || session.busy())
         })
     }
 
@@ -1198,6 +1196,30 @@ fn untrust(command: &str, file: Option<&str>, dir: &str) {
 /// 运行记录的「最后一行」找它的回复（见 `Screen::summary_text`）。
 fn replies(task: &Task) -> bool {
     task.style().is_some()
+}
+
+/// 运行的是交互的 AI 助手：回答完不退出，停在输入框上等下一句。`opencode run` 这类运行结束即退出的
+/// 不算。
+fn stays(task: &Task) -> bool {
+    replies(task) && !task.launch.exits
+}
+
+/// 一次运行算不算仍在运行：会话还活着，刚开（命令还没敲完、程序还没起来），或者还在干。交互的
+/// AI 助手（`stays`）回答完、等人确认时程序都还在，只看它 [`WORKING`] 以内干没干活（和会话页的
+/// 「运行中」一致）；别的看 shell 里还有没有程序在跑（`busy`），静默的程序不是停了。还没干过活、
+/// 没输出过的，开出来 [`STARTING`] 以内也算。`age`：开始了几秒。
+fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce() -> bool) -> bool {
+    if !glance.alive {
+        return false;
+    }
+    if age < LAUNCHING.as_secs() {
+        return true;
+    }
+    let starting = age < STARTING.as_secs();
+    match stays {
+        true => glance.work.map_or(starting, |idle| idle < WORKING),
+        false => (glance.quiet.is_none() && starting) || busy(),
+    }
 }
 
 /// 运行记录的「最后一行」换成 `last`，改了返回 true。空的不换；AI 助手的运行已经记下了它的回复
@@ -1765,6 +1787,74 @@ mod tests {
         };
         assert!(settle(&mut asked, Some(secs(0)), Some(secs(30)), 1040));
         assert_eq!(asked.seconds, None);
+    }
+
+    #[test]
+    fn 仍在运行_交互的ai助手看干没干活_别的看程序在不在() {
+        let secs = Duration::from_secs;
+        let glance = |work: Option<u64>, quiet: Option<u64>| Glance {
+            alive: true,
+            column: Some(2),
+            quiet: quiet.map(secs),
+            work: work.map(secs),
+            entered: None,
+        };
+        let busy = || true;
+        // 昨天 03:00 开始、半小时后干完，停在输入框上（程序一直在）：今天 03:00 不算仍在运行
+        let day = 24 * 3600;
+        let yesterday = glance(Some(day - 1800), Some(60));
+        assert!(!running(true, &yesterday, day, busy));
+        // 回答完十几秒（会话页已是静默）不算；正在干活的算
+        assert!(!running(true, &glance(Some(12), Some(12)), 600, busy));
+        assert!(running(true, &glance(Some(2), Some(1)), 3600, busy));
+        // 刚开的都算；还没干过活的，开出来两分钟以内算
+        assert!(running(true, &glance(Some(15), Some(15)), 18, busy));
+        assert!(running(true, &glance(None, None), 60, busy));
+        assert!(!running(true, &glance(None, None), 300, busy));
+        // 别的程序：还在跑就算，多久没输出都一样；回到了提示符的不算
+        assert!(running(false, &glance(None, Some(day)), day, busy));
+        assert!(!running(false, &glance(None, Some(5)), 300, || false));
+        assert!(running(false, &glance(None, None), 60, || false));
+        // 会话里的程序结束了
+        let ended = Glance {
+            alive: false,
+            ..glance(Some(1), Some(1))
+        };
+        assert!(!running(true, &ended, 5, busy));
+        assert!(!running(false, &ended, 5, busy));
+    }
+
+    #[test]
+    fn 交互的ai助手才按干没干活算() {
+        let make = |preset: &str, custom: Option<&str>, model: &str| -> Task {
+            let mut task: Task = serde_json::from_value(serde_json::json!({
+                "id": "t1",
+                "name": "夜间",
+                "prompt": "hi",
+                "repo": "",
+                "preset": { "name": "p", "command": preset },
+                "launch": { "command": preset, "prompt": "paste" },
+                "schedule": { "kind": "daily", "time": "03:00" },
+            }))
+            .unwrap();
+            task.preset.style = ArgStyle::detect(preset);
+            task.launch = match custom {
+                Some(text) => task::custom_launch(text),
+                None => task::compose(preset, task.preset.style, model, "", Default::default()),
+            };
+            task.custom = custom.is_some();
+            task
+        };
+        let preset = |command: &str, model: &str| stays(&make(command, None, model));
+        let custom = |text: &str| stays(&make("pwsh", Some(text), ""));
+        assert!(preset("claude", "sonnet"));
+        assert!(preset("agy", ""));
+        assert!(preset("opencode", ""));
+        assert!(custom(r"C:\tools\claude.cmd --verbose"));
+        // 运行结束即退出的、认不出的程序：看程序在不在
+        assert!(!preset("opencode", "openai/gpt-6.2-sol"));
+        assert!(!custom("opencode run -m openai/x"));
+        assert!(!preset("pwsh -File nightly.ps1", ""));
     }
 
     #[test]
