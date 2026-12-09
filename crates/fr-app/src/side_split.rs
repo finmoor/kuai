@@ -2,7 +2,8 @@
 //!
 //! 这三页左边那一栏和仓库页的侧栏一样宽，用的是设置里同一个数（见 [`crate::repo::sidebar_open`]）：
 //! 会话页的画面这样才和仓库的终端页一样大，换页时终端不用改行列。所以拖哪一页的分隔条，几页一起变；
-//! 双击回到默认宽度。这几页往左拖到头只是停在最窄，不像仓库页那样藏起。
+//! 双击回到默认宽度。这几页往左拖到头只是停在最窄，不像仓库页那样藏起。SSH 页的左栏只放导航和 SSH
+//! 终端，宽度单独记（[`ssh_handle`]）。
 //!
 //! 用法：那一栏 `.relative()`，最后一个孩子放 [`handle`]；页面的根上接
 //! `.on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragSide>, window, cx| …))`，交给 [`drag`]。
@@ -13,6 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::settings::Layout;
 
 /// 拖这条分隔条。GPUI 按这个类型认是哪一种拖动；它自己不用画出来。
 #[derive(Clone, Copy)]
@@ -26,15 +28,27 @@ impl Render for DragSide {
 
 /// 分隔条，贴在那一栏右边的里侧。双击回到默认宽度。
 pub fn handle(id: impl Into<ElementId>, app: &Entity<AppState>) -> impl IntoElement {
+    handle_with(id, app, |layout| layout.sidebar = None)
+}
+
+/// SSH 页左栏的分隔条：宽度单独记（[`Layout::ssh_sidebar`]），拖动由 SSH 页自己接，双击回到它的默认
+/// 宽度。
+pub fn ssh_handle(id: impl Into<ElementId>, app: &Entity<AppState>) -> impl IntoElement {
+    handle_with(id, app, |layout| layout.ssh_sidebar = None)
+}
+
+/// 分隔条，双击时 `reset` 改设置里记的宽度。
+fn handle_with(
+    id: impl Into<ElementId>,
+    app: &Entity<AppState>,
+    reset: fn(&mut Layout),
+) -> impl IntoElement {
     let app = app.downgrade();
     resize_handle::<DragSide, DragSide>(id, Axis::Horizontal)
         .inside(HandleEdge::Trailing)
         .on_drag(DragSide, |drag, _, _, cx| cx.new(|_| *drag))
         .on_double_click(move |_, _, cx| {
-            app.update(cx, |app, cx| {
-                app.edit_layout(cx, |layout| layout.sidebar = None)
-            })
-            .ok();
+            app.update(cx, |app, cx| app.edit_layout(cx, reset)).ok();
         })
 }
 

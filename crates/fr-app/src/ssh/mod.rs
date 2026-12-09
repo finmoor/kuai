@@ -62,8 +62,10 @@ const FOLDER_HEIGHT: f32 = 32.;
 /// 终端行的缩进：图标和主机名对齐
 const INDENT: f32 = 36.;
 const ROW_RADIUS: f32 = 9.;
-/// 左栏不拖时的宽度
-const SIDE_DEFAULT: f32 = 272.;
+/// 左栏不拖时的宽度：只放导航和 SSH 终端，比会话页的窄（拖过的单独记在 `Layout::ssh_sidebar`）
+const SIDE_DEFAULT: f32 = 200.;
+/// 左栏最窄
+const SIDE_MIN: f32 = 150.;
 /// 分组栏（主机页叠在左栏上的卡片，见 [`SshPage::render_left`]）的宽度
 const GROUPS_WIDTH: f32 = 236.;
 /// 分组栏压住左栏右边多宽
@@ -963,12 +965,24 @@ impl SshPage {
     // ---- 左栏 ----
 
     fn side_width(&self, viewport: f32, cx: &App) -> f32 {
-        let max = (viewport - 560.).min(480.);
         let layout = &self.app.read(cx).settings.layout;
-        layout
-            .sidebar
-            .unwrap_or(SIDE_DEFAULT)
-            .clamp(160., max.max(160.))
+        clamp_side(layout.ssh_sidebar.unwrap_or(SIDE_DEFAULT), viewport)
+    }
+
+    /// 拖左栏的分隔条：鼠标离页面左边多远，左栏就多宽。先按窗口收一收再存，拖到头以后再往回拖，
+    /// 马上就跟手（同 `side_split::drag`）。
+    fn drag_side(
+        &mut self,
+        event: &DragMoveEvent<crate::side_split::DragSide>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from_left = f32::from(event.event.position.x - event.bounds.left());
+        let viewport = f32::from(window.viewport_size().width);
+        let width = clamp_side(from_left.max(0.), viewport).round();
+        self.app.update(cx, |app, cx| {
+            app.edit_layout(cx, |layout| layout.ssh_sidebar = Some(width))
+        });
     }
 
     /// 左栏顶上的一行。
@@ -1063,7 +1077,13 @@ impl SshPage {
         );
         let on = self.scene == Scene::Term && self.shown.as_ref() == Some(&line.slot);
         let (for_click, for_end) = (line.slot.clone(), line.slot.clone());
-        let tip = format!("{} · {}", host.name, Self::mark_tip(line.mark));
+        // 左栏窄，名称可能截断：提示里写全
+        let tip = format!(
+            "{} · {} · {}",
+            line.name,
+            host.name,
+            Self::mark_tip(line.mark)
+        );
         let end = Self::row_button(("ssh-end", index), IconName::X, cx)
             .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1338,7 +1358,7 @@ impl SshPage {
                         .children(items),
                 ),
             )
-            .children((!narrow).then(|| crate::side_split::handle("ssh-side-split", &self.app)))
+            .children((!narrow).then(|| crate::side_split::ssh_handle("ssh-side-split", &self.app)))
             .into_any_element()
     }
 
@@ -1862,13 +1882,19 @@ impl Render for SshPage {
             .track_focus(&self.focus)
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
-                    crate::side_split::drag(&this.app, event, window, cx);
+                    this.drag_side(event, window, cx);
                     cx.notify();
                 },
             ))
             .child(left)
             .child(main)
     }
+}
+
+/// 左栏的宽度收到 [`SIDE_MIN`] 和窗口放得下的之间。
+fn clamp_side(width: f32, viewport: f32) -> f32 {
+    let max = (viewport - 560.).min(480.);
+    width.clamp(SIDE_MIN, max.max(SIDE_MIN))
 }
 
 #[cfg(test)]
