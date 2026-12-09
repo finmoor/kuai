@@ -168,6 +168,9 @@ struct HandoffSession {
     /// 写了 `work_ms`（这一版起总是 true，None 就是没干过）；更早的程序交过来的没有这个字段
     #[serde(default)]
     work_known: bool,
+    /// 多久没有客户端接着了，毫秒（见 `term::Frozen::viewed`；没接过的、更早的程序交过来的没有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    viewed_ms: Option<u64>,
     /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
@@ -489,6 +492,7 @@ fn write_handoff(
                 quiet_ms: f.quiet.map(|quiet| quiet.as_millis() as u64),
                 work_ms: f.work.map(|work| work.as_millis() as u64),
                 work_known: true,
+                viewed_ms: f.viewed.map(|viewed| viewed.as_millis() as u64),
                 ssh: f.ssh.clone(),
             })
             .collect(),
@@ -564,6 +568,7 @@ fn resume_from(path: &Path, terms: &Registry) -> Result<(UnixListener, File, usi
                 marks: session.marks,
                 quiet: session.quiet_ms.map(Duration::from_millis),
                 work,
+                viewed: session.viewed_ms.map(Duration::from_millis),
                 ssh: session.ssh,
             },
             backend,
@@ -606,6 +611,7 @@ mod tests {
                 }],
                 quiet: Some(Duration::from_millis(12_345)),
                 work: Some(Duration::from_millis(60_000)),
+                viewed: Some(Duration::from_millis(5_000)),
                 ssh: None,
             },
             Frozen {
@@ -620,6 +626,7 @@ mod tests {
                 marks: Vec::new(),
                 quiet: None,
                 work: None,
+                viewed: None,
                 ssh: None,
             },
         ];
@@ -637,8 +644,12 @@ mod tests {
         assert_eq!(live.marks, frozen[0].marks, "发出去的消息带过去");
         assert_eq!(live.quiet_ms, Some(12_345), "屏幕多久没变带过去");
         assert_eq!(live.work_ms, Some(60_000), "多久没干活带过去");
+        assert_eq!(live.viewed_ms, Some(5_000), "多久没人看了带过去");
         assert_eq!((ended.fd, ended.exited, ended.exit), (-1, true, Some(2)));
-        assert_eq!((ended.quiet_ms, ended.work_ms), (None, None));
+        assert_eq!(
+            (ended.quiet_ms, ended.work_ms, ended.viewed_ms),
+            (None, None, None)
+        );
         assert_eq!(ended.work(), None, "没干过的不退回最后一次变化");
         // 更早的程序交过来的没有 work_known：退回最后一次变化
         let old = HandoffSession {

@@ -272,6 +272,18 @@ pub struct Run {
     /// [`Outcome::Waiting`] 时：等的是哪个代理、从什么时候开始等
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::proxy::Wait>,
+    /// 结束时认出的 AI 程序（`claude`、`codex`、`opencode`、`agy`）；没认出是空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program: String,
+    /// 结束时认出的 `program` 的会话号：「继续对话」用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// AI 程序回答完、没人在看，闲置久了由 kuaid 结束的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle_closed: bool,
+    /// 闲置结束时，它最后干完活以后没有客户端接着看过：客户端照旧写「待查看」
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unseen: bool,
 }
 
 /// 一个修改动作。

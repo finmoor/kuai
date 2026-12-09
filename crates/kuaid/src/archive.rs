@@ -4,7 +4,8 @@
 //! - 在跑的会话每 [`TICK`] 看一次里面的 AI 程序和它的会话号（Claude Code 按登记文件，Codex 按会话
 //!   记录，见 [`codex_session`]；OpenCode、Antigravity CLI 见 `resume.rs`），每 [`SAVE_EVERY`] 次把画面
 //!   变了的存进 `live/<会话编号>.*`：常驻进程意外退出时来不及归档，下次启动按它补（[`Archive::recover`]）。
-//! - 定时任务的终端不归档（任务页自己存画面）。
+//! - 定时任务的终端不归档（任务页自己存画面），也一样认 AI 程序和它的会话号：一次运行结束时记进运行
+//!   记录（[`Archive::resume_of`]）。
 //! - 有变化推给订阅 `archives` 的客户端（见 `events`）。
 
 use fr_core::i18n::tr;
@@ -427,18 +428,19 @@ impl Archive {
         }
     }
 
-    /// 看一次在跑的会话：认 AI 程序和它的会话号，`save` 时把画面变了的存下来。`skip`：不归档的
-    /// （定时任务的终端）。
-    fn tick(&self, sessions: Vec<Arc<Session>>, skip: impl Fn(&Session) -> bool, save: bool) {
+    /// 看一次在跑的会话：认 AI 程序和它的会话号，`save` 时把画面变了的存下来。`task`：定时任务的
+    /// 终端，只认不存（不归档）。
+    fn tick(&self, sessions: Vec<Arc<Session>>, task: impl Fn(&Session) -> bool, save: bool) {
         let Some(dir) = &self.dir else {
             return;
         };
         let procs = Procs::take();
         let mut seen = HashSet::new();
         for session in sessions {
-            if !session.is_alive() || session.discarded() || skip(&session) {
+            if !session.is_alive() || session.discarded() {
                 continue;
             }
+            let save = save && !task(&session);
             seen.insert(session.id.clone());
             let mut live = {
                 let state = self.state.lock().unwrap();
@@ -542,6 +544,14 @@ impl Archive {
             .unwrap()
             .live
             .retain(|term, _| seen.contains(term));
+    }
+
+    /// 认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。定时任务结束一次运行时记下。
+    pub fn resume_of(&self, session: &Session) -> Option<(String, Option<String>)> {
+        let state = self.state.lock().unwrap();
+        let live = (state.live.get(&session.id))
+            .filter(|live| live.created == session.created_at() && !live.program.is_empty())?;
+        Some((live.program.clone(), live.resume.clone()))
     }
 
     /// 别的在跑的会话已经认了的 `program`（`codex` 这样）的会话号。

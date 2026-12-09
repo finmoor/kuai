@@ -12,6 +12,8 @@
 //!   工作树里没有改动的连同分支删除（读不出有没有改动、有新提交、有改动的都留着，绝不强删）。
 //! - 跟着：每次看时间顺便看一遍各次运行的会话，记下最后一行、用了多久、结束没有。会话按「编号加开出
 //!   来的时刻」认，kuaid 重启后编号会重用，旧记录认不到新开的终端。
+//! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`] 以后结束它（见 [`idle_out`]），
+//!   同样存下最后的画面。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
 //! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
 
@@ -65,6 +67,8 @@ const STARTING: Duration = Duration::from_secs(120);
 /// 交互的 AI 助手这么久以内干过活才算「仍在运行」，和客户端终端列表的「运行中」一样长
 /// （`term_board::QUIET`）。干活时转圈、计时每秒都在变
 const WORKING: Duration = Duration::from_secs(10);
+/// 交互的 AI 程序回答完、没人在看，闲置这么久就结束它（`FR_KUAID_TASK_IDLE` 毫秒可以改，测试用）
+const IDLE: Duration = Duration::from_secs(10 * 60);
 /// 旧版本的记录没存会话开出来的时刻：会话是在运行开始后这么久之内开的才认
 const LEGACY_SPAN: u64 = 60;
 /// 没选仓库的任务目录里记着归哪个任务（内容是任务编号）的文件
@@ -123,6 +127,8 @@ pub struct Tasks {
     /// 点了取消（`task.cancel`）、还没停下的等代理的运行
     cancelled: Mutex<HashSet<String>>,
     next_wait: std::sync::atomic::AtomicU64,
+    /// 闲置多久结束（[`IDLE`]）
+    idle: Duration,
 }
 
 /// `starting` 里的一个占位，离开时拿掉。
@@ -177,6 +183,10 @@ impl Tasks {
             waiting: Mutex::default(),
             cancelled: Mutex::default(),
             next_wait: Default::default(),
+            idle: std::env::var("FR_KUAID_TASK_IDLE")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+                .map_or(IDLE, Duration::from_millis),
         }
     }
 
@@ -789,8 +799,8 @@ impl Tasks {
         cleanups
     }
 
-    /// 一次运行的会话结束了（`close` 时由这里结束它）：存下最后的画面，工作树里没有改动的删掉
-    /// （在后台删，返回那个线程）。清理只按启动时记在运行记录里的仓库、命令、信任文件，任务之后改了
+    /// 一次运行的会话结束了（`close` 时由这里结束它）：存下最后的画面、认出的 AI 程序和它的会话号，
+    /// 工作树里没有改动的删掉（在后台删，返回那个线程）。清理只按启动时记在运行记录里的仓库、命令、信任文件，任务之后改了
     /// 也不跟着变；对不上、读不出有没有改动、有改动的都留着。
     fn close_run(
         &self,
@@ -815,6 +825,10 @@ impl Tasks {
             });
             run.screen = saved.is_ok();
             note_last(run, session.summary(replies), replies);
+            if let Some((program, resume)) = shared.archive.resume_of(&session) {
+                run.program = program;
+                run.resume = resume;
+            }
             if close {
                 shared.terms.close(&session.id);
             }
@@ -899,25 +913,29 @@ impl Tasks {
         !stale
     }
 
-    /// 跟着各次运行的会话：最后一行、用了多久、结束没有。
+    /// 跟着各次运行的会话：最后一行、用了多久、结束没有；交互的 AI 程序闲置久了结束它。
     fn follow(&self, shared: &Shared) {
         let mut file = self.file.lock().unwrap();
-        let open: Vec<(Run, bool)> = file
+        let open: Vec<(Run, bool, bool)> = file
             .runs
             .iter()
             .filter(|run| run.ended.is_none() && run.term.is_some())
             .map(|run| {
-                let replies = file.task(&run.task).is_some_and(replies);
-                (run.clone(), replies)
+                let task = file.task(&run.task);
+                (
+                    run.clone(),
+                    task.is_some_and(replies),
+                    task.is_some_and(stays),
+                )
             })
             .collect();
         // 运行记录已经删掉了的（超出 50 条），不再替它留着会话
         self.held.lock().unwrap().retain(|term, _| {
             open.iter()
-                .any(|(run, _)| run.term.as_deref() == Some(term.as_str()))
+                .any(|(run, ..)| run.term.as_deref() == Some(term.as_str()))
         });
         let mut changed = false;
-        for (run, replies) in open {
+        for (run, replies, stays) in open {
             let id = run.id.clone();
             let Some(session) = self.session_of(shared, &run) else {
                 // 会话已经不在了（或编号被重启后新开的终端用了），存不了画面
@@ -928,6 +946,15 @@ impl Tasks {
             let glance = session.glance();
             if !glance.alive {
                 self.close_run(shared, &mut file, &id, false);
+                changed = true;
+                continue;
+            }
+            let age = Duration::from_secs(now_secs().saturating_sub(run.started));
+            if stays && idle_out(&glance, age, self.idle) {
+                let run = file.run_mut(&id).expect("上面刚找到");
+                run.idle_closed = true;
+                run.unseen = unseen(&glance, age);
+                self.close_run(shared, &mut file, &id, true);
                 changed = true;
                 continue;
             }
@@ -1220,6 +1247,21 @@ fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce() -> bool) 
         true => glance.work.map_or(starting, |idle| idle < WORKING),
         false => (glance.quiet.is_none() && starting) || busy(),
     }
+}
+
+/// 交互的 AI 程序该不该闲置结束：回答完（`idle` 以上没干活；没干过活的从开始算，`age` 是开始了
+/// 多久）、`idle` 以上没有客户端接着（只看的也算）。等人确认的也算闲置：存下的画面上看得到它在问
+/// 什么，继续对话时再答。
+fn idle_out(glance: &Glance, age: Duration, idle: Duration) -> bool {
+    glance.alive
+        && glance.work.unwrap_or(age) >= idle
+        && glance.viewed.is_none_or(|viewed| viewed >= idle)
+}
+
+/// 闲置结束时算不算没看过：它最后一次干活以后（没干过活的从开始算）没有客户端接着过。
+fn unseen(glance: &Glance, age: Duration) -> bool {
+    let done = glance.work.unwrap_or(age);
+    glance.viewed.is_none_or(|viewed| viewed > done)
 }
 
 /// 运行记录的「最后一行」换成 `last`，改了返回 true。空的不换；AI 助手的运行已经记下了它的回复
@@ -1798,6 +1840,7 @@ mod tests {
             quiet: quiet.map(secs),
             work: work.map(secs),
             entered: None,
+            viewed: None,
         };
         let busy = || true;
         // 昨天 03:00 开始、半小时后干完，停在输入框上（程序一直在）：今天 03:00 不算仍在运行
@@ -1822,6 +1865,45 @@ mod tests {
         };
         assert!(!running(true, &ended, 5, busy));
         assert!(!running(false, &ended, 5, busy));
+    }
+
+    #[test]
+    fn 闲置结束_回答完没人看_过了时长才结束() {
+        let min = |n: u64| Duration::from_secs(n * 60);
+        let glance = |work: Option<u64>, viewed: Option<u64>| Glance {
+            alive: true,
+            column: Some(2),
+            quiet: work.map(min),
+            work: work.map(min),
+            entered: None,
+            viewed: viewed.map(min),
+        };
+        let idle = min(10);
+        // 回答完 10 分钟、没人接过：结束，算没看过
+        let done = glance(Some(10), None);
+        assert!(idle_out(&done, min(40), idle));
+        assert!(unseen(&done, min(40)));
+        // 回答完 9 分钟：还不到
+        assert!(!idle_out(&glance(Some(9), None), min(40), idle));
+        // 正接着看的（只看的也算）、刚走开不到 10 分钟的：不结束
+        assert!(!idle_out(&glance(Some(30), Some(0)), min(40), idle));
+        assert!(!idle_out(&glance(Some(30), Some(5)), min(40), idle));
+        // 干完以后看过、走开 10 分钟了：结束，算看过
+        let seen = glance(Some(30), Some(12));
+        assert!(idle_out(&seen, min(40), idle));
+        assert!(!unseen(&seen, min(40)));
+        // 只在它干活时看过：算没看过
+        assert!(unseen(&glance(Some(30), Some(35)), min(40)));
+        // 一直没干过活（提示词没送到）：从开始算
+        assert!(idle_out(&glance(None, None), min(11), idle));
+        assert!(!idle_out(&glance(None, None), min(9), idle));
+        assert!(!unseen(&glance(None, Some(10)), min(11)));
+        // 程序已经结束的不归这里
+        let ended = Glance {
+            alive: false,
+            ..done
+        };
+        assert!(!idle_out(&ended, min(40), idle));
     }
 
     #[test]

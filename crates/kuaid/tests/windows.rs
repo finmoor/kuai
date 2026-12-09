@@ -1997,6 +1997,123 @@ fn 定时任务_ai_助手干完停在输入上_不算仍在运行() {
     assert_eq!(next["outcome"], "started", "{next}");
 }
 
+/// 假的 Codex：命令提示符拷成 `codex.exe`（进程名认作 Codex），干 5 秒活（ping 每秒一行），干完停在
+/// 输入上，一直不退出。返回任务里写的命令。
+fn fake_codex(home: &Home) -> String {
+    let bin = home.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let system = std::env::var_os("SystemRoot").unwrap();
+    let exe = bin.join("codex.exe");
+    std::fs::copy(PathBuf::from(system).join("System32").join("cmd.exe"), &exe).unwrap();
+    let script = bin.join("fake-codex.cmd");
+    let lines = [
+        "@echo off",
+        "echo fake-agent-working",
+        "ping -n 6 127.0.0.1",
+        "echo fake-agent-idle",
+        ":wait",
+        "set /p line=",
+        "goto wait",
+    ];
+    std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
+    format!("{} /d /c {}", exe.display(), script.display())
+}
+
+/// 运行记录里编号是 `id` 的那次。
+fn run_of(client: &mut Client, id: &Value) -> Value {
+    let runs = client.call("task.get", json!({}))["runs"].clone();
+    (runs.as_array().unwrap().iter())
+        .find(|run| run["id"] == *id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
+    let mut home = Home::new();
+    let codex_home = home.dir.join("codex-home");
+    home.env = vec![
+        ("FR_KUAID_TASK_TICK".into(), "300".into()),
+        ("FR_KUAID_TASK_IDLE".into(), "10000".into()),
+        (
+            "CODEX_HOME".into(),
+            codex_home.to_string_lossy().into_owned(),
+        ),
+    ];
+    let exe = home.install("1.0.0-tasks-idle-close");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    // Codex 的会话记录：开在仓库里（归档那边按目录和时间认）
+    let day = codex_home
+        .join("sessions")
+        .join("2026")
+        .join("12")
+        .join("09");
+    std::fs::create_dir_all(&day).unwrap();
+    let conversation = "019af0c2-5b1e-7d40-9a8e-3c2f4b6d8e10";
+    let meta = json!({
+        "type": "session_meta",
+        "payload": { "id": conversation, "cwd": repo },
+    });
+    std::fs::write(day.join("rollout-test.jsonl"), format!("{meta}\n")).unwrap();
+    let command = fake_codex(&home);
+    let mut client = home.connect(&exe);
+    client.hello();
+    client.call(
+        "task.apply",
+        echo_task(
+            &repo,
+            json!({
+                "schedule": { "kind": "manual" },
+                "custom": true,
+                "launch": { "command": command, "prompt": "arg" },
+            }),
+        ),
+    );
+
+    // 没人看：干完活闲置 10 秒，结束它，存下画面，记下会话号，算没看过
+    let first = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(first["outcome"], "started", "{first}");
+    let term = first["term"].as_str().unwrap().to_string();
+    let mut ended = Value::Null;
+    wait_until("没人看的闲置结束", || {
+        ended = run_of(&mut client, &first["id"]);
+        !ended["ended"].is_null()
+    });
+    assert_eq!(ended["idle_closed"], true, "{ended}");
+    assert_eq!(ended["unseen"], true, "{ended}");
+    assert_eq!(ended["program"], "codex", "{ended}");
+    assert_eq!(ended["resume"], conversation, "{ended}");
+    assert!(client.terms().iter().all(|t| t.term != term), "终端还在");
+    let id = client.send("task.screen", json!({ "run": ended["id"] }), &[]);
+    let (response, screen) = client.reply(id, "task.screen 的回答");
+    assert_eq!(response.error, None);
+    assert!(String::from_utf8_lossy(&screen).contains("fake-agent-idle"));
+
+    // 有人看着（只看的也算）：闲置多久都不结束；看过、走开 10 秒后结束，算看过
+    let second = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(second["outcome"], "started", "{second}");
+    let term = second["term"].as_str().unwrap().to_string();
+    let stream = client.send(
+        "term.attach",
+        json!({ "term": term, "cols": 120, "rows": 36, "watch": true }),
+        &[],
+    );
+    client.output_until(stream, "fake-agent-idle");
+    std::thread::sleep(Duration::from_secs(13));
+    let watched = run_of(&mut client, &second["id"]);
+    assert!(watched["ended"].is_null(), "有人看着也结束了：{watched}");
+    client.send("cancel", json!({ "id": stream }), &[]);
+    let left = Instant::now();
+    wait_until("走开以后的闲置结束", || {
+        ended = run_of(&mut client, &second["id"]);
+        !ended["ended"].is_null()
+    });
+    assert!(left.elapsed() >= Duration::from_secs(9), "没等走开 10 秒");
+    assert_eq!(ended["idle_closed"], true, "{ended}");
+    assert!(ended["unseen"].is_null(), "看过的不写 unseen：{ended}");
+}
+
 #[test]
 fn 定时任务_叫停常驻进程时先存下还开着的运行的画面() {
     let mut home = Home::new();

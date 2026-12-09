@@ -327,6 +327,9 @@ struct State {
     clients: Vec<Client>,
     /// 发出去的消息，从早到晚，最多 [`fr_core::protocol::TERM_MARKS`] 条（见 [`Session::input`]）
     marks: Vec<TermMark>,
+    /// 最近一次有客户端接着（只看的也算）的时候：定时任务看有没有人看过、多久没人看了（见
+    /// [`Glance::viewed`]）
+    viewed: Option<Instant>,
 }
 
 impl State {
@@ -546,6 +549,7 @@ impl Session {
                     watch,
                     lagging: false,
                 });
+                state.viewed = Some(Instant::now());
             }
         }
     }
@@ -565,11 +569,14 @@ impl Session {
 
     /// 断开一个客户端（`request` 为空时是这条连接上所有的）。程序接着跑。
     fn detach(&self, conn: u64, request: Option<u64>) {
-        self.state
-            .lock()
-            .unwrap()
+        let mut state = self.state.lock().unwrap();
+        let before = state.clients.len();
+        state
             .clients
             .retain(|client| client.conn != conn || request.is_some_and(|r| r != client.request));
+        if state.clients.len() < before {
+            state.viewed = Some(Instant::now());
+        }
     }
 
     /// 客户端敲进来的。只是一个回车（不是粘贴里带的、不是 Alt+回车）时，先从屏幕上的输入区读出这条
@@ -692,15 +699,21 @@ impl Session {
     }
 
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
-    /// None）、多久没干活了、客户端多久以前按过回车。
+    /// None）、多久没干活了、客户端多久以前按过回车、多久没人看了。
     pub fn glance(&self) -> Glance {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        // 连接断了的客户端还没摘掉（下一块输出、下一次 tick 才摘）：不算
+        if state.clients.iter().any(|client| !client.out.is_closed()) {
+            state.viewed = Some(now);
+        }
         Glance {
             alive: state.exit.is_none(),
             column: state.screen.cursor_column(),
             quiet: state.activity.last_change.map(|at| at.elapsed()),
             work: state.activity.work.map(|at| at.elapsed()),
             entered: state.entered.map(|at| at.elapsed()),
+            viewed: state.viewed.map(|at| now.saturating_duration_since(at)),
         }
     }
 
@@ -811,6 +824,8 @@ pub struct Glance {
     pub work: Option<Duration>,
     /// 客户端多久以前在这个终端里按过回车（见 [`Session::typed`]；没按过是 None）
     pub entered: Option<Duration>,
+    /// 多久没有客户端接着了（只看的也算；正接着是 0，从没接过是 None）
+    pub viewed: Option<Duration>,
 }
 
 /// 终端里多带的 kuaid 环境：固定入口的目录（见 `entry`）放在 PATH 最前面，终端里打 `kuaid` 就是
@@ -942,6 +957,9 @@ pub struct Frozen {
     /// 多久没干活了（见 `Activity::work`；没干过的、更早的程序交过来的是 None）。接过来以后接着算，
     /// 不然换了程序以后看过的又成了待查看
     pub work: Option<Duration>,
+    /// 多久没有客户端接着了（见 [`Glance::viewed`]）。接过来以后接着算，不然定时任务闲置结束时把
+    /// 换程序前看过的记成没看过
+    pub viewed: Option<Duration>,
     /// 是一条 SSH 连接：连到哪一步了
     pub ssh: Option<crate::sshx::Kept>,
 }
@@ -1334,6 +1352,7 @@ impl Registry {
                 asked: None,
                 clients: Vec::new(),
                 marks: Vec::new(),
+                viewed: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -1576,6 +1595,10 @@ impl Registry {
                     marks: state.marks.clone(),
                     quiet: state.activity.last_change.map(|at| at.elapsed()),
                     work: state.activity.work.map(|at| at.elapsed()),
+                    viewed: match state.clients.is_empty() {
+                        true => state.viewed.map(|at| at.elapsed()),
+                        false => Some(Duration::ZERO),
+                    },
                     ssh: session.ssh.as_ref().map(|link| link.kept()),
                 }
             })
@@ -1611,6 +1634,7 @@ impl Registry {
                 asked: None,
                 clients: Vec::new(),
                 marks: frozen.marks,
+                viewed: frozen.viewed.and_then(ago),
             }),
             registry: Arc::downgrade(&self.0),
             // SSH 会话不归档
@@ -2291,6 +2315,27 @@ pub(crate) mod tests {
         assert_eq!(first_line(&late.next().1), "hello!");
         assert!(!late.next().0.chunk);
         assert_eq!(registry.count(), 1);
+    }
+
+    #[test]
+    fn 多久没人看了_只看的也算_走开以后接着算() {
+        let (registry, _) = fake_registry();
+        let size = Size::new(20, 4);
+        let session = registry
+            .open_detached("/task", "/task", size, Vec::new(), Vec::new(), None)
+            .unwrap();
+        assert_eq!(session.glance().viewed, None, "没人接过");
+        let (out, mut watcher) = mailbox();
+        registry
+            .attach(&session.id, size, true, caller(2, 7), &out)
+            .unwrap();
+        watcher.opened();
+        let now = session.glance().viewed.expect("正接着");
+        assert!(now < Duration::from_secs(1), "{now:?}");
+        registry.detach(2, None);
+        std::thread::sleep(Duration::from_millis(50));
+        let ago = session.glance().viewed.expect("走开以后还记得");
+        assert!(ago >= Duration::from_millis(50), "从走开时算起：{ago:?}");
     }
 
     /// 订阅的流里的一条：整份列表。
