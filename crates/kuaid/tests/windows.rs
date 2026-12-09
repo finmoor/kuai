@@ -1922,6 +1922,81 @@ fn 仅一次的任务_试运行还开着_到点照样运行() {
     assert_eq!(file["tasks"][0]["enabled"], false, "到点运行后停用");
 }
 
+/// 假的 Claude Code：粘进提示词以后干一阵活（ping 每秒一行），干完停在输入上，一直不退出。
+fn fake_agent(home: &Home) -> PathBuf {
+    let bin = home.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("claude.cmd");
+    let script = [
+        "@echo off",
+        "echo fake-agent-ready",
+        "set /p line=",
+        "echo fake-agent-working",
+        "ping -n 26 127.0.0.1",
+        "echo fake-agent-idle",
+        ":wait",
+        "set /p line=",
+        "goto wait",
+    ];
+    std::fs::write(&path, script.join("\r\n") + "\r\n").unwrap();
+    path
+}
+
+#[test]
+fn 定时任务_ai_助手干完停在输入上_不算仍在运行() {
+    let mut home = Home::new();
+    home.env = vec![("FR_KUAID_TASK_TICK".into(), "300".into())];
+    let exe = home.install("1.0.0-tasks-idle");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let agent = fake_agent(&home);
+    let mut client = home.connect(&exe);
+    client.hello();
+    // 自定义命令写假程序的完整路径：认作 Claude Code，启动后粘贴提示词
+    let command = agent.to_string_lossy().into_owned();
+    client.call(
+        "task.apply",
+        echo_task(
+            &repo,
+            json!({
+                "schedule": { "kind": "manual" },
+                "custom": true,
+                "launch": { "command": command, "prompt": "arg" },
+            }),
+        ),
+    );
+    let first = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(first["outcome"], "started", "{first}");
+    let started = Instant::now();
+    let term = first["term"].as_str().unwrap().to_string();
+    let stream = client.send(
+        "term.attach",
+        json!({ "term": term, "cols": 120, "rows": 36, "watch": true }),
+        &[],
+    );
+    client.output_until(stream, "fake-agent-working");
+
+    // 开出来 20 秒以后还在干活：仍在运行
+    std::thread::sleep(Duration::from_secs(21).saturating_sub(started.elapsed()));
+    let busy = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(busy["outcome"], "skipped", "{busy}");
+    assert_eq!(busy["reason"], "上一次仍在运行");
+
+    // 干完了、停在输入上（程序还在）：10 秒以后不再算仍在运行
+    client.output_until(stream, "fake-agent-idle");
+    client.send("cancel", json!({ "id": stream }), &[]);
+    std::thread::sleep(Duration::from_secs(12));
+    let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
+    assert!(
+        info.programs
+            .as_ref()
+            .is_some_and(|names| !names.is_empty()),
+        "假程序退出了：{info:?}"
+    );
+    let next = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(next["outcome"], "started", "{next}");
+}
+
 #[test]
 fn 定时任务_叫停常驻进程时先存下还开着的运行的画面() {
     let mut home = Home::new();
