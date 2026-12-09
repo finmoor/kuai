@@ -121,10 +121,12 @@ kuai task delete <任务>… --yes          # 连同运行记录
 
 ## 仓库、工作区、预设
 
-这些是 Kuai 中的名单：增删不移动、不删除目录，也不执行 Git 操作（Git 直接用 git）。
+这些是 Kuai 中的名单：增删不移动、不删除目录。`repo status`、`fetch`、`pull` 按名单批量查看、获取、拉取（仅快进），其余 Git 操作直接用 git。
 
 ```sh
 kuai repo list | add <目录>… | remove <仓库>… | rename <仓库> [<名称>]
+kuai repo status [<仓库>…]                       # 分支、改动数、与上游相差的提交数
+kuai repo fetch [<仓库>…] [--prune] | pull [<仓库>…]   # 省略仓库时为名单中的全部
 kuai workspace list | show <工作区> | add <名称> | rename <工作区> <名称> | delete <工作区>…
 kuai workspace add-repo <工作区> <目录>… | remove-repo <工作区> <仓库>…
 kuai preset list | show <预设> | add | set <预设> | delete <预设>…

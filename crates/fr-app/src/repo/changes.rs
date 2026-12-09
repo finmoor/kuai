@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use fr_core::patch::{self, LineKind};
+use fr_core::repo::{DiffAsk, End as RepoEnd};
 use fr_core::status::{Entry, Kind, Status};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
@@ -1058,17 +1059,29 @@ impl RepoView {
                 }
             },
         }
-        let (mut args, ok): (Vec<String>, &'static [i32]) = match area {
+        // 未跟踪的：整个文件当新增；已暂存的改名把原路径也带上，才看得到改名前后
+        let (from, to) = match area {
             Area::Unstaged if entry.unstaged == Some(Kind::Untracked) => {
-                (patch::untracked_args(&path), &[0, 1])
+                (Some(RepoEnd::Empty), RepoEnd::Worktree)
             }
-            Area::Unstaged => (patch::unstaged_args(&path), &[0]),
-            Area::Staged => (patch::staged_args(&path, entry.orig_path.as_deref()), &[0]),
+            Area::Unstaged => (None, RepoEnd::Worktree),
+            Area::Staged => (None, RepoEnd::Index),
         };
-        if self.changes.whole_file {
-            patch::set_context(&mut args, patch::WHOLE_FILE);
+        let mut paths = vec![path.clone()];
+        if area == Area::Staged {
+            paths.extend(entry.orig_path.clone());
         }
-        let plain = self.ws_plain(&channel, &mut args);
+        let ask = DiffAsk {
+            repo: self.entry.path.clone(),
+            from,
+            to,
+            merge_base: false,
+            paths,
+            context: self.changes.whole_file.then_some(patch::WHOLE_FILE),
+            ignore_ws: false,
+            max_bytes: Some(diff_tools::PATCH_MAX),
+        };
+        let ws = self.ignore_ws;
         // 同一个文件重读（比如暂存了几行）时沿用滚动位置
         let scroll = self
             .changes
@@ -1077,12 +1090,10 @@ impl RepoView {
             .filter(|d| d.area == area && d.entry.path == path)
             .map(|d| d.scroll.clone())
             .unwrap_or_default();
-        let request = channel.git(&self.entry.path, args);
         self.changes.diff_stale = true;
         let generation = self.changes.diff_gen;
         self.changes.diff_task = Some(cx.spawn(async move |this, cx| {
-            let result = request.await;
-            let plain = diff_tools::plain_out(plain).await;
+            let result = diff_tools::read_patch(&channel, &ask, ws).await;
             this.update(cx, |this, cx| {
                 // 选中的文件已经换了：这个结果作废
                 if this.changes.selected.as_ref() != Some(&(area, entry.path.clone())) {
@@ -1090,14 +1101,15 @@ impl RepoView {
                 }
                 // 发出去以后又做过写操作：读到的可能是操作前的，照样显示，但还算过时
                 this.changes.diff_stale = this.changes.diff_gen != generation;
-                this.changes.ws_note = match (&plain, &result) {
-                    (Some(plain), Ok(out)) => Some(diff_tools::ws_note(plain, &out.stdout)),
-                    _ => None,
+                this.changes.ws_note = match &result {
+                    Ok(read) => {
+                        (read.plain.as_deref()).map(|plain| diff_tools::ws_note(plain, &read.patch))
+                    }
+                    Err(_) => None,
                 };
                 // 内容没变（比如别的文件触发的刷新）：沿用原来的，正在选的行不清掉
-                if let (Ok(out), Some(old)) = (&result, &mut this.changes.diff)
-                    && out.code.is_some_and(|c| ok.contains(&c))
-                    && old.same_source(area, &entry.path, &out.stdout)
+                if let (Ok(read), Some(old)) = (&result, &mut this.changes.diff)
+                    && old.same_source(area, &entry.path, &read.patch)
                 {
                     old.entry = entry;
                     cx.notify();
@@ -1113,10 +1125,7 @@ impl RepoView {
                         .ok();
                 });
                 this.changes.diff = Some(match result {
-                    Ok(out) if out.code.is_some_and(|c| ok.contains(&c)) => {
-                        StageDiff::new(area, entry, &out.stdout, scroll)
-                    }
-                    Ok(out) => StageDiff::failed(area, entry, out.stderr.into(), scroll),
+                    Ok(read) => StageDiff::new(area, entry, &read.patch, scroll),
                     Err(err) => StageDiff::failed(area, entry, format!("{err:#}").into(), scroll),
                 });
                 this.sync_split_diff(cx);
@@ -1262,19 +1271,13 @@ impl RepoView {
         if entry.unstaged == Some(Kind::Conflicted)
             && let Some(channel) = self.channel.clone()
         {
-            let path = entry.path.clone();
-            let request = channel.git(&self.entry.path, fr_core::workfile::read_args(&path));
+            let (path, repo) = (entry.path.clone(), self.entry.path.clone());
             cx.spawn_in(window, async move |this, cx| {
-                let marked = request
-                    .await
+                let read = super::ext_compare::read_worktree(&channel, &repo, &path).await;
+                let marked = read
                     .ok()
-                    .filter(|out| out.success())
-                    .and_then(|out| {
-                        fr_core::workfile::split_read(&out.stdout).map(|(_, bytes)| {
-                            super::merge::has_marker(&String::from_utf8_lossy(bytes))
-                        })
-                    })
-                    // 读不到（另一边删掉了这个文件、二进制）：照原来的直接标记
+                    .map(|bytes| super::merge::has_marker(&String::from_utf8_lossy(&bytes)))
+                    // 读不到（另一边删掉了这个文件）：照原来的直接标记
                     .unwrap_or(false);
                 this.update_in(cx, |this, window, cx| match marked {
                     false => this.mark_resolved(path, window, cx),
@@ -1630,21 +1633,11 @@ impl RepoView {
         self.changes.amend_pushed_task = None;
         // 上次提交已经推送过的，提交框下面提醒：修改后要强制推送
         if checked && let Some(channel) = self.channel.clone() {
-            let args = [
-                "branch",
-                "-r",
-                "--contains",
-                "HEAD",
-                "--format=%(refname:lstrip=2)",
-            ]
-            .map(String::from)
-            .to_vec();
-            let request = channel.git(&self.entry.path, args);
+            let request = channel.repo_branches_containing(&self.entry.path, "HEAD", true);
             self.changes.amend_pushed_task = Some(cx.spawn(async move |this, cx| {
-                let Ok(out) = request.await.and_then(|out| out.ok()) else {
+                let Ok(remotes) = request.await else {
                     return;
                 };
-                let remotes = remote_names(&out);
                 this.update(cx, |this, cx| {
                     if this.changes.amend {
                         this.changes.amend_pushed = remotes;
@@ -1659,13 +1652,17 @@ impl RepoView {
             if current.trim().is_empty()
                 && let Some(channel) = self.channel.clone()
             {
-                let args = vec!["log".into(), "-1".into(), "--format=%B".into()];
-                let request = channel.git(&self.entry.path, args);
+                let request = channel.repo_commits(&fr_core::repo::CommitAsk {
+                    repo: self.entry.path.clone(),
+                    ids: vec!["HEAD".into()],
+                    ..Default::default()
+                });
                 self.changes.amend_task = Some(cx.spawn_in(window, async move |this, cx| {
-                    let Ok(out) = request.await.and_then(|out| out.ok()) else {
+                    let Some(head) = request.await.ok().and_then(|list| list.into_iter().next())
+                    else {
                         return;
                     };
-                    let text = String::from_utf8_lossy(&out).trim_end().to_string();
+                    let text = head.message.trim_end().to_string();
                     this.update_in(cx, |this, window, cx| {
                         let empty = this.changes.message.read(cx).value().trim().is_empty();
                         if this.changes.amend && empty {
@@ -1724,33 +1721,15 @@ impl RepoView {
             return;
         };
         let repo = self.entry.path.clone();
-        let mut check = fr_core::status::args();
-        check.retain(|arg| arg != "--untracked-files=all");
-        check.push("--untracked-files=no".into());
         // 修改上次提交：它已经推送过的，先确认（按钮和 Ctrl+Enter 都走这里）。提交框下面的提醒
         // 要等异步读到才出来，点得快的时候看不到
-        let pushed = amend.then(|| {
-            let list = [
-                "branch",
-                "-r",
-                "--contains",
-                "HEAD",
-                "--format=%(refname:lstrip=2)",
-            ];
-            channel.git(&repo, list.map(String::from).to_vec())
-        });
-        let status = channel.git(&repo, check);
+        let pushed = amend.then(|| channel.repo_branches_containing(&repo, "HEAD", true));
+        let staged = channel.repo_staged(&repo);
         cx.spawn_in(window, async move |this, cx| {
-            let now = status
-                .await
-                .ok()
-                .filter(|out| out.success())
-                .map(|out| staged_snapshot(&fr_core::status::parse(&out.stdout)));
+            let now = (staged.await.ok())
+                .map(|staged| staged_tuple(staged.head, staged.items.iter()));
             let remotes = match pushed {
-                Some(request) => match request.await.and_then(|out| out.ok()) {
-                    Ok(out) => remote_names(&out),
-                    Err(_) => Vec::new(),
-                },
+                Some(request) => request.await.unwrap_or_default(),
                 None => Vec::new(),
             };
             this.update_in(cx, |this, window, cx| match now {
@@ -1888,14 +1867,14 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return super::ops::failure(window, cx, label, detail);
         };
-        let request = channel.git(&self.entry.path, ident_args());
+        let request = channel.repo_ident(&self.entry.path);
         // 已经跳过钩子了还失败，就不是钩子的事
         let hooks = match commit.no_verify {
             true => Task::ready(Vec::new()),
             false => self.commit_hooks(cx),
         };
         cx.spawn_in(window, async move |this, cx| {
-            let missing = matches!(request.await, Ok(out) if !out.success());
+            let missing = matches!(request.await, Ok(None));
             let hooks = hooks.await;
             this.update_in(cx, |this, window, cx| {
                 if missing {
@@ -1914,21 +1893,17 @@ impl RepoView {
         .detach();
     }
 
-    /// 读提交用的作者。`git var GIT_AUTHOR_IDENT` 和提交时是同一套规则（仓库、全局配置、环境变量，
-    /// 猜不出邮箱时失败），失败就是没设置。连接出错时不改，等下次再读。
+    /// 读提交用的作者（kuaid 的 `repo.ident`：和提交时是同一套规则）。连接出错时不改，等下次再读。
     pub(super) fn load_author(&mut self, cx: &mut Context<Self>) {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let request = channel.git(&self.entry.path, ident_args());
+        let request = channel.repo_ident(&self.entry.path);
         self.changes.author_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(out) = request.await else {
+            let Ok(author) = request.await else {
                 return;
             };
-            let author = match out.success() {
-                true => parse_ident(&String::from_utf8_lossy(&out.stdout)),
-                false => None,
-            };
+            let author = author.map(|ident| (ident.name, ident.email));
             this.update(cx, |this, cx| {
                 this.changes.author = Some(author);
                 cx.notify();
@@ -1949,25 +1924,7 @@ impl RepoView {
         };
         let repo = self.entry.path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let where_ = ["rev-parse", "--git-path", "MERGE_MSG"].map(String::from);
-            let path = channel.git(&repo, where_.to_vec()).await.ok()?;
-            let path = String::from_utf8_lossy(&path.stdout).trim().to_string();
-            if path.is_empty() {
-                return None;
-            }
-            let out = channel
-                .git(&repo, fr_core::workfile::read_args(&path))
-                .await
-                .ok()
-                .filter(|out| out.success())?;
-            let (_, body) = fr_core::workfile::split_read(&out.stdout)?;
-            let message = String::from_utf8_lossy(body)
-                .lines()
-                .filter(|line| !line.starts_with('#'))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_string();
+            let message = channel.repo_op_message(&repo).await.ok()??;
             this.update_in(cx, |this, window, cx| {
                 if !message.is_empty() && this.changes.message_text(cx).is_empty() {
                     let message = message.clone();
@@ -3407,7 +3364,7 @@ impl RepoView {
                         .min_h_0()
                         .child(body)
                         .children(
-                            split.then(|| self.rewrap_guard(super::diff_tools::SplitAt::Changes)),
+                            split.then(|| self.width_guard(super::diff_tools::DiffAt::Changes)),
                         )
                         .child(crate::zoom::wheel_zoom(self.app.clone())),
                 );
@@ -3623,11 +3580,6 @@ impl RepoView {
     }
 }
 
-/// 问 git 当前提交用的作者。
-fn ident_args() -> Vec<String> {
-    ["var", "GIT_AUTHOR_IDENT"].map(String::from).to_vec()
-}
-
 /// 提交失败的输出是 git 自己的报错（锁文件、签名、没有可提交的内容这些），不是钩子没通过：
 /// 装了钩子也不能归到钩子头上、引导用户跳过钩子。认不出的仍当钩子，真实原因在「查看输出」里。
 fn commit_failed_without_hook(detail: &str) -> bool {
@@ -3648,26 +3600,6 @@ fn commit_failed_without_hook(detail: &str) -> bool {
     OWN.iter().any(|needle| detail.contains(needle))
 }
 
-/// `git var GIT_AUTHOR_IDENT` 的输出（`名称 <邮箱> 时间 时区`）里的名称和邮箱。
-fn parse_ident(text: &str) -> Option<(String, String)> {
-    let open = text.find('<')?;
-    let close = open + text[open..].find('>')?;
-    let name = text[..open].trim().to_string();
-    let email = text[open + 1..close].trim().to_string();
-    (!email.is_empty()).then_some((name, email))
-}
-
-/// `git branch -r --contains --format=%(refname:lstrip=2)` 列出的远程分支名；`origin/HEAD` 只是
-/// 指向默认分支的别名，不算（用 `refname:short` 时它显示成「origin」，认不出来，所以用 lstrip）。
-fn remote_names(out: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && !name.ends_with("/HEAD"))
-        .map(str::to_string)
-        .collect()
-}
-
 /// 暂存区相对 HEAD 的样子：HEAD 指向哪个提交，加上每个已暂存的文件（路径、原路径、改动类型、
 /// 暂存区里的模式和对象号）。工作区那一边的变化不算：agent 一直在改别的文件时照样能提交。
 type StagedSnapshot = (
@@ -3676,9 +3608,15 @@ type StagedSnapshot = (
 );
 
 fn staged_snapshot(status: &Status) -> StagedSnapshot {
-    let mut staged: Vec<_> = status
-        .entries
-        .iter()
+    staged_tuple(status.head.clone(), status.entries.iter())
+}
+
+/// [`staged_snapshot`]：HEAD 和文件（没暂存的不算）。
+fn staged_tuple<'a>(
+    head: Option<String>,
+    entries: impl Iterator<Item = &'a fr_core::status::Entry>,
+) -> StagedSnapshot {
+    let mut staged: Vec<_> = entries
         .filter(|e| e.staged.is_some())
         .map(|e| {
             (
@@ -3690,7 +3628,7 @@ fn staged_snapshot(status: &Status) -> StagedSnapshot {
         })
         .collect();
     staged.sort_by(|a, b| a.0.cmp(&b.0));
-    (status.head.clone(), staged)
+    (head, staged)
 }
 
 /// 丢弃前核对内容时发现文件在确认期间又被改过（见 `RepoView::verify_content_then`）。

@@ -36,17 +36,11 @@ struct Info {
     busy: bool,
 }
 
-/// `git diff --numstat` 的输出加起来：增、删几行（二进制文件写的是 `-`，不算）。
-fn numstat(out: &str) -> (u64, u64) {
-    out.lines().fold((0, 0), |(add, del), line| {
-        let mut parts = line.split('\t');
-        let mut next = || {
-            parts
-                .next()
-                .and_then(|n| n.parse::<u64>().ok())
-                .unwrap_or(0)
-        };
-        (add + next(), del + next())
+/// 改了的文件加起来：增、删几行（二进制文件没有行数，不算）。
+fn numstat(files: &[fr_core::repo::ChangedFile]) -> (u64, u64) {
+    files.iter().fold((0, 0), |(add, del), file| {
+        let count = |lines: Option<u32>| u64::from(lines.unwrap_or(0));
+        (add + count(file.added), del + count(file.removed))
     })
 }
 
@@ -138,11 +132,14 @@ impl TermOverview {
         cx.spawn(async move |this, cx| {
             let path = entry.path.clone();
             let summary = crate::repo::summarize(channel.clone(), path.clone()).await;
-            let args = ["diff", "--numstat", "HEAD"].map(String::from).to_vec();
-            let lines = (channel.git(&path, args).await)
-                .and_then(|out| out.ok())
+            // 工作区相对 HEAD（已暂存的、没暂存的都算）
+            let ask = fr_core::repo::DiffAsk {
+                from: Some(fr_core::repo::End::Commit("HEAD".into())),
+                ..fr_core::repo::DiffAsk::new(path.clone(), fr_core::repo::End::Worktree)
+            };
+            let lines = (channel.repo_diff_files(&ask).await)
                 .ok()
-                .map(|out| numstat(&String::from_utf8_lossy(&out)));
+                .map(|files| numstat(&files));
             this.update(cx, |this, cx| {
                 let info = this.diffstat.repos.entry(entry).or_default();
                 info.summary = Some(summary);
@@ -474,13 +471,21 @@ impl TermOverview {
 #[cfg(test)]
 mod tests {
     use super::numstat;
+    use fr_core::repo::ChangedFile;
 
     #[test]
     fn 改动的增删行数() {
-        assert_eq!(numstat(""), (0, 0));
-        assert_eq!(
-            numstat("3\t1\ta.rs\n10\t0\tb.rs\n-\t-\tlogo.png\n"),
-            (13, 1)
-        );
+        assert_eq!(numstat(&[]), (0, 0));
+        let file = |added, removed| ChangedFile {
+            added,
+            removed,
+            ..Default::default()
+        };
+        let files = [
+            file(Some(3), Some(1)),
+            file(Some(10), Some(0)),
+            file(None, None),
+        ];
+        assert_eq!(numstat(&files), (13, 1));
     }
 }

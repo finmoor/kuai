@@ -3,10 +3,12 @@
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
+use fr_core::operation::{ItemState, Operation};
 use fr_core::preset::Preset;
 use fr_core::protocol::{
-    FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
+    CAP_GIT, FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
 };
+use fr_core::repo::StatusItem;
 use fr_core::store::{Op, RepoRef, Server, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
@@ -170,7 +172,157 @@ pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
             client.apply(vec![Op::RenameRepo { path, name }])?;
             Ok(())
         }
+        RepoCmd::Status { repos: wanted } => {
+            let paths = picked(&mut client, &store, wanted, windows)?;
+            repo_status(ctx, &mut client, &store, paths)
+        }
+        RepoCmd::Fetch {
+            repos: wanted,
+            prune,
+        } => {
+            let paths = picked(&mut client, &store, wanted, windows)?;
+            repo_remote(ctx, &mut client, &store, paths, m::REPO_FETCH, prune)
+        }
+        RepoCmd::Pull { repos: wanted } => {
+            let paths = picked(&mut client, &store, wanted, windows)?;
+            repo_remote(ctx, &mut client, &store, paths, m::REPO_PULL, false)
+        }
     }
+}
+
+/// 要操作的仓库：给了的照路径或名称找（不在列表里的要是已有的目录），没给是列表里的全部。
+fn picked(
+    client: &mut Client,
+    store: &Store,
+    wanted: Vec<String>,
+    windows: bool,
+) -> Result<Vec<String>> {
+    if wanted.is_empty() {
+        let all: Vec<String> = repos(store).into_iter().map(|repo| repo.path).collect();
+        if all.is_empty() {
+            return Err(out::failed(tr("暂无仓库")));
+        }
+        return Ok(all);
+    }
+    (out::targets(wanted)?.iter())
+        .map(|query| repo_path(store, query, windows, |full| is_dir(client, full)))
+        .collect()
+}
+
+/// 列表里的显示名称；不在列表里的写路径。
+fn shown_name(store: &Store, path: &str) -> String {
+    match store.repos.iter().any(|repo| repo == path) {
+        true => repo_name(store, path),
+        false => path.to_string(),
+    }
+}
+
+/// `repo status`：几个仓库的分支、改动数、和上游差几个提交。
+fn repo_status(ctx: &Ctx, client: &mut Client, store: &Store, paths: Vec<String>) -> Result<()> {
+    client.require(CAP_GIT)?;
+    let mut answer = client.call(m::REPO_STATUS, json!({ "repos": paths }))?;
+    let items: Vec<StatusItem> = serde_json::from_value(answer["items"].take())?;
+    if ctx.json {
+        return out::json(&json!({ "items": items }));
+    }
+    let mut table = Table::new(&[tr("名称"), tr("分支"), tr("改动"), tr("上游"), tr("状态")]);
+    for item in &items {
+        let name = shown_name(store, &item.repo);
+        let Some(head) = &item.head else {
+            let error = item.error.clone().unwrap_or_default();
+            table.row(vec![
+                name,
+                String::new(),
+                String::new(),
+                String::new(),
+                error,
+            ]);
+            continue;
+        };
+        let branch = match (&head.branch, &head.head) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(id)) => tf!("分离于 {id}", id = &id[..id.len().min(7)]),
+            (None, None) => tr("无提交").to_string(),
+        };
+        let upstream = match &head.upstream {
+            Some(upstream) => {
+                let mut text = upstream.clone();
+                if head.ahead > 0 {
+                    text.push_str(&format!(" ↑{}", head.ahead));
+                }
+                if head.behind > 0 {
+                    text.push_str(&format!(" ↓{}", head.behind));
+                }
+                text
+            }
+            None => String::new(),
+        };
+        let state = match head.op {
+            Some(op) => tf!("{op}未完成", op = op.name()),
+            None => String::new(),
+        };
+        table.row(vec![
+            name,
+            branch,
+            head.changes.to_string(),
+            upstream,
+            state,
+        ]);
+    }
+    table.print()
+}
+
+/// `repo fetch`、`repo pull`：发起操作，等它做完，做完一个说一个。
+fn repo_remote(
+    ctx: &Ctx,
+    client: &mut Client,
+    store: &Store,
+    paths: Vec<String>,
+    method: &str,
+    prune: bool,
+) -> Result<()> {
+    client.require(CAP_GIT)?;
+    let mut last: Operation = client.call_as(method, json!({ "repos": paths, "prune": prune }))?;
+    let mut said = vec![false; last.items.len()];
+    let mut say = |operation: &Operation| {
+        if ctx.json || ctx.quiet {
+            return;
+        }
+        for (ix, item) in operation.items.iter().enumerate() {
+            if said[ix] || !item.state.finished() {
+                continue;
+            }
+            said[ix] = true;
+            // 不用 ✓ 这类符号：控制台代码页里不一定有
+            let message = item.message.clone().unwrap_or_default();
+            let message = match item.state {
+                ItemState::Failed => tf!("失败：{message}", message),
+                _ => message,
+            };
+            outln!("{}  {message}", shown_name(store, &item.target));
+        }
+    };
+    say(&last);
+    if !last.done {
+        let id = last.id.clone();
+        client.stream(m::OPERATION_WAIT, json!({ "id": id }), |chunk| {
+            if let Some(value) = chunk.result {
+                last = serde_json::from_value(value)?;
+                say(&last);
+            }
+            Ok(true)
+        })?;
+    }
+    if ctx.json {
+        out::json(&last)?;
+    }
+    let failed = (last.items.iter())
+        .filter(|item| matches!(item.state, ItemState::Failed | ItemState::Cancelled))
+        .count();
+    if failed > 0 {
+        return Err(out::failed(tf!("{failed} 个仓库未完成", failed)));
+    }
+    Ok(())
 }
 
 /// 一项一句「已……」（`-q`、`--json` 时不说）。

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use fr_channel::{Channel, FsEntry, FsStat, FsWrite};
 use fr_core::i18n::tr;
+use fr_core::repo::FilesKind;
 use fr_core::status::{Kind, Status};
 use fr_core::tf;
 use futures::FutureExt as _;
@@ -990,22 +991,12 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let args = [
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-        ];
-        let request = channel.git(&self.entry.path, args.map(String::from).to_vec());
+        let request = channel.repo_files(&self.entry.path, FilesKind::Ignored);
         self.files.ignored_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(out) = request.await.and_then(|out| out.ok()) else {
+            let Ok(list) = request.await else {
                 return;
             };
-            let ignored: HashSet<String> = String::from_utf8_lossy(&out)
-                .split('\0')
-                .filter(|path| !path.is_empty())
+            let ignored: HashSet<String> = (list.iter())
                 .map(|path| path.trim_end_matches('/').to_string())
                 .collect();
             this.update(cx, |this, cx| {
@@ -1025,25 +1016,16 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let args = [
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ]
-        .map(String::from)
-        .to_vec();
         let subs = self.sub_paths().to_vec();
-        let request = channel.git(&self.entry.path, args.clone());
+        let request = channel.repo_files(&self.entry.path, FilesKind::All);
         let sub_requests: Vec<_> = subs
             .iter()
-            .map(|sub| channel.git(&self.sub_path(sub), args.clone()))
+            .map(|sub| channel.repo_files(&self.sub_path(sub), FilesKind::All))
             .collect();
         self.files.all_subs = subs.clone();
         self.files.all_loading = true;
         self.files.all_task = Some(cx.spawn(async move |this, cx| {
-            let out = match request.await.and_then(|out| out.ok()) {
+            let out = match request.await {
                 Ok(out) => out,
                 Err(err) => {
                     log::warn!("无法列出仓库里的文件：{err:#}");
@@ -1053,12 +1035,12 @@ impl RepoView {
                     return;
                 }
             };
-            let mut outs: Vec<(Option<&String>, Vec<u8>)> = vec![(None, out)];
+            let mut outs: Vec<(Option<&String>, Vec<String>)> = vec![(None, out)];
             for (sub, out) in subs
                 .iter()
                 .zip(futures::future::join_all(sub_requests).await)
             {
-                match out.and_then(|out| out.ok()) {
+                match out {
                     Ok(out) => outs.push((Some(sub), out)),
                     Err(err) => log::warn!("无法列出子仓库 {sub} 的文件：{err:#}"),
                 }
@@ -1066,17 +1048,15 @@ impl RepoView {
             let mut files: Vec<String> = Vec::new();
             for (prefix, out) in outs {
                 files.extend(
-                    String::from_utf8_lossy(&out)
-                        .split('\0')
+                    (out.into_iter())
                         // 没跟踪的子仓库列成「目录/」，注册过的子模块列成一项：里面的文件另外读
                         .filter(|path| {
-                            !path.is_empty()
-                                && !path.ends_with('/')
+                            !path.ends_with('/')
                                 && !(prefix.is_none() && subs.iter().any(|sub| sub == path))
                         })
                         .map(|path| match prefix {
                             Some(sub) => format!("{sub}/{path}"),
-                            None => path.to_string(),
+                            None => path,
                         }),
                 );
             }

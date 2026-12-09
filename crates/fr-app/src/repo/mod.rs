@@ -15,9 +15,9 @@
 //!
 //! 本机仓库和服务器上的仓库共用这一套，经 [`Channel`] 执行 git。
 //!
-//! 什么时候刷新：连上以后、切到这个标签页、切回这个窗口、每次写操作之后，还有文件监听报告
-//! 仓库有变化时（在编辑器里存了文件、在终端里提交了），都重读工作区状态、引用和贮藏；
-//! 引用或 HEAD 变了才重读提交历史。
+//! 工作区状态、引用、贮藏这些由 kuaid 读好，订阅主题 `repo` 推过来（看得见的标签页才订阅）：仓库
+//! 有变化（在编辑器里存了文件、在终端里提交了）就推新的。切回这个窗口、每次写操作之后再请它马上
+//! 重读一遍。提交历史的版本（引用、HEAD）变了才重读提交历史。
 
 mod activity;
 mod auto_fetch;
@@ -79,8 +79,9 @@ pub(crate) use terminals::{end_parked_terminals, parked_terminals_of, parked_ter
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
-use fr_core::refs::{self, Refs};
-use fr_core::state::{self, InProgress};
+use fr_core::refs::Refs;
+use fr_core::repo::Snapshot;
+use fr_core::state::InProgress;
 use fr_core::status::{self, Status};
 use fr_core::tf;
 use futures::StreamExt as _;
@@ -96,11 +97,11 @@ use crate::settings::RepoEntry;
 use crate::ui;
 
 use head::HEAD_HEIGHT;
-/// 文件监听断了（仓库目录一度没了、换了，装不上）以后，第一次隔这么久自己刷新、重新装；还是装不上
-/// 就加倍等，最多等 [`WATCH_RETRY_MAX`]
+/// 仓库的订阅断了（仓库目录一度没了、换了，读不了）以后，第一次隔这么久重新订阅；还是订不上就加倍
+/// 等，最多等 [`WATCH_RETRY_MAX`]
 const WATCH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
 const WATCH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
-/// 装上的监听保持了这么久才断，算是好好用了一阵，下次重装又从最短的等起
+/// 订阅保持了这么久才断，算是好好用了一阵，下次重订又从最短的等起
 const WATCH_STABLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 右边显示什么
@@ -159,13 +160,13 @@ pub enum RepoEvent {
 
 impl EventEmitter<RepoEvent> for RepoView {}
 
-/// 文件监听断了以后的重装（见 [`RepoView::watch_ended`]）：刷新时马上重装，没有刷新就隔一会儿
-/// 自己刷新一次（越装不上隔得越久）。
+/// 仓库的订阅断了以后的重订（见 [`RepoView::subscription_ended`]）：刷新时马上重订，没有刷新就隔
+/// 一会儿自己刷新一次（越订不上隔得越久）。
 #[derive(Default)]
 struct WatchRetry {
-    /// 监听结束了，还没重新装上
+    /// 订阅结束了，还没重新订上
     lost: bool,
-    /// 这一次监听是什么时候装上的
+    /// 这一次订阅是什么时候开始的
     since: Option<std::time::Instant>,
     /// 这一次自己刷新前等了多久
     delay: std::time::Duration,
@@ -208,6 +209,8 @@ pub struct RepoView {
     remote_names: Vec<String>,
     /// 各远程的地址（`remote.<名>.url`）：推出托管平台的网页，见 [`web`]
     remote_urls: Vec<(String, String)>,
+    /// 各远程的默认分支（`refs/remotes/<名>/HEAD` 指着的，不带远程名）
+    remote_heads: Vec<(String, String)>,
     /// 子模块的路径（相对仓库根）
     submodules: Vec<String>,
     /// 还没读到过状态：第一次读到时有未提交的改动就停在「本地修改」（见 `refresh`）
@@ -216,16 +219,16 @@ pub struct RepoView {
     merge: Option<merge::MergeView>,
     /// 关掉时还没保存的合并编辑（按文件路径）：重新打开同一个文件时接着编辑；文件不再有冲突时丢掉
     merge_drafts: Vec<merge::MergeView>,
-    /// 上次读历史时的引用快照（所有分支、标签加 HEAD），变了才重读历史
-    history_key: Option<Vec<u8>>,
-    refresh_task: Option<Task<()>>,
-    /// 正在刷新
-    refreshing: bool,
-    /// 刷新期间又收到了变化通知：这次刷完再刷一次
-    refresh_again: bool,
-    /// 文件监听；流结束（装不上监听、仓库目录没了或换了、连接断了）后任务也结束
-    watch_task: Option<Task<()>>,
+    /// 上次读历史时提交历史的版本（[`fr_core::repo::Head::history`]，画着贮藏时加上贮藏），变了才
+    /// 重读历史
+    history_key: Option<String>,
+    /// 仓库的订阅；流结束（仓库目录没了或换了、连接断了）后任务也结束。看不见时不订阅
+    repo_task: Option<Task<()>>,
     watch_retry: WatchRetry,
+    /// 推来了、还没用上的一份：切走了、正在做写操作时先留着
+    parked: Option<Snapshot>,
+    /// 请 kuaid 马上重读（[`Self::refresh`]）
+    reread_task: Option<Task<()>>,
     /// 从哪个工作区打开的（工作区页上打开的、会话页里列在哪个工作区下面）：侧栏顶上的工作区按钮
     /// 先写它，在几个工作区里时菜单里它排第一
     home_hint: Option<crate::machines::WorkspaceKey>,
@@ -281,9 +284,9 @@ pub struct RepoView {
     /// 并排对比时改动区不够宽、暂以上下排显示，用户点了「仍然并排」（这个标签页里三处共用，不存盘；
     /// 再点一次「并排」按钮就清掉），见 [`diff_tools`]
     split_forced: bool,
-    /// 折行的并排对比上一次画出来多宽（本地修改、提交详情、比较各记各的，见
-    /// [`RepoView::rewrap_guard`]）
-    split_seen: [std::rc::Rc<std::cell::Cell<f32>>; 3],
+    /// 改动视图上一次画出来多宽（本地修改、提交详情、比较各记各的，见
+    /// [`RepoView::width_guard`]）
+    diff_seen: [std::rc::Rc<std::cell::Cell<f32>>; 3],
     /// 在改动中搜索：三处各一个搜索条，见 [`diff_search`]
     diff_search: diff_search::DiffSearches,
     _subscriptions: Vec<Subscription>,
@@ -350,17 +353,17 @@ impl RepoView {
             refs: Refs::default(),
             remote_names: Vec::new(),
             remote_urls: Vec::new(),
+            remote_heads: Vec::new(),
             submodules: Vec::new(),
             first_status: true,
             blame: None,
             merge: None,
             merge_drafts: Vec::new(),
             history_key: None,
-            refresh_task: None,
-            refreshing: false,
-            refresh_again: false,
-            watch_task: None,
+            repo_task: None,
             watch_retry: WatchRetry::default(),
+            parked: None,
+            reread_task: None,
             home_hint: None,
             history,
             changes,
@@ -390,7 +393,7 @@ impl RepoView {
             recover,
             ignore_ws: false,
             split_forced: false,
-            split_seen: Default::default(),
+            diff_seen: Default::default(),
             diff_search,
             _subscriptions: subscriptions,
         };
@@ -446,7 +449,6 @@ impl RepoView {
                 this.connecting = false;
                 match result {
                     Ok(channel) => {
-                        this.start_watch(&channel, cx);
                         this.check_server_terminals(&channel, cx);
                         this.channel = Some(channel);
                         this.refresh(cx);
@@ -485,32 +487,53 @@ impl RepoView {
         self.terminals.host_back(cx);
     }
 
-    /// 监听仓库的变化，有变化就刷新。
-    fn start_watch(&mut self, channel: &Channel, cx: &mut Context<Self>) {
-        let mut changes = channel.watch(&self.entry.path);
+    /// 订阅仓库（kuaid 读好的工作区状态、引用、贮藏……）：先来整份，之后有变化来新的整份，见
+    /// [`Self::on_snapshot`]。只在看得见时订阅，见 [`Self::apply_visibility`]。
+    fn subscribe_repo(&mut self, channel: &Channel, cx: &mut Context<Self>) {
+        let mut stream = channel.repo_watch(&self.entry.path, false);
+        self.parked = None;
         self.watch_retry.lost = false;
         self.watch_retry.since = Some(std::time::Instant::now());
-        self.watch_task = Some(cx.spawn(async move |this, cx| {
-            while changes.next().await.is_some() {
-                if this
-                    .update(cx, |this, cx| this.on_repo_changed(cx))
-                    .is_err()
-                {
-                    return;
+        self.watch_retry.task = None;
+        self.repo_task = Some(cx.spawn(async move |this, cx| {
+            let mut failure = None;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(snapshot) => {
+                        let applied = this.update(cx, |this, cx| this.on_snapshot(snapshot, cx));
+                        if applied.is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) => failure = Some(err),
                 }
             }
-            log::info!("文件监听结束");
-            this.update(cx, |this, cx| this.watch_ended(cx)).ok();
+            if let Some(err) = &failure {
+                log::info!("仓库订阅结束：{err:#}");
+            }
+            this.update(cx, |this, cx| this.subscription_ended(failure, cx))
+                .ok();
         }));
     }
 
-    /// 文件监听结束了。连接断了就马上刷新，按现在的设置重连（改了主机设置时也会主动断开）。别的原因
-    /// （仓库目录一度没了、换了，装不上）记下来，刷新时重新装，没有刷新就隔一会儿自己刷新一次。原来
-    /// 只在连上时装：目录删掉又恢复以后的改动再也不自动刷新。
-    fn watch_ended(&mut self, cx: &mut Context<Self>) {
+    /// 切走了：不再订阅，切回来时重新订阅（那时读到的就是最新的）。
+    pub(super) fn unsubscribe_repo(&mut self) {
+        self.repo_task = None;
+        self.parked = None;
+        self.watch_retry.task = None;
+    }
+
+    /// 订阅结束了。主机的连接断了就按现在的设置重连（改了主机设置时也会主动断开）。读不了（仓库目录
+    /// 没了、换了，kuaid 太旧、起不来）的说出原因；连接断了的不带错误（见 [`fr_channel::RepoStream`]），
+    /// 不说。都是隔一会儿重新订阅，越订不上隔得越久。
+    fn subscription_ended(&mut self, failure: Option<anyhow::Error>, cx: &mut Context<Self>) {
         if matches!(&self.channel, Some(Channel::Remote(conn)) if !conn.is_alive()) {
+            self.watch_retry.lost = true;
             self.refresh(cx);
             return;
+        }
+        if let Some(err) = failure {
+            self.error = Some(format!("{err:#}").into());
         }
         let retry = &mut self.watch_retry;
         retry.lost = true;
@@ -525,7 +548,6 @@ impl RepoView {
         let delay = retry.delay;
         retry.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            // 不在前台的不刷：切过来时会刷新，那时重新装
             this.update(cx, |this, cx| {
                 if this.visible && this.watch_retry.lost {
                     this.refresh(cx);
@@ -533,19 +555,16 @@ impl RepoView {
             })
             .ok();
         }));
+        cx.notify();
     }
 
-    fn on_repo_changed(&mut self, cx: &mut Context<Self>) {
-        // 不在前台的标签页不刷：切过来时会刷。正在做写操作也不刷：做完会刷
+    /// 推来了一份。切走了、正在做写操作时先留着（做完、切回来时 [`Self::refresh`] 用上）。
+    fn on_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         if !self.visible || self.op.is_some() {
+            self.parked = Some(snapshot);
             return;
         }
-        if self.refreshing {
-            // 不打断正在进行的刷新：大仓库读状态慢，一直打断就永远刷不完
-            self.refresh_again = true;
-        } else {
-            self.refresh(cx);
-        }
+        self.apply_snapshot(snapshot, cx);
     }
 
     /// 切换标签页时由工作区调用；切到这个标签页时刷新。
@@ -565,7 +584,9 @@ impl RepoView {
         self.apply_visibility(cx);
     }
 
-    /// 重读工作区状态、引用和贮藏；引用或 HEAD 变了再重读历史。
+    /// 要看最新的：没连上的连，没订阅的订（第一份就是最新的），留着的那份用上，再请 kuaid 马上重读
+    /// 一遍（写完以后、切回窗口时；`.git/config` 这类监听不到的也读得到），变了的推过来。看不见的
+    /// 标签页不订阅，切过来时再说。
     fn refresh(&mut self, cx: &mut Context<Self>) {
         // 服务器连接断了：重新连，连上后会再刷新
         if let Some(Channel::Remote(conn)) = &self.channel
@@ -594,123 +615,83 @@ impl RepoView {
             cx.notify();
             return;
         }
-        if self.watch_retry.lost {
-            self.start_watch(&channel, cx);
+        if !self.visible {
+            return;
         }
-        let repo = self.entry.path.clone();
-        let read_status = channel.git(&repo, status::args());
-        let read_refs = channel.git(&repo, refs::args());
-        let read_stashes = channel.git(&repo, refs::stash_args());
-        let read_state = channel.git_with_input(&repo, state::args(), Some(state::stdin()));
-        let read_submodules = channel.git(&repo, menus::submodule_args());
-        let read_remotes = channel.git(&repo, vec!["remote".into()]);
-        let read_urls = channel.git(&repo, web::remote_urls_args());
-        let nul = fr_core::worktree::has_nul(channel.git_version());
-        let read_worktrees = channel.git(&repo, fr_core::worktree::list_args(nul));
-        self.refreshing = true;
-        self.refresh_again = false;
-        self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let (st, rf, sh, state, sm, rm, wt, urls) = futures::join!(
-                read_status,
-                read_refs,
-                read_stashes,
-                read_state,
-                read_submodules,
-                read_remotes,
-                read_worktrees,
-                read_urls
-            );
-            this.update(cx, |this, cx| {
-                this.refreshing = false;
-                if std::mem::take(&mut this.refresh_again) {
-                    let view = cx.entity().downgrade();
-                    cx.defer(move |cx| {
-                        view.update(cx, |this, cx| this.refresh(cx)).ok();
-                    });
-                }
-                let parsed = match st.and_then(|out| out.ok()) {
-                    Ok(out) => status::parse(&out),
-                    Err(err) => {
-                        this.error =
-                            Some(tf!("读取仓库状态失败：{err}", err = format!("{:#}", err)).into());
-                        cx.notify();
-                        return;
-                    }
-                };
-                this.error = None;
-                this.in_progress = state.ok().and_then(|out| state::parse(&out.stdout));
-                // 没有 .gitmodules 时这条命令失败，就是没有子模块
-                this.submodules = sm
-                    .ok()
-                    .filter(|out| out.success())
-                    .map(|out| menus::parse_submodules(&out.stdout))
-                    .unwrap_or_default();
-                this.remote_names = rm
-                    .ok()
-                    .filter(|out| out.success())
-                    .map(|out| {
-                        String::from_utf8_lossy(&out.stdout)
-                            .lines()
-                            .map(|line| line.trim().to_string())
-                            .filter(|line| !line.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // 一个远程都没配时这条命令以 1 退出：按空的算
-                this.remote_urls = urls
-                    .map(|out| web::parse_remote_urls(&out.stdout))
-                    .unwrap_or_default();
-                // 很旧的 git 没有这条命令：当成没有工作树，侧栏上不出现那一项
-                let trees = wt
-                    .ok()
-                    .filter(|out| out.success())
-                    .map(|out| fr_core::worktree::parse(&out.stdout, nul))
-                    .unwrap_or_default();
-                this.set_worktrees(trees, cx);
-                let head = parsed.head.clone().unwrap_or_default();
-                // 刚打开的仓库有未提交的改动：停在「本地修改」，不用再去找。用户已经点到别处（侧栏
-                // 选了别的、换了视图）就不动；藏起来的未跟踪文件不算
-                let hide = this.app.read(cx).settings.hide_untracked;
-                let changed = parsed.entries.iter().any(|e| {
-                    e.staged.is_some()
-                        || (e.unstaged.is_some()
-                            && !(hide && e.unstaged == Some(status::Kind::Untracked)))
-                });
-                let untouched = this.mode == Mode::History
-                    && this.sidebar.selected == sidebar::SideItem::History;
-                // 还没有提交的新仓库：提交列表是空的，停在「本地修改」，下一步就是在那里提交
-                let unborn = parsed.head.is_none();
-                let first = std::mem::take(&mut this.first_status);
-                this.apply_status(parsed, cx);
-                if first && (changed || unborn) && untouched {
-                    this.show_changes(cx);
-                }
-                this.read_rebase_state(cx);
-                this.read_resolved(cx);
-                this.files_status_changed(cx);
-                let refs_out = rf.and_then(|out| out.ok()).unwrap_or_default();
-                let stash_out = sh.map(|out| out.stdout).unwrap_or_default();
-                let old_refs =
-                    std::mem::replace(&mut this.refs, refs::parse(&refs_out, &stash_out));
-                this.remap_sidebar_selection(&old_refs, cx);
-                this.compare_refreshed(cx);
-                // 提交历史只含分支、远程分支、标签和 HEAD，这些都没变就不用重读；提交图里画着贮藏
-                // 时贮藏变了也要重读
-                let mut key = refs_out;
-                key.extend_from_slice(head.as_bytes());
-                if this.graph_options(cx).0 {
-                    key.extend_from_slice(&stash_out);
-                }
-                if this.history_key.as_ref() != Some(&key) {
-                    this.history_key = Some(key);
-                    this.reload_history(cx);
-                    this.recover_refs_changed(cx);
-                }
-                this.read_fetch_head(cx);
-                cx.notify();
-            })
-            .ok();
+        if self.repo_task.is_none() || self.watch_retry.lost {
+            self.subscribe_repo(&channel, cx);
+            return;
+        }
+        if let Some(snapshot) = self.parked.take() {
+            self.apply_snapshot(snapshot, cx);
+        }
+        let reread = channel.repo_refresh(&self.entry.path);
+        self.reread_task = Some(cx.spawn(async move |_, _| {
+            if let Err(err) = reread.await {
+                log::warn!("重读仓库失败：{err:#}");
+            }
         }));
+    }
+
+    /// 用上推来的一份：工作区状态、引用和贮藏、工作树、子模块、远程；提交历史的版本变了重读历史。
+    fn apply_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        let Snapshot {
+            head,
+            status: parsed,
+            refs,
+            worktrees,
+            submodules,
+            remotes,
+        } = snapshot;
+        self.error = None;
+        self.in_progress = head.op;
+        self.submodules = submodules;
+        self.remote_urls = (remotes.iter())
+            .filter_map(|(name, remote)| Some((name.clone(), remote.url.clone()?)))
+            .collect();
+        self.remote_heads = (remotes.iter())
+            .filter_map(|(name, remote)| Some((name.clone(), remote.head.clone()?)))
+            .collect();
+        self.remote_names = remotes.into_iter().map(|(name, _)| name).collect();
+        self.set_worktrees(worktrees, cx);
+        // 刚打开的仓库有未提交的改动：停在「本地修改」，不用再去找。用户已经点到别处（侧栏
+        // 选了别的、换了视图）就不动；藏起来的未跟踪文件不算
+        let hide = self.app.read(cx).settings.hide_untracked;
+        let changed = parsed.entries.iter().any(|e| {
+            e.staged.is_some()
+                || (e.unstaged.is_some() && !(hide && e.unstaged == Some(status::Kind::Untracked)))
+        });
+        let untouched =
+            self.mode == Mode::History && self.sidebar.selected == sidebar::SideItem::History;
+        // 还没有提交的新仓库：提交列表是空的，停在「本地修改」，下一步就是在那里提交
+        let unborn = parsed.head.is_none();
+        let first = std::mem::take(&mut self.first_status);
+        self.apply_status(parsed, cx);
+        if first && (changed || unborn) && untouched {
+            self.show_changes(cx);
+        }
+        self.read_rebase_state(cx);
+        self.read_resolved(cx);
+        self.files_status_changed(cx);
+        let old_refs = std::mem::replace(&mut self.refs, refs);
+        self.remap_sidebar_selection(&old_refs, cx);
+        self.compare_refreshed(cx);
+        // 提交历史只含分支、远程分支、标签和 HEAD，这些都没变（`history`）就不用重读；提交图里画着
+        // 贮藏时贮藏变了也要重读
+        let mut key = head.history;
+        if self.graph_options(cx).0 {
+            for stash in &self.refs.stashes {
+                key.push(' ');
+                key.push_str(&stash.target);
+            }
+        }
+        if self.history_key.as_ref() != Some(&key) {
+            self.history_key = Some(key);
+            self.reload_history(cx);
+            self.recover_refs_changed(cx);
+        }
+        self.saw_fetch_head(head.fetched);
+        cx.notify();
     }
 
     /// 设置里的 Tab 宽度变了：看着的改动（本地修改、提交详情）重新读，照新的宽度排。
@@ -720,10 +701,12 @@ impl RepoView {
         self.reload_details(cx);
     }
 
-    /// 丢掉缓存，重读状态和提交历史（F5 和「刷新」按钮）。
+    /// 重读状态和提交历史（F5 和「刷新」按钮）。
     pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
-        self.history_key = None;
         self.refresh(cx);
+        if self.status.is_some() {
+            self.reload_history(cx);
+        }
         match self.mode {
             Mode::Subs => self.load_sub_summaries(cx),
             Mode::Worktrees => self.load_worktree_summaries(cx),

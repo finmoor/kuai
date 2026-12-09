@@ -1,10 +1,9 @@
 //! 改写历史、丢改动之前的确认框里「会怎样」的那几行：分支怎么动、哪些提交受影响（标出已推送的）、
 //! 哪些改动会丢、怎么找回（原型见 `docs/design/reliability/`）。
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
-use fr_channel::{Channel, GitOutput};
+use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -112,12 +111,8 @@ impl Listed {
     }
 }
 
-/// 未推送的最多读这么多个：没有远程的仓库里一段提交可能上千个，再多的当作没推送
-const UNPUSHED_MAX: usize = 1000;
-
-/// 读 `range`（`git rev-list` 的写法，比如 `["abc..HEAD"]`）里的提交，新的在前。`author` 时后面写上
-/// 作者和时间（灰字）。`check_pushed` 时数出其中几个已推送（`range`
-/// 里自己带了 `--not` 的不能用：后面再加的 `--not --remotes` 会把意思翻过来）。读不出来的算 0 个。
+/// 读 `range`（`git rev-list` 的写法，比如 `["abc..HEAD"]`；不能带 `--not`）里的提交，新的在前。
+/// `author` 时后面写上作者和时间（灰字）。`check_pushed` 时数出其中几个已推送。读不出来的算 0 个。
 pub(super) async fn list_commits(
     channel: Channel,
     repo: String,
@@ -125,91 +120,44 @@ pub(super) async fn list_commits(
     author: bool,
     check_pushed: bool,
 ) -> Listed {
-    let run = |head: &[&str], tail: &[&str]| {
-        let mut args: Vec<String> = head.iter().map(|arg| arg.to_string()).collect();
-        args.extend(range.iter().cloned());
-        args.extend(tail.iter().map(|arg| arg.to_string()));
-        args.push("--".into());
-        channel.git(&repo, args)
+    let ask = fr_core::repo::ImpactAsk {
+        repo,
+        range,
+        pushed: check_pushed,
+        limit: Some(MAX_LISTED),
     };
-    let text = |out: anyhow::Result<GitOutput>| -> String {
-        out.ok()
-            .filter(GitOutput::success)
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-            .unwrap_or_default()
-    };
-    let total: usize = text(run(&["rev-list", "--count"], &[]).await)
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    if total == 0 {
-        return Listed::default();
+    match channel.repo_impact(&ask).await {
+        Ok(impact) => listed(impact, author),
+        Err(err) => {
+            log::warn!("读不出受影响的提交：{err:#}");
+            Listed::default()
+        }
     }
-    let max = format!("--max-count={UNPUSHED_MAX}");
-    let unpushed = match check_pushed {
-        true => parse_ids(&text(
-            run(&["rev-list", &max], &["--not", "--remotes"]).await,
-        )),
-        false => HashSet::new(),
-    };
-    let format = match author {
-        true => "--format=%H%x00%s%x00%an%x00%ct",
-        false => "--format=%H%x00%s",
-    };
-    let listed = format!("--max-count={MAX_LISTED}");
-    let log = text(run(&["log", "--no-color", format, &listed], &[]).await);
-    let known = check_pushed && unpushed.len() < UNPUSHED_MAX;
-    let commits = parse_commits(&log, |id| known && !unpushed.contains(id));
-    let pushed = match known {
-        true => total.saturating_sub(unpushed.len()),
-        false => 0,
-    };
+}
+
+/// kuaid 读到的换成确认框里列的：`author` 时后面写上作者和时间。数不清几个已推送的，都当没推送。
+fn listed(impact: fr_core::repo::Impact, author: bool) -> Listed {
+    let known = impact.pushed.is_some();
+    let commits = (impact.commits.into_iter())
+        .map(|listed| {
+            let commit = listed.commit;
+            let note = (author && !commit.author.is_empty()).then(|| {
+                let time = super::history::format_time(commit.time);
+                format!("{} · {time}", commit.author)
+            });
+            Commit {
+                pushed: known && listed.pushed,
+                id: commit.id,
+                subject: commit.subject,
+                note,
+            }
+        })
+        .collect();
     Listed {
         commits,
-        total,
-        pushed,
+        total: impact.total,
+        pushed: impact.pushed.unwrap_or(0),
     }
-}
-
-/// 读 `git log --format=%H%x00%s%x00%an%x00%ct` 的输出（后两段可以没有）：每行用 NUL 隔开的哈希、
-/// 说明、作者、时间，作者和时间拼成灰字。`pushed` 说这个哈希在不在远程分支上。
-fn parse_commits(out: &str, pushed: impl Fn(&str) -> bool) -> Vec<Commit> {
-    out.lines()
-        .filter_map(|line| {
-            let mut parts = line.split('\0');
-            let id = parts.next()?.trim();
-            if id.is_empty() {
-                return None;
-            }
-            let subject = parts.next().unwrap_or_default().to_string();
-            let author = parts.next().filter(|author| !author.is_empty());
-            let time = parts
-                .next()
-                .and_then(|time| time.trim().parse::<i64>().ok());
-            let note = match (author, time) {
-                (Some(author), Some(time)) => {
-                    Some(format!("{author} · {}", super::history::format_time(time)))
-                }
-                (Some(author), None) => Some(author.to_string()),
-                _ => None,
-            };
-            Some(Commit {
-                pushed: pushed(id),
-                id: id.to_string(),
-                subject,
-                note,
-            })
-        })
-        .collect()
-}
-
-/// 一列哈希（每行一个）。
-fn parse_ids(out: &str) -> HashSet<String> {
-    out.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 fn render(impact: &Impact, cx: &App) -> AnyElement {
@@ -468,14 +416,30 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Commit, Listed, parse_commits, parse_ids};
+    use super::{Commit, Listed, listed};
+    use fr_core::repo::{CommitRow, Impact, ImpactCommit};
 
     #[test]
     fn 读提交列表_标出已推送的() {
-        let unpushed = parse_ids("aaa\n\n");
-        let commits = parse_commits("aaa\0first\nbbb\0second\0Mia\0not a time\n", |id| {
-            !unpushed.contains(id)
-        });
+        let row = |id: &str, subject: &str, author: &str, pushed: bool| ImpactCommit {
+            commit: CommitRow {
+                id: id.into(),
+                subject: subject.into(),
+                author: author.into(),
+                time: 0,
+                ..Default::default()
+            },
+            pushed,
+        };
+        let impact = Impact {
+            total: 4,
+            pushed: Some(1),
+            commits: vec![
+                row("aaa", "first", "", false),
+                row("bbb", "second", "Mia", true),
+            ],
+        };
+        let commits = listed(impact.clone(), false).commits;
         assert_eq!(
             commits,
             [
@@ -489,10 +453,26 @@ mod tests {
                     id: "bbb".into(),
                     subject: "second".into(),
                     pushed: true,
-                    note: Some("Mia".into())
+                    note: None
                 },
             ]
         );
+        // 作者写在后面；没作者的不写
+        let with_author = listed(impact.clone(), true).commits;
+        assert_eq!(with_author[0].note, None);
+        assert!(
+            with_author[1]
+                .note
+                .as_deref()
+                .unwrap()
+                .starts_with("Mia · ")
+        );
+        // 数不清几个已推送：都当没推送
+        let unknown = Impact {
+            pushed: None,
+            ..impact
+        };
+        assert!(listed(unknown, false).commits.iter().all(|c| !c.pushed));
         let listed = Listed {
             commits,
             total: 4,

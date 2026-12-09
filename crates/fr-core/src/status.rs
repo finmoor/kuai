@@ -1,5 +1,7 @@
 //! 工作区状态：`git status --porcelain=v2 -z` 的参数和解析。需要 git 2.11 以上。
 
+use serde::{Deserialize, Serialize};
+
 /// 读工作区状态的参数：带分支信息，未跟踪的文件逐个列出（和 Fork 一样）。
 pub fn args() -> Vec<String> {
     [
@@ -14,7 +16,8 @@ pub fn args() -> Vec<String> {
 }
 
 /// 一个文件的改动类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Added,
     Modified,
@@ -56,18 +59,23 @@ impl Kind {
 }
 
 /// 一个有改动的文件。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub path: String,
     /// 改名或复制前的路径
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_path: Option<String>,
     /// 暂存区相对 HEAD 的改动
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<Kind>,
     /// 工作区相对暂存区的改动；未跟踪和有冲突的文件也算在这边
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unstaged: Option<Kind>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub submodule: bool,
     /// 暂存区里这个文件的模式和对象号（porcelain v2 的 `mI hI`）。暂存区里的内容变了（又暂存了一些、
     /// 在别处暂存），改动类型可能不变，这里会变；冲突、未跟踪的文件没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<String>,
 }
 

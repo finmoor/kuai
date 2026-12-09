@@ -483,6 +483,10 @@ mod tests {
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap();
+        // 交叉编译的测试拿到别的电脑上跑，没有源码目录：查不了
+        if !crates.is_dir() {
+            return;
+        }
         let (mut total, mut missing) = (0, Vec::new());
         for name in ["fr-app", "fr-core", "fr-channel", "fr-mount", "kuaid"] {
             let mut files = Vec::new();

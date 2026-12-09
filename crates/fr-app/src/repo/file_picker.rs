@@ -12,8 +12,6 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use fr_channel::GitOutput;
-
 /// 最多显示多少行；再多就让用户多输几个字
 const MAX_ROWS: usize = 200;
 
@@ -41,7 +39,7 @@ impl EventEmitter<Picked> for FilePicker {}
 
 impl FilePicker {
     pub(super) fn new(
-        list: BoxFuture<'static, anyhow::Result<GitOutput>>,
+        list: BoxFuture<'static, anyhow::Result<Vec<String>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -53,8 +51,8 @@ impl FilePicker {
             }
         });
         let load = cx.spawn(async move |this, cx| {
-            let files = match list.await.and_then(|out| out.ok()) {
-                Ok(bytes) => Files::Ready(parse_files(&bytes)),
+            let files = match list.await {
+                Ok(list) => Files::Ready(with_dirs(list)),
                 Err(err) => Files::Failed(tf!("无法读取文件列表：{err}", err).into()),
             };
             this.update(cx, |this, cx| {
@@ -106,13 +104,9 @@ impl FilePicker {
     }
 }
 
-/// `git ls-files -z` 的输出拆成路径。
-fn parse_files(bytes: &[u8]) -> Vec<SharedString> {
-    let mut files: Vec<SharedString> = bytes
-        .split(|b| *b == 0)
-        .filter(|part| !part.is_empty())
-        .map(|part| SharedString::from(String::from_utf8_lossy(part).into_owned()))
-        .collect();
+/// 跟踪着的文件（`repo.files`）加上各级目录。
+fn with_dirs(list: Vec<String>) -> Vec<SharedString> {
+    let mut files: Vec<SharedString> = list.into_iter().map(SharedString::from).collect();
     // 有冲突的文件在暂存区里有两三个版本，git ls-files 每个版本各列一行（相邻）
     files.dedup();
     // 目录也能选（看目录历史）：各级目录排在文件后面，以 `/` 结尾。没输入字时先看到的还是文件
@@ -283,8 +277,18 @@ pub(super) fn open(picker: Entity<FilePicker>, window: &mut Window, cx: &mut App
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ROWS, filter_files, parse_files};
+    use super::{MAX_ROWS, filter_files, with_dirs};
     use gpui_kit::SharedString;
+
+    /// `git ls-files -z` 那样 NUL 隔开的路径
+    fn parse_files(bytes: &[u8]) -> Vec<SharedString> {
+        with_dirs(
+            (bytes.split(|b| *b == 0))
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect(),
+        )
+    }
 
     fn files(names: &[&str]) -> Vec<SharedString> {
         names

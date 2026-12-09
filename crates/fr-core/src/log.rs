@@ -1,9 +1,7 @@
 //! 读取并解析提交历史。
 
 use std::collections::HashMap;
-use std::path::Path;
 
-use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// 一个提交，只含列表里要显示的字段；完整说明和改动在点开时再取。
@@ -24,7 +22,7 @@ pub struct Commit {
 }
 
 /// 字段之间用 0x1f 分隔，提交之间由 `-z` 用 NUL 分隔，说明里出现什么字符都不会串行。
-const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s";
+pub const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s";
 
 /// `git log` 的参数：所有本地分支、远程分支、标签和 HEAD（不含 stash），按日期排序。
 /// 日期排序保证子提交总在父提交前面，提交图布局依赖这一点。最后的 `--` 把 HEAD 和路径分开：
@@ -96,7 +94,8 @@ fn scope_refs(scope: &Scope, hidden: &[String]) -> Vec<String> {
 }
 
 /// 让 git 去找提交时按什么找（按说明、作者、哈希找的不用 git，列表里现成的字段就够）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Find {
     /// 改动过路径里有这几个字的文件
     Path,
@@ -163,17 +162,8 @@ pub fn find_log_args(scope: &Scope, hidden: &[String], find: Find, needle: &str)
     args
 }
 
-/// 当前分支和它的上游各多出哪些提交。`upstream` 是远程分支的名字（`origin/main`）。
-pub fn pending_args(upstream: &str) -> Vec<String> {
-    vec![
-        "rev-list".into(),
-        "--left-right".into(),
-        format!("HEAD...refs/remotes/{upstream}"),
-        "--".into(),
-    ]
-}
-
-/// 解析 [`pending_args`] 的输出：（本地有、上游还没有的，上游有、本地还没有的）。
+/// 解析 `git rev-list --left-right HEAD...<上游>` 的输出：（本地有、上游还没有的，上游有、本地
+/// 还没有的）。
 pub fn parse_pending(out: &[u8]) -> (Vec<Box<str>>, Vec<Box<str>>) {
     let (mut ahead, mut behind) = (Vec::new(), Vec::new());
     for line in String::from_utf8_lossy(out).lines() {
@@ -193,12 +183,6 @@ pub fn file_log_args(path: &str) -> Vec<String> {
         .map(|s| s.to_string())
         .chain([path.to_string()])
         .collect()
-}
-
-/// 在本机执行 `git log` 并解析。
-pub fn load(repo: &Path) -> Result<Vec<Commit>> {
-    let out = crate::git::run(repo, LOG_ARGS)?;
-    Ok(parse(&out))
 }
 
 /// 解析 [`LOG_ARGS`] 产生的输出。
@@ -265,18 +249,6 @@ pub fn parse(out: &[u8]) -> Vec<Commit> {
             subject: raw.subject.into(),
         })
         .collect()
-}
-
-/// 第 `n` 条记录结束（第 `n` 个 NUL 之后）的位置；不够 `n` 条时返回 None。读历史时先显示前一页用。
-pub fn nth_record_end(out: &[u8], n: usize) -> Option<usize> {
-    if n == 0 {
-        return Some(0);
-    }
-    out.iter()
-        .enumerate()
-        .filter(|(_, b)| **b == 0)
-        .nth(n - 1)
-        .map(|(i, _)| i + 1)
 }
 
 #[cfg(test)]
@@ -459,10 +431,8 @@ mod tests {
         );
 
         // main 比 side 多 3 个、少 1 个
-        git(&["update-ref", "refs/remotes/origin/side", "refs/heads/side"]);
-        let args = pending_args("origin/side");
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (ahead, behind) = parse_pending(&crate::git::run(&dir, &args).unwrap());
+        let (ahead, behind) =
+            parse_pending(&git(&["rev-list", "--left-right", "HEAD...side", "--"]));
         assert_eq!((ahead.len(), behind.len()), (3, 1));
         let head = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
         assert!(ahead.iter().any(|id| **id == *head.trim()));
@@ -475,43 +445,5 @@ mod tests {
         let commits = parse(out.as_bytes());
         assert_eq!(commits[0].parents, vec![2]);
         assert_eq!(commits[1].parents, vec![2, 3]);
-    }
-
-    #[test]
-    fn 只读前一段时布局和读完全部时一致() {
-        // 两条分支来回合并，前一段里有父提交在后面
-        let history = [
-            ("m4", "m3 f3"),
-            ("f3", "f2"),
-            ("m3", "m2"),
-            ("g1", "m2"),
-            ("f2", "f1 m2"),
-            ("m2", "m1"),
-            ("f1", "m1"),
-            ("m1", "m0"),
-            ("m0", ""),
-        ];
-        let out: String = history
-            .iter()
-            .map(|(id, parents)| format!("{id}\x1f{parents}\x1fA\x1f1\x1f\x1fs\0"))
-            .collect();
-        let full = crate::graph::Graph::build(&parse(out.as_bytes()));
-        for n in 1..history.len() {
-            let end = nth_record_end(out.as_bytes(), n).unwrap();
-            let prefix = crate::graph::Graph::build(&parse(&out.as_bytes()[..end]));
-            for row in 0..n {
-                assert_eq!(
-                    prefix.rows[row].lane, full.rows[row].lane,
-                    "前 {n} 条，第 {row} 行"
-                );
-                assert_eq!(prefix.rows[row].color, full.rows[row].color);
-                assert_eq!(
-                    prefix.segments(row),
-                    full.segments(row),
-                    "前 {n} 条，第 {row} 行"
-                );
-            }
-        }
-        assert_eq!(nth_record_end(out.as_bytes(), 100), None);
     }
 }

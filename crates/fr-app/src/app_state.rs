@@ -405,7 +405,8 @@ impl AppState {
         matches!(self.conns.get(id).map(|c| c.peek()), Some(Some(Err(_))))
     }
 
-    /// 连这台电脑上的 kuaid（本机仓库的终端开在它里面）；已经连上或正在连就沿用。
+    /// 连这台电脑上的 kuaid（本机仓库的终端开在它里面）；已经连上或正在连就沿用。和本机仓库的读
+    /// 共用一条（[`Connection::shared_local`]）。
     pub fn connect_local(&mut self, cx: &mut Context<Self>) -> Connecting {
         if let Some(existing) = self.conns.get(LOCAL) {
             match existing.peek() {
@@ -417,8 +418,7 @@ impl AppState {
         let connecting = cx
             .background_executor()
             .spawn(async move {
-                Connection::connect_local()
-                    .map(Arc::new)
+                (Connection::shared_local().await)
                     .map_err(|err| SharedString::from(format!("{err:#}")))
             })
             .shared();

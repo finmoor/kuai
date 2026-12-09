@@ -27,10 +27,9 @@ pub enum Topic {
     Archives,
     /// 在跑的会话：终端、SSH、对话（`session`）
     Sessions,
-}
-
-impl Topic {
-    pub const ALL: [Topic; 4] = [Topic::State, Topic::Tasks, Topic::Archives, Topic::Sessions];
+    /// 一个仓库（订阅时给 `repo`）：`head`、`file`、`ref`、`stash`、`worktree`、`submodule`、
+    /// `remote`，见 [`crate::repo`]。不补发，每次订阅都从快照开始
+    Repo,
 }
 
 /// `events.subscribe` 的参数。
@@ -40,6 +39,12 @@ pub struct Subscribe {
     /// 各主题上次收到的修订号：kuaid 还留着之后的改动就补发，不然推快照
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub since: BTreeMap<Topic, u64>,
+    /// 主题 `repo` 订哪个仓库：路径（工作树的根目录，或者其中的目录）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// 主题 `repo` 只要 `head`（分支、上游、计数），不要文件、引用这些：总览用
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary: bool,
 }
 
 /// 推来的一条。`snapshot`、`changes` 有且只有一个。
@@ -161,6 +166,23 @@ impl Items {
             .map(|(data, age)| {
                 let item = serde_json::from_value(data.clone()).map_err(|_| malformed())?;
                 Ok((item, age))
+            })
+            .collect()
+    }
+
+    /// 同 [`Self::list`]，连编号一起：（编号，内容）。
+    pub fn entries<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<(String, T)>> {
+        let Some(ids) = self.order.get(kind) else {
+            return Ok(Vec::new());
+        };
+        ids.iter()
+            .filter_map(|id| {
+                let data = self.map.get(&(kind.to_string(), id.clone()))?;
+                Some((id, data))
+            })
+            .map(|(id, data)| {
+                let item = serde_json::from_value(data.clone()).map_err(|_| malformed())?;
+                Ok((id.clone(), item))
             })
             .collect()
     }

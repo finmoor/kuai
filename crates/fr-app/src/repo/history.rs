@@ -9,20 +9,25 @@
 //! 当前分支比上游多的提交（待推送）、少的提交（待拉取）在行的最前面标 ↑、↓，
 //! 搜索框那一行右边写个数（[`RepoView::load_pending`]）。
 //!
-//! 第一次读历史时边读边显示：读到前 300 个提交就先画出来（布局和读完全部时的前一段一致，
-//! 见 `fr_core::log::Commit::parents`），读完再整个换上。重读（比如提交之后）时等读完再换，
-//! 免得滚动位置跳回顶上。
+//! 提交历史和提交图由 kuaid 算好、按页给，用多少取多少（[`read_history`]）：先取前 300 个画出来，
+//! 往下滚到快没有了再取一页；定位到还没取到的提交时接着取。重读（比如提交之后）时取到原来看到的
+//! 地方和选中的提交再换上，滚动位置不跳。没取完时搜索在 kuaid 那边找（[`RemoteFind`]），只回行号；
+//! 跳到还没取到的匹配时取到那一行。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fr_channel::StreamItem;
+use fr_channel::Channel;
 use fr_core::graph::Graph;
 use fr_core::i18n::tr;
 use fr_core::log::{self as gitlog, Commit};
-use fr_core::show::{self, Details};
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::repo::{
+    CommitAsk, CommitRow, DiffAsk, End as RepoEnd, FindAsk, LogAsk, LogFind, LogRow, LogView,
+};
+use fr_core::show::Details;
 use fr_core::tf;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -40,7 +45,7 @@ use gpui_kit::*;
 use super::RepoView;
 use super::compare::End;
 use super::diff_search::Where;
-use super::diff_tools;
+use super::diff_tools::{self, PATCH_MAX};
 use super::file_tree::{self, Row as ListRow};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
@@ -56,8 +61,16 @@ const SHA_WIDTH: f32 = 76.;
 const MARK_WIDTH: f32 = 14.;
 /// 提交列表这一块比这窄时，待推送、待拉取的个数只写箭头和数字
 const PENDING_WORDS_FROM: f32 = 860.;
-/// 第一次读历史时，读到这么多个提交就先显示
+/// 第一次读历史时先取这么多个提交，先显示
 const FIRST_PAGE: usize = 300;
+/// 往下滚到快没有了，再取这么多
+const PAGE: usize = 1000;
+/// 要整份时（文件历史、交给 git 找的）、要跳得远时一页取这么多（kuaid 一页最多给这么多）
+const PAGE_MAX: usize = 5000;
+/// 看到的离取到的末尾不到这么多行时取下一页
+const PAGE_AHEAD: usize = 200;
+/// 搜索框里的字停下这么久没再变，才去 kuaid 那边找
+const FIND_DELAY: Duration = Duration::from_millis(300);
 
 /// 提交列表里列哪些分支上的提交。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -123,6 +136,8 @@ impl SearchBy {
 }
 
 pub(super) struct Loaded {
+    /// 哪一份快照里的（kuaid 回的 `LogPage::snapshot`）
+    snapshot: SharedString,
     commits: Arc<Vec<Commit>>,
     graph: Arc<Graph>,
     stats: SharedString,
@@ -130,15 +145,14 @@ pub(super) struct Loaded {
     stashes: Arc<HashSet<Box<str>>>,
 }
 
-/// 读提交历史时怎么排（[`build_loaded`]）。
-#[derive(Clone, Default)]
-struct Build {
-    /// 文件历史、找出来的提交：互相不一定是父子，连成一条线
-    linear: bool,
-    /// 只走第一父提交：每个提交只留第一个父提交
-    first_parent: bool,
-    /// 画进提交图的贮藏：（贮藏的提交，贮藏时的 HEAD，时间，说明）
-    stashes: Vec<(String, String, i64, String)>,
+/// 历史没取完时，搜索框里的字在 kuaid 那边找全部匹配：只回行号，不用把整份历史取过来。
+struct RemoteFind {
+    /// 在哪一份快照里找的什么（小写）：两样都对得上才用
+    snapshot: SharedString,
+    needle: String,
+    /// 匹配的行，从小到大；回来以前没有
+    rows: Option<Vec<usize>>,
+    _task: Task<()>,
 }
 
 pub(super) enum Load {
@@ -184,24 +198,24 @@ struct Parsed {
     took: Duration,
     text: String,
     files: Result<Vec<DiffFile>, SharedString>,
+    /// 补丁太大没给的文件有几个
+    omitted: usize,
 }
 
-/// 解析读回来的提交。在后台调：整个文件、超长的行解析要好一会儿，原来在界面线程上做，大的改动
-/// 一点开界面就卡住。`plain` 是忽略空白时另读的一份不忽略的，用来说藏了几行。
-fn parse_details(bytes: Vec<u8>, plain: Option<Vec<u8>>) -> Parsed {
+/// 解析读回来的改动。在后台调：整个文件、超长的行解析要好一会儿，原来在界面线程上做，大的改动
+/// 一点开界面就卡住。
+fn parse_details(details: Details, read: diff_tools::ReadPatch) -> Parsed {
     let started = Instant::now();
-    let (details, patch) = show::parse(&bytes);
-    let ws_note = plain
-        .as_deref()
-        .map(|plain| diff_tools::ws_note(show::parse(plain).1, patch));
-    let (text, files) = diff_tools::parse_patch(patch);
+    let ws_note = (read.plain.as_deref()).map(|plain| diff_tools::ws_note(plain, &read.patch));
+    let (text, files) = diff_tools::parse_patch(&read.patch);
     Parsed {
         details,
         ws_note,
-        size: patch.len(),
+        size: read.patch.len(),
         took: started.elapsed(),
         text,
         files,
+        omitted: read.omitted,
     }
 }
 
@@ -239,6 +253,12 @@ pub(super) struct History {
     load_task: Option<Task<()>>,
     /// 旧的历史还显示着，新的在后台读
     reloading: bool,
+    /// 告诉后台读历史的任务接着取：取到第几行（`usize::MAX` 是全部）。取完了、没在读时没有
+    more: Option<mpsc::UnboundedSender<usize>>,
+    /// 已经要到第几行：要得更多才再发
+    wanted: usize,
+    /// 列表显示到第几行（不含）：重读时至少取到这里再换上
+    visible_end: usize,
     selected: Option<usize>,
     /// 多选的提交（Ctrl、Shift 加点击，见 `multi_commit.rs`）：两个以上才算，按哈希记，列表重读了
     /// 还对得上
@@ -270,6 +290,10 @@ pub(super) struct History {
     matches: Vec<usize>,
     /// 现在跳到了第几个匹配
     match_pos: Option<usize>,
+    /// 历史没取完时在 kuaid 那边找的全部匹配
+    remote_find: Option<RemoteFind>,
+    /// 要跳到的匹配还没取到：取到这一行再滚过去、选中
+    pending_match: Option<usize>,
     details: Option<Details>,
     /// 详情里列的是这个提交时的全部文件（不是改动的文件），见 `commit_tree.rs`
     pub(super) all_files: bool,
@@ -330,6 +354,9 @@ impl History {
             load: Load::Idle,
             load_task: None,
             reloading: false,
+            more: None,
+            wanted: 0,
+            visible_end: 0,
             selected: None,
             multi: Vec::new(),
             marked: None,
@@ -347,6 +374,8 @@ impl History {
             needle: String::new(),
             matches: Vec::new(),
             match_pos: None,
+            remote_find: None,
+            pending_match: None,
             details: None,
             all_files: false,
             tree: None,
@@ -362,6 +391,31 @@ impl History {
             hooks_applied: false,
         };
         (history, subscriptions)
+    }
+
+    /// 见 [`RepoView::want_history_rows`]。
+    fn want_rows(&mut self, rows: usize) {
+        if rows <= self.wanted {
+            return;
+        }
+        if let Some(more) = &self.more
+            && more.unbounded_send(rows).is_ok()
+        {
+            self.wanted = rows;
+        }
+    }
+
+    /// 剩下的全部取过来。
+    fn want_rows_all(&mut self) {
+        self.want_rows(usize::MAX);
+    }
+
+    /// 已经取到几行。
+    fn loaded_rows(&self) -> usize {
+        match &self.load {
+            Load::Ready { data, .. } => data.commits.len(),
+            _ => 0,
+        }
     }
 
     pub(super) fn commit_at(&self, ix: usize) -> Option<&Commit> {
@@ -455,14 +509,14 @@ struct Bench {
 }
 
 impl RepoView {
-    /// 读提交历史。第一次读时先显示前一页；重读时等读完再换。
+    /// 读提交历史：kuaid 算好提交图，按页给，一页页取完。第一次读时先显示第一页；重读时等读完再换。
     pub(super) fn reload_history(&mut self, cx: &mut Context<Self>) {
         let Some(channel) = self.channel.clone() else {
             return;
         };
         self.load_pending(cx);
         if self.status.as_ref().is_some_and(|s| s.head.is_none()) {
-            // 还没有任何提交：git log HEAD 会报错
+            // 还没有任何提交
             self.history.load = Load::Empty;
             self.history.load_task = None;
             self.history.reloading = false;
@@ -479,76 +533,34 @@ impl RepoView {
         {
             self.history.scope = Scope::All;
         }
-        // 文件历史：只要改过这个文件的提交，跟着改名往回找
-        // 交给 git 找出来的提交也一样：互相不一定是父子，连成一条线来画
+        let view = self.history_view(cx);
+        // 行号换了：要跳到的匹配不跳了
+        self.history.pending_match = None;
+        // 取到第几行：第一次先取一页，往下滚再取；重读时取到原来看到的地方和选中的提交再换上，滚动
+        // 位置不跳。文件历史、交给 git 找的（上面写着找到几个）要整份
         let file_mode = self.history.file.is_some() || self.history.found.is_some();
-        // 提交图的显示选项只管全部提交那一份列表
-        let (show_stashes, first_parent) = match file_mode {
-            true => (false, false),
-            false => self.graph_options(cx),
-        };
-        let mut log_args = match (&self.history.file, &self.history.found) {
-            (Some(path), _) => gitlog::file_log_args(path),
-            (None, Some((find, needle))) => {
-                gitlog::find_log_args(&self.log_scope(), &self.hidden_refs(cx), *find, needle)
+        let whole = file_mode || std::env::var("FR_M0_BENCH").is_ok_and(|v| v == "1");
+        let want = match (whole, showing) {
+            (true, _) => usize::MAX,
+            (false, true) => {
+                let selected = self.history.selected.map_or(0, |ix| ix + 1);
+                (self.history.visible_end.max(selected) + PAGE_AHEAD).max(FIRST_PAGE)
             }
-            (None, None) => gitlog::scoped_log_args(&self.log_scope(), &self.hidden_refs(cx)),
+            (false, false) => FIRST_PAGE,
         };
-        if first_parent {
-            log_args.insert(1, "--first-parent".into());
-        }
-        let build = Build {
-            linear: file_mode,
-            first_parent,
-            stashes: match show_stashes {
-                true => self
-                    .refs
-                    .stashes
-                    .iter()
-                    .filter_map(|stash| {
-                        let label = super::sidebar::stash_label(&stash.message);
-                        Some((stash.target.clone(), stash.base.clone()?, stash.time, label))
-                    })
-                    .collect(),
-                false => Vec::new(),
-            },
+        self.history.wanted = want;
+        let (more_tx, more_rx) = mpsc::unbounded();
+        self.history.more = Some(more_tx);
+        let ask = LogAsk {
+            repo: self.entry.path.clone(),
+            view,
+            cursor: None,
+            limit: None,
         };
-        let mut stream = channel.git_stream(&self.entry.path, log_args);
         let (tx, mut rx) = mpsc::unbounded();
-        // 收数据、解析和布局都在后台线程；界面线程只在第一页和读完时各更新一次
-        let worker = cx.background_executor().spawn(async move {
-            let started = Instant::now();
-            let mut buf = Vec::with_capacity(1 << 20);
-            let mut page_sent = showing;
-            let outcome = loop {
-                match stream.next().await {
-                    Some(Ok(StreamItem::Chunk(chunk))) => {
-                        buf.extend_from_slice(&chunk);
-                        if !page_sent && let Some(end) = gitlog::nth_record_end(&buf, FIRST_PAGE) {
-                            page_sent = true;
-                            let page = build_loaded(&buf[..end], started.elapsed(), None, &build);
-                            let _ = tx.unbounded_send(Progress::Page(page));
-                        }
-                    }
-                    Some(Ok(StreamItem::Progress(_))) => {}
-                    Some(Ok(StreamItem::Done(out))) => {
-                        break if out.success() {
-                            Ok(build_loaded(
-                                &buf,
-                                started.elapsed(),
-                                Some(out.elapsed),
-                                &build,
-                            ))
-                        } else {
-                            Err(out.stderr)
-                        };
-                    }
-                    Some(Err(err)) => break Err(format!("{err:#}")),
-                    None => break Err(tr("读取已中断").into()),
-                }
-            };
-            let _ = tx.unbounded_send(Progress::Done(outcome));
-        });
+        let worker = cx
+            .background_executor()
+            .spawn(read_history(channel, ask, want, more_rx, showing, tx));
         self.history.load_task = Some(cx.spawn(async move |this, cx| {
             // 这个任务被丢弃（比如又开始重读）时，后台的读取跟着取消
             let _worker = worker;
@@ -562,66 +574,96 @@ impl RepoView {
         cx.notify();
     }
 
+    /// 读历史用的视图：列哪些分支上的、提交图的显示选项，文件历史、交给 git 找的。
+    fn history_view(&self, cx: &App) -> LogView {
+        // 文件历史、交给 git 找的提交：kuaid 连成一条线来画，提交图的显示选项不管它们
+        let file_mode = self.history.file.is_some() || self.history.found.is_some();
+        let (stashes, first_parent) = match file_mode {
+            true => (false, false),
+            false => self.graph_options(cx),
+        };
+        LogView {
+            refs: match self.log_scope() {
+                gitlog::Scope::All => None,
+                gitlog::Scope::Refs(refs) => Some(refs),
+            },
+            hidden: self.hidden_refs(cx),
+            first_parent,
+            stashes,
+            file: self.history.file.clone(),
+            find: (self.history.found.clone()).map(|(by, text)| LogFind { by, text }),
+        }
+    }
+
+    /// 后台读到了一页（各页接起来的整份）或者读完了：换上，选中的照提交号找回来。
     fn apply_history_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
-        match progress {
-            Progress::Page(data) => {
-                log::info!("{}：{}", self.entry.path, data.stats);
-                self.history.load = Load::Ready {
-                    data,
-                    partial: true,
-                };
-                // 先显示的这一页也要算搜索的匹配，不然搜索框里有字时会说「没有匹配」
-                self.update_search(false, cx);
-                self.try_pending_reveal(false, cx);
-            }
-            Progress::Done(Ok(data)) => {
-                log::info!("{}：{}", self.entry.path, data.stats);
-                // 按用户现在选中的提交恢复高亮：读的这段时间里他可能已经换了选中
-                let current = self.history.selected_commit().map(|c| c.id.to_string());
-                let found = current
-                    .as_deref()
-                    .and_then(|id| data.commits.iter().position(|c| &*c.id == id));
-                self.history.load = Load::Ready {
-                    data,
-                    partial: false,
-                };
-                self.history.reloading = false;
-                match (&current, found) {
-                    (_, Some(ix)) => self.history.selected = Some(ix),
-                    // 选中的提交没了（比如修改了上次提交）
-                    (Some(_), None) => self.clear_commit_selection(cx),
-                    // 什么都没选（刚打开仓库）：选中 HEAD，没有就第一个提交，下面的详情不空着。
-                    // 正要定位到别的提交、正在看贮藏这类列表外的东西时不动
-                    (None, None)
-                        if self.history.pending_reveal.is_none()
-                            && self.history.details.is_none() =>
-                    {
-                        let head = self.status.as_ref().and_then(|s| s.head.clone());
-                        let first = match &self.history.load {
-                            Load::Ready { data, .. } if !data.commits.is_empty() => Some(
-                                head.and_then(|head| {
-                                    data.commits.iter().position(|c| *c.id == *head)
-                                })
-                                .unwrap_or(0),
-                            ),
-                            _ => None,
-                        };
-                        if let Some(ix) = first {
-                            self.select_commit(ix, cx);
-                        }
-                    }
-                    (None, None) => {}
-                }
-                self.update_search(false, cx);
-                self.try_pending_reveal(true, cx);
-                self.apply_test_hooks(cx);
-            }
+        let (data, partial) = match progress {
+            Progress::Page(data) => (data, true),
+            Progress::Done(Ok(data)) => (data, false),
             Progress::Done(Err(err)) => {
                 self.history.reloading = false;
+                self.history.more = None;
                 self.history.load = Load::Failed(tf!("读取提交历史失败：{err}", err).into());
+                cx.notify();
+                return;
             }
+        };
+        log::info!("{}：{}", self.entry.path, data.stats);
+        if !partial {
+            self.history.more = None;
         }
+        // 按用户现在选中的提交恢复高亮：读的这段时间里他可能已经换了选中
+        let current = self.history.selected_commit().map(|c| c.id.to_string());
+        let found =
+            (current.as_deref()).and_then(|id| data.commits.iter().position(|c| &*c.id == id));
+        self.history.load = Load::Ready { data, partial };
+        self.history.reloading = false;
+        match (&current, found) {
+            (_, Some(ix)) => self.history.selected = Some(ix),
+            // 选中的提交没了（比如修改了上次提交）
+            (Some(_), None) => self.clear_commit_selection(cx),
+            // 什么都没选（刚打开仓库）：选中 HEAD，没有就第一个提交，下面的详情不空着。
+            // 正要定位到别的提交、正在看贮藏这类列表外的东西时不动
+            (None, None)
+                if self.history.pending_reveal.is_none() && self.history.details.is_none() =>
+            {
+                let head = self.status.as_ref().and_then(|s| s.head.clone());
+                let first = match &self.history.load {
+                    Load::Ready { data, .. } if !data.commits.is_empty() => Some(
+                        head.and_then(|head| data.commits.iter().position(|c| *c.id == *head))
+                            .unwrap_or(0),
+                    ),
+                    _ => None,
+                };
+                if let Some(ix) = first {
+                    self.select_commit(ix, cx);
+                }
+            }
+            (None, None) => {}
+        }
+        // 读到一部分时也要算搜索的匹配，不然搜索框里有字时会说「没有匹配」
+        self.update_search(false, cx);
+        self.try_pending_match(cx);
+        self.try_pending_reveal(!partial, cx);
+        self.apply_test_hooks(!partial, cx);
         cx.notify();
+    }
+
+    /// 提交历史要取到第 `rows` 行（`usize::MAX` 是全部）：比已经要的多，就告诉后台接着取。
+    fn want_history_rows(&mut self, rows: usize) {
+        self.history.want_rows(rows);
+    }
+
+    /// 还没取到头的提交历史接着取一段（定位的提交还没取到时）。
+    fn want_more_history(&mut self) {
+        if let Load::Ready {
+            data,
+            partial: true,
+        } = &self.history.load
+        {
+            let rows = data.commits.len() + PAGE_MAX;
+            self.want_history_rows(rows);
+        }
     }
 
     pub(super) fn clear_commit_selection(&mut self, cx: &mut Context<Self>) {
@@ -661,9 +703,11 @@ impl RepoView {
         self.history.image = None;
     }
 
-    /// 测试钩子：FR_M0_SELECT=<说明里的文字> 自动选中第一个匹配的提交；FR_M0_BENCH=1 开始滚动测速。
-    fn apply_test_hooks(&mut self, cx: &mut Context<Self>) {
-        if self.history.hooks_applied {
+    /// 测试钩子：FR_M0_SELECT=<说明里的文字> 自动选中第一个匹配的提交；FR_M0_BENCH=1 开始滚动测速
+    /// （等整份取完）。
+    fn apply_test_hooks(&mut self, complete: bool, cx: &mut Context<Self>) {
+        let bench = std::env::var("FR_M0_BENCH").is_ok_and(|v| v == "1");
+        if self.history.hooks_applied || (bench && !complete) {
             return;
         }
         self.history.hooks_applied = true;
@@ -681,7 +725,7 @@ impl RepoView {
                 .scroll_to_item(ix, ScrollStrategy::Center);
             self.select_commit(ix, cx);
         }
-        if std::env::var("FR_M0_BENCH").is_ok_and(|v| v == "1") {
+        if bench {
             self.history.bench = Some(Bench {
                 seed: 0x2545_f491_4f6c_dd1d,
                 ..Default::default()
@@ -718,7 +762,13 @@ impl RepoView {
                 self.clear_commit_selection(cx);
                 self.history.diff_info = not_found_text(id);
             }
-            None => self.history.pending_reveal = Some(id.to_string()),
+            // 还没取到：接着取，取到了再定位
+            None => {
+                self.history.pending_reveal = Some(id.to_string());
+                if !self.history.reloading {
+                    self.want_more_history();
+                }
+            }
         }
     }
 
@@ -745,12 +795,12 @@ impl RepoView {
             return;
         }
         self.history.pending_key = Some(key);
-        let read = channel.git(&self.entry.path, gitlog::pending_args(&upstream));
+        let read = channel.repo_pending(&self.entry.path);
         self.history.pending_task = Some(cx.spawn(async move |this, cx| {
-            let out = read.await.and_then(|out| out.ok());
+            let out = read.await;
             this.update(cx, |this, cx| {
                 let (ahead, behind) = match out {
-                    Ok(out) => gitlog::parse_pending(&out),
+                    Ok(pending) => (pending.ahead, pending.behind),
                     Err(err) => {
                         // 读不出来就不标，下次刷新再试
                         log::warn!("读取待推送、待拉取的提交失败：{err:#}");
@@ -758,8 +808,8 @@ impl RepoView {
                         Default::default()
                     }
                 };
-                this.history.unpushed = ahead.into_iter().collect();
-                this.history.unpulled = behind.into_iter().collect();
+                this.history.unpushed = ahead.into_iter().map(Box::from).collect();
+                this.history.unpulled = behind.into_iter().map(Box::from).collect();
                 cx.notify();
             })
             .ok();
@@ -788,7 +838,7 @@ impl RepoView {
         self.reveal_commit(&head, cx);
     }
 
-    /// 历史读到一段或读完时，看看等着定位的提交到了没有。`last` 为真表示已经读完。
+    /// 历史读到一段或读完时，看看等着定位的提交到了没有，没到就接着取。`last` 为真表示已经读完。
     fn try_pending_reveal(&mut self, last: bool, cx: &mut Context<Self>) {
         let Some(id) = self.history.pending_reveal.clone() else {
             return;
@@ -808,7 +858,7 @@ impl RepoView {
                 self.history.pending_reveal = None;
                 self.history.diff_info = not_found_text(&id);
             }
-            None => {}
+            None => self.want_more_history(),
         }
     }
 
@@ -934,7 +984,7 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let list = channel.git(&self.entry.path, vec!["ls-files".into(), "-z".into()]);
+        let list = channel.repo_files(&self.entry.path, fr_core::repo::FilesKind::Tracked);
         let picker = cx.new(|cx| super::file_picker::FilePicker::new(list, window, cx));
         cx.subscribe_in(
             &picker,
@@ -1184,37 +1234,121 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 按搜索框里的内容重新找匹配的提交。`jump` 为真时滚到第一个匹配。
+    /// 按搜索框里的内容重新找匹配的提交。`jump` 为真时滚到第一个匹配（已经取到的话）。历史没取完时
+    /// 在 kuaid 那边找全部的（[`RemoteFind`]），回来以前先用已取到的这些里的。
     fn update_search(&mut self, jump: bool, cx: &mut Context<Self>) {
         // 交给 git 找的时候列表里已经只有找到的提交，不再按搜索框里的字变淡
         let needle = match self.history.search_by() {
             SearchBy::Text => self.history.search.read(cx).value().trim().to_lowercase(),
             _ => String::new(),
         };
-        self.history.matches = match &self.history.load {
-            Load::Ready { data, .. } if !needle.is_empty() => data
-                .commits
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| {
-                    c.subject.to_lowercase().contains(&needle)
-                        || c.author.to_lowercase().contains(&needle)
-                        || c.id.starts_with(&needle)
-                })
-                .map(|(ix, _)| ix)
-                .collect(),
-            _ => Vec::new(),
+        let (local, unread) = match &self.history.load {
+            Load::Ready { data, partial } if !needle.is_empty() => (
+                (data.commits.iter().enumerate())
+                    .filter(|(_, c)| {
+                        c.subject.to_lowercase().contains(&needle)
+                            || c.author.to_lowercase().contains(&needle)
+                            || c.id.starts_with(&needle)
+                    })
+                    .map(|(ix, _)| ix)
+                    .collect(),
+                partial.then(|| data.snapshot.clone()),
+            ),
+            _ => (Vec::new(), None),
+        };
+        self.history.matches = match unread {
+            Some(snapshot) => self.find_in_kuaid(snapshot, &needle, cx).unwrap_or(local),
+            None => {
+                self.history.remote_find = None;
+                local
+            }
         };
         self.history.needle = needle;
         if jump {
             self.history.match_pos = None;
-            if let Some(&first) = self.history.matches.first() {
+            self.history.pending_match = None;
+            // 还没取到的不滚过去：按回车跳到它时（[`Self::next_match`]）才取
+            if let Some(&first) = self.history.matches.first()
+                && first < self.history.loaded_rows()
+            {
                 self.history
                     .scroll
                     .scroll_to_item(first, ScrollStrategy::Center);
             }
         }
         cx.notify();
+    }
+
+    /// 在 kuaid 那边找全部匹配 `needle` 的行。这份快照里已经找过的回找到的；不然去找（字停下
+    /// [`FIND_DELAY`] 才发），回来再算一遍匹配。找不了就退回把整份取过来再找。
+    fn find_in_kuaid(
+        &mut self,
+        snapshot: SharedString,
+        needle: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<usize>> {
+        if let Some(found) = &self.history.remote_find
+            && found.snapshot == snapshot
+            && found.needle == needle
+        {
+            return found.rows.clone();
+        }
+        let channel = self.channel.clone()?;
+        let ask = FindAsk {
+            repo: self.entry.path.clone(),
+            view: self.history_view(cx),
+            text: needle.to_string(),
+            all: true,
+            ..Default::default()
+        };
+        let key = (snapshot.clone(), needle.to_string());
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIND_DELAY).await;
+            let result = channel.repo_find(&ask).await;
+            let _ = this.update(cx, |this, cx| {
+                let current = (this.history.remote_find.as_mut())
+                    .filter(|found| (&found.snapshot, &found.needle) == (&key.0, &key.1));
+                let Some(found) = current else {
+                    return;
+                };
+                match result {
+                    Ok(result) if *result.snapshot == *found.snapshot => {
+                        found.rows = Some(result.rows)
+                    }
+                    // 历史变了，找的是新的那份：换上新的那份以后再找
+                    Ok(_) => return,
+                    Err(err) => {
+                        log::warn!("{}：在提交历史里找失败：{err:#}", this.entry.path);
+                        return this.history.want_rows_all();
+                    }
+                }
+                this.update_search(false, cx);
+            });
+        });
+        self.history.remote_find = Some(RemoteFind {
+            snapshot,
+            needle: needle.to_string(),
+            rows: None,
+            _task: task,
+        });
+        None
+    }
+
+    /// 要跳到的匹配取到了：滚过去、选中。读完了还没有（历史变了）就不跳了。
+    fn try_pending_match(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.history.pending_match else {
+            return;
+        };
+        let partial = matches!(self.history.load, Load::Ready { partial: true, .. });
+        if ix < self.history.loaded_rows() {
+            self.history.pending_match = None;
+            self.history
+                .scroll
+                .scroll_to_item(ix, ScrollStrategy::Center);
+            self.select_commit(ix, cx);
+        } else if !partial {
+            self.history.pending_match = None;
+        }
     }
 
     /// 搜索框里的字变了。
@@ -1405,11 +1539,11 @@ impl RepoView {
             None => 0,
         };
         self.history.match_pos = Some(pos);
-        let ix = self.history.matches[pos];
-        self.history
-            .scroll
-            .scroll_to_item(ix, ScrollStrategy::Center);
-        self.select_commit(ix, cx);
+        // 还没取到的先取到那一行，取到了再滚过去、选中
+        self.history.pending_match = Some(self.history.matches[pos]);
+        self.want_history_rows(self.history.matches[pos] + 1 + PAGE_AHEAD);
+        self.try_pending_match(cx);
+        cx.notify();
     }
 
     /// 把键盘焦点放到搜索框（Ctrl+F）。
@@ -1512,22 +1646,27 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let mut show_args = show::args(&id);
         let in_file = self.history.file.is_some();
         // 文件历史里它下面还有更早的提交：按路径取出来却是「新增文件」，那就是这个提交改的名
         let has_older = match (&self.history.load, self.history.selected) {
             (Load::Ready { data, .. }, Some(ix)) => ix + 1 < data.commits.len(),
             _ => false,
         };
-        let whole_file = self.history.whole_file;
-        if whole_file {
-            fr_core::patch::set_context(&mut show_args, fr_core::patch::WHOLE_FILE);
-        }
-        if let Some(path) = &self.history.file {
-            show_args.extend(["--".into(), path.clone()]);
-        }
+        let repo = self.entry.path.clone();
+        let ask = DiffAsk {
+            repo: repo.clone(),
+            from: None,
+            to: RepoEnd::Commit(id.clone()),
+            merge_base: false,
+            paths: self.history.file.iter().cloned().collect(),
+            context: self
+                .history
+                .whole_file
+                .then_some(fr_core::patch::WHOLE_FILE),
+            ignore_ws: false,
+            max_bytes: Some(PATCH_MAX),
+        };
         let ws = self.ignore_ws;
-        let plain = self.ws_plain(&channel, &mut show_args);
         // 换了要看的提交：旧的详情和改动马上撤掉，免得高亮的是这个提交、下面显示的还是上一个的
         self.history.details = None;
         self.history.ws_note = None;
@@ -1540,42 +1679,44 @@ impl RepoView {
         self.history.diff_info = tf!("正在读取 {id} 的改动…", id = &id[..id.len().min(10)]).into();
 
         let started = Instant::now();
-        let request = channel.git(&self.entry.path, show_args);
-        let repo = self.entry.path.clone();
-        // 换选中提交时旧任务随 Task 一起丢弃：本机的 git 进程被杀掉，远程的请求发取消
+        let details = channel.repo_commits(&CommitAsk {
+            repo,
+            ids: vec![id],
+            ..Default::default()
+        });
+        // 换选中提交时旧任务随 Task 一起丢弃，kuaid 那边的请求跟着取消
         self.history.diff_task = Some(cx.spawn(async move |this, cx| {
-            let mut out = request.await.and_then(|out| out.ok());
-            let mut plain = diff_tools::plain_out(plain).await;
+            let (details, mut patch) =
+                futures::join!(details, diff_tools::read_patch(&channel, &ask, ws));
             // 文件历史跟着改名往回找，可改名之前的提交按现在的路径取不到改动：
             // 那就取这个提交的全部改动，并说明原因，不显示成「没有改动」。
             // 改名的那个提交按路径取出来是「新增文件」，也换成全部改动，才看得出是从哪个名字改来的。
             let mut whole = "";
-            if in_file && let Ok(bytes) = &out {
-                let patch = show::parse(bytes).1;
-                if patch.iter().all(u8::is_ascii_whitespace) {
+            if in_file && let Ok(read) = &patch {
+                if read.patch.iter().all(u8::is_ascii_whitespace) {
                     whole = tr("此提交中文件名称不同，显示全部改动 · ");
-                } else if has_older && is_new_file_patch(patch) {
+                } else if has_older && is_new_file_patch(&read.patch) {
                     whole = tr("文件在此提交中重命名，显示全部改动 · ");
                 }
                 if !whole.is_empty() {
-                    let mut args = show::args(&id);
-                    if whole_file {
-                        fr_core::patch::set_context(&mut args, fr_core::patch::WHOLE_FILE);
-                    }
-                    if ws {
-                        let request = channel.git(&repo, args.clone());
-                        plain = request.await.ok().map(|out| out.stdout);
-                        fr_core::patch::ignore_whitespace(&mut args);
-                    }
-                    out = channel.git(&repo, args).await.and_then(|out| out.ok());
+                    let all = DiffAsk {
+                        paths: Vec::new(),
+                        ..ask
+                    };
+                    patch = diff_tools::read_patch(&channel, &all, ws).await;
                 }
             }
+            let details = details.and_then(|list| {
+                list.into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!(tr("提交不存在")))
+            });
             let fetch_time = started.elapsed();
-            let parsed = match out {
-                Ok(bytes) => Ok(cx
-                    .background_spawn(async move { parse_details(bytes, plain) })
+            let parsed = match (details, patch) {
+                (Ok(details), Ok(read)) => Ok(cx
+                    .background_spawn(async move { parse_details(details, read) })
                     .await),
-                Err(err) => Err(err),
+                (Err(err), _) | (_, Err(err)) => Err(err),
             };
             this.update(cx, |this, cx| {
                 match parsed {
@@ -1611,7 +1752,11 @@ impl RepoView {
                                         deletions: f.deletions(),
                                     })
                                     .collect();
-                                let note = whole;
+                                let mut note = whole.to_string();
+                                if parsed.omitted > 0 {
+                                    let n = parsed.omitted;
+                                    note.push_str(&tf!("补丁过大，{n} 个文件未显示 · ", n));
+                                }
                                 this.history.diff_info = tf!(
                                     "{note}{files} 个文件 · +{additions} −{deletions}",
                                     note,
@@ -1775,6 +1920,15 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let started = Instant::now();
+        let (loaded, partial) = match &self.history.load {
+            Load::Ready { data, partial } => (data.commits.len(), *partial),
+            _ => return Vec::new(),
+        };
+        // 滚到快没有了：接着取一页
+        self.history.visible_end = range.end;
+        if partial && range.end + PAGE_AHEAD >= loaded {
+            self.want_history_rows(loaded + PAGE);
+        }
         let Load::Ready { data, .. } = &self.history.load else {
             return Vec::new();
         };
@@ -2380,10 +2534,12 @@ impl RepoView {
                         )
                         .into(),
                     );
-                    let mut text = if *partial {
-                        tf!("前 {n} 个提交 · 正在加载…", n = data.commits.len())
-                    } else {
-                        tf!("{n} 个提交", n = data.commits.len())
+                    let n = data.commits.len();
+                    // 还没取完：没在取的是往下滚了再取
+                    let mut text = match (*partial, self.history.wanted > n) {
+                        (true, true) => tf!("前 {n} 个提交 · 正在加载…", n),
+                        (true, false) => tf!("前 {n} 个提交", n),
+                        (false, _) => tf!("{n} 个提交", n),
                     };
                     if self.history.reloading && !partial {
                         text.push_str(tr(" · 正在刷新…"));
@@ -2413,19 +2569,20 @@ impl RepoView {
                 }
             };
 
-        // 还没读完时不能说「没有匹配」：只是还没读到
-        let still_reading = matches!(
-            self.history.load,
-            Load::Loading | Load::Ready { partial: true, .. }
-        );
+        // 没取完的等 kuaid 那边找完再报个数：现在有的只是已取到的那些里的（照样标出来）
+        let finding = match &self.history.load {
+            Load::Loading => true,
+            Load::Ready { partial: true, .. } => {
+                !(self.history.remote_find.as_ref()).is_some_and(|found| found.rows.is_some())
+            }
+            _ => false,
+        };
         let match_info: SharedString = if self.history.needle.is_empty() {
             "".into()
+        } else if finding {
+            tr("正在查找…").into()
         } else if self.history.matches.is_empty() {
-            if still_reading {
-                tr("仍在加载提交，暂未找到匹配项").into()
-            } else {
-                tr("没有匹配的提交").into()
-            }
+            tr("没有匹配的提交").into()
         } else {
             match self.history.match_pos {
                 Some(pos) => format!("{} / {}", pos + 1, self.history.matches.len()).into(),
@@ -2439,7 +2596,7 @@ impl RepoView {
             }
         };
         let match_tip: SharedString = match (self.history.match_pos, self.history.matches.len()) {
-            (None, matches) if matches > 0 => {
+            (None, matches) if matches > 0 && !finding => {
                 tf!("{matches} 项匹配 · Enter 跳至首项", matches).into()
             }
             _ => match_info.clone(),
@@ -2855,11 +3012,9 @@ impl RepoView {
                                                             })
                                                             .size_full(),
                                                     )
-                                                    .children(split.then(|| {
-                                                        self.rewrap_guard(
-                                                            super::diff_tools::SplitAt::History,
-                                                        )
-                                                    }))
+                                                    .child(self.width_guard(
+                                                        super::diff_tools::DiffAt::History,
+                                                    ))
                                                     // 按住 Ctrl 滚滚轮调代码字号
                                                     .child(crate::zoom::wheel_zoom(
                                                         self.app.clone(),
@@ -3018,6 +3173,7 @@ impl RepoView {
                             })
                             .size_full(),
                     )
+                    .child(self.width_guard(super::diff_tools::DiffAt::History))
                     // 按住 Ctrl 滚滚轮调代码字号
                     .child(crate::zoom::wheel_zoom(self.app.clone()))
                     .into_any_element(),
@@ -3123,103 +3279,155 @@ fn summarize(name: &str, values: &mut [Duration]) -> String {
     )
 }
 
-/// 解析 git log 的输出并计算布局，在后台线程执行。`git_time` 为空表示这是先显示的前一页。
-fn build_loaded(
-    out: &[u8],
-    fetch_time: Duration,
-    git_time: Option<Duration>,
-    build: &Build,
-) -> Loaded {
-    let t0 = Instant::now();
-    let mut commits = gitlog::parse(out);
-    if build.linear {
-        // 文件历史里的提交互相不一定是父子：连成一条线来画
-        let count = commits.len() as u32;
-        for (ix, commit) in commits.iter_mut().enumerate() {
-            let next = ix as u32 + 1;
-            commit.parents = if next < count { vec![next] } else { Vec::new() };
+/// 各提交的父提交换成列表里的下标：不在列表里的给一个 >= 提交数的占位，同一个父提交用同一个
+/// （菜单靠个数认合并提交）。
+fn parent_indices<'a>(rows: &[(&'a str, &'a [String])]) -> Vec<Vec<u32>> {
+    let index: HashMap<&str, u32> = (rows.iter().enumerate())
+        .map(|(ix, (id, _))| (*id, ix as u32))
+        .collect();
+    let mut missing: HashMap<&'a str, u32> = HashMap::new();
+    let count = rows.len() as u32;
+    let mut all = Vec::with_capacity(rows.len());
+    for (_, parents) in rows {
+        let mut list = Vec::with_capacity(parents.len());
+        for parent in parents.iter() {
+            let ix = match index.get(parent.as_str()) {
+                Some(&ix) => ix,
+                None => {
+                    let next = count + missing.len() as u32;
+                    *missing.entry(parent.as_str()).or_insert(next)
+                }
+            };
+            list.push(ix);
+        }
+        all.push(list);
+    }
+    all
+}
+
+/// kuaid 给的提交（不带提交图的，比较两边的）换成列表用的。
+pub(super) fn commits_of(rows: &[CommitRow]) -> Vec<Commit> {
+    let keys: Vec<(&str, &[String])> = (rows.iter())
+        .map(|row| (row.id.as_str(), row.parents.as_slice()))
+        .collect();
+    (rows.iter().zip(parent_indices(&keys)))
+        .map(|(row, parents)| Commit {
+            id: row.id.as_str().into(),
+            parents,
+            author: row.author.as_str().into(),
+            time: row.time,
+            refs: row.refs.as_str().into(),
+            subject: row.subject.as_str().into(),
+        })
+        .collect()
+}
+
+/// 后台读提交历史：一页页向 kuaid 取，取到 `want` 行就停下，等 `more` 说要到第几行再接着取。每取到
+/// 一页交给界面一份（各页接起来的）；重读（`reload`）时取到 `want` 行才交，列表不先变短。取完了交
+/// [`Progress::Done`]。`more` 那头没了（又开始重读、视图关了）就不读了。
+async fn read_history(
+    channel: Channel,
+    mut ask: LogAsk,
+    mut want: usize,
+    mut more: mpsc::UnboundedReceiver<usize>,
+    reload: bool,
+    tx: mpsc::UnboundedSender<Progress>,
+) {
+    let mut rows: Vec<LogRow> = Vec::new();
+    // 取到这么多行才交给界面：重读时是要的那么多，从头重取时是界面上已有的
+    let mut hold = if reload { want } else { 0 };
+    let (mut shown, mut pages, mut conflicts) = (0, 0, 0);
+    let mut took = Duration::ZERO;
+    loop {
+        if rows.len() >= want {
+            // 够了：等界面要更多
+            match more.next().await {
+                Some(wanted) => want = want.max(wanted),
+                None => return,
+            }
+            conflicts = 0;
+            continue;
+        }
+        ask.limit = Some(match rows.is_empty() && hold == 0 {
+            true => FIRST_PAGE.min(want),
+            false => (want - rows.len()).min(PAGE_MAX),
+        });
+        let started = Instant::now();
+        let result = channel.repo_log(&ask).await;
+        took += started.elapsed();
+        let page = match result {
+            Ok(page) => page,
+            // 那一份不在了（太久没来取，kuaid 丢掉了）：从头取，取到界面上已有的那么多再交
+            Err(err) if conflicts < 3 && ApiError::code_of(&err) == Some(ErrorCode::Conflict) => {
+                conflicts += 1;
+                rows.clear();
+                ask.cursor = None;
+                hold = hold.max(shown);
+                want = want.max(shown);
+                continue;
+            }
+            Err(err) => {
+                let _ = tx.unbounded_send(Progress::Done(Err(format!("{err:#}"))));
+                return;
+            }
+        };
+        pages += 1;
+        rows.extend(page.items);
+        ask.cursor = page.next_cursor;
+        let done = ask.cursor.is_none();
+        if !done && rows.len() < hold {
+            continue;
+        }
+        hold = 0;
+        shown = rows.len();
+        let stats = tf!(
+            "{commits} 个提交 · 读取 {fetch_time} s · {pages} 页",
+            commits = rows.len(),
+            fetch_time = format!("{:.2}", took.as_secs_f64()),
+            pages
+        );
+        let data = loaded_from_rows(&rows, &page.snapshot, page.lanes, stats);
+        let progress = match done {
+            true => Progress::Done(Ok(data)),
+            false => Progress::Page(data),
+        };
+        if tx.unbounded_send(progress).is_err() || done {
+            return;
         }
     }
-    let stashes = insert_stashes(&mut commits, &build.stashes);
-    let t1 = Instant::now();
-    // 只看主线：合并进来的那一边不画。只在画图时裁掉，列表里的父提交保持真实：菜单靠它认合并提交
-    // （挑拣、还原要带 `-m 1`）
-    let merges: Vec<(usize, Vec<u32>)> = match build.first_parent {
-        true => commits
-            .iter()
-            .enumerate()
-            .filter(|(_, commit)| commit.parents.len() > 1)
-            .map(|(ix, commit)| (ix, commit.parents.clone()))
-            .collect(),
-        false => Vec::new(),
-    };
-    for (ix, _) in &merges {
-        commits[*ix].parents.truncate(1);
-    }
-    let graph = Graph::build(&commits);
-    for (ix, parents) in merges {
-        commits[ix].parents = parents;
-    }
-    let t2 = Instant::now();
-    let stats = match git_time {
-        Some(git) => tf!(
-            "{commits} 个提交 · 读取 {fetch_time} s（git {git} s，{e6} MB）· 解析 {t0} ms · 布局 {t1} ms",
-            commits = commits.len(),
-            fetch_time = format!("{:.2}", fetch_time.as_secs_f64()),
-            git = format!("{:.2}", git.as_secs_f64()),
-            e6 = format!("{:.1}", out.len() as f64 / 1e6),
-            t0 = (t1 - t0).as_millis(),
-            t1 = (t2 - t1).as_millis()
-        ),
-        None => tf!(
-            "前 {commits} 个提交（{fetch_time} ms） · 正在加载…",
-            commits = commits.len(),
-            fetch_time = fetch_time.as_millis()
-        ),
-    };
+}
+
+/// kuaid 给的提交历史（各页接起来）换成列表用的：父提交换成下标（[`parent_indices`]），画进图里的
+/// 贮藏写成侧栏里的说法。提交图照它算好的画。
+fn loaded_from_rows(rows: &[LogRow], snapshot: &str, lanes: u16, stats: String) -> Loaded {
+    let keys: Vec<(&str, &[String])> = (rows.iter())
+        .map(|row| (row.id.as_str(), row.parents.as_slice()))
+        .collect();
+    let commits: Vec<Commit> = (rows.iter().zip(parent_indices(&keys)))
+        .map(|(row, parents)| Commit {
+            id: row.id.as_str().into(),
+            parents,
+            author: row.author.as_str().into(),
+            time: row.time,
+            refs: row.refs.as_str().into(),
+            subject: match row.stash {
+                true => super::sidebar::stash_label(&row.subject).into(),
+                false => row.subject.as_str().into(),
+            },
+        })
+        .collect();
+    let graph = Graph::from_rows(rows.iter().map(|row| &row.graph), lanes);
+    let stashes = (rows.iter())
+        .filter(|row| row.stash)
+        .map(|row| row.id.as_str().into())
+        .collect();
     Loaded {
+        snapshot: snapshot.to_string().into(),
         commits: Arc::new(commits),
         graph: Arc::new(graph),
         stats: stats.into(),
         stashes: Arc::new(stashes),
     }
-}
-
-/// 把贮藏当成一个提交插进列表：紧挨在贮藏时的 HEAD 上面，父提交就是它（贮藏提交自己还有一两个
-/// 只存暂存区、未跟踪文件的父提交，不画）。那个 HEAD 不在列表里的贮藏不插。返回插进去的那几个。
-///
-/// 列表里父提交记的是下标：插一行，它后面的行、和指着后面的下标都往后挪一格。
-fn insert_stashes(
-    commits: &mut Vec<Commit>,
-    stashes: &[(String, String, i64, String)],
-) -> HashSet<Box<str>> {
-    let mut inserted = HashSet::new();
-    // 旧的先插：同一个提交上的几个贮藏，新的排在上面
-    for (id, base, time, label) in stashes.iter().rev() {
-        let Some(at) = commits.iter().position(|commit| *commit.id == **base) else {
-            continue;
-        };
-        for commit in commits.iter_mut() {
-            for parent in &mut commit.parents {
-                if *parent as usize >= at {
-                    *parent += 1;
-                }
-            }
-        }
-        commits.insert(
-            at,
-            Commit {
-                id: id.as_str().into(),
-                parents: vec![at as u32 + 1],
-                author: "".into(),
-                time: *time,
-                refs: "".into(),
-                subject: label.as_str().into(),
-            },
-        );
-        inserted.insert(id.as_str().into());
-    }
-    inserted
 }
 
 /// 只要日期，逐行追溯里用。
@@ -3496,22 +3704,43 @@ fn diff_file_header(file: &DiffFile, width: Pixels, muted: Hsla) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        Build, RefKind, badge_budget, badge_width, badges_that_fit, build_loaded,
-        is_new_file_patch, ref_labels,
+        RefKind, badge_budget, badge_width, badges_that_fit, is_new_file_patch, loaded_from_rows,
+        ref_labels,
     };
+    use fr_core::repo::{GraphRow, LogRow};
 
     #[test]
-    fn 只看主线时列表里的父提交保持真实() {
-        // 三个提交：m 是合并（父 a、b），a、b 各自独立
-        let rec = |id: &str, parents: &str| format!("{id}{parents}n1s ");
-        let out = [rec("m", "a b"), rec("a", ""), rec("b", "")].concat();
-        let build = Build {
-            first_parent: true,
-            ..Build::default()
+    fn 父提交换成下标_不在列表里的同一个给同一个占位_贮藏写成侧栏的说法() {
+        let row = |id: &str, parents: &[&str], stash: bool| LogRow {
+            id: id.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            subject: format!("{id} subject"),
+            stash,
+            graph: GraphRow {
+                lane: 0,
+                color: 1,
+                clipped: false,
+                segs: vec![[2, 0, 0, 1]],
+            },
+            ..Default::default()
         };
-        let loaded = build_loaded(out.as_bytes(), Default::default(), None, &build);
-        // 菜单靠父提交数认合并提交（挑拣、还原要带 -m 1）
-        assert_eq!(loaded.commits[0].parents.len(), 2);
+        // m 是合并（父 a、b），s 是画进图里的贮藏；a、b 的父提交 x 不在列表里
+        let rows = [
+            row("s", &["m"], true),
+            row("m", &["a", "b"], false),
+            row("a", &["x"], false),
+            row("b", &["x"], false),
+        ];
+        let loaded = loaded_from_rows(&rows, "", 2, String::new());
+        let parents: Vec<&[u32]> = (loaded.commits.iter())
+            .map(|commit| commit.parents.as_slice())
+            .collect();
+        assert_eq!(parents, [&[1][..], &[2, 3], &[4], &[4]]);
+        assert!(loaded.stashes.contains("s") && loaded.stashes.len() == 1);
+        assert_eq!(&*loaded.commits[1].subject, "m subject");
+        assert_eq!(loaded.graph.rows.len(), 4);
+        assert_eq!(loaded.graph.max_lanes, 2);
+        assert_eq!(loaded.graph.segments(0).len(), 1);
     }
 
     #[test]

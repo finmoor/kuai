@@ -20,7 +20,7 @@ pub fn args(rev: &str) -> Vec<String> {
 }
 
 /// 提交详情。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Details {
     pub id: String,
     pub parents: Vec<String>,
@@ -36,11 +36,34 @@ pub struct Details {
 }
 
 /// 拆开 [`args`] 产生的输出：详情和补丁。
+/// 只读详情的参数（`repo.commit.get`）：几个提交一次读，每个以 NUL 结尾（[`parse_many`]）。
+pub fn many_args(ids: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = ["show", "-s", FORMAT].map(String::from).to_vec();
+    args.extend(ids.iter().cloned());
+    args.push("--".into());
+    args
+}
+
+/// 解析 [`many_args`] 的输出。
+pub fn parse_many(out: &[u8]) -> Vec<Details> {
+    (out.split(|&b| b == 0))
+        .filter(|record| record.iter().any(|b| !b.is_ascii_whitespace()))
+        .map(details)
+        .collect()
+}
+
 pub fn parse(out: &[u8]) -> (Details, &[u8]) {
     let (head, patch) = match out.iter().position(|&b| b == 0) {
         Some(i) => (&out[..i], &out[i + 1..]),
         None => (&out[..0], out),
     };
+    // 补丁前面的空行去掉
+    let skip = patch.iter().take_while(|&&b| b == b'\n').count();
+    (details(head), &patch[skip..])
+}
+
+/// 一个提交的详情字段（[`FORMAT`] 去掉结尾的 NUL）。
+fn details(head: &[u8]) -> Details {
     let head = String::from_utf8_lossy(head);
     let mut fields = head.trim_start_matches('\n').splitn(9, '\x1f');
     let mut next = || fields.next().unwrap_or("").to_string();
@@ -53,22 +76,17 @@ pub fn parse(out: &[u8]) -> (Details, &[u8]) {
     let committer_email = next();
     let committer_time = next().parse().unwrap_or(0);
     let message = next().trim_end().to_string();
-    // 补丁前面的空行去掉
-    let skip = patch.iter().take_while(|&&b| b == b'\n').count();
-    (
-        Details {
-            id,
-            parents,
-            author,
-            author_email,
-            author_time,
-            committer,
-            committer_email,
-            committer_time,
-            message,
-        },
-        &patch[skip..],
-    )
+    Details {
+        id,
+        parents,
+        author,
+        author_email,
+        author_time,
+        committer,
+        committer_email,
+        committer_time,
+        message,
+    }
 }
 
 #[cfg(test)]

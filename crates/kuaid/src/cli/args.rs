@@ -422,6 +422,23 @@ pub enum RepoCmd {
         #[arg(value_name = trc("参数名", "名称"), help = tr("省略时将显示名称恢复为目录名"))]
         name: Option<String>,
     },
+    #[command(about = tr("分支、改动数、与上游相差的提交数"))]
+    Status {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
+        repos: Vec<String>,
+    },
+    #[command(about = tr("获取远程的更新"), long_about = tr("获取远程的更新。几个仓库同时进行。按 Ctrl+C 只是不再等待，已开始的照常完成。"))]
+    Fetch {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
+        repos: Vec<String>,
+        #[arg(long, help = tr("删除远程已删除的分支"))]
+        prune: bool,
+    },
+    #[command(about = tr("拉取，仅快进"), long_about = tr("拉取，仅快进：与上游分叉的列出，不合并。几个仓库同时进行。按 Ctrl+C 只是不再等待，已开始的照常完成。"))]
+    Pull {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
+        repos: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]

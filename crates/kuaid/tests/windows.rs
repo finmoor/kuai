@@ -2683,3 +2683,83 @@ fn 定时任务_代理没就绪时先等_取消记成跳过_等不到记成失�
     assert!(started["term"].is_string(), "{started}");
     drop(listener);
 }
+
+/// 命令行的 `repo status`、`repo pull`、`repo fetch`：不给仓库是列表里的全部；拉取只快进，分叉的
+/// 列出来不算失败；不存在的仓库报错。
+#[test]
+fn 命令行_仓库状态_获取_拉取() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-cli-repo");
+    let run = |args: &[&str]| cli(&home, &exe, args);
+    let ok = |args: &[&str]| ok(&home, &exe, args);
+    let git = |dir: &Path, args: &[&str]| {
+        fr_core::git::run(dir, args).unwrap();
+    };
+    let commit = |dir: &Path, file: &str, text: &str| {
+        std::fs::write(dir.join(file), text).unwrap();
+        git(dir, &["add", "-A"]);
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                text,
+            ],
+        );
+    };
+    let origin = home.dir.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    let seed = home.dir.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    commit(&seed, "a.txt", "1");
+    git(
+        &seed,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&seed, &["push", "-q", "-u", "origin", "main"]);
+    for name in ["behind", "diverged"] {
+        git(&home.dir, &["clone", "-q", origin.to_str().unwrap(), name]);
+    }
+    let (behind, diverged) = (home.dir.join("behind"), home.dir.join("diverged"));
+    commit(&seed, "a.txt", "2");
+    git(&seed, &["push", "-q", "origin", "main"]);
+    commit(&diverged, "b.txt", "local");
+    ok(&[
+        "repo",
+        "add",
+        behind.to_str().unwrap(),
+        diverged.to_str().unwrap(),
+    ]);
+
+    let status: Value = serde_json::from_str(&ok(&["repo", "status", "--json"])).unwrap();
+    let items = status["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{status}");
+    assert_eq!(items[0]["head"]["branch"], "main");
+    assert_eq!(items[1]["head"]["ahead"], 1);
+    let table = ok(&["repo", "status", "diverged"]);
+    assert!(
+        table.contains("diverged") && table.contains("origin/main ↑1"),
+        "{table}"
+    );
+
+    let pulled = ok(&["repo", "pull"]);
+    assert!(pulled.contains("behind  已快进 1 个提交"), "{pulled}");
+    assert!(pulled.contains("diverged  与上游分叉"), "{pulled}");
+    assert_eq!(std::fs::read_to_string(behind.join("a.txt")).unwrap(), "2");
+
+    let fetched: Value =
+        serde_json::from_str(&ok(&["repo", "fetch", "diverged", "--prune", "--json"])).unwrap();
+    assert_eq!(fetched["items"][0]["outcome"], "fetched", "{fetched}");
+    assert_eq!(fetched["done"], true);
+
+    let (code, _, err) = run(&["repo", "pull", r"C:\no\such\dir"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("未找到仓库"), "{err}");
+}

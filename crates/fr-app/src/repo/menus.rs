@@ -25,29 +25,6 @@ use super::sidebar::SideSection;
 use super::{RepoEvent, RepoView};
 use crate::settings::RepoEntry;
 
-/// 列出子模块路径的 git 参数：读 `.gitmodules`，没有这个文件时命令失败。
-pub(super) fn submodule_args() -> Vec<String> {
-    args(&[
-        "config",
-        "--file",
-        ".gitmodules",
-        "--get-regexp",
-        r"^submodule\..*\.path$",
-    ])
-}
-
-/// 解析 [`submodule_args`] 的输出：每行是 `submodule.<名字>.path <路径>`。
-pub(super) fn parse_submodules(out: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .filter_map(|line| {
-            line.split_once(' ')
-                .map(|(_, path)| path.trim().to_string())
-        })
-        .filter(|path| !path.is_empty())
-        .collect()
-}
-
 /// 合并的一种做法。
 struct MergeMode {
     label: &'static str,
@@ -2432,9 +2409,9 @@ impl RepoView {
             return;
         };
         let full = self.sub_path(&path);
-        let outer = channel.git(&self.entry.path, super::subs::toplevel_args());
+        let outer = self.entry.path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let outer = super::subs::toplevel(outer.await);
+            let outer = super::subs::toplevel(&channel, &outer).await;
             let ready = super::subs::own_repo(&channel, &full, outer.as_deref()).await;
             this.update_in(cx, |this, window, cx| {
                 if ready {

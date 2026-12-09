@@ -7,6 +7,7 @@
 
 use fr_channel::{Channel, GitOutput};
 use fr_core::i18n::tr;
+use fr_core::repo::DiffAsk;
 use fr_core::{patch, tf};
 use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
@@ -26,6 +27,49 @@ pub(super) fn parse_patch(bytes: &[u8]) -> (String, Result<Vec<DiffFile>, Shared
     let files = DiffFile::parse(&text)
         .map_err(|err| tf!("diff 解析失败：{message}", message = err.message()).into());
     (text, files)
+}
+
+/// 看改动时补丁最多取这么大（kuaid 默认只给 16 MiB），再往后的文件不给。
+pub(super) const PATCH_MAX: u64 = 256 << 20;
+
+/// 读回来的补丁（[`read_patch`]）。
+pub(super) struct ReadPatch {
+    pub patch: Vec<u8>,
+    /// 忽略空白时另取的不忽略的那份：说清少显示了多少行
+    pub plain: Option<Vec<u8>>,
+    /// 补丁太大没给的文件有几个
+    pub omitted: usize,
+}
+
+/// 取补丁；忽略空白时另取一份不忽略的，两份一起取。
+pub(super) async fn read_patch(
+    channel: &Channel,
+    ask: &DiffAsk,
+    ws: bool,
+) -> anyhow::Result<ReadPatch> {
+    let shown = channel.repo_diff(&DiffAsk {
+        ignore_ws: ws,
+        ..ask.clone()
+    });
+    let plain = ws.then(|| {
+        channel.repo_diff(&DiffAsk {
+            ignore_ws: false,
+            ..ask.clone()
+        })
+    });
+    let plain = async move {
+        match plain {
+            Some(read) => read.await.ok().map(|(_, bytes)| bytes),
+            None => None,
+        }
+    };
+    let (shown, plain) = futures::join!(shown, plain);
+    let (result, patch) = shown?;
+    Ok(ReadPatch {
+        patch,
+        plain,
+        omitted: result.files.iter().filter(|file| file.omitted).count(),
+    })
 }
 
 /// 不忽略空白时的那份补丁的请求；没开「忽略空白」时没有。
@@ -81,9 +125,9 @@ pub(super) fn info_strip(id: &'static str, text: SharedString, cx: &App) -> AnyE
         .into_any_element()
 }
 
-/// 折行的并排对比在哪一处（各记各上一次画出来多宽，见 [`RepoView::rewrap_guard`]）。
+/// 组件库的改动视图在哪一处（各记各上一次画出来多宽，见 [`RepoView::width_guard`]）。
 #[derive(Clone, Copy)]
-pub(super) enum SplitAt {
+pub(super) enum DiffAt {
     Changes = 0,
     History = 1,
     Compare = 2,
@@ -102,14 +146,15 @@ impl RepoView {
         f32::from(self.viewport.width) - sizes.sidebar - sizes.details_width
     }
 
-    /// 垫在折行的并排对比上的一层，只量宽度：和上一次画出来的不一样就再画一帧。
+    /// 垫在改动视图上的一层，只量宽度：和上一次画出来的不一样就再画一帧。
     ///
-    /// 组件按它上一次画出来的宽度折行，宽度要到画的时候才知道；它在画的过程中发的重画通知不起作用
-    /// （gpui 在画的过程中不安排下一帧）。平时拖窗口、动鼠标会接着画，看不出来；从上下排换回并排
-    /// （点「仍然并排」、点「并排」）只画一帧，不补的话这一帧是按旧宽度折的，一侧被挤出画面，
+    /// 组件按它上一次画出来的宽度排版（行、文件标题至少这么宽，并排时按它折行），宽度要到画的时候
+    /// 才知道；它在画的过程中发的重画通知不起作用（gpui 在画的过程中不安排下一帧）。平时拖窗口、
+    /// 动鼠标会接着画，看不出来；只画一帧的时候（头一次显示、收起侧栏、从上下排换回并排）不补，
+    /// 这一帧按旧宽度排：短 diff 的行和标题只有最长那行宽、文件名被省略，并排的一侧被挤出画面，
     /// 要等鼠标动一下才对。
-    pub(super) fn rewrap_guard(&self, at: SplitAt) -> AnyElement {
-        let seen = self.split_seen[at as usize].clone();
+    pub(super) fn width_guard(&self, at: DiffAt) -> AnyElement {
+        let seen = self.diff_seen[at as usize].clone();
         canvas(
             move |bounds, window, _| {
                 let width = f32::from(bounds.size.width);

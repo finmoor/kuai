@@ -43,12 +43,14 @@ mod inspect;
 mod launch_env;
 mod models;
 mod names;
+mod operation;
 mod out;
 #[cfg(windows)]
 mod pipe;
 mod private;
 mod proxy;
 mod relay;
+mod repo;
 mod secrets;
 mod skill;
 mod sshx;

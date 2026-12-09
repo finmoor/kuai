@@ -68,118 +68,177 @@ impl Graph {
         self.segments.len()
     }
 
-    pub fn build(commits: &[Commit]) -> Graph {
-        use SegmentKind::*;
+    /// 一行行接起算好的（kuaid 给的 [`crate::repo::GraphRow`]）。`max_lanes` 是最宽有几条泳道。
+    pub fn from_rows<'a>(
+        rows: impl IntoIterator<Item = &'a crate::repo::GraphRow>,
+        max_lanes: u16,
+    ) -> Graph {
+        let mut graph = Graph {
+            rows: Vec::new(),
+            segments: Vec::new(),
+            max_lanes,
+        };
+        for row in rows {
+            let seg_start = graph.segments.len() as u32;
+            graph.segments.extend(row.segments());
+            graph.rows.push(Row {
+                lane: row.lane,
+                color: row.color,
+                clipped: row.clipped,
+                seg_start,
+                seg_len: (graph.segments.len() as u32 - seg_start) as u16,
+            });
+        }
+        graph
+    }
 
-        // lanes[l] = 泳道 l 正在等的提交下标；None 表示空闲
-        let mut lanes: Vec<Option<u32>> = Vec::new();
-        let mut colors: Vec<u8> = Vec::new();
-        let mut next_color = 0u8;
+    pub fn build(commits: &[Commit]) -> Graph {
+        let mut builder = Builder::default();
         let mut rows = Vec::with_capacity(commits.len());
         let mut segments = Vec::with_capacity(commits.len() * 4);
-        let mut max_lanes = 0usize;
-        let mut waiting = Vec::new();
-
         for (index, commit) in commits.iter().enumerate() {
-            let index = index as u32;
-            waiting.clear();
-            waiting.extend(
-                lanes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, slot)| **slot == Some(index))
-                    .map(|(l, _)| l),
-            );
-
             let seg_start = segments.len() as u32;
-            let lane = match waiting.first() {
-                Some(&l) => l,
-                // 没有泳道在等它：分支的最新提交，新开一条泳道
-                None => {
-                    let l = alloc(&mut lanes, &mut colors);
-                    colors[l] = take_color(&mut next_color);
-                    l
-                }
-            };
-            let color = colors[lane];
-            let mut clipped = lane >= MAX_LANES as usize;
-
-            // 上半行：在等本提交的泳道汇入节点，其余活跃泳道直通
-            for (l, slot) in lanes.iter().enumerate() {
-                let segment = match *slot {
-                    None => continue,
-                    Some(c) if c == index => Segment {
-                        kind: ToNode,
-                        from: l as u16,
-                        to: lane as u16,
-                        color: colors[l],
-                    },
-                    Some(_) => Segment {
-                        kind: Through,
-                        from: l as u16,
-                        to: l as u16,
-                        color: colors[l],
-                    },
-                };
-                keep(&mut segments, &mut clipped, segment);
-            }
-            for &l in waiting.iter().skip(1) {
-                lanes[l] = None;
-            }
-
-            // 下半行：第一个父提交沿用本泳道，其余父提交接到已有泳道或新开泳道
-            match commit.parents.split_first() {
-                None => lanes[lane] = None,
-                Some((&first, rest)) => {
-                    lanes[lane] = Some(first);
-                    let segment = Segment {
-                        kind: FromNode,
-                        from: lane as u16,
-                        to: lane as u16,
-                        color,
-                    };
-                    keep(&mut segments, &mut clipped, segment);
-                    for &parent in rest {
-                        let target = match lanes.iter().position(|s| *s == Some(parent)) {
-                            Some(l) => l,
-                            None => {
-                                let l = alloc(&mut lanes, &mut colors);
-                                colors[l] = take_color(&mut next_color);
-                                lanes[l] = Some(parent);
-                                l
-                            }
-                        };
-                        let segment = Segment {
-                            kind: FromNode,
-                            from: lane as u16,
-                            to: target as u16,
-                            color: colors[target],
-                        };
-                        keep(&mut segments, &mut clipped, segment);
-                    }
-                }
-            }
-
-            max_lanes = max_lanes.max(lanes.len());
-            // 去掉末尾的空泳道，图在分支合并后能变窄
-            while lanes.last() == Some(&None) {
-                lanes.pop();
-                colors.pop();
-            }
+            let node = builder.push(index as u32, &commit.parents, &mut segments);
             rows.push(Row {
-                lane: lane as u16,
-                color,
-                clipped,
+                lane: node.lane,
+                color: node.color,
+                clipped: node.clipped,
                 seg_start,
                 seg_len: (segments.len() as u32 - seg_start) as u16,
             });
         }
-
         Graph {
             rows,
             segments,
-            max_lanes: max_lanes as u16,
+            max_lanes: builder.max_lanes(),
         }
+    }
+}
+
+/// 一行的节点：泳道、颜色、有没有画不下的。线段另放。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Node {
+    pub lane: u16,
+    pub color: u8,
+    pub clipped: bool,
+}
+
+/// 逐行推进的分道：一次给一个提交，算出它那一行。泳道等的是提交的编号（调用方编，同一个提交同一个
+/// 号），不是行号：不用先读完全部，能从上一页接着算（lazygit 的 `getNextPipes` 同理）。
+#[derive(Debug, Clone, Default)]
+pub struct Builder {
+    /// lanes[l] = 泳道 l 在等的提交编号；None 表示空闲
+    lanes: Vec<Option<u32>>,
+    colors: Vec<u8>,
+    next_color: u8,
+    max_lanes: usize,
+    waiting: Vec<usize>,
+}
+
+impl Builder {
+    /// 推进一行：`id` 是这个提交的编号，`parents` 是父提交的编号（第一个是第一父）。这一行的线段
+    /// 追加到 `segments`。
+    pub fn push(&mut self, id: u32, parents: &[u32], segments: &mut Vec<Segment>) -> Node {
+        use SegmentKind::*;
+
+        let Builder {
+            lanes,
+            colors,
+            next_color,
+            max_lanes,
+            waiting,
+        } = self;
+        waiting.clear();
+        waiting.extend(
+            (lanes.iter().enumerate())
+                .filter(|(_, slot)| **slot == Some(id))
+                .map(|(l, _)| l),
+        );
+
+        let lane = match waiting.first() {
+            Some(&l) => l,
+            // 没有泳道在等它：分支的最新提交，新开一条泳道
+            None => {
+                let l = alloc(lanes, colors);
+                colors[l] = take_color(next_color);
+                l
+            }
+        };
+        let color = colors[lane];
+        let mut clipped = lane >= MAX_LANES as usize;
+
+        // 上半行：在等本提交的泳道汇入节点，其余活跃泳道直通
+        for (l, slot) in lanes.iter().enumerate() {
+            let segment = match *slot {
+                None => continue,
+                Some(c) if c == id => Segment {
+                    kind: ToNode,
+                    from: l as u16,
+                    to: lane as u16,
+                    color: colors[l],
+                },
+                Some(_) => Segment {
+                    kind: Through,
+                    from: l as u16,
+                    to: l as u16,
+                    color: colors[l],
+                },
+            };
+            keep(segments, &mut clipped, segment);
+        }
+        for &l in waiting.iter().skip(1) {
+            lanes[l] = None;
+        }
+
+        // 下半行：第一个父提交沿用本泳道，其余父提交接到已有泳道或新开泳道
+        match parents.split_first() {
+            None => lanes[lane] = None,
+            Some((&first, rest)) => {
+                lanes[lane] = Some(first);
+                let segment = Segment {
+                    kind: FromNode,
+                    from: lane as u16,
+                    to: lane as u16,
+                    color,
+                };
+                keep(segments, &mut clipped, segment);
+                for &parent in rest {
+                    let target = match lanes.iter().position(|s| *s == Some(parent)) {
+                        Some(l) => l,
+                        None => {
+                            let l = alloc(lanes, colors);
+                            colors[l] = take_color(next_color);
+                            lanes[l] = Some(parent);
+                            l
+                        }
+                    };
+                    let segment = Segment {
+                        kind: FromNode,
+                        from: lane as u16,
+                        to: target as u16,
+                        color: colors[target],
+                    };
+                    keep(segments, &mut clipped, segment);
+                }
+            }
+        }
+
+        *max_lanes = (*max_lanes).max(lanes.len());
+        // 去掉末尾的空泳道，图在分支合并后能变窄
+        while lanes.last() == Some(&None) {
+            lanes.pop();
+            colors.pop();
+        }
+        Node {
+            lane: lane.min(u16::MAX as usize) as u16,
+            color,
+            clipped,
+        }
+    }
+
+    /// 到目前为止任意一行里同时存在的最多泳道数
+    pub fn max_lanes(&self) -> u16 {
+        self.max_lanes.min(u16::MAX as usize) as u16
     }
 }
 
@@ -229,6 +288,28 @@ mod tests {
             .iter()
             .map(|s| (s.kind, s.from, s.to))
             .collect()
+    }
+
+    #[test]
+    fn 一行行接起算好的_和整个算的一样() {
+        // 0 合并 1、2；1、2 都接 3
+        let commits = [commit(&[1, 2]), commit(&[3]), commit(&[3]), commit(&[])];
+        let whole = Graph::build(&commits);
+        let mut builder = Builder::default();
+        let rows: Vec<crate::repo::GraphRow> = (commits.iter().enumerate())
+            .map(|(ix, c)| {
+                let mut segments = Vec::new();
+                let node = builder.push(ix as u32, &c.parents, &mut segments);
+                crate::repo::GraphRow::new(node, &segments)
+            })
+            .collect();
+        let joined = Graph::from_rows(&rows, builder.max_lanes());
+        assert_eq!(joined.max_lanes, whole.max_lanes);
+        for row in 0..commits.len() {
+            assert_eq!(kinds(&joined, row), kinds(&whole, row));
+            assert_eq!(joined.rows[row].lane, whole.rows[row].lane);
+            assert_eq!(joined.rows[row].color, whole.rows[row].color);
+        }
     }
 
     #[test]
@@ -304,5 +385,36 @@ mod tests {
         assert_eq!(g.rows[2].lane, 0);
         assert_eq!(g.rows[3].lane, 1);
         assert_eq!(g.max_lanes, 2);
+    }
+
+    #[test]
+    fn 逐行推进_编号不是行号也和整体算的一样() {
+        // 两条分支来回合并
+        let commits = [
+            commit(&[1, 2]),
+            commit(&[3]),
+            commit(&[4]),
+            commit(&[5, 4]),
+            commit(&[5]),
+            commit(&[6]),
+            commit(&[]),
+        ];
+        let whole = Graph::build(&commits);
+        // 编号随便编，同一个提交同一个号就行
+        let key = |i: u32| i * 7 + 3;
+        let mut builder = Builder::default();
+        let mut segments = Vec::new();
+        for (row, c) in commits.iter().enumerate() {
+            let start = segments.len();
+            let parents: Vec<u32> = c.parents.iter().map(|&p| key(p)).collect();
+            let node = builder.push(key(row as u32), &parents, &mut segments);
+            let r = whole.rows[row];
+            assert_eq!(
+                (node.lane, node.color, node.clipped),
+                (r.lane, r.color, r.clipped)
+            );
+            assert_eq!(&segments[start..], whole.segments(row));
+        }
+        assert_eq!(builder.max_lanes(), whole.max_lanes);
     }
 }

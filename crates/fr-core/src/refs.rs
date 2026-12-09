@@ -1,10 +1,12 @@
 //! 分支、远程分支、标签和贮藏（stash）。
 
+use serde::{Deserialize, Serialize};
+
 /// 列出本地分支、远程分支和标签。字段之间用 0x1f 分隔；附注标签取它指向的提交（`*objectname`）。
 pub fn args() -> Vec<String> {
     vec![
         "for-each-ref".into(),
-        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)".into(),
+        "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(symref)".into(),
         "refs/heads".into(),
         "refs/remotes".into(),
         "refs/tags".into(),
@@ -32,29 +34,34 @@ pub struct Refs {
     pub stashes: Vec<Stash>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branch {
     /// 短名，比如 `main`、`origin/main`
     pub name: String,
     /// 指向的提交
     pub target: String,
     /// 当前检出的分支
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub ahead: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub behind: u32,
     /// 上游分支已经不在了
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tag {
     pub name: String,
     /// 指向的提交（附注标签已经解开）
     pub target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     /// `stash@{0}`
     pub selector: String,
@@ -63,7 +70,29 @@ pub struct Stash {
     /// 比如 `WIP on main: 1234abc 说明` 或 `On main: 自己写的说明`
     pub message: String,
     /// 贮藏时 HEAD 指向的提交（贮藏提交的第一个父提交）：提交图里把贮藏画在它上面
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// [`args`] 的输出里各远程的默认分支（`refs/remotes/<远程>/HEAD` 指向的）：（远程，分支名）。
+pub fn remote_heads(refs_out: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(refs_out)
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\x1f').collect();
+            let remote = f
+                .first()?
+                .strip_prefix("refs/remotes/")?
+                .strip_suffix("/HEAD")?;
+            let target = f.get(6)?.strip_prefix("refs/remotes/")?;
+            let branch = target.strip_prefix(remote)?.strip_prefix('/')?;
+            (!branch.is_empty()).then(|| (remote.to_string(), branch.to_string()))
+        })
+        .collect()
 }
 
 /// 解析 [`args`] 和 [`stash_args`] 的输出。
@@ -149,7 +178,8 @@ mod tests {
         let refs_out = [
             "refs/heads/main\x1faaa\x1f\x1f*\x1forigin/main\x1fahead 1, behind 2",
             "refs/heads/feature/x\x1fbbb\x1f\x1f \x1forigin/feature/x\x1fgone",
-            "refs/remotes/origin/HEAD\x1faaa\x1f\x1f \x1f\x1f",
+            "refs/remotes/origin/HEAD\x1faaa\x1f\x1f \x1f\x1f\x1frefs/remotes/origin/main",
+            "refs/remotes/up/stream/HEAD\x1faaa\x1f\x1f \x1f\x1f\x1frefs/remotes/up/stream/dev/x",
             "refs/remotes/origin/main\x1fccc\x1f\x1f \x1f\x1f",
             "refs/tags/v1\x1ftagobj\x1fcommit1\x1f \x1f\x1f",
             "refs/tags/v2\x1fcommit2\x1f\x1f \x1f\x1f",
@@ -170,5 +200,13 @@ mod tests {
         assert_eq!(refs.stashes.len(), 2);
         assert_eq!(refs.stashes[1].selector, "stash@{1}");
         assert_eq!(refs.stashes[0].message, "On main: 试验");
+        // 远程名里有 `/` 也认得出
+        assert_eq!(
+            remote_heads(refs_out.as_bytes()),
+            [
+                ("origin".to_string(), "main".to_string()),
+                ("up/stream".to_string(), "dev/x".to_string())
+            ]
+        );
     }
 }

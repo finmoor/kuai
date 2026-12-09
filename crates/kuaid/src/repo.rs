@@ -1,0 +1,709 @@
+//! 仓库（主题 `repo`、`repo.status`）：替前端读 git、解析，推结构化的数据（[`fr_core::repo`]）。
+//!
+//! 有人订阅的仓库各一份 [`Model`]：监听到变化，合成一次重读（几个前端都订阅也只跑一遍），交给
+//! [`Events`] 比出改动推出去。没人订阅了就停掉监听、丢掉（[`Repos::tidy`]）。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::UNIX_EPOCH;
+
+use anyhow::{Context as _, Result, bail};
+use fr_core::events::Topic;
+use fr_core::i18n::tr;
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::repo::{self as r, Counts, Head, StatusItem};
+use fr_core::{exec, refs, state, status, worktree};
+use serde_json::{Value, json};
+
+use crate::events::{Events, Item, Now};
+
+mod history;
+mod read;
+mod remote;
+
+/// 主题 `repo` 里这个仓库的那一路：详情是仓库根，只要头部的前面加 `?`（路径不会以它开头）。
+fn line(root: &str, summary: bool) -> String {
+    match summary {
+        true => format!("?{root}"),
+        false => root.to_string(),
+    }
+}
+
+/// 跑一条 git、读完标准输出。退出码不是 0 的以 git 说的话失败。
+fn git(root: &Path, args: Vec<String>, stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    let (running, _killer) = exec::spawn_env(root, &args, stdin, None, &[])?;
+    let (out, finished) = running.collect()?;
+    match finished.code {
+        Some(0) => Ok(out),
+        _ => bail!("{}", finished.stderr),
+    }
+}
+
+/// 成功的输出；失败、起不来的是空的。
+fn git_ok(root: &Path, args: Vec<String>, stdin: Option<Vec<u8>>) -> Vec<u8> {
+    git(root, args, stdin).unwrap_or_default()
+}
+
+/// 读不了状态：不是仓库了、git 出错。
+fn status_failed(err: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{}",
+        fr_core::tf!("读取仓库状态失败：{err}", err = format!("{err:#}"))
+    )
+}
+
+/// 仓库根和 `FETCH_HEAD` 在哪。`path` 可以是仓库里的目录。
+fn locate(path: &str) -> Result<(String, PathBuf)> {
+    let dir = Path::new(path);
+    let args = ["rev-parse", "--show-toplevel", "--git-path", "FETCH_HEAD"].map(String::from);
+    let out = git(dir, args.to_vec(), None).unwrap_or_default();
+    let text = String::from_utf8_lossy(&out);
+    let mut lines = text.lines();
+    match (lines.next(), lines.next()) {
+        (Some(root), Some(fetch_head)) if !root.trim().is_empty() => {
+            let fetch_head = Path::new(fetch_head.trim());
+            let fetch_head = match fetch_head.is_absolute() {
+                true => fetch_head.to_path_buf(),
+                false => dir.join(fetch_head),
+            };
+            Ok((root.trim().to_string(), fetch_head))
+        }
+        _ => bail!(ApiError::new(
+            ErrorCode::NotFound,
+            fr_core::tf!("{dir} 不是 Git 仓库", dir = path)
+        )),
+    }
+}
+
+/// `repo.locate`：`path` 所在仓库的根；不在仓库里是 None。目录不在、进不去，仓库打不开（不归自己、
+/// `safe.directory` 没放行）的照 git 的原话报错：当成不是仓库的话前端会问要不要初始化，`git init`
+/// 会把不在的目录建出来。
+fn locate_root(path: &str) -> Result<r::Located> {
+    let dir = Path::new(path);
+    if !dir.is_dir() {
+        bail!(ApiError::new(
+            ErrorCode::NotFound,
+            fr_core::tf!("目录不存在：{dir}", dir = path)
+        ));
+    }
+    let args = ["rev-parse", "--show-toplevel"].map(String::from).to_vec();
+    let err = match git(dir, args, None) {
+        Ok(out) => {
+            let root = String::from_utf8_lossy(&out).trim().to_string();
+            return Ok(r::Located {
+                root: (!root.is_empty()).then_some(root),
+            });
+        }
+        Err(err) => err,
+    };
+    // 是仓库只是打不开的，放行所有目录再问一次就认得出
+    let probe = ["-c", "safe.directory=*", "rev-parse", "--git-dir"].map(String::from);
+    match git(dir, probe.to_vec(), None) {
+        Ok(_) => Err(err),
+        Err(_) => Ok(r::Located::default()),
+    }
+}
+
+/// 改的时间（Unix 秒）。
+fn modified(path: &Path) -> Option<i64> {
+    let time = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+/// 读到的一个仓库：头部和全部对象（种类、编号、内容）。
+struct Snapshot {
+    head: Head,
+    stashes: Vec<refs::Stash>,
+    items: Vec<(&'static str, String, Value)>,
+}
+
+/// 读一遍：几条 git 一起跑。读不了状态（不是仓库了）算失败，别的读不了按空的算。
+fn read(root: &str, fetch_head: &Path) -> Result<Snapshot> {
+    let dir = Path::new(root);
+    let nul = worktree::has_nul(fr_core::git::local_version());
+    let (st, rf, sh, op, sm, names, urls, trees, last) = std::thread::scope(|s| {
+        let st = s.spawn(|| git(dir, status::args(), None));
+        let rf = s.spawn(|| git_ok(dir, refs::args(), None));
+        let sh = s.spawn(|| git_ok(dir, refs::stash_args(), None));
+        let op = s.spawn(|| git_ok(dir, state::args(), Some(state::stdin())));
+        let sm = s.spawn(|| git_ok(dir, r::submodule_args(), None));
+        let names = s.spawn(|| git_ok(dir, r::remote_args(), None));
+        let urls = s.spawn(|| git_ok(dir, r::remote_urls_args(), None));
+        let trees = s.spawn(|| git_ok(dir, worktree::list_args(nul), None));
+        let last = s.spawn(|| git_ok(dir, r::last_args(), None));
+        let join = |h: std::thread::ScopedJoinHandle<'_, Vec<u8>>| h.join().unwrap_or_default();
+        (
+            st.join().unwrap_or_else(|_| bail!("git status")),
+            join(rf),
+            join(sh),
+            join(op),
+            join(sm),
+            join(names),
+            join(urls),
+            join(trees),
+            join(last),
+        )
+    });
+    let st = st.map_err(status_failed)?;
+    let parsed = status::parse(&st);
+    let found = refs::parse(&rf, &sh);
+    let counts = Counts::of(&parsed.entries);
+    let head = Head {
+        history: r::history_key(&rf, parsed.head.as_deref().unwrap_or_default()),
+        branch: parsed.branch,
+        head: parsed.head,
+        upstream: parsed.upstream,
+        ahead: parsed.ahead,
+        behind: parsed.behind,
+        op: state::parse(&op),
+        counts,
+        changes: parsed.entries.len() as u32,
+        files_truncated: parsed.entries.len() > r::MAX_FILES,
+        last: r::parse_last(&last),
+        fetched: modified(fetch_head),
+    };
+    let mut items: Vec<(&'static str, String, Value)> = Vec::new();
+    items.push(("head", String::new(), value(&head)));
+    for entry in parsed.entries.iter().take(r::MAX_FILES) {
+        items.push(("file", entry.path.clone(), value(entry)));
+    }
+    for branch in &found.branches {
+        items.push(("branch", branch.name.clone(), value(branch)));
+    }
+    for branch in &found.remotes {
+        items.push(("remote_branch", branch.name.clone(), value(branch)));
+    }
+    for tag in &found.tags {
+        items.push(("tag", tag.name.clone(), value(tag)));
+    }
+    for stash in &found.stashes {
+        items.push(("stash", stash.selector.clone(), value(stash)));
+    }
+    for tree in worktree::parse(&trees, nul) {
+        items.push(("worktree", tree.path.clone(), value(&tree)));
+    }
+    for path in r::parse_submodules(&sm) {
+        items.push(("submodule", path, json!({})));
+    }
+    let heads = refs::remote_heads(&rf);
+    for (name, mut remote) in r::parse_remotes(&names, &urls) {
+        remote.head = (heads.iter())
+            .find(|(of, _)| *of == name)
+            .map(|(_, branch)| branch.clone());
+        items.push(("remote", name, value(&remote)));
+    }
+    Ok(Snapshot {
+        head,
+        stashes: found.stashes,
+        items,
+    })
+}
+
+/// 序列化成 JSON 值（读到的东西都能序列化，失败按空的算）。
+fn value(data: &impl serde::Serialize) -> Value {
+    serde_json::to_value(data).unwrap_or_default()
+}
+
+/// 一个有人订阅的仓库。
+pub struct Model {
+    root: String,
+    fetch_head: PathBuf,
+    watcher: Mutex<Option<fr_core::watch::Watcher>>,
+    /// 同一时间只有一次在读
+    reading: Mutex<()>,
+    /// （后台在读，读完再读一次）：监听到的变化合成一次
+    pending: Mutex<(bool, bool)>,
+    last: Mutex<Option<Arc<Snapshot>>>,
+}
+
+impl Model {
+    /// 主题 `repo` 里的那一路（[`Events::join_at`] 的对象）。
+    pub fn line(&self, summary: bool) -> String {
+        line(&self.root, summary)
+    }
+
+    /// 现在的对象：只要头部的只有 `head`。
+    pub fn items(&self, summary: bool) -> Vec<Item> {
+        let last = self.last.lock().unwrap().clone();
+        let Some(last) = last else {
+            return Vec::new();
+        };
+        (last.items.iter())
+            .filter(|(kind, ..)| !summary || *kind == "head")
+            .map(|(kind, id, data)| Item {
+                kind,
+                id: id.clone(),
+                data: data.clone(),
+                mark: None,
+            })
+            .collect()
+    }
+
+    /// 读一遍，推出去。读不了的留着上一份。
+    fn refresh(&self, events: &Events) -> Result<()> {
+        let _reading = self.reading.lock().unwrap();
+        let snapshot = Arc::new(read(&self.root, &self.fetch_head)?);
+        *self.last.lock().unwrap() = Some(snapshot);
+        events.publish_at(
+            Topic::Repo,
+            &self.line(false),
+            Now::Items(self.items(false)),
+        );
+        events.publish_at(Topic::Repo, &self.line(true), Now::Items(self.items(true)));
+        Ok(())
+    }
+
+    /// 监听到变化：后台读一遍。正在读的话读完再读一次，中间的变化合成一次。
+    fn schedule(self: &Arc<Self>, events: &Arc<Events>) {
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.0 {
+                pending.1 = true;
+                return;
+            }
+            *pending = (true, false);
+        }
+        let (model, events) = (self.clone(), events.clone());
+        std::thread::spawn(move || {
+            loop {
+                if let Err(err) = model.refresh(&events) {
+                    crate::daemon::log(&format!("{err:#}"));
+                }
+                let mut pending = model.pending.lock().unwrap();
+                match std::mem::take(&mut pending.1) {
+                    true => continue,
+                    false => {
+                        pending.0 = false;
+                        break;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// 有人订阅的仓库，按仓库根。
+pub struct Repos {
+    events: Arc<Events>,
+    models: Arc<Mutex<HashMap<String, Arc<Model>>>>,
+    /// 问过的路径在哪个仓库（仓库根、`FETCH_HEAD`），每页历史不用都问一遍 git
+    located: Mutex<HashMap<String, (String, PathBuf)>>,
+    logs: history::Logs,
+}
+
+impl Repos {
+    pub fn new(events: Arc<Events>) -> Repos {
+        Repos {
+            events,
+            models: Arc::default(),
+            located: Mutex::default(),
+            logs: history::Logs::default(),
+        }
+    }
+
+    /// `path` 所在的仓库：（仓库根，`FETCH_HEAD`）。问过的记着；记着的目录没了重新问。
+    fn locate(&self, path: &str) -> Result<(String, PathBuf)> {
+        let known = self.located.lock().unwrap().get(path).cloned();
+        if let Some((root, fetch_head)) = known
+            && Path::new(&root).is_dir()
+        {
+            return Ok((root, fetch_head));
+        }
+        let found = locate(path)?;
+        let mut located = self.located.lock().unwrap();
+        if located.len() > 1000 {
+            located.clear();
+        }
+        located.insert(path.to_string(), found.clone());
+        Ok(found)
+    }
+
+    /// 订阅着的那份读到的（没订阅、还没读到的没有）。
+    fn cached(&self, root: &str) -> Option<Arc<Snapshot>> {
+        let model = self.models.lock().unwrap().get(root).cloned()?;
+        model.last.lock().unwrap().clone()
+    }
+
+    /// 算历史版本要的：订阅着的用现成的，不然现读。
+    fn basis(&self, root: &str, stashes: bool) -> Result<history::Basis> {
+        match self.cached(root) {
+            Some(last) => Ok(history::Basis {
+                history: last.head.history.clone(),
+                head: last.head.head.clone(),
+                stashes: last.stashes.clone(),
+            }),
+            None => history::read_basis(root, stashes),
+        }
+    }
+
+    /// `repo.log`：一页提交历史。会跑 git、等 git，别在读请求的线程里调；`stop` 是取消。
+    pub fn log(
+        &self,
+        path: &str,
+        view: &r::LogView,
+        cursor: Option<&str>,
+        limit: usize,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<r::LogPage> {
+        read::check_view(view)?;
+        let (root, _) = self.locate(path)?;
+        let basis = || self.basis(&root, view.stashes);
+        self.logs.page(&root, view, cursor, limit, &basis, stop)
+    }
+
+    /// `repo.log.find`：在提交历史里找。
+    pub fn find(
+        &self,
+        ask: &r::FindAsk,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<r::FindResult> {
+        read::check_view(&ask.view)?;
+        let (root, _) = self.locate(&ask.repo)?;
+        let basis = || self.basis(&root, ask.view.stashes);
+        self.logs.find(&root, ask, &basis, stop)
+    }
+
+    /// `repo.refresh`：订阅着的那份马上重读、推出去（正在读的读完再读一遍）；没人订阅的不用读。
+    pub fn refresh(&self, path: &str) -> Result<()> {
+        let (root, _) = self.locate(path)?;
+        let model = self.models.lock().unwrap().get(&root).cloned();
+        match model {
+            Some(model) => model.refresh(&self.events),
+            None => Ok(()),
+        }
+    }
+
+    /// `repo.pending`：当前分支和上游各多出的提交。
+    pub fn pending(&self, path: &str) -> Result<r::Pending> {
+        let (root, _) = self.locate(path)?;
+        Ok(history::pending(&root))
+    }
+
+    /// `repo.fetch`、`repo.pull`：在后台做，进度、结果记在 `op` 上。`env` 带发起的客户端的标记，
+    /// 要密码时问它。
+    pub fn remote(
+        self: &Arc<Self>,
+        op: Arc<crate::operation::Op>,
+        pull: bool,
+        prune: bool,
+        env: Vec<(String, String)>,
+    ) {
+        let repos = self.clone();
+        let lang = fr_core::i18n::lang();
+        crate::operation::run(op, remote::PARALLEL, move |op, ix| {
+            let _lang = fr_core::i18n::scoped(Some(lang));
+            let target = op.snapshot().0.items[ix].target.clone();
+            let root = match repos.locate(&target) {
+                Ok((root, _)) => PathBuf::from(root),
+                Err(err) => {
+                    let state = fr_core::operation::ItemState::Failed;
+                    return op.finish(ix, state, "failed", format!("{err:#}"), None);
+                }
+            };
+            match pull {
+                true => remote::pull(op, ix, &root, &env),
+                false => remote::fetch(op, ix, &root, prune, &env),
+            }
+        });
+    }
+
+    /// 仓库的读请求（[`fr_core::protocol::method::REPO_READS`]）：（结果，载荷）。会跑 git、等 git，
+    /// 别在读请求的线程里调；`stop` 是取消。
+    pub fn handle(
+        &self,
+        method: &str,
+        params: Value,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(Value, Vec<u8>)> {
+        use fr_core::protocol::method as m;
+        fn ask<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
+            serde_json::from_value(params).map_err(|err| {
+                ApiError::new(
+                    ErrorCode::BadRequest,
+                    fr_core::tf!("参数无效：{err}", err = err),
+                )
+                .into()
+            })
+        }
+        let plain = |value: Value| Ok((value, Vec::new()));
+        let root = |repo: &str| self.locate(repo).map(|(root, _)| PathBuf::from(root));
+        match method {
+            m::REPO_STATUS => {
+                let ask: r::StatusAsk = ask(params)?;
+                plain(json!({ "items": self.status(&ask.repos) }))
+            }
+            m::REPO_LOG => {
+                let ask: r::LogAsk = ask(params)?;
+                let limit = ask.limit.unwrap_or(history::PAGE);
+                let page = self.log(&ask.repo, &ask.view, ask.cursor.as_deref(), limit, stop)?;
+                plain(serde_json::to_value(page)?)
+            }
+            m::REPO_LOG_FIND => {
+                let ask: r::FindAsk = ask(params)?;
+                plain(serde_json::to_value(self.find(&ask, stop)?)?)
+            }
+            m::REPO_PENDING => {
+                let ask: r::RepoAsk = ask(params)?;
+                plain(serde_json::to_value(self.pending(&ask.repo)?)?)
+            }
+            m::REPO_DIFF => {
+                let ask: r::DiffAsk = ask(params)?;
+                let (result, patch) = read::diff(&root(&ask.repo)?, &ask)?;
+                Ok((serde_json::to_value(result)?, patch))
+            }
+            m::REPO_DIFF_FILES => {
+                let ask: r::DiffAsk = ask(params)?;
+                plain(json!({ "items": read::diff_files(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_COMMIT_GET => {
+                let ask: r::CommitAsk = ask(params)?;
+                plain(json!({ "items": read::commits(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_BLAME => {
+                let ask: r::BlameAsk = ask(params)?;
+                let (result, lines) = read::blame(&root(&ask.repo)?, &ask)?;
+                Ok((serde_json::to_value(result)?, lines))
+            }
+            m::REPO_TREE_LIST => {
+                let ask: r::TreeAsk = ask(params)?;
+                plain(json!({ "items": read::tree(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_BLOB_GET => {
+                let ask: r::BlobAsk = ask(params)?;
+                let (result, content) = read::blob(&root(&ask.repo)?, &ask, stop)?;
+                Ok((serde_json::to_value(result)?, content))
+            }
+            m::REPO_COMPARE => {
+                let ask: r::CompareAsk = ask(params)?;
+                plain(serde_json::to_value(read::compare(
+                    &root(&ask.repo)?,
+                    &ask,
+                )?)?)
+            }
+            m::REPO_REFRESH => {
+                let ask: r::RepoAsk = ask(params)?;
+                self.refresh(&ask.repo)?;
+                plain(json!({}))
+            }
+            m::REPO_COMMIT_UNREACHABLE => {
+                let ask: r::CommitAsk = ask(params)?;
+                plain(json!({ "items": read::unreachable(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_LOCATE => {
+                let ask: r::LocateAsk = ask(params)?;
+                plain(serde_json::to_value(locate_root(&ask.path)?)?)
+            }
+            m::REPO_FILES => {
+                let ask: r::FilesAsk = ask(params)?;
+                plain(json!({ "items": read::files(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_REFLOG => {
+                let ask: r::ReflogAsk = ask(params)?;
+                plain(json!({ "items": read::reflog(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_DANGLING => {
+                let ask: r::RepoAsk = ask(params)?;
+                plain(json!({ "items": read::dangling(&root(&ask.repo)?, stop)? }))
+            }
+            m::REPO_IMPACT => {
+                let ask: r::ImpactAsk = ask(params)?;
+                plain(serde_json::to_value(read::impact(
+                    &root(&ask.repo)?,
+                    &ask,
+                )?)?)
+            }
+            m::REPO_IDENT => {
+                let ask: r::RepoAsk = ask(params)?;
+                plain(serde_json::to_value(read::ident(&root(&ask.repo)?)?)?)
+            }
+            m::REPO_HOOKS => {
+                let ask: r::HooksAsk = ask(params)?;
+                plain(json!({ "items": read::hooks(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_OP_MESSAGE => {
+                let ask: r::RepoAsk = ask(params)?;
+                plain(serde_json::to_value(read::op_message(&root(&ask.repo)?)?)?)
+            }
+            m::REPO_BRANCH_CONTAINS => {
+                let ask: r::ContainsAsk = ask(params)?;
+                plain(json!({ "items": read::contains(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_STAGED => {
+                let ask: r::RepoAsk = ask(params)?;
+                plain(serde_json::to_value(read::staged(&root(&ask.repo)?)?)?)
+            }
+            _ => bail!(ApiError::new(ErrorCode::UnknownMethod, method.to_string())),
+        }
+    }
+
+    /// 订阅前：找到（没有就建）`path` 所在仓库的那一份，第一次读完才返回。会跑 git，别在读请求的
+    /// 线程里调。
+    pub fn open(&self, path: &str) -> Result<Arc<Model>> {
+        let (root, fetch_head) = self.locate(path)?;
+        let (model, fresh) = {
+            let mut models = self.models.lock().unwrap();
+            match models.get(&root) {
+                Some(model) => (model.clone(), false),
+                None => {
+                    let model = Arc::new(Model {
+                        root: root.clone(),
+                        fetch_head,
+                        watcher: Mutex::default(),
+                        reading: Mutex::default(),
+                        pending: Mutex::default(),
+                        last: Mutex::default(),
+                    });
+                    models.insert(root.clone(), model.clone());
+                    (model, true)
+                }
+            }
+        };
+        if fresh {
+            self.watch(&model)?;
+        }
+        // 新建的读第一遍；别的订阅正在读第一遍的，`refresh` 等它读完再读。先看完再读：`refresh`
+        // 也要拿 `last` 的锁
+        let empty = model.last.lock().unwrap().is_none();
+        if empty && let Err(err) = model.refresh(&self.events) {
+            let still = model.last.lock().unwrap().is_none();
+            if still {
+                self.drop_model(&model.root);
+                return Err(err);
+            }
+        }
+        Ok(model)
+    }
+
+    /// 开始监听。仓库目录没了、换了：订阅的各回一个错误结束（客户端过一会儿再订阅），丢掉这份。
+    fn watch(&self, model: &Arc<Model>) -> Result<()> {
+        let weak: Weak<Model> = Arc::downgrade(model);
+        let events = self.events.clone();
+        let (models, ended) = (self.models.clone(), self.events.clone());
+        let root = model.root.clone();
+        let watcher = fr_core::watch::watch(
+            Path::new(&model.root),
+            move || {
+                if let Some(model) = weak.upgrade() {
+                    model.schedule(&events);
+                }
+            },
+            move |reason| {
+                models.lock().unwrap().remove(&root);
+                let error = ApiError::new(ErrorCode::Failed, reason);
+                for summary in [false, true] {
+                    ended.close_at(Topic::Repo, &line(&root, summary), &error);
+                }
+            },
+        )
+        .with_context(|| tr("无法监听文件变化"));
+        match watcher {
+            Ok(watcher) => {
+                *model.watcher.lock().unwrap() = Some(watcher);
+                Ok(())
+            }
+            Err(err) => {
+                self.drop_model(&model.root);
+                Err(err)
+            }
+        }
+    }
+
+    fn drop_model(&self, root: &str) {
+        self.models.lock().unwrap().remove(root);
+        for summary in [false, true] {
+            self.events.forget(Topic::Repo, &line(root, summary));
+        }
+    }
+
+    /// 没人订阅的停掉监听、丢掉；久没人取的提交历史也丢掉。退订、客户端断开后调用。
+    pub fn tidy(&self) {
+        self.logs.prune();
+        let idle: Vec<String> = (self.models.lock().unwrap().values())
+            .filter(|model| {
+                !(self.events).wanted_at(Topic::Repo, &model.line(false))
+                    && !(self.events).wanted_at(Topic::Repo, &model.line(true))
+            })
+            .map(|model| model.root.clone())
+            .collect();
+        for root in idle {
+            self.drop_model(&root);
+        }
+    }
+
+    /// `repo.status`：几个仓库的头部。订阅着的用现成的，别的现读（几个一起读）。
+    pub fn status(&self, paths: &[String]) -> Vec<StatusItem> {
+        let one = |path: &String| {
+            let found = match self.locate(path) {
+                Ok((root, fetch_head)) => match self.cached(&root) {
+                    Some(snapshot) => Ok(snapshot.head.clone()),
+                    None => read_head(&root, &fetch_head),
+                },
+                Err(err) => Err(err),
+            };
+            match found {
+                Ok(head) => StatusItem {
+                    repo: path.clone(),
+                    head: Some(head),
+                    error: None,
+                },
+                Err(err) => StatusItem {
+                    repo: path.clone(),
+                    head: None,
+                    error: Some(format!("{err:#}")),
+                },
+            }
+        };
+        let mut items = Vec::with_capacity(paths.len());
+        for chunk in paths.chunks(8) {
+            let done: Vec<StatusItem> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|path| s.spawn(move || one(path)))
+                    .collect();
+                (handles.into_iter())
+                    .zip(chunk)
+                    .map(|(handle, path)| {
+                        handle.join().unwrap_or_else(|_| StatusItem {
+                            repo: path.clone(),
+                            head: None,
+                            error: Some(tr("读取失败").to_string()),
+                        })
+                    })
+                    .collect()
+            });
+            items.extend(done);
+        }
+        items
+    }
+}
+
+/// 只读头部（`repo.status` 没订阅着的）：状态、停在一半的操作、最近的提交。
+fn read_head(root: &str, fetch_head: &Path) -> Result<Head> {
+    let dir = Path::new(root);
+    let (st, op, last) = std::thread::scope(|s| {
+        let st = s.spawn(|| git(dir, status::args(), None));
+        let op = s.spawn(|| git_ok(dir, state::args(), Some(state::stdin())));
+        let last = s.spawn(|| git_ok(dir, r::last_args(), None));
+        (
+            st.join().unwrap_or_else(|_| bail!("git status")),
+            op.join().unwrap_or_default(),
+            last.join().unwrap_or_default(),
+        )
+    });
+    let st = st.map_err(status_failed)?;
+    let parsed = status::parse(&st);
+    Ok(Head {
+        counts: Counts::of(&parsed.entries),
+        changes: parsed.entries.len() as u32,
+        branch: parsed.branch,
+        head: parsed.head,
+        upstream: parsed.upstream,
+        ahead: parsed.ahead,
+        behind: parsed.behind,
+        op: state::parse(&op),
+        last: r::parse_last(&last),
+        fetched: modified(fetch_head),
+        ..Head::default()
+    })
+}

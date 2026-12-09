@@ -1,0 +1,83 @@
+//! 慢操作（`operation.get`、`operation.wait`、`operation.cancel`）：发起的方法马上回一个
+//! [`Operation`]，进度、结果另取。客户端断开不等于取消，做完的留一会儿，重连后还取得到。
+
+use serde::{Deserialize, Serialize};
+
+/// 一个慢操作。几个仓库一起获取这类，一个仓库一项（[`OpItem`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Operation {
+    /// `o<数字>`
+    pub id: String,
+    /// 发起它的方法，比如 `repo.fetch`
+    pub kind: String,
+    /// 做完了（各项都不在等、不在跑）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+    /// 取消过
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    pub items: Vec<OpItem>,
+}
+
+impl Operation {
+    /// 有一项没成功（失败、取消）。
+    pub fn failed(&self) -> bool {
+        (self.items.iter())
+            .any(|item| matches!(item.state, ItemState::Failed | ItemState::Cancelled))
+    }
+}
+
+/// 操作里的一项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpItem {
+    /// 对什么做的：仓库的路径
+    pub target: String,
+    pub state: ItemState,
+    /// git 最近说的进度（一行）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    /// 结果的代码，程序认这个：`fetched`、`up_to_date`、`fast_forwarded`、`diverged`、
+    /// `no_upstream`、`detached`、`failed`、`cancelled`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// 给人看的一句话
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 失败时 git 的原话
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    #[default]
+    Waiting,
+    Running,
+    Done,
+    /// 不用做或者做不了（没有上游、分离的 HEAD、分叉了不能快进）
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+impl ItemState {
+    pub fn finished(self) -> bool {
+        !matches!(self, ItemState::Waiting | ItemState::Running)
+    }
+}
+
+/// `operation.get`、`operation.wait`、`operation.cancel` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpAsk {
+    pub id: String,
+}
+
+/// `repo.fetch`、`repo.pull` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAsk {
+    pub repos: Vec<String>,
+    /// 获取时删掉远程已经没有的分支
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prune: bool,
+}
