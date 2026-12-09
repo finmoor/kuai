@@ -224,7 +224,7 @@ fn probe() -> Result<Vec<(String, String)>> {
     for name in WANTED {
         script.push_str(&format!(" \"${name}\""));
     }
-    let out = run_shell(&script, PROBE_WAIT)?;
+    let out = run_shell(&script, &PathBuf::from(fr_core::dir::home()), PROBE_WAIT)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let rest = text
         .split_once("__KUAI_ENV__\0")
@@ -256,10 +256,15 @@ pub struct Output {
 /// `名字=值` 设成环境变量（cmd 不认这种写法），环境变量见 [`Env`]。最多等 `wait`（含输出读完），
 /// 到了连同子进程结束掉、报错。
 pub fn run(command: &str, args: &str, wait: Duration) -> Result<Output> {
+    run_in(command, args, &PathBuf::from(fr_core::dir::home()), wait)
+}
+
+/// 同 [`run`]，在目录 `dir` 里运行（`opencode session list` 列的是当前目录所在项目的会话）。
+pub fn run_in(command: &str, args: &str, dir: &std::path::Path, wait: Duration) -> Result<Output> {
     #[cfg(unix)]
     {
         let prefix = fr_core::task::program_prefix(command).context(tr("命令不能为空"))?;
-        run_shell(&format!("{prefix} {args}"), wait)
+        run_shell(&format!("{prefix} {args}"), dir, wait)
     }
     #[cfg(windows)]
     {
@@ -274,16 +279,16 @@ pub fn run(command: &str, args: &str, wait: Duration) -> Result<Output> {
         .env_clear()
         .envs(Env::for_command(command).vars)
         .env("NO_COLOR", "1")
-        .current_dir(fr_core::dir::home())
+        .current_dir(dir)
         // CREATE_NO_WINDOW
         .creation_flags(0x0800_0000);
         finish(cmd, wait)
     }
 }
 
-/// Linux：用终端开的那个 shell，按登录 shell（名字前面加 `-`）、交互（`-i`）运行 `script`。
+/// Linux：用终端开的那个 shell，按登录 shell（名字前面加 `-`）、交互（`-i`）在 `dir` 里运行 `script`。
 #[cfg(unix)]
-fn run_shell(script: &str, wait: Duration) -> Result<Output> {
+fn run_shell(script: &str, dir: &std::path::Path, wait: Duration) -> Result<Output> {
     use std::os::unix::process::CommandExt as _;
     let shell = crate::term::pty::login_shell();
     let name = shell.rsplit('/').next().unwrap_or("sh").to_string();
@@ -293,7 +298,7 @@ fn run_shell(script: &str, wait: Duration) -> Result<Output> {
         .env_clear()
         .envs(crate::term::pty::shell_env(&shell, &[]))
         .env("NO_COLOR", "1")
-        .current_dir(fr_core::dir::home());
+        .current_dir(dir);
     finish(cmd, wait)
 }
 

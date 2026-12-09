@@ -95,7 +95,7 @@ fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Sta
     let id = info
         .resume
         .as_deref()
-        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))?;
+        .filter(|id| fr_core::claude_code::valid_session(id))?;
     let mut start = presets::program_start(machine, std::slice::from_ref(&info.program), cx)?;
     start.command = resume_command(&info.program, &start.command, id)?;
     Some(start)
@@ -115,6 +115,8 @@ fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
                 rest => format!("{exe} resume {id} {rest}"),
             })
         }
+        "opencode" => Some(format!("{command} --session {id}")),
+        "agy" => Some(format!("{command} --conversation {id}")),
         _ => None,
     }
 }
@@ -799,7 +801,20 @@ mod tests {
             resume_command("codex", "codex", id).unwrap(),
             format!("codex resume {id}")
         );
-        assert_eq!(resume_command("opencode", "opencode", id), None);
+        assert_eq!(
+            resume_command(
+                "opencode",
+                "opencode --standalone",
+                "ses_e03a37fc7ffecvErZYYv2J"
+            )
+            .unwrap(),
+            "opencode --standalone --session ses_e03a37fc7ffecvErZYYv2J"
+        );
+        assert_eq!(
+            resume_command("agy", "agy", id).unwrap(),
+            format!("agy --conversation {id}")
+        );
+        assert_eq!(resume_command("gemini", "gemini", id), None);
     }
 
     #[test]

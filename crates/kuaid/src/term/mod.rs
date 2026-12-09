@@ -453,6 +453,12 @@ impl Session {
         self.state.lock().unwrap().activity.last_change
     }
 
+    /// 程序设的标题；没设过是空的。
+    pub fn title(&self) -> String {
+        let state = self.state.lock().unwrap();
+        state.screen.title().unwrap_or_default().to_string()
+    }
+
     /// 归档要的：现在的画面和样子。
     pub fn archive_view(&self) -> ArchiveView {
         let mut state = self.state.lock().unwrap();
