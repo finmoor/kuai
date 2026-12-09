@@ -113,6 +113,12 @@ impl Task {
     pub fn in_task_dir(&self) -> bool {
         self.repo.is_empty()
     }
+
+    /// 运行的是交互的 AI 程序：回答完不退出，停在输入框上等下一句，kuaid 闲置久了结束它，不按「保留
+    /// 会话」结束。`opencode run` 这类运行结束即退出的不算。
+    pub fn stays(&self) -> bool {
+        self.style().is_some() && !self.launch.exits
+    }
 }
 
 fn yes() -> bool {
@@ -298,6 +304,8 @@ pub enum TaskOp {
     Enable { id: String, enabled: bool },
     /// 把一次运行的会话转成普通会话：会话不结束，运行记成结束（[`Run::detached`]）
     Detach { run: String },
+    /// 看过了闲置结束时没人看过的那次运行（去掉 [`Run::unseen`]）
+    Seen { run: String },
 }
 
 /// 主机的钟：推给客户端时带上，客户端拿它算「下次运行」、显示时区。
@@ -474,6 +482,9 @@ impl TaskFile {
                     run.ended = Some(now);
                     // 还没停下过：用时记到转的时候
                     run.seconds.get_or_insert(now.saturating_sub(run.started));
+                }
+                TaskOp::Seen { run } => {
+                    next.run_mut(run).context(tr("运行记录不存在"))?.unseen = false;
                 }
             }
         }

@@ -424,6 +424,9 @@ impl Workspace {
                         this.show_page(Page::Servers, window, cx);
                     }
                     TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
+                    TaskPageEvent::Continue(entry, start) => {
+                        this.new_terminal_for(entry.clone(), Some(start.clone()), window, cx)
+                    }
                     TaskPageEvent::OpenFile {
                         entry,
                         path,
