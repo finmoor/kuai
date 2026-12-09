@@ -28,7 +28,9 @@ pub const API: u32 = 1;
 /// - `hosts`：主机名单、密码、到主机的连接都在 kuaid 里（`host.*`、带 [`HelloAsk::host`] 的握手、
 ///   消息头的 `scope`，见 [`Scope`]）。别的 kuaid 来连，要它有这一项：一条 ssh 上分虚拟连接靠 `scope`
 /// - `skill`：给 AI 程序的 kuai 技能（`skill.*`，见 [`crate::skill`]）
-pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS, CAP_SKILL];
+/// - `git`：kuaid 解析好的仓库数据（订阅主题 `repo`、`repo.status`、`repo.log` 这些，见
+///   [`crate::repo`]）
+pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS, CAP_SKILL, CAP_GIT];
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -38,6 +40,9 @@ pub const CAP_HOSTS: &str = "hosts";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SKILL: &str = "skill";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_GIT: &str = "git";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -62,6 +67,60 @@ pub mod method {
     pub const GIT_EXEC: &str = "git.exec";
     pub const REPO_WATCH: &str = "repo.watch";
     pub const REPO_SUBREPOS: &str = "repo.subrepos";
+    pub const REPO_STATUS: &str = "repo.status";
+    pub const REPO_LOG: &str = "repo.log";
+    pub const REPO_LOG_FIND: &str = "repo.log.find";
+    pub const REPO_PENDING: &str = "repo.pending";
+    pub const REPO_DIFF: &str = "repo.diff";
+    pub const REPO_DIFF_FILES: &str = "repo.diff.files";
+    pub const REPO_COMMIT_GET: &str = "repo.commit.get";
+    pub const REPO_COMMIT_UNREACHABLE: &str = "repo.commit.unreachable";
+    pub const REPO_BLAME: &str = "repo.blame";
+    pub const REPO_TREE_LIST: &str = "repo.tree.list";
+    pub const REPO_BLOB_GET: &str = "repo.blob.get";
+    pub const REPO_REFRESH: &str = "repo.refresh";
+    pub const REPO_COMPARE: &str = "repo.compare";
+    pub const REPO_LOCATE: &str = "repo.locate";
+    pub const REPO_FILES: &str = "repo.files";
+    pub const REPO_REFLOG: &str = "repo.reflog";
+    pub const REPO_DANGLING: &str = "repo.dangling";
+    pub const REPO_IMPACT: &str = "repo.impact";
+    pub const REPO_IDENT: &str = "repo.ident";
+    pub const REPO_HOOKS: &str = "repo.hooks";
+    pub const REPO_OP_MESSAGE: &str = "repo.op.message";
+    pub const REPO_BRANCH_CONTAINS: &str = "repo.branch.contains";
+    pub const REPO_STAGED: &str = "repo.staged";
+    pub const REPO_FETCH: &str = "repo.fetch";
+    pub const REPO_PULL: &str = "repo.pull";
+    pub const OPERATION_GET: &str = "operation.get";
+    pub const OPERATION_WAIT: &str = "operation.wait";
+    pub const OPERATION_CANCEL: &str = "operation.cancel";
+    /// 仓库的读（能力 `git`），kuaid 都在自己的线程里做
+    pub const REPO_READS: &[&str] = &[
+        REPO_STATUS,
+        REPO_LOG,
+        REPO_LOG_FIND,
+        REPO_PENDING,
+        REPO_DIFF,
+        REPO_DIFF_FILES,
+        REPO_COMMIT_GET,
+        REPO_COMMIT_UNREACHABLE,
+        REPO_BLAME,
+        REPO_TREE_LIST,
+        REPO_BLOB_GET,
+        REPO_REFRESH,
+        REPO_COMPARE,
+        REPO_LOCATE,
+        REPO_FILES,
+        REPO_REFLOG,
+        REPO_DANGLING,
+        REPO_IMPACT,
+        REPO_IDENT,
+        REPO_HOOKS,
+        REPO_OP_MESSAGE,
+        REPO_BRANCH_CONTAINS,
+        REPO_STAGED,
+    ];
 
     pub const SESSION_LIST: &str = "session.list";
     pub const SESSION_GET: &str = "session.get";
@@ -1571,6 +1630,9 @@ pub struct SubRepos {
     /// 目录太多、没找全
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+    /// `repos` 里是工作树（`git worktree add` 建的，不是独立的仓库）的那些
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<String>,
 }
 
 fn is_zero(n: &u64) -> bool {

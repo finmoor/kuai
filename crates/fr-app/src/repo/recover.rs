@@ -112,15 +112,7 @@ pub(super) enum Source {
 }
 
 /// reflog 里的一条（还没合并）。
-#[derive(Clone, Debug, PartialEq)]
-struct Raw {
-    /// `HEAD` 或分支名
-    reference: String,
-    at: i64,
-    id: String,
-    message: String,
-    subject: String,
-}
+type Raw = fr_core::repo::ReflogEntry;
 
 /// 列表里的一步。
 #[derive(Clone, Debug, PartialEq)]
@@ -494,26 +486,10 @@ impl RepoView {
             })
             .unwrap_or_default();
         let (since, spans) = self.activity.spans();
-        let max = format!("--max-count={MAX_ENTRIES}");
-        let log = channel.git(
-            &repo,
-            [
-                "log",
-                "-g",
-                "--no-color",
-                "--date=unix",
-                &max,
-                "--format=%H%x00%gD%x00%gs%x00%s",
-                "HEAD",
-                "--branches",
-                "--",
-            ]
-            .map(String::from)
-            .to_vec(),
-        );
+        let log = channel.repo_reflog(&repo, MAX_ENTRIES);
         self.recover.task = Some(cx.spawn(async move |this, cx| {
-            let out = match log.await.and_then(|out| out.ok()) {
-                Ok(out) => out,
+            let entries = match log.await {
+                Ok(entries) => entries,
                 Err(err) => {
                     let text = err.to_string();
                     this.update(cx, |this, cx| {
@@ -524,7 +500,7 @@ impl RepoView {
                     return;
                 }
             };
-            let mut steps = merge(parse_reflog(&String::from_utf8_lossy(&out)));
+            let mut steps = merge(entries);
             steps.extend(deleted);
             steps.sort_by_key(|step| std::cmp::Reverse(step.at));
             // 删掉的分支指着的提交：读出说明；读不到的已经被清理了
@@ -536,22 +512,18 @@ impl RepoView {
             let mut missing = HashSet::new();
             let mut subjects = HashMap::new();
             if !deleted_ids.is_empty() {
-                let input = deleted_ids.join("\n") + "\n";
-                let args = [
-                    "log",
-                    "--no-color",
-                    "--no-walk=unsorted",
-                    "--ignore-missing",
-                    "--stdin",
-                    "--format=%H%x00%s",
-                ];
-                let check = channel.git_with_input(
-                    &repo,
-                    args.map(String::from).to_vec(),
-                    Some(input.into_bytes()),
-                );
-                if let Ok(Ok(out)) = check.await.map(|out| out.ok()) {
-                    subjects = parse_subjects(&String::from_utf8_lossy(&out));
+                let check = channel.repo_commits(&fr_core::repo::CommitAsk {
+                    repo: repo.clone(),
+                    ids: deleted_ids.clone(),
+                    skip_missing: true,
+                });
+                if let Ok(found) = check.await {
+                    subjects = (found.into_iter())
+                        .map(|commit| {
+                            let subject = commit.message.lines().next().unwrap_or_default();
+                            (commit.id, subject.to_string())
+                        })
+                        .collect();
                     missing = deleted_ids
                         .into_iter()
                         .filter(|id| !subjects.contains_key(id))
@@ -570,35 +542,17 @@ impl RepoView {
             }
             ids.sort_unstable();
             ids.dedup();
-            let off: HashSet<String> = if ids.is_empty() {
-                HashSet::new()
-            } else {
-                let input = ids.join("\n") + "\n";
-                let args = [
-                    "rev-list",
-                    "--ignore-missing",
-                    "--stdin",
-                    "--not",
-                    "--branches",
-                    "--remotes",
-                    "--tags",
-                ];
-                let request = channel.git_with_input(
-                    &repo,
-                    args.map(String::from).to_vec(),
-                    Some(input.into_bytes()),
-                );
-                match request.await.and_then(|out| out.ok()) {
-                    Ok(out) => parse_ids(&String::from_utf8_lossy(&out)),
-                    Err(err) => {
-                        let text = err.to_string();
-                        this.update(cx, |this, cx| {
-                            this.recover.load = Load::Failed(text.into());
-                            this.refilter_recover(cx);
-                        })
-                        .ok();
-                        return;
-                    }
+            let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
+            let off: HashSet<String> = match channel.repo_unreachable(&repo, ids).await {
+                Ok(off) => off.into_iter().collect(),
+                Err(err) => {
+                    let text = err.to_string();
+                    this.update(cx, |this, cx| {
+                        this.recover.load = Load::Failed(text.into());
+                        this.refilter_recover(cx);
+                    })
+                    .ok();
+                    return;
                 }
             };
             for step in &mut steps {
@@ -627,38 +581,9 @@ impl RepoView {
         };
         let repo = self.entry.path.clone();
         self.recover.loose = Load::Loading;
-        let fsck = channel.git(
-            &repo,
-            ["fsck", "--connectivity-only", "--dangling", "--no-progress"]
-                .map(String::from)
-                .to_vec(),
-        );
+        let dangling = channel.repo_dangling(&repo);
         self.recover.loose_task = Some(cx.spawn(async move |this, cx| {
-            let result = async {
-                let out = fsck.await?.ok()?;
-                let ids = parse_dangling(&String::from_utf8_lossy(&out));
-                if ids.is_empty() {
-                    return anyhow::Ok(Vec::new());
-                }
-                let input = ids.join("\n") + "\n";
-                let args = [
-                    "log",
-                    "--no-color",
-                    "--no-walk=unsorted",
-                    "--stdin",
-                    "--format=%H%x00%ct%x00%P%x00%s",
-                ];
-                let out = channel
-                    .git_with_input(
-                        &repo,
-                        args.map(String::from).to_vec(),
-                        Some(input.into_bytes()),
-                    )
-                    .await?
-                    .ok()?;
-                Ok(parse_loose(&String::from_utf8_lossy(&out)))
-            }
-            .await;
+            let result = dangling.await.map(to_loose_steps);
             this.update(cx, |this, cx| {
                 this.recover.loose = match result {
                     Ok(steps) => Load::Ready(steps),
@@ -1248,29 +1173,6 @@ impl RepoView {
 
 // ---------- 读 git 的输出 ----------
 
-/// 读 `git log -g --date=unix --format=%H%x00%gD%x00%gs%x00%s` 的输出。
-fn parse_reflog(text: &str) -> Vec<Raw> {
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.split('\0');
-            let id = parts.next()?.trim();
-            let selector = parts.next()?;
-            let message = parts.next().unwrap_or_default();
-            let subject = parts.next().unwrap_or_default();
-            let (reference, at) = selector.rsplit_once("@{")?;
-            let at = at.strip_suffix('}')?.parse::<i64>().ok()?;
-            let reference = reference.strip_prefix("refs/heads/").unwrap_or(reference);
-            (id.len() >= 7).then(|| Raw {
-                reference: reference.to_string(),
-                at,
-                id: id.to_string(),
-                message: message.to_string(),
-                subject: subject.to_string(),
-            })
-        })
-        .collect()
-}
-
 /// 两句 reflog 的话说的是同一件事：一样，或者都是变基、拉取时变基（HEAD 上写「returning to」，
 /// 分支上写「onto」）。
 fn same_kind(a: &str, b: &str) -> bool {
@@ -1294,13 +1196,13 @@ fn merge(raws: Vec<Raw>) -> Vec<Step> {
             .map(|raw| (raw.id.clone(), raw.subject.clone()))
     };
     let new_step = |raw: &Raw, branch: Option<String>, old| Step {
-        at: raw.at,
-        op: classify(&raw.message),
+        at: raw.time,
+        op: classify(&raw.action),
         branch,
         id: raw.id.clone(),
         subject: raw.subject.clone(),
         old,
-        message: raw.message.clone(),
+        message: raw.action.clone(),
         branch_message: None,
         off: false,
         gone: false,
@@ -1322,9 +1224,9 @@ fn merge(raws: Vec<Raw>) -> Vec<Step> {
             let old = old_of(list, ix);
             let twin = head_steps.iter_mut().find(|step| {
                 step.branch.is_none()
-                    && step.at == raw.at
+                    && step.at == raw.time
                     && step.id == raw.id
-                    && same_kind(&step.message, &raw.message)
+                    && same_kind(&step.message, &raw.action)
             });
             match twin {
                 Some(step) => {
@@ -1332,8 +1234,8 @@ fn merge(raws: Vec<Raw>) -> Vec<Step> {
                     if old.is_some() {
                         step.old = old;
                     }
-                    if step.message != raw.message {
-                        step.branch_message = Some(raw.message.clone());
+                    if step.message != raw.action {
+                        step.branch_message = Some(raw.action.clone());
                     }
                 }
                 None => steps.push(new_step(raw, Some(name.clone()), old)),
@@ -1437,14 +1339,6 @@ fn deleted_step(name: &str, id: &str, at: i64) -> Step {
     }
 }
 
-/// 读 `git log --format=%H%x00%s`：哈希 → 说明。
-fn parse_subjects(out: &str) -> HashMap<String, String> {
-    out.lines()
-        .filter_map(|line| line.split_once('\0'))
-        .map(|(id, subject)| (id.trim().to_string(), subject.to_string()))
-        .collect()
-}
-
 /// 列不列这一步：
 /// - 变基中间的每一步（start、pick）都在分支上的不列，结果在「变基完成」那一条里；
 /// - 原地不动的重置（`git stash` 里会做一次 `reset --hard HEAD`）不列。
@@ -1454,47 +1348,26 @@ fn shown(step: &Step) -> bool {
     !(intermediate(&step.message) && !step.off) && !idle_reset
 }
 
-fn parse_ids(out: &str) -> HashSet<String> {
-    out.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// `git fsck --dangling` 里的提交（零散的树、文件不要）。
-fn parse_dangling(out: &str) -> Vec<String> {
-    out.lines()
-        .filter_map(|line| line.trim().strip_prefix("dangling commit "))
-        .map(|id| id.trim().to_string())
-        .collect()
-}
-
-/// 读零散的提交：`%H%x00%ct%x00%P%x00%s`。贮藏的提交有两三个父提交、说明是 `WIP on …`、`On …`。
-fn parse_loose(out: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = out
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split('\0');
-            let id = parts.next()?.trim();
-            let at = parts.next()?.trim().parse::<i64>().ok()?;
-            let parents = parts.next().unwrap_or_default().split_whitespace().count();
-            let subject = parts.next().unwrap_or_default();
-            let stash =
-                parents >= 2 && (subject.starts_with("WIP on ") || subject.starts_with("On "));
-            Some(Step {
-                at,
+/// 零散的提交排成一列，新的在前。贮藏的提交有两三个父提交、说明是 `WIP on …`、`On …`。
+fn to_loose_steps(rows: Vec<fr_core::repo::CommitRow>) -> Vec<Step> {
+    let mut steps: Vec<Step> = rows
+        .into_iter()
+        .map(|row| {
+            let stash = row.parents.len() >= 2
+                && (row.subject.starts_with("WIP on ") || row.subject.starts_with("On "));
+            Step {
+                at: row.time,
                 op: if stash { Op::Stash } else { Op::Loose },
                 branch: None,
-                id: id.to_string(),
-                subject: subject.to_string(),
+                id: row.id,
+                subject: row.subject,
                 old: None,
                 message: String::new(),
                 branch_message: None,
                 off: true,
                 gone: false,
                 from: Source::Unknown,
-            })
+            }
         })
         .collect();
     steps.sort_by_key(|step| std::cmp::Reverse(step.at));
@@ -1565,9 +1438,14 @@ fn rich(text: &str, bold: Option<&str>) -> StyledText {
 mod tests {
     // 不用 `super::*`：那会把 gpui 的 `test` 宏也带进来，盖掉标准的 `#[test]`
     use super::{
-        MARK, Op, Source, classify, deleted_step, intermediate, merge, parse_dangling, parse_loose,
-        parse_reflog, parse_subjects, rename_from, shown, source,
+        MARK, Op, Raw, Source, classify, deleted_step, intermediate, merge, rename_from, shown,
+        source, to_loose_steps,
     };
+
+    /// 记录的输出（kuaid 那边解析，这里拿同样的写法造）
+    fn parse_reflog(text: &str) -> Vec<Raw> {
+        fr_core::repo::parse_reflog(text.as_bytes())
+    }
 
     const LOG: &str = concat!(
         "c3\0HEAD@{300}\0reset: moving to c1\0step 1\n",
@@ -1585,7 +1463,7 @@ mod tests {
         assert_eq!(raws.len(), 4);
         assert_eq!(raws[0].reference, "HEAD");
         assert_eq!(raws[1].reference, "feature");
-        assert_eq!(raws[1].at, 200);
+        assert_eq!(raws[1].time, 200);
         let log = LOG.replace("c3\0", "c3c3c3c\0");
         let steps = merge(parse_reflog(&log));
         let ops: Vec<Op> = steps.iter().map(|s| s.op).collect();
@@ -1663,16 +1541,20 @@ mod tests {
 
     #[test]
     fn 零散的提交_认出贮藏() {
-        let out = "aaaaaaa\u{0}100\u{0}p1 p2 p3\u{0}On feature: wip\nbbbbbbb\u{0}200\u{0}p1\u{0}lost work\n";
-        let steps = parse_loose(out);
+        let row = |id: &str, time: i64, parents: &[&str], subject: &str| fr_core::repo::CommitRow {
+            id: id.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            time,
+            subject: subject.into(),
+            ..Default::default()
+        };
+        let steps = to_loose_steps(vec![
+            row("aaaaaaa", 100, &["p1", "p2", "p3"], "On feature: wip"),
+            row("bbbbbbb", 200, &["p1"], "lost work"),
+        ]);
         assert_eq!(steps[0].op, Op::Loose);
         assert_eq!(steps[1].op, Op::Stash);
         assert_eq!(steps[1].content().0, "wip");
-        assert_eq!(
-            parse_dangling("dangling blob x\ndangling commit abc\n"),
-            ["abc".to_string()]
-        );
-        assert_eq!(parse_subjects("abc\0fix it\n")["abc"], "fix it");
         assert_eq!(steps[1].default_name(), "wip");
     }
 

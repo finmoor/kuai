@@ -1,6 +1,7 @@
 //! 用真的 kuaid 测客户端这一头（[`Connection`]）：线路断了以后在路上的请求报错、不卡住；重新连上，
 //! 终端还在，断线前的输出还原得出来；保存时主机上的文件被别人改过就不写；订阅推来的快照和改动
-//! 还原成整份；经它通到名单里的主机时，连不上的、停用的、名单里没有的各报各的。
+//! 还原成整份；经它通到名单里的主机时，连不上的、停用的、名单里没有的各报各的；仓库的订阅、读、
+//! 拉取的操作（`repo.*`、`operation.*`）拿到的是还原好的类型。
 //!
 //! kuaid 那一头的常驻、升级不断终端在 `crates/kuaid/tests/` 里测；这里测的是客户端怎么对待它。
 //! 和 Kuai 连本机 kuaid 一样经转接程序（`kuaid --connect`）说协议；「线路断了」是把转接程序强行
@@ -22,13 +23,18 @@ use fr_channel::{
     Channel, Connection, FailedAt, HostOptions, SecretKind, SecretStatus, TermItem, TermStream,
     TestSecret, local_trouble, login_failure,
 };
+use fr_core::operation::RemoteAsk;
 use fr_core::protocol::{
     ApiError, Archived, Bundle, ErrorCode, FsExpect, FsWrite, TermInfo, TermLaunch, TermOpen,
 };
+use fr_core::repo::{
+    BlameAsk, BlobAsk, CommitAsk, CompareAsk, DiffAsk, End, FindAsk, LogAsk, Pending, Snapshot,
+    TreeAsk,
+};
 use fr_core::store::{Op, Server, Store};
 use fr_core::tasks::TaskFile;
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -115,8 +121,10 @@ impl Home {
     /// 线路断了：强行结束这个主目录里的转接程序（常驻进程不动）。
     fn cut(&self) {
         let script = format!(
-            "Get-CimInstance Win32_Process -Filter \"Name='kuaid.exe'\" | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase') -and $_.CommandLine -like '*--connect*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}",
-            self.dir.display()
+            "Get-CimInstance Win32_Process -Filter \"Name='kuaid.exe'\" | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{dir}{sep}', 'OrdinalIgnoreCase') -and $_.CommandLine -like '*--connect*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}",
+            dir = self.dir.display(),
+            // 带上分隔符：不然 …-1 也认得出 …-10 里的，别的测试的线路跟着断
+            sep = std::path::MAIN_SEPARATOR,
         );
         let out = Command::new("powershell.exe")
             .args([
@@ -678,4 +686,289 @@ fn 测试连接不成说得出在哪一步_名单不动_密码存得上删得掉
         Some(ErrorCode::NotFound),
         "{err:#}"
     );
+}
+
+/// 等一个仓库请求的回音，要成功。
+fn done<T: Send + 'static>(future: BoxFuture<'static, anyhow::Result<T>>) -> T {
+    wait(future, TIMEOUT).expect("等不到回音").unwrap()
+}
+
+/// 在 `dir` 里提交一次：`a.txt` 写成 `text`，说明也是 `text`。
+fn commit(dir: &Path, text: &str) {
+    std::fs::write(dir.join("a.txt"), format!("{text}\n")).unwrap();
+    fr_core::git::run(dir, &["add", "-A"]).unwrap();
+    let id = ["-c", "user.name=t", "-c", "user.email=t@e"];
+    let args = [&id[..], &["commit", "-q", "-m", text]].concat();
+    fr_core::git::run(dir, &args).unwrap();
+}
+
+/// 一个仓库：`main` 上两个提交（`one`、`two`）。
+fn sample_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    fr_core::git::run(dir, &["init", "-q", "-b", "main"]).unwrap();
+    commit(dir, "one");
+    commit(dir, "two");
+}
+
+#[test]
+fn 仓库订阅_先来整份_改了推新的_只要头部的不带文件() {
+    let home = Home::new();
+    let channel = Channel::Remote(home.connect());
+    let dir = home.dir.join("files").join("repo");
+    sample_repo(&dir);
+    let repo = dir.to_string_lossy().into_owned();
+
+    let (full, first) = next_until(channel.repo_watch(&repo, false), |_: &Snapshot| true);
+    assert_eq!(first.status.branch.as_deref(), Some("main"));
+    assert_eq!(first.refs.branches.len(), 1);
+    assert!(first.status.entries.is_empty());
+    assert_eq!(
+        first.head.last.map(|last| last.subject).as_deref(),
+        Some("two")
+    );
+
+    // 改了文件：推来新的整份，计数跟着变
+    std::fs::write(dir.join("new.txt"), "x").unwrap();
+    let (full, now) = next_until(full, |s: &Snapshot| !s.status.entries.is_empty());
+    assert_eq!(now.status.entries[0].path, "new.txt");
+    assert_eq!(now.head.counts.untracked, 1);
+
+    // 监听不到的（.git/config）：叫它马上重读，回话时新的已经推过来了
+    fr_core::git::run(&dir, &["remote", "add", "up", "https://example.com/x.git"]).unwrap();
+    done(channel.repo_refresh(&repo));
+    let (_full, now) = next_until(full, |s: &Snapshot| !s.remotes.is_empty());
+    assert_eq!(now.remotes[0].0, "up");
+    assert_eq!(
+        now.remotes[0].1.url.as_deref(),
+        Some("https://example.com/x.git")
+    );
+
+    // 只要头部：没有文件、引用，计数照样有
+    let (_summary, head) = next_until(channel.repo_watch(&repo, true), |_: &Snapshot| true);
+    assert!(head.status.entries.is_empty() && head.refs.branches.is_empty());
+    assert_eq!(head.head.changes, 1);
+
+    // 不是仓库：流以错误结束
+    let gone = home.dir.join("nope").to_string_lossy().into_owned();
+    let mut stream = channel.repo_watch(&gone, false);
+    let items = wait(
+        async move {
+            let mut items = Vec::new();
+            while let Some(item) = stream.next().await {
+                items.push(item.map(|_| ()));
+            }
+            items
+        }
+        .boxed(),
+        TIMEOUT,
+    )
+    .expect("不是仓库，流没结束");
+    assert!(matches!(items.as_slice(), [Err(_)]), "{items:?}");
+}
+
+#[test]
+fn 仓库的读_历史分页_比较_找提交_详情_改动_追溯_文件内容_头部() {
+    let home = Home::new();
+    let channel = Channel::Remote(home.connect());
+    let dir = home.dir.join("files").join("repo");
+    sample_repo(&dir);
+    std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+    let repo = dir.to_string_lossy().into_owned();
+
+    // 一页一行：两页取完，游标接得上
+    let ask = LogAsk {
+        repo: repo.clone(),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let first = done(channel.repo_log(&ask));
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].subject, "two");
+    let next = LogAsk {
+        cursor: first.next_cursor.clone(),
+        ..ask
+    };
+    let second = done(channel.repo_log(&next));
+    assert_eq!(second.items[0].subject, "one");
+    assert_eq!(second.snapshot, first.snapshot);
+    assert_eq!((second.next_cursor, second.total), (None, Some(2)));
+    let (two, one) = (first.items[0].id.clone(), second.items[0].id.clone());
+    assert_eq!(first.items[0].parents, vec![one.clone()]);
+
+    // 两边各多出的提交：对比领先一个
+    let ask = CompareAsk {
+        repo: repo.clone(),
+        base: one.clone(),
+        other: two.clone(),
+        limit: None,
+    };
+    let compared = done(channel.repo_compare(&ask));
+    assert_eq!((compared.ahead, compared.behind), (1, 0));
+    assert_eq!(compared.ahead_commits[0].subject, "two");
+    assert!(compared.behind_commits.is_empty());
+
+    let find = FindAsk {
+        repo: repo.clone(),
+        text: "ONE".into(),
+        ..Default::default()
+    };
+    assert_eq!(done(channel.repo_find(&find)).row, Some(1));
+    let all = FindAsk {
+        text: "O".into(),
+        all: true,
+        ..find.clone()
+    };
+    assert_eq!(done(channel.repo_find(&all)).rows, [0, 1]);
+
+    let ask = CommitAsk {
+        repo: repo.clone(),
+        ids: vec![two.clone()],
+        ..Default::default()
+    };
+    let details = done(channel.repo_commits(&ask));
+    assert_eq!(details[0].message.trim(), "two");
+
+    // 提交的改动：比第一父
+    let ask = DiffAsk {
+        repo: repo.clone(),
+        from: None,
+        to: End::Commit(two.clone()),
+        merge_base: false,
+        paths: Vec::new(),
+        context: None,
+        ignore_ws: false,
+        max_bytes: None,
+    };
+    let (diff, patch) = done(channel.repo_diff(&ask));
+    assert_eq!(diff.files.len(), 1);
+    let file = &diff.files[0];
+    assert_eq!(
+        (file.path.as_str(), file.added, file.removed),
+        ("a.txt", 1, 1)
+    );
+    let text = String::from_utf8_lossy(&patch[file.start as usize..][..file.len as usize]);
+    assert!(text.contains("-one") && text.contains("+two"), "{text}");
+    let files = done(channel.repo_diff_files(&ask));
+    assert_eq!(files[0].added, Some(1));
+
+    // 工作区的改动：比暂存区
+    let ask = DiffAsk {
+        to: End::Worktree,
+        ..ask
+    };
+    let (diff, patch) = done(channel.repo_diff(&ask));
+    assert_eq!(diff.files[0].path, "a.txt");
+    assert!(String::from_utf8_lossy(&patch).contains("+three"));
+
+    // 追溯工作区的：那一行还没提交
+    let ask = BlameAsk {
+        repo: repo.clone(),
+        path: "a.txt".into(),
+        rev: None,
+    };
+    let (blame, lines) = done(channel.repo_blame(&ask));
+    assert_eq!(String::from_utf8_lossy(&lines).trim(), "three");
+    let commit = &blame.commits[blame.lines[0][0] as usize];
+    assert!(commit.id.chars().all(|c| c == '0'), "{commit:?}");
+
+    let ask = TreeAsk {
+        repo: repo.clone(),
+        rev: one.clone(),
+    };
+    assert_eq!(done(channel.repo_tree(&ask)), vec!["a.txt"]);
+    let ask = BlobAsk {
+        repo: repo.clone(),
+        path: "a.txt".into(),
+        rev: Some(one),
+        ..Default::default()
+    };
+    let (blob, content) = done(channel.repo_blob(&ask));
+    assert_eq!((blob.size, content.as_slice()), (4, &b"one\n"[..]));
+
+    // 头部：几个一起问，读不了的那一项带错误；没有上游的待推待拉都是空的
+    let gone = home.dir.join("nope").to_string_lossy().into_owned();
+    let items = done(channel.repo_status(vec![repo.clone(), gone]));
+    assert_eq!(
+        items[0].head.as_ref().unwrap().branch.as_deref(),
+        Some("main")
+    );
+    assert!(items[1].head.is_none() && items[1].error.is_some());
+    assert_eq!(done(channel.repo_pending(&repo)), Pending::default());
+
+    // 认仓库根、文件清单、影响预览、作者、找回：类型对得上
+    let sub = dir.join("deeper");
+    std::fs::create_dir_all(&sub).unwrap();
+    let root = done(channel.repo_locate(&sub.to_string_lossy())).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(root).unwrap(),
+        std::fs::canonicalize(&dir).unwrap()
+    );
+    let tracked = done(channel.repo_files(&repo, fr_core::repo::FilesKind::Tracked));
+    assert_eq!(tracked, vec!["a.txt"]);
+    let ask = fr_core::repo::ImpactAsk {
+        repo: repo.clone(),
+        range: vec![two.clone()],
+        pushed: true,
+        limit: Some(1),
+    };
+    let impact = done(channel.repo_impact(&ask));
+    assert_eq!((impact.total, impact.pushed), (2, Some(0)));
+    assert_eq!(impact.commits.len(), 1);
+    assert_eq!(impact.commits[0].commit.id, two);
+    fr_core::git::run(&dir, &["config", "user.name", "t"]).unwrap();
+    fr_core::git::run(&dir, &["config", "user.email", "t@e"]).unwrap();
+    let ident = done(channel.repo_ident(&repo)).unwrap();
+    assert_eq!((ident.name.as_str(), ident.email.as_str()), ("t", "t@e"));
+    let log = done(channel.repo_reflog(&repo, 10));
+    assert!(log.iter().any(|entry| entry.id == two), "{log:?}");
+    assert_eq!(
+        done(channel.repo_unreachable(&repo, vec![two.clone()])),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        done(channel.repo_hooks(&repo, &["pre-commit"])),
+        Vec::<String>::new()
+    );
+    assert_eq!(done(channel.repo_op_message(&repo)), None);
+    let staged = done(channel.repo_staged(&repo));
+    assert_eq!(staged.head, Some(two));
+}
+
+#[test]
+fn 拉取回操作编号_等到做完_做完的还取得到() {
+    let home = Home::new();
+    let channel = Channel::Remote(home.connect());
+    let files = home.dir.join("files");
+    let git = |dir: &Path, args: &[&str]| {
+        fr_core::git::run(dir, args).unwrap();
+    };
+    let origin = files.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    let seed = files.join("seed");
+    sample_repo(&seed);
+    git(
+        &seed,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&seed, &["push", "-q", "-u", "origin", "main"]);
+    git(&files, &["clone", "-q", origin.to_str().unwrap(), "behind"]);
+    commit(&seed, "three");
+    git(&seed, &["push", "-q", "origin", "main"]);
+
+    let behind = files.join("behind");
+    let ask = RemoteAsk {
+        repos: vec![behind.to_string_lossy().into_owned()],
+        prune: false,
+    };
+    let started = done(channel.repo_pull(&ask));
+    assert_eq!(started.kind, "repo.pull");
+    let stream = channel.operation_wait(&started.id);
+    let seen = wait(stream.collect::<Vec<_>>().boxed(), TIMEOUT).expect("操作一直没做完");
+    let last = seen.into_iter().last().expect("一份都没来").unwrap();
+    assert!(last.done, "{last:?}");
+    assert_eq!(last.items[0].outcome.as_deref(), Some("fast_forwarded"));
+    let pulled = std::fs::read_to_string(behind.join("a.txt")).unwrap();
+    assert_eq!(pulled.trim_end(), "three");
+    assert_eq!(done(channel.operation_get(&started.id)), last);
 }

@@ -20,11 +20,18 @@ use std::rc::Rc;
 
 use fr_channel::Channel;
 use fr_core::compare::{self, File};
+use fr_core::diff::Status as DiffStatus;
 use fr_core::i18n::{tr, trc};
-use fr_core::log::{self as gitlog, Commit};
+use fr_core::log::Commit;
 use fr_core::patch;
+use fr_core::repo::{
+    ChangedFile, CommitAsk, CommitRow as RepoCommit, CompareAsk, CompareResult, DiffAsk,
+    End as RepoEnd,
+};
 use fr_core::status::Kind;
 use fr_core::tf;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
@@ -130,17 +137,17 @@ enum Origin {
     Disk(String),
 }
 
-/// 文件清单：git 比较出来的（`out`），一端是工作区时加上工作区状态里没跟踪的（`untracked`）。
+/// 文件清单：git 比较出来的（`files`），一端是工作区时加上工作区状态里没跟踪的（`untracked`）。
 /// `commit` 是另一端的提交。没跟踪的那个路径 git 的比较里也有时合成一条（见 [`Origin::Disk`]）。
 async fn build_items(
     channel: &Channel,
     repo: &str,
-    out: &[u8],
+    files: Vec<File>,
     untracked: Vec<String>,
     worktree_is_base: bool,
     commit: Option<String>,
 ) -> Vec<Item> {
-    let mut items: Vec<Item> = compare::parse_files(out)
+    let mut items: Vec<Item> = files
         .into_iter()
         .map(|file| Item {
             file,
@@ -195,6 +202,32 @@ async fn build_items(
     }));
     items.sort_by(|a, b| a.file.path.cmp(&b.file.path));
     items
+}
+
+/// kuaid 给的改了的文件换成清单用的。
+fn file_of(file: ChangedFile) -> File {
+    File {
+        path: file.path,
+        orig_path: file.old_path,
+        status: match file.status {
+            DiffStatus::Added => 'A',
+            DiffStatus::Deleted => 'D',
+            DiffStatus::Renamed => 'R',
+            DiffStatus::Copied => 'C',
+            DiffStatus::TypeChanged => 'T',
+            DiffStatus::Unmerged => 'U',
+            DiffStatus::Modified => 'M',
+        },
+        lines: file.added.zip(file.removed),
+    }
+}
+
+/// 比较的一端换成 kuaid 的写法。
+fn repo_end(end: &compare::End) -> RepoEnd {
+    match end {
+        compare::End::Worktree => RepoEnd::Worktree,
+        compare::End::Rev(rev) => RepoEnd::Commit(rev.clone()),
+    }
 }
 
 /// 「提交」一栏里的一行。
@@ -601,21 +634,29 @@ impl RepoView {
             self.clear_compare_diff(None, cx);
         }
         let (a, b) = (base.rev(), other.rev());
-        let Some(args) = compare::files_args(&a, &b, self.compare.from_base) else {
+        if a == compare::End::Worktree && b == compare::End::Worktree {
             // 两端都是本地修改
             self.compare.load = Load::Ready;
             self.compare.load_task = None;
             return;
-        };
+        }
         let repo = self.entry.path.clone();
-        let (ra, rb) = (
-            compare::rev_of(&a).to_string(),
-            compare::rev_of(&b).to_string(),
-        );
-        let read_files = channel.git(&repo, args);
-        let read_count = channel.git(&repo, compare::count_args(&ra, &rb));
-        let read_ahead = channel.git(&repo, compare::only_in_args(&rb, &ra, COMMITS_MAX));
-        let read_behind = channel.git(&repo, compare::only_in_args(&ra, &rb, COMMITS_MAX));
+        let read_files = channel.repo_diff_files(&DiffAsk {
+            repo: repo.clone(),
+            from: Some(repo_end(&a)),
+            to: repo_end(&b),
+            merge_base: self.compare.from_base,
+            paths: Vec::new(),
+            context: None,
+            ignore_ws: false,
+            max_bytes: None,
+        });
+        let read_commits = channel.repo_compare(&CompareAsk {
+            repo: repo.clone(),
+            base: compare::rev_of(&a).to_string(),
+            other: compare::rev_of(&b).to_string(),
+            limit: Some(COMMITS_MAX),
+        });
         // 没跟踪的文件 git 的比较里不列：一端是本地修改时从工作区状态里补
         let worktree_is_base = a == compare::End::Worktree;
         let untracked: Vec<String> = match worktree_is_base || b == compare::End::Worktree {
@@ -636,12 +677,12 @@ impl RepoView {
         };
         // 换两端、再刷新时旧任务随 Task 一起丢弃
         self.compare.load_task = Some(cx.spawn(async move |this, cx| {
-            let (files, count, ahead, behind) =
-                futures::join!(read_files, read_count, read_ahead, read_behind);
-            let items = match files.and_then(|out| out.ok()) {
-                Ok(out) => {
+            let (files, compared) = futures::join!(read_files, read_commits);
+            let items = match files {
+                Ok(files) => {
+                    let files = files.into_iter().map(file_of).collect();
                     Ok(
-                        build_items(&channel, &repo, &out, untracked, worktree_is_base, commit)
+                        build_items(&channel, &repo, files, untracked, worktree_is_base, commit)
                             .await,
                     )
                 }
@@ -659,18 +700,19 @@ impl RepoView {
                         this.compare.load = Load::Ready;
                     }
                 }
-                let commits = |out: anyhow::Result<fr_channel::GitOutput>| {
-                    out.ok()
-                        .filter(|out| out.success())
-                        .map(|out| gitlog::parse(&out.stdout))
+                // 读不出来就不列：只是少了「提交」一栏
+                let compared = compared
+                    .inspect_err(|err| log::warn!("比较两边的提交失败：{err:#}"))
+                    .ok();
+                let rows = |pick: fn(&CompareResult) -> &[RepoCommit]| {
+                    (compared.as_ref())
+                        .map(|c| super::history::commits_of(pick(c)))
                         .unwrap_or_default()
                 };
-                this.compare.ahead = commits(ahead);
-                this.compare.behind = commits(behind);
-                this.compare.counts = count
-                    .ok()
-                    .filter(|out| out.success())
-                    .and_then(|out| compare::parse_count(&out.stdout));
+                this.compare.ahead = rows(|c| &c.ahead_commits);
+                this.compare.behind = rows(|c| &c.behind_commits);
+                this.compare.counts =
+                    (compared.as_ref()).map(|c| (c.behind as usize, c.ahead as usize));
                 // 选中的文件还在就重读它的改动，不在了选第一个
                 let keep = this.compare.selected.clone();
                 let keep = keep.filter(|path| this.compare.item(path).is_some());
@@ -742,72 +784,77 @@ impl RepoView {
                 }
             }
         }
-        let (args, ok): (Option<Vec<String>>, &'static [i32]) = match &item.origin {
-            Origin::Untracked => {
-                let reverse = a == compare::End::Worktree;
-                (Some(compare::untracked_patch_args(&path, reverse)), &[0, 1])
+        let ws = self.ignore_ws;
+        let context = self.compare.whole_file.then_some(patch::WHOLE_FILE);
+        let request: BoxFuture<'static, anyhow::Result<diff_tools::ReadPatch>> = match &item.origin
+        {
+            // 没跟踪的：对比是工作区时显示成新文件，基准是工作区时显示成删掉的
+            Origin::Untracked | Origin::Git => {
+                let (from, to) = match (&item.origin, a == compare::End::Worktree) {
+                    (Origin::Untracked, true) => (RepoEnd::Worktree, RepoEnd::Empty),
+                    (Origin::Untracked, false) => (RepoEnd::Empty, RepoEnd::Worktree),
+                    _ => (repo_end(&a), repo_end(&b)),
+                };
+                // 改名的把原路径也带上，才看得到改名前后
+                let mut paths = vec![path.clone()];
+                if matches!(item.origin, Origin::Git) {
+                    paths.extend(item.file.orig_path.clone());
+                }
+                let ask = DiffAsk {
+                    repo: self.entry.path.clone(),
+                    from: Some(from),
+                    to,
+                    merge_base: self.compare.from_base,
+                    paths,
+                    context,
+                    ignore_ws: false,
+                    max_bytes: Some(diff_tools::PATCH_MAX),
+                };
+                let channel = channel.clone();
+                async move { diff_tools::read_patch(&channel, &ask, ws).await }.boxed()
             }
-            Origin::Git => (
-                compare::patch_args(
-                    &a,
-                    &b,
-                    self.compare.from_base,
-                    &path,
-                    item.file.orig_path.as_deref(),
-                ),
-                &[0],
-            ),
+            // 和磁盘上存下来的那份比：补丁里 blob 的名字换成路径
             Origin::Disk(blob) => {
                 let commit = match (&a, &b) {
                     (compare::End::Rev(rev), _) | (_, compare::End::Rev(rev)) => rev.clone(),
                     _ => return,
                 };
                 let old = format!("{commit}:{path}");
-                let args = match a == compare::End::Worktree {
+                let mut args = match a == compare::End::Worktree {
                     true => compare::blob_patch_args(blob, &old),
                     false => compare::blob_patch_args(&old, blob),
                 };
-                (Some(args), &[0])
+                if let Some(context) = context {
+                    patch::set_context(&mut args, context);
+                }
+                let plain = self.ws_plain(&channel, &mut args);
+                let request = channel.git(&self.entry.path, args);
+                let (blob, path) = (blob.clone(), path.clone());
+                async move {
+                    let out = request.await?.ok()?;
+                    let plain = diff_tools::plain_out(plain).await;
+                    Ok(diff_tools::ReadPatch {
+                        patch: compare::name_blob(&out, &blob, &path),
+                        plain: plain.map(|plain| compare::name_blob(&plain, &blob, &path)),
+                        omitted: 0,
+                    })
+                }
+                .boxed()
             }
         };
-        // 和磁盘上存下来的那份比的：补丁里 blob 的名字换成路径
-        let named = match &item.origin {
-            Origin::Disk(blob) => Some((blob.clone(), path.clone())),
-            _ => None,
-        };
-        let Some(mut args) = args else {
-            return;
-        };
-        if self.compare.whole_file {
-            patch::set_context(&mut args, patch::WHOLE_FILE);
-        }
-        let plain = self.ws_plain(&channel, &mut args);
-        let request = channel.git(&self.entry.path, args);
         // 换选中的文件时旧任务随 Task 一起丢弃
         self.compare.diff_task = Some(cx.spawn(async move |this, cx| {
-            let mut result = request.await;
-            let mut plain = diff_tools::plain_out(plain).await;
-            if let Some((blob, path)) = &named {
-                if let Ok(out) = &mut result {
-                    out.stdout = compare::name_blob(&out.stdout, blob, path);
-                }
-                if let Some(plain) = &mut plain {
-                    *plain = compare::name_blob(plain, blob, path);
-                }
-            }
             // 解码、解析放到后台：整个文件、超长的行解析要好一会儿，不能占着界面线程
-            let result = match result {
-                Ok(out) if out.code.is_some_and(|code| ok.contains(&code)) => {
+            let result = match request.await {
+                Ok(read) => {
                     let parsed = cx.background_spawn(async move {
-                        let ws_note = plain
-                            .as_deref()
-                            .map(|plain| diff_tools::ws_note(plain, &out.stdout));
-                        let (text, files) = diff_tools::parse_patch(&out.stdout);
+                        let ws_note = (read.plain.as_deref())
+                            .map(|plain| diff_tools::ws_note(plain, &read.patch));
+                        let (text, files) = diff_tools::parse_patch(&read.patch);
                         (text, files, ws_note)
                     });
                     Ok(parsed.await)
                 }
-                Ok(out) => Err(out.stderr),
                 Err(err) => Err(format!("{err:#}")),
             };
             this.update(cx, |this, cx| {
@@ -955,14 +1002,16 @@ impl RepoView {
                 return;
             };
             let typed = answer.text;
-            let request = channel.git(&this.entry.path, compare::resolve_args(&typed));
+            // 标签解开到提交；不是提交的找不到
+            let request = channel.repo_commits(&CommitAsk {
+                repo: this.entry.path.clone(),
+                ids: vec![format!("{typed}^{{commit}}")],
+                ..Default::default()
+            });
             this.compare.resolve_task = Some(cx.spawn_in(window, async move |this, cx| {
-                let id = request
-                    .await
-                    .and_then(|out| out.ok())
-                    .map(|out| String::from_utf8_lossy(&out).trim().to_string())
-                    .ok()
-                    .filter(|id| !id.is_empty());
+                let id = (request.await.ok())
+                    .and_then(|list| list.into_iter().next())
+                    .map(|details| details.id);
                 this.update_in(cx, |this, window, cx| match id {
                     Some(id) => {
                         let end = this.named_end(&typed).unwrap_or(End::Commit(id));
@@ -2059,7 +2108,7 @@ impl RepoView {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .children(split.then(|| self.rewrap_guard(super::diff_tools::SplitAt::Compare)))
+                    .child(self.width_guard(super::diff_tools::DiffAt::Compare))
                     // 按住 Ctrl 滚滚轮调代码字号
                     .child(crate::zoom::wheel_zoom(self.app.clone())),
             )

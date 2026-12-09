@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fr_core::events::{Event, Topic};
-use fr_core::protocol::Response;
+use fr_core::protocol::{ApiError, Response};
 use serde_json::{Value, json};
 
 use crate::out::{Key, Outbox};
@@ -227,51 +227,70 @@ fn by_kind(list: &[Kept]) -> BTreeMap<&str, Vec<&str>> {
     ids
 }
 
-/// 一个订阅：哪个客户端的哪个请求，订了哪几个主题。
+/// 一路推送：主题加对象。全局的主题对象为空；`repo` 的对象是仓库的路径。
+type Line = (Topic, String);
+
+/// 一个订阅：哪个客户端的哪个请求，订了哪几路。
 struct Sub {
     conn: u64,
     id: u64,
-    topics: Vec<Topic>,
+    lines: Vec<Line>,
     out: Outbox,
 }
 
 struct State {
-    feeds: [Feed; 4],
+    /// 启动时刻（微秒）：全局主题的修订号从这里起
+    start: u64,
+    feeds: HashMap<Line, Feed>,
     subs: Vec<Sub>,
+}
+
+/// 现在（微秒）。
+fn micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros() as u64)
 }
 
 impl Default for State {
     fn default() -> State {
         // 修订号从启动时刻（微秒）起算：kuaid 重启以后，客户端带来的上次的修订号对不上留着的改动，
         // 改推快照（不会误补）
-        let start = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_micros() as u64);
         State {
-            feeds: std::array::from_fn(|_| Feed {
-                rev: start,
-                ..Feed::default()
-            }),
+            start: micros(),
+            feeds: HashMap::new(),
             subs: Vec::new(),
         }
     }
 }
 
 impl State {
-    /// 主题 `topic` 现在是 `now`：有改动就推给订阅了它的。
-    fn advance(&mut self, topic: Topic, now: Now) {
-        let State { feeds, subs } = self;
-        let feed = &mut feeds[index(topic)];
+    /// 这一路的推送，没有就新建。对象的从新建的时刻起算：同一个对象去掉又重建，修订号也不重。
+    fn feed<'a>(feeds: &'a mut HashMap<Line, Feed>, start: u64, line: &Line) -> &'a mut Feed {
+        feeds.entry(line.clone()).or_insert_with(|| Feed {
+            rev: match line.1.is_empty() {
+                true => start,
+                false => micros(),
+            },
+            ..Feed::default()
+        })
+    }
+
+    /// 这一路现在是 `now`：有改动就推给订阅了它的。
+    fn advance(&mut self, line: &Line, now: Now) {
+        let State { start, feeds, subs } = self;
+        let feed = State::feed(feeds, *start, line);
         let Some(change) = feed.advance(now) else {
             return;
         };
         subs.retain(|sub| !sub.out.is_closed());
-        if !subs.iter().any(|sub| sub.topics.contains(&topic)) {
+        if !subs.iter().any(|sub| sub.lines.contains(line)) {
             return;
         }
+        let topic = line.0;
         let feed = &*feed;
         let pushed = event(topic, feed.rev, &change).unwrap_or_else(|| feed.snapshot(topic));
-        for sub in subs.iter().filter(|sub| sub.topics.contains(&topic)) {
+        for sub in subs.iter().filter(|sub| sub.lines.contains(line)) {
             sub.out
                 .push_change(key(sub.id, topic), &frame(sub.id, &pushed), || {
                     frame(sub.id, &feed.snapshot(topic))
@@ -283,16 +302,17 @@ impl State {
 #[derive(Default)]
 pub struct Events(Mutex<State>);
 
-fn index(topic: Topic) -> usize {
-    Topic::ALL
-        .iter()
-        .position(|t| *t == topic)
-        .unwrap_or_default()
-}
-
-/// 订阅 `id` 的主题 `topic` 在队列里的键：同一个订阅的同一个主题只留一条没发的。
+/// 订阅 `id` 的主题 `topic` 在队列里的键：同一个订阅的同一个主题只留一条没发的。一个订阅里对象
+/// 主题只有一个对象，键不会撞。
 fn key(id: u64, topic: Topic) -> Key {
-    (id, index(topic) as u8)
+    let index = match topic {
+        Topic::State => 0,
+        Topic::Tasks => 1,
+        Topic::Archives => 2,
+        Topic::Sessions => 3,
+        Topic::Repo => 4,
+    };
+    (id, index)
 }
 
 fn frame(id: u64, event: &Event) -> Response {
@@ -320,7 +340,13 @@ fn event(topic: Topic, rev: u64, change: &Change) -> Option<Event> {
 impl Events {
     /// 主题 `topic` 现在是 `now`：比出改动推给订阅的。模块持着自己的锁调用。
     pub fn publish(&self, topic: Topic, now: Now) {
-        self.0.lock().unwrap().advance(topic, now);
+        self.publish_at(topic, "", now);
+    }
+
+    /// 对象主题：`object` 这一路现在是 `now`。
+    pub fn publish_at(&self, topic: Topic, object: &str, now: Now) {
+        let line = (topic, object.to_string());
+        self.0.lock().unwrap().advance(&line, now);
     }
 
     /// 客户端 `conn` 的请求 `id` 订阅主题 `topic`，`now` 是现在的样子：推快照，或者补发 `since`
@@ -334,12 +360,26 @@ impl Events {
         now: Now,
         since: Option<u64>,
     ) {
+        self.join_at(conn, id, out, (topic, ""), now, since);
+    }
+
+    /// 同 [`Events::join`]，订的是对象主题的一路（`(主题, 对象)`）。
+    pub fn join_at(
+        &self,
+        conn: u64,
+        id: u64,
+        out: &Outbox,
+        (topic, object): (Topic, &str),
+        now: Now,
+        since: Option<u64>,
+    ) {
+        let line = (topic, object.to_string());
         let mut state = self.0.lock().unwrap();
         // 先照现在的算一次：没人订阅时不一定跟着（会话列表没人订阅就不盯），上一份可能旧了。已经
         // 订阅的收到这次改动，新来的从这里接上
-        state.advance(topic, now);
-        let State { feeds, subs } = &mut *state;
-        let feed = &feeds[index(topic)];
+        state.advance(&line, now);
+        let State { start, feeds, subs } = &mut *state;
+        let feed = &*State::feed(feeds, *start, &line);
         match since.and_then(|since| feed.since(since)) {
             Some(missed) => {
                 let count = missed.len();
@@ -364,12 +404,12 @@ impl Events {
             }
         }
         match subs.iter_mut().find(|sub| sub.conn == conn && sub.id == id) {
-            Some(sub) if !sub.topics.contains(&topic) => sub.topics.push(topic),
+            Some(sub) if !sub.lines.contains(&line) => sub.lines.push(line),
             Some(_) => {}
             None => subs.push(Sub {
                 conn,
                 id,
-                topics: vec![topic],
+                lines: vec![line],
                 out: out.clone(),
             }),
         }
@@ -388,7 +428,41 @@ impl Events {
     pub fn wanted(&self, topic: Topic) -> bool {
         let mut state = self.0.lock().unwrap();
         state.subs.retain(|sub| !sub.out.is_closed());
-        state.subs.iter().any(|sub| sub.topics.contains(&topic))
+        (state.subs.iter()).any(|sub| sub.lines.iter().any(|line| line.0 == topic))
+    }
+
+    /// 有人订阅对象主题的这一路。
+    pub fn wanted_at(&self, topic: Topic, object: &str) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.subs.retain(|sub| !sub.out.is_closed());
+        (state.subs.iter())
+            .any(|sub| (sub.lines.iter()).any(|line| line.0 == topic && line.1 == object))
+    }
+
+    /// 对象没了（仓库不再盯）：去掉这一路记着的东西。再订阅时从新的修订号起。
+    pub fn forget(&self, topic: Topic, object: &str) {
+        let line = (topic, object.to_string());
+        self.0.lock().unwrap().feeds.remove(&line);
+    }
+
+    /// 对象自己没了（仓库目录删了、换了）：订阅它的各回 `error` 结束，去掉记着的东西。对象主题的
+    /// 订阅只订一路，整个订阅结束。
+    pub fn close_at(&self, topic: Topic, object: &str, error: &ApiError) {
+        let line = (topic, object.to_string());
+        let mut state = self.0.lock().unwrap();
+        state.feeds.remove(&line);
+        state.subs.retain(|sub| {
+            if !sub.lines.contains(&line) {
+                return true;
+            }
+            let ended = Response {
+                id: sub.id,
+                error: Some(error.clone()),
+                ..Default::default()
+            };
+            sub.out.push(&ended, &[]);
+            false
+        });
     }
 }
 

@@ -504,15 +504,9 @@ async fn materialize(
     }
     let bytes: Vec<u8> = match side {
         Side::Empty => Vec::new(),
-        Side::Rev(rev) => show(channel, repo, &format!("{rev}:{path}")).await,
-        Side::Stage(0) => show(channel, repo, &format!(":{path}")).await,
-        Side::Stage(n) => show(channel, repo, &format!(":{n}:{path}")).await,
-        Side::Worktree => {
-            let out = channel.git(repo, workfile::read_args(path)).await?.ok()?;
-            workfile::split_read(&out)
-                .map(|(_, bytes)| bytes.to_vec())
-                .ok_or_else(|| anyhow::anyhow!(tr("无法识别读取结果")))?
-        }
+        Side::Rev(rev) => show(channel, repo, path, Some(rev.as_str()), 0).await,
+        Side::Stage(n) => show(channel, repo, path, None, *n).await,
+        Side::Worktree => read_worktree(channel, repo, path).await?,
     };
     std::fs::create_dir_all(dir)?;
     let file = dir.join(temp_name(path, tag));
@@ -520,14 +514,46 @@ async fn materialize(
     Ok(file)
 }
 
-/// `git show 对象`；没有这一份（两边都新加的文件没有共同祖先）算空的。
-async fn show(channel: &fr_channel::Channel, repo: &str, object: &str) -> Vec<u8> {
-    channel
-        .git(repo, vec!["show".into(), object.into()])
-        .await
-        .ok()
-        .and_then(|out| out.ok().ok())
+/// 一个版本的文件原样的内容（某个提交里的，或者暂存区里的第 `stage` 份）；没有这一份（两边都
+/// 新加的文件没有共同祖先）算空的。
+async fn show(
+    channel: &fr_channel::Channel,
+    repo: &str,
+    path: &str,
+    rev: Option<&str>,
+    stage: u8,
+) -> Vec<u8> {
+    let ask = fr_core::repo::BlobAsk {
+        repo: repo.to_string(),
+        path: path.to_string(),
+        rev: rev.map(str::to_string),
+        stage,
+        // 整个文件都要：交给外部工具的不能是半截
+        max_bytes: Some(u64::MAX),
+        ..Default::default()
+    };
+    (channel.repo_blob(&ask).await)
+        .map(|(_, bytes)| bytes)
         .unwrap_or_default()
+}
+
+/// 工作区里一个文件的全部内容（主机上的分块读）。不在、不是普通文件的失败。
+pub(super) async fn read_worktree(
+    channel: &fr_channel::Channel,
+    repo: &str,
+    path: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        let offset = bytes.len() as u64;
+        let read = channel.fs_read_confined(repo, path, offset, fr_core::files::READ_MAX, None);
+        let (stat, chunk) = read.await?;
+        let done = chunk.is_empty() || offset + chunk.len() as u64 >= stat.size;
+        bytes.extend(chunk);
+        if done {
+            return Ok(bytes);
+        }
+    }
 }
 
 #[cfg(test)]

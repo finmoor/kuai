@@ -16,9 +16,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use fr_channel::{Channel, GitOutput};
+use fr_channel::Channel;
 use fr_core::i18n::tr;
-use fr_core::status;
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
@@ -205,59 +204,49 @@ fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
+/// 一个仓库的情况（kuaid 的 `repo.status`：订阅着的用现成的）。
 pub(crate) async fn summarize(channel: Channel, repo: String) -> Summary {
-    let read_status = channel.git(&repo, status::args());
-    let last = ["log", "-1", "--format=%ct%x09%s"]
-        .map(String::from)
-        .to_vec();
-    let read_last = channel.git(&repo, last);
-    let (st, last) = futures::join!(read_status, read_last);
-    let parsed = match st.and_then(|out| out.ok()) {
-        Ok(out) => status::parse(&out),
-        Err(err) => {
-            return Summary {
-                error: Some(format!("{err:#}").into()),
-                ..Default::default()
-            };
-        }
+    let failed = |error: String| Summary {
+        error: Some(error.into()),
+        ..Default::default()
     };
-    // 还没有提交的仓库这条命令失败：最近提交空着
-    let last = last
-        .and_then(|out| out.ok())
-        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
-        .unwrap_or_default();
-    let (time, subject) = last.split_once('\t').unwrap_or(("", ""));
+    let item = match channel.repo_status(vec![repo]).await {
+        Ok(items) => items.into_iter().next(),
+        Err(err) => return failed(format!("{err:#}")),
+    };
+    let Some(item) = item else {
+        return failed(tr("读取失败").into());
+    };
+    let Some(head) = item.head else {
+        return failed(item.error.unwrap_or_default());
+    };
+    // 还没有提交的仓库：最近提交空着
+    let (subject, time) = head
+        .last
+        .map_or((String::new(), 0), |last| (last.subject, last.time));
     Summary {
-        upstream: parsed.upstream.is_some(),
-        changes: parsed.entries.len(),
-        ahead: parsed.ahead,
-        behind: parsed.behind,
-        branch: parsed.branch,
-        head: parsed.head,
-        subject: subject.to_string(),
-        time: time.parse().unwrap_or(0),
+        upstream: head.upstream.is_some(),
+        changes: head.changes as usize,
+        ahead: head.ahead,
+        behind: head.behind,
+        branch: head.branch,
+        head: head.head,
+        subject,
+        time,
         error: None,
     }
 }
 
-/// 读仓库根的参数（[`toplevel`] 解析）。
-pub(super) fn toplevel_args() -> Vec<String> {
-    ["rev-parse", "--show-toplevel"].map(String::from).to_vec()
-}
-
-/// [`toplevel_args`] 的结果：仓库根；不在仓库里（或者读不了）是 None。
-pub(super) fn toplevel(out: anyhow::Result<GitOutput>) -> Option<String> {
-    out.ok()
-        .filter(GitOutput::success)
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|top| !top.is_empty())
+/// 仓库根（kuaid 的 `repo.locate`）；不在仓库里、读不了是 None。
+pub(super) async fn toplevel(channel: &Channel, path: &str) -> Option<String> {
+    channel.repo_locate(path).await.ok().flatten()
 }
 
 /// `path` 是不是独立的仓库：有自己的仓库根，不是外面那个（`outer`，外面仓库的 [`toplevel`]）。
 /// 子仓库、子模块的目录被删了、没初始化时，git 在里面会往上找到外面的仓库。两边的仓库根都由
 /// git 算，路径里有符号链接也比得上。
 pub(super) async fn own_repo(channel: &Channel, path: &str, outer: Option<&str>) -> bool {
-    let inner = toplevel(channel.git(path, toplevel_args()).await);
+    let inner = toplevel(channel, path).await;
     inner.is_some() && inner.as_deref() != outer
 }
 impl RepoView {
@@ -458,6 +447,10 @@ impl RepoView {
         }
         let own = tab && active.is_none();
         let shown = own && !self.visible;
+        // 看不见的不订阅：仓库有变化 kuaid 不用替它重读，切回来时重新订阅
+        if self.visible && !own {
+            self.unsubscribe_repo();
+        }
         self.visible = own;
         if shown {
             self.refresh(cx);
@@ -737,7 +730,10 @@ impl RepoView {
         }
         // 先核对每个子仓库还是独立的仓库：目录被删了、换成了普通文件夹时，git 在里面会往上找到
         // 这个仓库，「全部拉取」就成了拉取这个仓库
-        let outer = channel.git(&self.entry.path, toplevel_args());
+        let outer = {
+            let (channel, path) = (channel.clone(), self.entry.path.clone());
+            async move { toplevel(&channel, &path).await }
+        };
         let server = self.entry.server.clone();
         // 每个作业轮到它时才发 git（`buffer_unordered` 拿到名额才调闭包）：同时最多 PARALLEL 个
         let jobs: Vec<_> = targets
@@ -774,7 +770,7 @@ impl RepoView {
             total: targets.len(),
         });
         self.subs.bulk_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let outer = toplevel(outer.await);
+            let outer = outer.await;
             let jobs = jobs.into_iter().map(|job| job(outer.clone()));
             let mut results = futures::stream::iter(jobs).buffer_unordered(PARALLEL);
             let (mut failed, mut skipped) = (Vec::new(), Vec::new());

@@ -2,19 +2,25 @@
 //! 这里是读清单和各条命令的参数，以及路径怎么比、怎么写短。
 
 /// `git worktree list` 里的一个工作树。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Worktree {
     /// 工作树的目录，git 给的写法（Windows 上也是正斜杠）
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     /// 检出的分支（去掉了 `refs/heads/`）；分离的 HEAD、裸仓库没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bare: bool,
     /// 锁定了：清理时不会移除。值是锁定时写的原因，可以是空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<String>,
     /// 目录已经不在了，`git worktree prune` 会清掉它的记录。值是 git 说的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prunable: Option<String>,
     /// 清单里的第一个：主工作树
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main: bool,
 }
 

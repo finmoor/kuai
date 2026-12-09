@@ -856,6 +856,9 @@ pub fn find_repos(repo: &str) -> Result<SubRepos> {
                 if seen > REPOS_MAX_DIRS || found.repos.len() >= REPOS_MAX_FOUND {
                     found.truncated = true;
                     found.repos.sort_by_cached_key(|path| path.to_lowercase());
+                    found
+                        .worktrees
+                        .sort_by_cached_key(|path| path.to_lowercase());
                     return Ok(found);
                 }
                 let path = entry.path();
@@ -865,6 +868,9 @@ pub fn find_repos(repo: &str) -> Result<SubRepos> {
                 };
                 // 子模块、工作树的 `.git` 是一个文件
                 if fs::symlink_metadata(path.join(".git")).is_ok() {
+                    if linked_worktree(&path) {
+                        found.worktrees.push(relative.clone());
+                    }
                     found.repos.push(relative);
                 } else {
                     next.push((path, relative));
@@ -877,7 +883,21 @@ pub fn find_repos(repo: &str) -> Result<SubRepos> {
         level = next;
     }
     found.repos.sort_by_cached_key(|path| path.to_lowercase());
+    found
+        .worktrees
+        .sort_by_cached_key(|path| path.to_lowercase());
     Ok(found)
+}
+
+/// `dir` 是工作树（`git worktree add` 建的）：`.git` 是文件，指向的目录里有 `commondir`（子模块的没有）。
+fn linked_worktree(dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join(".git")) else {
+        return false;
+    };
+    let Some(gitdir) = text.trim().strip_prefix("gitdir:") else {
+        return false;
+    };
+    dir.join(gitdir.trim()).join("commondir").is_file()
 }
 
 /// Linux（和别的 Unix）：把 `full` 移到回收站。先交给 `gio trash`（照 freedesktop 的回收站规范，
@@ -1241,6 +1261,22 @@ mod tests {
             "gitdir: ../../.git/modules/sub",
         )
         .unwrap();
+        // 工作树：.git 是文件，指向的目录里有 commondir（绝对、相对路径都认）
+        make(".git/worktrees/wt");
+        fs::write(temp.0.join(".git/worktrees/wt/commondir"), "../..").unwrap();
+        make("trees/wt");
+        let gitdir = temp.0.join(".git/worktrees/wt");
+        fs::write(
+            temp.0.join("trees/wt/.git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        make("trees/rel");
+        fs::write(
+            temp.0.join("trees/rel/.git"),
+            "gitdir: ../../.git/worktrees/wt",
+        )
+        .unwrap();
         // 太深的不找
         make("a/b/c/d/e/f/deep/.git");
         make("a/b/c/d/e/ok/.git");
@@ -1253,8 +1289,11 @@ mod tests {
                 "libs/sub",
                 "packages/plugins/@org/Plugin-a",
                 "packages/plugins/@org/plugin-b",
+                "trees/rel",
+                "trees/wt",
             ]
         );
+        assert_eq!(found.worktrees, ["trees/rel", "trees/wt"]);
         assert!(!found.truncated);
         assert!(find_repos(temp.0.join("nope").to_str().unwrap()).is_err());
     }

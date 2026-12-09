@@ -165,36 +165,14 @@ pub fn open_dirs<T: 'static>(
     .detach();
 }
 
-/// 这个目录在不在仓库中。返回的错误是给人看的。
+/// 这个目录在不在仓库中（kuaid 的 `repo.locate`）。返回的错误是给人看的：目录进不去、仓库打不开
+/// （不归自己、`safe.directory` 没放行）的照 git 的原话报，不当成不是仓库（那样会问要不要初始化，
+/// 而 `git init` 会把不在的目录建出来）。
 pub async fn find(channel: &Channel, dir: &str) -> Result<Found, String> {
-    let cannot_open = |err: &dyn std::fmt::Display| tf!("无法打开 {dir}：{err}", dir, err);
-    let out = channel
-        .git(dir, args(&["rev-parse", "--show-toplevel"]))
-        .await
-        .map_err(|err| cannot_open(&format!("{err:#}")))?;
-    if out.success() {
-        return Ok(Found::Repo(
-            String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        ));
-    }
-    let probe = channel
-        .git(
-            dir,
-            args(&["-c", "safe.directory=*", "rev-parse", "--git-dir"]),
-        )
-        .await;
-    let not_repo = matches!(&probe, Ok(probe) if probe.code.is_some() && !probe.success());
-    // 两次都失败也可能是目录进不去（服务器上的目录刚被删、没有权限）：`git -C` 进不去时也是 128，
-    // 当成不是仓库会问要不要初始化，而 `git init` 会把不在的目录建出来
-    let reachable = not_repo
-        && channel
-            .git(dir, args(&["version"]))
-            .await
-            .is_ok_and(|out| out.success());
-    match reachable {
-        true => Ok(Found::NotRepo),
-        // 是仓库只是打不开、目录进不去，或者第二次没执行成：都照第一次 git 的原话报
-        false => Err(cannot_open(&out.stderr.trim())),
+    match channel.repo_locate(dir).await {
+        Ok(Some(root)) => Ok(Found::Repo(root)),
+        Ok(None) => Ok(Found::NotRepo),
+        Err(err) => Err(tf!("无法打开 {dir}：{err}", dir, err = format!("{err:#}"))),
     }
 }
 
@@ -310,97 +288,4 @@ pub(crate) fn entry(server: Option<String>, root: &str) -> RepoEntry {
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|arg| arg.to_string()).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    // 不用 `super::*`：那样会把 gpui 的 `test` 宏也引进来，盖掉标准的 `#[test]`
-    use super::{Found, args, find, init};
-    use fr_channel::Channel;
-    use futures::executor::block_on;
-
-    /// 测试用的临时目录，测完删掉。
-    struct Temp(std::path::PathBuf);
-
-    impl Temp {
-        fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("kuai-open-dir-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn path(&self, rel: &str) -> String {
-            self.0.join(rel).to_string_lossy().into_owned()
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn git(dir: &str, list: &[&str]) {
-        let out = block_on(Channel::Local.git(dir, args(list))).unwrap();
-        assert!(out.success(), "git {list:?}：{}", out.stderr);
-    }
-
-    #[test]
-    fn 不在仓库中的目录可以初始化() {
-        let temp = Temp::new("plain");
-        let dir = temp.path("");
-        assert!(matches!(
-            block_on(find(&Channel::Local, &dir)),
-            Ok(Found::NotRepo)
-        ));
-        let root = block_on(init(&Channel::Local, &dir)).unwrap();
-        assert!(temp.0.join(".git").is_dir());
-        assert_eq!(
-            std::fs::canonicalize(&root).unwrap(),
-            std::fs::canonicalize(&temp.0).unwrap()
-        );
-    }
-
-    #[test]
-    fn 仓库的子目录打开的是仓库根目录() {
-        let temp = Temp::new("sub");
-        git(&temp.path(""), &["init", "-q"]);
-        std::fs::create_dir_all(temp.0.join("a").join("b")).unwrap();
-        let Ok(Found::Repo(root)) = block_on(find(&Channel::Local, &temp.path("a/b"))) else {
-            panic!("子目录应该认出仓库");
-        };
-        assert_eq!(
-            std::fs::canonicalize(&root).unwrap(),
-            std::fs::canonicalize(&temp.0).unwrap()
-        );
-    }
-
-    #[test]
-    fn 是仓库但打不开的照原话报错_不问初始化() {
-        let temp = Temp::new("bare");
-        let bare = temp.path("bare.git");
-        std::fs::create_dir_all(&bare).unwrap();
-        git(&bare, &["init", "-q", "--bare"]);
-        assert!(block_on(find(&Channel::Local, &bare)).is_err());
-
-        // 选的是 .git 目录本身
-        let work = temp.path("work");
-        std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q"]);
-        let dot_git = temp.path("work/.git");
-        assert!(block_on(find(&Channel::Local, &dot_git)).is_err());
-    }
-
-    #[test]
-    fn 目录不在了_报错_不问初始化() {
-        let temp = Temp::new("gone");
-        let gone = temp.path("gone");
-        let Err(err) = block_on(find(&Channel::Local, &gone)) else {
-            panic!("不在的目录不该当成可以初始化");
-        };
-        assert!(err.contains(&gone), "{err}");
-        assert!(!temp.0.join("gone").exists());
-    }
 }

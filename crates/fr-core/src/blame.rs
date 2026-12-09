@@ -16,7 +16,7 @@ pub fn args_at(rev: Option<&str>, path: &str) -> Vec<String> {
 }
 
 /// 改过这个文件的一个提交。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlameCommit {
     /// 完整哈希；还没提交的改动是全 0
     pub id: String,
@@ -26,6 +26,7 @@ pub struct BlameCommit {
     pub summary: String,
     /// 这个提交改之前，这些行在哪个提交、哪个文件里（文件改过名时路径不一样）。这个文件就是它
     /// 加进来的，或者行还没提交时没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<(String, String)>,
 }
 
@@ -53,6 +54,49 @@ pub struct BlameLine {
 pub struct Blame {
     pub commits: Vec<BlameCommit>,
     pub lines: Vec<BlameLine>,
+}
+
+impl Blame {
+    /// 换成 `repo.blame` 的结果：各行的内容另放、以换行隔开（[`Self::from_result`] 还原）。
+    pub fn into_result(self) -> (crate::repo::BlameResult, Vec<u8>) {
+        let mut payload = Vec::new();
+        let mut lines = Vec::with_capacity(self.lines.len());
+        for (ix, line) in self.lines.into_iter().enumerate() {
+            if ix > 0 {
+                payload.push(b'\n');
+            }
+            payload.extend_from_slice(&line.content);
+            lines.push([line.commit as u32, line.orig_line]);
+        }
+        let result = crate::repo::BlameResult {
+            commits: self.commits,
+            lines,
+        };
+        (result, payload)
+    }
+
+    /// 还原 `repo.blame` 的结果（见 [`Self::into_result`]）。
+    pub fn from_result(result: crate::repo::BlameResult, payload: &[u8]) -> Blame {
+        let mut contents = payload.split(|&b| b == b'\n');
+        let mut previous = None;
+        let lines = (result.lines.iter())
+            .map(|&[commit, orig_line]| {
+                let commit = commit as usize;
+                let line = BlameLine {
+                    commit,
+                    first: previous != Some(commit),
+                    orig_line,
+                    content: contents.next().unwrap_or_default().to_vec(),
+                };
+                previous = Some(commit);
+                line
+            })
+            .collect();
+        Blame {
+            commits: result.commits,
+            lines,
+        }
+    }
 }
 
 /// 解析 `git blame --porcelain` 的输出。
@@ -192,5 +236,20 @@ mod tests {
         assert_eq!(blame.commits[0].time, 100);
         assert!(blame.lines[0].first);
         assert!(!blame.lines[1].first);
+    }
+
+    #[test]
+    fn 拆成接口的结果再还原_和原来一样() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let out = format!(
+            "{a} 1 1 2\nauthor 乙\nsummary 一\n\tx\r\n{a} 2 2\n\t\n{b} 5 3 1\nauthor 丙\nsummary 二\n\ty\n"
+        );
+        let blame = parse(out.as_bytes());
+        let (result, payload) = blame.clone().into_result();
+        assert_eq!(payload, b"x\n\ny");
+        assert_eq!(Blame::from_result(result, &payload), blame);
+        // 空文件：没有行
+        let (result, payload) = Blame::default().into_result();
+        assert_eq!(Blame::from_result(result, &payload), Blame::default());
     }
 }

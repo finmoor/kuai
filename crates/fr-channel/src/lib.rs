@@ -1,6 +1,7 @@
 //! 仓库通道：界面只认 [`Channel`]，不区分本机仓库和服务器上的仓库。
 //!
-//! - 本机仓库：在进程内直接启动 git。
+//! - 本机仓库：读（[`Channel::repo_log`] 这一组）经本机的 kuaid（[`Connection::shared_local`]），
+//!   写还在进程内直接起 git。
 //! - 主机上的仓库：交给主机上的 kuaid，由这台电脑的 kuaid 连过去，见 [`Connection`]。
 //!
 //! 调用都返回 future，不阻塞调用方；future 或流被丢弃时取消请求，对应的 git 进程会被杀掉。
@@ -14,6 +15,7 @@
 mod binaries;
 mod local;
 mod remote;
+mod repo;
 
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
@@ -44,6 +46,7 @@ pub use remote::{
     Connection, FailedAt, HostOptions, LocalTrouble, LoginFailure, StageHandler, TestSecret,
     TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
 };
+pub use repo::{OperationStream, RepoStream};
 
 /// 一次 git 调用的结果。
 #[derive(Debug, Clone, Default)]

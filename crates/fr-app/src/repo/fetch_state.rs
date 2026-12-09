@@ -2,7 +2,7 @@
 //!
 //! - 绿：获取过不久；黄：超过 [`stale_after`] 没获取，待拉取、待推送的数字可能过期，或者从没
 //!   获取过；红：上次获取失败了（自动获取要密码、断网……），之后还没成功过。
-//! - 时间先取 `FETCH_HEAD` 的修改时间（在终端里获取的也算，刷新时再看），这个标签页里获取、拉取、
+//! - 时间先取 `FETCH_HEAD` 的修改时间（在终端里获取的也算，订阅推来），这个标签页里获取、拉取、
 //!   自动获取成功了就记成那一刻。
 
 use std::time::{Duration, Instant};
@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
@@ -19,14 +18,10 @@ use super::RepoView;
 pub(super) struct FetchState {
     /// 上次成功获取（Unix 毫秒）
     at: Option<i64>,
-    /// 读过 `FETCH_HEAD` 了：读到之前不显示那一行，免得刚打开时闪一下「尚未获取」
+    /// 知道上次获取了（订阅推来了第一份）：之前不显示那一行，免得刚打开时闪一下「尚未获取」
     known: bool,
     /// 上次获取失败了，之后没有成功过
     failed: Option<Failure>,
-    /// `FETCH_HEAD` 在哪：（目录，文件名）。工作树、子模块的在仓库目录外面
-    head: Option<(String, String)>,
-    /// 正在读 `FETCH_HEAD`
-    reading: Option<Task<()>>,
 }
 
 struct Failure {
@@ -105,39 +100,6 @@ fn reason(output: &str) -> String {
         .to_string()
 }
 
-/// `git rev-parse --git-path FETCH_HEAD` 的输出换成 `fs.stat` 要的（目录，文件名）：相对的（主工作树
-/// 里是 `.git/FETCH_HEAD`）以仓库目录为准；绝对的（工作树、子模块）拆成所在目录和文件名。
-fn fetch_head_at(repo: &str, out: &str) -> Option<(String, String)> {
-    let path = out.lines().next()?.trim();
-    if path.is_empty() {
-        return None;
-    }
-    let absolute =
-        path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':');
-    if !absolute {
-        // `fs.stat` 只认一段段普通的名字
-        if path
-            .split(['/', '\\'])
-            .any(|part| part == ".." || part == ".")
-        {
-            return None;
-        }
-        return Some((repo.to_string(), path.to_string()));
-    }
-    let cut = path.rfind(['/', '\\'])?;
-    let (dir, name) = (&path[..cut], &path[cut + 1..]);
-    if name.is_empty() {
-        return None;
-    }
-    // 在根目录下（`/FETCH_HEAD`、`C:/FETCH_HEAD`）
-    let dir = match dir {
-        "" => "/".to_string(),
-        dir if dir.ends_with(':') => format!("{dir}/"),
-        dir => dir.to_string(),
-    };
-    Some((dir, name.to_string()))
-}
-
 /// 「获取」按钮上显示的上次获取（见 [`RepoView::fetch_brief`]）。
 pub(super) struct FetchBrief {
     /// 过期、失败、从未获取时图标上的点
@@ -147,48 +109,20 @@ pub(super) struct FetchBrief {
 }
 
 impl RepoView {
-    /// 刷新时调：看看 `FETCH_HEAD` 是不是变新了（在终端里获取过）。第一次读到时自动获取从那时算起。
-    pub(super) fn read_fetch_head(&mut self, cx: &mut Context<Self>) {
-        if self.fetch.reading.is_some() || self.remote_names.is_empty() {
+    /// 订阅推来的上次获取（`FETCH_HEAD` 改的时间，Unix 秒）：比记着的新就是在别处（终端里）获取过。
+    /// 第一次知道时自动获取从那时算起。
+    pub(super) fn saw_fetch_head(&mut self, fetched: Option<i64>) {
+        if self.remote_names.is_empty() {
             return;
         }
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        let repo = self.entry.path.clone();
-        let head = self.fetch.head.clone();
-        self.fetch.reading = Some(cx.spawn(async move |this, cx| {
-            let head = match head {
-                Some(head) => Some(head),
-                None => {
-                    let args = ["rev-parse", "--git-path", "FETCH_HEAD"].map(String::from);
-                    channel
-                        .git(&repo, args.to_vec())
-                        .await
-                        .ok()
-                        .filter(|out| out.success())
-                        .and_then(|out| fetch_head_at(&repo, &String::from_utf8_lossy(&out.stdout)))
-                }
-            };
-            let stat = match &head {
-                Some((dir, name)) => channel.fs_stat(dir, name).await.ok(),
-                None => None,
-            };
-            this.update(cx, |this, cx| {
-                this.fetch.reading = None;
-                let first = !this.fetch.known;
-                this.fetch.known = true;
-                this.fetch.head = head;
-                if let Some(stat) = stat.filter(|stat| stat.exists && stat.mtime > 0) {
-                    this.fetch.saw(stat.mtime as i64);
-                }
-                if first {
-                    this.sync_auto_fetch_clock();
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
+        let first = !self.fetch.known;
+        self.fetch.known = true;
+        if let Some(secs) = fetched {
+            self.fetch.saw(secs * 1000);
+        }
+        if first {
+            self.sync_auto_fetch_clock();
+        }
     }
 
     /// 刚知道上次获取是什么时候：自动获取从那时算起。原来从打开标签页算，上次获取在三小时前也要
@@ -269,32 +203,7 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, FetchState, ago, fetch_head_at, reason, stale_after};
-
-    #[test]
-    fn 找到_fetch_head() {
-        let at = |out: &str| fetch_head_at("/home/u/app", out);
-        assert_eq!(
-            at(".git/FETCH_HEAD\n"),
-            Some(("/home/u/app".into(), ".git/FETCH_HEAD".into()))
-        );
-        // 工作树：在主仓库的 .git/worktrees 下面
-        assert_eq!(
-            at("/home/u/app/.git/worktrees/w/FETCH_HEAD\n"),
-            Some(("/home/u/app/.git/worktrees/w".into(), "FETCH_HEAD".into()))
-        );
-        assert_eq!(
-            at("C:/src/app/.git/modules/sub/FETCH_HEAD"),
-            Some(("C:/src/app/.git/modules/sub".into(), "FETCH_HEAD".into()))
-        );
-        assert_eq!(
-            at("C:/FETCH_HEAD"),
-            Some(("C:/".into(), "FETCH_HEAD".into()))
-        );
-        assert_eq!(at("/FETCH_HEAD"), Some(("/".into(), "FETCH_HEAD".into())));
-        assert_eq!(at("../x/FETCH_HEAD"), None);
-        assert_eq!(at(""), None);
-    }
+    use super::{Failure, FetchState, ago, reason, stale_after};
 
     #[test]
     fn 多久算过期() {

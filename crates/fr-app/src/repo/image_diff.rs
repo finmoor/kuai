@@ -12,10 +12,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use fr_channel::{Channel, GitStream, StreamItem};
+use fr_channel::Channel;
 use fr_core::i18n::tr;
+use fr_core::repo::BlobAsk;
 use fr_core::tf;
-use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -68,14 +68,21 @@ fn image_format(path: &str) -> Option<ImageFormat> {
     }
 }
 
-/// 取一边的图用的 git 参数；工作区里的不用 git。
-fn blob_args(source: &Source) -> Option<Vec<String>> {
-    let object = match &source.blob {
-        Blob::Rev(rev) => format!("{rev}:{}", source.path),
-        Blob::Index => format!(":{}", source.path),
+/// 向 kuaid 取一边的图（过一遍过滤器，LFS 管着的也展开，最多 [`IMAGE_LIMIT`]）；工作区里的直接读文件。
+fn blob_ask(repo: &str, source: &Source) -> Option<BlobAsk> {
+    let rev = match &source.blob {
+        Blob::Rev(rev) => Some(rev.clone()),
+        Blob::Index => None,
         Blob::Worktree => return None,
     };
-    Some(vec!["cat-file".into(), "--filters".into(), object])
+    Some(BlobAsk {
+        repo: repo.to_string(),
+        path: source.path.clone(),
+        rev,
+        stage: 0,
+        filters: true,
+        max_bytes: Some(IMAGE_LIMIT),
+    })
 }
 
 struct Pane {
@@ -582,12 +589,15 @@ async fn load_side(channel: &Channel, repo: &str, source: Option<&Source>) -> Si
         return Side::Absent;
     };
     let failed = |err: String| Side::Failed(tf!("读取图片失败：{err}", err).into());
-    let bytes = match blob_args(source) {
-        // 边收边数，过了上限就不收了：LFS 展开的大文件不整个传过来、放进内存
-        Some(args) => match read_limited(channel.git_stream(repo, args), IMAGE_LIMIT).await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Side::TooLarge(blob_size(channel, repo, source).await),
-            Err(err) => return failed(err),
+    let bytes = match blob_ask(repo, source) {
+        // 过了上限 kuaid 就不读了：LFS 展开的大文件不整个传过来、放进内存。它量的是存着的那一份，
+        // LFS 管着的是一小段指针，比上限小说明不了展开后多大，这时不写大小
+        Some(ask) => match channel.repo_blob(&ask).await {
+            Ok((blob, _)) if blob.truncated => {
+                return Side::TooLarge((blob.size > IMAGE_LIMIT).then_some(blob.size));
+            }
+            Ok((_, bytes)) => bytes,
+            Err(err) => return failed(format!("{err:#}")),
         },
         None => match channel.fs_open(repo, &source.path, IMAGE_LIMIT).await {
             Ok((stat, _)) if stat.size > IMAGE_LIMIT => return Side::TooLarge(Some(stat.size)),
@@ -612,41 +622,9 @@ async fn load_side(channel: &Channel, repo: &str, source: Option<&Source>) -> Si
     })
 }
 
-/// 超过上限的那个版本有多大（`git cat-file -s`）。LFS 管着的图，git 里存的是一小段指针，
-/// 量出来比上限小，说明不了展开后多大，这时不写大小。
-async fn blob_size(channel: &Channel, repo: &str, source: &Source) -> Option<u64> {
-    let mut args = blob_args(source)?;
-    // cat-file --filters <对象> 换成 cat-file -s <对象>
-    args[1] = "-s".into();
-    let out = channel.git(repo, args).await.ok()?;
-    let size: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-    (out.success() && size > IMAGE_LIMIT).then_some(size)
-}
-
-/// 收 git 的标准输出，最多 `limit` 个字节；超过了是 `Ok(None)`，流跟着丢掉，git 进程就被取消。
-async fn read_limited(mut stream: GitStream, limit: u64) -> Result<Option<Vec<u8>>, String> {
-    let mut bytes = Vec::new();
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(StreamItem::Chunk(chunk)) => {
-                if (bytes.len() + chunk.len()) as u64 > limit {
-                    return Ok(None);
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(StreamItem::Progress(_)) => {}
-            Ok(StreamItem::Done(out)) if out.success() => return Ok(Some(bytes)),
-            Ok(StreamItem::Done(out)) => return Err(out.stderr),
-            Err(err) => return Err(format!("{err:#}")),
-        }
-    }
-    Err(tr("连接中断").into())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Blob, Source, blob_args, is_image, read_limited};
-    use fr_channel::Channel;
+    use super::{Blob, Source, blob_ask, is_image};
 
     #[test]
     fn 哪些文件按图片对比() {
@@ -660,38 +638,15 @@ mod tests {
     }
 
     #[test]
-    fn 取图的参数() {
-        let args = |blob| blob_args(&Source::new(blob, "a b/图.png")).map(|args| args.join(" "));
+    fn 取图的请求() {
+        let ask = |blob| blob_ask("/r", &Source::new(blob, "a b/图.png"));
+        let rev = ask(Blob::Rev("HEAD".into())).unwrap();
         assert_eq!(
-            args(Blob::Rev("HEAD".into())).as_deref(),
-            Some("cat-file --filters HEAD:a b/图.png")
+            (rev.rev.as_deref(), rev.path.as_str()),
+            (Some("HEAD"), "a b/图.png")
         );
-        assert_eq!(
-            args(Blob::Index).as_deref(),
-            Some("cat-file --filters :a b/图.png")
-        );
-        assert_eq!(args(Blob::Worktree), None);
-    }
-
-    #[test]
-    fn 取图过了上限就不收了() {
-        let dir = std::env::temp_dir().join(format!("fr-image-limit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| fr_core::git::run(&dir, args).unwrap();
-        git(&["init", "-q"]);
-        std::fs::write(dir.join("big.png"), vec![7u8; 300 * 1024]).unwrap();
-        git(&["add", "big.png"]);
-        let repo = dir.to_string_lossy().to_string();
-        let read = |limit: u64| {
-            let args = blob_args(&Source::new(Blob::Index, "big.png")).unwrap();
-            futures::executor::block_on(read_limited(Channel::Local.git_stream(&repo, args), limit))
-        };
-        assert_eq!(read(100 * 1024), Ok(None));
-        assert_eq!(
-            read(1024 * 1024).unwrap().map(|bytes| bytes.len()),
-            Some(300 * 1024)
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(rev.filters && rev.max_bytes == Some(super::IMAGE_LIMIT));
+        assert_eq!(ask(Blob::Index).unwrap().rev, None);
+        assert!(ask(Blob::Worktree).is_none());
     }
 }

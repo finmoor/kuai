@@ -15,7 +15,6 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::RepoView;
-use super::ops::args;
 
 /// 要打开的网页。
 #[derive(Clone, Debug)]
@@ -26,23 +25,6 @@ pub(super) enum Page {
     Branch(String),
     /// 从这个分支创建合并请求
     NewRequest(String),
-}
-
-/// `git remote -v` 的输出：（远程名，抓取地址）。这条命令给的是展开了 `url.<base>.insteadOf` 的地址，
-/// 读 config 原始值得不到。
-pub(super) fn parse_remote_urls(out: &[u8]) -> Vec<(String, String)> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .filter_map(|line| {
-            let (name, rest) = line.split_once('\t')?;
-            let url = rest.trim().strip_suffix("(fetch)")?.trim();
-            (!name.is_empty() && !url.is_empty()).then(|| (name.to_string(), url.to_string()))
-        })
-        .collect()
-}
-
-pub(super) fn remote_urls_args() -> Vec<String> {
-    args(&["remote", "-v"])
 }
 
 impl RepoView {
@@ -218,53 +200,31 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.default_branch_of(&remote, cx);
-        cx.spawn_in(window, async move |_, cx| {
-            let target = target.await.filter(|target| *target != branch);
-            cx.update(
-                |window, cx| match web.new_request(flavor, &branch, target.as_deref()) {
-                    Some(url) => open(&url, window, cx),
-                    None => {
-                        open(&web.base, window, cx);
-                        let text = tr("无法打开合并请求创建页，已打开仓库首页。");
-                        window.push_notification(Notification::info(text), cx);
-                    }
-                },
-            )
-            .ok();
-        })
-        .detach();
+        let target = self.default_branch_of(&remote);
+        let target = target.filter(|target| *target != branch);
+        match web.new_request(flavor, &branch, target.as_deref()) {
+            Some(url) => open(&url, window, cx),
+            None => {
+                open(&web.base, window, cx);
+                let text = tr("无法打开合并请求创建页，已打开仓库首页。");
+                window.push_notification(Notification::info(text), cx);
+            }
+        }
     }
 
     /// 远程的默认分支：`refs/remotes/<远程>/HEAD` 指着的；没设时按有没有 main、master 猜。
-    fn default_branch_of(&self, remote: &str, cx: &mut Context<Self>) -> Task<Option<String>> {
-        let guess = ["main", "master", "develop"]
-            .into_iter()
-            .find(|name| {
-                let full = format!("{remote}/{name}");
-                self.refs.remotes.iter().any(|branch| branch.name == full)
-            })
-            .map(str::to_string);
-        let Some(channel) = self.channel.clone() else {
-            return Task::ready(guess);
-        };
-        let head = format!("refs/remotes/{remote}/HEAD");
-        let read = channel.git(
-            &self.entry.path,
-            args(&["symbolic-ref", "-q", "--short", &head]),
-        );
-        let prefix = format!("{remote}/");
-        cx.background_spawn(async move {
-            read.await
-                .ok()
-                .filter(|out| out.success())
-                .and_then(|out| {
-                    String::from_utf8_lossy(&out.stdout)
-                        .trim()
-                        .strip_prefix(&prefix)
-                        .map(str::to_string)
+    fn default_branch_of(&self, remote: &str) -> Option<String> {
+        let recorded = (self.remote_heads.iter())
+            .find(|(name, _)| name == remote)
+            .map(|(_, branch)| branch.clone());
+        recorded.or_else(|| {
+            ["main", "master", "develop"]
+                .into_iter()
+                .find(|name| {
+                    let full = format!("{remote}/{name}");
+                    self.refs.remotes.iter().any(|branch| branch.name == full)
                 })
-                .or(guess)
+                .map(str::to_string)
         })
     }
 
@@ -366,28 +326,5 @@ pub(super) fn commit_items(
                 }),
         ),
         None => menu,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_remote_urls;
-
-    #[test]
-    fn 读出各远程的地址() {
-        let out = "origin\tgit@github.com:o/r.git (fetch)
-origin\tgit@github.com:o/r.git (push)
-up.stream\thttps://h/o/r (fetch)
-up.stream\thttps://h/o/r (push)
-bad\t (fetch)
-";
-        assert_eq!(
-            parse_remote_urls(out.as_bytes()),
-            [
-                ("origin".to_string(), "git@github.com:o/r.git".to_string()),
-                ("up.stream".to_string(), "https://h/o/r".to_string()),
-            ]
-        );
-        assert!(parse_remote_urls(b"").is_empty());
     }
 }

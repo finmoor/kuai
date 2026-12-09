@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::events::{Event, Items, StateFeed, Subscribe, Topic};
+use fr_core::operation::Operation;
 use fr_core::protocol::{
     self, ApiError, Archived, Ask, Bundle, DaemonStatus, DialFailure, DirListing, FilePut,
     FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello, HelloAsk, HostEvent,
@@ -29,6 +30,7 @@ use fr_core::protocol::{
     SecretStatus, SessionKind, SubRepos, TermExit, TermInfo, TermMarks, TermOpen, TermOpened,
     method as m,
 };
+use fr_core::repo::Snapshot;
 use fr_core::ssh::no_window;
 use fr_core::store::{Op, Server, Store};
 use fr_core::tasks::{
@@ -84,7 +86,7 @@ type Outgoing = std::sync::mpsc::Sender<(Request, Vec<u8>)>;
 /// 一个请求的回音：结果和附带的字节
 type Reply = BoxFuture<'static, Result<(Value, Vec<u8>)>>;
 
-enum Pending {
+pub(crate) enum Pending {
     Call(oneshot::Sender<Result<(Value, Vec<u8>)>>),
     Stream(mpsc::UnboundedSender<Result<StreamItem>>),
     Watch(mpsc::UnboundedSender<()>),
@@ -109,10 +111,14 @@ enum Pending {
     Load(mpsc::UnboundedSender<Result<fr_core::protocol::SshLoad>>),
     /// 连主机、测试连接（握手带 `host`、`host.test`）：途中来进度，最后是结果
     Dial(Dial),
+    /// 订阅 `repo`：推来的快照、改动照做，交出还原的整份
+    Repo(mpsc::UnboundedSender<Result<Snapshot>>, Items),
+    /// `operation.wait`：变了来一份，最后是做完的样子
+    Operation(mpsc::UnboundedSender<Result<Operation>>),
 }
 
 /// 等着本机的 kuaid 连主机、测试连接：途中的进度报给谁，它替 ssh 问的话怎么问。
-struct Dial {
+pub(crate) struct Dial {
     done: oneshot::Sender<Result<Value>>,
     on_stage: Option<StageHandler>,
     /// 途中说过正在往主机上装 kuaid
@@ -135,7 +141,7 @@ impl Dial {
 /// 连主机、测试连接、转发端口途中替 ssh 问的话是替哪台问的：要连的那台（id、名字），依次经过的
 /// 跳板机（id、名字）。
 #[derive(Clone, Default)]
-struct Names {
+pub(crate) struct Names {
     target: String,
     name: Option<String>,
     jumps: Vec<(String, String)>,
@@ -364,6 +370,44 @@ impl Connection {
     /// 下；常驻进程没在跑由转接程序拉起。会阻塞，放在后台线程里调用。
     pub fn connect_local() -> Result<Connection> {
         Self::local(&Binaries::find()?)
+    }
+
+    /// 这个进程共用的一条到本机 kuaid 的连接：本机仓库的读（`repo.*`）经它，Kuai 的本机终端、
+    /// 仓库列表也用它。头一次要时连（[`Self::connect_local`]，在自己的线程里），断了、没连上的下次要
+    /// 时重连；正在连的沿用。
+    pub fn shared_local() -> BoxFuture<'static, Result<Arc<Connection>>> {
+        type Connecting = future::Shared<BoxFuture<'static, Result<Arc<Connection>, String>>>;
+        static SHARED: Mutex<Option<Connecting>> = Mutex::new(None);
+        let connecting = {
+            let mut slot = SHARED.lock().unwrap();
+            let usable = (slot.as_ref()).filter(|connecting| match connecting.peek() {
+                None => true,
+                Some(Ok(conn)) => conn.is_alive(),
+                Some(Err(_)) => false,
+            });
+            match usable {
+                Some(connecting) => connecting.clone(),
+                None => {
+                    let (tx, rx) = oneshot::channel();
+                    let connect = move || {
+                        let conn = Connection::connect_local();
+                        let _ = tx.send(conn.map(Arc::new).map_err(|err| format!("{err:#}")));
+                    };
+                    let spawned = std::thread::Builder::new()
+                        .name("kuai-local".into())
+                        .spawn(connect);
+                    let connecting = async move {
+                        spawned.map_err(|err| err.to_string())?;
+                        (rx.await).unwrap_or_else(|_| Err(tr("主机连接已断开").to_string()))
+                    }
+                    .boxed()
+                    .shared();
+                    *slot = Some(connecting.clone());
+                    connecting
+                }
+            }
+        };
+        async move { connecting.await.map_err(|err| anyhow!(err)) }.boxed()
     }
 
     /// [`Self::connect_local`]，用找好的随带的 kuaid。
@@ -884,16 +928,28 @@ impl Connection {
         pending: Pending,
         fail: impl FnOnce(anyhow::Error),
     ) -> Box<dyn Send> {
-        let id = self.inner.next_id();
-        self.inner.pending.lock().unwrap().insert(id, pending);
         let params = Subscribe {
             topics: vec![topic],
             ..Default::default()
         };
+        let params = serde_json::to_value(params).unwrap_or_default();
+        self.open_stream(m::EVENTS_SUBSCRIBE, params, pending, fail)
+    }
+
+    /// 发一个流式的请求：推来的、最后的结果交给 `pending`；发不出去交给 `fail`。返回的丢弃时取消。
+    pub(crate) fn open_stream(
+        &self,
+        method: &str,
+        params: Value,
+        pending: Pending,
+        fail: impl FnOnce(anyhow::Error),
+    ) -> Box<dyn Send> {
+        let id = self.inner.next_id();
+        self.inner.pending.lock().unwrap().insert(id, pending);
         let request = Request {
             id,
-            method: m::EVENTS_SUBSCRIBE.into(),
-            params: serde_json::to_value(params).unwrap_or_default(),
+            method: method.into(),
+            params,
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
@@ -1651,7 +1707,7 @@ impl Connection {
     }
 
     /// 发一个请求，等它的响应。返回的 future 被丢弃时向 kuaid 发取消。
-    fn call(
+    pub(crate) fn call(
         &self,
         method: &str,
         params: Value,
@@ -1690,7 +1746,7 @@ fn saved_hosts(
     .boxed()
 }
 
-fn parsed<T: serde::de::DeserializeOwned>(result: Value) -> Result<T> {
+pub(crate) fn parsed<T: serde::de::DeserializeOwned>(result: Value) -> Result<T> {
     serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))
 }
 
@@ -2182,6 +2238,18 @@ impl Inner {
                         let _ = tx.unbounded_send(parsed(load));
                     }
                 }
+                Some(Pending::Repo(tx, items)) => {
+                    let snapshot = event(&mut response)
+                        .and_then(|e| items.apply(e))
+                        .and_then(|()| Snapshot::from_items(items));
+                    broken = snapshot.is_err();
+                    let _ = tx.unbounded_send(snapshot);
+                }
+                Some(Pending::Operation(tx)) => {
+                    if let Some(now) = response.result.take() {
+                        let _ = tx.unbounded_send(parsed(now));
+                    }
+                }
                 _ => {}
             }
             let stop = lagging || broken;
@@ -2280,6 +2348,14 @@ impl Inner {
             Pending::Dial(dial) => {
                 let _ = dial.done.send(outcome);
             }
+            Pending::Repo(tx, _) => {
+                if let Err(err) = outcome {
+                    let _ = tx.unbounded_send(Err(err));
+                }
+            }
+            Pending::Operation(tx) => {
+                let _ = tx.unbounded_send(outcome.and_then(parsed));
+            }
         }
     }
 
@@ -2333,6 +2409,12 @@ impl Inner {
                 }
                 Pending::Dial(dial) => {
                     let _ = dial.done.send(Err(anyhow!(message.clone())));
+                }
+                Pending::Repo(tx, _) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
+                }
+                Pending::Operation(tx) => {
+                    let _ = tx.unbounded_send(Err(anyhow!(message.clone())));
                 }
                 Pending::Watch(_) => {}
             }

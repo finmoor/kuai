@@ -121,10 +121,12 @@ kuai task delete <task>… --yes          # Delete the runs too
 
 ## Repositories, Workspaces, and Presets
 
-These are lists in Kuai. Adding or removing entries does not move or delete directories or perform Git operations (use `git` directly).
+These are lists in Kuai. Adding or removing entries does not move or delete directories. `repo status`, `fetch`, and `pull` check, fetch, and pull (fast-forward only) the listed repositories in bulk; use `git` directly for anything else.
 
 ```sh
 kuai repo list | add <dir>… | remove <repo>… | rename <repo> [<name>]
+kuai repo status [<repo>…]                       # Branch, changes, commits ahead/behind upstream
+kuai repo fetch [<repo>…] [--prune] | pull [<repo>…]   # All listed repositories when omitted
 kuai workspace list | show <workspace> | add <name> | rename <workspace> <name> | delete <workspace>…
 kuai workspace add-repo <workspace> <dir>… | remove-repo <workspace> <repo>…
 kuai preset list | show <preset> | add | set <preset> | delete <preset>…

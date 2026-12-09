@@ -8,7 +8,8 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use std::ops::Range;
 
-use fr_core::blame::{self, Blame};
+use fr_core::blame::Blame;
+use fr_core::repo::BlameAsk;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{
@@ -74,16 +75,21 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let request = channel.git(&self.entry.path, blame::args_at(rev.as_deref(), &path));
+        let ask = BlameAsk {
+            repo: self.entry.path.clone(),
+            path: path.clone(),
+            rev: rev.clone(),
+        };
+        let request = channel.repo_blame(&ask);
         let task = cx.spawn(async move |this, cx| {
-            let result = request.await.and_then(|out| out.ok());
+            let result = request.await;
             this.update(cx, |this, cx| {
                 let Some(view) = &mut this.blame else {
                     return;
                 };
                 match result {
-                    Ok(out) => {
-                        let data = blame::parse(&out);
+                    Ok((result, lines)) => {
+                        let data = Blame::from_result(result, &lines);
                         view.texts = data
                             .lines
                             .iter()

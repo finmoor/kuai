@@ -6,8 +6,6 @@
 //! 文件清单和每个文件的改动分开取：两个分支可能差几百个文件，一次全取出来又慢又占地方，
 //! 点哪个文件取哪个。
 
-use crate::patch;
-
 /// 比较的一端。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
@@ -63,26 +61,7 @@ pub fn export_args(base: &End, other: &End, from_base: bool) -> Option<Vec<Strin
     Some(args)
 }
 
-/// 两端之间改了哪些文件：状态和增删行数一次取回来（[`parse_files`]）。
-pub fn files_args(base: &End, other: &End, from_base: bool) -> Option<Vec<String>> {
-    let mut args: Vec<String> = [
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--raw",
-        "--numstat",
-        "-z",
-        "-M",
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend(ends(base, other, from_base)?);
-    args.push("--".into());
-    Some(args)
-}
-
-/// 解析 [`files_args`] 的输出：前一半是 `--raw` 的记录（状态和路径），后一半是 `--numstat` 的
+/// 解析 `git diff --raw --numstat -z` 的输出（kuaid 取两端之间改了哪些文件时用）：前一半是 `--raw` 的记录（状态和路径），后一半是 `--numstat` 的
 /// （增删行数和路径），都以 NUL 分隔；改名、复制的记录后面跟两个路径。
 pub fn parse_files(out: &[u8]) -> Vec<File> {
     let text = String::from_utf8_lossy(out);
@@ -153,34 +132,6 @@ pub fn parse_files(out: &[u8]) -> Vec<File> {
     files
 }
 
-/// 一个文件在两端之间的改动。改名的把原路径也带上，才看得到改名前后的对比。
-/// 前缀写死成 a/ b/，不受用户的 diff 配置影响。
-pub fn patch_args(
-    base: &End,
-    other: &End,
-    from_base: bool,
-    path: &str,
-    orig_path: Option<&str>,
-) -> Option<Vec<String>> {
-    let mut args: Vec<String> = [
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "-M",
-        "-U3",
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend(ends(base, other, from_base)?);
-    args.push("--".into());
-    args.push(path.to_string());
-    args.extend(orig_path.map(String::from));
-    Some(args)
-}
-
 /// 把磁盘上的文件存成 blob（`hash-object -w`，和 `git add` 一样先过 clean 过滤器），输出一行一个
 /// 哈希，顺序和 `paths` 一样。提交里有、工作区里取消了跟踪但文件还在（`git rm --cached`）时，
 /// git 的比较说它删了、工作区状态说它没跟踪：拿提交里的版本和存下来的这一份比（[`blob_patch_args`]）。
@@ -247,17 +198,6 @@ pub fn name_blob(patch: &[u8], blob: &str, path: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// 工作区里没跟踪的文件：对比是工作区时显示成新文件，基准是工作区时显示成删掉的。
-/// 退出码 1 表示有差异，属于正常结果。
-pub fn untracked_patch_args(path: &str, worktree_is_base: bool) -> Vec<String> {
-    let mut args = patch::untracked_args(path);
-    if worktree_is_base {
-        // 放在 `diff` 后面
-        args.insert(1, "-R".into());
-    }
-    args
-}
-
 /// 这一端按提交算是哪个：工作区按 HEAD 算（数两边各多了哪些提交时用）。
 pub fn rev_of(end: &End) -> &str {
     match end {
@@ -293,17 +233,6 @@ pub fn parse_count(out: &[u8]) -> Option<(usize, usize)> {
     let behind = parts.next()?.parse().ok()?;
     let ahead = parts.next()?.parse().ok()?;
     Some((behind, ahead))
-}
-
-/// 把用户填的哈希、引用名解析成提交的完整哈希（`^{commit}`：标签解开，不是提交的报错）。
-/// 以 `-` 开头的会被当成选项，调用的地方先挡掉（旧版 git 没有 `--end-of-options`）。
-pub fn resolve_args(rev: &str) -> Vec<String> {
-    vec![
-        "rev-parse".into(),
-        "--verify".into(),
-        "--quiet".into(),
-        format!("{rev}^{{commit}}"),
-    ]
 }
 
 #[cfg(test)]
@@ -358,24 +287,17 @@ mod tests {
             let from = args.iter().position(|arg| arg == "-M").unwrap();
             args[from + 1..].join(" ")
         };
-        assert_eq!(tail(files_args(&rev("a"), &rev("b"), false)), "a b --");
-        assert_eq!(tail(files_args(&rev("a"), &End::Worktree, false)), "a --");
+        assert_eq!(tail(export_args(&rev("a"), &rev("b"), false)), "a b --");
+        assert_eq!(tail(export_args(&rev("a"), &End::Worktree, false)), "a --");
         // 基准是工作区：倒过来比
         assert_eq!(
-            tail(files_args(&End::Worktree, &rev("b"), false)),
+            tail(export_args(&End::Worktree, &rev("b"), false)),
             "-R b --"
         );
-        assert!(files_args(&End::Worktree, &End::Worktree, false).is_none());
-        let patch = patch_args(&rev("a"), &rev("b"), false, "new.rs", Some("old.rs")).unwrap();
-        assert_eq!(patch[patch.len() - 5..].join(" "), "a b -- new.rs old.rs");
+        assert!(export_args(&End::Worktree, &End::Worktree, false).is_none());
         // 只看对比引入的：两端都是提交时从共同祖先比；有一端是工作区时照旧直接比
-        assert_eq!(tail(files_args(&rev("a"), &rev("b"), true)), "a...b --");
-        assert_eq!(tail(files_args(&rev("a"), &End::Worktree, true)), "a --");
-        let patch = patch_args(&rev("a"), &rev("b"), true, "x", None).unwrap();
-        assert_eq!(patch[patch.len() - 3..].join(" "), "a...b -- x");
-        assert!(patch.contains(&"-U3".to_string()));
-        assert_eq!(untracked_patch_args("x", true)[..2].join(" "), "diff -R");
-        assert_eq!(untracked_patch_args("x", false)[0], "diff");
+        assert_eq!(tail(export_args(&rev("a"), &rev("b"), true)), "a...b --");
+        assert_eq!(tail(export_args(&rev("a"), &End::Worktree, true)), "a --");
     }
 
     #[test]
@@ -430,6 +352,5 @@ mod tests {
         assert_eq!(parse_count(b"2\t5\n"), Some((2, 5)));
         assert_eq!(parse_count(b""), None);
         assert_eq!(rev_of(&End::Worktree), "HEAD");
-        assert_eq!(resolve_args("v1.0").last().unwrap(), "v1.0^{commit}");
     }
 }

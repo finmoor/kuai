@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
+use fr_core::repo::{ChangedFile, DiffAsk, End};
 use fr_core::status::{Entry, Kind};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -41,36 +42,14 @@ pub(in crate::repo) fn staged_of(entry: &Entry) -> Staged {
     }
 }
 
-/// 拆 `git diff --numstat -z` 的输出：路径 →（加的行 + 删的行）。二进制文件（写的是 `-`）算 0。
-fn parse_numstat(out: &[u8]) -> HashMap<String, u32> {
-    let mut map = HashMap::new();
-    let mut rest = out;
-    let field = |rest: &mut &[u8], end: u8| -> Option<String> {
-        let at = rest.iter().position(|b| *b == end)?;
-        let text = String::from_utf8_lossy(&rest[..at]).into_owned();
-        *rest = &rest[at + 1..];
-        Some(text)
-    };
-    while !rest.is_empty() {
-        let (Some(added), Some(removed)) = (field(&mut rest, b'\t'), field(&mut rest, b'\t'))
-        else {
-            break;
-        };
-        // 改名：数字后面紧跟 NUL，接着是旧路径、新路径
-        let path = if rest.first() == Some(&0) {
-            rest = &rest[1..];
-            let _old = field(&mut rest, 0);
-            field(&mut rest, 0)
-        } else {
-            field(&mut rest, 0)
-        };
-        let Some(path) = path else {
-            break;
-        };
-        let n = |text: &str| text.parse::<u32>().unwrap_or(0);
-        map.insert(path, n(&added) + n(&removed));
-    }
-    map
+/// 改了的文件 →（加的行 + 删的行）。二进制文件（没有行数）算 0。
+fn line_counts(files: Vec<ChangedFile>) -> HashMap<String, u32> {
+    (files.into_iter())
+        .map(|file| {
+            let lines = file.added.unwrap_or(0) + file.removed.unwrap_or(0);
+            (file.path, lines)
+        })
+        .collect()
 }
 
 impl RepoView {
@@ -138,23 +117,14 @@ impl RepoView {
             return;
         };
         let repo = self.entry.path.clone();
-        let args = |cached: bool| {
-            let mut args: Vec<String> = vec!["diff".into(), "--numstat".into(), "-z".into()];
-            if cached {
-                args.push("--cached".into());
-                args.push("--find-renames".into());
-            }
-            args
-        };
-        let staged = channel.git(&repo, args(true));
-        let unstaged = channel.git(&repo, args(false));
+        // 已暂存的：HEAD 到暂存区；没暂存的：暂存区到工作区
+        let ask = |to: End| DiffAsk::new(repo.clone(), to);
+        let staged = channel.repo_diff_files(&ask(End::Index));
+        let unstaged = channel.repo_diff_files(&ask(End::Worktree));
         self.changes.numstat_task = Some(cx.spawn(async move |this, cx| {
             let (staged, unstaged) = futures::join!(staged, unstaged);
-            let read = |out: anyhow::Result<fr_channel::GitOutput>| {
-                out.ok()
-                    .filter(|out| out.success())
-                    .map(|out| parse_numstat(&out.stdout))
-                    .unwrap_or_default()
+            let read = |files: anyhow::Result<Vec<ChangedFile>>| {
+                files.map(line_counts).unwrap_or_default()
             };
             let (staged, unstaged) = (read(staged), read(unstaged));
             this.update(cx, |this, cx| {
@@ -887,28 +857,28 @@ fn tri_check(id: impl Into<ElementId>, state: Staged, enabled: bool, cx: &App) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Staged, parse_numstat, staged_of};
+    use super::{Staged, line_counts, staged_of};
+    use fr_core::repo::ChangedFile;
     use fr_core::status::{Entry, Kind};
 
     #[test]
-    fn 已推送到哪些远程分支_不算默认分支的别名() {
-        // `git branch -r --contains HEAD --format=%(refname:lstrip=2)` 的输出
-        let out = b"origin/HEAD\norigin/main\nupstream/dev\n";
-        assert_eq!(
-            super::super::remote_names(out),
-            vec!["origin/main".to_string(), "upstream/dev".to_string()]
-        );
-    }
-
-    #[test]
     fn 读行数() {
-        let out = b"3\t1\tsrc/a.rs\x00-\t-\timg.png\x002\t0\t\x00old.txt\x00new.txt\x00";
-        let map = parse_numstat(out);
+        let file = |path: &str, lines: Option<(u32, u32)>| ChangedFile {
+            path: path.into(),
+            added: lines.map(|(added, _)| added),
+            removed: lines.map(|(_, removed)| removed),
+            ..Default::default()
+        };
+        let map = line_counts(vec![
+            file("src/a.rs", Some((3, 1))),
+            file("img.png", None),
+            file("new.txt", Some((2, 0))),
+        ]);
         assert_eq!(map.get("src/a.rs"), Some(&4));
         assert_eq!(map.get("img.png"), Some(&0));
         assert_eq!(map.get("new.txt"), Some(&2));
         assert_eq!(map.len(), 3);
-        assert!(parse_numstat(b"").is_empty());
+        assert!(line_counts(Vec::new()).is_empty());
     }
 
     #[test]

@@ -42,10 +42,6 @@ pub(super) struct Commit {
 /// 「钩子未通过」那条通知的标识：同一时间只留一条。
 struct HookNote;
 
-/// 列出装着（存在、能执行）的钩子：参数是要问的钩子名，装着的各输出一行。钩子目录按
-/// `core.hooksPath` 走（`rev-parse --git-path` 认得）。
-const HOOKS: &str = r#"alias.fr-hooks=!f(){ for n in "$@"; do p=$(git rev-parse --git-path "hooks/$n"); [ -f "$p" ] && [ -x "$p" ] && echo "$n"; done; return 0; }; f"#;
-
 /// 提交时会跑的钩子
 const COMMIT_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
 
@@ -258,7 +254,7 @@ impl RepoView {
         self.hooks_present(&COMMIT_HOOKS, cx)
     }
 
-    /// `names` 里的钩子哪几个装着（存在、能执行）。读不到按没有算。
+    /// `names` 里的钩子哪几个装着（存在、能执行，按 `core.hooksPath`）。读不到按没有算。
     fn hooks_present(
         &self,
         names: &'static [&'static str],
@@ -267,18 +263,11 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return Task::ready(Vec::new());
         };
-        let mut list = vec!["-c".to_string(), HOOKS.into(), "fr-hooks".into()];
-        list.extend(names.iter().map(|name| name.to_string()));
-        let read = channel.git(&self.entry.path, list);
+        let read = channel.repo_hooks(&self.entry.path, names);
         cx.background_spawn(async move {
-            let Some(out) = read.await.ok().filter(|out| out.success()) else {
-                return Vec::new();
-            };
-            let text = String::from_utf8_lossy(&out.stdout);
-            names
-                .iter()
-                .copied()
-                .filter(|name| text.lines().any(|line| line.trim() == *name))
+            let present = read.await.unwrap_or_default();
+            (names.iter().copied())
+                .filter(|name| present.iter().any(|have| have == name))
                 .collect()
         })
     }

@@ -150,13 +150,28 @@ mod imp {
         }
         if std::fs::rename(&fresh, entry).is_err() {
             // 入口正被运行着（终端里开着 kuai）：改名挪开再换上
-            let _ = std::fs::rename(entry, dir.join(format!("kuai.{stamp}.old")));
-            std::fs::rename(&fresh, entry).inspect_err(|_| {
+            let _ = rename(entry, &dir.join(format!("kuai.{stamp}.old")));
+            rename(&fresh, entry).inspect_err(|_| {
                 let _ = std::fs::remove_file(&fresh);
             })?;
         }
         sweep(dir);
         Ok(())
+    }
+
+    /// 改名。刚起的进程、杀毒软件会短暂占着文件（拒绝访问、共享冲突）：稍等再试，共等约 0.6 秒。
+    /// rustup 同样这么做（rust-lang/rustup#1870）。
+    fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+        let mut wait = 10;
+        loop {
+            match std::fs::rename(from, to) {
+                Err(err) if wait <= 320 && matches!(err.raw_os_error(), Some(5 | 32)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                    wait *= 2;
+                }
+                done => return done,
+            }
+        }
     }
 
     /// 删掉挪开的旧入口、上次没换上的，和 2.0.0 的入口 `kuaid.exe`（还在运行的删不掉：改名挪开，
@@ -173,7 +188,7 @@ mod imp {
                 let _ = std::fs::remove_file(entry.path());
             } else if name == "kuaid.exe" && std::fs::remove_file(entry.path()).is_err() {
                 let away = dir.join(format!("kuaid.{}.old", std::process::id()));
-                let _ = std::fs::rename(entry.path(), away);
+                let _ = rename(&entry.path(), &away);
             }
         }
     }

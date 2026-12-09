@@ -207,30 +207,11 @@ impl RepoScan {
 /// 找仓库目录里的子仓库，去掉建在里面的工作树；第二项是没找全（到了上限）。找不了（目录一时读不了）
 /// 是 None。
 async fn find_subs(channel: &Channel, entry: &RepoEntry) -> Option<(Vec<String>, bool)> {
-    let found = channel.fs_repos(&entry.path);
-    let nul = fr_core::worktree::has_nul(channel.git_version());
-    let trees = channel.git(&entry.path, fr_core::worktree::list_args(nul));
-    let (found, trees) = futures::join!(found, trees);
-    let trees: Vec<String> = trees
-        .and_then(|out| out.ok())
-        .map(|out| {
-            fr_core::worktree::parse(&out, nul)
-                .into_iter()
-                .map(|tree| tree.path)
-                .collect()
-        })
-        .unwrap_or_default();
-    match found {
+    match channel.fs_repos(&entry.path).await {
         Ok(found) => {
-            let subs = found
-                .repos
-                .into_iter()
-                .filter(|relative| {
-                    let full = sub_path(entry, relative);
-                    !trees
-                        .iter()
-                        .any(|tree| fr_core::worktree::same_path(tree, &full))
-                })
+            let trees = found.worktrees;
+            let subs = (found.repos.into_iter())
+                .filter(|relative| !trees.contains(relative))
                 .collect();
             Some((subs, found.truncated))
         }

@@ -693,14 +693,13 @@ fn 快速模式的状态和用不了的原因() {
 #[test]
 fn settings_里设的环境变量交给程序() {
     use std::io::Read as _;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap();
-    let dir = root
-        .join("target")
-        .join("tmp")
-        .join(format!("claude-settings-env-{}", std::process::id()));
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // 交叉编译的测试拿到别的电脑上跑，没有源码目录：用系统临时目录
+    let base = match manifest.ancestors().nth(2) {
+        Some(root) if manifest.is_dir() => root.join("target").join("tmp"),
+        _ => std::env::temp_dir(),
+    };
+    let dir = base.join(format!("claude-settings-env-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     #[cfg(windows)]
     let program = {

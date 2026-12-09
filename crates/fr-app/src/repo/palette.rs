@@ -447,21 +447,12 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return Task::ready(Err(tr("尚未连接").to_string()));
         };
-        let read = channel.git(&self.entry.path, vec!["ls-files".into(), "-z".into()]);
+        let read = channel.repo_files(&self.entry.path, fr_core::repo::FilesKind::Tracked);
         cx.background_spawn(async move {
-            let out = read
-                .await
-                .and_then(|out| out.ok())
-                .map_err(|err| format!("{err:#}"))?;
-            let mut files: Vec<SharedString> = out
-                .split(|b| *b == 0)
-                .filter(|part| !part.is_empty())
-                .take(FILES_MAX)
-                .map(|part| SharedString::from(String::from_utf8_lossy(part).into_owned()))
-                .collect();
-            // 有冲突的文件每个版本各列一行（相邻）
-            files.dedup();
-            Ok(files)
+            let list = read.await.map_err(|err| format!("{err:#}"))?;
+            Ok((list.into_iter().take(FILES_MAX))
+                .map(SharedString::from)
+                .collect())
         })
     }
 

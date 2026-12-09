@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use fr_core::i18n::tr;
+use fr_core::repo::{BlobAsk, TreeAsk};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -24,6 +25,8 @@ use crate::ui;
 const MAX_ROWS: usize = 1500;
 /// 预览最多读这么大
 const MAX_PREVIEW: usize = 4 * 1024 * 1024;
+/// 另存时最多取这么大
+const SAVE_MAX: u64 = 512 << 20;
 
 /// 一个提交时的全部文件。
 pub(super) struct CommitTree {
@@ -83,25 +86,19 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let args = ["ls-tree", "-r", "-z", "--name-only", &commit]
-            .map(String::from)
-            .to_vec();
-        let request = channel.git(&self.entry.path, args);
+        let request = channel.repo_tree(&TreeAsk {
+            repo: self.entry.path.clone(),
+            rev: commit.clone(),
+        });
         let task = cx.spawn(async move |this, cx| {
-            let result = request.await.and_then(|out| out.ok());
+            let result = request.await;
             this.update(cx, |this, cx| {
                 let Some(tree) = &mut this.history.tree else {
                     return;
                 };
                 tree.loading = false;
                 match result {
-                    Ok(out) => {
-                        tree.paths = out
-                            .split(|b| *b == 0)
-                            .filter(|name| !name.is_empty())
-                            .map(|name| String::from_utf8_lossy(name).into_owned())
-                            .collect();
-                    }
+                    Ok(paths) => tree.paths = paths,
                     Err(err) => tree.error = Some(format!("{err:#}").into()),
                 }
                 cx.notify();
@@ -307,13 +304,16 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let request = channel.git(
-            &self.entry.path,
-            vec!["show".into(), format!("{commit}:{path}")],
-        );
+        let request = channel.repo_blob(&BlobAsk {
+            repo: self.entry.path.clone(),
+            path: path.clone(),
+            rev: Some(commit.clone()),
+            max_bytes: Some(MAX_PREVIEW as u64),
+            ..Default::default()
+        });
         let shown = path.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = request.await.and_then(|out| out.ok());
+            let result = request.await;
             this.update_in(cx, |this, window, cx| {
                 let Some(preview) = &mut this.history.preview else {
                     return;
@@ -326,19 +326,19 @@ impl RepoView {
                     Err(err) => {
                         preview.note = Some(tf!("无法读取：{err}", err = format!("{err:#}")).into())
                     }
-                    Ok(bytes) if bytes.len() > MAX_PREVIEW => {
+                    Ok((blob, _)) if blob.truncated => {
                         preview.note = Some(
                             tf!(
                                 "文件过大（{size}），请另存后查看。",
-                                size = crate::text::human_size(bytes.len() as u64)
+                                size = crate::text::human_size(blob.size)
                             )
                             .into(),
                         )
                     }
-                    Ok(bytes) if bytes[..bytes.len().min(8000)].contains(&0) => {
+                    Ok((_, bytes)) if bytes[..bytes.len().min(8000)].contains(&0) => {
                         preview.note = Some(tr("二进制文件，请另存后查看。").into())
                     }
-                    Ok(bytes) => {
+                    Ok((_, bytes)) => {
                         let text = crate::text::decode(&bytes).replace("\r\n", "\n");
                         let (lang, _) = super::files::language(&shown);
                         let editor = cx.new(|cx| {
@@ -390,11 +390,20 @@ impl RepoView {
             let Ok(Ok(Some(dest))) = chosen.await else {
                 return;
             };
-            let result = channel
-                .git(&repo, vec!["show".into(), format!("{commit}:{path}")])
-                .await
-                .and_then(|out| out.ok())
-                .and_then(|bytes| std::fs::write(&dest, bytes).map_err(anyhow::Error::from));
+            let ask = BlobAsk {
+                repo,
+                path,
+                rev: Some(commit),
+                max_bytes: Some(SAVE_MAX),
+                ..Default::default()
+            };
+            let result = (channel.repo_blob(&ask).await).and_then(|(blob, bytes)| {
+                if blob.truncated {
+                    let size = crate::text::human_size(blob.size);
+                    anyhow::bail!(tf!("文件过大（{size}）", size));
+                }
+                std::fs::write(&dest, bytes).map_err(anyhow::Error::from)
+            });
             let Err(err) = result else {
                 return;
             };

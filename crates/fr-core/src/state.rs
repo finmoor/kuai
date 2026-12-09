@@ -3,10 +3,13 @@
 //! 这些操作遇到冲突停下来时，git 目录里会留下 `MERGE_HEAD` 之类的伪引用。
 //! 用一条 `git cat-file --batch-check` 把它们都问一遍，本机和服务器上的仓库都能用。
 
+use serde::{Deserialize, Serialize};
+
 use crate::i18n::tr;
 
 /// 进行到一半的操作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InProgress {
     Merge,
     Rebase,
