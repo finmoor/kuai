@@ -10,6 +10,7 @@
 - 新增 `kuai repo status`、`kuai repo fetch`、`kuai repo pull`：批量查看、获取、拉取名单中的仓库
 - 修复提交详情、比较页中改动较短的文件名显示不全
 - 修复定时任务运行 AI 程序时，它回答完以后的运行都被跳过
+- 「已归档」中 OpenCode、Antigravity CLI 的会话也可「继续」
 
 ## 2.2.0
 

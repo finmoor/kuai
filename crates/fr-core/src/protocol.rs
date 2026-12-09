@@ -1399,7 +1399,7 @@ pub struct Archived {
     /// 认出的 AI 程序（`claude`、`codex` 这样的进程名）；没认出是空
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program: String,
-    /// 能接着对话的会话号（Claude Code、Codex）
+    /// 能接着对话的会话号（Claude Code、Codex、OpenCode、Antigravity CLI）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
     /// 对话会话的：恢复时接着用存下的对话，`resume` 是程序那边的会话号

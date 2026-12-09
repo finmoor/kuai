@@ -2,8 +2,8 @@
 //!
 //! - 存在 `~/.kuai/archive/`：一条一个 `<编号>.json`（[`Stored`]）和 `<编号>.bin`（还原画面用的输出）。
 //! - 在跑的会话每 [`TICK`] 看一次里面的 AI 程序和它的会话号（Claude Code 按登记文件，Codex 按会话
-//!   记录，见 [`codex_session`]），每 [`SAVE_EVERY`] 次把画面变了的存进 `live/<会话编号>.*`：常驻进程
-//!   意外退出时来不及归档，下次启动按它补（[`Archive::recover`]）。
+//!   记录，见 [`codex_session`]；OpenCode、Antigravity CLI 见 `resume.rs`），每 [`SAVE_EVERY`] 次把画面
+//!   变了的存进 `live/<会话编号>.*`：常驻进程意外退出时来不及归档，下次启动按它补（[`Archive::recover`]）。
 //! - 定时任务的终端不归档（任务页自己存画面）。
 //! - 有变化推给订阅 `archives` 的客户端（见 `events`）。
 
@@ -67,9 +67,15 @@ struct Live {
     resume: Option<String>,
     #[serde(default)]
     entered: bool,
-    /// 第一次看到 codex 在跑的时候
+    /// 第一次看到这个 AI 程序在跑的时候（Codex、OpenCode、Antigravity CLI 找会话号用）
     #[serde(skip)]
-    codex_since: Option<SystemTime>,
+    since: Option<SystemTime>,
+    /// 认出的 Antigravity CLI 日志
+    #[serde(skip)]
+    agy: Option<crate::resume::AgyLog>,
+    /// 什么时候去问 OpenCode
+    #[serde(skip)]
+    opencode: crate::resume::OpenCodeAsk,
     /// 上次存画面时屏幕最后一次变的时候
     #[serde(skip)]
     saved: Option<Option<Instant>>,
@@ -452,25 +458,61 @@ impl Archive {
                 .running(&procs)
                 .iter()
                 .find_map(|name| agent_of(name));
-            if let Some(agent) = agent {
-                live.program = agent.to_string();
+            // 换了程序：上一个的会话号接不上这一个
+            if let Some(agent) = agent
+                && live.program != agent
+            {
+                live = Live {
+                    program: agent.to_string(),
+                    resume: None,
+                    since: None,
+                    agy: None,
+                    opencode: Default::default(),
+                    ..live
+                };
             }
-            match agent {
-                Some("claude") => {
-                    let found = session.shell_pid().and_then(|shell| {
-                        crate::claude_code::find(&crate::claude_code::claude_dir(), shell)
-                    });
+            let since = *live.since.get_or_insert_with(SystemTime::now);
+            let shell = session.shell_pid();
+            match (agent, shell) {
+                (Some("claude"), Some(shell)) => {
+                    let found = crate::claude_code::find(&crate::claude_code::claude_dir(), shell);
                     if let Some((_, _, registered)) = found
                         && fr_core::claude_code::valid_session(&registered.session)
                     {
                         live.resume = Some(registered.session);
                     }
                 }
-                Some("codex") => {
-                    let since = *live.codex_since.get_or_insert_with(SystemTime::now);
-                    let taken = self.codex_taken(&session.id);
+                (Some("codex"), _) => {
+                    let taken = self.taken("codex", &session.id);
                     if let Some(id) = codex_session(&codex_home(), &session.cwd, since, &taken) {
                         live.resume = Some(id);
+                    }
+                }
+                (Some("agy"), Some(shell)) => {
+                    let dir = crate::resume::agy_dir();
+                    if let Some(id) =
+                        crate::resume::agy_session(&dir, &procs, shell, &mut live.agy, since)
+                    {
+                        live.resume = Some(id);
+                    }
+                }
+                (Some("opencode"), Some(shell)) => {
+                    let title = session.title();
+                    let title = crate::resume::opencode_title(&title);
+                    if live.opencode.due(title) {
+                        let taken = self.taken("opencode", &session.id);
+                        let found = crate::resume::opencode_session(
+                            &procs,
+                            shell,
+                            &session.cwd,
+                            title,
+                            since,
+                            &taken,
+                        );
+                        live.opencode.asked(found.is_some());
+                        if let Some(id) = found {
+                            live.resume = Some(id);
+                        }
                     }
                 }
                 _ => {}
@@ -502,13 +544,13 @@ impl Archive {
             .retain(|term, _| seen.contains(term));
     }
 
-    /// 别的在跑的会话已经认了的 Codex 会话号。
-    fn codex_taken(&self, term: &str) -> HashSet<String> {
+    /// 别的在跑的会话已经认了的 `program`（`codex` 这样）的会话号。
+    fn taken(&self, program: &str, term: &str) -> HashSet<String> {
         let state = self.state.lock().unwrap();
         state
             .live
             .iter()
-            .filter(|(other, live)| *other != term && live.program == "codex")
+            .filter(|(other, live)| *other != term && live.program == program)
             .filter_map(|(_, live)| live.resume.clone())
             .collect()
     }

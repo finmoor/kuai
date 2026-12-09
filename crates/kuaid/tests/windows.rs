@@ -2361,6 +2361,77 @@ fn 真程序_替它信任以后不再问() {
     assert!(report.iter().all(|(.., after)| !after), "信任以后还在问");
 }
 
+/// 真的 OpenCode、Antigravity CLI：在终端里说一句话，归档时认出它们的会话号，用「继续」的命令
+/// （`opencode --session`、`agy --conversation`）接得上这次的对话。要这台电脑上装着、登录过；会花一点
+/// 额度，在临时目录下 `kuai-real-resume-` 开头的仓库里留下会话（还有对它的信任、输入记录），测完由人
+/// 删掉（打出了会话号）。
+/// `cargo test -p kuaid --test windows -- --ignored --nocapture 真程序_归档`
+#[test]
+#[ignore]
+fn 真程序_归档认出_opencode_agy_的会话号_继续接得上() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-real-resume");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let base = std::env::temp_dir().join(format!("kuai-real-resume-{}", std::process::id()));
+    let mut failed = Vec::new();
+    for (program, resume) in [("agy", "--conversation"), ("opencode", "--session")] {
+        let repo = base.join(program);
+        make_repo(&repo);
+        if program == "agy" {
+            let ask =
+                json!({ "style": "antigravity", "command": "agy", "repo": repo, "grant": true });
+            client.call("trust.grant", ask);
+        }
+        let token = format!("kuai-resume-{program}-{}", std::process::id());
+        let key = format!("{}\u{1f}9", repo.display());
+        let (stream, opened) = client.open(&key, &repo);
+        client.line(&opened.term, program);
+        std::thread::sleep(Duration::from_secs(12));
+        let text = format!("{token}. Reply with OK only.");
+        client.send(
+            "term.input",
+            json!({ "term": opened.term }),
+            text.as_bytes(),
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        client.send("term.input", json!({ "term": opened.term }), b"\r");
+        // 等它回答完，归档那边看过几次（每 10 秒一次）
+        std::thread::sleep(Duration::from_secs(45));
+        client.send("cancel", json!({ "id": stream }), &[]);
+        let saved: Archived =
+            serde_json::from_value(client.call("session.archive", json!({ "id": opened.term })))
+                .unwrap();
+        eprintln!(
+            "{program}：程序 {:?}，会话号 {:?}",
+            saved.program, saved.resume
+        );
+        let Some(id) = saved.resume.clone() else {
+            failed.push(format!("{program} 没认出会话号"));
+            continue;
+        };
+        // 「继续」：新开终端用会话号接上，屏幕上有刚才那句话
+        let key = format!("{}\u{1f}8", repo.display());
+        let (stream, opened) = client.open(&key, &repo);
+        client.line(&opened.term, &format!("{program} {resume} {id}"));
+        std::thread::sleep(Duration::from_secs(15));
+        client.send("cancel", json!({ "id": stream }), &[]);
+        let (again, opened_again) = client.open(&key, &repo);
+        let screen = strip_escapes(&client.restored(again, &opened_again));
+        client.send("cancel", json!({ "id": again }), &[]);
+        client.call("session.close", json!({ "id": opened.term }));
+        eprintln!(
+            "----- {program} 继续以后 -----\n{}\n-----",
+            screen.trim_end()
+        );
+        if !screen.contains(&token) {
+            failed.push(format!("{program} 继续以后没看到刚才的对话"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
 /// 在 `dir` 里开个终端运行 `command`，等 12 秒，返回那时屏幕上的字。
 fn screen_after(client: &mut Client, dir: &Path, command: &str) -> String {
     let key = format!("{}\u{1f}9", dir.display());

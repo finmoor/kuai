@@ -51,6 +51,7 @@ mod private;
 mod proxy;
 mod relay;
 mod repo;
+mod resume;
 mod secrets;
 mod skill;
 mod sshx;
