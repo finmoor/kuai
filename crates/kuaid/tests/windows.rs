@@ -1998,22 +1998,27 @@ fn 定时任务_ai_助手干完停在输入上_不算仍在运行() {
 }
 
 /// 假的 Codex：命令提示符拷成 `codex.exe`（进程名认作 Codex），干 5 秒活（ping 每秒一行），干完停在
-/// 输入上，一直不退出。返回任务里写的命令。
-fn fake_codex(home: &Home) -> String {
+/// 输入上，一直不退出。`background`：干完时起一个在后台睡这么多秒的 PowerShell（像 Claude Code 的后台
+/// 任务）。返回任务里写的命令。
+fn fake_codex(home: &Home, background: Option<u32>) -> String {
     let bin = home.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let system = std::env::var_os("SystemRoot").unwrap();
     let exe = bin.join("codex.exe");
     std::fs::copy(PathBuf::from(system).join("System32").join("cmd.exe"), &exe).unwrap();
     let script = bin.join("fake-codex.cmd");
+    let sleep = background.map(|secs| {
+        format!("start \"\" /b powershell -NoLogo -NoProfile -NonInteractive -Command Start-Sleep {secs}")
+    });
     let lines = [
-        "@echo off",
-        "echo fake-agent-working",
-        "ping -n 6 127.0.0.1",
-        "echo fake-agent-idle",
-        ":wait",
-        "set /p line=",
-        "goto wait",
+        "@echo off".to_string(),
+        "echo fake-agent-working".into(),
+        "ping -n 6 127.0.0.1".into(),
+        sleep.unwrap_or_default(),
+        "echo fake-agent-idle".into(),
+        ":wait".into(),
+        "set /p line=".into(),
+        "goto wait".into(),
     ];
     std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
     format!("{} /d /c {}", exe.display(), script.display())
@@ -2056,7 +2061,7 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
         "payload": { "id": conversation, "cwd": repo },
     });
     std::fs::write(day.join("rollout-test.jsonl"), format!("{meta}\n")).unwrap();
-    let command = fake_codex(&home);
+    let command = fake_codex(&home, None);
     let mut client = home.connect(&exe);
     client.hello();
     client.call(
@@ -2112,6 +2117,51 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
     assert!(left.elapsed() >= Duration::from_secs(9), "没等走开 10 秒");
     assert_eq!(ended["idle_closed"], true, "{ended}");
     assert!(ended["unseen"].is_null(), "看过的不写 unseen：{ended}");
+}
+
+#[test]
+fn 定时任务_ai_闲着时后台命令还在跑_跑完再结束() {
+    let mut home = Home::new();
+    home.env = vec![
+        ("FR_KUAID_TASK_TICK".into(), "300".into()),
+        ("FR_KUAID_TASK_IDLE".into(), "8000".into()),
+    ];
+    let exe = home.install("1.0.0-tasks-idle-background");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let command = fake_codex(&home, Some(20));
+    let mut client = home.connect(&exe);
+    client.hello();
+    client.call(
+        "task.apply",
+        echo_task(
+            &repo,
+            json!({
+                "schedule": { "kind": "manual" },
+                "custom": true,
+                "launch": { "command": command, "prompt": "arg" },
+            }),
+        ),
+    );
+    let run = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(run["outcome"], "started", "{run}");
+    let started = Instant::now();
+    // 干完活闲置 8 秒以后，后台命令还在跑：不结束
+    std::thread::sleep(Duration::from_secs(20).saturating_sub(started.elapsed()));
+    let now = run_of(&mut client, &run["id"]);
+    assert!(now["ended"].is_null(), "后台命令还在跑就结束了：{now}");
+    // 后台命令跑完：结束
+    let mut ended = Value::Null;
+    wait_until("后台命令跑完以后的闲置结束", || {
+        ended = run_of(&mut client, &run["id"]);
+        !ended["ended"].is_null()
+    });
+    assert!(
+        started.elapsed() >= Duration::from_secs(25),
+        "没等后台命令跑完：{:?}",
+        started.elapsed()
+    );
+    assert_eq!(ended["idle_closed"], true, "{ended}");
 }
 
 #[test]

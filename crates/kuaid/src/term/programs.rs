@@ -240,6 +240,129 @@ fn subtree(all: &[(u32, u32)], shell: u32, created: impl Fn(u32) -> Option<u64>)
     found
 }
 
+/// shell 的进程名（小写、去掉 `.exe`）：认 AI 程序在跑的命令用（见 [`commands_running`]）。
+#[cfg(any(windows, target_os = "linux", test))]
+const SHELLS: &[&str] = &[
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "nu",
+    "pwsh",
+    "powershell",
+    "cmd",
+];
+
+/// 程序启动后这么久以内起的 shell 不算它在跑的命令：MCP 服务这类常驻的辅助进程在程序启动时就起
+/// （有的经 `cmd /c npx` 起）；AI 程序跑命令前至少要等模型回一次话。
+#[cfg(any(windows, target_os = "linux", test))]
+const HELPER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 终端的 `shell` 里运行的程序下面有没有命令在跑：有它启动 [`HELPER_GRACE`] 以后起的 shell（Claude Code
+/// 的后台任务、Codex 的后台终端都是这样）。定时任务用它判断回答完、闲着的 AI 程序是不是在等后台命令。
+/// 拍不了进程快照时当作在跑。
+pub fn commands_running(procs: &Procs, shell: u32) -> bool {
+    #[cfg(windows)]
+    {
+        if procs.all.is_empty() {
+            return true;
+        }
+        let below = descendants(procs, shell);
+        let find = |pid: u32| procs.all.iter().find(|p| p.pid == pid);
+        commands_in(
+            &below,
+            shell,
+            |pid| find(pid).map(|p| p.ppid),
+            |pid| find(pid).map(|p| plain(&p.name)),
+            win::created,
+            // FILETIME 是 100 纳秒一格
+            HELPER_GRACE.as_secs() * 10_000_000,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let below = descendants(procs, shell);
+        let stat = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        // SAFETY: 只读一个系统常量
+        let tick = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+            .ok()
+            .filter(|tick| *tick > 0)
+            .unwrap_or(100);
+        commands_in(
+            &below,
+            shell,
+            |pid| parse_ppid(&stat(pid)?),
+            |pid| parse_comm(&stat(pid)?).map(|name| plain(&name)),
+            |pid| parse_start(&stat(pid)?),
+            HELPER_GRACE.as_secs() * tick,
+        )
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (procs, shell);
+        false
+    }
+}
+
+/// 进程名小写、去掉 `.exe`。
+#[cfg(any(windows, target_os = "linux", test))]
+fn plain(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+/// `shell` 下面的进程 `below` 里有没有程序起的命令（见 [`commands_running`]）：是 shell，往上找最近的
+/// 不是 shell 的进程（起它的程序），它比那个程序晚启动 `grace` 以上。一直到终端的 shell 都是 shell 的
+/// 不算：npm 的 `.cmd` 包装、在终端里敲的脚本。`born` 是启动时间，单位和 `grace` 一样；查不到的当作
+/// 在跑。
+#[cfg(any(windows, target_os = "linux", test))]
+fn commands_in(
+    below: &[u32],
+    shell: u32,
+    parent: impl Fn(u32) -> Option<u32>,
+    name: impl Fn(u32) -> Option<String>,
+    born: impl Fn(u32) -> Option<u64>,
+    grace: u64,
+) -> bool {
+    let is_shell = |pid: u32| name(pid).is_some_and(|name| SHELLS.contains(&name.as_str()));
+    below.iter().any(|&pid| {
+        if !is_shell(pid) {
+            return false;
+        }
+        let mut at = pid;
+        for _ in 0..ANCESTRY {
+            let Some(up) = parent(at).filter(|up| *up != at && *up != shell) else {
+                return false;
+            };
+            if !is_shell(up) {
+                return match (born(pid), born(up)) {
+                    (Some(command), Some(program)) => command >= program.saturating_add(grace),
+                    _ => true,
+                };
+            }
+            at = up;
+        }
+        false
+    })
+}
+
+/// `/proc/<pid>/stat` 里的进程名（括号里的）。
+#[cfg(any(target_os = "linux", test))]
+fn parse_comm(stat: &str) -> Option<String> {
+    let start = stat.find('(')? + 1;
+    let end = stat.rfind(')')?;
+    Some(stat.get(start..end)?.to_string())
+}
+
+/// `/proc/<pid>/stat` 里的启动时间（开机以来的时钟滴答数，第 22 项）。
+#[cfg(any(target_os = "linux", test))]
+fn parse_start(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
 /// 进程的命令行拆成的参数（第一个是程序）。读不出是空的。
 pub fn process_args(pid: u32) -> Vec<String> {
     #[cfg(windows)]
@@ -764,6 +887,52 @@ mod win {
 mod tests {
     use super::*;
     use crate::files::tests::TempDir;
+
+    #[test]
+    fn 程序起的命令_包装和启动时就起的辅助进程不算() {
+        // (进程号, 父进程号, 名字, 启动时间)；1 是终端的 shell
+        let table = [
+            (2, 1, "cmd", 0),  // npm 的 claude.cmd 包装
+            (3, 2, "node", 1), // Claude Code
+            (4, 3, "cmd", 2),  // 启动时经 cmd /c npx 起的 MCP 服务
+            (5, 4, "node", 2),
+            (6, 3, "uvx", 2),
+            (7, 3, "bash", 40), // 后台任务
+            (8, 7, "bash", 40), // Git Bash 垫在外部程序上面的那个
+            (9, 8, "ping", 40),
+        ];
+        let run = |rows: &[(u32, u32, &str, u64)]| {
+            let below: Vec<u32> = rows.iter().map(|row| row.0).collect();
+            let row = |pid: u32| rows.iter().find(|row| row.0 == pid);
+            commands_in(
+                &below,
+                1,
+                |pid| row(pid).map(|row| row.1),
+                |pid| row(pid).map(|row| row.2.to_string()),
+                // u64::MAX 当作查不到
+                |pid| row(pid).map(|row| row.3).filter(|at| *at != u64::MAX),
+                5,
+            )
+        };
+        assert!(run(&table), "后台任务在跑");
+        assert!(!run(&table[..5]), "只有包装和 MCP 服务");
+        // 程序启动 5 秒以内起的 shell 算辅助进程；查不到启动时间的当作在跑
+        assert!(!run(&[(3, 1, "codex", 10), (4, 3, "pwsh", 14)]));
+        assert!(run(&[(3, 1, "codex", 10), (4, 3, "pwsh", 15)]));
+        assert!(run(&[(3, 1, "codex", 10), (4, 3, "pwsh", u64::MAX)]));
+        // 在终端里敲的脚本（一路都是 shell）不算
+        assert!(!run(&[(2, 1, "bash", 50), (3, 2, "sh", 60)]));
+    }
+
+    #[test]
+    fn 读_proc_stat_的进程名和启动时间() {
+        let stat =
+            "4321 (bash (x)) S 1 4321 4321 0 -1 4194560 500 0 0 0 1 2 0 0 20 0 1 0 98765 1 2";
+        assert_eq!(parse_comm(stat).as_deref(), Some("bash (x)"));
+        assert_eq!(parse_start(stat), Some(98765));
+        assert_eq!(parse_ppid(stat), Some(1));
+        assert_eq!(plain("PowerShell.EXE"), "powershell");
+    }
 
     #[test]
     fn 往上数父进程认出是哪个终端起的() {

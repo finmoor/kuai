@@ -12,8 +12,8 @@
 //!   工作树里没有改动的连同分支删除（读不出有没有改动、有新提交、有改动的都留着，绝不强删）。
 //! - 跟着：每次看时间顺便看一遍各次运行的会话，记下最后一行、用了多久、结束没有。会话按「编号加开出
 //!   来的时刻」认，kuaid 重启后编号会重用，旧记录认不到新开的终端。
-//! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`] 以后结束它（见 [`idle_out`]），
-//!   同样存下最后的画面。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
+//! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`]、下面没有命令在跑（后台任务）
+//!   以后结束它（见 [`idle_out`]），同样存下最后的画面。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
 //! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
 
@@ -950,7 +950,8 @@ impl Tasks {
                 continue;
             }
             let age = Duration::from_secs(now_secs().saturating_sub(run.started));
-            if stays && idle_out(&glance, age, self.idle) {
+            // 在等后台命令的（Claude Code 的后台任务跑完会自己接着干）不算闲着
+            if stays && idle_out(&glance, age, self.idle) && !session.commands_running() {
                 let run = file.run_mut(&id).expect("上面刚找到");
                 run.idle_closed = true;
                 run.unseen = unseen(&glance, age);

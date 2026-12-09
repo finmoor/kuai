@@ -778,6 +778,13 @@ impl Session {
         u32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
 
+    /// shell 里运行的程序下面有命令在跑（后台任务，见 [`programs::commands_running`]）。程序已经结束的
+    /// 是 false。
+    pub(crate) fn commands_running(&self) -> bool {
+        self.shell_pid()
+            .is_some_and(|shell| programs::commands_running(&programs::Procs::take(), shell))
+    }
+
     /// shell 里有程序在跑（见 [`Self::running`]）。
     pub(crate) fn busy(&self) -> bool {
         !self.running(&programs::Procs::take()).is_empty()
