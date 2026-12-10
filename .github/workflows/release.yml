@@ -20,6 +20,11 @@ on:
 permissions:
   contents: read
 
+# 编的是正式版（见 crates/fr-core/src/profile.rs）。不设的话编出来是开发版：用户装上以后用的是另一套
+# 设置、另一个本机 kuaid，像是设置全丢了。各任务编完都用 --profile 核对一遍
+env:
+  KUAI_RELEASE: "1"
+
 jobs:
   # 等这个提交在 CI 里的那次运行（推 main 时触发的）跑完：过了才发布；只在推标签时运行
   ci:
@@ -69,6 +74,12 @@ jobs:
         shell: pwsh
         run: ./tools/package.ps1 -KuaidOnly kuaid-out
 
+      - name: 核对是正式版
+        shell: pwsh
+        run: |
+          $kind = & target\release\kuaid.exe --profile
+          if ($kind -ne 'release') { throw "kuaid 不是正式版：$kind" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: kuaid
@@ -110,6 +121,15 @@ jobs:
       - name: 打包
         shell: pwsh
         run: ./tools/package.ps1 -Kuaid kuaid-prebuilt
+
+      # 窗口程序：发布版是 GUI 子系统，经文件拿它的输出
+      - name: 核对是正式版
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'profile.txt'
+          Start-Process target\release\fr-app.exe -ArgumentList '--profile' -Wait -NoNewWindow -RedirectStandardOutput $out
+          $kind = (Get-Content $out -Raw).Trim()
+          if ($kind -ne 'release') { throw "kuai.exe 不是正式版：$kind" }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -158,6 +178,11 @@ jobs:
       - name: 打包
         run: |
           ./tools/package-linux.sh --kuaid kuaid-from-windows --deb             --appimage appimage-tools/appimagetool-x86_64.AppImage appimage-tools/runtime-x86_64
+
+      - name: 核对是正式版
+        run: |
+          profile=$(target/release/fr-app --profile)
+          [ "$profile" = release ] || { echo "kuai 不是正式版：$profile"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

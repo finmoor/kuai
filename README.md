@@ -371,7 +371,7 @@ Linux 客户端在 Linux 上编，要先装 GPUI 的开发包（Ubuntu、Debian 
 cargo build-kuaid
 
 # 客户端；给了目录就打开（不是仓库先问是否初始化）。同一个设置文件只运行一个 Kuai，
-# 已经在运行时交给运行着的那个，测试时用 FR_SETTINGS 换一个设置文件
+# 已经在运行时交给运行着的那个。本机编的是开发版，用自己的一套设置（见下面「开发版」）
 cargo run --release -p fr-app -- [目录]
 
 # 测通道：本机仓库，或者主机上的仓库（<主机> 是 `kuai host list` 里的编号，由本机的 kuaid 去连）
@@ -394,7 +394,7 @@ cargo test --no-run --release -p kuaid --target x86_64-unknown-linux-musl
 # Windows 版 kuaid：连 Windows 主机、开本机终端时，客户端从自己旁边（target/release/kuaid.exe）取它
 cargo build --release -p kuaid
 
-# 命令行：FR_KUAID_HOME 换一个目录，不碰在用的常驻进程
+# 命令行：开发版自己就不碰在用的常驻进程；FR_KUAID_HOME 再换一个目录
 FR_KUAID_HOME=/tmp/kuai-test cargo run -p kuaid -- daemon start
 FR_KUAID_HOME=/tmp/kuai-test cargo run -p kuaid -- status
 
@@ -406,7 +406,9 @@ pwsh tools/package.ps1
 
 发版：改 `Cargo.toml` 的版本号，在 `CHANGELOG.md` 加上这个版本的一节（每条一句话，会显示在 Kuai 的更新提示中），提交推到 main 后打标签 `v<版本>` 推上去，`release.yml` 等这个提交的 CI 通过后打包、建 GitHub Release（改了 `release.yml` 或打包脚本时，可以先在 Actions 页手动运行一次，只打包、不发布）。Kuai 检查更新时按装法认附件：Windows 安装版 `kuai-*-windows-x64-setup.exe`、Windows 解压版 `kuai-*-windows-x64.zip`、Linux 解压版 `kuai-*-linux-x64.tar.gz`、.deb `kuai_*_amd64.deb`、AppImage `kuai-*-linux-x64.AppImage`（见 `crates/fr-app/src/update.rs` 的 `parse_release`），附件改名要两边一起改。
 
-设置存在 `%APPDATA%\kuai\settings.json`；环境变量 `FR_SETTINGS` 可以换成别的文件，测试时不碰自己的设置（开机自启写的是注册表，测试时用 `FR_AUTOSTART_KEY` 换一个键，任务管理器里的「禁用」记在它后面加 `-approved` 的键里）。
+开发版：本机编的都是开发版，只有发版时 CI 编的（编译时设了 `KUAI_RELEASE=1`，`kuaid --profile` 打出 `release`）是正式版。开发版按工作树的目录名各用一套，不碰装好的 Kuai 和主机上在用的常驻进程：设置在 `%APPDATA%\kuai-dev\<目录名>\`（Linux 是 `~/.config/kuai-dev/<目录名>/`），本机 kuaid 的主目录是它下面的 `kuaid-home`，主机上的 kuaid 装在 `~/.kuai-dev/<目录名>/.kuai`；凭据、开机自启另起，不检查更新，窗口标题带 `(dev: <目录名>)`。设 `FR_PROFILE=release` 用正式版那一套，`FR_PROFILE=<名字>` 换一套（见 `crates/fr-core/src/profile.rs`）。
+
+正式版的设置存在 `%APPDATA%\kuai\settings.json`；环境变量 `FR_SETTINGS` 可以换成别的文件，测试时不碰自己的设置（开机自启写的是注册表，测试时用 `FR_AUTOSTART_KEY` 换一个键，任务管理器里的「禁用」记在它后面加 `-approved` 的键里）。
 
 界面上新加一句话：源码里直接写中文、包上 `tr("…")`（带变量用 `tf!`），再到 `crates/fr-core/locales/en.json` 里补英文；没补的话 `cargo test -p fr-core` 会把缺的列出来。在 Git Bash 里给 Windows 程序传 `/data/...` 这类路径会被改写，所以上面测主机那条要加 `MSYS_NO_PATHCONV=1`。
 

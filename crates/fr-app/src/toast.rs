@@ -120,7 +120,7 @@ mod imp {
     /// 登记标识：显示的名字和图标。每次启动后第一次发通知时写一遍（程序挪了位置、图标换了都跟着变）。
     fn register(app_id: &str) -> std::io::Result<()> {
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(key_path(app_id))?;
-        key.set_value("DisplayName", &"Kuai")?;
+        key.set_value("DisplayName", &crate::app_title())?;
         if let Some(path) = icon_path() {
             let stale =
                 std::fs::metadata(&path).map_or(true, |meta| meta.len() != ICON.len() as u64);

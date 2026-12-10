@@ -705,6 +705,7 @@
   "已通过 SHA-256 校验": "SHA-256 checksum verified",
   "完整更新说明": "Full release notes",
   "已是最新版本 · {when}检查": "Up to date · checked {when}",
+  "开发版（{name}），不检查更新": "Development build ({name}). Updates are not checked.",
   "开发版不支持自动更新": "Development builds do not update automatically",
   "当前程序不是发布版的 {exe}": "This is not the released {exe}",
   "未找到程序目录": "Could not find the program directory",

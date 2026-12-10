@@ -24,6 +24,7 @@ pub mod operation;
 pub mod patch;
 pub mod patchfile;
 pub mod preset;
+pub mod profile;
 pub mod protocol;
 pub mod proxy;
 pub mod pull;

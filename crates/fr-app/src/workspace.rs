@@ -1648,7 +1648,7 @@ impl Workspace {
     pub(crate) fn sync_title(&mut self, window: &mut Window, cx: &App) {
         let name = self.app.read(cx).machine_name(&self.host);
         if self.titled.as_ref() != Some(&name) {
-            window.set_window_title(&format!("{name} - Kuai"));
+            window.set_window_title(&format!("{name} - {}", crate::app_title()));
             self.titled = Some(name);
         }
     }
