@@ -238,6 +238,12 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
     };
     let right = h_flex().flex_none().gap_2().items_center();
     let right = match &this.stage {
+        _ if crate::update::disabled() => {
+            let name = fr_core::profile::dev_name().unwrap_or_default();
+            right.child(status(
+                tf!("开发版（{name}），不检查更新", name = name).into(),
+            ))
+        }
         _ if this.checking => right.child(status(tr("正在检查更新…").into())),
         Stage::Idle => {
             let text = match (this.checked_at, &this.updated_from) {

@@ -188,13 +188,18 @@ fn git_action<A: Action>(cx: &mut App, op: repo::GitShortcut) {
     });
 }
 
+/// 窗口标题里的程序名：开发版后面写明是哪一个（见 `fr_core::profile`）。
+pub(crate) fn app_title() -> String {
+    format!("Kuai{}", fr_core::profile::suffix())
+}
+
 /// 开窗口用的选项：标题栏自己画，所以用组件库配套的窗口选项。`place` 是上次记下的位置。
 pub(crate) fn window_options(place: Option<settings::WindowState>, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(appearance::initial_bounds(place, cx)),
         window_min_size: Some(size(px(appearance::MIN_SIZE.0), px(appearance::MIN_SIZE.1))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Kuai".into()),
+            title: Some(app_title().into()),
             ..gpui_kit::component::TitleBar::title_bar_options()
         }),
         // Linux 上也自己画标题栏和最小化、最大化、关闭（阴影、拖边改大小由组件库的窗口边框
@@ -454,8 +459,18 @@ fn take_activation_token() -> Option<String> {
 }
 
 fn main() {
+    // 正式版还是开发版（发版时核对，见 `.github/workflows/release.yml`）
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--profile")
+    {
+        println!("{}", fr_core::profile::describe());
+        return;
+    }
     // 甩掉 Redirection Guard 后重新启动的：先把带过来的 FR_* 环境变量设上，后面的都照它们来
     redirect_guard::restore_env();
+    // 开发版用自己的一套设置、本机 kuaid 和凭据（见 `fr_core::profile`）；下一步照测试实例隔开
+    fr_core::profile::apply_env_defaults(fr_core::profile::Role::App);
     isolate_test_instance();
     let activation = take_activation_token();
     // Linux：继承来的文件描述符不再往下传；从 AppImage 启动的话记下那个文件，去掉它的环境变量

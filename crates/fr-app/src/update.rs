@@ -153,6 +153,12 @@ enum Kind {
     AppImage,
 }
 
+/// 开发版不检查更新：开发版会被当成解压版，问到的正式版会把它换掉。测升级时设 `FR_UPDATE_API`
+/// 指到假服务，照样问。
+pub fn disabled() -> bool {
+    fr_core::profile::is_dev() && std::env::var_os("FR_UPDATE_API").is_none()
+}
+
 /// 按启动时的程序路径认（`fr_core::exe`）：.deb 装好新版本以后、重启以前，现取的路径带着
 /// 「(deleted)」，原来认成解压版，升级的目录、刚升级完的记号都找错了地方。
 fn kind() -> Kind {
@@ -344,7 +350,10 @@ impl Updater {
 
     /// 问 GitHub 有没有新版本。`manual`：在关于页点的，问不成要显示出来。
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if self.checking || matches!(self.stage, Stage::Downloading { .. } | Stage::Ready(_)) {
+        if disabled()
+            || self.checking
+            || matches!(self.stage, Stage::Downloading { .. } | Stage::Ready(_))
+        {
             return;
         }
         self.checking = true;

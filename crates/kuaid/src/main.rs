@@ -77,6 +77,8 @@ fn main() {
     // 说明是对的
     #[cfg(windows)]
     win::forget_sshd_state();
+    // 开发版用自己的一套主目录（见 `fr_core::profile`），不碰在用的常驻进程
+    fr_core::profile::apply_env_defaults(fr_core::profile::Role::Kuaid);
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let args: Vec<String> = (raw.iter().skip(1))
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -85,6 +87,11 @@ fn main() {
     let result: anyhow::Result<()> = match args.as_slice() {
         ["--version"] => {
             println!("kuaid {VERSION}");
+            Ok(())
+        }
+        // 正式版还是开发版（发版时核对，见 `.github/workflows/release.yml`）
+        ["--profile"] => {
+            println!("{}", fr_core::profile::describe());
             Ok(())
         }
         ["--stdio"] => {
