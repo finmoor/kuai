@@ -2319,6 +2319,7 @@
   "{now}（{zone}）": "{now} ({zone})",
   "未开启时，{host} 重启后，{n} 个定时任务须等 Kuai 重连。": "If off, after {host} reboots {n} scheduled {n|task waits|tasks wait} for Kuai to reconnect.",
   "未开启时，本机重启后，{n} 个定时任务须等 Kuai 启动。": "If off, after a reboot {n} scheduled {n|task waits|tasks wait} for Kuai to start.",
+  "常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "The daemon was started over SSH, so its terminals cannot open junctions or symlinks (such as Node.js installed by nvm). Open Kuai on this host.",
   "正在重启…": "Restarting…",
   "本机重启后，登录时启动 Kuai 和常驻进程以恢复定时任务。与设置中的「开机时自动启动」同步。": "After a restart, Kuai and its daemon start at sign-in to resume scheduled tasks. Linked to “Start when I sign in” in Settings.",
   "登录时启动": "Start when I sign in",

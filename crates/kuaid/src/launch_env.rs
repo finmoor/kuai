@@ -405,7 +405,7 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
 }
 
 /// 程序输出的文字：不是 UTF-8 的，Windows 上按 OEM 代码页解（cmd.exe 的报错，中文系统是 GBK）。
-fn text_of(bytes: &[u8]) -> String {
+pub(crate) fn text_of(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
         Err(_) => oem_text(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()),
@@ -495,6 +495,19 @@ pub fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     fr_core::exec::Tree::spawn(&mut cmd).context(tr("无法启动程序"))
+}
+
+/// 这个参数能不能经 [`spawn`] 原样传给程序：Windows 上见 `cmd_quote`，别处都能。
+pub fn passable(arg: &str) -> bool {
+    #[cfg(windows)]
+    {
+        cmd_quote(arg).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = arg;
+        true
+    }
 }
 
 /// cmd.exe 里的一个参数：只有字母数字和 `-_.:/=[]@,+` 的原样，带空格的加双引号；带引号、`%`、`!`、

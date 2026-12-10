@@ -368,6 +368,11 @@ fn event() -> io::Result<Handle> {
     }
 }
 
+/// 当前账号的 SID，写成 `S-1-5-21-…`（计划任务以它为用户，见 `win_task`）。
+pub fn user_sid() -> io::Result<String> {
+    Sid::current()?.text()
+}
+
 /// 当前账号的 SID。
 struct Sid {
     /// `GetTokenInformation(TokenUser)` 写的那块内存（`TOKEN_USER` 后面跟着 SID 本身），按指针对齐

@@ -2,6 +2,11 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.3.1
+
+- 修复 Windows 主机上经 SSH 启动的常驻进程中，终端和定时任务无法访问目录联接和符号链接（例如 nvm 的 Node.js）
+- 读取 Claude Code 的额度和模型列表更快，不再启动 MCP 服务
+
 ## 2.3.0
 
 - 仓库的状态、历史、改动、比较、找回等改由主机上的 kuaid 读取，本机仓库也经本机的 kuaid
