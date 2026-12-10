@@ -39,10 +39,11 @@ enum Started {
     Own(crate::win::Detached),
     /// 请运行着的 Kuai 拉起的（它说办了的时刻）：手里没有那个进程
     ByKuai(Instant),
-    /// 交给任务计划程序拉起的（运行任务的时刻）：手里没有那个进程；丢弃时删掉任务
+    /// 交给任务计划程序拉起的（运行任务的时刻）：手里没有那个进程。临时注册的（`task` 有）丢弃时
+    /// 删掉；存着 Windows 密码的那个（见 [`crate::logon`]）留着
     ByTask {
         at: Instant,
-        _task: crate::win_task::Scheduled,
+        task: Option<crate::win_task::Scheduled>,
     },
 }
 
@@ -141,6 +142,9 @@ pub fn connect() -> Result<()> {
         m::BRIDGE_AGENT,
         json!({ "auth_sock": auth_sock }),
     )?;
+    // 管理员经 ssh 来的是提权的：替常驻进程办注册开机触发器这种要提权的活（见 `logon`）
+    #[cfg(windows)]
+    crate::logon::broker(&paths);
     // 开头这几步可能设了读超时（Windows），之后客户端多久不说话都行
     let _ = stream.set_read_timeout(None);
     pump(stream)
@@ -310,9 +314,11 @@ fn start_daemon(paths: &Paths, _previous: Option<&Child>) -> Result<Child> {
 /// 拉起常驻进程（`previous` 是上一回怎么拉的、没拉起来）。依次：
 ///
 /// 1. 这台电脑上运行着 Kuai 就请它来拉（常驻进程落在桌面上，见 [`crate::win::ask_kuai`]），只问头一次。
-/// 2. 我们带着 Redirection Guard（经 sshd 来的都带），自己拉的常驻进程跟着带、它开的终端进不了目录
-///    联接：交给任务计划程序拉（[`crate::win_task`]），只试一次。
-/// 3. 自己拉：脱离这条 ssh 连接的作业（不然连接一断就被 sshd 杀掉），不带着我们的标准输入输出（它
+/// 2. 我们在会话 0（经 ssh 来的）、存着 Windows 密码（[`crate::logon`]）：运行那个任务，常驻进程以
+///    完整登录运行，读得到凭据管理器。起不来（密码改了）接着往下。
+/// 3. 我们带着 Redirection Guard（经 sshd 来的都带），自己拉的常驻进程跟着带、它开的终端进不了目录
+///    联接：交给任务计划程序拉（不存密码的临时任务，[`crate::win_task`]），只试一次。
+/// 4. 自己拉：脱离这条 ssh 连接的作业（不然连接一断就被 sshd 杀掉），不带着我们的标准输入输出（它
 ///    自己把输出接到日志文件上）。
 #[cfg(windows)]
 fn start_daemon(paths: &Paths, previous: Option<&Child>) -> Result<Child> {
@@ -320,16 +326,29 @@ fn start_daemon(paths: &Paths, previous: Option<&Child>) -> Result<Child> {
     if previous.is_none() && crate::win::ask_kuai(&paths.run, &exe, None) {
         return Ok(Started::ByKuai(Instant::now()));
     }
+    let first = matches!(previous, None | Some(Started::ByKuai(_)));
+    if first
+        && crate::win::session_id() == 0
+        && crate::logon::start(&|text| note(paths, text)) == Some(true)
+    {
+        return Ok(Started::ByTask {
+            at: Instant::now(),
+            task: None,
+        });
+    }
     match previous {
-        Some(Started::ByTask { .. }) => {
+        Some(Started::ByTask { task: Some(_), .. }) => {
             note(paths, "经任务计划程序启动的常驻进程未就绪，改为直接启动");
         }
-        None | Some(Started::ByKuai(_)) if crate::win::redirect_guarded() => {
+        // 存着密码的任务起了、常驻进程没起来：还可以试临时任务
+        Some(Started::ByTask { task: None, .. }) | None | Some(Started::ByKuai(_))
+            if crate::win::redirect_guarded() =>
+        {
             match crate::win_task::run(&paths.run, &exe, &["--spawn-daemon"]) {
                 Ok(task) => {
                     return Ok(Started::ByTask {
                         at: Instant::now(),
-                        _task: task,
+                        task: Some(task),
                     });
                 }
                 Err(err) => note(paths, &format!("无法经任务计划程序启动常驻进程：{err:#}")),

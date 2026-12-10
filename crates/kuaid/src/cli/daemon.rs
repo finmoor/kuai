@@ -6,12 +6,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
-use fr_core::protocol::{DaemonPath, DaemonStatus, LogAsk, LogLines, SessionKind, method as m};
+use fr_core::protocol::{
+    DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, SessionKind,
+    method as m,
+};
 use fr_core::quota::{Program, Quota, QuotaAsk};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{ApiArgs, AutostartCmd, DaemonCmd, LogArgs, Provider, QuotaArgs};
+use super::args::{ApiArgs, AutostartCmd, DaemonCmd, LogArgs, PasswordCmd, Provider, QuotaArgs};
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
 
@@ -54,7 +57,8 @@ pub fn status(ctx: &Ctx) -> Result<()> {
         (None, error) => tf!("无法设置：{error}", error = error),
     };
     let clock = &status.clock;
-    out::fields(&[
+    let logon = status.logon.as_ref().map(logon_text);
+    let mut fields = vec![
         (
             tr("版本"),
             version_text(&status.info.version, &status.info.build),
@@ -77,6 +81,11 @@ pub fn status(ctx: &Ctx) -> Result<()> {
         ),
         (tr("定时任务"), tf!("已启用 {n} 个", n = status.tasks)),
         (tr("开机时启动"), autostart),
+    ];
+    if let Some(logon) = logon {
+        fields.push((tr("Windows 密码"), logon));
+    }
+    fields.extend([
         (
             tr("时区"),
             format!("{} {}", clock.offset_text(), clock.zone)
@@ -84,7 +93,8 @@ pub fn status(ctx: &Ctx) -> Result<()> {
                 .to_string(),
         ),
         (tr("主目录"), client.hello.home.clone()),
-    ])
+    ]);
+    out::fields(&fields)
 }
 
 fn version_text(version: &str, build: &str) -> String {
@@ -136,7 +146,77 @@ pub fn daemon(ctx: &Ctx, cmd: DaemonCmd) -> Result<()> {
             Ok(())
         }
         DaemonCmd::Upgrade { from } => upgrade(ctx, from),
+        DaemonCmd::Password(cmd) => password(ctx, cmd),
     }
+}
+
+/// 「Windows 密码」一项的说法。
+fn logon_text(logon: &Logon) -> String {
+    match (logon.state, logon.boot) {
+        (LogonState::None, _) => tr("未设置").to_string(),
+        (LogonState::Invalid, _) => tr("已失效，请重新设置").to_string(),
+        (LogonState::Saved, true) => tr("已保存，开机时启动").to_string(),
+        (LogonState::Saved, false) => tr("已保存").to_string(),
+    }
+}
+
+/// `daemon password`：Windows 主机保存的登录密码（见 `logon`）。
+fn password(ctx: &Ctx, cmd: PasswordCmd) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    let status: DaemonStatus = client.call_as(m::DAEMON_STATUS, json!({}))?;
+    let Some(logon) = status.logon.clone() else {
+        bail!("{}", tr("仅 Windows 主机可用"));
+    };
+    let status = match cmd {
+        PasswordCmd::Status => status,
+        PasswordCmd::Set { stdin } => {
+            let prompt = tf!("{account} 的 Windows 密码：", account = logon.account);
+            let password = super::data::read_secret(stdin, &prompt)?;
+            if password.is_empty() {
+                return Err(out::usage(tr("请输入密码")));
+            }
+            let reply: LogonReply =
+                client.call_as(m::DAEMON_LOGON, json!({ "password": password }))?;
+            match reply.elevate {
+                None => reply.status.unwrap_or_default(),
+                Some(elevate) => elevated(&mut client, &elevate)?,
+            }
+        }
+        PasswordCmd::Clear => {
+            out::confirm(ctx, &[], tr("清除保存的 Windows 密码吗？"))?;
+            let reply: LogonReply = client.call_as(m::DAEMON_LOGON, json!({ "clear": true }))?;
+            reply.status.unwrap_or_default()
+        }
+    };
+    let logon = status.logon.unwrap_or_default();
+    if ctx.json {
+        return out::json(&logon);
+    }
+    if !ctx.quiet {
+        out::fields(&[
+            (tr("Windows 密码"), logon_text(&logon)),
+            (tr("账户"), logon.account.clone()),
+        ])?;
+    }
+    Ok(())
+}
+
+/// 本机的常驻进程没提权：以管理员身份办（弹 UAC），等结果。
+#[cfg(windows)]
+fn elevated(client: &mut Client, elevate: &fr_core::protocol::Elevate) -> Result<DaemonStatus> {
+    if !crate::logon::run_elevated(elevate)? {
+        let _ = client.call(
+            m::DAEMON_LOGON_WAIT,
+            json!({ "token": elevate.token, "cancel": true }),
+        );
+        bail!("{}", tr("已取消"));
+    }
+    client.call_as(m::DAEMON_LOGON_WAIT, json!({ "token": elevate.token }))
+}
+
+#[cfg(not(windows))]
+fn elevated(_client: &mut Client, _elevate: &fr_core::protocol::Elevate) -> Result<DaemonStatus> {
+    bail!("{}", tr("仅 Windows 主机可用"))
 }
 
 /// 一句话的结果：`-q`、`--json` 时不说。

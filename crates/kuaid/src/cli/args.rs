@@ -113,6 +113,24 @@ pub enum DaemonCmd {
         #[arg(long, value_name = trc("参数名", "文件"), help = tr("使用此文件中的 kuaid"))]
         from: Option<PathBuf>,
     },
+    #[command(
+        subcommand,
+        about = tr("Windows 密码：主机无人登录时，常驻进程使用它读取凭据管理器")
+    )]
+    Password(PasswordCmd),
+}
+
+#[derive(Subcommand)]
+pub enum PasswordCmd {
+    #[command(about = tr("Windows 密码的状态"))]
+    Status,
+    #[command(about = tr("保存 Windows 密码，由任务计划程序保存"))]
+    Set {
+        #[arg(long, help = tr("从标准输入读取密码"))]
+        stdin: bool,
+    },
+    #[command(about = tr("清除 Windows 密码"))]
+    Clear,
 }
 
 #[derive(Subcommand)]

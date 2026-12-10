@@ -199,6 +199,7 @@ kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai daemon start | stop | restart | upgrade
+kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
 kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪
 ```
 

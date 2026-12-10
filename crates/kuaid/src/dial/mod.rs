@@ -34,8 +34,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::protocol::{
-    ApiError, Ask, Bundle, CAP_HOSTS, DialFailure, ErrorCode, HelloAsk, HostEvent, HostTested,
-    Scope, ScopeOpen, method as m,
+    ApiError, Ask, Bundle, CAP_HOSTS, CAP_LOGON, DialFailure, ErrorCode, HelloAsk, HostEvent,
+    HostTested, Scope, ScopeOpen, method as m,
 };
 use fr_core::store::{Server, Store};
 use fr_core::tf;
@@ -612,7 +612,36 @@ impl Hosts {
                 self.establish(&plan, &kit, front, false)?
             }
         };
-        Ok(Link::start(ready))
+        let logon = self.logon_password(key, local, &ready);
+        let link = Link::start(ready);
+        // Windows 主机：用保存着的 SSH 密码设置它的 Windows 密码（主机无人登录时常驻进程用，见
+        // kuaid 的 `logon`）。不耽误连接，结果不报给人
+        if let Some(password) = logon {
+            let (link, key) = (link.clone(), key.to_string());
+            let _ = std::thread::Builder::new()
+                .name("kuaid-logon-auto".into())
+                .spawn(move || {
+                    let ask = json!({ "password": password, "auto": true });
+                    if let Err(err) = link.call(m::DAEMON_LOGON, ask) {
+                        crate::daemon::log(&format!("无法为 {key} 自动保存 Windows 密码：{err:#}"));
+                    }
+                });
+        }
+        Ok(link)
+    }
+
+    /// 连上的是 Windows 主机（这台电脑名单里的，不是谁名下的）、用保存着的密码登录、那一版 kuaid 认得
+    /// `daemon.logon`：返回这个密码。只是这次输入、没保存的不用。
+    fn logon_password(&self, key: &str, local: &Local, ready: &Ready) -> Option<String> {
+        let windows = !key.contains('>') && self.windows.lock().unwrap().contains(key);
+        let capable = (ready.capabilities.iter()).any(|name| name == CAP_LOGON);
+        let server = local
+            .store
+            .server(key)
+            .filter(|server| server.password_auth)?;
+        (windows && capable)
+            .then(|| self.secrets.get(server))
+            .flatten()
     }
 
     /// 连 `via`（链路的键）名下的主机 `server`（`key` 是两段合起来）怎么走：先接通 `via`，问它名单

@@ -248,6 +248,54 @@ impl Pipe {
         unsafe { WaitForSingleObject(self.shared.closed.0, 0) == WAIT_OBJECT_0 }
     }
 
+    /// 常驻进程这一头：对方是不是以管理员身份（提权）运行的。要先从它那里读到过东西。
+    ///
+    /// 客户端只许我们认出它是谁（`SECURITY_IDENTIFICATION`），够查它的令牌；比我们权限高的进程，
+    /// 系统也只给到认出这一级。
+    pub fn client_elevated(&self) -> bool {
+        use windows_sys::Win32::Security::{RevertToSelf, TOKEN_ELEVATION, TokenElevation};
+        use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+        // SAFETY: 句柄是这条连接的；认完马上恢复自己的身份
+        if unsafe { ImpersonateNamedPipeClient(self.shared.handle.0) } == 0 {
+            return false;
+        }
+        let mut token: HANDLE = null_mut();
+        // SAFETY: 以我们自己的身份打开这个线程上对方的令牌（认出这一级的令牌只能这样开）
+        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
+        // SAFETY: 不带参数；失败的话这个线程还顶着对方的身份，不能再用
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
+        }
+        if opened == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        // SAFETY: 缓冲区就是这个结构体
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut len,
+            )
+        };
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+
+    /// 常驻进程这一头：对方在不在桌面会话里（会话号不是 0）。经 sshd 来的、服务在会话 0，没有桌面，
+    /// 弹不出 UAC。
+    pub fn client_interactive(&self) -> bool {
+        use windows_sys::Win32::System::Pipes::GetNamedPipeClientSessionId;
+        let mut session = 0u32;
+        // SAFETY: 句柄是这条连接的
+        let ok = unsafe { GetNamedPipeClientSessionId(self.shared.handle.0, &mut session) };
+        ok != 0 && session != 0
+    }
+
     /// 发起一次重叠读写、等它结束：`timeout` 到了或者 `shutdown` 了就取消。取消的也等它真的结束
     /// 才返回（OVERLAPPED 和缓冲区要活到那时）。返回传了多少字节。
     fn io(
@@ -371,6 +419,44 @@ fn event() -> io::Result<Handle> {
 /// 当前账号的 SID，写成 `S-1-5-21-…`（计划任务以它为用户，见 `win_task`）。
 pub fn user_sid() -> io::Result<String> {
     Sid::current()?.text()
+}
+
+/// 当前账号写成 `计算机\用户名`（域账户是 `域\用户名`）：存密码的任务以它登录（见 `logon`）。
+pub fn account_name() -> io::Result<String> {
+    use windows_sys::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+    let sid = Sid::current()?;
+    let (mut name, mut domain) = (vec![0u16; 256], vec![0u16; 256]);
+    loop {
+        let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+        let mut kind: SID_NAME_USE = 0;
+        // SAFETY: 两个缓冲区和它们的长度如实给了
+        let ok = unsafe {
+            LookupAccountSidW(
+                null(),
+                sid.psid(),
+                name.as_mut_ptr(),
+                &mut name_len,
+                domain.as_mut_ptr(),
+                &mut domain_len,
+                &mut kind,
+            )
+        };
+        if ok != 0 {
+            let text = |buf: &[u16], len: u32| String::from_utf16_lossy(&buf[..len as usize]);
+            let (name, domain) = (text(&name, name_len), text(&domain, domain_len));
+            return Ok(match domain.is_empty() {
+                true => name,
+                false => format!(r"{domain}\{name}"),
+            });
+        }
+        let err = io::Error::last_os_error();
+        // 122：缓冲区不够大，长度已改成要的
+        if err.raw_os_error() != Some(122) || name.len() > 4096 {
+            return Err(err);
+        }
+        name.resize(name_len.max(name.len() as u32 * 2) as usize, 0);
+        domain.resize(domain_len.max(domain.len() as u32 * 2) as usize, 0);
+    }
 }
 
 /// 当前账号的 SID。

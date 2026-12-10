@@ -4,6 +4,10 @@
 
 ## 2.3.1
 
+- 主机页「常驻进程」新增「Windows 密码」：Windows 主机无人登录时，常驻进程也能读取凭据管理器，例如 Antigravity CLI 的登录
+- 开启了开机时启动的 Windows 主机保存 Windows 密码后，开机即启动常驻进程、恢复定时任务，无需登录
+- 用保存的密码连接 Windows 主机时，自动设置它的 Windows 密码
+- 新增 `kuai daemon password`：在命令行中查看、设置、清除 Windows 密码
 - 修复 Windows 主机上经 SSH 启动的常驻进程中，终端和定时任务无法访问目录联接和符号链接（例如 nvm 的 Node.js）
 - 读取 Claude Code 的额度和模型列表更快，不再启动 MCP 服务
 - 修复 OpenCode 2.4 及以上版本列不出模型

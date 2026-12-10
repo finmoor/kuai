@@ -58,4 +58,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Time",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    # 保存 Windows 密码时以管理员身份运行自己（会弹 UAC，见 `logon`）
+    "Win32_UI_Shell",
+] }
+# 任务计划程序的 COM 接口（保存 Windows 密码的任务，见 `logon`）：密码经它交给系统，不经命令行。
+# 版本和客户端用的一致，不多编一份
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
 ] }

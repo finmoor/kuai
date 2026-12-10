@@ -436,12 +436,21 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                     .and_then(|reader| Ok((reader, stream.try_clone()?)))
                 {
                     Ok((reader, closer)) => {
+                        // 对方是不是提权的进程：读到它发的东西以后才问得出（见 `logon`）
+                        let peer = closer.try_clone().ok().map(|pipe| {
+                            let interactive = pipe.client_interactive();
+                            let pipe = std::sync::Mutex::new(pipe);
+                            conn::Peer {
+                                elevated: Box::new(move || pipe.lock().unwrap().client_elevated()),
+                                interactive,
+                            }
+                        });
                         // 挂断：两头都读到结尾
                         let closer = std::sync::Mutex::new(closer);
                         let hangup = move || {
                             let _ = closer.lock().unwrap().shutdown(std::net::Shutdown::Both);
                         };
-                        conn::serve(&shared, reader, stream, hangup)
+                        conn::serve_peer(&shared, reader, stream, hangup, peer)
                     }
                     Err(err) => log(&format!("新连接不可用：{err}")),
                 }

@@ -311,6 +311,10 @@ impl Shared {
             tasks,
             task_terms,
             proxy: crate::proxy::state(),
+            #[cfg(windows)]
+            logon: crate::logon::status(),
+            #[cfg(not(windows))]
+            logon: None,
         }
     }
 
@@ -456,6 +460,22 @@ pub struct Conn {
     hangup: Hangup,
     /// 这条连接通到别的主机（握手带了 `host`）
     via: Mutex<Via>,
+    /// 经转接程序来的：它报过 `bridge.agent`。经 ssh 来的，和本机 Kuai 起的都是（链路上的虚拟连接
+    /// 和链路共用一份）
+    bridged: Arc<AtomicBool>,
+    /// 连上来的进程（Windows 上直接连上来的才有，见 [`Peer`]）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    peer: Option<Arc<Peer>>,
+}
+
+/// 直接连上来的那个进程（Windows 上的本机通道；经转接的是转接程序）。
+pub struct Peer {
+    /// 它是不是以管理员身份（提权）运行的；要在读到它发的东西以后问
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub elevated: Box<dyn Fn() -> bool + Send + Sync>,
+    /// 它在桌面会话里（不是经 sshd 来的）：弹得出 UAC
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub interactive: bool,
 }
 
 /// 把一条链路挂断：两头都读到结尾。
@@ -620,6 +640,8 @@ fn hello(shared: &Shared, ask: &HelloAsk) -> Result<Value> {
         api: protocol::API,
         capabilities: protocol::CAPABILITIES
             .iter()
+            // 保存 Windows 密码只有 Windows 上有
+            .filter(|name| cfg!(windows) || **name != protocol::CAP_LOGON)
             .map(|name| name.to_string())
             .collect(),
         version: VERSION.into(),
@@ -790,6 +812,17 @@ impl Conn {
     /// 新来一个客户端：`out` 是发给它的队列。`link` 是它所在链路自己的连接（虚拟连接才有），
     /// `hangup` 把它的链路挂断。
     fn join(shared: &Shared, out: Outbox, link: Option<&Conn>, hangup: Hangup) -> Arc<Conn> {
+        Self::join_peer(shared, out, link, hangup, None)
+    }
+
+    /// 同 [`Self::join`]，带着连上来的进程（`peer`，链路上的虚拟连接没有）。
+    fn join_peer(
+        shared: &Shared,
+        out: Outbox,
+        link: Option<&Conn>,
+        hangup: Hangup,
+        peer: Option<Arc<Peer>>,
+    ) -> Arc<Conn> {
         let conn = Arc::new(Conn {
             id: shared.next_conn.fetch_add(1, Ordering::Relaxed),
             out,
@@ -806,9 +839,28 @@ impl Conn {
             sftp: Arc::default(),
             hangup,
             via: Mutex::new(Via::No),
+            bridged: link.map_or_else(Arc::default, |link| link.bridged.clone()),
+            peer,
         });
         shared.conns.lock().unwrap().insert(conn.id, conn.clone());
         conn
+    }
+
+    /// 发请求的这一头（保存 Windows 密码时看，见 `logon`）。
+    #[cfg(windows)]
+    fn requester(&self) -> crate::logon::Requester<'_> {
+        fn never() -> bool {
+            false
+        }
+        let elevated: &dyn Fn() -> bool = match &self.peer {
+            Some(peer) => &*peer.elevated,
+            None => &never,
+        };
+        crate::logon::Requester {
+            bridged: self.bridged.load(Ordering::Relaxed),
+            interactive: self.peer.as_ref().is_some_and(|peer| peer.interactive),
+            elevated,
+        }
     }
 
     /// 客户端断开了：它的 git 杀掉、监听停掉、等着的密码请求当作取消；终端会话留着。
@@ -872,8 +924,25 @@ pub fn serve(
     writer: impl Write + Send + 'static,
     hangup: impl Fn() + Send + Sync + 'static,
 ) {
+    serve_peer(shared, reader, writer, hangup, None);
+}
+
+/// 同 [`serve`]，带着连上来的那个进程（[`Peer`]）。
+pub fn serve_peer(
+    shared: &Arc<Shared>,
+    reader: impl Read,
+    writer: impl Write + Send + 'static,
+    hangup: impl Fn() + Send + Sync + 'static,
+    peer: Option<Peer>,
+) {
     let wire = Wire::new(writer);
-    let root = Conn::join(shared, wire.outbox(protocol::ROOT), None, Arc::new(hangup));
+    let root = Conn::join_peer(
+        shared,
+        wire.outbox(protocol::ROOT),
+        None,
+        Arc::new(hangup),
+        peer.map(Arc::new),
+    );
     let mut root_watchers = Watchers::new();
     let mut scopes: HashMap<Scope, (Arc<Conn>, Watchers)> = HashMap::new();
     let mut input = BufReader::with_capacity(1 << 16, reader);
@@ -1778,6 +1847,7 @@ fn handle(
             }
         }
         m::BRIDGE_AGENT | legacy::BRIDGE => {
+            conn.bridged.store(true, Ordering::Relaxed);
             let reported = param("auth_sock")
                 .and_then(Value::as_str)
                 .map(str::to_string);
@@ -1943,8 +2013,67 @@ fn handle(
             let (shared, conn) = (shared.clone(), conn.clone());
             spawn(move || conn.reply(id, simple(&shared, &request)));
         }
+        #[cfg(windows)]
+        m::DAEMON_LOGON | m::DAEMON_LOGON_TAKE | m::DAEMON_LOGON_DONE | m::DAEMON_LOGON_WAIT => {
+            logon_request(shared, conn, request)
+        }
         _ => conn.reply(id, simple(shared, &request)),
     }
+}
+
+/// `daemon.logon*`：保存 Windows 密码（见 `logon`）。要等的（注册、交给提权的进程办、等活）都在
+/// 自己的线程里，客户端断开、取消时不等了。
+#[cfg(windows)]
+fn logon_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+    use fr_core::protocol::{LogonAsk, LogonDone, LogonReply, LogonTake, LogonWait};
+    let id = request.id;
+    let stop = Arc::new(AtomicBool::new(false));
+    (conn.running.lock().unwrap()).insert(id, Stop::Flag(stop.clone()));
+    let (shared, conn) = (shared.clone(), conn.clone());
+    spawn(move || {
+        let stopped = || stop.load(Ordering::Relaxed);
+        let from = conn.requester();
+        let params = request.params;
+        let result: Result<Value> = (|| match request.method.as_str() {
+            m::DAEMON_LOGON => {
+                let ask: LogonAsk = serde_json::from_value(params).map_err(bad)?;
+                let reply = match crate::logon::set(&ask, &from, &stopped)? {
+                    crate::logon::Outcome::Done => LogonReply {
+                        status: Some(shared.status()),
+                        elevate: None,
+                    },
+                    crate::logon::Outcome::Elevate(elevate) => LogonReply {
+                        status: None,
+                        elevate: Some(elevate),
+                    },
+                };
+                Ok(serde_json::to_value(reply)?)
+            }
+            m::DAEMON_LOGON_TAKE => {
+                let ask: LogonTake = serde_json::from_value(params).map_err(bad)?;
+                // 等活的转接程序不算客户端
+                if ask.token.is_none() {
+                    conn.carrier.store(true, Ordering::Relaxed);
+                }
+                crate::logon::take(&ask, &from, &stopped)
+            }
+            m::DAEMON_LOGON_DONE => {
+                let ask: LogonDone = serde_json::from_value(params).map_err(bad)?;
+                crate::logon::done(&ask, &from)?;
+                Ok(json!({}))
+            }
+            _ => {
+                let ask: LogonWait = serde_json::from_value(params).map_err(bad)?;
+                crate::logon::wait(&ask, &stopped)?;
+                Ok(serde_json::to_value(shared.status())?)
+            }
+        })();
+        conn.running.lock().unwrap().remove(&id);
+        // 客户端取消、断开了：不回
+        if !stopped() {
+            conn.reply(id, result);
+        }
+    });
 }
 
 /// 过渡（只留 2.0 一版）：1.x 的 Kuai 连上已经换成 2.0 的常驻进程（另一台电脑上的 Kuai 先更新了）。
@@ -3819,16 +3948,17 @@ mod tests {
             serde_json::from_value(client.call("hello", json!({ "api": 1, "lang": "en" })))
                 .unwrap();
         assert_eq!(hello.api, protocol::API);
-        assert_eq!(
-            hello.capabilities,
-            [
-                protocol::CAP_PROXY,
-                protocol::CAP_HOSTS,
-                protocol::CAP_SKILL,
-                protocol::CAP_GIT,
-                protocol::CAP_GIT_WRITE
-            ]
-        );
+        let mut capabilities = vec![
+            protocol::CAP_PROXY,
+            protocol::CAP_HOSTS,
+            protocol::CAP_SKILL,
+            protocol::CAP_GIT,
+            protocol::CAP_GIT_WRITE,
+        ];
+        if cfg!(windows) {
+            capabilities.push(protocol::CAP_LOGON);
+        }
+        assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");
         assert!(!hello.daemon);
         // 这台电脑的标识：和状态文件放在一起的那个，再握手一次还是它
