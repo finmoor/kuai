@@ -1,0 +1,28 @@
+[package]
+name = "fr-term"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# 给上层包的测试用的帮手（`term_board::testing`）
+test-support = []
+
+[dependencies]
+fr-core.workspace = true
+fr-channel.workspace = true
+fr-ui.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+chrono = "0.4"
+log = "0.4"
+# 内置终端：伪终端（Windows 上是 ConPTY）和终端仿真，画由 terminal/ 自己来
+alacritty_terminal = "0.26"
+# 往终端里发剪贴板里的图片：位图转成 PNG；文件页读图片的宽高（GPUI 也用它，不多带一个库）
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm", "jpeg", "gif", "webp"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

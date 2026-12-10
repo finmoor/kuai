@@ -2014,6 +2014,7 @@ dependencies = [
  "fr-channel",
  "fr-core",
  "fr-mount",
+ "fr-term",
  "fr-ui",
  "futures",
  "gpui-kit",
@@ -2077,6 +2078,22 @@ dependencies = [
  "fuser",
  "futures",
  "libc",
+ "log",
+]
+
+[[package]]
+name = "fr-term"
+version = "2.4.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "chrono",
+ "fr-channel",
+ "fr-core",
+ "fr-ui",
+ "futures",
+ "gpui-kit",
+ "image",
  "log",
 ]
 

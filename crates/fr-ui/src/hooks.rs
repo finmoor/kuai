@@ -1,7 +1,7 @@
 //! 下层的模块要上层来做的事：设置改了以后终端、对话跟着变，在最前面的窗口上做事、打开主机页的某一节。
 //! 工作区、终端、对话在上层，由 `main`（和测试）开窗口前登记做法（[`Hooks`]），这里只转交。
 
-use gpui_kit::{App, Entity, Global, Window};
+use gpui_kit::{App, Entity, EntityId, Global, Window};
 
 use crate::app_state::AppState;
 use crate::settings::Settings;
@@ -25,6 +25,8 @@ pub struct Hooks {
     pub front_window: fn(&mut App, Box<dyn FnOnce(&mut Window, &mut App)>),
     /// 在最前面的窗口里打开主机页的某一节
     pub host_page: fn(HostPage, &mut App),
+    /// 工作区（一个窗口）还开着没有
+    pub workspace_open: fn(EntityId, &App) -> bool,
 }
 
 impl Global for Hooks {}
@@ -56,4 +58,10 @@ pub fn host_page(page: HostPage, cx: &mut App) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.host_page) {
         go(page, cx);
     }
+}
+
+/// 工作区 `id` 的窗口还开着没有（没登记时当作没开）。
+pub fn workspace_open(id: EntityId, cx: &App) -> bool {
+    cx.try_global::<Hooks>()
+        .is_some_and(|hooks| (hooks.workspace_open)(id, cx))
 }

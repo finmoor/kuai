@@ -1054,11 +1054,7 @@ impl TermBoard {
     /// 说的就不理（它只是自己不在前台了）。
     pub fn set_shown(&mut self, by: EntityId, shown: Option<Shown>, cx: &mut Context<Self>) {
         // 报「有」的窗口已经关了（没来得及说「没有」）：它说的不再作数
-        let owner_open = |owner: EntityId| {
-            crate::windows::all(cx)
-                .iter()
-                .any(|open| open.workspace.entity_id() == owner)
-        };
+        let owner_open = |owner: EntityId| crate::hooks::workspace_open(owner, cx);
         if shown.is_none()
             && self
                 .shown_by
@@ -1745,16 +1741,13 @@ fn owner(app: &AppState, machine: &str, key: &str, cwd: &str) -> (RepoEntry, u32
     })
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use std::time::{Duration, Instant};
-
-    use super::{Agent, ByRepo, Kind, TermState, free_number, group_unbound, kind_of, state_of};
-    use super::{GroupKey, Program, RepoEntry, Row, TermId, WorkspaceKey, group_by_workspace};
-    use super::{Listed, TermInfo, hook_state};
+/// 测试用的帮手：这个包和上层包的测试用（上层在测试依赖里打开 `test-support`）。
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use super::{Kind, RepoEntry, Row, TermId, TermState};
 
     /// 测试用的一行：不在乎的都给默认的。
-    pub(crate) fn plain_row(id: TermId, entry: RepoEntry, number: u32) -> Row {
+    pub fn plain_row(id: TermId, entry: RepoEntry, number: u32) -> Row {
         Row {
             id,
             entry,
@@ -1784,6 +1777,16 @@ pub(crate) mod tests {
             no_sleep: false,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::testing::plain_row;
+    use super::{Agent, ByRepo, Kind, TermState, free_number, group_unbound, kind_of, state_of};
+    use super::{GroupKey, Program, RepoEntry, Row, TermId, WorkspaceKey, group_by_workspace};
+    use super::{Listed, TermInfo, hook_state};
 
     #[test]
     fn 未加入工作区的仓库按主机分节_没有终端的也列() {

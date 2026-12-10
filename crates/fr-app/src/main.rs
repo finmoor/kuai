@@ -19,11 +19,7 @@ mod settings_page;
 mod skill;
 mod ssh;
 mod tasks;
-mod term_board;
-mod term_end;
 mod term_overview;
-mod term_split;
-mod terminal;
 #[cfg(test)]
 mod testkit;
 #[cfg(test)]
@@ -35,6 +31,8 @@ mod workspace;
 mod worktree_page;
 mod ws_links;
 
+#[allow(unused_imports)]
+use fr_term::{term_board, term_end, term_split, terminal};
 #[cfg(target_os = "linux")]
 #[allow(unused_imports)]
 use fr_ui::signals;
@@ -235,6 +233,9 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                     ws.open_host_section(manager::Section::Daemon, window, cx)
                 }
             })
+        },
+        workspace_open: |id, cx| {
+            (windows::all(cx).iter()).any(|open| open.workspace.entity_id() == id)
         },
     });
 }
