@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "fr-app"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "fr-channel"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "fr-core"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2068,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "fr-mount"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "fr-channel",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "kuaid"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
