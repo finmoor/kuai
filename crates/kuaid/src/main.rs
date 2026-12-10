@@ -194,7 +194,7 @@ fn finish(shared: &conn::Shared) {
     shared.hosts.stop_all();
     shared.agents.stop_all();
     shared.forwards.stop_all();
-    shared.archive.stop_all(&shared);
+    shared.archive.stop_all(shared);
     shared.terms.close_all(std::time::Duration::from_secs(3));
 }
 

@@ -1116,10 +1116,12 @@ mod tests {
 
     #[test]
     fn 选项里的仓库照路径或名称找() {
-        let mut store = Store::default();
-        store.repos = ["C:/work/app", "C:/work/lib", "D:/x/lib", "E:/y/core"]
-            .map(String::from)
-            .to_vec();
+        let mut store = Store {
+            repos: ["C:/work/app", "C:/work/lib", "D:/x/lib", "E:/y/core"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
         store.names.insert("E:/y/core".into(), "核心".into());
         let on_disk = |full: &str| Ok(std::path::Path::new(full).is_dir());
         let find = |query: &str| repo_path(&store, query, true, on_disk);

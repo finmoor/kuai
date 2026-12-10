@@ -417,10 +417,11 @@ impl TaskFile {
             match op {
                 TaskOp::Set { task } => {
                     let mut task = (**task).clone();
-                    if let Some(old) = next.task(&task.id) {
-                        if task.rev != 0 && task.rev != old.rev {
-                            bail!(tr("任务已在别处修改，请关闭后重新打开"));
-                        }
+                    if let Some(old) = next.task(&task.id)
+                        && task.rev != 0
+                        && task.rev != old.rev
+                    {
+                        bail!(tr("任务已在别处修改，请关闭后重新打开"));
                     }
                     check(&task)?;
                     if !task.dir.is_empty()

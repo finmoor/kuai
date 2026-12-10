@@ -170,8 +170,8 @@ pub fn config_include(line: &str) -> Option<Vec<String>> {
 /// 连接时 ssh 自己读设置。`Match` 里写的不算。
 pub fn config_entries(text: &str) -> Vec<crate::protocol::SshConfigHost> {
     // 一段：`Host` 后面的那些名字、这一段里的设置。开头没有 `Host` 的几行对谁都算
-    let mut blocks: Vec<(Vec<String>, Vec<(String, String)>)> =
-        vec![(vec!["*".to_string()], Vec::new())];
+    type Block = (Vec<String>, Vec<(String, String)>);
+    let mut blocks: Vec<Block> = vec![(vec!["*".to_string()], Vec::new())];
     for line in text.lines() {
         let Some((key, rest)) = config_line(line) else {
             continue;

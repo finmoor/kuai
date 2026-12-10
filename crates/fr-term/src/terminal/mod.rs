@@ -683,6 +683,12 @@ struct Sending {
     _task: Task<()>,
 }
 
+/// 用户敲的字另外交给它一份（见 [`TerminalView::on_typed`]）。
+pub type TypedHook = Rc<dyn Fn(&[u8], &mut App)>;
+
+/// 从外面拖进来的文件交给它（见 [`TerminalView::on_dropped`]）。
+pub type DropHook = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
+
 pub struct TerminalView {
     /// 按终端自己的行列数画的（见 [`Self::watch`]）没有：它不会自己开、重新开
     launcher: Option<Launcher>,
@@ -793,9 +799,9 @@ pub struct TerminalView {
     /// SSH 会话连到哪一步了（kuaid 推来的最新一份）
     ssh_brief: Option<SshBrief>,
     /// 用户敲的字另外交给它一份（SSH 页的「同时输入」）
-    typed_hook: Option<Rc<dyn Fn(&[u8], &mut App)>>,
+    typed_hook: Option<TypedHook>,
     /// 从外面拖进来的文件交给它，不贴路径（SSH 页：传到终端所在的目录）
-    drop_hook: Option<Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>>,
+    drop_hook: Option<DropHook>,
     _blink: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1113,12 +1119,12 @@ impl TerminalView {
     }
 
     /// 用户往这个终端里敲的字（按键、粘贴、输入法）另外交给 `hook` 一份。
-    pub fn on_typed(&mut self, hook: Rc<dyn Fn(&[u8], &mut App)>) {
+    pub fn on_typed(&mut self, hook: TypedHook) {
         self.typed_hook = Some(hook);
     }
 
     /// 从外面拖进来的文件交给 `hook`，不照平常的发给程序。
-    pub fn on_dropped(&mut self, hook: Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>) {
+    pub fn on_dropped(&mut self, hook: DropHook) {
         self.drop_hook = Some(hook);
     }
 

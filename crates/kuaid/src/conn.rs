@@ -1991,20 +1991,23 @@ fn handle(
             let writes = conn.writes.clone();
             let conn = conn.clone();
             let lang = fr_core::i18n::lang();
-            let job = move || match {
-                let _lang = fr_core::i18n::scoped(Some(lang));
-                fs_request(request, &payload)
-            } {
-                Ok((result, bytes)) => {
-                    let response = Response {
-                        id,
-                        result: Some(result),
-                        bytes: bytes.len() as u64,
-                        ..Default::default()
-                    };
-                    conn.send(&response, &bytes);
+            let job = move || {
+                let done = {
+                    let _lang = fr_core::i18n::scoped(Some(lang));
+                    fs_request(request, &payload)
+                };
+                match done {
+                    Ok((result, bytes)) => {
+                        let response = Response {
+                            id,
+                            result: Some(result),
+                            bytes: bytes.len() as u64,
+                            ..Default::default()
+                        };
+                        conn.send(&response, &bytes);
+                    }
+                    Err(err) => conn.reply(id, Err(err)),
                 }
-                Err(err) => conn.reply(id, Err(err)),
             };
             match queue {
                 Some(key) => writes.push(key, Box::new(job)),
@@ -2841,7 +2844,7 @@ fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec<u8>)> {
             done(serde_json::to_value(files::set_mtime(repo, path, mtime)?)?)
         }
         "fs.space" => done(serde_json::to_value(files::space(repo)?)?),
-        other => return Err(unknown(other)),
+        other => Err(unknown(other)),
     }
 }
 

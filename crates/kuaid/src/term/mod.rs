@@ -1431,7 +1431,7 @@ impl Registry {
             name: params.name.clone(),
             start: params.start.clone(),
             made,
-            ..New::new(key, params.cwd.clone(), size)
+            ..New::base(key, params.cwd.clone(), size)
         })?;
         // 先接上再开始读输出：第一个字也不会漏
         session.attach(caller, out, size, true, false);
@@ -1484,7 +1484,7 @@ impl Registry {
             env: plan.env,
             program: plan.program,
             ssh: Some(plan.link),
-            ..New::new(key, crate::dirs::home(), size)
+            ..New::base(key, crate::dirs::home(), size)
         });
         let session = match created {
             Ok(session) => session,
@@ -1598,7 +1598,7 @@ impl Registry {
             env,
             shell,
             start,
-            ..New::new(key, cwd.to_string(), size)
+            ..New::base(key, cwd.to_string(), size)
         })?;
         session.backend.start(session.clone());
         Ok(session)
@@ -1894,7 +1894,7 @@ struct New {
 }
 
 impl New {
-    fn new(key: String, cwd: String, size: Size) -> New {
+    fn base(key: String, cwd: String, size: Size) -> New {
         New {
             key,
             cwd,
