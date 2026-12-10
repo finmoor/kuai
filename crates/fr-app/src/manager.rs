@@ -527,31 +527,40 @@ struct Notice {
     diagnose: bool,
 }
 
-/// 连上的主机上的 git 能不能用：没有、太旧时返回给提示框的说明和安装命令（Debian、Ubuntu 的）。
-fn git_notice(raw: &str) -> Option<Notice> {
+/// 连上的主机上的 git 能不能用：没有、太旧时返回给提示框的说明和这台主机的系统用的安装命令（见
+/// `diagnose::git_command`）。
+fn git_notice(raw: &str, windows: bool) -> Option<Notice> {
     let (major, minor, _) = fr_core::git::MIN_VERSION;
     let minimum = format!("{major}.{minor}");
     match fr_core::git::parse_version(raw) {
-        // Ubuntu 20.04 这类旧系统自带的 git 低于要求，要从 git 官方的 PPA 装
-        Some(version) => fr_core::git::too_old(Some(version)).map(|old| Notice {
-            text: tf!(
-                "主机 Git {old}（最低 {minimum}），无法打开仓库。请升级 Git 后重新连接。Ubuntu 升级命令：",
-                old,
-                minimum
-            )
-            .into(),
-            warning: true,
-            command: Some(
-                "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git",
-            ),
-            diagnose: false,
+        Some(version) => fr_core::git::too_old(Some(version)).map(|old| {
+            let (how, command) = crate::diagnose::git_command(windows, true);
+            Notice {
+                text: tf!(
+                    "主机 Git {old}（最低 {minimum}），无法打开仓库。请升级 Git 后重新连接。{how}",
+                    old,
+                    minimum,
+                    how
+                )
+                .into(),
+                warning: true,
+                command: Some(command),
+                diagnose: false,
+            }
         }),
-        None => Some(Notice {
-            text: tr("主机上未找到 Git，无法打开仓库。请安装 Git 后重新连接。Debian、Ubuntu 安装命令：").into(),
-            warning: true,
-            command: Some("sudo apt update && sudo apt install -y git"),
-            diagnose: false,
-        }),
+        None => {
+            let (how, command) = crate::diagnose::git_command(windows, false);
+            Some(Notice {
+                text: tf!(
+                    "主机上未找到 Git，无法打开仓库。请安装 Git 后重新连接。{how}",
+                    how
+                )
+                .into(),
+                warning: true,
+                command: Some(command),
+                diagnose: false,
+            })
+        }
     }
 }
 
@@ -1203,9 +1212,9 @@ impl ManagerView {
                         time
                     ),
                     None => tf!(
-                        "已连接 · kuaid {version} · git {git} · {time}{installed}",
+                        "已连接 · kuaid {version} · {git} · {time}{installed}",
                         version = conn.hello.version,
-                        git = conn.hello.git.trim_start_matches("git version "),
+                        git = crate::diagnose::git_label(&conn.hello.git),
                         time,
                         installed = if conn.installed {
                             tr(" · 已安装 kuaid")
@@ -1215,7 +1224,7 @@ impl ManagerView {
                     ),
                 };
                 // 连上了但 git 用不了：圆点黄色，下面说明怎么装（原来照样绿色「已连接」，打开仓库才报错）
-                match git_notice(&conn.hello.git) {
+                match git_notice(&conn.hello.git, conn.hello.os == "windows") {
                     Some(notice) => (colors.warning, text.into(), false, Some(notice)),
                     None => (colors.success, text.into(), false, None),
                 }

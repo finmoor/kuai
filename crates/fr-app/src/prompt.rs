@@ -183,7 +183,9 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// 主机密钥确认框里的「怎么核对」：在主机上运行的命令（可复制），核对不了时怎么办。
+/// 主机密钥确认框里的「怎么核对」：在主机上运行的命令（可复制），核对不了时怎么办。这时还没登录，
+/// 不知道主机是什么系统：Linux、Windows 的都列（Windows 的 OpenSSH 把主机密钥放在
+/// `%ProgramData%\ssh`，公钥也只给 Administrators、SYSTEM 读）。
 fn verify_hint(key_type: &str, muted: Hsla, border: Hsla) -> impl IntoElement {
     let kind = key_type.to_ascii_lowercase();
     let file = if kind.contains("ecdsa") {
@@ -193,16 +195,12 @@ fn verify_hint(key_type: &str, muted: Hsla, border: Hsla) -> impl IntoElement {
     } else {
         "ssh_host_ed25519_key.pub"
     };
-    let command = format!("ssh-keygen -lf /etc/ssh/{file}");
-    let copy = command.clone();
-    v_flex()
-        .gap_1()
-        .text_xs()
-        .text_color(muted)
-        .child(tr("请在主机上运行下方命令，或在云服务商控制台核对指纹。"))
-        .child(
+    let row =
+        |id: &'static str, system: &'static str, command: String| {
+            let copy = command.clone();
             h_flex()
                 .gap_2()
+                .child(div().w(px(56.)).flex_none().child(system))
                 .child(
                     div()
                         .flex_1()
@@ -215,16 +213,29 @@ fn verify_hint(key_type: &str, muted: Hsla, border: Hsla) -> impl IntoElement {
                         .font_family(crate::fonts::mono())
                         .child(command),
                 )
-                .child(
-                    Button::new("copy-verify")
-                        .ghost()
-                        .xsmall()
-                        .label(tr("复制"))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                        }),
-                ),
-        )
+                .child(Button::new(id).ghost().xsmall().label(tr("复制")).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    },
+                ))
+        };
+    v_flex()
+        .gap_1()
+        .text_xs()
+        .text_color(muted)
+        .child(tr(
+            "请在主机上运行下方命令（Windows 需管理员权限），或在云服务商控制台核对指纹。",
+        ))
+        .child(row(
+            "copy-verify-linux",
+            "Linux",
+            format!("ssh-keygen -lf /etc/ssh/{file}"),
+        ))
+        .child(row(
+            "copy-verify-windows",
+            "Windows",
+            format!(r"ssh-keygen -lf C:\ProgramData\ssh\{file}"),
+        ))
         .child(tr("无法核对时，请确认主机地址填写正确后再信任。"))
 }
 
@@ -393,7 +404,8 @@ fn open_host_key(
         };
         dialog
             .title(tr("确认主机密钥"))
-            .w(px(520.))
+            // 两条核对命令里 Windows 那条长，窄了会折行
+            .w(px(560.))
             .on_ok(|_, _, _| false)
             // 按 Esc 或点右上角的叉：明确回答「取消」
             .on_cancel(move |_, _, _| {

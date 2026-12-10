@@ -47,6 +47,17 @@ fn git_ok(root: &Path, args: Vec<String>, stdin: Option<Vec<u8>>) -> Vec<u8> {
     git(root, args, stdin).unwrap_or_default()
 }
 
+/// 同 [`git`]，打开仓库这类入口用：起不来（没有 git）时再找一次（[`crate::conn::refind_git`]），找到了
+/// 重跑。主机上装好 git 以后点「重试」就行。
+fn git_refind(root: &Path, args: Vec<String>) -> Result<Vec<u8>> {
+    match git(root, args.clone(), None) {
+        Err(err) if fr_core::git::is_missing(&err) && crate::conn::refind_git().is_some() => {
+            git(root, args, None)
+        }
+        result => result,
+    }
+}
+
 /// 读不了状态：不是仓库了、git 出错。
 fn status_failed(err: anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(
@@ -59,7 +70,12 @@ fn status_failed(err: anyhow::Error) -> anyhow::Error {
 fn locate(path: &str) -> Result<(String, PathBuf)> {
     let dir = Path::new(path);
     let args = ["rev-parse", "--show-toplevel", "--git-path", "FETCH_HEAD"].map(String::from);
-    let out = git(dir, args.to_vec(), None).unwrap_or_default();
+    let out = match git_refind(dir, args.to_vec()) {
+        Ok(out) => out,
+        // 没有 git 不是「不是仓库」：照实说
+        Err(err) if fr_core::git::is_missing(&err) => return Err(err),
+        Err(_) => Vec::new(),
+    };
     let text = String::from_utf8_lossy(&out);
     let mut lines = text.lines();
     match (lines.next(), lines.next()) {
@@ -79,8 +95,8 @@ fn locate(path: &str) -> Result<(String, PathBuf)> {
 }
 
 /// `repo.locate`：`path` 所在仓库的根；不在仓库里是 None。目录不在、进不去，仓库打不开（不归自己、
-/// `safe.directory` 没放行）的照 git 的原话报错：当成不是仓库的话前端会问要不要初始化，`git init`
-/// 会把不在的目录建出来。
+/// `safe.directory` 没放行）的照 git 的原话报错，没有 git 的报没有：当成不是仓库的话前端会问要不要
+/// 初始化，`git init` 会把不在的目录建出来。
 fn locate_root(path: &str) -> Result<r::Located> {
     let dir = Path::new(path);
     if !dir.is_dir() {
@@ -90,7 +106,7 @@ fn locate_root(path: &str) -> Result<r::Located> {
         ));
     }
     let args = ["rev-parse", "--show-toplevel"].map(String::from).to_vec();
-    let err = match git(dir, args, None) {
+    let err = match git_refind(dir, args) {
         Ok(out) => {
             let root = String::from_utf8_lossy(&out).trim().to_string();
             return Ok(r::Located {
@@ -99,6 +115,9 @@ fn locate_root(path: &str) -> Result<r::Located> {
         }
         Err(err) => err,
     };
+    if fr_core::git::is_missing(&err) {
+        return Err(err);
+    }
     // 是仓库只是打不开的，放行所有目录再问一次就认得出
     let probe = ["-c", "safe.directory=*", "rev-parse", "--git-dir"].map(String::from);
     match git(dir, probe.to_vec(), None) {

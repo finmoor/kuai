@@ -425,21 +425,55 @@ fn fill_connected(
         note.push(tr("本次连接时安装").to_string());
     }
     steps[layout.kuaid()].set(State::Ok, hello.version.clone(), note.join(" · "));
-    fill_git(&mut steps[layout.git()], &hello.git);
+    fill_git(&mut steps[layout.git()], &hello.git, hello.os == "windows");
 }
 
-/// 主机上的 git：`raw` 是 `git --version` 的输出，空的是没找到 git。
-fn fill_git(step: &mut Step, raw: &str) {
+/// 握手报的 git（`git --version` 的输出）在状态里怎么写：「git 2.45.1」，没有 git 是「未找到 git」。
+pub(crate) fn git_label(raw: &str) -> String {
+    match raw.trim() {
+        "" => tr("未找到 git").to_string(),
+        raw => format!("git {}", raw.trim_start_matches("git version ")),
+    }
+}
+
+/// 主机上装（`old` 是升级）git 的命令，和它前面那一句（「Debian、Ubuntu 安装命令：」这类）。
+/// Ubuntu 20.04 这类旧系统自带的低于要求，要从 git 官方的 PPA 装；Windows 用 winget。
+pub(crate) fn git_command(windows: bool, old: bool) -> (&'static str, &'static str) {
+    match (windows, old) {
+        (false, false) => (
+            tr("Debian、Ubuntu 安装命令："),
+            "sudo apt update && sudo apt install -y git",
+        ),
+        (false, true) => (
+            tr("Ubuntu 升级命令："),
+            "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git",
+        ),
+        (true, false) => (
+            tr("Windows 安装命令："),
+            "winget install --id Git.Git -e --source winget",
+        ),
+        (true, true) => (
+            tr("Windows 升级命令："),
+            "winget upgrade --id Git.Git -e --source winget",
+        ),
+    }
+}
+
+/// 主机上的 git：`raw` 是 `git --version` 的输出，空的是没找到 git。没有、太旧时下面给出这台主机的
+/// 系统用的安装命令（[`git_command`]），不只说「版本过低」。
+fn fill_git(step: &mut Step, raw: &str, windows: bool) {
     let (min_major, min_minor, _) = fr_core::git::MIN_VERSION;
     let minimum = tf!("最低要求 {v}", v = format!("{min_major}.{min_minor}"));
-    // 没有、太旧时下面给出安装命令（Debian、Ubuntu 的；Ubuntu 20.04 这类旧系统自带的低于要求，
-    // 要从 git 官方的 PPA 装），不只说「版本过低」
     match fr_core::git::parse_version(raw) {
         Some(version) => match fr_core::git::too_old(Some(version)) {
             Some(old) => {
-                let note = tf!("{minimum} · Ubuntu 升级命令：", minimum);
-                step.set(State::Bad, tf!("{old}，版本过低", old), note);
-                step.raw = "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git".into();
+                let (how, command) = git_command(windows, true);
+                step.set(
+                    State::Bad,
+                    tf!("{old}，版本过低", old),
+                    format!("{minimum} · {how}"),
+                );
+                step.raw = command.into();
             }
             None => {
                 let (major, minor, patch) = version;
@@ -447,12 +481,9 @@ fn fill_git(step: &mut Step, raw: &str) {
             }
         },
         None => {
-            step.set(
-                State::Bad,
-                tr("主机上未找到 git"),
-                tr("Debian、Ubuntu 安装命令："),
-            );
-            step.raw = "sudo apt update && sudo apt install -y git".into();
+            let (how, command) = git_command(windows, false);
+            step.set(State::Bad, tr("主机上未找到 git"), how);
+            step.raw = command.into();
         }
     }
 }
@@ -498,9 +529,11 @@ fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Host
         ),
         None => kuaid.set(State::Note, tr("未检查"), system),
     }
+    // 测试连接报的系统名首字母大写（`Windows`），和握手的 `windows` 不一样
     fill_git(
         &mut steps[layout.git()],
         probe.git.as_deref().unwrap_or_default(),
+        probe.os == "Windows",
     );
 }
 
@@ -1298,7 +1331,7 @@ impl Summary {
                 ConnStatus::Ready(conn) => tf!(
                     "已连接 · kuaid {version} · {git}",
                     version = &conn.hello.version,
-                    git = conn.hello.git.trim()
+                    git = git_label(&conn.hello.git)
                 ),
                 ConnStatus::Failed(err) => tf!("连接失败：{err}", err = err.to_string()),
             };
@@ -1384,8 +1417,8 @@ impl Render for Summary {
 #[cfg(test)]
 mod tests {
     use super::{
-        Fault, Layout, Redact, State, Target, fill_failure, fill_probe, hide_ipv4, initial_steps,
-        without_raw,
+        Fault, Layout, Redact, State, Target, fill_failure, fill_probe, git_label, hide_ipv4,
+        initial_steps, without_raw,
     };
     use crate::settings::Auth;
     use fr_channel::HostTested;
@@ -1503,6 +1536,38 @@ mod tests {
         fill_probe(&mut steps, &layout, &target, &probe("Linux", None, None));
         assert_eq!(steps[layout.kuaid()].state, State::Note);
         assert_eq!(steps[layout.git()].state, State::Bad);
+        assert!(steps[layout.git()].raw.starts_with("sudo apt"));
+    }
+
+    /// 没有 git、git 太旧时给这台主机的系统用的命令：Windows 用 winget。
+    #[test]
+    fn 主机的_git_命令按系统给() {
+        let target = target(0);
+        let layout = Layout { jumps: 0 };
+        let git_step = |os: &str, git: Option<&str>| {
+            let mut steps = initial_steps(&target);
+            fill_probe(&mut steps, &layout, &target, &probe(os, Some(true), git));
+            steps.swap_remove(layout.git())
+        };
+        let missing = git_step("Windows", None);
+        assert_eq!(missing.state, State::Bad);
+        assert_eq!(
+            missing.raw,
+            "winget install --id Git.Git -e --source winget"
+        );
+        let old = git_step("Windows", Some("git version 2.25.1.windows.1"));
+        assert_eq!(old.raw, "winget upgrade --id Git.Git -e --source winget");
+        assert!(
+            git_step("Linux", Some("git version 2.25.1"))
+                .raw
+                .contains("ppa:git-core")
+        );
+
+        assert_eq!(git_label(""), "未找到 git");
+        assert_eq!(
+            git_label("git version 2.53.0.windows.2"),
+            "git 2.53.0.windows.2"
+        );
     }
 
     /// ARM 的主机：系统对，这一版没带它的 kuaid。kuaid 那一步失败，不说「首次连接时自动安装」。

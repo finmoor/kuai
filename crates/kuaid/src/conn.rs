@@ -2864,14 +2864,35 @@ fn start_git(conn: &Arc<Conn>, request: Request, payload: Vec<u8>) {
 /// 桌面上闪一下（默认终端是 Windows Terminal 时，远程桌面断开着还会留下接不上的控制台进程），
 /// 命令行每条命令都握一次手。
 fn git_version() -> String {
-    let mut cmd = Command::new("git");
+    version_of(&fr_core::git::program())
+        .or_else(refind_git)
+        .unwrap_or_default()
+}
+
+/// `program --version` 的输出；起不来、出错是 None。
+fn version_of(program: &std::ffi::OsStr) -> Option<String> {
+    let mut cmd = Command::new(program);
     fr_core::ssh::no_window(&mut cmd);
     cmd.arg("--version")
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+}
+
+/// 起不来 git 时再找一次，找到了回它的 `--version`。Windows：常驻进程启动以后才装的 git 不在它自己的
+/// PATH 里，照注册表现在的 PATH 找；找到了以后起 git 都用它（[`fr_core::git::set_program`]）。装好以后
+/// 重新连接、在 Git 页点「重试」就行，不用重启常驻进程。
+pub(crate) fn refind_git() -> Option<String> {
+    #[cfg(windows)]
+    if let Some(git) = crate::win::fresh_program("git.exe")
+        && let Some(found) = version_of(git.as_os_str())
+    {
+        crate::daemon::log(&format!("找到新装的 git：{}", git.display()));
+        fr_core::git::set_program(git);
+        return Some(found);
+    }
+    None
 }
 
 #[cfg(test)]
