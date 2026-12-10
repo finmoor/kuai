@@ -80,6 +80,7 @@ kuai session send <chat> '<follow-up>' --wait
 - For long tasks, omit `--wait` (or add `--timeout`). Later, check `agent.status` in `kuai session show <chat> --json`. Once it is `idle`, retrieve the reply with `kuai session capture <chat> -n 20`.
 - Stop the current turn: `kuai session cancel <chat>`.
 - When the program is waiting for approval (`agent.status` is `waiting`), `--wait` stops and exits with code 1. Tell the user to handle it in Kuai. Do not approve on their behalf.
+- If the turn fails, the output shows `Error: …` and `--wait` exits with code 1.
 - New sessions appear in the Kuai sidebar, where the user can view them and join the conversation.
 
 Other operations:

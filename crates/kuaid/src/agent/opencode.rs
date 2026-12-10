@@ -25,6 +25,11 @@ use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms};
 
 /// 等服务起来最多多久
 const START_WAIT: Duration = Duration::from_secs(60);
+/// 服务起来后多久内问到的模型列表是空的就再问：2.4 起听上端口以后才去加载各家的模型
+/// （2.4.3 实测约 1～3 秒），默认模型也跟着变
+const MODELS_WAIT: Duration = Duration::from_secs(15);
+/// 再问模型列表的间隔
+const MODELS_POLL: Duration = Duration::from_millis(300);
 /// 没有会话以后服务留多久
 const IDLE_STOP: Duration = Duration::from_secs(300);
 /// 命令、工具的输出最多留这么多（尾部）
@@ -40,6 +45,8 @@ struct Server {
     /// 最近一次没有会话的时刻
     idle_since: Mutex<Option<Instant>>,
     tail: Arc<Mutex<Vec<String>>>,
+    /// 听上端口的时刻
+    started: Instant,
 }
 
 static SERVERS: Mutex<Option<HashMap<String, Arc<Server>>>> = Mutex::new(None);
@@ -139,6 +146,7 @@ impl Server {
             alive: AtomicBool::new(true),
             idle_since: Mutex::new(Some(Instant::now())),
             tail,
+            started: Instant::now(),
         });
         // 进程结束：告诉各会话
         {
@@ -290,14 +298,27 @@ fn agent_of(mode: &str) -> &'static str {
     }
 }
 
+/// 服务上的模型（`/api/model` 的 `data`）。问到空的、还没到 `until` 就隔一会儿再问（服务刚起来时
+/// 还没加载，见 [`MODELS_WAIT`]）。
+fn model_list(http: &Http, until: Instant) -> Vec<Value> {
+    loop {
+        let list = http
+            .call("GET", "/api/model", None)
+            .ok()
+            .and_then(|value| value["data"].as_array().cloned())
+            .unwrap_or_default();
+        if !list.is_empty() || Instant::now() >= until {
+            return list;
+        }
+        std::thread::sleep(MODELS_POLL);
+    }
+}
+
 /// 服务上能用的模型、命令、技能。
-fn read_caps(http: &Http) -> Caps {
-    let models: Vec<Model> = http
-        .call("GET", "/api/model", None)
-        .ok()
-        .and_then(|value| value["data"].as_array().cloned())
+fn read_caps(server: &Server) -> Caps {
+    let http = &server.http;
+    let models: Vec<Model> = model_list(http, server.started + MODELS_WAIT)
         .into_iter()
-        .flatten()
         .filter(|model| model["enabled"].as_bool() != Some(false))
         .filter(|model| model["status"] != "deprecated")
         .filter_map(|model| {
@@ -380,11 +401,13 @@ pub(crate) fn stop_all() {
 
 pub(crate) fn probe(command: &str) -> Result<Caps> {
     let server = server(command)?;
-    Ok(read_caps(&server.http))
+    Ok(read_caps(&server))
 }
 
 pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let server = server(&start.command)?;
+    // 先等模型加载完（见 `model_list`）再建会话：选的模型这时才认得
+    let caps = read_caps(&server);
     let cwd = start.cwd.to_string_lossy().to_string();
     let session = match start.resume.is_empty() {
         false => {
@@ -429,12 +452,11 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             info.mode = "edits".into();
         }
     });
-    let caps = read_caps(&server.http);
     let version = server
         .http
         .call("GET", "/api/info", None)
         .ok()
-        .and_then(|info| info["data"]["version"].as_str().map(str::to_string))
+        .and_then(|info| version_of(&info))
         .unwrap_or_default();
     sink.info(|info| info.version = version.clone());
     if let Some(window) = context_windows(&server.http).get(&start.model) {
@@ -445,6 +467,14 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         sink.status(Status::Idle);
     }
     Ok(driver)
+}
+
+/// `/api/info` 里的版本号（`ServerInfo` 不套 `data`）。
+fn version_of(info: &Value) -> Option<String> {
+    info["version"]
+        .as_str()
+        .or_else(|| info["data"]["version"].as_str())
+        .map(str::to_string)
 }
 
 /// 各模型的上下文上限。

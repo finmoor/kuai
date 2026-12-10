@@ -3829,6 +3829,8 @@
   "{mode}（默认）": "{mode} (default)",
   "权限模式：{modes}": "Permission modes: {modes}",
   "等待超时：这一轮尚未结束": "Timed out: this turn has not finished",
+  "这一轮出错。": "This turn failed.",
+  "出错：{text}": "Error: {text}",
   "等待超时：程序仍在运行": "Timed out: the program is still running",
   "kuai 技能的安装记录": "kuai skill installation records",
   "添加技能目录": "Add skills directory",
