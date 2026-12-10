@@ -22,6 +22,16 @@ encoding_rs.workspace = true
 # 拿窗口句柄，让系统标题栏跟着深色主题（appearance.rs）
 raw-window-handle = "0.6"
 sha2.workspace = true
+# 只为统一特性，代码不用：上面几个包的依赖（alacritty_terminal、ureq，fr-app 升级用的 zip、
+# self-replace 等）会打开下面这几项。界面的各包单独编（`cargo test -p fr-chat`）时也开着，才和
+# fr-app、整个工作区共用一份 GPUI，不另编一套。核对：先 `cargo test -p fr-app --no-run`，再
+# `cargo test -p fr-chat --no-run`，后一个应当只编自家的包
+gpui-pre.workspace = true
+bitflags = { version = "2.13", features = ["serde"] }
+byteorder = "1.5"
+flate2 = { version = "1.1.11", features = ["zlib-rs"] }
+percent-encoding = "2.3"
+regex-automata = "0.4.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # 密码、口令存进钥匙圈（Secret Service，secrets.rs）。版本、特性和 GPUI 用的一致，不多编一份
@@ -44,6 +54,8 @@ winreg = "0.56"
 # 请资源管理器重新启动 Kuai（redirect_guard.rs）、发系统通知（toast.rs）、以管理员身份运行
 # （elevate.rs）。要的特性加在根 Cargo.toml
 windows.workspace = true
+# 只为统一特性，同上（还有 home、dirs-sys 打开的）
+windows-sys-061 = { package = "windows-sys", version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_Environment", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Pipes", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

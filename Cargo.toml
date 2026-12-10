@@ -71,6 +71,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Time",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    # alacritty_terminal 打开的；写在这里，界面的包单独编时也一样（见 fr-ui 的 Cargo.toml）
+    "Win32_System_WindowsProgramming",
     # kuaid：保存 Windows 密码时以管理员身份运行自己（会弹 UAC，见 `logon`）
     "Win32_UI_Shell",
     # fr-core：改完 PATH 通知各程序
