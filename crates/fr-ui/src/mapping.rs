@@ -80,7 +80,7 @@ enum Slot {
 
 /// 一条映射现在的情况。
 #[derive(Clone, PartialEq)]
-pub enum MountStatus {
+pub(crate) enum MountStatus {
     /// 没有映射着
     Off,
     Busy,
@@ -89,7 +89,7 @@ pub enum MountStatus {
 }
 
 /// 各条映射的情况（按映射的 id），和 WinFsp 装没装。
-pub struct Mounts {
+pub(crate) struct Mounts {
     slots: HashMap<String, Slot>,
     installed: bool,
     installing: bool,
@@ -98,7 +98,7 @@ pub struct Mounts {
 }
 
 impl Mounts {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             slots: HashMap::new(),
             installed: winfsp_present(),
@@ -208,16 +208,16 @@ fn set_explorer_label(unc: &str, name: Option<&str>, drive: &str) {
 fn set_explorer_label(_: &str, _: Option<&str>, _: &str) {}
 
 impl AppState {
-    pub fn winfsp_installed(&self) -> bool {
+    pub(crate) fn winfsp_installed(&self) -> bool {
         self.mounts.installed
     }
 
-    pub fn winfsp_installing(&self) -> bool {
+    pub(crate) fn winfsp_installing(&self) -> bool {
         self.mounts.installing
     }
 
     /// 再看一眼 WinFsp 装没装（用户可能自己装了）；刚装上的话把该自动映射的映射上。
-    pub fn recheck_winfsp(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn recheck_winfsp(&mut self, cx: &mut Context<Self>) {
         let now = winfsp_present();
         if now != self.mounts.installed {
             self.mounts.installed = now;
@@ -272,14 +272,14 @@ impl AppState {
     }
 
     /// 找一条映射：它在哪台服务器上。
-    pub fn mapping(&self, id: &str) -> Option<(&Server, &Mapping)> {
+    pub(crate) fn mapping(&self, id: &str) -> Option<(&Server, &Mapping)> {
         self.settings.servers().iter().find_map(|server| {
             let mapping = server.mappings.iter().find(|m| m.id == id)?;
             Some((server, mapping))
         })
     }
 
-    pub fn mount_status(&self, id: &str) -> MountStatus {
+    pub(crate) fn mount_status(&self, id: &str) -> MountStatus {
         match self.mounts.slots.get(id) {
             None => MountStatus::Off,
             Some(Slot::Busy(_)) => MountStatus::Busy,
@@ -344,7 +344,7 @@ impl AppState {
     }
 
     /// 加一条映射，或者改一条（`mapping.id` 空着是加）。存下来并马上映射；返回它的 id。
-    pub fn save_mapping(
+    pub(crate) fn save_mapping(
         &mut self,
         server: &str,
         mut mapping: Mapping,
@@ -408,7 +408,7 @@ impl AppState {
     }
 
     /// 取消一条映射：断开，并从设置里删掉。服务器上的东西不动。
-    pub fn remove_mapping(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn remove_mapping(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some((server, mapping)) = self.mapping(id)
             && let (unc, Some(_)) = self.settings.explorer_name(server, mapping)
         {
@@ -425,7 +425,7 @@ impl AppState {
     }
 
     /// 断开一条映射（配置留着）。盘上在路上的写入落地以后才真的断开，返回的任务到那时结束。
-    pub fn unmount_mapping(&mut self, id: &str, cx: &mut Context<Self>) -> Task<()> {
+    pub(crate) fn unmount_mapping(&mut self, id: &str, cx: &mut Context<Self>) -> Task<()> {
         cx.notify();
         match self.mounts.slots.remove(id) {
             Some(Slot::Live { mounted, .. }) => {
@@ -465,7 +465,7 @@ impl AppState {
     }
 
     /// 一台服务器被移除、停用了：它的映射都断开。返回的任务在在路上的写入都落地后结束。
-    pub fn unmount_server(&mut self, server: &str, cx: &mut Context<Self>) -> Task<()> {
+    pub(crate) fn unmount_server(&mut self, server: &str, cx: &mut Context<Self>) -> Task<()> {
         let ids: Vec<String> = self
             .server(server)
             .map(|server| server.mappings.iter().map(|m| m.id.clone()).collect())
@@ -475,7 +475,7 @@ impl AppState {
 
     /// 断开这几条映射（主机已经从名单里移除时，它的映射只有旧名单里还查得到）。返回的任务同
     /// [`Self::unmount_server`]。
-    pub fn unmount_mappings(&mut self, ids: &[String], cx: &mut Context<Self>) -> Task<()> {
+    pub(crate) fn unmount_mappings(&mut self, ids: &[String], cx: &mut Context<Self>) -> Task<()> {
         let closing: Vec<Task<()>> = ids.iter().map(|id| self.unmount_mapping(id, cx)).collect();
         cx.background_executor().spawn(async move {
             for closing in closing {
@@ -486,7 +486,7 @@ impl AppState {
 
     /// 连上了一台服务器：映射着的换到新的连接上，设了自动映射的映射上。连上的不是挂上时那台电脑
     /// （改了地址）：盘上打开着的文件、读到的内容都是原来那台的，不能接着用新连接读写，断开重新映射。
-    pub fn mappings_connected(
+    pub(crate) fn mappings_connected(
         &mut self,
         server: &str,
         conn: &std::sync::Arc<fr_channel::Connection>,
@@ -748,7 +748,7 @@ fn wait_winget(mut child: std::process::Child) -> Result<(), Winget> {
 }
 
 /// 映射的那些地方共用的提示：没装 WinFsp 时显示，带「安装 WinFsp」按钮。装了就没有。
-pub fn winfsp_banner(app: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
+pub(crate) fn winfsp_banner(app: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let state = app.read(cx);
     if state.winfsp_installed() {
         return None;
@@ -798,7 +798,7 @@ pub fn winfsp_banner(app: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
 }
 
 /// 一条映射后面的两个词：「自动 · 读写」；起了名称的盘符前面加上名称。
-pub fn mapping_tags(mapping: &Mapping) -> String {
+pub(crate) fn mapping_tags(mapping: &Mapping) -> String {
     let name = mapping
         .drive_name()
         .map_or(String::new(), |name| format!("{name} · "));
@@ -1260,7 +1260,7 @@ pub fn map_dialog(
 }
 
 /// 取消一条映射：盘上还有文件开着就先问。
-pub fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Window, cx: &mut App) {
     let Some((_, mapping)) = app.read(cx).mapping(id) else {
         return;
     };
@@ -1313,7 +1313,7 @@ pub fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Window, cx:
 
 impl AppState {
     /// 这一条映射出来的盘上，别的程序还开着几个文件。
-    pub fn mounts_open_files(&self, id: &str) -> usize {
+    pub(crate) fn mounts_open_files(&self, id: &str) -> usize {
         match self.mounts.slots.get(id) {
             Some(Slot::Live { mounted, .. }) => mounted.open_files(),
             _ => 0,
@@ -1610,7 +1610,12 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
 }
 
 /// 映射那一行开头的标记：写本机的位置，点开是它的菜单。没映射着的是灰的。
-pub fn chip(app: &Entity<AppState>, server: &Server, mapping: &Mapping, cx: &App) -> AnyElement {
+pub(crate) fn chip(
+    app: &Entity<AppState>,
+    server: &Server,
+    mapping: &Mapping,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let state = app.read(cx);
     let status = state.mount_status(&mapping.id);

@@ -16,7 +16,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 /// 存下的开出来的时刻和这次列表里倒推的差这么多秒以内算同一个终端（同 `presets::BORN_SLACK`）
-pub const BORN_SLACK: u64 = 30;
+pub(crate) const BORN_SLACK: u64 = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {

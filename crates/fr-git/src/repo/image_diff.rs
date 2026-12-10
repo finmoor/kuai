@@ -42,8 +42,8 @@ pub(super) enum Blob {
 /// 一边的图：从哪取、路径是什么。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Source {
-    pub blob: Blob,
-    pub path: String,
+    pub(crate) blob: Blob,
+    pub(crate) path: String,
 }
 
 impl Source {

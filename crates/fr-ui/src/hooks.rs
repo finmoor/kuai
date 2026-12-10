@@ -16,6 +16,9 @@ pub enum HostPage {
     Daemon,
 }
 
+/// 要在窗口上做的一件事。
+pub type WindowJob = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 /// 上层登记的做法。
 pub struct Hooks {
     /// 各窗口共用的应用状态
@@ -23,7 +26,7 @@ pub struct Hooks {
     /// 设置改了以后：终端的设置、对话的「自动继续」跟着变
     pub settings_changed: fn(&Settings, &mut App),
     /// 在最前面的窗口上做一件事，推迟到这一轮处理完
-    pub front_window: fn(&mut App, Box<dyn FnOnce(&mut Window, &mut App)>),
+    pub front_window: fn(&mut App, WindowJob),
     /// 在最前面的窗口里打开主机页的某一节
     pub host_page: fn(HostPage, &mut App),
     /// 工作区（一个窗口）还开着没有
@@ -35,14 +38,14 @@ pub struct Hooks {
 impl Global for Hooks {}
 
 /// 设置改了：通知上层（没登记时什么也不做）。
-pub fn settings_changed(settings: &Settings, cx: &mut App) {
+pub(crate) fn settings_changed(settings: &Settings, cx: &mut App) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.settings_changed) {
         go(settings, cx);
     }
 }
 
 /// 在最前面的窗口上做一件事。
-pub fn front_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+pub(crate) fn front_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.front_window) {
         go(cx, Box::new(f));
     }
@@ -70,7 +73,7 @@ pub fn workspace_open(id: EntityId, cx: &App) -> bool {
 }
 
 /// 当前窗口换到工作区 `key`，选中仓库 `entry`（没登记时什么也不做）。
-pub fn go_to_workspace(
+pub(crate) fn go_to_workspace(
     key: WorkspaceKey,
     entry: Option<RepoEntry>,
     window: &mut Window,

@@ -156,7 +156,7 @@ pub fn tool_name(id: &str) -> Option<&'static str> {
 }
 
 /// 拆开一行命令：空格分开，双引号里的算一段（引号去掉）。
-pub fn split_command(line: &str) -> Vec<String> {
+pub(crate) fn split_command(line: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quoted = false;

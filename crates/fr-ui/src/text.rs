@@ -16,12 +16,12 @@ pub fn tab_width() -> usize {
 }
 
 /// 换 Tab 宽度（设置变了时）。
-pub fn set_tab_width(width: usize) {
+pub(crate) fn set_tab_width(width: usize) {
     TAB_WIDTH.store(width.clamp(1, 16), Ordering::Relaxed);
 }
 
 /// 一行里的 Tab 换成空格，对齐到 `width` 的整数倍（照列算，不是一律换几个）。没有 Tab 原样返回。
-pub fn expand_tabs(line: &str, width: usize) -> Cow<'_, str> {
+pub(crate) fn expand_tabs(line: &str, width: usize) -> Cow<'_, str> {
     if !line.contains('\t') {
         return Cow::Borrowed(line);
     }

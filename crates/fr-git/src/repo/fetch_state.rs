@@ -103,9 +103,9 @@ fn reason(output: &str) -> String {
 /// 「获取」按钮上显示的上次获取（见 [`RepoView::fetch_brief`]）。
 pub(super) struct FetchBrief {
     /// 过期、失败、从未获取时图标上的点
-    pub dot: Option<Hsla>,
-    pub title: SharedString,
-    pub body: SharedString,
+    pub(crate) dot: Option<Hsla>,
+    pub(crate) title: SharedString,
+    pub(crate) body: SharedString,
 }
 
 impl RepoView {

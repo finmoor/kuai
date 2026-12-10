@@ -36,7 +36,7 @@ use crate::ui;
 // ---------- 最近的错误 ----------
 
 /// 最近的错误最多留几条
-pub const MAX_ERRORS: usize = 20;
+pub(crate) const MAX_ERRORS: usize = 20;
 /// 一条错误最多留多少字
 const MAX_ERROR_CHARS: usize = 300;
 

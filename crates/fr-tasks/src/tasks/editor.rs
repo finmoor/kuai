@@ -73,7 +73,7 @@ pub enum Start {
 }
 
 /// 保存好了：主机、任务的 id。
-pub type OnSaved = Box<dyn Fn(String, String, &mut App)>;
+pub(crate) type OnSaved = Box<dyn Fn(String, String, &mut App)>;
 
 /// 时间那一栏的「常用」里选的哪一种。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,7 +246,7 @@ pub fn open(
     });
 }
 
-pub struct TaskEditor {
+pub(crate) struct TaskEditor {
     app: Entity<AppState>,
     on_saved: OnSaved,
     /// 编辑的是哪个任务（新建、复制的是 None）

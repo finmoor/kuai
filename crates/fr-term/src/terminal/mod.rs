@@ -152,14 +152,14 @@ pub fn split_session_key(key: &str) -> (&str, u32) {
 
 /// 开在 Kuai 进程里的本机程序：这台电脑上的 kuaid 用不了时才用。
 pub struct LocalLaunch {
-    pub program: String,
-    pub args: Vec<String>,
+    pub(crate) program: String,
+    pub(crate) args: Vec<String>,
     /// 启动时所在的目录；空着用本程序的
-    pub cwd: Option<PathBuf>,
+    pub(crate) cwd: Option<PathBuf>,
     /// 额外的环境变量
-    pub env: Vec<(String, String)>,
+    pub(crate) env: Vec<(String, String)>,
     /// 进程活着的时候要一直留着的东西
-    pub keep: Option<Box<dyn Any>>,
+    pub(crate) keep: Option<Box<dyn Any>>,
 }
 
 /// 终端里要跑什么：开在 kuaid 里的终端，服务器上的或者这台电脑上的。
@@ -2011,7 +2011,7 @@ impl TerminalView {
 
     /// 把图片、文件发给终端里的程序：发过去的是它们的路径（每个作为一次粘贴）。本机的终端直接给
     /// 本机的路径；服务器上的终端先把文件传到服务器，给服务器上的路径。
-    pub fn send(&mut self, items: Vec<Attachment>, cx: &mut Context<Self>) {
+    pub(crate) fn send(&mut self, items: Vec<Attachment>, cx: &mut Context<Self>) {
         if items.is_empty() {
             return;
         }

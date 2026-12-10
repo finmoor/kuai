@@ -23,19 +23,19 @@ use gpui_kit::BackgroundExecutor;
 /// 文件在哪一处：管着它的 kuaid 在哪台电脑（`via`，键同主机列表），是那台电脑保存的哪台主机上的
 /// （`host`；None 是那台电脑自己的）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Site {
-    pub via: String,
-    pub host: Option<String>,
+pub(crate) struct Site {
+    pub(crate) via: String,
+    pub(crate) host: Option<String>,
 }
 
 /// 传输的一头。
-pub struct Spot {
-    pub conn: Arc<Connection>,
-    pub host: Option<String>,
+pub(crate) struct Spot {
+    pub(crate) conn: Arc<Connection>,
+    pub(crate) host: Option<String>,
     /// 完整的路径
-    pub path: String,
+    pub(crate) path: String,
     /// 这边存着的密码、口令（见 [`fr_ui::app_state::AppState::ssh_secrets`]）
-    pub secrets: BTreeMap<String, String>,
+    pub(crate) secrets: BTreeMap<String, String>,
 }
 
 impl Spot {
@@ -51,21 +51,21 @@ impl Spot {
     }
 }
 
-pub enum Step {
+pub(crate) enum Step {
     Progress(SftpProgress),
     Done { files: u32, bytes: u64 },
     Failed(String),
 }
 
 /// 丢掉就是取消。
-pub struct Stopper {
+pub(crate) struct Stopper {
     _stop: oneshot::Sender<()>,
 }
 
 type Stop = Shared<oneshot::Receiver<()>>;
 
 /// 路径后面接一段。
-pub fn join(dir: &str, name: &str) -> String {
+pub(crate) fn join(dir: &str, name: &str) -> String {
     match (dir.is_empty(), dir.ends_with('/')) {
         (true, _) => name.to_string(),
         (false, true) => format!("{dir}{name}"),
@@ -91,7 +91,7 @@ async fn check(stop: &Stop) -> Result<()> {
 
 /// 把 `from` 传到 `to`（完整的目标路径）：文件，或者目录连同里面的全部内容。`direct`：两头归同一个
 /// kuaid。目标已有时，`overwrite` 是文件换掉、目录合并，不然报错。
-pub fn start(
+pub(crate) fn start(
     from: Spot,
     to: Spot,
     direct: bool,

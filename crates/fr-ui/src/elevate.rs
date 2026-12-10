@@ -2,7 +2,7 @@
 //! 没提权，开机触发器要管理员才注册得了（见 kuaid 的 `logon`）。由 Kuai 来弹，UAC 才出现在最前面。
 
 /// 运行 `program args`，等它结束；在 UAC 里点了取消是 false。在后台线程上调用：UAC 等人点。
-pub fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
+pub(crate) fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
     imp::run(program, args)
 }
 
@@ -16,7 +16,7 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     use windows::core::{HSTRING, PCWSTR};
 
-    pub fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
+    pub(crate) fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
         let line: Vec<String> = args
             .iter()
             .map(|arg| crate::redirect_guard::quote(arg))
@@ -56,7 +56,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn run(_program: &str, _args: &[String]) -> anyhow::Result<bool> {
+    pub(crate) fn run(_program: &str, _args: &[String]) -> anyhow::Result<bool> {
         anyhow::bail!("{}", fr_core::i18n::tr("仅 Windows 主机可用"))
     }
 }

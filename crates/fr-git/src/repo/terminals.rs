@@ -432,7 +432,7 @@ fn terminal_tools(
 impl RepoView {
     /// 这个标签页里有几个开在 Kuai 进程里的终端的程序正在运行（退出 Kuai、重启以完成更新时
     /// 将结束）。开在 kuaid 里的不算。
-    pub fn local_terminals_running(&self, cx: &App) -> usize {
+    pub(crate) fn local_terminals_running(&self, cx: &App) -> usize {
         if self.entry.server.is_some() {
             return 0;
         }
@@ -924,7 +924,7 @@ impl RepoView {
     }
 
     /// 再开一个终端（侧栏的「新终端」、Ctrl+Shift+`），切到终端页显示它。运行「默认运行」的那个预设。
-    pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = presets::default_start(fr_ui::machines::machine_of(&self.entry), cx);
         self.new_terminal_with(String::new(), start, window, cx);
     }

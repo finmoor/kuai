@@ -241,7 +241,7 @@ pub fn entries(cx: &App) -> Vec<Entry> {
 }
 
 /// 预设 `preset` 的快捷键的 id。
-pub fn preset_id(preset: &str) -> String {
+pub(crate) fn preset_id(preset: &str) -> String {
     format!("new.{preset}")
 }
 
@@ -355,7 +355,7 @@ fn shift_in(keys: &str) -> Option<String> {
 
 /// 按下 `keys`（统一的写法）时 GPUI 实际收到的写法，和统一的写法不一样时才有（只在 Linux 上，
 /// 见 [`SHIFT_IN_SYMBOL`]）。绑键、让键时两种都要：统一的那种按不出来。
-pub fn typed(keys: &str) -> Option<String> {
+pub(crate) fn typed(keys: &str) -> Option<String> {
     SHIFT_IN_SYMBOL.then(|| shift_in(keys)).flatten()
 }
 

@@ -105,7 +105,7 @@ impl EventEmitter<TaskPageEvent> for TaskPage {}
 
 /// 一次运行现在怎么样（运行记录的「状态」一栏）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RunState {
+pub(crate) enum RunState {
     Running,
     Waiting,
     /// 看过最近一次输出以后的样子了
@@ -128,7 +128,7 @@ pub enum RunState {
 }
 
 impl RunState {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             RunState::Running => tr("运行中"),
             RunState::Waiting | RunState::Unseen => tr("待查看"),
@@ -145,7 +145,7 @@ impl RunState {
     }
 
     /// 会话还开着、能打开它的终端（运行记录里点了右边换成它）。
-    pub fn open(self) -> bool {
+    pub(crate) fn open(self) -> bool {
         matches!(
             self,
             RunState::Running
@@ -170,7 +170,7 @@ impl RunState {
 }
 
 /// 主机 `machine` 上的这次运行现在怎么样。`live`：那台连着。
-pub fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard) -> RunState {
+pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard) -> RunState {
     match run.outcome {
         Outcome::Skipped => return RunState::Skipped,
         Outcome::Failed => return RunState::Failed,
@@ -209,7 +209,7 @@ pub fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard) -> Run
 }
 
 /// 下一次运行（主机的时间）；暂停了、不会再运行的是 None。
-pub fn next_run(task: &TaskDef, now: &Wall) -> Option<Wall> {
+pub(crate) fn next_run(task: &TaskDef, now: &Wall) -> Option<Wall> {
     if !task.enabled {
         return None;
     }
@@ -639,7 +639,7 @@ impl TaskPage {
     }
 
     /// 「新建任务」：主机填这个窗口的那台（它能建任务时），仓库不替人填。
-    pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let machine = self
             .app
@@ -2381,7 +2381,7 @@ fn link_text(id: impl Into<ElementId>, label: &'static str, color: Hsla) -> Stat
 }
 
 /// 存下的画面（还原屏幕用的输出）换成一行一行的文字：往回翻的记录在前，屏幕在后，去掉末尾的空行。
-pub fn screen_lines(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn screen_lines(bytes: &[u8]) -> Vec<String> {
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line};

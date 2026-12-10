@@ -16,7 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 /// 「Windows 密码」这一行。`busy`：常驻进程正在重启，按钮先不让点。
-pub fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &App) -> Div {
+pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let (muted, border, success, warning) = (
         theme.muted_foreground,

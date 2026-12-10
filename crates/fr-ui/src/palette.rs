@@ -22,26 +22,26 @@ pub struct Palette {
     /// 侧栏、标题栏、工具栏
     pub panel: &'static str,
     /// 浮起来的东西：菜单、对话框、通知
-    pub raised: &'static str,
-    pub border: &'static str,
+    pub(crate) raised: &'static str,
+    pub(crate) border: &'static str,
     /// 正文
     pub fg: &'static str,
     /// 次要文字
     pub muted: &'static str,
     /// 悬停的行、次要按钮的底
-    pub hover: &'static str,
+    pub(crate) hover: &'static str,
     /// 选中的行
-    pub select: &'static str,
+    pub(crate) select: &'static str,
     /// 主色
     pub accent: &'static str,
     /// 主色上面的文字
-    pub accent_fg: &'static str,
-    pub red: &'static str,
-    pub green: &'static str,
-    pub yellow: &'static str,
-    pub blue: &'static str,
-    pub magenta: &'static str,
-    pub cyan: &'static str,
+    pub(crate) accent_fg: &'static str,
+    pub(crate) red: &'static str,
+    pub(crate) green: &'static str,
+    pub(crate) yellow: &'static str,
+    pub(crate) blue: &'static str,
+    pub(crate) magenta: &'static str,
+    pub(crate) cyan: &'static str,
 }
 
 impl Palette {
@@ -341,7 +341,7 @@ pub fn find(id: &str, dark: bool) -> &'static Palette {
         .unwrap_or_else(|| default_for(dark))
 }
 
-pub fn default_for(dark: bool) -> &'static Palette {
+pub(crate) fn default_for(dark: bool) -> &'static Palette {
     PALETTES
         .iter()
         .find(|p| p.dark == dark)
@@ -355,7 +355,7 @@ fn rgb(hex: &str) -> (u8, u8, u8) {
 }
 
 /// 两个颜色按比例混：`t` 是 `b` 占的份量。
-pub fn mix(a: &str, b: &str, t: f32) -> String {
+pub(crate) fn mix(a: &str, b: &str, t: f32) -> String {
     let (a, b) = (rgb(a), rgb(b));
     let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     format!(
@@ -404,14 +404,14 @@ fn luminance(hex: &str) -> f32 {
 
 /// 两个颜色的对比度（1 到 21）。配色的测试用它查文字看不看得清。
 #[cfg(test)]
-pub fn contrast(a: &str, b: &str) -> f32 {
+pub(crate) fn contrast(a: &str, b: &str) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 impl Palette {
     /// 推出组件库要的主题配置。
-    pub fn config(&self) -> ThemeConfig {
+    pub(crate) fn config(&self) -> ThemeConfig {
         let p = self;
         // 主色的悬停、按下：浅色主题往暗里走，深色主题往亮里走
         let toward = if p.dark { "#ffffff" } else { "#000000" };
@@ -547,13 +547,13 @@ impl Palette {
     }
 
     /// 最弱的文字颜色：占位说明、分隔用的小字。
-    pub fn subtle(&self) -> String {
+    pub(crate) fn subtle(&self) -> String {
         mix(self.muted, self.bg, 0.35)
     }
 
     /// 组件库的主题里没有的几层颜色（见 [`Tones`]）。深色主题往正文的颜色里混，浅色主题的卡片是
     /// 浮起来的白。
-    pub fn tones(&self) -> Tones {
+    pub(crate) fn tones(&self) -> Tones {
         let p = self;
         let color = |hex: &str| gpui_kit::component::try_parse_color(hex).unwrap_or_default();
         let (card, bubble, send, lift) = match p.dark {

@@ -110,7 +110,7 @@ pub fn placeholder_text(text: &str) -> bool {
 }
 
 /// 剪贴板里的图片变成要发的东西：这里只起名字，转格式放到后台（见 [`image_bytes`]）。
-pub fn image_attachment(image: Image, now: DateTime<Local>) -> Attachment {
+pub(crate) fn image_attachment(image: Image, now: DateTime<Local>) -> Attachment {
     let ext = match image.format {
         ImageFormat::Jpeg => "jpg",
         ImageFormat::Gif => "gif",
@@ -138,7 +138,7 @@ pub fn image_bytes(image: Image) -> Result<Vec<u8>, String> {
 }
 
 /// [`uploads`] 的结果：要传的（名字和内容），和停在哪个文件夹前面。
-pub type Uploads = (Vec<(String, UploadSource)>, Option<String>);
+pub(crate) type Uploads = (Vec<(String, UploadSource)>, Option<String>);
 
 /// 要传到服务器上的：名字和内容。在后台调：剪贴板里的图片要转格式，网络盘上看一眼是不是文件夹也
 /// 可能慢。文件夹传不了，停在第一个文件夹前面：返回它前面的那些，和它的名字。
@@ -229,7 +229,7 @@ fn sweep(dir: &Path, now: SystemTime) {
 
 /// 把几个路径变成写给程序的字节：每个路径是一次粘贴（程序开了「括号粘贴」就包上标记），
 /// 后面跟一个空格。`windows`：路径是本机 Windows 的（引号的加法不一样）。
-pub fn paste_paths(paths: &[String], bracketed: bool, windows: bool) -> Vec<u8> {
+pub(crate) fn paste_paths(paths: &[String], bracketed: bool, windows: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     for path in paths {
         bytes.extend(keys::paste(&quote(path, windows), bracketed));

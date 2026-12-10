@@ -47,7 +47,7 @@ use crate::ssh::data::{KEY as SSH_KEY, kept, loose};
 const HOST_VIA_JUMP: &str = "跳板机能访问到的地址，例如内网 IP";
 
 /// 表单那一栏的宽度
-pub const FORM_WIDTH: f32 = 470.;
+pub(crate) const FORM_WIDTH: f32 = 470.;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -57,13 +57,13 @@ pub enum Mode {
     Edit(String),
 }
 
-pub enum HostFormEvent {
+pub(crate) enum HostFormEvent {
     /// 添加时：不加了（没存，或者存了又移除了）、存下了但先不看
     Close,
 }
 
 /// 添加时走到哪一步了。
-pub enum Step {
+pub(crate) enum Step {
     Form,
     Connecting(SharedString),
     /// 原因；后台正在重连时还有那一轮的进度
@@ -114,7 +114,7 @@ fn secret_current(id: &str, ticket: u64) -> bool {
 
 /// SSH 页本机窗口里的主机移除、取消添加了：存着的凭据在后台删掉，排在已发起的保存之后，没开始的
 /// 保存作废。
-pub fn drop_secret(id: &str, cx: &App) {
+pub(crate) fn drop_secret(id: &str, cx: &App) {
     let (id, ticket) = (id.to_string(), secret_ticket(id));
     cx.background_executor()
         .spawn(async move {
@@ -250,15 +250,15 @@ enum Probe {
 }
 
 /// 表单页右边的卡片要画的：目标、沿路的跳板机。
-pub struct Outline {
+pub(crate) struct Outline {
     /// 填了的名字，没填是主机地址；地址也没填是空的
-    pub name: SharedString,
+    pub(crate) name: SharedString,
     /// `用户名@地址[:端口]`
-    pub address: SharedString,
+    pub(crate) address: SharedString,
     /// 依次经过的跳板机的名字
-    pub jumps: Vec<SharedString>,
+    pub(crate) jumps: Vec<SharedString>,
     /// 连到一半：已经登录上几台
-    pub stage: Option<u32>,
+    pub(crate) stage: Option<u32>,
 }
 
 /// 存着的密码、口令还能不能给改过的设置用：密码只对原来的地址（用户、主机、端口）作数，私钥口令
@@ -367,7 +367,7 @@ impl HostForm {
     }
 
     /// SSH 页的表单：主机保存在电脑 `home` 的 SSH 页主机表里。
-    pub fn for_ssh(
+    pub(crate) fn for_ssh(
         app: Entity<AppState>,
         home: String,
         mode: Mode,
@@ -718,11 +718,11 @@ impl HostForm {
     }
 
     /// 添加时已经存下的那台。
-    pub fn added(&self) -> Option<&String> {
+    pub(crate) fn added(&self) -> Option<&String> {
         self.added.as_ref()
     }
 
-    pub fn focus_address(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus_address(&self, window: &mut Window, cx: &mut App) {
         self.address.focus_handle(cx).focus(window, cx);
     }
 
@@ -818,7 +818,7 @@ impl HostForm {
     }
 
     /// 表单页右边的卡片要画的（见 [`Outline`]）。
-    pub fn outline(&self, cx: &App) -> Outline {
+    pub(crate) fn outline(&self, cx: &App) -> Outline {
         let (name, address) = match self.collect(false, cx) {
             Ok((server, _)) => (
                 server.name.into(),
@@ -868,7 +868,7 @@ impl HostForm {
     }
 
     /// 改已有的：表单和存着的设置不一样了。
-    pub fn dirty(&self, cx: &App) -> bool {
+    pub(crate) fn dirty(&self, cx: &App) -> bool {
         let extras = self.stored_extras(cx);
         (self.stored(cx)).is_some_and(|old| self.differs(&old, &extras, cx))
     }
@@ -970,7 +970,7 @@ impl HostForm {
     // ---- 添加 ----
 
     /// 走到哪一步了。
-    pub fn step(&self, cx: &App) -> Step {
+    pub(crate) fn step(&self, cx: &App) -> Step {
         let Some(id) = &self.added else {
             return Step::Form;
         };
@@ -1207,7 +1207,7 @@ impl HostForm {
     }
 
     /// 关掉添加主机页（标签上的 ×、Ctrl+W）：连上了的留着，没连上的同「取消」。
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         match self.step(cx) {
             Step::Ready(_) => cx.emit(HostFormEvent::Close),
             _ => self.cancel(cx),
@@ -1811,7 +1811,7 @@ impl HostForm {
     }
 
     /// SSH 页的表单换了分组：用户名、私钥文件留空时用谁的，主机地址那一格的提示跟着变。
-    pub fn set_ssh_group(
+    pub(crate) fn set_ssh_group(
         &mut self,
         group: Option<String>,
         window: &mut Window,

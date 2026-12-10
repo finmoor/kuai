@@ -33,13 +33,13 @@ pub(super) const PATCH_MAX: u64 = 256 << 20;
 
 /// 读回来的补丁（[`read_patch`]）。
 pub(super) struct ReadPatch {
-    pub patch: Vec<u8>,
+    pub(crate) patch: Vec<u8>,
     /// 忽略空白时另取的不忽略的那份：说清少显示了多少行
-    pub plain: Option<Vec<u8>>,
+    pub(crate) plain: Option<Vec<u8>>,
     /// 补丁太大没给的文件有几个
-    pub omitted: usize,
+    pub(crate) omitted: usize,
     /// kuaid 回的这份补丁的散列（按块、按行操作时交回去核对）
-    pub rev: String,
+    pub(crate) rev: String,
 }
 
 /// 取补丁；忽略空白时另取一份不忽略的，两份一起取。

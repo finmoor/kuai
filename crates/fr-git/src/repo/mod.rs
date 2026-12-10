@@ -66,9 +66,9 @@ mod undo;
 mod web;
 mod worktrees;
 
-pub use fr_ui::ui::more_tools;
-pub use layout::{side_hidden, sidebar_open};
-pub use ops::explain;
+pub(crate) use fr_ui::ui::more_tools;
+pub use layout::side_hidden;
+pub(crate) use ops::explain;
 pub use palette::{FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands};
 pub use subs::{PARALLEL, Summary, summarize};
 pub use terminals::{end_parked_terminals, parked_terminals_of, parked_terminals_running};
@@ -517,7 +517,7 @@ impl RepoView {
     }
 
     /// 切走了：不再订阅，切回来时重新订阅（那时读到的就是最新的）。
-    pub fn unsubscribe_repo(&mut self) {
+    pub(crate) fn unsubscribe_repo(&mut self) {
         self.repo_task = None;
         self.parked = None;
         self.watch_retry.task = None;
@@ -1281,12 +1281,12 @@ thread_local! {
 const COMPACT_TOOLBAR_BELOW: f32 = 1000.;
 
 /// 工具栏现在是不是只留图标。
-pub fn compact_toolbar() -> bool {
+pub(crate) fn compact_toolbar() -> bool {
     COMPACT_TOOLBAR.with(|compact| compact.get())
 }
 
 /// 按窗口的宽度记下工具栏要不要只留图标（画之前调）。
-pub fn note_window_width(width: f32) {
+pub(crate) fn note_window_width(width: f32) {
     COMPACT_TOOLBAR.with(|compact| compact.set(width < COMPACT_TOOLBAR_BELOW));
 }
 

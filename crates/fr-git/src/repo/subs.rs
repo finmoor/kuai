@@ -46,11 +46,11 @@ pub(super) const ROW_HEIGHT: f32 = 44.;
 
 /// 这个仓库页是哪个根仓库的子仓库。
 pub(super) struct SubOf {
-    pub root: WeakEntity<RepoView>,
+    pub(crate) root: WeakEntity<RepoView>,
     /// 根仓库显示的名字，写在返回按钮上
-    pub name: SharedString,
+    pub(crate) name: SharedString,
     /// 是从工作树总览进来的（不是子仓库总览）
-    pub worktree: bool,
+    pub(crate) worktree: bool,
 }
 
 /// 从总览表进到的是哪一个页面。
@@ -76,13 +76,13 @@ impl Child {
 pub struct Summary {
     pub branch: Option<String>,
     pub head: Option<String>,
-    pub upstream: bool,
+    pub(crate) upstream: bool,
     pub changes: usize,
     pub ahead: u32,
     pub behind: u32,
     /// 最近一次提交的说明和时间
-    pub subject: String,
-    pub time: i64,
+    pub(crate) subject: String,
+    pub(crate) time: i64,
     /// 读不了（目录没了、不是完整的仓库）
     pub error: Option<SharedString>,
 }

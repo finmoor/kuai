@@ -75,7 +75,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 }
 
 /// 找一个程序：给的是存在的路径就用它，否则在 PATH 里找（外部比较、合并工具用）。
-pub fn find_program(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() || name.contains(['/', '\\']) {
         return is_program(path).then(|| path.to_path_buf());
@@ -84,7 +84,7 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
 }
 
 /// VS Code 的命令行工具在哪（外部比较、合并工具用）。
-pub fn code_program() -> Option<PathBuf> {
+pub(crate) fn code_program() -> Option<PathBuf> {
     code_cmd().ok()
 }
 
@@ -378,7 +378,7 @@ pub fn open_file(path: &str, window: &mut Window, cx: &mut App) {
 
 /// 默认程序就是运行它的文件：Windows 上的程序、脚本、快捷方式，Linux 上的桌面启动文件（`.desktop`，
 /// `xdg-open` 会照里面写的命令运行）。
-pub fn runs_code(path: &str) -> bool {
+pub(crate) fn runs_code(path: &str) -> bool {
     let ext = Path::new(path)
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
@@ -416,7 +416,7 @@ pub fn runs_code(path: &str) -> bool {
 }
 
 /// 问一句：`title`、`description`、确定按钮上的字；点了确定才做 `action`。
-pub fn ask(
+pub(crate) fn ask(
     (title, description, ok): (&'static str, String, &'static str),
     action: impl FnOnce(&mut Window, &mut App) + 'static,
     window: &mut Window,

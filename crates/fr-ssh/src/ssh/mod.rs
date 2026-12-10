@@ -35,7 +35,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub mod data;
+pub(crate) mod data;
 mod detail;
 mod files;
 mod form;
@@ -215,7 +215,7 @@ impl Focusable for SshPage {
 }
 
 /// 主机的地址写成 `用户名@地址`，不是 22 的端口跟在后面。
-pub fn where_text(destination: &str) -> String {
+pub(crate) fn where_text(destination: &str) -> String {
     let target = Target::parse(destination);
     let port = match target.port.as_str() {
         "" | "22" => String::new(),
@@ -580,7 +580,7 @@ impl SshPage {
 
     /// 「连接」「打开」：这台主机有开着的终端就显示第一个，没有就开一个。显示的那个没连上、断开了
     /// 就再连一次（多半是刚改完主机的设置回来）。
-    pub fn connect_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn connect_host(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let number = self.numbers(id, cx).first().copied().unwrap_or(1);
         let slot = TermSlot {
             entry: data::entry(&self.home, id),
@@ -597,7 +597,7 @@ impl SshPage {
     }
 
     /// 给主机 `id` 再开一个终端。
-    pub fn open_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let number = free_number(&self.numbers(id, cx));
         let slot = TermSlot {
             entry: data::entry(&self.home, id),
@@ -912,7 +912,7 @@ impl SshPage {
     // ---- 换右边的内容 ----
 
     /// 左栏的「新建连接」：主机页。
-    pub fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scene = Scene::Hosts;
         self.form = None;
         self.focus_scene(window, cx);

@@ -81,7 +81,7 @@ pub fn deb() -> bool {
 
 /// 应用菜单、开机自启里写的程序：AppImage 写那个 .AppImage 文件（程序本身在它运行时才挂出来的
 /// 临时目录里），别的写这个程序。
-pub fn launcher() -> std::io::Result<PathBuf> {
+pub(crate) fn launcher() -> std::io::Result<PathBuf> {
     match appimage() {
         Some(file) => Ok(file.to_path_buf()),
         None => fr_core::exe::path(),

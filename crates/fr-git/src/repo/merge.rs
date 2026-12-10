@@ -570,7 +570,7 @@ impl RepoView {
     }
 
     /// 没保存的合并编辑有几个：开着的那个改过算一个，加上留着的（关标签页、退出前要问）。
-    pub fn unsaved_merges(&self, cx: &App) -> usize {
+    pub(crate) fn unsaved_merges(&self, cx: &App) -> usize {
         let open = self.merge.as_ref().is_some_and(|view| view.edited(cx));
         usize::from(open) + self.merge_drafts.len()
     }

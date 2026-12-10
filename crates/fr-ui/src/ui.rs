@@ -463,7 +463,7 @@ pub const HUES: usize = 6;
 
 /// 依次给一串工作区名字分颜色（第几种）：按名字分到的那一种用得最少就用它，不然从它往后找用得最少
 /// 的。所以前六个各是各的颜色，往后加的不改前面的。
-pub fn hue_slots<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
+pub(crate) fn hue_slots<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let mut used = [0usize; HUES];
     names
         .into_iter()
@@ -515,10 +515,10 @@ pub fn name_slot(name: &str, slots: usize) -> usize {
 }
 
 /// 仓库色块有几种颜色。
-pub const REPO_HUES: usize = 8;
+pub(crate) const REPO_HUES: usize = 8;
 
 /// 仓库色块的颜色（会话页左栏、顶栏）：按名字分，同一个名字颜色不变。深色用亮一档的，浅色用深一档的。
-pub fn repo_color(name: &str, cx: &App) -> Hsla {
+pub(crate) fn repo_color(name: &str, cx: &App) -> Hsla {
     const DARK: [u32; REPO_HUES] = [
         0x34d399, 0xa78bfa, 0x2dd4bf, 0x818cf8, 0x38bdf8, 0xfb7185, 0xe879f9, 0xfb923c,
     ];
@@ -607,62 +607,6 @@ fn initial(name: &str) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{HUES, hue_slots, initial, initials, name_slot, one_line};
-
-    #[test]
-    fn 仓库色块的缩写() {
-        assert_eq!(initials("mochi"), "MO");
-        assert_eq!(initials("shop-api"), "SA");
-        assert_eq!(initials("kuai_docs"), "KD");
-        assert_eq!(initials("dotFiles"), "DF");
-        assert_eq!(initials("x"), "X");
-        assert_eq!(initials(".config"), "CO");
-        assert_eq!(initials("家庭拓扑"), "家");
-        assert_eq!(initials("--"), "?");
-    }
-
-    #[test]
-    fn 单行显示时换行和控制字符换成看得见的() {
-        assert_eq!(one_line("wt-nl\nb").as_ref(), "wt-nl↵b");
-        assert_eq!(one_line("a\r\nb\tc\u{1b}d").as_ref(), "a↵↵b c\u{FFFD}d");
-        assert_eq!(one_line("普通的名字.txt").as_ref(), "普通的名字.txt");
-    }
-
-    #[test]
-    fn 头像取名字的首字() {
-        assert_eq!(initial("frank"), "F");
-        assert_eq!(initial("  张三"), "张");
-        assert_eq!(initial("<bot>"), "B");
-        assert_eq!(initial(""), "?");
-    }
-
-    #[test]
-    fn 同一个名字颜色不变() {
-        assert_eq!(name_slot("Alice", 6), name_slot("alice ", 6));
-        assert!(name_slot("别人", 6) < 6);
-        assert_eq!(name_slot("x", 0), 0);
-    }
-
-    #[test]
-    fn 工作区颜色_前六个各不相同_后加的不改前面的() {
-        let names = ["alpha", "beta", "gamma", "delta", "kuai", "notes", "extra"];
-        let slots = hue_slots(names);
-        let mut first: Vec<usize> = slots[..HUES].to_vec();
-        first.sort();
-        first.dedup();
-        assert_eq!(first.len(), HUES, "{slots:?}");
-        // 后面加一个，前面的不变
-        assert_eq!(hue_slots(names[..3].iter().copied()), slots[..3]);
-        // 没撞的就是按名字分到的那一种
-        assert_eq!(slots[0], name_slot("alpha", HUES));
-        // 撞了的从名字分到的那一种往后找
-        let same = hue_slots(["a", "a"]);
-        assert_eq!(same[1], (same[0] + 1) % HUES);
-    }
-}
-
 /// 移除之前问一下。`danger` 时按钮是红的，回车不执行，要明确点按钮。
 pub fn confirm(
     title: String,
@@ -728,7 +672,7 @@ pub fn confirm_in(
 }
 
 /// 对话框里「确定」要做的事：回车和点按钮共用。
-pub type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 问一个名字的小对话框：一个输入框，回车或点确定时关掉并调用 `on_ok`。
 /// `allow_empty` 为假时名字是空的就不关。`path` 是给仓库改名时它的路径：写在输入框下面，可以复制。
@@ -918,3 +862,59 @@ pub fn more_tools(
 
 /// 模型多于这么多个时列表上面有搜索框（新建会话、对话、定时任务的模型列表）。
 pub const SEARCH_FROM: usize = 12;
+
+#[cfg(test)]
+mod tests {
+    use super::{HUES, hue_slots, initial, initials, name_slot, one_line};
+
+    #[test]
+    fn 仓库色块的缩写() {
+        assert_eq!(initials("mochi"), "MO");
+        assert_eq!(initials("shop-api"), "SA");
+        assert_eq!(initials("kuai_docs"), "KD");
+        assert_eq!(initials("dotFiles"), "DF");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials(".config"), "CO");
+        assert_eq!(initials("家庭拓扑"), "家");
+        assert_eq!(initials("--"), "?");
+    }
+
+    #[test]
+    fn 单行显示时换行和控制字符换成看得见的() {
+        assert_eq!(one_line("wt-nl\nb").as_ref(), "wt-nl↵b");
+        assert_eq!(one_line("a\r\nb\tc\u{1b}d").as_ref(), "a↵↵b c\u{FFFD}d");
+        assert_eq!(one_line("普通的名字.txt").as_ref(), "普通的名字.txt");
+    }
+
+    #[test]
+    fn 头像取名字的首字() {
+        assert_eq!(initial("frank"), "F");
+        assert_eq!(initial("  张三"), "张");
+        assert_eq!(initial("<bot>"), "B");
+        assert_eq!(initial(""), "?");
+    }
+
+    #[test]
+    fn 同一个名字颜色不变() {
+        assert_eq!(name_slot("Alice", 6), name_slot("alice ", 6));
+        assert!(name_slot("别人", 6) < 6);
+        assert_eq!(name_slot("x", 0), 0);
+    }
+
+    #[test]
+    fn 工作区颜色_前六个各不相同_后加的不改前面的() {
+        let names = ["alpha", "beta", "gamma", "delta", "kuai", "notes", "extra"];
+        let slots = hue_slots(names);
+        let mut first: Vec<usize> = slots[..HUES].to_vec();
+        first.sort();
+        first.dedup();
+        assert_eq!(first.len(), HUES, "{slots:?}");
+        // 后面加一个，前面的不变
+        assert_eq!(hue_slots(names[..3].iter().copied()), slots[..3]);
+        // 没撞的就是按名字分到的那一种
+        assert_eq!(slots[0], name_slot("alpha", HUES));
+        // 撞了的从名字分到的那一种往后找
+        let same = hue_slots(["a", "a"]);
+        assert_eq!(same[1], (same[0] + 1) % HUES);
+    }
+}

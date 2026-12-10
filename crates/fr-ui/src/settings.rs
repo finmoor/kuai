@@ -100,10 +100,10 @@ pub struct Layout {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoMemo {
     #[serde(flatten)]
-    pub repo: RepoEntry,
+    pub(crate) repo: RepoEntry,
     /// 自己起的名字（只改显示，目录不动）；没有就显示目录名
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    pub(crate) name: Option<String>,
     /// 提交列表里隐藏的引用，完整的名字（`refs/heads/…`、`refs/remotes/…`、`refs/tags/…`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_refs: Vec<String>,
@@ -135,13 +135,13 @@ pub struct DeletedBranch {
 
 impl RepoMemo {
     /// 最多记几条提交说明
-    pub const MAX_MESSAGES: usize = 10;
+    pub(crate) const MAX_MESSAGES: usize = 10;
     /// 删掉的分支记多久：和 git 默认留不在分支上的 reflog 一样，30 天
     pub const KEEP_DELETED: i64 = 30 * 24 * 3600;
     /// 最多记几个删掉的分支
-    pub const MAX_DELETED: usize = 100;
+    pub(crate) const MAX_DELETED: usize = 100;
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.name.is_none()
             && self.hidden_refs.is_empty()
             && self.recent_messages.is_empty()
@@ -181,26 +181,26 @@ impl RepoMemo {
 /// 一个工作区在这台电脑上记的东西：开着哪些标签页、选中哪个、固定的、刚关掉的（各台电脑各记各的，
 /// 不同步）。工作区本身（名字、有哪些仓库）保存在它所在的那台电脑上，见 `machines`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct View {
+pub(crate) struct View {
     #[serde(flatten)]
-    pub key: WorkspaceKey,
+    pub(crate) key: WorkspaceKey,
     /// 上次看到的工作区名字：连上它所在的电脑之前，标题栏上先显示它
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
+    pub(crate) name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tabs: Vec<RepoEntry>,
+    pub(crate) tabs: Vec<RepoEntry>,
     /// 选中的标签页：0 是仓库管理器，1 起是 `tabs` 里的
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub active: usize,
+    pub(crate) active: usize,
     /// 最近关掉的标签页，新的在后；重新打开了就从这里去掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub closed: Vec<RepoEntry>,
+    pub(crate) closed: Vec<RepoEntry>,
     /// 固定的标签页：排在最前面，没有关闭按钮，Ctrl+W 和中键也关不掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pinned: Vec<RepoEntry>,
+    pub(crate) pinned: Vec<RepoEntry>,
     /// 最近一次切到这个工作区的时间（1970 年起的毫秒数）：连不上服务器时回到本机最近用的那个
     #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub used_at: u64,
+    pub(crate) used_at: u64,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -212,7 +212,7 @@ fn is_zero_u64(n: &u64) -> bool {
 }
 
 impl View {
-    pub fn new(key: WorkspaceKey) -> View {
+    pub(crate) fn new(key: WorkspaceKey) -> View {
         View {
             key,
             ..View::default()
@@ -220,13 +220,13 @@ impl View {
     }
 
     /// 仓库移出了工作区：不再算刚关掉的、固定的。开着的标签页由调用方关。
-    pub fn forget(&mut self, entry: &RepoEntry) {
+    pub(crate) fn forget(&mut self, entry: &RepoEntry) {
         self.closed.retain(|e| e != entry);
         self.pinned.retain(|e| e != entry);
     }
 
     /// 固定的标签页排到最前面，各自内部的先后不变。选中的还是原来那个仓库。
-    pub fn pinned_first(&mut self) {
+    pub(crate) fn pinned_first(&mut self) {
         let current = self
             .active
             .checked_sub(1)
@@ -294,10 +294,10 @@ pub struct Tabs {
     pub front: Front,
     /// 最近关掉的仓库标签页，新的在后；重新打开了就从这里去掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub closed: Vec<RepoEntry>,
+    pub(crate) closed: Vec<RepoEntry>,
     /// 固定的仓库标签页：排在最前面，没有关闭按钮，Ctrl+W 和中键也关不掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pinned: Vec<RepoEntry>,
+    pub(crate) pinned: Vec<RepoEntry>,
 }
 
 /// 设置文件里还没有 [`Tabs`]（还没迁过来）时读到的那一份。
@@ -309,12 +309,12 @@ static NO_TABS: Tabs = Tabs {
 };
 
 impl Tabs {
-    pub fn is_pinned(&self, entry: &RepoEntry) -> bool {
+    pub(crate) fn is_pinned(&self, entry: &RepoEntry) -> bool {
         self.pinned.contains(entry)
     }
 
     /// 固定的排到最前面，各自内部的先后不变。
-    pub fn pinned_first(&mut self) {
+    pub(crate) fn pinned_first(&mut self) {
         let pinned = &self.pinned;
         self.repos.sort_by_key(|tab| !pinned.contains(tab));
     }
@@ -347,31 +347,31 @@ impl Tabs {
 /// 一个工作区：它的仓库，和其中开着的那些标签页。1.14 起工作区保存在它所在的电脑上（见 `machines`），
 /// 这里只剩旧设置读进来、交给本机的 kuaid 时用（[`Settings::store_migrated`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TabGroup {
-    pub name: String,
+pub(crate) struct TabGroup {
+    pub(crate) name: String,
     #[serde(default)]
-    pub tabs: Vec<RepoEntry>,
+    pub(crate) tabs: Vec<RepoEntry>,
     /// 选中的标签页：0 是仓库管理器，1 起是 `tabs` 里的
     #[serde(default)]
-    pub active: usize,
+    pub(crate) active: usize,
     /// 最近关掉的标签页，新的在后；重新打开了就从这里去掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub closed: Vec<RepoEntry>,
+    pub(crate) closed: Vec<RepoEntry>,
     /// 这个工作区的仓库：在这里打开过的都算，关标签页不移出，要明确「从工作区移除」。
     /// 一个仓库可以在几个工作区里
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repos: Vec<RepoEntry>,
+    pub(crate) repos: Vec<RepoEntry>,
     /// 固定的标签页：排在最前面，没有关闭按钮，Ctrl+W 和中键也关不掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pinned: Vec<RepoEntry>,
+    pub(crate) pinned: Vec<RepoEntry>,
 }
 
 impl TabGroup {
     /// 最多记几个关掉的标签页
-    pub const MAX_CLOSED: usize = 10;
+    pub(crate) const MAX_CLOSED: usize = 10;
 
     /// 固定的标签页排到最前面，各自内部的先后不变。选中的还是原来那个仓库。
-    pub fn pinned_first(&mut self) {
+    pub(crate) fn pinned_first(&mut self) {
         let current = self
             .active
             .checked_sub(1)
@@ -406,14 +406,14 @@ pub struct Settings {
     /// 2.1 以前密码、口令存在这台电脑的钥匙圈里（Linux），还没交给本机 kuaid 的那几台主机的 id
     /// （见 `AppState::hand_over_secrets`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub old_secrets: Vec<String>,
+    pub(crate) old_secrets: Vec<String>,
     /// 这台电脑为各台主机记的：上次打开的目录、映射到本机的目录
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub host_prefs: Vec<HostPrefs>,
+    pub(crate) host_prefs: Vec<HostPrefs>,
     /// 1.13 以前的仓库列表。1.14 起仓库列表保存在各台电脑上（见 `machines`）：本机的启动时交给本机
     /// 的 kuaid，服务器的第一次连上时并进那台服务器的列表。这一项原样留着不再改，退回旧版本还能用
     #[serde(default)]
-    pub repos: Vec<RepoEntry>,
+    pub(crate) repos: Vec<RepoEntry>,
     /// 旧版本（1.0.x）存标签页的地方，读进来以后挪到第一个工作区里，不再写回去
     #[serde(default, skip_serializing)]
     open_tabs: Vec<RepoEntry>,
@@ -421,33 +421,33 @@ pub struct Settings {
     active_tab: usize,
     /// 1.13 以前的工作区，和 [`Self::repos`] 一样只在交给本机的 kuaid 时用，原样留着
     #[serde(default)]
-    pub workspaces: Vec<TabGroup>,
+    pub(crate) workspaces: Vec<TabGroup>,
     /// 1.13 以前现在用的是第几个工作区
     #[serde(default)]
-    pub active_workspace: usize,
+    pub(crate) active_workspace: usize,
     /// 旧设置里的仓库列表和工作区已经交给本机的 kuaid 了（1.14 起）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub store_migrated: bool,
+    pub(crate) store_migrated: bool,
     /// 旧设置里各台服务器上的仓库（和起的名字）已经并进那台服务器的列表了：服务器的 id
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub merged_servers: Vec<String>,
+    pub(crate) merged_servers: Vec<String>,
     /// 旧设置里的预设（[`Self::terminal_presets`]、[`Self::terminal_default`]）已经交给了哪些电脑
     /// （本机是空串；预设存在主机上，见 `machines.rs` 的 `presets_merge_op`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub presets_merged: Vec<String>,
+    pub(crate) presets_merged: Vec<String>,
     /// 工作区页上选中的工作区（1.16 以前是「现在用的工作区」，标题栏的标签页跟着它换）
     #[serde(default)]
-    pub current: WorkspaceKey,
+    pub(crate) current: WorkspaceKey,
     /// 1.16 以前各个工作区在这台电脑上记的标签页。现在只用来记工作区的名字、最近一次选它的时间；
     /// 开着的标签页在 [`Self::tabs`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub views: Vec<View>,
+    pub(crate) views: Vec<View>,
     /// 标题栏上开着的标签页（全局一份）。没有是还没从 [`Self::views`] 迁过来
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tabs: Option<Tabs>,
+    pub(crate) tabs: Option<Tabs>,
     /// 用过上面的工作区的服务器（工作区菜单里列出它们），按第一次用的先后
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub used_machines: Vec<String>,
+    pub(crate) used_machines: Vec<String>,
     #[serde(default)]
     pub language: Language,
     /// 深色还是浅色：跟随系统，或者固定一种
@@ -464,7 +464,7 @@ pub struct Settings {
     pub welcome_skipped: bool,
     /// 打开仓库的对话框里也列以 `.` 开头的目录（「显示隐藏目录」）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub browse_hidden: bool,
+    pub(crate) browse_hidden: bool,
     /// 退出前问一下（关主窗口就是退出）。会丢东西时不看它，总是问
     #[serde(default = "default_true")]
     pub confirm_quit: bool,
@@ -540,7 +540,7 @@ pub struct Settings {
     pub changes_views: std::collections::BTreeMap<String, bool>,
     /// 标签页上显示关闭按钮；关了以后用中键、Ctrl+W 或右键菜单关，免得手滑点到
     #[serde(default = "default_true")]
-    pub tab_close_button: bool,
+    pub(crate) tab_close_button: bool,
     /// 不在眼前的终端停下来（超过 10 秒没有新输出）时提醒
     #[serde(default = "default_true")]
     pub notify_terminal_stopped: bool,
@@ -559,10 +559,10 @@ pub struct Settings {
     /// 1.39 以前的新建终端的预设；没改过是 None。现在预设存在主机上（`fr_core::store::Store::presets`），
     /// 这一份只在第一次连上每台主机时并过去（[`Self::presets_merged`]），不再改
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_presets: Option<Vec<crate::presets::Preset>>,
+    pub(crate) terminal_presets: Option<Vec<crate::presets::Preset>>,
     /// 1.39 以前「默认运行」的预设（它的 id）；和上面那一份一起并过去，不再改
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub terminal_default: String,
+    pub(crate) terminal_default: String,
     /// 改过的快捷键：操作（`keymap.rs` 里的 id）→ 现在的键（GPUI 的写法，空的是去掉了）。没改过的
     /// 不存，用默认的
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -573,13 +573,13 @@ pub struct Settings {
     // 改成服务器页以后不要了，旧设置文件里的这两项读的时候忽略，下次保存就没了
     /// 工作区页里收起了子仓库的仓库（那一页默认展开）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folded_subs: Vec<RepoEntry>,
+    pub(crate) folded_subs: Vec<RepoEntry>,
     /// 服务器页里展开了子仓库的仓库（那一页默认收着：列的是整台的仓库，全展开太长）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfolded_subs: Vec<RepoEntry>,
     /// 各个仓库自己记的东西
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repo_memos: Vec<RepoMemo>,
+    pub(crate) repo_memos: Vec<RepoMemo>,
     /// 会话页（标题栏上的「会话」）里固定到顶上的终端和仓库、收起的工作区
     #[serde(default, skip_serializing_if = "TermHub::is_empty")]
     pub term_hub: TermHub,
@@ -721,7 +721,7 @@ pub struct TermHub {
     pub collapsed_repos: Vec<RepoEntry>,
     /// 收起的「未加入工作区」（哪台主机的那一节：本机是空串）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub collapsed_unbound: Vec<String>,
+    pub(crate) collapsed_unbound: Vec<String>,
     /// 会话页左栏收起了「临时会话」的主机（本机是空串）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_temp: Vec<String>,
@@ -781,7 +781,7 @@ impl TermAlerts {
     }
 
     /// 手改设置文件写了 0 这类：至少 1 分钟。
-    pub fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         for minutes in [
             &mut self.claude,
             &mut self.codex,
@@ -872,7 +872,7 @@ impl RightClick {
 
 impl TerminalSettings {
     /// Linux 上这台电脑没装时，画的时候换成系统的等宽字体（`fonts::usable`）
-    pub const DEFAULT_FONT: &str = if cfg!(windows) {
+    pub(crate) const DEFAULT_FONT: &str = if cfg!(windows) {
         "Consolas"
     } else {
         "DejaVu Sans Mono"
@@ -888,7 +888,7 @@ impl TerminalSettings {
     }
 
     /// 手改设置文件写了别的数：收到范围里、最近的一档。
-    pub fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         if self.font.trim().is_empty() {
             self.font = Self::DEFAULT_FONT.to_string();
         }
@@ -1040,7 +1040,7 @@ impl Settings {
     /// 读进来以后理一遍：旧版本的标签页挪进第一个工作区；保证至少有一个工作区、下标不越界。
     /// 补上的那个工作区不起名字：这时界面语言还没定（语言也在设置里），交给本机的 kuaid 时
     /// 再叫「默认」（[`crate::machines::migration_ops`]）。原来在这里起，英文界面也叫「默认」。
-    pub fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         if self.workspaces.is_empty() {
             self.workspaces.push(TabGroup {
                 name: String::new(),
@@ -1162,7 +1162,7 @@ impl Settings {
     /// 换上新读到的名单：`servers` 是本机 kuaid 存着的那几项，各台拼上这台电脑记的偏好。换完按它把
     /// 已移除的主机名下记的东西清掉。返回变没变（头一次读到也算变了）。只给
     /// `AppState::refresh_servers` 用。
-    pub fn set_servers(&mut self, servers: &[fr_core::store::Server]) -> bool {
+    pub(crate) fn set_servers(&mut self, servers: &[fr_core::store::Server]) -> bool {
         let next: Vec<Server> = servers
             .iter()
             .map(|server| Server::of(server, self.host_pref(&server.id)))
@@ -1177,22 +1177,22 @@ impl Settings {
     }
 
     /// 2.1 以前存在设置里的主机名单，还没交给本机 kuaid 的。
-    pub fn old_servers(&self) -> &[Server] {
+    pub(crate) fn old_servers(&self) -> &[Server] {
         &self.old_servers
     }
 
     /// 旧名单交给本机的 kuaid 了：设置里不再留。
-    pub fn old_servers_handed(&mut self) {
+    pub(crate) fn old_servers_handed(&mut self) {
         self.old_servers.clear();
     }
 
     /// 这台电脑为主机 `id` 记的偏好；没记过是 None。
-    pub fn host_pref(&self, id: &str) -> Option<&HostPrefs> {
+    pub(crate) fn host_pref(&self, id: &str) -> Option<&HostPrefs> {
         self.host_prefs.iter().find(|prefs| prefs.id == id)
     }
 
     /// 改这台电脑为主机 `id` 记的偏好（没记过就新建），界面读的名单跟着换。改完是空的不留。
-    pub fn edit_host_pref(&mut self, id: &str, edit: impl FnOnce(&mut HostPrefs)) {
+    pub(crate) fn edit_host_pref(&mut self, id: &str, edit: impl FnOnce(&mut HostPrefs)) {
         let at = match self.host_prefs.iter().position(|prefs| prefs.id == id) {
             Some(at) => at,
             None => {
@@ -1217,7 +1217,7 @@ impl Settings {
     /// 1.16 以前开着的标签页是每个工作区各记一份（[`View`]）。改成全局一份时只带上现在用的工作区
     /// 那一份，别的工作区的不自动开出来，免得一升级标题栏就堆满。
     /// 迁过了（[`Self::tabs`] 有了）就不再动。
-    pub fn migrate_tabs(&mut self) {
+    pub(crate) fn migrate_tabs(&mut self) {
         if self.tabs.is_some() {
             return;
         }
@@ -1237,21 +1237,21 @@ impl Settings {
     }
 
     /// 标题栏上开着的标签页。
-    pub fn tabs(&self) -> &Tabs {
+    pub(crate) fn tabs(&self) -> &Tabs {
         self.tabs.as_ref().unwrap_or(&NO_TABS)
     }
 
-    pub fn tabs_mut(&mut self) -> &mut Tabs {
+    pub(crate) fn tabs_mut(&mut self) -> &mut Tabs {
         self.tabs.get_or_insert_with(Tabs::default)
     }
 
     /// 这个工作区在这台电脑上记的标签页；没记过就是空的。
-    pub fn view(&self, key: &WorkspaceKey) -> Option<&View> {
+    pub(crate) fn view(&self, key: &WorkspaceKey) -> Option<&View> {
         self.views.iter().find(|view| view.key == *key)
     }
 
     /// 同 [`Self::view`]，没记过就新建一份。
-    pub fn view_mut(&mut self, key: &WorkspaceKey) -> &mut View {
+    pub(crate) fn view_mut(&mut self, key: &WorkspaceKey) -> &mut View {
         let at = match self.views.iter().position(|view| view.key == *key) {
             Some(at) => at,
             None => {
@@ -1269,7 +1269,7 @@ impl Settings {
     /// 盘符映射的共享名（网络路径 `\\kuai\<共享名>`，资源管理器里也显示它）：服务器名加目录名。
     /// 网络路径里只能有英文字母、数字（见 [`fr_mount::unc_share`]），中文的服务器名都变成横线，
     /// 更容易和别的映射重；在网络路径里重了，就再加上这条是所有映射里的第几条。
-    pub fn share_name(&self, server: &Server, mapping: &Mapping) -> String {
+    pub(crate) fn share_name(&self, server: &Server, mapping: &Mapping) -> String {
         let name = |server: &Server, mapping: &Mapping| match base_name(&mapping.remote) {
             "" => server.name.clone(),
             dir => format!("{}-{dir}", server.name),
@@ -1292,7 +1292,11 @@ impl Settings {
     /// 资源管理器里这个盘的共享名（网络路径里实际的那个），和要写进 `_LabelFromReg` 的名称：
     /// 起了名称用名称；没起、共享名里有网络路径放不下的字（中文服务器名等）时用原来的共享名，
     /// 不然显示成一串横线。映射成文件夹的没有名称。
-    pub fn explorer_name(&self, server: &Server, mapping: &Mapping) -> (String, Option<String>) {
+    pub(crate) fn explorer_name(
+        &self,
+        server: &Server,
+        mapping: &Mapping,
+    ) -> (String, Option<String>) {
         let share = self.share_name(server, mapping);
         let unc = fr_mount::unc_share(&share);
         let label = match mapping.drive_name() {
@@ -1331,7 +1335,7 @@ impl Settings {
     }
 
     /// 改这个仓库记的东西；原来没有就新建一份，改完是空的就不留。
-    pub fn edit_memo(&mut self, repo: &RepoEntry, edit: impl FnOnce(&mut RepoMemo)) {
+    pub(crate) fn edit_memo(&mut self, repo: &RepoEntry, edit: impl FnOnce(&mut RepoMemo)) {
         let ix = match self.repo_memos.iter().position(|memo| memo.repo == *repo) {
             Some(ix) => ix,
             None => {
@@ -1356,7 +1360,7 @@ impl Settings {
 
     /// 仓库从列表里移除了：它（和它里面的子仓库）记的东西不留，各个工作区里记着它刚关掉、
     /// 固定着的也去掉。
-    pub fn forget_repo(&mut self, entry: &RepoEntry) {
+    pub(crate) fn forget_repo(&mut self, entry: &RepoEntry) {
         self.repo_memos
             .retain(|memo| memo.repo != *entry && !entry.contains(&memo.repo));
         for view in &mut self.views {
@@ -1369,7 +1373,7 @@ impl Settings {
 }
 
 /// 名单 `servers` 里连接主机 `id` 要依次经过的跳板机（见 [`Settings::route`]）。
-pub fn route<'a>(servers: &'a [Server], id: &str) -> Vec<&'a Server> {
+pub(crate) fn route<'a>(servers: &'a [Server], id: &str) -> Vec<&'a Server> {
     let find = |id: &str| servers.iter().find(|server| server.id == id);
     let mut route: Vec<&Server> = Vec::new();
     let mut at = find(id);
@@ -1463,33 +1467,33 @@ pub struct Server {
 pub struct Mapping {
     pub id: String,
     /// 服务器上的目录（完整路径）
-    pub remote: String,
+    pub(crate) remote: String,
     /// 本机的位置：盘符（`K:`）或者文件夹
-    pub local: String,
+    pub(crate) local: String,
     /// 连接服务器后自动映射；否则要在卡片上点「立即映射」
     #[serde(default)]
-    pub auto: bool,
+    pub(crate) auto: bool,
     /// 只读：本机改不了服务器上的东西
     #[serde(default)]
-    pub read_only: bool,
+    pub(crate) read_only: bool,
     /// 盘符映射在资源管理器里显示的名称（「名称 (K:)」）；空着显示「服务器名-目录名 (\\kuai)」。
     /// 映射成文件夹的没有这一项
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
+    pub(crate) name: String,
 }
 
 impl Mapping {
     /// 名称最多几个字：资源管理器的卷标最多 32 个字符。
-    pub const MAX_NAME: usize = 32;
+    pub(crate) const MAX_NAME: usize = 32;
 
     /// 起了名称的盘符映射的名称；没起、映射成文件夹的是 `None`。
-    pub fn drive_name(&self) -> Option<&str> {
+    pub(crate) fn drive_name(&self) -> Option<&str> {
         (self.is_drive() && !self.name.trim().is_empty()).then(|| self.name.trim())
     }
 
     /// 界面上怎么称呼这条映射的本机位置：起了名称的盘符写「名称 (K:)」，和资源管理器里一样；
     /// 没起的写盘符；文件夹写文件夹名。
-    pub fn local_label(&self) -> String {
+    pub(crate) fn local_label(&self) -> String {
         match (self.drive_name(), self.is_drive()) {
             (Some(name), _) => format!("{name} ({})", self.local),
             (None, true) => self.local.clone(),
@@ -1501,7 +1505,7 @@ impl Mapping {
     }
 
     /// 本机的位置是盘符（`K:`），不是文件夹。
-    pub fn is_drive(&self) -> bool {
+    pub(crate) fn is_drive(&self) -> bool {
         fr_mount::is_drive(&self.local)
     }
 
@@ -1514,7 +1518,7 @@ impl Mapping {
     }
 
     /// 服务器上的 `path` 在不在这条映射里；在的话给出它在本机的路径。
-    pub fn local_path(&self, path: &str) -> Option<String> {
+    pub(crate) fn local_path(&self, path: &str) -> Option<String> {
         let clean = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_string();
         let (root, path) = (clean(&self.remote), clean(path));
         let rest = match path.strip_prefix(&root) {
@@ -1537,15 +1541,15 @@ impl Mapping {
 /// 这台电脑为一台主机记的。主机本身的设置在本机的 kuaid 那里，各个前端共用；这几项只对这台电脑
 /// 的界面有用。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostPrefs {
+pub(crate) struct HostPrefs {
     /// 主机的 id
-    pub id: String,
+    pub(crate) id: String,
     /// 「打开仓库」上次打开的仓库所在的目录，下次从这里开始；改了初始目录就清掉
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_dir: Option<String>,
+    pub(crate) last_dir: Option<String>,
     /// 映射到本机的目录（见 `mapping`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mappings: Vec<Mapping>,
+    pub(crate) mappings: Vec<Mapping>,
 }
 
 impl HostPrefs {
@@ -1556,7 +1560,7 @@ impl HostPrefs {
 
 impl Server {
     /// 本机 kuaid 名单里的一台，拼上这台电脑为它记的偏好。
-    pub fn of(server: &fr_core::store::Server, prefs: Option<&HostPrefs>) -> Server {
+    pub(crate) fn of(server: &fr_core::store::Server, prefs: Option<&HostPrefs>) -> Server {
         Server {
             id: server.id.clone(),
             name: server.name.clone(),
@@ -1581,7 +1585,7 @@ impl Server {
 
     /// 存进本机 kuaid 名单的那几项（这台电脑记的偏好不在里面）。用密码登录时填过的私钥文件也留着
     /// （换回密钥登录时还在），连接时不带。
-    pub fn stored(&self) -> fr_core::store::Server {
+    pub(crate) fn stored(&self) -> fr_core::store::Server {
         fr_core::store::Server {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -1598,7 +1602,7 @@ impl Server {
     }
 
     /// 「打开仓库」依次试着从哪里开始：上次打开的目录、初始目录，都进不去就是主目录（空串）。
-    pub fn browse_starts(&self) -> Vec<String> {
+    pub(crate) fn browse_starts(&self) -> Vec<String> {
         let mut starts: Vec<String> = Vec::new();
         for dir in [&self.last_dir, &self.start_dir].into_iter().flatten() {
             if !dir.is_empty() && !starts.contains(dir) {
@@ -1610,7 +1614,7 @@ impl Server {
     }
 
     /// 连接时用的私钥文件：用密码登录的不带。
-    pub fn key_file(&self) -> Option<&str> {
+    pub(crate) fn key_file(&self) -> Option<&str> {
         match self.auth {
             Auth::Key => self.identity_file.as_deref(),
             Auth::Password => None,
@@ -1775,7 +1779,7 @@ pub fn hold_writes(err: &str) {
 }
 
 /// 这次运行不写设置文件（见 [`READ_ONLY`]、[`hold_writes`]）。
-pub fn read_only() -> bool {
+pub(crate) fn read_only() -> bool {
     READ_ONLY.load(Ordering::Relaxed) || UNLOCKED.get().is_some()
 }
 
@@ -1897,7 +1901,7 @@ fn parse_lenient(text: &str) -> Option<(Settings, Vec<String>)> {
 /// 先写临时文件、刷到盘上再改名：写到一半退出、断电也不会留下坏文件（原来不刷盘，NTFS 上改名
 /// 可能先落盘，重启后是个空文件，下次读又回到默认设置）。读设置时出了问题、这次运行不写它的，
 /// 返回出错。
-pub fn save(settings: &Settings) -> Result<()> {
+pub(crate) fn save(settings: &Settings) -> Result<()> {
     if READ_ONLY.load(Ordering::Relaxed) {
         anyhow::bail!(tr("设置文件读取失败，本次改动不保存。"));
     }

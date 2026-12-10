@@ -177,7 +177,7 @@ pub async fn find(channel: &Channel, dir: &str) -> Result<Found, String> {
 }
 
 /// `dir` 是不是这台主机的主目录（只比写法，两种斜杠、末尾的斜杠、Windows 上的大小写都不算）。
-pub fn is_home(channel: &Channel, dir: &str) -> bool {
+pub(crate) fn is_home(channel: &Channel, dir: &str) -> bool {
     let home = match channel {
         Channel::Local => fr_core::dir::home(),
         Channel::Remote(conn) => conn.hello.home.clone(),
@@ -195,7 +195,7 @@ pub fn is_home(channel: &Channel, dir: &str) -> bool {
 
 /// 问是否在 `dir` 中初始化新仓库；点「初始化仓库」后执行 `git init`，成功了交给 `on_open`。
 /// 「取消」是主按钮、回车也是取消：进错目录的人按回车只会退回，不会建出 `.git`。
-pub fn ask_init<T: 'static>(
+pub(crate) fn ask_init<T: 'static>(
     channel: Channel,
     server: Option<String>,
     dir: String,

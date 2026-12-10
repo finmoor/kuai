@@ -22,9 +22,9 @@ use gpui_kit::*;
 #[derive(Clone)]
 pub struct Draft {
     pub attachment: Attachment,
-    pub name: SharedString,
+    pub(crate) name: SharedString,
     /// 图片的预览；不是图片是 None
-    pub preview: Option<ImageSource>,
+    pub(crate) preview: Option<ImageSource>,
 }
 
 impl Draft {
@@ -52,7 +52,7 @@ impl Draft {
 pub struct Drafts(pub Vec<Draft>);
 
 /// 按扩展名看是不是图片（预览、发的时候当图片）。
-pub fn is_image_path(path: &Path) -> bool {
+pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {

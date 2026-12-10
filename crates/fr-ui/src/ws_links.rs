@@ -61,7 +61,7 @@ pub fn homes(app: &AppState, entry: &RepoEntry, first: Option<&WorkspaceKey>) ->
 
 /// 还能放进去的工作区：那台电脑连着、访问得到这个仓库（本机的工作区能放各台主机上的，主机上的
 /// 工作区能放它自己和它配置的主机上的），还没放它的。子仓库不放：工作区页在仓库下面列出它的子仓库。
-pub fn addable(app: &AppState, entry: &RepoEntry) -> Vec<WorkspaceKey> {
+pub(crate) fn addable(app: &AppState, entry: &RepoEntry) -> Vec<WorkspaceKey> {
     if app.root_of(entry).is_some() {
         return Vec::new();
     }
@@ -81,7 +81,7 @@ pub fn addable(app: &AppState, entry: &RepoEntry) -> Vec<WorkspaceKey> {
 }
 
 /// 到工作区页，选中工作区 `key`，这个仓库那一行标出来。
-pub fn open(key: WorkspaceKey, entry: RepoEntry, window: &mut Window, cx: &mut App) {
+pub(crate) fn open(key: WorkspaceKey, entry: RepoEntry, window: &mut Window, cx: &mut App) {
     crate::hooks::go_to_workspace(key, Some(entry), window, cx);
 }
 

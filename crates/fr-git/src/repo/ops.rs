@@ -26,7 +26,7 @@ use super::impact::{Impact, Row, Tone, list_commits};
 
 /// 怎么拉取：照配置（合并或变基）、用变基、只快进。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PullMode {
+pub(crate) enum PullMode {
     Default,
     Rebase,
     FfOnly,
@@ -154,7 +154,7 @@ impl RepoView {
     }
 
     /// 正在做的写操作的名字。
-    pub fn busy(&self) -> Option<SharedString> {
+    pub(crate) fn busy(&self) -> Option<SharedString> {
         self.op.clone()
     }
 
@@ -493,7 +493,7 @@ impl RepoView {
     }
 
     /// 取消正在进行的联网操作。只是发个信号：等那一步真的停下、状态重新读过，按钮才恢复。
-    pub fn cancel_op(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_op(&mut self, cx: &mut Context<Self>) {
         if self.op_progress.is_none() {
             return;
         }
@@ -1454,7 +1454,7 @@ fn identity_missing(detail: &str) -> bool {
         || text.contains("author identity unknown")
 }
 
-pub fn explain(detail: &str) -> Option<&'static str> {
+pub(crate) fn explain(detail: &str) -> Option<&'static str> {
     let text = detail.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     if has(&[
@@ -1598,13 +1598,13 @@ fn step_text(step: &fr_core::operation::OpStep) -> String {
 /// 夹在别的流程里的写（见 [`write_now`]）的结果。
 pub(super) struct Quiet {
     /// 成了是 `data`，没成是给人看的原因
-    pub result: Result<Option<serde_json::Value>, String>,
+    pub(crate) result: Result<Option<serde_json::Value>, String>,
     /// 写前核对没对上：什么都没做
-    pub changed: bool,
+    pub(crate) changed: bool,
     /// 取消了（后台的获取给别的写让路、仓库正忙）
-    pub cancelled: bool,
+    pub(crate) cancelled: bool,
     /// 最后一步的输出（记活动用）
-    pub output: Option<GitOutput>,
+    pub(crate) output: Option<GitOutput>,
 }
 
 /// 夹在别的流程里的写（自动获取、强推前看一眼远程、外部合并工具写回结果）：不占「正在做」、不记

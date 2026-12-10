@@ -17,8 +17,8 @@ const MAX_ROWS: usize = 200;
 
 /// 选中了一个文件。`blame` 为真是要看逐行追溯，否则看文件历史。
 pub(super) struct Picked {
-    pub path: String,
-    pub blame: bool,
+    pub(crate) path: String,
+    pub(crate) blame: bool,
 }
 
 enum Files {

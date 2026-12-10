@@ -44,7 +44,7 @@ pub fn search_box(state: &Entity<InputState>, cx: &App) -> Div {
 
 /// 速度档写成字：标准、快速（Codex 的 `priority`、Claude 的 `fast`）、极速（`ultrafast`）；别的照
 /// 程序给的名字。
-pub fn tier_label(id: &str, name: &str) -> String {
+pub(crate) fn tier_label(id: &str, name: &str) -> String {
     match id {
         "" | TIER_STANDARD => trc("速度", "标准").to_string(),
         "priority" | "fast" => trc("速度", "快速").to_string(),
@@ -55,7 +55,7 @@ pub fn tier_label(id: &str, name: &str) -> String {
 }
 
 /// 悬停时的说明：程序给了就用程序的（Codex 的是英文），Claude 的快速模式没给，照它的说法写。
-pub fn tier_detail(tier: &Tier) -> String {
+pub(crate) fn tier_detail(tier: &Tier) -> String {
     match (tier.detail.is_empty(), tier.id.as_str()) {
         (false, _) => tier.detail.clone(),
         (true, "fast") => tr("同一模型，输出更快；按额外用量计费。").to_string(),
@@ -115,7 +115,7 @@ pub fn tier_in(model: &Model, wanted: &str, fallback: &str) -> String {
 }
 
 /// 选了一档速度（给的是编号）。
-pub type PickTier = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub(crate) type PickTier = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// 思考深度一栏下面的「速度」（行见 [`tier_rows`]）：一行一档，悬停看说明；这个模型没有的灰着、
 /// 点不了。`current` 空着（模型没有速度档）算标准。
@@ -200,7 +200,7 @@ impl Trigger {
         }
     }
 
-    pub fn muted(mut self) -> Self {
+    pub(crate) fn muted(mut self) -> Self {
         self.muted = true;
         self
     }
@@ -324,15 +324,15 @@ pub fn effort_label(level: &str) -> String {
 }
 
 /// 一种权限模式：图标、名字、说明。
-pub struct ModeInfo {
-    pub id: &'static str,
-    pub icon: IconName,
-    pub name: &'static str,
-    pub about: &'static str,
+pub(crate) struct ModeInfo {
+    pub(crate) id: &'static str,
+    pub(crate) icon: IconName,
+    pub(crate) name: &'static str,
+    pub(crate) about: &'static str,
 }
 
 /// 认得的权限模式（[`fr_core::agent::Mode`] 的编号），按这个先后排。
-pub const MODES: [ModeInfo; 5] = [
+pub(crate) const MODES: [ModeInfo; 5] = [
     ModeInfo {
         id: "supervised",
         icon: IconName::Lock,
@@ -365,14 +365,14 @@ pub const MODES: [ModeInfo; 5] = [
     },
 ];
 
-pub fn mode_info(id: &str) -> Option<&'static ModeInfo> {
+pub(crate) fn mode_info(id: &str) -> Option<&'static ModeInfo> {
     MODES.iter().find(|mode| mode.id == id)
 }
 
 /// 模式的说明，照各家自己的客户端：Claude、Codex 照各自桌面版的模式菜单，OpenCode 照它两个主代理
 /// （build、plan）的说明，Codex 的「每次询问」（`untrusted`）照它命令行的帮助，Antigravity 照它 ACP
 /// 报的模式说明。其余用 [`MODES`] 里的。
-pub fn mode_about(agent: Agent, id: &str) -> &'static str {
+pub(crate) fn mode_about(agent: Agent, id: &str) -> &'static str {
     match (agent, id) {
         (Agent::Claude, "supervised") => tr_key("使用新工具、打开新网站前先询问。"),
         (Agent::Claude, "edits") => tr_key("自动接受所有文件修改。"),

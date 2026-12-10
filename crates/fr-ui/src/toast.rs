@@ -25,7 +25,7 @@ pub struct Click {
 }
 
 /// 用户点了哪条通知。
-pub type Clicks = mpsc::UnboundedReceiver<Click>;
+pub(crate) type Clicks = mpsc::UnboundedReceiver<Click>;
 
 /// 通知里的一行字：去掉控制字符（终端的最后一行可能带着），太长的截短。
 fn clean(text: &str) -> String {
@@ -136,7 +136,7 @@ mod imp {
     }
 
     /// 卸载时：登记的标识和图标都删掉。
-    pub fn unregister() {
+    pub(crate) fn unregister() {
         let app_id = app_id();
         let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(key_path(&app_id));
         if let Some(path) = icon_path() {
@@ -151,7 +151,7 @@ mod imp {
         HSTRING::from(format!("{:016x}", hasher.finish()))
     }
 
-    pub struct Toasts {
+    pub(crate) struct Toasts {
         app_id: HSTRING,
         /// 第一次发的时候才建
         notifier: Option<ToastNotifier>,
@@ -161,7 +161,7 @@ mod imp {
     }
 
     impl Toasts {
-        pub fn new(clicks: mpsc::UnboundedSender<super::Click>) -> Self {
+        pub(crate) fn new(clicks: mpsc::UnboundedSender<super::Click>) -> Self {
             Self {
                 app_id: HSTRING::from(app_id()),
                 notifier: None,
@@ -211,13 +211,13 @@ mod imp {
             Ok(())
         }
 
-        pub fn show(&mut self, tag: &str, title: &str, body: &str) {
+        pub(crate) fn show(&mut self, tag: &str, title: &str, body: &str) {
             if let Err(err) = self.try_show(tag, title, body) {
                 log::warn!("系统通知没发出去：{err}");
             }
         }
 
-        pub fn remove(&mut self, tag: &str) {
+        pub(crate) fn remove(&mut self, tag: &str) {
             let Some(toast) = self.shown.remove(tag) else {
                 return;
             };
@@ -234,7 +234,7 @@ mod imp {
             }
         }
 
-        pub fn clear(&mut self) {
+        pub(crate) fn clear(&mut self) {
             if self.shown.is_empty() {
                 return;
             }
@@ -269,12 +269,12 @@ mod imp {
         Clear(std::sync::mpsc::SyncSender<()>),
     }
 
-    pub struct Toasts {
+    pub(crate) struct Toasts {
         jobs: mpsc::UnboundedSender<Job>,
     }
 
     impl Toasts {
-        pub fn new(clicks: mpsc::UnboundedSender<super::Click>) -> Self {
+        pub(crate) fn new(clicks: mpsc::UnboundedSender<super::Click>) -> Self {
             let (jobs, rx) = mpsc::unbounded();
             let spawned = std::thread::Builder::new()
                 .name("kuai-notify".into())
@@ -289,7 +289,7 @@ mod imp {
             Self { jobs }
         }
 
-        pub fn show(&mut self, tag: &str, title: &str, body: &str) {
+        pub(crate) fn show(&mut self, tag: &str, title: &str, body: &str) {
             let _ = self.jobs.unbounded_send(Job::Show {
                 tag: tag.to_string(),
                 title: title.to_string(),
@@ -297,12 +297,12 @@ mod imp {
             });
         }
 
-        pub fn remove(&mut self, tag: &str) {
+        pub(crate) fn remove(&mut self, tag: &str) {
             let _ = self.jobs.unbounded_send(Job::Remove(tag.to_string()));
         }
 
         /// 等它做完（最多半秒）：退出时调的，不等的话进程先退了，通知还留在那里点不动。
-        pub fn clear(&mut self) {
+        pub(crate) fn clear(&mut self) {
             let (done, wait) = std::sync::mpsc::sync_channel(1);
             if self.jobs.unbounded_send(Job::Clear(done)).is_ok() {
                 let _ = wait.recv_timeout(Duration::from_millis(500));
@@ -415,25 +415,25 @@ mod imp {
         let _: zbus::Result<()> = proxy.call("CloseNotification", &(id,)).await;
     }
 
-    pub fn unregister() {}
+    pub(crate) fn unregister() {}
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use futures::channel::mpsc;
 
-    pub struct Toasts;
+    pub(crate) struct Toasts;
 
     impl Toasts {
-        pub fn new(_: mpsc::UnboundedSender<super::Click>) -> Self {
+        pub(crate) fn new(_: mpsc::UnboundedSender<super::Click>) -> Self {
             Self
         }
-        pub fn show(&mut self, _: &str, _: &str, _: &str) {}
-        pub fn remove(&mut self, _: &str) {}
-        pub fn clear(&mut self) {}
+        pub(crate) fn show(&mut self, _: &str, _: &str, _: &str) {}
+        pub(crate) fn remove(&mut self, _: &str) {}
+        pub(crate) fn clear(&mut self) {}
     }
 
-    pub fn unregister() {}
+    pub(crate) fn unregister() {}
 }
 
 /// 这次运行发出去的系统通知。丢弃时全部收回。

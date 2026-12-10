@@ -21,10 +21,10 @@
 //! 不然重启后的进程会去动平时用的设置和 `~/.kuai`。
 
 /// 启动参数：这个进程是甩掉防护后重新启动的。还带着就不再试，免得来回启动。
-pub const RELAUNCHED_FLAG: &str = "--relaunched";
+pub(crate) const RELAUNCHED_FLAG: &str = "--relaunched";
 
 /// 启动参数：重新启动时带过来的环境变量，`--env=FR_SETTINGS=<文件>`。只认 `FR_` 开头的。
-pub const ENV_FLAG: &str = "--env=";
+pub(crate) const ENV_FLAG: &str = "--env=";
 
 /// 进程一开始调用：把 `--env=` 带过来的环境变量设上。
 pub fn restore_env() {
@@ -77,7 +77,7 @@ pub fn relaunch_if_inherited(open: Option<&str>) -> bool {
 }
 
 /// 这个进程有没有带着防护（强制的那种）。
-pub fn inherited() -> bool {
+pub(crate) fn inherited() -> bool {
     imp::inherited()
 }
 
@@ -108,7 +108,7 @@ fn relaunch_args(
 }
 
 /// 按 Windows 命令行的规矩给一个参数加引号，对面拆出来还是原样。
-pub fn quote(arg: &str) -> String {
+pub(crate) fn quote(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
         return arg.to_string();
     }
@@ -154,7 +154,7 @@ mod imp {
     /// `PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY` 的第 0 位：强制（第 1 位是只记录）
     const ENFORCE: u32 = 1;
 
-    pub fn inherited() -> bool {
+    pub(crate) fn inherited() -> bool {
         let mut flags = 0u32;
         // SAFETY: 只写进这个 4 字节的本地变量。不认这一项的旧系统返回失败，按没带算
         let asked = unsafe {
@@ -169,7 +169,7 @@ mod imp {
     }
 
     /// 请资源管理器执行 `exe params`。放在另起的线程上做：这时界面还没起来，不动主线程的 COM。
-    pub fn shell_execute(exe: &str, params: &str) -> Result<(), String> {
+    pub(crate) fn shell_execute(exe: &str, params: &str) -> Result<(), String> {
         let (exe, params) = (exe.to_string(), params.to_string());
         std::thread::spawn(move || {
             // SAFETY: 这个线程上先初始化 COM，用完再收掉；各个接口指针都由 windows 库管着
@@ -224,11 +224,11 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn inherited() -> bool {
+    pub(crate) fn inherited() -> bool {
         false
     }
 
-    pub fn shell_execute(_: &str, _: &str) -> Result<(), String> {
+    pub(crate) fn shell_execute(_: &str, _: &str) -> Result<(), String> {
         Err("只有 Windows 上有".to_string())
     }
 }

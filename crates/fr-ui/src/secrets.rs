@@ -54,7 +54,7 @@ pub fn saved_for(server: &Server) -> Saved {
 
 /// 连接这台服务器时用的密码或口令：只用对得上现在这种登录的（见 [`binding`]），没有就是 None，
 /// 连接时再问。
-pub fn for_server(server: &Server) -> Option<String> {
+pub(crate) fn for_server(server: &Server) -> Option<String> {
     imp::read(&target(&server.id))
         .ok()?
         .into_iter()
@@ -126,11 +126,16 @@ mod imp {
 
     use super::{Entry, Unavailable};
 
-    pub fn write(target: &str, account: &str, binding: &str, secret: &str) -> Result<(), String> {
+    pub(crate) fn write(
+        target: &str,
+        account: &str,
+        binding: &str,
+        secret: &str,
+    ) -> Result<(), String> {
         credman::write(target, account, binding, secret)
     }
 
-    pub fn read(target: &str) -> Result<Vec<Entry>, Unavailable> {
+    pub(crate) fn read(target: &str) -> Result<Vec<Entry>, Unavailable> {
         credman::read(target).map_err(|err| {
             log::warn!("读不了凭据管理器：{err}");
             Unavailable
@@ -138,11 +143,11 @@ mod imp {
     }
 
     /// 凭据管理器不会锁，`_ask` 用不着。
-    pub fn delete(target: &str, _ask: bool) -> Result<(), String> {
+    pub(crate) fn delete(target: &str, _ask: bool) -> Result<(), String> {
         credman::delete(target)
     }
 
-    pub fn list(filter: &str) -> Vec<String> {
+    pub(crate) fn list(filter: &str) -> Vec<String> {
         credman::list(filter)
     }
 }
@@ -186,7 +191,12 @@ mod imp {
         Ok(Some((collection, locked)))
     }
 
-    pub fn write(target: &str, account: &str, binding: &str, secret: &str) -> Result<(), String> {
+    pub(crate) fn write(
+        target: &str,
+        account: &str,
+        binding: &str,
+        secret: &str,
+    ) -> Result<(), String> {
         let attributes = HashMap::from([
             ("application", APPLICATION),
             ("kuai-target", target),
@@ -229,7 +239,7 @@ mod imp {
     }
 
     /// 存着的，新存的在前；还没有钥匙圈是空的，锁着、读不了是 Err。
-    pub fn read(target: &str) -> Result<Vec<Entry>, Unavailable> {
+    pub(crate) fn read(target: &str) -> Result<Vec<Entry>, Unavailable> {
         let found = run(async {
             let Some((collection, locked)) = default_keyring().await? else {
                 return Ok(Ok(Vec::new()));
@@ -265,7 +275,7 @@ mod imp {
     }
 
     /// 删掉这个名字的（不管存的时候的地址、登录方式）。钥匙圈锁着时 `ask` 就弹框要解锁，不然报错。
-    pub fn delete(target: &str, ask: bool) -> Result<(), String> {
+    pub(crate) fn delete(target: &str, ask: bool) -> Result<(), String> {
         let done = run(async {
             let Some((collection, locked)) = default_keyring().await? else {
                 return Ok(Ok(()));
@@ -285,7 +295,7 @@ mod imp {
     }
 
     /// 名字匹配 `pattern` 的（只认末尾一个 `*` 当通配，和 Windows 的写法一样）。钥匙圈锁着时是空的。
-    pub fn list(pattern: &str) -> Vec<String> {
+    pub(crate) fn list(pattern: &str) -> Vec<String> {
         let prefix = pattern.strip_suffix('*');
         let found = run(async {
             let mut names = Vec::new();
@@ -317,16 +327,16 @@ mod imp {
 mod imp {
     use super::{Entry, Unavailable};
 
-    pub fn write(_: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+    pub(crate) fn write(_: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
         Err(fr_core::i18n::tr("系统不支持保存密码").into())
     }
-    pub fn read(_: &str) -> Result<Vec<Entry>, Unavailable> {
+    pub(crate) fn read(_: &str) -> Result<Vec<Entry>, Unavailable> {
         Ok(Vec::new())
     }
-    pub fn delete(_: &str, _: bool) -> Result<(), String> {
+    pub(crate) fn delete(_: &str, _: bool) -> Result<(), String> {
         Ok(())
     }
-    pub fn list(_: &str) -> Vec<String> {
+    pub(crate) fn list(_: &str) -> Vec<String> {
         Vec::new()
     }
 }

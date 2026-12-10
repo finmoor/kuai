@@ -45,7 +45,7 @@ use crate::settings::{Auth, Front, RepoEntry, Settings, Tabs};
 /// （那时设置里的是准的，每次启动都拿它整表换掉本机 kuaid 记的），没有的加上。跳板机要先在名单
 /// 里，所以一轮一轮地排；排不动了（跳板机不在了、绕成了圈）就把排在前面的那台改为直接连再排，
 /// 还是写不进去的（没有地址）不交。
-pub fn handover_ops(store: &Store, old: &[crate::settings::Server]) -> Vec<Op> {
+pub(crate) fn handover_ops(store: &Store, old: &[crate::settings::Server]) -> Vec<Op> {
     let mut preview = store.clone();
     let mut ops = Vec::new();
     let mut left: Vec<fr_core::store::Server> =
@@ -122,7 +122,7 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn new(store: Store, windows: bool) -> Machine {
+    pub(crate) fn new(store: Store, windows: bool) -> Machine {
         Machine {
             store,
             live: true,
@@ -133,7 +133,7 @@ impl Machine {
 
 /// 不绑仓库的会话的目录是什么时候建的：目录名 `20261201-2315`（重名的后面带 `-2`）写成
 /// `12-01 23:15`（`12-01 23:15 #2`）；不是这个样子的原样写目录名。
-pub fn session_dir_when(path: &str) -> String {
+pub(crate) fn session_dir_when(path: &str) -> String {
     let name = path
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -171,13 +171,13 @@ pub fn split_relay(key: &str) -> Option<(&str, &str)> {
 }
 
 /// 经 `via` 连它配置的服务器 `server` 时用的键。
-pub fn relay_key(via: &str, server: &str) -> String {
+pub(crate) fn relay_key(via: &str, server: &str) -> String {
     format!("{via}>{server}")
 }
 
 /// 两份服务器列表之间，到哪几台的路变了：地址、跳板机改了或者删掉了的，和经它们连的（跳板机可以
 /// 套几层）。新加的不算。
-pub fn changed_routes(
+pub(crate) fn changed_routes(
     old: &[fr_core::store::Server],
     new: &[fr_core::store::Server],
 ) -> Vec<String> {
@@ -227,7 +227,7 @@ pub fn own_entry(key: &str, windows: bool, path: &str) -> RepoEntry {
 }
 
 /// 电脑 `machine` 上的工作区里的一个仓库。
-pub fn member_entry(machine: &str, windows: bool, repo: &RepoRef) -> RepoEntry {
+pub(crate) fn member_entry(machine: &str, windows: bool, repo: &RepoRef) -> RepoEntry {
     match (&repo.server, machine == LOCAL) {
         (None, _) => own_entry(machine, windows, &repo.path),
         (Some(server), true) => RepoEntry {
@@ -243,7 +243,7 @@ pub fn member_entry(machine: &str, windows: bool, repo: &RepoRef) -> RepoEntry {
 
 /// 反过来：这个仓库放进电脑 `machine` 上的工作区时怎么写。那台电脑访问不到的（比如本机的仓库
 /// 放进 A 的工作区）是 None。
-pub fn member_ref(machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
+pub(crate) fn member_ref(machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
     let server = entry.server.as_deref();
     if machine == LOCAL {
         return match server {
@@ -275,18 +275,18 @@ pub fn member_ref(machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
 /// 工作区里的仓库直接按那一台打开（不绕路），终端也只有一份。还没有谁连上过、认不出来的照常列着。
 pub struct Identities<'a> {
     /// 本机的
-    pub local: Option<&'a str>,
+    pub(crate) local: Option<&'a str>,
     /// 这次运行里连上的各台握手时报的
-    pub live: &'a HashMap<String, String>,
+    pub(crate) live: &'a HashMap<String, String>,
     /// 本机配置的服务器（记着上次连上时报的）
-    pub servers: &'a [crate::settings::Server],
+    pub(crate) servers: &'a [crate::settings::Server],
     /// 各台电脑保存的东西：它们配置的服务器也记着各是哪台
-    pub machines: &'a HashMap<String, Machine>,
+    pub(crate) machines: &'a HashMap<String, Machine>,
 }
 
 impl Identities<'_> {
     /// 电脑 `key` 是哪台；不知道是 None。连着的以握手时报的为准。
-    pub fn of(&self, key: &str) -> Option<&str> {
+    pub(crate) fn of(&self, key: &str) -> Option<&str> {
         if key == LOCAL {
             return self.local;
         }
@@ -312,7 +312,7 @@ impl Identities<'_> {
 
     /// 同一台电脑只用一个键：经别的电脑连的那台是本机、是它经由的那台，或者是本机直接配置的一台
     /// （配置了几次的话第一个）时，换成那一台的键。别的原样。
-    pub fn canonical(&self, key: &str) -> String {
+    pub(crate) fn canonical(&self, key: &str) -> String {
         let (Some((via, _)), Some(id)) = (split_relay(key), self.of(key)) else {
             return key.to_string();
         };
@@ -329,7 +329,7 @@ impl Identities<'_> {
     }
 
     /// 经别的电脑连的这台其实是另一个键（见 [`Self::canonical`]）。
-    pub fn duplicate(&self, key: &str) -> bool {
+    pub(crate) fn duplicate(&self, key: &str) -> bool {
         self.canonical(key) != key
     }
 
@@ -362,7 +362,7 @@ impl Identities<'_> {
     }
 
     /// 电脑 `machine` 的工作区里的一个仓库，这边怎么写（[`member_entry`]，再换到它所在的那台下）。
-    pub fn member(&self, machine: &str, repo: &RepoRef) -> RepoEntry {
+    pub(crate) fn member(&self, machine: &str, repo: &RepoRef) -> RepoEntry {
         let windows = self
             .machines
             .get(machine)
@@ -373,7 +373,7 @@ impl Identities<'_> {
     /// 反过来：这个仓库放进电脑 `machine` 的工作区时怎么写。那台的工作区里已经有它（哪种写法都算）
     /// 就用那一种；那台访问不到的是 None。经由那台连得到的也算访问得到：本机的仓库放进 A 的
     /// 工作区，A 配置了本机的话，写成 A 配置的那台服务器上的。
-    pub fn member_ref(&self, machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
+    pub(crate) fn member_ref(&self, machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
         let loaded = self.machines.get(machine);
         let written = loaded.and_then(|loaded| {
             loaded
@@ -411,7 +411,7 @@ impl Identities<'_> {
 
     /// 服务器页左边列的电脑：本机、本机配置的各台服务器；连着的服务器上配置的服务器（经由它连接）
     /// 跟在它下面，认出来是本机、是它自己或者本机直接配置了的那台的不列。
-    pub fn machine_keys(&self) -> Vec<String> {
+    pub(crate) fn machine_keys(&self) -> Vec<String> {
         let mut keys = vec![LOCAL.to_string()];
         for server in self.servers {
             keys.push(server.id.clone());
@@ -430,7 +430,7 @@ impl Identities<'_> {
 }
 
 /// 名字去掉首尾空白；空的话叫「工作区」；和已有的重了就加上 2、3……
-pub fn unique_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn unique_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let base = match name.trim() {
         "" => tr("工作区"),
         name => name,
@@ -454,7 +454,7 @@ fn now_millis() -> u64 {
 /// 旧设置里的本机仓库、工作区（和工作区里服务器上的仓库）、本机仓库起的名字，交给本机时的改动；
 /// 各个工作区开着的标签页挪到新的记法里，现在用的工作区跟着换过去。`local` 是本机现在的状态，
 /// 新工作区的 id 不和它里面的重。
-pub fn migration_ops(settings: &mut Settings, local: &Store) -> Vec<Op> {
+pub(crate) fn migration_ops(settings: &mut Settings, local: &Store) -> Vec<Op> {
     let mut ops: Vec<Op> = settings
         .repos
         .iter()
@@ -522,7 +522,7 @@ pub fn migration_ops(settings: &mut Settings, local: &Store) -> Vec<Op> {
 }
 
 /// 旧设置里服务器 `key` 上的仓库和它们起的名字，第一次连上时并进服务器的列表。并过了就是空的。
-pub fn merge_ops(settings: &Settings, key: &str) -> Vec<Op> {
+pub(crate) fn merge_ops(settings: &Settings, key: &str) -> Vec<Op> {
     if key == LOCAL
         || split_relay(key).is_some()
         || settings.merged_servers.iter().any(|id| id == key)
@@ -555,7 +555,7 @@ impl AppState {
 
     /// 启动时调用一次：读本机的状态文件先画出来（主机名单也在里面）；2.1 以前存在设置里的主机名单、
     /// 第一次用 1.14 时旧设置里的仓库列表和工作区交给本机。然后连本机的 kuaid 收改动。
-    pub fn start_machines(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_machines(&mut self, cx: &mut Context<Self>) {
         let path = fr_core::store::path();
         let store = (self.hand_over_servers(&path)).unwrap_or_else(|| fr_core::store::load(&path));
         self.machines
@@ -734,7 +734,7 @@ impl AppState {
     /// 记下连上的电脑 `key` 是哪台（握手时报的）。名单里的主机是哪台由本机的 kuaid 连上它时记进
     /// 名单（别的电脑经本机连它时也认得），这边不用管；经别的电脑连着的那几台里认出重复的，不再
     /// 单独订阅。
-    pub fn learn_machine(&mut self, key: &str, machine: &str, cx: &mut Context<Self>) {
+    pub(crate) fn learn_machine(&mut self, key: &str, machine: &str, cx: &mut Context<Self>) {
         match key == LOCAL {
             true => self.local_machine = Some(machine.to_string()),
             false => drop(
@@ -777,7 +777,7 @@ impl AppState {
     /// 经别的电脑连上的这台认出来就是本机或者已有的一台：说一声（它从服务器页上收起来了）。
     /// 服务器页上那一行要读到经由的那台的服务器列表才有；还没读到时（恢复标签页时自动连的）
     /// 那一行没出现过，名字也查不到，不说。
-    pub fn note_duplicate(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn note_duplicate(&mut self, key: &str, cx: &mut Context<Self>) {
         let target = self.ids().canonical(key);
         log::info!("{key} 和 {} 是同一台电脑", self.machine_name(&target));
         let (Some(_), Some(name)) = (
@@ -992,7 +992,7 @@ impl AppState {
     }
 
     /// 本机的 kuaid 连不上：攒着的改动直接写进状态文件。
-    pub fn local_unavailable(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn local_unavailable(&mut self, cx: &mut Context<Self>) {
         // 旧设置里的预设也在这时交给本机
         let mut ops: Vec<Op> = self.presets_merge_op(LOCAL).into_iter().collect();
         let merging = !ops.is_empty();
@@ -1023,12 +1023,12 @@ impl AppState {
 
     /// 电脑 `machine` 的预设现在能不能改：连着。本机的常驻进程还没接上时先攒着、用不了时直接写
     /// 状态文件，都能改。
-    pub fn presets_writable(&self, machine: &str) -> bool {
+    pub(crate) fn presets_writable(&self, machine: &str) -> bool {
         machine == LOCAL || self.live_conn(machine).is_some()
     }
 
     /// 换掉电脑 `machine` 的预设列表（None 是用内置的）和「默认运行」。改不了时说一声，返回假。
-    pub fn set_presets(
+    pub(crate) fn set_presets(
         &mut self,
         machine: &str,
         presets: Option<Vec<fr_core::preset::Preset>>,
@@ -1069,7 +1069,12 @@ impl AppState {
 
     /// 和一台电脑接上了：先交攒着的改动（和旧设置里它上面的仓库），再订阅它的改动。
     /// 订阅的第一份就是改完的。
-    pub fn machine_connected(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
+    pub(crate) fn machine_connected(
+        &mut self,
+        key: &str,
+        conn: Arc<Connection>,
+        cx: &mut Context<Self>,
+    ) {
         // 同一个连接被几处等着，会来几次
         if self
             .links
@@ -1255,7 +1260,7 @@ impl AppState {
     /// 毛病在本机这一段（本机的 kuaid 一时用不了）也值得；登录被拒绝、主机密钥不对要人来处理（见
     /// [`fr_channel::LoginFailure::needs_user`]）；登录上以后才出的错（kuaid 起不来、git 太旧）等也
     /// 等不好。本机的 kuaid、经别的电脑连的（错误只有一句话）一直试。
-    pub fn worth_retrying(&self, key: &str) -> bool {
+    pub(crate) fn worth_retrying(&self, key: &str) -> bool {
         if key == LOCAL {
             return true;
         }
@@ -1276,7 +1281,7 @@ impl AppState {
     /// [`Self::retry_now`]）。每一轮里直接连的 ssh 连不上还先重试几次（`connect_with`）。断开了的、连不上的服务器都在这里接着连，连上以后它上面的仓库标签页、
     /// 终端跟着接上（[`HostConnected`]）。要密码的不弹窗：存着密码的照样连得上，没存的、登录被拒绝的
     /// 不再试，等用户点「重试」。不用了（删掉了、已经连上了）就不连了。
-    pub fn schedule_reconnect(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn schedule_reconnect(&mut self, key: &str, cx: &mut Context<Self>) {
         self.schedule_reconnect_after(key, RECONNECT_FIRST, cx);
     }
 
@@ -1430,7 +1435,7 @@ impl AppState {
 
     /// 这个仓库在列表里哪个仓库的目录下面（同一台电脑的列表里、不是它自己）。子仓库的标签页、
     /// 标签上同名时写的说明用；不是子仓库是 None。
-    pub fn root_of(&self, entry: &RepoEntry) -> Option<RepoEntry> {
+    pub(crate) fn root_of(&self, entry: &RepoEntry) -> Option<RepoEntry> {
         self.repos_on(machine_of(entry))?
             .into_iter()
             .find(|root| root != entry && root.contains(entry))
@@ -1448,7 +1453,7 @@ impl AppState {
     }
 
     /// 工作区（它所在的电脑上读到的）；没读到是 None。
-    pub fn workspace(&self, key: &WorkspaceKey) -> Option<&Workspace> {
+    pub(crate) fn workspace(&self, key: &WorkspaceKey) -> Option<&Workspace> {
         self.machines
             .get(&key.machine)?
             .store
@@ -1555,7 +1560,7 @@ impl AppState {
     // ---- 工作区 ----
 
     /// 工作区页上选中一个工作区（下次打开这一页还是它）。只是选中，标签页不动。
-    pub fn set_current(&mut self, key: WorkspaceKey, cx: &mut Context<Self>) {
+    pub(crate) fn set_current(&mut self, key: WorkspaceKey, cx: &mut Context<Self>) {
         let name = self.workspace(&key).map(|w| w.name.clone());
         let view = self.settings.view_mut(&key);
         if let Some(name) = name {
@@ -1592,7 +1597,7 @@ impl AppState {
     }
 
     /// 本机最近用的工作区；都没用过就是第一个。
-    pub fn recent_local(&self) -> WorkspaceKey {
+    pub(crate) fn recent_local(&self) -> WorkspaceKey {
         let Some(local) = self.machines.get(LOCAL) else {
             return WorkspaceKey::default();
         };
@@ -1840,7 +1845,7 @@ impl AppState {
 }
 
 /// 新工作区的 id：`w` 加毫秒数，同一毫秒里重了就往后加。
-pub fn new_workspace_id(store: &Store) -> String {
+pub(crate) fn new_workspace_id(store: &Store) -> String {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());

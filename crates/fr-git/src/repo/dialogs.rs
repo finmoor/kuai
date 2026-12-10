@@ -30,21 +30,21 @@ pub(super) type Validate = Box<dyn Fn(&RepoView, &Answer) -> Option<String>>;
 /// 通用对话框的内容：一个或两个输入框，下面可以有几个勾选项和一行说明。
 #[derive(Default)]
 pub(super) struct Ask {
-    pub title: SharedString,
-    pub placeholder: SharedString,
+    pub(crate) title: SharedString,
+    pub(crate) placeholder: SharedString,
     /// 输入框里预先填好的内容
-    pub value: String,
+    pub(crate) value: String,
     /// 第二个输入框的占位文字；`None` 时只有一个输入框
-    pub second: Option<SharedString>,
+    pub(crate) second: Option<SharedString>,
     /// 第二个输入框里预先填好的内容
-    pub second_value: String,
-    pub hint: Hint,
-    pub ok: &'static str,
+    pub(crate) second_value: String,
+    pub(crate) hint: Hint,
+    pub(crate) ok: &'static str,
     /// 勾选项：文字和默认是否勾上
-    pub checks: Vec<(SharedString, bool)>,
+    pub(crate) checks: Vec<(SharedString, bool)>,
     /// 第一个输入框可以不填
-    pub allow_empty: bool,
-    pub validate: Option<Validate>,
+    pub(crate) allow_empty: bool,
+    pub(crate) validate: Option<Validate>,
 }
 
 /// 对话框最下面那行说明：固定的一句，或者随勾选项变（见 [`ByChecks`]）。
@@ -83,22 +83,22 @@ impl From<String> for Hint {
 /// 「几样里选一样」对话框的内容。
 #[derive(Default)]
 pub(super) struct Choose {
-    pub title: SharedString,
-    pub description: SharedString,
+    pub(crate) title: SharedString,
+    pub(crate) description: SharedString,
     /// 单选项：文字，和它下面的一行小字（可以空着）
-    pub options: Vec<(SharedString, SharedString)>,
+    pub(crate) options: Vec<(SharedString, SharedString)>,
     /// 默认选第几项
-    pub selected: usize,
+    pub(crate) selected: usize,
     /// 勾选项：文字和默认是否勾上
-    pub checks: Vec<(&'static str, bool)>,
-    pub ok: &'static str,
+    pub(crate) checks: Vec<(&'static str, bool)>,
+    pub(crate) ok: &'static str,
 }
 
 /// 用户在对话框里填的内容（去掉了首尾空白）和各勾选项的状态。
 pub(super) struct Answer {
-    pub text: String,
-    pub second: String,
-    pub checks: Vec<bool>,
+    pub(crate) text: String,
+    pub(crate) second: String,
+    pub(crate) checks: Vec<bool>,
 }
 
 /// 分支名、标签名合不合 git 的规则；不合时返回给用户看的说明。

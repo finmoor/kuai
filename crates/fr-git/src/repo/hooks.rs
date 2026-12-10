@@ -27,16 +27,16 @@ use super::impact::{Row as ImpactRow, Tone, rows_box};
 #[derive(Clone)]
 pub(super) struct Commit {
     /// 提交成功后接着推送
-    pub push: bool,
+    pub(crate) push: bool,
     /// 修改上次提交
-    pub amend: bool,
+    pub(crate) amend: bool,
     /// 这一次不运行 pre-commit、commit-msg 钩子
-    pub no_verify: bool,
+    pub(crate) no_verify: bool,
     /// 交出去时提交说明框里的原文：成功后内容没变才清空
-    pub sent: String,
-    pub message: String,
+    pub(crate) sent: String,
+    pub(crate) message: String,
     /// 点提交时列着、审过的暂存内容（[`fr_core::write::staged_digest`]）：kuaid 核对还是它才提交
-    pub staged: String,
+    pub(crate) staged: String,
 }
 
 /// 「钩子未通过」那条通知的标识：同一时间只留一条。

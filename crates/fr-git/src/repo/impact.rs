@@ -31,23 +31,23 @@ pub(super) enum Tone {
 /// 列出来的一个提交。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Commit {
-    pub id: String,
-    pub subject: String,
+    pub(crate) id: String,
+    pub(crate) subject: String,
     /// 在某个远程分支上（已经推送过）
-    pub pushed: bool,
+    pub(crate) pushed: bool,
     /// 写在后面的灰字（作者、时间）
-    pub note: Option<String>,
+    pub(crate) note: Option<String>,
 }
 
 #[derive(Clone)]
 pub(super) struct Row {
-    pub tone: Tone,
-    pub icon: IconName,
-    pub key: SharedString,
-    pub text: SharedString,
-    pub commits: Vec<Commit>,
+    pub(crate) tone: Tone,
+    pub(crate) icon: IconName,
+    pub(crate) key: SharedString,
+    pub(crate) text: SharedString,
+    pub(crate) commits: Vec<Commit>,
     /// 没列出来的还有几个
-    pub more: usize,
+    pub(crate) more: usize,
 }
 
 impl Row {
@@ -78,8 +78,8 @@ impl Row {
 /// 确认框的说明：一句话，下面几行「会怎样」。
 #[derive(Clone)]
 pub(super) struct Impact {
-    pub description: SharedString,
-    pub rows: Vec<Row>,
+    pub(crate) description: SharedString,
+    pub(crate) rows: Vec<Row>,
 }
 
 /// 「怎么找回」那一行常用的话：提交还在「找回提交」里。
@@ -95,9 +95,9 @@ pub(super) fn find_row() -> Row {
 /// 一段提交（比如重置时离开分支的那些）：一共几个、其中几个已推送、前几个的样子。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Listed {
-    pub commits: Vec<Commit>,
-    pub total: usize,
-    pub pushed: usize,
+    pub(crate) commits: Vec<Commit>,
+    pub(crate) total: usize,
+    pub(crate) pushed: usize,
 }
 
 impl Listed {
@@ -320,9 +320,9 @@ pub(super) type Action = Rc<dyn Fn(&mut RepoView, &mut Window, &mut Context<Repo
 
 /// 确认框底下的一个按钮（「取消」另外加）。
 pub(super) struct Choice {
-    pub label: SharedString,
-    pub variant: ButtonVariant,
-    pub action: Action,
+    pub(crate) label: SharedString,
+    pub(crate) variant: ButtonVariant,
+    pub(crate) action: Action,
 }
 
 impl Choice {
