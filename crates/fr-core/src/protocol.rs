@@ -32,7 +32,16 @@ pub const API: u32 = 1;
 ///   [`crate::repo`]）
 /// - `git_write`：仓库的写（[`crate::write::METHODS`]、`repo.clone`）和写之前看的读
 ///   （[`method::REPO_PREP`]）
-pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS, CAP_SKILL, CAP_GIT, CAP_GIT_WRITE];
+/// - `logon`：Windows 主机保存登录密码（`daemon.logon*`、`daemon.status` 的 `logon`，见 [`Logon`]）。
+///   只有 Windows 上的 kuaid 报
+pub const CAPABILITIES: &[&str] = &[
+    CAP_PROXY,
+    CAP_HOSTS,
+    CAP_SKILL,
+    CAP_GIT,
+    CAP_GIT_WRITE,
+    CAP_LOGON,
+];
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -48,6 +57,9 @@ pub const CAP_GIT: &str = "git";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GIT_WRITE: &str = "git_write";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_LOGON: &str = "logon";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -65,6 +77,14 @@ pub mod method {
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
     pub const AUTOSTART_SET: &str = "autostart.set";
     pub const BRIDGE_AGENT: &str = "bridge.agent";
+    /// 保存、清除 Windows 密码（[`super::LogonAsk`]，回 [`super::LogonReply`]）
+    pub const DAEMON_LOGON: &str = "daemon.logon";
+    /// 以管理员身份运行的进程领一件要提权的活（[`super::LogonTake`]，回 [`super::LogonJob`]）
+    pub const DAEMON_LOGON_TAKE: &str = "daemon.logon.take";
+    /// 领了活的进程报结果（[`super::LogonDone`]）
+    pub const DAEMON_LOGON_DONE: &str = "daemon.logon.done";
+    /// 等提权办的那件活的结果（[`super::LogonWait`]，回 [`DaemonStatus`](super::DaemonStatus)）
+    pub const DAEMON_LOGON_WAIT: &str = "daemon.logon.wait";
 
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 
@@ -848,6 +868,96 @@ pub struct DaemonStatus {
     /// 设了代理时：它就绪了没有、有几个在等它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<crate::proxy::State>,
+    /// 保存的 Windows 密码（只有 Windows 上的常驻进程报）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logon: Option<Logon>,
+}
+
+/// Windows 主机保存的登录密码：主机无人登录时，常驻进程经任务计划程序以完整登录运行，读得到凭据
+/// 管理器（DPAPI）。密码由任务计划程序保存，kuaid 不存。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Logon {
+    pub state: LogonState,
+    /// 任务以哪个账户运行（`计算机\用户名`）
+    pub account: String,
+    /// 任务带着开机触发器：「开机时启动」开着时，主机开机就启动常驻进程，不用等人登录
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub boot: bool,
+    /// 连接时自动用 Kuai 保存的 SSH 密码设置；在主机页清除后为 false，手动设置后恢复
+    #[serde(default = "yes")]
+    pub auto: bool,
+}
+
+/// [`Logon::state`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogonState {
+    /// 没保存
+    #[default]
+    None,
+    Saved,
+    /// 上次经它启动常驻进程时登录失败：Windows 密码改了
+    Invalid,
+}
+
+/// `daemon.logon` 的参数。`clear` 为真时删掉，不然保存 `password`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogonAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear: bool,
+    /// 连接时自动设置的（用 Kuai 保存的 SSH 密码）：清除过的不设，不弹 UAC，结果不报给人
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
+}
+
+/// `daemon.logon` 的结果：办完了是 `status`；要以管理员身份办（本机的常驻进程没提权，会弹 UAC）
+/// 是 `elevate`，客户端照着运行，再用 `daemon.logon.wait` 等结果。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogonReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<DaemonStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevate: Option<Elevate>,
+}
+
+/// 以管理员身份运行 `program args`（它领走编号为 `token` 的活）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Elevate {
+    pub token: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// `daemon.logon.take` 的参数：领编号为 `token` 的那件；没有编号是等下一件（转接程序）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogonTake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+/// 领到的活：用 `password` 注册任务。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogonJob {
+    pub token: String,
+    pub password: String,
+}
+
+/// `daemon.logon.done` 的参数：办成了 `error` 为空。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogonDone {
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `daemon.logon.wait` 的参数：`cancel` 是不办了（UAC 里点了取消）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogonWait {
+    pub token: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancel: bool,
 }
 
 /// `daemon.paths` 里的一项：kuaid 用的一个文件或目录。

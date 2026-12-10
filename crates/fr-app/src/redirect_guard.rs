@@ -108,7 +108,7 @@ fn relaunch_args(
 }
 
 /// 按 Windows 命令行的规矩给一个参数加引号，对面拆出来还是原样。
-fn quote(arg: &str) -> String {
+pub(crate) fn quote(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
         return arg.to_string();
     }

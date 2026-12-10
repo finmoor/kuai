@@ -10,6 +10,7 @@ mod clone;
 mod command_palette;
 mod desktop;
 mod diagnose;
+mod elevate;
 mod ext_tools;
 mod fonts;
 mod graph_paint;

@@ -17,6 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use fr_core::protocol::LogonState;
+
 use super::{host_now, text};
 use crate::app_state::{AppState, ConnStatus};
 use crate::machines::LOCAL;
@@ -175,9 +177,13 @@ pub fn render(
                 None,
             ),
             false => {
-                let description = match windows {
-                    true => tr("登录主机时启动常驻进程，恢复定时任务。"),
-                    false => tr("主机开机时启动常驻进程，恢复定时任务。无需 root 权限。"),
+                // Windows 主机存了密码、任务带着开机触发器：开机就启动，不用等人登录
+                let boot = (status.as_ref().and_then(|status| status.logon.as_ref()))
+                    .is_some_and(|logon| logon.state == LogonState::Saved && logon.boot);
+                let description = match (windows, boot) {
+                    (true, true) => tr("主机开机时启动常驻进程，恢复定时任务，无需登录。"),
+                    (true, false) => tr("登录主机时启动常驻进程，恢复定时任务。"),
+                    (false, _) => tr("主机开机时启动常驻进程，恢复定时任务。无需 root 权限。"),
                 };
                 match &status {
                     Some(status) => (
@@ -256,6 +262,9 @@ pub fn render(
                 .child(error)
         }))
         .children(warn.map(|warn| warning_note(warn, warning)));
+    // Windows 主机（含本机）：保存的 Windows 密码。认得的常驻进程才报
+    let logon = (status.as_ref().and_then(|status| status.logon.as_ref()))
+        .map(|logon| super::logon::row(app, key, logon, restarting, cx));
     let third = div()
         .px(px(14.))
         .py(px(9.))
@@ -302,6 +311,7 @@ pub fn render(
                     .child(first)
                     .children(guarded)
                     .child(second)
+                    .children(logon)
                     .children(proxy)
                     .child(third),
             )
@@ -310,7 +320,7 @@ pub fn render(
 }
 
 /// 黄色的提示条：图标加一句话。
-fn warning_note(text: impl Into<SharedString>, warning: Hsla) -> Div {
+pub(super) fn warning_note(text: impl Into<SharedString>, warning: Hsla) -> Div {
     h_flex()
         .gap(px(8.))
         .px(px(10.))

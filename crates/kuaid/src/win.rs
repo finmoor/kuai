@@ -137,6 +137,39 @@ pub fn redirect_guarded() -> bool {
     asked != 0 && flags & 1 != 0
 }
 
+/// 这个进程是不是以管理员身份（提权）运行的：管理员经 ssh 登录的、任务计划程序以最高权限起的是，
+/// 桌面上（UAC 拆过令牌的）不是。设了环境变量 `FR_KUAID_UNELEVATED` 的当作不是（测试用：Windows
+/// 沙盒里 UAC 是关的，进程都提权）。
+pub fn elevated() -> bool {
+    if std::env::var_os("FR_KUAID_UNELEVATED").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: 传进去的都是有效的指针；拿到的句柄下面关掉
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut len = 0u32;
+    // SAFETY: 缓冲区就是这个结构体
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    };
+    // SAFETY: 上面打开的
+    unsafe { CloseHandle(token) };
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
 /// 请 Kuai 回话最多等这么久
 const ASK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 

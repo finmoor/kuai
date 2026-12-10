@@ -199,6 +199,7 @@ kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai daemon start | stop | restart | upgrade
+kuai daemon password status | set [--stdin] | clear         # Windows hosts: the Windows password the daemon uses when nobody is signed in; change only at the user's request
 kuai skill list | install <dir>… | install --preset <preset> | uninstall <dir>… | show   # Where this skill is installed
 ```
 

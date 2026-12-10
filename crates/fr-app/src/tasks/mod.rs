@@ -14,6 +14,7 @@
 
 pub mod daemon;
 pub mod editor;
+pub mod logon;
 pub mod page;
 pub mod text;
 
@@ -128,6 +129,10 @@ const MODELS_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 /// 问过多久以后再问
 const TRUST_STALE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// 连上 Windows 主机后，本机 kuaid 在后台用保存的 SSH 密码设置它的 Windows 密码（kuaid 的 `dial`），
+/// 一两秒办完：过这么久再问一次常驻进程的情况
+const LOGON_AUTO_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// 各台主机的任务和常驻进程，键和 `AppState::machines` 一样。
 #[derive(Default)]
 pub struct TaskState {
@@ -199,6 +204,7 @@ impl AppState {
     /// 和一台主机接上了（`machine_connected`）：订阅它的任务。
     pub(crate) fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
         let key = key.to_string();
+        let windows = conn.hello.os == "windows";
         self.tasks.restarting.remove(&key);
         let task = cx.spawn({
             let key = key.clone();
@@ -224,6 +230,14 @@ impl AppState {
         });
         self.tasks.watches.insert(key.clone(), task);
         self.refresh_daemon(&key, cx);
+        if windows && key != crate::machines::LOCAL && !key.contains('>') {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOGON_AUTO_WAIT).await;
+                this.update(cx, |this, cx| this.refresh_daemon(&key, cx))
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     /// 和一台主机断开了：读到的留着、只读。
@@ -633,6 +647,52 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    /// 保存（`password` 有）、清除主机 `key` 的 Windows 密码，办完更新「常驻进程」一栏。本机的常驻
+    /// 进程没提权时以管理员身份办（弹 UAC），在 UAC 里取消了是「已取消」。
+    pub fn set_logon(
+        &mut self,
+        key: &str,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
+        let Some(conn) = self.task_conn(key, cx) else {
+            return Task::ready(Err(anyhow::anyhow!(tr("未连接"))));
+        };
+        let key = key.to_string();
+        let ask = fr_core::protocol::LogonAsk {
+            clear: password.is_none(),
+            password,
+            auto: false,
+        };
+        let call = conn.daemon_logon(ask);
+        cx.spawn(async move |this, cx| {
+            let reply = call.await?;
+            let status = match reply.elevate {
+                None => reply.status.unwrap_or_default(),
+                Some(elevate) => {
+                    let token = elevate.token.clone();
+                    let ran = (cx.background_executor())
+                        .spawn(async move { crate::elevate::run(&elevate.program, &elevate.args) })
+                        .await;
+                    match ran {
+                        Ok(true) => conn.daemon_logon_wait(&token, false).await?,
+                        other => {
+                            let _ = conn.daemon_logon_wait(&token, true).await;
+                            other?;
+                            anyhow::bail!("{}", tr("已取消"));
+                        }
+                    }
+                }
+            };
+            this.update(cx, |this, cx| {
+                let at = Instant::now();
+                this.tasks.daemons.insert(key, Daemon { status, at });
+                cx.notify();
+            })?;
+            Ok(())
+        })
     }
 
     /// 重启主机 `key` 的常驻进程：叫它退出，断开以后照常重连，转接程序拉起新的。

@@ -731,6 +731,29 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 保存、清除 Windows 主机的登录密码（`daemon.logon`）。
+    pub fn daemon_logon(
+        &self,
+        ask: fr_core::protocol::LogonAsk,
+    ) -> BoxFuture<'static, Result<fr_core::protocol::LogonReply>> {
+        let call = self.call(m::DAEMON_LOGON, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 等以管理员身份办的那件（`daemon.logon` 回了 `elevate`）；`cancel` 是不办了。
+    pub fn daemon_logon_wait(
+        &self,
+        token: &str,
+        cancel: bool,
+    ) -> BoxFuture<'static, Result<DaemonStatus>> {
+        let ask = fr_core::protocol::LogonWait {
+            token: token.to_string(),
+            cancel,
+        };
+        let call = self.call(m::DAEMON_LOGON_WAIT, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 让常驻进程结束所有终端会话并退出（重启常驻进程的前一半；之后重连时转接程序拉起新的）。
     /// 它回了话就算办成，连接随后断开。
     pub fn shutdown(&self) -> BoxFuture<'static, Result<()>> {

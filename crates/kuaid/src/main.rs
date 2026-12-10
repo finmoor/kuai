@@ -41,6 +41,8 @@ mod events;
 mod files;
 mod inspect;
 mod launch_env;
+#[cfg(windows)]
+mod logon;
 mod models;
 mod names;
 mod operation;
@@ -86,10 +88,15 @@ fn main() {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // 任务计划程序起的（见 `win_task`）：任务里设不了环境变量，测试实例的主目录用参数带
+    // 任务计划程序起的（见 `win_task`、`logon`）、以管理员身份运行的（`logon`）：任务里设不了环境
+    // 变量，提权运行的也带不过去，测试实例的主目录用参数带
     #[cfg(windows)]
     let args: Vec<&str> = match args.as_slice() {
-        ["--home", home, rest @ ..] if rest.first() == Some(&"--spawn-daemon") => {
+        ["--home", home, rest @ ..]
+            if rest.first().is_some_and(|flag| {
+                ["--spawn-daemon", "--task-start", logon::HELPER_FLAG].contains(flag)
+            }) =>
+        {
             // SAFETY: 这时还没有开别的线程
             unsafe { std::env::set_var("FR_KUAID_HOME", home) };
             rest.to_vec()
@@ -136,6 +143,12 @@ fn main() {
         ["--spawn-daemon"] => daemon::spawn(&["--daemon"]),
         #[cfg(windows)]
         ["--spawn-daemon", "--resume", state] => daemon::spawn(&["--daemon", "--resume", state]),
+        // 存着 Windows 密码的任务的动作（见 `logon`）
+        #[cfg(windows)]
+        ["--task-start", rest @ ..] if rest.len() <= 1 => logon::task_start(rest.first().copied()),
+        // 本机的 Kuai、命令行以管理员身份运行的：替没提权的常驻进程注册任务
+        #[cfg(windows)]
+        [logon::HELPER_FLAG, token] => logon::helper(token),
         // 其余的是命令行
         _ => std::process::exit(cli::run(raw)),
     };
