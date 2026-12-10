@@ -79,9 +79,26 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# 开发构建：依赖全开优化，界面滚动才看得出真实性能；自己的代码只开 1 级，增量编译快
+# 开发构建：依赖全开优化，界面滚动才看得出真实性能。自己的代码不优化、调试信息只留行号（出错时
+# 调用栈照样有文件和行号）：改一行重编十秒左右；开 1 级优化、调试信息全量时要 50～80 秒
 [profile.dev]
-opt-level = 1
+opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# 调试信息只给自家的包减，新加的包也照样加一节；写在 [profile.dev] 里会让依赖全部重编
+[profile.dev.package.fr-app]
+debug = "line-tables-only"
+
+[profile.dev.package.fr-core]
+debug = "line-tables-only"
+
+[profile.dev.package.fr-channel]
+debug = "line-tables-only"
+
+[profile.dev.package.fr-mount]
+debug = "line-tables-only"
+
+[profile.dev.package.kuaid]
+debug = "line-tables-only"
