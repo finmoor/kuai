@@ -80,6 +80,7 @@ kuai session send <对话> '<追问>' --wait
 - 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `agent.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
 - 停止这一轮：`kuai session cancel <对话>`。
 - 程序等人确认时（`agent.status` 为 `waiting`）`--wait` 停下，退出码 1：告知用户到 Kuai 中处理，不代为确认。
+- 这一轮出错时输出「出错：…」，`--wait` 退出码 1。
 - 新会话显示在 Kuai 的侧栏，用户可以查看、插话。
 
 其他：

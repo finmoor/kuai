@@ -1154,6 +1154,19 @@ fn chat_follow(
     let mut delivered = !waiting;
     let (mut busy_seen, mut replied) = (false, false);
     let mut failure = None;
+    // 等的这一轮出错结束（程序报错：会话照旧空闲，错误是一条消息）
+    let mut turn_failed = false;
+    let failed = |item: &agent::Item, from_turn: Option<u32>| {
+        waiting
+            && from_turn.is_none_or(|turn| item.turn >= turn)
+            && matches!(
+                item.body,
+                Body::Turn {
+                    outcome: agent::TurnEnd::Failed,
+                    ..
+                }
+            )
+    };
     let (mut asked, mut needs_answer) = (false, false);
     let result = client.follow(watch, &mut |chunk: Chunk| {
         let Some(result) = chunk.result else {
@@ -1182,6 +1195,7 @@ fn chat_follow(
                     }
                     for item in &snapshot.items {
                         replied |= show_item(item, from_turn, waiting, ctx.json, &mut printer);
+                        turn_failed |= failed(item, from_turn);
                     }
                     if waiting && !snapshot.asks.is_empty() {
                         needs_answer = true;
@@ -1194,6 +1208,7 @@ fn chat_follow(
                     let mine = from_turn.is_none_or(|turn| item.turn >= turn);
                     delivered |= mine && matches!(item.body, Body::User { .. });
                     replied |= show_item(item, from_turn, waiting, ctx.json, &mut printer);
+                    turn_failed |= failed(item, from_turn);
                     None
                 }
                 ChatEvent::Append { id, text } if !ctx.json => {
@@ -1237,6 +1252,9 @@ fn chat_follow(
     }
     if let Some(error) = failure {
         anyhow::bail!("{}", tf!("对话出错：{error}", error = error));
+    }
+    if turn_failed {
+        return Err(out::failed(tr("这一轮出错。")));
     }
     Ok(())
 }
@@ -1439,6 +1457,7 @@ impl Printer {
                 outln!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
             }
             Body::Tool { name, target, .. } => outln!("· {name} {target}"),
+            Body::Error { text } => outln!("{}", tf!("出错：{text}", text = text.trim())),
             _ => {}
         }
         let _ = std::io::stdout().flush();

@@ -209,6 +209,75 @@ fn 批准和表单() {
     );
 }
 
+/// 本机的假服务：第 n 个请求回 `bodies[n]`（多出来的回最后一个），返回端口和已回答的请求数。
+fn fake_server(bodies: Vec<&'static str>) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = served.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut length) = (String::new(), 0);
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.strip_prefix("Content-Length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            // 回答之前记上：对面读完回答时这里已经算过了
+            count.fetch_add(1, Ordering::SeqCst);
+            let reply = bodies[n.min(bodies.len() - 1)];
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", reply.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    (port, served)
+}
+
+#[test]
+fn 模型列表_服务刚起来是空的_等加载完再读() {
+    // 2.4.3：听上端口以后才去加载各家的模型，头一两秒问到的是空的
+    let (port, served) = fake_server(vec![
+        r#"{"location":{"directory":"/w"},"data":[]}"#,
+        r#"{"location":{"directory":"/w"},"data":[{"providerID":"openai","id":"gpt-6.2-sol","name":"GPT"}]}"#,
+    ]);
+    let http = Http::new(port, "opencode", "p");
+    let list = model_list(&http, Instant::now() + Duration::from_secs(10));
+    assert_eq!(list.len(), 1);
+    assert_eq!(served.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn 模型列表_过了等待时间是空的就不再问() {
+    let (port, served) = fake_server(vec![r#"{"data":[]}"#]);
+    let http = Http::new(port, "opencode", "p");
+    assert!(model_list(&http, Instant::now()).is_empty());
+    assert_eq!(served.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn 版本号在顶层() {
+    assert_eq!(
+        version_of(&json!({ "version": "2.4.3", "pid": 1 })).as_deref(),
+        Some("2.4.3")
+    );
+    assert_eq!(
+        version_of(&json!({ "data": { "version": "2.3.2" } })).as_deref(),
+        Some("2.3.2")
+    );
+    assert_eq!(version_of(&json!({})), None);
+}
+
 #[test]
 fn 模型名() {
     assert_eq!(
