@@ -347,7 +347,13 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 |---|---|
 | `crates/fr-core` | 调用 git、解析输出、计算提交图布局、通信协议、界面语言（`i18n.rs`，英文译文在 `locales/en.json`）；不依赖界面，客户端和 kuaid 共用 |
 | `crates/fr-channel` | 仓库通道：本机仓库在进程内执行 git，远程主机上的仓库交给主机上的 kuaid（经本机的 kuaid 连过去，到一台主机的 ssh 各个窗口、命令共用）；测试工具 `fr-probe` |
-| `crates/fr-app` | GPUI 客户端 |
+| `crates/fr-ui` | 界面的底层：设置、主机和预设、键位、主题和字体、通知、窗口、共用的部件和对话框；各窗口共用的状态 |
+| `crates/fr-term` | 内置终端：画面、按键和输入法、链接、粘贴附件；各窗口共用的终端情况、分屏 |
+| `crates/fr-git` | Git 页：历史、本地修改、文件、分支和子仓库、合并和整理；仓库列表、克隆 |
+| `crates/fr-chat` | 对话会话：直接驱动 Claude Code、Codex、OpenCode |
+| `crates/fr-tasks` | 定时任务的界面 |
+| `crates/fr-ssh` | SSH 页 |
+| `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |
 | `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
 | `crates/fr-mount` | 把主机上的目录映射成本机的盘符或文件夹，读写变成 kuaid 的 `fs.*` 请求：Windows 上是 WinFsp 的薄绑定（运行时加载它的 DLL），Linux 上是 FUSE（fuser，经系统的 fusermount3） |
 | `tools/gen-test-repo.py` | 生成性能测试用的大仓库 |
@@ -358,6 +364,8 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `tools/release-notes.ps1`、`CHANGELOG.md` | 发版时的发布说明：取 `CHANGELOG.md` 里这个版本的那一节 |
 | `.github/workflows/` | 推代码时在 Windows、Linux 上各跑一遍全部测试（`ci.yml`）；推 `v*` 标签时打包发版（`release.yml`：等这个提交的 CI 通过；kuaid 先编一份，Windows、Linux 两个包同时打，都打好了再建 Release） |
 | `tools/make-icon.py` | 画应用图标，输出 `crates/fr-app/assets/icon.ico` |
+
+界面的几个包自下而上：`fr-ui` ← `fr-term` ← `fr-git`、`fr-chat`、`fr-tasks`、`fr-ssh`（四个互不依赖）← `fr-app`。下层要上层做的事（如打开主机页）经 `fr_ui::hooks` 交给 `fr-app`。
 
 ### 构建与运行
 
