@@ -31,9 +31,9 @@ pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
         .filter(|preset| preset.shown)
         .filter(|preset| (ArgStyle::detect(&preset.command).and_then(Agent::of_style)).is_some())
         .map(|preset| Choice {
-            used: crate::term_overview::quota::weekly_used(machine, &preset.name, cx)
+            used: crate::quota_state::weekly_used(machine, &preset.name, cx)
                 .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used)),
-            name: crate::session_new::program_name(&preset, true),
+            name: crate::presets::program_name(&preset, true),
             id: preset.id,
             icon: preset.icon,
             hue: preset.hue,

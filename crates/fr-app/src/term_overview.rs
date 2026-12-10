@@ -67,7 +67,6 @@ use crate::presets;
 use crate::settings::{RepoEntry, TermSlot};
 use crate::term_board::{
     GroupKey, Program, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
-    state_words,
 };
 use crate::term_split::{self, Handler};
 use crate::terminal::{self, LinkBase, TerminalEvent, TerminalView};
@@ -273,12 +272,12 @@ impl Render for DragTerm {
                         .text_color(theme.muted_foreground),
                 )
             })
-            .child(TermOverview::agent_icon(&self.row, cx))
+            .child(crate::term_look::agent_icon(&self.row, cx))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(TermOverview::term_name(&self.row, cx)),
+                    .child(crate::term_look::term_name(&self.row, cx)),
             )
             .children(pin.map(|pin| {
                 h_flex()
@@ -779,9 +778,9 @@ fn split_menu(
                         .map(|row| {
                             (
                                 row.slot(),
-                                TermOverview::term_name(row, cx),
-                                TermOverview::state_text(row),
-                                TermOverview::state_color(row, cx),
+                                crate::term_look::term_name(row, cx),
+                                crate::term_look::state_text(row),
+                                crate::term_look::state_color(row, cx),
                             )
                         })
                         .collect();
@@ -2676,12 +2675,6 @@ impl TermOverview {
         self.set_peek(Some(peek), cx);
     }
 
-    /// 列表、标签上写的终端名字：起过的名字；没起过是程序设的标题（完整路径只留程序名）或预设的
-    /// 名字，同一个仓库里重名的加序号；都没有的写「终端 N」（[`TermBoard`] 算好的，见 [`Row::label`]）。
-    pub(crate) fn term_name(row: &Row, _cx: &App) -> SharedString {
-        row.label.clone()
-    }
-
     /// 结束、重启前先问一句：里面还在输出、或者除了 shell 还有程序在跑的（见 [`crate::term_end`]）。
     fn ask_first(
         &mut self,
@@ -2698,7 +2691,7 @@ impl TermOverview {
         let ending = crate::term_end::Ending {
             conn: self.board.read(cx).conn(&row.id.machine),
             repo: self.app.read(cx).repo_name(&row.entry),
-            name: Self::term_name(&row, cx),
+            name: crate::term_look::term_name(&row, cx),
             row: Some(row),
             term: None,
             exited: false,
@@ -3621,7 +3614,7 @@ impl TermOverview {
         match base {
             Some(row) => SplitEntry::With {
                 base: row.slot(),
-                name: term_split::menu_name(&Self::term_name(row, cx)),
+                name: term_split::menu_name(&crate::term_look::term_name(row, cx)),
             },
             None if self.split_choices(&hub, Some(slot), cx).is_empty() => SplitEntry::Nothing,
             None => SplitEntry::Choose,
@@ -3962,10 +3955,10 @@ impl TermOverview {
                 let row = row_in(hub, &cell.slot);
                 let head = match row {
                     Some(row) => term_split::Head {
-                        name: Self::term_name(row, cx),
+                        name: crate::term_look::term_name(row, cx),
                         place: Self::cell_place(app, row),
-                        state: Self::state_text(row),
-                        state_color: Self::state_color(row, cx),
+                        state: crate::term_look::state_text(row),
+                        state_color: crate::term_look::state_color(row, cx),
                         dot: Self::dot_color(row, cx),
                         focused: at == split.focus,
                         zoomed: split.zoom == Some(at),
@@ -4011,7 +4004,7 @@ impl TermOverview {
             .cells
             .get(split.focus)
             .and_then(|cell| row_in(hub, &cell.slot))
-            .map(|row| Self::term_name(row, cx));
+            .map(|row| crate::term_look::term_name(row, cx));
         // 最小的那格大概多大：右边的宽高按格数分（放大着的是整块）
         let viewport = window.viewport_size();
         let side = self.side_width(f32::from(viewport.width), cx);
@@ -4155,33 +4148,6 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 状态前面的圆点：运行中实心主色，待查看实心警示色，静默实心灰，空闲空心，状态未知淡一档的空心。
-    pub(crate) fn dot(state: TermState, size: f32, cx: &App) -> Div {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let dot = div().flex_none().size(px(size)).rounded_full();
-        match state {
-            TermState::Running => dot.bg(theme.primary),
-            TermState::Waiting => dot.bg(theme.warning),
-            TermState::Quiet => dot.bg(muted.opacity(0.7)),
-            TermState::Idle => dot.border_1().border_color(muted),
-            TermState::Unknown => dot.border_1().border_color(muted.opacity(0.5)),
-        }
-    }
-
-    /// 状态的颜色（行尾的字、格头）：运行中主色，要人看一眼的警示色，别的灰。
-    pub(crate) fn state_color(row: &Row, cx: &App) -> Hsla {
-        let theme = cx.theme();
-        if row.away && row.online {
-            return theme.primary;
-        }
-        match (row.online && row.alive, row.state) {
-            (true, TermState::Running) => theme.primary,
-            (true, TermState::Waiting) => theme.warning,
-            _ => theme.muted_foreground,
-        }
-    }
-
     /// 格头前面圆点的颜色。
     fn dot_color(row: &Row, cx: &App) -> Hsla {
         let theme = cx.theme();
@@ -4192,15 +4158,6 @@ impl TermOverview {
         }
     }
 
-    /// 状态写成字：运行中、静默 3 分钟、待查看 · 5 分钟、空闲、已退出、状态未知；离开期间有更新的
-    /// 写这个。
-    pub(crate) fn state_text(row: &Row) -> SharedString {
-        if row.away && row.online {
-            return tr("离开期间有更新").into();
-        }
-        state_words(row).into()
-    }
-
     /// 鼠标停在一个终端上时的提示：叫什么、哪个仓库的、状态，里面除了 shell 还在跑的程序（图标只分得
     /// 出是哪一类），再说一句这个状态是怎么回事。
     fn term_tip(&self, row: &Row, cx: &App) -> String {
@@ -4209,9 +4166,9 @@ impl TermOverview {
         // 括号、逗号要翻译：英文界面里是半角的
         let mut lines = vec![tf!(
             "{name}（{repo}，{state}）",
-            name = Self::term_name(row, cx),
+            name = crate::term_look::term_name(row, cx),
             repo,
-            state = Self::state_text(row)
+            state = crate::term_look::state_text(row)
         )];
         // 休眠的终端（恢复中、没接上的也算）程序没在跑：不写在跑的程序、静默的说明，写休眠的那句
         let slept = (row.slept.as_ref()).filter(|_| row.online && row.agent.is_none());
@@ -4412,41 +4369,6 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 会话前面的程序图标（第五版 `.ag`，15 见方）：认得出的程序画它的标志、用它的颜色，别的是星芒
-    /// （AI 助手）、三角（别的命令）、提示符（只有 shell）。没报程序的画状态圆点。主机没
-    /// 连着、程序结束了的淡一档。
-    pub(crate) fn agent_icon(row: &Row, cx: &App) -> Div {
-        let muted = cx.theme().muted_foreground;
-        // 主机没连着、程序结束了淡一些；休眠的整行淡一半
-        let fade = |color: Hsla| match (row.alive && row.online, row.dimmed()) {
-            (true, false) => color,
-            (true, true) => color.opacity(0.5),
-            (false, _) => color.opacity(0.55),
-        };
-        let slot = h_flex().flex_none().size(px(15.)).justify_center();
-        // 进程名认不出（npm 装的程序在 Windows 上叫 node）、这个终端又是从预设开的：画那个预设的
-        let known = match row.program() {
-            Program::Agent | Program::Command => row
-                .programs
-                .as_deref()
-                .and_then(|programs| presets::program_icon(&row.id.machine, programs, cx))
-                .map(|icon| (icon, None))
-                .or_else(|| (row.start.as_ref()).map(|start| (start.icon.clone(), start.hue))),
-            Program::Shell | Program::Unknown => None,
-        };
-        if let Some((icon, hue)) = known.filter(|(icon, _)| !icon.is_empty()) {
-            let color = fade(presets::color(&icon, hue, cx));
-            return slot.child(presets::icon(&icon).size(px(13.)).text_color(color));
-        }
-        let glyph = |name: IconName| Icon::new(name).size(px(13.)).text_color(fade(muted));
-        match row.program() {
-            Program::Unknown => slot.child(Self::dot(row.state, 7., cx)),
-            Program::Agent => slot.child(glyph(IconName::Sparkles)),
-            Program::Command => slot.child(glyph(IconName::Play)),
-            Program::Shell => slot.child(glyph(IconName::Terminal)),
-        }
-    }
-
     /// 行尾的状态（第五版 `.rt`）：等待确认（琥珀）、待查看（绿，离开期间有更新的也算）、运行中，
     /// 别的写多久以前；主机没连着写「未连接」，程序结束了写「已退出」。
     fn status_badge(&self, row: &Row, cx: &App) -> Div {
@@ -4460,107 +4382,12 @@ impl TermOverview {
                 .child(Icon::new(IconName::ShieldAlert).size(px(13.)).flex_none())
                 .child(tr("等待确认"));
         }
-        Self::row_status(row, cx)
-    }
-
-    /// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中、正在恢复（休眠的终端）、已转交，
-    /// 别的写多久以前有过输出（休眠的也是：整行淡一半，见 [`Row::dimmed`]）。仓库页的详情面板也用它。
-    pub(crate) fn row_status(row: &Row, cx: &App) -> Div {
-        let theme = cx.theme();
-        let base = h_flex()
-            .flex_none()
-            .gap(px(5.))
-            .text_size(ui::text_px(12.))
-            .text_color(theme.muted_foreground);
-        let icon = |name: IconName| Icon::new(name).size(px(13.)).flex_none();
-        if !row.online {
-            return base.text_color(ui::tones(cx).dim).child(tr("未连接"));
-        }
-        if !row.alive {
-            return base.child(tr("已退出"));
-        }
-        // 要运行的命令、对话会话的程序在等主机的代理就绪
-        if row.wait.is_some() {
-            return base
-                .text_color(theme.warning)
-                .child(icon(IconName::LoaderCircle))
-                .child(tr("等待代理"));
-        }
-        if row.wants_look() {
-            return base
-                .text_color(theme.success)
-                .child(icon(IconName::CircleCheck))
-                .child(tr("待查看"));
-        }
-        if row.state == TermState::Running {
-            // 原型里是转圈的虚线圈：动画要整个窗口每帧重画，这里画静止的
-            return base.child(icon(IconName::LoaderCircle)).child(tr("运行中"));
-        }
-        if row.slept.as_ref().is_some_and(|slept| slept.waking) {
-            return base
-                .child(icon(IconName::LoaderCircle))
-                .child(tr("正在恢复"));
-        }
-        if row.agent.as_ref().is_some_and(|agent| agent.handed) {
-            return base
-                .child(icon(IconName::ArrowLeftRight))
-                .child(tr("已转交"));
-        }
-        base.child(Self::ago(row))
+        crate::term_look::row_status(row, cx)
     }
 
     /// 对话会话在等人确认、回答（kuaid 随列表报的）。终端会话看不出来，只知道停下了（待查看）。
     fn asking(&self, row: &Row, _: &App) -> bool {
         row.asking
-    }
-
-    /// 多久以前：最近一次输出（AI 终端是最近一次干活）离现在多久，没输出过的从开出来算。
-    pub(crate) fn ago(row: &Row) -> String {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let at = match row.last_output {
-            Some(at) => now.saturating_sub(at.elapsed().as_secs()),
-            None => row.born,
-        };
-        fr_core::task_text::ago(at, now)
-    }
-
-    /// 终端前面的图标（占 14 像素宽）：形状看里面跑的程序（AI 助手是星芒，别的命令是三角，只有
-    /// shell 是提示符），颜色看状态（运行中主色、已停下警示色、空闲和已结束灰色）。没报程序的
-    /// 退回状态圆点。
-    pub(crate) fn term_icon(row: &Row, cx: &App) -> Div {
-        let theme = cx.theme();
-        let color = match (row.alive && row.online, row.wants_look(), row.state) {
-            (_, true, _) => theme.warning,
-            (true, false, TermState::Running) => theme.primary,
-            // 休眠的：淡一半
-            (true, ..) if row.dimmed() => theme.muted_foreground.opacity(0.5),
-            (true, ..) => theme.muted_foreground,
-            // 主机没连着：淡一档
-            (false, ..) => theme.muted_foreground.opacity(0.55),
-        };
-        let slot = h_flex().flex_none().size(px(14.)).justify_center();
-        let glyph = |name: IconName, size: f32| Icon::new(name).size(px(size)).text_color(color);
-        // 认得出的程序（内置预设的那几家、自己加的预设）画它的图标。进程名认不出（npm 装的程序在
-        // Windows 上叫 node）、这个终端又是从预设开的，画那个预设的
-        let known = match row.program() {
-            Program::Agent | Program::Command => row
-                .programs
-                .as_deref()
-                .and_then(|programs| presets::program_icon(&row.id.machine, programs, cx))
-                .or_else(|| row.start.as_ref().map(|start| start.icon.clone())),
-            Program::Shell | Program::Unknown => None,
-        };
-        if let Some(icon) = known {
-            return slot.child(presets::icon(&icon).size(px(13.)).text_color(color));
-        }
-        match row.program() {
-            Program::Unknown => slot.child(Self::dot(row.state, 8., cx)),
-            Program::Agent => slot.child(glyph(IconName::Sparkles, 14.)),
-            Program::Command => slot.child(glyph(IconName::Play, 11.)),
-            Program::Shell => slot.child(glyph(IconName::Terminal, 14.)),
-        }
     }
 
     /// 在这个仓库里新建定时任务（仓库行的右键菜单）。
@@ -4650,7 +4477,7 @@ impl TermOverview {
                 (true, true) => fg.opacity(0.5),
                 (false, _) => muted,
             })
-            .child(Self::term_name(row, cx))
+            .child(crate::term_look::term_name(row, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     cx.stop_propagation();
@@ -4698,7 +4525,7 @@ impl TermOverview {
         let line = h_flex()
             .w_full()
             .gap(px(9.))
-            .child(Self::agent_icon(row, cx))
+            .child(crate::term_look::agent_icon(row, cx))
             .child(self.term_label(id, row, editable, cx))
             .child(tail.group_hover("hub-row", |s| s.invisible()));
         match self.last_line(row, cx) {
@@ -5414,7 +5241,9 @@ impl TermOverview {
             true => ui::temp_chip(17., cx),
             false => ui::repo_chip(&repo, 17., cx),
         };
-        let title = shown.as_ref().map(|row| Self::term_name(row, cx));
+        let title = shown
+            .as_ref()
+            .map(|row| crate::term_look::term_name(row, cx));
         let crumb = h_flex()
             .flex_1()
             .min_w_0()
@@ -5453,12 +5282,12 @@ impl TermOverview {
             Some(row) => {
                 let pinned = self.pinned_term(&row.slot(), cx);
                 let repo = self.app.read(cx).repo_name(&row.entry);
-                crate::repo::more_tools("hub-more", term_menu(view, row.slot(), pinned, repo))
+                crate::ui::more_tools("hub-more", term_menu(view, row.slot(), pinned, repo))
                     .into_any_element()
             }
             None => {
                 let pinned = self.pinned_repo(&entry, cx);
-                crate::repo::more_tools("hub-more", repo_menu(view, entry.clone(), pinned))
+                crate::ui::more_tools("hub-more", repo_menu(view, entry.clone(), pinned))
                     .into_any_element()
             }
         };

@@ -1548,7 +1548,7 @@ impl SshPage {
             .children(split)
             .children(snippets)
             .children(detail)
-            .child(crate::repo::more_tools(
+            .child(crate::ui::more_tools(
                 "ssh-term-more",
                 self.line_menu(line, cx),
             ))

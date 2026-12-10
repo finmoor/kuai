@@ -7,12 +7,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
+use fr_core::tf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -825,3 +827,94 @@ fn path_row(path: SharedString, cx: &App) -> impl IntoElement {
                 }),
         )
 }
+
+/// 新建工作区的对话框：只填名称。存在哪台电脑由调用的地方定（`place`：键和名字；窗口看的那台
+/// 主机），不在这里选。点「新建」或回车时关掉并调用 `on_ok(名称, 电脑)`。
+pub fn new_workspace_dialog(
+    place: (String, SharedString),
+    window: &mut Window,
+    cx: &mut App,
+    on_ok: impl Fn(String, String, &mut Window, &mut App) + 'static,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("例如「公司」或「个人」")));
+    let (machine, machine_name) = place;
+    let submit: Submit = {
+        let (input, machine) = (input.clone(), machine.clone());
+        Rc::new(move |window, cx| {
+            let name = input.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                return;
+            }
+            window.close_dialog(cx);
+            on_ok(name, machine.clone(), window, cx);
+        })
+    };
+    let first_build = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first_build.replace(false) {
+            input.focus_handle(cx).focus(window, cx);
+        }
+        let (on_enter, on_click) = (submit.clone(), submit.clone());
+        // 存在远程主机上的说一句：别的电脑也看得到
+        let hint: Option<SharedString> = (machine != crate::machines::LOCAL)
+            .then(|| tf!("连接 {name} 的电脑均可查看和修改。", name = &machine_name).into());
+        let muted = cx.theme().muted_foreground;
+        let label = |text: &'static str| div().text_sm().child(text);
+        dialog
+            .title(tr("新建工作区"))
+            .w(px(420.))
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(label(tr("名称")))
+                    .child(Input::new(&input))
+                    .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint))),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("cancel")
+                            .label(tr("取消"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("ok")
+                            .primary()
+                            .label(tr("新建"))
+                            .on_click(move |_, window, cx| on_click(window, cx)),
+                    ),
+            )
+    });
+}
+
+/// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
+/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`tip`]：
+/// 菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
+pub fn more_tools(
+    id: &'static str,
+    menu: impl Fn(
+        gpui_kit::component::menu::PopupMenu,
+        &mut Window,
+        &mut Context<gpui_kit::component::menu::PopupMenu>,
+    ) -> gpui_kit::component::menu::PopupMenu
+    + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("{id}-tip")))
+        .flex_none()
+        .tooltip(|window, cx| tip(tr("更多"), window, cx))
+        .child(
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon(IconName::Ellipsis))
+                .dropdown_menu_with_anchor(Anchor::TopRight, menu),
+        )
+}
+
+/// 模型多于这么多个时列表上面有搜索框（新建会话、对话、定时任务的模型列表）。
+pub const SEARCH_FROM: usize = 12;

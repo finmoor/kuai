@@ -40,12 +40,12 @@ use gpui_kit::*;
 use super::{Models, TrustKey, host_now, local_now, text};
 use crate::app_state::AppState;
 // 模型多于这么多个时列表上面有搜索框（和对话页、新建会话页的模型栏一样）
-use crate::chat::picker::SEARCH_FROM;
 use crate::machines::LOCAL;
 use crate::mapping::Notice;
 use crate::presets::{self, Preset};
 use crate::settings::RepoEntry;
 use crate::ui;
+use crate::ui::SEARCH_FROM;
 
 /// 平均每天超过这么多次时提醒一句额度
 const BUSY_PER_DAY: f64 = 24.;

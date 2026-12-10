@@ -59,7 +59,7 @@ use crate::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use crate::term_overview::{Go, TermOverview};
 use crate::toast::Toasts;
 use crate::ui;
-use crate::ui::{Submit, ask_name};
+use crate::ui::ask_name;
 use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
 use repo_list::RepoList;
@@ -1278,9 +1278,9 @@ impl Workspace {
                 let place = tf!(
                     "{repo} · {state}",
                     repo = app.repo_name(&row.entry),
-                    state = crate::term_overview::TermOverview::state_text(row)
+                    state = crate::term_look::state_text(row)
                 );
-                let color = crate::term_overview::TermOverview::state_color(row, cx);
+                let color = crate::term_look::state_color(row, cx);
                 (row.label.clone(), place.into(), color)
             })
             .collect();
@@ -3163,69 +3163,6 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
             _ => (tr("未连接").into(), theme.muted_foreground),
         },
     }
-}
-
-/// 新建工作区的对话框：只填名称。存在哪台电脑由调用的地方定（`place`：键和名字；窗口看的那台
-/// 主机），不在这里选。点「新建」或回车时关掉并调用 `on_ok(名称, 电脑)`。
-pub(crate) fn new_workspace_dialog(
-    place: (String, SharedString),
-    window: &mut Window,
-    cx: &mut App,
-    on_ok: impl Fn(String, String, &mut Window, &mut App) + 'static,
-) {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("例如「公司」或「个人」")));
-    let (machine, machine_name) = place;
-    let submit: Submit = {
-        let (input, machine) = (input.clone(), machine.clone());
-        Rc::new(move |window, cx| {
-            let name = input.read(cx).value().trim().to_string();
-            if name.is_empty() {
-                return;
-            }
-            window.close_dialog(cx);
-            on_ok(name, machine.clone(), window, cx);
-        })
-    };
-    let first_build = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if first_build.replace(false) {
-            input.focus_handle(cx).focus(window, cx);
-        }
-        let (on_enter, on_click) = (submit.clone(), submit.clone());
-        // 存在远程主机上的说一句：别的电脑也看得到
-        let hint: Option<SharedString> = (machine != LOCAL)
-            .then(|| tf!("连接 {name} 的电脑均可查看和修改。", name = &machine_name).into());
-        let muted = cx.theme().muted_foreground;
-        let label = |text: &'static str| div().text_sm().child(text);
-        dialog
-            .title(tr("新建工作区"))
-            .w(px(420.))
-            .on_ok(move |_, window, cx| {
-                on_enter(window, cx);
-                false
-            })
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(label(tr("名称")))
-                    .child(Input::new(&input))
-                    .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint))),
-            )
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(tr("新建"))
-                            .on_click(move |_, window, cx| on_click(window, cx)),
-                    ),
-            )
-    });
 }
 
 /// 「终端待查看」那条提醒的类别（同一个终端只留一条，前往以后去掉）。

@@ -11,7 +11,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{RepoEvent, RepoView};
-use crate::term_overview::TermOverview;
 use crate::ui;
 
 /// 面板的宽度（同会话页）
@@ -268,15 +267,15 @@ impl RepoView {
             .map(|(at, row)| {
                 let id = row.id.clone();
                 card_row(("repo-details-session", at), None, cx)
-                    .child(TermOverview::agent_icon(row, cx))
+                    .child(crate::term_look::agent_icon(row, cx))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(TermOverview::term_name(row, cx)),
+                            .child(crate::term_look::term_name(row, cx)),
                     )
-                    .child(TermOverview::row_status(row, cx))
+                    .child(crate::term_look::row_status(row, cx))
                     .on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(RepoEvent::Terminal(id.clone()))),
                     )

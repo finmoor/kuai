@@ -66,8 +66,8 @@ mod undo;
 mod web;
 mod worktrees;
 
+pub(crate) use crate::ui::more_tools;
 pub(crate) use layout::{side_hidden, sidebar_open};
-pub(crate) use markdown::image_format;
 pub(crate) use ops::explain;
 pub(crate) use palette::{
     FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands,
@@ -85,7 +85,7 @@ use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1273,31 +1273,6 @@ pub enum GitShortcut {
     Stash,
     Pop,
     Branch,
-}
-
-/// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
-/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`ui::tip`]：
-/// 菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
-pub(crate) fn more_tools(
-    id: &'static str,
-    menu: impl Fn(
-        gpui_kit::component::menu::PopupMenu,
-        &mut Window,
-        &mut Context<gpui_kit::component::menu::PopupMenu>,
-    ) -> gpui_kit::component::menu::PopupMenu
-    + 'static,
-) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("{id}-tip")))
-        .flex_none()
-        .tooltip(|window, cx| ui::tip(tr("更多"), window, cx))
-        .child(
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(ui::icon(IconName::Ellipsis))
-                .dropdown_menu_with_anchor(Anchor::TopRight, menu),
-        )
 }
 
 thread_local! {

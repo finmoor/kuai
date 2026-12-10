@@ -31,6 +31,7 @@ use crate::chat::caps::{self as chat_caps, CapsState};
 use crate::chat::menu::{self, MenuHost, TokenMenu};
 use crate::chat::picker::{self, Trigger};
 use crate::presets::{self, Preset, Start};
+use crate::presets::{effort_levels, program_name};
 use crate::settings::RepoEntry;
 use crate::tasks::Models;
 use crate::workspace::scope;
@@ -48,30 +49,6 @@ const COLUMN: f32 = 736.;
 
 /// 仓库现在在哪个分支（会话页知道的话）。
 pub type BranchOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<SharedString>>;
-
-/// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
-/// 自己起了名字的照写。
-pub(crate) fn program_name(preset: &Preset, chat: bool) -> String {
-    let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
-    let builtin = || {
-        presets::builtins()
-            .iter()
-            .any(|own| own.id == preset.id && own.name == preset.name)
-    };
-    match agent {
-        Some(agent) if chat && builtin() => agent.label().to_string(),
-        _ => preset.name.clone(),
-    }
-}
-
-/// 模型能选的思考深度，最前面是「默认」（空的：用程序自己的设置，用户在程序里设过的照用）。
-pub fn effort_levels(model: &Model) -> Vec<String> {
-    let mut levels = model.efforts.clone();
-    if !levels.is_empty() && !levels.iter().any(String::is_empty) {
-        levels.insert(0, String::new());
-    }
-    levels
-}
 
 /// 记下的条目还认得：仓库得还在列表里；不是仓库的目录得是这台主机上开过会话的。
 fn restore_entry(

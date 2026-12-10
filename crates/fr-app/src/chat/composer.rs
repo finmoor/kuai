@@ -1183,7 +1183,7 @@ fn model_picker(
     let mut effort_list = v_flex().p(px(6.));
     let levels = current
         .as_ref()
-        .map(crate::session_new::effort_levels)
+        .map(crate::presets::effort_levels)
         .unwrap_or_default();
     if levels.is_empty() {
         effort_list = effort_list.child(picker::empty(tr("该模型无思考深度"), cx));

@@ -29,10 +29,9 @@ mod update_view;
 mod windows;
 mod workspace;
 mod worktree_page;
-mod ws_links;
 
 #[allow(unused_imports)]
-use fr_term::{term_board, term_end, term_split, terminal};
+use fr_term::{term_board, term_end, term_look, term_split, terminal};
 #[cfg(target_os = "linux")]
 #[allow(unused_imports)]
 use fr_ui::signals;
@@ -44,10 +43,10 @@ use fr_ui::{
     PrevTab, Pull, Push, QuickOpen, Refresh, RenameTerminal, SaveFile, ShowChanges, ShowFiles,
     ShowHistory, ShowTerminals, StashChanges, ToggleFrameOverlay, TogglePreview, ToggleSidebar,
     app_state, app_title, appearance, autostart, browser, copies, desktop, diagnose, elevate,
-    ext_tools, fonts, graph_paint, history, hooks, instance, keymap, link_open, machines, mapping,
-    notes, open_dir, open_with, packaging, palette, port_forward, presets, proxy, redirect_guard,
-    secrets, settings, shell, side_split, ssh_state, task_state, term_memory, text, toast, ui,
-    web_serve, win, zoom,
+    ext_tools, fonts, graph_paint, history, hooks, images, instance, keymap, link_open, machines,
+    mapping, notes, open_dir, open_with, packaging, palette, port_forward, presets, proxy,
+    quota_state, redirect_guard, secrets, settings, shell, side_split, ssh_state, task_state,
+    term_memory, text, toast, ui, web_serve, win, ws_links, zoom,
 };
 use std::path::PathBuf;
 
@@ -234,6 +233,7 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 }
             })
         },
+        go_to_workspace: workspace::go_to_workspace,
         workspace_open: |id, cx| {
             (windows::all(cx).iter()).any(|open| open.workspace.entity_id() == id)
         },

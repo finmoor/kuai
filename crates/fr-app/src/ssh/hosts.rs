@@ -1381,7 +1381,7 @@ impl SshPage {
                     )
                     .child(status.text_size(ui::text_px(12.)).text_color(muted)),
             )
-            .child(crate::repo::more_tools("ssh-host-more", menu))
+            .child(crate::ui::more_tools("ssh-host-more", menu))
             .child(
                 ui::head_button("ssh-panel-close", IconName::X, false, cx)
                     .tooltip(|window, cx| ui::tip(tr("关闭"), window, cx))
