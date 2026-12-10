@@ -47,6 +47,8 @@ const HEAD_HEIGHT: f32 = 52.;
 const TICK: std::time::Duration = std::time::Duration::from_secs(20);
 /// 有运行在等代理时隔这么久重画一遍（[`TaskPage::wait_tick`]）
 const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// 运行记录里「状态」那一列的宽：放得下最长的英文（Waiting for proxy）
+const STATE_WIDTH: f32 = 132.;
 
 pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
@@ -575,13 +577,21 @@ impl TaskPage {
         let repo = app.repo_name(&own_entry(&machine, windows, &task.repo));
         let page = cx.entity().downgrade();
         let run = run.id;
-        // 不删东西、终端照常开着，按钮不用红的，回车就是确定
+        // 不删东西、终端照常开着，按钮不用红的，回车就是确定。AI 任务没有「保留会话」，是闲置结束
+        let repo = repo.to_string();
+        let text = match task.stays() {
+            true => tf!(
+                "终端将移至会话页的「{repo}」，程序继续运行，不再自动结束。此操作无法撤销。",
+                repo
+            ),
+            false => tf!(
+                "终端将移至会话页的「{repo}」，程序继续运行，不再计入「保留会话」。此操作无法撤销。",
+                repo
+            ),
+        };
         crate::manager::confirm_in(
             tf!("将「{name}」转为普通会话？", name = label.as_str()),
-            tf!(
-                "终端将移至会话页的「{repo}」，程序继续运行，不再计入「保留会话」。此操作无法撤销。",
-                repo = repo.to_string()
-            ),
+            text,
             tr("转为普通会话"),
             false,
             window,
@@ -1875,7 +1885,7 @@ impl TaskPage {
             .border_b_1()
             .border_color(border)
             .child(col(128.).child(tr("开始时间")))
-            .child(col(84.).child(tr("状态")))
+            .child(col(STATE_WIDTH).child(tr("状态")))
             .child(col(84.).child(tr("用时")))
             .child(div().flex_1().child(tr("最后一行")))
             .child(col(64.));
@@ -2066,7 +2076,7 @@ impl TaskPage {
                             })),
                     )
                     .child(
-                        col(84.)
+                        col(STATE_WIDTH)
                             .flex()
                             .gap(px(5.))
                             .items_center()
@@ -2238,13 +2248,22 @@ impl TaskPage {
             .text_xs()
             .text_color(muted)
             .child(Icon::new(IconName::Info).size(px(13.)))
-            .child(div().min_w_0().whitespace_normal().child(match in_task_dir {
-                true => tr("可继续输入。未关联仓库的任务仅在定时任务中查看运行。").to_string(),
-                false => tf!(
-                    "可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再计入「保留会话」。",
-                    repo = repo.to_string()
-                ),
-            }));
+            .child(div().min_w_0().whitespace_normal().child(
+                match (in_task_dir, task.stays()) {
+                    (true, _) => {
+                        tr("可继续输入。未关联仓库的任务仅在定时任务中查看运行。").to_string()
+                    }
+                    // AI 任务没有「保留会话」，是闲置结束
+                    (false, true) => tf!(
+                        "可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再自动结束。",
+                        repo = repo.to_string()
+                    ),
+                    (false, false) => tf!(
+                        "可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再计入「保留会话」。",
+                        repo = repo.to_string()
+                    ),
+                },
+            ));
         let typing = self.typing(window, cx);
         let centered = || {
             v_flex()
