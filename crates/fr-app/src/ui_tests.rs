@@ -11,7 +11,9 @@ use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use crate::machines::LOCAL;
 use crate::settings::{HostView, Settings};
-use crate::testkit::{Ui, WAIT, click_label, dump, find_in, git, in_window, ready, shown, wait};
+use crate::testkit::{
+    Ui, WAIT, click_label, dump, find_in, git, in_window, ready, settled, shown, wait,
+};
 use crate::workspace::Workspace;
 
 /// 本地修改列表里的第一个文件
@@ -169,9 +171,8 @@ async fn 丢弃确认后文件复原_点通知里的撤销又回来(cx: &mut Tes
     let at = file.clone();
     wait(cx, "文件复原", move |_| read(&at) == "one\n").await;
 
-    // 通知是滑进来的（动画按真实的时间走）：等它停稳、看得见
-    cx.wait_for(handle, WAIT, |window, _| shown(window, "undo-discard"))
-        .await;
+    // 通知是滑进来的：停稳了再点
+    cx.wait_for(handle, WAIT, settled("undo-discard")).await;
     in_window(cx, handle, |window, cx| window.click("undo-discard", cx));
     let at = file.clone();
     wait(cx, "撤销后改动回来", move |_| read(&at) == "two\n").await;

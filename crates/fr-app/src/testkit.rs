@@ -263,9 +263,23 @@ pub async fn wait_some<T>(
     }
 }
 
-/// 登记了、看得见（动画停稳了）。
+/// 登记了、看得见。露出一点就算，动画可能还在走；要点会动的东西用 [`settled`]。
 pub fn shown(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
+}
+
+/// 看得见、而且停稳了：连着两帧在同一处。滑进来的通知按真实的时间走，机器慢时两帧之间挪得远，
+/// 没停稳就点，按下、抬起时它已经挪开了，点不中。给 `cx.wait_for` 用。
+pub fn settled(id: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
+    let mut last = None;
+    move |window, _| {
+        let now = (window.try_find(id))
+            .filter(|element| element.visible())
+            .map(|element| element.bounds());
+        let still = now.is_some() && now == last;
+        last = now;
+        still
+    }
 }
 
 /// 元素看得见、能点（没禁用）。
