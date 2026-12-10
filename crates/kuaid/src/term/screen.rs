@@ -397,6 +397,11 @@ impl Screen {
         Some((text, fr_core::term_text::continued(&rows, cursor, shown)))
     }
 
+    /// 在备用屏上：全屏程序（OpenCode、vim 这样）开着。
+    pub fn full_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
     /// 屏幕上的一行行字、光标在第几行、光标显示着没有：认输入区用（备用屏里是 `None`）。
     fn input_rows(&self) -> Option<(Vec<Row>, usize, bool)> {
         if self.term.mode().contains(TermMode::ALT_SCREEN) {

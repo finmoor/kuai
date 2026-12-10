@@ -1406,7 +1406,7 @@ pub(crate) fn free_key(keys: &[String], repo: &str, from: u32) -> String {
 
 /// 命令在哪种 shell 里输入。Linux 上是登录 shell（bash、zsh、fish 引用变量的写法一样）；Windows
 /// 上看要开的 shell（没指定就是 kuaid 默认开的那个）。
-fn shell_kind(shell: &[String]) -> Shell {
+pub(crate) fn shell_kind(shell: &[String]) -> Shell {
     if !cfg!(windows) {
         return Shell::Posix;
     }

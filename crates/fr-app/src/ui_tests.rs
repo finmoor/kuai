@@ -349,8 +349,8 @@ async fn 常驻进程里改休眠的闲置时长_关掉开关_主机上跟着改
     let now = sleep(&ui);
     assert_eq!(
         (now["on"].as_bool(), now["after"].as_u64()),
-        (Some(true), Some(30)),
-        "默认开、30 分钟"
+        (Some(true), Some(360)),
+        "默认开、6 小时"
     );
     in_window(cx, handle, |window, cx| {
         window.click("daemon-sleep-after", cx)

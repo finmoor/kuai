@@ -715,6 +715,7 @@ impl SshPage {
                         first: None,
                         worktree: None,
                         made: None,
+                        archive: None,
                         ssh: Some(SshLaunch {
                             host: host.clone(),
                             secrets,

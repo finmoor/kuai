@@ -25,7 +25,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 - Close, delete, or archive sessions or modify user data (presets, tasks, hosts, SSH hosts, proxies, etc.) only when the user explicitly specifies the target. Outside a terminal, these commands require `--yes`; otherwise they refuse to run and exit with code 2. Add it only after the user explicitly agrees. Preview the changes first with `--dry-run` where supported.
 - Keep sessions you create after you finish so the user can inspect them in Kuai. Close them only when the user asks.
 - Pass passwords and passphrases through standard input (`--stdin`). Do not put them in command-line arguments, files, or output.
-- `kuai daemon stop` closes all sessions on this host. Run it only if the user explicitly asks. `restart` and `upgrade` preserve sessions but still require the user's approval.
+- `kuai daemon stop` closes all sessions on this host (terminals running an AI program are kept asleep). Run it only if the user explicitly asks. `restart` and `upgrade` preserve sessions but still require the user's approval.
 
 ## Sessions
 
@@ -35,7 +35,9 @@ There are three kinds of sessions: terminals (`terminal`), SSH connections (`ssh
 kuai session list --json        # --kind terminal|ssh|chat, --repo <repo>
 ```
 
-Common fields: `term` is the ID; `kind`; `label` is the name shown in the list; `cwd`; `alive`; `programs` lists running programs other than the shell; `last` is the last line; `idle_ms` is the number of milliseconds since the last output; `agent.status` is the chat status (`starting`, `idle`, `running`, `waiting` for approval, `stopped`, `failed`).
+Common fields: `term` is the ID; `kind`; `label` is the name shown in the list; `cwd`; `alive`; `programs` lists running programs other than the shell; `last` is the last line; `idle_ms` is the number of milliseconds since the last output; `agent.status` is the chat status (`starting`, `idle`, `running`, `waiting` for approval, `stopped`, `failed`); `slept` means the terminal is sleeping (the AI program ended, the screen is kept, `programs` is the program from before; `waking` while resuming, `failed` is why the last resume didn't connect).
+
+`capture` works on a sleeping terminal as usual (the saved screen); `send` and `keys` resume it: the original conversation is reconnected and the typed text is passed on once the program is ready.
 
 Inspect the contents of other sessions:
 
@@ -89,6 +91,7 @@ Other operations:
 - Start in a new worktree (to change the same repository in parallel): `kuai session new … --cwd <repo> --worktree <branch>` (terminals and chats; `--remote` starts from the latest commit of the remote default branch). Files are copied and the setup command runs per the repository's worktree settings: `kuai worktree show|set <repo>` (`--dir`, `--prep`, `--copy`, `--after keep|ask|clean`); `kuai worktree list <repo>`; `kuai worktree remove <dir>` deletes a worktree and keeps its branch.
 - SSH session: `kuai ssh connect <ssh-host>`. If a password is required but none is saved, only the user can connect from a terminal.
 - Rename: `kuai session rename <session> [<name>]`. Omit the name to restore the default.
+- Don't sleep automatically: `kuai session no-sleep <session>`; `--off` clears it.
 - Archive and close: `kuai session archive <session> [--name <name>]`; close: `kuai session close <session>… --yes`.
 - `kuai session attach` is for interactive use and does not exit on its own. Do not use it. `kuai session events --json` and `kuai session list --watch` stream output continuously, so set a timeout.
 
@@ -202,7 +205,7 @@ kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai awake status | enable | disable                         # Prevent this host from sleeping while AI works; change only at the user's request
-kuai sleep status | enable [--after <minutes>] | disable     # Put idle chat sessions to sleep (a new message resumes the conversation); change only at the user's request
+kuai sleep status | enable [--after <minutes>] | disable     # Put idle AI sessions to sleep (chat sessions and terminals running an AI program; typing resumes the conversation); change only at the user's request
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear         # Windows hosts: the Windows password the daemon uses when nobody is signed in; change only at the user's request
 kuai skill list | install <dir>… | install --preset <preset> | uninstall <dir>… | show   # Where this skill is installed

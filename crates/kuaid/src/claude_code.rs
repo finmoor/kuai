@@ -76,6 +76,26 @@ fn own_dir(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// 目录 `dir` 里存着会话 `session` 的对话记录 `projects/<工作目录>/<会话号>.jsonl`。刚打开、还没发过
+/// 消息的会话号已经登记了，记录要等第一条消息才写，这时 `--resume` 接不上。工作目录 `cwd` 里字母数字
+/// 以外的字符都换成 `-` 是记录所在的目录名；太长的被截短、加了散列，对不上时各个目录找一遍。
+pub(crate) fn has_transcript(dir: &Path, cwd: &str, session: &str) -> bool {
+    let projects = dir.join("projects");
+    let file = format!("{session}.jsonl");
+    let name: String = (cwd.chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    if !name.is_empty() && projects.join(&name).join(&file).is_file() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(&projects) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| entry.path().join(&file).is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +126,24 @@ mod tests {
         std::fs::create_dir_all(&temp.0).unwrap();
         let dir = temp.0.clone();
         (temp, dir)
+    }
+
+    #[test]
+    fn 写了对话记录才算接得上_目录名对不上时各个目录找() {
+        let (_temp, dir) = temp();
+        let cwd = r"C:\w\my repo";
+        assert!(!has_transcript(&dir, cwd, "s1"));
+        let project = dir.join("projects").join("C--w-my-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(!has_transcript(&dir, cwd, "s1"));
+        std::fs::write(project.join("s1.jsonl"), "{}\n").unwrap();
+        assert!(has_transcript(&dir, cwd, "s1"));
+        // 截短加了散列的目录名
+        let long = dir.join("projects").join("C--w-long-1a2b3c");
+        std::fs::create_dir_all(&long).unwrap();
+        std::fs::write(long.join("s2.jsonl"), "{}\n").unwrap();
+        assert!(has_transcript(&dir, r"C:\w\long", "s2"));
+        assert!(!has_transcript(&dir, cwd, "s3"));
     }
 
     #[test]

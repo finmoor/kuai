@@ -15,6 +15,7 @@ mod programs;
 #[cfg(unix)]
 pub mod pty;
 pub mod screen;
+mod sleep;
 
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
@@ -42,6 +43,7 @@ pub use programs::{
 };
 use screen::Screen;
 pub use screen::Size;
+pub use sleep::{Plan, Snapshot, dump_tail};
 
 /// 程序结束了、一直没有客户端来看的会话，留这么久就忘掉
 const KEEP_ENDED: Duration = Duration::from_secs(24 * 3600);
@@ -292,6 +294,8 @@ pub struct Session {
     pub ssh: Option<Arc<crate::sshx::Link>>,
     /// 新开时要替用户输入的命令在等代理就绪（见 [`Session::wait_launch`]）
     launch: Launch,
+    /// 休眠了（见 [`sleep`]）：没有进程，画面是休眠前的，往里输入时接回原来的会话
+    asleep: Option<Arc<sleep::Asleep>>,
 }
 
 /// 新开时要输入的命令等代理的情况。
@@ -315,6 +319,12 @@ fn is_keystroke(bytes: &[u8]) -> bool {
     !bytes.starts_with(b"\x1b") && !bytes.is_empty()
 }
 
+/// 客户端发来的是往输入框里添字：粘贴，或者带可见字符的按键（控制键、方向键、退格不算）。
+fn drafts(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x1b[200~")
+        || (!bytes.starts_with(b"\x1b") && bytes.iter().any(|&b| b >= 0x20 && b != 0x7f))
+}
+
 struct State {
     screen: Screen,
     /// 程序结束了：里面是退出码
@@ -324,6 +334,8 @@ struct State {
     activity: Activity,
     /// 客户端最后一次发来回车的时候（见 [`Session::typed`]）
     entered: Option<Instant>,
+    /// 客户端在回车以后又敲过字：全屏程序屏幕上认不出输入区，这时当有草稿（见 [`Session::has_draft`]）
+    drafting: bool,
     /// 最后一次往里按回车的时候：客户端发来的，也算定时任务自己敲的命令、粘的提示词。这之后的输出
     /// 算干活（见 [`Activity::work`]）
     asked: Option<Instant>,
@@ -415,17 +427,27 @@ impl Session {
 
     /// 程序结束了。接着的客户端收到退出码；有人看到了就不用再留着这个会话。
     pub fn finish(&self, code: Option<i32>) {
+        let seen = {
+            let mut state = self.state.lock().unwrap();
+            if state.exit.is_some() {
+                return;
+            }
+            state.exit = Some(code);
+            state.ended = Some(Instant::now());
+            // 只看的客户端看到了不算：正经接上来的人还没见过最后的画面和退出码
+            state.attended()
+        };
+        // 先归档，再告诉客户端：AI 程序跟着没了、改成休眠的（见 `crate::doze`），接着的客户端搬到休眠的
+        // 会话上，不收退出码。归档了的不用再留着等人看（画面在归档里）
+        let archived = !self.discard.load(Ordering::Acquire)
+            && self
+                .registry
+                .upgrade()
+                .is_some_and(|inner| inner.ended(self, code));
         let mut state = self.state.lock().unwrap();
-        if state.exit.is_some() {
-            return;
-        }
-        state.exit = Some(code);
-        state.ended = Some(Instant::now());
         // SSH 会话：定下是怎么断的（读它的日志，很小），先告诉接着的客户端
         let reason = self.ssh.as_ref().and_then(|link| link.finish(code));
         let brief = self.ssh.as_ref().map(|link| link.brief());
-        // 只看的客户端看到了不算：正经接上来的人还没见过最后的画面和退出码
-        let seen = state.attended();
         // 停发了输出的客户端先补上最后的画面
         let dump = state
             .clients
@@ -444,12 +466,6 @@ impl Session {
                 .push(&exit_message(client.request, code, reason.clone()), &[]);
         }
         drop(state);
-        // 归档了的不用再留着等人看（画面在归档里）
-        let archived = !self.discard.load(Ordering::Acquire)
-            && self
-                .registry
-                .upgrade()
-                .is_some_and(|inner| inner.ended(self, code));
         if seen || archived {
             self.forget();
         }
@@ -595,6 +611,15 @@ impl Session {
     /// 客户端敲进来的。只是一个回车（不是粘贴里带的、不是 Alt+回车）时，先从屏幕上的输入区读出这条
     /// 消息记下来，推给接着的客户端（终端左边的刻度），再写给程序：写过去以后程序就把输入区清掉了。
     pub fn input(&self, bytes: Vec<u8>) {
+        // 休眠的：记下输入的字，第一下开始恢复（见 `sleep`）
+        if let Some(asleep) = &self.asleep {
+            if asleep.type_in(&bytes)
+                && let Some(inner) = self.registry.upgrade()
+            {
+                inner.wake(self);
+            }
+            return;
+        }
         let mut state = self.state.lock().unwrap();
         if state.exit.is_some() {
             return;
@@ -625,8 +650,17 @@ impl Session {
     /// 停下以后屏幕又变了，是程序自己接着在干，还是有人接着在用（见 [`Glance::entered`]）；程序问终端
     /// 的话由客户端回答、焦点和鼠标的报告，都不带回车。
     pub fn typed(&self, bytes: Vec<u8>) {
-        if bytes.contains(&b'\r') {
-            self.state.lock().unwrap().entered = Some(Instant::now());
+        {
+            let mut state = self.state.lock().unwrap();
+            if bytes.contains(&b'\r') {
+                state.entered = Some(Instant::now());
+                state.drafting = false;
+            } else if bytes == b"\x03" {
+                // Ctrl+C 清空输入框
+                state.drafting = false;
+            } else if drafts(&bytes) {
+                state.drafting = true;
+            }
         }
         if is_keystroke(&bytes) {
             self.launch.keys.fetch_add(1, Ordering::SeqCst);
@@ -749,8 +783,11 @@ impl Session {
     }
 
     fn info(&self, procs: &programs::Procs) -> TermInfo {
-        // 先问在跑的程序，再拿锁：问的时候要读进程表，别让输出等着
-        let programs = self.running(procs);
+        // 先问在跑的程序，再拿锁：问的时候要读进程表，别让输出等着。休眠的报休眠前的程序（图标照它）
+        let programs = match &self.asleep {
+            Some(asleep) => vec![asleep.plan.program.clone()],
+            None => self.running(procs),
+        };
         let mut state = self.state.lock().unwrap();
         // 程序退出、回到了 shell：钩子报的作废
         if programs.is_empty() {
@@ -782,7 +819,8 @@ impl Session {
             agent: None,
             ssh: self.ssh.as_ref().map(|link| link.brief()),
             wait: self.launch.wait.lock().unwrap().clone(),
-            // 起的名字、列表里写的名字由登记表填（见 `crate::names`）
+            slept: self.asleep.as_ref().map(|asleep| asleep.slept()),
+            // 起的名字、列表里写的名字、不自动休眠由登记表填（见 `crate::names`）
             ..TermInfo::default()
         }
     }
@@ -798,6 +836,13 @@ impl Session {
 
     /// 程序的钩子报来的（`term.hook`，见 `crate::hooks`）。
     pub fn hook(&self, program: &str, event: fr_core::protocol::HookEvent) {
+        // 休眠的：钩子是正在恢复的那个会话里的程序报的（编号一样），转给它
+        if let Some(asleep) = &self.asleep {
+            if let Some(next) = asleep.next() {
+                next.hook(program, event);
+            }
+            return;
+        }
         let mut state = self.state.lock().unwrap();
         if state.exit.is_none() {
             state.hook = crate::hooks::next(state.hook, program, event, Instant::now());
@@ -827,6 +872,57 @@ impl Session {
             .is_some_and(|shell| programs::commands_running(&programs::Procs::take(), shell))
     }
 
+    /// 有客户端接着（只看的也算；连接断了、还没摘掉的不算）。
+    pub(crate) fn watched(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.clients.iter().any(|client| !client.out.is_closed())
+    }
+
+    /// 休眠了（见 [`sleep`]）。
+    pub(crate) fn asleep(&self) -> Option<&sleep::Asleep> {
+        self.asleep.as_deref()
+    }
+
+    /// 客户端发来过几次按键（见 [`Session::typed`]）：看这之后有没有人接着打字。
+    pub(crate) fn keystrokes(&self) -> u64 {
+        self.launch.keys.load(Ordering::SeqCst)
+    }
+
+    /// 钩子报的状态；程序没有钩子、没报过是 None。
+    pub(crate) fn hook_state(&self) -> Option<fr_core::protocol::HookState> {
+        self.state.lock().unwrap().hook.map(|hook| hook.state)
+    }
+
+    /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`INTERRUPT_HINTS`]）。
+    pub(crate) fn shows_busy(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS)
+    }
+
+    /// 输入区里有字（打了没发出去的，见 [`Screen::entered`]）。全屏程序（OpenCode 这样）屏幕上认不出
+    /// 输入区：回车以后又敲过字的算有。
+    pub(crate) fn has_draft(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        if state.screen.full_screen() {
+            return state.drafting;
+        }
+        state
+            .screen
+            .entered()
+            .is_some_and(|(text, _)| !text.trim().is_empty())
+    }
+
+    /// 屏幕最后几行（看程序的状态行用），折了行的连成一行。
+    pub(crate) fn tail_text(&self, rows: usize) -> String {
+        let mut state = self.state.lock().unwrap();
+        state.screen.capture(
+            fr_core::protocol::CaptureArea::Screen,
+            Some(rows),
+            false,
+            true,
+        )
+    }
+
     /// shell 里有程序在跑（见 [`Self::running`]）。
     pub(crate) fn busy(&self) -> bool {
         !self.running(&programs::Procs::take()).is_empty()
@@ -836,7 +932,7 @@ impl Session {
     /// PowerShell 自己执行的命令（`Start-Sleep`、不出声的 `Copy-Item`）不起子进程：敲过命令、光标停在
     /// 空行的行首（新的提示符还没出来）时算有程序在跑、不知道名字（一个空串），结束前照样先问。
     pub(crate) fn running(&self, procs: &programs::Procs) -> Vec<String> {
-        if !self.is_alive() {
+        if !self.is_alive() || self.asleep.is_some() {
             return Vec::new();
         }
         let mut names = self.backend.programs(procs);
@@ -1034,6 +1130,10 @@ struct Inner {
     names: crate::names::Names,
     /// 起名字用到的会话以外的（预设、定时任务、主机时间）；没有是空的
     context: Mutex<Option<ContextFn>>,
+    /// 休眠的会话存在哪（见 [`sleep`]）；空着只在内存里
+    sleep_dir: Mutex<Option<std::path::PathBuf>>,
+    /// 往休眠的会话里输入时调用（起恢复的线程）
+    on_wake: Mutex<Option<sleep::WakeHook>>,
 }
 
 /// 起名字用到的会话以外的（见 [`crate::names::Context`]）。
@@ -1052,6 +1152,22 @@ impl Inner {
             .unwrap()
             .as_ref()
             .is_some_and(|hook| hook(session, code))
+    }
+
+    /// 开始恢复休眠的会话 `dormant`（见 [`Session::input`]）：交给 `on_wake`。
+    fn wake(&self, dormant: &Session) {
+        let found = (self.sessions.lock().unwrap().get(&dormant.id))
+            .filter(|other| std::ptr::eq(Arc::as_ptr(other), dormant))
+            .cloned();
+        match (found, self.on_wake.lock().unwrap().as_ref()) {
+            (Some(dormant), Some(hook)) => hook(dormant),
+            // 没人管恢复（单元测试）、已经不在登记表里：不再算在恢复
+            (found, _) => {
+                if let Some(asleep) = found.as_ref().and_then(|found| found.asleep.as_ref()) {
+                    asleep.wake_cancelled();
+                }
+            }
+        }
     }
 }
 
@@ -1110,6 +1226,8 @@ struct Brief {
     start: Option<SessionStart>,
     wait: Option<fr_core::proxy::Wait>,
     hook: Option<fr_core::protocol::HookState>,
+    slept: Option<fr_core::protocol::TermSlept>,
+    no_sleep: bool,
 }
 
 fn brief(info: &TermInfo, beat: u64) -> Brief {
@@ -1132,6 +1250,8 @@ fn brief(info: &TermInfo, beat: u64) -> Brief {
         agent: info.agent.clone(),
         ssh: info.ssh.clone(),
         wait: info.wait.clone(),
+        slept: info.slept.clone(),
+        no_sleep: info.no_sleep,
     }
 }
 
@@ -1180,6 +1300,8 @@ impl Registry {
             extra: Mutex::default(),
             names: crate::names::Names::default(),
             context: Mutex::default(),
+            sleep_dir: Mutex::default(),
+            on_wake: Mutex::default(),
         }))
     }
 
@@ -1204,12 +1326,14 @@ impl Registry {
         list
     }
 
-    /// `session.set`：改会话起的名字（空的是改回默认的）、开它的预设（None 是去掉），没给的不变。
+    /// `session.set`：改会话起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，
+    /// 没给的不变。
     pub fn set(
         &self,
         id: &str,
         name: Option<&str>,
         start: Option<Option<SessionStart>>,
+        no_sleep: Option<bool>,
     ) -> Result<()> {
         let now = now_secs();
         let created = match self.get(id) {
@@ -1219,7 +1343,7 @@ impl Registry {
                 .map(|info| now.saturating_sub(info.age))
                 .ok_or_else(|| ApiError::not_found(tr("会话已结束")))?,
         };
-        self.0.names.set(id, created, name, start);
+        self.0.names.set(id, created, name, start, no_sleep);
         Ok(())
     }
 
@@ -1398,7 +1522,7 @@ impl Registry {
             cwd: cwd.to_string(),
             size,
             env,
-            shell,
+            shell: shell.clone(),
             program,
         })
         .with_context(|| tf!("无法在 {dir} 中打开终端", dir = cwd))?;
@@ -1415,6 +1539,7 @@ impl Registry {
                 exit: None,
                 ended: None,
                 entered: None,
+                drafting: false,
                 asked: None,
                 clients: Vec::new(),
                 marks: Vec::new(),
@@ -1425,12 +1550,13 @@ impl Registry {
             discard: AtomicBool::new(false),
             ssh,
             launch: Launch::default(),
+            asleep: None,
         });
         // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
-        if !name.trim().is_empty() || start.is_some() || made.is_some() {
+        if !name.trim().is_empty() || start.is_some() || made.is_some() || !shell.is_empty() {
             self.0
                 .names
-                .opened(&id, session.created, &name, start, made);
+                .opened(&id, session.created, &name, start, made, &shell);
         }
         self.0.sessions.lock().unwrap().insert(id, session.clone());
         Ok(session)
@@ -1562,6 +1688,14 @@ impl Registry {
         };
         session.discard();
         session.backend.kill();
+        // 休眠的：存着的删掉，正在恢复的也结束
+        if let Some(asleep) = &session.asleep {
+            self.forget_asleep(term);
+            if let Some(next) = asleep.next() {
+                next.discard();
+                next.backend.kill();
+            }
+        }
         true
     }
 
@@ -1654,9 +1788,11 @@ impl Registry {
 
     /// 升级换程序前：把每个会话拍下来。调用前要先让伪终端那一层停止读输出。
     pub fn freeze(&self) -> (u64, Vec<Frozen>) {
+        // 休眠的存在盘上，新程序自己读（见 [`Self::restore_asleep`]）
         let frozen = self
             .all()
             .iter()
+            .filter(|session| session.asleep.is_none())
             .map(|session| {
                 let mut state = session.state.lock().unwrap();
                 Frozen {
@@ -1710,6 +1846,7 @@ impl Registry {
                 exit: frozen.exit,
                 ended: frozen.exit.map(|_| Instant::now()),
                 entered: None,
+                drafting: false,
                 asked: None,
                 clients: Vec::new(),
                 marks: frozen.marks,
@@ -1723,6 +1860,7 @@ impl Registry {
             ssh: (frozen.ssh).map(|kept| crate::sshx::Link::adopt(kept, cols, line)),
             // 升级前在等代理的命令跟着旧程序走了，不再输入
             launch: Launch::default(),
+            asleep: None,
         });
         self.0
             .sessions

@@ -117,11 +117,11 @@ fn 闲置够久的会话休眠_结束程序_写一条提示_不算干活() {
     let session = idle_session(&agents, driver.clone());
     let work = lock(&session.core).last_work;
     assert_eq!(
-        agents.sleep_idle(Duration::from_secs(3600), 30),
+        agents.sleep_idle(Duration::from_secs(3600), 30, &|_, _| false),
         0,
         "还没闲置够"
     );
-    assert_eq!(agents.sleep_idle(Duration::ZERO, 30), 1);
+    assert_eq!(agents.sleep_idle(Duration::ZERO, 30, &|_, _| false), 1);
     assert_eq!(driver.0.load(Ordering::SeqCst), 1, "程序结束了");
     assert!(lock(&session.driver).is_none());
     let core = lock(&session.core);
@@ -134,7 +134,33 @@ fn 闲置够久的会话休眠_结束程序_写一条提示_不算干活() {
     );
     assert_eq!(core.last_work, work, "休眠不算干活");
     drop(core);
-    assert_eq!(agents.sleep_idle(Duration::ZERO, 30), 0, "已经休眠了");
+    assert_eq!(
+        agents.sleep_idle(Duration::ZERO, 30, &|_, _| false),
+        0,
+        "已经休眠了"
+    );
+}
+
+#[test]
+fn 标了不自动休眠的_开着的_刚看过的不休眠() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Counted::default());
+    let session = idle_session(&agents, driver.clone());
+    // 两分钟前就闲着了
+    lock(&session.core).started = Instant::now().checked_sub(Duration::from_secs(120));
+    let try_sleep = |after: u64| agents.sleep_idle(Duration::from_secs(after), 30, &|_, _| false);
+    assert_eq!(
+        agents.sleep_idle(Duration::ZERO, 30, &|id, _| id == "a1"),
+        0,
+        "标了不自动休眠"
+    );
+    let (out, _inbox) = crate::term::tests::mailbox();
+    agents.watch(1, 7, "a1", &out).unwrap();
+    assert_eq!(try_sleep(0), 0, "开着");
+    agents.unwatch(1, None);
+    assert_eq!(try_sleep(60), 0, "刚看过");
+    assert_eq!(driver.0.load(Ordering::SeqCst), 0);
+    assert_eq!(try_sleep(0), 1, "看过一阵了");
 }
 
 #[test]
@@ -142,7 +168,7 @@ fn 干活_等回答_排着话_没说过话_接不上的会话不休眠() {
     let agents = Agents::new(None);
     let driver = Arc::new(Counted::default());
     let session = idle_session(&agents, driver.clone());
-    let try_sleep = || agents.sleep_idle(Duration::ZERO, 30);
+    let try_sleep = || agents.sleep_idle(Duration::ZERO, 30, &|_, _| false);
     let edit = |change: &dyn Fn(&mut Core)| change(&mut lock(&session.core));
     edit(&|core| core.base = Status::Running);
     assert_eq!(try_sleep(), 0, "在干活");
@@ -1050,7 +1076,11 @@ fn 真程序_休眠后发消息接着原来的会话() {
     print_items(&state);
     let pid = lock(&session.driver).as_ref().and_then(|d| d.process());
     eprintln!("process: {pid:?}");
-    assert_eq!(agents.sleep_idle(Duration::ZERO, 30), 1, "休眠");
+    assert_eq!(
+        agents.sleep_idle(Duration::ZERO, 30, &|_, _| false),
+        1,
+        "休眠"
+    );
     let state = lock(&session.core).state.clone();
     assert!(state.info.slept);
     assert_eq!(state.info.status, Status::Stopped);

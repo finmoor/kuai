@@ -209,6 +209,8 @@ struct Core {
     last_work: Option<Instant>,
     /// 程序这次启动的时刻：闲置从它和 `last_work` 里晚的那个算起（休眠，见 [`Session::doze`]）
     started: Option<Instant>,
+    /// 最近一次有人看着（订阅着）的时候：看着的、刚看过的不休眠
+    viewed: Option<Instant>,
     /// kuaid 自己编的编号用到几了
     next_local: u64,
     log: Option<File>,
@@ -1232,9 +1234,27 @@ impl Session {
     /// 程序那边的会话（[`Self::driver`]）。程序下面有命令在跑（后台任务，见
     /// [`crate::term::commands_running`]）的不休眠。会话里加一条提示：闲置了多久、释放了多少内存；
     /// 这条不算干活、不算新输出（列表里不显示待查看）。`minutes` 是设置里的闲置时长（写进提示）。
-    fn doze(self: &Arc<Self>, after: Duration, minutes: u32, procs: &mut Option<Procs>) -> bool {
-        if lock(&self.held).busy {
+    fn doze(
+        self: &Arc<Self>,
+        after: Duration,
+        minutes: u32,
+        procs: &mut Option<Procs>,
+        keep: &dyn Fn(&str, u64) -> bool,
+    ) -> bool {
+        if lock(&self.held).busy || keep(&self.id, self.created) {
             return false;
+        }
+        {
+            // 开着的（有人订阅着）、刚看过的不休眠
+            let mut core = lock(&self.core);
+            let now = Instant::now();
+            if core.watchers.iter().any(|watcher| !watcher.out.is_closed()) {
+                core.viewed = Some(now);
+                return false;
+            }
+            if core.viewed.is_some_and(|at| now.duration_since(at) < after) {
+                return false;
+            }
         }
         let Some(driver) = lock(&self.driver).clone() else {
             return false;
@@ -1434,7 +1454,10 @@ pub fn start_sleep(shared: &Arc<crate::conn::Shared>) {
                 let store = shared.workspaces.get();
                 if !store.sleep_off {
                     let minutes = store.sleep_minutes();
-                    shared.agents.sleep_idle(minute * minutes, minutes);
+                    let names = shared.terms.names();
+                    let keep = |id: &str, created: u64| names.no_sleep(id, created);
+                    shared.agents.sleep_idle(minute * minutes, minutes, &keep);
+                    crate::doze::sleep_idle(&shared, minute * minutes, minutes);
                 }
             }
         });
@@ -1858,9 +1881,13 @@ impl Agents {
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {
         let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
         for session in sessions {
-            lock(&session.core)
-                .watchers
+            let mut core = lock(&session.core);
+            let before = core.watchers.len();
+            core.watchers
                 .retain(|w| !(w.conn == conn && request.is_none_or(|id| id == w.id)));
+            if core.watchers.len() < before {
+                core.viewed = Some(Instant::now());
+            }
         }
     }
 
@@ -2105,13 +2132,18 @@ impl Agents {
             .count()
     }
 
-    /// 休眠闲置的会话（见 [`Session::doze`]）：`after` 以内没干过活的。`minutes` 是设置里的闲置时长，
-    /// 写进提示里。返回休眠了几个。
-    pub fn sleep_idle(&self, after: Duration, minutes: u32) -> usize {
+    /// 休眠闲置的会话（见 [`Session::doze`]）：`after` 以内没干过活、没人看过的。`minutes` 是设置里的
+    /// 闲置时长，写进提示里；`keep`（会话编号、开出来的时刻）：标了不自动休眠的。返回休眠了几个。
+    pub fn sleep_idle(
+        &self,
+        after: Duration,
+        minutes: u32,
+        keep: &dyn Fn(&str, u64) -> bool,
+    ) -> usize {
         let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
         let mut procs = None;
         (sessions.iter())
-            .filter(|session| session.doze(after, minutes, &mut procs))
+            .filter(|session| session.doze(after, minutes, &mut procs, keep))
             .count()
     }
 
@@ -2263,6 +2295,7 @@ impl Session {
                 last_event: Instant::now(),
                 last_work: None,
                 started: None,
+                viewed: None,
                 next_local,
                 log: None,
                 saved,

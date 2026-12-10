@@ -720,7 +720,7 @@ pub fn awake(ctx: &Ctx, cmd: AwakeCmd) -> Result<()> {
     Ok(())
 }
 
-/// `kuai sleep`：休眠闲置的对话会话（和桌面端「常驻进程」页的是同一项）。
+/// `kuai sleep`：休眠闲置的 AI 会话（和桌面端「常驻进程」页的是同一项）。
 pub fn sleep(ctx: &Ctx, cmd: SleepCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     client.require(fr_core::protocol::CAP_SLEEP)?;
@@ -739,10 +739,10 @@ pub fn sleep(ctx: &Ctx, cmd: SleepCmd) -> Result<()> {
     }
     let line = match on {
         true => tf!(
-            "休眠闲置的对话会话：已开启 · 闲置 {span}",
+            "休眠闲置的 AI 会话：已开启 · 闲置 {span}",
             span = fr_core::store::sleep_text(after)
         ),
-        false => tr("休眠闲置的对话会话：已关闭").to_string(),
+        false => tr("休眠闲置的 AI 会话：已关闭").to_string(),
     };
     println!("{line}");
     Ok(())

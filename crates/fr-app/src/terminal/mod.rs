@@ -28,6 +28,7 @@
 //!
 //! 滚动条、往回翻时固定住的输入区、左边的消息刻度见 [`scroll`]。
 
+mod asleep;
 mod attach;
 mod colors;
 mod glyphs;
@@ -178,6 +179,8 @@ pub struct Launch {
     pub worktree: Option<fr_core::worktree::NewWorktree>,
     /// 继续归档的会话：原来为它新建的工作树（删了由 kuaid 照分支建回来）
     pub made: Option<fr_core::worktree::Made>,
+    /// 继续归档的会话：归档的编号（kuaid 接上了再删）
+    pub archive: Option<String>,
     /// SSH 页的终端：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
     pub ssh: Option<SshLaunch>,
 }
@@ -780,6 +783,8 @@ pub struct TerminalView {
     missing: Option<MissingTool>,
     /// 要运行的命令在等代理就绪时每秒重画（等了多久）
     wait_tick: Option<Task<()>>,
+    /// 休眠的终端没接上：展开着程序报的（见 [`asleep`]）
+    asleep_output: bool,
     /// SSH 页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
     /// 连不上、断开后按 Enter 是重新连接
     ssh: bool,
@@ -1040,6 +1045,7 @@ impl TerminalView {
             missing: None,
             run_name: String::new(),
             wait_tick: None,
+            asleep_output: false,
             machine: None,
             listed: None,
             run_quiet: None,
@@ -1247,16 +1253,21 @@ impl TerminalView {
     /// 要运行的命令在等主机的代理就绪（主窗口的终端列表里报的）。「只看」接着的按列表里的编号找，
     /// 正经接着的按电脑（[`Self::set_machine`]）和 kuaid 给的编号找。
     fn proxy_wait(&self, cx: &App) -> Option<fr_core::proxy::Wait> {
-        let id = match (&self.listed, &self.machine) {
-            (Some(id), _) => id.clone(),
-            (None, Some(machine)) => crate::term_board::TermId {
-                machine: machine.clone(),
-                term: self.term_id()?,
-            },
-            (None, None) => return None,
-        };
+        let id = self.board_id()?;
         let board = &cx.try_global::<crate::term_board::BoardHandle>()?.0;
         board.read(cx).wait_of(&id).cloned()
+    }
+
+    /// 在会话列表里认它用的编号（主机和终端编号）。
+    fn board_id(&self) -> Option<crate::term_board::TermId> {
+        match (&self.listed, &self.machine) {
+            (Some(id), _) => Some(id.clone()),
+            (None, Some(machine)) => Some(crate::term_board::TermId {
+                machine: machine.clone(),
+                term: self.term_id()?,
+            }),
+            (None, None) => None,
+        }
     }
 
     /// 不再等代理：命令不输入，这个终端只是 shell，不再叫预设的名字（kuaid 也不再记开它的预设）。
@@ -1456,6 +1467,7 @@ impl TerminalView {
             first,
             worktree,
             made,
+            archive,
             ssh,
         } = launch;
         self.local = fallback.is_some();
@@ -1495,6 +1507,7 @@ impl TerminalView {
                             // 接上已有的会话时不再建
                             worktree: worktree.filter(|_| attach.is_none()),
                             made: made.filter(|_| attach.is_none()),
+                            archive: archive.filter(|_| attach.is_none()),
                             ..TermOpen::default()
                         };
                         let session =
@@ -3108,6 +3121,8 @@ impl Render for TerminalView {
                         .child(notice),
                 )
             });
+        // 休眠的：底下一条说明（画面照常显示存下的）
+        let asleep = self.render_asleep(cx);
         // 右键菜单：点在网址、路径上，或者设置里选了菜单时才弹（不弹的在 `on_right_click` 里拦下）
         v_flex()
             .size_full()
@@ -3117,6 +3132,7 @@ impl Render for TerminalView {
                     links::open_menu(&view, menu, window, cx)
                 }),
             )
+            .children(asleep)
             .children(tip)
             .into_any_element()
     }

@@ -3,7 +3,7 @@
 //! 第一行：正在运行、运行了多久、几个终端、几个启用的定时任务、时区和现在几点，右边「重启…」。
 //! 第二行：开机时启动（远程 Linux 写 crontab，远程 Windows 写登录启动项；本机是 Kuai 的开机自启，
 //! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。接着是 AI 工作时不睡眠
-//! （见 kuaid 的 `awake`）、休眠闲置的对话会话（见 kuaid 的 `agent::start_sleep`），都是那台的常驻
+//! （见 kuaid 的 `awake`）、休眠闲置的 AI 会话（见 kuaid 的 `agent::start_sleep`、`doze`），都是那台的常驻
 //! 进程认得才有；再下面是这台的代理（见 `crate::proxy`）。最下面一行小字说什么时候退出。重启要先确认：
 //! 会结束这台上的终端。
 
@@ -30,7 +30,7 @@ use crate::ui;
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
 /// 休眠前闲置多久的选项（分钟）
-const SLEEP_CHOICES: [u32; 5] = [15, 30, 60, 120, 240];
+const SLEEP_CHOICES: [u32; 7] = [15, 30, 60, 120, 240, 360, 720];
 
 /// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。`proxy` 是代理那一行
 /// （`crate::proxy::ProxyField`，那台的常驻进程认得代理才有）。
@@ -338,9 +338,9 @@ pub fn render(
                     .child(hint)
             }))
     });
-    // 休眠闲置的对话会话：开关，开着时选闲置多久
+    // 休眠闲置的 AI 会话（对话会话、跑着 AI 程序的终端）：开关，开着时选闲置多久
     let sleep = sleep.map(|(on, minutes)| {
-        let title = tr("休眠闲置的对话会话");
+        let title = tr("休眠闲置的 AI 会话");
         let after_text = |minutes: u32| {
             let span = fr_core::store::sleep_text(minutes);
             tf!("闲置 {span}", span = span.as_str())
@@ -394,7 +394,7 @@ pub fn render(
                             .text_xs()
                             .text_color(muted)
                             .whitespace_normal()
-                            .child(tr("结束程序以释放内存，发送消息时恢复。")),
+                            .child(tr("结束程序以释放内存，输入时恢复。")),
                     ),
             )
             .child(div().flex_none().child(after))

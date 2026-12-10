@@ -37,6 +37,7 @@ mod daemon;
 mod daemon;
 mod dial;
 mod dirs;
+mod doze;
 mod entry;
 mod events;
 mod files;

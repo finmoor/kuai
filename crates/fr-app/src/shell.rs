@@ -260,6 +260,7 @@ pub fn terminal_launch(
             first: None,
             worktree: None,
             made: None,
+            archive: None,
             ssh: None,
         });
     };
@@ -277,6 +278,7 @@ pub fn terminal_launch(
         first: None,
         worktree: None,
         made: None,
+        archive: None,
         ssh: None,
     })
 }

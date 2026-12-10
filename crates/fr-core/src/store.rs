@@ -92,7 +92,7 @@ pub struct Store {
     /// 闲置的对话会话不休眠（「常驻进程」里的开关关了）。默认休眠，见 kuaid 的 `agent::start_sleep`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sleep_off: bool,
-    /// 对话会话闲置多少分钟后休眠；0 是默认的 [`SLEEP_AFTER`]（见 [`Store::sleep_minutes`]）
+    /// AI 会话闲置多少分钟后休眠；0 是默认的 [`SLEEP_AFTER`]（见 [`Store::sleep_minutes`]）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sleep_after: u32,
     /// 各仓库的工作树设置，按仓库路径；没设的用默认（见 [`Store::worktree_of`]）
@@ -150,8 +150,8 @@ fn is_ask(after: &AfterEnd) -> bool {
     *after == AfterEnd::Ask
 }
 
-/// 对话会话默认闲置多少分钟后休眠
-pub const SLEEP_AFTER: u32 = 30;
+/// AI 会话默认闲置多少分钟后休眠（6 小时）
+pub const SLEEP_AFTER: u32 = 6 * 60;
 /// 闲置时长最多设多少分钟（一天）
 pub const SLEEP_AFTER_MAX: u32 = 24 * 60;
 
@@ -952,7 +952,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// 对话会话闲置多少分钟后休眠（没设是 [`SLEEP_AFTER`]）。
+    /// AI 会话闲置多少分钟后休眠（没设是 [`SLEEP_AFTER`]）。
     pub fn sleep_minutes(&self) -> u32 {
         match self.sleep_after {
             0 => SLEEP_AFTER,

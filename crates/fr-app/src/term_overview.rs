@@ -356,6 +356,8 @@ pub struct TermOverview {
     first_runs: Vec<(TermSlot, fr_core::protocol::TermLaunch)>,
     /// 新开的终端开在哪个工作树里（新建会话页、继续归档的会话）：开画面时交给 kuaid
     new_trees: Vec<(TermSlot, Tree)>,
+    /// 归档的「继续」开的终端：归档的编号（只在新开的那一次交给 kuaid，接上了它删归档）
+    continued: Vec<(TermSlot, String)>,
     /// 刚新建、重启的会话要输入的预设命令和起的名字（重启时留着原来的）：开出来时用一次
     fresh: Vec<(TermSlot, Option<presets::Start>, String)>,
     /// 右边显示着新建会话页（左边的「新建」）
@@ -551,6 +553,27 @@ fn term_menu(
         );
         let rename = at(&view);
         let archive = at(&view);
+        // AI 会话（对话会话、跑着 AI 程序的终端、休眠的）、主机认得：「不自动休眠」，勾着的是标了
+        let no_sleep = view.upgrade().and_then(|view| {
+            let view = view.read(cx);
+            let row = view.find(&slot, cx)?;
+            let ai = row.agent.is_some() || row.slept.is_some() || row.program() == Program::Agent;
+            let conn = view.board.read(cx).conn(&row.id.machine)?;
+            (ai && row.online && conn.can(fr_core::protocol::CAP_TERM_SLEEP))
+                .then(|| (row.id.clone(), row.no_sleep))
+        });
+        let no_sleep_item = no_sleep.map(|(id, on)| {
+            let view = view.clone();
+            PopupMenuItem::new(tr("不自动休眠"))
+                .checked(on)
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        let board = this.board.clone();
+                        board.update(cx, |board, cx| board.set_no_sleep(&id, !on, window, cx));
+                    })
+                    .ok();
+                })
+        });
         // 主机的 kuaid 能归档：「归档」，原来的「结束」叫「结束并删除」
         let archives = view.upgrade().is_some_and(|view| {
             let view = view.read(cx);
@@ -617,6 +640,7 @@ fn term_menu(
                         .ok();
                 }),
             )
+            .when_some(no_sleep_item, |menu, item| menu.item(item))
             .separator()
             .submenu(
                 tf!("在 {repo} 中新建终端", repo = repo.clone()),
@@ -915,6 +939,7 @@ impl TermOverview {
             start_dirs: Vec::new(),
             first_runs: Vec::new(),
             new_trees: Vec::new(),
+            continued: Vec::new(),
             fresh: Vec::new(),
             composer: None,
             _composer: None,
@@ -2100,7 +2125,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new_terminal_first(entry, dir, start, None, None, window, cx);
+        self.new_terminal_first(entry, dir, start, None, None, None, window, cx);
     }
 
     /// 在主机的临时目录里新开一个终端运行 `start`（「AI 程序」的安装、更新、登录）。
@@ -2129,19 +2154,20 @@ impl TermOverview {
             Place::New(tree) => (String::new(), Some(Tree::New(tree))),
             Place::Tree(path) => (path, None),
         };
-        self.new_terminal_first(entry, dir, start, first, tree, window, cx);
+        self.new_terminal_first(entry, dir, start, first, tree, None, window, cx);
     }
 
     /// 同 [`Self::new_terminal_in`]，`first` 是新建会话页写的第一句话（由 kuaid 输入），`tree`：开在
-    /// 哪个工作树里。
+    /// 哪个工作树里，`continued`：继续的归档（kuaid 接上了删它）。
     #[allow(clippy::too_many_arguments)]
-    fn new_terminal_first(
+    pub(super) fn new_terminal_first(
         &mut self,
         entry: RepoEntry,
         dir: String,
         start: Option<presets::Start>,
         first: Option<fr_core::protocol::TermLaunch>,
         tree: Option<Tree>,
+        continued: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2189,6 +2215,9 @@ impl TermOverview {
                     }
                     if let Some(tree) = tree {
                         this.new_trees.push((slot.clone(), tree));
+                    }
+                    if let Some(archive) = continued {
+                        this.continued.push((slot.clone(), archive));
                     }
                     this.open(slot, window, cx);
                 }
@@ -2603,6 +2632,11 @@ impl TermOverview {
             None => None,
         };
         let tree = std::cell::Cell::new(tree);
+        let archive = match self.continued.iter().position(|(at, _)| *at == slot) {
+            Some(at) => Some(self.continued.remove(at).1),
+            None => None,
+        };
+        let archive = std::cell::Cell::new(archive);
         let machine = crate::machines::machine_of(&slot.entry).to_string();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
@@ -2611,6 +2645,7 @@ impl TermOverview {
                     // 退回到开在 Kuai 进程里的终端跟着画面走，这一页换一个终端它就结束了：不退
                     launch.fallback = None;
                     launch.first = first.take();
+                    launch.archive = archive.take();
                     match tree.take() {
                         Some(Tree::New(new)) => launch.worktree = Some(new),
                         Some(Tree::Again(made)) => launch.made = Some(made),
@@ -4177,10 +4212,11 @@ impl TermOverview {
             repo,
             state = Self::state_text(row)
         )];
-        let programs = row
-            .programs
-            .as_ref()
-            .filter(|names| row.agent.is_none() && row.alive && row.online && !names.is_empty());
+        // 休眠的终端（恢复中、没接上的也算）程序没在跑：不写在跑的程序、静默的说明，写休眠的那句
+        let slept = (row.slept.as_ref()).filter(|_| row.online && row.agent.is_none());
+        let programs = row.programs.as_ref().filter(|names| {
+            slept.is_none() && row.agent.is_none() && row.alive && row.online && !names.is_empty()
+        });
         if let Some(names) = programs {
             // 不知道名字的是空串（PowerShell 自己执行的命令、看不到别的用户的进程）
             let names: Vec<&str> = names
@@ -4201,10 +4237,29 @@ impl TermOverview {
             ));
         } else if row.away {
             lines.push(tr("选中终端即清除标记。").to_string());
+        } else if slept.is_some() {
+            // 写在下面
         } else if row.alive && agent && matches!(row.state, TermState::Quiet | TermState::Waiting) {
             lines.push(tr("无新输出，可能在等待确认或仍在执行。").to_string());
         } else if row.alive && row.state == TermState::Quiet {
             lines.push(tr("普通命令静默时不提醒。").to_string());
+        }
+        // 休眠的终端：释放了多少、为什么，怎么恢复
+        if let Some(slept) = slept {
+            lines.push(match (&slept.failed, slept.reason, slept.freed) {
+                (Some(why), ..) => tf!(
+                    "恢复失败：{why}，回车重试。",
+                    why = why.lines().next().unwrap_or_default()
+                ),
+                (None, fr_core::protocol::SleepReason::Restart, _) => {
+                    tr("重启时结束，输入即恢复。").to_string()
+                }
+                (None, _, Some(bytes)) => tf!(
+                    "已释放 {size}，输入即恢复。",
+                    size = fr_core::files::human_size(bytes)
+                ),
+                (None, ..) => tr("输入即恢复。").to_string(),
+            });
         }
         if row.named {
             lines.push(tr("自定义名称；右键「重命名…」并留空可恢复默认").to_string());
@@ -4361,9 +4416,11 @@ impl TermOverview {
     /// 连着、程序结束了的淡一档。
     pub(crate) fn agent_icon(row: &Row, cx: &App) -> Div {
         let muted = cx.theme().muted_foreground;
-        let fade = |color: Hsla| match row.alive && row.online {
-            true => color,
-            false => color.opacity(0.55),
+        // 主机没连着、程序结束了淡一些；休眠的整行淡一半
+        let fade = |color: Hsla| match (row.alive && row.online, row.dimmed()) {
+            (true, false) => color,
+            (true, true) => color.opacity(0.5),
+            (false, _) => color.opacity(0.55),
         };
         let slot = h_flex().flex_none().size(px(15.)).justify_center();
         // 进程名认不出（npm 装的程序在 Windows 上叫 node）、这个终端又是从预设开的：画那个预设的
@@ -4405,8 +4462,8 @@ impl TermOverview {
         Self::row_status(row, cx)
     }
 
-    /// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中、已转交、已休眠（对话会话），别的写
-    /// 多久以前有过输出。仓库页的详情面板也用它。
+    /// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中、正在恢复（休眠的终端）、已转交，
+    /// 别的写多久以前有过输出（休眠的也是：整行淡一半，见 [`Row::dimmed`]）。仓库页的详情面板也用它。
     pub(crate) fn row_status(row: &Row, cx: &App) -> Div {
         let theme = cx.theme();
         let base = h_flex()
@@ -4438,15 +4495,15 @@ impl TermOverview {
             // 原型里是转圈的虚线圈：动画要整个窗口每帧重画，这里画静止的
             return base.child(icon(IconName::LoaderCircle)).child(tr("运行中"));
         }
-        if let Some(agent) = &row.agent {
-            if agent.handed {
-                return base
-                    .child(icon(IconName::ArrowLeftRight))
-                    .child(tr("已转交"));
-            }
-            if agent.slept {
-                return base.child(icon(IconName::Moon)).child(tr("已休眠"));
-            }
+        if row.slept.as_ref().is_some_and(|slept| slept.waking) {
+            return base
+                .child(icon(IconName::LoaderCircle))
+                .child(tr("正在恢复"));
+        }
+        if row.agent.as_ref().is_some_and(|agent| agent.handed) {
+            return base
+                .child(icon(IconName::ArrowLeftRight))
+                .child(tr("已转交"));
         }
         base.child(Self::ago(row))
     }
@@ -4476,6 +4533,8 @@ impl TermOverview {
         let color = match (row.alive && row.online, row.wants_look(), row.state) {
             (_, true, _) => theme.warning,
             (true, false, TermState::Running) => theme.primary,
+            // 休眠的：淡一半
+            (true, ..) if row.dimmed() => theme.muted_foreground.opacity(0.5),
             (true, ..) => theme.muted_foreground,
             // 主机没连着：淡一档
             (false, ..) => theme.muted_foreground.opacity(0.55),
@@ -4585,7 +4644,11 @@ impl TermOverview {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_color(if row.alive && row.online { fg } else { muted })
+            .text_color(match (row.alive && row.online, row.dimmed()) {
+                (true, false) => fg,
+                (true, true) => fg.opacity(0.5),
+                (false, _) => muted,
+            })
             .child(Self::term_name(row, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {

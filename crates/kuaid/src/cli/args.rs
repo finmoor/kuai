@@ -46,7 +46,7 @@ pub enum Cmd {
     Proxy(ProxyCmd),
     #[command(subcommand, about = tr("AI 工作时阻止此主机睡眠"))]
     Awake(AwakeCmd),
-    #[command(subcommand, about = tr("休眠闲置的对话会话"))]
+    #[command(subcommand, about = tr("休眠闲置的 AI 会话"))]
     Sleep(SleepCmd),
     #[command(subcommand, about = tr("新建会话开的工作树：仓库的设置、列出、删除"))]
     Worktree(WorktreeCmd),
@@ -165,7 +165,7 @@ pub enum AwakeCmd {
 pub enum SleepCmd {
     #[command(about = tr("开关和闲置时长"))]
     Status,
-    #[command(about = tr("开启：对话会话闲置后结束程序，发送消息时恢复"))]
+    #[command(about = tr("开启：AI 会话闲置后结束程序，输入时恢复"))]
     Enable {
         #[arg(
             long,
@@ -320,6 +320,13 @@ pub enum SessionCmd {
         target: SessionTarget,
         #[arg(value_name = trc("参数名", "名称"), help = tr("省略时恢复默认名称"))]
         name: Option<String>,
+    },
+    #[command(about = tr("标记会话不自动休眠"))]
+    NoSleep {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, help = tr("取消标记，恢复自动休眠"))]
+        off: bool,
     },
     #[command(about = tr("归档后结束会话"))]
     Archive {

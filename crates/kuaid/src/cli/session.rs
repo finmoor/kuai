@@ -202,6 +202,13 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             client.call(m::SESSION_SET, json!({ "id": info.term, "name": name }))?;
             Ok(())
         }
+        SessionCmd::NoSleep { target, off } => {
+            let mut client = Client::connect(true)?;
+            client.require(fr_core::protocol::CAP_TERM_SLEEP)?;
+            let info = find(&mut client, &target)?;
+            client.call(m::SESSION_SET, json!({ "id": info.term, "no_sleep": !off }))?;
+            Ok(())
+        }
         SessionCmd::Archive { target, name } => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
@@ -243,6 +250,13 @@ fn state_label(info: &TermInfo) -> String {
             return tr("已休眠").into();
         }
         return chat_status(brief.status).into();
+    }
+    if let Some(slept) = &info.slept {
+        return match (slept.waking, &slept.failed) {
+            (true, _) => tr("正在恢复").into(),
+            (false, Some(_)) => tr("恢复失败").into(),
+            (false, None) => tr("已休眠").into(),
+        };
     }
     if !info.alive {
         return tr("已结束").into();
