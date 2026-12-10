@@ -14,6 +14,7 @@ pub mod fonts;
 pub mod graph_paint;
 pub mod history;
 pub mod hooks;
+pub mod images;
 pub mod instance;
 pub mod keymap;
 pub mod link_open;
@@ -27,6 +28,7 @@ pub mod palette;
 pub mod port_forward;
 pub mod presets;
 pub mod proxy;
+pub mod quota_state;
 pub mod redirect_guard;
 pub mod secrets;
 pub mod settings;
@@ -42,6 +44,7 @@ pub mod toast;
 pub mod ui;
 pub mod web_serve;
 pub mod win;
+pub mod ws_links;
 pub mod zoom;
 
 // 全局的动作：快捷键、菜单触发，由上层（工作区、各页）接

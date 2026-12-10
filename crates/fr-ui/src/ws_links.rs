@@ -22,10 +22,10 @@ use crate::ui;
 
 /// 把仓库放进工作区。会话页的要顺带展开那一节、选中它（见 `TermOverview::add_to_workspace`），
 /// 别处直接放（[`plain_add`]）。
-pub(crate) type AddTo = Rc<dyn Fn(WorkspaceKey, RepoEntry, &mut Window, &mut App)>;
+pub type AddTo = Rc<dyn Fn(WorkspaceKey, RepoEntry, &mut Window, &mut App)>;
 
 /// 直接放进去，别的不动。
-pub(crate) fn plain_add(app: &Entity<AppState>) -> AddTo {
+pub fn plain_add(app: &Entity<AppState>) -> AddTo {
     let app = app.downgrade();
     Rc::new(move |key, entry, _, cx| {
         app.update(cx, |app, cx| {
@@ -44,11 +44,7 @@ fn holds(app: &AppState, key: &WorkspaceKey, entry: &RepoEntry) -> bool {
 
 /// 包含这个仓库的工作区（读到了的电脑上；子仓库算它所在的仓库的）。`first` 排第一，其余按电脑的
 /// 先后（本机在前，各台主机按主机页的先后）、各自工作区的先后。
-pub(crate) fn homes(
-    app: &AppState,
-    entry: &RepoEntry,
-    first: Option<&WorkspaceKey>,
-) -> Vec<WorkspaceKey> {
+pub fn homes(app: &AppState, entry: &RepoEntry, first: Option<&WorkspaceKey>) -> Vec<WorkspaceKey> {
     let mut keys: Vec<WorkspaceKey> = app
         .machine_keys()
         .iter()
@@ -65,7 +61,7 @@ pub(crate) fn homes(
 
 /// 还能放进去的工作区：那台电脑连着、访问得到这个仓库（本机的工作区能放各台主机上的，主机上的
 /// 工作区能放它自己和它配置的主机上的），还没放它的。子仓库不放：工作区页在仓库下面列出它的子仓库。
-pub(crate) fn addable(app: &AppState, entry: &RepoEntry) -> Vec<WorkspaceKey> {
+pub fn addable(app: &AppState, entry: &RepoEntry) -> Vec<WorkspaceKey> {
     if app.root_of(entry).is_some() {
         return Vec::new();
     }
@@ -85,8 +81,8 @@ pub(crate) fn addable(app: &AppState, entry: &RepoEntry) -> Vec<WorkspaceKey> {
 }
 
 /// 到工作区页，选中工作区 `key`，这个仓库那一行标出来。
-pub(crate) fn open(key: WorkspaceKey, entry: RepoEntry, window: &mut Window, cx: &mut App) {
-    crate::workspace::go_to_workspace(key, Some(entry), window, cx);
+pub fn open(key: WorkspaceKey, entry: RepoEntry, window: &mut Window, cx: &mut App) {
+    crate::hooks::go_to_workspace(key, Some(entry), window, cx);
 }
 
 /// 菜单里一个工作区那一行要画的：色块、名字，行尾淡淡写在哪台（和几个仓库）。
@@ -197,7 +193,7 @@ fn new_and_add(
     };
     let place = (machine.clone(), state.machine_name(&machine));
     let (entry, add) = (entry.clone(), add.clone());
-    crate::workspace::new_workspace_dialog(place, window, cx, move |name, machine, window, cx| {
+    crate::ui::new_workspace_dialog(place, window, cx, move |name, machine, window, cx| {
         let key = app.update(cx, |app, cx| app.add_workspace(&machine, &name, cx));
         if let Some(key) = key {
             add(key, entry.clone(), window, cx);
@@ -250,7 +246,7 @@ fn dropdown(
 /// 时按钮上带一个向下的小箭头。`button` 是调用的地方做好样子的按钮（字、图标、大小），`anchor` 是
 /// 菜单对齐按钮的哪个角。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn button(
+pub fn button(
     button: Button,
     app: &Entity<AppState>,
     entry: &RepoEntry,
@@ -279,7 +275,7 @@ pub(crate) fn button(
 /// 右键菜单里的那一两项：只在一个工作区里是「打开工作区」，在几个里是「打开工作区 ▸」；`more` 时
 /// 后面跟「添加到其他工作区 ▸」。一个都不在时是「添加到工作区 ▸」。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn context_items(
+pub fn context_items(
     menu: PopupMenu,
     app: &Entity<AppState>,
     entry: &RepoEntry,

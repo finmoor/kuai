@@ -20,9 +20,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use fr_core::agent::{Agent, Model};
 use fr_core::i18n::tr;
 pub use fr_core::preset::{Place, Preset, builtins, new_id, program_of, upgrade_builtins};
-use fr_core::task::Shell;
+use fr_core::task::{ArgStyle, Shell};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -2192,4 +2193,28 @@ mod tests {
             }
         }
     }
+}
+
+/// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
+/// 自己起了名字的照写。
+pub fn program_name(preset: &Preset, chat: bool) -> String {
+    let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
+    let builtin = || {
+        builtins()
+            .iter()
+            .any(|own| own.id == preset.id && own.name == preset.name)
+    };
+    match agent {
+        Some(agent) if chat && builtin() => agent.label().to_string(),
+        _ => preset.name.clone(),
+    }
+}
+
+/// 模型能选的思考深度，最前面是「默认」（空的：用程序自己的设置，用户在程序里设过的照用）。
+pub fn effort_levels(model: &Model) -> Vec<String> {
+    let mut levels = model.efforts.clone();
+    if !levels.is_empty() && !levels.iter().any(String::is_empty) {
+        levels.insert(0, String::new());
+    }
+    levels
 }

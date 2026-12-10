@@ -42,7 +42,6 @@ use super::{HEAD_HEIGHT, Page, RepoView};
 use crate::presets::{self, Start};
 use crate::settings::RepoEntry;
 use crate::term_board::{BoardHandle, Row as TermRow, TermBoard, free_number};
-use crate::term_overview::TermOverview;
 use crate::term_split::{self, Handler};
 use crate::terminal::{self, Closing, TerminalEvent, TerminalView};
 use crate::ui;
@@ -1458,10 +1457,10 @@ impl RepoView {
                     tab.number,
                     self.terminal_name(index, cx),
                     row.as_ref()
-                        .map(TermOverview::state_text)
+                        .map(crate::term_look::state_text)
                         .unwrap_or_default(),
                     row.as_ref()
-                        .map(|row| TermOverview::state_color(row, cx))
+                        .map(|row| crate::term_look::state_color(row, cx))
                         .unwrap_or(muted),
                 )
             })
@@ -1817,10 +1816,10 @@ impl RepoView {
         // 程序和状态的图标、状态的字，和会话页的一样；还不在实时列表里的空着
         let (icon, state) = match &row {
             Some(row) => (
-                TermOverview::term_icon(row, cx),
+                crate::term_look::term_icon(row, cx),
                 Some((
-                    TermOverview::state_text(row),
-                    TermOverview::state_color(row, cx),
+                    crate::term_look::state_text(row),
+                    crate::term_look::state_color(row, cx),
                 )),
             ),
             None => (div().flex_none().w(px(14.)), None),
@@ -1959,7 +1958,7 @@ impl RepoView {
             tf!(
                 "{name}（{state}）",
                 name = row.label.clone(),
-                state = TermOverview::state_text(row)
+                state = crate::term_look::state_text(row)
             )
         });
         let view = cx.entity().downgrade();
@@ -2063,15 +2062,15 @@ impl RepoView {
                     place: tf!("终端 {n}", n = number.to_string()).into(),
                     state: row
                         .as_ref()
-                        .map(TermOverview::state_text)
+                        .map(crate::term_look::state_text)
                         .unwrap_or_default(),
                     state_color: row
                         .as_ref()
-                        .map(|row| TermOverview::state_color(row, cx))
+                        .map(|row| crate::term_look::state_color(row, cx))
                         .unwrap_or(muted),
                     dot: row
                         .as_ref()
-                        .map(|row| TermOverview::state_color(row, cx))
+                        .map(|row| crate::term_look::state_color(row, cx))
                         .unwrap_or(muted),
                     focused: focused == Some(number),
                     zoomed: terms.zoom == Some(number),

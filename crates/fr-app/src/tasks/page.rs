@@ -885,7 +885,7 @@ impl TaskPage {
                 crate::presets::program_start(machine, programs, cx)?.command
             }
         };
-        let command = crate::term_overview::archive::resume_command(&run.program, &command, id)?;
+        let command = fr_core::preset::resume_command(&run.program, &command, id)?;
         let windows = self
             .app
             .read(cx)

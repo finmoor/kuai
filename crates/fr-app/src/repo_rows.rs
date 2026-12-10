@@ -22,7 +22,6 @@ use crate::repo::Summary;
 use crate::repo_scan::{Scanned, sub_entry, sub_name};
 use crate::settings::RepoEntry;
 use crate::term_board::TermState;
-use crate::term_overview::TermOverview;
 use crate::ui;
 
 /// 分支那一列的宽度
@@ -231,7 +230,7 @@ pub(crate) fn render_block<T: 'static>(
             .border_color(border)
             .text_xs()
             .text_color(strong)
-            .child(TermOverview::dot(state, 7., cx))
+            .child(crate::term_look::dot(state, 7., cx))
             .child(Icon::new(IconName::SquareTerminal).size_3())
             .child(count.to_string());
         match handlers.terms.clone() {

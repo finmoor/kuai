@@ -431,13 +431,13 @@ impl TermOverview {
                 let (slot, on) = (row.slot(), looking(row));
                 list = list.child(
                     Self::session_row(("details-session", at), on, cx)
-                        .child(Self::agent_icon(row, cx))
+                        .child(crate::term_look::agent_icon(row, cx))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(Self::term_name(row, cx)),
+                                .child(crate::term_look::term_name(row, cx)),
                         )
                         .child(self.status_badge(row, cx).ml_auto())
                         .when(!on, |el| {

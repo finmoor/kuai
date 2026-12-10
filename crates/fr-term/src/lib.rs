@@ -3,6 +3,7 @@
 
 pub mod term_board;
 pub mod term_end;
+pub mod term_look;
 pub mod term_split;
 pub mod terminal;
 

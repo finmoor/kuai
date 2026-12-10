@@ -838,7 +838,7 @@ impl ManagerView {
         }
         let place = (machine.clone(), self.app.read(cx).machine_name(&machine));
         let this = cx.entity().downgrade();
-        crate::workspace::new_workspace_dialog(place, window, cx, move |name, machine, _, cx| {
+        crate::ui::new_workspace_dialog(place, window, cx, move |name, machine, _, cx| {
             this.update(cx, |this, cx| {
                 let key = this
                     .app

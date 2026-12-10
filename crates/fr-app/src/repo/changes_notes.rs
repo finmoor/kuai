@@ -28,7 +28,6 @@ use super::super::{RepoEvent, RepoView, file_tree};
 use super::{Area, Colors, colors, kind_color};
 use crate::notes::{self, Note};
 use crate::term_board::{BoardHandle, Row as TermRow, TermId};
-use crate::term_overview::TermOverview;
 use crate::ui;
 
 /// 正在写的框占几行
@@ -880,7 +879,7 @@ fn notes_tray(
                 .cursor_pointer()
                 .when(on, |d| d.bg(active))
                 .when(!on, |d| d.hover(|s| s.bg(c.hover)))
-                .child(TermOverview::agent_icon(row, cx))
+                .child(crate::term_look::agent_icon(row, cx))
                 .child(
                     div()
                         .flex_1()
@@ -894,7 +893,7 @@ fn notes_tray(
                         .flex_none()
                         .text_xs()
                         .text_color(c.muted)
-                        .child(format!("{kind} · {}", TermOverview::ago(row))),
+                        .child(format!("{kind} · {}", crate::term_look::ago(row))),
                 )
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {

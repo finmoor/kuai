@@ -4,7 +4,8 @@
 use gpui_kit::{App, Entity, EntityId, Global, Window};
 
 use crate::app_state::AppState;
-use crate::settings::Settings;
+use crate::machines::WorkspaceKey;
+use crate::settings::{RepoEntry, Settings};
 
 /// 主机页里直接打开的那一节。
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +28,8 @@ pub struct Hooks {
     pub host_page: fn(HostPage, &mut App),
     /// 工作区（一个窗口）还开着没有
     pub workspace_open: fn(EntityId, &App) -> bool,
+    /// 当前窗口换到工作区 `key`，选中仓库 `entry`
+    pub go_to_workspace: fn(WorkspaceKey, Option<RepoEntry>, &mut Window, &mut App),
 }
 
 impl Global for Hooks {}
@@ -64,4 +67,16 @@ pub fn host_page(page: HostPage, cx: &mut App) {
 pub fn workspace_open(id: EntityId, cx: &App) -> bool {
     cx.try_global::<Hooks>()
         .is_some_and(|hooks| (hooks.workspace_open)(id, cx))
+}
+
+/// 当前窗口换到工作区 `key`，选中仓库 `entry`（没登记时什么也不做）。
+pub fn go_to_workspace(
+    key: WorkspaceKey,
+    entry: Option<RepoEntry>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.go_to_workspace) {
+        go(key, entry, window, cx);
+    }
 }

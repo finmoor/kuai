@@ -1515,7 +1515,7 @@ fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
     if bytes.len() > PICTURE_MAX_BYTES {
         return None;
     }
-    let format = crate::repo::image_format(mime, &bytes)?;
+    let format = crate::images::image_format(mime, &bytes)?;
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?
