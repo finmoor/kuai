@@ -31,46 +31,7 @@ unicode-width = "0.2"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Windows 版：伪终端（ConPTY）、作业对象、拉起脱离 ssh 会话的进程、读 sshd 的默认 shell。
-# 版本和 alacritty_terminal 用的一致，不多编一份
-windows-sys = { version = "0.59", features = [
-    # 读别的进程的命令行：node 运行的是哪个 npm 装的命令
-    "Wdk_System_Threading",
-    "Win32_Foundation",
-    # cmd.exe 的报错按 OEM 代码页解码
-    "Win32_Globalization",
-    "Win32_Security",
-    # 本机通道（命名管道）只给本人：安全描述符、核对管道的所有者
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    # 终端里除了 shell 还有什么程序在跑（列进程）
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Environment",
-    "Win32_System_IO",
-    "Win32_System_JobObjects",
-    # 加载随带的新版 ConPTY（conpty.dll）
-    "Win32_System_LibraryLoader",
-    "Win32_System_Pipes",
-    # AI 干活时不让电脑睡眠
-    "Win32_System_Power",
-    # 休眠对话会话时量程序占的内存
-    "Win32_System_ProcessStatus",
-    "Win32_System_Registry",
-    # 定时任务按本地时间运行：本地时间、时区
-    "Win32_System_SystemInformation",
-    "Win32_System_Time",
-    "Win32_System_RemoteDesktop",
-    "Win32_System_Threading",
-    # 保存 Windows 密码时以管理员身份运行自己（会弹 UAC，见 `logon`）
-    "Win32_UI_Shell",
-] }
-# 任务计划程序的 COM 接口（保存 Windows 密码的任务，见 `logon`）：密码经它交给系统，不经命令行。
-# 版本和客户端用的一致，不多编一份
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_System_Ole",
-    "Win32_System_TaskScheduler",
-    "Win32_System_Variant",
-] }
+# Windows 版：伪终端（ConPTY）、作业对象、拉起脱离 ssh 会话的进程、读 sshd 的默认 shell；
+# 任务计划程序的 COM 接口（保存 Windows 密码的任务，见 `logon`）。要的特性加在根 Cargo.toml
+windows-sys.workspace = true
+windows.workspace = true

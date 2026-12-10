@@ -61,23 +61,9 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # 开机自启：写 HKCU 的 Run 键
 winreg = "0.56"
-# 请资源管理器重新启动 Kuai（redirect_guard.rs）：要调它的 COM 接口；发系统通知（toast.rs）。
-# 版本和 GPUI 用的一致，不多编一份
-windows = { version = "0.62", features = [
-    "Data_Xml_Dom",
-    "Foundation",
-    "UI_Notifications",
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_System_Ole",
-    # ShellExecuteExW 要它（以管理员身份运行，见 elevate.rs）
-    "Win32_System_Registry",
-    "Win32_System_Threading",
-    "Win32_System_Variant",
-    "Win32_UI_Shell",
-    # ShellExecuteW 的显示方式（shell.rs 用默认程序打开文件）
-    "Win32_UI_WindowsAndMessaging",
-] }
+# 请资源管理器重新启动 Kuai（redirect_guard.rs）、发系统通知（toast.rs）、以管理员身份运行
+# （elevate.rs）。要的特性加在根 Cargo.toml
+windows.workspace = true
 
 [dev-dependencies]
 # 界面的自动化测试（src/testkit.rs）：不开窗口跑真的界面，按元素 ID 点、按键、输入

@@ -23,9 +23,5 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # 只用来取目录的身份（卷序列号加文件编号），认出仓库目录被删掉又在原处建了一个
 winapi-util = "0.1"
-# 用户的 PATH（注册表）、改完通知各程序（user_path.rs）；版本和 kuaid 用的一致
-windows-sys = { version = "0.59", features = [
-    "Win32_System_Environment",
-    "Win32_System_Registry",
-    "Win32_UI_WindowsAndMessaging",
-] }
+# 用户的 PATH（注册表）、改完通知各程序（user_path.rs）。要的特性加在根 Cargo.toml
+windows-sys.workspace = true
