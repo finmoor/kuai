@@ -287,7 +287,7 @@ impl RepoView {
 
 /// 在本机的浏览器里打开。
 fn open(url: &str, window: &mut Window, cx: &mut App) {
-    crate::shell::report(crate::shell::open_link(url), window, cx);
+    fr_ui::shell::report(fr_ui::shell::open_link(url), window, cx);
 }
 
 /// 提交右键菜单里的两项：在网页上查看、复制链接。`web` 是（远程，网页，是哪种平台）；提交还没

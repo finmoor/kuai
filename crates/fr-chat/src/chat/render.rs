@@ -8,6 +8,7 @@ use fr_core::agent::{
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -19,7 +20,6 @@ use gpui_kit::*;
 
 use super::model::{self, End, Step};
 use super::{Banner, ChatView, ListRow, Picture, Role};
-use crate::{fonts, ui};
 
 /// 一栏最宽（第六版 `.col` 784 减去两边的 24）
 pub(super) const COLUMN: f32 = 736.;
@@ -1542,7 +1542,7 @@ impl ChatView {
                 .child(ui::clipped("chat-live-proxy", text).flex_shrink(1.))
                 .child(
                     link("chat-proxy-settings", tr("代理设置…"))
-                        .on_click(|_, _, cx| crate::proxy::open_settings(cx)),
+                        .on_click(|_, _, cx| fr_ui::proxy::open_settings(cx)),
                 )
                 .child(
                     link("chat-proxy-cancel", tr("取消"))

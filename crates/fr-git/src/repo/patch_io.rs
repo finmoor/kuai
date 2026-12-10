@@ -16,6 +16,7 @@ use fr_core::patchfile::{self, Fit, MailCommit, PatchFile};
 pub(super) use fr_core::repo::PatchSource as Source;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -28,7 +29,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::ui;
 
 /// 未跟踪的文件最多一个个取这么多个；超了不导出（补丁缺文件会让人误以为都搬走了）
 const UNTRACKED_MAX: usize = 200;
@@ -408,7 +408,7 @@ impl Render for PatchDialog {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_color(muted)
                             .child(commit.id.chars().take(8).collect::<String>()),
                     )

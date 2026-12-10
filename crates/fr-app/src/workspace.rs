@@ -29,6 +29,18 @@ use std::sync::Arc;
 
 use fr_core::i18n::{self, tr, trc};
 use fr_core::tf;
+use fr_git::repo::{RepoEvent, RepoView};
+use fr_git::repo_scan::RepoScan;
+use fr_tasks::tasks::page::{TaskPage, TaskPageEvent};
+use fr_term::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
+use fr_ui::app_state::AppState;
+use fr_ui::history::History;
+use fr_ui::machines::{LOCAL, WorkspaceKey};
+use fr_ui::settings::{Front, RepoEntry};
+use fr_ui::toast::Toasts;
+use fr_ui::ui;
+use fr_ui::ui::ask_name;
+use fr_ui::win::{self, Hwnd};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName;
@@ -45,23 +57,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
-use crate::history::History;
-use crate::machines::{LOCAL, WorkspaceKey};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
-use crate::repo::{RepoEvent, RepoView};
-use crate::repo_scan::RepoScan;
-use crate::settings::{Front, RepoEntry};
 use crate::settings_page::SettingsPage;
-use crate::tasks::page::{TaskPage, TaskPageEvent};
-use crate::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use crate::term_overview::{Go, TermOverview};
-use crate::toast::Toasts;
-use crate::ui;
-use crate::ui::ask_name;
 use crate::update::{UpdateEvent, Updater};
-use crate::win::{self, Hwnd};
 use repo_list::RepoList;
 
 /// 「待查看」提示里会话的名字最多写这么多字
@@ -125,7 +125,7 @@ fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
     match nav {
         Nav::Repo(entry) => {
             let known = entry.server.as_deref().is_none_or(|id| {
-                let direct = crate::machines::split_relay(id).map_or(id, |(via, _)| via);
+                let direct = fr_ui::machines::split_relay(id).map_or(id, |(via, _)| via);
                 app.server(direct).is_some()
             });
             known || tabs.iter().any(|tab| tab.entry.same_repo(entry))
@@ -284,7 +284,7 @@ pub struct Workspace {
     /// 窗口标题上写着的主机名（见 [`Self::sync_title`]）
     titled: Option<SharedString>,
     /// 仓库那一行选的是哪一组（各个窗口各选各的；新窗口从这台主机上次选的开始）
-    group: crate::settings::WsPick,
+    group: fr_ui::settings::WsPick,
     /// 标题栏上选的是「文件」还是「Git」：换仓库时照它显示，没有仓库可看时照它亮
     want_files: bool,
     /// 各个仓库的子仓库、改动数（左栏仓库列表用）
@@ -296,7 +296,7 @@ pub struct Workspace {
     /// 定时任务（会话页左边的「定时任务」）
     tasks_page: Entity<TaskPage>,
     /// SSH 页（标题栏第四格）
-    ssh_page: Entity<crate::ssh::SshPage>,
+    ssh_page: Entity<fr_ssh::ssh::SshPage>,
     settings_page: Entity<SettingsPage>,
     /// 看过的仓库（和子仓库）页，留着再看时不用重读；不画成标签
     tabs: Vec<RepoTab>,
@@ -375,7 +375,7 @@ impl Workspace {
         let tasks_page =
             cx.new(|cx| TaskPage::new(app.clone(), board.clone(), host.clone(), window, cx));
         let ssh_page = cx.new(|cx| {
-            crate::ssh::SshPage::new(app.clone(), board.clone(), host.clone(), window, cx)
+            fr_ssh::ssh::SshPage::new(app.clone(), board.clone(), host.clone(), window, cx)
         });
         let quitting = match primary {
             true => {
@@ -456,7 +456,7 @@ impl Workspace {
             }),
             // 记住窗口的位置和大小
             cx.observe_window_bounds(window, |this, window, cx| {
-                let state = crate::appearance::window_state(window);
+                let state = fr_ui::appearance::window_state(window);
                 match this.primary {
                     true => this
                         .app
@@ -548,7 +548,7 @@ impl Workspace {
                     // 映射到本机的目录都断开（等在路上的写入落到服务器）
                     this.app.update(cx, |app, _| app.unmount_all());
                     // 端口转发的 ssh 都结束，不留在后台
-                    crate::port_forward::stop_all(cx);
+                    fr_ui::port_forward::stop_all(cx);
                     // 终端看过的时刻、各台主机最后一次连着的时刻存盘：下次启动认得出离开期间的新输出
                     this.board.update(cx, |board, _| board.save_memory());
                     // 主窗口藏着：下次启动时别把它也开出来，让再开的窗口里的第一个当主窗口
@@ -571,7 +571,7 @@ impl Workspace {
             cx.subscribe_in(
                 &app,
                 window,
-                |this, app, typed: &crate::app_state::SecretTyped, _, cx| {
+                |this, app, typed: &fr_ui::app_state::SecretTyped, _, cx| {
                     if !this.primary {
                         return;
                     }
@@ -616,22 +616,22 @@ impl Workspace {
             cx.subscribe_in(
                 &app,
                 window,
-                |this, app, notice: &crate::mapping::Notice, _, cx| {
+                |this, app, notice: &fr_ui::mapping::Notice, _, cx| {
                     if !this.primary {
                         return;
                     }
                     let note = match notice {
-                        crate::mapping::Notice::Info(text) => Notification::info(text.clone()),
-                        crate::mapping::Notice::Warning(text) => {
+                        fr_ui::mapping::Notice::Info(text) => Notification::info(text.clone()),
+                        fr_ui::mapping::Notice::Warning(text) => {
                             Notification::warning(text.clone())
                         }
-                        crate::mapping::Notice::Error(text) => Notification::error(text.clone()),
-                        crate::mapping::Notice::NeedWinFsp if !cfg!(windows) => {
+                        fr_ui::mapping::Notice::Error(text) => Notification::error(text.clone()),
+                        fr_ui::mapping::Notice::NeedWinFsp if !cfg!(windows) => {
                             Notification::warning(tr(
                                 "映射需 fuse3。请安装：sudo apt install fuse3（Fedora：sudo dnf install fuse3）。",
                             ))
                         }
-                        crate::mapping::Notice::NeedWinFsp => {
+                        fr_ui::mapping::Notice::NeedWinFsp => {
                             let app = app.clone();
                             let text = tr("映射需安装 WinFsp。");
                             ui::action_note(NotificationType::Warning, text, move |_, _, cx| {
@@ -647,10 +647,10 @@ impl Workspace {
                                     })
                             })
                         }
-                        crate::mapping::Notice::InstallFailed
-                        | crate::mapping::Notice::NoWinget => {
+                        fr_ui::mapping::Notice::InstallFailed
+                        | fr_ui::mapping::Notice::NoWinget => {
                             let text = match notice {
-                                crate::mapping::Notice::NoWinget => tr(
+                                fr_ui::mapping::Notice::NoWinget => tr(
                                     "未找到 winget。请手动安装 WinFsp 后重新映射。",
                                 ),
                                 _ => tr("WinFsp 安装未完成。"),
@@ -661,8 +661,8 @@ impl Workspace {
                                     .small()
                                     .label(tr("打开下载页面"))
                                     .on_click(move |_, window, cx| {
-                                        let result = crate::mapping::open_winfsp_download();
-                                        crate::shell::report(result, window, cx);
+                                        let result = fr_ui::mapping::open_winfsp_download();
+                                        fr_ui::shell::report(result, window, cx);
                                         note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
                                     })
                             })
@@ -684,7 +684,7 @@ impl Workspace {
         }
         // Linux：注销桌面、kill、在终端里按 Ctrl+C 时照常退出（映射断开），见 signals.rs
         #[cfg(target_os = "linux")]
-        if primary && let Some(mut signals) = crate::signals::listen() {
+        if primary && let Some(mut signals) = fr_ui::signals::listen() {
             use futures::StreamExt as _;
             cx.spawn(async move |this, cx| {
                 if let Some(signal) = signals.next().await {
@@ -792,7 +792,7 @@ impl Workspace {
         // 再开的窗口：记下位置（下次启动还原），从会话页开始
         if !primary {
             cx.defer_in(window, |this, window, cx| {
-                let state = crate::appearance::window_state(window);
+                let state = fr_ui::appearance::window_state(window);
                 crate::windows::note_place(this.handle, &this.host, state, cx);
             });
         }
@@ -830,7 +830,7 @@ impl Workspace {
     /// 把设置里的主题、语言应用到窗口上；和上次一样就不动。
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.app.read(cx).settings.clone();
-        let palette = crate::appearance::current_palette(&settings, window);
+        let palette = fr_ui::appearance::current_palette(&settings, window);
         let lang = settings.language.resolve();
         let wanted = Applied {
             palette: palette.id,
@@ -862,12 +862,12 @@ impl Workspace {
         }
         let palette_changed = before.as_ref().map(|a| a.palette) != Some(palette.id);
         if palette_changed {
-            crate::appearance::apply_theme(&settings, window, cx);
+            fr_ui::appearance::apply_theme(&settings, window, cx);
         }
         // 代码字号写进主题（组件库的改动视图、编辑器都按它）；换主题时主题会重置，再写一次
         let code_changed = before.as_ref().map(|a| a.code) != Some(wanted.code);
         if code_changed || palette_changed {
-            crate::zoom::apply(&settings, cx);
+            fr_ui::zoom::apply(&settings, cx);
             // Tab 宽度变了：开着的改动按新的宽度重新排
             let tab_changed = before.as_ref().map(|a| a.code.1) != Some(wanted.code.1);
             if before.is_some() && tab_changed {
@@ -880,7 +880,7 @@ impl Workspace {
         // 界面、对话视图的字体和字号也写在主题里，同上
         let fonts_changed = before.as_ref().map(|a| &a.fonts) != Some(&wanted.fonts);
         if fonts_changed || palette_changed {
-            crate::fonts::apply(&settings, cx);
+            fr_ui::fonts::apply(&settings, cx);
         }
         self.applied = Some(wanted);
         window.refresh();
@@ -1278,9 +1278,9 @@ impl Workspace {
                 let place = tf!(
                     "{repo} · {state}",
                     repo = app.repo_name(&row.entry),
-                    state = crate::term_look::state_text(row)
+                    state = fr_term::term_look::state_text(row)
                 );
-                let color = crate::term_look::state_color(row, cx);
+                let color = fr_term::term_look::state_color(row, cx);
                 (row.label.clone(), place.into(), color)
             })
             .collect();
@@ -1411,7 +1411,7 @@ impl Workspace {
     /// 不是仓库先问是否初始化。
     pub fn open_local_dir(&mut self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
-        crate::open_dir::open_dir(
+        fr_ui::open_dir::open_dir(
             &app,
             None,
             dir,
@@ -1428,7 +1428,7 @@ impl Workspace {
     /// 已经运行时又启动了一次 Kuai（开始菜单、命令行带目录）：显示窗口，带了目录就打开。
     pub fn on_launch_again(
         &mut self,
-        request: crate::instance::Request,
+        request: fr_ui::instance::Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1467,7 +1467,7 @@ impl Workspace {
     /// 一共有几个本机终端的程序正在运行（退出 Kuai 时将结束）：打开的标签页中的，加上关掉的标签页
     /// 留下的。
     fn live_terminals(&self, cx: &App) -> usize {
-        self.open_terminals(cx) + crate::repo::parked_terminals_running(cx)
+        self.open_terminals(cx) + fr_git::repo::parked_terminals_running(cx)
     }
 
     /// 这个窗口打开着的标签页里的本机终端（关掉的标签页留下的另算，各窗口共用）。
@@ -1511,7 +1511,7 @@ impl Workspace {
         let app = self.app.read(cx);
         let gone = |entry: &RepoEntry| {
             entry.server.as_deref().is_some_and(|id| {
-                let direct = crate::machines::split_relay(id).map_or(id, |(via, _)| via);
+                let direct = fr_ui::machines::split_relay(id).map_or(id, |(via, _)| via);
                 app.server(direct).is_none()
             })
         };
@@ -1656,7 +1656,7 @@ impl Workspace {
     pub(crate) fn sync_title(&mut self, window: &mut Window, cx: &App) {
         let name = self.app.read(cx).machine_name(&self.host);
         if self.titled.as_ref() != Some(&name) {
-            window.set_window_title(&format!("{name} - {}", crate::app_title()));
+            window.set_window_title(&format!("{name} - {}", fr_ui::app_title()));
             self.titled = Some(name);
         }
     }
@@ -1665,7 +1665,7 @@ impl Workspace {
     fn new_terminal_for(
         &mut self,
         entry: RepoEntry,
-        start: Option<crate::presets::Start>,
+        start: Option<fr_ui::presets::Start>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2103,7 +2103,7 @@ impl Workspace {
         self.seen_terminal(row, window, cx);
     }
 
-    /// 批注填进会话（[`crate::notes`]）：对话会话填进输入框，发出去以后删批注；终端里的 AI 当粘贴送进
+    /// 批注填进会话（[`fr_ui::notes`]）：对话会话填进输入框，发出去以后删批注；终端里的 AI 当粘贴送进
     /// 它的输入框，送到了就删。然后到会话页显示它，看过再发。
     fn fill_session(
         &mut self,
@@ -2121,7 +2121,7 @@ impl Workspace {
         };
         log::info!("批注填入会话：{}（{} 条）", id.term, notes.len());
         if row.agent.is_some() {
-            crate::chat::fill(id, text, entry.clone(), notes.to_vec(), window, cx);
+            fr_chat::chat::fill(id, text, entry.clone(), notes.to_vec(), window, cx);
             self.go_to_terminal(&row, window, cx);
             return;
         }
@@ -2141,7 +2141,7 @@ impl Workspace {
         cx.spawn_in(window, async move |_, cx| {
             let result = call.await;
             cx.update(|window, cx| match result {
-                Ok(()) => crate::notes::remove(&entry, &notes, cx),
+                Ok(()) => fr_ui::notes::remove(&entry, &notes, cx),
                 Err(err) => {
                     let text = tf!("填入失败：{err}", err = format!("{err:#}"));
                     window.push_notification(Notification::error(text), cx);
@@ -2219,7 +2219,7 @@ impl Workspace {
     /// 点了系统通知：把窗口叫到前面，前往那个终端（它已经不在了就只叫窗口）。
     fn toast_clicked(
         &mut self,
-        click: &crate::toast::Click,
+        click: &fr_ui::toast::Click,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2299,8 +2299,8 @@ impl Workspace {
         let app = self.app.read(cx);
         let repo = app.repo_name(&row.entry);
         let wait = match row.kind {
-            crate::term_board::Kind::Agent(agent) => agent.wait(&app.settings.term_alerts),
-            _ => crate::term_board::QUIET,
+            fr_term::term_board::Kind::Agent(agent) => agent.wait(&app.settings.term_alerts),
+            _ => fr_term::term_board::QUIET,
         };
         // 对话会话的名字是第一句话，可能很长：提示里只写开头
         let name: SharedString = match row.label.chars().count() > NOTE_NAME_MAX {
@@ -2322,7 +2322,7 @@ impl Workspace {
             (None, _) => tf!(
                 "{repo} · 静默超过 {span}，可能在等待确认",
                 repo,
-                span = crate::term_board::span(wait)
+                span = fr_term::term_board::span(wait)
             ),
         };
         let body = match row.last.trim() {
@@ -2447,7 +2447,7 @@ impl Workspace {
     /// 获取、拉取、推送这些操作的快捷键：交给当前仓库（在子仓库里就是子仓库）。
     pub fn git_in_active(
         &mut self,
-        op: crate::repo::GitShortcut,
+        op: fr_git::repo::GitShortcut,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2500,7 +2500,7 @@ impl Workspace {
 
     /// Ctrl+Shift+`：当前仓库再开一个终端，切到它的终端页显示它（在会话页上时开在那里）。
     pub fn new_terminal_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = crate::presets::default_start(&self.active_machine(), cx);
+        let start = fr_ui::presets::default_start(&self.active_machine(), cx);
         self.start_terminal_in_active(start, window, cx);
     }
 
@@ -2514,11 +2514,11 @@ impl Workspace {
     ) {
         let start = match preset.is_empty() {
             true => None,
-            false => match crate::presets::all(&self.active_machine(), cx)
+            false => match fr_ui::presets::all(&self.active_machine(), cx)
                 .into_iter()
                 .find(|p| p.id == preset)
             {
-                Some(found) => Some(crate::presets::Start::of(&found)),
+                Some(found) => Some(fr_ui::presets::Start::of(&found)),
                 None => return,
             },
         };
@@ -2528,7 +2528,7 @@ impl Workspace {
     /// 新建终端的快捷键用哪台主机的预设：在仓库上是仓库所在的那台，别处是窗口的主机。
     fn active_machine(&self) -> String {
         match self.active_repo() {
-            Some(tab) => crate::machines::machine_of(&tab.entry).to_string(),
+            Some(tab) => fr_ui::machines::machine_of(&tab.entry).to_string(),
             None => self.host.clone(),
         }
     }
@@ -2537,7 +2537,7 @@ impl Workspace {
     /// 当前仓库里。
     fn start_terminal_in_active(
         &mut self,
-        start: Option<crate::presets::Start>,
+        start: Option<fr_ui::presets::Start>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2634,14 +2634,14 @@ impl Workspace {
         let mut rows = Vec::new();
         let mut runners = std::collections::HashMap::new();
         let keymap = &self.app.read(cx).settings.keymap;
-        for entry in crate::keymap::entries(cx) {
+        for entry in fr_ui::keymap::entries(cx) {
             // 面板自己不列；只列出来看的（终端里的键）没有可做的事
             let Some(action) = entry.make_action().filter(|_| entry.id != "quick") else {
                 continue;
             };
-            let keys = crate::keymap::keys_of(&entry, keymap)
+            let keys = fr_ui::keymap::keys_of(&entry, keymap)
                 .first()
-                .map(|keys| crate::keymap::display(keys))
+                .map(|keys| fr_ui::keymap::display(keys))
                 .unwrap_or_default();
             // 新建终端的各个预设只有名字（「Claude Code」），前面说清是做什么
             let name: SharedString = match entry.preset.is_some() {
@@ -2651,7 +2651,7 @@ impl Workspace {
             // Git、文件这两组只在仓库页里有用：别的页面上灰着并写原因，和下面不带快捷键的那些一样
             let needs_repo = matches!(
                 entry.group,
-                crate::keymap::Group::Git | crate::keymap::Group::File
+                fr_ui::keymap::Group::Git | fr_ui::keymap::Group::File
             );
             rows.push(CommandRow {
                 id: entry.id.clone(),
@@ -2663,7 +2663,7 @@ impl Workspace {
             runners.insert(entry.id.clone(), PaletteRun::Action(action));
         }
         let view = repo.map(|repo| repo.read(cx));
-        for command in crate::repo::palette_commands(view, cx) {
+        for command in fr_git::repo::palette_commands(view, cx) {
             rows.push(CommandRow {
                 id: command.id.to_string(),
                 name: command.name,
@@ -2850,7 +2850,7 @@ impl Workspace {
             && app.settings.servers().is_empty()
             && self.tabs.is_empty()
             && app
-                .repos_on(crate::machines::LOCAL)
+                .repos_on(fr_ui::machines::LOCAL)
                 .is_some_and(|repos| repos.is_empty())
     }
 
@@ -2887,7 +2887,7 @@ impl Workspace {
                             .px(px(8.))
                             .rounded(px(9.))
                             .bg(primary.opacity(0.14))
-                            .text_size(crate::ui::text_px(11.))
+                            .text_size(fr_ui::ui::text_px(11.))
                             .text_color(primary)
                             .child(tr("推荐")),
                     )
@@ -2909,13 +2909,13 @@ impl Workspace {
                     .child(Icon::new(icon).size(px(22.)))
                     .into_any_element(),
                 div()
-                    .text_size(crate::ui::text_px(15.))
+                    .text_size(fr_ui::ui::text_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb(px(4.))
                     .child(title)
                     .into_any_element(),
                 div()
-                    .text_size(crate::ui::text_px(12.5))
+                    .text_size(fr_ui::ui::text_px(12.5))
                     .text_color(muted)
                     .whitespace_normal()
                     .child(desc)
@@ -2930,7 +2930,7 @@ impl Workspace {
                 .px(px(8.))
                 .gap(px(9.))
                 .rounded(px(7.))
-                .text_size(crate::ui::text_px(13.))
+                .text_size(fr_ui::ui::text_px(13.))
                 .cursor_pointer()
                 .hover(|s| s.bg(secondary))
                 .when(first, |row| {
@@ -2955,14 +2955,14 @@ impl Workspace {
             .child(img(kuai_logo()).size(px(68.)).mb(px(14.)))
             .child(
                 div()
-                    .text_size(crate::ui::text_px(24.))
+                    .text_size(fr_ui::ui::text_px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .mb(px(6.))
                     .child(tr("欢迎使用 Kuai")),
             )
             .child(
                 div()
-                    .text_size(crate::ui::text_px(13.5))
+                    .text_size(fr_ui::ui::text_px(13.5))
                     .text_color(muted)
                     .mb(px(26.))
                     .text_center()
@@ -2992,7 +2992,7 @@ impl Workspace {
                             .child(
                                 h_flex()
                                     .gap(px(4.))
-                                    .text_size(crate::ui::text_px(12.5))
+                                    .text_size(fr_ui::ui::text_px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(primary)
                                     .child(tr("添加主机…"))
@@ -3073,7 +3073,7 @@ impl Workspace {
                 div()
                     .id("welcome-skip")
                     .mt(px(22.))
-                    .text_size(crate::ui::text_px(12.5))
+                    .text_size(fr_ui::ui::text_px(12.5))
                     .text_color(muted)
                     .cursor_pointer()
                     .hover(|s| s.text_color(fg).underline())
@@ -3111,7 +3111,7 @@ fn tab_shell(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div
         .px(px(12.))
         .gap(px(6.))
         .rounded(px(7.))
-        .text_size(crate::ui::text_px(13.))
+        .text_size(fr_ui::ui::text_px(13.))
         .cursor_pointer()
         .when(selected, |tab| tab.bg(selected_bg).text_color(fg))
         .when(!selected, |tab| {
@@ -3157,9 +3157,9 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
         Some(loaded) if loaded.live => (tr("已连接").into(), theme.success),
         Some(_) => (tr("已断开").into(), theme.muted_foreground),
         None => match state.status(machine) {
-            crate::app_state::ConnStatus::Connecting => (tr("正在连接…").into(), theme.primary),
+            fr_ui::app_state::ConnStatus::Connecting => (tr("正在连接…").into(), theme.primary),
             // 和服务器页一样写「连接失败」（原因在服务器页上）
-            crate::app_state::ConnStatus::Failed(_) => (tr("连接失败").into(), theme.danger),
+            fr_ui::app_state::ConnStatus::Failed(_) => (tr("连接失败").into(), theme.danger),
             _ => (tr("未连接").into(), theme.muted_foreground),
         },
     }
@@ -3375,7 +3375,7 @@ impl QuickOpen {
 
     /// 仓库在不在筛的那个工作区里（子仓库跟着它所在的仓库算）。
     fn in_filter(&self, app: &AppState, entry: &RepoEntry, filter: &str) -> bool {
-        use crate::settings::WsPick;
+        use fr_ui::settings::WsPick;
         match filter {
             "" => true,
             "-" => scope::in_group(app, &self.host, entry, &WsPick::Unbound),
@@ -3543,7 +3543,7 @@ impl QuickOpen {
                     .when(lit, |chip| chip.bg(active))
                     .when(!lit, |chip| chip.hover(|s| s.bg(hover)))
                     .cursor_pointer()
-                    .text_size(crate::ui::text_px(12.))
+                    .text_size(fr_ui::ui::text_px(12.))
                     .text_color(foreground)
                     .children(hue.map(|hue| div().flex_none().size(px(8.)).rounded(px(2.)).bg(hue)))
                     .when(id == "-", |chip| {
@@ -3559,7 +3559,7 @@ impl QuickOpen {
                     .child(name)
                     .child(
                         div()
-                            .text_size(crate::ui::text_px(11.))
+                            .text_size(fr_ui::ui::text_px(11.))
                             .text_color(muted)
                             .child(n.to_string()),
                     )
@@ -3571,7 +3571,7 @@ impl QuickOpen {
             h_flex()
                 .flex_wrap()
                 .gap(px(6.))
-                .text_size(crate::ui::text_px(12.))
+                .text_size(fr_ui::ui::text_px(12.))
                 .text_color(muted)
                 .child(div().flex_none().mr(px(2.)).child(tr("工作区")))
                 .children(chips)

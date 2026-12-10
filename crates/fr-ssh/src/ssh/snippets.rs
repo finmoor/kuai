@@ -111,7 +111,7 @@ impl SshPage {
             n => tf!("{n} 台主机的「连接后运行」将清空。", n = n.to_string()),
         };
         let (app, home, id) = (self.app.clone(), self.home.clone(), snippet.id.clone());
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("删除快捷命令 {name}？", name = snippet.name),
             detail,
             tr("删除"),

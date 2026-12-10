@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::text::human_size;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::popover::{Popover, PopoverState};
@@ -14,8 +16,6 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::text::human_size;
-use crate::ui;
 use crate::update::{self, Problem, Release, Stage, Updater};
 
 /// 标题栏上的小牌：有新版本（没跳过）、正在下、下好了、出了错时才有。
@@ -181,7 +181,7 @@ fn popover_body(
                     .text_xs()
                     .text_color(muted)
                     // .deb 的启动时不会自己装（要管理员授权），还得点这个按钮
-                    .child(match crate::packaging::deb() {
+                    .child(match fr_ui::packaging::deb() {
                         true => tr("安装需管理员授权。"),
                         false => tr("下次启动 Kuai 时生效。"),
                     }),
@@ -432,7 +432,7 @@ fn page_link(release: &Release) -> Button {
         .small()
         .label(tr("完整更新说明"))
         .on_click(move |_, window, cx| {
-            crate::shell::report(crate::shell::open_url(&page), window, cx)
+            fr_ui::shell::report(fr_ui::shell::open_url(&page), window, cx)
         })
 }
 
@@ -444,7 +444,7 @@ fn downloads_link(release: Option<&Release>) -> Button {
         .small()
         .label(tr("前往下载页"))
         .on_click(move |_, window, cx| {
-            crate::shell::report(crate::shell::open_url(&page), window, cx)
+            fr_ui::shell::report(fr_ui::shell::open_url(&page), window, cx)
         })
 }
 
@@ -543,7 +543,7 @@ fn problem_hint(problem: &Problem, muted: Hsla) -> Option<Div> {
             .text_color(muted)
             .child(
                 div()
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .child(dir.to_string_lossy().to_string()),
             )
             .child(

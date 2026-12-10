@@ -18,6 +18,12 @@ use std::collections::{HashMap, HashSet};
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
+use fr_term::term_board::{Row, TermBoard, TermId, free_number};
+use fr_term::terminal::{self, Launch, SshLaunch, SshState, TerminalView};
+use fr_ui::app_state::{AppState, HostConnected};
+use fr_ui::machines::LOCAL;
+use fr_ui::settings::{Target, TermSlot};
+use fr_ui::ui;
 use futures::FutureExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,13 +34,6 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::{AppState, HostConnected};
-use crate::machines::LOCAL;
-use crate::settings::{Target, TermSlot};
-use crate::term_board::{Row, TermBoard, TermId, free_number};
-use crate::terminal::{self, Launch, SshLaunch, SshState, TerminalView};
-use crate::ui;
 
 pub mod data;
 mod detail;
@@ -674,7 +673,7 @@ impl SshPage {
         let rows = self.rows(cx);
         let tabs = &self.tabs;
         self.files.retain(|host, _| {
-            let mine = |entry: &crate::settings::RepoEntry| data::host_of(entry) == Some(host);
+            let mine = |entry: &fr_ui::settings::RepoEntry| data::host_of(entry) == Some(host);
             rows.iter().any(|row| mine(&row.entry)) || tabs.iter().any(|tab| mine(&tab.slot.entry))
         });
     }
@@ -826,7 +825,7 @@ impl SshPage {
             return;
         }
         let (this, slot) = (cx.entity().downgrade(), slot.clone());
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             tf!("结束 {host} 的{name}？", host = host, name = line.name),
             tr("将断开 SSH 连接并终止终端中的程序。此操作无法撤销。").to_string(),
             tr("结束终端"),
@@ -886,7 +885,7 @@ impl SshPage {
             Some(row) if row.named => row.label.to_string(),
             _ => String::new(),
         };
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("重命名终端"),
             tr("留空使用默认名称"),
             current,
@@ -976,7 +975,7 @@ impl SshPage {
     /// 马上就跟手（同 `side_split::drag`）。
     fn drag_side(
         &mut self,
-        event: &DragMoveEvent<crate::side_split::DragSide>,
+        event: &DragMoveEvent<fr_ui::side_split::DragSide>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1361,7 +1360,7 @@ impl SshPage {
                         .children(items),
                 ),
             )
-            .children((!narrow).then(|| crate::side_split::ssh_handle("ssh-side-split", &self.app)))
+            .children((!narrow).then(|| fr_ui::side_split::ssh_handle("ssh-side-split", &self.app)))
             .into_any_element()
     }
 
@@ -1532,7 +1531,7 @@ impl SshPage {
                 ui::clipped("ssh-head-address", address)
                     .flex_1()
                     .ml(px(6.))
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.))
                     .text_color(dim)
             }));
@@ -1548,7 +1547,7 @@ impl SshPage {
             .children(split)
             .children(snippets)
             .children(detail)
-            .child(crate::ui::more_tools(
+            .child(fr_ui::ui::more_tools(
                 "ssh-term-more",
                 self.line_menu(line, cx),
             ))
@@ -1646,7 +1645,7 @@ impl SshPage {
                             cover.child(
                                 div()
                                     .max_w(px(560.))
-                                    .font_family(crate::fonts::mono())
+                                    .font_family(fr_ui::fonts::mono())
                                     .text_size(ui::text_px(12.5))
                                     .text_color(muted)
                                     .whitespace_normal()
@@ -1709,7 +1708,7 @@ impl SshPage {
                         .child(
                             ui::clipped("ssh-lost-why", why)
                                 .flex_1()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .text_size(ui::text_px(12.))
                                 .text_color(muted),
                         )
@@ -1884,7 +1883,7 @@ impl Render for SshPage {
             .size_full()
             .track_focus(&self.focus)
             .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
+                |this, event: &DragMoveEvent<fr_ui::side_split::DragSide>, window, cx| {
                     this.drag_side(event, window, cx);
                     cx.notify();
                 },

@@ -18,4 +18,4 @@ pub mod logon;
 pub mod page;
 pub mod text;
 
-pub use crate::task_state::*;
+pub use fr_ui::task_state::*;

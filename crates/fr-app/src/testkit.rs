@@ -15,15 +15,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use fr_ui::app_state::AppState;
+use fr_ui::machines::LOCAL;
+use fr_ui::settings::Settings;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, MouseButton, TestAppContext,
     Window, WindowBounds, WindowOptions, px, size,
 };
 
-use crate::app_state::AppState;
-use crate::machines::LOCAL;
-use crate::settings::Settings;
 use crate::workspace::{Role, Workspace};
 
 /// 等界面变化最多等多久：接的是真的 kuaid、真的 git，慢的 CI 机器上也够
@@ -83,7 +83,7 @@ impl Ui {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
-            crate::fonts::init(cx);
+            fr_ui::fonts::init(cx);
         });
         Ui {
             dir,
@@ -138,14 +138,14 @@ impl Ui {
         cx: &mut TestAppContext,
     ) -> (AnyWindowHandle, Entity<Workspace>, Entity<AppState>) {
         cx.update(|cx| {
-            crate::keymap::sync(&settings, cx);
-            crate::terminal::set_prefs(&settings.terminal, cx);
+            fr_ui::keymap::sync(&settings, cx);
+            fr_term::terminal::set_prefs(&settings.terminal, cx);
             let app = cx.new(|cx| AppState::new(settings, cx));
             crate::wire(&app, cx);
-            crate::presets::init(&app, cx);
+            fr_ui::presets::init(&app, cx);
             let updater = cx.new(|cx| crate::update::Updater::new(app.clone(), cx));
-            let board = cx.new(|cx| crate::term_board::TermBoard::new(app.clone(), cx));
-            cx.set_global(crate::term_board::BoardHandle(board.clone()));
+            let board = cx.new(|cx| fr_term::term_board::TermBoard::new(app.clone(), cx));
+            cx.set_global(fr_term::term_board::BoardHandle(board.clone()));
             cx.set_global(crate::windows::Shared {
                 app: app.clone(),
                 updater: updater.clone(),
@@ -177,7 +177,7 @@ impl Ui {
         wait(cx, "本机的 kuaid 连上", move |cx| {
             matches!(
                 app.read(cx).status(LOCAL),
-                crate::app_state::ConnStatus::Ready(_)
+                fr_ui::app_state::ConnStatus::Ready(_)
             )
         })
         .await;

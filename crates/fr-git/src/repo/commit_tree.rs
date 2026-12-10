@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use fr_core::i18n::tr;
 use fr_core::repo::{BlobAsk, TreeAsk};
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
@@ -19,7 +20,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::file_tree::{self, Row as ListRow};
-use crate::ui;
 
 /// 全部文件最多列这么多行（目录展开得太多时）：再多一下子画不过来，用过滤框找
 const MAX_ROWS: usize = 1500;
@@ -330,7 +330,7 @@ impl RepoView {
                         preview.note = Some(
                             tf!(
                                 "文件过大（{size}），请另存后查看。",
-                                size = crate::text::human_size(blob.size)
+                                size = fr_ui::text::human_size(blob.size)
                             )
                             .into(),
                         )
@@ -339,7 +339,7 @@ impl RepoView {
                         preview.note = Some(tr("二进制文件，请另存后查看。").into())
                     }
                     Ok((_, bytes)) => {
-                        let text = crate::text::decode(&bytes).replace("\r\n", "\n");
+                        let text = fr_ui::text::decode(&bytes).replace("\r\n", "\n");
                         let (lang, _) = super::files::language(&shown);
                         let editor = cx.new(|cx| {
                             EditorState::new(window, cx)
@@ -399,7 +399,7 @@ impl RepoView {
             };
             let result = (channel.repo_blob(&ask).await).and_then(|(blob, bytes)| {
                 if blob.truncated {
-                    let size = crate::text::human_size(blob.size);
+                    let size = fr_ui::text::human_size(blob.size);
                     anyhow::bail!(tf!("文件过大（{size}）", size));
                 }
                 std::fs::write(&dest, bytes).map_err(anyhow::Error::from)

@@ -16,6 +16,9 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::repo::BlobAsk;
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::text::human_size;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -24,9 +27,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::files::{Class, IMAGE_LIMIT, classify};
-use crate::app_state::AppState;
-use crate::text::human_size;
-use crate::ui;
 
 /// 一边的图从哪取。
 #[derive(Clone, Debug, PartialEq, Eq)]

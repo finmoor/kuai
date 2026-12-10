@@ -545,7 +545,7 @@ impl RepoView {
         let (title, description) = (title.into(), description.into());
         let view = cx.entity().downgrade();
         let action = Rc::new(action);
-        crate::ui::cancel_pending_tip(window, cx);
+        fr_ui::ui::cancel_pending_tip(window, cx);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, action) = (view.clone(), action.clone());
             let run = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -778,7 +778,7 @@ impl RepoView {
             // 带上「添加远程…」直达；带按钮的通知默认不自己收起，这条 5 秒后收起（鼠标停在上面时不收），
             // 原来一直不消失，切到别的页还盖在右下角
             let view = cx.entity().downgrade();
-            let note = crate::ui::action_note(
+            let note = fr_ui::ui::action_note(
                 NotificationType::Warning,
                 tr("未配置远程。"),
                 move |_, _, cx| {

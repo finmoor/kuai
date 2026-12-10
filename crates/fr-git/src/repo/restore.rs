@@ -110,7 +110,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = crate::settings::base_name(&path).to_string();
+        let name = fr_ui::settings::base_name(&path).to_string();
         // 工作区里这个文件现在有没有没提交的改动、在不在
         let entry = self
             .status

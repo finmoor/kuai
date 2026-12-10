@@ -21,39 +21,24 @@ mod windows;
 mod workspace;
 mod worktree_page;
 
-#[allow(unused_imports)]
-use fr_chat::chat;
-#[allow(unused_imports)]
-use fr_git::{clone, repo, repo_rows, repo_scan};
-#[allow(unused_imports)]
-use fr_ssh::{host_add, host_form, ssh};
-#[allow(unused_imports)]
-use fr_tasks::tasks;
-#[allow(unused_imports)]
-use fr_term::{term_board, term_end, term_look, term_split, terminal};
-#[cfg(target_os = "linux")]
-#[allow(unused_imports)]
-use fr_ui::signals;
-#[allow(unused_imports)]
-use fr_ui::{
-    CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch, FindCommit,
-    FocusSwitch, FocusSwitchBack, GoBack, GoForward, GoToHead, NewBranch, NewTerminal, NextProgram,
-    NextTab, OpenSettings, OpenTerminal, OpenTerminalRepo, PickNewTerminal, PopStash, PrevProgram,
-    PrevTab, Pull, Push, QuickOpen, Refresh, RenameTerminal, SaveFile, ShowChanges, ShowFiles,
-    ShowHistory, ShowTerminals, StashChanges, ToggleFrameOverlay, TogglePreview, ToggleSidebar,
-    app_state, app_title, appearance, autostart, browser, copies, desktop, diagnose, elevate,
-    ext_tools, fonts, graph_paint, history, hooks, images, instance, keymap, link_open, machines,
-    mapping, notes, open_dir, open_with, packaging, palette, port_forward, presets, proxy,
-    quota_state, redirect_guard, secrets, settings, shell, side_split, ssh_state, task_state,
-    term_memory, text, toast, ui, web_serve, win, ws_links, zoom,
-};
 use std::path::PathBuf;
 
+use fr_chat::chat;
+use fr_git::repo;
+use fr_term::{term_board, terminal};
+use fr_ui::app_state::AppState;
+use fr_ui::{
+    CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch, FindCommit, GoBack,
+    GoForward, GoToHead, NewBranch, NewTerminal, NextProgram, NextTab, OpenSettings, OpenTerminal,
+    PickNewTerminal, PopStash, PrevProgram, PrevTab, Pull, Push, QuickOpen, Refresh, SaveFile,
+    ShowChanges, ShowFiles, ShowHistory, ShowTerminals, StashChanges, ToggleFrameOverlay,
+    TogglePreview, ToggleSidebar, app_state, app_title, appearance, autostart, desktop, fonts,
+    hooks, instance, keymap, packaging, presets, redirect_guard, secrets, settings, toast,
+};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{MoveToNextWord, MoveToPreviousWord};
 use gpui_kit::*;
 
-use crate::app_state::AppState;
 use crate::workspace::Workspace;
 
 /// 焦点在终端里时，键位表里出现过的键除了终端里也可用的快捷键（[`keymap::terminal_keeps`]，再加上

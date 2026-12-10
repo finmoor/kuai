@@ -11,10 +11,10 @@ use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fr_core::quota as q;
+use fr_ui::quota_state::{Book, span_used};
 use gpui_kit::component::skeleton::Skeleton;
 
 use super::*;
-use crate::quota_state::{Book, span_used};
 
 /// 多久问一次 kuaid
 const POLL: Duration = Duration::from_secs(300);
@@ -708,7 +708,7 @@ impl QuotaPanel {
                     .mt(px(5.))
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
-                    .child(crate::chat::reset_label(at))
+                    .child(fr_chat::chat::reset_label(at))
             }))
             .into_any_element()
     }

@@ -5,13 +5,14 @@
 //! 分支和改动的文件数从仓库读（和工作区页的子仓库总览同一套读法，[`summarize`]），加上
 //! `git diff --numstat HEAD` 的增删行数；读过的过 [`STALE`] 再要才重读。
 //!
-//! [`summarize`]: crate::repo::summarize
+//! [`summarize`]: fr_git::repo::summarize
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use fr_git::repo::Summary;
+
 use super::*;
-use crate::repo::Summary;
 
 /// 读过的过这么久再要就重读
 const STALE: Duration = Duration::from_secs(20);
@@ -131,7 +132,7 @@ impl TermOverview {
         let entry = entry.clone();
         cx.spawn(async move |this, cx| {
             let path = entry.path.clone();
-            let summary = crate::repo::summarize(channel.clone(), path.clone()).await;
+            let summary = fr_git::repo::summarize(channel.clone(), path.clone()).await;
             // 工作区相对 HEAD（已暂存的、没暂存的都算）
             let ask = fr_core::repo::DiffAsk {
                 from: Some(fr_core::repo::End::Commit("HEAD".into())),
@@ -275,7 +276,7 @@ impl TermOverview {
             .child(
                 ui::clipped("details-path", path)
                     .flex_1()
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.))
                     .text_color(tones.dim),
             )
@@ -303,7 +304,7 @@ impl TermOverview {
                             .icon(ui::icon_small(IconName::ChevronDown))
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                                crate::repo::open_in_items(
+                                fr_git::repo::open_in_items(
                                     menu,
                                     &menu_dir,
                                     &menu_via,
@@ -322,11 +323,11 @@ impl TermOverview {
                     row.on_click(move |_, window, cx| {
                         let result = match &open_server {
                             Some(server) => {
-                                crate::shell::open_vscode_remote(&server.destination, &open_dir)
+                                fr_ui::shell::open_vscode_remote(&server.destination, &open_dir)
                             }
-                            None => crate::shell::open_vscode(&open_dir),
+                            None => fr_ui::shell::open_vscode(&open_dir),
                         };
-                        crate::shell::report(result, window, cx);
+                        fr_ui::shell::report(result, window, cx);
                     })
                 })
         };
@@ -358,7 +359,7 @@ impl TermOverview {
                     tr("改动"),
                     h_flex()
                         .gap(px(6.))
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .child(div().text_color(success).child(format!("+{add}")))
                         .child(div().text_color(danger).child(format!("−{del}")))
                         .into_any_element(),
@@ -392,7 +393,7 @@ impl TermOverview {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_size(ui::text_px(13.))
                             .child(branch),
                     ),
@@ -431,13 +432,13 @@ impl TermOverview {
                 let (slot, on) = (row.slot(), looking(row));
                 list = list.child(
                     Self::session_row(("details-session", at), on, cx)
-                        .child(crate::term_look::agent_icon(row, cx))
+                        .child(fr_term::term_look::agent_icon(row, cx))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(crate::term_look::term_name(row, cx)),
+                                .child(fr_term::term_look::term_name(row, cx)),
                         )
                         .child(self.status_badge(row, cx).ml_auto())
                         .when(!on, |el| {

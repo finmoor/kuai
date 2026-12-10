@@ -203,7 +203,7 @@ impl SshPage {
                     let save = async move {
                         let mut each = secrets.iter();
                         each.find_map(|(host, secret)| {
-                            crate::secrets::set(&data::loose(host), secret).err()
+                            fr_ui::secrets::set(&data::loose(host), secret).err()
                         })
                     };
                     cx.background_spawn(save).await

@@ -128,7 +128,7 @@ fn group_hints(tree: GroupTree, parent: Option<&str>) -> (SharedString, SharedSt
         match parent.and_then(|parent| tree.value(parent, field)) {
             Some((value, from)) => {
                 let value = match field {
-                    GroupField::IdentityFile => crate::settings::base_name(value),
+                    GroupField::IdentityFile => fr_ui::settings::base_name(value),
                     _ => value,
                 };
                 tf!("留空沿用上级：{value}（{group}）", value, group = from.name).into()
@@ -464,7 +464,7 @@ impl SshPage {
             detail.push('\n');
             detail.push_str(tf!("将结束 {n} 个终端。", n = count.to_string()).trim_end());
         }
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("移除主机 {name}？", name = host.name),
             detail,
             tr("移除主机"),
@@ -660,7 +660,7 @@ impl SshPage {
             None => Filter::All,
         };
         let (this, id) = (cx.entity().downgrade(), id.to_string());
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("删除分组 {name}？", name),
             detail,
             tr("删除分组"),
@@ -1293,7 +1293,7 @@ impl SshPage {
         let auth: SharedString = match (server.password_auth, &resolved.identity_file) {
             (true, _) => tr("密码").into(),
             (false, Some(file)) => {
-                tf!("密钥 {file}", file = crate::settings::base_name(file)).into()
+                tf!("密钥 {file}", file = fr_ui::settings::base_name(file)).into()
             }
             (false, None) => tr("密钥").into(),
         };
@@ -1381,7 +1381,7 @@ impl SshPage {
                     )
                     .child(status.text_size(ui::text_px(12.)).text_color(muted)),
             )
-            .child(crate::ui::more_tools("ssh-host-more", menu))
+            .child(fr_ui::ui::more_tools("ssh-host-more", menu))
             .child(
                 ui::head_button("ssh-panel-close", IconName::X, false, cx)
                     .tooltip(|window, cx| ui::tip(tr("关闭"), window, cx))

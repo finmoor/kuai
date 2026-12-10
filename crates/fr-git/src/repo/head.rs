@@ -7,6 +7,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -18,7 +19,6 @@ use gpui_kit::*;
 use super::menus::MenuFn;
 use super::sidebar::{DraggedRef, SideSection};
 use super::{RepoEvent, RepoView, ops};
-use crate::ui;
 
 /// 顶栏的高度（同会话页）
 pub(super) const HEAD_HEIGHT: f32 = 48.;
@@ -57,7 +57,7 @@ impl RepoView {
             .as_ref()
             .is_some_and(|st| !st.entries.is_empty());
         let labels = f32::from(self.viewport.width) - self.sizes(cx).sidebar >= LABELS_MIN;
-        let key = |id: &str| crate::keymap::label(id, cx).unwrap_or_default();
+        let key = |id: &str| fr_ui::keymap::label(id, cx).unwrap_or_default();
         let fetching = running(tr("获取")) || self.auto_fetching();
         let fetch = self.fetch_brief(cx);
         let fetch_tip = match &fetch {
@@ -334,7 +334,7 @@ impl RepoView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(crate::fonts::mono())
+                                    .font_family(fr_ui::fonts::mono())
                                     .text_size(ui::text_px(13.))
                                     .child(branch),
                             )
@@ -555,10 +555,10 @@ impl RepoView {
             .cloned();
         // 经别的主机连的（A>B）：本机连不到它，外部终端和 VS Code 都用不了
         let via = (self.entry.server.as_deref())
-            .and_then(crate::machines::split_relay)
+            .and_then(fr_ui::machines::split_relay)
             .map(|(via, _)| self.app.read(cx).machine_name(via));
         let web = self.web_menu(cx).map(std::rc::Rc::new);
-        let refresh_key = crate::keymap::label("refresh", cx);
+        let refresh_key = fr_ui::keymap::label("refresh", cx);
         Box::new(move |menu, window, cx| {
             // 名称，行尾一段弱化的字（快捷键、个数）
             let item =
@@ -650,7 +650,7 @@ impl RepoView {
                     }))
                 }
             };
-            crate::mapping::entry_items(menu, &app, &entry, cx)
+            fr_ui::mapping::entry_items(menu, &app, &entry, cx)
         })
     }
 }

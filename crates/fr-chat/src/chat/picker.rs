@@ -5,15 +5,14 @@ use std::rc::Rc;
 
 use fr_core::agent::{Agent, Model, TIER_STANDARD, Tier};
 use fr_core::i18n::{tr, tr_key, trc};
+use fr_ui::{fonts, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{fonts, presets, ui};
-
-pub use crate::ui::SEARCH_FROM;
+pub use fr_ui::ui::SEARCH_FROM;
 
 /// 搜索框里的字对得上这个模型：每个词都出现在编号、名字或说明里（不分大小写）。
 pub fn model_hit(query: &str, id: &str, name: &str, detail: &str) -> bool {

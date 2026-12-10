@@ -22,6 +22,12 @@ use fr_core::schedule::{Schedule, Wall};
 use fr_core::task::PromptVia;
 use fr_core::tasks::{Outcome, Run, Task as TaskDef, TaskOp, Trigger};
 use fr_core::tf;
+use fr_term::term_board::{Shown, TermBoard, TermId, TermState};
+use fr_term::terminal::{LinkBase, TerminalEvent, TerminalView};
+use fr_ui::app_state::AppState;
+use fr_ui::machines::{LOCAL, machine_of, own_entry};
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -34,12 +40,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{TrustKey, host_now, local_now, text};
-use crate::app_state::AppState;
-use crate::machines::{LOCAL, machine_of, own_entry};
-use crate::settings::RepoEntry;
-use crate::term_board::{Shown, TermBoard, TermId, TermState};
-use crate::terminal::{LinkBase, TerminalEvent, TerminalView};
-use crate::ui;
 
 /// 左边顶上那一条的高度（和主机页、会话页一样）
 const HEAD_HEIGHT: f32 = 52.;
@@ -54,7 +54,7 @@ pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
     OpenTerminal(TermId),
     /// 「继续对话」：到会话页，在这个仓库里新开会话运行这条命令
-    Continue(RepoEntry, crate::presets::Start),
+    Continue(RepoEntry, fr_ui::presets::Start),
     /// 到主机页看这台（设开机时启动）
     ShowHost(String),
     /// 在标签页中打开（工作树里有改动的那一次）
@@ -123,7 +123,7 @@ pub enum RunState {
     Detached,
     Skipped,
     Failed,
-    /// 在等主机的代理就绪，还没开终端（见 `crate::proxy`）
+    /// 在等主机的代理就绪，还没开终端（见 `fr_ui::proxy`）
     Proxy,
 }
 
@@ -307,7 +307,7 @@ impl TaskPage {
             .task_machines()
             .into_iter()
             .filter(|machine| {
-                crate::machines::split_relay(machine).map_or(machine.as_str(), |(via, _)| via)
+                fr_ui::machines::split_relay(machine).map_or(machine.as_str(), |(via, _)| via)
                     == self.host
             })
             .collect()
@@ -522,7 +522,7 @@ impl TaskPage {
         };
         let app = self.app.read(cx);
         let windows = app.machine(&machine).is_some_and(|m| m.windows);
-        let ending = crate::term_end::Ending {
+        let ending = fr_term::term_end::Ending {
             conn,
             repo: app.repo_name(&own_entry(&machine, windows, &task.repo)),
             name: row
@@ -533,7 +533,7 @@ impl TaskPage {
             exited: false,
             restart: false,
         };
-        crate::term_end::ask_first(self, ending, window, cx, move |this, window, cx| {
+        fr_term::term_end::ask_first(self, ending, window, cx, move |this, window, cx| {
             let Some(conn) = this.board.read(cx).conn(&id.machine) else {
                 let text = tf!("结束终端失败：{err}", err = tr("未连接"));
                 window.push_notification(Notification::error(text).autohide(false), cx);
@@ -589,7 +589,7 @@ impl TaskPage {
                 repo
             ),
         };
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             tf!("将「{name}」转为普通会话？", name = label.as_str()),
             text,
             tr("转为普通会话"),
@@ -698,7 +698,7 @@ impl TaskPage {
     ) {
         let app = self.app.clone();
         let page = cx.entity().downgrade();
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("删除定时任务「{name}」？", name = task.name.as_str()),
             tr("将删除运行记录，不影响已打开的会话。").to_string(),
             tr("删除"),
@@ -808,7 +808,7 @@ impl TaskPage {
                         .rounded(px(ui::RADIUS))
                         .border_1()
                         .border_color(border)
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_xs()
                         .child(v_flex().flex_none().min_w_full().children(lines.iter().map(
                             |line| {
@@ -836,7 +836,7 @@ impl TaskPage {
                         ui::clipped("task-screen-command", start.command.clone())
                             .flex_1()
                             .min_w_0()
-                            .font_family(crate::fonts::mono()),
+                            .font_family(fr_ui::fonts::mono()),
                     )
                     .child(
                         Button::new("task-screen-continue")
@@ -867,7 +867,7 @@ impl TaskPage {
         task: &TaskDef,
         run: &Run,
         cx: &App,
-    ) -> Option<(RepoEntry, crate::presets::Start)> {
+    ) -> Option<(RepoEntry, fr_ui::presets::Start)> {
         let id = (run.resume.as_deref()).filter(|id| fr_core::claude_code::valid_session(id))?;
         if task.in_task_dir() {
             return None;
@@ -882,7 +882,7 @@ impl TaskPage {
             true => task.launch.command.clone(),
             false => {
                 let programs = std::slice::from_ref(&run.program);
-                crate::presets::program_start(machine, programs, cx)?.command
+                fr_ui::presets::program_start(machine, programs, cx)?.command
             }
         };
         let command = fr_core::preset::resume_command(&run.program, &command, id)?;
@@ -892,7 +892,7 @@ impl TaskPage {
             .machine(machine)
             .is_some_and(|m| m.windows);
         let entry = own_entry(machine, windows, kept.unwrap_or(&task.repo));
-        let start = crate::presets::Start {
+        let start = fr_ui::presets::Start {
             name: task.name.clone(),
             command,
             icon: task.preset.icon.clone(),
@@ -973,14 +973,14 @@ impl TaskPage {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(crate::ui::text_px(18.))
+                                    .text_size(fr_ui::ui::text_px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(tr("定时任务")),
                             )
                             .child(
                                 ui::clipped("tasks-summary", summary)
-                                    .text_size(crate::ui::text_px(12.))
+                                    .text_size(fr_ui::ui::text_px(12.))
                                     .text_color(muted),
                             ),
                     )
@@ -1058,7 +1058,7 @@ impl TaskPage {
                             .px(px(5.))
                             .rounded(px(4.))
                             .bg(secondary)
-                            .text_size(crate::ui::text_px(10.5))
+                            .text_size(fr_ui::ui::text_px(10.5))
                             .text_color(muted)
                             .child(zone)
                     })),
@@ -1127,9 +1127,9 @@ impl TaskPage {
             ),
         };
         let icon =
-            crate::presets::icon(&task.preset.icon)
+            fr_ui::presets::icon(&task.preset.icon)
                 .size_4()
-                .text_color(crate::presets::color(
+                .text_color(fr_ui::presets::color(
                     &task.preset.icon,
                     task.preset.hue,
                     cx,
@@ -1452,9 +1452,9 @@ impl TaskPage {
                     .items_center()
                     .justify_center()
                     .child(
-                        crate::presets::icon(&icon_name)
+                        fr_ui::presets::icon(&icon_name)
                             .size_5()
-                            .text_color(crate::presets::color(&icon_name, task.preset.hue, cx)),
+                            .text_color(fr_ui::presets::color(&icon_name, task.preset.hue, cx)),
                     ),
             )
             .child(
@@ -1611,9 +1611,9 @@ impl TaskPage {
             .min_w_0()
             .gap(px(6.))
             .child(
-                crate::presets::icon(&icon_name)
+                fr_ui::presets::icon(&icon_name)
                     .size(px(14.))
-                    .text_color(crate::presets::color(&icon_name, task.preset.hue, cx)),
+                    .text_color(fr_ui::presets::color(&icon_name, task.preset.hue, cx)),
             )
             .child(ui::clipped("task-preset", task.preset.name.clone()).text_sm())
             .into_any_element();
@@ -1630,7 +1630,7 @@ impl TaskPage {
             (false, true) => value("task-model", tr("按程序设置").into()),
             (false, false) => ui::clipped("task-model", task.model.clone())
                 .text_sm()
-                .font_family(crate::fonts::mono())
+                .font_family(fr_ui::fonts::mono())
                 .into_any_element(),
         };
         // Antigravity CLI 的模型名里带了档位的，写那一档（任务里存的思考深度是空的）
@@ -1662,7 +1662,7 @@ impl TaskPage {
             .child(
                 ui::clipped_with_tip("task-command", task.launch.command.clone(), line)
                     .flex_shrink(1.)
-                    .font_family(crate::fonts::mono()),
+                    .font_family(fr_ui::fonts::mono()),
             )
             .child(
                 div()
@@ -1714,7 +1714,7 @@ impl TaskPage {
                             tr("运行前检查"),
                             ui::clipped("task-check", task.check.clone())
                                 .text_sm()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .into_any_element(),
                         ))
                     }),
@@ -1745,7 +1745,7 @@ impl TaskPage {
             notes.push(note_bar(muted, super::offline_text().into(), None, cx));
         } else if task.enabled && !matches!(task.schedule, Schedule::Manual) {
             let autostart_off = match machine == LOCAL {
-                true => !crate::autostart::enabled(),
+                true => !fr_ui::autostart::enabled(),
                 false => app
                     .daemon(machine)
                     .is_some_and(|daemon| daemon.status.autostart != Some(true)),
@@ -1912,7 +1912,7 @@ impl TaskPage {
                 Trigger::Scheduled => None,
             };
             let took = match (&run.wait, run.seconds) {
-                (Some(wait), _) => crate::proxy::waited(wait.since),
+                (Some(wait), _) => fr_ui::proxy::waited(wait.since),
                 (None, Some(seconds)) => text::duration(seconds),
                 (None, None) => "—".into(),
             };
@@ -2079,7 +2079,7 @@ impl TaskPage {
                                     .rounded(px(3.))
                                     .border_1()
                                     .border_color(border)
-                                    .text_size(crate::ui::text_px(10.5))
+                                    .text_size(fr_ui::ui::text_px(10.5))
                                     .text_color(muted)
                                     .child(tag)
                             })),
@@ -2115,7 +2115,7 @@ impl TaskPage {
                             .child(
                                 ui::clipped(("task-run-last", ix), last.0)
                                     .flex_shrink(1.)
-                                    .font_family(crate::fonts::mono())
+                                    .font_family(fr_ui::fonts::mono())
                                     .when_some(last.1, |t, color| t.text_color(color)),
                             ),
                     )
@@ -2283,7 +2283,7 @@ impl TaskPage {
                 .gap_3()
                 .px(px(24.))
                 .text_color(muted)
-                .text_size(crate::ui::text_px(13.))
+                .text_size(fr_ui::ui::text_px(13.))
         };
         let body = match &self.peek {
             Some(peek) => div()
@@ -2524,7 +2524,7 @@ impl Render for TaskPage {
                             .gap(px(5.))
                             .rounded(px(ui::RADIUS))
                             .cursor_pointer()
-                            .text_size(crate::ui::text_px(12.5))
+                            .text_size(fr_ui::ui::text_px(12.5))
                             .text_color(muted)
                             .hover(|s| s.text_color(fg))
                             .child(ui::icon_small(IconName::ArrowLeft))

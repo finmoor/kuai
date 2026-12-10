@@ -9,6 +9,7 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::repo::DiffAsk;
 use fr_core::{patch, tf};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffFile;
@@ -17,12 +18,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::ui;
 
 /// 解码、解析一份补丁。在后台调：整个文件、超长的行解析要好一会儿，不能占着界面线程。返回全文
 /// 和解析出来的文件，解析失败的是给用户看的原因。
 pub(super) fn parse_patch(bytes: &[u8]) -> (String, Result<Vec<DiffFile>, SharedString>) {
-    let text = crate::text::expand_patch_tabs(&crate::text::decode(bytes)).into_owned();
+    let text = fr_ui::text::expand_patch_tabs(&fr_ui::text::decode(bytes)).into_owned();
     let files = DiffFile::parse(&text)
         .map_err(|err| tf!("diff 解析失败：{message}", message = err.message()).into());
     (text, files)

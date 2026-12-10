@@ -171,7 +171,7 @@ impl RepoView {
                 .overflow_y_scroll()
                 .border_1()
                 .border_color(border)
-                .rounded(px(crate::ui::RADIUS))
+                .rounded(px(fr_ui::ui::RADIUS))
                 .p_2()
                 .gap_2();
             for (ix, gone) in list.iter().enumerate() {

@@ -9,13 +9,13 @@
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::ui;
 
 /// 操作前的位置。
 #[derive(Clone, Debug)]
@@ -211,7 +211,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = crate::settings::base_name(&path).to_string();
+        let name = fr_ui::settings::base_name(&path).to_string();
         let description = tf!(
             "{path} 将恢复冲突标记，并丢弃解决结果。",
             path = path.as_str()

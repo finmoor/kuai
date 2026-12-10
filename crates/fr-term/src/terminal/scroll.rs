@@ -808,7 +808,7 @@ impl TerminalView {
                         .bg(accent),
                 )
             })
-            .tooltip(|window, cx| crate::ui::tip(tr("回到底部"), window, cx))
+            .tooltip(|window, cx| fr_ui::ui::tip(tr("回到底部"), window, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {

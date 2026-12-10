@@ -10,14 +10,13 @@ use fr_channel::{Connection, UploadItem, UploadSource};
 use fr_core::agent::{IMAGE_MAX, NewImage};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_term::terminal::Attachment;
+use fr_ui::{fonts, ui};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::terminal::Attachment;
-use crate::{fonts, ui};
 
 /// 要和下一条消息一起发的一样东西。
 #[derive(Clone)]
@@ -64,19 +63,19 @@ pub fn is_image_path(path: &Path) -> bool {
         })
 }
 
-/// 剪贴板里的图片、文件（[`crate::terminal::from_clipboard`] 认的），没有是空的。
+/// 剪贴板里的图片、文件（[`fr_term::terminal::from_clipboard`] 认的），没有是空的。
 pub fn from_clipboard(item: &ClipboardItem) -> Vec<Attachment> {
-    match crate::terminal::from_clipboard(item.clone(), true, chrono::Local::now()) {
-        Some(crate::terminal::Pasted::Send(files)) => files,
+    match fr_term::terminal::from_clipboard(item.clone(), true, chrono::Local::now()) {
+        Some(fr_term::terminal::Pasted::Send(files)) => files,
         _ => Vec::new(),
     }
 }
 
 /// 粘贴的东西里有没有要贴进输入框的字（「[图片]」这种不算，见
-/// [`crate::terminal::placeholder_text`]）。
+/// [`fr_term::terminal::placeholder_text`]）。
 pub fn has_text(item: &ClipboardItem) -> bool {
     item.entries().iter().any(|entry| {
-        matches!(entry, ClipboardEntry::String(text) if !crate::terminal::placeholder_text(text.text()))
+        matches!(entry, ClipboardEntry::String(text) if !fr_term::terminal::placeholder_text(text.text()))
     })
 }
 
@@ -108,7 +107,7 @@ pub fn prepare(items: Vec<Attachment>, local: bool) -> Result<Prepared, String> 
     for item in items {
         let name = item.name();
         let bytes = match item {
-            Attachment::Image { image, .. } => crate::terminal::image_bytes(image)?,
+            Attachment::Image { image, .. } => fr_term::terminal::image_bytes(image)?,
             Attachment::File(path) if is_image_path(&path) => {
                 std::fs::read(&path).map_err(|err| tf!("无法读取 {name}：{err}", name, err))?
             }

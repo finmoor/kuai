@@ -4,13 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fr_ui::machines::LOCAL;
+use fr_ui::settings::{HostView, Settings};
 use gpui_kit::test::{
     TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _,
 };
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
-use crate::machines::LOCAL;
-use crate::settings::{HostView, Settings};
 use crate::testkit::{
     Ui, WAIT, click_label, dump, find_in, git, in_window, ready, settled, shown, wait,
 };

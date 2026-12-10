@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -19,7 +20,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::activity::{Entry, Outcome};
-use crate::ui;
 
 /// 做完的操作留几个可以再打开
 const RECENT: usize = 20;
@@ -283,7 +283,7 @@ impl RepoView {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(crate::ui::text_px(12.5))
+                                .text_size(fr_ui::ui::text_px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
@@ -292,7 +292,7 @@ impl RepoView {
                                 h_flex()
                                     .flex_none()
                                     .gap(px(4.))
-                                    .text_size(crate::ui::text_px(12.))
+                                    .text_size(fr_ui::ui::text_px(12.))
                                     .text_color(muted)
                                     .child(glyph)
                                     .child(text),
@@ -356,7 +356,7 @@ impl RepoView {
                         .px(px(12.))
                         .py(px(8.))
                         .bg(panel.opacity(0.35))
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .child(match empty {

@@ -12,16 +12,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fr_channel::Channel;
+use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::browser::{BrowserEvent, RemoteBrowser};
+use fr_ui::settings::RepoEntry;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::{AppState, ConnStatus};
-use crate::browser::{BrowserEvent, RemoteBrowser};
-use crate::settings::RepoEntry;
 
 pub enum CloneEvent {
     Done(RepoEntry),
@@ -81,7 +80,7 @@ impl CloneView {
         let default_parent = match &server {
             None => app
                 .read(cx)
-                .repos_on(crate::machines::LOCAL)
+                .repos_on(fr_ui::machines::LOCAL)
                 .unwrap_or_default()
                 .iter()
                 .rev()
@@ -281,10 +280,10 @@ impl CloneView {
                 }
                 // 按 git 认的仓库根目录登记：存放位置写的是相对路径、带 `..`、大小写不同时，
                 // 和自己拼出来的不一样，列表里会多出一个打不开的
-                let found = crate::open_dir::find(&channel, &done_target).await;
+                let found = fr_ui::open_dir::find(&channel, &done_target).await;
                 Ok(match found {
-                    Ok(crate::open_dir::Found::Repo(root)) => {
-                        crate::open_dir::entry(server.clone(), &root)
+                    Ok(fr_ui::open_dir::Found::Repo(root)) => {
+                        fr_ui::open_dir::entry(server.clone(), &root)
                     }
                     _ => RepoEntry {
                         server: server.clone(),

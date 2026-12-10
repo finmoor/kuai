@@ -20,6 +20,7 @@ use std::rc::Rc;
 use fr_core::i18n::{tr, trc};
 use fr_core::refs::Refs;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -30,7 +31,6 @@ use gpui_kit::*;
 
 use super::layout::Split;
 use super::{Mode, Page, RepoView};
-use crate::ui;
 
 /// 左栏分组里一行的高度（第五版 `.tr`；虚拟列表要求一样高，分组标题也用它）
 const ROW_HEIGHT: f32 = 30.;
@@ -674,7 +674,7 @@ impl RepoView {
     /// 记下这个标签页是从哪个工作区打开的（见 `home_hint`）。
     pub fn set_home_hint(
         &mut self,
-        home: Option<crate::machines::WorkspaceKey>,
+        home: Option<fr_ui::machines::WorkspaceKey>,
         cx: &mut Context<Self>,
     ) {
         if self.home_hint != home {
@@ -911,7 +911,7 @@ impl RepoView {
                     .pr(px(10.))
                     .gap(px(if nav { 10. } else { 8. }))
                     .rounded(px(if nav { 9. } else { 8. }))
-                    .text_size(crate::ui::text_px(if nav { 14. } else { 13.5 }))
+                    .text_size(fr_ui::ui::text_px(if nav { 14. } else { 13.5 }))
                     .text_color(fg)
                     .when(selected, |d| d.bg(active))
                     .when(!selected && !is_header, |d| d.hover(|s| s.bg(hover)));
@@ -985,7 +985,7 @@ impl RepoView {
                 let count = |n: usize| {
                     div()
                         .flex_none()
-                        .text_size(crate::ui::text_px(12.))
+                        .text_size(fr_ui::ui::text_px(12.))
                         .text_color(muted)
                         .child(n.to_string())
                 };
@@ -1017,7 +1017,7 @@ impl RepoView {
                         .items_end()
                         .pb(px(5.))
                         .gap(px(6.))
-                        .text_size(crate::ui::text_px(12.))
+                        .text_size(fr_ui::ui::text_px(12.))
                         .text_color(muted)
                         .child(
                             Icon::new(if row.open {
@@ -1041,7 +1041,7 @@ impl RepoView {
                                     .gap(px(3.))
                                     .rounded_full()
                                     .bg(warning.opacity(0.16))
-                                    .text_size(crate::ui::text_px(11.))
+                                    .text_size(fr_ui::ui::text_px(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(warning)
                                     .hover(|s| s.bg(warning.opacity(0.28)))
@@ -1125,7 +1125,7 @@ impl RepoView {
                                 r.child(
                                     div()
                                         .flex_none()
-                                        .text_size(crate::ui::text_px(12.))
+                                        .text_size(fr_ui::ui::text_px(12.))
                                         .text_color(if branch.current { blue } else { muted })
                                         .child(detail),
                                 )

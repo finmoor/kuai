@@ -13,12 +13,12 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use fr_channel::Channel;
+use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::settings::RepoEntry;
 use futures::StreamExt as _;
 use gpui_kit::*;
 
-use crate::app_state::{AppState, ConnStatus};
 use crate::repo::{PARALLEL, Summary, summarize};
-use crate::settings::RepoEntry;
 
 /// 读过的过这么久再要就重读
 const STALE: Duration = Duration::from_secs(20);

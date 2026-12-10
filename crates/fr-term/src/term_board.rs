@@ -56,16 +56,16 @@ use fr_channel::{Connection, TermInfo};
 use fr_core::i18n::tr;
 use fr_core::protocol::{Archived, SESSION_NAME_MAX};
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of};
+use fr_ui::presets;
+use fr_ui::settings::{RepoEntry, TermAlerts, TermSlot};
+use fr_ui::term_memory::{self, MachineMemo, Memory, SeenMemo};
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
-use crate::machines::{LOCAL, WorkspaceKey, machine_of};
-use crate::presets;
-use crate::settings::{RepoEntry, TermAlerts, TermSlot};
-use crate::term_memory::{self, MachineMemo, Memory, SeenMemo};
 use crate::terminal;
 
 /// 这么久没有新输出就不算在运行了
@@ -337,7 +337,7 @@ pub struct Row {
     pub ssh: Option<fr_core::protocol::SshBrief>,
     /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
     pub start: Option<presets::Start>,
-    /// 要运行的命令、对话会话的程序在等主机的代理就绪（见 `crate::proxy`）
+    /// 要运行的命令、对话会话的程序在等主机的代理就绪（见 `fr_ui::proxy`）
     pub wait: Option<fr_core::proxy::Wait>,
     /// 为它新建的工作树：结束时问要不要删（见 `term_overview/worktree.rs`）
     pub made: Option<fr_core::worktree::Made>,
@@ -1054,7 +1054,7 @@ impl TermBoard {
     /// 说的就不理（它只是自己不在前台了）。
     pub fn set_shown(&mut self, by: EntityId, shown: Option<Shown>, cx: &mut Context<Self>) {
         // 报「有」的窗口已经关了（没来得及说「没有」）：它说的不再作数
-        let owner_open = |owner: EntityId| crate::hooks::workspace_open(owner, cx);
+        let owner_open = |owner: EntityId| fr_ui::hooks::workspace_open(owner, cx);
         if shown.is_none()
             && self
                 .shown_by
@@ -1146,7 +1146,7 @@ impl TermBoard {
             .iter()
             .filter(|id| {
                 let home =
-                    crate::machines::split_relay(&id.machine).map_or(&*id.machine, |(via, _)| via);
+                    fr_ui::machines::split_relay(&id.machine).map_or(&*id.machine, |(via, _)| via);
                 home == host && !self.offline.contains(&id.machine) && !self.is_task(id)
             })
             .cloned()
@@ -1498,7 +1498,7 @@ impl TermBoard {
         Some(rows)
     }
 
-    /// 仓库 `entry` 里能接批注（[`crate::notes`]）的 AI 会话：对话会话（转交出去的除外）和正跑着 AI 的
+    /// 仓库 `entry` 里能接批注（[`fr_ui::notes`]）的 AI 会话：对话会话（转交出去的除外）和正跑着 AI 的
     /// 终端，所在主机连着；最近干过活的在前。认法同 [`Self::terms_of`]。
     pub fn sessions_of(&self, entry: &RepoEntry) -> Vec<Row> {
         let machine = machine_of(entry);
@@ -2010,14 +2010,14 @@ mod tests {
             Kind::Agent(Agent::OpenCode)
         );
         // Windows 上 npm 装的 Codex 进程名是 node：看从哪个预设开的
-        let codex = crate::presets::Start::command("codex --yolo");
+        let codex = fr_ui::presets::Start::command("codex --yolo");
         assert_eq!(
             kind_of(Some(&names(&["node"])), true, Some(&codex)),
             Kind::Agent(Agent::Codex)
         );
         assert_eq!(kind_of(Some(&names(&["node"])), true, None), Kind::Command);
         // 命令写的是脚本（定时任务的自定义命令、npm 的 .cmd）：进程名是 cmd，按命令认
-        let script = crate::presets::Start::command("C:\\npm\\claude.cmd --model x");
+        let script = fr_ui::presets::Start::command("C:\\npm\\claude.cmd --model x");
         assert_eq!(
             kind_of(Some(&names(&["cmd"])), true, Some(&script)),
             Kind::Agent(Agent::Claude)

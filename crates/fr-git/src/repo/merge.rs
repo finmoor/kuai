@@ -25,6 +25,7 @@ use std::rc::Rc;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -42,7 +43,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Mode, RepoView};
-use crate::ui;
 
 /// 冲突前后各留几行没冲突的
 const CONTEXT: usize = 3;
@@ -733,7 +733,7 @@ impl RepoView {
                 .iter()
                 .rposition(|row| matches!(row, Row::Pair { block, .. } if *block == ix))
                 .unwrap_or(head);
-            let row_h = row_height(crate::zoom::code_size(cx));
+            let row_h = row_height(fr_ui::zoom::code_size(cx));
             let (top, height) = {
                 let state = view.compare_scroll.0.borrow();
                 (
@@ -841,7 +841,7 @@ impl RepoView {
         );
         let (ours_long, theirs_long) = self.side_labels();
         let busy = self.op.is_some();
-        let ext_tip = self.ext_label(crate::ext_tools::Kind::Merge, cx);
+        let ext_tip = self.ext_label(fr_ui::ext_tools::Kind::Merge, cx);
         // 内容区多宽：窄了对照一次只看一边
         let width = f32::from(self.viewport.width) - self.sizes(cx).sidebar;
         let one_side = width < ONE_SIDE_BELOW;
@@ -904,7 +904,7 @@ impl RepoView {
                     .size_full(),
                 )
                 // 按住 Ctrl 滚滚轮调代码字号
-                .child(crate::zoom::wheel_zoom(self.app.clone()))
+                .child(fr_ui::zoom::wheel_zoom(self.app.clone()))
                 .into_any_element()
         };
         let result_head: SharedString = match (total, left) {
@@ -1192,8 +1192,8 @@ impl RepoView {
             (false, true) => vec![Side::Current, Side::Base, Side::Incoming],
             (false, false) => vec![Side::Current, Side::Incoming],
         };
-        let mono = crate::fonts::mono();
-        let size = crate::zoom::code_size(cx);
+        let mono = fr_ui::fonts::mono();
+        let size = fr_ui::zoom::code_size(cx);
         let row_h = row_height(size);
         let cell = |text: Option<String>, bg: Option<Hsla>, chosen: bool, faded: bool| {
             div()

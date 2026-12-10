@@ -10,6 +10,10 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_term::term_board::TermState;
+use fr_ui::app_state::AppState;
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
@@ -17,12 +21,8 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
 use crate::repo::Summary;
 use crate::repo_scan::{Scanned, sub_entry, sub_name};
-use crate::settings::RepoEntry;
-use crate::term_board::TermState;
-use crate::ui;
 
 /// 分支那一列的宽度
 const BRANCH_WIDTH: f32 = 130.;
@@ -230,7 +230,7 @@ pub fn render_block<T: 'static>(
             .border_color(border)
             .text_xs()
             .text_color(strong)
-            .child(crate::term_look::dot(state, 7., cx))
+            .child(fr_term::term_look::dot(state, 7., cx))
             .child(Icon::new(IconName::SquareTerminal).size_3())
             .child(count.to_string());
         match handlers.terms.clone() {
@@ -291,7 +291,7 @@ pub fn render_block<T: 'static>(
                 .child(
                     ui::clipped(("block-path", key), block.entry.path.clone())
                         .text_xs()
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_color(muted),
                 ),
         )
@@ -374,7 +374,7 @@ pub fn render_block<T: 'static>(
                                 .child(
                                     ui::clipped(("sub-path", id), relative.clone())
                                         .text_xs()
-                                        .font_family(crate::fonts::mono())
+                                        .font_family(fr_ui::fonts::mono())
                                         .text_color(muted),
                                 ),
                         )
@@ -553,7 +553,7 @@ fn state_cells(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_color(if state.is_some() { strong } else { muted })
                             .child(branch),
                     )

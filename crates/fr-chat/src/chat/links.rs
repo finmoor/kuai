@@ -1,6 +1,6 @@
 //! 回复里的路径、网址：行内代码整段是一个路径或网址的、正文里写的路径，问过主机确实在才变成链接
 //! （不在的不算，认字的规则和终端里一样，见 `fr_core::term_link`）。单击（按不按 Ctrl 都一样）打开，
-//! 右键出菜单，菜单各项和终端里的是同一份（[`crate::link_open::items`]）。
+//! 右键出菜单，菜单各项和终端里的是同一份（[`fr_ui::link_open::items`]）。
 //!
 //! 界面库的 Markdown 组件只认 Markdown 写法的链接（左键、右键松开时都报是哪个链接），所以画之前把
 //! 认出来的那几处在源里改写成链接（[`rewrite`]），指向 `kuai:` 开头的地址（[`dest`]）；选中复制出来的
@@ -8,7 +8,7 @@
 //!
 //! - 相对路径从会话开在的目录算，再试仓库根；`a/`、`b/` 开头的（git 改动里的写法）去掉再试。
 //! - 正在写的那一条回复先不问：路径可能才写了一半。一轮结束时把问过不在的忘掉（这一轮新建的文件）。
-//! - 网络路径（`\\主机\共享`）不主动问，见 [`crate::link_open::network_path`]。
+//! - 网络路径（`\\主机\共享`）不主动问，见 [`fr_ui::link_open::network_path`]。
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -17,12 +17,12 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::term_link::{self, Place, Target};
 use fr_core::tf;
+use fr_ui::link_open::{self, LinkAction, Open};
+use fr_ui::open_with;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
 use super::{ChatEvent, ChatView};
-use crate::link_open::{self, LinkAction, Open};
-use crate::open_with;
 
 /// 改写出来的链接指向的地址开头
 const SCHEME: &str = "kuai:";
@@ -670,7 +670,7 @@ impl ChatView {
         } = pending;
         match self.links.checked.get(&path).cloned().flatten() {
             Some(found) => self.link_do(want, shown, link_open::opening(found, at), window, cx),
-            None => crate::shell::report(Err(tf!("无法打开：{path}", path)), window, cx),
+            None => fr_ui::shell::report(Err(tf!("无法打开：{path}", path)), window, cx),
         }
     }
 
@@ -703,7 +703,7 @@ impl ChatView {
         let Some((shown, target)) = clicked(url) else {
             // 别的协议（`mailto:`）：交给系统
             if matches!(want, Want::Open) {
-                crate::shell::report(crate::shell::open_link(url.trim()), window, cx);
+                fr_ui::shell::report(fr_ui::shell::open_link(url.trim()), window, cx);
             }
             return;
         };
@@ -818,39 +818,39 @@ impl ChatView {
             }
             LinkAction::Default(path) if self.local() => {
                 let full = open_with::full_path(&self.entry.path, false, &path);
-                crate::shell::open_file(&full, window, cx);
+                fr_ui::shell::open_file(&full, window, cx);
             }
             LinkAction::Default(path) => {
                 open_with::open_copy(self.link_channel(), &self.entry.path, &path, window, cx)
             }
             LinkAction::Url(url) => match self.entry.server.clone() {
-                Some(host) if crate::port_forward::loopback(&url).is_some() => {
-                    crate::hooks::with_app(cx, move |app, window, cx| {
-                        crate::port_forward::open(app, host, url, window, cx);
+                Some(host) if fr_ui::port_forward::loopback(&url).is_some() => {
+                    fr_ui::hooks::with_app(cx, move |app, window, cx| {
+                        fr_ui::port_forward::open(app, host, url, window, cx);
                     });
                 }
-                _ => crate::shell::report(crate::shell::open_link(&url), window, cx),
+                _ => fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx),
             },
             LinkAction::OutsideFile(path) if self.local() => {
-                crate::shell::open_file(&path, window, cx)
+                fr_ui::shell::open_file(&path, window, cx)
             }
             // 主机上仓库外的文件：取一份副本用默认程序打开
             LinkAction::OutsideFile(path) => match link_open::remote_split(&path) {
                 Some((root, rel)) => {
                     open_with::open_copy(self.link_channel(), &root, &rel, window, cx)
                 }
-                None => crate::shell::report(unreachable(), window, cx),
+                None => fr_ui::shell::report(unreachable(), window, cx),
             },
             LinkAction::OutsideDir(path) if self.local() => {
-                crate::shell::report(crate::shell::open_folder(&path), window, cx)
+                fr_ui::shell::report(fr_ui::shell::open_folder(&path), window, cx)
             }
             LinkAction::OutsideDir(path) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
                 let text = tr("主机上仓库外的目录无法在此打开，已复制路径。");
-                crate::shell::report(Err(text.into()), window, cx);
+                fr_ui::shell::report(Err(text.into()), window, cx);
             }
             LinkAction::Reveal(path) => {
-                crate::shell::report(crate::shell::reveal_in_explorer(&path), window, cx)
+                fr_ui::shell::report(fr_ui::shell::reveal_in_explorer(&path), window, cx)
             }
             LinkAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }

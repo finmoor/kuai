@@ -9,13 +9,13 @@ use std::time::Duration;
 use fr_channel::Connection;
 use fr_core::agent::{Command, FilesAsk};
 use fr_core::i18n::tr;
+use fr_ui::{fonts, ui};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::picker;
-use crate::{fonts, ui};
 
 /// 最多列这么多
 const MENU_MAX: usize = 50;

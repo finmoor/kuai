@@ -640,10 +640,10 @@ fn language_for(path: &str) -> Option<&'static str> {
 
 /// 显示用的文字：不是 UTF-8 的字节显示成替换字符，Tab 换成 4 个空格，去掉行尾的 `\r`。
 fn display(bytes: &[u8]) -> SharedString {
-    let text = crate::text::decode(bytes);
+    let text = fr_ui::text::decode(bytes);
     let text = text.strip_suffix('\r').unwrap_or(&text);
     // Tab 照设置里的宽度对齐到整数倍
-    let width = crate::text::tab_width();
+    let width = fr_ui::text::tab_width();
     let mut out = String::with_capacity(text.len());
     let mut column = 0;
     for (i, ch) in text.chars().enumerate() {

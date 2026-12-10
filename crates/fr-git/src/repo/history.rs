@@ -29,6 +29,7 @@ use fr_core::repo::{
 };
 use fr_core::show::Details;
 use fr_core::tf;
+use fr_ui::{graph_paint, ui};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName;
@@ -49,7 +50,6 @@ use super::diff_tools::{self, PATCH_MAX};
 use super::file_tree::{self, Row as ListRow};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
-use crate::{graph_paint, ui};
 
 const ROW_HEIGHT: f32 = 26.;
 /// 提交改的文件超过这么多个，文件清单上面才有过滤框
@@ -1813,7 +1813,7 @@ impl RepoView {
     ) -> super::menus::MenuFn {
         let file = &self.history.files[ix];
         let base = self.tracked_file_menu(file.path.to_string(), at, cx);
-        let label = self.ext_label(crate::ext_tools::Kind::Diff, cx);
+        let label = self.ext_label(fr_ui::ext_tools::Kind::Diff, cx);
         let details = self.history.details.as_ref();
         let commit = details.map(|d| d.id.clone()).unwrap_or_default();
         let parent = details.and_then(|d| d.parents.first().cloned());
@@ -2132,7 +2132,7 @@ impl RepoView {
                             .w(px(SHA_WIDTH))
                             .flex_none()
                             .text_xs()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_color(colors.muted)
                             .child(SharedString::from(
                                 commit.id[..8.min(commit.id.len())].to_string(),
@@ -2787,7 +2787,7 @@ impl RepoView {
                         .gap_2()
                         .border_b_1()
                         .border_color(border)
-                        .text_size(crate::ui::text_px(11.))
+                        .text_size(fr_ui::ui::text_px(11.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(muted)
                         .when(marks, |header| {
@@ -3017,7 +3017,7 @@ impl RepoView {
                                                         super::diff_tools::DiffAt::History,
                                                     ))
                                                     // 按住 Ctrl 滚滚轮调代码字号
-                                                    .child(crate::zoom::wheel_zoom(
+                                                    .child(fr_ui::zoom::wheel_zoom(
                                                         self.app.clone(),
                                                     ))
                                                     .into_any_element(),
@@ -3176,7 +3176,7 @@ impl RepoView {
                     )
                     .child(self.width_guard(super::diff_tools::DiffAt::History))
                     // 按住 Ctrl 滚滚轮调代码字号
-                    .child(crate::zoom::wheel_zoom(self.app.clone()))
+                    .child(fr_ui::zoom::wheel_zoom(self.app.clone()))
                     .into_any_element(),
             })
             .into_any_element()

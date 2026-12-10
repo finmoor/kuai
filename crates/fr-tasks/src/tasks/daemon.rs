@@ -4,7 +4,7 @@
 //! 第二行：开机时启动（远程 Linux 写 crontab，远程 Windows 写登录启动项；本机是 Kuai 的开机自启，
 //! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。接着是 AI 工作时不睡眠
 //! （见 kuaid 的 `awake`）、休眠闲置的 AI 会话（见 kuaid 的 `agent::start_sleep`、`doze`），都是那台的常驻
-//! 进程认得才有；再下面是这台的代理（见 `crate::proxy`）。最下面一行小字说什么时候退出。重启要先确认：
+//! 进程认得才有；再下面是这台的代理（见 `fr_ui::proxy`）。最下面一行小字说什么时候退出。重启要先确认：
 //! 会结束这台上的终端。
 
 use fr_core::i18n::{tr, trc};
@@ -21,11 +21,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use fr_core::protocol::LogonState;
+use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::machines::LOCAL;
+use fr_ui::ui;
 
 use super::{host_now, text};
-use crate::app_state::{AppState, ConnStatus};
-use crate::machines::LOCAL;
-use crate::ui;
 
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -33,7 +33,7 @@ const STALE: std::time::Duration = std::time::Duration::from_secs(30);
 const SLEEP_CHOICES: [u32; 7] = [15, 30, 60, 120, 240, 360, 720];
 
 /// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。`proxy` 是代理那一行
-/// （`crate::proxy::ProxyField`，那台的常驻进程认得代理才有）。
+/// （`fr_ui::proxy::ProxyField`，那台的常驻进程认得代理才有）。
 pub fn render(
     app: &Entity<AppState>,
     key: &str,
@@ -142,7 +142,7 @@ pub fn render(
                     true => tr("重启本机常驻进程？").to_string(),
                     false => tf!("重启 {host} 上的常驻进程？", host = host.to_string()),
                 };
-                crate::ui::confirm(
+                fr_ui::ui::confirm(
                     title,
                     description,
                     tr("重启"),
@@ -190,7 +190,7 @@ pub fn render(
                 tr(
                     "本机重启后，登录时启动 Kuai 和常驻进程以恢复定时任务。与设置中的「开机时自动启动」同步。",
                 ),
-                crate::autostart::enabled(),
+                fr_ui::autostart::enabled(),
                 true,
                 None,
             ),
@@ -224,7 +224,7 @@ pub fn render(
             .disabled(!usable)
             .on_click(move |on: &bool, window, cx| {
                 if key == LOCAL {
-                    if let Err(err) = crate::autostart::set(*on) {
+                    if let Err(err) = fr_ui::autostart::set(*on) {
                         log::warn!("设置开机自启失败：{err:#}");
                         let text = tf!("无法设置开机时启动：{err}", err = format!("{err:#}"));
                         window.push_notification(Notification::error(text), cx);

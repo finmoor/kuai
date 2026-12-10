@@ -11,6 +11,8 @@ use fr_core::protocol::CAP_WORKTREE;
 use fr_core::store::{AfterEnd, Op};
 use fr_core::tf;
 use fr_core::worktree::{Made, Status};
+use fr_ui::app_state::AppState;
+use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
@@ -20,8 +22,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::TermOverview;
-use crate::app_state::AppState;
-use crate::ui;
 
 impl TermOverview {
     /// 会话 `term` 结束了：为它新建的工作树，仓库设置是「询问」、没有别的会话开在里面、没有未提交的

@@ -15,14 +15,14 @@
 //! 改动区不足 680，侧栏也自动藏起（[`auto_hide`]）；藏了仍不足 560，暂以上下排显示
 //! （[`super::diff_tools`] 的 `split_fits`）。
 
+use fr_ui::settings::Layout;
 use gpui_kit::component::InteractiveElementExt as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::settings::Layout;
-pub use crate::side_split::{SIDEBAR_DEFAULT, sidebar_open};
+pub use fr_ui::side_split::{SIDEBAR_DEFAULT, sidebar_open};
 
 /// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
 fn quiet_line() -> base::ResizeHandleRenderer {
@@ -357,8 +357,9 @@ fn set(layout: &mut Layout, split: Split, value: Option<f32>) {
 
 #[cfg(test)]
 mod tests {
+    use fr_ui::settings::Layout;
+
     use super::{COMMIT_LIST_MIN, HISTORY_CHROME, SPLIT_MIN, Sizes, changes_diff, sizes};
-    use crate::settings::Layout;
     use gpui_kit::{px, size};
 
     fn at(layout: Layout, width: f32, height: f32) -> Sizes {

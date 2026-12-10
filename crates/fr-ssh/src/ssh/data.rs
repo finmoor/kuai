@@ -4,10 +4,10 @@
 use fr_core::store::Op;
 use gpui_kit::{App, Context};
 
-pub use crate::ssh_state::*;
+pub use fr_ui::ssh_state::*;
 
-use crate::app_state::AppState;
-use crate::machines::LOCAL;
+use fr_ui::app_state::AppState;
+use fr_ui::machines::LOCAL;
 
 /// 删 SSH 页的主机，连同它开着的 SSH 会话、存着的密码。
 pub fn remove_host(app: &mut AppState, home: &str, id: &str, cx: &mut Context<AppState>) -> bool {
@@ -31,7 +31,7 @@ pub fn close_host_sessions(app: &AppState, home: &str, id: &str, cx: &App) {
                 return;
             };
             for term in terms {
-                if crate::terminal::session_number(&path, &term.key).is_some() {
+                if fr_term::terminal::session_number(&path, &term.key).is_some() {
                     let _ = conn.term_close(&term.term).await;
                 }
             }

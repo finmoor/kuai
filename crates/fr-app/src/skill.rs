@@ -11,6 +11,9 @@ use fr_channel::Connection;
 use fr_core::i18n::{Lang, tr};
 use fr_core::skill::{InstallAsk, SkillDir, SkillList, SkillState};
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::browser::{BrowserEvent, RemoteBrowser};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -21,10 +24,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::AppState;
-use crate::browser::{BrowserEvent, RemoteBrowser};
-use crate::ui;
 
 /// 「添加目录」输入框里的淡字
 const EXAMPLE: &str = "~/.codebuddy/skills";
@@ -78,7 +77,7 @@ impl SkillCard {
 
     /// 这台现在的预设（名称、命令）。
     fn presets(&self, cx: &App) -> Vec<(String, String)> {
-        crate::presets::all(&self.key, cx)
+        fr_ui::presets::all(&self.key, cx)
             .into_iter()
             .map(|preset| (preset.name, preset.command))
             .collect()
@@ -280,7 +279,7 @@ fn browse(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if key == crate::machines::LOCAL {
+    if key == fr_ui::machines::LOCAL {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,

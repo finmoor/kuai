@@ -34,7 +34,7 @@ pub struct Spot {
     pub host: Option<String>,
     /// 完整的路径
     pub path: String,
-    /// 这边存着的密码、口令（见 [`crate::app_state::AppState::ssh_secrets`]）
+    /// 这边存着的密码、口令（见 [`fr_ui::app_state::AppState::ssh_secrets`]）
     pub secrets: BTreeMap<String, String>,
 }
 

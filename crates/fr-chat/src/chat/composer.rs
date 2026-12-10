@@ -11,6 +11,7 @@ use std::rc::Rc;
 use fr_core::agent::{AskKind, Body, ChoiceKind, EditOp, Model, Set, ToolClass};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter as InputEnter, Textarea};
@@ -25,7 +26,6 @@ use super::model;
 use super::picker::{self, Trigger};
 use super::render::{COLUMN, diff_view, tool_name};
 use super::{ChatView, attach};
-use crate::{fonts, ui};
 
 /// 确认框里要做的事（命令、对比）最高这么高，再多在框里滚
 const ASK_WHAT_HIGH: f32 = 220.;
@@ -1183,7 +1183,7 @@ fn model_picker(
     let mut effort_list = v_flex().p(px(6.));
     let levels = current
         .as_ref()
-        .map(crate::presets::effort_levels)
+        .map(fr_ui::presets::effort_levels)
         .unwrap_or_default();
     if levels.is_empty() {
         effort_list = effort_list.child(picker::empty(tr("该模型无思考深度"), cx));

@@ -153,7 +153,7 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .whitespace_normal()
                             .child(prompt.clone()),
                     )
@@ -210,7 +210,7 @@ fn verify_hint(key_type: &str, muted: Hsla, border: Hsla) -> impl IntoElement {
                         .rounded(px(4.))
                         .border_1()
                         .border_color(border)
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .child(command),
                 )
                 .child(Button::new(id).ghost().xsmall().label(tr("复制")).on_click(
@@ -337,7 +337,7 @@ fn open_host_key(
                         .gap_1()
                         .px_3()
                         .py_2()
-                        .rounded(px(crate::ui::RADIUS))
+                        .rounded(px(fr_ui::ui::RADIUS))
                         .border_1()
                         .border_color(border)
                         .child(
@@ -365,7 +365,7 @@ fn open_host_key(
                         .child(
                             div()
                                 .text_sm()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .child(key.fingerprint.clone()),
                         ),
                 )
@@ -391,11 +391,11 @@ fn open_host_key(
                     v_flex()
                         .px_3()
                         .py_2()
-                        .rounded(px(crate::ui::RADIUS))
+                        .rounded(px(fr_ui::ui::RADIUS))
                         .border_1()
                         .border_color(border)
                         .text_xs()
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .children(raw.iter().map(|line| div().child(line.clone()))),
                 )
                 .child(div().text_xs().text_color(muted).child(tr(

@@ -468,7 +468,7 @@ impl SshPage {
         };
         let (this, app) = (cx.entity().downgrade(), self.app.clone());
         let (home, id) = (self.home.clone(), forward.id.clone());
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("删除端口转发 {name}？", name = name),
             String::new(),
             tr("删除"),
@@ -511,7 +511,7 @@ impl SshPage {
             };
             let value = (!value.is_empty()).then(|| {
                 div()
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.5))
                     .text_color(muted)
                     .child(value)
@@ -814,7 +814,7 @@ impl SshPage {
             let text = ui::clipped_with_tip(("host-forward", index), rule(forward), tip)
                 .flex_1()
                 .min_w_0()
-                .font_family(crate::fonts::mono())
+                .font_family(fr_ui::fonts::mono())
                 .text_size(ui::text_px(12.5));
             list = list.child(
                 h_flex()

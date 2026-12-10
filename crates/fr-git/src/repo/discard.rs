@@ -49,7 +49,7 @@ impl RepoView {
         let action = std::rc::Rc::new(action);
         let app = self.app.clone();
         let quiet = std::rc::Rc::new(std::cell::Cell::new(false));
-        crate::ui::cancel_pending_tip(window, cx);
+        fr_ui::ui::cancel_pending_tip(window, cx);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, action, app, quiet) =
                 (view.clone(), action.clone(), app.clone(), quiet.clone());
@@ -150,7 +150,7 @@ impl RepoView {
             true => NotificationType::Warning,
             false => NotificationType::Success,
         };
-        let note = crate::ui::actions_note(kind, None, text, move |_, _, cx| {
+        let note = fr_ui::ui::actions_note(kind, None, text, move |_, _, cx| {
             let (undo_view, me) = (view.clone(), cx.entity().downgrade());
             let undo = Button::new("undo-discard")
                 .small()

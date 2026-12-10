@@ -5,12 +5,12 @@
 //! 列表画在仓库页的左栏里，数据和操作在 `Workspace`：仓库页拿着 [`RepoList`]，它画的时候回到
 //! `Workspace` 里画。嵌着的视图在外面的视图画完以后才画，那时两边都没在更新。
 
+use fr_ui::settings::WsPick;
 use gpui_kit::component::spinner::Spinner;
 
 use super::bar::Side;
 use super::*;
 use crate::manager::AddRepo;
-use crate::settings::WsPick;
 
 /// 左栏里一行的高度、圆角（同会话页）
 const ROW_HEIGHT: f32 = 34.;
@@ -121,9 +121,9 @@ impl Workspace {
         let vw = f32::from(window.viewport_size().width);
         let theme = cx.theme();
         let (bg, border) = (theme.sidebar, theme.sidebar_border);
-        let side = (!crate::repo::side_hidden(&layout, vw, false)).then(|| {
+        let side = (!fr_git::repo::side_hidden(&layout, vw, false)).then(|| {
             v_flex()
-                .w(px(crate::repo::sidebar_open(&layout, vw)))
+                .w(px(fr_git::repo::sidebar_open(&layout, vw)))
                 .flex_none()
                 .h_full()
                 .relative()
@@ -131,13 +131,13 @@ impl Workspace {
                 .border_r_1()
                 .border_color(border)
                 .child(self.repo_list.clone())
-                .child(crate::side_split::handle("empty-side-split", &self.app))
+                .child(fr_ui::side_split::handle("empty-side-split", &self.app))
         });
         h_flex()
             .size_full()
             .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
-                    crate::side_split::drag(&this.app, event, window, cx)
+                |this, event: &DragMoveEvent<fr_ui::side_split::DragSide>, window, cx| {
+                    fr_ui::side_split::drag(&this.app, event, window, cx)
                 },
             ))
             .children(side)
@@ -631,12 +631,12 @@ impl Workspace {
                     )
                     .separator();
                 for relative in subs.iter() {
-                    let entry = crate::repo_scan::sub_entry(&root, relative);
+                    let entry = fr_git::repo_scan::sub_entry(&root, relative);
                     let on = current
                         .as_ref()
                         .is_some_and(|current| entry.same_repo(current));
                     let (name, path) = (
-                        SharedString::from(crate::repo_scan::sub_name(relative).to_string()),
+                        SharedString::from(fr_git::repo_scan::sub_name(relative).to_string()),
                         SharedString::from(relative.clone()),
                     );
                     let go = this.clone();
@@ -703,8 +703,8 @@ fn repo_menu(
             }),
         )
         .separator();
-    let add = crate::ws_links::plain_add(app);
-    let menu = crate::ws_links::context_items(menu, app, &entry, home, true, &add, window, cx)
+    let add = fr_ui::ws_links::plain_add(app);
+    let menu = fr_ui::ws_links::context_items(menu, app, &entry, home, true, &add, window, cx)
         .separator()
         .item(
             PopupMenuItem::new(tr("在新窗口打开")).on_click(move |_, _, cx| {
@@ -731,5 +731,5 @@ fn repo_menu(
                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
             }),
         );
-    crate::mapping::entry_items(menu, app, &entry, cx)
+    fr_ui::mapping::entry_items(menu, app, &entry, cx)
 }

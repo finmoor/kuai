@@ -20,6 +20,9 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::operation::{ItemState, RemoteAsk};
 use fr_core::tf;
+use fr_ui::presets::{self, Start};
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,9 +38,6 @@ use gpui_kit::*;
 
 use super::sidebar::SideItem;
 use super::{Mode, Page, RepoEvent, RepoView};
-use crate::presets::{self, Start};
-use crate::settings::RepoEntry;
-use crate::ui;
 
 /// 同时对几个子仓库执行 git（读状态、获取、拉取）。服务器上每条命令是一个 git 进程。
 pub const PARALLEL: usize = 6;
@@ -117,7 +117,7 @@ pub(super) fn child_launch(
     move |popup, window, cx| {
         let machine = host
             .upgrade()
-            .map(|view| crate::machines::machine_of(&view.read(cx).entry).to_string())
+            .map(|view| fr_ui::machines::machine_of(&view.read(cx).entry).to_string())
             .unwrap_or_default();
         presets::menu(
             popup,
@@ -651,7 +651,7 @@ impl RepoView {
                         .border_color(accent.opacity(0.45))
                         .bg(accent.opacity(0.12))
                         .text_color(accent)
-                        .text_size(crate::ui::text_px(13.))
+                        .text_size(fr_ui::ui::text_px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|s| s.bg(accent.opacity(0.22)))
@@ -663,11 +663,11 @@ impl RepoView {
                                 .truncate()
                                 .child(tf!("返回 {name}", name)),
                         )
-                        .when_some(crate::keymap::label("back", cx), |row, keys| {
+                        .when_some(fr_ui::keymap::label("back", cx), |row, keys| {
                             row.child(
                                 div()
                                     .flex_none()
-                                    .text_size(crate::ui::text_px(11.))
+                                    .text_size(fr_ui::ui::text_px(11.))
                                     .font_weight(FontWeight::NORMAL)
                                     .opacity(0.75)
                                     .child(keys),
@@ -679,7 +679,7 @@ impl RepoView {
                                 true => tf!("返回 {name} 的工作树总览（Alt+←）", name),
                                 false => tf!("返回 {name} 的子仓库总览（Alt+←）", name),
                             };
-                            ui::tip(crate::keymap::with_key(&text, "back", cx), window, cx)
+                            ui::tip(fr_ui::keymap::with_key(&text, "back", cx), window, cx)
                         })
                         .on_click(
                             cx.listener(|this, _, window, cx| this.leave_to_root(window, cx)),
@@ -1004,7 +1004,7 @@ impl RepoView {
             );
         let head = |label: &'static str| {
             div()
-                .text_size(crate::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
                 .child(label)
@@ -1108,7 +1108,7 @@ impl RepoView {
                 cell.child(
                     div().pl(px(20.)).min_w_0().child(
                         ui::clipped(("sub-dir", ix), dir)
-                            .text_size(crate::ui::text_px(11.))
+                            .text_size(fr_ui::ui::text_px(11.))
                             .text_color(muted),
                     ),
                 )
@@ -1190,7 +1190,7 @@ impl RepoView {
                             .child(ui::clipped(("sub-subject", ix), s.subject.clone()).text_xs())
                             .child(
                                 div()
-                                    .text_size(crate::ui::text_px(11.))
+                                    .text_size(fr_ui::ui::text_px(11.))
                                     .text_color(muted)
                                     .child(super::history::format_time(time)),
                             )
@@ -1295,7 +1295,7 @@ impl RepoView {
                         cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
                     }),
                 );
-            crate::mapping::entry_items(menu, &app, &mapped, cx)
+            fr_ui::mapping::entry_items(menu, &app, &mapped, cx)
         })
     }
 }

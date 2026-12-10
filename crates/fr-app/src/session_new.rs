@@ -4,18 +4,28 @@
 //! 主体是输入框，能贴图、拖文件；左下角选开成「对话」还是「终端」，右下角一个按钮选程序、模型、
 //! 思考深度（三栏），下面选仓库。都记住上次选的（按主机记在 `HostView::form`），默认对话。
 //!
-//! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`crate::chat`]）。模型、
+//! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`fr_chat::chat`]）。模型、
 //!   思考深度列主机上的程序报的（`chat.caps`），第一句话和附件一起交给程序。别的程序只能开终端。
 //! - 终端：照预设开终端。命令照定时任务的拼法（`fr_core::task::compose`），模型、思考深度是命令的
 //!   参数；写了第一句话的交给 kuaid 输入（`TermOpen::launch`），附件的路径接在后面。
 
 use std::rc::Rc;
 
+use fr_chat::chat::attach::{self, Draft, Drafts};
+use fr_chat::chat::caps::{self as chat_caps, CapsState};
+use fr_chat::chat::menu::{self, MenuHost, TokenMenu};
+use fr_chat::chat::picker::{self, Trigger};
 use fr_core::agent::{Agent, Caps, Model};
 use fr_core::i18n::tr;
 use fr_core::protocol::TermLaunch;
 use fr_core::task::{self, ArgStyle, Confirm, EFFORTS};
 use fr_core::tf;
+use fr_tasks::tasks::Models;
+use fr_ui::app_state::AppState;
+use fr_ui::presets::{self, Preset, Start};
+use fr_ui::presets::{effort_levels, program_name};
+use fr_ui::settings::RepoEntry;
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
     Enter as InputEnter, InputEvent, InputState, Textarea, TextareaState,
@@ -25,17 +35,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
-use crate::chat::attach::{self, Draft, Drafts};
-use crate::chat::caps::{self as chat_caps, CapsState};
-use crate::chat::menu::{self, MenuHost, TokenMenu};
-use crate::chat::picker::{self, Trigger};
-use crate::presets::{self, Preset, Start};
-use crate::presets::{effort_levels, program_name};
-use crate::settings::RepoEntry;
-use crate::tasks::Models;
 use crate::workspace::scope;
-use crate::{fonts, ui};
 
 #[path = "session_place.rs"]
 mod place;
@@ -54,7 +54,7 @@ pub type BranchOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<SharedString>>;
 fn restore_entry(
     entry: &RepoEntry,
     known: &[RepoEntry],
-    form: &crate::settings::SessionForm,
+    form: &fr_ui::settings::SessionForm,
 ) -> Option<RepoEntry> {
     (known.contains(entry) || form.dirs.contains(&entry.path)).then(|| entry.clone())
 }
@@ -64,7 +64,7 @@ fn restore_entry(
 fn restore_path(
     path: &str,
     known: &[RepoEntry],
-    form: &crate::settings::SessionForm,
+    form: &fr_ui::settings::SessionForm,
     host: &str,
 ) -> Option<RepoEntry> {
     let mut found = known.iter().filter(|entry| entry.path == path);
@@ -74,7 +74,7 @@ fn restore_path(
         _ => {}
     }
     form.dirs.iter().any(|dir| dir == path).then(|| RepoEntry {
-        server: (host != crate::machines::LOCAL).then(|| host.to_string()),
+        server: (host != fr_ui::machines::LOCAL).then(|| host.to_string()),
         path: path.to_string(),
     })
 }
@@ -196,7 +196,7 @@ impl NewSession {
         // 预设是会话开在的那台主机的：选了仓库按仓库，没选是窗口的主机
         let machine = repo.as_ref().map_or_else(
             || host.clone(),
-            |entry| crate::machines::machine_of(entry).to_string(),
+            |entry| fr_ui::machines::machine_of(entry).to_string(),
         );
         let preset = match &form.preset {
             Some(id) if id.is_empty() => None,
@@ -360,7 +360,7 @@ impl NewSession {
     /// 会话实际开在哪台电脑上：选了仓库按仓库，没选是窗口的主机。
     fn target(&self) -> String {
         match &self.repo {
-            Some(entry) => crate::machines::machine_of(entry).to_string(),
+            Some(entry) => fr_ui::machines::machine_of(entry).to_string(),
             None => self.host.clone(),
         }
     }
@@ -625,7 +625,7 @@ impl NewSession {
         };
         match ArgStyle::detect(&preset.command) {
             Some(ArgStyle::Claude) => (
-                crate::tasks::editor::claude_aliases()
+                fr_tasks::tasks::editor::claude_aliases()
                     .iter()
                     .map(|(id, name, _)| (id.to_string(), name.to_string()))
                     .collect(),
@@ -689,7 +689,11 @@ impl NewSession {
 
     // ---------- 附件 ----------
 
-    fn add_attachments(&mut self, items: Vec<crate::terminal::Attachment>, cx: &mut Context<Self>) {
+    fn add_attachments(
+        &mut self,
+        items: Vec<fr_term::terminal::Attachment>,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() || !self.takes_text(cx) {
             return;
         }
@@ -701,7 +705,7 @@ impl NewSession {
     fn add_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         let items = paths
             .into_iter()
-            .map(crate::terminal::Attachment::File)
+            .map(fr_term::terminal::Attachment::File)
             .collect();
         self.add_attachments(items, cx);
     }
@@ -1612,8 +1616,9 @@ fn terminal_columns(
 
 #[cfg(test)]
 mod tests {
+    use fr_ui::settings::{RepoEntry, SessionForm};
+
     use super::{restore_entry, restore_path};
-    use crate::settings::{RepoEntry, SessionForm};
 
     fn entry(server: Option<&str>, path: &str) -> RepoEntry {
         RepoEntry {

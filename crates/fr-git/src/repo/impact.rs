@@ -6,6 +6,7 @@ use std::rc::Rc;
 use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -14,7 +15,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::ui;
 
 /// 确认框里最多列几个提交，再多写「还有 N 个…」
 pub(super) const MAX_LISTED: usize = 5;
@@ -196,7 +196,7 @@ pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
                 .child(
                     div()
                         .flex_none()
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_color(muted)
                         .child(commit.id.chars().take(8).collect::<String>()),
                 )

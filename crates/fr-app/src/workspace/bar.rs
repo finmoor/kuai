@@ -5,8 +5,9 @@
 //! 样子照第五版（`docs/design/chat-view/`，照 T3 Code）：不加分隔线，选中的页垫一层浅底。
 //! Git 和文件共用当前仓库；仓库在左栏里选（`repo_list.rs`）。
 
+use fr_ui::settings::WsPick;
+
 use super::*;
-use crate::settings::WsPick;
 
 /// 标题栏上三个并排的页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,7 +94,7 @@ impl Workspace {
         self.group = self.app.read(cx).host_view(&host).group;
         let primary = self.primary;
         if !primary {
-            let state = crate::appearance::window_state(window);
+            let state = fr_ui::appearance::window_state(window);
             crate::windows::note_place(self.handle, &host, state, cx);
         }
         self.app.update(cx, |app, cx| {
@@ -413,7 +414,7 @@ impl Workspace {
                     true => IconName::PanelLeftOpen,
                     false => IconName::PanelLeftClose,
                 }))
-                .tooltip(crate::keymap::with_key(
+                .tooltip(fr_ui::keymap::with_key(
                     match collapsed {
                         true => tr("展开侧栏（Ctrl+Shift+B）"),
                         false => tr("收起侧栏（Ctrl+Shift+B）"),
@@ -516,7 +517,7 @@ impl Workspace {
                                 .ghost()
                                 .small()
                                 .icon(ui::icon(IconName::Settings))
-                                .tooltip(crate::keymap::with_key(
+                                .tooltip(fr_ui::keymap::with_key(
                                     tr("设置（Ctrl+,）"),
                                     "settings",
                                     cx,
@@ -593,7 +594,7 @@ impl Workspace {
                             .when(!narrow, |row| {
                                 row.child(
                                     div()
-                                        .text_size(crate::ui::text_px(13.))
+                                        .text_size(fr_ui::ui::text_px(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(name),
                                 )
@@ -719,11 +720,11 @@ impl Workspace {
         let tip: SharedString = match (&target, back) {
             (Some(to), true) => {
                 let tip = tf!("返回：{to}（Alt+←）", to = to.clone());
-                crate::keymap::with_key(&tip, "back", cx)
+                fr_ui::keymap::with_key(&tip, "back", cx)
             }
             (Some(to), false) => {
                 let tip = tf!("前进：{to}（Alt+→）", to = to.clone());
-                crate::keymap::with_key(&tip, "forward", cx)
+                fr_ui::keymap::with_key(&tip, "forward", cx)
             }
             (None, true) => tr("没有可返回的页面").into(),
             (None, false) => tr("没有可前进的页面").into(),
@@ -765,7 +766,7 @@ impl Workspace {
         .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
         .tooltip(move |window, cx| {
             let text = tr("会话（Ctrl+Shift+A）");
-            ui::tip(crate::keymap::with_key(text, "page.hub", cx), window, cx)
+            ui::tip(fr_ui::keymap::with_key(text, "page.hub", cx), window, cx)
         })
     }
 
@@ -788,7 +789,7 @@ impl Workspace {
                 seg.tooltip(move |window, cx| {
                     let text = match files {
                         true => {
-                            crate::keymap::with_key(tr("文件（Ctrl+Shift+E）"), "page.files", cx)
+                            fr_ui::keymap::with_key(tr("文件（Ctrl+Shift+E）"), "page.files", cx)
                         }
                         false => "Git".into(),
                     };
@@ -853,7 +854,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(crate::ui::text_px(13.5))
+                    .text_size(fr_ui::ui::text_px(13.5))
                     .text_color(muted)
                     .child(text),
             )
