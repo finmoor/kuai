@@ -23,6 +23,17 @@ anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = "0.4"
+log = "0.4"
+libc = "0.2"
+sha2 = "0.10"
+encoding_rs = "0.8"
+# 终端仿真：客户端画终端、kuaid 记屏幕用同一个版本，两边对同一串输出的理解才一样
+alacritty_terminal = "0.26"
+# 只开用得到的图片格式。版本和 GPUI 用的一致，不多编一份
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm", "jpeg", "gif", "webp"] }
+# HTTP（rustls）：检查更新、下载发布包，Markdown 预览下网址上的图片
+ureq = { version = "3.5.2", features = ["json"] }
 gpui-kit = { version = "0.9", features = ["tree-sitter", "tree-sitter-languages"] }
 # 只为打开 GPUI 的 profiler 特性（帧耗时统计和浮层，M0 测性能用），版本必须和 gpui-kit 依赖的一致。
 # 不用 gpui-kit 自己的 profiler 特性：它会把可选的 gpui-fast 也拉进版本解析，taffy 版本冲突。
@@ -66,22 +77,22 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows = { version = "0.62", features = [
-    # fr-app：发系统通知（toast.rs）
+    # fr-ui：发系统通知（toast.rs）
     "Data_Xml_Dom",
     "Foundation",
     "UI_Notifications",
     "Win32_Foundation",
-    # fr-app：请资源管理器重新启动 Kuai（redirect_guard.rs）；kuaid：任务计划程序（logon）
+    # fr-ui：请资源管理器重新启动 Kuai（redirect_guard.rs）；kuaid：任务计划程序（logon）
     "Win32_System_Com",
     "Win32_System_Ole",
-    # fr-app：ShellExecuteExW（以管理员身份运行，见 elevate.rs）
+    # fr-ui：ShellExecuteExW（以管理员身份运行，见 elevate.rs）
     "Win32_System_Registry",
     # kuaid：保存 Windows 密码的任务，密码经它交给系统，不经命令行
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell",
-    # fr-app：ShellExecuteW 的显示方式（shell.rs 用默认程序打开文件）
+    # fr-ui：ShellExecuteW 的显示方式（shell.rs 用默认程序打开文件）
     "Win32_UI_WindowsAndMessaging",
 ] }
 

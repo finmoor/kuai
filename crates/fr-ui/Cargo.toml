@@ -15,13 +15,13 @@ futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 gpui-kit.workspace = true
-chrono = "0.4"
-log = "0.4"
-# 非 UTF-8 的文件（GBK 等）解码后显示
-encoding_rs = "0.8"
+chrono.workspace = true
+log.workspace = true
+# 不是 UTF-8 的输出按 GB18030 解码（text.rs）
+encoding_rs.workspace = true
 # 拿窗口句柄，让系统标题栏跟着深色主题（appearance.rs）
 raw-window-handle = "0.6"
-sha2 = "0.10"
+sha2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # 密码、口令存进钥匙圈（Secret Service，secrets.rs）。版本、特性和 GPUI 用的一致，不多编一份
@@ -36,7 +36,7 @@ wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 # 启动时把继承来的文件描述符设成执行时关闭（packaging.rs）
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # 开机自启：写 HKCU 的 Run 键

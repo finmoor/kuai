@@ -11,65 +11,33 @@ repository.workspace = true
 winresource = "0.1"
 
 [dependencies]
-fr-ssh.workspace = true
-fr-tasks.workspace = true
-fr-chat.workspace = true
-fr-git.workspace = true
-fr-term.workspace = true
-fr-ui.workspace = true
 fr-core.workspace = true
 fr-channel.workspace = true
 fr-mount.workspace = true
+fr-ui.workspace = true
+fr-term.workspace = true
+fr-git.workspace = true
+fr-chat.workspace = true
+fr-tasks.workspace = true
+fr-ssh.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 gpui-kit.workspace = true
 gpui-pre.workspace = true
-chrono = "0.4"
-log = "0.4"
-# 非 UTF-8 的文件（GBK 等）解码后显示
-encoding_rs = "0.8"
-# 行内差异：按词比较配对的两行（组件库也用它，不多带一个库）
-similar = "2"
-# 拿窗口句柄，让系统标题栏跟着深色主题（appearance.rs）
-raw-window-handle = "0.6"
-# 内置终端：伪终端（Windows 上是 ConPTY）和终端仿真，画由 terminal/ 自己来
-alacritty_terminal = "0.26"
-# 往终端里发剪贴板里的图片：位图转成 PNG；文件页读图片的宽高（GPUI 也用它，不多带一个库）
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm", "jpeg", "gif", "webp"] }
-# 检查更新、点一下升级（update.rs）：问 GitHub Releases、下载发布包（ureq，rustls），
-# 核对 SHA-256，解压 zip（Windows）或 tar.gz（Linux），换掉正在运行的程序（Windows 上只能改名、
-# 不能删，self-replace 处理）。flate2 已经跟着 zip 编进来了
-ureq = { version = "3.5.2", features = ["json"] }
+chrono.workspace = true
+log.workspace = true
+# 检查更新、点一下升级（update.rs）：问 GitHub Releases、下载发布包，核对 SHA-256，解压 zip
+# （Windows）或 tar.gz（Linux），换掉正在运行的程序（Windows 上只能改名、不能删，self-replace
+# 处理）。flate2 已经跟着 zip 编进来了
+ureq.workspace = true
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 tar = { version = "0.4.44", default-features = false }
 flate2 = "1.1.11"
 self-replace = "1.5.1"
 semver = "1.0.28"
-sha2 = "0.10"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# 密码、口令存进钥匙圈（Secret Service，secrets.rs）。版本、特性和 GPUI 用的一致，不多编一份
-oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
-# 系统通知（toast.rs）：经 D-Bus 发 freedesktop 通知。版本、特性和 GPUI 带的 notify-rust 用的一致
-zbus = { version = "6", default-features = false, features = ["proxy", "default-rt"] }
-# X11 上把窗口叫到前面、藏起来（win.rs）。版本和 GPUI 用的一致
-x11rb = "0.13.1"
-# Wayland 上拿别人给的激活令牌把窗口叫到前面（win.rs）：借 GPUI 的连接（系统的 libwayland）发
-# xdg_activation_v1.activate。版本、特性和 GPUI 用的一致
-wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
-wayland-client = "0.31.15"
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
-# 启动时把继承来的文件描述符设成执行时关闭（packaging.rs）
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-# 开机自启：写 HKCU 的 Run 键
-winreg = "0.56"
-# 请资源管理器重新启动 Kuai（redirect_guard.rs）、发系统通知（toast.rs）、以管理员身份运行
-# （elevate.rs）。要的特性加在根 Cargo.toml
-windows.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # 界面的自动化测试（src/testkit.rs）：不开窗口跑真的界面，按元素 ID 点、按键、输入
