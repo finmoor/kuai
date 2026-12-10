@@ -678,6 +678,11 @@ impl Driver for OpenCode {
         }
         self.server.unregister(&self.session);
     }
+
+    /// 服务几个会话共用：结束会话时不跟着结束（没有会话以后过一会儿自己停，见 [`IDLE_STOP`]）
+    fn process(&self) -> Option<(u32, bool)> {
+        self.server.killer.pid().map(|pid| (pid, false))
+    }
 }
 
 /// 要回答的事从哪来。

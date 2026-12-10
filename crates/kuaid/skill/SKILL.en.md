@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, and OpenCode chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories and workspaces, presets, hosts and SSH hosts, port forwarding, files sent to terminals, and the proxy; check subscription quotas and available models. Use --host to do the same on other hosts. Use this skill in a terminal or chat session opened by Kuai (when the KUAI_TERM environment variable is set), or when the user mentions Kuai, other terminals or sessions, delegating tasks to other AIs, scheduled tasks, port forwarding, or quotas."
+description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, OpenCode, and Antigravity chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories and workspaces, presets, hosts and SSH hosts, port forwarding, files sent to terminals, and the proxy; check subscription quotas and available models. Use --host to do the same on other hosts. Use this skill in a terminal or chat session opened by Kuai (when the KUAI_TERM environment variable is set), or when the user mentions Kuai, other terminals or sessions, delegating tasks to other AIs, scheduled tasks, port forwarding, or quotas."
 ---
 
 # kuai
@@ -14,7 +14,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 - Add `--json` to parse output. Field names use English snake_case, timestamps use RFC 3339, and streaming output contains one JSON value per line. Tables are for human readers; their format is not guaranteed. `-q` prints only IDs. Use `-` as the target of a batch command to read targets from standard input, one per line.
 - Exit codes: 0 for success; 1 for failure (including timeouts and programs waiting for approval); 2 for incorrect usage, ambiguous targets, or missing confirmation; 3 for cancellation. Errors go to standard error.
 - IDs are the most reliable way to specify an item (session IDs start with `t…` for terminals and `a…` for chats). Names must be unique; ambiguous names produce an error listing the candidates.
-- In terminals opened by Kuai and in Claude Code and Codex chat sessions, `KUAI_TERM` holds the current session ID, and `--current` refers to it. OpenCode chat sessions do not set it.
+- In terminals opened by Kuai and in Claude Code, Codex, and Antigravity chat sessions, `KUAI_TERM` holds the current session ID, and `--current` refers to it. OpenCode chat sessions do not set it.
 - CLI text follows the system language. Set `KUAI_LANG=en` to switch to English. This does not affect `--json`.
 - Examples use Bash. In PowerShell, write `id=$(…)` as `$id = …`.
 
@@ -29,7 +29,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 
 ## Sessions
 
-There are three kinds of sessions: terminals (`terminal`), SSH connections (`ssh`), and chats (`chat`: Claude Code, Codex, or OpenCode driven directly by Kuai, with no terminal screen).
+There are three kinds of sessions: terminals (`terminal`), SSH connections (`ssh`), and chats (`chat`: Claude Code, Codex, OpenCode, or Antigravity CLI driven directly by Kuai, with no terminal screen).
 
 ```sh
 kuai session list --json        # --kind terminal|ssh|chat, --repo <repo>
@@ -74,17 +74,19 @@ kuai session new --chat codex --cwd <dir> --name <name> '<task-description>' --w
 kuai session send <chat> '<follow-up>' --wait
 ```
 
-- `--chat` accepts `claude`, `codex`, `opencode`, or the name of a preset that runs one of them. Antigravity CLI (`agy`) has no chat sessions. Run it in a terminal (`kuai session new --preset agy`), then send input with `send --wait`.
-- Set the model with `--model`, reasoning effort with `--effort`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex, `edits` for OpenCode. Check what is available on this host with `kuai models <program-or-preset>`.
+- `--chat` accepts `claude`, `codex`, `opencode`, `agy`, or the name of a preset that runs one of them.
+- Set the model with `--model`, reasoning effort with `--effort`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex and Antigravity, `edits` for OpenCode. Check what is available on this host with `kuai models <program-or-preset>`.
 - State in the task description whether file changes are allowed and what may be changed. Use `--mode plan` if you only need findings (Codex has no plan mode; say in the task description that no changes are allowed).
 - For long tasks, omit `--wait` (or add `--timeout`). Later, check `agent.status` in `kuai session show <chat> --json`. Once it is `idle`, retrieve the reply with `kuai session capture <chat> -n 20`.
 - Stop the current turn: `kuai session cancel <chat>`.
 - When the program is waiting for approval (`agent.status` is `waiting`), `--wait` stops and exits with code 1. Tell the user to handle it in Kuai. Do not approve on their behalf.
 - If the turn fails, the output shows `Error: …` and `--wait` exits with code 1.
 - New sessions appear in the Kuai sidebar, where the user can view them and join the conversation.
+- Hand-off (when the user asks to continue with another program): `kuai session new --chat <program> --from <chat> '<what to do next>'`. The new session carries the original conversation and starts in its directory; the original session's program ends. A handed-off conversation starts with the original session's ID; read the full text with `kuai session capture <id> -n 1000`.
 
 Other operations:
 
+- Start in a new worktree (to change the same repository in parallel): `kuai session new … --cwd <repo> --worktree <branch>` (terminals and chats; `--remote` starts from the latest commit of the remote default branch). Files are copied and the setup command runs per the repository's worktree settings: `kuai worktree show|set <repo>` (`--dir`, `--prep`, `--copy`, `--after keep|ask|clean`); `kuai worktree list <repo>`; `kuai worktree remove <dir>` deletes a worktree and keeps its branch.
 - SSH session: `kuai ssh connect <ssh-host>`. If a password is required but none is saved, only the user can connect from a terminal.
 - Rename: `kuai session rename <session> [<name>]`. Omit the name to restore the default.
 - Archive and close: `kuai session archive <session> [--name <name>]`; close: `kuai session close <session>… --yes`.
@@ -118,7 +120,7 @@ kuai task delete <task>… --yes          # Delete the runs too
 ```
 
 - `--schedule`: `manual`, `hourly`, `daily 09:00`, `weekdays 09:00`, `weekly 1,3,5 09:00`, `once 2026-12-24 09:00`, or a cron expression.
-- Other options: `--model`, `--effort`; `--confirm default|read-only|accept-edits|auto|skip-all` (when the program requires approval); `--worktree no|head|remote` (create a worktree for each run); `--trust yes|no` (trust the working directory on the program's behalf); `--keep N` (keep the sessions from the last N runs; 0 keeps all; not used for interactive AI programs, which end after 10 idle minutes); `--missed catch-up|skip`; `--overlap skip|run`; `--notify yes|no`; `--enabled yes|no`; `--command` (custom command to run); `--from <json-file>`. Some options accept `-` to clear the value or use the default. See `kuai help task add`.
+- Other options: `--model`, `--effort`; `--confirm default|read-only|accept-edits|auto|skip-all` (when the program requires approval); `--check <command>` (pre-run check: skip the run, without starting the program, when it exits non-zero); `--worktree no|head|remote` (create a worktree for each run); `--trust yes|no` (trust the working directory on the program's behalf); `--keep N` (keep the sessions from the last N runs; 0 keeps all; not used for interactive AI programs, which end after 10 idle minutes); `--missed catch-up|skip`; `--overlap skip|run`; `--notify yes|no`; `--enabled yes|no`; `--command` (custom command to run); `--from <json-file>`. Some options accept `-` to clear the value or use the default. See `kuai help task add`.
 
 ## Repositories, Workspaces, and Presets
 
@@ -194,10 +196,13 @@ Check `drop list` first when the user says “the image I just sent” or “the
 kuai proxy status | set <address> | clear | opencode yes|no  # HTTP proxy for new sessions, programs, and git on this host; change only at the user's request
 kuai quota [--provider claude|codex|agy] [--refresh] --json   # Subscription quota: check what remains before delegating tasks
 kuai models <program-or-preset> [--refresh] --json            # Available models, reasoning effort, and permission modes
+kuai programs [--refresh] --json                               # Versions, updates, and sign-in status of the four AI programs
 kuai status                                                 # Version, uptime, terminals, tasks, and autostart
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
+kuai awake status | enable | disable                         # Prevent this host from sleeping while AI works; change only at the user's request
+kuai sleep status | enable [--after <minutes>] | disable     # Put idle chat sessions to sleep (a new message resumes the conversation); change only at the user's request
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear         # Windows hosts: the Windows password the daemon uses when nobody is signed in; change only at the user's request
 kuai skill list | install <dir>… | install --preset <preset> | uninstall <dir>… | show   # Where this skill is installed

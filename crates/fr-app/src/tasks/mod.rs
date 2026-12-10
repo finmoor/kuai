@@ -695,6 +695,29 @@ impl AppState {
         })
     }
 
+    /// 打开、关掉主机 `key` 的「AI 工作时不睡眠」：存到那台主机上，过一秒再问一遍情况（它照新的
+    /// 挡住或放开睡眠）。
+    pub fn set_awake(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        log::info!("AI 工作时不睡眠（{key}）：{on}");
+        if !self.apply(key, vec![fr_core::store::Op::SetAwake { on }], cx) {
+            return;
+        }
+        let key = key.to_string();
+        cx.spawn(async move |this, cx| {
+            let wait = std::time::Duration::from_secs(1);
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.refresh_daemon(&key, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// 主机 `key` 的「休眠闲置的对话会话」：开关、闲置多少分钟（0 不改），存到那台主机上。
+    pub fn set_sleep(&mut self, key: &str, on: bool, after: u32, cx: &mut Context<Self>) {
+        log::info!("休眠闲置的对话会话（{key}）：{on} {after}");
+        self.apply(key, vec![fr_core::store::Op::SetSleep { on, after }], cx);
+    }
+
     /// 重启主机 `key` 的常驻进程：叫它退出，断开以后照常重连，转接程序拉起新的。
     pub fn restart_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {

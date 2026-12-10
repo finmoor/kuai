@@ -24,6 +24,7 @@
 mod agent;
 mod archive;
 mod autostart;
+mod awake;
 mod bridge;
 mod claude_code;
 mod cli;
@@ -39,6 +40,7 @@ mod dirs;
 mod entry;
 mod events;
 mod files;
+mod hooks;
 mod inspect;
 mod launch_env;
 #[cfg(windows)]
@@ -50,6 +52,7 @@ mod out;
 #[cfg(windows)]
 mod pipe;
 mod private;
+mod programs;
 mod proxy;
 mod relay;
 mod repo;
@@ -65,6 +68,7 @@ mod win;
 #[cfg(windows)]
 mod win_task;
 mod workspaces;
+mod worktree;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -143,6 +147,8 @@ fn main() {
         ["--spawn-daemon"] => daemon::spawn(&["--daemon"]),
         #[cfg(windows)]
         ["--spawn-daemon", "--resume", state] => daemon::spawn(&["--daemon", "--resume", state]),
+        // AI 程序的钩子（见 `hooks`）：不经命令行的解析，越快越好
+        ["hook", rest @ ..] => std::process::exit(cli::hook(rest)),
         // 存着 Windows 密码的任务的动作（见 `logon`）
         #[cfg(windows)]
         ["--task-start", rest @ ..] if rest.len() <= 1 => logon::task_start(rest.first().copied()),

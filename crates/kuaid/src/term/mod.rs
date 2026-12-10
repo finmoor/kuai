@@ -36,7 +36,10 @@ use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
 #[cfg(windows)]
 pub use programs::process_image;
-pub use programs::{Procs, descendants, descends, process_args, process_cwd, process_env};
+pub use programs::{
+    Procs, commands_running, descendants, descends, process_args, process_cwd, process_env,
+    tree_memory,
+};
 use screen::Screen;
 pub use screen::Size;
 
@@ -330,9 +333,19 @@ struct State {
     /// 最近一次有客户端接着（只看的也算）的时候：定时任务看有没有人看过、多久没人看了（见
     /// [`Glance::viewed`]）
     viewed: Option<Instant>,
+    /// 里面的 AI 程序的钩子报的（见 `crate::hooks`）：有就不看屏幕猜干没干活。回到 shell 时去掉
+    hook: Option<crate::hooks::Hooked>,
 }
 
 impl State {
+    /// 最近一次干活的时候：有钩子按钩子（在干的是现在），没有看屏幕（[`Activity::work`]）。
+    fn work(&self, now: Instant) -> Option<Instant> {
+        match self.hook {
+            Some(hook) => hook.work(now),
+            None => self.activity.work,
+        }
+    }
+
     /// 有没有能回答程序、能看到结束的客户端接着（只看的不算）。
     fn attended(&self) -> bool {
         self.clients.iter().any(|client| !client.watch)
@@ -589,6 +602,7 @@ impl Session {
         if bytes.contains(&b'\r') {
             state.asked = Some(Instant::now());
         }
+        state.hook = crate::hooks::typed(state.hook, &bytes, Instant::now());
         if bytes == b"\r"
             && let Some((text, continued)) = state.screen.entered()
         {
@@ -698,6 +712,12 @@ impl Session {
         self.created
     }
 
+    /// 为它新建的工作树（见 `crate::names`）：归档时带上，「继续」时目录删了照分支建回来。
+    pub fn made(&self) -> Option<fr_core::worktree::Made> {
+        let inner = self.registry.upgrade()?;
+        inner.names.made(&self.id, self.created)
+    }
+
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
     /// None）、多久没干活了、客户端多久以前按过回车、多久没人看了。
     pub fn glance(&self) -> Glance {
@@ -711,7 +731,7 @@ impl Session {
             alive: state.exit.is_none(),
             column: state.screen.cursor_column(),
             quiet: state.activity.last_change.map(|at| at.elapsed()),
-            work: state.activity.work.map(|at| at.elapsed()),
+            work: state.work(now).map(|at| at.elapsed()),
             entered: state.entered.map(|at| at.elapsed()),
             viewed: state.viewed.map(|at| now.saturating_duration_since(at)),
         }
@@ -731,7 +751,11 @@ impl Session {
     fn info(&self, procs: &programs::Procs) -> TermInfo {
         // 先问在跑的程序，再拿锁：问的时候要读进程表，别让输出等着
         let programs = self.running(procs);
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        // 程序退出、回到了 shell：钩子报的作废
+        if programs.is_empty() {
+            state.hook = None;
+        }
         let size = state.screen.size();
         TermInfo {
             term: self.id.clone(),
@@ -751,10 +775,8 @@ impl Session {
                 .activity
                 .last_change
                 .map(|at| at.elapsed().as_millis() as u64),
-            work_ms: state
-                .activity
-                .work
-                .map(|at| at.elapsed().as_millis() as u64),
+            work_ms: (state.work(Instant::now())).map(|at| at.elapsed().as_millis() as u64),
+            hook: state.hook.map(|hook| hook.state),
             last: state.screen.last_text(),
             programs: Some(programs),
             agent: None,
@@ -767,6 +789,26 @@ impl Session {
 
     pub(crate) fn is_alive(&self) -> bool {
         self.state.lock().unwrap().exit.is_none()
+    }
+
+    /// 最近一次「干活」的时候（见 [`Activity::work`]）；还没干过活是 None。
+    pub(crate) fn last_work(&self) -> Option<Instant> {
+        self.state.lock().unwrap().work(Instant::now())
+    }
+
+    /// 程序的钩子报来的（`term.hook`，见 `crate::hooks`）。
+    pub fn hook(&self, program: &str, event: fr_core::protocol::HookEvent) {
+        let mut state = self.state.lock().unwrap();
+        if state.exit.is_none() {
+            state.hook = crate::hooks::next(state.hook, program, event, Instant::now());
+        }
+    }
+
+    /// 钩子报的作废：里面的程序退出了（见 [`Registry::sweep`]）。
+    fn unhook_if_idle(&self, procs: &programs::Procs) {
+        if self.state.lock().unwrap().hook.is_some() && self.running(procs).is_empty() {
+            self.state.lock().unwrap().hook = None;
+        }
     }
 
     /// shell 的进程号：程序已经结束、查不到时是 None。对话视图靠它认出终端里的 Claude Code（`chat.rs`）。
@@ -1067,10 +1109,12 @@ struct Brief {
     label: String,
     start: Option<SessionStart>,
     wait: Option<fr_core::proxy::Wait>,
+    hook: Option<fr_core::protocol::HookState>,
 }
 
 fn brief(info: &TermInfo, beat: u64) -> Brief {
     Brief {
+        hook: info.hook,
         name: info.name.clone(),
         label: info.label.clone(),
         start: info.start.clone(),
@@ -1211,6 +1255,19 @@ impl Registry {
         caller: Caller,
         out: &Outbox,
     ) -> Result<Option<Arc<Session>>> {
+        self.open_made(params, None, env, caller, out)
+    }
+
+    /// 同 [`Self::open`]；`made`：为它新建的工作树（`term.open` 带 `worktree`，见 `crate::worktree`），
+    /// 记下来报在列表里（[`TermInfo::made`]）。
+    pub fn open_made(
+        &self,
+        params: &TermOpen,
+        made: Option<fr_core::worktree::Made>,
+        env: Vec<(String, String)>,
+        caller: Caller,
+        out: &Outbox,
+    ) -> Result<Option<Arc<Session>>> {
         let size = Size::new(params.cols, params.rows);
         let key = session_key(&params.key);
         // 两个客户端同时开同一个名字只开出一个：同名的正在开就等它开完再看。起伪终端不拿着
@@ -1249,6 +1306,7 @@ impl Registry {
             shell: params.shell.clone(),
             name: params.name.clone(),
             start: params.start.clone(),
+            made,
             ..New::new(key, params.cwd.clone(), size)
         })?;
         // 先接上再开始读输出：第一个字也不会漏
@@ -1331,6 +1389,7 @@ impl Registry {
             ssh,
             name,
             start,
+            made,
         } = new;
         let cwd = cwd.as_str();
         let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
@@ -1360,6 +1419,7 @@ impl Registry {
                 clients: Vec::new(),
                 marks: Vec::new(),
                 viewed: None,
+                hook: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -1367,8 +1427,10 @@ impl Registry {
             launch: Launch::default(),
         });
         // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
-        if !name.trim().is_empty() || start.is_some() {
-            self.0.names.opened(&id, session.created, &name, start);
+        if !name.trim().is_empty() || start.is_some() || made.is_some() {
+            self.0
+                .names
+                .opened(&id, session.created, &name, start, made);
         }
         self.0.sessions.lock().unwrap().insert(id, session.clone());
         Ok(session)
@@ -1530,6 +1592,16 @@ impl Registry {
             let state = session.state.lock().unwrap();
             state.ended.is_none_or(|at| at.elapsed() < KEEP_ENDED)
         });
+        // 有钩子报着的才扫进程：程序退出以后没人订阅列表时也要去掉（干活的时刻给定时任务、不睡眠看）
+        let hooked: Vec<_> = (self.all().into_iter())
+            .filter(|session| session.state.lock().unwrap().hook.is_some())
+            .collect();
+        if !hooked.is_empty() {
+            let procs = programs::Procs::take();
+            for session in hooked {
+                session.unhook_if_idle(&procs);
+            }
+        }
     }
 
     /// 升级换程序前：让每个还在跑的会话停止收输出（见 [`Backend::pause`]）。
@@ -1601,7 +1673,7 @@ impl Registry {
                     dump: state.screen.dump(),
                     marks: state.marks.clone(),
                     quiet: state.activity.last_change.map(|at| at.elapsed()),
-                    work: state.activity.work.map(|at| at.elapsed()),
+                    work: state.work(Instant::now()).map(|at| at.elapsed()),
                     viewed: match state.clients.is_empty() {
                         true => state.viewed.map(|at| at.elapsed()),
                         false => Some(Duration::ZERO),
@@ -1642,6 +1714,8 @@ impl Registry {
                 clients: Vec::new(),
                 marks: frozen.marks,
                 viewed: frozen.viewed.and_then(ago),
+                // 钩子报的不带过来：下一次报来以前看屏幕（干活的时刻带过来了）
+                hook: None,
             }),
             registry: Arc::downgrade(&self.0),
             // SSH 会话不归档
@@ -1675,9 +1749,10 @@ struct New {
     shell: Vec<String>,
     program: Vec<String>,
     ssh: Option<Arc<crate::sshx::Link>>,
-    /// 开它时给的名字、预设（见 `crate::names`）
+    /// 开它时给的名字、预设，为它新建的工作树（见 `crate::names`）
     name: String,
     start: Option<SessionStart>,
+    made: Option<fr_core::worktree::Made>,
 }
 
 impl New {
@@ -1692,6 +1767,7 @@ impl New {
             ssh: None,
             name: String::new(),
             start: None,
+            made: None,
         }
     }
 }
@@ -2409,6 +2485,44 @@ pub(crate) mod tests {
         session.output(b"\r\nhello");
         session.tick();
         assert!(registry.list()[0].work_ms.is_some_and(|ms| ms < 5_000));
+    }
+
+    #[test]
+    fn 钩子报的状态_不看屏幕_回到_shell_作废() {
+        use fr_core::protocol::{HookEvent, HookState};
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        inbox.opened();
+        let fake = fakes.lock().unwrap()[0].clone();
+        let session = fake.session.lock().unwrap().clone().unwrap();
+        *fake.programs.lock().unwrap() = vec!["claude".to_string()];
+        session.hook("claude", HookEvent::Work);
+        let list = registry.list();
+        assert_eq!(list[0].hook, Some(HookState::Working));
+        assert_eq!(list[0].work_ms, Some(0), "在干的是现在");
+        // 做完以后屏幕再怎么变也不算干活
+        session.hook("claude", HookEvent::Stop);
+        session.typed(b"x".to_vec());
+        session.output(b"\r\nrecap: ...");
+        session.tick();
+        let list = registry.list();
+        assert_eq!(list[0].hook, Some(HookState::Done));
+        assert!(
+            session
+                .last_work()
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        );
+        // 干活时按 Esc：打断，Claude Code 不报做完
+        session.hook("claude", HookEvent::Work);
+        session.typed(b"\x1b".to_vec());
+        assert_eq!(registry.list()[0].hook, Some(HookState::Done));
+        // 回到 shell：作废，接着看屏幕
+        fake.programs.lock().unwrap().clear();
+        assert_eq!(registry.list()[0].hook, None);
+        session.hook("claude", HookEvent::Work);
+        registry.sweep();
+        assert_eq!(session.state.lock().unwrap().hook, None);
     }
 
     #[test]

@@ -174,6 +174,10 @@ pub struct Launch {
     /// 新开的会话里由 kuaid 输入的命令和第一句话（新建会话页写了第一句话的）。这边不再
     /// 自己输入预设的命令
     pub first: Option<fr_core::protocol::TermLaunch>,
+    /// 新开的会话开在新建的工作树里（新建会话页选的，kuaid 建好）
+    pub worktree: Option<fr_core::worktree::NewWorktree>,
+    /// 继续归档的会话：原来为它新建的工作树（删了由 kuaid 照分支建回来）
+    pub made: Option<fr_core::worktree::Made>,
     /// SSH 页的终端：不开 shell，由 `connect` 那台电脑的 kuaid 起 ssh 连它保存的主机
     pub ssh: Option<SshLaunch>,
 }
@@ -1450,6 +1454,8 @@ impl TerminalView {
             shell,
             fallback,
             first,
+            worktree,
+            made,
             ssh,
         } = launch;
         self.local = fallback.is_some();
@@ -1486,6 +1492,9 @@ impl TerminalView {
                             launch: first,
                             start,
                             name: std::mem::take(&mut this.run_name),
+                            // 接上已有的会话时不再建
+                            worktree: worktree.filter(|_| attach.is_none()),
+                            made: made.filter(|_| attach.is_none()),
                             ..TermOpen::default()
                         };
                         let session =

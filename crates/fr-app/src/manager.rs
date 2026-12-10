@@ -53,6 +53,8 @@ pub enum ManagerEvent {
     Terminals(RepoEntry),
     /// 在这个仓库里新开一个终端，运行选的这个（None 是只开 shell），到会话页显示
     RunInTerminal(RepoEntry, Option<crate::presets::Start>),
+    /// 在这台主机的临时目录里新开一个终端运行它（「AI 程序」的安装、更新、登录），到会话页显示
+    RunCommand(crate::presets::Start),
 }
 
 pub struct ManagerView {
@@ -82,6 +84,10 @@ pub struct ManagerView {
     skill_card: Option<Entity<crate::skill::SkillCard>>,
     /// 主机主目录下找到的仓库（连上、列表还空着时找一次，见 [`Self::discover`]）
     discovered: std::collections::HashMap<String, Discovered>,
+    /// 一个仓库的工作树页（仓库那一行的「工作树」）：开着时盖住仓库列表
+    worktrees: Option<(Entity<crate::worktree_page::WorktreePage>, Subscription)>,
+    /// 「AI 程序」那一页（哪台主机的）
+    programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -101,6 +107,8 @@ pub enum Section {
     Repos,
     /// 新建终端的预设（存在这台主机上，见 `presets.rs`）
     Presets,
+    /// 主机上的 AI 程序（见 `programs_page.rs`）
+    Programs,
     Conn,
     Daemon,
     Maps,
@@ -195,6 +203,8 @@ impl ManagerView {
             proxy_field: None,
             skill_card: None,
             discovered: std::collections::HashMap::new(),
+            worktrees: None,
+            programs: None,
             _subscriptions: subscriptions,
         }
     }
@@ -724,8 +734,48 @@ impl ManagerView {
         };
         if has && self.section != section {
             self.section = section;
+            self.worktrees = None;
             cx.notify();
         }
+    }
+
+    /// 「AI 程序」那一页：换了主机重新建。
+    fn programs_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::programs_page::ProgramsPage> {
+        use crate::programs_page::{ProgramsEvent, ProgramsPage};
+        if let Some((page, _)) = self
+            .programs
+            .as_ref()
+            .filter(|(p, _)| p.read(cx).key() == key)
+        {
+            return page.clone();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| ProgramsPage::new(app, key, cx));
+        let events = cx.subscribe(&page, |_, _, event: &ProgramsEvent, cx| match event {
+            ProgramsEvent::Run(start) => cx.emit(ManagerEvent::RunCommand(start.clone())),
+        });
+        self.programs = Some((page.clone(), events));
+        page
+    }
+
+    /// 打开仓库 `entry` 的工作树页。
+    fn open_worktrees(&mut self, entry: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::worktree_page::{WorktreePage, WorktreePageEvent};
+        let (app, board) = (self.app.clone(), self.board.clone());
+        let page = cx.new(|cx| WorktreePage::new(app, board, entry, window, cx));
+        let events = cx.subscribe(&page, |this, _, event: &WorktreePageEvent, cx| {
+            match event {
+                WorktreePageEvent::Back => this.worktrees = None,
+                WorktreePageEvent::Open(entry) => cx.emit(ManagerEvent::Open(entry.clone())),
+            }
+            cx.notify();
+        });
+        self.worktrees = Some((page, events));
+        cx.notify();
     }
 
     /// 窗口换了主机：这一页跟着管那台，回到「仓库」。
@@ -735,6 +785,7 @@ impl ManagerView {
             self.adding = None;
             self.conn_form = None;
             self.selected = None;
+            self.worktrees = None;
             self.section = Section::Repos;
             self.filter.clear();
             if self.visible {
@@ -800,9 +851,16 @@ impl ManagerView {
     ) {
         self.adding = None;
         self.selected = None;
+        self.worktrees = None;
         self.section = section;
         if let Some(filter) = filter {
             self.filter = filter;
+        }
+        // 回到「AI 程序」：再问一遍（可能刚在终端里装完、登录完）
+        if section == Section::Programs
+            && let Some((page, _)) = &self.programs
+        {
+            page.update(cx, |page, cx| page.load(true, cx));
         }
         // 回到预设页时「kuai 技能」再读一次：命令行可能装过、卸过
         if section == Section::Presets
@@ -1299,6 +1357,9 @@ impl ManagerView {
         let server = app.server(&host).cloned();
         let map_count = server.as_ref().map(|server| server.mappings.len());
         let relays = self.relay_keys(cx);
+        // 主机认得 `programs` 才有「AI 程序」
+        let programs =
+            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             Self::nav_row(
                 label,
@@ -1332,6 +1393,11 @@ impl ManagerView {
             )
             .into_any_element(),
         );
+        if programs {
+            rows.push(
+                item(Section::Programs, IconName::Zap, tr("AI 程序"), None).into_any_element(),
+            );
+        }
         if !local {
             rows.push(item(Section::Conn, IconName::Plug, tr("连接"), None).into_any_element());
         }
@@ -2447,8 +2513,19 @@ impl ManagerView {
                 let menu = crate::ws_links::context_items(
                     menu, &menu_app, &entry, None, true, &add, window, cx,
                 );
+                let trees = at(&this);
                 let menu = menu
                     .separator()
+                    .item(
+                        PopupMenuItem::new(tr("工作树设置")).on_click(move |_, window, cx| {
+                            trees
+                                .0
+                                .update(cx, |this, cx| {
+                                    this.open_worktrees(trees.1.clone(), window, cx)
+                                })
+                                .ok();
+                        }),
+                    )
                     .item(
                         PopupMenuItem::new(tr("重命名…"))
                             .disabled(!writable)
@@ -2521,8 +2598,19 @@ impl ManagerView {
                     hit_at: None,
                 }
             };
-            let (rename, remove) = (entry.clone(), entry.clone());
+            let (rename, remove, trees) = (entry.clone(), entry.clone(), entry.clone());
             let mut actions = vec![
+                Button::new(("repo-worktrees", ix))
+                    .ghost()
+                    .xsmall()
+                    .disabled(!live)
+                    .icon(ui::icon(IconName::GitBranch))
+                    .tooltip(tr("工作树设置"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_worktrees(trees.clone(), window, cx);
+                    }))
+                    .into_any_element(),
                 Button::new(("repo-rename", ix))
                     .ghost()
                     .xsmall()
@@ -2669,8 +2757,18 @@ impl Render for ManagerView {
                 None => {}
             }
         }
+        // 开着某个仓库的工作树页（还是这台主机的）：盖住仓库列表
+        let worktrees = (self.worktrees.as_ref())
+            .map(|(page, _)| page.clone())
+            .filter(|page| crate::machines::machine_of(page.read(cx).entry()) == selected);
         if relay || self.section == Section::Repos {
-            parts.push(self.render_repos(&selected, colors, compact, !relay, cx));
+            match worktrees {
+                Some(page) => parts.push(page.into_any_element()),
+                None => parts.push(self.render_repos(&selected, colors, compact, !relay, cx)),
+            }
+        }
+        if !relay && self.section == Section::Programs {
+            parts.push(self.programs_page(&selected, cx).into_any_element());
         }
         if !relay && self.section == Section::Presets {
             parts.push(crate::presets::host_section(&self.app, &selected, cx));

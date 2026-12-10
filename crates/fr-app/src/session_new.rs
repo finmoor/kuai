@@ -36,6 +36,11 @@ use crate::tasks::Models;
 use crate::workspace::scope;
 use crate::{fonts, ui};
 
+#[path = "session_place.rs"]
+mod place;
+pub use place::Place;
+use place::Spot;
+
 /// 最近用过的仓库记几个。
 const RECENT: usize = 4;
 /// 输入框这么宽（和对话页的一样）
@@ -46,7 +51,7 @@ pub type BranchOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<SharedString>>;
 
 /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
 /// 自己起了名字的照写。
-fn program_name(preset: &Preset, chat: bool) -> String {
+pub(crate) fn program_name(preset: &Preset, chat: bool) -> String {
     let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
     let builtin = || {
         presets::builtins()
@@ -110,6 +115,8 @@ pub struct Begin {
     pub drafts: Vec<Draft>,
     /// 开成对话会话（不是终端）
     pub chat: Option<ChatBegin>,
+    /// 开在仓库的目录、新工作树还是已有的工作树
+    pub place: Place,
 }
 
 /// 要开的对话会话。
@@ -164,6 +171,14 @@ pub struct NewSession {
     /// `/ $ @` 菜单（开成对话时）
     menu: TokenMenu,
     branch_of: Option<BranchOf>,
+    /// 在哪里工作（见 `session_place.rs`）
+    spot: Spot,
+    /// 新工作树的分支名、没填时用的默认名、从哪个提交开
+    branch: Entity<InputState>,
+    branch_default: String,
+    base: fr_core::tasks::WorktreeBase,
+    /// 读到的仓库的工作树（哪个仓库的）
+    trees: Option<(RepoEntry, Vec<fr_core::worktree::Row>)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -236,10 +251,18 @@ impl NewSession {
             .and_then(|id| form.chat_tiers.get(id).cloned())
             .unwrap_or_default();
         let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
+        let branch_default = place::default_branch();
+        let branch = place::branch_input(&branch_default, window, cx);
         let focus = cx.focus_handle();
         let subscriptions =
             vec![
                 cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+                // 分支名改了：弹层里的位置、仓库后面写的跟着变
+                cx.subscribe(&branch, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
@@ -279,6 +302,11 @@ impl NewSession {
             placeholder: None,
             menu: TokenMenu::default(),
             branch_of: None,
+            spot: Spot::Here,
+            branch,
+            branch_default,
+            base: fr_core::tasks::WorktreeBase::Head,
+            trees: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -305,6 +333,7 @@ impl NewSession {
     pub fn set_repo(&mut self, entry: RepoEntry, cx: &mut Context<Self>) {
         self.repo = (!entry.path.is_empty()).then_some(entry);
         self.menu.reset_files();
+        self.reset_place();
         cx.notify();
     }
 
@@ -540,12 +569,14 @@ impl NewSession {
         );
         self.remember(cx);
         self.menu.hide();
+        let place = self.place(cx);
         cx.emit(NewSessionEvent::Begin(Box::new(Begin {
             repo: self.repo.clone(),
             start,
             first,
             drafts,
             chat,
+            place,
         })));
     }
 
@@ -917,29 +948,47 @@ impl NewSession {
             Some(entry) => {
                 let name = app.repo_name(entry);
                 let chip = ui::repo_chip(&name, 15., cx);
+                let branch = (self.branch_of.as_ref())
+                    .and_then(|branch_of| branch_of(entry, cx))
+                    .filter(|branch| !branch.is_empty());
                 let tail = match known.contains(entry) {
-                    // 仓库：写分支（会话页知道的话）
-                    true => self
-                        .branch_of
-                        .as_ref()
-                        .and_then(|branch_of| branch_of(entry, cx))
-                        .filter(|branch| !branch.is_empty())
-                        .map(|branch| {
+                    // 仓库：写分支（会话页知道的话），主机能开工作树的点开选在哪里工作
+                    true => self.render_place(branch.clone(), cx).or_else(|| {
+                        branch.map(|branch| {
                             h_flex()
+                                .h(px(28.))
+                                .px(px(8.))
                                 .gap(px(6.))
                                 .child(Icon::new(IconName::GitBranch).size(px(13.)))
                                 .child(branch)
                                 .into_any_element()
-                        }),
+                        })
+                    }),
                     // 不是仓库的目录：写完整路径
-                    false => Some(div().child(entry.path.clone()).into_any_element()),
+                    false => Some(
+                        div()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .child(entry.path.clone())
+                            .into_any_element(),
+                    ),
                 };
                 (chip, name, tail)
             }
             None => (
                 ui::temp_chip(15., cx),
                 tr("临时会话").into(),
-                Some(div().child(tr("在主机的临时目录中运行")).into_any_element()),
+                Some(
+                    div()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .child(tr("在主机的临时目录中运行"))
+                        .into_any_element(),
+                ),
             ),
         };
         let repo = h_flex()
@@ -964,12 +1013,8 @@ impl NewSession {
             .text_size(fonts::chat_px(13.))
             .child(repo)
             .children(tail.map(|tail| {
-                h_flex()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .min_w_0()
-                    .text_color(muted)
-                    .child(tail)
+                // 高度、边距各自带着：「在哪里工作」那块悬停时铺底色，要和字对齐
+                h_flex().min_w_0().text_color(muted).child(tail)
             }))
             .into_any_element()
     }

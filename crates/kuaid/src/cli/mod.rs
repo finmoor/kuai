@@ -46,6 +46,7 @@ mod skill;
 mod ssh;
 mod task;
 mod tty;
+mod worktree;
 
 use std::ffi::OsString;
 
@@ -96,6 +97,52 @@ pub fn run(args: Vec<OsString>) -> i32 {
     }
 }
 
+/// `kuai hook <程序>`：AI 程序的钩子运行它（见 `crate::hooks`），报给常驻进程。什么都不打印、总是成功：
+/// Claude Code 把钩子的输出加进对话，失败的在界面上报错。不在 Kuai 的会话里、常驻进程没在跑的不报。
+pub fn hook(args: &[&str]) -> i32 {
+    let Some(&program) = args.first() else {
+        return 0;
+    };
+    // 串在后面的用户自己的 notify（见 `hooks::user_notify`）照常运行
+    if program == "codex"
+        && let Some(mut theirs) = crate::hooks::user_notify(args)
+    {
+        let _ = theirs.spawn();
+    }
+    let term = std::env::var("KUAI_TERM").unwrap_or_default();
+    if term.is_empty() {
+        return 0;
+    }
+    let payload: serde_json::Value = match program {
+        // Claude Code 从标准输入给
+        "claude" => {
+            use std::io::Read as _;
+            let mut text = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut text);
+            serde_json::from_str(&text).unwrap_or_default()
+        }
+        // Codex 的 notify 给在最后一个参数
+        _ => (args.last())
+            .and_then(|arg| serde_json::from_str(arg).ok())
+            .unwrap_or_default(),
+    };
+    let Some(event) = crate::hooks::event_of(program, &payload) else {
+        return 0;
+    };
+    let hook = fr_core::protocol::TermHook {
+        term,
+        program: program.to_string(),
+        event,
+    };
+    if let Ok(Some(mut client)) = client::Client::running() {
+        let _ = client.call(
+            fr_core::protocol::method::TERM_HOOK,
+            serde_json::json!(hook),
+        );
+    }
+    0
+}
+
 /// 这条命令或它选中的子命令带没带开关 `id`。
 fn flagged(matches: &clap::ArgMatches, id: &str) -> bool {
     matches
@@ -119,9 +166,13 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Daemon(cmd) => daemon::daemon(ctx, cmd),
         Cmd::Autostart(cmd) => daemon::autostart(ctx, cmd),
         Cmd::Proxy(cmd) => data::proxy(ctx, cmd),
+        Cmd::Awake(cmd) => data::awake(ctx, cmd),
+        Cmd::Sleep(cmd) => data::sleep(ctx, cmd),
+        Cmd::Worktree(cmd) => worktree::run(ctx, cmd),
         Cmd::Paths => daemon::paths(ctx),
         Cmd::Log(args) => daemon::log(ctx, args),
         Cmd::Quota(args) => daemon::quota(ctx, args),
+        Cmd::Programs(args) => daemon::programs(ctx, args),
         Cmd::Models(args) => session::models(ctx, args),
         Cmd::Api(args) => daemon::api(ctx, args),
         Cmd::Version => daemon::version(ctx),

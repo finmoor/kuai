@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 /// 对话会话的编号的开头（终端是 `t`）。
 pub const ID_PREFIX: &str = "a";
 
+/// 转交时从原会话搬过来的条目（[`Item::carried`]）：编号前面加这个，界面淡着画。
+pub const CARRIED: &str = "h-";
+
 /// 订阅时先发的整份里最多带最后这么多条，更早的用 `chat.history` 取。
 pub const SNAPSHOT_ITEMS: usize = 300;
 
@@ -35,10 +38,12 @@ pub enum Agent {
     Codex,
     #[serde(rename = "opencode")]
     OpenCode,
+    /// Antigravity CLI，经 ACP（`agy acp`）
+    Agy,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::OpenCode];
+    pub const ALL: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Agy];
 
     /// 程序的命令名（预设里没写命令时用它）。
     pub fn program(self) -> &'static str {
@@ -46,6 +51,7 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::OpenCode => "opencode",
+            Agent::Agy => "agy",
         }
     }
 
@@ -55,17 +61,18 @@ impl Agent {
             Agent::Claude => "Claude",
             Agent::Codex => "Codex",
             Agent::OpenCode => "OpenCode",
+            Agent::Agy => "Antigravity",
         }
     }
 
-    /// 预设的参数风格对应的程序；Antigravity CLI 没有对话接口。
+    /// 预设的参数风格对应的程序。
     pub fn of_style(style: crate::task::ArgStyle) -> Option<Agent> {
         use crate::task::ArgStyle;
         match style {
             ArgStyle::Claude => Some(Agent::Claude),
             ArgStyle::Codex => Some(Agent::Codex),
             ArgStyle::OpenCode => Some(Agent::OpenCode),
-            ArgStyle::Antigravity => None,
+            ArgStyle::Antigravity => Some(Agent::Agy),
         }
     }
 
@@ -75,6 +82,7 @@ impl Agent {
             Agent::Claude => ArgStyle::Claude,
             Agent::Codex => ArgStyle::Codex,
             Agent::OpenCode => ArgStyle::OpenCode,
+            Agent::Agy => ArgStyle::Antigravity,
         }
     }
 }
@@ -122,6 +130,12 @@ pub struct Brief {
     /// 那个工作树里时空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub work: String,
+    /// [`Info::slept`]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub slept: bool,
+    /// [`Info::handed`]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handed: bool,
 }
 
 /// 会话常变的那些（变了整份重发，所以不放大的东西）。
@@ -176,6 +190,12 @@ pub struct Info {
     /// 在等代理就绪，就绪后才启动程序；发的话排在 `queued` 里（见 [`crate::proxy`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::proxy::Wait>,
+    /// 闲置久了、kuaid 结束了程序（休眠，状态是 [`Status::Stopped`]）：下一句话时接着程序那边的会话
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub slept: bool,
+    /// 转交给了别的会话（[`Open::from`]）：程序已结束；再说话就在这里接着
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handed: bool,
 }
 
 impl Info {
@@ -186,6 +206,8 @@ impl Info {
             model: self.model.clone(),
             session: self.session.clone(),
             work: self.work.clone(),
+            slept: self.slept,
+            handed: self.handed,
         }
     }
 }
@@ -340,6 +362,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// 转交时从原会话搬过来的（编号以 [`CARRIED`] 开头）。
+    pub fn carried(&self) -> bool {
+        self.id.starts_with(CARRIED)
+    }
+
     /// 用了多久（毫秒）。
     pub fn took(&self) -> Option<u64> {
         Some(self.end?.saturating_sub(self.at))
@@ -851,6 +878,9 @@ pub struct Open {
     /// 从这条归档恢复：对话记录接着用
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub archive: String,
+    /// 转交：从这个对话会话接着做，带上它的对话；它的程序结束（见 kuaid 的 `agent::handoff`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// 第一句话（可以空：先开着）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
@@ -859,6 +889,9 @@ pub struct Open {
     /// 用量到上限后不自动继续（用户在设置里关了，见 [`Info::resume`]）
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_resume: bool,
+    /// 新开一个工作树、开在里面（`cwd` 是仓库，见 [`crate::protocol::TermOpen::worktree`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::NewWorktree>,
 }
 
 /// `chat.open` 的回答。

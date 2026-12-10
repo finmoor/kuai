@@ -286,6 +286,72 @@ pub fn run_in(command: &str, args: &str, dir: &std::path::Path, wait: Duration) 
     }
 }
 
+/// 定时任务的运行前检查（`Task::check`）：像在它的终端里那样在 `dir` 里运行 `script`，带上代理，
+/// 最多等 `wait`。Linux 用终端开的那个 shell（登录、交互）；Windows 用任务的 shell `shell`（空的照
+/// 终端的默认），PowerShell 加 `-NoProfile`。
+pub fn check(
+    script: &str,
+    shell: &[String],
+    dir: &std::path::Path,
+    wait: Duration,
+) -> Result<Output> {
+    let mut extra = Vec::new();
+    crate::proxy::add_env(&mut extra);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let _ = shell;
+        let login = crate::term::pty::login_shell();
+        let name = login.rsplit('/').next().unwrap_or("sh").to_string();
+        let mut cmd = Command::new(&login);
+        cmd.arg0(format!("-{name}"))
+            .args(["-i", "-c", script])
+            .env_clear()
+            .envs(crate::term::pty::shell_env(&login, &extra))
+            .env("NO_COLOR", "1")
+            .current_dir(dir);
+        finish(cmd, wait)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let shell = match shell.is_empty() {
+            true => crate::term::hosted::default_shell(),
+            false => shell.to_vec(),
+        };
+        let program = shell.first().cloned().unwrap_or_else(|| "cmd.exe".into());
+        let name = (program.rsplit(['\\', '/']).next())
+            .unwrap_or_default()
+            .to_lowercase();
+        let mut cmd = Command::new(&program);
+        match name.trim_end_matches(".exe") {
+            "pwsh" | "powershell" => {
+                cmd.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    script,
+                ]);
+            }
+            "cmd" => {
+                cmd.raw_arg(format!("/d /s /c \"{script}\""));
+            }
+            _ => {
+                cmd.args(["-lc", script]);
+            }
+        }
+        cmd.env_clear()
+            .envs(Env::for_command("").vars)
+            .envs(extra)
+            .env("NO_COLOR", "1")
+            .current_dir(dir)
+            // CREATE_NO_WINDOW
+            .creation_flags(0x0800_0000);
+        finish(cmd, wait)
+    }
+}
+
 /// Linux：用终端开的那个 shell，按登录 shell（名字前面加 `-`）、交互（`-i`）在 `dir` 里运行 `script`。
 #[cfg(unix)]
 fn run_shell(script: &str, dir: &std::path::Path, wait: Duration) -> Result<Output> {

@@ -399,6 +399,8 @@ impl TermOverview {
                         at: *at,
                         dir: *dir,
                     }),
+                    // 归档只读：没有输入框，不会转交
+                    ChatEvent::HandOff { .. } => {}
                 });
                 ArchiveBody::Chat {
                     view,
@@ -463,8 +465,18 @@ impl TermOverview {
             return;
         };
         log::info!("会话页：继续归档 {}（{}）", peek.id, info.program);
-        let dir = sub_dir(&peek.entry.path, &info.cwd);
-        self.new_terminal_in(peek.entry.clone(), dir, Some(start), window, cx);
+        match info.made.clone() {
+            // 为它新建的工作树：开在那里，删了的由 kuaid 照分支建回来
+            Some(made) => {
+                let (dir, tree) = (made.path.clone(), Some(super::Tree::Again(made)));
+                let entry = peek.entry.clone();
+                self.new_terminal_first(entry, dir, Some(start), None, tree, window, cx);
+            }
+            None => {
+                let dir = sub_dir(&peek.entry.path, &info.cwd);
+                self.new_terminal_in(peek.entry.clone(), dir, Some(start), window, cx);
+            }
+        }
         if let Some(conn) = self.board.read(cx).archive_conn(&peek.machine) {
             let delete = conn.archive_delete(&peek.id);
             cx.background_executor()

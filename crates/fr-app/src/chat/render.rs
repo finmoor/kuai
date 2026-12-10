@@ -281,13 +281,35 @@ impl ChatView {
                 .child(body),
             _ => div().pt(px(top)).child(body),
         };
+        // 转交时从原会话搬过来的：淡着画
+        let carried = self.row_carried(row);
         div()
             .w_full()
             .flex()
             .justify_center()
             .px(px(24.))
+            .when(carried, |row| row.opacity(0.6))
             .child(div().w_full().max_w(px(COLUMN)).child(body))
             .into_any_element()
+    }
+
+    /// 这一行是转交时从原会话搬过来的（[`fr_core::agent::Item::carried`]）。
+    fn row_carried(&self, row: ListRow) -> bool {
+        let items = &self.state.items;
+        let item = |at: &usize| items.get(*at).is_some_and(|item| item.carried());
+        let turn = |t: usize| {
+            (self.layout.turns.get(t))
+                .and_then(|turn| turn.first())
+                .is_some_and(|at| item(&at))
+        };
+        match row {
+            ListRow::Plain(at) | ListRow::User(at) | ListRow::Answer(at) => item(&at),
+            ListRow::Step(at, _) => (self.layout.steps.get(at))
+                .and_then(|step| step.items().first())
+                .is_some_and(item),
+            ListRow::Fold(t) | ListRow::Copy(t) | ListRow::Changes(t) => turn(t),
+            _ => false,
+        }
     }
 
     /// 第 `ix` 行上面空多少：一轮和一轮之间宽，一轮里面的过程紧。

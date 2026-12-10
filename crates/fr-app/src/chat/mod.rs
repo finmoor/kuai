@@ -14,6 +14,7 @@ pub mod attach;
 pub mod caps;
 mod composer;
 pub(crate) use composer::reset_label;
+pub mod handoff;
 mod links;
 pub mod menu;
 mod model;
@@ -62,6 +63,8 @@ pub enum ChatEvent {
         at: Option<(u32, u32)>,
         dir: bool,
     },
+    /// 额度用完时输入框上方的「转交」里选了预设（编号）：会话页开新会话接手
+    HandOff { preset: String },
 }
 
 /// 一个会话还没发出去的：输入框（连同里面的字、光标）和附上的图片、文件。
@@ -71,12 +74,69 @@ struct Composer {
     drafts: Entity<Drafts>,
 }
 
+impl Composer {
+    fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            input: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .submit_on_enter(true)
+                    .auto_grow(2, 10)
+            }),
+            drafts: cx.new(|_| Drafts::default()),
+        }
+    }
+}
+
 /// 各会话的 [`Composer`]：对话页只给显示着的会话建，切走就丢掉，回来再建；没发出去的放在这里。
 /// 空着的在对话页丢掉时去掉（[`ChatView::park_composer`]）。
 #[derive(Default)]
 struct Composers(HashMap<TermId, Composer>);
 
 impl Global for Composers {}
+
+/// 填进输入框的批注（[`fill`]）：哪个仓库的哪几条。
+type NotedFill = (RepoEntry, Vec<u64>);
+
+/// 各会话输入框里填着的批注：这句话发出去以后删掉它们，输入框清空了就不再算。
+#[derive(Default)]
+struct Noted(HashMap<TermId, NotedFill>);
+
+impl Global for Noted {}
+
+/// 把批注整理成的话（[`crate::notes::message`]）填进对话会话 `id` 的输入框，已有的字留在前面；记下是
+/// `entry` 的哪几条批注，发出去以后删掉。还没给这个会话建对话页也行，建时接着用这个输入框。
+pub fn fill(
+    id: &TermId,
+    text: &str,
+    entry: RepoEntry,
+    notes: Vec<u64>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let saved = cx
+        .try_global::<Composers>()
+        .and_then(|composers| composers.0.get(id).cloned());
+    let composer = match saved {
+        Some(composer) => composer,
+        None => {
+            let composer = Composer::new(window, cx);
+            (cx.default_global::<Composers>().0).insert(id.clone(), composer.clone());
+            composer
+        }
+    };
+    composer.input.update(cx, |input, cx| {
+        let typed = input.value().trim_end().to_string();
+        let text = match typed.trim().is_empty() {
+            true => text.to_string(),
+            false => format!("{typed}\n\n{text}"),
+        };
+        // 光标放在最后：接着补几句就能发
+        let end = text.len();
+        input.set_value(text, window, cx);
+        input.set_selected_range(end..end, cx);
+    });
+    (cx.default_global::<Noted>().0).insert(id.clone(), (entry, notes));
+}
 
 /// 设置里的「用量重置后自动继续」（每句话带给主机）。
 static AUTO_RESUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -285,14 +345,7 @@ impl ChatView {
         let Composer { input, drafts } = match saved {
             Some(composer) => composer,
             None => {
-                let composer = Composer {
-                    input: cx.new(|cx| {
-                        TextareaState::new(window, cx)
-                            .submit_on_enter(true)
-                            .auto_grow(2, 10)
-                    }),
-                    drafts: cx.new(|_| Drafts::default()),
-                };
+                let composer = Composer::new(window, cx);
                 cx.default_global::<Composers>()
                     .0
                     .insert(id.clone(), composer.clone());
@@ -302,27 +355,30 @@ impl ChatView {
         cx.on_release(|this, cx| this.park_composer(cx)).detach();
         let focus = cx.focus_handle();
         let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
-        let subscriptions =
-            vec![
-                cx.on_focus(&focus, window, |this, window, cx| {
-                    this.focus_input(window, cx)
-                }),
-                cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
+        let subscriptions = vec![
+            cx.on_focus(&focus, window, |this, window, cx| {
+                this.focus_input(window, cx)
+            }),
+            cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                    InputEvent::Change => {
+                        // 填进来的批注被删光了：不再算这句话来自批注
+                        if this.input.read(cx).value().trim().is_empty() {
+                            (cx.default_global::<Noted>().0).remove(&this.id);
+                        }
+                        menu::refresh(this, cx);
                         cx.notify();
                     }
-                }),
-                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                        InputEvent::Change => {
-                            menu::refresh(this, cx);
-                            cx.notify();
-                        }
-                        _ => {}
-                    }
-                }),
-            ];
+                    _ => {}
+                }
+            }),
+        ];
         let list = ListState::new(0, ListAlignment::Top, px(800.));
         list.set_follow_mode(FollowMode::Tail);
         let watch = Self::subscribe(&conn, &id.term, archived, cx);
@@ -1062,18 +1118,26 @@ impl ChatView {
         let drafts = self
             .drafts
             .update(cx, |drafts, _| std::mem::take(&mut drafts.0));
+        let noted = (cx.default_global::<Noted>().0).remove(&self.id);
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.menu.hide();
         self.notice = None;
-        self.send_message(text, drafts, window, cx);
+        self.send_message(text, drafts, noted, window, cx);
     }
 
-    /// 发一句话（和附的图片、文件）。没发成的放回输入框。
+    /// 输入框里填着几条批注（[`fill`]）。
+    fn noted(&self, cx: &App) -> Option<usize> {
+        let noted = cx.try_global::<Noted>()?;
+        noted.0.get(&self.id).map(|(_, ids)| ids.len())
+    }
+
+    /// 发一句话（和附的图片、文件）。没发成的放回输入框。来自批注（`noted`）的发成了删掉批注。
     fn send_message(
         &mut self,
         text: String,
         drafts: Vec<Draft>,
+        noted: Option<NotedFill>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1119,6 +1183,9 @@ impl ChatView {
                         if let Some(pending) = &mut this.pending {
                             pending.until = Some(Instant::now() + PENDING_MAX);
                         }
+                        if let Some((entry, ids)) = noted {
+                            crate::notes::remove(&entry, &ids, cx);
+                        }
                     }
                     Err(err) => {
                         log::info!("对话页：没发出去：{err}");
@@ -1133,6 +1200,9 @@ impl ChatView {
                         this.drafts.update(cx, |drafts, _| {
                             drafts.0.splice(0..0, kept);
                         });
+                        if let Some(noted) = noted {
+                            (cx.default_global::<Noted>().0).insert(this.id.clone(), noted);
+                        }
                         this.notice = Some(tf!("未发送：{err}", err).into());
                     }
                 }

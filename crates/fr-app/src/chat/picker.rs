@@ -372,7 +372,8 @@ pub fn mode_info(id: &str) -> Option<&'static ModeInfo> {
 }
 
 /// 模式的说明，照各家自己的客户端：Claude、Codex 照各自桌面版的模式菜单，OpenCode 照它两个主代理
-/// （build、plan）的说明，Codex 的「每次询问」（`untrusted`）照它命令行的帮助。其余用 [`MODES`] 里的。
+/// （build、plan）的说明，Codex 的「每次询问」（`untrusted`）照它命令行的帮助，Antigravity 照它 ACP
+/// 报的模式说明。其余用 [`MODES`] 里的。
 pub fn mode_about(agent: Agent, id: &str) -> &'static str {
     match (agent, id) {
         (Agent::Claude, "supervised") => tr_key("使用新工具、打开新网站前先询问。"),
@@ -388,6 +389,10 @@ pub fn mode_about(agent: Agent, id: &str) -> &'static str {
         (Agent::Codex, "full") => tr_key("不受限制地联网、访问电脑上的任何文件。"),
         (Agent::OpenCode, "edits") => tr_key("默认代理，按配置的权限执行工具。"),
         (Agent::OpenCode, "plan") => tr_key("只读代理，先探索代码、规划工作，不动手实现。"),
+        (Agent::Agy, "supervised") => tr_key("按权限设置，编辑文件和运行命令前先询问。"),
+        (Agent::Agy, "edits") => tr_key("工作区内的文件修改直接接受。"),
+        (Agent::Agy, "auto") => tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
+        (Agent::Agy, "plan") => tr_key("先仔细规划，再动手执行。"),
         _ => mode_info(id).map_or("", |mode| mode.about),
     }
 }
@@ -398,6 +403,7 @@ pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
         Agent::Claude => "claude-code",
         Agent::Codex => "openai",
         Agent::OpenCode => "opencode",
+        Agent::Agy => "antigravity",
     };
     presets::icon(name)
         .size(px(size))

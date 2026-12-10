@@ -34,6 +34,14 @@ pub const API: u32 = 1;
 ///   （[`method::REPO_PREP`]）
 /// - `logon`：Windows 主机保存登录密码（`daemon.logon*`、`daemon.status` 的 `logon`，见 [`Logon`]）。
 ///   只有 Windows 上的 kuaid 报
+/// - `awake`：AI 干活时不让主机睡眠（[`crate::store::Op::SetAwake`]、`daemon.status` 的 `awake`）
+/// - `task_check`：定时任务的运行前检查（[`crate::tasks::Task::check`]）
+/// - `sleep`：休眠闲置的对话会话（[`crate::store::Op::SetSleep`]、[`crate::agent::Info::slept`]）
+/// - `handoff`：转交对话会话（[`crate::agent::Open::from`]、[`crate::agent::Info::handed`]）
+/// - `worktree`：新建会话时新开工作树（[`TermOpen::worktree`]、[`crate::agent::Open::worktree`]、
+///   [`TermInfo::made`]）、仓库的工作树设置（[`crate::store::Op::SetWorktree`]）、`worktree.*`
+/// - `programs`：主机上 AI 程序的版本、登录状态（`programs.status`，见 [`crate::programs`]）
+/// - `hooks`：终端里 AI 程序的钩子上报状态（`term.hook`、[`TermInfo::hook`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -41,6 +49,13 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_GIT,
     CAP_GIT_WRITE,
     CAP_LOGON,
+    CAP_AWAKE,
+    CAP_TASK_CHECK,
+    CAP_SLEEP,
+    CAP_HANDOFF,
+    CAP_WORKTREE,
+    CAP_PROGRAMS,
+    CAP_HOOKS,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -60,6 +75,27 @@ pub const CAP_GIT_WRITE: &str = "git_write";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_LOGON: &str = "logon";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_AWAKE: &str = "awake";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_TASK_CHECK: &str = "task_check";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SLEEP: &str = "sleep";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_HANDOFF: &str = "handoff";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_WORKTREE: &str = "worktree";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PROGRAMS: &str = "programs";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_HOOKS: &str = "hooks";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -206,6 +242,8 @@ pub mod method {
     pub const TERM_SEND: &str = "term.send";
     pub const TERM_KEYS: &str = "term.keys";
     pub const TERM_RECORD: &str = "term.record";
+    /// 终端里的 AI 程序的钩子报来的（[`super::TermHook`]，由 `kuai hook` 发）
+    pub const TERM_HOOK: &str = "term.hook";
 
     pub const ARCHIVE_LIST: &str = "archive.list";
     pub const ARCHIVE_VIEW: &str = "archive.view";
@@ -223,6 +261,15 @@ pub mod method {
     pub const CHAT_CAPS: &str = "chat.caps";
     pub const CHAT_FILES: &str = "chat.files";
     pub const QUOTA_GET: &str = "quota.get";
+
+    /// 为会话新建的工作树现在怎样（参数 [`crate::worktree::Made`]，回 [`crate::worktree::Status`]）
+    pub const WORKTREE_STATUS: &str = "worktree.status";
+    /// 删掉工作树、分支留着（`repo`、`path`）；还有会话开在里面、有未提交的改动的不删
+    pub const WORKTREE_REMOVE: &str = "worktree.remove";
+    /// 仓库的工作树（`repo`；回 `items`：[`crate::worktree::Row`]）
+    pub const WORKTREE_LIST: &str = "worktree.list";
+    /// 主机上 AI 程序的情况（[`crate::programs::ProgramsAsk`]；回 [`crate::programs::Programs`]）
+    pub const PROGRAMS_STATUS: &str = "programs.status";
 
     pub const FS_LIST: &str = "fs.list";
     pub const FS_STAT: &str = "fs.stat";
@@ -871,6 +918,9 @@ pub struct DaemonStatus {
     /// 保存的 Windows 密码（只有 Windows 上的常驻进程报）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logon: Option<Logon>,
+    /// AI 干活时不睡眠：开关和此刻的情况（能力 `awake`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake: Option<Awake>,
 }
 
 /// Windows 主机保存的登录密码：主机无人登录时，常驻进程经任务计划程序以完整登录运行，读得到凭据
@@ -960,6 +1010,22 @@ pub struct LogonWait {
     pub cancel: bool,
 }
 
+/// [`DaemonStatus::awake`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Awake {
+    /// 开着（[`crate::store::Store::awake_off`] 的反面）
+    pub on: bool,
+    /// 此刻在干活的会话有几个
+    #[serde(default)]
+    pub working: usize,
+    /// 正挡着睡眠：有会话在干活，或者刚干完（过一会儿才放开）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held: bool,
+    /// 挡不了的原因（比如没有 systemd-inhibit）；挡得了时为空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
 /// `daemon.paths` 里的一项：kuaid 用的一个文件或目录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonPath {
@@ -1018,6 +1084,13 @@ pub struct TermOpen {
     /// 起的名字（见 [`TermInfo::name`]）。只在新开会话时记下
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// 新开一个工作树、开在里面（`cwd` 是仓库）。只在新开会话时用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::NewWorktree>,
+    /// 继续归档的会话时：原来为它新建的工作树（`cwd` 是它的目录）。目录删了先按分支建回来；新会话
+    /// 照样记着它（[`TermInfo::made`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::worktree::Made>,
 }
 
 /// 会话是从哪个预设开的：会话的名字、图标照它（[`TermInfo::start`]）。
@@ -1534,6 +1607,52 @@ pub struct TermInfo {
     /// 在等代理就绪：就绪后才输入命令（终端）、启动程序（对话会话）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::proxy::Wait>,
+    /// 为这个会话新建的工作树（[`TermOpen::worktree`]）：会话结束时按仓库的设置删、问或留着
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::worktree::Made>,
+    /// 终端里的 AI 程序的钩子报的状态：有就不看屏幕猜（`work_ms` 也按它算）。程序没有钩子、
+    /// 还没报过、回到了 shell 是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<HookState>,
+}
+
+/// 钩子报的一件事（`term.hook`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    /// 程序启动了，还没干活
+    Ready,
+    /// 开始干活、还在干
+    Work,
+    /// 等人确认
+    Ask,
+    /// 这一轮做完了
+    Stop,
+    /// 在输入框闲了一阵（Claude Code 闲 60 秒报一次）：还当在干活的，改成做完了
+    Idle,
+}
+
+/// 钩子报的状态（[`TermInfo::hook`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookState {
+    /// 程序启动了，还没干活
+    Ready,
+    Working,
+    /// 等人确认
+    Asking,
+    /// 一轮做完了
+    Done,
+}
+
+/// `term.hook` 的参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermHook {
+    /// 会话编号（钩子从 `KUAI_TERM` 读）
+    pub term: String,
+    /// 哪个程序报的（`claude`、`codex`）
+    pub program: String,
+    pub event: HookEvent,
 }
 
 /// 一条归档。
@@ -1580,6 +1699,9 @@ pub struct Archived {
     /// 屏幕上最后一行有字的内容
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
+    /// 为这个会话新建的工作树：「继续」时目录删了先按分支建回来
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::worktree::Made>,
 }
 
 /// 为什么归档。

@@ -637,6 +637,7 @@ impl RepoView {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let counts = self.note_counts(cx);
         let selected = self.changes.selected.clone();
         let multi = self.changes.multi.len() > 1;
         let tree = self.app.read(cx).settings.file_tree;
@@ -800,6 +801,9 @@ impl RepoView {
                                 .text_xs()
                                 .text_color(c.muted)
                                 .when(!tree, |cell| cell.child(ui::one_line(dir))),
+                        )
+                        .children(
+                            (counts.get(&entry.path)).map(|n| super::notes_view::note_badge(*n, c)),
                         )
                         .when_some(part, |row, (text, tip)| {
                             let tip: SharedString = tip.into();

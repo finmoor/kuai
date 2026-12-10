@@ -713,6 +713,8 @@ impl SshPage {
                         shell: Vec::new(),
                         fallback: None,
                         first: None,
+                        worktree: None,
+                        made: None,
                         ssh: Some(SshLaunch {
                             host: host.clone(),
                             secrets,

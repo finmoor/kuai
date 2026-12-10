@@ -76,6 +76,8 @@ impl Home {
     fn command(&self, exe: &Path) -> Command {
         let mut cmd = Command::new(exe);
         cmd.env("KUAI_LANG", "zh-CN");
+        // 测的是正式版的样子：开发版自己隔开（`fr_core::profile`），不登记入口、目录也不一样
+        cmd.env("FR_PROFILE", "release");
         // 状态文件和机器标识也在临时主目录下（~/.config/kuai/），不碰跑测试的人自己的
         cmd.env("HOME", &self.dir)
             .env("SHELL", "/bin/sh")
@@ -967,6 +969,7 @@ fn 开机时启动_写进_crontab_脚本拉起常驻进程() {
     let path = home.env.iter().find(|(name, _)| name == "PATH").unwrap();
     let out = Command::new("/bin/sh")
         .arg(&script)
+        .env("FR_PROFILE", "release")
         .env("HOME", &home.dir)
         .env("PATH", &path.1)
         .env("SHELL", "/bin/sh")
