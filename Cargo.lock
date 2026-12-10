@@ -2006,10 +2006,8 @@ dependencies = [
 name = "fr-app"
 version = "2.4.0"
 dependencies = [
- "alacritty_terminal",
  "anyhow",
  "chrono",
- "encoding_rs",
  "flate2",
  "fr-channel",
  "fr-chat",
@@ -2023,27 +2021,15 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
- "image",
- "libc",
  "log",
- "oo7",
- "raw-window-handle",
  "self-replace",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "similar",
  "tar",
  "ureq",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "windows 0.62.2",
- "winreg",
  "winresource",
- "x11rb",
- "zbus 6.2.1",
  "zip",
 ]
 

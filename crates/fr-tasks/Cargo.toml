@@ -12,9 +12,9 @@ fr-channel.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
 gpui-kit.workspace = true
-log = "0.4"
-# 内置终端：伪终端（Windows 上是 ConPTY）和终端仿真，画由 terminal/ 自己来
-alacritty_terminal = "0.26"
+log.workspace = true
+# 存下的画面换成一行一行的文字（`screen_lines`）：交给终端仿真重放一遍
+alacritty_terminal.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

@@ -15,18 +15,16 @@ anyhow.workspace = true
 futures.workspace = true
 serde_json.workspace = true
 gpui-kit.workspace = true
-chrono = "0.4"
-log = "0.4"
+chrono.workspace = true
+log.workspace = true
 # 非 UTF-8 的文件（GBK 等）解码后显示
-encoding_rs = "0.8"
+encoding_rs.workspace = true
 # 行内差异：按词比较配对的两行（组件库也用它，不多带一个库）
 similar = "2"
-# 往终端里发剪贴板里的图片：位图转成 PNG；文件页读图片的宽高（GPUI 也用它，不多带一个库）
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm", "jpeg", "gif", "webp"] }
-# 检查更新、点一下升级（update.rs）：问 GitHub Releases、下载发布包（ureq，rustls），
-# 核对 SHA-256，解压 zip（Windows）或 tar.gz（Linux），换掉正在运行的程序（Windows 上只能改名、
-# 不能删，self-replace 处理）。flate2 已经跟着 zip 编进来了
-ureq = { version = "3.5.2", features = ["json"] }
+# 文件页、图片对比读图片的宽高
+image.workspace = true
+# Markdown 预览：下网址上的图片
+ureq.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

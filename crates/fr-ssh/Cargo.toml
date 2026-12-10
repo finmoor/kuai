@@ -14,7 +14,7 @@ fr-term.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
-chrono = "0.4"
+chrono.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
