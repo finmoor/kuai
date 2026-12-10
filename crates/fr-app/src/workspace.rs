@@ -2019,6 +2019,12 @@ impl Workspace {
             .update(cx, |overview, cx| overview.reveal_repo(entry, window, cx));
     }
 
+    /// 会话页右边显示着的终端接上的 kuaid 终端编号（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn shown_term_id(&self, cx: &App) -> Option<String> {
+        self.overview.read(cx).shown_term_id(cx)
+    }
+
     /// 设置页开着没有（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn showing_settings(&self) -> bool {
