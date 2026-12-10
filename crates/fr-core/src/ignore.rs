@@ -1,26 +1,39 @@
-//! 把一个路径加到仓库根目录的 `.gitignore`。
-//!
-//! 通道只会「在仓库里执行 git」，没有写文件的操作。这里借 git 的 shell 别名来写：
-//! `git -c alias.x='!…' x <规则>`，别名在仓库根目录里由 sh 执行（Git for Windows 自带 sh），
-//! 本机和服务器上都能用，kuaid 不用为此加功能。
+//! 把一个路径加到仓库根目录的 `.gitignore`（kuaid 写，见 `repo.ignore.add`）。
 
-/// 追加一行的 shell 函数：`.gitignore` 末尾没有换行时先补一个。规则作为参数传进去，不拼进脚本。
-/// `.gitignore` 是符号链接、不是普通文件时不写（`>>` 会顺着链接写到仓库外面去），把第二个参数
-/// （报错的话）写到 stderr。
-const ALIAS: &str = r#"alias.fr-ignore=!f(){ if [ -L .gitignore ] || { [ -e .gitignore ] && [ ! -f .gitignore ]; }; then printf '%s\n' "$2" >&2; return 1; fi; if [ -s .gitignore ] && [ -n "$(tail -c1 .gitignore)" ]; then echo >> .gitignore; fi; printf '%s\n' "$1" >> .gitignore; }; f"#;
+use std::io::Write as _;
+use std::path::Path;
 
-/// 把 `path`（相对仓库根，`git status` 给的那种）加到 `.gitignore` 的 git 参数。
-pub fn args(path: &str) -> Vec<String> {
-    vec![
-        "-c".into(),
-        ALIAS.into(),
-        "fr-ignore".into(),
-        pattern(path),
-        crate::i18n::tr(".gitignore 非普通文件或为符号链接，未修改。").into(),
-    ]
+/// 在 `root`（仓库根目录）的 `.gitignore` 末尾加一行 `path`（相对仓库根，`git status` 给的那种）的
+/// 规则，原来最后一行没换行的先补上。`.gitignore` 是符号链接、不是普通文件时不写（会顺着链接写到
+/// 仓库外面去）。没成时是给人看的原因。
+pub fn append(root: &Path, path: &str) -> Result<(), String> {
+    let file = root.join(".gitignore");
+    match file.symlink_metadata() {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(crate::i18n::tr(".gitignore 非普通文件或为符号链接，未修改。").into());
+        }
+        _ => {}
+    }
+    let old = match std::fs::read(&file) {
+        Ok(old) => old,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut line = Vec::new();
+    if old.last().is_some_and(|b| *b != b'\n') {
+        line.push(b'\n');
+    }
+    line.extend_from_slice(pattern(path).as_bytes());
+    line.push(b'\n');
+    (std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file))
+    .and_then(|mut out| out.write_all(&line))
+    .map_err(|err| err.to_string())
 }
 
-/// [`args`] 给人看的写法（活动记录、失败的详情）：等价的 shell 命令，不露出别名那段脚本。
+/// [`append`] 给人看的写法（活动记录、失败的详情）：等价的 shell 命令。
 pub fn shown(path: &str) -> String {
     format!(
         "echo {} >> .gitignore",
@@ -75,14 +88,21 @@ mod tests {
         std::fs::write(dir.join("新文件.txt"), "x").unwrap();
 
         for path in ["a [1].txt", "新文件.txt"] {
-            let args = args(path);
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            crate::git::run(&dir, &args).unwrap();
+            append(&dir, path).unwrap();
         }
         let text = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
         assert_eq!(text, "*.log\n/a \\[1\\].txt\n/新文件.txt\n");
         let status = crate::git::run(&dir, &["status", "--porcelain"]).unwrap();
         assert_eq!(String::from_utf8_lossy(&status).trim(), "?? .gitignore");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gitignore_是目录时不写() {
+        let dir = std::env::temp_dir().join(format!("fr-ignore-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".gitignore")).unwrap();
+        assert!(append(&dir, "x.txt").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -96,9 +116,7 @@ mod tests {
         crate::git::run(&repo, &["init", "-q"]).unwrap();
         std::fs::write(dir.join("outside"), "keep\n").unwrap();
         std::os::unix::fs::symlink("../outside", repo.join(".gitignore")).unwrap();
-        let args = args("x.txt");
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        assert!(crate::git::run(&repo, &args).is_err());
+        assert!(append(&repo, "x.txt").is_err());
         assert_eq!(
             std::fs::read_to_string(dir.join("outside")).unwrap(),
             "keep\n"

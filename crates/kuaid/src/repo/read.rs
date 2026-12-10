@@ -1,7 +1,8 @@
 //! 仓库的其余读：`repo.diff`、`repo.diff.files`、`repo.commit.get`、`repo.compare`、`repo.blame`、
 //! `repo.tree.list`、`repo.blob.get`，找回（`repo.reflog`、`repo.dangling`）、`repo.impact`、
 //! `repo.files`，提交前后看的（`repo.ident`、`repo.hooks`、`repo.op.message`、`repo.branch.contains`、
-//! `repo.staged`）。跑 git、解析，回结构化的结果；补丁、文件内容这类原样字节放载荷。
+//! `repo.staged`），导出补丁（`repo.patch.export`），配置（`repo.config.get`）。跑 git、解析，回结构化的结果；补丁、文件内容这类
+//! 原样字节放载荷。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,11 +12,12 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::repo::{
     self as r, BlameAsk, BlameResult, BlobAsk, BlobResult, ChangedFile, CommitAsk, CommitRow,
-    CompareAsk, CompareResult, ContainsAsk, DiffAsk, DiffResult, End, FilesAsk, HooksAsk, Impact,
-    ImpactAsk, ImpactCommit, ReflogAsk, ReflogEntry, TreeAsk,
+    CompareAsk, CompareResult, ContainsAsk, DiffAsk, DiffResult, End, ExportAsk, FilesAsk,
+    HooksAsk, Impact, ImpactAsk, ImpactCommit, PatchSource, ReflogAsk, ReflogEntry, TreeAsk,
 };
 use fr_core::{blame, compare, diff, exec, show, status};
 
+use super::write::inside;
 use super::{git, git_ok};
 
 /// 补丁默认最多给这么多。
@@ -35,13 +37,15 @@ const IMPACT_LIST: usize = 5;
 const IMPACT_MAX: usize = 100;
 /// 影响预览数没推送的提交最多数到这么多，再多就不说几个推送过了。
 const UNPUSHED_MAX: usize = 1000;
+/// 导出补丁一次最多带这么多个未跟踪的文件。
+const EXPORT_UNTRACKED: usize = 1000;
 
 fn bad(message: &str) -> anyhow::Error {
     ApiError::new(ErrorCode::BadRequest, message.to_string()).into()
 }
 
 /// 用户给的提交写法：不能当成选项（以 `-` 开头），不能有换行、NUL。
-fn check_rev(rev: &str) -> Result<()> {
+pub(super) fn check_rev(rev: &str) -> Result<()> {
     if rev.is_empty() || rev.starts_with('-') || rev.contains(['\n', '\r', '\0']) {
         return Err(bad(tr("提交无效")));
     }
@@ -193,8 +197,13 @@ pub fn diff(root: &Path, ask: &DiffAsk) -> Result<(DiffResult, Vec<u8>)> {
     if ask.ignore_ws {
         head.push("-w");
     }
-    let (args, no_index) = diff_args(root, ask, &head)?;
-    let mut patch = run_diff(root, args, no_index)?;
+    let mut patch = match ask.disk {
+        true => disk_patch(root, ask, &head)?,
+        false => {
+            let (args, no_index) = diff_args(root, ask, &head)?;
+            run_diff(root, args, no_index)?
+        }
+    };
     let mut files = diff::index(&patch);
     let rev = r::digest([patch.as_slice()]);
     let max = ask.max_bytes.unwrap_or(MAX_DIFF);
@@ -224,8 +233,70 @@ pub fn diff(root: &Path, ask: &DiffAsk) -> Result<(DiffResult, Vec<u8>)> {
     ))
 }
 
+/// [`DiffAsk::disk`]：提交里的版本和磁盘上的文件一个个比。磁盘上的先存成 blob（和 `git add` 一样过
+/// clean 过滤器）。回（路径，blob，比较的两端）。
+fn disk_pairs(root: &Path, ask: &DiffAsk) -> Result<Vec<(String, String, [String; 2])>> {
+    let (rev, reverse) = match (&ask.from, &ask.to) {
+        (Some(End::Commit(rev)), End::Worktree) => (rev, false),
+        (Some(End::Worktree), End::Commit(rev)) => (rev, true),
+        _ => return Err(bad("disk")),
+    };
+    check_rev(rev)?;
+    if ask.paths.is_empty() || !ask.paths.iter().all(|path| inside(root, path)) {
+        return Err(bad(tr("路径无效")));
+    }
+    let out = git(root, compare::store_args(&ask.paths), None)?;
+    let blobs: Vec<String> = (String::from_utf8_lossy(&out).lines())
+        .map(|line| line.trim().to_string())
+        .collect();
+    if blobs.len() != ask.paths.len() {
+        bail!("hash-object");
+    }
+    Ok((ask.paths.iter().zip(blobs))
+        .map(|(path, blob)| {
+            let old = format!("{rev}:{path}");
+            let ends = match reverse {
+                true => [blob.clone(), old],
+                false => [old, blob.clone()],
+            };
+            (path.clone(), blob, ends)
+        })
+        .collect())
+}
+
+/// 按磁盘比的补丁：补丁头里 blob 的名字换回路径。
+fn disk_patch(root: &Path, ask: &DiffAsk, head: &[&str]) -> Result<Vec<u8>> {
+    let mut patch = Vec::new();
+    for (path, blob, ends) in disk_pairs(root, ask)? {
+        let mut args: Vec<String> = vec!["diff".into()];
+        args.extend(head.iter().map(|arg| arg.to_string()));
+        args.extend(ends);
+        patch.extend(compare::name_blob(
+            &run_diff(root, args, false)?,
+            &blob,
+            &path,
+        ));
+    }
+    Ok(patch)
+}
+
 /// `repo.diff.files`：改了哪些文件、各增删几行。
 pub fn diff_files(root: &Path, ask: &DiffAsk) -> Result<Vec<ChangedFile>> {
+    if ask.disk {
+        return (disk_pairs(root, ask)?.into_iter())
+            .map(|(path, _, [old, new])| {
+                let out = git(root, compare::blob_numstat_args(&old, &new), None)?;
+                let lines = compare::parse_numstat(&out);
+                Ok(ChangedFile {
+                    path,
+                    old_path: None,
+                    status: diff::Status::Modified,
+                    added: lines.map(|(added, _)| added),
+                    removed: lines.map(|(_, removed)| removed),
+                })
+            })
+            .collect();
+    }
     let head = [
         "--no-ext-diff",
         "--no-textconv",
@@ -365,14 +436,21 @@ pub fn impact(root: &Path, ask: &ImpactAsk) -> Result<Impact> {
     for rev in &ask.range {
         check_rev(rev)?;
     }
+    let not_remotes: &[&str] = match ask.unpushed {
+        true => &["--not", "--remotes"],
+        false => &[],
+    };
     let run = |head: &[&str], tail: &[&str]| {
         let mut args: Vec<String> = head.iter().map(|arg| arg.to_string()).collect();
+        if ask.first_parent {
+            args.push("--first-parent".into());
+        }
         args.extend(ask.range.iter().cloned());
         args.extend(tail.iter().map(|arg| arg.to_string()));
         args.push("--".into());
         git(root, args, None)
     };
-    let total: usize = String::from_utf8_lossy(&run(&["rev-list", "--count"], &[])?)
+    let total: usize = String::from_utf8_lossy(&run(&["rev-list", "--count"], not_remotes)?)
         .trim()
         .parse()
         .unwrap_or(0);
@@ -380,7 +458,7 @@ pub fn impact(root: &Path, ask: &ImpactAsk) -> Result<Impact> {
         return Ok(Impact::default());
     }
     // 没推送的（不在任何远程分支上）：数到上限还没完就不知道几个推送过
-    let unpushed: Option<std::collections::HashSet<String>> = match ask.pushed {
+    let unpushed: Option<std::collections::HashSet<String>> = match ask.pushed && !ask.unpushed {
         true => {
             let max = format!("--max-count={UNPUSHED_MAX}");
             let out = run(&["rev-list", &max], &["--not", "--remotes"])?;
@@ -400,7 +478,7 @@ pub fn impact(root: &Path, ask: &ImpactAsk) -> Result<Impact> {
     );
     let out = run(
         &["log", "--no-color", "-z", fr_core::log::FORMAT, &limit],
-        &[],
+        not_remotes,
     )?;
     let commits = (out.split(|&b| b == 0))
         .filter_map(super::history::parse_record)
@@ -429,6 +507,18 @@ pub fn files(root: &Path, ask: &FilesAsk) -> Result<Vec<String>> {
     items.sort_unstable();
     items.dedup();
     Ok(items)
+}
+
+/// `repo.config.get`：没配（`--get-all` 找不到时退出 1）是空的。
+pub fn config(root: &Path, ask: &r::ConfigAsk) -> Result<Vec<String>> {
+    if ask.key.is_empty() || ask.key.starts_with('-') || ask.key.contains(['\n', '\0']) {
+        return Err(bad("key"));
+    }
+    let args = ["config", "--get-all", &ask.key].map(String::from).to_vec();
+    let (out, _) = try_git(root, args)?;
+    Ok((String::from_utf8_lossy(&out).lines())
+        .map(str::to_string)
+        .collect())
 }
 
 /// 跑一条 git：（标准输出，退出码是不是 0）。起不来才算失败。
@@ -621,6 +711,95 @@ pub fn blob(root: &Path, ask: &BlobAsk, stop: &AtomicBool) -> Result<(BlobResult
         false => content.len() as u64,
     };
     Ok((BlobResult { size, truncated }, content))
+}
+
+/// 导出的补丁不受用户的配置影响（`diff.noprefix`、textconv、外部 diff），`git apply -p1` 才应用得上。
+const EXPORT: [&str; 8] = [
+    "diff",
+    "--binary",
+    "--full-index",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// `repo.patch.export`：一段或几段 git 的输出接起来。
+pub fn patch_export(root: &Path, ask: &ExportAsk) -> Result<Vec<u8>> {
+    let diff = |extra: Vec<String>, paths: &[String]| {
+        let mut args: Vec<String> = EXPORT.map(String::from).to_vec();
+        args.extend(extra);
+        args.push("--".into());
+        args.extend(paths.iter().cloned());
+        git(root, args, None)
+    };
+    Ok(match &ask.source {
+        PatchSource::Unstaged { paths, untracked } => {
+            if untracked.len() > EXPORT_UNTRACKED
+                || !untracked.iter().all(|path| inside(root, path))
+            {
+                return Err(bad(tr("路径无效")));
+            }
+            let mut patch = diff(Vec::new(), paths)?;
+            // `git diff` 不带未跟踪的文件：一个个和空的比，二进制文件也带内容
+            for path in untracked {
+                let mut args = fr_core::patch::untracked_args(path);
+                args.insert(1, "--binary".into());
+                patch.extend(run_diff(root, args, true)?);
+            }
+            patch
+        }
+        PatchSource::Staged { paths } => diff(vec!["--cached".into()], paths)?,
+        PatchSource::Commits { ids } => {
+            if ids.is_empty() || ids.len() > MAX_COMMITS {
+                return Err(bad(tr("提交数量无效")));
+            }
+            ids.iter().try_for_each(|id| check_rev(id))?;
+            // 按走的顺序倒过来输出：给新的在前，出来的就是旧的在前
+            let mut args: Vec<String> = [
+                "format-patch",
+                "--stdout",
+                "--binary",
+                "--no-walk=unsorted",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ]
+            .map(String::from)
+            .to_vec();
+            // 只给一个提交时 git 当成「从它到 HEAD」：加 -1 才是这一个
+            if ids.len() == 1 {
+                args.push("-1".into());
+            }
+            args.extend(ids.iter().cloned());
+            git(root, args, None)?
+        }
+        PatchSource::Stash { id } => {
+            check_rev(id)?;
+            let mut patch = diff(vec![format!("{id}^1"), id.clone()], &[])?;
+            // `stash push -u` 把未跟踪的文件放在第三个父提交里，主提交的树里没有：和空树比
+            let third = format!("{id}^3");
+            let verify = format!("{third}^{{commit}}");
+            let probe = ["rev-parse", "-q", "--verify", &verify].map(String::from);
+            if !git_ok(root, probe.to_vec(), None).is_empty() {
+                patch.extend(diff(vec![empty_tree(root)?, third], &[])?);
+            }
+            patch
+        }
+        PatchSource::Range {
+            from,
+            to,
+            merge_base,
+        } => {
+            let Ends::Args(ends) = ends(root, from, to, *merge_base)? else {
+                return Err(bad("range"));
+            };
+            let mut extra = vec!["-M".to_string()];
+            extra.extend(ends);
+            diff(extra, &[])?
+        }
+    })
 }
 
 #[cfg(test)]

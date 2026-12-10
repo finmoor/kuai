@@ -190,9 +190,6 @@ pub struct RepoView {
     in_progress: Option<InProgress>,
     /// 变基停在哪（第几步、是不是停下修改、要不要拆分），见 [`curate`]
     rebase: Option<fr_core::rebase::Paused>,
-    rebase_task: Option<Task<()>>,
-    /// 正在读变基停在哪（读到之前横幅先不下结论）
-    rebase_reading: bool,
     /// 拆分停下时，要拆的那个提交改了哪些文件
     split: Option<curate::Split>,
     /// 已经替哪个要拆分的提交把改动放回工作区了：同一个提交只做一次
@@ -209,6 +206,8 @@ pub struct RepoView {
     remote_names: Vec<String>,
     /// 各远程的地址（`remote.<名>.url`）：推出托管平台的网页，见 [`web`]
     remote_urls: Vec<(String, String)>,
+    /// 各远程推送用的地址（单独配了 `pushurl` 是它，不然同获取的）
+    remote_push_urls: Vec<(String, String)>,
     /// 各远程的默认分支（`refs/remotes/<名>/HEAD` 指着的，不带远程名）
     remote_heads: Vec<(String, String)>,
     /// 子模块的路径（相对仓库根）
@@ -342,8 +341,6 @@ impl RepoView {
             status: None,
             in_progress: None,
             rebase: None,
-            rebase_task: None,
-            rebase_reading: false,
             split: None,
             split_started: None,
             split_tries: 0,
@@ -353,6 +350,7 @@ impl RepoView {
             refs: Refs::default(),
             remote_names: Vec::new(),
             remote_urls: Vec::new(),
+            remote_push_urls: Vec::new(),
             remote_heads: Vec::new(),
             submodules: Vec::new(),
             first_status: true,
@@ -649,6 +647,9 @@ impl RepoView {
         self.remote_urls = (remotes.iter())
             .filter_map(|(name, remote)| Some((name.clone(), remote.url.clone()?)))
             .collect();
+        self.remote_push_urls = (remotes.iter())
+            .filter_map(|(name, remote)| Some((name.clone(), remote.push_url.clone()?)))
+            .collect();
         self.remote_heads = (remotes.iter())
             .filter_map(|(name, remote)| Some((name.clone(), remote.head.clone()?)))
             .collect();
@@ -670,7 +671,7 @@ impl RepoView {
         if first && (changed || unborn) && untouched {
             self.show_changes(cx);
         }
-        self.read_rebase_state(cx);
+        self.set_rebase_state(head.rebase.clone(), cx);
         self.read_resolved(cx);
         self.files_status_changed(cx);
         let old_refs = std::mem::replace(&mut self.refs, refs);
@@ -927,8 +928,6 @@ impl RepoView {
         #[derive(Clone, Copy, PartialEq)]
         enum Stop {
             Conflict,
-            /// 还在读变基停在哪
-            Reading,
             /// 要拆分的提交，改动还没放回工作区
             SplitPending,
             Split,
@@ -968,8 +967,6 @@ impl RepoView {
         let paused = self.rebase.as_ref().filter(|_| state == InProgress::Rebase);
         let stop = if conflicts > 0 {
             Stop::Conflict
-        } else if state == InProgress::Rebase && paused.is_none() && self.rebase_reading {
-            Stop::Reading
         } else if paused.is_some_and(|p| p.split_pending()) {
             Stop::SplitPending
         } else if paused.is_some_and(|p| p.splitting()) {
@@ -1006,7 +1003,6 @@ impl RepoView {
                 go
             ),
             // 还没读到变基目录：认不出是不是整理，不写操作名
-            Stop::Reading => tr("已暂停，正在读取状态…").into(),
             Stop::SplitPending => tf!("整理已暂停：正在恢复 {id} 的改动…", id = stopped),
             Stop::Split => {
                 more = Some(match (left, unstaged > 0 || staged) {
@@ -1053,7 +1049,7 @@ impl RepoView {
         };
         let can_go = idle
             && match stop {
-                Stop::Conflict | Stop::Reading | Stop::SplitPending | Stop::Empty => false,
+                Stop::Conflict | Stop::SplitPending | Stop::Empty => false,
                 Stop::Split => left == 0 && unstaged == 0 && !staged,
                 Stop::Edit | Stop::Listed => unstaged == 0,
                 Stop::Resolved => true,

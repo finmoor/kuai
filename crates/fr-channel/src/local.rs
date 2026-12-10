@@ -13,7 +13,7 @@ use futures::FutureExt as _;
 use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
 
-use crate::{ChangeStream, DirListing, GitCancel, GitOutput, GitStream, StreamItem, UploadItem};
+use crate::{ChangeStream, DirListing, GitOutput, GitStream, StreamItem, UploadItem};
 
 /// 一个本机 git 进程起了没有、要不要杀。进程在后台线程里起：Windows 上起一个要十几毫秒，一次刷新
 /// 同时起七八个，调用的线程多半是界面线程（原来在调用的线程里起，刷新时界面卡一下）。所以取消可能
@@ -135,25 +135,6 @@ pub(crate) fn git(
         output
     }
     .boxed()
-}
-
-/// 同 [`git`]，另给一个取消的办法（见 [`GitCancel`]）。
-pub(crate) fn git_cancellable(
-    repo: &str,
-    args: Vec<String>,
-) -> (BoxFuture<'static, Result<GitOutput>>, GitCancel) {
-    let (output, control) = run(repo, args, None);
-    let cancel = {
-        let control = control.clone();
-        GitCancel(Arc::new(move || control.cancel()))
-    };
-    let mut guard = KillOnDrop(Some(control));
-    let output = async move {
-        let output = output.await;
-        guard.disarm();
-        output
-    };
-    (output.boxed(), cancel)
 }
 
 pub(crate) fn git_stream(
@@ -390,33 +371,4 @@ fn recycle(path: &Path) -> Result<()> {
         bail!("{}", tf!("系统错误 {code}", code));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn 取消以后等到_git_真的退出才完成() {
-        let dir = std::env::temp_dir().join(format!("fr-cancel-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // 一个要跑很久的 git：别名里 sleep，git 底下还有子进程
-        let args = ["-c", "alias.slow=!sleep 60", "slow"]
-            .map(String::from)
-            .to_vec();
-        let (output, cancel) = git_cancellable(dir.to_str().unwrap(), args);
-        let started = Instant::now();
-        std::thread::sleep(Duration::from_millis(500));
-        cancel.cancel();
-        let out = futures::executor::block_on(output).unwrap();
-        assert!(!out.success());
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{:?}",
-            started.elapsed()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

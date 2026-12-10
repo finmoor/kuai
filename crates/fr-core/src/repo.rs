@@ -65,6 +65,9 @@ pub struct Head {
     /// 停在一半的合并、变基、挑拣、还原
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<InProgress>,
+    /// 变基停在哪（冲突、清单里的停下修改、拆分；停下修改时没有 `op`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebase: Option<crate::rebase::Paused>,
     #[serde(default)]
     pub counts: Counts,
     /// 改动的文件数，一个文件只算一次
@@ -98,6 +101,9 @@ pub struct Remote {
     /// 获取用的地址；没配的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// 推送用的地址（单独配了 `pushurl` 是它，不然同 `url`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_url: Option<String>,
     /// 默认分支（`refs/remotes/<远程>/HEAD` 指向的，不带远程名）；没记下的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
@@ -456,6 +462,10 @@ pub struct DiffAsk {
     /// 载荷最多多大，默认 16 MiB
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+    /// 提交和工作区比时，按磁盘上的文件比：提交里有、取消了跟踪但还在磁盘上的（`git rm --cached`）
+    /// 也算改了，不算删了。要给 `paths`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disk: bool,
 }
 
 impl DiffAsk {
@@ -470,6 +480,7 @@ impl DiffAsk {
             context: None,
             ignore_ws: false,
             max_bytes: None,
+            disk: false,
         }
     }
 }
@@ -604,6 +615,12 @@ pub struct ImpactAsk {
     /// 也看哪些在远程分支上（推送过）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pushed: bool,
+    /// 只顺着第一个父提交走（`--first-parent`）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_parent: bool,
+    /// 只算没推送过的（不在任何远程分支上）：`total` 是它们的个数
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
     /// 列前几个，默认 5，最多 100
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
@@ -776,6 +793,169 @@ pub struct Staged {
     pub items: Vec<Entry>,
 }
 
+/// `repo.rebase.plan`：整理提交之前读的，起点到 HEAD 的提交。没给 `base` 是和上游的共同祖先。起点
+/// 不在当前分支的历史上、找不到共同祖先时回 `bad_request`（话里说怎么办）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanAsk {
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// `repo.rebase.plan` 的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebasePlan {
+    /// 起点（提交号）和它说明的第一行
+    pub base: String,
+    pub base_subject: String,
+    /// 起点之后到 HEAD 的提交，新的在前
+    pub commits: Vec<crate::rebase::Candidate>,
+    /// 其中没推送过的（不在远程分支上）；读不出来时没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<Vec<String>>,
+    /// 每个提交改了几个文件
+    pub counts: std::collections::HashMap<String, usize>,
+}
+
+/// 仓库和其中的一个路径（`repo.file.read`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathAsk {
+    pub repo: String,
+    pub path: String,
+}
+
+/// `repo.file.read`：工作区里的一个文件，原样的字节在载荷里。`hash` 是读之前算的散列
+/// （`hash-object --no-filters`），写回时交给 `repo.conflict.save` 核对。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRead {
+    pub hash: String,
+}
+
+/// `repo.conflict.merge`：冲突的文件按暂存区里的三份重新合并（`git merge-file`），结果在载荷里，
+/// 不碰工作区。`style` 是 `merge`、`diff3` 或 `zdiff3`；`labels` 是当前、共同祖先、传入三边标记上
+/// 写的名字。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictMergeAsk {
+    pub repo: String,
+    pub path: String,
+    pub style: String,
+    pub labels: [String; 3],
+}
+
+/// `repo.patch.check`：补丁（请求的载荷）改了哪些文件，三种应用方式各自行不行。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchCheck {
+    /// 补丁里的文件；认不出补丁时没有，`error` 是 git 的原话
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<crate::patchfile::PatchFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// 直接应用、应用并暂存、三方合并的预检：（路径，结果）；没跑出结果的是空的
+    pub plain: Vec<(String, crate::patchfile::Fit)>,
+    pub indexed: Vec<(String, crate::patchfile::Fit)>,
+    pub three: Vec<(String, crate::patchfile::Fit)>,
+}
+
+/// `repo.patch.export`：做成能拿去别处应用的补丁（二进制文件带内容，不受 `diff.noprefix`、textconv
+/// 影响），在载荷里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportAsk {
+    pub repo: String,
+    pub source: PatchSource,
+}
+
+/// 补丁从哪来。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PatchSource {
+    /// 未暂存的改动，`paths` 空着是全部；`untracked` 是要带上的未跟踪文件（各成一个新文件，最多
+    /// 1000 个）
+    Unstaged {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        untracked: Vec<String>,
+    },
+    /// 已暂存的改动，`paths` 空着是全部
+    Staged {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+    },
+    /// 几个提交（带作者、时间、说明）：给新的在前，出来的旧的在前
+    Commits { ids: Vec<String> },
+    /// 一条贮藏里的改动，连同它收起来的未跟踪文件
+    Stash { id: String },
+    /// 两端之间（同 `repo.diff` 的写法）
+    Range {
+        from: End,
+        to: End,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        merge_base: bool,
+    },
+}
+
+/// `repo.file.version`：恢复文件之前看目标版本。`before` 时目标是 `commit` 的父提交。浅克隆里取不到
+/// 父提交时回 `bad_request`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionAsk {
+    pub repo: String,
+    pub path: String,
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
+}
+
+/// `repo.file.version` 的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileVersion {
+    /// 目标提交；`before` 而 `commit` 没有父提交时没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// 目标提交里有这个文件
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exists: bool,
+    /// 目标里没有、是在 `commit` 里从别的路径改名来的：改名前的路径
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
+    /// `commit` 说明的第一行
+    pub subject: String,
+}
+
+/// `repo.merge.preview`：HEAD 和 `rev` 合并会不会冲突（`git merge-tree --write-tree`，不碰工作区）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewAsk {
+    pub repo: String,
+    pub rev: String,
+}
+
+/// `repo.merge.preview` 的结果：会冲突的文件，不冲突是空的；git 不到 2.38、读不出来时没有。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergePreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicts: Option<Vec<String>>,
+}
+
+/// `repo.rev.parse`：几个写法各指向哪个提交，回 `{items}`，不存在的是 null。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevsAsk {
+    pub repo: String,
+    pub revs: Vec<String>,
+}
+
+/// `repo.config.get`：仓库配置里一个键的值（`git config --get-all`，按配置里的先后），没配是空的。
+/// 结果 `{items}`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigAsk {
+    pub repo: String,
+    pub key: String,
+}
+
+/// `repo.init`：在已有的目录里建仓库，回仓库根（同 `repo.locate`，[`Located`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitAsk {
+    pub dir: String,
+}
+
 /// 读子模块的参数：`.gitmodules` 里的 `submodule.<名字>.path`。没有 `.gitmodules` 时失败，就是没有。
 pub fn submodule_args() -> Vec<String> {
     [
@@ -811,13 +991,14 @@ pub fn remote_urls_args() -> Vec<String> {
     ["remote", "-v"].map(String::from).to_vec()
 }
 
-/// 解析 [`remote_urls_args`] 的输出：（名字，获取用的地址）。
-pub fn parse_remote_urls(out: &[u8]) -> Vec<(String, String)> {
+/// 解析 [`remote_urls_args`] 的输出：（名字，地址），`push` 时是推送用的。
+pub fn parse_remote_urls(out: &[u8], push: bool) -> Vec<(String, String)> {
+    let kind = if push { "(push)" } else { "(fetch)" };
     String::from_utf8_lossy(out)
         .lines()
         .filter_map(|line| {
             let (name, rest) = line.split_once('\t')?;
-            let url = rest.trim().strip_suffix("(fetch)")?.trim();
+            let url = rest.trim().strip_suffix(kind)?.trim();
             (!name.is_empty() && !url.is_empty()).then(|| (name.to_string(), url.to_string()))
         })
         .collect()
@@ -825,16 +1006,26 @@ pub fn parse_remote_urls(out: &[u8]) -> Vec<(String, String)> {
 
 /// 解析 [`remote_args`] 和 [`remote_urls_args`] 的输出：按 `git remote` 的顺序。
 pub fn parse_remotes(names: &[u8], urls: &[u8]) -> Vec<(String, Remote)> {
-    let urls = parse_remote_urls(urls);
+    let (fetch, push) = (
+        parse_remote_urls(urls, false),
+        parse_remote_urls(urls, true),
+    );
+    let find = |list: &[(String, String)], name: &str| {
+        (list.iter())
+            .find(|(n, _)| n == name)
+            .map(|(_, url)| url.clone())
+    };
     String::from_utf8_lossy(names)
         .lines()
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(|name| {
-            let url = (urls.iter())
-                .find(|(n, _)| n == name)
-                .map(|(_, url)| url.clone());
-            (name.to_string(), Remote { url, head: None })
+            let remote = Remote {
+                url: find(&fetch, name),
+                push_url: find(&push, name),
+                head: None,
+            };
+            (name.to_string(), remote)
         })
         .collect()
 }
@@ -954,13 +1145,18 @@ up.stream\thttps://h/o/r (push)
 bad\t (fetch)
 ";
         assert_eq!(
-            parse_remote_urls(out.as_bytes()),
+            parse_remote_urls(out.as_bytes(), false),
             [
                 ("origin".to_string(), "git@github.com:o/r.git".to_string()),
                 ("up.stream".to_string(), "https://h/o/r".to_string()),
             ]
         );
-        assert!(parse_remote_urls(b"").is_empty());
+        assert!(parse_remote_urls(b"", false).is_empty());
+        // 推送单独配了地址
+        let split = "fork	https://h/a (fetch)
+fork	git@h:a (push)
+";
+        assert_eq!(parse_remote_urls(split.as_bytes(), true)[0].1, "git@h:a");
     }
 
     #[test]

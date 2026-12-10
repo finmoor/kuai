@@ -3,7 +3,7 @@
 //!
 //! 最用得上的是把对象交给终端里的 AI：「让 Claude Code 评审此提交」就是 `claude "评审提交 $sha"`
 //! 在新终端里跑。菜单里只写名称和图标，不写命令。默认开一个终端运行；勾了「在后台运行」的不开
-//! 终端，借 git 的 shell 别名在仓库目录里执行，输出显示在底部的「输出」里。
+//! 终端，交给 kuaid 在仓库目录里用 sh 执行（`repo.custom.run`），输出显示在底部的「输出」里。
 
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -12,8 +12,9 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
+use fr_core::write::{self, Write, WriteAsk};
+
 use super::RepoView;
-use super::ops::Step;
 use crate::presets::{self, Place, Preset, Vars};
 
 /// 右键点的是什么：没有的那几样空着。
@@ -122,7 +123,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 后台运行借 git 的 shell 别名（sh），终端里按终端的 shell 引用
+        // 后台运行由 kuaid 用 sh 跑，终端里按终端的 shell 引用
         let shell = match preset.background {
             true => fr_core::task::Shell::Posix,
             false => self.terminal_shell(cx),
@@ -148,20 +149,12 @@ impl RepoView {
             });
             return;
         }
-        // 借 git 的 shell 别名在仓库根目录里执行（本机和主机上都是 sh）。按联网的一步跑：工具栏上
-        // 有「取消」，会连同子进程一起结束。先去掉 Kuai 给 git 设的两个环境变量，脚本里的 git 才和
-        // 终端里一样（路径按通配符理解、能开编辑器）
-        let step = Step::net(vec![
-            "-c".into(),
-            format!("alias.fr-run=!unset GIT_LITERAL_PATHSPECS GIT_EDITOR; {command}"),
-            "fr-run".into(),
-        ])
-        .shown(command)
-        .live();
+        // kuaid 在仓库根目录里用 sh 跑（本机和主机上都是）：工具栏上有「取消」，会连同子进程一起结束
+        let ask = WriteAsk::new(&self.entry.path, Write::Custom(write::Custom { command }));
         let name = preset.name.clone();
-        self.run_steps(
+        self.run_write_with(
             preset.name,
-            vec![step],
+            ask,
             window,
             cx,
             Box::new(move |this, result, window, cx| match result {
@@ -187,7 +180,16 @@ impl RepoView {
                     };
                     window.push_notification(note, cx);
                 }
-                Err(text) => this.failure(&name, text, window, cx),
+                // 是自己写的命令：不按 git 的报错解释
+                Err(text) => {
+                    let title = tf!("「{name}」失败", name = name.as_str());
+                    let note = Notification::error(tr("命令的输出如下。"))
+                        .title(title.clone())
+                        .autohide(false);
+                    let note =
+                        super::ops::with_detail_and(note, &title, &text, this.output_opener(cx));
+                    window.push_notification(note, cx);
+                }
             }),
         );
     }

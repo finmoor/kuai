@@ -2,16 +2,15 @@
 //! 改动并入之前的某个提交。
 //!
 //! 提交是一条 `git commit -F -`。钩子（pre-commit、commit-msg）在它里面跑，输出边做边显示在底部
-//! 的「输出」里（见 `ops.rs` 的 `Step::live`）。提交失败时 git 的报错跟着主机的语言变，不按文字认
+//! 的「输出」里。提交失败时 git 的报错跟着主机的语言变，不按文字认
 //! 是不是钩子：看钩子目录里有没有装着这两个钩子，有、又不是没设作者，就按钩子没通过报。
 //!
 //! 并入之前的提交：`git commit --fixup=<提交>` 接一次 `git rebase -i --autosquash`（清单由 git
 //! 自己排，不用改）。所选提交之后有合并提交时重放不了，不让选。
 
-use std::collections::HashSet;
-
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
@@ -22,7 +21,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::impact::{Row as ImpactRow, Tone, rows_box};
-use super::ops::{Step, args};
 use crate::ui;
 
 /// 一次提交要做的事（提交失败后「跳过钩子并提交」照它再来一遍）。
@@ -37,6 +35,8 @@ pub(super) struct Commit {
     /// 交出去时提交说明框里的原文：成功后内容没变才清空
     pub sent: String,
     pub message: String,
+    /// 点提交时列着、审过的暂存内容（[`fr_core::write::staged_digest`]）：kuaid 核对还是它才提交
+    pub staged: String,
 }
 
 /// 「钩子未通过」那条通知的标识：同一时间只留一条。
@@ -71,8 +71,8 @@ struct FixupPicker {
     selected: Option<usize>,
     /// 已暂存了几个文件
     staged: usize,
-    /// 打开选择器时的分支、HEAD 和暂存的内容：确认时再核对一遍，不一样就不做
-    checks: Vec<super::ops::Check>,
+    /// 打开选择器时的分支、HEAD 和暂存的内容：kuaid 动手前再核对一遍，不一样就不做
+    expect: write::Expect,
 }
 
 impl FixupPicker {
@@ -82,9 +82,9 @@ impl FixupPicker {
         };
         // 所选提交是不是这条历史上最早的那个（没有父提交）：变基要用 --root
         window.close_dialog(cx);
-        let checks = self.checks.clone();
+        let expect = self.expect.clone();
         self.repo
-            .update(cx, |repo, cx| repo.run_fixup(row.id, checks, window, cx))
+            .update(cx, |repo, cx| repo.run_fixup(row.id, expect, window, cx))
             .ok();
     }
 }
@@ -277,7 +277,7 @@ impl RepoView {
     pub(super) fn push_failed(
         &mut self,
         detail: String,
-        push: Vec<String>,
+        push: write::Push,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -285,8 +285,8 @@ impl RepoView {
             return self.failure(tr("推送"), detail, window, cx);
         }
         let hooks = self.hooks_present(&["pre-push"], cx);
-        // 推送失败时的分支和 HEAD：「跳过钩子并推送」确认后核对它们没变，也在确认框里写明分支
-        let checks = self.head_checks();
+        // 推送失败时的分支和 HEAD：「跳过钩子并推送」时 kuaid 核对它们没变，也在确认框里写明分支
+        let expect = self.head_expect();
         let branch = self
             .status
             .as_ref()
@@ -314,17 +314,17 @@ impl RepoView {
                             );
                         }
                         let (view, push) = (view.clone(), push.clone());
-                        let (checks, branch) = (checks.clone(), branch.clone());
+                        let (expect, branch) = (expect.clone(), branch.clone());
                         buttons.push(
                             Button::new("hook-skip-push")
                                 .label(tr("跳过钩子并推送…"))
                                 .on_click(move |_, window, cx| {
                                     me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                    let (push, checks, branch) =
-                                        (push.clone(), checks.clone(), branch.clone());
+                                    let (push, expect, branch) =
+                                        (push.clone(), expect.clone(), branch.clone());
                                     view.update(cx, |this, cx| {
                                         this.confirm_skip_push_hook(
-                                            push, checks, branch, window, cx,
+                                            push, expect, branch, window, cx,
                                         )
                                     })
                                     .ok();
@@ -343,8 +343,8 @@ impl RepoView {
 
     fn confirm_skip_push_hook(
         &mut self,
-        push: Vec<String>,
-        checks: Vec<super::ops::Check>,
+        push: write::Push,
+        expect: write::Expect,
         branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -363,13 +363,14 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let mut push = push.clone();
-                push.push("--no-verify".into());
-                // 通知开着时切了分支：不能把另一个分支跳过钩子推出去
-                this.verify_then(checks.clone(), window, cx, move |this, window, cx| {
-                    this.run_net_op(tr("推送"), push, window, cx, |this, _, window, cx| {
-                        this.pushed(window, cx)
-                    });
+                let push = write::Push {
+                    no_verify: true,
+                    ..push.clone()
+                };
+                // 通知开着时切了分支、HEAD 动了：kuaid 不推，不能把另一个分支跳过钩子推出去
+                let ask = WriteAsk::new(&this.entry.path, Write::Push(push)).expect(expect.clone());
+                this.run_write(tr("推送"), ask, window, cx, |this, _, window, cx| {
+                    this.pushed(window, cx)
                 });
             },
         );
@@ -470,48 +471,24 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let count = format!("-{FIXUP_LISTED}");
-        let list = channel.git(
-            &self.entry.path,
-            args(&[
-                "log",
-                &count,
-                "--first-parent",
-                "-z",
-                "--format=%H%x1f%P%x1f%an%x1f%at%x1f%s",
-                "HEAD",
-                "--",
-            ]),
-        );
-        // 没推送过的：其余的已推送
-        let unpushed = channel.git(
-            &self.entry.path,
-            args(&["rev-list", &count, "HEAD", "--not", "--remotes", "--"]),
-        );
-        // 暂存的内容：暂存区写成的树（不改任何东西）
-        let tree = channel.git(&self.entry.path, args(&["write-tree"]));
-        let mut checks = self.head_checks();
+        // 当前分支最近的几个提交（只顺着第一父），哪些推送过
+        let ask = fr_core::repo::ImpactAsk {
+            repo: self.entry.path.clone(),
+            range: vec!["HEAD".into()],
+            pushed: true,
+            first_parent: true,
+            limit: Some(FIXUP_LISTED),
+            ..Default::default()
+        };
+        let read = channel.repo_impact(&ask);
+        let expect = write::Expect {
+            staged: (self.status.as_ref())
+                .map(|status| write::staged_digest(status.head.as_deref(), status.entries.iter())),
+            ..self.head_expect()
+        };
         let view = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let (list, unpushed, tree) = futures::join!(list, unpushed, tree);
-            let tree = tree
-                .ok()
-                .filter(|out| out.success())
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-            checks.push((args(&["write-tree"]), tree));
-            let unpushed: HashSet<String> = unpushed
-                .and_then(|out| out.ok())
-                .map(|out| {
-                    String::from_utf8_lossy(&out)
-                        .lines()
-                        .map(|line| line.trim().to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let rows = list
-                .and_then(|out| out.ok())
-                .map(|out| parse_fix_rows(&out, &unpushed))
-                .unwrap_or_default();
+            let rows = read.await.map(fix_rows).unwrap_or_default();
             cx.update(|window, cx| {
                 if rows.is_empty() {
                     let text = tr("读取提交失败。");
@@ -532,7 +509,7 @@ impl RepoView {
                     rows,
                     selected,
                     staged,
-                    checks,
+                    expect,
                 });
                 window.open_dialog(cx, move |dialog, _, _| {
                     dialog
@@ -546,65 +523,28 @@ impl RepoView {
         .detach();
     }
 
-    /// 并入：先做一个 fixup 提交，再让 git 按 `--autosquash` 把它并进去。未暂存的改动由
-    /// `--autostash` 先收起来、做完放回。
+    /// 并入：先做一个 fixup 提交，再让 git 按 `--autosquash` 把它并进去（kuaid 做；最早的提交没有父
+    /// 提交时从头变基）。未暂存的改动由 `--autostash` 先收起来、做完放回。
     fn run_fixup(
         &mut self,
         id: String,
-        checks: Vec<super::ops::Check>,
+        expect: write::Expect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        // 所选提交没有父提交（这条历史上最早的那个）：变基从头来
-        let parent = format!("{id}^");
-        let has_parent = channel.git(
-            &self.entry.path,
-            args(&["rev-parse", "-q", "--verify", &parent]),
-        );
+        let fixup = Write::Fixup(write::Fixup { target: id.clone() });
+        let ask = WriteAsk::new(&self.entry.path, fixup).expect(expect);
         let point = self.undo_point().map(|point| point.soft());
-        cx.spawn_in(window, async move |this, cx| {
-            let has_parent = has_parent.await.is_ok_and(|out| out.success());
-            this.update_in(cx, |this, window, cx| {
-                let fixup = format!("--fixup={id}");
-                let commit = Step::local(args(&["commit", "-q", &fixup])).live();
-                let mut rebase = args(&[
-                    "-c",
-                    "sequence.editor=true",
-                    "rebase",
-                    "-i",
-                    "--autosquash",
-                    "--autostash",
-                ]);
-                let shown = match has_parent {
-                    true => {
-                        rebase.push(parent.clone());
-                        format!("git rebase -i --autosquash --autostash {parent}")
-                    }
-                    false => {
-                        rebase.push("--root".into());
-                        "git rebase -i --autosquash --autostash --root".to_string()
-                    }
-                };
-                let steps = vec![commit, Step::local(rebase).shown(shown)];
-                this.verify_then(checks, window, cx, move |this, window, cx| {
-                    this.run_seq(
-                        tr("并入之前的提交"),
-                        steps,
-                        window,
-                        cx,
-                        move |this, _, window, cx| {
-                            let text = tf!("已并入 {id}", id = short(&id));
-                            this.notify_undoable(text, point, window, cx);
-                        },
-                    );
-                });
-            })
-            .ok();
-        })
-        .detach();
+        self.run_write(
+            tr("并入之前的提交"),
+            ask,
+            window,
+            cx,
+            move |this, data, window, cx| {
+                let text = tf!("已并入 {id}", id = short(&id));
+                this.notify_written(text, point, data.as_ref(), window, cx);
+            },
+        );
     }
 }
 
@@ -618,41 +558,40 @@ fn looks_like_hook(detail: &str) -> bool {
     !rejected && !fatal
 }
 
-/// 解析候选的提交（新的在前）。遇到合并提交起，它和它之前的都不能选：并入要把所选提交之后的提交
-/// 重放一遍，重放不了合并提交。
-fn parse_fix_rows(out: &[u8], unpushed: &HashSet<String>) -> Vec<FixRow> {
+/// 候选的提交（新的在前）。遇到合并提交起，它和它之前的都不能选：并入要把所选提交之后的提交
+/// 重放一遍，重放不了合并提交。推送过的数不清时都不标。
+fn fix_rows(impact: fr_core::repo::Impact) -> Vec<FixRow> {
+    let known = impact.pushed.is_some();
     let mut blocked = None;
-    String::from_utf8_lossy(out)
-        .split('\0')
-        .filter_map(|record| {
-            let record = record.trim_start_matches('\n');
-            let mut fields = record.splitn(5, '\x1f');
-            let id = fields.next().filter(|id| !id.is_empty())?.to_string();
-            let parents = fields.next()?.split_ascii_whitespace().count();
-            let author = fields.next()?;
-            let time: i64 = fields.next()?.parse().unwrap_or(0);
-            let subject = fields.next().unwrap_or("").to_string();
+    (impact.commits.into_iter())
+        .map(|listed| {
+            let commit = listed.commit;
+            let parents = commit.parents.len();
             if parents > 1 && blocked.is_none() {
                 blocked = Some(tr("无法并入：其后有合并提交"));
             }
-            Some(FixRow {
-                unpushed: unpushed.contains(&id),
-                note: format!("{author} · {}", super::history::format_date(time)),
+            FixRow {
+                unpushed: known && !listed.pushed,
+                note: format!(
+                    "{} · {}",
+                    commit.author,
+                    super::history::format_date(commit.time)
+                ),
                 blocked: match parents > 1 {
                     true => Some(tr("合并提交")),
                     false => blocked,
                 },
-                id,
-                subject,
-            })
+                id: commit.id,
+                subject: commit.subject,
+            }
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{looks_like_hook, parse_fix_rows};
-    use std::collections::HashSet;
+    use super::{fix_rows, looks_like_hook};
+    use fr_core::repo::{CommitRow, Impact, ImpactCommit};
 
     #[test]
     fn 远程拒绝和连不上不算钩子拦下的() {
@@ -672,16 +611,34 @@ mod tests {
 
     #[test]
     fn 合并提交和它之前的不能选() {
-        let out = "c3\x1fb2\x1f张伟\x1f1700000200\x1f第三个\0\
-                   b2\x1fa1 x9\x1fAlice\x1f1700000100\x1f合并 x\0\
-                   a1\x1f\x1fAlice\x1f1700000000\x1f最早的\0";
-        let unpushed: HashSet<String> = ["c3".to_string()].into();
-        let rows = parse_fix_rows(out.as_bytes(), &unpushed);
+        let commit = |id: &str, parents: &[&str], subject: &str, pushed: bool| ImpactCommit {
+            commit: CommitRow {
+                id: id.into(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                author: "Alice".into(),
+                time: 1_700_000_000,
+                subject: subject.into(),
+                ..Default::default()
+            },
+            pushed,
+        };
+        let impact = |pushed: Option<usize>| Impact {
+            total: 3,
+            pushed,
+            commits: vec![
+                commit("c3", &["b2"], "最新的", false),
+                commit("b2", &["a1", "x9"], "合并 x", true),
+                commit("a1", &[], "最早的", true),
+            ],
+        };
+        let rows = fix_rows(impact(Some(2)));
         assert_eq!(rows.len(), 3);
         assert!(rows[0].blocked.is_none() && rows[0].unpushed);
         assert_eq!(rows[1].blocked, Some("合并提交"));
         assert_eq!(rows[2].blocked, Some("无法并入：其后有合并提交"));
         assert!(!rows[2].unpushed);
         assert_eq!(rows[2].subject, "最早的");
+        // 推送过的数不清：都不标
+        assert!(fix_rows(impact(None)).iter().all(|row| !row.unpushed));
     }
 }

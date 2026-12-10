@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 
 use crate::binaries::Binaries;
 use crate::{
-    AgentStream, ArchiveStream, Backlog, ChangeStream, GitCancel, GitOutput, GitStream, PromptHost,
+    AgentStream, ArchiveStream, Backlog, ChangeStream, GitOutput, GitStream, PromptHost,
     StateStream, StreamItem, TaskStream, TermItem, TermListStream, TermStream, UploadItem,
     UploadSource, UploadStream,
 };
@@ -774,33 +774,6 @@ impl Connection {
         git_output(call)
     }
 
-    /// 同 [`Self::git`]，另给一个取消的办法：只叫 kuaid 杀掉 git，不丢下请求，kuaid 等它退出以后
-    /// 照常回话，future 这时才完成（见 [`GitCancel`]）。
-    pub(crate) fn git_cancellable(
-        &self,
-        repo: &str,
-        args: Vec<String>,
-    ) -> (BoxFuture<'static, Result<GitOutput>>, GitCancel) {
-        let params = json!({ "repo": repo, "args": args });
-        let (id, call) = self.inner.call_with_id(m::GIT_EXEC, params, Vec::new());
-        let inner = Arc::downgrade(&self.inner);
-        let cancel = GitCancel(Arc::new(move || {
-            let Some(inner) = inner.upgrade() else {
-                return;
-            };
-            if inner.pending.lock().unwrap().contains_key(&id) {
-                let cancel = Request {
-                    id: 0,
-                    method: m::CANCEL.into(),
-                    params: json!({ "id": id }),
-                    bytes: 0,
-                };
-                let _ = inner.send(cancel, Vec::new());
-            }
-        }));
-        (git_output(call), cancel)
-    }
-
     pub(crate) fn watch(&self, repo: &str) -> ChangeStream {
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();
@@ -933,14 +906,16 @@ impl Connection {
             ..Default::default()
         };
         let params = serde_json::to_value(params).unwrap_or_default();
-        self.open_stream(m::EVENTS_SUBSCRIBE, params, pending, fail)
+        self.open_stream(m::EVENTS_SUBSCRIBE, params, Vec::new(), pending, fail)
     }
 
-    /// 发一个流式的请求：推来的、最后的结果交给 `pending`；发不出去交给 `fail`。返回的丢弃时取消。
+    /// 发一个流式的请求（`payload` 随请求带的字节）：推来的、最后的结果交给 `pending`；发不出去交给
+    /// `fail`。返回的丢弃时取消。
     pub(crate) fn open_stream(
         &self,
         method: &str,
         params: Value,
+        payload: Vec<u8>,
         pending: Pending,
         fail: impl FnOnce(anyhow::Error),
     ) -> Box<dyn Send> {
@@ -950,9 +925,9 @@ impl Connection {
             id,
             method: method.into(),
             params,
-            bytes: 0,
+            bytes: payload.len() as u64,
         };
-        if let Err(err) = self.inner.send(request, Vec::new()) {
+        if let Err(err) = self.inner.send(request, payload) {
             self.inner.pending.lock().unwrap().remove(&id);
             fail(err);
         }

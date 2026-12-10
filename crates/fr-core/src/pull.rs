@@ -1,17 +1,17 @@
-//! 拉取的第二步：获取完以后怎么并进来。
+//! 拉取的第二步：获取完以后怎么并进来（kuaid 的 `repo.branch.pull` 用）。
 //!
-//! 原来获取完再执行 `git pull`，它自己又获取一次：第二次联网不能取消，拿到的也可能和第一次的
-//! 不一样。现在只获取一次（[`fetch_args`]），第二步照 `git pull` 的规矩选合并还是变基，用不联网的
-//! 命令做（[`decide`]、[`finish_args`]）：
+//! 不用 `git pull`：它获取完自己又获取一次，第二次联网不能取消，拿到的也可能和第一次的不一样。只获取
+//! 一次（[`fetch_args`]），第二步照 `git pull` 的规矩选合并还是变基，用不联网的命令做（[`decide`]、
+//! [`finish_args`]）：
 //! - 命令行的 `--rebase`（界面上「以变基代替合并」）最优先，盖过 `pull.ff=only`；
 //! - `pull.ff=only`：只快进；
 //! - `branch.<分支>.rebase`，没写再看 `pull.rebase`：true、interactive 变基，merges 变基并保留合并；
 //! - 都没写就合并，`pull.ff` 定快进的方式。
 //!
 //! 合并的是获取写下的 FETCH_HEAD，和 `git pull` 一样，合并说明也一样（「Merge branch 'main' of
-//! …」）。变基不带起点，git 用上游加 fork-point，也和 `git pull --rebase` 一样。和 `git pull` 不同的
-//! 一处：没指定合并方式、两边又各有新提交时，`git pull`（2.33 起）报错要求先配置，这里照界面上说的
-//! 合并。
+//! …」）；合并前先看里面有没有要合并的那一行（[`has_merge`]）。变基不带起点，git 用上游加
+//! fork-point，也和 `git pull --rebase` 一样。和 `git pull` 不同的一处：没指定合并方式、两边又各有
+//! 新提交时，`git pull`（2.33 起）报错要求先配置，这里照界面上说的合并。
 
 /// 第二步怎么做。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,13 +37,6 @@ pub fn fetch_args() -> Vec<String> {
         .map(String::from)
         .to_vec()
 }
-
-/// 合并 FETCH_HEAD 之前先看里面有没有要合并的那一行（上游分支）：上游在远程上被删了时一行都没有，
-/// `git merge FETCH_HEAD` 会说「Already up to date」当作成功；这时把第一个参数写到标准错误、失败。
-/// 后面的参数原样交给 `git merge`。
-const MERGE: &str = "alias.fr-pull-merge=!f(){ m=\"$1\"; shift; \
-     h=$(git rev-parse --git-path FETCH_HEAD) && grep -qv \"\tnot-for-merge\t\" \"$h\" 2>/dev/null \
-     || { printf '%s\\n' \"$m\" >&2; return 1; }; git merge \"$@\" FETCH_HEAD; }; f";
 
 /// 照配置定第二步。`config` 是 [`config_args`] 的输出，`branch` 是当前分支，`rebase` 是界面上
 /// 选了「以变基代替合并」。
@@ -80,8 +73,8 @@ pub fn decide(config: &[u8], branch: &str, rebase: bool) -> Finish {
     }
 }
 
-/// 第二步的参数。`missing` 是 FETCH_HEAD 里没有上游分支时报的话（见 [`MERGE`]）。
-pub fn finish_args(finish: Finish, autostash: bool, missing: &str) -> Vec<String> {
+/// 第二步的参数。合并的先用 [`has_merge`] 看 FETCH_HEAD 里有没有要合并的。
+pub fn finish_args(finish: Finish, autostash: bool) -> Vec<String> {
     let mut args: Vec<String> = match finish {
         Finish::Rebase { merges } => {
             let mut args = vec!["rebase".to_string()];
@@ -92,9 +85,7 @@ pub fn finish_args(finish: Finish, autostash: bool, missing: &str) -> Vec<String
         }
         Finish::Merge(_) | Finish::FfOnly => {
             // --no-edit：要合并时直接用默认的合并说明，不弹编辑器
-            let mut args = ["-c", MERGE, "fr-pull-merge", missing, "--no-edit"]
-                .map(String::from)
-                .to_vec();
+            let mut args = vec!["merge".to_string(), "--no-edit".into()];
             match finish {
                 Finish::FfOnly => args.push("--ff-only".into()),
                 Finish::Merge(Some(flag)) => args.push(flag.into()),
@@ -106,19 +97,16 @@ pub fn finish_args(finish: Finish, autostash: bool, missing: &str) -> Vec<String
     if autostash {
         args.push("--autostash".into());
     }
+    if !matches!(finish, Finish::Rebase { .. }) {
+        args.push("FETCH_HEAD".into());
+    }
     args
 }
 
-/// 第二步给人看的写法（活动记录、失败的详情）：合并写成等价的 `git merge --no-edit … FETCH_HEAD`，
-/// 不露出 [`MERGE`] 那段别名。
-pub fn finish_shown(finish: Finish, autostash: bool) -> String {
-    let mut args = finish_args(finish, autostash, "");
-    if let Some(at) = args.iter().position(|arg| arg == "fr-pull-merge") {
-        // 「-c 别名 fr-pull-merge 报的话」换成 merge，合并的对象写在最后
-        args.splice(..at + 2, ["merge".to_string()]);
-        args.push("FETCH_HEAD".into());
-    }
-    format!("git {}", args.join(" "))
+/// FETCH_HEAD（文件的内容）里有要合并的那一行（上游分支）。上游在远程上被删了时一行都没有，
+/// `git merge FETCH_HEAD` 会说「Already up to date」当作成功。
+pub fn has_merge(fetch_head: &str) -> bool {
+    (fetch_head.lines()).any(|line| !line.trim().is_empty() && !line.contains("\tnot-for-merge\t"))
 }
 
 /// 拆开 `git config -z --get-regexp` 的输出：每项是「名字\n值」，以 NUL 结尾；只写了名字没写值的
@@ -165,26 +153,6 @@ mod tests {
             .iter()
             .flat_map(|item| [item.as_bytes(), b"\0"].concat())
             .collect()
-    }
-
-    #[test]
-    fn 第二步给人看的写法() {
-        assert_eq!(
-            finish_shown(Finish::FfOnly, true),
-            "git merge --no-edit --ff-only --autostash FETCH_HEAD"
-        );
-        assert_eq!(
-            finish_shown(Finish::Merge(None), false),
-            "git merge --no-edit FETCH_HEAD"
-        );
-        assert_eq!(
-            finish_shown(Finish::Merge(Some("--no-ff")), false),
-            "git merge --no-edit --no-ff FETCH_HEAD"
-        );
-        assert_eq!(
-            finish_shown(Finish::Rebase { merges: true }, true),
-            "git rebase --rebase-merges --autostash"
-        );
     }
 
     #[test]
@@ -239,16 +207,21 @@ mod tests {
 
     #[test]
     fn 第二步的参数() {
-        let rebase = finish_args(Finish::Rebase { merges: true }, true, "x");
+        let rebase = finish_args(Finish::Rebase { merges: true }, true);
         assert_eq!(rebase, ["rebase", "--rebase-merges", "--autostash"]);
-        let merge = finish_args(Finish::Merge(Some("--no-ff")), false, "没有上游");
-        assert_eq!(merge[..2], ["-c".to_string(), MERGE.to_string()]);
+        let merge = finish_args(Finish::Merge(Some("--no-ff")), false);
+        assert_eq!(merge, ["merge", "--no-edit", "--no-ff", "FETCH_HEAD"]);
+        let ff_only = finish_args(Finish::FfOnly, true);
         assert_eq!(
-            merge[2..],
-            ["fr-pull-merge", "没有上游", "--no-edit", "--no-ff"]
+            ff_only,
+            [
+                "merge",
+                "--no-edit",
+                "--ff-only",
+                "--autostash",
+                "FETCH_HEAD"
+            ]
         );
-        let ff_only = finish_args(Finish::FfOnly, true, "x");
-        assert_eq!(ff_only[4..], ["--no-edit", "--ff-only", "--autostash"]);
     }
 
     /// 真的 git：获取一次以后合并 FETCH_HEAD，合并说明和 `git pull` 的一样；上游在远程上没了时失败。
@@ -300,20 +273,21 @@ mod tests {
             .unwrap();
         let finish = decide(&config.stdout, "main", false);
         assert_eq!(finish, Finish::Merge(None));
-        let merge = finish_args(finish, false, "missing upstream");
+        let fetch_head = |dir: &str| {
+            let path = ok(dir, &["rev-parse", "--git-path", "FETCH_HEAD"]);
+            std::fs::read_to_string(root.join(dir).join(path)).unwrap()
+        };
+        assert!(has_merge(&fetch_head("down")));
+        let merge = finish_args(finish, false);
         let merge: Vec<&str> = merge.iter().map(String::as_str).collect();
         ok("down", &merge);
         let subject = ok("down", &["log", "-1", "--format=%s"]);
         assert!(subject.starts_with("Merge branch 'main' of "), "{subject}");
 
-        // 上游在远程上被删了：FETCH_HEAD 里没有要合并的那一行，失败，什么都不动
-        let head = ok("down", &["rev-parse", "HEAD"]);
+        // 上游在远程上被删了：FETCH_HEAD 里没有要合并的那一行
         ok("down", &["config", "branch.main.merge", "refs/heads/gone"]);
         ok("down", &fetch);
-        let (success, _, err) = git("down", &merge);
-        assert!(!success);
-        assert!(err.contains("missing upstream"), "{err}");
-        assert_eq!(ok("down", &["rev-parse", "HEAD"]), head);
+        assert!(!has_merge(&fetch_head("down")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

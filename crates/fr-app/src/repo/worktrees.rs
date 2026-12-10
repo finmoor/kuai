@@ -15,7 +15,8 @@ use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
-use fr_core::worktree::{self, Checkout, Worktree};
+use fr_core::worktree::{self, Worktree};
+use fr_core::write::{self, Write, WriteAsk};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -48,8 +49,6 @@ pub(super) struct Worktrees {
     /// 各个工作树的情况，按清单里的路径记
     summaries: HashMap<String, Summary>,
     summary_task: Option<Task<()>>,
-    /// 新建以后等清单读回来、进到新建的那个里面
-    open_task: Option<Task<()>>,
 }
 
 /// 名字后面的小标签（「当前」「Claude Code」「已锁定」）。
@@ -648,14 +647,9 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                this.run_op(
-                    tr("清理工作树"),
-                    worktree::prune_args(),
-                    None,
-                    window,
-                    cx,
-                    |_, _, _, _| {},
-                );
+                let prune = Write::WorktreePrune(write::Nothing {});
+                let ask = WriteAsk::new(&this.entry.path, prune);
+                this.run_write(tr("清理工作树"), ask, window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -672,15 +666,10 @@ impl RepoView {
         } else {
             tr("解除锁定")
         };
-        let dir = self.tree_dir(path);
-        self.run_op(
-            label,
-            worktree::lock_args(&dir, lock),
-            None,
-            window,
-            cx,
-            |_, _, _, _| {},
-        );
+        let path = self.tree_dir(path);
+        let lock = Write::WorktreeLock(write::WorktreeLock { path, lock });
+        let ask = WriteAsk::new(&self.entry.path, lock);
+        self.run_write(label, ask, window, cx, |_, _, _, _| {});
     }
 
     /// 移除一个工作树：目录会被删掉，所以先说清楚；里面有没提交的改动时要勾「仍然移除」。
@@ -797,10 +786,11 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_op(
+        let remove = Write::WorktreeDelete(write::WorktreeDelete { path: dir, force });
+        let ask = WriteAsk::new(&self.entry.path, remove);
+        self.run_write(
             tr("移除工作树"),
-            worktree::remove_args(&dir, force),
-            None,
+            ask,
             window,
             cx,
             move |this, _, _, cx| this.drop_child(&child, cx),
@@ -1117,54 +1107,38 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let checkout = match &base {
-            Some(base) => Checkout::NewBranch {
-                name: &branch,
-                base,
+        let create = match base {
+            Some(base) => write::WorktreeCreate {
+                path: dir,
+                new_branch: Some(branch),
+                base: Some(base),
+                ..Default::default()
             },
-            None => Checkout::Branch(&branch),
+            None => write::WorktreeCreate {
+                path: dir,
+                branch: Some(branch),
+                ..Default::default()
+            },
         };
-        let args = worktree::add_args(&dir, checkout);
-        self.run_op(
+        let ask = WriteAsk::new(&self.entry.path, Write::WorktreeCreate(create));
+        self.run_write(
             tr("新建工作树"),
-            args,
-            None,
+            ask,
             window,
             cx,
-            move |this, _, window, cx| {
-                if open {
-                    this.open_new_worktree(branch, window, cx);
+            move |this, data, window, cx| {
+                // 建在哪由 kuaid 回：照 git 列出来的写法（填的可能是相对路径）
+                if open && let Some(path) = data.as_ref().and_then(|data| data["path"].as_str()) {
+                    this.enter_new_worktree(path, window, cx);
                 }
             },
         );
     }
 
-    /// 新建完：重读清单，进到检出了 `branch` 的那个工作树里。位置用清单里的写法，不用对话框里填的
-    /// （填的可能是相对路径）。
-    fn open_new_worktree(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        let nul = worktree::has_nul(channel.git_version());
-        let read = channel.git(&self.entry.path, worktree::list_args(nul));
-        self.worktrees.open_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let Ok(out) = read.await.and_then(|out| out.ok()) else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                this.set_worktrees(worktree::parse(&out, nul), cx);
-                let made = this
-                    .worktrees
-                    .list
-                    .iter()
-                    .find(|tree| tree.branch.as_deref() == Some(branch.as_str()))
-                    .map(|tree| tree.path.clone());
-                if let Some(path) = made {
-                    this.enter_worktree(&path, Then::Stay, window, cx);
-                }
-            })
-            .ok();
-        }));
+    /// 新建完进到那个工作树里。快照还没推来时清单里还没有它，直接进。
+    fn enter_new_worktree(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self.tree_entry(path);
+        self.enter_child(Child::Worktree(path.into()), entry, Then::Stay, window, cx);
     }
 
     /// 要检出的分支已经在别的工作树里检出了（git 不让同一个分支检出两处）：问要不要进那个工作树。

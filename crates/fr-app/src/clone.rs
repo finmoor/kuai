@@ -1,17 +1,17 @@
 //! 克隆仓库：填地址、放在哪个目录下、文件夹叫什么，克隆到本机或者某台服务器上。放在对话框里。
 //!
-//! 克隆在目标那边执行（服务器上的克隆由服务器去连远程），进度实时显示；
-//! 要密码时走统一的密码弹窗。克隆期间输入框锁住，对话框只能用「中止」关：
-//! 中止要再点一次确认，本机上下了一半的目录会删掉，服务器上的要用户自己删（说明里写清楚路径）。
+//! 克隆由目标那边的 kuaid 做（服务器上的克隆由服务器去连远程），进度实时显示；要密码时走统一的
+//! 密码弹窗。克隆期间输入框锁住，对话框只能用「中止」关：中止要再点一次确认，kuaid 停下以后删掉
+//! 下了一半的目录。
 
 use fr_core::i18n::tr;
+use fr_core::operation::OpItem;
 use fr_core::tf;
-use std::collections::HashSet;
+use fr_core::write::CloneAsk;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use fr_channel::StreamItem;
+use fr_channel::Channel;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -31,16 +31,12 @@ pub enum CloneEvent {
 struct Running {
     /// 克隆到的完整路径
     target: String,
-    /// 开始前这个目录不存在：中止后可以放心删掉
-    created: bool,
-    /// 开始前这个目录在、是空的：中止后把里面的清掉，目录留着
-    was_empty: bool,
+    /// kuaid 那边的操作（中止时取消它）；还没拿到编号时是空的
+    op: Arc<Mutex<Option<(Channel, String)>>>,
+    /// 点了中止：等 kuaid 停下、删掉没克隆完的目录
+    aborting: bool,
     _task: Task<()>,
 }
-
-/// 中止以后正在清理的本机目录（小写）：清完之前不能再往那里克隆，不然新克隆下来的会被一起删掉。
-/// 关了对话框再打开也算，所以是全局的。
-static CLEANING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 pub struct CloneView {
     app: Entity<AppState>,
@@ -223,24 +219,13 @@ impl CloneView {
         };
         let local = self.server.is_none();
         let target = join(&parent, &name, local);
-        // 上次中止的还在清：等清完（清的时候它不是空的，下面会说「已存在且不为空」，不对）
-        let cleaning = local && lock_cleaning().contains(&target.to_lowercase());
-        // 本机可以先看一眼：目标已经有东西就不用等 git 报错了
+        // 本机可以先看一眼：目标已经有东西就不用等 kuaid 说了
         let problem = problem
-            .or_else(|| {
-                cleaning.then(|| tf!("正在清理未完成的 {target}，请稍后重试。", target = &target))
-            })
             .or_else(|| (local && dir_not_empty(Path::new(&target))).then(|| exists_text(&target)));
         if let Some(problem) = problem {
             self.status = Some((problem.into(), true));
             cx.notify();
             return;
-        }
-        let created = local && !Path::new(&target).exists();
-        let was_empty = local && Path::new(&target).is_dir() && !dir_not_empty(Path::new(&target));
-        if local {
-            // 本机的目录不存在就建出来；服务器上的要先有
-            let _ = std::fs::create_dir_all(&parent);
         }
         let channel = self
             .app
@@ -249,29 +234,50 @@ impl CloneView {
         let done_target = target.clone();
         self.status = Some((tr("正在连接…").into(), false));
         self.confirm_abort = false;
+        let op: Arc<Mutex<Option<(Channel, String)>>> = Arc::default();
+        let known = op.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result: Result<RepoEntry, String> = async {
                 let channel = channel.await.map_err(|err| err.to_string())?;
-                let clone = vec!["clone".into(), "--progress".into(), "--".into(), url, name];
-                let mut stream = channel.git_progress(&parent, clone);
-                let mut stderr = Vec::new();
-                loop {
-                    match stream.next().await {
-                        Some(Ok(StreamItem::Chunk(_))) => {}
-                        Some(Ok(StreamItem::Progress(chunk))) => {
-                            stderr.extend_from_slice(&chunk);
-                            let line = last_line(&stderr);
-                            this.update(cx, |this, cx| {
+                let ask = CloneAsk { parent, url, name };
+                let mut stream = channel.repo_clone(&ask);
+                let (mut last, mut cancelled) = (None, false);
+                while let Some(next) = stream.next().await {
+                    let op = next.map_err(|err| format!("{err:#}"))?;
+                    let id = op.id.clone();
+                    *known.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((channel.clone(), id.clone()));
+                    let done = op.done;
+                    let Some(item) = op.items.into_iter().next() else {
+                        continue;
+                    };
+                    let line = item.progress.clone().filter(|line| !line.is_empty());
+                    let aborting = this
+                        .update(cx, |this, cx| {
+                            let aborting = (this.running.as_ref()).is_some_and(|it| it.aborting);
+                            if let (Some(line), false) = (line, aborting) {
                                 this.status = Some((line.into(), false));
                                 cx.notify();
-                            })
-                            .map_err(|_| tr("已取消").to_string())?;
-                        }
-                        Some(Ok(StreamItem::Done(out))) if out.success() => break,
-                        Some(Ok(StreamItem::Done(out))) => return Err(tail(&out.stderr)),
-                        Some(Err(err)) => return Err(format!("{err:#}")),
-                        None => return Err(tr("连接中断").into()),
+                            }
+                            aborting
+                        })
+                        .map_err(|_| tr("已取消").to_string())?;
+                    // 点中止时还没拿到编号：拿到了马上取消
+                    if aborting && !cancelled && !done {
+                        cancelled = true;
+                        let cancel = channel.operation_cancel(&id);
+                        cx.background_spawn(async move { cancel.await.ok() })
+                            .detach();
                     }
+                    last = Some(item);
+                    if done {
+                        break;
+                    }
+                }
+                let item = last.filter(|item| item.state.finished());
+                let item = item.ok_or_else(|| tr("连接中断").to_string())?;
+                if item.outcome.as_deref() != Some("done") {
+                    return Err(failure_text(&item));
                 }
                 // 按 git 认的仓库根目录登记：存放位置写的是相对路径、带 `..`、大小写不同时，
                 // 和自己拼出来的不一样，列表里会多出一个打不开的
@@ -288,10 +294,12 @@ impl CloneView {
             }
             .await;
             this.update_in(cx, |this, _, cx| {
-                this.running = None;
+                let aborted = this.running.take().is_some_and(|running| running.aborting);
                 this.confirm_abort = false;
                 match result {
                     Ok(entry) => cx.emit(CloneEvent::Done(entry)),
+                    // 中止的：kuaid 停下了，没克隆完的目录它删掉了
+                    Err(_) if aborted => this.status = Some((tr("克隆已中止。").into(), false)),
                     Err(err) => this.status = Some((explain(&err, &done_target).into(), true)),
                 }
                 cx.notify();
@@ -300,114 +308,35 @@ impl CloneView {
         });
         self.running = Some(Running {
             target,
-            created,
-            was_empty,
+            op,
+            aborting: false,
             _task: task,
         });
         cx.notify();
     }
 
-    /// 中止正在进行的克隆。本机上这次新建的目录删掉；服务器上的删不了，告诉用户在哪。
+    /// 中止正在进行的克隆：请 kuaid 停下，它停下以后删掉这次建的目录（原来就在的空目录只清里面的）。
+    /// 停下之前对话框还关不了。
     fn abort(&mut self, cx: &mut Context<Self>) {
-        let Some(running) = self.running.take() else {
+        self.confirm_abort = false;
+        let Some(running) = self.running.as_mut() else {
             return;
         };
-        self.confirm_abort = false;
-        let Running {
-            target,
-            created,
-            was_empty,
-            _task,
-        } = running;
-        // 丢掉任务：本机的 git 进程被杀掉，服务器上的请求发取消
-        drop(_task);
-        if self.server.is_some() {
-            self.status = Some((
-                tf!(
-                    "克隆已中止。主机上的 {target} 可能有残留，请清理或更换名称后重试。",
-                    target
-                )
-                .into(),
-                true,
-            ));
-        } else if created || was_empty {
-            let status = match created {
-                true => tr("克隆已中止，正在删除未完成的目录…"),
-                false => tr("克隆已中止，正在清理目录残留…"),
-            };
-            self.status = Some((status.into(), false));
-            let path = target.clone();
-            // 清完之前不让再往这里克隆（见 `CLEANING`）
-            lock_cleaning().insert(path.to_lowercase());
-            let remove = cx.background_executor().spawn(async move {
-                // git 进程刚被杀掉，文件可能还占着，多试几次
-                let mut last = None;
-                for _ in 0..15 {
-                    // 这次新建的目录整个删掉；本来就在的空目录只清里面的
-                    let removed = match created {
-                        true => std::fs::remove_dir_all(&path),
-                        false => empty_dir(Path::new(&path)),
-                    };
-                    match removed {
-                        Ok(()) => {
-                            last = None;
-                            break;
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            last = None;
-                            break;
-                        }
-                        Err(err) => last = Some(err),
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                lock_cleaning().remove(&path.to_lowercase());
-                match last {
-                    Some(err) => Err(err.to_string()),
-                    None => Ok(()),
-                }
-            });
-            cx.spawn(async move |this, cx| {
-                let result = remove.await;
-                this.update(cx, |this, cx| {
-                    // 这期间又开始了新的克隆就不动它的进度
-                    if this.running.is_none() {
-                        this.status = Some(match (result, created) {
-                            (Ok(()), true) => {
-                                (tf!("克隆已中止，已删除 {target}。", target).into(), false)
-                            }
-                            (Ok(()), false) => (
-                                tf!("克隆已中止，已清理 {target} 中的残留。", target).into(),
-                                false,
-                            ),
-                            (Err(err), true) => (
-                                tf!(
-                                    "克隆已中止。删除 {target} 失败：{err}。请手动删除。",
-                                    target,
-                                    err
-                                )
-                                .into(),
-                                true,
-                            ),
-                            (Err(err), false) => (
-                                tf!(
-                                    "克隆已中止。清理 {target} 失败：{err}。请手动清理残留。",
-                                    target,
-                                    err
-                                )
-                                .into(),
-                                true,
-                            ),
-                        });
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        } else {
-            self.status = Some((tr("克隆已中止。").into(), false));
+        if running.aborting {
+            return;
         }
+        running.aborting = true;
+        let op = running
+            .op
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((channel, id)) = op {
+            let cancel = channel.operation_cancel(&id);
+            cx.background_spawn(async move { cancel.await.ok() })
+                .detach();
+        }
+        self.status = Some((tr("克隆已中止，正在删除未完成的目录…").into(), false));
         cx.notify();
     }
 
@@ -467,24 +396,6 @@ impl CloneView {
             }
         }
     }
-}
-
-fn lock_cleaning() -> std::sync::MutexGuard<'static, HashSet<String>> {
-    CLEANING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// 删掉目录里的东西，目录本身留着（克隆前它就在、是空的）。
-fn empty_dir(dir: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        match entry.file_type()?.is_dir() {
-            true => std::fs::remove_dir_all(entry.path())?,
-            false => std::fs::remove_file(entry.path())?,
-        }
-    }
-    Ok(())
 }
 
 /// 本机只写了盘符（`D:`）时补成盘的根目录：`git -C D:` 进的是那个盘的「当前目录」，
@@ -568,17 +479,6 @@ fn explain(err: &str, target: &str) -> String {
     }
 }
 
-/// 进度里最新的一行（git 用回车在同一行上刷新进度）。
-fn last_line(stderr: &[u8]) -> String {
-    let tail = &stderr[stderr.len().saturating_sub(2000)..];
-    String::from_utf8_lossy(tail)
-        .split(['\r', '\n'])
-        .map(str::trim)
-        .rfind(|l| !l.is_empty())
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// 报错的最后几行，去掉被回车刷新掉的进度。
 fn tail(stderr: &str) -> String {
     let lines: Vec<&str> = stderr
@@ -604,7 +504,7 @@ impl Render for CloneView {
         let hint = match &self.server {
             None => tr("目录不存在时自动创建。"),
             Some(_) => tr(
-                "存放位置须已存在。私有仓库在主机上认证：SSH 使用主机上的密钥，HTTPS 提示输入用户名和访问令牌。",
+                "目录不存在时自动创建。私有仓库在主机上认证：SSH 使用主机上的密钥，HTTPS 提示输入用户名和访问令牌。",
             ),
         };
         // 实际会克隆到哪里：克隆期间显示的是开始时定下来的
@@ -723,9 +623,19 @@ impl Render for CloneView {
     }
 }
 
+/// 没克隆成时给人看的：kuaid 说的原因，不然是 git 最后说的几行。
+fn failure_text(item: &OpItem) -> String {
+    if let Some(text) = item.message.as_deref().filter(|text| !text.is_empty()) {
+        return text.to_string();
+    }
+    let step = item.steps.last();
+    let said = step.and_then(|step| step.said.clone());
+    tail(&said.unwrap_or_else(|| step.map(|step| step.stderr.clone()).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CloneView, drive_root, empty_dir, expand_home, explain, join, name_error};
+    use super::{CloneView, drive_root, expand_home, explain, join, name_error};
 
     #[test]
     fn 只写盘符的补成根目录_服务器上的波浪号换成主目录() {
@@ -736,19 +646,6 @@ mod tests {
         assert_eq!(expand_home("~/src", "/home/me/"), "/home/me/src");
         assert_eq!(expand_home("/opt/~x", "/home/me"), "/opt/~x");
         assert_eq!(expand_home("~other/x", "/home/me"), "~other/x");
-    }
-
-    #[test]
-    fn 清空目录只删里面的() {
-        let dir = std::env::temp_dir().join(format!("kuai-clone-empty-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".git").join("objects")).unwrap();
-        std::fs::write(dir.join(".git").join("HEAD"), b"ref").unwrap();
-        std::fs::write(dir.join("a.txt"), b"a").unwrap();
-        empty_dir(&dir).unwrap();
-        assert!(dir.is_dir());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

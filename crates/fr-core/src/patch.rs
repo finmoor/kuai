@@ -47,23 +47,6 @@ fn diff_args(extra: &[&str], paths: &[&str]) -> Vec<String> {
 /// 「看整个文件」时要的上下文行数：比哪个文件都长就行。
 pub const WHOLE_FILE: u32 = 1_000_000;
 
-/// 把 diff、show 参数里的 `-U3` 换成别的上下文行数。按行暂存用的补丁不受影响：
-/// 上下文再多，生成补丁时也只是多带几行上下文。
-pub fn set_context(args: &mut [String], lines: u32) {
-    if let Some(arg) = args.iter_mut().find(|arg| arg.starts_with("-U")) {
-        *arg = format!("-U{lines}");
-    }
-}
-
-/// 让 diff、show 不算空白的差别（`-w`）：只是缩进、行尾空格不同的行不当成改动。
-/// 这样取出来的补丁只能看，不能拿去按块、按行暂存（和文件对不上）。
-pub fn ignore_whitespace(args: &mut Vec<String>) {
-    // 放在 `-U3` 后面：它前面是子命令和别的开关，后面才是版本、`--` 和路径
-    if let Some(at) = args.iter().position(|arg| arg.starts_with("-U")) {
-        args.insert(at + 1, "-w".into());
-    }
-}
-
 /// 补丁里一共增加、删除了多少行。
 pub fn count_changed(out: &[u8]) -> (usize, usize) {
     let (mut added, mut removed) = (0, 0);

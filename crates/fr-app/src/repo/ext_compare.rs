@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use fr_core::i18n::tr;
 use fr_core::status::{Entry, Kind as StatusKind};
 use fr_core::tf;
-use fr_core::workfile;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -25,7 +25,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::changes::Area;
-use super::ops::Step;
 use crate::ext_tools::{self, Files, Kind};
 
 /// 一份要比的内容从哪来。
@@ -314,12 +313,10 @@ impl RepoView {
                 true => Ok((Path::new(&repo).join(&path), None)),
                 false => {
                     async {
-                        let out = channel.git(&repo, workfile::read_args(&path)).await?.ok()?;
-                        let (hash, bytes) = workfile::split_read(&out)
-                            .ok_or_else(|| anyhow::anyhow!(tr("无法识别读取结果")))?;
+                        let (hash, bytes) = channel.repo_file_read(&repo, &path).await?;
                         let file = dir.join(temp_name(&path, "MERGED"));
-                        std::fs::write(&file, bytes)?;
-                        Ok((file, Some((hash, bytes.to_vec()))))
+                        std::fs::write(&file, &bytes)?;
+                        Ok((file, Some((hash, bytes))))
                     }
                     .await
                 }
@@ -375,18 +372,24 @@ impl RepoView {
             let _ = wait.await;
             let ran = begun.elapsed();
             let result = std::fs::read(&merged_file).unwrap_or_default();
-            // 服务器上的：内容变了才写回，写之前核对主机上的文件没被别的程序改过
+            // 服务器上的：内容变了才写回（kuaid 写之前核对主机上的文件没被别的程序改过）；
+            // 结果可能还带冲突标记，不标记为已解决
             let written: Result<bool, String> = match &remote {
                 Some((hash, before)) if *before != result => {
-                    let changed = tr("其他程序在合并期间修改文件，未写回结果。");
-                    let args = workfile::write_args(&path, hash, changed);
-                    match channel
-                        .git_with_input(&repo, args, Some(result.clone()))
-                        .await
-                    {
-                        Ok(out) if out.success() => Ok(true),
-                        Ok(out) => Err(out.stderr.trim().to_string()),
-                        Err(err) => Err(format!("{err:#}")),
+                    let save = write::ConflictSave {
+                        path: path.clone(),
+                        hash: hash.clone(),
+                        write_only: true,
+                    };
+                    let ask =
+                        WriteAsk::new(&repo, Write::ConflictSave(save)).payload(result.clone());
+                    let written = super::ops::write_now(&channel, &ask, |_| {}).await;
+                    match written.result {
+                        Ok(_) => Ok(true),
+                        Err(_) if written.changed => {
+                            Err(tr("其他程序在合并期间修改文件，未写回结果。").into())
+                        }
+                        Err(text) => Err(text),
                     }
                 }
                 Some(_) => Ok(false),
@@ -430,18 +433,13 @@ impl RepoView {
                                     .on_click(move |_, window, cx| {
                                         let file = file.clone();
                                         view.update(cx, |this, cx| {
-                                            let add = vec![Step::local(vec![
-                                                "add".into(),
-                                                "--".into(),
-                                                file.clone(),
-                                            ])];
-                                            this.run_seq(
-                                                tr("标记为已解决"),
-                                                add,
-                                                window,
-                                                cx,
-                                                |_, _, _, _| {},
-                                            );
+                                            let stage = Write::Stage(write::Stage {
+                                                paths: Some(vec![file.clone()]),
+                                                tracked_only: false,
+                                            });
+                                            let ask = WriteAsk::new(&this.entry.path, stage);
+                                            let label = tr("标记为已解决");
+                                            this.run_write(label, ask, window, cx, |_, _, _, _| {});
                                         })
                                         .ok();
                                         me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
