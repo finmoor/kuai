@@ -703,9 +703,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].main && rows[0].branch == "main" && rows[0].changed == 0);
         assert_eq!((rows[1].branch.as_str(), rows[1].changed), ("kuai/ls", 1));
+        // 期望值也向 git 取：CI 的临时目录是 8.3 短名（`RUNNER~1`），git 报长名
         assert!(fr_core::worktree::same_path(
             &main_of(&made.path).unwrap(),
-            &repo
+            &main_of(&repo).unwrap()
         ));
         clean(&root);
     }

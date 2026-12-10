@@ -98,7 +98,11 @@ fn 初始化回的模型和命令() {
 
 #[test]
 fn 列模型读额度不起_mcp_写一份空配置() {
+    // CI 的 Windows 临时目录是 8.3 短名（`RUNNER~1`），`~` 经 cmd 传不了、不带参数：换成长名
     let temp = crate::files::tests::TempDir::new();
+    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let base = std::path::PathBuf::from(base.to_string_lossy().trim_start_matches(r"\\?\"));
+    let temp = crate::files::tests::TempDir(base.join(temp.0.file_name().unwrap()));
     let path = temp.0.join("run").join("no-mcp.json");
     let shown = path.to_string_lossy().into_owned();
     assert_eq!(
