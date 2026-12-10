@@ -40,7 +40,7 @@ mod preview;
 mod scroll;
 
 pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
-pub(crate) use attach::{image_bytes, local_paths, uploads};
+pub use attach::{image_bytes, local_paths, uploads};
 pub use launch::terminal_launch;
 pub use links::LinkBase;
 pub use prefs::{font_choices, set_prefs, set_prefs_writer};

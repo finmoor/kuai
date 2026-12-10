@@ -11,6 +11,7 @@ repository.workspace = true
 winresource = "0.1"
 
 [dependencies]
+fr-term.workspace = true
 fr-ui.workspace = true
 fr-core.workspace = true
 fr-channel.workspace = true
@@ -69,3 +70,5 @@ windows.workspace = true
 [dev-dependencies]
 # 界面的自动化测试（src/testkit.rs）：不开窗口跑真的界面，按元素 ID 点、按键、输入
 gpui-kit = { workspace = true, features = ["test-support"] }
+# 终端那边造测试数据的帮手（`term_board::testing`）
+fr-term = { workspace = true, features = ["test-support"] }

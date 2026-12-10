@@ -5764,7 +5764,7 @@ mod tests {
             server: None,
             path: "/repo".into(),
         };
-        crate::term_board::tests::plain_row(id, entry, number)
+        crate::term_board::testing::plain_row(id, entry, number)
     }
 
     #[test]

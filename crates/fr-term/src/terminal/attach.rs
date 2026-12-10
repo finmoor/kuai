@@ -126,7 +126,7 @@ pub fn image_attachment(image: Image, now: DateTime<Local>) -> Attachment {
 
 /// 剪贴板里的图片要发的内容。PNG、JPEG、GIF、WebP 原样用（那些程序认这几种），别的（截图常见的
 /// 是位图）转成 PNG：大截图要几十到几百毫秒，不在界面线程上调。
-pub(crate) fn image_bytes(image: Image) -> Result<Vec<u8>, String> {
+pub fn image_bytes(image: Image) -> Result<Vec<u8>, String> {
     match image.format {
         ImageFormat::Png
         | ImageFormat::Jpeg
