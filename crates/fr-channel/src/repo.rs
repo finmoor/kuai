@@ -9,15 +9,17 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use fr_core::events::{Items, Subscribe, Topic};
 use fr_core::operation::{OpAsk, Operation, RemoteAsk};
-use fr_core::protocol::{ApiError, CAP_GIT, ErrorCode, method as m};
+use fr_core::protocol::{ApiError, CAP_GIT, CAP_GIT_WRITE, ErrorCode, method as m};
 use fr_core::repo::{
     BlameAsk, BlameResult, BlobAsk, BlobResult, ChangedFile, CommitAsk, CommitRow, CompareAsk,
-    CompareResult, ContainsAsk, DiffAsk, DiffResult, FilesAsk, FilesKind, FindAsk, FindResult,
-    HooksAsk, Ident, IdentResult, Impact, ImpactAsk, LocateAsk, Located, LogAsk, LogPage,
-    OpMessage, Pending, ReflogAsk, ReflogEntry, RepoAsk, Snapshot, Staged, StatusAsk, StatusItem,
-    TreeAsk,
+    CompareResult, ConfigAsk, ConflictMergeAsk, ContainsAsk, DiffAsk, DiffResult, ExportAsk,
+    FileRead, FileVersion, FilesAsk, FilesKind, FindAsk, FindResult, HooksAsk, Ident, IdentResult,
+    Impact, ImpactAsk, InitAsk, LocateAsk, Located, LogAsk, LogPage, MergePreview, OpMessage,
+    PatchCheck, PathAsk, Pending, PlanAsk, PreviewAsk, RebasePlan, ReflogAsk, ReflogEntry, RepoAsk,
+    RevsAsk, Snapshot, Staged, StatusAsk, StatusItem, TreeAsk, VersionAsk,
 };
 use fr_core::show::Details;
+use fr_core::write::{CloneAsk, Fingerprint, FingerprintAsk, WriteAsk};
 use futures::channel::mpsc;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -69,9 +71,13 @@ impl<T> Stream for Feed<T> {
 }
 
 impl Connection {
-    /// 这台的 kuaid 读得了仓库（能力 `git`）；读不了说是哪一版。
-    fn require_git(&self) -> Result<()> {
-        if self.can(CAP_GIT) {
+    /// 这台的 kuaid 做得了这个仓库请求（能力 `git`，写和写之前看的读要 `git_write`）；做不了说是
+    /// 哪一版。
+    fn require_git(&self, method: &str) -> Result<()> {
+        let write = m::REPO_PREP.contains(&method)
+            || fr_core::write::METHODS.contains(&method)
+            || method == m::REPO_CLONE;
+        if self.can(if write { CAP_GIT_WRITE } else { CAP_GIT }) {
             return Ok(());
         }
         anyhow::bail!(ApiError::new(
@@ -83,16 +89,17 @@ impl Connection {
         ))
     }
 
-    /// 发一个仓库的请求，等回音：（结果，载荷）。
+    /// 发一个仓库的请求（`payload` 随请求带的字节），等回音：（结果，载荷）。
     fn repo_call(
         &self,
         method: &str,
         params: Value,
+        payload: Vec<u8>,
     ) -> BoxFuture<'static, Result<(Value, Vec<u8>)>> {
-        if let Err(err) = self.require_git() {
+        if let Err(err) = self.require_git(method) {
             return futures::future::ready(Err(err)).boxed();
         }
-        self.call(method, params, Vec::new())
+        self.call(method, params, payload)
     }
 
     /// 发一个流式请求，收到的交给 `pending`（拿着 `tx` 的另一头）。
@@ -100,18 +107,19 @@ impl Connection {
         &self,
         method: &str,
         params: Value,
+        payload: Vec<u8>,
         tx: mpsc::UnboundedSender<Result<T>>,
         rx: mpsc::UnboundedReceiver<Result<T>>,
         pending: remote::Pending,
     ) -> Feed<T> {
-        if let Err(err) = self.require_git() {
+        if let Err(err) = self.require_git(method) {
             let _ = tx.unbounded_send(Err(err));
             return Feed {
                 rx,
                 _cancel: Box::new(()),
             };
         }
-        let _cancel = self.open_stream(method, params, pending, move |err| {
+        let _cancel = self.open_stream(method, params, payload, pending, move |err| {
             let _ = tx.unbounded_send(Err(err));
         });
         Feed { rx, _cancel }
@@ -127,14 +135,19 @@ impl Connection {
         let params = serde_json::to_value(params).unwrap_or_default();
         let (tx, rx) = mpsc::unbounded();
         let pending = remote::Pending::Repo(tx.clone(), Items::default());
-        self.feed(m::EVENTS_SUBSCRIBE, params, tx, rx, pending)
+        self.feed(m::EVENTS_SUBSCRIBE, params, Vec::new(), tx, rx, pending)
     }
 
     fn operation_feed(&self, id: &str) -> Feed<Operation> {
         let params = serde_json::to_value(OpAsk { id: id.to_string() }).unwrap_or_default();
+        self.write_feed(m::OPERATION_WAIT, params, Vec::new())
+    }
+
+    /// 回操作的流的请求：`operation.wait`、写。
+    fn write_feed(&self, method: &str, params: Value, payload: Vec<u8>) -> Feed<Operation> {
         let (tx, rx) = mpsc::unbounded();
         let pending = remote::Pending::Operation(tx.clone());
-        self.feed(m::OPERATION_WAIT, params, tx, rx, pending)
+        self.feed(method, params, payload, tx, rx, pending)
     }
 }
 
@@ -153,8 +166,18 @@ impl Channel {
         method: &'static str,
         params: &impl Serialize,
     ) -> BoxFuture<'static, Result<(Value, Vec<u8>)>> {
+        self.repo_call_with(method, params, Vec::new())
+    }
+
+    /// 同 [`Self::repo_call`]，随请求带 `payload`。
+    fn repo_call_with(
+        &self,
+        method: &'static str,
+        params: &impl Serialize,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(Value, Vec<u8>)>> {
         let (params, conn) = (serde_json::to_value(params), self.kuaid());
-        async move { conn.await?.repo_call(method, params?).await }.boxed()
+        async move { conn.await?.repo_call(method, params?, payload).await }.boxed()
     }
 
     /// 同 [`Self::repo_call`]，结果读成 `T`。
@@ -437,5 +460,151 @@ impl Channel {
     pub fn operation_wait(&self, id: &str) -> OperationStream {
         let id = id.to_string();
         OperationStream(self.open_feed(false, move |conn| conn.operation_feed(&id)))
+    }
+
+    /// 几个文件现在内容的指纹（见 [`FingerprintAsk`]）：确认框打开时取，写的时候放进 `expect`。
+    pub fn repo_fingerprint(&self, ask: &FingerprintAsk) -> BoxFuture<'static, Result<String>> {
+        let call = self.repo_get::<Fingerprint>(m::REPO_FINGERPRINT, ask);
+        async move { Ok(call.await?.token) }.boxed()
+    }
+
+    /// 整理提交前读的：起点到 HEAD 的提交（见 [`PlanAsk`]）。
+    pub fn repo_rebase_plan(&self, ask: &PlanAsk) -> BoxFuture<'static, Result<RebasePlan>> {
+        self.repo_get(m::REPO_REBASE_PLAN, ask)
+    }
+
+    /// 工作区里的一个文件，原样的字节和读之前算的散列（写回时交给 kuaid 核对）。
+    pub fn repo_file_read(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
+        let ask = PathAsk {
+            repo: repo.to_string(),
+            path: path.to_string(),
+        };
+        let call = self.repo_bytes::<FileRead>(m::REPO_FILE_READ, &ask);
+        async move {
+            let (read, bytes) = call.await?;
+            Ok((read.hash, bytes))
+        }
+        .boxed()
+    }
+
+    /// 恢复文件前看目标版本（见 [`VersionAsk`]）。
+    pub fn repo_file_version(&self, ask: &VersionAsk) -> BoxFuture<'static, Result<FileVersion>> {
+        self.repo_get(m::REPO_FILE_VERSION, ask)
+    }
+
+    /// 冲突的文件按暂存区里的三份重新合并的结果（见 [`ConflictMergeAsk`]），不碰工作区。
+    pub fn repo_conflict_merge(
+        &self,
+        ask: &ConflictMergeAsk,
+    ) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let call = self.repo_call(m::REPO_CONFLICT_MERGE, ask);
+        async move { Ok(call.await?.1) }.boxed()
+    }
+
+    /// 解决过冲突、还能恢复成冲突状态的文件。
+    pub fn repo_conflict_resolved(&self, repo: &str) -> BoxFuture<'static, Result<Vec<String>>> {
+        let ask = RepoAsk {
+            repo: repo.to_string(),
+        };
+        self.repo_items(m::REPO_CONFLICT_RESOLVED, &ask)
+    }
+
+    /// 补丁改了哪些文件、三种应用方式各自行不行。
+    pub fn repo_patch_check(
+        &self,
+        repo: &str,
+        patch: Vec<u8>,
+    ) -> BoxFuture<'static, Result<PatchCheck>> {
+        let ask = RepoAsk {
+            repo: repo.to_string(),
+        };
+        let call = self.repo_call_with(m::REPO_PATCH_CHECK, &ask, patch);
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 做成补丁（见 [`ExportAsk`]）。
+    pub fn repo_patch_export(&self, ask: &ExportAsk) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let call = self.repo_call(m::REPO_PATCH_EXPORT, ask);
+        async move { Ok(call.await?.1) }.boxed()
+    }
+
+    /// 把 `rev` 合进 HEAD 会冲突的文件，不冲突是空的；git 不到 2.38、读不出来是 None。
+    pub fn repo_merge_preview(
+        &self,
+        repo: &str,
+        rev: &str,
+    ) -> BoxFuture<'static, Result<Option<Vec<String>>>> {
+        let ask = PreviewAsk {
+            repo: repo.to_string(),
+            rev: rev.to_string(),
+        };
+        let call = self.repo_get::<MergePreview>(m::REPO_MERGE_PREVIEW, &ask);
+        async move { Ok(call.await?.conflicts) }.boxed()
+    }
+
+    /// 几个写法各指向哪个提交，不存在的是 None。
+    pub fn repo_rev_parse(
+        &self,
+        repo: &str,
+        revs: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<Option<String>>>> {
+        let ask = RevsAsk {
+            repo: repo.to_string(),
+            revs,
+        };
+        self.repo_items(m::REPO_REV_PARSE, &ask)
+    }
+
+    /// 仓库配置里一个键的值，按配置里的先后；没配是空的。
+    pub fn repo_config(&self, repo: &str, key: &str) -> BoxFuture<'static, Result<Vec<String>>> {
+        let ask = ConfigAsk {
+            repo: repo.to_string(),
+            key: key.to_string(),
+        };
+        self.repo_items(m::REPO_CONFIG_GET, &ask)
+    }
+
+    /// 在已有的目录里建仓库，回仓库根（同 [`Self::repo_locate`]）。
+    pub fn repo_init(&self, dir: &str) -> BoxFuture<'static, Result<Option<String>>> {
+        let ask = InitAsk {
+            dir: dir.to_string(),
+        };
+        let call = self.repo_get::<Located>(m::REPO_INIT, &ask);
+        async move { Ok(call.await?.root) }.boxed()
+    }
+
+    /// 写（[`fr_core::write`]）：回操作的流，变了来一份，最后一份是做完的样子（同
+    /// [`Self::operation_wait`]）。丢弃只是不等了，写照常做完。
+    pub fn repo_write(&self, ask: &WriteAsk) -> OperationStream {
+        let request = ask.request().map_err(anyhow::Error::from);
+        let payload = ask.payload.clone();
+        OperationStream(self.open_feed(false, move |conn| match request {
+            Ok((method, params)) => conn.write_feed(method, params, payload),
+            Err(err) => failed_feed(err),
+        }))
+    }
+
+    /// 克隆（[`CloneAsk`]）：回操作的流，同 [`Self::repo_write`]。要停下用 [`Self::operation_cancel`]：
+    /// kuaid 停下以后删掉没克隆完的目录。
+    pub fn repo_clone(&self, ask: &CloneAsk) -> OperationStream {
+        let params = serde_json::to_value(ask).map_err(anyhow::Error::from);
+        OperationStream(self.open_feed(false, move |conn| match params {
+            Ok(params) => conn.write_feed(m::REPO_CLONE, params, Vec::new()),
+            Err(err) => failed_feed(err),
+        }))
+    }
+}
+
+/// 没发出去的流：只有这个错。
+fn failed_feed(err: anyhow::Error) -> Feed<Operation> {
+    let (tx, rx) = mpsc::unbounded();
+    let _ = tx.unbounded_send(Err(err));
+    Feed {
+        rx,
+        _cancel: Box::new(()),
     }
 }

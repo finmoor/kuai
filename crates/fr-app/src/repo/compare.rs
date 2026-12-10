@@ -132,9 +132,8 @@ enum Origin {
     /// 工作区里没跟踪的文件：git 的比较里没有它，是从工作区状态里补的
     Untracked,
     /// 提交里有、工作区里取消了跟踪但文件还在（`git rm --cached`）：git 的比较说它删了、工作区状态
-    /// 说它没跟踪，合成一条「修改」，比提交里的版本和磁盘上的文件。磁盘上的那份存成了 blob
-    /// （[`compare::store_args`]），这里是它的哈希
-    Disk(String),
+    /// 说它没跟踪，合成一条「修改」，比提交里的版本和磁盘上的文件（`repo.diff` 的 `disk`）
+    Disk,
 }
 
 /// 文件清单：git 比较出来的（`files`），一端是工作区时加上工作区状态里没跟踪的（`untracked`）。
@@ -157,37 +156,22 @@ async fn build_items(
     let (detached, untracked): (Vec<String>, Vec<String>) = untracked
         .into_iter()
         .partition(|path| items.iter().any(|item| item.file.path == *path));
+    // 读不出来（磁盘上的读不了）：只留 git 比较出来的那一条
     if let (false, Some(commit)) = (detached.is_empty(), commit) {
-        let stored = channel.git(repo, compare::store_args(&detached)).await;
-        let blobs: Vec<String> = stored
-            .ok()
-            .filter(|out| out.success())
-            .map(|out| {
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        // 存不下来（磁盘上的读不了）：只留 git 比较出来的那一条
-        if blobs.len() == detached.len() {
-            for (path, blob) in detached.iter().zip(blobs) {
-                let old = format!("{commit}:{path}");
-                let (a, b) = match worktree_is_base {
-                    true => (blob.as_str(), old.as_str()),
-                    false => (old.as_str(), blob.as_str()),
-                };
-                let numstat = channel.git(repo, compare::blob_numstat_args(a, b)).await;
-                let lines = numstat
-                    .ok()
-                    .filter(|out| out.success())
-                    .and_then(|out| compare::parse_numstat(&out.stdout));
-                if let Some(item) = items.iter_mut().find(|item| item.file.path == *path) {
-                    item.file.status = 'M';
-                    item.file.orig_path = None;
-                    item.file.lines = lines;
-                    item.origin = Origin::Disk(blob);
-                }
+        let (from, to) = match worktree_is_base {
+            true => (RepoEnd::Worktree, RepoEnd::Commit(commit)),
+            false => (RepoEnd::Commit(commit), RepoEnd::Worktree),
+        };
+        let ask = DiffAsk {
+            from: Some(from),
+            paths: detached,
+            disk: true,
+            ..DiffAsk::new(repo, to)
+        };
+        for file in channel.repo_diff_files(&ask).await.unwrap_or_default() {
+            if let Some(item) = items.iter_mut().find(|item| item.file.path == file.path) {
+                item.file = file_of(file);
+                item.origin = Origin::Disk;
             }
         }
     }
@@ -220,6 +204,20 @@ fn file_of(file: ChangedFile) -> File {
         },
         lines: file.added.zip(file.removed),
     }
+}
+
+/// 两端的差异导出成补丁时从哪取；两端都是本地修改时没有可比的。`from_base` 只在两端都是提交时
+/// 起作用（从共同祖先比到对比）。
+fn patch_range(base: &End, other: &End, from_base: bool) -> Option<super::patch_io::Source> {
+    let (from, to) = (base.rev(), other.rev());
+    if from == compare::End::Worktree && to == compare::End::Worktree {
+        return None;
+    }
+    Some(super::patch_io::Source::Range {
+        from: repo_end(&from),
+        to: repo_end(&to),
+        merge_base: from_base,
+    })
 }
 
 /// 比较的一端换成 kuaid 的写法。
@@ -650,6 +648,7 @@ impl RepoView {
             context: None,
             ignore_ws: false,
             max_bytes: None,
+            disk: false,
         });
         let read_commits = channel.repo_compare(&CompareAsk {
             repo: repo.clone(),
@@ -809,34 +808,27 @@ impl RepoView {
                     context,
                     ignore_ws: false,
                     max_bytes: Some(diff_tools::PATCH_MAX),
+                    disk: false,
                 };
                 let channel = channel.clone();
                 async move { diff_tools::read_patch(&channel, &ask, ws).await }.boxed()
             }
-            // 和磁盘上存下来的那份比：补丁里 blob 的名字换成路径
-            Origin::Disk(blob) => {
-                let commit = match (&a, &b) {
-                    (compare::End::Rev(rev), _) | (_, compare::End::Rev(rev)) => rev.clone(),
-                    _ => return,
+            // 和磁盘上的文件比：不能按块、按行操作
+            Origin::Disk => {
+                let ask = DiffAsk {
+                    from: Some(repo_end(&a)),
+                    paths: vec![path.clone()],
+                    context,
+                    max_bytes: Some(diff_tools::PATCH_MAX),
+                    disk: true,
+                    ..DiffAsk::new(self.entry.path.clone(), repo_end(&b))
                 };
-                let old = format!("{commit}:{path}");
-                let mut args = match a == compare::End::Worktree {
-                    true => compare::blob_patch_args(blob, &old),
-                    false => compare::blob_patch_args(&old, blob),
-                };
-                if let Some(context) = context {
-                    patch::set_context(&mut args, context);
-                }
-                let plain = self.ws_plain(&channel, &mut args);
-                let request = channel.git(&self.entry.path, args);
-                let (blob, path) = (blob.clone(), path.clone());
+                let channel = channel.clone();
                 async move {
-                    let out = request.await?.ok()?;
-                    let plain = diff_tools::plain_out(plain).await;
+                    let read = diff_tools::read_patch(&channel, &ask, ws).await?;
                     Ok(diff_tools::ReadPatch {
-                        patch: compare::name_blob(&out, &blob, &path),
-                        plain: plain.map(|plain| compare::name_blob(&plain, &blob, &path)),
-                        omitted: 0,
+                        rev: String::new(),
+                        ..read
                     })
                 }
                 .boxed()
@@ -1275,24 +1267,19 @@ impl RepoView {
             .child(div().flex_1())
             // 两端的差异导出、复制成补丁。不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
             .children(
-                fr_core::compare::export_args(&base.rev(), &other.rev(), self.compare.from_base)
-                    .map(|list| {
-                        let view = cx.entity().downgrade();
-                        Button::new("compare-patch")
-                            .ghost()
-                            .xsmall()
-                            .flex_none()
-                            .icon(ui::icon(IconName::FileDiff))
-                            .label(tr("补丁"))
-                            .dropdown_caret(true)
-                            .dropdown_menu(move |menu, _, _| {
-                                super::patch_io::patch_items(
-                                    menu,
-                                    &view,
-                                    super::patch_io::Source::Range(list.clone()),
-                                )
-                            })
-                    }),
+                patch_range(base, other, self.compare.from_base).map(|source| {
+                    let view = cx.entity().downgrade();
+                    Button::new("compare-patch")
+                        .ghost()
+                        .xsmall()
+                        .flex_none()
+                        .icon(ui::icon(IconName::FileDiff))
+                        .label(tr("补丁"))
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            super::patch_io::patch_items(menu, &view, source.clone())
+                        })
+                }),
             )
             .child(
                 Button::new("compare-close")

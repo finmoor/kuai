@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
@@ -12,7 +13,6 @@ use gpui_kit::*;
 use super::RepoView;
 use super::dialogs::{Ask, ref_name_error};
 use super::impact::{Action, Choice, Impact, Row, Tone, list_commits};
-use super::ops::failure;
 
 /// 新分支名最长几个字
 const NAME_MAX: usize = 40;
@@ -150,18 +150,19 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, move |this, answer, window, cx| {
-            let branch = answer.text;
-            let create = vec!["branch".into(), "--".into(), branch.clone(), "HEAD".into()];
+            let create = write::BranchCreate {
+                name: answer.text,
+                start: Some("HEAD".into()),
+                ..Default::default()
+            };
+            let ask = WriteAsk::new(&this.entry.path, Write::BranchCreate(create));
             let then = then.clone();
-            this.run_op_with(
+            this.run_write(
                 tr("新建分支"),
-                create,
+                ask,
                 window,
                 cx,
-                move |this, result, window, cx| match result {
-                    Ok(_) => then(this, window, cx),
-                    Err(text) => failure(window, cx, tr("新建分支"), text),
-                },
+                move |this, _, window, cx| then(this, window, cx),
             );
         });
     }

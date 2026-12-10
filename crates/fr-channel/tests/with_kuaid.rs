@@ -829,16 +829,7 @@ fn 仓库的读_历史分页_比较_找提交_详情_改动_追溯_文件内容_
     assert_eq!(details[0].message.trim(), "two");
 
     // 提交的改动：比第一父
-    let ask = DiffAsk {
-        repo: repo.clone(),
-        from: None,
-        to: End::Commit(two.clone()),
-        merge_base: false,
-        paths: Vec::new(),
-        context: None,
-        ignore_ws: false,
-        max_bytes: None,
-    };
+    let ask = DiffAsk::new(repo.clone(), End::Commit(two.clone()));
     let (diff, patch) = done(channel.repo_diff(&ask));
     assert_eq!(diff.files.len(), 1);
     let file = &diff.files[0];
@@ -910,6 +901,7 @@ fn 仓库的读_历史分页_比较_找提交_详情_改动_追溯_文件内容_
         range: vec![two.clone()],
         pushed: true,
         limit: Some(1),
+        ..Default::default()
     };
     let impact = done(channel.repo_impact(&ask));
     assert_eq!((impact.total, impact.pushed), (2, Some(0)));
@@ -932,6 +924,55 @@ fn 仓库的读_历史分页_比较_找提交_详情_改动_追溯_文件内容_
     assert_eq!(done(channel.repo_op_message(&repo)), None);
     let staged = done(channel.repo_staged(&repo));
     assert_eq!(staged.head, Some(two));
+}
+
+/// 写：回操作的流，最后一份是做完的样子；写前核对对不上什么都不做。
+#[test]
+fn 写回操作的流_做完以最后的样子结束_核对不上不做() {
+    use fr_core::write::{Expect, FingerprintAsk, Head, Stage, Unstage, Write, WriteAsk};
+    let home = Home::new();
+    let channel = Channel::Remote(home.connect());
+    let dir = home.dir.join("files").join("repo");
+    sample_repo(&dir);
+    let repo = dir.to_string_lossy().into_owned();
+    std::fs::write(dir.join("new.txt"), "x").unwrap();
+    let write = |ask: WriteAsk| {
+        let stream = channel.repo_write(&ask);
+        let all = wait(stream.collect::<Vec<_>>().boxed(), TIMEOUT).expect("等不到写完");
+        all.into_iter().last().expect("流是空的").unwrap()
+    };
+
+    let stage = Write::Stage(Stage {
+        paths: Some(vec!["new.txt".into()]),
+        tracked_only: false,
+    });
+    let op = write(WriteAsk::new(&repo, stage));
+    assert!(op.done);
+    assert_eq!(op.items[0].outcome.as_deref(), Some("done"), "{op:?}");
+    assert_eq!(op.items[0].steps[0].command, "git add -A -- new.txt");
+    assert_eq!(done(channel.repo_staged(&repo)).items.len(), 1);
+
+    let expect = Expect {
+        head: Some(Head {
+            branch: Some("refs/heads/other".into()),
+            id: None,
+        }),
+        ..Default::default()
+    };
+    let unstage = WriteAsk::new(&repo, Write::Unstage(Unstage::default())).expect(expect);
+    let op = write(unstage);
+    assert_eq!(op.items[0].outcome.as_deref(), Some("changed"));
+    assert_eq!(done(channel.repo_staged(&repo)).items.len(), 1);
+
+    let ask = FingerprintAsk {
+        repo: repo.clone(),
+        tracked: vec!["a.txt".into()],
+        untracked: Vec::new(),
+    };
+    let first = done(channel.repo_fingerprint(&ask));
+    assert_eq!(first, done(channel.repo_fingerprint(&ask)));
+    std::fs::write(dir.join("a.txt"), "changed").unwrap();
+    assert_ne!(first, done(channel.repo_fingerprint(&ask)));
 }
 
 #[test]

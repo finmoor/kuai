@@ -1,5 +1,15 @@
 //! 贮藏（`git stash`）的参数。
 
+/// git 自己的自动贮藏（`--autostash`）放回工作区时有冲突，就把它存进贮藏列表，说明是不翻译的
+/// 「autostash」。`list` 是 [`crate::refs::stash_args`] 的输出，`before` 是操作前就有的贮藏的提交：
+/// 多出了这样一份就是这次没放回去。
+pub fn kept_autostash(list: &[u8], before: &[String]) -> bool {
+    crate::refs::parse(&[], list)
+        .stashes
+        .iter()
+        .any(|stash| stash.message == "autostash" && !before.contains(&stash.target))
+}
+
 /// `git stash push` 的参数；`message` 是贮藏的说明，`include_untracked` 是连未跟踪的文件一起收。
 ///
 /// 带上未跟踪的文件时，要给这一条命令关掉「路径按字面理解」（[`crate::git::command`] 给所有 git
@@ -23,7 +33,8 @@ pub fn push_args(message: Option<&str>, include_untracked: bool) -> Vec<String> 
 }
 
 /// 贮藏时怎么对待暂存区。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// 只贮藏已暂存的改动，没暂存的留在工作区（`--staged`，git 2.35 起）
     Staged,

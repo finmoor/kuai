@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use fr_core::patch::{self, FileDiff, LineKind};
+use fr_core::repo::DiffAsk;
 use fr_core::status::Entry;
+use fr_core::write;
 use gpui_kit::component::Rope;
 use gpui_kit::component::diff::{DiffLinePosition, DiffLineRange, DiffSide};
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
@@ -82,9 +84,47 @@ pub(super) struct StageDiff {
     pub(super) error: Option<SharedString>,
     /// git 给的原始 diff，重读时拿来比较有没有变
     pub(super) source: Vec<u8>,
+    /// 这份改动是怎么读的、kuaid 回的 `rev`：按块、按行操作时交回去，kuaid 核对还是这一份
+    basis: Option<(DiffAsk, String)>,
 }
 
 impl StageDiff {
+    /// 记下这份改动是怎么读的（见 `basis` 字段）。
+    pub(super) fn with_basis(self, ask: DiffAsk, rev: String) -> Self {
+        Self {
+            basis: Some((ask, rev)),
+            ..self
+        }
+    }
+
+    /// 按块（给了 `hunk`）或选中的行做 `action` 的写请求；不知道怎么读的（读失败的）没有。
+    pub(super) fn apply(
+        &self,
+        action: write::ApplyAction,
+        hunk: Option<usize>,
+    ) -> Option<write::Apply> {
+        let (ask, rev) = self.basis.clone()?;
+        let lines = match hunk {
+            Some(_) => Vec::new(),
+            None => (self.rows.iter().zip(&self.selected))
+                .filter_map(|(row, selected)| match (row, selected) {
+                    (Row::Line(h, l), true) => Some((*h, *l)),
+                    _ => None,
+                })
+                .collect(),
+        };
+        Some(write::Apply {
+            action,
+            from: ask.from,
+            to: ask.to,
+            paths: ask.paths,
+            context: ask.context,
+            rev,
+            hunk,
+            lines,
+        })
+    }
+
     pub(super) fn new(
         area: Area,
         entry: Entry,
@@ -175,6 +215,7 @@ impl StageDiff {
             notice,
             error: None,
             source: out.to_vec(),
+            basis: None,
         }
     }
 
@@ -268,6 +309,7 @@ impl StageDiff {
             notice: None,
             error: Some(error),
             source: Vec::new(),
+            basis: None,
         }
     }
 

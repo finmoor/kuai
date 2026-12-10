@@ -125,6 +125,19 @@ impl Op {
         }
     }
 
+    /// 等到做完或者 `timeout` 到了。
+    pub fn wait_done(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap();
+        while !state.operation.done {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap().0;
+        }
+    }
+
     /// 等到比 `seen` 新、做完，或者 `timeout` 到了：回现在的样子和版本。
     pub fn wait(&self, seen: u64, timeout: Duration) -> (Operation, u64) {
         let deadline = Instant::now() + timeout;

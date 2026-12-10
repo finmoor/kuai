@@ -78,20 +78,9 @@ impl GitOutput {
 /// 流式输出的一项：一块标准输出，一块标准错误（进度），或者最后的结果（此时 `stdout` 为空）。
 pub enum StreamItem {
     Chunk(Vec<u8>),
-    /// 标准错误的一块，只有 [`Channel::git_progress`] 会给
+    /// 标准错误的一块，只有 [`Channel::git_progress_with_input`] 会给
     Progress(Vec<u8>),
     Done(GitOutput),
-}
-
-/// 取消 [`Channel::git_cancellable`] 起的 git：杀掉它，请求的 future 照样等到它真的退出才完成
-/// （丢弃 future 也能取消，但不知道那边什么时候停下）。
-#[derive(Clone)]
-pub struct GitCancel(Arc<dyn Fn() + Send + Sync>);
-
-impl GitCancel {
-    pub fn cancel(&self) {
-        (self.0)()
-    }
 }
 
 /// git 的流式输出。丢弃时取消。
@@ -463,19 +452,6 @@ impl Channel {
         self.git_with_input(repo, args, None)
     }
 
-    /// 同 [`Self::git`]，另外给一个 [`GitCancel`]：取消以后 future 等 git 真的退出了才完成，
-    /// 接着做的事不会和它同时改仓库。
-    pub fn git_cancellable(
-        &self,
-        repo: &str,
-        args: Vec<String>,
-    ) -> (BoxFuture<'static, Result<GitOutput>>, GitCancel) {
-        match self {
-            Channel::Local => local::git_cancellable(repo, args),
-            Channel::Remote(conn) => conn.git_cancellable(repo, args),
-        }
-    }
-
     /// 同 [`Self::git`]，`stdin` 写进 git 的标准输入（补丁、提交信息等）。
     pub fn git_with_input(
         &self,
@@ -497,14 +473,8 @@ impl Channel {
         }
     }
 
-    /// 同 [`Self::git_stream`]，标准错误也边产生边送回来（[`StreamItem::Progress`]），
-    /// 用来显示获取、推送的进度。
-    pub fn git_progress(&self, repo: &str, args: Vec<String>) -> GitStream {
-        self.git_progress_with_input(repo, args, None)
-    }
-
-    /// 同 [`Self::git_progress`]，`stdin` 写进 git 的标准输入。提交时用：说明从标准输入给，钩子的
-    /// 输出边产生边送回来。
+    /// 同 [`Self::git_stream`]，标准错误也边产生边送回来（[`StreamItem::Progress`]），`stdin` 写进
+    /// git 的标准输入。
     pub fn git_progress_with_input(
         &self,
         repo: &str,

@@ -11,9 +11,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fr_core::i18n::{tr, tr_key};
+use fr_core::i18n::tr;
 use fr_core::patchfile::{self, Fit, MailCommit, PatchFile};
+pub(super) use fr_core::repo::PatchSource as Source;
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -26,125 +28,31 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use super::discard::Overwrite;
-use super::ops::{Step, args};
 use crate::ui;
-
-/// 补丁从哪来。
-#[derive(Clone)]
-pub(super) enum Source {
-    /// 未暂存的改动；路径空着是全部。`untracked` 是其中未跟踪的文件（`git diff` 不带它们，要一个个取）
-    Unstaged {
-        paths: Vec<String>,
-        untracked: Vec<String>,
-    },
-    /// 已暂存的改动；路径空着是全部
-    Staged(Vec<String>),
-    /// 一个或几个提交（带作者、时间、说明）；新的在前
-    Commits(Vec<String>),
-    /// 一条贮藏里的改动（贮藏的提交）
-    Stash(String),
-    /// 两端的差异（比较页）：git 的参数现成给
-    Range(Vec<String>),
-}
 
 /// 未跟踪的文件最多一个个取这么多个；超了不导出（补丁缺文件会让人误以为都搬走了）
 const UNTRACKED_MAX: usize = 200;
 
-/// 应用前核对没过（目标换了、有停在一半的操作）时的提示；失败的详情里认它，决定要不要中止 `git am`
-const TARGET_CHANGED: &str = tr_key("仓库在确认期间已变化或有未完成的操作，未应用。");
-
-/// 贮藏里的未跟踪文件（第三个父提交，没有就什么都不输出）：和空树比，每个文件都是新文件。
-const STASH_UNTRACKED: &str = r#"alias.fr-stash-untracked=!f(){ git rev-parse -q --verify "$1^3" >/dev/null || return 0; git diff --binary --full-index --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$(git hash-object -t tree /dev/null)" "$1^3"; }; f"#;
-
-impl Source {
-    /// 另存时默认的文件名。
-    fn file_name(&self) -> String {
-        let short = |id: &str| id.chars().take(8).collect::<String>();
-        match self {
-            Source::Unstaged { .. } => "unstaged.patch".into(),
-            Source::Staged(_) => "staged.patch".into(),
-            Source::Commits(ids) => match ids.as_slice() {
-                [one] => format!("{}.patch", short(one)),
-                _ => format!("{}-commits.patch", ids.len()),
-            },
-            Source::Stash(id) => format!("stash-{}.patch", short(id)),
-            Source::Range(_) => "compare.patch".into(),
-        }
+/// 另存时默认的文件名。
+fn file_name(source: &Source) -> String {
+    let short = |id: &str| id.chars().take(8).collect::<String>();
+    match source {
+        Source::Unstaged { .. } => "unstaged.patch".into(),
+        Source::Staged { .. } => "staged.patch".into(),
+        Source::Commits { ids } => match ids.as_slice() {
+            [one] => format!("{}.patch", short(one)),
+            _ => format!("{}-commits.patch", ids.len()),
+        },
+        Source::Stash { id } => format!("stash-{}.patch", short(id)),
+        Source::Range { .. } => "compare.patch".into(),
     }
+}
 
-    /// 未跟踪的文件超过上限的个数（会漏掉的）；没超是 0。
-    fn untracked_over(&self) -> usize {
-        match self {
-            Source::Unstaged { untracked, .. } => untracked.len().saturating_sub(UNTRACKED_MAX),
-            _ => 0,
-        }
-    }
-
-    /// 生成补丁的命令：一条或几条，输出接起来就是补丁。未跟踪的文件用 `diff --no-index`，它有
-    /// 差异时退出码是 1，不算出错。
-    fn commands(&self) -> Vec<(Vec<String>, bool)> {
-        let diff = |extra: &[&str], paths: &[String]| {
-            let mut list = args(&[
-                "diff",
-                "--binary",
-                "--full-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-            ]);
-            list.extend(extra.iter().map(|s| s.to_string()));
-            list.push("--".into());
-            list.extend(paths.iter().cloned());
-            list
-        };
-        match self {
-            Source::Unstaged { paths, untracked } => {
-                let mut list = vec![(diff(&[], paths), false)];
-                list.extend(untracked.iter().map(|path| {
-                    let mut one = fr_core::patch::untracked_args(path);
-                    // 二进制文件也带内容，换个地方才应用得上
-                    if let Some(at) = one.iter().position(|arg| arg == "diff") {
-                        one.insert(at + 1, "--binary".into());
-                    }
-                    (one, true)
-                }));
-                list
-            }
-            Source::Staged(paths) => vec![(diff(&["--cached"], paths), false)],
-            Source::Commits(ids) => {
-                // format-patch 按走的顺序倒过来输出：给新的在前，出来的补丁就是旧的在前
-                let mut list = args(&[
-                    "format-patch",
-                    "--stdout",
-                    "--binary",
-                    "--no-walk=unsorted",
-                    "--no-textconv",
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                ]);
-                // 只给一个提交时 git 当成「从它到 HEAD」（HEAD 自己就什么都不出）：加 -1 才是这一个
-                if ids.len() == 1 {
-                    list.push("-1".into());
-                }
-                list.extend(ids.iter().cloned());
-                vec![(list, false)]
-            }
-            Source::Stash(id) => {
-                let (base, tip) = (format!("{id}^1"), id.clone());
-                // `stash push -u` 把未跟踪的文件放在第三个父提交里，主提交的树里没有
-                let untracked = vec![
-                    "-c".to_string(),
-                    STASH_UNTRACKED.into(),
-                    "fr-stash-untracked".into(),
-                    id.clone(),
-                ];
-                vec![(diff(&[&base, &tip], &[]), false), (untracked, false)]
-            }
-            Source::Range(list) => vec![(list.clone(), false)],
-        }
+/// 未跟踪的文件超过上限的个数（会漏掉的）；没超是 0。
+fn untracked_over(source: &Source) -> usize {
+    match source {
+        Source::Unstaged { untracked, .. } => untracked.len().saturating_sub(UNTRACKED_MAX),
+        _ => 0,
     }
 }
 
@@ -184,10 +92,7 @@ struct Checked {
 }
 
 impl Checked {
-    fn from(out: anyhow::Result<fr_channel::GitOutput>) -> Self {
-        let parsed = out
-            .map(|out| patchfile::parse_check(out.stderr.as_bytes()))
-            .unwrap_or_default();
+    fn from(parsed: Vec<(String, Fit)>) -> Self {
         Self {
             ok: !parsed.is_empty(),
             fits: parsed.into_iter().collect(),
@@ -269,22 +174,23 @@ impl PatchDialog {
 
     /// 在主机上列出补丁里的文件，预检三遍（应用到工作区、应用并暂存、三方合并）。
     fn check(&mut self, channel: fr_channel::Channel, repo: String, cx: &mut Context<Self>) {
-        let bytes = self.patch.bytes.clone();
+        let read = channel.repo_patch_check(&repo, self.patch.bytes.as_ref().clone());
         self._task = Some(cx.spawn(async move |this, cx| {
-            let input = || Some(bytes.as_ref().clone());
-            let list = channel.git_with_input(&repo, patchfile::list_args(), input());
-            let plain = channel.git_with_input(&repo, patchfile::check_args(false), input());
-            let indexed =
-                channel.git_with_input(&repo, patchfile::check_mode_args(false, true), input());
-            let three = channel.git_with_input(&repo, patchfile::check_args(true), input());
-            let (list, plain, indexed, three) = futures::join!(list, plain, indexed, three);
+            let result = read.await;
             this.update(cx, |this, cx| {
                 this.loading = false;
-                match list {
-                    Ok(out) if out.success() => this.files = patchfile::parse_list(&out.stdout),
-                    Ok(out) => {
-                        let said = out.stderr.trim().to_string();
-                        this.error = Some(tf!("无法识别补丁：{said}", said = said).into());
+                match result {
+                    Ok(check) => {
+                        match check.files {
+                            Some(files) => this.files = files,
+                            None => {
+                                let said = check.error.unwrap_or_default();
+                                this.error = Some(tf!("无法识别补丁：{said}", said = said).into());
+                            }
+                        }
+                        this.plain = Checked::from(check.plain);
+                        this.indexed = Checked::from(check.indexed);
+                        this.three = Checked::from(check.three);
                     }
                     Err(err) => {
                         this.error =
@@ -294,9 +200,6 @@ impl PatchDialog {
                 if this.error.is_none() && this.files.is_empty() {
                     this.error = Some(tr("补丁无改动。").into());
                 }
-                this.plain = Checked::from(plain);
-                this.indexed = Checked::from(indexed);
-                this.three = Checked::from(three);
                 cx.notify();
             })
             .ok();
@@ -721,7 +624,7 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return Task::ready(Err(tr("尚未连接").to_string()));
         };
-        let over = source.untracked_over();
+        let over = untracked_over(source);
         if over > 0 {
             return Task::ready(Err(tf!(
                 "未跟踪的文件超过 {max} 个，补丁会漏掉 {over} 个。请先暂存或忽略其中一部分。",
@@ -729,24 +632,12 @@ impl RepoView {
                 over
             )));
         }
-        let repo = self.entry.path.clone();
-        let commands = source.commands();
-        cx.background_spawn(async move {
-            let mut patch = Vec::new();
-            for (list, diff_exit) in commands {
-                let out = channel
-                    .git(&repo, list)
-                    .await
-                    .map_err(|err| format!("{err:#}"))?;
-                // `diff --no-index` 有差异时退出码是 1
-                let ok = out.success() || (diff_exit && out.code == Some(1));
-                if !ok {
-                    return Err(out.stderr.trim().to_string());
-                }
-                patch.extend_from_slice(&out.stdout);
-            }
-            Ok(patch)
-        })
+        let ask = fr_core::repo::ExportAsk {
+            repo: self.entry.path.clone(),
+            source: source.clone(),
+        };
+        let read = channel.repo_patch_export(&ask);
+        cx.background_spawn(async move { read.await.map_err(|err| format!("{err:#}")) })
     }
 
     /// 导出为补丁文件：存到本机选的位置。
@@ -757,7 +648,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let downloads = super::files_ops::downloads_dir().unwrap_or_else(std::env::temp_dir);
-        let chosen = cx.prompt_for_new_path(&downloads, Some(&source.file_name()));
+        let chosen = cx.prompt_for_new_path(&downloads, Some(&file_name(&source)));
         let patch = self.fetch_patch(&source, cx);
         cx.spawn_in(window, async move |_, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {
@@ -964,91 +855,64 @@ impl RepoView {
         });
     }
 
-    /// 应用补丁。只应用改动的：先存一份被改的文件，做完能撤销（和丢弃同一套）；作为提交应用的：
-    /// 做完能撤销回应用前的位置，没成就中止（`git am --abort`），仓库回到原样。
+    /// 应用补丁（交给 kuaid）。只应用改动的：先存一份被改的文件，做完能撤销（和丢弃同一套）；作为提交
+    /// 应用的：做完能撤销回应用前的位置，没成 kuaid 中止（`git am --abort`），仓库回到原样。两种都先在
+    /// 锁里核对目标还是对话框里显示的那个、没有停在一半的操作。
     fn apply_patch(&mut self, job: Apply, window: &mut Window, cx: &mut Context<Self>) {
-        let bytes = job.bytes.as_ref().clone();
         let count = job.files.len();
-        // 在写操作里（持着写锁）核对目标还是对话框里显示的那个、没有停在一半的操作
-        let guard = Step::local(patchfile::guard_args(
-            &job.head,
-            job.branch.as_deref(),
-            tr(TARGET_CHANGED),
-        ))
-        .shown("git rev-parse HEAD".into());
+        let expect = write::Expect {
+            head: Some(write::Head {
+                branch: job.branch.as_ref().map(|name| format!("refs/heads/{name}")),
+                id: (!job.head.is_empty()).then(|| job.head.clone()),
+            }),
+            idle: true,
+            ..Default::default()
+        };
+        let bytes = job.bytes.as_ref().clone();
         if job.commits > 0 {
             let commits = job.commits;
-            // 操作前的位置就是核对过的 HEAD；操作后的位置在最后一步里读，不在写锁外读
+            let apply = write::PatchApply {
+                commits: true,
+                ..Default::default()
+            };
+            let ask = WriteAsk::new(&self.entry.path, Write::PatchApply(apply))
+                .expect(expect)
+                .payload(bytes);
+            // 操作前的位置就是核对过的 HEAD；操作后的位置 kuaid 在锁里读
             let point = (!job.head.is_empty()).then(|| super::undo::UndoPoint {
                 branch: job.branch.clone(),
                 before: job.head.clone(),
                 soft: false,
                 refs: Vec::new(),
             });
-            let mut steps = vec![guard, Step::input(patchfile::am_args(false), bytes)];
-            steps.push(super::undo::head_after_step());
-            self.run_steps(
+            self.run_write(
                 tr("应用补丁"),
-                steps,
+                ask,
                 window,
                 cx,
-                Box::new(move |this, result, window, cx| match result {
-                    Ok(out) => {
-                        let text = tf!("补丁已应用 · {commits} 个新提交", commits);
-                        let after = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        this.notify_undoable_at(text, point, Some(after), window, cx);
-                    }
-                    // 核对没过：am 没开始。已有的 am 会话是用户自己的，不能中止
-                    Err(text) if text.contains(tr(TARGET_CHANGED)) => {
-                        this.failure(tr("应用补丁"), text, window, cx)
-                    }
-                    Err(text) => this.abort_am(text, window, cx),
-                }),
+                move |this, data, window, cx| {
+                    let text = tf!("补丁已应用 · {commits} 个新提交", commits);
+                    this.notify_written(text, point, data.as_ref(), window, cx);
+                },
             );
             return;
         }
         // 会被动到的文件：改名的连原路径一起
-        let files: Vec<String> = job
-            .files
-            .iter()
+        let files: Vec<String> = (job.files.iter())
             .flat_map(|file| std::iter::once(file.path.clone()).chain(file.orig.clone()))
             .collect();
-        let step = Step::input(patchfile::apply_args(job.index, job.three_way), bytes);
-        let job = Overwrite {
-            label: tr("应用补丁"),
+        let apply = write::PatchApply {
+            commits: false,
+            index: job.index,
+            three_way: job.three_way,
             files,
-            steps: vec![guard, step],
-            done: tf!("补丁已应用 · {count} 个文件", count),
-            look: None,
-            conflicts_ok: job.three_way,
-            staged: job.index || job.three_way,
         };
+        let ask = WriteAsk::new(&self.entry.path, Write::PatchApply(apply))
+            .expect(expect)
+            .payload(bytes);
+        let done = tf!("补丁已应用 · {count} 个文件", count);
         self.show_changes(cx);
-        self.overwrite_with_undo(job, window, cx);
-    }
-
-    /// 作为提交应用没成：停在一半的 `git am` 中止掉，再报原来的错。
-    fn abort_am(&mut self, detail: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_op_with(
-            tr("中止应用补丁"),
-            patchfile::am_abort_args(),
-            window,
-            cx,
-            move |this, aborted, window, cx| {
-                let detail = match aborted {
-                    Ok(_) => tf!(
-                        "{detail}\n\n已中止，仓库恢复原状。",
-                        detail = detail.as_str()
-                    ),
-                    Err(abort) => tf!(
-                        "{detail}\n\n中止失败。请在终端执行 git am --abort：\n{abort}",
-                        detail = detail.as_str(),
-                        abort
-                    ),
-                };
-                this.failure(tr("应用补丁"), detail, window, cx);
-            },
-        );
+        self.write_with_undo(tr("应用补丁"), ask, done, None, window, cx);
     }
 
     /// 「本地修改」文件列表上方 ⋯ 里的菜单：导出未暂存的、已暂存的改动，应用补丁。
@@ -1080,8 +944,8 @@ impl RepoView {
                 paths: Vec::new(),
                 untracked: untracked.clone(),
             };
-            let (a, b, c) = (unstaged(), unstaged(), Source::Staged(Vec::new()));
-            let d = Source::Staged(Vec::new());
+            let staged = || Source::Staged { paths: Vec::new() };
+            let (a, b, c, d) = (unstaged(), unstaged(), staged(), staged());
             menu.item(item(
                 tr("应用补丁…"),
                 true,
@@ -1175,7 +1039,7 @@ pub(super) fn entry_source(
         .flat_map(|entry| std::iter::once(entry.path.clone()).chain(entry.orig_path.clone()))
         .collect();
     match area {
-        super::changes::Area::Staged => Source::Staged(paths),
+        super::changes::Area::Staged => Source::Staged { paths },
         super::changes::Area::Unstaged => Source::Unstaged {
             paths,
             untracked: entries
@@ -1229,8 +1093,10 @@ fn looks_like_patch(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Source, UNTRACKED_MAX, is_patch_name, looks_like_patch, normalize_clipboard};
-    use fr_core::patchfile;
+    use super::{
+        Source, UNTRACKED_MAX, file_name, is_patch_name, looks_like_patch, normalize_clipboard,
+        untracked_over,
+    };
 
     #[test]
     fn 认出像补丁的文字() {
@@ -1251,64 +1117,19 @@ mod tests {
     }
 
     #[test]
-    fn 各种来源的命令() {
-        let unstaged = Source::Unstaged {
-            paths: vec!["a.rs".into()],
-            untracked: vec!["new.txt".into()],
+    fn 补丁的默认文件名() {
+        let commits = Source::Commits {
+            ids: vec!["abcdef0123".into(), "1234567890".into()],
         };
-        let commands = unstaged.commands();
-        assert_eq!(commands.len(), 2);
-        assert_eq!(commands[0].0.last().unwrap(), "a.rs");
-        assert!(commands[0].0.contains(&"--binary".to_string()) && !commands[0].1);
-        // 未跟踪的文件：退出码 1 不算出错
-        assert!(commands[1].1 && commands[1].0.contains(&"--binary".to_string()));
-        let staged = Source::Staged(Vec::new()).commands();
-        assert!(staged[0].0.contains(&"--cached".to_string()));
-        let commits = Source::Commits(vec!["abcdef0123".into(), "1234567890".into()]);
-        assert_eq!(commits.file_name(), "2-commits.patch");
-        assert_eq!(commits.commands()[0].0[0], "format-patch");
-        let stash = Source::Stash("abc".into()).commands();
-        assert!(stash[0].0.contains(&"abc^1".to_string()));
-        assert_eq!(
-            Source::Stash("abcdef0123".into()).file_name(),
-            "stash-abcdef01.patch"
-        );
-    }
-
-    /// 真的跑一遍：一个提交（包括 HEAD 和最早的那个）出一封，几个提交按旧的在前各出一封。
-    #[test]
-    fn 对着真仓库生成提交补丁() {
-        let dir = std::env::temp_dir().join(format!("fr-format-patch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| fr_core::git::run(&dir, args).unwrap();
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.name", "t"]);
-        git(&["config", "user.email", "t@example.com"]);
-        let mut ids = Vec::new();
-        for name in ["one", "two", "three"] {
-            std::fs::write(dir.join("a.txt"), format!("{name}\n")).unwrap();
-            git(&["add", "-A"]);
-            git(&["commit", "-q", "-m", name]);
-            let id = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
-            ids.push(id.trim().to_string());
-        }
-        let subjects = |picked: &[&String]| -> Vec<String> {
-            let source = Source::Commits(picked.iter().map(|id| id.to_string()).collect());
-            let commands = source.commands();
-            let list: Vec<&str> = commands[0].0.iter().map(String::as_str).collect();
-            patchfile::mail_commits(&git(&list))
-                .into_iter()
-                .map(|commit| commit.subject)
-                .collect()
+        assert_eq!(file_name(&commits), "2-commits.patch");
+        let one = Source::Commits {
+            ids: vec!["abcdef0123".into()],
         };
-        // HEAD、中间的、最早的，各自只出自己
-        assert_eq!(subjects(&[&ids[2]]), ["three"]);
-        assert_eq!(subjects(&[&ids[1]]), ["two"]);
-        assert_eq!(subjects(&[&ids[0]]), ["one"]);
-        // 几个：给新的在前，出来旧的在前
-        assert_eq!(subjects(&[&ids[2], &ids[0]]), ["one", "three"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(file_name(&one), "abcdef01.patch");
+        let stash = Source::Stash {
+            id: "abcdef0123".into(),
+        };
+        assert_eq!(file_name(&stash), "stash-abcdef01.patch");
     }
 
     #[test]
@@ -1330,62 +1151,7 @@ mod tests {
             paths: Vec::new(),
             untracked: (0..n).map(|i| format!("f{i}")).collect(),
         };
-        assert_eq!(many(UNTRACKED_MAX).untracked_over(), 0);
-        assert_eq!(many(UNTRACKED_MAX + 3).untracked_over(), 3);
-        // 命令里一个都不截
-        assert_eq!(many(UNTRACKED_MAX + 3).commands().len(), UNTRACKED_MAX + 4);
-    }
-
-    /// 真的跑：用户配了 noprefix、textconv 时导出的补丁照样能应用；贮藏里的未跟踪文件也在补丁里。
-    #[test]
-    fn 对着真仓库导出固定格式的补丁() {
-        let dir = std::env::temp_dir().join(format!("fr-export-patch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| fr_core::git::run(&dir, args).unwrap();
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.name", "t"]);
-        git(&["config", "user.email", "t@example.com"]);
-        git(&["config", "core.autocrlf", "false"]);
-        git(&["config", "diff.noprefix", "true"]);
-        git(&["config", "diff.up.textconv", "tr a-z A-Z <"]);
-        std::fs::write(dir.join(".gitattributes"), "*.txt diff=up\n").unwrap();
-        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "base"]);
-        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
-        std::fs::write(dir.join("new.txt"), "fresh\n").unwrap();
-        git(&["stash", "push", "-u", "-q"]);
-        let id = String::from_utf8(git(&["rev-parse", "stash@{0}"])).unwrap();
-        let id = id.trim().to_string();
-        let mut patch = Vec::new();
-        for (list, _) in Source::Stash(id).commands() {
-            let list: Vec<&str> = list.iter().map(String::as_str).collect();
-            patch.extend(git(&list));
-        }
-        let text = String::from_utf8(patch.clone()).unwrap();
-        assert!(text.contains("diff --git a/a.txt b/a.txt"), "{text}");
-        assert!(text.contains("+three"), "{text}");
-        assert!(text.contains("diff --git a/new.txt b/new.txt"), "{text}");
-        assert!(text.contains("+fresh"), "{text}");
-        // 回到干净的工作区再应用
-        git(&["reset", "-q", "--hard"]);
-        git(&["clean", "-fdq"]);
-        // 应用到干净的工作区
-        let mut child = fr_core::git::command(&dir, &["apply".to_string(), "-".to_string()])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), &patch).unwrap();
-        assert!(child.wait().unwrap().success());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
-            "one\ntwo\nthree\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("new.txt")).unwrap(),
-            "fresh\n"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(untracked_over(&many(UNTRACKED_MAX)), 0);
+        assert_eq!(untracked_over(&many(UNTRACKED_MAX + 3)), 3);
     }
 }

@@ -27,40 +27,6 @@ pub struct File {
     pub lines: Option<(u32, u32)>,
 }
 
-/// 两端怎么写进 `git diff` 的参数里。两端都是工作区时没有可比的。
-/// 基准是工作区、对比是提交时用 `-R` 倒过来。`from_base` 为真且两端都是提交时，从两端的共同祖先
-/// 比到对比（`基准...对比`）：只看对比那边引入的改动，基准上后来的提交不算进来。
-fn ends(base: &End, other: &End, from_base: bool) -> Option<Vec<String>> {
-    Some(match (base, other) {
-        (End::Rev(a), End::Rev(b)) if from_base => vec![format!("{a}...{b}")],
-        (End::Rev(a), End::Rev(b)) => vec![a.clone(), b.clone()],
-        (End::Rev(a), End::Worktree) => vec![a.clone()],
-        (End::Worktree, End::Rev(b)) => vec!["-R".into(), b.clone()],
-        (End::Worktree, End::Worktree) => return None,
-    })
-}
-
-/// 两端之间的全部改动，写成能拿去别处应用的补丁（二进制文件带内容）。两端都是工作区时没有。
-pub fn export_args(base: &End, other: &End, from_base: bool) -> Option<Vec<String>> {
-    let mut args: Vec<String> = [
-        "diff",
-        "--binary",
-        "--full-index",
-        "--no-ext-diff",
-        // 不受 diff.noprefix、mnemonicPrefix、textconv 影响，导出的补丁 `git apply -p1` 才应用得上
-        "--no-textconv",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--no-color",
-        "-M",
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend(ends(base, other, from_base)?);
-    args.push("--".into());
-    Some(args)
-}
-
 /// 解析 `git diff --raw --numstat -z` 的输出（kuaid 取两端之间改了哪些文件时用）：前一半是 `--raw` 的记录（状态和路径），后一半是 `--numstat` 的
 /// （增删行数和路径），都以 NUL 分隔；改名、复制的记录后面跟两个路径。
 pub fn parse_files(out: &[u8]) -> Vec<File> {
@@ -275,30 +241,6 @@ mod blob_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rev(name: &str) -> End {
-        End::Rev(name.to_string())
-    }
-
-    #[test]
-    fn 两端写进参数里() {
-        let tail = |args: Option<Vec<String>>| {
-            let args = args.unwrap();
-            let from = args.iter().position(|arg| arg == "-M").unwrap();
-            args[from + 1..].join(" ")
-        };
-        assert_eq!(tail(export_args(&rev("a"), &rev("b"), false)), "a b --");
-        assert_eq!(tail(export_args(&rev("a"), &End::Worktree, false)), "a --");
-        // 基准是工作区：倒过来比
-        assert_eq!(
-            tail(export_args(&End::Worktree, &rev("b"), false)),
-            "-R b --"
-        );
-        assert!(export_args(&End::Worktree, &End::Worktree, false).is_none());
-        // 只看对比引入的：两端都是提交时从共同祖先比；有一端是工作区时照旧直接比
-        assert_eq!(tail(export_args(&rev("a"), &rev("b"), true)), "a...b --");
-        assert_eq!(tail(export_args(&rev("a"), &End::Worktree, true)), "a --");
-    }
 
     #[test]
     fn 解析文件清单() {

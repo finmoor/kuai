@@ -17,7 +17,8 @@
 //! 的另一套清单。范围里有合并提交时界面不打开整理（见 [`Candidate::parents`]）。
 
 /// 对一个提交做什么。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     /// 原样保留
     Pick,
@@ -37,7 +38,7 @@ pub enum Action {
 }
 
 /// 清单里的一项。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     /// 完整哈希
     pub id: String,
@@ -45,7 +46,7 @@ pub struct Item {
 }
 
 /// 要整理的一个提交（`base..HEAD` 里的）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Candidate {
     pub id: String,
     /// 父提交有几个；多于一个是合并提交
@@ -73,6 +74,35 @@ pub fn list_args(base: &str) -> Vec<String> {
         format!("{base}..HEAD"),
         "--".into(),
     ]
+}
+
+/// 每个提交改了几个文件：`\x01哈希` 一行，后面是它的文件，一行一个（用 [`parse_counts`] 读）。
+pub fn counts_args(base: &str) -> Vec<String> {
+    vec![
+        "log".into(),
+        "--format=%x01%H".into(),
+        "--name-only".into(),
+        format!("{base}..HEAD"),
+        "--".into(),
+    ]
+}
+
+/// 解析 [`counts_args`] 的输出。
+pub fn parse_counts(out: &[u8]) -> std::collections::HashMap<String, usize> {
+    let mut counts = std::collections::HashMap::new();
+    let mut current: Option<String> = None;
+    for line in String::from_utf8_lossy(out).lines() {
+        if let Some(id) = line.strip_prefix('\x01') {
+            current = Some(id.trim().to_string());
+            counts.insert(id.trim().to_string(), 0);
+        } else if !line.trim().is_empty()
+            && let Some(id) = &current
+            && let Some(count) = counts.get_mut(id)
+        {
+            *count += 1;
+        }
+    }
+    counts
 }
 
 /// 解析 [`list_args`] 的输出。
@@ -125,6 +155,17 @@ pub enum Problem {
     NothingToMeldInto,
     /// 改了说明却没写内容
     EmptyMessage,
+}
+
+impl Problem {
+    /// 给人看的原因。
+    pub fn text(self) -> &'static str {
+        match self {
+            Problem::NothingLeft => crate::i18n::tr("至少保留一个提交。"),
+            Problem::NothingToMeldInto => crate::i18n::tr("最早的提交下方没有可并入的提交。"),
+            Problem::EmptyMessage => crate::i18n::tr("「修改说明」的提交说明不能为空。"),
+        }
+    }
 }
 
 /// 改说明那行 `exec` 的前半截（[`Paused::reword_failed`] 按它认）。
@@ -229,9 +270,10 @@ pub fn input(items: &[Item], moved: &[(String, String)]) -> Vec<u8> {
     out
 }
 
-/// 变基停在一半时的情况（[`state_args`] 读出来的）。只按 `REBASE_HEAD` 认（[`crate::state`]）认
+/// 变基停在一半时的情况（[`read_state`] 读出来的）。只按 `REBASE_HEAD` 认（[`crate::state`]）认
 /// 不全：清单里的 `break`、`exec` 失败停下时没有它，变基目录却在。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Paused {
     /// 停在 `edit` 上：这个提交已经放上去了（`amend` 里记的就是它），改完暂存，继续时并进去
     pub amend: Option<String>,
@@ -272,59 +314,72 @@ impl Paused {
     }
 }
 
-/// 读变基目录里的几个小文件：不在变基就什么都不输出。借 git 的 shell 别名，一次读完。
-/// `rebase-apply` 也是 `git am` 用的目录，里面有 `rebasing` 才是变基。
-const STATE: &str = r#"alias.fr-rebase-state=!f(){ d=$(git rev-parse --git-path rebase-merge); if [ ! -d "$d" ]; then d=$(git rev-parse --git-path rebase-apply); [ -f "$d/rebasing" ] || return 0; fi; echo "dir=$d"; for n in amend stopped-sha msgnum end head-name orig-head fr-split update-refs fr-curate; do [ -f "$d/$n" ] && printf '%s=%s\n' "$n" "$(tr '\n' ' ' < "$d/$n" | cut -c1-9000)"; done; [ -f "$d/done" ] && printf 'done-last=%s\n' "$(tail -n 1 "$d/done" | cut -c1-120)"; printf 'head=%s\n' "$(git rev-parse -q --verify HEAD)"; }; f"#;
-
-/// 读变基停在哪（见 [`Paused`]），输出交给 [`parse_state`]。
-pub fn state_args() -> Vec<String> {
-    vec!["-c".into(), STATE.into(), "fr-rebase-state".into()]
+/// 问变基目录在哪的 git 参数：输出两行，`rebase-merge` 和 `rebase-apply`（相对仓库根目录），交给
+/// [`read_state`]。
+pub fn paths_args() -> Vec<String> {
+    [
+        "rev-parse",
+        "--git-path",
+        "rebase-merge",
+        "--git-path",
+        "rebase-apply",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
-/// 解析 [`state_args`] 的输出；不在变基时 None。
-pub fn parse_state(out: &[u8]) -> Option<Paused> {
-    let text = String::from_utf8_lossy(out);
-    let mut paused = Paused::default();
-    let mut found = false;
-    let (mut done, mut total) = (None, None);
-    for line in text.lines() {
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        let filled = || (!value.is_empty()).then(|| value.to_string());
-        match name {
-            "dir" => found = true,
-            "amend" => paused.amend = filled(),
-            "stopped-sha" => paused.stopped = filled(),
-            "msgnum" => done = value.parse().ok(),
-            "end" => total = value.parse().ok(),
-            "head-name" => paused.branch = filled().filter(|name| name.starts_with("refs/")),
-            "orig-head" => paused.orig_head = filled(),
-            "fr-split" => paused.split = value.split_ascii_whitespace().map(String::from).collect(),
-            "fr-curate" => paused.curating = true,
-            "done-last" => paused.reword_failed = value.starts_with(REWORD_EXEC),
-            "head" => paused.head = value.to_string(),
-            // 每个分支三行：引用名、开始前的位置、移过去以后的位置（还没移时是全 0）
-            "update-refs" => {
-                let fields: Vec<&str> = value.split_ascii_whitespace().collect();
-                paused.moved = fields
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|[name, from, _]| (name.to_string(), from.to_string()))
-                    .collect();
-            }
-            _ => {}
-        }
-    }
-    paused.step = done.zip(total);
-    found.then_some(paused)
+/// 读变基停在哪（见 [`Paused`]）：`paths` 是 [`paths_args`] 的输出，`head` 是现在的 HEAD。不在变基时
+/// None。`rebase-apply` 也是 `git am` 用的目录，里面有 `rebasing` 才是变基。
+pub fn read_state(root: &std::path::Path, paths: &[u8], head: &str) -> Option<Paused> {
+    let text = String::from_utf8_lossy(paths);
+    let mut lines = text.lines().map(|line| root.join(line.trim()));
+    let (merge, apply) = (lines.next()?, lines.next()?);
+    let dir = match () {
+        _ if merge.is_dir() => merge,
+        _ if apply.join("rebasing").is_file() => apply,
+        _ => return None,
+    };
+    let read = |name: &str| {
+        let bytes = std::fs::read(dir.join(name)).ok()?;
+        Some(String::from_utf8_lossy(&bytes).trim().to_string())
+    };
+    let filled = |name: &str| read(name).filter(|value| !value.is_empty());
+    let number = |name: &str| read(name).and_then(|value| value.parse().ok());
+    let words = |name: &str| -> Vec<String> {
+        let value = read(name).unwrap_or_default();
+        value.split_ascii_whitespace().map(String::from).collect()
+    };
+    // 每个分支三行：引用名、开始前的位置、移过去以后的位置（还没移时是全 0）
+    let moved = (words("update-refs").as_chunks::<3>().0.iter())
+        .map(|[name, from, _]| (name.clone(), from.clone()))
+        .collect();
+    let last_done = read("done").and_then(|done| done.lines().last().map(str::to_string));
+    Some(Paused {
+        amend: filled("amend"),
+        stopped: filled("stopped-sha"),
+        step: number("msgnum").zip(number("end")),
+        branch: filled("head-name").filter(|name| name.starts_with("refs/")),
+        orig_head: filled("orig-head"),
+        split: words("fr-split"),
+        head: head.to_string(),
+        moved,
+        curating: dir.join("fr-curate").exists(),
+        reword_failed: last_done.is_some_and(|line| line.starts_with(REWORD_EXEC)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 数每个提交改了几个文件() {
+        let out = "\u{1}aaa\n\nsrc/a.rs\nsrc/b.rs\n\u{1}bbb\n\u{1}ccc\n\nREADME.md\n";
+        let counts = parse_counts(out.as_bytes());
+        assert_eq!(counts.get("aaa"), Some(&2));
+        assert_eq!(counts.get("bbb"), Some(&0));
+        assert_eq!(counts.get("ccc"), Some(&1));
+    }
 
     fn item(id: &str, action: Action) -> Item {
         Item {
@@ -418,13 +473,33 @@ mod tests {
         );
     }
 
+    /// 在 `root` 下按 git 的样子摆一个变基目录（`rebase-merge`），写进这几个文件。
+    fn rebase_dir(root: &std::path::Path, files: &[(&str, &str)]) {
+        let dir = root.join("rebase-merge");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in files {
+            std::fs::write(dir.join(name), value).unwrap();
+        }
+    }
+
     #[test]
     fn 读出变基停在哪() {
-        assert_eq!(parse_state(b""), None);
-        let out = "dir=.git/rebase-merge\namend=aaa1 \nstopped-sha=bbb2 \nmsgnum=2 \nend=5 \n\
-                   head-name=refs/heads/main \norig-head=ccc3 \nfr-split=bbb2 ddd4 \nfr-curate=\n\
-                   head=aaa1\n";
-        let paused = parse_state(out.as_bytes()).unwrap();
+        let root = std::env::temp_dir().join(format!("fr-rebase-state-{}", std::process::id()));
+        let paths = b"rebase-merge\nrebase-apply\n";
+        assert_eq!(read_state(&root.join("none"), paths, "h"), None);
+        let files = [
+            ("amend", "aaa1\n"),
+            ("stopped-sha", "bbb2\n"),
+            ("msgnum", "2\n"),
+            ("end", "5\n"),
+            ("head-name", "refs/heads/main\n"),
+            ("orig-head", "ccc3\n"),
+            ("fr-split", "bbb2\nddd4\n"),
+            ("fr-curate", ""),
+        ];
+        rebase_dir(&root, &files);
+        let paused = read_state(&root, paths, "aaa1").unwrap();
         assert!(paused.curating);
         assert_eq!(paused.amend.as_deref(), Some("aaa1"));
         assert_eq!(paused.stopped.as_deref(), Some("bbb2"));
@@ -440,17 +515,22 @@ mod tests {
         };
         assert!(later.splitting() && !later.split_pending());
         // `break` 停下：没有 amend、stopped-sha；分离的 HEAD 上变基没有分支
-        let out = "dir=/r/.git/worktrees/w/rebase-merge\nmsgnum=1 \nend=3 \n\
-                   head-name=detached HEAD \nhead=fff6\n";
-        let paused = parse_state(out.as_bytes()).unwrap();
+        let files = [
+            ("msgnum", "1\n"),
+            ("end", "3\n"),
+            ("head-name", "detached HEAD\n"),
+        ];
+        rebase_dir(&root, &files);
+        let paused = read_state(&root, paths, "fff6").unwrap();
         assert_eq!((paused.amend, paused.stopped), (None, None));
         assert_eq!(paused.branch, None);
         // 没有 fr-curate：不是「整理提交」起的
         assert!(!paused.curating);
         assert!(!Paused::default().splitting());
         // update-refs：每个分支三行（引用名、开始前、移过去以后）
-        let out = "dir=d\nupdate-refs=refs/heads/x aaa 000 refs/heads/y bbb ccc \nhead=h\n";
-        let paused = parse_state(out.as_bytes()).unwrap();
+        let refs = "refs/heads/x\naaa\n000\nrefs/heads/y\nbbb\nccc\n";
+        rebase_dir(&root, &[("update-refs", refs)]);
+        let paused = read_state(&root, paths, "h").unwrap();
         assert_eq!(
             paused.moved,
             [
@@ -458,6 +538,7 @@ mod tests {
                 ("refs/heads/y".to_string(), "bbb".to_string()),
             ]
         );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -617,7 +698,10 @@ mod tests {
             let (running, _) = crate::exec::spawn(&dir, &args, stdin).unwrap();
             running.collect().unwrap()
         };
-        let state = || parse_state(&run(state_args(), None).0);
+        let state = || {
+            let paths = run(paths_args(), None).0;
+            read_state(&dir, &paths, &text(&["rev-parse", "HEAD"]))
+        };
         let own = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "t"]);
@@ -741,8 +825,9 @@ mod tests {
         let items = [item(&a, Action::Reword("新的说明".into()))];
         let (_, finished) = run(args(&base), Some(input(&items, &[])));
         assert_ne!(finished.code, Some(0), "钩子拒绝时变基应当停下");
-        let (out, _) = run(state_args(), None);
-        let paused = parse_state(&out).expect("停在改说明那行上");
+        let paths = run(paths_args(), None).0;
+        let head = text(&["rev-parse", "HEAD"]);
+        let paused = read_state(&dir, &paths, &head).expect("停在改说明那行上");
         assert!(paused.reword_failed, "{paused:?}");
         assert_eq!(text(&["log", "-1", "--format=%s"]), "a");
         let _ = run(["rebase", "--abort"].map(String::from).to_vec(), None);

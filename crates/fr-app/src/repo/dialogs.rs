@@ -4,6 +4,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -18,7 +19,6 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::ops::Step;
 use super::{Mode, RepoView};
 
 /// 对话框里「确定」要做的事，按钮和回车共用。
@@ -407,24 +407,20 @@ impl RepoView {
         self.ask(ask, window, cx, move |this, answer, window, cx| {
             let branch = answer.text;
             let switch = answer.checks.first().copied().unwrap_or(true);
-            let mut args: Vec<String> = if switch {
-                vec!["checkout".into(), "-q".into(), "-b".into()]
-            } else {
-                vec!["branch".into()]
-            };
-            args.push(branch.clone());
-            args.extend(start.as_ref().map(|(id, _)| id.clone()));
             let what = tf!("切换到 {branch}", branch = &branch);
+            let branch_create = write::BranchCreate {
+                name: branch,
+                start: start.as_ref().map(|(id, _)| id.clone()),
+                checkout: switch,
+                stash: false,
+            };
             let create =
                 move |this: &mut Self, stash: bool, window: &mut Window, cx: &mut Context<Self>| {
-                    this.run_stashed(
-                        tr("新建分支"),
-                        vec![Step::local(args.clone())],
+                    let write = Write::BranchCreate(write::BranchCreate {
                         stash,
-                        window,
-                        cx,
-                        |_, _, _, _| {},
-                    );
+                        ..branch_create.clone()
+                    });
+                    this.run_switch(tr("新建分支"), write, window, cx, |_, _, _| {});
                 };
             // 从别的提交新建并切换过去，工作区要换内容：有改动时先问怎么处理。
             // 从当前 HEAD 新建不用问，改动原样留着
@@ -544,21 +540,13 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, move |this, answer, window, cx| {
-            let untracked = answer.checks.first().copied().unwrap_or(false);
-            let args = fr_core::stash::push_mode_args(Some(&answer.text), untracked, mode);
-            this.run_op(
-                tr("贮藏"),
-                args,
-                None,
-                window,
-                cx,
-                move |_, out, window, cx| {
-                    // 贮藏了不提示（侧栏的贮藏里看得到）；没有改动时 git 也是成功退出，只在输出里说
-                    if String::from_utf8_lossy(&out.stdout).contains("No local changes") {
-                        window.push_notification(Notification::warning(tr("没有可贮藏的改动")), cx);
-                    }
-                },
-            );
+            let push = write::StashPush {
+                message: Some(answer.text),
+                include_untracked: answer.checks.first().copied().unwrap_or(false),
+                mode: Some(mode),
+                paths: None,
+            };
+            this.run_stash_push(push, window, cx);
         });
     }
 
@@ -584,29 +572,13 @@ impl RepoView {
             let Some(stash) = this.stash_now(&target) else {
                 return;
             };
-            let message = fr_core::stash::renamed_message(&stash.message, &answer.text);
-            let checks = vec![(
-                super::ops::args(&["rev-parse", "-q", "--verify", &stash.selector]),
-                Some(stash.target.clone()),
-            )];
-            // 先存新的、再删旧的：中途失败最多多出一份，不会让贮藏从列表里消失。新的压在最前面，
-            // 旧的往后挪一位
-            let Some(old) = shifted_selector(&stash.selector) else {
-                return;
+            let rename = write::StashRename {
+                stash: stash.selector.clone(),
+                message: fr_core::stash::renamed_message(&stash.message, &answer.text),
             };
-            let steps = vec![
-                Step::local(super::ops::args(&[
-                    "stash",
-                    "store",
-                    "-m",
-                    &message,
-                    &stash.target,
-                ])),
-                Step::local(super::ops::args(&["stash", "drop", "-q", &old])),
-            ];
-            this.verify_then(checks, window, cx, move |this, window, cx| {
-                this.run_seq(tr("重命名贮藏"), steps, window, cx, |_, _, _, _| {});
-            });
+            let expect = this.stash_expect(&stash.selector);
+            let ask = WriteAsk::new(&this.entry.path, Write::StashRename(rename)).expect(expect);
+            this.run_write(tr("重命名贮藏"), ask, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -635,22 +607,34 @@ impl RepoView {
             let Some(stash) = this.stash_now(&target) else {
                 return;
             };
-            let branch = answer.text;
-            let args = super::ops::args(&["stash", "branch", &branch, &stash.selector]);
-            let checks = vec![(
-                super::ops::args(&["rev-parse", "-q", "--verify", &stash.selector]),
-                Some(stash.target.clone()),
-            )];
-            this.verify_then(checks, window, cx, move |this, window, cx| {
-                this.run_op(
-                    tr("将贮藏转为分支"),
-                    args,
-                    None,
-                    window,
-                    cx,
-                    |this, _, _, cx| this.show_changes(cx),
-                );
-            });
+            let to_branch = write::StashBranch {
+                stash: stash.selector.clone(),
+                branch: answer.text,
+            };
+            let expect = this.stash_expect(&stash.selector);
+            let ask = WriteAsk::new(&this.entry.path, Write::StashBranch(to_branch)).expect(expect);
+            this.run_write(
+                tr("将贮藏转为分支"),
+                ask,
+                window,
+                cx,
+                |this, _, _, cx| this.show_changes(cx),
+            );
+        });
+    }
+
+    /// 贮藏（[`Write::StashPush`]）。贮藏了不提示（侧栏里看得到）；没有改动时 git 也成功退出，说一声。
+    fn run_stash_push(
+        &mut self,
+        push: write::StashPush,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = WriteAsk::new(&self.entry.path, Write::StashPush(push));
+        self.run_write(tr("贮藏"), ask, window, cx, |_, data, window, cx| {
+            if data.is_some_and(|data| data["saved"] == false) {
+                window.push_notification(Notification::warning(tr("没有可贮藏的改动")), cx);
+            }
         });
     }
 
@@ -705,60 +689,37 @@ impl RepoView {
         self.ask(ask, window, cx, move |this, answer, window, cx| {
             let untracked = answer.checks.first().copied().unwrap_or(false);
             let partial = only_picked && answer.checks.get(1).copied().unwrap_or(false);
-            let args = match partial {
+            let push = match partial {
                 true => {
                     // 改名的文件：原路径也要带上；选中的里有未跟踪的文件就连它们一起收
-                    let paths: Vec<&str> = picked
-                        .iter()
-                        .flat_map(|e| {
-                            std::iter::once(e.path.as_str()).chain(e.orig_path.as_deref())
-                        })
+                    let paths: Vec<String> = (picked.iter())
+                        .flat_map(|e| std::iter::once(&e.path).chain(e.orig_path.as_ref()))
+                        .cloned()
                         .collect();
-                    let has_untracked = picked.iter().any(|e| e.unstaged == Some(Kind::Untracked));
-                    fr_core::stash::push_paths_args(Some(&answer.text), has_untracked, &paths)
-                }
-                false => fr_core::stash::push_args(Some(&answer.text), untracked),
-            };
-            this.run_op(
-                tr("贮藏"),
-                args,
-                None,
-                window,
-                cx,
-                move |_, out, window, cx| {
-                    // 没有改动时 git 也是成功退出，只在输出里说一句
-                    if String::from_utf8_lossy(&out.stdout).contains("No local changes") {
-                        window.push_notification(Notification::warning(tr("没有可贮藏的改动")), cx);
+                    write::StashPush {
+                        message: Some(answer.text),
+                        include_untracked: picked
+                            .iter()
+                            .any(|e| e.unstaged == Some(Kind::Untracked)),
+                        mode: None,
+                        paths: Some(paths),
                     }
+                }
+                false => write::StashPush {
+                    message: Some(answer.text),
+                    include_untracked: untracked,
+                    mode: None,
+                    paths: None,
                 },
-            );
+            };
+            this.run_stash_push(push, window, cx);
         });
     }
 }
 
-/// 最前面又存进一份以后，原来的 `stash@{n}` 变成 `stash@{n+1}`。
-fn shifted_selector(selector: &str) -> Option<String> {
-    let n: usize = selector
-        .strip_prefix("stash@{")?
-        .strip_suffix('}')?
-        .parse()
-        .ok()?;
-    Some(format!("stash@{{{}}}", n + 1))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ref_name_error, shifted_selector};
-
-    #[test]
-    fn 存了新的以后旧贮藏往后挪一位() {
-        assert_eq!(shifted_selector("stash@{0}").as_deref(), Some("stash@{1}"));
-        assert_eq!(
-            shifted_selector("stash@{12}").as_deref(),
-            Some("stash@{13}")
-        );
-        assert_eq!(shifted_selector("abc"), None);
-    }
+    use super::ref_name_error;
 
     #[test]
     fn 分支名的规则() {

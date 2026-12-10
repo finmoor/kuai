@@ -100,7 +100,7 @@ fn remote_lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl RepoView {
-    /// 操作开始时（`run_steps`）调。
+    /// 写操作开始时调。
     pub(super) fn output_start(&mut self, label: SharedString, net: bool, push: bool) {
         self.output.start(label, net, push);
         self.output.scroll.scroll_to_bottom();

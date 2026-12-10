@@ -125,6 +125,7 @@ pub(super) async fn list_commits(
         range,
         pushed: check_pushed,
         limit: Some(MAX_LISTED),
+        ..Default::default()
     };
     match channel.repo_impact(&ask).await {
         Ok(impact) => listed(impact, author),

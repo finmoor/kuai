@@ -1665,6 +1665,7 @@ impl RepoView {
                 .then_some(fr_core::patch::WHOLE_FILE),
             ignore_ws: false,
             max_bytes: Some(PATCH_MAX),
+            disk: false,
         };
         let ws = self.ignore_ws;
         // 换了要看的提交：旧的详情和改动马上撤掉，免得高亮的是这个提交、下面显示的还是上一个的

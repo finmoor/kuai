@@ -30,7 +30,9 @@ pub const API: u32 = 1;
 /// - `skill`：给 AI 程序的 kuai 技能（`skill.*`，见 [`crate::skill`]）
 /// - `git`：kuaid 解析好的仓库数据（订阅主题 `repo`、`repo.status`、`repo.log` 这些，见
 ///   [`crate::repo`]）
-pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS, CAP_SKILL, CAP_GIT];
+/// - `git_write`：仓库的写（[`crate::write::METHODS`]、`repo.clone`）和写之前看的读
+///   （[`method::REPO_PREP`]）
+pub const CAPABILITIES: &[&str] = &[CAP_PROXY, CAP_HOSTS, CAP_SKILL, CAP_GIT, CAP_GIT_WRITE];
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -43,6 +45,9 @@ pub const CAP_SKILL: &str = "skill";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GIT: &str = "git";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_GIT_WRITE: &str = "git_write";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -90,12 +95,42 @@ pub mod method {
     pub const REPO_OP_MESSAGE: &str = "repo.op.message";
     pub const REPO_BRANCH_CONTAINS: &str = "repo.branch.contains";
     pub const REPO_STAGED: &str = "repo.staged";
+    pub const REPO_FINGERPRINT: &str = "repo.fingerprint";
+    pub const REPO_REBASE_PLAN: &str = "repo.rebase.plan";
+    pub const REPO_FILE_READ: &str = "repo.file.read";
+    pub const REPO_FILE_VERSION: &str = "repo.file.version";
+    pub const REPO_CONFLICT_MERGE: &str = "repo.conflict.merge";
+    pub const REPO_CONFLICT_RESOLVED: &str = "repo.conflict.resolved";
+    pub const REPO_PATCH_CHECK: &str = "repo.patch.check";
+    pub const REPO_PATCH_EXPORT: &str = "repo.patch.export";
+    pub const REPO_MERGE_PREVIEW: &str = "repo.merge.preview";
+    pub const REPO_REV_PARSE: &str = "repo.rev.parse";
+    pub const REPO_CONFIG_GET: &str = "repo.config.get";
+    pub const REPO_INIT: &str = "repo.init";
     pub const REPO_FETCH: &str = "repo.fetch";
     pub const REPO_PULL: &str = "repo.pull";
+    /// 回操作的流，参数见 [`crate::write::CloneAsk`]
+    pub const REPO_CLONE: &str = "repo.clone";
+    // 写的方法在 `crate::write::METHODS`（回的是操作的流）
     pub const OPERATION_GET: &str = "operation.get";
     pub const OPERATION_WAIT: &str = "operation.wait";
     pub const OPERATION_CANCEL: &str = "operation.cancel";
-    /// 仓库的读（能力 `git`），kuaid 都在自己的线程里做
+    /// 写之前看的读和建仓库（能力 `git_write`），也在 [`REPO_READS`] 里
+    pub const REPO_PREP: &[&str] = &[
+        REPO_FINGERPRINT,
+        REPO_REBASE_PLAN,
+        REPO_FILE_READ,
+        REPO_FILE_VERSION,
+        REPO_CONFLICT_MERGE,
+        REPO_CONFLICT_RESOLVED,
+        REPO_PATCH_CHECK,
+        REPO_PATCH_EXPORT,
+        REPO_MERGE_PREVIEW,
+        REPO_REV_PARSE,
+        REPO_CONFIG_GET,
+        REPO_INIT,
+    ];
+    /// 仓库的读和建仓库（能力 `git`，[`REPO_PREP`] 要 `git_write`），kuaid 都在自己的线程里做
     pub const REPO_READS: &[&str] = &[
         REPO_STATUS,
         REPO_LOG,
@@ -120,6 +155,18 @@ pub mod method {
         REPO_OP_MESSAGE,
         REPO_BRANCH_CONTAINS,
         REPO_STAGED,
+        REPO_FINGERPRINT,
+        REPO_REBASE_PLAN,
+        REPO_FILE_READ,
+        REPO_FILE_VERSION,
+        REPO_CONFLICT_MERGE,
+        REPO_CONFLICT_RESOLVED,
+        REPO_PATCH_CHECK,
+        REPO_PATCH_EXPORT,
+        REPO_MERGE_PREVIEW,
+        REPO_REV_PARSE,
+        REPO_CONFIG_GET,
+        REPO_INIT,
     ];
 
     pub const SESSION_LIST: &str = "session.list";

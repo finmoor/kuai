@@ -11,6 +11,7 @@ use std::rc::Rc;
 use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
@@ -20,7 +21,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use super::ops::Step;
 
 /// 一个上游已删除的分支，和它的提交在不在远程分支里。
 struct Gone {
@@ -63,29 +63,24 @@ async fn inspect(
     current: Option<&str>,
 ) -> Gone {
     let full = format!("refs/heads/{name}");
-    let count = ["rev-list", "--count", &full, "--not", "--remotes"];
+    // 不在任何远程分支上的提交有几个
+    let ask = fr_core::repo::ImpactAsk {
+        repo: repo.to_string(),
+        range: vec![full.clone()],
+        unpushed: true,
+        limit: Some(1),
+        ..Default::default()
+    };
     let count = channel
-        .git(repo, count.map(String::from).to_vec())
+        .repo_impact(&ask)
         .await
-        .and_then(|out| out.ok())
         .ok()
-        .and_then(|out| String::from_utf8_lossy(&out).trim().parse::<usize>().ok());
+        .map(|impact| impact.total);
     let (merged, detail) = match count {
         Some(0) => {
-            let contains = [
-                "for-each-ref",
-                "--count=300",
-                "--contains",
-                &full,
-                "--format=%(refname:short)",
-                "refs/remotes",
-            ];
-            let found = channel
-                .git(repo, contains.map(String::from).to_vec())
-                .await
-                .and_then(|out| out.ok())
+            let found = (channel.repo_branches_containing(repo, &full, true).await)
                 .ok()
-                .map(|out| String::from_utf8_lossy(&out).into_owned());
+                .map(|names| names.join("\n"));
             let detail = match found
                 .as_deref()
                 .and_then(|out| first_remote_branch(out, current))
@@ -260,34 +255,36 @@ impl RepoView {
         if names.is_empty() {
             return;
         }
-        let checks: Vec<super::ops::Check> = names
-            .iter()
-            .map(|(name, tip)| {
-                let full = format!("refs/heads/{name}");
-                let args = vec!["rev-parse".into(), "-q".into(), "--verify".into(), full];
-                (args, Some(tip.clone()))
+        let revs = (names.iter())
+            .map(|(name, tip)| write::Rev {
+                rev: format!("refs/heads/{name}"),
+                id: Some(tip.clone()),
             })
             .collect();
-        let mut args: Vec<String> = vec!["branch".into(), "-D".into(), "--".into()];
-        args.extend(names.iter().map(|(name, _)| name.clone()));
-        self.verify_then(checks, window, cx, move |this, window, cx| {
-            let steps = vec![super::ops::Step::local(args.clone())];
-            this.run_steps(
-                label,
-                steps,
-                window,
-                cx,
-                Box::new(move |this, result, window, cx| {
-                    // 批量删除可能只删掉一部分（别的工作树检出的那个删不了）就退出码非 0：
-                    // 不管成败，已经没了的都要记进「找回提交」
-                    this.record_deleted_branches(names.clone(), window, cx);
-                    match result {
-                        Ok(_) => this.sidebar.multi.clear(),
-                        Err(text) => this.failure(label, text, window, cx),
-                    }
-                }),
-            );
-        });
+        let delete = write::Names {
+            names: names.iter().map(|(name, _)| name.clone()).collect(),
+            force: true,
+        };
+        let expect = write::Expect {
+            revs,
+            ..Default::default()
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::BranchDelete(delete)).expect(expect);
+        self.run_write_with(
+            label,
+            ask,
+            window,
+            cx,
+            Box::new(move |this, result, window, cx| {
+                // 批量删除可能只删掉一部分（别的工作树检出的那个删不了）就退出码非 0：
+                // 不管成败，已经没了的都要记进「找回提交」
+                this.record_deleted_branches(names, window, cx);
+                match result {
+                    Ok(_) => this.sidebar.multi.clear(),
+                    Err(text) => this.failure(label, text, window, cx),
+                }
+            }),
+        );
     }
 
     /// 核对 `names`（名字和删之前指向的提交）里哪些分支现在确实不在了，只把这些记进「找回提交」。
@@ -300,25 +297,17 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let read = channel.git(
-            &self.entry.path,
-            vec![
-                "for-each-ref".into(),
-                "--format=%(refname)".into(),
-                "refs/heads".into(),
-            ],
-        );
+        let revs = (names.iter())
+            .map(|(name, _)| format!("refs/heads/{name}"))
+            .collect();
+        let read = channel.repo_rev_parse(&self.entry.path, revs);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(out) = read.await.ok().filter(|out| out.success()) else {
+            let Ok(now) = read.await else {
                 return;
             };
-            let alive: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::to_string)
-                .collect();
-            let gone: Vec<(String, String)> = names
-                .into_iter()
-                .filter(|(name, _)| !alive.contains(&format!("refs/heads/{name}")))
+            let gone: Vec<(String, String)> = (names.into_iter().zip(now))
+                .filter(|(_, now)| now.is_none())
+                .map(|(name, _)| name)
                 .collect();
             this.update(cx, |this, cx| {
                 if !gone.is_empty() {
@@ -491,19 +480,28 @@ impl RepoView {
         if count == 0 {
             return;
         }
-        let mut steps: Vec<Step> = Vec::new();
+        let mut to: Vec<write::PushTo> = Vec::new();
         for (remote, (known, fresh)) in plan {
             if !known.is_empty() {
-                let mut push = vec!["push".to_string(), "--progress".into(), remote.clone()];
-                push.extend(known);
-                steps.push(Step::net(push));
+                to.push(write::PushTo {
+                    remote: remote.clone(),
+                    refs: known,
+                    ..Default::default()
+                });
             }
             if !fresh.is_empty() {
-                let mut push = vec!["push".to_string(), "--progress".into(), "-u".into(), remote];
-                push.extend(fresh);
-                steps.push(Step::net(push));
+                to.push(write::PushTo {
+                    remote,
+                    refs: fresh,
+                    set_upstream: true,
+                    ..Default::default()
+                });
             }
         }
+        let push = write::Push {
+            to,
+            no_verify: false,
+        };
         let description = lines.join("\n");
         self.confirm_plain(
             tf!("推送 {count} 个分支？", count),
@@ -513,9 +511,10 @@ impl RepoView {
             cx,
             move |this, window, cx| {
                 // 推出去的就不再提供撤销：整批成功、只推成一部分都算
-                this.run_steps(
+                let ask = WriteAsk::new(&this.entry.path, Write::Push(push.clone()));
+                this.run_write_with(
                     tr("推送"),
-                    steps.clone(),
+                    ask,
                     window,
                     cx,
                     Box::new(|this, result, window, cx| {
@@ -545,16 +544,14 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let mut delete: Vec<String> = vec!["tag".into(), "-d".into(), "--".into()];
-                delete.extend(names.iter().cloned());
-                this.run_op(
-                    tr("删除标签"),
-                    delete,
-                    None,
-                    window,
-                    cx,
-                    |this, _, _, _| this.sidebar.multi.clear(),
-                );
+                let delete = write::Names {
+                    names: names.clone(),
+                    force: false,
+                };
+                let ask = WriteAsk::new(&this.entry.path, Write::TagDelete(delete));
+                this.run_write(tr("删除标签"), ask, window, cx, |this, _, _, _| {
+                    this.sidebar.multi.clear()
+                });
             },
         );
     }
@@ -566,10 +563,12 @@ impl RepoView {
             window.push_notification(Notification::warning(text), cx);
             return;
         }
-        let remote = self.default_remote();
-        let mut push = vec!["push".to_string(), "--progress".into(), remote.clone()];
-        push.extend(names.iter().map(|name| format!("refs/tags/{name}")));
-        self.run_net_op(tr("推送"), push, window, cx, |_, _, _, _| {});
+        let refs = names
+            .iter()
+            .map(|name| format!("refs/tags/{name}"))
+            .collect();
+        let push = super::menus::push_refs(self.default_remote(), refs);
+        self.run_push(tr("推送"), push, window, cx);
     }
 }
 

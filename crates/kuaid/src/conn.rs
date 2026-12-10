@@ -1148,8 +1148,8 @@ fn subscribe(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) -> 
     Ok(())
 }
 
-/// `operation.wait`：一个流，变了推一块（最快 0.2 秒一块），做完了以最后的样子结束。`cancel` 只是
-/// 不等了，操作照做。
+/// `operation.wait`（写的请求也是）：一个流，变了推一块（最快 0.2 秒一块），做完了马上以最后的样子
+/// 结束。`cancel` 只是不等了，操作照做。
 fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
     let flag = Arc::new(AtomicBool::new(false));
     conn.running
@@ -1177,7 +1177,7 @@ fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
                     ..Default::default()
                 };
                 conn.out.push_latest(id, &chunk, &[]);
-                std::thread::sleep(Duration::from_millis(200));
+                op.wait_done(Duration::from_millis(200));
             }
         }
         conn.running.lock().unwrap().remove(&id);
@@ -1185,7 +1185,7 @@ fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
 }
 
 /// 仓库的读请求：都要跑 git、可能等 git，在自己的线程里做；`cancel` 停下等的。
-fn repo_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+fn repo_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, payload: Vec<u8>) {
     let id = request.id;
     let flag = Arc::new(AtomicBool::new(false));
     conn.running
@@ -1196,7 +1196,7 @@ fn repo_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
     let lang = fr_core::i18n::lang();
     std::thread::spawn(move || {
         let _lang = fr_core::i18n::scoped(Some(lang));
-        let result = repos.handle(&request.method, request.params, &flag);
+        let result = repos.handle(&request.method, request.params, payload, &flag);
         conn.running.lock().unwrap().remove(&id);
         match result {
             Ok((result, payload)) => {
@@ -1335,7 +1335,29 @@ fn handle(
                 conn.reply(id, Err(err));
             }
         }
-        method if m::REPO_READS.contains(&method) => repo_request(shared, conn, request),
+        method if m::REPO_READS.contains(&method) => repo_request(shared, conn, request, payload),
+        method if fr_core::write::METHODS.contains(&method) => {
+            let ask = match fr_core::write::WriteAsk::parse(method, request.params, payload) {
+                Some(Ok(ask)) => ask,
+                Some(Err(err)) => return conn.reply(id, Err(bad(err))),
+                None => return conn.reply(id, Err(bad_param("method"))),
+            };
+            let op = shared
+                .operations
+                .start(method, std::slice::from_ref(&ask.repo));
+            shared.repos.write(op.clone(), ask, conn.env());
+            wait_operation(conn, id, op);
+        }
+        m::REPO_CLONE => {
+            let ask: fr_core::write::CloneAsk = match serde_json::from_value(request.params) {
+                Ok(ask) => ask,
+                Err(err) => return conn.reply(id, Err(bad(err))),
+            };
+            let target = format!("{}/{}", ask.parent.trim_end_matches(['/', '\\']), ask.name);
+            let op = shared.operations.start(m::REPO_CLONE, &[target]);
+            shared.repos.clone_repo(op.clone(), ask, conn.env());
+            wait_operation(conn, id, op);
+        }
         m::REPO_FETCH | m::REPO_PULL => {
             let ask: fr_core::operation::RemoteAsk =
                 match serde_json::from_value(request.params).map_err(bad) {
@@ -2728,6 +2750,14 @@ fn git_version() -> String {
 mod tunnel_tests;
 
 #[cfg(test)]
+#[path = "conn_write_tests.rs"]
+mod write_tests;
+
+#[cfg(test)]
+#[path = "conn_prep_tests.rs"]
+mod prep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::term::tests::fake_registry;
@@ -3795,7 +3825,8 @@ mod tests {
                 protocol::CAP_PROXY,
                 protocol::CAP_HOSTS,
                 protocol::CAP_SKILL,
-                protocol::CAP_GIT
+                protocol::CAP_GIT,
+                protocol::CAP_GIT_WRITE
             ]
         );
         assert_eq!(hello.build, "1.0.0-abc");
@@ -4719,8 +4750,8 @@ mod tests {
         assert!(String::from_utf8_lossy(&payload).starts_with("git version"));
     }
 
-    /// 客户端取消 git 时不丢下请求，等这边回话（[`fr_channel`] 的 `git_cancellable` 靠它知道 git
-    /// 真的退出了）：杀掉以后照常回一个结果，退出码是空的。
+    /// 客户端取消 git 时不丢下请求，等这边回话（旧版客户端靠它知道 git 真的退出了）：杀掉以后照常回
+    /// 一个结果，退出码是空的。
     #[test]
     fn 取消的_git_退出以后照常回话() {
         let (terms, _) = fake_registry();

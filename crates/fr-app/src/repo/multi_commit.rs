@@ -8,6 +8,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
@@ -20,7 +21,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::menus::MenuFn;
-use super::ops::args;
 use crate::ui;
 
 /// 选中的一个提交。
@@ -154,13 +154,13 @@ impl RepoView {
         if picked.is_empty() {
             return;
         }
-        let mut pick = args(&["cherry-pick"]);
-        // 合并提交要说明相对哪个父提交：取第一个，和界面上显示的改动一致
-        if picked.iter().any(|p| p.merge) {
-            pick.extend(args(&["-m", "1"]));
-        }
-        pick.extend(picked.iter().rev().map(|p| p.id.clone()));
-        self.run_op(tr("挑拣"), pick, None, window, cx, |this, _, _, _| {
+        // 从旧到新；合并提交相对第一个父提交，和界面上显示的改动一致
+        let pick = write::Picks {
+            ids: picked.iter().rev().map(|p| p.id.clone()).collect(),
+            mainline: picked.iter().any(|p| p.merge),
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::CherryPick(pick));
+        self.run_write(tr("挑拣"), ask, window, cx, |this, _, _, _| {
             this.clear_multi_commits()
         });
     }
@@ -171,11 +171,10 @@ impl RepoView {
         if picked.is_empty() {
             return;
         }
-        let mut revert = args(&["revert", "--no-edit"]);
-        if picked.iter().any(|p| p.merge) {
-            revert.extend(args(&["-m", "1"]));
-        }
-        revert.extend(picked.iter().map(|p| p.id.clone()));
+        let revert = write::Picks {
+            ids: picked.iter().map(|p| p.id.clone()).collect(),
+            mainline: picked.iter().any(|p| p.merge),
+        };
         let count = picked.len();
         let description = tf!(
             "将为 {count} 个提交各创建一个还原提交，顺序从新到旧。",
@@ -188,14 +187,10 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                this.run_op(
-                    tr("还原"),
-                    revert.clone(),
-                    None,
-                    window,
-                    cx,
-                    |this, _, _, _| this.clear_multi_commits(),
-                );
+                let ask = WriteAsk::new(&this.entry.path, Write::Revert(revert.clone()));
+                this.run_write(tr("还原"), ask, window, cx, |this, _, _, _| {
+                    this.clear_multi_commits()
+                });
             },
         );
     }
@@ -226,7 +221,7 @@ impl RepoView {
     /// 选中的提交当补丁的来源（新的在前，`format-patch` 出来就是旧的在前）。
     pub(super) fn picked_patch_source(&self) -> super::patch_io::Source {
         let ids = self.picked_commits().into_iter().map(|p| p.id).collect();
-        super::patch_io::Source::Commits(ids)
+        super::patch_io::Source::Commits { ids }
     }
 
     /// 把选中的提交导出成一个补丁文件（`git format-patch`，从旧到新），存到本机选的位置。

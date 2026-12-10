@@ -16,7 +16,7 @@ use gpui_kit::*;
 use crate::app_state::{AppState, ConnStatus};
 use crate::browser::{BrowserEvent, RemoteBrowser};
 use crate::clone::{drive_root, expand_home, join};
-use crate::open_dir::{self, Found};
+use crate::open_dir;
 use crate::settings::RepoEntry;
 
 pub enum NewProjectEvent {
@@ -265,16 +265,7 @@ async fn make(channel: &Channel, parent: &str, name: &str, target: &str) -> Resu
         .fs_mkdir(parent, name)
         .await
         .map_err(|err| tf!("无法创建文件夹：{err}", err = format!("{err:#}")))?;
-    let failed = |err: &dyn std::fmt::Display| tf!("初始化仓库失败：{err}", err);
-    channel
-        .git(target, vec!["init".to_string()])
-        .await
-        .and_then(|out| out.ok())
-        .map_err(|err| failed(&format!("{err:#}")))?;
-    match open_dir::find(channel, target).await? {
-        Found::Repo(root) => Ok(root),
-        Found::NotRepo => Err(failed(&target)),
-    }
+    open_dir::init(channel, target).await
 }
 
 impl Render for NewProjectView {

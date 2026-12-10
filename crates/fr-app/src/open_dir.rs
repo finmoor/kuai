@@ -262,17 +262,13 @@ fn run_init<T: 'static>(
     .detach();
 }
 
-/// `git init`，再取仓库的根目录。
-async fn init(channel: &Channel, dir: &str) -> Result<String, String> {
+/// 在已有的目录里建仓库，回仓库根（git 给的写法）。
+pub(crate) async fn init(channel: &Channel, dir: &str) -> Result<String, String> {
     let failed = |err: &dyn std::fmt::Display| tf!("初始化仓库失败：{err}", err);
-    channel
-        .git(dir, args(&["init"]))
-        .await
-        .and_then(|out| out.ok())
-        .map_err(|err| failed(&format!("{err:#}")))?;
-    match find(channel, dir).await? {
-        Found::Repo(root) => Ok(root),
-        Found::NotRepo => Err(failed(&dir)),
+    match channel.repo_init(dir).await {
+        Ok(Some(root)) => Ok(root),
+        Ok(None) => Err(failed(&dir)),
+        Err(err) => Err(failed(&format!("{err:#}"))),
     }
 }
 
@@ -284,8 +280,4 @@ pub(crate) fn entry(server: Option<String>, root: &str) -> RepoEntry {
         _ => root.to_string(),
     };
     RepoEntry { server, path }
-}
-
-fn args(list: &[&str]) -> Vec<String> {
-    list.iter().map(|arg| arg.to_string()).collect()
 }

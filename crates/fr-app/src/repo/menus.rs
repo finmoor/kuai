@@ -3,11 +3,11 @@
 //!
 //! 菜单在点右键时才构建；构建函数里只带要用到的名字和哈希，点了菜单项再回到 [`RepoView`] 上执行。
 
-use fr_channel::GitOutput;
 use fr_core::i18n::{tr, tr_key};
 use fr_core::state::InProgress;
 use fr_core::status::{Entry, Kind};
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -19,7 +19,6 @@ use super::compare::End;
 use super::dialogs::{Ask, Hint, ref_name_error};
 use super::history::Scope;
 use super::impact::{Impact, Listed, Row, Tone, find_row, list_commits};
-use super::ops::{Step, args};
 use super::sidebar::SideItem;
 use super::sidebar::SideSection;
 use super::{RepoEvent, RepoView};
@@ -29,7 +28,7 @@ use crate::settings::RepoEntry;
 struct MergeMode {
     label: &'static str,
     detail: &'static str,
-    flag: Option<&'static str>,
+    mode: Option<write::MergeMode>,
 }
 
 /// 合并对话框里可以选的做法，第一种是默认的。
@@ -37,41 +36,24 @@ const MERGE_MODES: [MergeMode; 4] = [
     MergeMode {
         label: tr_key("默认"),
         detail: tr_key("优先快进，否则生成合并提交。"),
-        flag: None,
+        mode: None,
     },
     MergeMode {
         label: tr_key("始终生成合并提交（--no-ff）"),
         detail: tr_key("在提交历史中保留合并记录。"),
-        flag: Some("--no-ff"),
+        mode: Some(write::MergeMode::NoFf),
     },
     MergeMode {
         label: tr_key("仅快进（--ff-only）"),
         detail: tr_key("无法快进则不合并。"),
-        flag: Some("--ff-only"),
+        mode: Some(write::MergeMode::FfOnly),
     },
     MergeMode {
         label: tr_key("压缩合并（--squash）"),
         detail: tr_key("改动压缩后放入暂存区，不记录合并关系，需自行提交。"),
-        flag: Some("--squash"),
+        mode: Some(write::MergeMode::Squash),
     },
 ];
-
-/// `git merge` 的参数。
-fn merge_args(name: &str, flag: Option<&str>, no_commit: bool) -> Vec<String> {
-    let mut merge = args(&["merge", "--no-edit"]);
-    merge.extend(flag.map(String::from));
-    if no_commit {
-        // 能快进的合并没有「提交之前」这一步，git 会直接快进，`--no-commit` 等于没说；
-        // 所以默认做法下勾了「先不提交」就不让它快进，这样才停得下来
-        if flag.is_none() {
-            merge.push("--no-ff".into());
-        }
-        merge.push("--no-commit".into());
-    }
-    // 名字以 `-` 开头（取来的标签可以这样）也不会被当成选项
-    merge.extend(["--".into(), name.to_string()]);
-    merge
-}
 
 /// 合并时交给 git 的名字（`full` 是完整引用名）。一般用短名：合并说明里写的就是它（「Merge branch
 /// 'feat'」）。git 认短名时先看 `refs/<短名>`，再看标签、本地分支、远程分支；短名会被认成别的引用时
@@ -86,14 +68,6 @@ fn merge_rev(short: &str, full: &str, refs: &fr_core::refs::Refs) -> String {
         || (short.contains('/') && ["heads", "tags", "remotes", "notes"].contains(&first))
         || short.starts_with('-');
     if shadowed { full } else { short }.to_string()
-}
-
-/// `git tag` 的参数：填了说明是带说明的标签（`-a -m`），没填是轻量标签。
-fn tag_args(name: &str, message: &str, target: &str) -> Vec<String> {
-    match message.is_empty() {
-        true => args(&["tag", name, target]),
-        false => args(&["tag", "-a", "-m", message, name, target]),
-    }
 }
 
 /// 构建菜单的函数，交给组件库的 `context_menu`。
@@ -120,32 +94,45 @@ fn copy_item(label: impl Into<SharedString>, text: String) -> PopupMenuItem {
     })
 }
 
-/// 推送一个本地分支的参数。强制推送时 `lease` 是远程上的那个分支应当指向哪（里面是 None 表示远程上
-/// 应当还没有它），不强推是 None。
-pub(super) fn push_args(
+/// 把本地分支 `name` 推到 `remote` 上的 `remote_branch`（写完整引用名：本地有同名的标签时短名会
+/// 认错）。强制推送时 `lease` 是远程上的那个分支应当指向哪（里面是 None 表示远程上应当还没有它），
+/// 不强推是 None。
+pub(super) fn push_branch_to(
     name: &str,
     remote: &str,
     remote_branch: &str,
     set_upstream: bool,
     lease: Option<&Option<String>>,
-) -> Vec<String> {
-    let mut push = args(&["push", "--progress"]);
-    if let Some(expect) = lease {
-        let id = expect.as_deref().unwrap_or_default();
-        push.push(format!(
-            "--force-with-lease=refs/heads/{remote_branch}:{id}"
-        ));
+) -> write::Push {
+    let target = format!("refs/heads/{remote_branch}");
+    let lease = lease.map(|id| write::Lease {
+        name: target.clone(),
+        id: id.clone().unwrap_or_default(),
+    });
+    let to = write::PushTo {
+        remote: remote.to_string(),
+        refs: vec![format!("refs/heads/{name}:{target}")],
+        set_upstream,
+        lease,
+        ..Default::default()
+    };
+    write::Push {
+        to: vec![to],
+        no_verify: false,
     }
-    if set_upstream {
-        push.push("--set-upstream".into());
+}
+
+/// 推送到 `remote` 的这几个引用（完整引用名，`:` 开头的是删除远程的）。
+pub(super) fn push_refs(remote: String, refs: Vec<String>) -> write::Push {
+    let to = write::PushTo {
+        remote,
+        refs,
+        ..Default::default()
+    };
+    write::Push {
+        to: vec![to],
+        no_verify: false,
     }
-    // 写完整引用名：本地有同名的标签时短名会认错；`--` 之后名字以 `-` 开头也不会被当成选项
-    push.extend([
-        "--".into(),
-        remote.to_string(),
-        format!("refs/heads/{name}:refs/heads/{remote_branch}"),
-    ]);
-    push
 }
 
 fn short(id: &str) -> &str {
@@ -420,7 +407,9 @@ impl RepoView {
             let menu = super::patch_io::patch_items(
                 menu,
                 &view,
-                super::patch_io::Source::Commits(vec![id.clone()]),
+                super::patch_io::Source::Commits {
+                    ids: vec![id.clone()],
+                },
             );
             let menu = match &web {
                 Some((web, flavor)) => super::web::commit_items(
@@ -908,7 +897,7 @@ impl RepoView {
                     let menu = super::patch_io::patch_items(
                         menu,
                         &view,
-                        super::patch_io::Source::Stash(target.clone()),
+                        super::patch_io::Source::Stash { id: target.clone() },
                     )
                     .separator();
                     menu.item(item(
@@ -1001,12 +990,16 @@ impl RepoView {
                             .item(item(
                                 &view,
                                 tf!("整个文件采用{ours}（ours）…", ours),
-                                move |this, w, cx| this.resolve_with(a.clone(), "--ours", w, cx),
+                                move |this, w, cx| {
+                                    this.resolve_with(a.clone(), write::Side::Ours, w, cx)
+                                },
                             ))
                             .item(item(
                                 &view,
                                 tf!("整个文件采用{theirs}（theirs）…", theirs),
-                                move |this, w, cx| this.resolve_with(b.clone(), "--theirs", w, cx),
+                                move |this, w, cx| {
+                                    this.resolve_with(b.clone(), write::Side::Theirs, w, cx)
+                                },
                             ))
                             .separator();
                     }
@@ -1321,10 +1314,16 @@ impl RepoView {
                     &view,
                     tr("推送所有标签（--tags）"),
                     |this, w, cx| {
-                        let remote = this.default_remote();
-                        let mut push = args(&["push", "--progress", "--tags", "--"]);
-                        push.push(remote);
-                        this.run_net_op(tr("推送"), push, w, cx, |_, _, _, _| {});
+                        let to = write::PushTo {
+                            remote: this.default_remote(),
+                            tags: true,
+                            ..Default::default()
+                        };
+                        let push = write::Push {
+                            to: vec![to],
+                            no_verify: false,
+                        };
+                        this.run_push(tr("推送"), push, w, cx);
                     },
                 ))
                 .separator()
@@ -1360,21 +1359,14 @@ impl RepoView {
             window,
             cx,
             move |this, stash, window, cx| {
-                let rev = rev.clone();
-                let checkout = vec![
-                    "checkout".into(),
-                    "-q".into(),
-                    "--detach".into(),
-                    rev.clone(),
-                ];
-                this.run_stashed(
-                    tr("检出"),
-                    vec![Step::local(checkout)],
+                let checkout = write::Checkout {
+                    target: rev.clone(),
+                    detach: true,
                     stash,
-                    window,
-                    cx,
-                    |_, _, _, _| {},
-                );
+                    ..Default::default()
+                };
+                let write = Write::Checkout(checkout);
+                this.run_switch(tr("检出"), write, window, cx, |_, _, _| {});
             },
         );
     }
@@ -1386,23 +1378,17 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut pick = args(&["cherry-pick"]);
-        if is_merge {
-            // 合并提交要说明相对哪个父提交：取第一个，和界面上显示的改动一致
-            pick.extend(args(&["-m", "1"]));
-        }
-        pick.push(id.clone());
+        // 合并提交相对第一个父提交，和界面上显示的改动一致
+        let pick = write::Picks {
+            ids: vec![id.clone()],
+            mainline: is_merge,
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::CherryPick(pick));
         let point = self.undo_point();
-        self.run_op(
-            tr("挑拣"),
-            pick,
-            None,
-            window,
-            cx,
-            move |this, _, w, cx| {
-                this.notify_undoable(tf!("已挑拣 {id}", id = short(&id)), point, w, cx);
-            },
-        );
+        self.run_write(tr("挑拣"), ask, window, cx, move |this, data, w, cx| {
+            let text = tf!("已挑拣 {id}", id = short(&id));
+            this.notify_written(text, point, data.as_ref(), w, cx);
+        });
     }
 
     fn revert_commit(
@@ -1412,23 +1398,16 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut revert = args(&["revert", "--no-edit"]);
-        if is_merge {
-            revert.extend(args(&["-m", "1"]));
-        }
-        revert.push(id.clone());
+        let revert = write::Picks {
+            ids: vec![id.clone()],
+            mainline: is_merge,
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::Revert(revert));
         let point = self.undo_point();
-        self.run_op(
-            tr("还原"),
-            revert,
-            None,
-            window,
-            cx,
-            move |this, _, w, cx| {
-                let text = tf!("已还原 {id}", id = short(&id));
-                this.notify_undoable(text, point, w, cx);
-            },
-        );
+        self.run_write(tr("还原"), ask, window, cx, move |this, data, w, cx| {
+            let text = tf!("已还原 {id}", id = short(&id));
+            this.notify_written(text, point, data.as_ref(), w, cx);
+        });
     }
 
     fn reset_to(
@@ -1450,28 +1429,29 @@ impl RepoView {
             let staged = status.entries.iter().filter(|e| e.staged.is_some()).count();
             (worktree, staged)
         });
-        let reset = vec!["reset".into(), flag.into(), id.clone()];
+        let mode = match flag {
+            "--soft" => write::ResetMode::Soft,
+            "--hard" => write::ResetMode::Hard,
+            _ => write::ResetMode::Mixed,
+        };
         let range = vec![format!("{id}..HEAD")];
         let (target, label) = (short(&id).to_string(), cur.clone());
         // 确认框写的是现在这个分支：确认时 HEAD 已经换了（切了分支、别处提交了）就不重置，不然动的
         // 是确认框里没写的那个分支，--hard 还丢掉它的改动
-        let checks = self.head_checks();
+        let expect = self.head_expect();
         let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let (id, cur, reset) = (id.clone(), cur.clone(), reset.clone());
-            this.verify_then(checks.clone(), window, cx, move |this, window, cx| {
-                // 撤销只把分支放回去：--hard 丢掉的没提交的改动回不来（确认框里写了）
-                let point = this.undo_point();
-                this.run_op(
-                    tr("重置"),
-                    reset,
-                    None,
-                    window,
-                    cx,
-                    move |this, _, w, cx| {
-                        let text = tf!("{cur} 已重置到 {id}", cur, id = short(&id));
-                        this.notify_undoable(text, point, w, cx);
-                    },
-                );
+            let (id, cur) = (id.clone(), cur.clone());
+            let reset = write::Reset {
+                target: id.clone(),
+                mode,
+                refs: Vec::new(),
+            };
+            let ask = WriteAsk::new(&this.entry.path, Write::Reset(reset)).expect(expect.clone());
+            // 撤销只把分支放回去：--hard 丢掉的没提交的改动回不来（确认框里写了）
+            let point = this.undo_point();
+            this.run_write(tr("重置"), ask, window, cx, move |this, data, w, cx| {
+                let text = tf!("{cur} 已重置到 {id}", cur, id = short(&id));
+                this.notify_written(text, point, data.as_ref(), w, cx);
             });
         };
         let Some(channel) = self.channel.clone() else {
@@ -1602,32 +1582,31 @@ impl RepoView {
             cx,
             move |this, picked, checks, window, cx| {
                 let mode = MERGE_MODES.get(picked).unwrap_or(&MERGE_MODES[0]);
-                let no_commit = checks.first().copied().unwrap_or(false);
-                let merge = merge_args(&rev, mode.flag, no_commit);
-                let (name, squash) = (name.clone(), mode.flag == Some("--squash"));
+                let merge = write::Merge {
+                    rev: rev.clone(),
+                    mode: mode.mode,
+                    no_commit: checks.first().copied().unwrap_or(false),
+                };
+                let ask = WriteAsk::new(&this.entry.path, Write::Merge(merge));
+                let name = name.clone();
                 let point = this.undo_point();
-                this.run_op(
-                    tr("合并"),
-                    merge,
-                    None,
-                    window,
-                    cx,
-                    move |this, out, w, cx| {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        if squash {
-                            // 改动只是放进了暂存区，还要人写说明提交：说一声
+                this.run_write(tr("合并"), ask, window, cx, move |this, data, w, cx| {
+                    match data.as_ref().and_then(|data| data["result"].as_str()) {
+                        // 改动只是放进了暂存区，还要人写说明提交：说一声
+                        Some("squashed") => {
                             this.show_changes(cx);
                             let text = tf!("已压缩合并 {name}，请填写说明后提交。", name);
                             w.push_notification(Notification::info(text), cx);
-                        } else if no_commit && !stdout.contains("Fast-forward") {
-                            // 停在提交前：横幅里写着，不另提示
-                            this.show_changes(cx);
-                        } else {
-                            // 合并完成（生成了合并提交或快进了）：当场能撤销
-                            this.notify_undoable(tf!("已合并 {name}", name), point, w, cx);
                         }
-                    },
-                );
+                        // 停在提交前：横幅里写着，不另提示
+                        Some("stopped") => this.show_changes(cx),
+                        // 合并完成（生成了合并提交或快进了）：当场能撤销
+                        _ => {
+                            let text = tf!("已合并 {name}", name);
+                            this.notify_written(text, point, data.as_ref(), w, cx);
+                        }
+                    }
+                });
             },
         );
     }
@@ -1721,25 +1700,22 @@ impl RepoView {
             cx,
             move |this, window, cx| {
                 let shown = shown.clone();
-                // 参数里总带着 --autostash：不按确认框打开时的状态决定，开着的这一会儿工作区可能变了
-                let rebase = vec!["rebase".into(), "--autostash".into(), target.clone()];
+                // 总带着 --autostash：不按确认框打开时的状态决定，开着的这一会儿工作区可能变了
+                let rebase = Write::Rebase(write::Rebase {
+                    onto: target.clone(),
+                });
+                let ask = WriteAsk::new(&this.entry.path, rebase);
                 let point = this.undo_point();
-                this.run_op(
-                    tr("变基"),
-                    rebase,
-                    None,
-                    window,
-                    cx,
-                    move |this, _, w, cx| {
-                        this.notify_undoable(tf!("已变基到 {shown}", shown), point, w, cx);
-                    },
-                );
+                this.run_write(tr("变基"), ask, window, cx, move |this, data, w, cx| {
+                    let text = tf!("已变基到 {shown}", shown);
+                    this.notify_written(text, point, data.as_ref(), w, cx);
+                });
             },
         );
     }
 
     /// 拉取一个不是当前的本地分支：从 `upstream`（`远程/分支`）获取，能快进就把分支挪过去，
-    /// 工作区不动。本地有上游没有的提交时 git 会拒绝（那得切过去合并或变基）。
+    /// 工作区不动。本地有上游没有的提交、在哪个工作树里检出着的不动（那得切过去合并或变基）。
     fn fast_forward_branch(
         &mut self,
         name: String,
@@ -1747,33 +1723,16 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((remote, remote_branch)) = upstream.split_once('/') else {
+        let Some((remote, branch)) = self.split_remote_ref(&upstream) else {
             return;
         };
-        let fetch = vec![
-            "fetch".into(),
-            "--progress".into(),
-            remote.into(),
-            format!("{remote_branch}:{name}"),
-        ];
-        self.run_steps(
-            tr("拉取"),
-            vec![Step::net(fetch)],
-            window,
-            cx,
-            Box::new(move |this, result, window, cx| match result {
-                Ok(_) => {}
-                Err(text) if text.contains("non-fast-forward") => {
-                    let text = tf!(
-                        "{name} 无法快进到 {upstream}，请切换到该分支后拉取。",
-                        name,
-                        upstream
-                    );
-                    window.push_notification(Notification::warning(text), cx);
-                }
-                Err(text) => this.failure(tr("拉取"), text, window, cx),
-            }),
-        );
+        let ff = write::FastForward {
+            name,
+            remote,
+            branch,
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::FastForward(ff));
+        self.run_write(tr("拉取"), ask, window, cx, |_, _, _, _| {});
     }
 
     /// 推送一个本地分支：有上游就推到上游，没有就推到默认远程的同名分支并设为上游。
@@ -1798,10 +1757,8 @@ impl RepoView {
         if set_upstream {
             return self.push_new_branch(name, window, cx);
         }
-        let push = push_args(&name, &remote, &remote_branch, set_upstream, None);
-        self.run_net_op(tr("推送"), push, window, cx, |this, _, w, cx| {
-            this.pushed(w, cx)
-        });
+        let push = push_branch_to(&name, &remote, &remote_branch, set_upstream, None);
+        self.run_push(tr("推送"), push, window, cx);
     }
 
     /// 强制推送：先取一次远程的这个分支，列出只在远程上、推送后会被移除的提交，再确认。
@@ -1819,36 +1776,28 @@ impl RepoView {
         };
         let repo = self.entry.path.clone();
         let tracking = format!("refs/remotes/{remote}/{remote_branch}");
-        let mut fetch: Vec<String> = fr_core::askpass::NO_PROMPT.map(String::from).to_vec();
-        fetch.extend(args(&["fetch", "--quiet", "--", &remote]));
-        fetch.push(format!("+refs/heads/{remote_branch}:{tracking}"));
+        // 后台的获取：不问密码（要密码的算失败，按上次获取的说），别的写来了让路
+        let fetch = write::Fetch {
+            remote: Some(remote.clone()),
+            prune: false,
+            background: true,
+        };
+        let fetch = WriteAsk::new(&repo, Write::Fetch(fetch));
         let id = self.activity.begin(
             tr("强制推送前获取").into(),
-            format!("git {}", fetch.join(" ")),
+            format!("git fetch --quiet -- {remote}"),
         );
         self.op_progress = Some(tr("正在获取远程…").into());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let fetched = channel.git(&repo, fetch).await;
-            let fetch_error = match &fetched {
-                Ok(out) if out.success() => None,
-                Ok(out) => Some(out.stderr.trim().to_string()),
-                Err(err) => Some(format!("{err:#}")),
-            };
+            let fetched = super::ops::write_now(&channel, &fetch, |_| {}).await;
+            let fetch_error = fetched.result.as_ref().err().cloned();
+            let record = (fetched.output)
+                .ok_or_else(|| anyhow::anyhow!(fetch_error.clone().unwrap_or_default()));
             // 远程上的这个分支现在指向哪（取不到时是上次取到的）：推送时按它比（--force-with-lease）
-            let verify = args(&[
-                "rev-parse",
-                "-q",
-                "--verify",
-                &format!("{tracking}^{{commit}}"),
-            ]);
-            let expect = channel
-                .git(&repo, verify)
-                .await
+            let expect = (channel.repo_rev_parse(&repo, vec![tracking.clone()]).await)
                 .ok()
-                .filter(GitOutput::success)
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                .filter(|id| !id.is_empty());
+                .and_then(|mut found| found.pop().flatten());
             let local = format!("refs/heads/{name}");
             let (lost, pushed) = match &expect {
                 Some(_) => {
@@ -1872,8 +1821,9 @@ impl RepoView {
             };
             this.update_in(cx, |this, window, cx| {
                 this.op_progress = None;
-                this.activity.end(id, &fetched, false);
-                let push = push_args(&name, &remote, &remote_branch, set_upstream, Some(&expect));
+                this.activity.end(id, &record, fetched.cancelled);
+                let push =
+                    push_branch_to(&name, &remote, &remote_branch, set_upstream, Some(&expect));
                 this.confirm_force_push(
                     name,
                     remote,
@@ -1902,7 +1852,7 @@ impl RepoView {
         lost: Listed,
         pushed: Listed,
         fetch_error: Option<String>,
-        push: Vec<String>,
+        push: write::Push,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1973,11 +1923,7 @@ impl RepoView {
             true,
             window,
             cx,
-            move |this, window, cx| {
-                this.run_net_op(tr("推送"), push.clone(), window, cx, |this, _, w, cx| {
-                    this.pushed(w, cx)
-                });
-            },
+            move |this, window, cx| this.run_push(tr("推送"), push.clone(), window, cx),
         );
     }
 
@@ -2004,23 +1950,20 @@ impl RepoView {
             if new == old {
                 return;
             }
-            let rename = vec!["branch".into(), "-m".into(), old.clone(), new.clone()];
-            this.run_op(tr("重命名"), rename, None, window, cx, |_, _, _, _| {});
+            let rename = write::BranchRename {
+                from: old.clone(),
+                to: new,
+            };
+            let ask = WriteAsk::new(&this.entry.path, Write::BranchRename(rename));
+            this.run_write(tr("重命名"), ask, window, cx, |_, _, _, _| {});
         });
     }
 
     fn delete_remote_branch(&mut self, full: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((remote, branch)) = full.split_once('/') else {
+        let Some((remote, branch)) = self.split_remote_ref(&full) else {
             return;
         };
-        let delete = vec![
-            "push".into(),
-            "--progress".into(),
-            "--delete".into(),
-            "--".into(),
-            remote.into(),
-            format!("refs/heads/{branch}"),
-        ];
+        let delete = push_refs(remote.clone(), vec![format!(":refs/heads/{branch}")]);
         let description = tf!(
             "将删除 {remote} 的分支 {branch}，协作者将无法访问；本地分支不受影响。",
             remote,
@@ -2032,15 +1975,7 @@ impl RepoView {
             tr("删除"),
             window,
             cx,
-            move |this, window, cx| {
-                this.run_net_op(
-                    tr("删除远程分支"),
-                    delete.clone(),
-                    window,
-                    cx,
-                    |_, _, _, _| {},
-                );
-            },
+            move |this, window, cx| this.run_push(tr("删除远程分支"), delete.clone(), window, cx),
         );
     }
 
@@ -2073,32 +2008,22 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, move |this, answer, window, cx| {
-            let name = answer.text;
+            // 填了说明是带说明的标签，没填是轻量标签
             let push = answer.checks.first().copied().unwrap_or(false);
-            let mut steps = vec![Step::local(tag_args(&name, &answer.second, &id))];
-            if push {
-                steps.push(Step::net(vec![
-                    "push".into(),
-                    "--progress".into(),
-                    "--".into(),
-                    remote.clone(),
-                    format!("refs/tags/{name}"),
-                ]));
-            }
-            this.run_seq(tr("新建标签"), steps, window, cx, |_, _, _, _| {});
+            let tag = write::TagCreate {
+                name: answer.text,
+                target: id.clone(),
+                message: Some(answer.second).filter(|text| !text.is_empty()),
+                push: push.then(|| remote.clone()),
+            };
+            let ask = WriteAsk::new(&this.entry.path, Write::TagCreate(tag));
+            this.run_write(tr("新建标签"), ask, window, cx, |_, _, _, _| {});
         });
     }
 
     fn push_tag(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let remote = self.default_remote();
-        let push = vec![
-            "push".into(),
-            "--progress".into(),
-            "--".into(),
-            remote.clone(),
-            format!("refs/tags/{name}"),
-        ];
-        self.run_net_op(tr("推送标签"), push, window, cx, |_, _, _, _| {});
+        let push = push_refs(self.default_remote(), vec![format!("refs/tags/{name}")]);
+        self.run_push(tr("推送标签"), push, window, cx);
     }
 
     /// 删除标签：`on_remote` 为真时删的是远程上的，本地的留着。
@@ -2134,31 +2059,34 @@ impl RepoView {
             move |this, window, cx| {
                 let name = name.clone();
                 if on_remote {
-                    let delete = vec![
-                        "push".into(),
-                        "--progress".into(),
-                        "--delete".into(),
-                        "--".into(),
-                        remote.clone(),
-                        format!("refs/tags/{name}"),
-                    ];
-                    this.run_net_op(tr("删除标签"), delete, window, cx, |_, _, _, _| {});
+                    let delete = push_refs(remote.clone(), vec![format!(":refs/tags/{name}")]);
+                    this.run_push(tr("删除标签"), delete, window, cx);
                 } else {
-                    let delete = vec!["tag".into(), "-d".into(), name.clone()];
-                    this.run_op(tr("删除标签"), delete, None, window, cx, |_, _, _, _| {});
+                    let delete = write::Names {
+                        names: vec![name.clone()],
+                        force: false,
+                    };
+                    let ask = WriteAsk::new(&this.entry.path, Write::TagDelete(delete));
+                    this.run_write(tr("删除标签"), ask, window, cx, |_, _, _, _| {});
                 }
             },
         );
     }
 
     pub(super) fn fetch_prune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fetch = args(&["fetch", "--all", "--prune", "--progress"]);
-        self.run_net_op(tr("获取"), fetch, window, cx, |_, _, _, _| {});
+        let fetch = write::Fetch {
+            prune: true,
+            ..Default::default()
+        };
+        self.run_fetch(fetch, window, cx);
     }
 
     fn fetch_remote(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
-        let fetch = vec!["fetch".into(), "--progress".into(), remote.clone()];
-        self.run_net_op(tr("获取"), fetch, window, cx, |_, _, _, _| {});
+        let fetch = write::Fetch {
+            remote: Some(remote),
+            ..Default::default()
+        };
+        self.run_fetch(fetch, window, cx);
     }
 
     /// 把当前分支的上游设成这个远程分支。
@@ -2170,20 +2098,24 @@ impl RepoView {
             );
             return;
         }
-        let set = vec!["branch".into(), format!("--set-upstream-to={remote}")];
-        self.run_op(tr("设置上游"), set, None, window, cx, |_, _, _, _| {});
+        let set = Write::Upstream(write::Upstream { upstream: remote });
+        let ask = WriteAsk::new(&self.entry.path, set);
+        self.run_write(tr("设置上游"), ask, window, cx, |_, _, _, _| {});
     }
 
     /// 有冲突的文件整个取一边，然后标记为已解决。会盖掉另一边和手工改过的内容，所以先确认。
     fn resolve_with(
         &mut self,
         path: String,
-        side: &'static str,
+        side: write::Side,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (ours, theirs) = self.side_labels();
-        let which = if side == "--ours" { ours } else { theirs };
+        let which = match side {
+            write::Side::Ours => ours,
+            write::Side::Theirs => theirs,
+        };
         let description = tf!(
             "将用所选版本覆盖 {path} 并标记为已解决，另一方的改动及手动编辑将丢失。",
             path
@@ -2197,31 +2129,30 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let path = path.clone();
-                let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    let steps = vec![
-                        Step::local(vec![
-                            "checkout".into(),
-                            side.into(),
-                            "--".into(),
-                            path.clone(),
-                        ]),
-                        Step::local(vec!["add".into(), "--".into(), path.clone()]),
-                    ];
-                    this.run_seq(tr("解决冲突"), steps, window, cx, |_, _, _, _| {});
+                let take = write::ConflictTake {
+                    path: path.clone(),
+                    side,
                 };
-                let changed = tr("确认期间文件有改动，未覆盖。请核对后重试。");
+                let run = move |this: &mut Self,
+                                expect: write::Expect,
+                                window: &mut Window,
+                                cx: &mut Context<Self>| {
+                    let take = Write::ConflictTake(take);
+                    let ask = WriteAsk::new(&this.entry.path, take).expect(expect);
+                    this.run_write(tr("解决冲突"), ask, window, cx, |_, _, _, _| {});
+                };
                 match guard.clone() {
-                    Some(guard) => this.verify_content_then(guard, changed, window, cx, run),
-                    None => run(this, window, cx),
+                    Some(guard) => this.with_content(guard, window, cx, run),
+                    None => run(this, write::Expect::default(), window, cx),
                 }
             },
         );
     }
 
     fn ignore_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let ignore = Step::local(fr_core::ignore::args(&path)).shown(fr_core::ignore::shown(&path));
-        self.run_seq(tr("忽略"), vec![ignore], window, cx, |_, _, _, _| {});
+        let ignore = Write::IgnoreAdd(write::IgnoreAdd { path });
+        let ask = WriteAsk::new(&self.entry.path, ignore);
+        self.run_write(tr("忽略"), ask, window, cx, |_, _, _, _| {});
     }
 
     // ---------- 远程、子模块 ----------
@@ -2247,12 +2178,13 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, |this, answer, window, cx| {
-            let (name, url) = (answer.text, answer.second);
-            let steps = vec![
-                Step::local(vec!["remote".into(), "add".into(), name.clone(), url]),
-                Step::net(vec!["fetch".into(), "--progress".into(), name.clone()]),
-            ];
-            this.run_seq(tr("添加远程"), steps, window, cx, |_, _, _, _| {});
+            let remote = write::RemoteCreate {
+                name: answer.text,
+                url: answer.second,
+                fetch: true,
+            };
+            let ask = WriteAsk::new(&this.entry.path, Write::RemoteCreate(remote));
+            this.run_write(tr("添加远程"), ask, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -2268,22 +2200,15 @@ impl RepoView {
             return;
         };
         let repo = self.entry.path.clone();
-        let read = |key: &str| {
-            let key = format!("remote.{remote}.{key}");
-            channel.git(&repo, args(&["config", "--get-all", &key]))
-        };
+        let read = |key: &str| channel.repo_config(&repo, &format!("remote.{remote}.{key}"));
         let (url, push) = (read("url"), read("pushurl"));
         cx.spawn_in(window, async move |this, cx| {
             let (url, push) = futures::join!(url, push);
-            let text = |out: anyhow::Result<GitOutput>| {
-                out.ok()
-                    .filter(GitOutput::success)
-                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                    .unwrap_or_default()
-            };
             // 获取地址配了好几个时 git 用第一个
-            let url = text(url).lines().next().unwrap_or_default().to_string();
-            let push = text(push);
+            let url = (url.ok())
+                .and_then(|urls| urls.into_iter().next())
+                .unwrap_or_default();
+            let push = push.unwrap_or_default().join("\n");
             this.update_in(cx, |this, window, cx| {
                 this.set_remote_url_ask(remote, url, push, window, cx)
             })
@@ -2332,20 +2257,13 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, move |this, answer, window, cx| {
-            let remote = remote.clone();
-            let set = vec![
-                "remote".into(),
-                "set-url".into(),
-                "--".into(),
-                remote.clone(),
-                answer.text,
-            ];
-            let mut steps = vec![Step::local(set)];
-            if answer.checks.first().copied().unwrap_or(false) {
-                let key = format!("remote.{remote}.pushurl");
-                steps.push(Step::local(args(&["config", "--unset-all", &key])));
-            }
-            this.run_seq(tr("修改远程"), steps, window, cx, |_, _, _, _| {});
+            let update = write::RemoteUpdate {
+                name: remote.clone(),
+                url: answer.text,
+                clear_push: answer.checks.first().copied().unwrap_or(false),
+            };
+            let ask = WriteAsk::new(&this.entry.path, Write::RemoteUpdate(update));
+            this.run_write(tr("修改远程"), ask, window, cx, |_, _, _, _| {});
         });
     }
 
@@ -2361,9 +2279,11 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let remote = remote.clone();
-                let remove = vec!["remote".into(), "remove".into(), remote.clone()];
-                this.run_op(tr("删除远程"), remove, None, window, cx, |_, _, _, _| {});
+                let remove = Write::RemoteDelete(write::Name {
+                    name: remote.clone(),
+                });
+                let ask = WriteAsk::new(&this.entry.path, remove);
+                this.run_write(tr("删除远程"), ask, window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -2375,11 +2295,9 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut update = args(&["submodule", "update", "--init", "--recursive", "--progress"]);
-        if let Some(path) = path {
-            update.extend(["--".into(), path]);
-        }
-        self.run_net_op(tr("更新子模块"), update, window, cx, |_, _, _, _| {});
+        let update = Write::SubmoduleUpdate(write::SubmoduleUpdate { path });
+        let ask = WriteAsk::new(&self.entry.path, update);
+        self.run_write(tr("更新子模块"), ask, window, cx, |_, _, _, _| {});
     }
 
     /// 在新标签页里打开子模块：它就是仓库目录下的另一个仓库。先核对它有自己的仓库：没初始化的
@@ -2451,12 +2369,12 @@ impl RepoView {
         // 合并没有 --continue 以外的事要做：冲突解决完，提交就是了。
         // 提交说明框里写了内容就用它，没写用 git 准备好的合并说明
         let message = self.changes.message_text(cx);
-        let (go, stdin) = match state {
-            InProgress::Merge if message.is_empty() => (args(&["commit", "--no-edit"]), None),
-            InProgress::Merge => (args(&["commit", "-F", "-"]), Some(message.into_bytes())),
-            other => (args(&[other.command(), "--continue"]), None),
+        let used_message = state == InProgress::Merge && !message.is_empty();
+        let go = write::Continue {
+            op: state,
+            message: used_message.then_some(message),
         };
-        let used_message = stdin.is_some();
+        let ask = WriteAsk::new(&self.entry.path, Write::Continue(go));
         // 做完能撤销：变基回到开始前的位置（这时 HEAD 是分离的，开始前的位置记在变基目录里），
         // 别的回到现在的 HEAD（合并、挑拣、还原停下时 HEAD 还没动）
         let point = match state {
@@ -2465,20 +2383,14 @@ impl RepoView {
         };
         // 做完时变基目录已经没了：叫什么（整理还是变基）趁现在定下
         let name = self.op_name(state);
-        self.run_op(
-            tf!("继续{name}", name),
-            go,
-            stdin,
-            window,
-            cx,
-            move |this, _, window, cx| {
-                if used_message {
-                    this.changes.clear_message(window, cx);
-                }
-                let text = tf!("{name}已完成", name);
-                this.notify_undoable(text, point, window, cx);
-            },
-        );
+        let label = tf!("继续{name}", name);
+        self.run_write(label, ask, window, cx, move |this, data, window, cx| {
+            if used_message {
+                this.changes.clear_message(window, cx);
+            }
+            let text = tf!("{name}已完成", name);
+            this.notify_written(text, point, data.as_ref(), window, cx);
+        });
     }
 
     /// 跳过当前这个提交（变基、挑拣、还原）。
@@ -2502,8 +2414,9 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let skip = args(&[state.command(), "--skip"]);
-                this.run_op(tr("跳过"), skip, None, window, cx, |_, _, _, _| {});
+                let skip = Write::Skip(write::OpState { op: state });
+                let ask = WriteAsk::new(&this.entry.path, skip);
+                this.run_write(tr("跳过"), ask, window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -2523,15 +2436,9 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let abort = args(&[state.command(), "--abort"]);
-                this.run_op(
-                    tf!("中止{name}", name),
-                    abort,
-                    None,
-                    window,
-                    cx,
-                    |_, _, _, _| {},
-                );
+                let abort = Write::Abort(write::OpState { op: state });
+                let ask = WriteAsk::new(&this.entry.path, abort);
+                this.run_write(tf!("中止{name}", name), ask, window, cx, |_, _, _, _| {});
             },
         );
     }
@@ -2539,7 +2446,7 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_args, merge_rev};
+    use super::merge_rev;
     use fr_core::refs::{Branch, Refs, Tag};
 
     fn branch(name: &str) -> Branch {
@@ -2579,10 +2486,5 @@ mod tests {
         // 排在最前面的 refs/<名字>
         assert_eq!(rev("stash", "refs/heads/stash"), "refs/heads/stash");
         assert_eq!(rev("heads/x", "refs/heads/heads/x"), "refs/heads/heads/x");
-        // 名字放在 `--` 后面
-        assert_eq!(
-            merge_args("-x", None, false),
-            ["merge", "--no-edit", "--", "-x"]
-        );
     }
 }

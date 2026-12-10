@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
+use fr_core::operation::{ItemState, RemoteAsk};
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
@@ -127,14 +128,6 @@ pub(super) fn child_launch(
             cx,
         )
     }
-}
-
-/// 批量操作里一个子仓库的结果：没做成的写原因。
-enum Outcome {
-    Done,
-    /// 没去做：不是独立的仓库、正在别的页面里写
-    Skipped(String),
-    Failed(String),
 }
 
 /// 正在对所有子仓库做的事（全部获取、全部拉取）。
@@ -699,11 +692,7 @@ impl RepoView {
         } else {
             tr("全部获取")
         };
-        let args: &[&str] = match pull {
-            true => &["pull", "--ff-only", "--no-edit"],
-            false => &["fetch", "--all"],
-        };
-        // 拉取只做在分支上、设了上游的。状态还没读到（或者读失败）的照样拉：git 会说清楚为什么
+        // 拉取只做在分支上、设了上游的。状态还没读到（或者读失败）的照样拉：kuaid 会说清楚为什么
         // 不行，不能都当成没设上游跳过
         let (mut no_upstream, mut detached) = (0, 0);
         let targets: Vec<String> = self
@@ -735,34 +724,8 @@ impl RepoView {
             async move { toplevel(&channel, &path).await }
         };
         let server = self.entry.server.clone();
-        // 每个作业轮到它时才发 git（`buffer_unordered` 拿到名额才调闭包）：同时最多 PARALLEL 个
-        let jobs: Vec<_> = targets
-            .iter()
-            .map(|relative| {
-                let (channel, path, relative) =
-                    (channel.clone(), self.sub_path(relative), relative.clone());
-                let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-                let key = super::ops::writing_key(server.as_deref(), &path);
-                move |outer: Option<String>| async move {
-                    if !own_repo(&channel, &path, outer.as_deref()).await {
-                        let why = tr("并非独立仓库，已跳过。");
-                        return (relative, Outcome::Skipped(why.to_string()));
-                    }
-                    // 这个子仓库正在别的页面里写：跳过，不和它撞
-                    let _writing = match super::ops::Writing::take(key, label.into()) {
-                        Ok(writing) => writing,
-                        Err(running) => {
-                            let why = tf!("其他页面正在执行「{running}」，已跳过。", running);
-                            return (relative, Outcome::Skipped(why));
-                        }
-                    };
-                    let outcome = match channel.git(&path, args).await.and_then(|out| out.ok()) {
-                        Ok(_) => Outcome::Done,
-                        Err(err) => Outcome::Failed(format!("{err:#}")),
-                    };
-                    (relative, outcome)
-                }
-            })
+        let subs: Vec<(String, String)> = (targets.iter())
+            .map(|relative| (relative.clone(), self.sub_path(relative)))
             .collect();
         self.subs.bulk = Some(Bulk {
             label,
@@ -771,23 +734,91 @@ impl RepoView {
         });
         self.subs.bulk_task = Some(cx.spawn_in(window, async move |this, cx| {
             let outer = outer.await;
-            let jobs = jobs.into_iter().map(|job| job(outer.clone()));
-            let mut results = futures::stream::iter(jobs).buffer_unordered(PARALLEL);
             let (mut failed, mut skipped) = (Vec::new(), Vec::new());
-            while let Some((relative, outcome)) = results.next().await {
-                match outcome {
-                    Outcome::Done => {}
-                    Outcome::Skipped(why) => skipped.push((relative, why)),
-                    Outcome::Failed(error) => failed.push((relative, error)),
+            let checks = subs.into_iter().map(|(relative, path)| {
+                let (channel, outer) = (channel.clone(), outer.clone());
+                async move {
+                    let own = own_repo(&channel, &path, outer.as_deref()).await;
+                    (relative, path, own)
                 }
-                let updated = this.update(cx, |this, cx| {
-                    if let Some(bulk) = &mut this.subs.bulk {
-                        bulk.done += 1;
+            });
+            let checked: Vec<_> = futures::stream::iter(checks)
+                .buffer_unordered(PARALLEL)
+                .collect()
+                .await;
+            // 交给 kuaid 一起做（同时几个，各自排进那个仓库的写锁）；正在别的页面里写的跳过，不和它撞
+            let (mut repos, mut names, mut writing) = (Vec::new(), HashMap::new(), Vec::new());
+            for (relative, path, own) in checked {
+                if !own {
+                    skipped.push((relative, tr("并非独立仓库，已跳过。").to_string()));
+                    continue;
+                }
+                let key = super::ops::writing_key(server.as_deref(), &path);
+                match super::ops::Writing::take(key, label.into()) {
+                    Ok(guard) => writing.push(guard),
+                    Err(running) => {
+                        let why = tf!("其他页面正在执行「{running}」，已跳过。", running);
+                        skipped.push((relative, why));
+                        continue;
                     }
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    return;
+                }
+                names.insert(path.clone(), relative);
+                repos.push(path);
+            }
+            let mut items = Vec::new();
+            if !repos.is_empty() {
+                let ask = RemoteAsk {
+                    repos,
+                    prune: false,
+                };
+                let started = match pull {
+                    true => channel.repo_pull(&ask).await,
+                    false => channel.repo_fetch(&ask).await,
+                };
+                match started {
+                    Ok(mut op) => {
+                        let mut stream = channel.operation_wait(&op.id);
+                        let base = skipped.len();
+                        while !op.done {
+                            match stream.next().await {
+                                Some(Ok(next)) => op = next,
+                                _ => break,
+                            }
+                            let finished = op.items.iter().filter(|it| it.state.finished());
+                            let done = base + finished.count();
+                            let updated = this.update(cx, |this, cx| {
+                                if let Some(bulk) = &mut this.subs.bulk {
+                                    bulk.done = done;
+                                }
+                                cx.notify();
+                            });
+                            if updated.is_err() {
+                                return;
+                            }
+                        }
+                        items = op.items;
+                    }
+                    Err(err) => {
+                        let why = format!("{err:#}");
+                        failed.extend(names.drain().map(|(_, relative)| (relative, why.clone())));
+                    }
+                }
+            }
+            drop(writing);
+            for item in items {
+                let Some(relative) = names.remove(&item.target) else {
+                    continue;
+                };
+                let why = item.stderr.or(item.message).unwrap_or_default();
+                match item.state {
+                    ItemState::Done => {}
+                    // 分叉了：要合并、变基的进到那个子仓库里做；算没成，逐个写原因
+                    ItemState::Skipped if item.outcome.as_deref() != Some("diverged") => {
+                        skipped.push((relative, why))
+                    }
+                    state if state.finished() => failed.push((relative, why)),
+                    // 和 kuaid 的连接断了：不知道做没做完
+                    _ => failed.push((relative, tr("连接中断").to_string())),
                 }
             }
             this.update_in(cx, |this, window, cx| {

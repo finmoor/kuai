@@ -15,8 +15,9 @@
 use std::collections::{HashMap, HashSet};
 
 use fr_core::i18n::{tr, tr_key, trc};
-use fr_core::rebase::{self, Action, Candidate, Item, Paused, Problem};
+use fr_core::rebase::{self, Action, Candidate, Item, Paused};
 use fr_core::tf;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -29,7 +30,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::ops::Step;
 use super::{Mode, RepoView};
 use crate::ui;
 
@@ -243,21 +243,6 @@ fn movable_branches(
     (movable, elsewhere)
 }
 
-/// 开始整理前要核对的一并移动的分支：指着的提交还是打开时的，也没被别的工作树检出。
-fn moved_checks(moved: &[(String, String)]) -> Vec<super::ops::Check> {
-    moved
-        .iter()
-        .map(|(id, name)| {
-            let args = vec![
-                "for-each-ref".to_string(),
-                "--format=%(objectname) %(worktreepath)".to_string(),
-                name.clone(),
-            ];
-            (args, Some(id.clone()))
-        })
-        .collect()
-}
-
 impl RepoView {
     /// 提交右键「整理此后的提交…」：整理 `base` 之后到 HEAD 的提交。
     pub(super) fn interactive_rebase(
@@ -266,7 +251,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_curate(base, Preset::None, window, cx);
+        self.open_curate(Some(base), Preset::None, window, cx);
     }
 
     /// 同 [`Self::interactive_rebase`]；`squash` 里的提交一打开就设成「并入下方提交」（提交列表里
@@ -278,43 +263,21 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_curate(base, Preset::Squash(squash), window, cx);
+        self.open_curate(Some(base), Preset::Squash(squash), window, cx);
     }
 
-    /// 「整理待推送的 N 个提交…」：起点取和上游的共同祖先（git 解析 `@{upstream}`，本地上游也行）。
-    /// 分叉时上游本身不在当前分支的历史上，不能直接当起点。
+    /// 「整理待推送的 N 个提交…」：起点取和上游的共同祖先（kuaid 读，本地上游也行）。
     pub(super) fn curate_unpushed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_upstream = self
             .status
             .as_ref()
             .is_some_and(|status| status.upstream.is_some());
-        let Some(channel) = self.channel.clone().filter(|_| has_upstream) else {
+        if !has_upstream {
             let text = tr("当前分支无上游。请右键起点提交，选择「整理此后的提交…」。");
             window.push_notification(Notification::info(text), cx);
             return;
-        };
-        let args = ["merge-base", "HEAD", "@{upstream}"]
-            .map(String::from)
-            .to_vec();
-        let read = channel.git(&self.entry.path, args);
-        cx.spawn_in(window, async move |this, cx| {
-            let base = read
-                .await
-                .ok()
-                .filter(|out| out.success())
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                .filter(|base| !base.is_empty());
-            this.update_in(cx, |this, window, cx| match base {
-                Some(base) => this.open_curate(base, Preset::None, window, cx),
-                None => {
-                    let text =
-                        tr("无法确定与上游的共同起点。请右键起点提交，选择「整理此后的提交…」。");
-                    window.push_notification(Notification::warning(text), cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        }
+        self.open_curate(None, Preset::None, window, cx);
     }
 
     /// 在一个提交上点右键只改它：从它的父提交开始整理，它那一行先设成 `kind`。
@@ -325,14 +288,14 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_curate(format!("{id}^"), Preset::One(id, kind), window, cx);
+        self.open_curate(Some(format!("{id}^")), Preset::One(id, kind), window, cx);
     }
 
-    /// 打开整理视图：读 `base`（提交、分支都行）之后到 HEAD 的提交。先确认 `base` 在当前分支的
-    /// 历史上、范围里没有合并提交。
+    /// 打开整理视图：读 `base`（提交、分支都行；没给是和上游的共同祖先）之后到 HEAD 的提交。`base`
+    /// 要在当前分支的历史上（kuaid 核对），范围里不能有合并提交。
     pub(super) fn open_curate(
         &mut self,
-        base: String,
+        base: Option<String>,
         preset: Preset,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -355,55 +318,29 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let repo = self.entry.path.clone();
-        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let commit = format!("{base}^{{commit}}");
-        let resolve = channel.git(&repo, args(&["rev-parse", "-q", "--verify", &commit]));
-        let is_ancestor = channel.git(&repo, args(&["merge-base", "--is-ancestor", &base, "HEAD"]));
-        let list = channel.git(&repo, rebase::list_args(&base));
-        // 没推送过的：其余的已推送
-        let range = format!("{base}..HEAD");
-        let unpushed = channel.git(
-            &repo,
-            args(&["rev-list", &range, "--not", "--remotes", "--"]),
-        );
-        // 每个提交改了几个文件：`\x01哈希` 一行，后面是它的文件，一行一个
-        let counts = channel.git(
-            &repo,
-            args(&["log", "--format=%x01%H", "--name-only", &range, "--"]),
-        );
-        let subject = channel.git(&repo, args(&["log", "-1", "--format=%s", &base, "--"]));
+        let ask = fr_core::repo::PlanAsk {
+            repo: self.entry.path.clone(),
+            base,
+        };
+        let read = channel.repo_rebase_plan(&ask);
         let can_move = channel
             .git_version()
             .is_some_and(|version| version >= UPDATE_REFS_GIT);
         cx.spawn_in(window, async move |this, cx| {
-            let (resolve, is_ancestor, list, unpushed, counts, subject) =
-                futures::join!(resolve, is_ancestor, list, unpushed, counts, subject);
-            let text = |out: anyhow::Result<fr_channel::GitOutput>| {
-                out.and_then(|out| out.ok())
-                    .map(|out| String::from_utf8_lossy(&out).into_owned())
-                    .ok()
-            };
-            let unpushed: Option<HashSet<String>> =
-                text(unpushed).map(|out| out.lines().map(|line| line.trim().to_string()).collect());
-            let counts = text(counts)
-                .map(|out| parse_counts(&out))
-                .unwrap_or_default();
-            let subject = text(subject).unwrap_or_default().trim().to_string();
-            let base_id = text(resolve).map(|out| out.trim().to_string());
+            let plan = read.await;
             this.update_in(cx, |this, window, cx| {
-                let on_branch = is_ancestor.is_ok_and(|out| out.success());
-                let commits = list
-                    .and_then(|out| out.ok())
-                    .map(|out| rebase::parse_list(&out))
-                    .unwrap_or_default();
+                // 起点不在当前分支上、找不到和上游的共同起点：kuaid 说了怎么办
+                let plan = match plan {
+                    Ok(plan) => plan,
+                    Err(err) => {
+                        let text = format!("{err:#}");
+                        window.push_notification(Notification::warning(text), cx);
+                        return;
+                    }
+                };
+                let commits = plan.commits;
                 // 清单里的 pick 重放不了合并提交（见 fr_core::rebase）
                 let merges = commits.iter().filter(|c| c.parents > 1).count();
-                let Some(base_id) = base_id.filter(|_| on_branch) else {
-                    let text = tr("此提交不在当前分支上。");
-                    window.push_notification(Notification::warning(text), cx);
-                    return;
-                };
                 if commits.is_empty() {
                     let text = tr("此提交之后无其他提交。");
                     window.push_notification(Notification::info(text), cx);
@@ -424,7 +361,7 @@ impl RepoView {
                 }
                 let original: Vec<String> = commits.iter().map(|c| c.id.clone()).collect();
                 // 读不出来就当都没推送（不标）
-                let pushed: HashSet<String> = match &unpushed {
+                let pushed: HashSet<String> = match &plan.unpushed {
                     Some(unpushed) => original
                         .iter()
                         .filter(|id| !unpushed.contains(*id))
@@ -457,12 +394,12 @@ impl RepoView {
                     selected = Some(id.clone());
                 }
                 let mut curate = Curate {
-                    base: base_id,
-                    base_subject: subject,
+                    base: plan.base,
+                    base_subject: plan.base_subject,
                     rows,
                     original,
                     pushed,
-                    counts,
+                    counts: plan.counts,
                     selected: None,
                     problem: None,
                     others,
@@ -519,7 +456,7 @@ impl RepoView {
                     me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
                     let merge = merge.clone();
                     view.update(cx, |this, cx| {
-                        this.open_curate(merge, Preset::None, window, cx)
+                        this.open_curate(Some(merge), Preset::None, window, cx)
                     })
                     .ok();
                 })
@@ -665,14 +602,7 @@ impl RepoView {
         }
         let items = curate.items(cx);
         if let Err(problem) = rebase::check(&items) {
-            curate.problem = Some(
-                match problem {
-                    Problem::NothingLeft => tr("至少保留一个提交。"),
-                    Problem::NothingToMeldInto => tr("最早的提交下方没有可并入的提交。"),
-                    Problem::EmptyMessage => tr("「修改说明」的提交说明不能为空。"),
-                }
-                .into(),
-            );
+            curate.problem = Some(problem.text().into());
             cx.notify();
             return;
         }
@@ -707,44 +637,40 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 参数里总带着 --autostash：不按打开时的状态决定，开着的这一会儿工作区可能变了
-        let step = Step::input(rebase::args(&base), rebase::input(&items, &moved))
-            .shown(rebase::shown(&base));
         // 没有停下来的那几种时，做完剩几个提交是算得出来的
         let kept = items
             .iter()
             .filter(|item| matches!(item.action, Action::Pick | Action::Reword(_)))
             .count();
-        let listed = vec!["rev-list".into(), format!("{base}..HEAD"), "--".into()];
-        let mut checks = vec![(listed, Some(original.join("\n")))];
-        checks.extend(moved_checks(&moved));
         // 一并移动的分支撤销时也要退回去
         let refs = moved
             .iter()
             .map(|(id, name)| (name.clone(), id.clone()))
             .collect();
         let point = self.undo_point().map(|point| point.with_refs(refs));
-        // 核对通过、操作真的开始以后才丢掉整理视图：核对失败或被别页占着写锁时，排好的清单和新写的
-        // 说明还在
-        self.verify_then(checks, window, cx, move |this, window, cx| {
-            let saved = this.curate.take();
-            this.run_seq(
-                tr("整理提交"),
-                vec![step],
-                window,
-                cx,
-                move |this, _, window, cx| {
-                    let text = tf!("整理完成 · {kept} 个提交", kept);
-                    this.notify_undoable(text, point, window, cx);
-                },
-            );
-            if this.op.is_none() {
-                this.curate = saved;
-                return;
-            }
-            this.clear_commit_selection(cx);
-            this.sidebar_select_history();
-        });
+        // kuaid 在锁里核对 `base..HEAD` 还是打开时的那几个、一并移动的分支没动；总带着 --autostash
+        let curate = write::Curate {
+            base,
+            items,
+            original,
+            moved,
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::Curate(curate));
+        // 做成了才收起整理视图：核对没过、没开始时排好的清单和新写的说明还在；停下时 `op_finished`
+        // 收起来
+        self.run_write(
+            tr("整理提交"),
+            ask,
+            window,
+            cx,
+            move |this, data, window, cx| {
+                this.curate = None;
+                this.clear_commit_selection(cx);
+                this.sidebar_select_history();
+                let text = tf!("整理完成 · {kept} 个提交", kept);
+                this.notify_written(text, point, data.as_ref(), window, cx);
+            },
+        );
     }
 
     // ---------- 整理中途停下 ----------
@@ -756,7 +682,7 @@ impl RepoView {
     }
 
     /// 变基停下了，而且不是因为冲突（清单里的 `edit`、`break`）：记下停在哪，回到「本地修改」。要拆分
-    /// 的提交这时把改动放回工作区。git 这时的退出码是 0，由 `run_steps` 看变基目录还在才知道。
+    /// 的提交这时把改动放回工作区。git 这时的退出码是 0，由 kuaid 看变基目录还在才知道。
     pub(super) fn rebase_paused(
         &mut self,
         paused: Paused,
@@ -796,44 +722,11 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 重读变基停在哪（刷新时调）。HEAD 分离着（变基期间都是）或者认出了变基才读；别的时候不多起
-    /// 一个进程。
-    pub(super) fn read_rebase_state(&mut self, cx: &mut Context<Self>) {
-        let detached = self
-            .status
-            .as_ref()
-            .is_some_and(|status| status.branch.is_none() && status.head.is_some());
-        let rebasing = self.in_progress == Some(fr_core::state::InProgress::Rebase);
-        if !detached && !rebasing {
-            self.rebase = None;
-            self.split = None;
-            self.split_started = None;
-            self.split_tries = 0;
-            self.rebase_task = None;
-            self.rebase_reading = false;
-            return;
+    /// 快照里变基停在哪（刷新时调）。写操作正在做时不换：做完 kuaid 会再推一份，中间的是半截的状态。
+    pub(super) fn set_rebase_state(&mut self, paused: Option<Paused>, cx: &mut Context<Self>) {
+        if self.op.is_none() {
+            self.apply_rebase_state(paused, cx);
         }
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        let read = channel.git(&self.entry.path, rebase::state_args());
-        self.rebase_reading = true;
-        self.rebase_task = Some(cx.spawn(async move |this, cx| {
-            let paused = read
-                .await
-                .ok()
-                .filter(|out| out.success())
-                .and_then(|out| rebase::parse_state(&out.stdout));
-            this.update(cx, |this, cx| {
-                this.rebase_reading = false;
-                // 写操作做完会再读一遍，这中间读到的是半截的状态
-                if this.op.is_none() {
-                    this.apply_rebase_state(paused, cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
     }
 
     /// 画之前调：停在一个要拆分的提交上、改动还没放回工作区（在别处开始的整理，或者重开了 Kuai），
@@ -864,42 +757,47 @@ impl RepoView {
             return;
         }
         self.split_started = Some(stopped.clone());
-        let checks = vec![(
-            ["rev-parse", "-q", "--verify", "HEAD"]
-                .map(String::from)
-                .to_vec(),
-            Some(amend.clone()),
-        )];
-        self.verify_then(checks, window, cx, move |this, window, cx| {
-            let reset = vec!["reset".into(), "-q".into(), format!("{amend}^")];
-            let done = stopped.clone();
-            this.run_op_with(
-                tr("拆分"),
-                reset,
-                window,
-                cx,
-                move |this, result, window, cx| match result {
-                    Ok(_) => {
-                        this.split_tries = 0;
-                        if let Some(paused) = &mut this.rebase {
-                            // 改动放回去以后 HEAD 退了一步：不等刷新，先记成已经放回
-                            paused.head.clear();
-                        }
-                        this.show_changes(cx);
-                        this.load_split_files(cx);
-                        this.prefill_split_message(done, window, cx);
+        // 变基期间 HEAD 是分离的
+        let expect = write::Expect {
+            head: Some(write::Head {
+                branch: None,
+                id: Some(amend.clone()),
+            }),
+            ..Default::default()
+        };
+        let reset = write::Reset {
+            target: format!("{amend}^"),
+            mode: write::ResetMode::Mixed,
+            refs: Vec::new(),
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::Reset(reset)).expect(expect);
+        let done = stopped.clone();
+        self.run_write_with(
+            tr("拆分"),
+            ask,
+            window,
+            cx,
+            Box::new(move |this, result, window, cx| match result {
+                Ok(_) => {
+                    this.split_tries = 0;
+                    if let Some(paused) = &mut this.rebase {
+                        // 改动放回去以后 HEAD 退了一步：不等刷新，先记成已经放回
+                        paused.head.clear();
                     }
-                    Err(text) => {
-                        this.failure(tr("拆分"), text, window, cx);
-                        this.retry_split_later(done, cx);
-                    }
-                },
-            );
-            // 没开始（别页占着写锁等）：也隔一会儿再来
-            if this.op.is_none() {
-                this.retry_split_later(stopped, cx);
-            }
-        });
+                    this.show_changes(cx);
+                    this.load_split_files(cx);
+                    this.prefill_split_message(done, window, cx);
+                }
+                Err(text) => {
+                    this.failure(tr("拆分"), text, window, cx);
+                    this.retry_split_later(done, cx);
+                }
+            }),
+        );
+        // 没开始（别页占着写锁等）：也隔一会儿再来
+        if self.op.is_none() {
+            self.retry_split_later(stopped, cx);
+        }
     }
 
     /// 几秒后清掉「已开始」的记号，让下一次画的时候 [`Self::sync_split`] 重试；试够了就不再试。
@@ -934,30 +832,19 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let args: Vec<String> = [
-            "diff-tree",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "-z",
-            &stopped,
-        ]
-        .map(String::from)
-        .to_vec();
-        let read = channel.git(&self.entry.path, args);
+        let to = fr_core::repo::End::Commit(stopped.clone());
+        let read = channel.repo_diff_files(&fr_core::repo::DiffAsk::new(&self.entry.path, to));
         self.split = Some(Split {
             stopped: stopped.clone(),
             files: Vec::new(),
         });
         cx.spawn(async move |this, cx| {
-            let Some(out) = read.await.ok().filter(|out| out.success()) else {
+            let Ok(changed) = read.await else {
                 return;
             };
-            let files: Vec<String> = out
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|name| !name.is_empty())
-                .map(|name| String::from_utf8_lossy(name).into_owned())
+            // 改名的新旧路径都算
+            let files: Vec<String> = (changed.into_iter())
+                .flat_map(|file| std::iter::once(file.path).chain(file.old_path))
                 .collect();
             this.update(cx, |this, cx| {
                 if let Some(split) = &mut this.split
@@ -998,15 +885,17 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let args: Vec<String> = ["log", "-1", "--format=%B", &id, "--"]
-            .map(String::from)
-            .to_vec();
-        let read = channel.git(&self.entry.path, args);
+        let ask = fr_core::repo::CommitAsk {
+            repo: self.entry.path.clone(),
+            ids: vec![id],
+            ..Default::default()
+        };
+        let read = channel.repo_commits(&ask);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(out) = read.await.ok().filter(|out| out.success()) else {
+            let Some(details) = read.await.ok().and_then(|list| list.into_iter().next()) else {
                 return;
             };
-            let message = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let message = details.message.trim().to_string();
             this.update_in(cx, |this, window, cx| {
                 if !message.is_empty() && this.changes.message_text(cx).is_empty() {
                     this.set_draft(message, window, cx);
@@ -1406,7 +1295,12 @@ impl RepoView {
                     menu = menu.item(PopupMenuItem::new(tf!("最近 {n} 个提交", n)).on_click(
                         move |_, window, cx| {
                             view.update(cx, |this, cx| {
-                                this.open_curate(format!("HEAD~{n}"), Preset::None, window, cx)
+                                this.open_curate(
+                                    Some(format!("HEAD~{n}")),
+                                    Preset::None,
+                                    window,
+                                    cx,
+                                )
                             })
                             .ok();
                         },
@@ -1584,24 +1478,6 @@ fn message_input(
     state
 }
 
-/// 解析 `git log --format=%x01%H --name-only` 的输出：每个提交改了几个文件。
-fn parse_counts(out: &str) -> HashMap<String, usize> {
-    let mut counts = HashMap::new();
-    let mut current: Option<String> = None;
-    for line in out.lines() {
-        if let Some(id) = line.strip_prefix('\x01') {
-            current = Some(id.trim().to_string());
-            counts.insert(id.trim().to_string(), 0);
-        } else if !line.trim().is_empty()
-            && let Some(id) = &current
-            && let Some(count) = counts.get_mut(id)
-        {
-            *count += 1;
-        }
-    }
-    counts
-}
-
 /// 见 [`RepoView::op_name`]。`paused` 是读到的变基状态：刚做完一步、`RepoView::rebase` 还没
 /// 刷新时用这一步之后读到的。
 pub(super) fn op_name_of(
@@ -1618,7 +1494,7 @@ pub(super) fn op_name_of(
 
 #[cfg(test)]
 mod tests {
-    use super::{op_name_of, parse_counts};
+    use super::op_name_of;
     use fr_core::rebase::Paused;
     use fr_core::state::InProgress;
 
@@ -1634,14 +1510,5 @@ mod tests {
         assert_eq!(op_name_of(InProgress::Rebase, None), "变基");
         // 只有变基分得出来：别的操作照 git 的叫
         assert_eq!(op_name_of(InProgress::Merge, Some(&curating)), "合并");
-    }
-
-    #[test]
-    fn 数每个提交改了几个文件() {
-        let out = "\u{1}aaa\n\nsrc/a.rs\nsrc/b.rs\n\u{1}bbb\n\u{1}ccc\n\nREADME.md\n";
-        let counts = parse_counts(out);
-        assert_eq!(counts.get("aaa"), Some(&2));
-        assert_eq!(counts.get("bbb"), Some(&0));
-        assert_eq!(counts.get("ccc"), Some(&1));
     }
 }

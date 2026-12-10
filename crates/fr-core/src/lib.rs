@@ -52,3 +52,4 @@ pub mod user_path;
 pub mod watch;
 pub mod workfile;
 pub mod worktree;
+pub mod write;

@@ -7,11 +7,11 @@
 //! - 下半是结果，可以直接改。每一处在结果里的位置跟着编辑挪（见 [`transform`]），所以改过别处以后
 //!   按钮照样能用；在某一处里面手动改过的算「已手动修改」。
 //!
-//! 保存时结果里不能再有冲突标记；写回工作区后 `git add`，这个文件就算解决了。读写文件借 git 的
-//! shell 别名（见 [`fr_core::workfile`]），本机和服务器上的仓库都能用。
+//! 保存时结果里不能再有冲突标记；写回工作区后 `git add`，这个文件就算解决了。读写文件都由 kuaid 做
+//! （`repo.file.read`、`repo.conflict.save`），本机和服务器上的仓库一样。
 //!
 //! 共同祖先：冲突标记里本来带着（`merge.conflictStyle` 是 diff3、zdiff3）就用；没带的，按暂存区里的
-//! 三份重新合并一遍（[`workfile::base_args`]），先核对工作区里的文件冲突以后没被动过，再换成带共同
+//! 三份重新合并一遍（`repo.conflict.merge`），先核对工作区里的文件冲突以后没被动过，再换成带共同
 //! 祖先的那份。核对不上（手动改过、git 合并时用了别的选项）就没有共同祖先可看。
 //!
 //! 文件按 UTF-8 处理；不是 UTF-8 的按 GB18030（GBK 的超集，国内老项目常见）试一次，解出来再编回去
@@ -24,7 +24,7 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
-use fr_core::workfile;
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -41,7 +41,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::ops::Step;
 use super::{Mode, RepoView};
 use crate::ui;
 
@@ -109,7 +108,7 @@ pub(super) struct MergeView {
     crlf: bool,
     /// 原来的编码，保存时照它写回
     charset: Charset,
-    /// 打开时文件的散列：保存前核对，期间被别的程序改过就不写（见 [`workfile::write_args`]）
+    /// 打开时文件的散列：保存时交给 kuaid 核对，期间被别的程序改过就不写
     hash: String,
     blocks: Vec<Block>,
     /// 每一处现在怎么解决的；None 是还没解决
@@ -370,18 +369,14 @@ impl RepoView {
             return;
         };
         let repo = self.entry.path.clone();
-        let request = channel.git(&repo, workfile::read_args(&path));
+        let request = channel.repo_file_read(&repo, &path);
         // 能不能对照共同祖先：zdiff3 要 git 2.35
         let zdiff3 = channel
             .git_version()
             .is_some_and(|version| version >= (2, 35, 0));
         let file = path.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = request.await.and_then(|out| out.ok()).and_then(|out| {
-                let (hash, text) = workfile::split_read(&out)
-                    .ok_or_else(|| anyhow::anyhow!(tr("无法识别读取结果")))?;
-                Ok((hash, text.to_vec()))
-            });
+            let result = request.await;
             // 冲突标记里没有共同祖先：按暂存区里的三份重新合并，核对工作区的文件没被动过，换成带
             // 共同祖先的那份
             let decoded = result
@@ -400,14 +395,17 @@ impl RepoView {
                     blocks[0].theirs_label.as_str(),
                 ];
                 let style = if zdiff3 { "zdiff3" } else { "diff3" };
-                let plain = channel.git(&repo, workfile::base_args(&file, "merge", labels));
-                let diff3 = channel.git(&repo, workfile::base_args(&file, style, labels));
-                let (plain, diff3) = futures::join!(plain, diff3);
-                let read = |out: anyhow::Result<fr_channel::GitOutput>| {
-                    out.ok()
-                        .filter(|out| out.success())
-                        .and_then(|out| decode(out.stdout))
-                        .map(|(text, _, _)| text)
+                let merge = |style: &str| {
+                    channel.repo_conflict_merge(&fr_core::repo::ConflictMergeAsk {
+                        repo: repo.clone(),
+                        path: file.clone(),
+                        style: style.to_string(),
+                        labels: labels.map(String::from),
+                    })
+                };
+                let (plain, diff3) = futures::join!(merge("merge"), merge(style));
+                let read = |out: anyhow::Result<Vec<u8>>| {
+                    out.ok().and_then(decode).map(|(text, _, _)| text)
                 };
                 if read(plain).as_deref() == Some(text.as_str()) {
                     with_base = read(diff3);
@@ -816,33 +814,19 @@ impl RepoView {
                 return;
             }
         }
-        let path = view.path.clone();
+        let save = write::ConflictSave {
+            path: view.path.clone(),
+            hash: view.hash.clone(),
+            write_only: false,
+        };
         let bytes = encode(&text, view.crlf, view.charset);
-        // 打开以后文件被别的程序改过（外部编辑器、终端里的 git）：不写，编辑的内容留在编辑器里
-        let changed = tr("文件已被其他程序修改，未保存。");
-        let steps = vec![
-            Step::input(workfile::write_args(&path, &view.hash, changed), bytes)
-                .shown(workfile::write_shown(&path)),
-            Step::local(vec!["add".into(), "--".into(), path.clone()]),
-        ];
-        let label = tr("解决冲突");
-        self.run_steps(
-            label,
-            steps,
-            window,
-            cx,
-            Box::new(move |this, result, w, cx| match result {
-                // 解决错了能重来：右键菜单里有「重新解决冲突…」
-                Ok(_) => {
-                    this.finish_merge_editor(cx);
-                    this.show_changes(cx);
-                }
-                Err(text) if text.contains(changed) => {
-                    w.push_notification(Notification::warning(changed).autohide(false), cx);
-                }
-                Err(text) => super::ops::failure(w, cx, label, text),
-            }),
-        );
+        // 打开以后文件被别的程序改过（外部编辑器、终端里的 git）：kuaid 不写，编辑的内容留在编辑器里
+        let ask = WriteAsk::new(&self.entry.path, Write::ConflictSave(save)).payload(bytes);
+        // 解决错了能重来：右键菜单里有「重新解决冲突…」
+        self.run_write(tr("解决冲突"), ask, window, cx, |this, _, _, cx| {
+            this.finish_merge_editor(cx);
+            this.show_changes(cx);
+        });
     }
 
     pub(super) fn render_merge(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1571,7 +1555,6 @@ mod tests {
         Charset, count_conflicts, decode, encode, has_marker, line_starts, parse_blocks,
         replace_region, transform,
     };
-    use fr_core::workfile;
     use gpui_kit::component::diff::{DiffConflict, DiffConflictResolution, DiffFile};
     use std::io::Write as _;
     use std::ops::Range;
@@ -1820,18 +1803,15 @@ tail
 
     /// 像合并编辑器那样走一遍：读出来、逐处选、写回去、`git add`。返回写进文件的字节。
     fn resolve(repo: &Repo, name: &str, pick: [DiffConflictResolution; 2]) -> Vec<u8> {
-        let out = repo.run(&workfile::read_args(name), None);
-        assert!(out.status.success());
-        let (hash, bytes) = workfile::split_read(&out.stdout).unwrap();
-        let (text, crlf, charset) = decode(bytes.to_vec()).unwrap();
+        let bytes = std::fs::read(repo.path().join(name)).unwrap();
+        let (text, crlf, charset) = decode(bytes).unwrap();
         let file = DiffFile::parse_conflicts(name, &text).unwrap();
         assert_eq!(file.conflicts().len(), 2, "{text}");
         let merged = assemble(&text, file.conflicts(), |ix| Some(pick[ix]));
         assert_eq!(count_conflicts(name, &merged), Some(0));
         let bytes = encode(&merged, crlf, charset);
-        let write = repo.run(&workfile::write_args(name, &hash, "changed"), Some(&bytes));
-        let err = String::from_utf8_lossy(&write.stderr);
-        assert!(write.status.success(), "{err}");
+        // 写回由 kuaid 做（`repo.conflict.save`，测试在 kuaid 那边）：这里直接写
+        std::fs::write(repo.path().join(name), &bytes).unwrap();
         repo.ok(&["add", "--", name]);
         bytes
     }
@@ -1858,22 +1838,12 @@ tail
     }
 
     #[test]
-    fn 真的冲突_带共同祖先的那份和工作区对得上() {
+    fn 真的冲突_带共同祖先的那份认得出共同祖先() {
         let repo = conflicted("base", "a.txt", "\n");
-        let worktree = std::fs::read(repo.path().join("a.txt")).unwrap();
-        let (text, _, _) = decode(worktree).unwrap();
-        let plain = repo.run(
-            &workfile::base_args("a.txt", "merge", ["HEAD", "base", "feature"]),
-            None,
-        );
-        let (plain, _, _) = decode(plain.stdout).unwrap();
-        // 工作区里的文件冲突以后没动过：和重新合并的一样
-        assert_eq!(plain, text);
-        let diff3 = repo.run(
-            &workfile::base_args("a.txt", "diff3", ["HEAD", "base", "feature"]),
-            None,
-        );
-        let (diff3, _, _) = decode(diff3.stdout).unwrap();
+        // 冲突标记换成带共同祖先的（kuaid 按暂存区的三份重新合并出来的是同一种）
+        repo.ok(&["checkout", "--conflict=diff3", "--", "a.txt"]);
+        let diff3 = std::fs::read(repo.path().join("a.txt")).unwrap();
+        let (diff3, _, _) = decode(diff3).unwrap();
         let blocks = parse_blocks("a.txt", &diff3).unwrap();
         assert_eq!(blocks.len(), 2);
         let lines: Vec<&str> = diff3.split_inclusive('\n').collect();

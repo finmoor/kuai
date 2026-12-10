@@ -6,9 +6,9 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use std::rc::Rc;
 
-use fr_channel::{Channel, GitOutput, StreamItem};
-use fr_core::pull;
+use fr_channel::{Channel, GitOutput};
 use fr_core::state;
+use fr_core::write::{self, Write, WriteAsk};
 use futures::channel::oneshot;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::assets::IconName;
@@ -24,7 +24,6 @@ use gpui_kit::*;
 use super::RepoView;
 use super::impact::{Impact, Row, Tone, list_commits};
 
-/// 写操作里的一步。
 /// 怎么拉取：照配置（合并或变基）、用变基、只快进。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PullMode {
@@ -33,222 +32,68 @@ pub(crate) enum PullMode {
     FfOnly,
 }
 
-#[derive(Clone)]
-pub(super) struct Step {
-    pub args: Vec<String>,
-    pub stdin: Option<Vec<u8>>,
-    /// 联网的命令：边做边显示 git 报的进度，可以取消。别的命令会改暂存区和工作区，
-    /// 中途杀掉会留下锁文件，所以不给取消。
-    pub net: bool,
-    /// 给人看的写法（活动记录、失败的详情）：借 shell 别名的命令写成等价的命令，不露出别名那段
-    /// 脚本。空着就照 `args` 写
-    pub shown: Option<String>,
-    /// 不联网、但输出要边做边看的命令（提交：钩子可能跑很久）。和联网的一样实时显示在底部的
-    /// 「输出」里，但不给取消：中途杀掉会留下锁文件
-    pub live: bool,
-}
-
-impl Step {
-    pub fn local(args: Vec<String>) -> Self {
-        Self {
-            args,
-            stdin: None,
-            net: false,
-            shown: None,
-            live: false,
+impl PullMode {
+    fn write(self) -> Option<write::PullMode> {
+        match self {
+            PullMode::Default => None,
+            PullMode::Rebase => Some(write::PullMode::Rebase),
+            PullMode::FfOnly => Some(write::PullMode::FfOnly),
         }
-    }
-
-    pub fn net(args: Vec<String>) -> Self {
-        Self {
-            net: true,
-            ..Self::local(args)
-        }
-    }
-
-    /// 从标准输入喂内容的本地命令。
-    pub fn input(args: Vec<String>, stdin: Vec<u8>) -> Self {
-        Self {
-            stdin: Some(stdin),
-            ..Self::local(args)
-        }
-    }
-
-    pub fn shown(self, text: String) -> Self {
-        Self {
-            shown: Some(text),
-            ..self
-        }
-    }
-
-    /// 输出边做边显示（见 [`Self::live`] 字段）。
-    pub fn live(self) -> Self {
-        Self { live: true, ..self }
-    }
-
-    /// 活动记录里写的命令：给了 [`Self::shown`] 用它，没给照参数写全（`-c` 也写上）。
-    fn logged(&self) -> String {
-        match &self.shown {
-            Some(text) => text.clone(),
-            None => format!("git {}", self.args.join(" ")),
-        }
-    }
-
-    /// `--` 后面的路径里有认不出的字符：文件名不是 UTF-8，读状态时换成了 U+FFFD。交给 git 的名字
-    /// 和真的对不上，碰巧和别的文件同名还会改错文件。
-    fn lossy_path(&self) -> bool {
-        self.args
-            .iter()
-            .skip_while(|arg| *arg != "--")
-            .any(|arg| arg.contains(char::REPLACEMENT_CHARACTER))
     }
 }
 
-type OnDone =
-    Box<dyn FnOnce(&mut RepoView, Result<GitOutput, String>, &mut Window, &mut Context<RepoView>)>;
-
-/// 动手之前要再核对一遍的一项（见 [`RepoView::verify_then`]）：git 参数，和确认时看到的输出
-/// （去掉首尾空白；命令失败算 None）。
-pub(super) type Check = (Vec<String>, Option<String>);
-
-/// 要丢弃、覆盖的几个文件在确认框打开时的内容（见 [`RepoView::guard_content`]）。
+/// 要丢弃、覆盖的几个文件在确认框打开时的内容指纹（kuaid 的 `repo.fingerprint`，见
+/// [`RepoView::guard_content`]）。
 #[derive(Clone)]
 pub(super) struct ContentGuard {
     tracked: Vec<String>,
     untracked: Vec<String>,
-    first: futures::future::Shared<Task<Result<u64, String>>>,
+    first: futures::future::Shared<Task<Result<String, String>>>,
 }
 
-/// 几个文件内容的指纹，只用来比较前后两次是否一样。已跟踪的看工作区对暂存区的差异（`--full-index`
-/// 让二进制文件的内容也体现在对象号上），这正是丢弃、覆盖会去掉的东西；未跟踪的看文件列表（目录
-/// 展开成里面的文件）和每个文件的对象号。git 的退出码和报错也算进去：两次报同样的错算一样，交给后面
-/// 真正执行时报。连接出错才返回 Err。
-async fn content_fingerprint(
+/// 几个文件现在内容的指纹。连接出错才返回 Err。
+fn fingerprint(
     channel: &Channel,
     repo: &str,
     tracked: &[String],
     untracked: &[String],
-) -> Result<u64, String> {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut feed = |out: &GitOutput| {
-        out.code.hash(&mut hasher);
-        out.stdout.hash(&mut hasher);
-        out.stderr.hash(&mut hasher);
+) -> futures::future::BoxFuture<'static, Result<String, String>> {
+    let ask = fr_core::write::FingerprintAsk {
+        repo: repo.to_string(),
+        tracked: tracked.to_vec(),
+        untracked: untracked.to_vec(),
     };
-    if !tracked.is_empty() {
-        let mut list = args(&[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--full-index",
-            "--",
-        ]);
-        list.extend(tracked.iter().cloned());
-        let out = channel
-            .git(repo, list)
-            .await
-            .map_err(|err| format!("{err:#}"))?;
-        feed(&out);
-    }
-    if !untracked.is_empty() {
-        let mut list = args(&["ls-files", "--others", "--exclude-standard", "-z", "--"]);
-        list.extend(untracked.iter().cloned());
-        let listed = channel
-            .git(repo, list)
-            .await
-            .map_err(|err| format!("{err:#}"))?;
-        feed(&listed);
-        // 换行分隔的路径列表：名字里带换行的文件对不上，它的增删照样体现在上面的列表里
-        let files: Vec<&[u8]> = listed
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|name| !name.is_empty() && !name.contains(&b'\n'))
-            .collect();
-        if listed.success() && !files.is_empty() {
-            let stdin = files.join(&b'\n');
-            let hashed = channel
-                .git_with_input(repo, args(&["hash-object", "--stdin-paths"]), Some(stdin))
-                .await
-                .map_err(|err| format!("{err:#}"))?;
-            feed(&hashed);
-        }
-    }
-    Ok(hasher.finish())
+    let call = channel.repo_fingerprint(&ask);
+    async move { call.await.map_err(|err| format!("{err:#}")) }.boxed()
 }
 
 impl RepoView {
-    /// HEAD 现在的样子：在哪个分支上、指向哪个提交（按读到的状态）。给 [`Self::verify_then`] 核对用。
-    pub(super) fn head_checks(&self) -> Vec<Check> {
+    /// HEAD 现在的样子（按读到的状态），交给 kuaid 在写之前核对。
+    pub(super) fn head_expect(&self) -> fr_core::write::Expect {
         let status = self.status.as_ref();
-        let branch = status
-            .and_then(|status| status.branch.as_ref())
-            .map(|branch| format!("refs/heads/{branch}"));
-        let head = status.and_then(|status| status.head.clone());
-        vec![
-            (args(&["symbolic-ref", "-q", "HEAD"]), branch),
-            (args(&["rev-parse", "-q", "--verify", "HEAD"]), head),
-        ]
-    }
-
-    /// 确认框开着的这一会儿仓库可能变了（别的窗口、终端里的 git、自动获取）：动手之前把 `checks`
-    /// 再读一遍，都和确认时看到的一样才做 `then`；不一样就不做，说一声，重新读状态。原来照确认前
-    /// 记下的分支名、贮藏的编号直接执行，可能作用到确认框里没写的分支、贮藏上。读和做之间还有很短
-    /// 的空当，没有锁。
-    pub(super) fn verify_then(
-        &mut self,
-        checks: Vec<Check>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        let Some(channel) = self.channel.clone() else {
-            return;
+        let head = fr_core::write::Head {
+            branch: (status.and_then(|status| status.branch.as_ref()))
+                .map(|branch| format!("refs/heads/{branch}")),
+            id: status.and_then(|status| status.head.clone()),
         };
-        let repo = self.entry.path.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let mut same = true;
-            for (args, expect) in checks {
-                let out = channel.git(&repo, args).await;
-                let got = out
-                    .ok()
-                    .filter(GitOutput::success)
-                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                    .filter(|text| !text.is_empty());
-                if got != expect {
-                    same = false;
-                    break;
-                }
-            }
-            this.update_in(cx, |this, window, cx| {
-                if same {
-                    return then(this, window, cx);
-                }
-                let text = tr("仓库在确认期间有变化，未执行。");
-                window.push_notification(Notification::warning(text), cx);
-                this.refresh(cx);
-            })
-            .ok();
-        })
-        .detach();
+        fr_core::write::Expect {
+            head: Some(head),
+            ..Default::default()
+        }
     }
 
-    /// 打开丢弃、覆盖的确认框时调用：开始读这几个文件现在的内容，确认后交给
-    /// [`Self::verify_content_then`] 再核对一遍。`untracked` 是未跟踪的文件和目录。
+    /// 打开丢弃、覆盖的确认框时调用：开始读这几个文件现在内容的指纹。确认后交给
+    /// [`Self::with_content`]（写的时候在 kuaid 的锁里核对）。
+    /// `untracked` 是未跟踪的文件和目录。
     pub(super) fn guard_content(
         &self,
         tracked: Vec<String>,
         untracked: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Option<ContentGuard> {
-        use futures::FutureExt as _;
         let channel = self.channel.clone()?;
-        let repo = self.entry.path.clone();
-        let (t, u) = (tracked.clone(), untracked.clone());
-        let first = cx
-            .spawn(async move |_, _| content_fingerprint(&channel, &repo, &t, &u).await)
-            .shared();
+        let read = fingerprint(&channel, &self.entry.path, &tracked, &untracked);
+        let first = cx.spawn(async move |_, _| read.await).shared();
         Some(ContentGuard {
             tracked,
             untracked,
@@ -256,31 +101,31 @@ impl RepoView {
         })
     }
 
-    /// 确认之后：在主机上再读一遍这几个文件的内容，和确认框打开时一样才做 `then`。不一样说明确认框
-    /// 开着时文件又被改了（agent 还在写、在别处编辑），照旧执行会把没看过的内容一起丢掉，所以不做，
-    /// 提示 `changed`，重新读状态。读和做之间仍有很短的空当，没有锁。
-    pub(super) fn verify_content_then(
+    /// 确认之后：拿到确认框打开时的指纹，放进写前核对交给 `then`。kuaid 在锁里、动手前再读一遍，
+    /// 不一样说明确认框开着时文件又被改了（agent 还在写、在别处编辑），不做。读不到指纹不做。
+    pub(super) fn with_content(
         &mut self,
         guard: ContentGuard,
-        changed: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, fr_core::write::Expect, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        let repo = self.entry.path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let first = guard.first.await;
-            let now = content_fingerprint(&channel, &repo, &guard.tracked, &guard.untracked).await;
-            this.update_in(cx, |this, window, cx| match (first, now) {
-                (Ok(before), Ok(now)) if before == now => then(this, window, cx),
-                (Ok(_), Ok(_)) => {
-                    window.push_notification(Notification::warning(changed), cx);
-                    this.refresh(cx);
+            this.update_in(cx, |this, window, cx| match first {
+                Ok(token) => {
+                    let content = fr_core::write::Content {
+                        tracked: guard.tracked,
+                        untracked: guard.untracked,
+                        token,
+                    };
+                    let expect = fr_core::write::Expect {
+                        content: Some(content),
+                        ..Default::default()
+                    };
+                    then(this, expect, window, cx)
                 }
-                (Err(err), _) | (_, Err(err)) => {
+                Err(err) => {
                     let text = tf!("无法核对文件内容，未执行：{err}", err);
                     window.push_notification(Notification::error(text).autohide(false), cx);
                 }
@@ -288,66 +133,6 @@ impl RepoView {
             .ok();
         })
         .detach();
-    }
-
-    /// 执行一个写操作。成功时调用 `on_success`，失败时弹出 git 的报错；无论成败都刷新状态。
-    pub(super) fn run_op(
-        &mut self,
-        label: impl Into<SharedString>,
-        args: Vec<String>,
-        stdin: Option<Vec<u8>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, &GitOutput, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        let step = Step {
-            stdin,
-            ..Step::local(args)
-        };
-        self.run_seq(label, vec![step], window, cx, on_success);
-    }
-
-    /// 执行联网的操作（获取、推送）：工具栏上显示 git 报的进度，可以取消。
-    pub(super) fn run_net_op(
-        &mut self,
-        label: &'static str,
-        args: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, &GitOutput, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        self.run_seq(label, vec![Step::net(args)], window, cx, on_success);
-    }
-
-    /// 依次执行几步，算一个写操作；有一步失败就停。成功时调用 `on_success`（给的是最后一步的输出），
-    /// 失败时弹出报错，报错里写明前面哪几步已经做完。
-    pub(super) fn run_seq(
-        &mut self,
-        label: impl Into<SharedString>,
-        steps: Vec<Step>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, &GitOutput, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        let label = label.into();
-        let name = label.clone();
-        self.run_steps(
-            label,
-            steps,
-            window,
-            cx,
-            Box::new(move |this, result, window, cx| match result {
-                Ok(out) => on_success(this, &out, window, cx),
-                // 合并、挑拣、还原、贮藏这些也要提交作者：没设时直接弹设置框（原来贴 git 的英文原话
-                // 「Committer identity unknown」，提交那条路径早就会弹框了）
-                Err(text) if identity_missing(&text) => {
-                    this.changes.author = Some(None);
-                    let note = tr("未设置提交作者。请填写名称和邮箱，保存后重试。");
-                    this.author_dialog(Some(note), window, cx);
-                }
-                Err(text) => this.failure(&name, text, window, cx),
-            }),
-        );
     }
 
     /// 操作失败的通知（见 [`failure_note`]）；联过网的在「复制全部」旁边带「查看输出」，底部能看
@@ -368,38 +153,174 @@ impl RepoView {
         window.push_notification(note, cx);
     }
 
-    /// 执行一个写操作，做完把结果交给 `on_done`（失败时是给用户看的报错），然后刷新状态。
-    pub(super) fn run_op_with(
-        &mut self,
-        label: impl Into<SharedString>,
-        args: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on_done: impl FnOnce(&mut Self, Result<GitOutput, String>, &mut Window, &mut Context<Self>)
-        + 'static,
-    ) {
-        self.run_steps(
-            label,
-            vec![Step::local(args)],
-            window,
-            cx,
-            Box::new(on_done),
-        );
-    }
-
     /// 正在做的写操作的名字。
     pub fn busy(&self) -> Option<SharedString> {
         self.op.clone()
     }
 
-    /// 写操作的实现：依次执行 `steps`，有一步失败就停。
-    pub(super) fn run_steps(
+    /// 写操作结束了（[`Self::run_write_with`]）：收起「正在做」，按结果提示。停在一半、推送结果
+    /// 未知、按清单停下、写前核对没对上的不调 `on_done`，别的交给它。最后刷新。
+    fn op_finished<T>(
         &mut self,
-        label: impl Into<SharedString>,
-        steps: Vec<Step>,
+        end: OpEnd<T>,
+        on_done: OnDone<T>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_done: OnDone,
+    ) {
+        let OpEnd {
+            result,
+            stopped,
+            mut paused,
+            kept,
+            cancelled,
+            push_unknown,
+            changed,
+            was_in_progress,
+            resuming,
+            total,
+            done,
+            failed_step,
+        } = end;
+        self.op = None;
+        self.op_writing = None;
+        self.op_progress = None;
+        self.op_live = None;
+        self.op_cancel = None;
+        // 先收进「最近的操作」：下面的通知要带「查看输出」时认的是它
+        self.output.finish();
+        self.changes.mark_stale();
+        match (stopped, result) {
+            _ if cancelled => {}
+            // 写前核对没对上（确认框开着时别处改了仓库）：什么都没做。kuaid 说了哪里变了的用它的
+            (_, result) if changed => {
+                let text = match result {
+                    Err(text) if !text.is_empty() => SharedString::from(text),
+                    _ => tr("仓库在确认期间有变化，未执行。").into(),
+                };
+                window.push_notification(Notification::warning(text), cx);
+            }
+            // 停下了：整理提交的界面收起来，看横幅
+            (Some(state), Err(text)) if resuming => {
+                self.in_progress = Some(state);
+                self.curate = None;
+                self.show_changes(cx);
+                let paused = paused.as_ref().or(self.rebase.as_ref());
+                let name = super::curate::op_name_of(state, paused);
+                // 怎么接着做，横幅里写着
+                let title = tf!("{name}已再次暂停", name);
+                let note = Notification::warning(title.clone());
+                let note = with_detail(note, &title, &text).id::<StoppedNote>();
+                window.push_notification(note, cx);
+            }
+            (Some(state), Err(_)) => {
+                self.in_progress = Some(state);
+                self.curate = None;
+                self.show_changes(cx);
+                if state == fr_core::state::InProgress::Merge {
+                    self.prefill_merge_message(window, cx);
+                }
+                // 怎么解决、继续，横幅里写着
+                let name =
+                    super::curate::op_name_of(state, paused.as_ref().or(self.rebase.as_ref()));
+                let note = Notification::warning(tf!("{name}遇到冲突，已暂停。", name))
+                    .id::<StoppedNote>();
+                window.push_notification(note, cx);
+            }
+            // 推送时连接断了：远程可能已经收到了。不说「失败」（照着重推、强推可能出错），
+            // 说结果未知，请重新连上以后获取、核对远程分支
+            (_, Err(text)) if push_unknown => {
+                let note = Notification::warning(tr(
+                    "连接中断，提交可能已推送。重连后请先获取并核对远程分支。",
+                ))
+                .title(tr("推送结果未知"))
+                .autohide(false);
+                // 断开前远程说过的话（hook 的输出）在「查看输出」里
+                let note = with_detail_and(note, tr("推送结果未知"), &text, self.output_opener(cx));
+                window.push_notification(note, cx);
+            }
+            // 没出错，变基却还没完：按清单停下了（停下修改、拆分）。不算完成，不调 `on_done`
+            (_, Ok(_)) if paused.is_some() => {
+                window.remove_notification::<StoppedNote>(cx);
+                if let Some(paused) = paused.take() {
+                    self.rebase_paused(paused, window, cx);
+                }
+            }
+            (_, result) => {
+                // 停在一半时做的事（继续、跳过、中止、解决一个文件）有了结果：
+                // 之前那条「停下了」的提示说的已经是过去的事，收掉
+                if was_in_progress {
+                    window.remove_notification::<StoppedNote>(cx);
+                }
+                // 多步操作：说清楚前面哪几步已经做完了，免得用户以为什么都没做
+                let result = result.map_err(|text| {
+                    if total > 1 && !done.is_empty() {
+                        tf!(
+                            "已完成前 {done} 步：{join}\n失败：{failed_step}\n\n{text}",
+                            done = done.len(),
+                            join = done.join(tr("；")),
+                            failed_step,
+                            text
+                        )
+                    } else {
+                        text
+                    }
+                });
+                on_done(self, result, window, cx);
+            }
+        }
+        if kept {
+            self.show_changes(cx);
+            let note = Notification::warning(tr(
+                "改动仍在贮藏「autostash」中。请解决冲突并核对改动后再删除。",
+            ))
+            .title(tr("自动贮藏未完整恢复"))
+            .autohide(false);
+            window.push_notification(note, cx);
+        }
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// 写（[`fr_core::write`]）：交给 kuaid 做，成了调用 `on_success`（各操作自己的结果），没成弹出
+    /// 报错；无论成败都刷新状态。
+    pub(super) fn run_write(
+        &mut self,
+        label: impl Into<SharedString>,
+        ask: WriteAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_success: impl FnOnce(&mut Self, Option<serde_json::Value>, &mut Window, &mut Context<Self>)
+        + 'static,
+    ) {
+        let label = label.into();
+        let name = label.clone();
+        self.run_write_with(
+            label,
+            ask,
+            window,
+            cx,
+            Box::new(move |this, result, window, cx| match result {
+                Ok(data) => on_success(this, data, window, cx),
+                // 合并、挑拣、还原、贮藏这些也要提交作者：没设时直接弹设置框
+                Err(text) if identity_missing(&text) => {
+                    this.changes.author = Some(None);
+                    let note = tr("未设置提交作者。请填写名称和邮箱，保存后重试。");
+                    this.author_dialog(Some(note), window, cx);
+                }
+                Err(text) => this.failure(&name, text, window, cx),
+            }),
+        );
+    }
+
+    /// 写的实现：发给 kuaid，kuaid 记的每一步同步到活动记录和底部的「输出」，联网的那步可以取消；
+    /// 做完交给 [`Self::op_finished`]。
+    pub(super) fn run_write_with(
+        &mut self,
+        label: impl Into<SharedString>,
+        ask: WriteAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_done: OnWritten,
     ) {
         let label: SharedString = label.into();
         if let Some(running) = &self.op {
@@ -412,11 +333,6 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        if steps.iter().any(Step::lossy_path) {
-            let text = tr("文件名不是 UTF-8 编码，请在终端中处理。");
-            window.push_notification(Notification::warning(text), cx);
-            return;
-        }
         // 同一个仓库在别的页面里正在写（子仓库页、另开的标签页、总览的批量操作）
         let key = writing_key(self.entry.server.as_deref(), &self.entry.path);
         let writing = match Writing::take(key, label.clone()) {
@@ -427,48 +343,18 @@ impl RepoView {
                 return;
             }
         };
-        // 后台的自动获取让路：用户要做的事优先。等它的 git 真的停了再开始，两条 git 不会抢同一个引用的锁
-        let stopping = self.stop_auto_fetch();
-        for step in &steps {
-            let command = step.args.join(" ");
-            log::info!(
-                "{}：git {}",
-                self.entry.path,
-                fr_core::git::redact_urls(&command)
-            );
-        }
-        let repo = self.entry.path.clone();
+        // 后台的自动获取让路：用户要做的事优先
+        let stopping = self.stop_auto_fetch(cx);
+        log::info!("{}：{}", self.entry.path, ask.write.method());
         let was_in_progress = self.in_progress.is_some();
-        // 用了 git 自己的自动贮藏，或者停在一半的合并、变基这次可能做完（git 那时才放回改动）：做完看
-        // 贮藏列表里有没有多出它放不回去时留下的那一份（见 [`kept_autostash`]）
-        let autostash = was_in_progress
-            || steps
-                .iter()
-                .any(|step| step.args.iter().any(|arg| arg == "--autostash"));
-        let stashed: Vec<String> = self
-            .refs
-            .stashes
-            .iter()
-            .map(|stash| stash.target.clone())
-            .collect();
         // 继续、跳过之后又停下，说明后面的提交也停住了，不算出错
-        // 按标签认：和 `continue_in_progress`、`skip_in_progress` 里起的标签是同一句话
         let resuming = was_in_progress
             && self.in_progress.is_some_and(|state| {
                 label.as_ref() == tf!("继续{name}", name = self.op_name(state))
                     || label.as_ref() == tr("跳过")
             });
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        // 有实时输出的（联网的、提交）：底部的「输出」里看得到，失败的通知带「查看输出」
-        let net_op = steps.iter().any(|step| step.net || step.live);
-        let push_op = steps
-            .iter()
-            .any(|step| step.net && step.args.iter().any(|arg| arg == "push"));
-        // 变基按清单停下（整理提交里的停下修改、拆分，清单里的 break）时 git 的退出码是 0：做完看一眼
-        // 变基目录还在不在
-        let rebase_op = steps
-            .iter()
-            .any(|step| step.args.iter().any(|arg| arg == "rebase"));
+        let (net_op, push_op) = (ask.write.live(), ask.write.push());
         self.output_start(label.clone(), net_op, push_op);
         self.op = Some(label.clone());
         self.op_writing = Some(writing);
@@ -483,291 +369,127 @@ impl RepoView {
                 futures::future::select(stopping, Box::pin(limit)).await;
             }
             let mut cancel_rx = cancel_rx.fuse();
-            let mut result = Ok(GitOutput {
-                code: Some(0),
-                ..Default::default()
-            });
-            let total = steps.len();
-            let mut done: Vec<String> = Vec::new();
-            let mut failed_step = String::new();
+            let mut stream = channel.repo_write(&ask).fuse();
+            // 各步在活动记录里的编号，记完了没有
+            let mut logged: Vec<(u64, bool)> = Vec::new();
+            let mut last: Option<fr_core::operation::OpItem> = None;
+            let mut broken: Option<anyhow::Error> = None;
             let mut cancelled = false;
-            // 推送途中连接断了：推送可能已经完成，结果不能当成失败报
-            let mut push_unknown = false;
-            // 刚执行的这一步两路都有输出时，按到达先后合在一起的样子（见 `activity.rs` 的 `arrival`）；
-            // 没成时通知里的原文也用它，钩子先说的话才不会排到它后来报的错后面
-            let mut arrival: Option<String> = None;
-            for step in steps {
-                let is_push = step.net && step.args.iter().any(|arg| arg == "push");
-                let is_fetch = step.net && step.args.iter().any(|arg| arg == "fetch");
-                let shown = match &step.shown {
-                    Some(text) => clip(text.clone()),
-                    None => command_line(&step.args),
+            let mut op_id: Option<String> = None;
+            loop {
+                let next = futures::select_biased! {
+                    stop = cancel_rx => Err(stop.is_ok()),
+                    item = stream.next() => Ok(item),
                 };
-                // 工具栏上有没有「取消」，跟着这一步走
-                let net = step.net;
-                let marked = this.update(cx, |this, cx| {
-                    this.op_progress = net.then(SharedString::default);
-                    this.op_live = None;
-                    cx.notify();
-                    let id = this.activity.begin(label.clone(), step.logged());
-                    this.output.step(id);
-                    id
-                });
-                let Ok(activity) = marked else {
-                    return;
-                };
-                arrival = None;
-                result = if step.net || step.live {
-                    let mut stream = channel.git_progress_with_input(&repo, step.args, step.stdin);
-                    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-                    // 底部的输出显示的：标准错误和标准输出按到达的先后合在一起。提交的钩子 git 都并进
-                    // 标准错误，pre-push 的不并，只显示标准错误就看不到它写到标准输出的话
-                    let mut said: Vec<u8> = Vec::new();
-                    // 底部的输出隔一会儿更新一次：大仓库的进度一秒刷几十次，每次都整理全部输出太费
-                    let mut shown_at: Option<std::time::Instant> = None;
-                    loop {
-                        let next = futures::select_biased! {
-                            stop = cancel_rx => Err(stop.is_ok()),
-                            item = stream.next().fuse() => Ok(item),
-                        };
-                        let item = match next {
-                            Ok(item) => item,
-                            // 用户点了取消：离开这个循环时流被丢掉，对应的 git 进程会被杀掉
-                            Err(true) => {
-                                cancelled = true;
-                                break Err(anyhow::anyhow!(tr("已取消")));
-                            }
-                            Err(false) => continue,
-                        };
-                        match item {
-                            Some(Ok(StreamItem::Chunk(chunk))) => {
-                                stdout.extend_from_slice(&chunk);
-                                said.extend_from_slice(&chunk);
-                                // 说完一句（换了行）就显示，和下面标准错误的一样
-                                if chunk.contains(&b'\n') {
-                                    let text = String::from_utf8_lossy(&said).into_owned();
-                                    let shown = this.update(cx, |this, cx| {
-                                        this.activity.live(activity, &text);
-                                        cx.notify();
-                                    });
-                                    if shown.is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                            Some(Ok(StreamItem::Progress(chunk))) => {
-                                stderr.extend_from_slice(&chunk);
-                                said.extend_from_slice(&chunk);
-                                let line = last_progress_line(&stderr);
-                                // 进度（回车刷新的）隔一会儿更新一次；换了行的（远程说的话）马上更新，
-                                // 不然 hook 说完一句停下来等的时候，底部的输出里还看不到这一句
-                                let live = chunk.contains(&b'\n')
-                                    || shown_at.is_none_or(|at| {
-                                        at.elapsed() >= std::time::Duration::from_millis(200)
-                                    });
-                                if live {
-                                    shown_at = Some(std::time::Instant::now());
-                                }
-                                let text =
-                                    live.then(|| String::from_utf8_lossy(&said).into_owned());
-                                let shown = this.update(cx, |this, cx| {
-                                    match net {
-                                        true => this.op_progress = Some(line.into()),
-                                        false => this.op_live = Some(line.into()),
-                                    }
-                                    if let Some(text) = &text {
-                                        this.activity.live(activity, text);
-                                    }
-                                    cx.notify();
-                                });
-                                if shown.is_err() {
-                                    return;
-                                }
-                            }
-                            Some(Ok(StreamItem::Done(mut out))) => {
-                                if !stdout.is_empty() && !stderr.is_empty() {
-                                    arrival = Some(String::from_utf8_lossy(&said).into_owned());
-                                }
-                                out.stdout = stdout;
-                                break Ok(out);
-                            }
-                            Some(Err(err)) => {
-                                push_unknown = is_push;
-                                break Err(err);
-                            }
-                            None => {
-                                push_unknown = is_push;
-                                break Err(anyhow::anyhow!(tr("连接中断")));
-                            }
+                let op = match next {
+                    // 用户点了取消：请 kuaid 结束联网的那一步（改暂存区、工作区的做完才停）
+                    Err(true) => {
+                        cancelled = true;
+                        if let Some(id) = &op_id {
+                            let cancel = channel.operation_cancel(id);
+                            cx.background_spawn(async move { cancel.await.ok() })
+                                .detach();
                         }
+                        continue;
                     }
-                } else {
-                    channel.git_with_input(&repo, step.args, step.stdin).await
+                    Err(false) => continue,
+                    Ok(Some(Ok(op))) => op,
+                    Ok(Some(Err(err))) => {
+                        broken = Some(err);
+                        break;
+                    }
+                    Ok(None) => break,
                 };
-                let ok = matches!(&result, Ok(out) if out.success());
-                let logged = this.update(cx, |this, _| {
-                    this.activity.end(activity, &result, cancelled);
-                    if let Some(said) = &arrival {
-                        this.activity.arrival(activity, said);
-                    }
-                    // 刚联过网：自动获取从现在重新计时
-                    if net && ok {
-                        this.auto_fetch.last = std::time::Instant::now();
-                    }
-                    // 获取（拉取的第一步也是）：工具栏上「上次获取」跟着变
-                    match &result {
-                        _ if !is_fetch || cancelled => {}
-                        Ok(out) if out.success() => this.fetch_succeeded(),
-                        Ok(out) => this.fetch_failed(&output_text(out), false),
-                        Err(err) => this.fetch_failed(&format!("{err:#}"), false),
-                    }
+                // 点取消时还不知道编号：知道了再请 kuaid 取消
+                if op_id.is_none() && cancelled {
+                    let cancel = channel.operation_cancel(&op.id);
+                    cx.background_spawn(async move { cancel.await.ok() })
+                        .detach();
+                }
+                op_id = Some(op.id.clone());
+                let Some(item) = op.items.into_iter().next() else {
+                    continue;
+                };
+                let synced = this.update(cx, |this, cx| {
+                    this.sync_steps(&label, &item, &mut logged, cancelled);
+                    cx.notify();
                 });
-                if logged.is_err() {
+                if synced.is_err() {
                     return;
                 }
-                if !ok {
-                    failed_step = shown;
+                let done = op.done;
+                last = Some(item);
+                if done {
                     break;
                 }
-                done.push(shown);
             }
-            // 失败了：看看是不是合并、变基这类操作遇到冲突停下了。那不算出错，换一种提示
-            let failed = !matches!(&result, Ok(out) if out.success());
-            let stopped = if failed && !cancelled && (!was_in_progress || resuming) {
-                channel
-                    .git_with_input(&repo, state::args(), Some(state::stdin()))
-                    .await
-                    .ok()
-                    .and_then(|out| state::parse(&out.stdout))
-            } else {
-                None
-            };
-            // 没出错时看是不是按清单停下了；遇到冲突停下时也读，通知里才叫得对（整理还是变基）
-            let mut paused = match rebase_op && !cancelled {
-                true => channel
-                    .git(&repo, fr_core::rebase::state_args())
-                    .await
-                    .ok()
-                    .filter(|out| out.success())
-                    .and_then(|out| fr_core::rebase::parse_state(&out.stdout)),
-                false => None,
-            };
-            let kept = match autostash && !cancelled {
-                true => channel
-                    .git(&repo, fr_core::refs::stash_args())
-                    .await
-                    .ok()
-                    .is_some_and(|out| kept_autostash(&out.stdout, &stashed)),
-                false => false,
-            };
+            let end = write_end(last, broken, cancelled, push_op, was_in_progress, resuming);
             this.update_in(cx, |this, window, cx| {
-                this.op = None;
-                this.op_writing = None;
-                this.op_progress = None;
-                this.op_live = None;
-                this.op_cancel = None;
-                // 先收进「最近的操作」：下面的通知要带「查看输出」时认的是它
-                this.output.finish();
-                this.changes.mark_stale();
-                let result = match result {
-                    Ok(out) if out.success() => Ok(out),
-                    Ok(out) => Err(arrival
-                        .as_deref()
-                        .map(|said| strip_progress(said.trim()))
-                        .filter(|text| !text.trim().is_empty())
-                        .unwrap_or_else(|| output_text(&out))),
-                    Err(err) => Err(format!("{err:#}")),
-                };
-                match (stopped, result) {
-                    _ if cancelled => {}
-                    (Some(state), Err(text)) if resuming => {
-                        this.in_progress = Some(state);
-                        this.show_changes(cx);
-                        let paused = paused.as_ref().or(this.rebase.as_ref());
-                        let name = super::curate::op_name_of(state, paused);
-                        // 怎么接着做，横幅里写着
-                        let title = tf!("{name}已再次暂停", name);
-                        let note = Notification::warning(title.clone());
-                        let note = with_detail(note, &title, &text).id::<StoppedNote>();
-                        window.push_notification(note, cx);
-                    }
-                    (Some(state), Err(_)) => {
-                        this.in_progress = Some(state);
-                        this.show_changes(cx);
-                        if state == fr_core::state::InProgress::Merge {
-                            this.prefill_merge_message(window, cx);
-                        }
-                        // 怎么解决、继续，横幅里写着
-                        let name = super::curate::op_name_of(
-                            state,
-                            paused.as_ref().or(this.rebase.as_ref()),
-                        );
-                        let note = Notification::warning(tf!("{name}遇到冲突，已暂停。", name))
-                            .id::<StoppedNote>();
-                        window.push_notification(note, cx);
-                    }
-                    // 推送时连接断了：远程可能已经收到了。不说「失败」（照着重推、强推可能出错），
-                    // 说结果未知，请重新连上以后获取、核对远程分支
-                    (_, Err(text)) if push_unknown => {
-                        let note = Notification::warning(tr(
-                            "连接中断，提交可能已推送。重连后请先获取并核对远程分支。",
-                        ))
-                        .title(tr("推送结果未知"))
-                        .autohide(false);
-                        // 断开前远程说过的话（hook 的输出）在「查看输出」里
-                        let note = with_detail_and(
-                            note,
-                            tr("推送结果未知"),
-                            &text,
-                            this.output_opener(cx),
-                        );
-                        window.push_notification(note, cx);
-                    }
-                    // 没出错，变基却还没完：按清单停下了（停下修改、拆分）。不算完成，不调 `on_done`
-                    (_, Ok(_)) if paused.is_some() => {
-                        window.remove_notification::<StoppedNote>(cx);
-                        if let Some(paused) = paused.take() {
-                            this.rebase_paused(paused, window, cx);
-                        }
-                    }
-                    (_, result) => {
-                        // 停在一半时做的事（继续、跳过、中止、解决一个文件）有了结果：
-                        // 之前那条「停下了」的提示说的已经是过去的事，收掉
-                        if was_in_progress {
-                            window.remove_notification::<StoppedNote>(cx);
-                        }
-                        // 多步操作：说清楚前面哪几步已经做完了，免得用户以为什么都没做
-                        let result = result.map_err(|text| {
-                            if total > 1 && !done.is_empty() {
-                                tf!(
-                                    "已完成前 {done} 步：{join}\n失败：{failed_step}\n\n{text}",
-                                    done = done.len(),
-                                    join = done.join(tr("；")),
-                                    failed_step,
-                                    text
-                                )
-                            } else {
-                                text
-                            }
-                        });
-                        on_done(this, result, window, cx);
-                    }
-                }
-                if kept {
-                    this.show_changes(cx);
-                    let note = Notification::warning(tr(
-                        "改动仍在贮藏「autostash」中。请解决冲突并核对改动后再删除。",
-                    ))
-                    .title(tr("自动贮藏未完整恢复"))
-                    .autohide(false);
-                    window.push_notification(note, cx);
-                }
-                this.refresh(cx);
-                cx.notify();
+                this.op_finished(end, on_done, window, cx)
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    /// 把 kuaid 记的步骤同步到活动记录（`logged` 是各步在记录里的编号、记完了没有）和工具栏上的进度。
+    fn sync_steps(
+        &mut self,
+        label: &SharedString,
+        item: &fr_core::operation::OpItem,
+        logged: &mut Vec<(u64, bool)>,
+        cancelled: bool,
+    ) {
+        for (ix, step) in item.steps.iter().enumerate() {
+            if ix >= logged.len() {
+                let id = self.activity.begin(label.clone(), step.command.clone());
+                self.output.step(id);
+                logged.push((id, false));
+            }
+            let (id, ended) = logged[ix];
+            if ended {
+                continue;
+            }
+            if !step.done {
+                let text = step.said.as_deref().unwrap_or(&step.stderr);
+                self.activity.live(id, text);
+                continue;
+            }
+            let out = step_output(step);
+            let ok = out.success();
+            let is_fetch = step.net && step.command.starts_with("git fetch");
+            self.activity
+                .end(id, &Ok(out), cancelled && step.code.is_none());
+            if let Some(said) = &step.said {
+                self.activity.arrival(id, said);
+            }
+            logged[ix].1 = true;
+            // 刚联过网：自动获取从现在重新计时；获取的：工具栏上「上次获取」跟着变
+            if step.net && ok {
+                self.auto_fetch.last = std::time::Instant::now();
+            }
+            if is_fetch && !cancelled {
+                match ok {
+                    true => self.fetch_succeeded(),
+                    false => self.fetch_failed(&step_text(step), false),
+                }
+            }
+        }
+        // 正在跑的那步：联网的显示进度和「取消」，别的只显示输出
+        match item.steps.last().filter(|step| !step.done) {
+            Some(step) if step.net => {
+                self.op_progress = Some(item.progress.clone().unwrap_or_default().into());
+                self.op_live = None;
+            }
+            Some(_) => {
+                self.op_progress = None;
+                self.op_live = item.progress.clone().map(Into::into);
+            }
+            None => {
+                self.op_progress = None;
+                self.op_live = None;
+            }
+        }
     }
 
     /// 取消正在进行的联网操作。只是发个信号：等那一步真的停下、状态重新读过，按钮才恢复。
@@ -864,13 +586,18 @@ impl RepoView {
     }
 
     pub(super) fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_net_op(
-            tr("获取"),
-            args(&["fetch", "--all", "--progress"]),
-            window,
-            cx,
-            |_, _, _, _| {},
-        );
+        self.run_fetch(write::Fetch::default(), window, cx);
+    }
+
+    /// 获取：全部远程或一个，可以顺带清掉远程上删了的分支。
+    pub(super) fn run_fetch(
+        &mut self,
+        fetch: write::Fetch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = WriteAsk::new(&self.entry.path, Write::Fetch(fetch));
+        self.run_write(tr("获取"), ask, window, cx, |_, _, _, _| {});
     }
 
     /// 拉取，`mode` 是合并、变基还是只快进（见 [`PullMode`]）。
@@ -879,7 +606,7 @@ impl RepoView {
             return;
         };
         if status.upstream.is_some() {
-            self.run_pull(Vec::new(), mode, window, cx);
+            self.run_pull(None, mode, window, cx);
             return;
         }
         // 没有上游：远程上有同名分支就问要不要设成上游，没有就告诉用户该怎么办
@@ -903,13 +630,7 @@ impl RepoView {
                 tr("设置并拉取"),
                 window,
                 cx,
-                move |this, window, cx| {
-                    let set = Step::local(vec![
-                        "branch".into(),
-                        format!("--set-upstream-to={candidate}"),
-                    ]);
-                    this.run_pull(vec![set], mode, window, cx);
-                },
+                move |this, window, cx| this.run_pull(Some(candidate.clone()), mode, window, cx),
             );
         } else {
             let text = tf!("{branch} 未设置上游，远程无同名分支。", branch);
@@ -917,18 +638,18 @@ impl RepoView {
         }
     }
 
-    /// 拉取。工作区有改动时先问要不要贮藏（git 自己的 `--autostash`：拉完自动放回来，
-    /// 合并遇到冲突停下时，等合并提交或中止以后再放回来）；拉取菜单里勾了「拉取前自动贮藏本地
-    /// 修改」的不问，直接贮藏。
+    /// 拉取（`upstream` 先设为上游）。工作区有改动时先问要不要贮藏（git 自己的 `--autostash`：拉完
+    /// 自动放回来，合并遇到冲突停下时，等合并提交或中止以后再放回来）；拉取菜单里勾了「拉取前自动贮藏
+    /// 本地修改」的不问，直接贮藏。
     fn run_pull(
         &mut self,
-        steps: Vec<Step>,
+        upstream: Option<String>,
         mode: PullMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.app.read(cx).settings.pull_autostash && self.has_tracked_changes() {
-            self.run_pull_now(steps, mode, true, window, cx);
+            self.run_pull_now(upstream, mode, true, window, cx);
             return;
         }
         self.with_local_changes(
@@ -937,7 +658,7 @@ impl RepoView {
             window,
             cx,
             move |this, stash, window, cx| {
-                this.run_pull_now(steps.clone(), mode, stash, window, cx)
+                this.run_pull_now(upstream.clone(), mode, stash, window, cx)
             },
         );
     }
@@ -949,49 +670,32 @@ impl RepoView {
         });
     }
 
-    /// 拉取分两步：先获取（联网，可以取消），再照配置合并或变基（改工作区，不能中途杀掉，也不再
-    /// 联网；原来第二步是 `git pull`，它又获取一次，这一次取消不了）。见 [`pull`]。
+    /// 拉取交给 kuaid：先获取（联网，可以取消），再照配置或所选的方式合并、变基（见
+    /// [`fr_core::pull`]）。HEAD 真的动了才提示，带「撤销」。
     fn run_pull_now(
         &mut self,
-        mut steps: Vec<Step>,
+        upstream: Option<String>,
         mode: PullMode,
         autostash: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        let branch = self.status.as_ref().and_then(|s| s.branch.clone());
-        // 拉取前的位置：HEAD 真的动了才提示，带「撤销」
         let point = self.undo_point();
-        let read = channel.git(&self.entry.path, pull::config_args());
-        cx.spawn_in(window, async move |this, cx| {
-            // 什么都没配时 git config 以 1 退出：按空的算
-            let config = read.await.map(|out| out.stdout).unwrap_or_default();
-            let branch = branch.as_deref().unwrap_or_default();
-            let finish = match mode {
-                PullMode::FfOnly => pull::Finish::FfOnly,
-                _ => pull::decide(&config, branch, mode == PullMode::Rebase),
-            };
-            this.update_in(cx, |this, window, cx| {
-                steps.push(Step::net(pull::fetch_args()));
-                let missing = tr("未找到远程的上游分支，未合并。");
-                let merge = Step::local(pull::finish_args(finish, autostash, missing));
-                steps.push(merge.shown(pull::finish_shown(finish, autostash)));
-                this.run_seq(
-                    tr("拉取"),
-                    steps,
-                    window,
-                    cx,
-                    move |this, _, window, cx| {
-                        this.notify_undoable(tr("已拉取"), point, window, cx)
-                    },
-                );
-            })
-            .ok();
-        })
-        .detach();
+        let pull = write::Pull {
+            mode: mode.write(),
+            autostash,
+            upstream,
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::Pull(pull));
+        self.run_write(
+            tr("拉取"),
+            ask,
+            window,
+            cx,
+            move |this, data, window, cx| {
+                this.notify_written(tr("已拉取"), point, data.as_ref(), window, cx)
+            },
+        );
     }
 
     pub(super) fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1006,23 +710,32 @@ impl RepoView {
             return;
         };
         if status.upstream.is_some() {
-            let push = args(&["push", "--progress"]);
-            // 没成时看是不是 pre-push 钩子拦下的（见 `hooks.rs`）
-            let retry = push.clone();
-            self.run_steps(
-                tr("推送"),
-                vec![Step::net(push)],
-                window,
-                cx,
-                Box::new(move |this, result, window, cx| match result {
-                    Ok(_) => this.pushed(window, cx),
-                    Err(detail) => this.push_failed(detail, retry, window, cx),
-                }),
-            );
+            self.run_push(tr("推送"), write::Push::default(), window, cx);
             return;
         }
         // 还没有上游：先确认推到哪个远程
         self.push_new_branch(branch, window, cx);
+    }
+
+    /// 推送（交给 kuaid）。没成时看是不是 pre-push 钩子拦下的（见 `hooks.rs`）。
+    pub(super) fn run_push(
+        &mut self,
+        label: &'static str,
+        push: write::Push,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = WriteAsk::new(&self.entry.path, Write::Push(push.clone()));
+        self.run_write_with(
+            label,
+            ask,
+            window,
+            cx,
+            Box::new(move |this, result, window, cx| match result {
+                Ok(_) => this.pushed(window, cx),
+                Err(detail) => this.push_failed(detail, push, window, cx),
+            }),
+        );
     }
 
     /// 推送菜单的「推送并设置上游…」：选远程，推到那里的同名分支并设为上游（已经有上游的也能换）。
@@ -1058,9 +771,9 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self.channel.clone() else {
+        if self.channel.is_none() {
             return;
-        };
+        }
         if self.remote_names.is_empty() {
             // 带上「添加远程…」直达；带按钮的通知默认不自己收起，这条 5 秒后收起（鼠标停在上面时不收），
             // 原来一直不消失，切到别的页还盖在右下角
@@ -1092,70 +805,50 @@ impl RepoView {
                 .upstream_remote()
                 .unwrap_or_else(|| self.default_remote()),
         };
-        let read = channel.git(
-            &self.entry.path,
-            args(&["config", "--get-regexp", r"^remote\..*\.(push)?url$"]),
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            // 推送地址：单独配了 pushurl 用它，没有就是 url
-            let config = read.await.map(|out| out.stdout).unwrap_or_default();
-            let text = String::from_utf8_lossy(&config);
-            let url_of = |remote: &str| {
-                let find = |key: &str| {
-                    let key = format!("remote.{remote}.{key} ");
-                    text.lines()
-                        .find_map(|line| line.strip_prefix(key.as_str()).map(str::to_string))
-                };
-                find("pushurl").or_else(|| find("url")).unwrap_or_default()
-            };
-            let options: Vec<(SharedString, SharedString)> = remotes
-                .iter()
-                .map(|remote| {
-                    let url = url_of(remote);
-                    let shown = fr_core::git::redact_urls(&url).into_owned();
-                    (remote.clone().into(), shown.into())
-                })
-                .collect();
-            let selected = remotes.iter().position(|r| *r == default).unwrap_or(0);
-            this.update_in(cx, |this, window, cx| {
-                let (title, description) = match fresh {
-                    true => (
-                        tf!("推送新分支 {branch}？", branch = branch.as_str()),
-                        tf!(
-                            "将在所选远程创建与 {branch} 同名的分支。",
-                            branch = branch.as_str()
-                        ),
-                    ),
-                    false => (
-                        tf!("推送 {branch} 并设置上游", branch = branch.as_str()),
-                        tf!(
-                            "将 {branch} 推送到所选远程的同名分支，并设为上游。",
-                            branch = branch.as_str()
-                        ),
-                    ),
-                };
-                let choose = super::dialogs::Choose {
-                    title: title.into(),
-                    description: description.into(),
-                    options,
-                    selected,
-                    checks: vec![(tr("设为上游"), true)],
-                    ok: tr("推送"),
-                };
-                this.choose(choose, window, cx, move |this, ix, checks, window, cx| {
-                    let Some(remote) = remotes.get(ix).cloned() else {
-                        return;
-                    };
-                    let upstream = checks.first().copied().unwrap_or(true);
-                    let push = super::menus::push_args(&branch, &remote, &branch, upstream, None);
-                    this.run_net_op(tr("推送"), push, window, cx, |this, _, window, cx| {
-                        this.pushed(window, cx)
-                    });
-                });
+        // 推送用的地址：单独配了 pushurl 是它，没有就是获取的那个
+        let options: Vec<(SharedString, SharedString)> = remotes
+            .iter()
+            .map(|remote| {
+                let url = (self.remote_push_urls.iter())
+                    .find(|(name, _)| name == remote)
+                    .map_or("", |(_, url)| url.as_str());
+                let shown = fr_core::git::redact_urls(url).into_owned();
+                (remote.clone().into(), shown.into())
             })
-            .ok();
-        })
-        .detach();
+            .collect();
+        let selected = remotes.iter().position(|r| *r == default).unwrap_or(0);
+        let (title, description) = match fresh {
+            true => (
+                tf!("推送新分支 {branch}？", branch = branch.as_str()),
+                tf!(
+                    "将在所选远程创建与 {branch} 同名的分支。",
+                    branch = branch.as_str()
+                ),
+            ),
+            false => (
+                tf!("推送 {branch} 并设置上游", branch = branch.as_str()),
+                tf!(
+                    "将 {branch} 推送到所选远程的同名分支，并设为上游。",
+                    branch = branch.as_str()
+                ),
+            ),
+        };
+        let choose = super::dialogs::Choose {
+            title: title.into(),
+            description: description.into(),
+            options,
+            selected,
+            checks: vec![(tr("设为上游"), true)],
+            ok: tr("推送"),
+        };
+        self.choose(choose, window, cx, move |this, ix, checks, window, cx| {
+            let Some(remote) = remotes.get(ix).cloned() else {
+                return;
+            };
+            let upstream = checks.first().copied().unwrap_or(true);
+            let push = super::menus::push_branch_to(&branch, &remote, &branch, upstream, None);
+            this.run_push(tr("推送"), push, window, cx);
+        });
     }
 
     /// 当前分支的上游在哪个远程（远程的名字里可以有 `/`：取最长的那个前缀）。
@@ -1198,16 +891,13 @@ impl RepoView {
             window,
             cx,
             move |this, stash, window, cx| {
-                let name = name.clone();
-                let checkout = vec!["checkout".into(), "-q".into(), name.clone(), "--".into()];
-                this.run_stashed(
-                    tr("切换分支"),
-                    vec![Step::local(checkout)],
+                let checkout = write::Checkout {
+                    target: name.clone(),
                     stash,
-                    window,
-                    cx,
-                    |_, _, _, _| {},
-                );
+                    ..Default::default()
+                };
+                let write = Write::Checkout(checkout);
+                this.run_switch(tr("切换分支"), write, window, cx, |_, _, _| {});
             },
         );
     }
@@ -1275,160 +965,36 @@ impl RepoView {
         });
     }
 
-    /// 执行 `steps`（切换分支、检出这类不会停在一半的操作）。`stash` 为真时先把工作区的改动贮藏起来，
-    /// 做完以后放回去——没做成也放回去，工作区回到原来的样子。
-    pub(super) fn run_stashed(
+    /// 切换分支、检出、新建分支（[`Write::Checkout`]、[`Write::BranchCreate`]）：交给 kuaid，贮藏着
+    /// 切的再说放回改动的结果。成了以后做 `then`。
+    pub(super) fn run_switch(
         &mut self,
         label: &'static str,
-        steps: Vec<Step>,
-        stash: bool,
+        write: Write,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, &GitOutput, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if !stash {
-            self.run_seq(label, steps, window, cx, on_success);
-            return;
-        }
-        // 贮藏的说明里带一个记号：放回去时按它找，不会弹出用户自己的贮藏
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let marker = format!("kuai-{millis}");
-        let message = tf!("{label}前自动贮藏（{marker}）", label, marker = &marker);
-        let push = fr_core::stash::push_args(Some(&message), true);
-        self.run_op_with(label, push, window, cx, move |this, result, window, cx| {
-            if let Err(text) = result {
-                failure(window, cx, label, text);
-                return;
-            }
-            this.run_steps(
-                label,
-                steps,
-                window,
-                cx,
-                Box::new(move |this, result, window, cx| {
-                    this.restore_stash(label, marker, result, on_success, window, cx)
-                }),
-            );
+        let ask = WriteAsk::new(&self.entry.path, write);
+        self.run_write(label, ask, window, cx, move |this, data, window, cx| {
+            this.after_stashed(label, data, window, cx);
+            then(this, window, cx);
         });
     }
 
-    /// [`Self::run_stashed`] 的后一半：找到刚才自动贮藏的那一份，放回工作区，然后报告结果。
-    /// 按提交放回（`stash apply <提交>`），不按 `stash@{N}`：别处（终端里的 git、编辑器）同时存了
-    /// 贮藏、序号挪了也不会放错。放回了再从贮藏列表里删掉它，冲突时留着。
-    fn restore_stash(
+    /// 贮藏着切换做完了：放回改动有冲突、暂存的没放回暂存区、自动贮藏没删掉时说一声。
+    fn after_stashed(
         &mut self,
-        label: &'static str,
-        marker: String,
-        result: Result<GitOutput, String>,
-        on_success: impl FnOnce(&mut Self, &GitOutput, &mut Window, &mut Context<Self>) + 'static,
+        label: &str,
+        data: Option<serde_json::Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self.channel.clone() else {
+        let Some(data) = data else {
             return;
         };
-        let list = channel.git(&self.entry.path, fr_core::refs::stash_args());
-        cx.spawn_in(window, async move |this, cx| {
-            let commit = list
-                .await
-                .ok()
-                .and_then(|out| find_stash(&out.stdout, &marker));
-            this.update_in(cx, |this, window, cx| {
-                let Some(commit) = commit else {
-                    // 刚才没有贮藏下来东西（比如只有子模块里的改动）：就当没贮藏过
-                    match result {
-                        Ok(out) => on_success(this, &out, window, cx),
-                        Err(text) => failure(window, cx, label, text),
-                    }
-                    return;
-                };
-                // 带 --index：原来暂存的改动放回去还是暂存的
-                let apply = vec![
-                    "stash".into(),
-                    "apply".into(),
-                    "--index".into(),
-                    commit.clone(),
-                ];
-                this.run_op_with(
-                    tr("恢复改动"),
-                    apply,
-                    window,
-                    cx,
-                    move |this, applied, window, cx| {
-                        // 暂存区放不回去（git 说 Conflicts in index. Try without --index.，这时它什么都
-                        // 没动）：改用不带 --index 的，改动都放回工作区，不再分暂存和未暂存，说一声
-                        if let Err(text) = &applied
-                            && text.contains("--index")
-                        {
-                            let apply = vec!["stash".into(), "apply".into(), commit.clone()];
-                            this.run_op_with(
-                                tr("恢复改动"),
-                                apply,
-                                window,
-                                cx,
-                                move |this, applied, window, cx| {
-                                    let restored = applied.is_ok();
-                                    if restored {
-                                        this.drop_autostash(commit, window, cx);
-                                    }
-                                    this.report_restore(
-                                        label, result, applied, on_success, window, cx,
-                                    );
-                                    if restored {
-                                        let text = tr("原暂存改动已恢复到工作区，未重新暂存。");
-                                        window.push_notification(Notification::warning(text), cx);
-                                    }
-                                },
-                            );
-                            return;
-                        }
-                        if applied.is_ok() {
-                            this.drop_autostash(commit, window, cx);
-                        }
-                        this.report_restore(label, result, applied, on_success, window, cx);
-                    },
-                );
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// 改动放回以后，把自动贮藏的那一份从贮藏列表里删掉；没删成时说一声，它留在侧栏里。
-    fn drop_autostash(&mut self, commit: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel.clone() else {
-            return;
-        };
-        let path = self.entry.path.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            if !drop_stash_commit(&channel, &path, &commit).await {
-                return;
-            }
-            this.update_in(cx, |this, window, cx| {
-                let text = tr("改动已恢复，自动贮藏删除失败。请在侧栏删除。");
-                window.push_notification(Notification::warning(text), cx);
-                this.refresh(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// [`Self::restore_stash`] 的结果：操作本身（`result`）和放回改动（`popped`）各自成没成。
-    fn report_restore(
-        &mut self,
-        label: &'static str,
-        result: Result<GitOutput, String>,
-        popped: Result<GitOutput, String>,
-        on_success: impl FnOnce(&mut Self, &GitOutput, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match (result, popped) {
-            (Ok(out), Ok(_)) => on_success(self, &out, window, cx),
-            (Ok(_), Err(text)) => {
+        match data["restore"].as_str() {
+            Some("conflict") => {
                 self.show_changes(cx);
                 let title = tf!("{label}已完成，恢复改动遇到冲突", label);
                 let note = Notification::warning(tr(
@@ -1436,20 +1002,18 @@ impl RepoView {
                 ))
                 .title(title.clone())
                 .autohide(false);
-                window.push_notification(with_detail(note, &title, &text), cx);
+                let said = data["error"].as_str().unwrap_or_default();
+                window.push_notification(with_detail(note, &title, said), cx);
             }
-            (Err(text), Ok(_)) => {
-                let text = tf!("{text}\n\n改动已恢复到工作区。", text);
-                failure(window, cx, label, text);
+            Some("unstaged") => {
+                let text = tr("原暂存改动已恢复到工作区，未重新暂存。");
+                window.push_notification(Notification::warning(text), cx);
             }
-            (Err(text), Err(pop)) => {
-                let text = tf!(
-                    "{text}\n\n恢复改动失败，仍保留在侧栏「贮藏」中：\n{pop}",
-                    text,
-                    pop
-                );
-                failure(window, cx, label, text);
-            }
+            _ => {}
+        }
+        if data["kept"].as_bool() == Some(true) {
+            let text = tr("改动已恢复，自动贮藏删除失败。请在侧栏删除。");
+            window.push_notification(Notification::warning(text), cx);
         }
     }
 
@@ -1515,23 +1079,14 @@ impl RepoView {
             window,
             cx,
             move |this, stash, window, cx| {
-                let (local, remote) = (local.clone(), remote.clone());
-                let checkout = vec![
-                    "checkout".into(),
-                    "-q".into(),
-                    "-b".into(),
-                    local.clone(),
-                    "--track".into(),
-                    remote.clone(),
-                ];
-                this.run_stashed(
-                    tr("切换分支"),
-                    vec![Step::local(checkout)],
+                let checkout = write::Checkout {
+                    target: local.clone(),
+                    track: Some(remote.clone()),
                     stash,
-                    window,
-                    cx,
-                    |_, _, _, _| {},
-                );
+                    ..Default::default()
+                };
+                let write = Write::Checkout(checkout);
+                this.run_switch(tr("切换分支"), write, window, cx, |_, _, _| {});
             },
         );
     }
@@ -1561,8 +1116,11 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let flag = if force { "-D" } else { "-d" };
-        let delete = vec!["branch".into(), flag.into(), "--".into(), name.clone()];
+        let delete = write::Names {
+            names: vec![name.clone()],
+            force,
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::BranchDelete(delete));
         // 删掉以后 git 连它的 reflog 一起删：先记下它指着哪，删成了存进「找回提交」
         let tip = self
             .refs
@@ -1570,22 +1128,22 @@ impl RepoView {
             .iter()
             .find(|branch| branch.name == name)
             .map(|branch| branch.target.clone());
-        self.run_op_with(
+        self.run_write_with(
             tr("删除分支"),
-            delete,
+            ask,
             window,
             cx,
-            move |this, result, window, cx| match result {
+            Box::new(move |this, result, window, cx| match result {
                 Ok(_) => {
-                    if let Some(tip) = tip.clone() {
-                        this.remember_deleted(vec![(name.clone(), tip)], cx);
+                    if let Some(tip) = tip {
+                        this.remember_deleted(vec![(name, tip)], cx);
                     }
                 }
                 // `-d` 不肯删，一般是分支还没合并。不去认 git 的报错文字（它跟着系统语言变）：
                 // 数出只在这条分支上的提交，由用户决定要不要强制删
                 Err(text) if !force => this.confirm_force_delete(name, text, window, cx),
                 Err(text) => failure(window, cx, tr("删除分支"), text),
-            },
+            }),
         );
     }
 
@@ -1698,7 +1256,7 @@ impl RepoView {
             message = stash.message,
             selector = stash.selector
         );
-        let checks = self.stash_checks(&stash.selector);
+        let expect = self.stash_expect(&stash.selector);
         let selector = stash.selector.clone();
         self.confirm_plain(
             tr("弹出贮藏？"),
@@ -1707,21 +1265,24 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                this.stash_pop_checked(selector.clone(), checks.clone(), window, cx)
+                this.stash_pop_checked(selector.clone(), expect.clone(), window, cx)
             },
         );
     }
 
     /// 贮藏的编号（`stash@{n}`）是按位置排的，别处新建、删掉一条就指向别的了。记下它现在指向的那个
-    /// 提交，动手之前核对编号还是不是这一条（见 [`Self::verify_then`]）。
-    fn stash_checks(&self, selector: &str) -> Vec<Check> {
-        let target = self
-            .refs
-            .stashes
-            .iter()
+    /// 提交，kuaid 动手之前核对编号还是不是这一条。
+    pub(super) fn stash_expect(&self, selector: &str) -> write::Expect {
+        let id = (self.refs.stashes.iter())
             .find(|stash| stash.selector == selector)
             .map(|stash| stash.target.clone());
-        vec![(args(&["rev-parse", "-q", "--verify", selector]), target)]
+        write::Expect {
+            revs: vec![write::Rev {
+                rev: selector.to_string(),
+                id,
+            }],
+            ..Default::default()
+        }
     }
 
     /// 弹出贮藏：应用并从列表里删除。
@@ -1731,27 +1292,21 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let checks = self.stash_checks(&selector);
-        self.stash_pop_checked(selector, checks, window, cx);
+        let expect = self.stash_expect(&selector);
+        self.stash_pop_checked(selector, expect, window, cx);
     }
 
     fn stash_pop_checked(
         &mut self,
         selector: String,
-        checks: Vec<Check>,
+        expect: write::Expect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pop = vec!["stash".into(), "pop".into(), selector];
-        self.verify_then(checks, window, cx, move |this, window, cx| {
-            this.run_op(
-                tr("弹出贮藏"),
-                pop,
-                None,
-                window,
-                cx,
-                |this, _, _, cx| this.show_changes(cx),
-            );
+        let pop = Write::StashPop(write::StashTarget { stash: selector });
+        let ask = WriteAsk::new(&self.entry.path, pop).expect(expect);
+        self.run_write(tr("弹出贮藏"), ask, window, cx, |this, _, _, cx| {
+            this.show_changes(cx)
         });
     }
 
@@ -1761,17 +1316,11 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let checks = self.stash_checks(&selector);
-        let apply = vec!["stash".into(), "apply".into(), selector];
-        self.verify_then(checks, window, cx, move |this, window, cx| {
-            this.run_op(
-                tr("应用贮藏"),
-                apply,
-                None,
-                window,
-                cx,
-                |this, _, _, cx| this.show_changes(cx),
-            );
+        let expect = self.stash_expect(&selector);
+        let apply = Write::StashApply(write::StashTarget { stash: selector });
+        let ask = WriteAsk::new(&self.entry.path, apply).expect(expect);
+        self.run_write(tr("应用贮藏"), ask, window, cx, |this, _, _, cx| {
+            this.show_changes(cx)
         });
     }
 
@@ -1788,7 +1337,7 @@ impl RepoView {
             message
         );
         // 确认框写的是这一条：确认时编号已经指向别的贮藏了就不删
-        let checks = self.stash_checks(&selector);
+        let expect = self.stash_expect(&selector);
         self.confirm(
             tr("删除贮藏？"),
             description,
@@ -1796,17 +1345,14 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let drop = vec!["stash".into(), "drop".into(), selector.clone()];
-                this.verify_then(checks.clone(), window, cx, move |this, window, cx| {
-                    this.run_op(tr("删除贮藏"), drop, None, window, cx, |_, _, _, _| {});
+                let drop = Write::StashDrop(write::StashTarget {
+                    stash: selector.clone(),
                 });
+                let ask = WriteAsk::new(&this.entry.path, drop).expect(expect.clone());
+                this.run_write(tr("删除贮藏"), ask, window, cx, |_, _, _, _| {});
             },
         );
     }
-}
-
-pub(super) fn args(list: &[&str]) -> Vec<String> {
-    list.iter().map(|s| s.to_string()).collect()
 }
 
 /// 报错通知里 git 原文最多放几行；完整的内容点「复制全部」拿。
@@ -1977,88 +1523,6 @@ pub(crate) fn explain(detail: &str) -> Option<&'static str> {
     }
 }
 
-/// git 自己的自动贮藏（`--autostash`）放回工作区时有冲突，就把它存进贮藏列表，说明是不翻译的
-/// 「autostash」。`list` 是 [`fr_core::refs::stash_args`] 的输出，`before` 是操作前就有的贮藏的提交：
-/// 多出了这样一份就是这次没放回去。
-fn kept_autostash(list: &[u8], before: &[String]) -> bool {
-    fr_core::refs::parse(&[], list)
-        .stashes
-        .iter()
-        .any(|stash| stash.message == "autostash" && !before.contains(&stash.target))
-}
-
-/// 在 `git stash list` 的输出里找说明里带 `marker` 的那一份，返回 `stash@{n}`。
-fn find_stash(list: &[u8], marker: &str) -> Option<String> {
-    fr_core::refs::parse(&[], list)
-        .stashes
-        .into_iter()
-        .find(|stash| stash.message.contains(marker))
-        .map(|stash| stash.target)
-}
-
-/// 删掉贮藏列表里提交是 `commit` 的那一份，返回它是不是还留在列表里。git 只认 `stash@{N}`：
-/// 删之前按提交找到它现在的序号，删完看 git 报的删掉的是不是它。正好别处同时存了贮藏、
-/// 删成了别的那一份，就把那一份存回去（`stash store`），这一份留着。
-async fn drop_stash_commit(channel: &Channel, path: &str, commit: &str) -> bool {
-    let Ok(list) = channel.git(path, fr_core::refs::stash_args()).await else {
-        return true;
-    };
-    let found = fr_core::refs::parse(&[], &list.stdout)
-        .stashes
-        .into_iter()
-        .find(|stash| stash.target == commit);
-    let Some(stash) = found else {
-        // 已经不在列表里了
-        return false;
-    };
-    let drop = vec!["stash".to_string(), "drop".into(), stash.selector];
-    let out = match channel.git(path, drop).await {
-        Ok(out) if out.success() => out,
-        _ => return true,
-    };
-    // git 说「Dropped stash@{N} (<提交>)」，各种语言的说法里都有完整的提交号
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    match object_ids(&said).next() {
-        Some(dropped) if dropped == commit => false,
-        Some(other) => {
-            let other = other.to_string();
-            let subject = vec![
-                "log".to_string(),
-                "-1".into(),
-                "--format=%s".into(),
-                other.clone(),
-            ];
-            let message = match channel.git(path, subject).await {
-                Ok(out) if out.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-                _ => String::new(),
-            };
-            let store = vec![
-                "stash".to_string(),
-                "store".into(),
-                "-m".into(),
-                message,
-                other,
-            ];
-            channel.git(path, store).await.ok();
-            true
-        }
-        // 认不出 git 说了什么：再列一次看它还在不在
-        None => match channel.git(path, fr_core::refs::stash_args()).await {
-            Ok(list) => fr_core::refs::parse(&[], &list.stdout)
-                .stashes
-                .iter()
-                .any(|stash| stash.target == commit),
-            Err(_) => true,
-        },
-    }
-}
-
-/// 一段文字里的完整提交号（40 位，SHA-256 的仓库是 64 位）。
-fn object_ids(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_ascii_hexdigit())
-        .filter(|word| word.len() == 40 || word.len() == 64)
-}
-
 /// 最后 `n` 行；前面有省略时在开头注明省了多少行。
 fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -2072,18 +1536,6 @@ fn tail(text: &str, n: usize) -> String {
     )
 }
 
-/// 给用户看的命令行：`git` 加参数，太长就截断。
-/// 给人看的命令行。前面的 `-c 名字=值` 不写：借 shell 别名的那几步，别名的整段脚本没法看。
-fn command_line(args: &[String]) -> String {
-    let mut rest = args;
-    while let [flag, _, tail @ ..] = rest
-        && flag == "-c"
-    {
-        rest = tail;
-    }
-    clip(format!("git {}", rest.join(" ")))
-}
-
 /// 给人看的命令行：带凭据的地址遮掉，太长就截断。
 fn clip(text: String) -> String {
     let mut text = fr_core::git::redact_urls(&text).into_owned();
@@ -2091,6 +1543,176 @@ fn clip(text: String) -> String {
         text = text.chars().take(80).collect::<String>() + "…";
     }
     text
+}
+
+/// 操作做完交给调用方的：成了是 `T`，没成是给人看的报错。
+pub(super) type OnDone<T> =
+    Box<dyn FnOnce(&mut RepoView, Result<T, String>, &mut Window, &mut Context<RepoView>)>;
+
+/// 写的结果交给调用方：成了是各操作自己的结果（[`fr_core::operation::OpItem::data`]），没成是给人看的
+/// 报错。
+pub(super) type OnWritten = OnDone<Option<serde_json::Value>>;
+
+/// 写操作结束时知道的（见 [`RepoView::op_finished`]）。
+pub(super) struct OpEnd<T> {
+    /// 成了是交给 `on_done` 的，没成是给人看的报错
+    result: Result<T, String>,
+    /// 失败后仓库停在一半的操作
+    stopped: Option<state::InProgress>,
+    /// 变基停在哪
+    paused: Option<fr_core::rebase::Paused>,
+    /// git 的自动贮藏没放回去
+    kept: bool,
+    cancelled: bool,
+    /// 推送时连接断了：结果未知
+    push_unknown: bool,
+    /// 写前核对没对上：什么都没做
+    changed: bool,
+    was_in_progress: bool,
+    resuming: bool,
+    /// 共几步、做完了的几步、没成的那步
+    total: usize,
+    done: Vec<String>,
+    failed_step: String,
+}
+
+/// kuaid 记的一步换成 [`GitOutput`]（活动记录用）。
+fn step_output(step: &fr_core::operation::OpStep) -> GitOutput {
+    GitOutput {
+        code: step.code,
+        stdout: step.stdout.clone().into_bytes(),
+        stderr: step.stderr.clone(),
+        elapsed: std::time::Duration::from_millis(step.ms),
+    }
+}
+
+/// 没成的一步给人看的报错：两路都有输出的按到达先后，不然标准错误加标准输出。
+fn step_text(step: &fr_core::operation::OpStep) -> String {
+    step.said
+        .as_deref()
+        .map(|said| strip_progress(said.trim()))
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| output_text(&step_output(step)))
+}
+
+/// 夹在别的流程里的写（见 [`write_now`]）的结果。
+pub(super) struct Quiet {
+    /// 成了是 `data`，没成是给人看的原因
+    pub result: Result<Option<serde_json::Value>, String>,
+    /// 写前核对没对上：什么都没做
+    pub changed: bool,
+    /// 取消了（后台的获取给别的写让路、仓库正忙）
+    pub cancelled: bool,
+    /// 最后一步的输出（记活动用）
+    pub output: Option<GitOutput>,
+}
+
+/// 夹在别的流程里的写（自动获取、强推前看一眼远程、外部合并工具写回结果）：不占「正在做」、不记
+/// 活动，等 kuaid 做完。`on_op` 拿到操作编号时调（要取消时用）。
+pub(super) async fn write_now(
+    channel: &Channel,
+    ask: &WriteAsk,
+    mut on_op: impl FnMut(&str),
+) -> Quiet {
+    let mut stream = channel.repo_write(ask);
+    let (mut last, mut broken) = (None, None);
+    while let Some(next) = stream.next().await {
+        let op = match next {
+            Ok(op) => op,
+            Err(err) => {
+                broken = Some(err);
+                break;
+            }
+        };
+        on_op(&op.id);
+        let done = op.done;
+        if let Some(item) = op.items.into_iter().next() {
+            last = Some(item);
+        }
+        if done {
+            break;
+        }
+    }
+    let output = (last.as_ref())
+        .and_then(|item| item.steps.last())
+        .map(step_output);
+    let end = write_end(last, broken, false, false, false, false);
+    Quiet {
+        result: end.result,
+        changed: end.changed,
+        cancelled: end.cancelled,
+        output,
+    }
+}
+
+/// 写的结果（kuaid 记在操作那一项上的）换成 [`OpEnd`]。`cancelled` 是点过取消，`push` 是推送。
+fn write_end(
+    last: Option<fr_core::operation::OpItem>,
+    broken: Option<anyhow::Error>,
+    cancelled: bool,
+    push: bool,
+    was_in_progress: bool,
+    resuming: bool,
+) -> OpEnd<Option<serde_json::Value>> {
+    let mut end = OpEnd {
+        result: Ok(None),
+        stopped: None,
+        paused: None,
+        kept: false,
+        cancelled: false,
+        push_unknown: false,
+        changed: false,
+        was_in_progress,
+        resuming,
+        total: 0,
+        done: Vec::new(),
+        failed_step: String::new(),
+    };
+    let item = match last {
+        Some(item) if item.state.finished() => item,
+        // 和 kuaid 的连接断了：写可能还在做，也可能做完了
+        _ => {
+            end.cancelled = cancelled;
+            end.push_unknown = push && !cancelled;
+            end.result = Err(match broken {
+                Some(err) => format!("{err:#}"),
+                None => tr("连接中断").into(),
+            });
+            return end;
+        }
+    };
+    end.total = item.steps.len();
+    end.kept = item.kept_autostash;
+    end.paused = item.rebase;
+    match item.outcome.as_deref() {
+        Some("done") => end.result = Ok(item.data),
+        Some("changed") => {
+            end.changed = true;
+            end.result = Err(item.message.clone().unwrap_or_default());
+        }
+        Some("cancelled") => {
+            end.cancelled = true;
+            end.result = Err(tr("已取消").into());
+        }
+        _ => {
+            let failed = (item.steps.last()).filter(|step| step.done && step.code != Some(0));
+            end.result = Err(match (item.message.clone(), failed) {
+                // kuaid 说了原因（参数不对，贮藏着切换没成时连放回的结果一起说）
+                (Some(text), _) => text,
+                (None, Some(step)) => {
+                    end.failed_step = clip(step.command.clone());
+                    let before = &item.steps[..item.steps.len() - 1];
+                    end.done = (before.iter())
+                        .map(|step| clip(step.command.clone()))
+                        .collect();
+                    step_text(step)
+                }
+                (None, None) => tr("失败").into(),
+            });
+            end.stopped = (item.in_progress).filter(|_| !was_in_progress || resuming);
+        }
+    }
+    end
 }
 
 /// 每个仓库正在做的写操作（键见 [`writing_key`]）。同一个仓库开在几个页面里时（子仓库页、「在新
@@ -2138,17 +1760,6 @@ impl Drop for Writing {
     }
 }
 
-/// 进度里最新的一行。git 用回车在同一行上刷新进度，所以回车和换行都算分隔。
-fn last_progress_line(stderr: &[u8]) -> String {
-    let tail = &stderr[stderr.len().saturating_sub(2000)..];
-    let text = String::from_utf8_lossy(tail);
-    text.split(['\r', '\n'])
-        .map(str::trim)
-        .rfind(|l| !l.is_empty())
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// 去掉用回车刷新掉的进度：每行只留最后一个回车后面的内容。
 fn strip_progress(text: &str) -> String {
     text.lines()
@@ -2173,17 +1784,18 @@ fn output_text(out: &GitOutput) -> String {
         text.push_str(stdout.trim());
     }
     if text.is_empty() {
-        text = tf!("git 退出码 {code}", code = format!("{:?}", out.code));
+        let code = out
+            .code
+            .map_or_else(|| "?".to_string(), |code| code.to_string());
+        text = tf!("git 退出码 {code}", code);
     }
     text
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Step, Writing, command_line, explain, find_stash, identity_missing, kept_autostash,
-        last_progress_line, strip_progress, tail, writing_key,
-    };
+    use super::{Writing, clip, explain, identity_missing, strip_progress, tail, writing_key};
+    use fr_core::stash::kept_autostash;
 
     #[test]
     fn 认出没有提交作者() {
@@ -2193,15 +1805,6 @@ mod tests {
         assert!(!identity_missing(
             "CONFLICT (content): Merge conflict in README.md"
         ));
-    }
-
-    #[test]
-    fn 路径里有认不出的字符时不交给git() {
-        let step = |args: &[&str]| Step::local(args.iter().map(|arg| arg.to_string()).collect());
-        assert!(step(&["add", "--", "a\u{FFFD}.txt"]).lossy_path());
-        assert!(!step(&["add", "--", "a.txt"]).lossy_path());
-        // `--` 前面的（比如标签的说明）不算路径
-        assert!(!step(&["tag", "-a", "-m", "\u{FFFD}", "v1"]).lossy_path());
     }
 
     #[test]
@@ -2232,19 +1835,6 @@ mod tests {
             writing_key(Some("a"), "/srv/x"),
             writing_key(Some("b"), "/srv/x")
         );
-    }
-
-    #[test]
-    fn 按记号找自动贮藏的那一份() {
-        let list = "stash@{0}\x1faaa\x1f1700000002\x1fOn main: 手工贮藏的\0\
-                    stash@{1}\x1fbbb\x1f1700000001\x1fOn main: 切换分支之前自动贮藏的改动（kuai-123）\0";
-        // 认的是提交，不是会挪动的 stash@{N}
-        assert_eq!(
-            find_stash(list.as_bytes(), "kuai-123").as_deref(),
-            Some("bbb")
-        );
-        assert_eq!(find_stash(list.as_bytes(), "kuai-999"), None);
-        assert_eq!(find_stash(b"", "kuai-123"), None);
     }
 
     #[test]
@@ -2282,7 +1872,7 @@ mod tests {
         let before = targets(&git(&work, &list_args));
         git(&work, &["fetch", "-q"]);
         // 合并本身成了，放回改动时有冲突：git 照样以 0 退出，改动留在贮藏列表里
-        let finish = fr_core::pull::finish_args(fr_core::pull::Finish::Merge(None), true, "x");
+        let finish = fr_core::pull::finish_args(fr_core::pull::Finish::Merge(None), true);
         let finish: Vec<&str> = finish.iter().map(String::as_str).collect();
         git(&work, &finish);
         let after = git(&work, &list_args);
@@ -2290,60 +1880,6 @@ mod tests {
         // 操作前就有的不算
         assert!(!kept_autostash(&after, &targets(&after)));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn 按提交删掉自动贮藏() {
-        let dir = std::env::temp_dir().join(format!("fr-drop-stash-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let out = fr_core::git::run(&dir, args).unwrap();
-            String::from_utf8_lossy(&out).trim().to_string()
-        };
-        git(&["init", "-q"]);
-        git(&["config", "user.name", "t"]);
-        git(&["config", "user.email", "t@example.com"]);
-        std::fs::write(dir.join("a.txt"), "1\n").unwrap();
-        git(&["add", "a.txt"]);
-        git(&["commit", "-q", "-m", "first"]);
-        std::fs::write(dir.join("a.txt"), "2\n").unwrap();
-        git(&["stash", "push", "-q", "-m", "auto kuai-1"]);
-        let ours = git(&["rev-parse", "stash@{0}"]);
-        // 之后别处又存了一份：自动贮藏挪到了 stash@{1}
-        std::fs::write(dir.join("a.txt"), "3\n").unwrap();
-        git(&["stash", "push", "-q", "-m", "manual"]);
-        let theirs = git(&["rev-parse", "stash@{0}"]);
-        let repo = dir.to_string_lossy().to_string();
-        let drop = |commit: &str| {
-            futures::executor::block_on(super::drop_stash_commit(
-                &fr_channel::Channel::Local,
-                &repo,
-                commit,
-            ))
-        };
-        assert!(!drop(&ours));
-        assert_eq!(git(&["rev-parse", "stash@{0}"]), theirs);
-        assert_eq!(git(&["stash", "list"]).lines().count(), 1);
-        // 已经不在列表里的：什么都不做
-        assert!(!drop(&ours));
-        assert_eq!(git(&["stash", "list"]).lines().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn 认出文字里的提交号() {
-        let id = "0123456789abcdef0123456789abcdef01234567";
-        let said = format!("Dropped stash@{{1}} ({id})");
-        assert_eq!(super::object_ids(&said).collect::<Vec<_>>(), [id]);
-        assert_eq!(super::object_ids("丢弃了 stash@{0}（abc）").count(), 0);
-    }
-
-    #[test]
-    fn 进度取最新的一行() {
-        let stderr = b"remote: Counting objects: 100% (5/5), done.\nReceiving objects:  12% (1/8)\rReceiving objects:  50% (4/8)\r";
-        assert_eq!(last_progress_line(stderr), "Receiving objects:  50% (4/8)");
-        assert_eq!(last_progress_line(b""), "");
     }
 
     #[test]
@@ -2395,10 +1931,7 @@ mod tests {
 
     #[test]
     fn 命令行太长会截断() {
-        let args: Vec<String> = vec!["push".into(), "x".repeat(200)];
-        assert!(command_line(&args).ends_with('…'));
-        assert_eq!(command_line(&["status".to_string()]), "git status");
-        let fetch = ["-c", "fetch.writeFetchHEAD=true", "fetch", "--progress"].map(String::from);
-        assert_eq!(command_line(&fetch), "git fetch --progress");
+        assert!(clip(format!("git push {}", "x".repeat(200))).ends_with('…'));
+        assert_eq!(clip("git status".into()), "git status");
     }
 }

@@ -19,6 +19,7 @@ use std::rc::Rc;
 use fr_core::patch::{self, LineKind};
 use fr_core::repo::{DiffAsk, End as RepoEnd};
 use fr_core::status::{Entry, Kind, Status};
+use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::dialog::DialogFooter;
@@ -38,7 +39,6 @@ use super::diff_tools;
 use super::file_tree::{self, Row as ListRow};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
-use super::ops::Step;
 use super::stage_diff::{Row, StageDiff};
 use super::{Mode, RepoView};
 use crate::ui;
@@ -305,16 +305,6 @@ impl Changes {
             _ => 0,
         }
     }
-}
-
-/// 一串路径接成 `--pathspec-from-file=- --pathspec-file-nul` 要的标准输入。
-fn nul_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for path in paths {
-        bytes.extend_from_slice(path.as_bytes());
-        bytes.push(0);
-    }
-    bytes
 }
 
 /// 确认框里列文件：最多列 8 个，多的写「等 N 个」。
@@ -906,21 +896,15 @@ impl RepoView {
             note(window, cx);
             return;
         }
-        let args = vec![
-            "add".into(),
-            "-A".into(),
-            "--pathspec-from-file=-".into(),
-            "--pathspec-file-nul".into(),
-        ];
-        let stdin = nul_paths(rest.iter().map(|e| e.path.as_str()));
-        self.run_op(
-            tr("暂存"),
-            args,
-            Some(stdin),
-            window,
-            cx,
-            move |_, _, window, cx| note(window, cx),
-        );
+        let paths = rest.iter().map(|e| e.path.clone()).collect();
+        let stage = Write::Stage(write::Stage {
+            paths: Some(paths),
+            tracked_only: false,
+        });
+        let ask = WriteAsk::new(&self.entry.path, stage);
+        self.run_write(tr("暂存"), ask, window, cx, move |_, _, window, cx| {
+            note(window, cx)
+        });
     }
 
     pub(super) fn unstage_files(
@@ -933,25 +917,40 @@ impl RepoView {
             self.unstage_file(entry, window, cx);
             return;
         }
-        let args = vec![
-            "reset".into(),
-            "-q".into(),
-            "--pathspec-from-file=-".into(),
-            "--pathspec-file-nul".into(),
-        ];
         // 改名的文件：原路径也要恢复
         let paths = entries
             .iter()
-            .flat_map(|e| std::iter::once(e.path.as_str()).chain(e.orig_path.as_deref()));
-        let stdin = nul_paths(paths);
-        self.run_op(
-            tr("取消暂存"),
-            args,
-            Some(stdin),
-            window,
-            cx,
-            |_, _, _, _| {},
-        );
+            .flat_map(|e| std::iter::once(e.path.clone()).chain(e.orig_path.clone()))
+            .collect();
+        self.unstage_paths(Some(paths), window, cx);
+    }
+
+    /// 取消暂存这几个路径；None 是全部。
+    fn unstage_paths(
+        &mut self,
+        paths: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = WriteAsk::new(&self.entry.path, Write::Unstage(write::Unstage { paths }));
+        self.run_write(tr("取消暂存"), ask, window, cx, |_, _, _, _| {});
+    }
+
+    /// 暂存这几个路径（含删除）；None 是全部，`tracked_only` 时只要已跟踪的。
+    fn stage_paths(
+        &mut self,
+        label: &'static str,
+        paths: Option<Vec<String>>,
+        tracked_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stage = Write::Stage(write::Stage {
+            paths,
+            tracked_only,
+        });
+        let ask = WriteAsk::new(&self.entry.path, stage);
+        self.run_write(label, ask, window, cx, |_, _, _, _| {});
     }
 
     /// 丢弃几个文件在工作区里的改动（未跟踪的是删除）。有冲突的丢弃不了，跳过。
@@ -984,48 +983,43 @@ impl RepoView {
         );
         let tracked: Vec<String> = tracked.into_iter().map(|e| e.path).collect();
         let untracked: Vec<String> = untracked.into_iter().map(|e| e.path).collect();
-        // 确认框开着时这些文件又被写了（agent 还在改），不能连没看过的一起丢掉：确认后先核对内容
-        let guard = self.guard_content(tracked.clone(), untracked.clone(), cx);
-        self.confirm_discard(
-            tf!("丢弃 {entries} 个文件的改动？", entries = entries.len()),
-            description,
-            window,
-            cx,
-            move |this, window, cx| {
-                let (tracked, untracked) = (tracked.clone(), untracked.clone());
-                let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    let mut steps = Vec::new();
-                    if !tracked.is_empty() {
-                        steps.push(Step::input(
-                            vec![
-                                "checkout".into(),
-                                "-q".into(),
-                                "--pathspec-from-file=-".into(),
-                                "--pathspec-file-nul".into(),
-                            ],
-                            nul_paths(tracked.iter().map(String::as_str)),
-                        ));
-                    }
-                    if !untracked.is_empty() {
-                        // -d：未跟踪的目录在状态里是一项，要连目录一起删
-                        let mut clean: Vec<String> =
-                            ["clean", "-f", "-d", "-q", "--"].map(String::from).to_vec();
-                        clean.extend(untracked.iter().cloned());
-                        steps.push(Step::local(clean));
-                    }
-                    let count = tracked.len() + untracked.len();
-                    let files: Vec<String> = tracked.iter().chain(&untracked).cloned().collect();
-                    let text = tf!("已丢弃 {count} 个文件的改动", count);
-                    this.discard_with_undo(files, steps, text, window, cx);
-                };
-                match guard.clone() {
-                    Some(guard) => {
-                        this.verify_content_then(guard, discard_changed(), window, cx, run)
-                    }
-                    None => run(this, window, cx),
-                }
-            },
-        );
+        let text = tf!("已丢弃 {count} 个文件的改动", count = entries.len());
+        let title = tf!("丢弃 {entries} 个文件的改动？", entries = entries.len());
+        self.discard_paths(title, description, tracked, untracked, text, window, cx);
+    }
+
+    /// 问过以后丢弃（kuaid 先存一份，能撤销）。确认框开着时这些文件又被写了（agent 还在改），不能
+    /// 连没看过的一起丢掉：kuaid 动手前核对内容和确认框打开时一样。
+    #[allow(clippy::too_many_arguments)]
+    fn discard_paths(
+        &mut self,
+        title: String,
+        description: String,
+        tracked: Vec<String>,
+        untracked: Vec<String>,
+        done: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(guard) = self.guard_content(tracked.clone(), untracked.clone(), cx) else {
+            return;
+        };
+        self.confirm_discard(title, description, window, cx, move |this, window, cx| {
+            let discard = Write::Discard(write::Discard {
+                tracked: tracked.clone(),
+                untracked: untracked.clone(),
+            });
+            let done = done.clone();
+            this.with_content(
+                guard.clone(),
+                window,
+                cx,
+                move |this, expect, window, cx| {
+                    let ask = WriteAsk::new(&this.entry.path, discard).expect(expect);
+                    this.write_with_undo(tr("丢弃"), ask, done, None, window, cx);
+                },
+            );
+        });
     }
 
     pub(super) fn load_file_diff(&mut self, cx: &mut Context<Self>) {
@@ -1080,6 +1074,7 @@ impl RepoView {
             context: self.changes.whole_file.then_some(patch::WHOLE_FILE),
             ignore_ws: false,
             max_bytes: Some(diff_tools::PATCH_MAX),
+            disk: false,
         };
         let ws = self.ignore_ws;
         // 同一个文件重读（比如暂存了几行）时沿用滚动位置
@@ -1125,7 +1120,8 @@ impl RepoView {
                         .ok();
                 });
                 this.changes.diff = Some(match result {
-                    Ok(read) => StageDiff::new(area, entry, &read.patch, scroll),
+                    Ok(read) => StageDiff::new(area, entry, &read.patch, scroll)
+                        .with_basis(ask.clone(), read.rev.clone()),
                     Err(err) => StageDiff::failed(area, entry, format!("{err:#}").into(), scroll),
                 });
                 this.sync_split_diff(cx);
@@ -1288,13 +1284,12 @@ impl RepoView {
             .detach();
             return;
         }
-        let args = vec!["add".into(), "--".into(), entry.path.clone()];
-        self.run_op(tr("暂存"), args, None, window, cx, |_, _, _, _| {});
+        let paths = vec![entry.path.clone()];
+        self.stage_paths(tr("暂存"), Some(paths), false, window, cx);
     }
 
     fn mark_resolved(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let args = vec!["add".into(), "--".into(), path];
-        self.run_op(tr("标记为已解决"), args, None, window, cx, |_, _, _, _| {});
+        self.stage_paths(tr("标记为已解决"), Some(vec![path]), false, window, cx);
     }
 
     /// 要标记为已解决的文件里还有冲突标记：说清楚，主按钮是「解决冲突…」，真要标记的点红色的那个。
@@ -1355,11 +1350,10 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut args: Vec<String> =
-            vec!["reset".into(), "-q".into(), "--".into(), entry.path.clone()];
         // 改名的文件：原路径也要恢复
-        args.extend(entry.orig_path.clone());
-        self.run_op(tr("取消暂存"), args, None, window, cx, |_, _, _, _| {});
+        let mut paths = vec![entry.path.clone()];
+        paths.extend(entry.orig_path.clone());
+        self.unstage_paths(Some(paths), window, cx);
     }
 
     pub(super) fn discard_file(
@@ -1369,14 +1363,6 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let untracked = entry.unstaged == Some(Kind::Untracked);
-        let base: &[&str] = if untracked {
-            // -d：未跟踪的目录在状态里是一项，要连目录一起删
-            &["clean", "-f", "-d", "-q", "--"]
-        } else {
-            &["checkout", "-q", "--"]
-        };
-        let mut args: Vec<String> = base.iter().map(|s| s.to_string()).collect();
-        args.push(entry.path.clone());
         let description = if untracked {
             tf!(
                 "未跟踪文件 {path} 将被删除。可在通知中撤销。",
@@ -1388,33 +1374,14 @@ impl RepoView {
                 path = entry.path
             )
         };
-        // 同 `discard_files`：确认后先核对这个文件在确认框打开以后有没有又被改过
         let paths = vec![entry.path.clone()];
-        let guard = match untracked {
-            true => self.guard_content(Vec::new(), paths, cx),
-            false => self.guard_content(paths, Vec::new(), cx),
+        let (tracked, untracked) = match untracked {
+            true => (Vec::new(), paths),
+            false => (paths, Vec::new()),
         };
-        let file = entry.path.clone();
-        self.confirm_discard(
-            tr("丢弃改动？"),
-            description,
-            window,
-            cx,
-            move |this, window, cx| {
-                let (args, file) = (args.clone(), file.clone());
-                let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    let text = tf!("已丢弃 {file} 的改动", file = file.as_str());
-                    let steps = vec![Step::local(args)];
-                    this.discard_with_undo(vec![file], steps, text, window, cx);
-                };
-                match guard.clone() {
-                    Some(guard) => {
-                        this.verify_content_then(guard, discard_changed(), window, cx, run)
-                    }
-                    None => run(this, window, cx),
-                }
-            },
-        );
+        let text = tf!("已丢弃 {file} 的改动", file = entry.path.as_str());
+        let title = tr("丢弃改动？").to_string();
+        self.discard_paths(title, description, tracked, untracked, text, window, cx);
     }
 
     fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1446,14 +1413,12 @@ impl RepoView {
             }
             return;
         }
-        // `-u`：只暂存已跟踪的文件
-        let args = vec!["add".into(), if hide { "-u" } else { "-A" }.into()];
-        self.run_op(tr("暂存"), args, None, window, cx, |_, _, _, _| {});
+        // 藏起来的未跟踪文件不跟着暂存：只要已跟踪的
+        self.stage_paths(tr("暂存"), None, hide, window, cx);
     }
 
     fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let args = vec!["reset".into(), "-q".into()];
-        self.run_op(tr("取消暂存"), args, None, window, cx, |_, _, _, _| {});
+        self.unstage_paths(None, window, cx);
     }
 
     /// 过滤框里有字时，标题栏那个按钮只作用于列出来的文件：看不见的不该被一起暂存、取消暂存。
@@ -1498,22 +1463,19 @@ impl RepoView {
             return;
         };
         let reverse = diff.area == Area::Staged;
-        let Some(bytes) = diff.patch(reverse, hunk) else {
+        // 选中的只有上下文行：没有要做的
+        if diff.patch(reverse, hunk).is_none() {
+            return;
+        }
+        let (label, action) = match reverse {
+            true => (tr("取消暂存"), write::ApplyAction::Unstage),
+            false => (tr("暂存"), write::ApplyAction::Stage),
+        };
+        let Some(apply) = diff.apply(action, hunk) else {
             return;
         };
-        let label = if reverse {
-            tr("取消暂存")
-        } else {
-            tr("暂存")
-        };
-        self.run_op(
-            label,
-            patch::apply_cached_args(reverse),
-            Some(bytes),
-            window,
-            cx,
-            |_, _, _, _| {},
-        );
+        let ask = WriteAsk::new(&self.entry.path, Write::Apply(apply));
+        self.run_write(label, ask, window, cx, |_, _, _, _| {});
     }
 
     /// 改动行上的小按钮：只选中这一行，暂存（已暂存一栏是取消暂存）。
@@ -1541,7 +1503,10 @@ impl RepoView {
         if diff.area != Area::Unstaged {
             return;
         }
-        let Some(bytes) = diff.patch(true, hunk) else {
+        if diff.patch(true, hunk).is_none() {
+            return;
+        }
+        let Some(apply) = diff.apply(write::ApplyAction::Discard, hunk) else {
             return;
         };
         let count = match hunk {
@@ -1578,8 +1543,9 @@ impl RepoView {
                     path = path.as_str(),
                     count
                 );
-                let steps = vec![Step::input(patch::discard_args(), bytes.clone())];
-                this.discard_with_undo(vec![path.clone()], steps, text, window, cx);
+                // 改动在这之后又变了的，kuaid 按 `rev` 认出来，不做
+                let ask = WriteAsk::new(&this.entry.path, Write::Apply(apply.clone()));
+                this.write_with_undo(tr("丢弃"), ask, text, None, window, cx);
             },
         );
     }
@@ -1713,8 +1679,12 @@ impl RepoView {
             return;
         }
         // 提交的是主机上暂存区里那一份：在别处又暂存、取消暂存了（agent 在终端里 git add），
-        // 和这里列着、审过的不一样，先不提交。提交说明照旧留着
-        let Some(shown) = self.status.as_ref().map(staged_snapshot) else {
+        // 和这里列着、审过的不一样，kuaid 不提交（写前核对）。提交说明照旧留着
+        let Some(staged) = self
+            .status
+            .as_ref()
+            .map(|status| write::staged_digest(status.head.as_deref(), status.entries.iter()))
+        else {
             return;
         };
         let Some(channel) = self.channel.clone() else {
@@ -1724,21 +1694,12 @@ impl RepoView {
         // 修改上次提交：它已经推送过的，先确认（按钮和 Ctrl+Enter 都走这里）。提交框下面的提醒
         // 要等异步读到才出来，点得快的时候看不到
         let pushed = amend.then(|| channel.repo_branches_containing(&repo, "HEAD", true));
-        let staged = channel.repo_staged(&repo);
         cx.spawn_in(window, async move |this, cx| {
-            let now = (staged.await.ok())
-                .map(|staged| staged_tuple(staged.head, staged.items.iter()));
             let remotes = match pushed {
                 Some(request) => request.await.unwrap_or_default(),
                 None => Vec::new(),
             };
-            this.update_in(cx, |this, window, cx| match now {
-                // 读不到（连接断了）也照常往下走，失败时 git 会报
-                Some(now) if now != shown => {
-                    let text = tr("暂存内容有变，未提交。请检查后重试。");
-                    window.push_notification(Notification::warning(text), cx);
-                    this.refresh(cx);
-                }
+            this.update_in(cx, |this, window, cx| match () {
                 _ if !remotes.is_empty() => {
                     let head = this
                         .status
@@ -1750,7 +1711,7 @@ impl RepoView {
                         head = &head[..head.len().min(8)],
                         remotes = remotes.join(tr("、"))
                     );
-                    let (sent, message) = (sent.clone(), message.clone());
+                    let (sent, message, staged) = (sent.clone(), message.clone(), staged.clone());
                     this.confirm_plain(
                         tr("修改已推送的提交？"),
                         description,
@@ -1764,6 +1725,7 @@ impl RepoView {
                                 no_verify,
                                 sent: sent.clone(),
                                 message: message.clone(),
+                                staged: staged.clone(),
                             };
                             this.commit_now(commit, window, cx)
                         },
@@ -1776,6 +1738,7 @@ impl RepoView {
                         no_verify,
                         sent,
                         message,
+                        staged,
                     };
                     this.commit_now(commit, window, cx)
                 }
@@ -1798,39 +1761,46 @@ impl RepoView {
             no_verify,
             sent,
             message,
+            staged,
         } = commit.clone();
-        let mut args: Vec<String> = vec!["commit".into(), "-F".into(), "-".into()];
-        if amend {
-            args.push("--amend".into());
-        }
-        if no_verify {
-            args.push("--no-verify".into());
-        }
         let label = if amend {
             tr("修改提交")
         } else {
             tr("提交")
         };
         let used = message.clone();
-        let step = Step::input(args, message.into_bytes()).live();
+        let write = Write::Commit(write::Commit {
+            message,
+            amend,
+            no_verify,
+        });
+        let expect = write::Expect {
+            staged: Some(staged),
+            ..Default::default()
+        };
+        let ask = WriteAsk::new(&self.entry.path, write).expect(expect);
         // 修改上次提交做完能撤销：回到修改前的那个提交，补进去的改动留在暂存区
         let point = amend
             .then(|| self.undo_point())
             .flatten()
             .map(|point| point.soft());
-        self.run_steps(
+        self.run_write_with(
             label,
-            vec![step],
+            ask,
             window,
             cx,
             Box::new(move |this, result, window, cx| {
-                if let Err(detail) = result {
+                let data = match result {
+                    Ok(data) => data,
                     // 没设置作者（名称、邮箱）时直接弹出设置框；git 的报错会随主机的语言翻译，
                     // 不按文字认，再问一次 git 当前的作者。再看是不是钩子没通过
-                    return this.after_commit_failure(label, detail, commit, window, cx);
-                }
+                    Err(detail) => {
+                        return this.after_commit_failure(label, detail, commit, window, cx);
+                    }
+                };
                 if point.is_some() {
-                    this.notify_undoable(tr("已修改上次提交"), point, window, cx);
+                    let text = tr("已修改上次提交");
+                    this.notify_written(text, point, data.as_ref(), window, cx);
                 }
                 // 记下这条说明，下次可以从「最近用过的」里再拿
                 let entry = this.entry.clone();
@@ -1969,22 +1939,15 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, |this, answer, window, cx| {
-            let global = answer.checks.first().copied().unwrap_or(false);
-            let set = |key: &str, value: &str| {
-                let mut list = vec!["config".to_string()];
-                if global {
-                    list.push("--global".into());
-                }
-                list.extend([key.to_string(), value.to_string()]);
-                Step::local(list)
+            let ident = write::IdentSet {
+                name: answer.text,
+                email: answer.second,
+                global: answer.checks.first().copied().unwrap_or(false),
             };
-            let steps = vec![
-                set("user.name", &answer.text),
-                set("user.email", &answer.second),
-            ];
-            this.run_seq(
+            let ask = WriteAsk::new(&this.entry.path, Write::IdentSet(ident));
+            this.run_write(
                 tr("设置提交作者"),
-                steps,
+                ask,
                 window,
                 cx,
                 |this, _, _, cx| this.load_author(cx),
@@ -3598,42 +3561,6 @@ fn commit_failed_without_hook(detail: &str) -> bool {
         "could not read",
     ];
     OWN.iter().any(|needle| detail.contains(needle))
-}
-
-/// 暂存区相对 HEAD 的样子：HEAD 指向哪个提交，加上每个已暂存的文件（路径、原路径、改动类型、
-/// 暂存区里的模式和对象号）。工作区那一边的变化不算：agent 一直在改别的文件时照样能提交。
-type StagedSnapshot = (
-    Option<String>,
-    Vec<(String, Option<String>, Option<Kind>, Option<String>)>,
-);
-
-fn staged_snapshot(status: &Status) -> StagedSnapshot {
-    staged_tuple(status.head.clone(), status.entries.iter())
-}
-
-/// [`staged_snapshot`]：HEAD 和文件（没暂存的不算）。
-fn staged_tuple<'a>(
-    head: Option<String>,
-    entries: impl Iterator<Item = &'a fr_core::status::Entry>,
-) -> StagedSnapshot {
-    let mut staged: Vec<_> = entries
-        .filter(|e| e.staged.is_some())
-        .map(|e| {
-            (
-                e.path.clone(),
-                e.orig_path.clone(),
-                e.staged,
-                e.index.clone(),
-            )
-        })
-        .collect();
-    staged.sort_by(|a, b| a.0.cmp(&b.0));
-    (head, staged)
-}
-
-/// 丢弃前核对内容时发现文件在确认期间又被改过（见 `RepoView::verify_content_then`）。
-fn discard_changed() -> &'static str {
-    tr("文件在确认期间有新的改动，未丢弃。请查看最新改动后重试。")
 }
 
 /// 菜单里显示的一条提交说明：只要第一行，太长截断；后面还有内容的加省略号。

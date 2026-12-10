@@ -5,8 +5,8 @@
 //! - 提交补丁（`git format-patch` 的输出，一封封邮件）：带作者、时间、说明，可以用 `git am` 原样
 //!   变回提交，也可以只取里面的改动。
 //!
-//! 预检要按文件说清楚能不能应用，只能读 git 的报错。那些话跟着主机的语言变，所以预检借 shell 别名
-//! 把语言固定成英文（[`check_args`]）；真正应用时不改语言。
+//! 预检要按文件说清楚能不能应用，只能读 git 的报错。那些话跟着主机的语言变，所以预检时把语言固定成
+//! 英文（[`english`]）；真正应用时不改语言。
 
 /// 补丁太大就不读了：界面要逐个文件列出来，主机上的 git 也要整份读进内存。
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -181,7 +181,7 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// 补丁里的一个文件。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PatchFile {
     pub path: String,
     /// 改名前的路径
@@ -308,7 +308,8 @@ fn rename_paths(rest: &str) -> Option<(String, String)> {
 }
 
 /// 一个文件预检的结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Fit {
     /// 可以直接应用
     Clean,
@@ -329,23 +330,25 @@ impl Fit {
     }
 }
 
-/// 预检：`git apply --check --verbose`，语言固定成英文好认（见模块说明）。补丁从标准输入给。
-/// `three_way` 时带 `--3way`：对不上的文件改用三方合并，看还有没有应用不了的。
-const CHECK: &str = r#"alias.fr-apply-check=!f(){ LC_ALL=C LANGUAGE=C LANG=C git apply --check --verbose "$@" -; }; f"#;
-
-pub fn check_args(three_way: bool) -> Vec<String> {
-    check_mode_args(three_way, false)
-}
-
-/// 按真正应用的方式预检：`index` 是应用到工作区并暂存（`--index`，工作区和暂存区不一致就应用不上）。
-pub fn check_mode_args(three_way: bool, index: bool) -> Vec<String> {
-    let mut args = vec!["-c".to_string(), CHECK.into(), "fr-apply-check".into()];
+/// 预检：`git apply --check --verbose`，补丁从标准输入给，带着 [`english`] 跑。`three_way` 时带
+/// `--3way`：对不上的文件改用三方合并，看还有没有应用不了的；`index` 是应用到工作区并暂存
+/// （`--index`，工作区和暂存区不一致就应用不上）。
+pub fn check_args(three_way: bool, index: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["apply", "--check", "--verbose"].map(String::from).to_vec();
     if three_way {
         args.push("--3way".into());
     } else if index {
         args.push("--index".into());
     }
+    args.push("-".into());
     args
+}
+
+/// 预检时 git 的环境：语言固定成英文，报错才认得出（见模块说明）。
+pub fn english() -> Vec<(String, String)> {
+    ["LC_ALL", "LANGUAGE", "LANG"]
+        .map(|key| (key.to_string(), "C".to_string()))
+        .to_vec()
 }
 
 /// 解析 [`check_args`] 的输出（标准错误）：每个文件一段，`Checking patch 路径...` 开头，后面是它的
@@ -484,23 +487,6 @@ pub fn am_abort_args() -> Vec<String> {
     vec!["am".into(), "--abort".into()]
 }
 
-/// 应用前核对（和应用在同一个写操作里，持着写锁）：HEAD 还是 `head`（空表示还没有提交）、还在
-/// `branch`（空表示分离的 HEAD），没有停在一半的合并、挑拣、还原、变基、`git am`。对不上就把
-/// `message` 写到标准错误、失败。`git am` 的会话 git 的状态读不到，所以这里直接看目录。
-const GUARD: &str = r#"alias.fr-apply-guard=!f(){ [ "$(git rev-parse -q --verify HEAD 2>/dev/null)" = "$1" ] && [ "$(git symbolic-ref -q HEAD 2>/dev/null)" = "$2" ] || { printf '%s\n' "$3" >&2; return 1; }; for n in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD rebase-merge rebase-apply; do [ -e "$(git rev-parse --git-path "$n")" ] && { printf '%s\n' "$3" >&2; return 1; }; done; return 0; }; f"#;
-
-pub fn guard_args(head: &str, branch: Option<&str>, message: &str) -> Vec<String> {
-    let full = branch.map(|name| format!("refs/heads/{name}"));
-    vec![
-        "-c".into(),
-        GUARD.into(),
-        "fr-apply-guard".into(),
-        head.into(),
-        full.unwrap_or_default(),
-        message.into(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,7 +584,8 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(apply_args(true, false), ["apply", "--index", "-"]);
         assert_eq!(apply_args(true, true), ["apply", "--3way", "-"]);
         assert_eq!(am_args(true), ["am", "--keep-cr", "--3way", "-"]);
-        assert_eq!(check_args(true).last().unwrap(), "--3way");
+        assert_eq!(check_args(true, false)[3], "--3way");
+        assert_eq!(check_args(false, true)[3..], ["--index", "-"]);
     }
 
     /// 真的跑一遍：对得上的、对不上的、不存在的、已存在的各一个。
@@ -630,7 +617,9 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         git(&["checkout", "-q", "main"]);
 
         let run = |args: Vec<String>, stdin: &[u8]| {
-            let (running, _) = crate::exec::spawn(&dir, &args, Some(stdin.to_vec())).unwrap();
+            let (running, _) =
+                crate::exec::spawn_env(&dir, &args, Some(stdin.to_vec()), None, &english())
+                    .unwrap();
             let (out, finished) = running.collect().unwrap();
             (out, finished)
         };
@@ -642,7 +631,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(names, ["a.txt", "b.txt", "new.txt", "中文 名.txt"]);
         assert!(files[2].created && files[3].deleted);
         // 干净时都能应用
-        let (_, finished) = run(check_args(false), &diff);
+        let (_, finished) = run(check_args(false, false), &diff);
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
         let fits = parse_check(finished.stderr.as_bytes());
         assert_eq!(fits.len(), 4, "{}", finished.stderr);
@@ -652,7 +641,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         let commits = mail_commits(&mbox);
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].subject, "改动：一");
-        let (_, finished) = run(check_args(false), &mbox);
+        let (_, finished) = run(check_args(false, false), &mbox);
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
 
         // 把 a 的同一行改了、b 删了、new 先建出来
@@ -661,7 +650,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         write("new.txt", "mine\n");
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "main 上的改动"]);
-        let (_, finished) = run(check_args(false), &diff);
+        let (_, finished) = run(check_args(false, false), &diff);
         assert_ne!(finished.code, Some(0));
         let fits = parse_check(finished.stderr.as_bytes());
         let fit = |name: &str| fits.iter().find(|(path, _)| path == name).unwrap().1;
@@ -670,7 +659,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(fit("new.txt"), Fit::Exists);
         assert_eq!(fit("中文 名.txt"), Fit::Clean);
         // 三方合并：a、new 能带着冲突应用，b 不存在还是不行
-        let (_, finished) = run(check_args(true), &diff);
+        let (_, finished) = run(check_args(true, false), &diff);
         let fits = parse_check(finished.stderr.as_bytes());
         let fit = |name: &str| fits.iter().find(|(path, _)| path == name).unwrap().1;
         assert_eq!(fit("a.txt"), Fit::Mismatch, "{}", finished.stderr);
@@ -739,7 +728,9 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         git(&["reset", "-q", "--hard", "HEAD"]);
 
         let run = |args: Vec<String>, stdin: &[u8]| {
-            let (running, _) = crate::exec::spawn(&dir, &args, Some(stdin.to_vec())).unwrap();
+            let (running, _) =
+                crate::exec::spawn_env(&dir, &args, Some(stdin.to_vec()), None, &english())
+                    .unwrap();
             running.collect().unwrap()
         };
         let (out, finished) = run(list_args(), &diff);
@@ -756,46 +747,12 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
 
         // 工作区里改了远处的一行、没暂存：直接应用能行，`--index` 不行
         write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\nnine\n");
-        let (_, plain) = run(check_mode_args(false, false), &diff);
+        let (_, plain) = run(check_args(false, false), &diff);
         assert_eq!(plain.code, Some(0), "{}", plain.stderr);
-        let (_, indexed) = run(check_mode_args(false, true), &diff);
+        let (_, indexed) = run(check_args(false, true), &diff);
         assert_ne!(indexed.code, Some(0), "{}", indexed.stderr);
         let fits = parse_check(indexed.stderr.as_bytes());
         assert!(fits.iter().any(|(_, fit)| *fit != Fit::Clean), "{fits:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 应用前核对：位置没变放行；换了分支、HEAD 动了、有停在一半的 `git am` 都拒绝。
-    #[test]
-    fn 应用前核对目标没变() {
-        let dir = std::env::temp_dir().join(format!("fr-patchfile-guard-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| crate::git::run(&dir, args).unwrap();
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.name", "t"]);
-        git(&["config", "user.email", "t@example.com"]);
-        std::fs::write(dir.join("a.txt"), "1\n").unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "base"]);
-        let head = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
-        let head = head.trim();
-        let code = |branch: Option<&str>, head: &str| {
-            let (running, _) =
-                crate::exec::spawn(&dir, &guard_args(head, branch, "changed"), None).unwrap();
-            let (_, finished) = running.collect().unwrap();
-            (finished.code, finished.stderr)
-        };
-        assert_eq!(code(Some("main"), head).0, Some(0));
-        let (status, said) = code(Some("other"), head);
-        assert_eq!(status, Some(1));
-        assert_eq!(said.trim(), "changed");
-        let zero = "0000000000000000000000000000000000000000";
-        assert_eq!(code(Some("main"), zero).0, Some(1));
-        assert_eq!(code(None, head).0, Some(1));
-        // 终端里停着的 git am：目录在、git 的状态认不出
-        std::fs::create_dir_all(dir.join(".git/rebase-apply")).unwrap();
-        assert_eq!(code(Some("main"), head).0, Some(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

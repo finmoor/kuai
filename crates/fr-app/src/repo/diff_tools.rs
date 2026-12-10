@@ -5,11 +5,10 @@
 //! 另外再取一份不带 `-w` 的，只拿来数少显示了多少行，写在改动上面。
 //! `-w` 取出来的补丁和文件对不上，所以开着时不能按块、按行暂存。
 
-use fr_channel::{Channel, GitOutput};
+use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::repo::DiffAsk;
 use fr_core::{patch, tf};
-use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffFile;
@@ -39,6 +38,8 @@ pub(super) struct ReadPatch {
     pub plain: Option<Vec<u8>>,
     /// 补丁太大没给的文件有几个
     pub omitted: usize,
+    /// kuaid 回的这份补丁的散列（按块、按行操作时交回去核对）
+    pub rev: String,
 }
 
 /// 取补丁；忽略空白时另取一份不忽略的，两份一起取。
@@ -69,23 +70,13 @@ pub(super) async fn read_patch(
         patch,
         plain,
         omitted: result.files.iter().filter(|file| file.omitted).count(),
+        rev: result.rev,
     })
 }
-
-/// 不忽略空白时的那份补丁的请求；没开「忽略空白」时没有。
-pub(super) type Plain = Option<BoxFuture<'static, anyhow::Result<GitOutput>>>;
 
 /// 忽略空白时不能按块、按行操作，按钮上的提示。
 pub(super) fn ws_blocked() -> &'static str {
     tr("忽略空白：不支持块或行操作")
-}
-
-/// 等不忽略空白的那份读回来。读不出来就当没有：只是少写一句话。
-pub(super) async fn plain_out(plain: Plain) -> Option<Vec<u8>> {
-    match plain {
-        Some(request) => request.await.ok().map(|out| out.stdout),
-        None => None,
-    }
 }
 
 /// 改动上面写的那句话：忽略空白以后少显示了多少行。`plain` 是不忽略时的补丁。
@@ -201,16 +192,6 @@ impl RepoView {
                     })),
             )
             .into_any_element()
-    }
-
-    /// 「忽略空白」开着时把参数改成带 `-w` 的，并另外发一个不带的请求（数少显示了多少行用）。
-    pub(super) fn ws_plain(&self, channel: &Channel, args: &mut Vec<String>) -> Plain {
-        if !self.ignore_ws {
-            return None;
-        }
-        let plain = channel.git(&self.entry.path, args.clone());
-        patch::ignore_whitespace(args);
-        Some(plain)
     }
 
     /// 切换「忽略空白」，三处正在看的改动都重读。

@@ -13,14 +13,16 @@ use fr_core::events::Topic;
 use fr_core::i18n::tr;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::repo::{self as r, Counts, Head, StatusItem};
-use fr_core::{exec, refs, state, status, worktree};
+use fr_core::{exec, rebase, refs, state, status, worktree};
 use serde_json::{Value, json};
 
 use crate::events::{Events, Item, Now};
 
 mod history;
+mod prep;
 mod read;
 mod remote;
+mod write;
 
 /// 主题 `repo` 里这个仓库的那一路：详情是仓库根，只要头部的前面加 `?`（路径不会以它开头）。
 fn line(root: &str, summary: bool) -> String {
@@ -149,6 +151,16 @@ fn read(root: &str, fetch_head: &Path) -> Result<Snapshot> {
     let parsed = status::parse(&st);
     let found = refs::parse(&rf, &sh);
     let counts = Counts::of(&parsed.entries);
+    let op = state::parse(&op);
+    // 分离的 HEAD 上、在变基时读变基停在哪（按清单停下时没有 REBASE_HEAD）
+    let detached = parsed.branch.is_none() && parsed.head.is_some();
+    let rebase = match detached || op == Some(state::InProgress::Rebase) {
+        true => {
+            let paths = git_ok(dir, rebase::paths_args(), None);
+            rebase::read_state(dir, &paths, parsed.head.as_deref().unwrap_or_default())
+        }
+        false => None,
+    };
     let head = Head {
         history: r::history_key(&rf, parsed.head.as_deref().unwrap_or_default()),
         branch: parsed.branch,
@@ -156,7 +168,8 @@ fn read(root: &str, fetch_head: &Path) -> Result<Snapshot> {
         upstream: parsed.upstream,
         ahead: parsed.ahead,
         behind: parsed.behind,
-        op: state::parse(&op),
+        op,
+        rebase,
         counts,
         changes: parsed.entries.len() as u32,
         files_truncated: parsed.entries.len() > r::MAX_FILES,
@@ -290,6 +303,8 @@ pub struct Repos {
     /// 问过的路径在哪个仓库（仓库根、`FETCH_HEAD`），每页历史不用都问一遍 git
     located: Mutex<HashMap<String, (String, PathBuf)>>,
     logs: history::Logs,
+    /// 各 git 目录的写锁
+    locks: write::Locks,
 }
 
 impl Repos {
@@ -299,7 +314,35 @@ impl Repos {
             models: Arc::default(),
             located: Mutex::default(),
             logs: history::Logs::default(),
+            locks: write::Locks::default(),
         }
+    }
+
+    /// 写（[`fr_core::write`]）：在后台做，进度、结果记在 `op` 上；做完重读这个仓库，订阅的马上收到。
+    /// `env` 带发起的客户端的标记，要密码时问它。
+    pub fn write(
+        self: &Arc<Self>,
+        op: Arc<crate::operation::Op>,
+        ask: fr_core::write::WriteAsk,
+        env: Vec<(String, String)>,
+    ) {
+        let repos = self.clone();
+        let lang = fr_core::i18n::lang();
+        std::thread::spawn(move || {
+            let _lang = fr_core::i18n::scoped(Some(lang));
+            let root = match repos.locate(&ask.repo) {
+                Ok((root, _)) => root,
+                Err(err) => {
+                    let state = fr_core::operation::ItemState::Failed;
+                    return op.finish(0, state, "failed", format!("{err:#}"), None);
+                }
+            };
+            let job = write::job(ask.write, ask.payload);
+            write::run(&repos.locks, &op, &root, &ask.expect, job, &env);
+            if let Err(err) = repos.refresh(&root) {
+                crate::daemon::log(&format!("{err:#}"));
+            }
+        });
     }
 
     /// `path` 所在的仓库：（仓库根，`FETCH_HEAD`）。问过的记着；记着的目录没了重新问。
@@ -401,10 +444,27 @@ impl Repos {
                     return op.finish(ix, state, "failed", format!("{err:#}"), None);
                 }
             };
-            match pull {
+            repos.locks.with(&root, || match pull {
                 true => remote::pull(op, ix, &root, &env),
                 false => remote::fetch(op, ix, &root, prune, &env),
+            });
+            if let Err(err) = repos.refresh(&root.to_string_lossy()) {
+                crate::daemon::log(&format!("{err:#}"));
             }
+        });
+    }
+
+    /// 克隆（[`fr_core::write::CloneAsk`]）：在后台做，同写。
+    pub fn clone_repo(
+        &self,
+        op: Arc<crate::operation::Op>,
+        ask: fr_core::write::CloneAsk,
+        env: Vec<(String, String)>,
+    ) {
+        let lang = fr_core::i18n::lang();
+        std::thread::spawn(move || {
+            let _lang = fr_core::i18n::scoped(Some(lang));
+            write::clone(&op, ask, &env);
         });
     }
 
@@ -414,6 +474,7 @@ impl Repos {
         &self,
         method: &str,
         params: Value,
+        payload: Vec<u8>,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<(Value, Vec<u8>)> {
         use fr_core::protocol::method as m;
@@ -532,6 +593,64 @@ impl Repos {
             m::REPO_STAGED => {
                 let ask: r::RepoAsk = ask(params)?;
                 plain(serde_json::to_value(read::staged(&root(&ask.repo)?)?)?)
+            }
+            m::REPO_FINGERPRINT => {
+                let ask: fr_core::write::FingerprintAsk = ask(params)?;
+                let token =
+                    write::fingerprint(&root(&ask.repo)?, &ask.tracked, &ask.untracked, &[])?;
+                plain(json!({ "token": token }))
+            }
+            m::REPO_REBASE_PLAN => {
+                let ask: r::PlanAsk = ask(params)?;
+                plain(serde_json::to_value(prep::plan(&root(&ask.repo)?, &ask)?)?)
+            }
+            m::REPO_FILE_READ => {
+                let ask: r::PathAsk = ask(params)?;
+                let (result, bytes) = prep::file_read(&root(&ask.repo)?, &ask)?;
+                Ok((serde_json::to_value(result)?, bytes))
+            }
+            m::REPO_FILE_VERSION => {
+                let ask: r::VersionAsk = ask(params)?;
+                plain(serde_json::to_value(prep::version(
+                    &root(&ask.repo)?,
+                    &ask,
+                )?)?)
+            }
+            m::REPO_CONFLICT_MERGE => {
+                let ask: r::ConflictMergeAsk = ask(params)?;
+                Ok((json!({}), prep::conflict_merge(&root(&ask.repo)?, &ask)?))
+            }
+            m::REPO_CONFLICT_RESOLVED => {
+                let ask: r::RepoAsk = ask(params)?;
+                plain(json!({ "items": prep::resolved(&root(&ask.repo)?)? }))
+            }
+            m::REPO_PATCH_CHECK => {
+                let ask: r::RepoAsk = ask(params)?;
+                let check = prep::patch_check(&root(&ask.repo)?, payload)?;
+                plain(serde_json::to_value(check)?)
+            }
+            m::REPO_PATCH_EXPORT => {
+                let ask: r::ExportAsk = ask(params)?;
+                Ok((json!({}), read::patch_export(&root(&ask.repo)?, &ask)?))
+            }
+            m::REPO_MERGE_PREVIEW => {
+                let ask: r::PreviewAsk = ask(params)?;
+                plain(serde_json::to_value(prep::merge_preview(
+                    &root(&ask.repo)?,
+                    &ask,
+                )?)?)
+            }
+            m::REPO_REV_PARSE => {
+                let ask: r::RevsAsk = ask(params)?;
+                plain(json!({ "items": prep::revs(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_CONFIG_GET => {
+                let ask: r::ConfigAsk = ask(params)?;
+                plain(json!({ "items": read::config(&root(&ask.repo)?, &ask)? }))
+            }
+            m::REPO_INIT => {
+                let ask: r::InitAsk = ask(params)?;
+                plain(serde_json::to_value(prep::init(&ask)?)?)
             }
             _ => bail!(ApiError::new(ErrorCode::UnknownMethod, method.to_string())),
         }
