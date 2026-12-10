@@ -294,8 +294,27 @@ pub fn fresh_env() -> Option<Vec<(String, String)>> {
     Some(vars)
 }
 
+/// 照注册表现在的 PATH（[`fresh_env`]）找一个程序：常驻进程启动以后才装的，它自己的 PATH 里没有。
+/// 找不到是 None。
+pub fn fresh_program(name: &str) -> Option<std::path::PathBuf> {
+    let vars = fresh_env()?;
+    let (_, path) = vars
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))?;
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 照现读的_path_找得到系统自带的程序() {
+        let cmd = super::fresh_program("cmd.exe").expect("PATH 里找不到 cmd.exe");
+        assert!(cmd.is_file(), "{cmd:?}");
+        assert_eq!(super::fresh_program("kuai-no-such-program.exe"), None);
+    }
+
     #[test]
     fn 现读的环境变量里有系统的那几个() {
         let vars = super::fresh_env().expect("读不出环境变量");

@@ -998,9 +998,9 @@ impl HostForm {
             },
             ConnStatus::Ready(conn) => Step::Ready(
                 tf!(
-                    "kuaid {version} · git {git}",
+                    "kuaid {version} · {git}",
                     version = conn.hello.version,
-                    git = conn.hello.git.trim_start_matches("git version ")
+                    git = crate::diagnose::git_label(&conn.hello.git)
                 )
                 .into(),
             ),

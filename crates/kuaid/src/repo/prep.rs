@@ -344,7 +344,7 @@ pub fn init(ask: &r::InitAsk) -> Result<r::Located> {
         return Err(bad(tr("路径无效")));
     }
     if dir.is_dir() {
-        git(dir, args(&["init"]), None)?;
+        super::git_refind(dir, args(&["init"]))?;
     }
     super::locate_root(&ask.dir)
 }

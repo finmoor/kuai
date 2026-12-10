@@ -9,6 +9,10 @@
 - 用保存的密码连接 Windows 主机时，自动设置它的 Windows 密码
 - 新增 `kuai daemon password`：在命令行中查看、设置、清除 Windows 密码
 - 修复 Windows 主机上经 SSH 启动的常驻进程中，终端和定时任务无法访问目录联接和符号链接（例如 nvm 的 Node.js）
+- 「确认主机密钥」同时给出 Linux 和 Windows 主机的核对命令
+- Windows 主机未装 Git 或版本过旧时，提示用 winget 安装、升级
+- Windows 主机装好 Git 后重新连接即可使用，无需重启常驻进程
+- 主机未找到 Git 时，状态显示「未找到 git」，打开仓库不再误报「不是 Git 仓库」
 - 读取 Claude Code 的额度和模型列表更快，不再启动 MCP 服务
 - 修复 OpenCode 2.4 及以上版本列不出模型
 - 命令行中对话这一轮出错时显示错误，`--wait` 的退出码为 1

@@ -1,8 +1,8 @@
 //! 执行 git 命令。
 
 use crate::tf;
-use std::ffi::OsStr;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{OnceLock, RwLock};
 
@@ -53,8 +53,23 @@ pub fn set_proxy(proxy: Option<&crate::proxy::Proxy>) {
     *PROXY_ENV.write().unwrap_or_else(|e| e.into_inner()) = vars;
 }
 
-/// 构造在指定仓库里执行 git 的命令：统一的配置和环境变量，Windows 上不弹控制台窗口。
-/// 标准输入输出由调用方设置。
+/// 起 git 用的程序：平时按 PATH 找。Windows 上常驻进程启动以后才装的 git 不在它自己的 PATH 里，
+/// kuaid 照注册表现在的 PATH 找到以后记在这里（[`set_program`]）。
+static PROGRAM: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// 以后起 git 都用这个程序（完整路径）。
+pub fn set_program(path: PathBuf) {
+    *PROGRAM.write().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
+/// 起 git 用的程序：[`set_program`] 设过的，不然是 `git`（按 PATH 找）。
+pub fn program() -> OsString {
+    match &*PROGRAM.read().unwrap_or_else(|e| e.into_inner()) {
+        Some(path) => path.clone().into_os_string(),
+        None => "git".into(),
+    }
+}
+
 /// `git --version` 里的版本号：`git version 2.34.1` → (2, 34, 1)；Windows 版的
 /// `2.45.1.windows.1`、macOS 的 `2.39.3 (Apple Git-146)` 取前三段。认不出是 None。
 pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
@@ -74,13 +89,31 @@ pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 /// 更老的按行读（Ubuntu 22.04 自带 2.34），见 [`crate::worktree::has_nul`]。
 pub const MIN_VERSION: (u32, u32, u32) = (2, 31, 0);
 
-/// 起 git 失败时的报错。找不到 git（新装的 Windows 上没有）时说清楚要装什么，别的照原样带上命令。
+/// 起 git 失败时的报错。找不到 git（新装的 Windows 上没有）时说清楚要装什么（[`Missing`]），别的照原样
+/// 带上命令。
 pub fn spawn_error<S: AsRef<str>>(err: std::io::Error, args: &[S]) -> anyhow::Error {
     if err.kind() == std::io::ErrorKind::NotFound {
-        return anyhow::anyhow!("{}", missing());
+        return anyhow::Error::new(Missing);
     }
     let join = args.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(" ");
     anyhow::Error::new(err).context(tf!("无法启动 git {join}", join))
+}
+
+/// 找不到 git，显示为 [`missing`]。和 git 自己报的错分开（[`is_missing`]）：别当成「不是仓库」。
+#[derive(Debug)]
+pub struct Missing;
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&missing())
+    }
+}
+
+impl std::error::Error for Missing {}
+
+/// `err` 是不是找不到 git（[`spawn_error`] 给的 [`Missing`]）。
+pub fn is_missing(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<Missing>())
 }
 
 /// 找不到 git 时给人看的话。
@@ -158,8 +191,10 @@ pub fn redact_urls(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// 构造在指定仓库里执行 git 的命令：统一的配置和环境变量，Windows 上不弹控制台窗口。
+/// 标准输入输出由调用方设置。
 pub fn command<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(program());
     cmd.arg("-C")
         .arg(repo)
         .args(CONFIG)
@@ -215,7 +250,7 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod spawn_tests {
-    use super::{missing, spawn_error};
+    use super::{is_missing, missing, spawn_error};
     use std::io::{Error, ErrorKind};
 
     #[test]
@@ -223,12 +258,17 @@ mod spawn_tests {
         let err = spawn_error(Error::from(ErrorKind::NotFound), &["status"]);
         assert_eq!(err.to_string(), missing());
         assert!(missing().contains("2.31"));
+        assert!(is_missing(&err));
+        // 外面包了一层说明也认得出；只是话一样的不算
+        assert!(is_missing(&err.context("读取仓库状态失败")));
+        assert!(!is_missing(&anyhow::anyhow!("{}", missing())));
     }
 
     #[test]
     fn 别的错照原样带上命令() {
         let err = spawn_error(Error::from(ErrorKind::PermissionDenied), &["log", "-1"]);
         assert!(format!("{err:#}").contains("git log -1"));
+        assert!(!is_missing(&err));
     }
 }
 
