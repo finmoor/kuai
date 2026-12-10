@@ -146,6 +146,28 @@ pub fn program_of(command: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令。认不出的
+/// 程序是 None。归档的「继续」、定时任务的「继续对话」、休眠的终端恢复时用。
+pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
+    let command = command.trim();
+    match program {
+        "claude" => Some(format!("{command} --resume {id}")),
+        // `codex resume <会话号>` 后面照带预设里的参数（`--no-alt-screen`）
+        "codex" => {
+            let (exe, rest) = command
+                .split_once(char::is_whitespace)
+                .unwrap_or((command, ""));
+            Some(match rest.trim() {
+                "" => format!("{exe} resume {id}"),
+                rest => format!("{exe} resume {id} {rest}"),
+            })
+        }
+        "opencode" => Some(format!("{command} --session {id}")),
+        "agy" => Some(format!("{command} --conversation {id}")),
+        _ => None,
+    }
+}
+
 /// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     let mut presets = store.presets.clone().unwrap_or_else(builtins);

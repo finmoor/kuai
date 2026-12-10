@@ -191,9 +191,9 @@ impl Shared {
         });
         // 程序结束时归档
         let weak = Arc::downgrade(&shared);
-        shared.terms.on_end(Box::new(move |session, _| {
+        shared.terms.on_end(Box::new(move |session, code| {
             weak.upgrade()
-                .is_some_and(|shared| Archive::ended(&shared, session))
+                .is_some_and(|shared| Archive::ended(&shared, session, code))
         }));
         // 会话的名字：记在哪（单元测试不往用户的目录里存），起名字用到的会话以外的
         if !cfg!(test) {
@@ -234,15 +234,20 @@ impl Shared {
         }
     }
 
-    /// 常驻进程启动后：补存上次意外退出时在跑的会话，开始记在跑的。
+    /// 常驻进程启动后：读回休眠的终端，补存上次意外退出时在跑的会话（跑着 AI 程序的按休眠留着），
+    /// 开始记在跑的。
     pub fn start_archive(self: &Arc<Self>) {
+        crate::doze::start(self);
         let adopted: Vec<(String, u64)> = self
             .terms
             .all()
             .iter()
             .map(|session| (session.id.clone(), session.created_at()))
             .collect();
-        self.archive.recover(&adopted);
+        self.archive.recover(&adopted, |recovered| {
+            crate::doze::recovered(self, recovered)
+        });
+        self.archive.repair_codex(&crate::archive::codex_home());
         Archive::start(self);
     }
 
@@ -1678,7 +1683,7 @@ fn handle(
                     bail!(ApiError::new(ErrorCode::Conflict, tr("未在等待代理")));
                 }
                 // 命令不输入了：不再算从预设开的（列表里不叫预设的名字，重启也不再输入）
-                shared.terms.set(&session, None, Some(None))?;
+                shared.terms.set(&session, None, Some(None), None)?;
                 Ok(json!({}))
             });
             conn.reply(id, cancelled);
@@ -1720,7 +1725,11 @@ fn handle(
                     Some(Value::Null) => Some(None),
                     Some(value) => Some(Some(serde_json::from_value(value.clone()).map_err(bad)?)),
                 };
-                shared.terms.set(&wanted, name, start)
+                let no_sleep = match param("no_sleep") {
+                    None => None,
+                    Some(value) => Some(value.as_bool().ok_or_else(|| bad_param("no_sleep"))?),
+                };
+                shared.terms.set(&wanted, name, start, no_sleep)
             })();
             conn.reply(id, set.map(|()| json!({})));
         }
@@ -1914,6 +1923,10 @@ fn handle(
                 let created = shared
                     .terms
                     .open(&params, env, conn.caller(id), &conn.out)?;
+                // 归档的「继续」：接上了再删归档
+                if let (Some(session), Some(archive)) = (&created, &params.archive) {
+                    shared.archive.continue_from(session, archive);
+                }
                 // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
                 if let (Some(session), Some(first)) = (created, params.launch) {
                     let name = params
@@ -2935,6 +2948,9 @@ fn term_open_worktree(
         }
     })?;
     if let Some(session) = created {
+        if let Some(archive) = &params.archive {
+            shared.archive.continue_from(&session, archive);
+        }
         let name = params
             .start
             .as_ref()
@@ -4171,6 +4187,7 @@ mod tests {
             protocol::CAP_WORKTREE,
             protocol::CAP_PROGRAMS,
             protocol::CAP_HOOKS,
+            protocol::CAP_TERM_SLEEP,
         ]);
         assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");

@@ -871,6 +871,11 @@ impl Connection {
         self.session_set(json!({ "id": id, "name": name }))
     }
 
+    /// 会话不自动休眠（`on`），或者恢复默认。
+    pub fn session_no_sleep(&self, id: &str, on: bool) -> BoxFuture<'static, Result<()>> {
+        self.session_set(json!({ "id": id, "no_sleep": on }))
+    }
+
     /// 会话不再算从预设开的（程序没起来，只是个 shell）：不叫预设的名字。
     pub fn session_drop_start(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         self.session_set(json!({ "id": id, "start": null }))

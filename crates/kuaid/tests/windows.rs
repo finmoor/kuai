@@ -3131,3 +3131,333 @@ fn 命令行_仓库状态_获取_拉取() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("未找到仓库"), "{err}");
 }
+
+/// 假的 Claude Code（C# 写的 `claude.exe`：进程名就是 claude，kuaid 认得出）：在 `CLAUDE_CONFIG_DIR`
+/// 的 `sessions/<进程号>.json` 登记会话号（`--resume` 给的照用），参数记进 `args.log`；每读一行记进
+/// `got.log`，干一阵活（`esc to interrupt`），回 14 行，再停在输入上，底下写着 `auto mode on`。
+/// 有 `fail-resume` 文件时 `--resume` 报接不上、退出。
+const FAKE_CLAUDE: &str = r#"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+class FakeClaude {
+    static void Main(string[] args) {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        string id = null;
+        for (int i = 0; i + 1 < args.Length; i++) {
+            if (args[i] == "--resume") id = args[i + 1];
+        }
+        File.AppendAllText(Path.Combine(dir, "args.log"), string.Join(" ", args) + "\n");
+        if (id != null && File.Exists(Path.Combine(dir, "fail-resume"))) {
+            Console.WriteLine("No conversation found with session ID: " + id);
+            Environment.Exit(1);
+        }
+        bool resumed = id != null;
+        if (id == null) id = Guid.NewGuid().ToString();
+        int pid = Process.GetCurrentProcess().Id;
+        string sessions = Path.Combine(dir, "sessions");
+        Directory.CreateDirectory(sessions);
+        string reg = Path.Combine(sessions, pid + ".json");
+        string cwd = Directory.GetCurrentDirectory().Replace("\\", "\\\\");
+        File.WriteAllText(reg, "{\"pid\":" + pid + ",\"sessionId\":\"" + id + "\",\"cwd\":\"" + cwd + "\",\"status\":\"idle\"}");
+        Console.WriteLine((resumed ? "fake-claude resumed " : "fake-claude new ") + id);
+        // 对话记录和真的一样，收到第一条消息才写
+        string project = Path.Combine(dir, "projects", Sanitize(Directory.GetCurrentDirectory()));
+        Prompt();
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            if (line == "/exit") break;
+            Directory.CreateDirectory(project);
+            File.AppendAllText(Path.Combine(project, id + ".jsonl"), "{\"type\":\"user\"}\n");
+            File.AppendAllText(Path.Combine(dir, "got.log"), id + ": " + line + "\n");
+            Console.WriteLine("* esc to interrupt");
+            Thread.Sleep(1500);
+            for (int k = 0; k < 14; k++) Console.WriteLine("reply " + k + " to: " + line);
+            Prompt();
+        }
+        File.Delete(reg);
+    }
+
+    static void Prompt() {
+        Console.WriteLine("  auto mode on (shift+tab to cycle)");
+        Console.Write("> ");
+    }
+
+    static string Sanitize(string path) {
+        var name = new StringBuilder();
+        foreach (char c in path) name.Append(c < 128 && char.IsLetterOrDigit(c) ? c : '-');
+        return name.ToString();
+    }
+}
+"#;
+
+/// 编出 [`FAKE_CLAUDE`]：`<主目录>/bin/claude.exe`。这台电脑没有 .NET Framework 的 csc 是 None。
+fn fake_claude(home: &Home) -> Option<PathBuf> {
+    let csc = Path::new(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    if !csc.is_file() {
+        return None;
+    }
+    let bin = home.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let source = bin.join("claude.cs");
+    std::fs::write(&source, FAKE_CLAUDE).unwrap();
+    let exe = bin.join("claude.exe");
+    let out = Command::new(csc)
+        .arg("/nologo")
+        .arg(format!("/out:{}", exe.display()))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    Some(exe)
+}
+
+/// 等 `term` 的列表项满足 `check`，返回那一项。
+fn term_until(
+    client: &mut Client,
+    term: &str,
+    what: &str,
+    check: impl Fn(&TermInfo) -> bool,
+) -> TermInfo {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let found = client.terms().into_iter().find(|info| info.term == term);
+        if let Some(info) = found.filter(|info| check(info)) {
+            return info;
+        }
+        assert!(Instant::now() < deadline, "等不到：{what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自动休眠_重启后还在() {
+    let mut home = Home::new();
+    let claude_dir = home.dir.join("claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    // 测试里设置的一分钟算一秒；假程序的登记放在自己的目录里
+    home.env = vec![
+        ("FR_KUAID_SLEEP_FAST".into(), "1".into()),
+        (
+            "CLAUDE_CONFIG_DIR".into(),
+            claude_dir.to_string_lossy().into_owned(),
+        ),
+    ];
+    let Some(claude) = fake_claude(&home) else {
+        eprintln!("没有 csc.exe，跳过");
+        return;
+    };
+    let read = |name: &str| std::fs::read_to_string(claude_dir.join(name)).unwrap_or_default();
+    let exe = home.install("1.0.0-sleep");
+    let repo = home.dir.join("code");
+    std::fs::create_dir_all(&repo).unwrap();
+    let mut client = home.connect(&exe);
+    client.hello();
+    client.call(
+        "state.apply",
+        json!({ "ops": [{ "op": "set_sleep", "on": true, "after": 1 }] }),
+    );
+    let command = claude.to_string_lossy().into_owned();
+    let stream = client.send(
+        "term.open",
+        json!({
+            "key": repo, "cwd": repo, "cols": 160, "rows": 40, "shell": shell(),
+            "launch": { "launch": { "command": command, "prompt": "paste" }, "prompt": "" },
+            "start": { "name": "Fake", "command": command, "icon": "claude-code" },
+        }),
+        &[],
+    );
+    let (response, _) = client.take("term.open 的回答", |r| r.id == stream && r.ask.is_none());
+    assert_eq!(response.error, None);
+    let term = serde_json::from_value::<TermOpened>(response.result.unwrap())
+        .unwrap()
+        .term;
+    let seen = client.output_until(stream, "fake-claude new ");
+    let tail = client.output_until(stream, "> ");
+    let all = seen + &tail;
+    let at = all.find("fake-claude new ").unwrap() + "fake-claude new ".len();
+    let session: String = all[at..].chars().take(36).collect();
+    // 还没发过消息：没有对话记录，接不上，走开也不休眠（多等一轮认会话号）
+    client.send("cancel", json!({ "id": stream }), &[]);
+    std::thread::sleep(Duration::from_secs(14));
+    let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
+    assert!(info.slept.is_none(), "没发过消息的不休眠");
+    let stream = client.send(
+        "term.attach",
+        json!({ "term": term, "cols": 160, "rows": 40 }),
+        &[],
+    );
+    let (response, _) = client.take("term.attach 的回答", |r| {
+        r.id == stream && r.ask.is_none()
+    });
+    let attached: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+    client.restored(stream, &attached);
+    client.line(&term, "hello");
+    client.output_until(stream, "reply 13 to: hello");
+
+    // 开着的不休眠：多等一轮认会话号（10 秒一次）还醒着
+    std::thread::sleep(Duration::from_secs(12));
+    let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
+    assert!(info.slept.is_none(), "开着的不休眠");
+    // 走开：闲置够了就休眠，画面、程序图标留着，释放了多少写着
+    client.send("cancel", json!({ "id": stream }), &[]);
+    let slept = term_until(&mut client, &term, "休眠", |info| info.slept.is_some());
+    assert!(slept.alive, "照旧算活着：旧客户端当它是闲着的终端");
+    assert_eq!(slept.programs.as_deref(), Some(&["claude".to_string()][..]));
+    let note = slept.slept.unwrap();
+    assert!(note.freed.is_some_and(|bytes| bytes > 0), "{note:?}");
+    let registered: Vec<String> = std::fs::read_dir(claude_dir.join("sessions"))
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            name.strip_suffix(".json").map(str::to_string)
+        })
+        .collect();
+    assert!(
+        registered.iter().all(|pid| !process_exists(pid)),
+        "程序结束了：{registered:?}"
+    );
+    let log = home.log();
+    assert!(
+        log.contains(&format!("终端 {term} 闲置 1 分钟，已休眠")),
+        "{log}"
+    );
+
+    // 接上看：存下的画面
+    let watch = client.send(
+        "term.attach",
+        json!({ "term": term, "cols": 160, "rows": 40, "watch": true }),
+        &[],
+    );
+    let (response, _) = client.take("term.attach 的回答", |r| {
+        r.id == watch && r.ask.is_none()
+    });
+    let attached: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
+    let restored = client.restored(watch, &attached);
+    assert!(restored.contains("reply 13 to: hello"), "{restored}");
+
+    // 打字：恢复，接回原来的会话（带上原来的权限模式），就绪后交出去
+    client.line(&term, "again");
+    wait_until("恢复后交出去的字", || {
+        read("got.log").contains(&format!("{session}: again"))
+    });
+    let args = read("args.log");
+    let last = args.lines().last().unwrap_or_default();
+    assert!(last.contains(&format!("--resume {session}")), "{args}");
+    assert!(last.contains("--permission-mode auto"), "{args}");
+    let woke = term_until(&mut client, &term, "换上恢复的", |info| {
+        info.slept.is_none()
+    });
+    assert_eq!(woke.programs.as_deref(), Some(&["claude".to_string()][..]));
+    client.output_until(watch, "reply 13 to: again");
+
+    // 标了不自动休眠：走开也不休眠；去掉以后照常
+    client.send("cancel", json!({ "id": watch }), &[]);
+    client.call("session.set", json!({ "id": term, "no_sleep": true }));
+    std::thread::sleep(Duration::from_secs(14));
+    let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
+    assert!(info.no_sleep && info.slept.is_none(), "{info:?}");
+    client.call("session.set", json!({ "id": term, "no_sleep": false }));
+    term_until(&mut client, &term, "再次休眠", |info| {
+        info.slept.is_some()
+    });
+
+    // 接不上：留在休眠，写着原因，打的字留着；回车重试
+    std::fs::write(claude_dir.join("fail-resume"), "").unwrap();
+    client.line(&term, "x");
+    let failed = term_until(&mut client, &term, "恢复失败", |info| {
+        info.slept
+            .as_ref()
+            .is_some_and(|slept| slept.failed.is_some())
+    });
+    let note = failed.slept.unwrap();
+    assert!(
+        note.failed
+            .as_deref()
+            .unwrap()
+            .contains("No conversation found"),
+        "{note:?}"
+    );
+    assert_eq!((note.typed.as_str(), note.enter), ("x", true));
+    std::fs::remove_file(claude_dir.join("fail-resume")).unwrap();
+    client.send("term.input", json!({ "term": term }), b"\r");
+    wait_until("重试后交出去的字", || {
+        read("got.log").contains(&format!("{session}: x"))
+    });
+    term_until(&mut client, &term, "重试接上", |info| {
+        info.slept.is_none()
+    });
+
+    // 常驻进程停了：跑着 AI 程序的终端按休眠存下，下次启动还在原处
+    client.leave();
+    let (stopped, text) = home.run(&exe, &["--stop"]);
+    assert!(stopped, "{text}");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let back = term_until(&mut client, &term, "重启后读回", |info| {
+        info.slept.is_some()
+    });
+    assert_eq!(back.slept.unwrap().reason, protocol::SleepReason::Restart);
+    assert_eq!(back.label, woke.label, "名字照旧");
+    client.line(&term, "after restart");
+    wait_until("重启后恢复", || {
+        read("got.log").contains(&format!("{session}: after restart"))
+    });
+
+    // 终端连同程序被结束（电脑重启、注销时托管进程没了）：按休眠留着，接着的客户端跟过去，不进归档
+    let watch = client.send(
+        "term.attach",
+        json!({ "term": term, "cols": 160, "rows": 40, "watch": true }),
+        &[],
+    );
+    client.output_until(watch, "reply 13 to: after restart");
+    // 等认会话号的那一轮看到程序在跑（10 秒一次）
+    std::thread::sleep(Duration::from_secs(11));
+    let hosts = pty_hosts(&home);
+    assert_eq!(hosts.len(), 1, "{hosts:?}");
+    let killed = Command::new("taskkill")
+        .args(["/F", "/PID", &hosts[0]])
+        .output()
+        .unwrap();
+    assert!(killed.status.success());
+    let kept = term_until(&mut client, &term, "被结束后按休眠留着", |info| {
+        info.slept.is_some()
+    });
+    assert_eq!(kept.slept.unwrap().reason, protocol::SleepReason::Restart);
+    assert!(
+        client
+            .archives()
+            .iter()
+            .all(|archived| archived.term != term),
+        "不进归档"
+    );
+    client.line(&term, "after kill");
+    client.output_until(watch, "reply 13 to: after kill");
+}
+
+/// 这个主目录下的常驻进程起的终端托管进程（`kuaid --pty-host`）的进程号。
+fn pty_hosts(home: &Home) -> Vec<String> {
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='kuaid.exe'\" | Where-Object {{ $_.CommandLine -like '*--pty-host*' -and $_.CommandLine -like '*{}*' }} | ForEach-Object {{ $_.ProcessId }}",
+        home.dir.display()
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}

@@ -36,12 +36,16 @@ pub const API: u32 = 1;
 ///   只有 Windows 上的 kuaid 报
 /// - `awake`：AI 干活时不让主机睡眠（[`crate::store::Op::SetAwake`]、`daemon.status` 的 `awake`）
 /// - `task_check`：定时任务的运行前检查（[`crate::tasks::Task::check`]）
-/// - `sleep`：休眠闲置的对话会话（[`crate::store::Op::SetSleep`]、[`crate::agent::Info::slept`]）
+/// - `sleep`：休眠闲置的对话会话（[`crate::store::Op::SetSleep`]、[`crate::agent::Info::slept`]）；
+///   终端见 `term_sleep`
 /// - `handoff`：转交对话会话（[`crate::agent::Open::from`]、[`crate::agent::Info::handed`]）
 /// - `worktree`：新建会话时新开工作树（[`TermOpen::worktree`]、[`crate::agent::Open::worktree`]、
 ///   [`TermInfo::made`]）、仓库的工作树设置（[`crate::store::Op::SetWorktree`]）、`worktree.*`
 /// - `programs`：主机上 AI 程序的版本、登录状态（`programs.status`，见 [`crate::programs`]）
 /// - `hooks`：终端里 AI 程序的钩子上报状态（`term.hook`、[`TermInfo::hook`]）
+/// - `term_sleep`：终端休眠（[`TermInfo::slept`]，往休眠的终端里输入即恢复）、会话不自动休眠
+///   （[`TermInfo::no_sleep`]、`session.set` 的 `no_sleep`）、归档「继续」接上了才删归档
+///   （[`TermOpen::archive`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -56,6 +60,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_WORKTREE,
     CAP_PROGRAMS,
     CAP_HOOKS,
+    CAP_TERM_SLEEP,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -96,6 +101,9 @@ pub const CAP_PROGRAMS: &str = "programs";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_HOOKS: &str = "hooks";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_TERM_SLEEP: &str = "term_sleep";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -1091,6 +1099,10 @@ pub struct TermOpen {
     /// 照样记着它（[`TermInfo::made`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::worktree::Made>,
+    /// 继续归档的会话时：那条归档的编号。程序接上了 kuaid 再删它，没接上（程序马上退出了）留着。
+    /// 没有 [`CAP_TERM_SLEEP`] 的 kuaid 不认，客户端自己删
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<String>,
 }
 
 /// 会话是从哪个预设开的：会话的名字、图标照它（[`TermInfo::start`]）。
@@ -1594,7 +1606,8 @@ pub struct TermInfo {
     /// 屏幕上最后一行有字的内容，列表里给人看一眼用
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
-    /// 除了 shell 还有哪些程序在跑（和 `term.programs` 一样；程序已经结束的是空的）
+    /// 除了 shell 还有哪些程序在跑（和 `term.programs` 一样；程序已经结束的是空的）。休眠的终端报
+    /// 休眠前的程序（图标照它），`term.programs` 是空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub programs: Option<Vec<String>>,
     /// 是对话会话（见 [`crate::agent`]）：没有画面，`cols`、`rows` 是 0，`last` 是最近一段
@@ -1614,6 +1627,51 @@ pub struct TermInfo {
     /// 还没报过、回到了 shell 是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<HookState>,
+    /// 休眠了的终端（见 [`TermSlept`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slept: Option<TermSlept>,
+    /// 不自动休眠（用户在会话上设的，`session.set` 的 `no_sleep`）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_sleep: bool,
+}
+
+/// 休眠了的终端（[`TermInfo::slept`]）：里面的 AI 程序结束了，会话和最后的画面留着（接上时照常还原），
+/// 往里输入时 kuaid 用当初的启动命令接回原来的会话，程序就绪后换上新的画面、把输入的交给它。
+/// `alive` 照旧是真：没有这一项的客户端当它是闲着的终端，输入照样能恢复。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSlept {
+    pub reason: SleepReason,
+    /// 结束程序时释放的内存（字节）；量不出来是空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freed: Option<u64>,
+    /// 什么时候休眠的（1970 年以来的秒数）
+    pub at: u64,
+    /// 正在恢复
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waking: bool,
+    /// 上一次恢复没接上：为什么（程序最后的几行输出）。再输入回车重试
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// 往里输入的字，就绪后交给程序（客户端在底栏照着显示）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub typed: String,
+    /// 输入了回车：交出去时按回车
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enter: bool,
+}
+
+/// 终端为什么休眠（[`TermSlept::reason`]）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SleepReason {
+    /// 闲置够了（「常驻进程」里的时长）
+    #[default]
+    Idle,
+    /// 常驻进程、电脑重启时程序被结束了
+    Restart,
+    /// 以后的版本加的：当闲置的看
+    #[serde(other)]
+    Other,
 }
 
 /// 钩子报的一件事（`term.hook`）。

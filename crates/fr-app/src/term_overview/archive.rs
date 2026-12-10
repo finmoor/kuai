@@ -101,27 +101,8 @@ fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Sta
     Some(start)
 }
 
-/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令。认不出的程序是
-/// None。定时任务的「继续对话」也用。
-pub(crate) fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
-    let command = command.trim();
-    match program {
-        "claude" => Some(format!("{command} --resume {id}")),
-        // `codex resume <会话号>` 后面照带预设里的参数（`--no-alt-screen`）
-        "codex" => {
-            let (exe, rest) = command
-                .split_once(char::is_whitespace)
-                .unwrap_or((command, ""));
-            Some(match rest.trim() {
-                "" => format!("{exe} resume {id}"),
-                rest => format!("{exe} resume {id} {rest}"),
-            })
-        }
-        "opencode" => Some(format!("{command} --session {id}")),
-        "agy" => Some(format!("{command} --conversation {id}")),
-        _ => None,
-    }
-}
+/// 见 [`fr_core::preset::resume_command`]。定时任务的「继续对话」也用。
+pub(crate) use fr_core::preset::resume_command;
 
 /// 会话开在仓库里的哪个子目录（相对仓库根；就是仓库根、不在仓库里的是空的）。
 fn sub_dir(root: &str, cwd: &str) -> String {
@@ -465,19 +446,18 @@ impl TermOverview {
             return;
         };
         log::info!("会话页：继续归档 {}（{}）", peek.id, info.program);
-        match info.made.clone() {
+        let conn = self.board.read(cx).archive_conn(&peek.machine);
+        // 主机认得的：程序接上了 kuaid 再删归档（会话号接不上时归档还在）；旧版的照原来马上删
+        let later = (conn.as_ref()).is_some_and(|conn| conn.can(fr_core::protocol::CAP_TERM_SLEEP));
+        let continued = later.then(|| peek.id.clone());
+        let (dir, tree) = match info.made.clone() {
             // 为它新建的工作树：开在那里，删了的由 kuaid 照分支建回来
-            Some(made) => {
-                let (dir, tree) = (made.path.clone(), Some(super::Tree::Again(made)));
-                let entry = peek.entry.clone();
-                self.new_terminal_first(entry, dir, Some(start), None, tree, window, cx);
-            }
-            None => {
-                let dir = sub_dir(&peek.entry.path, &info.cwd);
-                self.new_terminal_in(peek.entry.clone(), dir, Some(start), window, cx);
-            }
-        }
-        if let Some(conn) = self.board.read(cx).archive_conn(&peek.machine) {
+            Some(made) => (made.path.clone(), Some(super::Tree::Again(made))),
+            None => (sub_dir(&peek.entry.path, &info.cwd), None),
+        };
+        let entry = peek.entry.clone();
+        self.new_terminal_first(entry, dir, Some(start), None, tree, continued, window, cx);
+        if let Some(conn) = conn.filter(|_| !later) {
             let delete = conn.archive_delete(&peek.id);
             cx.background_executor()
                 .spawn(async move {

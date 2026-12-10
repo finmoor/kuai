@@ -341,6 +341,10 @@ pub struct Row {
     pub wait: Option<fr_core::proxy::Wait>,
     /// 为它新建的工作树：结束时问要不要删（见 `term_overview/worktree.rs`）
     pub made: Option<fr_core::worktree::Made>,
+    /// 休眠了（对话会话只有「休眠了」，别的是空的）：整行淡一档，终端底下一条说明
+    pub slept: Option<fr_core::protocol::TermSlept>,
+    /// 标了不自动休眠
+    pub no_sleep: bool,
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
@@ -408,6 +412,11 @@ impl Row {
         self.online && (self.state == TermState::Waiting || self.away)
     }
 
+    /// 整行淡一档：休眠了、没在恢复。待查看的照常显示，看过再淡
+    pub fn dimmed(&self) -> bool {
+        self.online && self.slept.as_ref().is_some_and(|slept| !slept.waking) && !self.wants_look()
+    }
+
     /// 静默、待查看了多久（从最后一次输出算）；在运行、不知道的是 None。
     pub fn quiet_for(&self) -> Option<Duration> {
         if !self.alive || !self.online {
@@ -439,6 +448,13 @@ pub fn state_words(row: &Row) -> String {
     if !row.alive {
         return tr("已退出").to_string();
     }
+    if let Some(slept) = row.slept.as_ref().filter(|_| !row.wants_look()) {
+        return match (slept.waking, &slept.failed) {
+            (true, _) => tr("正在恢复").to_string(),
+            (false, Some(_)) => tr("恢复失败").to_string(),
+            (false, None) => tr("已休眠").to_string(),
+        };
+    }
     match (row.state, row.quiet_for()) {
         (TermState::Running, _) => tr("运行中").to_string(),
         (TermState::Waiting, Some(quiet)) => tf!("待查看 · {span}", span = span(quiet)),
@@ -447,9 +463,6 @@ pub fn state_words(row: &Row) -> String {
         (TermState::Quiet, None) => tr("静默").to_string(),
         (TermState::Idle, _) if row.agent.as_ref().is_some_and(|agent| agent.handed) => {
             tr("已转交").to_string()
-        }
-        (TermState::Idle, _) if row.agent.as_ref().is_some_and(|agent| agent.slept) => {
-            tr("已休眠").to_string()
         }
         (TermState::Idle, _) => tr("空闲").to_string(),
         (TermState::Unknown, _) => tr("状态未知").to_string(),
@@ -1255,6 +1268,36 @@ impl TermBoard {
         .detach();
     }
 
+    /// 会话不自动休眠（`on`）或者恢复默认：交给 kuaid 记，这边先改上。改不了说一声。
+    pub fn set_no_sleep(
+        &mut self,
+        id: &TermId,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conn) = self.conn(&id.machine) else {
+            return;
+        };
+        let listed = (self.lists.get_mut(&id.machine))
+            .and_then(|list| list.iter_mut().find(|listed| listed.info.term == id.term));
+        if let Some(listed) = listed {
+            listed.info.no_sleep = on;
+            cx.notify();
+        }
+        let call = conn.session_no_sleep(&id.term, on);
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = call.await {
+                let text = tf!("设置失败：{err}", err = format!("{err:#}"));
+                cx.update(|window, cx| {
+                    window.push_notification(Notification::error(text), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// 把看过的时刻、各台主机最后一次还在收列表的时刻存盘（隔一会儿、退出时）。这次没连过的主机
     /// 照旧留着上次的。
     pub fn save_memory(&mut self) {
@@ -1344,6 +1387,12 @@ impl TermBoard {
             start: listed.info.start.clone(),
             wait: listed.info.wait.clone(),
             made: listed.info.made.clone(),
+            slept: listed.info.slept.clone().or_else(|| {
+                (listed.info.agent.as_ref())
+                    .filter(|brief| brief.slept)
+                    .map(|_| fr_core::protocol::TermSlept::default())
+            }),
+            no_sleep: listed.info.no_sleep,
         }
     }
 
@@ -1370,6 +1419,17 @@ impl TermBoard {
     }
 
     /// 这个会话在等代理就绪（[`Row::wait`]，不另算整行）。
+    /// 终端 `id` 休眠了：kuaid 随列表报的（[`fr_core::protocol::TermInfo::slept`]）。
+    pub fn slept_of(&self, id: &TermId) -> Option<&fr_core::protocol::TermSlept> {
+        self.lists
+            .get(&id.machine)?
+            .iter()
+            .find(|listed| listed.info.term == id.term)?
+            .info
+            .slept
+            .as_ref()
+    }
+
     pub fn wait_of(&self, id: &TermId) -> Option<&fr_core::proxy::Wait> {
         self.lists
             .get(&id.machine)?
@@ -1720,6 +1780,8 @@ pub(crate) mod tests {
             start: None,
             wait: None,
             made: None,
+            slept: None,
+            no_sleep: false,
         }
     }
 

@@ -30,10 +30,16 @@ use crate::term::{Procs, Session};
 const TICK: Duration = Duration::from_secs(10);
 /// 每看这么多次存一次画面（变了的）
 const SAVE_EVERY: u64 = 3;
+/// 「继续」的归档：程序这么久还没起来、起来又退出了，算没接上，归档留着
+const CONTINUE_WAIT: Duration = Duration::from_secs(60);
+/// 「继续」的归档：程序一直跑了这么久（会话号还没认出来），算接上了
+const CONTINUE_STEADY: Duration = Duration::from_secs(10);
 /// 找 Codex 的会话记录时，比第一次看到它早这么久写的也算（看的间隔）
 const CODEX_SLACK: Duration = Duration::from_secs(60);
 /// Codex 会话记录的第一行最多读这么多
 const CODEX_HEAD: usize = 64 * 1024;
+/// Codex 会话记录找最后一条的时间时，末尾读这么多
+const CODEX_TAIL: usize = 64 * 1024;
 /// 不在跑了的会话认过的 Codex 会话号最多记这么多
 const RETIRED_KEEP: usize = 256;
 /// 不在跑了以后这么久之内写的还算它的（Codex 退出时最后写一次）
@@ -41,6 +47,22 @@ const RETIRED_SLACK: Duration = Duration::from_secs(15);
 
 /// 认作 AI 程序的进程名（去掉 `.exe`、小写）。
 const AGENTS: [&str; 5] = ["claude", "codex", "opencode", "agy", "gemini"];
+
+/// 常驻进程意外退出时在跑、里面跑着 AI 程序的会话（[`Archive::recover`] 交给 `crate::doze`）。
+pub struct Recovered {
+    pub term: String,
+    pub key: String,
+    pub cwd: String,
+    pub created: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub program: String,
+    pub resume: String,
+    /// 最后存下的画面
+    pub dump: Vec<u8>,
+    /// 画面最后一次存下的时候（1970 年以来的秒数）
+    pub changed: Option<u64>,
+}
 
 /// 盘上的一条。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +94,13 @@ struct Live {
     resume: Option<String>,
     #[serde(default)]
     entered: bool,
+    /// 上一轮看的时候这个 AI 程序还在跑：终端连同它一起没了（电脑重启、常驻进程意外退出）的按休眠
+    /// 留着，不归档（见 `crate::doze`）
+    #[serde(default)]
+    running: bool,
+    /// Claude Code 登记的状态（`idle`、`busy`、`waiting`）：休眠只挑闲着的
+    #[serde(skip)]
+    status: Option<String>,
     /// 第一次看到这个 AI 程序在跑的时候（Codex、OpenCode、Antigravity CLI 找会话号用）
     #[serde(skip)]
     since: Option<SystemTime>,
@@ -95,6 +124,31 @@ struct State {
     /// 不在跑了的会话认过的 Codex 会话号和那时候：之后没人接着写的记录不再分给别的终端（不然同一个
     /// 目录里还开着的 Codex 会把它当成自己最近写的）
     retired: HashMap<String, SystemTime>,
+    /// 认 Codex 会话号时读过的记录
+    codex: CodexScan,
+    /// 「继续」的归档：接上了再删（见 [`Archive::continue_from`]）
+    pending: Vec<Pending>,
+}
+
+/// 一个「继续」了的归档：程序接上了（认出的会话号对得上，或者程序跑稳了）删掉它；没接上（程序没起来、
+/// 起来又退出了、终端结束了）留着，可以再「继续」。
+struct Pending {
+    archive: String,
+    term: String,
+    created: u64,
+    at: Instant,
+    /// 程序这一阵一直在跑：从什么时候起
+    running: Option<Instant>,
+}
+
+/// 认 Codex 会话号时读过的记录（见 [`codex_session`]）：第一行不会变，按文件记着；最近一次写的时刻
+/// 按文件的大小记着，大小没变就不再读末尾。
+#[derive(Default)]
+struct CodexScan {
+    /// 第一行认出的（见 [`codex_head`]）：主会话的会话号和目录，不是主会话的是 None
+    heads: HashMap<PathBuf, Option<(String, String)>>,
+    /// 读末尾时文件多大、读出的最近一次写的时刻
+    tails: HashMap<PathBuf, (u64, Option<SystemTime>)>,
 }
 
 impl State {
@@ -322,6 +376,66 @@ impl Archive {
         self.notify(&state);
     }
 
+    /// 归档 `archive` 的「继续」开的终端 `session`（`term.open` 带 `archive`）：接上了再删归档（看在跑的
+    /// 会话时，见 [`Self::settle`]）。
+    pub fn continue_from(&self, session: &Session, archive: &str) {
+        self.state.lock().unwrap().pending.push(Pending {
+            archive: archive.to_string(),
+            term: session.id.clone(),
+            created: session.created_at(),
+            at: Instant::now(),
+            running: None,
+        });
+    }
+
+    /// 看「继续」的归档接上了没有：接上了的删掉。
+    fn settle(&self) {
+        let now = Instant::now();
+        let mut done = Vec::new();
+        {
+            let mut guard = self.state.lock().unwrap();
+            let State {
+                pending,
+                live,
+                list,
+                ..
+            } = &mut *guard;
+            pending.retain_mut(|pending| {
+                let Some(want) = (list.iter())
+                    .find(|stored| stored.info.id == pending.archive)
+                    .map(|stored| stored.info.resume.clone())
+                else {
+                    return false;
+                };
+                let Some(live) =
+                    (live.get(&pending.term)).filter(|live| live.created == pending.created)
+                else {
+                    // 终端结束了；还没看过它（刚开）的再等等
+                    return pending.at.elapsed() < CONTINUE_WAIT;
+                };
+                let matched = want.is_some() && live.resume == want;
+                let steady = live.running
+                    && pending
+                        .running
+                        .is_some_and(|at| now - at >= CONTINUE_STEADY);
+                if matched || steady {
+                    done.push(pending.archive.clone());
+                    return false;
+                }
+                pending.running = match live.running {
+                    true => pending.running.or(Some(now)),
+                    false => None,
+                };
+                live.running || pending.at.elapsed() < CONTINUE_WAIT
+            });
+        }
+        for id in done {
+            if self.delete(&id).is_ok() {
+                crate::daemon::log(&format!("归档 {id} 已继续，删掉"));
+            }
+        }
+    }
+
     /// 在跑的会话不用再记了（`session.close` 结束的）。
     pub fn forget_live(&self, term: &str) {
         let Some(dir) = &self.dir else {
@@ -384,9 +498,47 @@ impl Archive {
         Ok((info, dump))
     }
 
+    /// 启动时：Codex 的归档存成了子线程（审核）会话号的，换成它的主会话（2.4.0 以前认错的，见
+    /// [`codex_head`]），「继续」才接得上。`home` 是 Codex 的目录。
+    pub fn repair_codex(&self, home: &Path) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap();
+        let mut changed = false;
+        for stored in state.list.iter_mut() {
+            if stored.info.program != "codex" || stored.info.agent.is_some() {
+                continue;
+            }
+            let Some(parent) =
+                (stored.info.resume.as_deref()).and_then(|id| codex_parent(home, id))
+            else {
+                continue;
+            };
+            crate::daemon::log(&format!(
+                "归档 {} 的 Codex 会话号是子线程的，换成主会话 {parent}",
+                stored.info.id
+            ));
+            stored.info.resume = Some(parent);
+            match serde_json::to_string_pretty(stored) {
+                Ok(text) => {
+                    let path = dir.join(format!("{}.json", stored.info.id));
+                    if let Err(err) = write_atomic(&path, text.as_bytes()) {
+                        crate::daemon::log(&format!("无法改写归档：{err:#}"));
+                    }
+                }
+                Err(err) => crate::daemon::log(&format!("无法改写归档：{err:#}")),
+            }
+            changed = true;
+        }
+        if changed {
+            self.notify(&state);
+        }
+    }
+
     /// 启动时：上次在跑、这次接过来了的（`adopted`：会话编号和开出来的时刻）接着记；没接过来的
     /// （常驻进程意外退出了）按最后存下的归档。
-    pub fn recover(&self, adopted: &[(String, u64)]) {
+    pub fn recover(&self, adopted: &[(String, u64)], asleep: impl Fn(Recovered) -> bool) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -419,6 +571,32 @@ impl Archive {
                 continue;
             }
             let bin = live_dir.join(format!("{term}.bin"));
+            // AI 程序还在跑时常驻进程没了（电脑重启、被结束）：按休眠留在原处（见 `crate::doze`）
+            if live.running
+                && let Some(resume) = live.resume.clone()
+            {
+                let recovered = Recovered {
+                    term: term.clone(),
+                    key: live.key.clone(),
+                    cwd: live.cwd.clone(),
+                    created: live.created,
+                    cols: live.cols,
+                    rows: live.rows,
+                    program: live.program.clone(),
+                    resume,
+                    dump: std::fs::read(&bin).unwrap_or_default(),
+                    changed: std::fs::metadata(&bin)
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                        .map(|since| since.as_secs()),
+                };
+                if asleep(recovered) {
+                    // 接着记：休眠的会话就是它
+                    self.state.lock().unwrap().live.insert(term, live);
+                    continue;
+                }
+            }
             let ended = std::fs::metadata(&bin)
                 .or_else(|_| std::fs::metadata(&path))
                 .and_then(|meta| meta.modified())
@@ -514,20 +692,37 @@ impl Archive {
             }
             let since = *live.since.get_or_insert_with(SystemTime::now);
             let shell = session.shell_pid();
+            // 休眠的没有进程：上一轮的照旧
+            if session.asleep().is_none() {
+                live.running = agent.is_some();
+                live.status = None;
+            }
             match (agent, shell) {
                 (Some("claude"), Some(shell)) => {
                     let found = crate::claude_code::find(&crate::claude_code::claude_dir(), shell);
-                    if let Some((_, _, registered)) = found
+                    if let Some((dir, _, registered)) = found
                         && fr_core::claude_code::valid_session(&registered.session)
                     {
-                        live.resume = Some(registered.session);
+                        // 还没发过消息（刚打开、/clear 以后）没有对话记录，接不上
+                        let session = &registered.session;
+                        live.resume =
+                            crate::claude_code::has_transcript(&dir, &registered.cwd, session)
+                                .then(|| session.clone());
+                        live.status = Some(registered.status);
                     }
                 }
                 (Some("codex"), _) => {
                     let taken = self.taken("codex", &session.id);
-                    let retired = self.state.lock().unwrap().retired.clone();
+                    // 读过的记录只有这个线程用：拿出来用完放回去，读文件时不拿着锁
+                    let (retired, mut scan) = {
+                        let mut state = self.state.lock().unwrap();
+                        (state.retired.clone(), std::mem::take(&mut state.codex))
+                    };
                     let home = codex_home();
-                    if let Some(id) = codex_session(&home, &session.cwd, since, &taken, &retired) {
+                    let found =
+                        codex_session(&home, &session.cwd, since, &taken, &retired, &mut scan);
+                    self.state.lock().unwrap().codex = scan;
+                    if let Some(id) = found {
                         live.resume = Some(id);
                     }
                 }
@@ -588,6 +783,8 @@ impl Archive {
         for term in gone {
             state.drop_live(&term);
         }
+        drop(state);
+        self.settle();
     }
 
     /// 认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。定时任务结束一次运行时记下。
@@ -596,6 +793,14 @@ impl Archive {
         let live = (state.live.get(&session.id))
             .filter(|live| live.created == session.created_at() && !live.program.is_empty())?;
         Some((live.program.clone(), live.resume.clone()))
+    }
+
+    /// 上一轮看的时候会话里的 AI 程序还在跑，和 Claude Code 登记的状态（别的程序是 None）。
+    pub fn agent_state(&self, session: &Session) -> (bool, Option<String>) {
+        let state = self.state.lock().unwrap();
+        (state.live.get(&session.id))
+            .filter(|live| live.created == session.created_at())
+            .map_or((false, None), |live| (live.running, live.status.clone()))
     }
 
     /// 别的在跑的会话已经认了的 `program`（`codex` 这样）的会话号。
@@ -612,7 +817,18 @@ impl Archive {
     /// 常驻进程要停了：还在跑的都归档（之后结束时不再归档）。
     pub fn stop_all(&self, shared: &Shared) {
         for session in shared.terms.all() {
-            if !session.is_alive() || session.discarded() || shared.tasks.owns(&session) {
+            // 休眠的存在盘上，下次启动读回来
+            if !session.is_alive()
+                || session.discarded()
+                || shared.tasks.owns(&session)
+                || session.asleep().is_some()
+            {
+                continue;
+            }
+            // 里面跑着接得上的 AI 程序：存成休眠的，下次启动还在原处（见 `crate::doze`）
+            if crate::doze::on_stop(shared, &session) {
+                self.forget_live(&session.id);
+                session.discard();
                 continue;
             }
             if let Err(err) = self.save(&session, ArchiveReason::Stopped, "", false) {
@@ -647,10 +863,15 @@ impl Archive {
             });
     }
 
-    /// 程序结束时（[`crate::term::Registry::on_end`]）：不是定时任务的就归档。返回归档了没有。
-    pub fn ended(shared: &Shared, session: &Session) -> bool {
+    /// 程序结束时（[`crate::term::Registry::on_end`]，`code` 是退出码）：不是定时任务的就归档。返回
+    /// 归档了没有（改成休眠的也算）。
+    pub fn ended(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
         if shared.tasks.owns(session) {
             return false;
+        }
+        // AI 程序还在跑时连同终端一起没了（电脑重启、托管进程被结束）：按休眠留着，不进归档
+        if crate::doze::on_end(shared, session, code) {
+            return true;
         }
         match shared
             .archive
@@ -713,7 +934,7 @@ fn remove_pair(dir: &Path, name: &str) {
 }
 
 /// Codex 的目录：环境变量 `CODEX_HOME`，没有就是主目录下的 `.codex`。
-fn codex_home() -> PathBuf {
+pub(crate) fn codex_home() -> PathBuf {
     match std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(fr_core::dir::home()).join(".codex"),
@@ -728,15 +949,17 @@ fn claim_order(live: Option<&Live>, now: SystemTime) -> (bool, std::cmp::Reverse
 }
 
 /// 终端里的 Codex 在写哪份会话记录，返回会话号。记录在 `sessions/年/月/日/rollout-*.jsonl`，第一行
-/// `session_meta` 写着会话号和目录；Codex 不按进程登记，只能按「目录是 `cwd`、`since`（第一次看到
-/// 它在跑）以后还写过、别的终端没认」找，取最近写的。`retired` 里的（不在跑了的终端认过的）在那以后
-/// 又写过才算。同一个目录里同时开两个 Codex 时仍可能认错。
+/// `session_meta` 写着会话号和目录；Codex 不按进程登记，只能按「是主会话（见 [`codex_head`]）、目录是
+/// `cwd`、`since`（第一次看到它在跑）以后还写过、别的终端没认」找，取最近写的（见 [`codex_written`]）。
+/// `retired` 里的（不在跑了的终端认过的）在那以后又写过才算。同一个目录里同时开两个 Codex 时仍可能
+/// 认错。`scan` 记着读过的，下一轮不重读。
 fn codex_session(
     home: &Path,
     cwd: &str,
     since: SystemTime,
     taken: &HashSet<String>,
     retired: &HashMap<String, SystemTime>,
+    scan: &mut CodexScan,
 ) -> Option<String> {
     let since = since.checked_sub(CODEX_SLACK).unwrap_or(UNIX_EPOCH);
     let place = place_key(cwd);
@@ -751,32 +974,71 @@ fn codex_session(
         }
     }
     days.sort();
-    days.into_iter()
+    let paths: Vec<PathBuf> = days
+        .into_iter()
         .rev()
         .take(3)
         .flat_map(|day| std::fs::read_dir(day).into_iter().flatten().flatten())
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            if !(name.starts_with("rollout-") && name.ends_with(".jsonl")) {
-                return None;
+        .map(|entry| entry.path())
+        .filter(|path| {
+            (path.file_name().and_then(|name| name.to_str()))
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+        })
+        .collect();
+    // 不在这几天里的不再记着
+    let seen: HashSet<&PathBuf> = paths.iter().collect();
+    scan.heads.retain(|path, _| seen.contains(path));
+    scan.tails.retain(|path, _| seen.contains(path));
+    let mut best: Option<(SystemTime, String)> = None;
+    for path in &paths {
+        // 第一行还没写完的不记，下一轮再读
+        let head = match scan.heads.get(path) {
+            Some(head) => head.clone(),
+            None => {
+                let Some(head) = codex_head(path) else {
+                    continue;
+                };
+                scan.heads.insert(path.clone(), head.clone());
+                head
             }
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            (modified >= since).then_some((modified, path))
-        })
-        .filter_map(|(modified, path)| {
-            let (id, dir) = codex_meta(&path)?;
-            let stale = retired
-                .get(&id)
-                .is_some_and(|at| modified <= *at + RETIRED_SLACK);
-            (place_key(&dir) == place && !taken.contains(&id) && !stale).then_some((modified, id))
-        })
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, id)| id)
+        };
+        let Some((id, dir)) = head else {
+            continue;
+        };
+        if place_key(&dir) != place || taken.contains(&id) {
+            continue;
+        }
+        // 大小用文件自己的：目录项里的在 Windows 上写着时不更新
+        let Ok(len) = std::fs::metadata(path).map(|meta| meta.len()) else {
+            continue;
+        };
+        let written = match scan.tails.get(path) {
+            Some((read, at)) if *read == len => *at,
+            _ => {
+                let at = codex_written(path);
+                scan.tails.insert(path.clone(), (len, at));
+                at
+            }
+        };
+        let Some(written) = written else {
+            continue;
+        };
+        let stale = retired
+            .get(&id)
+            .is_some_and(|at| written <= *at + RETIRED_SLACK);
+        if written >= since && !stale && best.as_ref().is_none_or(|(at, _)| written > *at) {
+            best = Some((written, id));
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
-/// Codex 会话记录第一行里的会话号和目录。
-fn codex_meta(path: &Path) -> Option<(String, String)> {
+/// Codex 会话记录第一行：终端里的 Codex 自己的主会话是会话号和目录，别的是 Some(None)，第一行还没
+/// 写完、读不出来是 None。只认主会话：审核、子代理这些子线程带 `parent_thread_id`、`source` 是对象，
+/// `codex exec`、对话会话、桌面版的 `source` 不是 `cli`，它们的号 `codex resume` 接不上或接错（归档
+/// 存成过审核线程的号，「继续」报「Cannot resume a Guardian review thread」）。旧版没有 `source`
+/// 的照认。
+fn codex_head(path: &Path) -> Option<Option<(String, String)>> {
     use std::io::Read as _;
     let mut head = Vec::new();
     std::fs::File::open(path)
@@ -784,15 +1046,79 @@ fn codex_meta(path: &Path) -> Option<(String, String)> {
         .take(CODEX_HEAD as u64)
         .read_to_end(&mut head)
         .ok()?;
-    let line = head.split(|byte| *byte == b'\n').next()?;
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    // 第一行要整行写完了（后面有换行）才算
+    let end = head.iter().position(|byte| *byte == b'\n')?;
+    let value: serde_json::Value = serde_json::from_slice(&head[..end]).ok()?;
     if value["type"] != "session_meta" {
-        return None;
+        return Some(None);
     }
     let payload = &value["payload"];
-    let id = payload["id"].as_str()?.to_string();
-    let dir = payload["cwd"].as_str()?.to_string();
-    fr_core::claude_code::valid_session(&id).then_some((id, dir))
+    let child = payload["parent_thread_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
+    let terminal = match &payload["source"] {
+        serde_json::Value::Null => true,
+        serde_json::Value::String(source) => source == "cli",
+        _ => false,
+    };
+    if child || !terminal {
+        return Some(None);
+    }
+    let id = payload["id"].as_str().unwrap_or_default().to_string();
+    let dir = payload["cwd"].as_str().unwrap_or_default().to_string();
+    Some(fr_core::claude_code::valid_session(&id).then_some((id, dir)))
+}
+
+/// Codex 会话 `id` 是子线程（审核、子代理）时它的主会话号；不是子线程、找不到记录的是 None。
+fn codex_parent(home: &Path, id: &str) -> Option<String> {
+    use std::io::Read as _;
+    let suffix = format!("-{id}.jsonl");
+    let path = sorted_dirs(&home.join("sessions"))
+        .iter()
+        .flat_map(|year| sorted_dirs(year))
+        .flat_map(|month| sorted_dirs(&month))
+        .flat_map(|day| std::fs::read_dir(day).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .find(|path| {
+            (path.file_name().and_then(|name| name.to_str()))
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&suffix))
+        })?;
+    let mut head = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(CODEX_HEAD as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    let line = head.split(|byte| *byte == b'\n').next()?;
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let parent = value["payload"]["parent_thread_id"].as_str()?;
+    (parent != id && fr_core::claude_code::valid_session(parent)).then(|| parent.to_string())
+}
+
+/// Codex 会话记录最近一次写的时刻：末尾那条记录的 `timestamp`，读不出来退回文件的修改时间。不直接用
+/// 修改时间：Windows 上 Codex 写着记录时它一直停在建文件的时候（0.172 以后的记录都这样，写了十一个
+/// 小时的也是），审核子线程的记录晚几分钟才建，就成了「最近写的」；接着写的旧记录（`codex
+/// resume`）也认不出。
+fn codex_written(path: &Path) -> Option<SystemTime> {
+    use std::io::{Read as _, Seek as _};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(std::io::SeekFrom::Start(
+        len.saturating_sub(CODEX_TAIL as u64),
+    ))
+    .ok()?;
+    let mut tail = Vec::new();
+    file.take(CODEX_TAIL as u64).read_to_end(&mut tail).ok()?;
+    // 最后一行可能正写到一半：倒着找第一条读得出时间的
+    let last = tail
+        .split(|byte| *byte == b'\n')
+        .rev()
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .find_map(|value| fr_core::quota::parse_time(value["timestamp"].as_str()?));
+    match last {
+        Some(secs) => Some(UNIX_EPOCH + Duration::from_secs(secs)),
+        None => std::fs::metadata(path).ok()?.modified().ok(),
+    }
 }
 
 /// 目录下的子目录，按名字排。
@@ -867,7 +1193,7 @@ mod tests {
         // 什么都没做过的不留
         write_pair(&live_dir, "t3", &live(30, ""), b"").unwrap();
         let archive = Archive::new(dir.clone());
-        archive.recover(&[("t2".to_string(), 20)]);
+        archive.recover(&[("t2".to_string(), 20)], |_| false);
         let list = archive.list();
         assert_eq!(list.len(), 1);
         let info = &list[0];
@@ -881,6 +1207,57 @@ mod tests {
         // 接过来的还在记
         assert!(live_dir.join("t2.json").exists());
         assert_eq!(archive.state.lock().unwrap().live["t2"].program, "codex");
+    }
+
+    #[test]
+    fn 继续的归档_接上了才删_没接上的留着() {
+        let temp = TempDir::new();
+        let dir = temp.0.clone();
+        let archive = Archive::new(dir.clone());
+        let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
+        for name in ["matched", "steady", "gone", "exited"] {
+            let mut one = stored(name, "/repo", 1);
+            one.info.resume = Some(id.into());
+            write_pair(&dir, name, &one, b"x").unwrap();
+            archive.add(&dir, one);
+        }
+        let long_ago = |secs| {
+            Instant::now()
+                .checked_sub(Duration::from_secs(secs))
+                .unwrap()
+        };
+        {
+            let mut state = archive.state.lock().unwrap();
+            let mut pending = |archive: &str, term: &str, at, running| {
+                state.pending.push(Pending {
+                    archive: archive.into(),
+                    term: term.into(),
+                    created: 10,
+                    at,
+                    running,
+                })
+            };
+            // 认出的会话号对得上；程序一直在跑、会话号还没认出来；终端结束了；程序起来又退出了
+            pending("matched", "t1", Instant::now(), None);
+            pending("steady", "t2", long_ago(20), Some(long_ago(11)));
+            pending("gone", "t3", long_ago(61), None);
+            pending("exited", "t4", long_ago(61), None);
+            let live = |resume: Option<&str>, running| Live {
+                created: 10,
+                program: "claude".into(),
+                resume: resume.map(str::to_string),
+                running,
+                ..Default::default()
+            };
+            state.live.insert("t1".into(), live(Some(id), true));
+            state.live.insert("t2".into(), live(None, true));
+            state.live.insert("t4".into(), live(None, false));
+        }
+        archive.settle();
+        let left: Vec<String> = archive.list().into_iter().map(|info| info.id).collect();
+        assert_eq!(left, ["gone", "exited"]);
+        assert!(archive.state.lock().unwrap().pending.is_empty());
+        assert!(!dir.join("matched.json").exists());
     }
 
     #[test]
@@ -917,18 +1294,147 @@ mod tests {
         write("rollout-2026-12-03T08-41-00-b.jsonl", other, "/elsewhere");
         let since = SystemTime::now();
         let (none, gone) = (HashSet::new(), HashMap::new());
+        let scan = &mut CodexScan::default();
         assert_eq!(
-            codex_session(home, "/repo", since, &none, &gone).as_deref(),
+            codex_session(home, "/repo", since, &none, &gone, scan).as_deref(),
             Some(mine)
         );
         // 别的终端认了的不要
         write("rollout-2026-12-03T08-42-00-c.jsonl", taken, "/repo");
         let claimed: HashSet<String> = [taken.to_string()].into();
-        let found = codex_session(home, "/repo", since, &claimed, &gone);
+        let found = codex_session(home, "/repo", since, &claimed, &gone, scan);
         assert_eq!(found.as_deref(), Some(mine));
         // 第一次看到它以前很久就不写了的不算
         let later = SystemTime::now() + Duration::from_secs(600);
-        assert_eq!(codex_session(home, "/repo", later, &none, &gone), None);
+        assert_eq!(
+            codex_session(home, "/repo", later, &none, &gone, scan),
+            None
+        );
+    }
+
+    #[test]
+    fn codex_只认终端里的主会话_最近写看末尾记录的时间() {
+        let temp = TempDir::new();
+        let home = temp.0.as_path();
+        let day = home.join("sessions").join("2026").join("12").join("09");
+        std::fs::create_dir_all(&day).unwrap();
+        let now = SystemTime::now();
+        let secs = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let stamp = |at: SystemTime| {
+            let secs = secs(at);
+            let wall = fr_core::schedule::Wall::from_minutes((secs / 60) as i64);
+            format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.123Z",
+                wall.year,
+                wall.month,
+                wall.day,
+                wall.hour,
+                wall.minute,
+                secs % 60
+            )
+        };
+        // 照 Codex 0.174 写：修改时间停在建文件的时候，记录里的时间是写的时候
+        let write = |name: &str, payload: serde_json::Value, last: SystemTime, born: SystemTime| {
+            let path = day.join(name);
+            let meta =
+                json!({"type": "session_meta", "timestamp": stamp(born), "payload": payload});
+            let item = json!({"type": "event_msg", "timestamp": stamp(last), "payload": {}});
+            // 最后一行写到一半
+            std::fs::write(&path, format!("{meta}\n{item}\n{{\"type\":\"resp")).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(born).unwrap();
+        };
+        let ago = |s: u64| now - Duration::from_secs(s);
+        let main = "01a25b59-0227-7fa2-b7e3-aaee7fe5204b";
+        let guardian = "01a25b59-2200-7601-9212-25ec0523df0c";
+        write(
+            &format!("rollout-2026-12-09T23-08-10-{main}.jsonl"),
+            json!({"id": main, "cwd": "/repo", "source": "cli", "thread_source": "user"}),
+            ago(10),
+            ago(3600),
+        );
+        // 审核子线程晚建、最后写得也晚：不认
+        write(
+            &format!("rollout-2026-12-09T23-08-18-{guardian}.jsonl"),
+            json!({"id": guardian, "session_id": main, "parent_thread_id": main, "cwd": "/repo",
+                   "source": {"subagent": {"other": "guardian"}}, "thread_source": "guardian_review"}),
+            ago(5),
+            ago(600),
+        );
+        // codex exec、对话会话的也不认
+        write(
+            "rollout-2026-12-09T23-09-00-exec.jsonl",
+            json!({"id": "01a25b59-3300-7601-9212-25ec0523df0c", "cwd": "/repo", "source": "exec"}),
+            ago(3),
+            ago(3),
+        );
+        write(
+            "rollout-2026-12-09T23-09-30-chat.jsonl",
+            json!({"id": "01a25b59-4400-7601-9212-25ec0523df0c", "cwd": "/repo", "source": "vscode"}),
+            ago(2),
+            ago(2),
+        );
+        let (none, gone) = (HashSet::new(), HashMap::new());
+        let scan = &mut CodexScan::default();
+        let found = codex_session(home, "/repo", ago(30), &none, &gone, scan);
+        assert_eq!(
+            found.as_deref(),
+            Some(main),
+            "修改时间旧，末尾的记录是新写的"
+        );
+        // 很久没写的不算，哪怕修改时间新
+        let quiet = "02a25b59-0227-7fa2-b7e3-aaee7fe5204b";
+        write(
+            "rollout-2026-12-09T23-10-00-quiet.jsonl",
+            json!({"id": quiet, "cwd": "/elsewhere", "source": "cli"}),
+            ago(7200),
+            now,
+        );
+        assert_eq!(
+            codex_session(home, "/elsewhere", ago(30), &none, &gone, scan),
+            None
+        );
+        // 接着写了（继续对话）：记的大小变了，重读末尾
+        write(
+            "rollout-2026-12-09T23-10-00-quiet.jsonl",
+            json!({"id": quiet, "cwd": "/elsewhere", "source": "cli", "x": "长一点"}),
+            ago(1),
+            ago(7200),
+        );
+        assert_eq!(
+            codex_session(home, "/elsewhere", ago(30), &none, &gone, scan).as_deref(),
+            Some(quiet)
+        );
+        // 归档里存成了子线程的号：启动时换成主会话
+        let temp_archive = TempDir::new();
+        let dir = temp_archive.0.clone();
+        let archive = Archive::new(dir.clone());
+        let mut wrong = stored("1-t22", "/repo", 1);
+        wrong.info.program = "codex".into();
+        wrong.info.resume = Some(guardian.into());
+        let mut right = stored("2-t23", "/repo", 2);
+        right.info.program = "codex".into();
+        right.info.resume = Some(main.into());
+        for one in [wrong, right] {
+            write_pair(&dir, &one.info.id, &one, b"x").unwrap();
+            archive.add(&dir, one);
+        }
+        archive.repair_codex(home);
+        let resumes: Vec<Option<String>> =
+            archive.list().into_iter().map(|info| info.resume).collect();
+        assert_eq!(resumes, [Some(main.to_string()), Some(main.to_string())]);
+        assert_eq!(
+            Archive::new(dir).list()[0].resume.as_deref(),
+            Some(main),
+            "改写了文件"
+        );
+        // 第一行还没写完的这一轮不认、不记着
+        std::fs::write(
+            day.join("rollout-2026-12-09T23-11-00-new.jsonl"),
+            "{\"type\":\"sess",
+        )
+        .unwrap();
+        assert!(codex_head(&day.join("rollout-2026-12-09T23-11-00-new.jsonl")).is_none());
     }
 
     #[test]
@@ -950,22 +1456,51 @@ mod tests {
             "01a23958-b516-7df2-90d1-49fe1dbefabc",
             "02a23958-b516-7df2-90d1-49fe1dbefabc",
         );
-        // 先开的终端自己的记录早些写的；刚结束的定时任务的晚些
+        // 先开的终端自己的记录早些写的；刚结束的定时任务的晚些。记录里没有时间，按修改时间算；
+        // 每次都重读（内容不变、大小不变，记着的话读不到新设的修改时间）
         write("rollout-a.jsonl", mine, now - Duration::from_secs(20));
         write("rollout-b.jsonl", ended, now - Duration::from_secs(5));
         let (since, none) = (now - Duration::from_secs(30), HashSet::new());
-        let found = codex_session(home, "/repo", since, &none, &HashMap::new());
+        let found = codex_session(
+            home,
+            "/repo",
+            since,
+            &none,
+            &HashMap::new(),
+            &mut CodexScan::default(),
+        );
         assert_eq!(found.as_deref(), Some(ended), "不记的话认的是最近写的");
         let retired: HashMap<String, SystemTime> = [(ended.to_string(), now)].into();
-        let found = codex_session(home, "/repo", since, &none, &retired);
+        let found = codex_session(
+            home,
+            "/repo",
+            since,
+            &none,
+            &retired,
+            &mut CodexScan::default(),
+        );
         assert_eq!(found.as_deref(), Some(mine));
         // 退出时最后写的一次还算它的
         write("rollout-b.jsonl", ended, now + Duration::from_secs(5));
-        let found = codex_session(home, "/repo", since, &none, &retired);
+        let found = codex_session(
+            home,
+            "/repo",
+            since,
+            &none,
+            &retired,
+            &mut CodexScan::default(),
+        );
         assert_eq!(found.as_deref(), Some(mine));
         // 过后又有人接着写了（继续对话）：又能认
         write("rollout-b.jsonl", ended, now + Duration::from_secs(60));
-        let found = codex_session(home, "/repo", since, &none, &retired);
+        let found = codex_session(
+            home,
+            "/repo",
+            since,
+            &none,
+            &retired,
+            &mut CodexScan::default(),
+        );
         assert_eq!(found.as_deref(), Some(ended));
     }
 

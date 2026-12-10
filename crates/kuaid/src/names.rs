@@ -1,5 +1,5 @@
-//! 会话起的名字、从哪个预设开的、为它新建的工作树（`TermInfo` 的 `name`、`start`、`made`），和列表里
-//! 写的名字（`label`，照 `fr_core::session_name::labels` 算）。
+//! 会话起的名字、从哪个预设开的、为它新建的工作树、不自动休眠（`TermInfo` 的 `name`、`start`、`made`、
+//! `no_sleep`），和列表里写的名字（`label`，照 `fr_core::session_name::labels` 算）。
 //!
 //! 这几样记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
 //! （编号和开出来的时刻都对得上的）照旧。会话没了就去掉。
@@ -29,6 +29,12 @@ struct Entry {
     start: Option<SessionStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     made: Option<Made>,
+    /// 不自动休眠（见 `crate::doze`）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_sleep: bool,
+    /// 开它时点名要的 shell（Windows 上本机的 Kuai 带设置里选的）：休眠后恢复时照它开
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shell: Vec<String>,
 }
 
 impl Entry {
@@ -38,7 +44,11 @@ impl Entry {
 
     /// 什么都没记：和没有这一条一样
     fn empty(&self) -> bool {
-        self.name.is_empty() && self.start.is_none() && self.made.is_none()
+        self.name.is_empty()
+            && self.start.is_none()
+            && self.made.is_none()
+            && !self.no_sleep
+            && self.shell.is_empty()
     }
 }
 
@@ -79,7 +89,7 @@ impl Names {
         *self.path.lock().unwrap() = Some(path);
     }
 
-    /// 新开的会话：记下开它时给的名字、预设和为它新建的工作树（都没有就不记）。
+    /// 新开的会话：记下开它时给的名字、预设、为它新建的工作树和点名要的 shell（都没有就不记）。
     pub fn opened(
         &self,
         id: &str,
@@ -87,12 +97,15 @@ impl Names {
         name: &str,
         start: Option<SessionStart>,
         made: Option<Made>,
+        shell: &[String],
     ) {
         let entry = Entry {
             created,
             name: clean(name),
             start,
             made,
+            no_sleep: false,
+            shell: shell.to_vec(),
         };
         let mut map = self.map.lock().unwrap();
         match entry.empty() {
@@ -110,13 +123,37 @@ impl Names {
             .and_then(|entry| entry.made.clone())
     }
 
-    /// 改起的名字（空的是改回默认的）、开它的预设（None 是去掉），没给的不变。返回改没改。
+    /// 会话 `id`（`created` 时开的）开它的预设。
+    pub fn start(&self, id: &str, created: u64) -> Option<SessionStart> {
+        let map = self.map.lock().unwrap();
+        (map.get(id))
+            .filter(|entry| entry.matches(created))
+            .and_then(|entry| entry.start.clone())
+    }
+
+    /// 会话 `id`（`created` 时开的）开它时点名要的 shell；没点名是空的。
+    pub fn shell(&self, id: &str, created: u64) -> Vec<String> {
+        let map = self.map.lock().unwrap();
+        (map.get(id))
+            .filter(|entry| entry.matches(created))
+            .map(|entry| entry.shell.clone())
+            .unwrap_or_default()
+    }
+
+    /// 会话 `id`（`created` 时开的）设了不自动休眠。
+    pub fn no_sleep(&self, id: &str, created: u64) -> bool {
+        let map = self.map.lock().unwrap();
+        (map.get(id)).is_some_and(|entry| entry.matches(created) && entry.no_sleep)
+    }
+
+    /// 改起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，没给的不变。返回改没改。
     pub fn set(
         &self,
         id: &str,
         created: u64,
         name: Option<&str>,
         start: Option<Option<SessionStart>>,
+        no_sleep: Option<bool>,
     ) -> bool {
         let mut map = self.map.lock().unwrap();
         let old = map.get(id).filter(|entry| entry.matches(created)).cloned();
@@ -125,12 +162,17 @@ impl Names {
             name: String::new(),
             start: None,
             made: None,
+            no_sleep: false,
+            shell: Vec::new(),
         });
         if let Some(name) = name {
             entry.name = clean(name);
         }
         if let Some(start) = start {
             entry.start = start;
+        }
+        if let Some(no_sleep) = no_sleep {
+            entry.no_sleep = no_sleep;
         }
         // 什么都没有的不记，和没记一样
         let empty = entry.empty();
@@ -162,6 +204,7 @@ impl Names {
                 if let Some(entry) = map.get(&info.term).filter(|entry| entry.matches(created)) {
                     info.name = entry.name.clone();
                     info.start = entry.start.clone();
+                    info.no_sleep = entry.no_sleep;
                     // 对话会话的记在它自己那里（列表里已经带着）
                     if entry.made.is_some() {
                         info.made = entry.made.clone();
@@ -235,14 +278,14 @@ mod tests {
         let mut list = [info("t1", "c:/a", 10), info("t2", &key2, 5)];
         names.apply(&mut list, &Context::default(), 1000);
         assert_eq!([&list[0].label, &list[1].label], ["pwsh", "pwsh #2"]);
-        assert!(names.set("t2", 995, Some("  后端  "), None));
-        assert!(!names.set("t2", 996, Some("后端"), None), "没变");
+        assert!(names.set("t2", 995, Some("  后端  "), None, None));
+        assert!(!names.set("t2", 996, Some("后端"), None, None), "没变");
         names.apply(&mut list, &Context::default(), 1001);
         assert_eq!(
             (list[1].name.as_str(), list[1].label.as_str()),
             ("后端", "后端")
         );
-        assert!(names.set("t2", 995, Some(""), None));
+        assert!(names.set("t2", 995, Some(""), None, None));
         let mut list = [info("t1", "c:/a", 11), info("t2", &key2, 6)];
         names.apply(&mut list, &Context::default(), 1001);
         assert_eq!(
@@ -255,7 +298,7 @@ mod tests {
     fn 预设开的叫预设的名字_编号重用的不认() {
         let names = Names::default();
         let start = SessionStart::command("codex");
-        names.opened("t1", 1000, "", Some(start.clone()), None);
+        names.opened("t1", 1000, "", Some(start.clone()), None, &[]);
         let mut list = [info("t1", "c:/a", 5)];
         names.apply(&mut list, &Context::default(), 1005);
         assert_eq!(list[0].start.as_ref(), Some(&start));
@@ -266,8 +309,8 @@ mod tests {
         assert_eq!(list[0].start, None);
         assert_eq!(list[0].label, "pwsh");
         // 程序没起来：不再算预设的，起的名字留着
-        names.opened("t2", 9000, "前端", Some(start.clone()), None);
-        assert!(names.set("t2", 9000, None, Some(None)));
+        names.opened("t2", 9000, "前端", Some(start.clone()), None, &[]);
+        assert!(names.set("t2", 9000, None, Some(None), None));
         let mut list = [info("t2", "c:/a", 1)];
         names.apply(&mut list, &Context::default(), 9001);
         assert_eq!(
@@ -280,13 +323,27 @@ mod tests {
     }
 
     #[test]
+    fn 不自动休眠_记下_改回去就去掉() {
+        let names = Names::default();
+        assert!(!names.no_sleep("t5", 3000));
+        assert!(names.set("t5", 3000, None, None, Some(true)));
+        assert!(names.no_sleep("t5", 3001), "开出来的时刻差一两秒也认");
+        assert!(!names.no_sleep("t5", 9000), "编号重用的不认");
+        let mut list = [info("t5", "c:/a", 5)];
+        names.apply(&mut list, &Context::default(), 3005);
+        assert!(list[0].no_sleep);
+        assert!(names.set("t5", 3000, None, None, Some(false)));
+        assert!(names.map.lock().unwrap().is_empty(), "什么都没记的不留");
+    }
+
+    #[test]
     fn 存进文件_重新读回来() {
         let dir = std::env::temp_dir().join(format!("kuaid-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("names.json");
         let names = Names::default();
         names.load(path.clone());
-        names.opened("t3", 2000, " 构建 ", None, None);
+        names.opened("t3", 2000, " 构建 ", None, None, &[]);
         let again = Names::default();
         again.load(path);
         let mut list = [info("t3", "c:/a", 1)];

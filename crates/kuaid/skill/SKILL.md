@@ -25,7 +25,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 - 结束、删除、归档会话，修改用户的数据（预设、任务、主机、SSH 主机、代理等），须用户点名。这类命令不在终端中运行时须带 `--yes`，否则以退出码 2 拒绝执行：用户明确同意后才加；支持 `--dry-run` 的先预览。
 - 自己新建的会话用完后保留，用户可在 Kuai 中查看；用户要求时再结束。
 - 密码、口令经标准输入传入（`--stdin`），不写进命令行参数、文件或输出。
-- `kuai daemon stop` 结束此主机上的全部会话，用户明确要求才执行；`restart`、`upgrade` 保留会话，也须用户同意。
+- `kuai daemon stop` 结束此主机上的全部会话（跑着 AI 程序的终端按休眠留着），用户明确要求才执行；`restart`、`upgrade` 保留会话，也须用户同意。
 
 ## 会话
 
@@ -35,7 +35,9 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
 ```
 
-常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`agent.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed`）。
+常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`agent.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed`）、`slept` 终端已休眠（AI 程序已结束，画面留着，`programs` 是休眠前的程序；`waking` 正在恢复，`failed` 上次没接上的原因）。
+
+休眠的终端照常 `capture`（存下的画面）；`send`、`keys` 往里输入即恢复：接回原来的会话，程序就绪后交出输入的字。
 
 查看其他会话的内容：
 
@@ -89,6 +91,7 @@ kuai session send <对话> '<追问>' --wait
 - 开在新工作树里（并行修改同一仓库）：`kuai session new … --cwd <仓库> --worktree <分支>`（终端、对话都可以；`--remote` 从远程默认分支最新的提交开），按仓库的工作树设置拷文件、运行准备命令。设置：`kuai worktree show|set <仓库>`（`--dir`、`--prep`、`--copy`、`--after keep|ask|clean`）；`kuai worktree list <仓库>`；`kuai worktree remove <目录>` 删除工作树、保留分支。
 - SSH 会话：`kuai ssh connect <SSH 主机>`。需要密码而未保存密码的，只能由用户在终端中连接。
 - 重命名：`kuai session rename <会话> [<名称>]`，省略名称恢复默认。
+- 不自动休眠：`kuai session no-sleep <会话>`，`--off` 取消。
 - 归档后结束：`kuai session archive <会话> [--name <名称>]`；结束：`kuai session close <会话>… --yes`。
 - `kuai session attach` 供人交互接入，不会自行结束，不要使用。`kuai session events --json`、`kuai session list --watch` 持续输出，须加超时。
 
@@ -202,7 +205,7 @@ kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai awake status | enable | disable                         # AI 工作时阻止此主机睡眠；用户要求才改
-kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的对话会话（发消息时接着原来的会话）；用户要求才改
+kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（对话会话、跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
 kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪

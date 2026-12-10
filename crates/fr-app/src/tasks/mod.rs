@@ -712,9 +712,9 @@ impl AppState {
         .detach();
     }
 
-    /// 主机 `key` 的「休眠闲置的对话会话」：开关、闲置多少分钟（0 不改），存到那台主机上。
+    /// 主机 `key` 的「休眠闲置的 AI 会话」：开关、闲置多少分钟（0 不改），存到那台主机上。
     pub fn set_sleep(&mut self, key: &str, on: bool, after: u32, cx: &mut Context<Self>) {
-        log::info!("休眠闲置的对话会话（{key}）：{on} {after}");
+        log::info!("休眠闲置的 AI 会话（{key}）：{on} {after}");
         self.apply(key, vec![fr_core::store::Op::SetSleep { on, after }], cx);
     }
 
