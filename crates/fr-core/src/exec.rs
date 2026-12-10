@@ -161,6 +161,12 @@ impl Killer {
         self.0.kill_tree();
     }
 
+    /// 最外层的进程号；已经回收了是 None（号可能给了别的进程）。
+    pub fn pid(&self) -> Option<u32> {
+        let proc = self.0.proc();
+        (!proc.reaped).then(|| proc.child.id())
+    }
+
     /// 强制结束（Unix 上是 SIGKILL，不给清理的机会）：[`Self::kill`] 之后还不退出时用。
     pub fn force(&self) {
         #[cfg(unix)]

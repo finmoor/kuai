@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理，查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、端口转发、额度时使用。
+description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode、Antigravity 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理，查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、端口转发、额度时使用。
 ---
 
 # kuai
@@ -14,7 +14,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 - 要解析输出就加 `--json`：字段为英文 snake_case，时间为 RFC 3339，持续输出每行一个 JSON。表格给人看，格式不保证。`-q` 只输出编号；批量命令的目标写 `-` 表示从标准输入逐行读取。
 - 退出码：0 成功；1 失败（含等待超时、程序等人确认）；2 用法错误、目标有歧义或缺少确认；3 已取消。错误写在标准错误。
 - 指定对象用编号最可靠（会话：终端 `t…`，对话 `a…`）。名称须唯一，重名时报错并列出候选。
-- 在 Kuai 打开的终端，以及 Claude Code、Codex 的对话会话中，`KUAI_TERM` 是当前会话的编号，`--current` 指它；OpenCode 的对话会话没有。
+- 在 Kuai 打开的终端，以及 Claude Code、Codex、Antigravity 的对话会话中，`KUAI_TERM` 是当前会话的编号，`--current` 指它；OpenCode 的对话会话没有。
 - 文字随系统语言，`KUAI_LANG=en` 改为英文；`--json` 不受影响。
 - 示例按 bash 写；PowerShell 中 `id=$(…)` 写成 `$id = …`。
 
@@ -29,7 +29,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 ## 会话
 
-会话分三种：终端（`terminal`）、SSH 连接（`ssh`）、对话（`chat`：Kuai 直接驱动的 Claude Code、Codex、OpenCode，没有终端画面）。
+会话分三种：终端（`terminal`）、SSH 连接（`ssh`）、对话（`chat`：Kuai 直接驱动的 Claude Code、Codex、OpenCode、Antigravity CLI，没有终端画面）。
 
 ```sh
 kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
@@ -74,17 +74,19 @@ kuai session new --chat codex --cwd <目录> --name <名称> '<任务说明>' --
 kuai session send <对话> '<追问>' --wait
 ```
 
-- `--chat` 接 `claude`、`codex`、`opencode` 或运行它们的预设名称。Antigravity CLI（`agy`）没有对话会话，只能在终端中运行（`kuai session new --preset agy`），再用 `send --wait` 输入。
-- `--model`、`--effort` 指定模型、思考深度，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`。此主机可用的：`kuai models <程序或预设>`。
+- `--chat` 接 `claude`、`codex`、`opencode`、`agy` 或运行它们的预设名称。
+- `--model`、`--effort` 指定模型、思考深度，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex、Antigravity 为 `auto`，OpenCode 为 `edits`。此主机可用的：`kuai models <程序或预设>`。
 - 任务说明中写明能否修改文件、修改范围；只要结论的用 `--mode plan`（Codex 没有，在任务说明中写明不得修改）。
 - 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `agent.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
 - 停止这一轮：`kuai session cancel <对话>`。
 - 程序等人确认时（`agent.status` 为 `waiting`）`--wait` 停下，退出码 1：告知用户到 Kuai 中处理，不代为确认。
 - 这一轮出错时输出「出错：…」，`--wait` 退出码 1。
 - 新会话显示在 Kuai 的侧栏，用户可以查看、插话。
+- 转交（用户要求换一家接着做时）：`kuai session new --chat <程序> --from <对话> '<接着做什么>'`，新会话带上原会话的对话、在原会话的目录，原会话的程序结束。收到转交的对话时，开头写着原会话的编号，要全文用 `kuai session capture <编号> -n 1000`。
 
 其他：
 
+- 开在新工作树里（并行修改同一仓库）：`kuai session new … --cwd <仓库> --worktree <分支>`（终端、对话都可以；`--remote` 从远程默认分支最新的提交开），按仓库的工作树设置拷文件、运行准备命令。设置：`kuai worktree show|set <仓库>`（`--dir`、`--prep`、`--copy`、`--after keep|ask|clean`）；`kuai worktree list <仓库>`；`kuai worktree remove <目录>` 删除工作树、保留分支。
 - SSH 会话：`kuai ssh connect <SSH 主机>`。需要密码而未保存密码的，只能由用户在终端中连接。
 - 重命名：`kuai session rename <会话> [<名称>]`，省略名称恢复默认。
 - 归档后结束：`kuai session archive <会话> [--name <名称>]`；结束：`kuai session close <会话>… --yes`。
@@ -118,7 +120,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 ```
 
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
-- 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify yes|no`；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
+- 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--check <命令>`（运行前检查：退出码不为 0 时跳过这次，不开程序）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify yes|no`；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
 
 ## 仓库、工作区、预设
 
@@ -194,10 +196,13 @@ kuai drop delete <名称>…
 kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
 kuai models <程序或预设> [--refresh] --json                 # 可用的模型、思考深度、权限模式
+kuai programs [--refresh] --json                            # 四家 AI 程序的版本、新版、登录状态
 kuai status                                                  # 版本、运行时长、终端、任务、开机启动
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
+kuai awake status | enable | disable                         # AI 工作时阻止此主机睡眠；用户要求才改
+kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的对话会话（发消息时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
 kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪

@@ -575,6 +575,43 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     table.print()
 }
 
+/// `programs`：此主机上 AI 程序的版本、新版、登录状态（同「管理此主机 → AI 程序」）。
+pub fn programs(ctx: &Ctx, args: super::args::ProgramsArgs) -> Result<()> {
+    use fr_core::programs::{Login, Programs, ProgramsAsk};
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_PROGRAMS)?;
+    let ask = ProgramsAsk {
+        refresh: args.refresh,
+    };
+    let status: Programs = client.call_as(m::PROGRAMS_STATUS, json!(ask))?;
+    if ctx.json {
+        return out::json(&serde_json::to_value(&status)?);
+    }
+    let mut table = Table::new(&[tr("程序"), tr("版本"), tr("最新"), tr("登录")]);
+    for state in &status.items {
+        let version = match state.version.is_empty() {
+            true => tr("未安装").to_string(),
+            false => state.version.clone(),
+        };
+        let latest = match state.outdated() {
+            true => state.latest.clone(),
+            false => String::new(),
+        };
+        let login = match (state.version.is_empty(), state.login) {
+            (true, _) | (_, Login::Unknown) => String::new(),
+            (false, Login::Yes) => tr("已登录").to_string(),
+            (false, Login::No) => tr("未登录").to_string(),
+        };
+        table.row(vec![
+            state.program.label().to_string(),
+            version,
+            latest,
+            login,
+        ]);
+    }
+    table.print()
+}
+
 /// `api`：直接调一个方法。流式的每块一行 JSON。
 pub fn api(_ctx: &Ctx, args: ApiArgs) -> Result<()> {
     let params: Value = match args.params.as_deref() {

@@ -71,6 +71,215 @@ fn 干活和等回答的会话不让常驻进程闲着退出() {
     assert!(!agents.busy());
 }
 
+/// 记着结束了几次的驱动。
+#[derive(Default)]
+struct Counted(std::sync::atomic::AtomicUsize);
+
+impl Driver for Counted {
+    fn send(&self, _: &Message, _: Delivery) -> Result<()> {
+        Ok(())
+    }
+    fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set(&self, _: &Set) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// 说过一句话、回答完、闲着的会话，程序在运行（`driver`）。
+fn idle_session(agents: &Agents, driver: Arc<dyn Driver>) -> Arc<Session> {
+    let session = quiet_session();
+    let sink = session.sink();
+    let user = Body::User {
+        text: "hi".into(),
+        images: Vec::new(),
+    };
+    sink.item(sink.new_item("u1", ItemStatus::Done, user));
+    sink.info(|info| info.session = "s1".into());
+    sink.status(Status::Idle);
+    lock(&session.core).started = Some(Instant::now());
+    *lock(&session.driver) = Some(driver);
+    lock(&agents.0.sessions).insert("a1".into(), session.clone());
+    session
+}
+
+#[test]
+fn 闲置够久的会话休眠_结束程序_写一条提示_不算干活() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Counted::default());
+    let session = idle_session(&agents, driver.clone());
+    let work = lock(&session.core).last_work;
+    assert_eq!(
+        agents.sleep_idle(Duration::from_secs(3600), 30),
+        0,
+        "还没闲置够"
+    );
+    assert_eq!(agents.sleep_idle(Duration::ZERO, 30), 1);
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1, "程序结束了");
+    assert!(lock(&session.driver).is_none());
+    let core = lock(&session.core);
+    assert_eq!(core.state.info.status, Status::Stopped);
+    assert!(core.state.info.slept && core.state.info.brief().slept);
+    let last = core.state.items.last().unwrap();
+    assert!(
+        matches!(&last.body, Body::Notice { text, warn: false } if text == "闲置 30 分钟，已休眠"),
+        "{last:?}"
+    );
+    assert_eq!(core.last_work, work, "休眠不算干活");
+    drop(core);
+    assert_eq!(agents.sleep_idle(Duration::ZERO, 30), 0, "已经休眠了");
+}
+
+#[test]
+fn 干活_等回答_排着话_没说过话_接不上的会话不休眠() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Counted::default());
+    let session = idle_session(&agents, driver.clone());
+    let try_sleep = || agents.sleep_idle(Duration::ZERO, 30);
+    let edit = |change: &dyn Fn(&mut Core)| change(&mut lock(&session.core));
+    edit(&|core| core.base = Status::Running);
+    assert_eq!(try_sleep(), 0, "在干活");
+    edit(&|core| core.base = Status::Idle);
+    edit(&|core| core.state.info.queued.push(Queued::default()));
+    assert_eq!(try_sleep(), 0, "有排着的话");
+    edit(&|core| core.state.info.queued.clear());
+    edit(&|core| core.state.info.session.clear());
+    assert_eq!(try_sleep(), 0, "没有程序那边的会话号，接不上");
+    edit(&|core| core.state.info.session = "s1".into());
+    edit(&|core| core.state.items.clear());
+    assert_eq!(try_sleep(), 0, "没说过话");
+    assert_eq!(driver.0.load(Ordering::SeqCst), 0);
+    lock(&session.held).busy = true;
+    assert_eq!(try_sleep(), 0, "在等代理");
+}
+
+/// 记下交给它的话的驱动。
+#[derive(Default)]
+struct Recorder(Mutex<Vec<String>>);
+
+impl Driver for Recorder {
+    fn send(&self, message: &Message, _: Delivery) -> Result<()> {
+        self.0.lock().unwrap().push(message.text.clone());
+        Ok(())
+    }
+    fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set(&self, _: &Set) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self) {}
+}
+
+#[test]
+fn 转交_新会话带上原来的对话_第一句话垫上_原会话结束程序() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Counted::default());
+    let old = idle_session(&agents, driver.clone());
+    let sink = old.sink();
+    sink.item(sink.new_item(
+        "m1",
+        ItemStatus::Done,
+        Body::Assistant {
+            text: "已修改".into(),
+        },
+    ));
+    sink.info(|info| {
+        info.title = "修合计".into();
+        info.resume = Some(now_ms() / 1000 + 3600);
+    });
+    let new = Session::build(
+        "a2".into(),
+        Agent::Codex,
+        "codex".into(),
+        "/w#2".into(),
+        "/w".into(),
+        0,
+        None,
+        State::default(),
+        Meta::default(),
+    );
+    assert!(agents.hand_over("a2", &new).is_err(), "原会话不在");
+    agents.hand_over("a1", &new).unwrap();
+
+    // 原会话：程序结束、标已转交、不再到点自动继续
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1);
+    {
+        let core = lock(&old.core);
+        let info = &core.state.info;
+        assert!(info.handed && info.brief().handed);
+        assert_eq!(info.status, Status::Stopped);
+        assert_eq!(info.resume, None);
+        let last = core.state.items.last().unwrap();
+        assert!(
+            matches!(&last.body, Body::Notice { text, .. } if text == "已转交给 Codex"),
+            "{last:?}"
+        );
+    }
+
+    // 新会话：照搬的条目淡着画，后面一条提示；标题照抄
+    {
+        let core = lock(&new.core);
+        let ids: Vec<&str> = core.state.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["h-u1", "h-m1", "k1"]);
+        assert!(core.state.items[0].carried() && !core.state.items[2].carried());
+        assert!(matches!(
+            &core.state.items[2].body,
+            Body::Notice { text, .. } if text == "已从 Claude 转交 · 带上 2 条消息"
+        ));
+        assert_eq!(core.state.info.title, "修合计");
+        assert_eq!(core.last_work, None, "转交不算干活");
+    }
+
+    // 第一句话垫上原来的对话，显示的只有这句；第二句不再垫
+    let recorder = Arc::new(Recorder::default());
+    *lock(&new.driver) = Some(recorder.clone());
+    new.deliver("接着做".into(), Vec::new()).unwrap();
+    {
+        let sent = recorder.0.lock().unwrap();
+        assert!(
+            sent[0].starts_with("以下是此前在 Claude 中的对话（共 2 条消息）"),
+            "{}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains("【用户】\nhi\n\n【Claude】\n已修改"),
+            "{}",
+            sent[0]
+        );
+        assert!(sent[0].ends_with("新的请求：\n接着做"), "{}", sent[0]);
+    }
+    {
+        let core = lock(&new.core);
+        let user = (core.state.items.iter().rev())
+            .find(|item| matches!(item.body, Body::User { .. }))
+            .unwrap();
+        assert!(matches!(&user.body, Body::User { text, .. } if text == "接着做"));
+        assert!(core.preface.is_none());
+        let carried = (core.state.items.iter().filter(|item| item.carried()))
+            .map(|item| item.turn)
+            .max();
+        assert_eq!(
+            Some(user.turn),
+            carried.map(|turn| turn + 1),
+            "接着原来的轮数"
+        );
+    }
+    new.sink().end_turn(TurnEnd::Done);
+    new.deliver("再来".into(), Vec::new()).unwrap();
+    assert_eq!(recorder.0.lock().unwrap()[1], "再来");
+}
+
 #[test]
 fn 订阅时先给整份_之后只给改动() {
     let session = quiet_session();
@@ -787,4 +996,173 @@ fn 真程序_opencode() {
     super::opencode::delete_session("opencode", &oc_session).expect("删掉测试会话");
     agents.stop_all();
     eprintln!("opencode session: {oc_session} (已删)");
+}
+
+/// 真程序：说一句、休眠（结束程序），再问上一句说了什么，程序接着原来的会话答得出。`程序`：claude、
+/// codex、opencode、agy（环境变量 `FR_LIVE_AGENT`，默认 claude）。
+/// `FR_LIVE_AGENT=codex cargo test -p kuaid 真程序_休眠 -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn 真程序_休眠后发消息接着原来的会话() {
+    let agent = match std::env::var("FR_LIVE_AGENT").as_deref() {
+        Ok("codex") => Agent::Codex,
+        Ok("opencode") => Agent::OpenCode,
+        Ok("agy") => Agent::Agy,
+        _ => Agent::Claude,
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/agent-live")
+        .join(now_ms().to_string());
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let agents = Agents::new(Some(root.join("agents")));
+    let (model, effort) = match agent {
+        Agent::Claude => ("haiku", ""),
+        Agent::Codex => ("", "low"),
+        Agent::OpenCode => ("openai/gpt-6.2-sol", "low"),
+        Agent::Agy => ("gemini-4-hydrogen", "low"),
+    };
+    let id = agents
+        .open(
+            Open {
+                agent,
+                key: "live#9".into(),
+                cwd: cwd.to_string_lossy().into(),
+                model: model.into(),
+                effort: effort.into(),
+                text: "Remember this word: pineapple. Reply with just: ok".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let session = agents.get(&id).unwrap();
+    let turns = |state: &State, n: usize| {
+        state
+            .items
+            .iter()
+            .filter(|item| matches!(item.body, Body::Turn { .. }))
+            .count()
+            >= n
+            && state.info.status == Status::Idle
+    };
+    let state = wait_for(&session, 180, |_| None, |s| turns(s, 1), &agents);
+    print_items(&state);
+    let pid = lock(&session.driver).as_ref().and_then(|d| d.process());
+    eprintln!("process: {pid:?}");
+    assert_eq!(agents.sleep_idle(Duration::ZERO, 30), 1, "休眠");
+    let state = lock(&session.core).state.clone();
+    assert!(state.info.slept);
+    assert_eq!(state.info.status, Status::Stopped);
+    let notice = state.items.last().unwrap();
+    eprintln!("notice: {:?}", notice.body);
+    agents
+        .send(fr_core::agent::Send {
+            id: id.clone(),
+            text: "What word did I ask you to remember? Reply with just the word.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let state = wait_for(&session, 180, |_| None, |s| turns(s, 2), &agents);
+    print_items(&state);
+    assert!(!state.info.slept);
+    let answer = state
+        .items
+        .iter()
+        .rev()
+        .find_map(|item| match &item.body {
+            Body::Assistant { text } => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(answer.contains("pineapple"), "没接上原来的会话：{answer}");
+    let program_session = state.info.session.clone();
+    agents.close(&id, false);
+    let note = match agent {
+        Agent::OpenCode => {
+            super::opencode::delete_session("opencode", &program_session).expect("删掉测试会话");
+            "已删"
+        }
+        _ => "要自己清",
+    };
+    agents.stop_all();
+    eprintln!("{} session: {program_session}（{note}）", agent.program());
+}
+
+/// 真程序：Claude 记一个词，转交给 Codex，Codex 从垫上的原对话里答得出。两边留下的会话记录要自己清。
+/// `cargo test -p kuaid --bin kuaid 真程序_转交 -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn 真程序_转交给另一家_接得上原来的对话() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/agent-live")
+        .join(now_ms().to_string());
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let agents = Agents::new(Some(root.join("agents")));
+    let turns = |state: &State, n: usize| {
+        state
+            .items
+            .iter()
+            .filter(|item| matches!(item.body, Body::Turn { .. }) && !item.carried())
+            .count()
+            >= n
+            && state.info.status == Status::Idle
+    };
+    let from = agents
+        .open(
+            Open {
+                agent: Agent::Claude,
+                key: "live#10".into(),
+                cwd: cwd.to_string_lossy().into(),
+                model: "haiku".into(),
+                text: "Remember this word: pineapple. Reply with just: ok".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let old = agents.get(&from).unwrap();
+    wait_for(&old, 180, |_| None, |s| turns(s, 1), &agents);
+    let claude_session = lock(&old.core).state.info.session.clone();
+    let id = agents
+        .open(
+            Open {
+                agent: Agent::Codex,
+                key: "live#11".into(),
+                cwd: cwd.to_string_lossy().into(),
+                effort: "low".into(),
+                from: from.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    {
+        let core = lock(&old.core);
+        assert!(core.state.info.handed);
+        assert!(lock(&old.driver).is_none(), "原会话的程序结束了");
+    }
+    let session = agents.get(&id).unwrap();
+    agents
+        .send(fr_core::agent::Send {
+            id: id.clone(),
+            text: "What word did the user ask you to remember? Reply with just the word.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let state = wait_for(&session, 240, |_| None, |s| turns(s, 1), &agents);
+    print_items(&state);
+    let answer = (state.items.iter().rev())
+        .find_map(|item| match &item.body {
+            Body::Assistant { text } if !item.carried() => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(answer.contains("pineapple"), "没接上原来的对话：{answer}");
+    let codex_thread = state.info.session.clone();
+    agents.close(&id, false);
+    agents.close(&from, false);
+    agents.stop_all();
+    eprintln!("claude session: {claude_session}，codex thread: {codex_thread}（要自己清）");
 }

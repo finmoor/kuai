@@ -2,13 +2,16 @@
 //!
 //! 第一行：正在运行、运行了多久、几个终端、几个启用的定时任务、时区和现在几点，右边「重启…」。
 //! 第二行：开机时启动（远程 Linux 写 crontab，远程 Windows 写登录启动项；本机是 Kuai 的开机自启，
-//! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。第三行是这台的代理（见
-//! `crate::proxy`）。最下面一行小字说什么时候退出。重启要先确认：会结束这台上的终端。
+//! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。接着是 AI 工作时不睡眠
+//! （见 kuaid 的 `awake`）、休眠闲置的对话会话（见 kuaid 的 `agent::start_sleep`），都是那台的常驻
+//! 进程认得才有；再下面是这台的代理（见 `crate::proxy`）。最下面一行小字说什么时候退出。重启要先确认：
+//! 会结束这台上的终端。
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -26,6 +29,8 @@ use crate::ui;
 
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
+/// 休眠前闲置多久的选项（分钟）
+const SLEEP_CHOICES: [u32; 5] = [15, 30, 60, 120, 240];
 
 /// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。`proxy` 是代理那一行
 /// （`crate::proxy::ProxyField`，那台的常驻进程认得代理才有）。
@@ -36,7 +41,7 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let (restarting, daemon, windows, host) = {
+    let (restarting, daemon, windows, host, awake, sleep) = {
         let state = app.read(cx);
         let conn = match key == LOCAL {
             true => state
@@ -50,6 +55,17 @@ pub fn render(
             },
         };
         let restarting = state.daemon_restarting(key);
+        // 不睡眠的开关：那台的常驻进程认得才有
+        let awake = (conn.as_ref())
+            .filter(|conn| conn.can(fr_core::protocol::CAP_AWAKE))
+            .map(|_| state.machine(key).is_none_or(|m| !m.store.awake_off));
+        // 休眠的开关和时长：同上
+        let sleep = (conn.as_ref())
+            .filter(|conn| conn.can(fr_core::protocol::CAP_SLEEP))
+            .map(|_| match state.machine(key) {
+                Some(m) => (!m.store.sleep_off, m.store.sleep_minutes()),
+                None => (true, fr_core::store::SLEEP_AFTER),
+            });
         // 重启时连接断开一会儿：这一栏留着，写「正在重启…」，不然整栏消失、下面的仓库往上跳
         if conn.is_none() && !restarting {
             return None;
@@ -61,6 +77,8 @@ pub fn render(
                 .map(|daemon| (daemon.status.clone(), daemon.at)),
             state.machine(key).is_some_and(|m| m.windows),
             state.machine_name(key),
+            awake,
+            sleep,
         )
     };
     // 没问过、问过一阵了：再问（画完再问，不在画的时候改）。重启时连着的是要退出的那个，不问
@@ -265,6 +283,123 @@ pub fn render(
     // Windows 主机（含本机）：保存的 Windows 密码。认得的常驻进程才报
     let logon = (status.as_ref().and_then(|status| status.logon.as_ref()))
         .map(|logon| super::logon::row(app, key, logon, restarting, cx));
+    // AI 工作时不睡眠
+    let awake = awake.map(|on| {
+        let now = (status.as_ref())
+            .and_then(|status| status.awake.clone())
+            .filter(|now| now.on && on);
+        let hint = now.and_then(|now| match (now.error.is_empty(), now.held, now.working) {
+            (false, ..) => Some(tf!("无法阻止睡眠：{err}", err = now.error)),
+            (true, true, 0) => Some(tr("会话刚停止工作，稍后允许睡眠。").to_string()),
+            (true, true, n) => Some(tf!("{n} 个会话正在工作，已阻止睡眠。", n)),
+            (true, false, _) => None,
+        });
+        let title = tr("AI 工作时不睡眠");
+        let toggle = {
+            let (app, key) = (app.clone(), key.to_string());
+            Switch::new("daemon-awake")
+                .accessibility_label(title)
+                .checked(on)
+                .disabled(restarting)
+                .on_click(move |on: &bool, _, cx| {
+                    app.update(cx, |app, cx| app.set_awake(&key, *on, cx));
+                })
+        };
+        v_flex()
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .gap(px(12.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .whitespace_normal()
+                                    .child(tr("有会话正在工作时阻止睡眠，屏幕照常关闭。")),
+                            ),
+                    )
+                    .child(div().flex_none().child(toggle)),
+            )
+            .children(hint.map(|hint| {
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .child(hint)
+            }))
+    });
+    // 休眠闲置的对话会话：开关，开着时选闲置多久
+    let sleep = sleep.map(|(on, minutes)| {
+        let title = tr("休眠闲置的对话会话");
+        let after_text = |minutes: u32| {
+            let span = fr_core::store::sleep_text(minutes);
+            tf!("闲置 {span}", span = span.as_str())
+        };
+        let after = {
+            let (app, key) = (app.clone(), key.to_string());
+            Button::new("daemon-sleep-after")
+                .small()
+                .outline()
+                .label(after_text(minutes))
+                .dropdown_caret(true)
+                .disabled(!on || restarting)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in SLEEP_CHOICES {
+                        let (app, key) = (app.clone(), key.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(after_text(choice))
+                                .checked(choice == minutes)
+                                .on_click(move |_, _, cx| {
+                                    app.update(cx, |app, cx| app.set_sleep(&key, true, choice, cx));
+                                }),
+                        );
+                    }
+                    menu
+                })
+        };
+        let toggle = {
+            let (app, key) = (app.clone(), key.to_string());
+            Switch::new("daemon-sleep")
+                .accessibility_label(title)
+                .checked(on)
+                .disabled(restarting)
+                .on_click(move |on: &bool, _, cx| {
+                    app.update(cx, |app, cx| app.set_sleep(&key, *on, 0, cx));
+                })
+        };
+        h_flex()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .whitespace_normal()
+                            .child(tr("结束程序以释放内存，发送消息时恢复。")),
+                    ),
+            )
+            .child(div().flex_none().child(after))
+            .child(div().flex_none().child(toggle))
+    });
     let third = div()
         .px(px(14.))
         .py(px(9.))
@@ -312,6 +447,8 @@ pub fn render(
                     .children(guarded)
                     .child(second)
                     .children(logon)
+                    .children(awake)
+                    .children(sleep)
                     .children(proxy)
                     .child(third),
             )

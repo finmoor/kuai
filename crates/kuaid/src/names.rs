@@ -1,8 +1,8 @@
-//! 会话起的名字、从哪个预设开的（`TermInfo` 的 `name`、`start`），和列表里写的名字（`label`，照
-//! `fr_core::session_name::labels` 算）。
+//! 会话起的名字、从哪个预设开的、为它新建的工作树（`TermInfo` 的 `name`、`start`、`made`），和列表里
+//! 写的名字（`label`，照 `fr_core::session_name::labels` 算）。
 //!
-//! 名字和预设记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
-//! （编号和开出来的时刻都对得上的）照旧叫原来的名字。会话没了就去掉。
+//! 这几样记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
+//! （编号和开出来的时刻都对得上的）照旧。会话没了就去掉。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use fr_core::protocol::{SESSION_NAME_MAX, SessionStart, TermInfo};
 use fr_core::schedule::Wall;
 use fr_core::session_name::{Item, TaskOf, labels};
+use fr_core::worktree::Made;
 use serde::{Deserialize, Serialize};
 
 /// 记下的开出来的时刻和列表里倒推的差这么多秒以内算同一个会话（列表里只有「开了多久」）
@@ -26,11 +27,18 @@ struct Entry {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<SessionStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made: Option<Made>,
 }
 
 impl Entry {
     fn matches(&self, created: u64) -> bool {
         self.created.abs_diff(created) <= SLACK
+    }
+
+    /// 什么都没记：和没有这一条一样
+    fn empty(&self) -> bool {
+        self.name.is_empty() && self.start.is_none() && self.made.is_none()
     }
 }
 
@@ -71,22 +79,35 @@ impl Names {
         *self.path.lock().unwrap() = Some(path);
     }
 
-    /// 新开的会话：记下开它时给的名字和预设（都没有就不记）。
-    pub fn opened(&self, id: &str, created: u64, name: &str, start: Option<SessionStart>) {
-        let name = clean(name);
+    /// 新开的会话：记下开它时给的名字、预设和为它新建的工作树（都没有就不记）。
+    pub fn opened(
+        &self,
+        id: &str,
+        created: u64,
+        name: &str,
+        start: Option<SessionStart>,
+        made: Option<Made>,
+    ) {
+        let entry = Entry {
+            created,
+            name: clean(name),
+            start,
+            made,
+        };
         let mut map = self.map.lock().unwrap();
-        match name.is_empty() && start.is_none() {
+        match entry.empty() {
             true => drop(map.remove(id)),
-            false => drop(map.insert(
-                id.to_string(),
-                Entry {
-                    created,
-                    name,
-                    start,
-                },
-            )),
+            false => drop(map.insert(id.to_string(), entry)),
         }
         self.save(&map);
+    }
+
+    /// 为会话 `id`（`created` 时开的）新建的工作树。
+    pub fn made(&self, id: &str, created: u64) -> Option<Made> {
+        let map = self.map.lock().unwrap();
+        (map.get(id))
+            .filter(|entry| entry.matches(created))
+            .and_then(|entry| entry.made.clone())
     }
 
     /// 改起的名字（空的是改回默认的）、开它的预设（None 是去掉），没给的不变。返回改没改。
@@ -103,6 +124,7 @@ impl Names {
             created,
             name: String::new(),
             start: None,
+            made: None,
         });
         if let Some(name) = name {
             entry.name = clean(name);
@@ -110,8 +132,8 @@ impl Names {
         if let Some(start) = start {
             entry.start = start;
         }
-        // 两样都没有的不记，和没记一样
-        let empty = entry.name.is_empty() && entry.start.is_none();
+        // 什么都没有的不记，和没记一样
+        let empty = entry.empty();
         let changed = match (&old, empty) {
             (None, true) => false,
             (old, _) => old.as_ref() != Some(&entry),
@@ -140,6 +162,10 @@ impl Names {
                 if let Some(entry) = map.get(&info.term).filter(|entry| entry.matches(created)) {
                     info.name = entry.name.clone();
                     info.start = entry.start.clone();
+                    // 对话会话的记在它自己那里（列表里已经带着）
+                    if entry.made.is_some() {
+                        info.made = entry.made.clone();
+                    }
                 }
             }
             if map.len() != before {
@@ -229,7 +255,7 @@ mod tests {
     fn 预设开的叫预设的名字_编号重用的不认() {
         let names = Names::default();
         let start = SessionStart::command("codex");
-        names.opened("t1", 1000, "", Some(start.clone()));
+        names.opened("t1", 1000, "", Some(start.clone()), None);
         let mut list = [info("t1", "c:/a", 5)];
         names.apply(&mut list, &Context::default(), 1005);
         assert_eq!(list[0].start.as_ref(), Some(&start));
@@ -240,7 +266,7 @@ mod tests {
         assert_eq!(list[0].start, None);
         assert_eq!(list[0].label, "pwsh");
         // 程序没起来：不再算预设的，起的名字留着
-        names.opened("t2", 9000, "前端", Some(start.clone()));
+        names.opened("t2", 9000, "前端", Some(start.clone()), None);
         assert!(names.set("t2", 9000, None, Some(None)));
         let mut list = [info("t2", "c:/a", 1)];
         names.apply(&mut list, &Context::default(), 9001);
@@ -260,7 +286,7 @@ mod tests {
         let path = dir.join("names.json");
         let names = Names::default();
         names.load(path.clone());
-        names.opened("t3", 2000, " 构建 ", None);
+        names.opened("t3", 2000, " 构建 ", None, None);
         let again = Names::default();
         again.load(path);
         let mut list = [info("t3", "c:/a", 1)];

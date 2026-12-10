@@ -395,8 +395,9 @@ impl RepoView {
             return;
         };
         if at == Where::Changes && !self.changes_split_showing(cx) {
+            let row = self.changes_shown_row(hit.row);
             if let Some(diff) = self.changes_diff() {
-                diff.scroll.scroll_to_item(hit.row, ScrollStrategy::Center);
+                diff.scroll.scroll_to_item(row, ScrollStrategy::Center);
             }
             return;
         }

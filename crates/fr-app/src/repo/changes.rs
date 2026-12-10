@@ -46,6 +46,10 @@ use crate::ui;
 #[path = "changes_single.rs"]
 mod single;
 
+#[path = "changes_notes.rs"]
+mod notes_view;
+use notes_view::Slot;
+
 const FILE_ROW_HEIGHT: f32 = 30.;
 /// diff 里每一行（包括块标题）的高度：跟着代码字号（见 [`crate::zoom`]）。uniform_list 按量出来的
 /// 一行给所有行排版，行高必须一样；块标题里的 xsmall 按钮高 20px，至少 22 才放得下
@@ -127,6 +131,12 @@ pub(super) struct Changes {
     /// 部分暂存的文件：路径 →（已暂存的行数，未暂存的行数），单列表写「2/5」
     numstat: HashMap<String, (u32, u32)>,
     numstat_task: Option<Task<()>>,
+    /// 批注（见 `changes_notes.rs`）：这一帧改动连同批注怎么排、正在写的、要滚到的（文件、哪条）、
+    /// 清单里选的会话
+    note_layout: Option<Rc<notes_view::NoteLayout>>,
+    note_edit: Option<notes_view::NoteEdit>,
+    note_reveal: Option<(String, u64)>,
+    note_target: Option<crate::term_board::TermId>,
 }
 
 impl Changes {
@@ -144,19 +154,10 @@ impl Changes {
                     secondary: true, ..
                 } = event
                 {
-                    // 组件对 Ctrl+Enter 也照 Enter 办：先在光标处插一个换行，再发这个事件。把这个换行
-                    // 拿掉再提交，不然光标在一行中间时这一行被拆成两行；钩子拦下、说明留着时末尾还多
-                    // 一个空行，框收成一行时看着像是空的
-                    this.changes.message.update(cx, |m, cx| {
-                        let (at, text) = (m.cursor(), m.value().to_string());
-                        let newline = at > 0
-                            && text.is_char_boundary(at)
-                            && text.as_bytes().get(at - 1) == Some(&b'\n');
-                        if newline {
-                            let fixed = format!("{}{}", &text[..at - 1], &text[at..]);
-                            m.set_value(fixed, window, cx);
-                        }
-                    });
+                    // 钩子拦下、说明留着时末尾还多一个空行，框收成一行时看着像是空的
+                    this.changes
+                        .message
+                        .update(cx, |m, cx| undo_enter_newline(m, window, cx));
                     this.commit(window, cx);
                 }
             },
@@ -241,6 +242,10 @@ impl Changes {
             single_pos: 0,
             numstat: HashMap::new(),
             numstat_task: None,
+            note_layout: None,
+            note_edit: None,
+            note_reveal: None,
+            note_target: None,
         };
         (changes, vec![subscription, split_events, filter_events])
     }
@@ -733,8 +738,11 @@ impl RepoView {
         if !self.changes.diff_focus.contains_focused(window, cx) {
             return;
         }
-        // 搜索条也在这一块里：在它的输入框里打空格、按回车、Delete 是在输入，不是暂存、丢弃选中的行
-        if self.diff_search.at(Where::Changes).is_focused(window, cx) {
+        // 搜索条、正在写的批注也在这一块里：在它们的输入框里打空格、按回车、Delete 是在输入，不是暂存、
+        // 丢弃选中的行
+        if self.diff_search.at(Where::Changes).is_focused(window, cx)
+            || self.writing_note(window, cx)
+        {
             return;
         }
         let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
@@ -789,7 +797,8 @@ impl RepoView {
         let Some(row) = diff.step(down, extend) else {
             return false;
         };
-        diff.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        let shown = notes_view::shown_row(self.changes.note_layout.as_deref(), row);
+        diff.scroll.scroll_to_item(shown, ScrollStrategy::Nearest);
         if split && diff.editable() {
             let range = diff.split_range();
             let position = diff.split_position(row);
@@ -2396,6 +2405,7 @@ impl RepoView {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let counts = self.note_counts(cx);
         let list = self.changes.list(area);
         let selected = self.changes.selected.clone();
         let multi = self.changes.multi_count(area) > 1;
@@ -2552,6 +2562,11 @@ impl RepoView {
                                 .text_xs()
                                 .text_color(c.muted)
                                 .when(!tree, |cell| cell.child(ui::one_line(dir))),
+                        )
+                        .children(
+                            (counts.get(&entry.path))
+                                .filter(|_| area == Area::Unstaged || entry.unstaged.is_none())
+                                .map(|n| notes_view::note_badge(*n, c)),
                         )
                         .when(!bare, |row| {
                             row.tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
@@ -3021,6 +3036,8 @@ impl RepoView {
         let search_toggle = self.search_toggle(Where::Changes, cx);
         let search_bar = self.render_diff_search(Where::Changes, cx);
         let search_marks = self.search_decorations(Where::Changes, cx);
+        let note_layout = self.note_layout(split_on, cx);
+        self.changes.note_layout = note_layout.clone();
         let Some(diff) = &self.changes.diff else {
             return div().into_any_element();
         };
@@ -3036,7 +3053,11 @@ impl RepoView {
         };
         let entry = diff.entry.clone();
         let rows = diff.rows.len();
-        let widest = diff.widest;
+        // 列表里一行行：中间插着批注（见 `changes_notes.rs`）
+        let shown = note_layout
+            .as_ref()
+            .map_or(rows, |layout| layout.slots.len());
+        let widest = (diff.widest).map(|row| notes_view::shown_row(note_layout.as_deref(), row));
         let scroll = diff.scroll.clone();
         let notice = diff.notice.clone();
         let error = diff.error.clone();
@@ -3273,7 +3294,7 @@ impl RepoView {
                 .into_any_element(),
             None => uniform_list(
                 "stage-diff",
-                rows,
+                shown,
                 cx.processor(move |this, range: Range<usize>, _window, cx| {
                     this.render_diff_rows(range, c, cx)
                 }),
@@ -3361,8 +3382,30 @@ impl RepoView {
         let search = self.diff_search.at(Where::Changes);
         let size = crate::zoom::code_size(cx);
         let row_height = diff_row_height(size);
+        let layout = self.changes.note_layout.clone();
+        let writable = notes_view::notes_here(diff, false);
+        let first = range.start;
         range
-            .filter_map(|ix| {
+            .filter_map(|shown| {
+                let ix = match layout
+                    .as_deref()
+                    .map(|layout| layout.slots.get(shown).copied())
+                {
+                    None => shown,
+                    Some(Some(Slot::Row(ix))) => ix,
+                    Some(Some(Slot::Note(n, part))) => {
+                        let layout = layout.as_deref()?;
+                        return Some(self.note_slice(layout, n, part, row_height, size, c, cx));
+                    }
+                    Some(Some(Slot::Edit(part))) => {
+                        let layout = layout.as_deref()?;
+                        let first = shown == first;
+                        return Some(
+                            self.note_editor(part, first, layout, row_height, size, c, cx),
+                        );
+                    }
+                    Some(None) => return None,
+                };
                 let text = diff.texts.get(ix)?.clone();
                 Some(match diff.rows[ix] {
                     Row::Meta => h_flex()
@@ -3458,6 +3501,8 @@ impl RepoView {
                         // 改了的行：鼠标停上去，符号那一格换成一个小按钮，点一下只暂存（已暂存一栏是取消
                         // 暂存）这一行，不用先选再按空格
                         let one_line = editable && line_ops && line.kind != LineKind::Context;
+                        let covered = (layout.as_deref())
+                            .is_some_and(|layout| layout.covered.get(ix).copied().unwrap_or(false));
                         let (glyph, tip) = match area {
                             Area::Unstaged => (IconName::Plus, tr("暂存此行")),
                             Area::Staged => (IconName::Minus, tr("取消暂存此行")),
@@ -3526,7 +3571,14 @@ impl RepoView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseUpEvent, _, _| this.end_diff_drag()),
                             )
-                            .child(line_number(line.old_no, c))
+                            .child(self.note_gutter(
+                                line_number(line.old_no, c),
+                                ix,
+                                covered,
+                                writable,
+                                row_height,
+                                cx,
+                            ))
                             .child(line_number(line.new_no, c))
                             .child(sign_cell)
                             .child(div().flex_none().whitespace_nowrap().child(
@@ -3575,6 +3627,18 @@ fn message_preview(message: &str) -> String {
         shown.push('…');
     }
     shown
+}
+
+/// 组件对 Ctrl+Enter 也照 Enter 办：先在光标处插一个换行，再发 `PressEnter { secondary: true }`。按它
+/// 提交、保存的先把这个换行拿掉，不然光标在一行中间时这一行被拆成两行。
+fn undo_enter_newline(m: &mut TextareaState, window: &mut Window, cx: &mut Context<TextareaState>) {
+    let (at, text) = (m.cursor(), m.value().to_string());
+    let newline =
+        at > 0 && text.is_char_boundary(at) && text.as_bytes().get(at - 1) == Some(&b'\n');
+    if newline {
+        let fixed = format!("{}{}", &text[..at - 1], &text[at..]);
+        m.set_value(fixed, window, cx);
+    }
 }
 
 fn line_number(n: Option<u32>, c: Colors) -> Div {

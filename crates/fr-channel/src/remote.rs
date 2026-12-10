@@ -1476,6 +1476,55 @@ impl Connection {
         }
     }
 
+    /// 往终端里送一段字（`term.send`）：程序开了括号粘贴时由 kuaid 包上，多行的字不会被当成几次回车。
+    pub fn term_send(&self, send: &protocol::TermSend) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::TERM_SEND, json!(send), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 为会话新建的工作树现在怎样（`worktree.status`，能力 `worktree`）。
+    pub fn worktree_status(
+        &self,
+        made: &fr_core::worktree::Made,
+    ) -> BoxFuture<'static, Result<fr_core::worktree::Status>> {
+        let call = self.call(m::WORKTREE_STATUS, json!(made), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 删除工作树 `path`，分支留着（`worktree.remove`）。有会话开在里面、有未提交的改动时报错。
+    pub fn worktree_remove(&self, repo: &str, path: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(
+            m::WORKTREE_REMOVE,
+            json!({ "repo": repo, "path": path }),
+            Vec::new(),
+        );
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 主机上 AI 程序的版本、登录状态（`programs.status`，能力 `programs`）。
+    pub fn programs_status(
+        &self,
+        ask: &fr_core::programs::ProgramsAsk,
+    ) -> BoxFuture<'static, Result<fr_core::programs::Programs>> {
+        let call = self.call(m::PROGRAMS_STATUS, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 仓库 `repo` 的工作树（`worktree.list`）。
+    pub fn worktree_list(
+        &self,
+        repo: &str,
+    ) -> BoxFuture<'static, Result<Vec<fr_core::worktree::Row>>> {
+        let call = self.call(m::WORKTREE_LIST, json!({ "repo": repo }), Vec::new());
+        async move {
+            match call.await?.0["items"].take() {
+                Value::Null => Ok(Vec::new()),
+                rows => parsed(rows),
+            }
+        }
+        .boxed()
+    }
+
     /// 把用户敲的字写给终端里的程序。
     pub fn term_input(&self, term: &str, bytes: Vec<u8>) {
         let request = Request {

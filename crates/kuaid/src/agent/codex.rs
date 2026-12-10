@@ -776,6 +776,10 @@ impl Driver for Codex {
         self.killed.store(true, Ordering::SeqCst);
         self.killer.kill();
     }
+
+    fn process(&self) -> Option<(u32, bool)> {
+        self.killer.pid().map(|pid| (pid, true))
+    }
 }
 
 fn choice_kind(ask: &Ask, id: &str) -> Option<ChoiceKind> {

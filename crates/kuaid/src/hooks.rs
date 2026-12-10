@@ -1,0 +1,609 @@
+//! 终端里 AI 程序的状态钩子（`term.hook`）：kuaid 替用户输入预设的命令时加上（[`adjust`]），程序开始
+//! 干活、等确认、做完时运行 `kuai hook <程序>`（[`crate::cli::hook`]）报给常驻进程，终端的状态就不用看
+//! 屏幕猜（[`Hooked`]，见 `term::Session::hook`）。
+//!
+//! - Claude Code：`--settings <文件>` 带上 hooks，不改用户的配置文件；命令里原有的 `--settings` 合进
+//!   同一个文件。报开始、等确认、做完。被 Esc、Ctrl+C 打断时它不报，按键推断（[`typed`]）。
+//! - Codex：`-c notify=[…]`，只报做完，开始照旧看屏幕。用户自己配了 `notify` 的串在后面：`kuai hook`
+//!   照原样运行它（[`user_notify`]）。
+//! - OpenCode（插件要放进它的配置目录）、Antigravity CLI（没有钩子）照旧看屏幕。
+//!
+//! 只有经预设、定时任务开的才有：手敲的命令 kuaid 改不了。
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use fr_core::protocol::{HookEvent, HookState};
+use fr_core::task::{ArgStyle, Launch};
+use serde_json::{Value, json};
+
+/// Claude Code 在输入框闲了这么久报一次 `idle_prompt`
+const CLAUDE_IDLE: Duration = Duration::from_secs(60);
+
+/// 一个终端里钩子报的状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hooked {
+    pub state: HookState,
+    /// 最近一次停下（做完、开始等确认）的时候；还没干过活是 None
+    pub stopped: Option<Instant>,
+    /// 程序会报开始干活（Claude Code）。只报做完的（Codex）回车以后改回看屏幕
+    pub starts: bool,
+}
+
+impl Hooked {
+    /// 最近一次干活的时候：在干的是现在。
+    pub fn work(&self, now: Instant) -> Option<Instant> {
+        match self.state {
+            HookState::Working => Some(now),
+            _ => self.stopped,
+        }
+    }
+}
+
+/// 程序会不会报开始干活。
+fn reports_start(program: &str) -> bool {
+    program == "claude"
+}
+
+/// 钩子报来一件事以后的状态。
+pub(crate) fn next(
+    prev: Option<Hooked>,
+    program: &str,
+    event: HookEvent,
+    now: Instant,
+) -> Option<Hooked> {
+    let base = Hooked {
+        starts: reports_start(program),
+        ..prev.unwrap_or(Hooked {
+            state: HookState::Ready,
+            stopped: None,
+            starts: false,
+        })
+    };
+    let state = match event {
+        // `/clear` 也报一次：接着原来的
+        HookEvent::Ready => return Some(base),
+        HookEvent::Work => HookState::Working,
+        HookEvent::Ask => HookState::Asking,
+        HookEvent::Stop => HookState::Done,
+        // 还当在干活的：被打断时没报做完，从闲下来时算
+        HookEvent::Idle if base.state == HookState::Working => {
+            return Some(Hooked {
+                state: HookState::Done,
+                stopped: Some(now.checked_sub(CLAUDE_IDLE).unwrap_or(now)),
+                ..base
+            });
+        }
+        HookEvent::Idle => return Some(base),
+    };
+    let stopped = match state {
+        HookState::Asking | HookState::Done => Some(now),
+        _ => base.stopped,
+    };
+    Some(Hooked {
+        state,
+        stopped,
+        ..base
+    })
+}
+
+/// 客户端敲进来的键以后的状态：干活、等确认时按 Esc、Ctrl+C 是打断（Claude Code 不报做完），等确认时
+/// 按别的键是答了（接着干，答「不」的闲 60 秒后由 `idle_prompt` 改回来）；只报做完的程序回车后改回
+/// 看屏幕。
+pub(crate) fn typed(prev: Option<Hooked>, bytes: &[u8], now: Instant) -> Option<Hooked> {
+    let hooked = prev?;
+    let interrupt = matches!(bytes, b"\x1b" | b"\x03" | b"\x1b[27u");
+    match hooked.state {
+        HookState::Working | HookState::Asking if interrupt => Some(Hooked {
+            state: HookState::Done,
+            stopped: Some(now),
+            ..hooked
+        }),
+        HookState::Asking if !bytes.is_empty() && !bytes.starts_with(b"\x1b") => Some(Hooked {
+            state: HookState::Working,
+            ..hooked
+        }),
+        HookState::Done | HookState::Ready if !hooked.starts && bytes.contains(&b'\r') => None,
+        _ => prev,
+    }
+}
+
+/// 钩子收到的内容是哪件事：Claude Code 的从标准输入读（`hook_event_name`），Codex 的是最后一个参数
+/// （`type`）。不认得的是 None。
+pub fn event_of(program: &str, payload: &Value) -> Option<HookEvent> {
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+    match program {
+        "claude" => match text("hook_event_name") {
+            "SessionStart" => Some(HookEvent::Ready),
+            "UserPromptSubmit" | "PostToolUse" => Some(HookEvent::Work),
+            "Stop" | "StopFailure" => Some(HookEvent::Stop),
+            // AskUserQuestion（只挂了它）、要权限
+            "PreToolUse" | "PermissionRequest" => Some(HookEvent::Ask),
+            "Notification" => match text("notification_type") {
+                "permission_prompt" | "elicitation_dialog" => Some(HookEvent::Ask),
+                "idle_prompt" => Some(HookEvent::Idle),
+                "" => {
+                    let message = text("message").to_lowercase();
+                    match (
+                        message.contains("permission"),
+                        message.contains("waiting for your input"),
+                    ) {
+                        (true, _) => Some(HookEvent::Ask),
+                        (false, true) => Some(HookEvent::Idle),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        "codex" => match text("type") {
+            "agent-turn-complete" => Some(HookEvent::Stop),
+            kind if kind.contains("approval") => Some(HookEvent::Ask),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 预设的命令加上钩子（见模块说明）。`cwd`：终端的目录（命令里 `--settings` 写的相对路径按它找）。
+pub fn adjust(launch: &Launch, cwd: &str) -> Launch {
+    let entry = crate::entry::path();
+    let found = Found {
+        entry: &entry,
+        files: &crate::dirs::kuai_root().join("hooks"),
+        cwd: Path::new(cwd),
+        codex_notify: codex_notify_set,
+    };
+    let mut launch = launch.clone();
+    if let Some(command) = with_hooks(&launch.command, &found) {
+        launch.command = command;
+    }
+    launch
+}
+
+/// [`with_hooks`] 要的：入口在哪、合好的设置文件放哪、终端的目录、用户的 Codex 配的 `notify`。
+struct Found<'a> {
+    entry: &'a Path,
+    files: &'a Path,
+    cwd: &'a Path,
+    /// 参数是命令前面设的环境变量
+    codex_notify: fn(&[(String, String)]) -> Notify,
+}
+
+/// 用户的 Codex 配的 `notify`。
+#[derive(Debug, PartialEq)]
+enum Notify {
+    None,
+    Command(Vec<String>),
+    /// 有，读不懂：不加，免得顶掉
+    Unknown,
+}
+
+/// 加上钩子的命令；不是这两家、不是打开会话的子命令、加不了的是 None。
+fn with_hooks(command: &str, found: &Found) -> Option<String> {
+    let words = fr_core::task::word_spans(command);
+    let program = words.iter().position(|(start, end, _)| {
+        fr_core::task::program_word(command).is_some_and(|word| command[*start..*end] == *word)
+    })?;
+    let after = words.get(program + 1).map(|(_, _, word)| word.as_str());
+    let insert = words[program].1;
+    match ArgStyle::detect(command)? {
+        ArgStyle::Claude => {
+            // 子命令（`update`、`mcp`）、写在命令里的第一条消息
+            if after.is_some_and(|word| !word.starts_with('-')) {
+                return None;
+            }
+            claude(command, &words, insert, found)
+        }
+        ArgStyle::Codex => {
+            if after.is_some_and(|word| !word.starts_with('-') && word != "resume") {
+                return None;
+            }
+            if command.contains("notify=") {
+                return None;
+            }
+            let mut words = vec![forward(found.entry), "hook".into(), "codex".into()];
+            match (found.codex_notify)(&fr_core::task::command_env(command)) {
+                Notify::None => {}
+                Notify::Command(theirs) => {
+                    words.push("--".into());
+                    words.extend(theirs);
+                }
+                Notify::Unknown => return None,
+            }
+            // 双引号在各家 shell 里都认，里面用 TOML 的单引号字符串：PowerShell 5.1 不转义参数里的双引号
+            if words
+                .iter()
+                .any(|word| word.contains(['\'', '"', '$', '%', '`', '!']) || word.contains("\\\\"))
+            {
+                return None;
+            }
+            let list: Vec<String> = words.iter().map(|word| format!("'{word}'")).collect();
+            let arg = format!(" -c \"notify=[{}]\"", list.join(","));
+            Some(format!("{}{arg}{}", &command[..insert], &command[insert..]))
+        }
+        _ => None,
+    }
+}
+
+/// Claude Code：原有的 `--settings`（JSON 或文件）合上钩子写进一个文件，换成 `--settings <文件>`；
+/// 原有的读不出、解析不了时不加（不能把用户的设置弄丢）。
+fn claude(
+    command: &str,
+    words: &[(usize, usize, String)],
+    insert: usize,
+    found: &Found,
+) -> Option<String> {
+    // 写了几次 Claude Code 取最后一次
+    let given = words
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(
+            |(index, (start, end, word))| match word.strip_prefix("--settings")? {
+                "" => Some((*start, words.get(index + 1)?.1, words[index + 1].2.clone())),
+                rest => Some((*start, *end, rest.strip_prefix('=')?.to_string())),
+            },
+        );
+    let mut settings = match &given {
+        None => json!({}),
+        Some((_, _, value)) => {
+            let value = value.trim();
+            let text = match value.starts_with('{') {
+                true => value.to_string(),
+                false => std::fs::read_to_string(found.cwd.join(value)).ok()?,
+            };
+            serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)?
+        }
+    };
+    add_claude_hooks(&mut settings, &hook_command(found.entry, "claude"))?;
+    let path = write_settings(found.files, &settings)?;
+    let arg = format!("--settings {}", fr_core::task::shell_word(&forward(&path)));
+    Some(match given {
+        Some((start, end, _)) => format!("{}{arg}{}", &command[..start], &command[end..]),
+        None => format!("{} {arg}{}", &command[..insert], &command[insert..]),
+    })
+}
+
+/// 设置里的 `hooks` 每件事后面加上我们的（用户的照留）。`hooks` 不是对象的是 None。
+fn add_claude_hooks(settings: &mut Value, command: &str) -> Option<()> {
+    let hooks = settings
+        .as_object_mut()?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()?;
+    let ours = |matcher: Option<&str>| {
+        let mut group =
+            json!({ "hooks": [{ "type": "command", "command": command, "timeout": 10 }] });
+        if let Some(matcher) = matcher {
+            group["matcher"] = json!(matcher);
+        }
+        group
+    };
+    let events: [(&str, Option<&str>); 5] = [
+        ("SessionStart", None),
+        ("UserPromptSubmit", None),
+        ("PreToolUse", Some("AskUserQuestion")),
+        ("Notification", None),
+        ("Stop", None),
+    ];
+    for (event, matcher) in events {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        if !list.is_array() {
+            *list = json!([]);
+        }
+        list.as_array_mut()?.push(ours(matcher));
+    }
+    Some(())
+}
+
+/// 钩子运行的命令：Claude Code 交给 shell（Windows 上是 Git Bash），路径用正斜杠，有空格的加引号。
+fn hook_command(entry: &Path, program: &str) -> String {
+    format!(
+        "{} hook {program}",
+        fr_core::task::shell_word(&forward(entry))
+    )
+}
+
+/// 合好的设置写进 `dir`，按内容起名（一样的设置用同一个文件）。
+fn write_settings(dir: &Path, settings: &Value) -> Option<PathBuf> {
+    let text = serde_json::to_string_pretty(settings).ok()?;
+    let path = dir.join(format!("claude-{:016x}.json", fnv(text.as_bytes())));
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return Some(path);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let temp = dir.join(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&temp, &text).ok()?;
+    std::fs::rename(&temp, &path).ok()?;
+    Some(path)
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn forward(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// 用户的 Codex 配的 `notify`：`CODEX_HOME`（命令前面设的优先）下 `config.toml` 的顶层。
+fn codex_notify_set(env: &[(String, String)]) -> Notify {
+    let home = (env.iter().rev().find(|(name, _)| name == "CODEX_HOME"))
+        .map(|(_, value)| match value.strip_prefix("~/") {
+            Some(rest) => crate::dirs::home_dir().join(rest),
+            None => PathBuf::from(value),
+        })
+        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+        .unwrap_or_else(|| crate::dirs::home_dir().join(".codex"));
+    let text = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
+    top_level_notify(&text)
+}
+
+/// TOML 顶层的 `notify`（字符串的数组）。
+fn top_level_notify(text: &str) -> Notify {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        // 解析不了：Codex 自己也读不了，有没有 notify 照字面看
+        return match text
+            .lines()
+            .any(|line| line.trim_start().starts_with("notify"))
+        {
+            true => Notify::Unknown,
+            false => Notify::None,
+        };
+    };
+    let Some(item) = doc.get("notify") else {
+        return Notify::None;
+    };
+    let words: Option<Vec<String>> = (item.as_array()).and_then(|list| {
+        list.iter()
+            .map(|value| value.as_str().map(str::to_string))
+            .collect()
+    });
+    match words {
+        Some(words) if !words.is_empty() => Notify::Command(words),
+        Some(_) => Notify::None,
+        None => Notify::Unknown,
+    }
+}
+
+/// `kuai hook codex -- <用户的 notify…> <内容>`：照 Codex 的样子运行用户原来的 `notify`（参数后面加上
+/// 内容），不等它。没有 `--` 的是 None。
+pub fn user_notify(args: &[&str]) -> Option<std::process::Command> {
+    let at = args.iter().position(|arg| *arg == "--")?;
+    let (program, rest) = args[at + 1..].split_first()?;
+    let mut command = std::process::Command::new(program);
+    command
+        .args(rest)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Some(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kuaid-hooks-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn found<'a>(entry: &'a Path, files: &'a Path, cwd: &'a Path) -> Found<'a> {
+        Found {
+            entry,
+            files,
+            cwd,
+            codex_notify: |_| Notify::None,
+        }
+    }
+
+    #[test]
+    fn claude_加上设置文件_原有的合进去() {
+        let dir = scratch("claude");
+        let (entry, files) = (
+            Path::new("C:/Users/a/.kuai/bin/kuai.exe"),
+            dir.join("hooks"),
+        );
+        let found = found(entry, &files, &dir);
+        let read = |command: &str| -> Value {
+            let path = command
+                .split("--settings ")
+                .nth(1)
+                .unwrap()
+                .split(' ')
+                .next()
+                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(path.trim_matches('"')).unwrap()).unwrap()
+        };
+
+        let command = with_hooks("claude --model opus", &found).unwrap();
+        assert!(command.starts_with("claude --settings "), "{command}");
+        assert!(command.ends_with(" --model opus"), "{command}");
+        let settings = read(&command);
+        assert_eq!(
+            settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "C:/Users/a/.kuai/bin/kuai.exe hook claude"
+        );
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["matcher"],
+            "AskUserQuestion"
+        );
+
+        // 原有的 JSON：环境变量、用户的钩子照留，换成文件
+        let given = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"~/x"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine"}]}]}}' -c"#;
+        let command = with_hooks(given, &found).unwrap();
+        assert!(
+            command.ends_with(" -c") && !command.contains("CLAUDE_CONFIG_DIR"),
+            "{command}"
+        );
+        let settings = read(&command);
+        assert_eq!(settings["env"]["CLAUDE_CONFIG_DIR"], "~/x");
+        assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "mine");
+        assert_eq!(settings["hooks"]["Stop"].as_array().unwrap().len(), 2);
+
+        // 文件（相对终端的目录）、等号写法
+        std::fs::write(dir.join("s.json"), r#"{"model":"haiku"}"#).unwrap();
+        let settings = read(&with_hooks("claude --settings=s.json", &found).unwrap());
+        assert_eq!(settings["model"], "haiku");
+
+        // 读不出、解析不了的不加；子命令、写在命令里的消息不加
+        assert_eq!(with_hooks("claude --settings missing.json", &found), None);
+        assert_eq!(with_hooks("claude --settings '{bad'", &found), None);
+        assert_eq!(with_hooks("claude update", &found), None);
+        assert_eq!(with_hooks("claude 'fix it'", &found), None);
+        assert_eq!(with_hooks("agy", &found), None);
+
+        // 环境变量在前面；同样的设置用同一个文件
+        let a = with_hooks("CLAUDE_CONFIG_DIR=~/x claude", &found).unwrap();
+        assert!(
+            a.starts_with("CLAUDE_CONFIG_DIR=~/x claude --settings "),
+            "{a}"
+        );
+        assert_eq!(std::fs::read_dir(&files).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_加上_notify_用户自己配的串在后面() {
+        let dir = scratch("codex");
+        let entry = Path::new("/home/a/.kuai/bin/kuai");
+        let files = dir.join("hooks");
+        let mut found = found(entry, &files, &dir);
+        assert_eq!(
+            with_hooks("codex -m gpt", &found).as_deref(),
+            Some("codex -c \"notify=['/home/a/.kuai/bin/kuai','hook','codex']\" -m gpt")
+        );
+        assert!(
+            with_hooks("codex resume 019a", &found)
+                .unwrap()
+                .ends_with(" resume 019a")
+        );
+        assert_eq!(with_hooks("codex login", &found), None);
+        assert_eq!(with_hooks("codex -c 'notify=[\"x\"]'", &found), None);
+        // 用户自己配的串在后面
+        found.codex_notify = |_| {
+            Notify::Command(vec![
+                r"C:\Program Files\x\n.exe".into(),
+                "turn-ended".into(),
+            ])
+        };
+        assert_eq!(
+            with_hooks("codex", &found).as_deref(),
+            Some(
+                r#"codex -c "notify=['/home/a/.kuai/bin/kuai','hook','codex','--','C:\Program Files\x\n.exe','turn-ended']""#
+            )
+        );
+        found.codex_notify = |_| Notify::Unknown;
+        assert_eq!(with_hooks("codex", &found), None);
+
+        let notify = |text: &str| top_level_notify(text);
+        assert_eq!(
+            notify("model = \"x\"\nnotify = [\"a\", \"b\"]\n[tui]\n"),
+            Notify::Command(vec!["a".into(), "b".into()])
+        );
+        assert_eq!(
+            notify("[tui]\nnotify = [\"agent-turn-complete\"]\n"),
+            Notify::None
+        );
+        assert_eq!(notify("notify = \"x\"\n"), Notify::Unknown);
+        assert_eq!(notify(""), Notify::None);
+
+        let run = user_notify(&["codex", "--", "n.exe", "turn-ended", "{}"]).unwrap();
+        assert_eq!(run.get_program(), "n.exe");
+        assert_eq!(run.get_args().collect::<Vec<_>>(), ["turn-ended", "{}"]);
+        assert!(user_notify(&["codex", "{}"]).is_none());
+    }
+
+    #[test]
+    fn 认钩子报的事() {
+        let claude = |json: Value| event_of("claude", &json);
+        assert_eq!(
+            claude(json!({"hook_event_name": "UserPromptSubmit"})),
+            Some(HookEvent::Work)
+        );
+        assert_eq!(
+            claude(json!({"hook_event_name": "Stop"})),
+            Some(HookEvent::Stop)
+        );
+        assert_eq!(
+            claude(json!({"hook_event_name": "SessionStart"})),
+            Some(HookEvent::Ready)
+        );
+        assert_eq!(
+            claude(
+                json!({"hook_event_name": "Notification", "notification_type": "permission_prompt"})
+            ),
+            Some(HookEvent::Ask)
+        );
+        assert_eq!(
+            claude(json!({"hook_event_name": "Notification", "notification_type": "idle_prompt"})),
+            Some(HookEvent::Idle)
+        );
+        assert_eq!(
+            claude(
+                json!({"hook_event_name": "Notification", "message": "Claude needs your permission to use Bash"})
+            ),
+            Some(HookEvent::Ask)
+        );
+        assert_eq!(
+            claude(json!({"hook_event_name": "Notification", "notification_type": "auth_success"})),
+            None
+        );
+        assert_eq!(
+            event_of("codex", &json!({"type": "agent-turn-complete"})),
+            Some(HookEvent::Stop)
+        );
+        assert_eq!(event_of("codex", &json!({"type": "other"})), None);
+    }
+
+    #[test]
+    fn 状态_钩子和按键() {
+        use HookState::*;
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let state = |hooked: Option<Hooked>| hooked.map(|h| h.state);
+
+        let ready = next(None, "claude", HookEvent::Ready, at(0));
+        assert_eq!(
+            ready.map(|h| (h.state, h.stopped, h.starts)),
+            Some((Ready, None, true))
+        );
+        let working = next(ready, "claude", HookEvent::Work, at(1));
+        assert_eq!(working.unwrap().work(at(30)), Some(at(30)), "在干的是现在");
+        let done = next(working, "claude", HookEvent::Stop, at(40));
+        assert_eq!(done.unwrap().work(at(99)), Some(at(40)));
+        // `/clear` 不改
+        assert_eq!(next(done, "claude", HookEvent::Ready, at(50)), done);
+
+        // Esc 打断、Ctrl+C；等确认时答了接着干
+        assert_eq!(state(typed(working, b"\x1b", at(5))), Some(Done));
+        assert_eq!(state(typed(working, b"\x03", at(5))), Some(Done));
+        assert_eq!(state(typed(working, b"\x1b[A", at(5))), Some(Working));
+        let asking = next(working, "claude", HookEvent::Ask, at(6));
+        assert_eq!(asking.unwrap().stopped, Some(at(6)));
+        assert_eq!(state(typed(asking, b"1", at(7))), Some(Working));
+        assert_eq!(state(typed(asking, b"\x1b", at(7))), Some(Done));
+        // 还当在干的，闲了 60 秒改成做完，从闲下来时算
+        let idle = next(working, "claude", HookEvent::Idle, at(100));
+        assert_eq!(
+            idle.map(|h| (h.state, h.stopped)),
+            Some((Done, Some(at(40))))
+        );
+        assert_eq!(next(asking, "claude", HookEvent::Idle, at(100)), asking);
+
+        // Codex 只报做完：回车以后改回看屏幕
+        let codex = next(None, "codex", HookEvent::Stop, at(10));
+        assert_eq!(codex.map(|h| (h.state, h.starts)), Some((Done, false)));
+        assert_eq!(typed(codex, b"\r", at(11)), None);
+        assert_eq!(typed(done, b"\r", at(41)), done);
+    }
+}

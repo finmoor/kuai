@@ -171,17 +171,119 @@ pub fn same_path(a: &str, b: &str) -> bool {
     canonical(a) == canonical(b)
 }
 
+/// 目录 `dir` 是不是在 `root` 里（就是它或者在它下面），比法同 [`same_path`]。
+pub fn inside(dir: &str, root: &str) -> bool {
+    let (dir, root) = (canonical(dir), canonical(root));
+    dir == root || (dir.strip_prefix(&root)).is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// 新建工作树默认放在哪：仓库旁边的 `<仓库>.worktrees/<名字>`，名字是分支名把斜杠换成横线。
 /// 分隔符跟着仓库路径的写法。
 pub fn default_path(repo: &str, branch: &str) -> String {
     let root = repo.trim_end_matches(['/', '\\']);
-    let sep = if root.contains('\\') { '\\' } else { '/' };
+    in_dir(&format!("{root}.worktrees"), branch)
+}
+
+/// 新工作树放在目录 `dir` 下时的位置：`dir/<名字>`，名字同 [`default_path`]。分隔符跟着 `dir` 的写法。
+pub fn in_dir(dir: &str, branch: &str) -> String {
+    let dir = dir.trim_end_matches(['/', '\\']);
+    let sep = if dir.contains('\\') { '\\' } else { '/' };
     let name: String = branch
         .trim()
         .chars()
         .map(|c| if matches!(c, '/' | '\\') { '-' } else { c })
         .collect();
-    format!("{root}.worktrees{sep}{name}")
+    format!("{dir}{sep}{name}")
+}
+
+/// 新建会话时新开的工作树（`chat.open`、`term.open` 的 `worktree`，能力 `worktree`）：kuaid 按仓库的
+/// 设置（[`crate::store::WorktreeSetup`]）建好、拷文件，会话开在里面，准备命令先在会话里运行。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NewWorktree {
+    /// 新分支的名字
+    pub branch: String,
+    /// 从哪个提交开
+    #[serde(default)]
+    pub base: crate::tasks::WorktreeBase,
+}
+
+/// 为会话新建的工作树（[`crate::protocol::TermInfo::made`]）：会话结束时按仓库的设置删、问或留着。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Made {
+    /// 仓库（主工作树）
+    pub repo: String,
+    pub path: String,
+    pub branch: String,
+    /// 开出来的那个提交
+    pub base: String,
+}
+
+/// 为会话新建的工作树现在怎样（`worktree.status`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    /// 目录还在
+    #[serde(default)]
+    pub exists: bool,
+    /// 没提交的文件（改了的、没跟踪的）
+    #[serde(default)]
+    pub changed: u32,
+    /// 分支上开出来以后的提交
+    #[serde(default)]
+    pub commits: u32,
+    /// 这些提交都推送了
+    #[serde(default)]
+    pub pushed: bool,
+}
+
+/// 仓库的一个工作树（`worktree.list`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Row {
+    pub path: String,
+    /// 检出的分支；分离的 HEAD 是空的
+    #[serde(default)]
+    pub branch: String,
+    /// 主工作树
+    #[serde(default)]
+    pub main: bool,
+    /// 目录已经没了
+    #[serde(default)]
+    pub gone: bool,
+    /// 没提交的文件
+    #[serde(default)]
+    pub changed: u32,
+}
+
+/// 拷贝的文件的模式对不对得上路径（相对仓库根、正斜杠）：`*` 是一段里任意几个字，`?` 是一个字，
+/// `**` 可以跨几段；没有斜杠的模式只比最后一段（哪一层的都算）。
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    let pattern = pattern
+        .trim()
+        .trim_start_matches("./")
+        .trim_end_matches('/');
+    let path = path.trim_end_matches('/');
+    let (pattern, path) = match pattern.contains('/') {
+        true => (pattern.trim_start_matches('/'), path),
+        false => (pattern, path.rsplit('/').next().unwrap_or(path)),
+    };
+    let (p, s): (Vec<char>, Vec<char>) = (pattern.chars().collect(), path.chars().collect());
+    wild(&p, &s)
+}
+
+fn wild(p: &[char], s: &[char]) -> bool {
+    match p.first() {
+        None => s.is_empty(),
+        Some('*') if p.get(1) == Some(&'*') => {
+            // `**`：后面的斜杠一起算（`a/**/b` 也对得上 `a/b`），接着的部分从一段的开头对
+            let rest = &p[2..];
+            let rest = rest.strip_prefix(&['/']).unwrap_or(rest);
+            (0..=s.len()).any(|i| (i == 0 || s[i - 1] == '/') && wild(rest, &s[i..]))
+        }
+        Some('*') => (0..=s.len())
+            .take_while(|&i| i == 0 || s[i - 1] != '/')
+            .any(|i| wild(&p[1..], &s[i..])),
+        Some('?') => s.first().is_some_and(|&c| c != '/') && wild(&p[1..], &s[1..]),
+        Some(c) => s.first() == Some(c) && wild(&p[1..], &s[1..]),
+    }
 }
 
 /// 工作树的位置写短一点：仓库里面的写相对路径，仓库旁边的写 `../…`，别处的原样。
@@ -220,6 +322,33 @@ pub fn made_by(path: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 拷贝的模式() {
+        assert!(glob_match(".env*", ".env"));
+        assert!(glob_match(".env*", ".env.local"));
+        assert!(
+            glob_match(".env*", "web/.env.local"),
+            "没有斜杠的哪一层都算"
+        );
+        assert!(!glob_match(".env*", "env"));
+        assert!(glob_match("config/local.json", "config/local.json"));
+        assert!(glob_match("/config/*.json", "config/a.json"));
+        assert!(
+            !glob_match("config/*.json", "config/sub/a.json"),
+            "* 不跨段"
+        );
+        assert!(glob_match("config/**/*.json", "config/sub/a.json"));
+        assert!(glob_match("config/**/a.json", "config/a.json"));
+        assert!(!glob_match("config/**/b.json", "config/ab.json"));
+        assert!(glob_match("data/", "data"));
+        assert!(glob_match("密钥?.txt", "密钥1.txt"));
+        assert_eq!(in_dir("D:\\wt\\", "kuai/fix"), "D:\\wt\\kuai-fix");
+        assert_eq!(
+            default_path("/r/app", "kuai/fix"),
+            "/r/app.worktrees/kuai-fix"
+        );
+    }
 
     #[test]
     fn 解析清单() {
@@ -395,5 +524,14 @@ mod tests {
             Some("Codex")
         );
         assert_eq!(made_by("/data/repo.worktrees/x"), None);
+    }
+
+    #[test]
+    fn 在不在目录里() {
+        assert!(inside("/a/b.worktrees/x/src", "/a/b.worktrees/x"));
+        assert!(inside("/a/b.worktrees/x/", "/a/b.worktrees/x"));
+        assert!(!inside("/a/b.worktrees/x-2", "/a/b.worktrees/x"));
+        assert!(inside("C:\\Src\\App\\lib", "c:/src/app"));
+        assert!(!inside("/A/b", "/a"));
     }
 }

@@ -154,6 +154,13 @@ pub enum RepoEvent {
     Window(RepoEntry),
     /// 到会话页看这个会话（详情面板里点的）
     Terminal(crate::term_board::TermId),
+    /// 批注整理成的话填进会话 `id`（见 [`crate::notes`]）：`notes` 是这个仓库的哪几条，交出去以后删掉
+    Fill {
+        entry: RepoEntry,
+        id: crate::term_board::TermId,
+        text: String,
+        notes: Vec<u64>,
+    },
     /// 换了一页（Git、终端、文件）：主窗口记下显示着的是哪一页
     Page,
 }

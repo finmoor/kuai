@@ -141,6 +141,7 @@ impl RepoView {
             self.stash_menu(cx),
         );
         let more = super::more_tools("repo-more", self.head_menu(cx));
+        let notes = self.render_notes_chip(cx);
         h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
@@ -150,6 +151,7 @@ impl RepoView {
             .child(self.render_crumb(cx))
             .children(pill)
             .child(div().flex_1().min_w(px(12.)))
+            .children(notes.map(|chip| div().flex_none().mr(px(6.)).child(chip)))
             .child(self.render_act(
                 fetch,
                 labels,

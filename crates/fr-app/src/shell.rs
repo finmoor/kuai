@@ -221,9 +221,12 @@ pub fn terminal_launch(
     cx: &mut App,
 ) -> Result<Launch, String> {
     let root = entry.path.trim_end_matches(['/', '\\']);
-    let cwd = match dir.is_empty() {
-        true => entry.path.clone(),
-        false => format!("{root}/{dir}"),
+    // 已有的工作树给的是完整路径
+    let absolute = dir.starts_with(['/', '\\']) || dir.as_bytes().get(1) == Some(&b':');
+    let cwd = match (dir.is_empty(), absolute) {
+        (true, _) => entry.path.clone(),
+        (false, true) => dir.to_string(),
+        (false, false) => format!("{root}/{dir}"),
     };
     let Some(server) = &entry.server else {
         let preferred = app.read(cx).settings.terminal_shell.clone();
@@ -255,6 +258,8 @@ pub fn terminal_launch(
             shell: command,
             fallback: Some(local),
             first: None,
+            worktree: None,
+            made: None,
             ssh: None,
         });
     };
@@ -270,6 +275,8 @@ pub fn terminal_launch(
         shell: Vec::new(),
         fallback: None,
         first: None,
+        worktree: None,
+        made: None,
         ssh: None,
     })
 }

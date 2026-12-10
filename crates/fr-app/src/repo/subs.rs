@@ -529,6 +529,17 @@ impl RepoView {
                     }
                     RepoEvent::Window(entry) => cx.emit(RepoEvent::Window(entry.clone())),
                     RepoEvent::Terminal(id) => cx.emit(RepoEvent::Terminal(id.clone())),
+                    RepoEvent::Fill {
+                        entry,
+                        id,
+                        text,
+                        notes,
+                    } => cx.emit(RepoEvent::Fill {
+                        entry: entry.clone(),
+                        id: id.clone(),
+                        text: text.clone(),
+                        notes: notes.clone(),
+                    }),
                     RepoEvent::Page => cx.emit(RepoEvent::Page),
                     RepoEvent::Rename(_) => {}
                 })

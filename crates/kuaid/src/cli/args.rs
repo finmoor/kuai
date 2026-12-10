@@ -44,12 +44,20 @@ pub enum Cmd {
     Autostart(AutostartCmd),
     #[command(subcommand, about = tr("此主机的代理"))]
     Proxy(ProxyCmd),
+    #[command(subcommand, about = tr("AI 工作时阻止此主机睡眠"))]
+    Awake(AwakeCmd),
+    #[command(subcommand, about = tr("休眠闲置的对话会话"))]
+    Sleep(SleepCmd),
+    #[command(subcommand, about = tr("新建会话开的工作树：仓库的设置、列出、删除"))]
+    Worktree(WorktreeCmd),
     #[command(about = tr("程序和数据文件的位置"))]
     Paths,
     #[command(about = tr("常驻进程日志"))]
     Log(LogArgs),
     #[command(about = tr("订阅额度"))]
     Quota(QuotaArgs),
+    #[command(about = tr("此主机上 AI 程序的版本和登录状态"))]
+    Programs(ProgramsArgs),
     #[command(about = tr("程序在此主机上可用的模型和权限模式"))]
     Models(ModelsArgs),
     #[command(about = tr("直接调用接口"))]
@@ -144,6 +152,34 @@ pub enum AutostartCmd {
 }
 
 #[derive(Subcommand)]
+pub enum AwakeCmd {
+    #[command(about = tr("开关和当前情况"))]
+    Status,
+    #[command(about = tr("开启：有会话正在工作时阻止此主机睡眠"))]
+    Enable,
+    #[command(about = tr("关闭：不再阻止睡眠"))]
+    Disable,
+}
+
+#[derive(Subcommand)]
+pub enum SleepCmd {
+    #[command(about = tr("开关和闲置时长"))]
+    Status,
+    #[command(about = tr("开启：对话会话闲置后结束程序，发送消息时恢复"))]
+    Enable {
+        #[arg(
+            long,
+            value_name = trc("参数名", "分钟"),
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(fr_core::store::SLEEP_AFTER_MAX)),
+            help = tr("闲置多少分钟后休眠")
+        )]
+        after: Option<u32>,
+    },
+    #[command(about = tr("关闭：不再休眠"))]
+    Disable,
+}
+
+#[derive(Subcommand)]
 pub enum ProxyCmd {
     #[command(about = tr("代理的地址和状态"))]
     Status,
@@ -169,6 +205,12 @@ pub struct LogArgs {
     pub tail: Option<usize>,
     #[arg(long, value_name = trc("参数名", "时间"), help = tr("仅显示指定时间之后的日志，例如 10m、2h、2026-12-07 09:00"))]
     pub since: Option<String>,
+}
+
+#[derive(Args)]
+pub struct ProgramsArgs {
+    #[arg(long, help = tr("重新读取，不使用缓存"))]
+    pub refresh: bool,
 }
 
 #[derive(Args)]
@@ -327,7 +369,7 @@ pub struct SessionTarget {
 /// `session new`：默认新建终端；`--chat` 新建对话会话。
 #[derive(Args)]
 pub struct SessionNew {
-    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：claude、codex、opencode 或预设的名称"))]
+    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：claude、codex、opencode、agy 或预设的名称"))]
     pub chat: Option<String>,
     #[arg(value_name = trc("参数名", "文字"), help = tr("对话的首条消息"))]
     pub text: Option<String>,
@@ -351,6 +393,12 @@ pub struct SessionNew {
     pub wait: bool,
     #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
     pub timeout: Option<String>,
+    #[arg(long, value_name = trc("参数名", "会话"), requires = "chat", help = tr("转交：带上此对话会话的对话接着做，原会话的程序结束；默认在原会话的目录"))]
+    pub from: Option<String>,
+    #[arg(long, value_name = trc("参数名", "分支"), conflicts_with = "from", help = tr("新开工作树和此分支，会话开在其中；按仓库的工作树设置拷文件、运行准备命令"))]
+    pub worktree: Option<String>,
+    #[arg(long, requires = "worktree", help = tr("新工作树从远程默认分支的最新提交开（先获取）"))]
+    pub remote: bool,
 }
 
 /// 对话会话的权限模式（`fr_core::agent::Mode` 的编号），各程序支持的见 `kuai models`。
@@ -457,6 +505,49 @@ pub enum RepoCmd {
         #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
         repos: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum WorktreeCmd {
+    #[command(about = tr("仓库的工作树设置"))]
+    Show {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称"))]
+        repo: String,
+    },
+    #[command(about = tr("修改仓库的工作树设置；未给出的不变"))]
+    Set {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称"))]
+        repo: String,
+        #[arg(long, value_name = trc("参数名", "目录"), help = tr("新工作树放在此目录下；空字符串表示仓库旁边的 <仓库>.worktrees"))]
+        dir: Option<String>,
+        #[arg(long, value_name = trc("参数名", "命令"), help = tr("建好以后先运行的命令；空字符串表示不运行"))]
+        prep: Option<String>,
+        #[arg(long, value_name = trc("参数名", "模式"), help = tr("拷进新工作树的被忽略的文件，可重复；只给一个空字符串表示不拷"))]
+        copy: Option<Vec<String>>,
+        #[arg(long, value_enum, value_name = trc("参数名", "处理"), help = tr("会话结束后"))]
+        after: Option<AfterArg>,
+    },
+    #[command(about = tr("列出仓库的工作树"))]
+    List {
+        #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称"))]
+        repo: String,
+    },
+    #[command(about = tr("删除工作树，保留分支"))]
+    Remove {
+        #[arg(value_name = trc("参数名", "目录"))]
+        path: String,
+    },
+}
+
+/// 会话结束后怎么处理为它新建的工作树（`fr_core::store::AfterEnd`）。
+#[derive(Clone, Copy, ValueEnum)]
+pub enum AfterArg {
+    #[value(help = trc("工作树", "保留"))]
+    Keep,
+    #[value(help = tr("询问（在界面上结束时）"))]
+    Ask,
+    #[value(help = tr("无改动时删除"))]
+    Clean,
 }
 
 #[derive(Subcommand)]
@@ -1023,6 +1114,8 @@ pub struct TaskFields {
     pub command: Option<String>,
     #[arg(long, value_name = trc("参数名", "时间"), help = tr("manual、hourly、daily 09:00、weekdays 09:00、weekly 1,3,5 09:00、once 2026-12-24 09:00，或 cron 表达式"))]
     pub schedule: Option<String>,
+    #[arg(long, value_name = trc("参数名", "命令"), help = tr("运行前检查：退出码不为 0 时跳过这次；- 表示不检查"))]
+    pub check: Option<String>,
     #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("每次运行新建工作树"))]
     pub worktree: Option<WorktreeArg>,
     #[arg(long, value_name = "yes|no", help = tr("替程序信任运行的目录"))]

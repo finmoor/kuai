@@ -514,6 +514,13 @@ const PROGRAMS: [(&str, &str); 4] = [
     ("agy", "antigravity"),
 ];
 
+/// 内置的那几个程序（进程名 `bin`）的图标。
+pub fn builtin_icon(bin: &str) -> Option<&'static str> {
+    (PROGRAMS.iter())
+        .find(|(program, _)| *program == bin)
+        .map(|(_, icon)| *icon)
+}
+
 /// 终端里在跑的程序画哪个图标（会话页、仓库终端页侧栏的行）：先按预设的命令认（第一个词是这个
 /// 程序），再按内置的那几个的进程名认。认不出是 None。
 pub fn program_icon(machine: &str, programs: &[String], cx: &App) -> Option<String> {

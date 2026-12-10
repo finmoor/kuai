@@ -10,7 +10,9 @@
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
 //!
 //! 还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。代理
-//! （[`Store::proxy`]）同理：这台电脑上启动的程序经它访问网络。
+//! （[`Store::proxy`]）同理：这台电脑上启动的程序经它访问网络。AI 干活时不睡眠
+//! （[`Store::awake_off`]）、休眠闲置的对话会话（[`Store::sleep_off`]）也是这台电脑的事；仓库的
+//! 工作树设置（[`Store::worktrees`]）同理：工作树建在这台电脑上。
 //! 还有 SSH 页的东西：主机（[`Store::hosts`]）、分组、快捷命令。它们由这台电脑发起连接，
 //! 连着这台的哪个 Kuai 都能改；密码、口令另存（见 kuaid 的 `sshx::secrets`）。SSH 页的主机和
 //! `servers`（这台电脑的 Kuai 管理的主机）是两张表，互不相干。
@@ -84,6 +86,85 @@ pub struct Store {
     /// 后台服务（那个服务不一定经代理）。见 [`crate::task::opencode_standalone`]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opencode_standalone: bool,
+    /// AI 干活时不挡这台电脑睡眠（「常驻进程」里的开关关了）。默认挡，见 kuaid 的 `awake`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awake_off: bool,
+    /// 闲置的对话会话不休眠（「常驻进程」里的开关关了）。默认休眠，见 kuaid 的 `agent::start_sleep`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sleep_off: bool,
+    /// 对话会话闲置多少分钟后休眠；0 是默认的 [`SLEEP_AFTER`]（见 [`Store::sleep_minutes`]）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sleep_after: u32,
+    /// 各仓库的工作树设置，按仓库路径；没设的用默认（见 [`Store::worktree_of`]）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktrees: BTreeMap<String, WorktreeSetup>,
+}
+
+/// 仓库的工作树设置：新建会话开新工作树时用（[`crate::worktree::NewWorktree`]），此仓库的所有会话
+/// 共用。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSetup {
+    /// 新工作树放在哪个目录下；空着是仓库旁边的 `<仓库>.worktrees`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    /// 建好以后在工作树里先运行的命令
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prep: String,
+    /// 从仓库拷进新工作树的被忽略的文件，一个模式一项（见 [`crate::worktree::glob_match`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy: Vec<String>,
+    /// 会话结束后怎么处理为它新建的工作树
+    #[serde(default, skip_serializing_if = "is_ask")]
+    pub after: AfterEnd,
+}
+
+impl WorktreeSetup {
+    /// 去掉首尾的空白、空着的模式。
+    fn tidy(&self) -> WorktreeSetup {
+        WorktreeSetup {
+            dir: self.dir.trim().to_string(),
+            prep: self.prep.trim().to_string(),
+            copy: (self.copy.iter())
+                .map(|pattern| pattern.trim().to_string())
+                .filter(|pattern| !pattern.is_empty())
+                .collect(),
+            after: self.after,
+        }
+    }
+}
+
+/// 会话结束后怎么处理为它新建的工作树。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterEnd {
+    /// 留着
+    Keep,
+    /// 问（在界面上结束时；别处结束的留着）
+    #[default]
+    Ask,
+    /// 没有未提交的改动就删掉（分支留着）
+    Clean,
+}
+
+fn is_ask(after: &AfterEnd) -> bool {
+    *after == AfterEnd::Ask
+}
+
+/// 对话会话默认闲置多少分钟后休眠
+pub const SLEEP_AFTER: u32 = 30;
+/// 闲置时长最多设多少分钟（一天）
+pub const SLEEP_AFTER_MAX: u32 = 24 * 60;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// 闲置时长写成字：整小时写「N 小时」，别的写「N 分钟」。
+pub fn sleep_text(minutes: u32) -> String {
+    match minutes >= 60 && minutes.is_multiple_of(60) {
+        true => tf!("{n} 小时", n = minutes / 60),
+        false => tf!("{n} 分钟", n = minutes),
+    }
 }
 
 /// 一个工作区。
@@ -497,6 +578,21 @@ pub enum Op {
     SetOpencodeStandalone {
         on: bool,
     },
+    /// AI 干活时挡不挡这台电脑睡眠（[`Store::awake_off`] 的反面）
+    SetAwake {
+        on: bool,
+    },
+    /// 休不休眠闲置的对话会话（[`Store::sleep_off`] 的反面）；`after` 是闲置多少分钟后休眠，0 不改
+    SetSleep {
+        on: bool,
+        #[serde(default)]
+        after: u32,
+    },
+    /// 仓库的工作树设置（[`Store::worktrees`]）；设成默认的就去掉
+    SetWorktree {
+        path: String,
+        setup: WorktreeSetup,
+    },
 }
 
 impl Op {
@@ -515,6 +611,10 @@ impl Op {
             Op::RenameRepo { path, name } => Op::RenameRepo {
                 path: fix(path),
                 name: name.clone(),
+            },
+            Op::SetWorktree { path, setup } => Op::SetWorktree {
+                path: fix(path),
+                setup: setup.clone(),
             },
             Op::AddToWorkspace { id, repo } => Op::AddToWorkspace {
                 id: id.clone(),
@@ -816,8 +916,48 @@ impl Store {
                 };
             }
             Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
+            Op::SetAwake { on } => self.awake_off = !*on,
+            Op::SetSleep { on, after } => {
+                if *after > SLEEP_AFTER_MAX {
+                    bail!(
+                        "{}",
+                        tf!("闲置时长须为 1～{max} 分钟", max = SLEEP_AFTER_MAX)
+                    );
+                }
+                self.sleep_off = !*on;
+                if *after > 0 {
+                    self.sleep_after = *after;
+                }
+            }
+            Op::SetWorktree { path, setup } => {
+                let key = (self.worktrees.keys())
+                    .find(|key| same_path(key, path, windows))
+                    .cloned()
+                    .unwrap_or_else(|| path.clone());
+                let setup = setup.tidy();
+                match setup == WorktreeSetup::default() {
+                    true => drop(self.worktrees.remove(&key)),
+                    false => drop(self.worktrees.insert(key, setup)),
+                }
+            }
         }
         Ok(())
+    }
+
+    /// 仓库 `path` 的工作树设置；没设是默认。
+    pub fn worktree_of(&self, path: &str, windows: bool) -> WorktreeSetup {
+        (self.worktrees.iter())
+            .find(|(key, _)| same_path(key, path, windows))
+            .map(|(_, setup)| setup.clone())
+            .unwrap_or_default()
+    }
+
+    /// 对话会话闲置多少分钟后休眠（没设是 [`SLEEP_AFTER`]）。
+    pub fn sleep_minutes(&self) -> u32 {
+        match self.sleep_after {
+            0 => SLEEP_AFTER,
+            minutes => minutes.min(SLEEP_AFTER_MAX),
+        }
     }
 
     /// 设了的代理；没设、写法不对（手改过文件）是 None。
@@ -1250,6 +1390,49 @@ fn is_machine_id(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_工作时不睡眠_默认开_关了才写进文件() {
+        let mut store = Store::default();
+        assert!(!store.awake_off);
+        let json = |store: &Store| serde_json::to_string(store).unwrap();
+        assert!(!json(&store).contains("awake_off"));
+        store.apply(&[Op::SetAwake { on: false }], false).unwrap();
+        assert!(store.awake_off);
+        assert!(json(&store).contains("\"awake_off\":true"));
+        store.apply(&[Op::SetAwake { on: true }], false).unwrap();
+        assert!(!store.awake_off);
+    }
+
+    #[test]
+    fn 休眠闲置的对话会话_默认开_30_分钟() {
+        let mut store = Store::default();
+        assert!(!store.sleep_off);
+        assert_eq!(store.sleep_minutes(), SLEEP_AFTER);
+        let json = |store: &Store| serde_json::to_string(store).unwrap();
+        assert!(!json(&store).contains("sleep"));
+        let set = |on, after| Op::SetSleep { on, after };
+        store.apply(&[set(true, 60)], false).unwrap();
+        assert_eq!(store.sleep_minutes(), 60);
+        // 只关开关：时长不变
+        store.apply(&[set(false, 0)], false).unwrap();
+        assert!(store.sleep_off);
+        assert_eq!(store.sleep_minutes(), 60);
+        assert!(json(&store).contains("\"sleep_off\":true"));
+        assert!(
+            store
+                .apply(&[set(true, SLEEP_AFTER_MAX + 1)], false)
+                .is_err()
+        );
+        // 旧版的状态文件没有这两项
+        let old: Store = serde_json::from_str("{}").unwrap();
+        assert!(!old.sleep_off);
+        assert_eq!(old.sleep_minutes(), SLEEP_AFTER);
+        assert_eq!(sleep_text(30), "30 分钟");
+        assert_eq!(sleep_text(60), "1 小时");
+        assert_eq!(sleep_text(90), "90 分钟");
+        assert_eq!(sleep_text(120), "2 小时");
+    }
 
     #[test]
     fn 改状态文件时以文件里最新的为底() {
@@ -2163,6 +2346,39 @@ mod tests {
                 .apply(&[Op::PutSnippet { snippet: empty }], false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn 工作树设置_按路径认_设回默认就删掉() {
+        let mut store = Store::default();
+        let setup = WorktreeSetup {
+            dir: " ~/wt ".into(),
+            copy: vec![".env".into(), " ".into()],
+            after: AfterEnd::Clean,
+            ..WorktreeSetup::default()
+        };
+        let set = |path: &str, setup: &WorktreeSetup| Op::SetWorktree {
+            path: path.into(),
+            setup: setup.clone(),
+        };
+        store.apply(&[set("C:/src/app", &setup)], true).unwrap();
+        // 去掉空白和空着的模式；Windows 上不分大小写、斜杠
+        let got = store.worktree_of("c:\\src\\app", true);
+        assert_eq!(got.dir, "~/wt");
+        assert_eq!(got.copy, vec![".env".to_string()]);
+        assert_eq!(got.after, AfterEnd::Clean);
+        assert_eq!(
+            store.worktree_of("C:/src/other", true),
+            WorktreeSetup::default()
+        );
+        // 默认的「询问」不写进文件
+        let text = serde_json::to_string(&WorktreeSetup::default()).unwrap();
+        assert_eq!(text, "{}");
+        // 同一个仓库换个写法改：改的是同一项；设回默认就删掉
+        store
+            .apply(&[set("c:\\src\\app", &WorktreeSetup::default())], true)
+            .unwrap();
+        assert!(store.worktrees.is_empty());
     }
 
     #[test]

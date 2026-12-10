@@ -402,6 +402,13 @@ impl Workspace {
                 ManagerEvent::RunInTerminal(entry, start) => {
                     this.new_terminal_for(entry.clone(), start.clone(), window, cx)
                 }
+                ManagerEvent::RunCommand(start) => {
+                    this.show_terms(window, cx);
+                    let start = start.clone();
+                    this.overview.update(cx, |overview, cx| {
+                        overview.new_bare_with(start, window, cx)
+                    });
+                }
             }),
             cx.subscribe_in(
                 &tasks_page,
@@ -1969,6 +1976,12 @@ impl Workspace {
                     this.go_to_terminal(&row, window, cx);
                 }
             }
+            RepoEvent::Fill {
+                entry,
+                id,
+                text,
+                notes,
+            } => this.fill_session(entry, id, text, notes, window, cx),
             RepoEvent::NewTerminal { entry, dir, start } => {
                 this.show_terms(window, cx);
                 let (entry, dir, start) = (entry.clone(), dir.clone(), start.clone());
@@ -2087,6 +2100,55 @@ impl Workspace {
         self.overview
             .update(cx, |overview, cx| overview.reveal_term(&slot, window, cx));
         self.seen_terminal(row, window, cx);
+    }
+
+    /// 批注填进会话（[`crate::notes`]）：对话会话填进输入框，发出去以后删批注；终端里的 AI 当粘贴送进
+    /// 它的输入框，送到了就删。然后到会话页显示它，看过再发。
+    fn fill_session(
+        &mut self,
+        entry: &RepoEntry,
+        id: &TermId,
+        text: &str,
+        notes: &[u64],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.board.read(cx).row(id) else {
+            let text = tr("会话已结束或主机连接已断开。");
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        };
+        log::info!("批注填入会话：{}（{} 条）", id.term, notes.len());
+        if row.agent.is_some() {
+            crate::chat::fill(id, text, entry.clone(), notes.to_vec(), window, cx);
+            self.go_to_terminal(&row, window, cx);
+            return;
+        }
+        let Some(conn) = self.board.read(cx).conn(&id.machine) else {
+            let host = self.app.read(cx).machine_name(&id.machine);
+            window.push_notification(Notification::warning(tf!("{host} 未连接。", host)), cx);
+            return;
+        };
+        self.go_to_terminal(&row, window, cx);
+        let call = conn.term_send(&fr_core::protocol::TermSend {
+            term: id.term.clone(),
+            text: text.to_string(),
+            paste: true,
+            enter: false,
+        });
+        let (entry, notes) = (entry.clone(), notes.to_vec());
+        cx.spawn_in(window, async move |_, cx| {
+            let result = call.await;
+            cx.update(|window, cx| match result {
+                Ok(()) => crate::notes::remove(&entry, &notes, cx),
+                Err(err) => {
+                    let text = tf!("填入失败：{err}", err = format!("{err:#}"));
+                    window.push_notification(Notification::error(text), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 看过这个终端了：不再算「已停下、没看过」，说它停下了的那条提醒用不着了。

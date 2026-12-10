@@ -1853,6 +1853,26 @@ fn 定时任务到点开终端输入命令_结束时存下画面_没改动的工
 }
 
 #[test]
+fn 定时任务_运行前检查不通过就跳过_不开终端() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-task-check");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let mut client = home.connect(&exe);
+    client.hello();
+    client.call("task.apply", echo_task(&repo, json!({ "check": "exit 3" })));
+    let skipped = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(skipped["outcome"], "skipped", "{skipped}");
+    assert_eq!(skipped["reason"], "检查退出码 3", "{skipped}");
+    assert!(skipped["term"].is_null(), "{skipped}");
+    assert!(client.terms().is_empty(), "不该开终端");
+    // 通过的照常运行
+    client.call("task.apply", echo_task(&repo, json!({ "check": "exit 0" })));
+    let started = client.call("task.run", json!({ "id": "t1" }));
+    assert_eq!(started["outcome"], "started", "{started}");
+}
+
+#[test]
 fn 定时任务_工作树里有改动就留着() {
     let mut home = Home::new();
     home.env = vec![("FR_KUAID_TASK_TICK".into(), "300".into())];
@@ -2022,6 +2042,41 @@ fn fake_codex(home: &Home, background: Option<u32>) -> String {
     ];
     std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
     format!("{} /d /c {}", exe.display(), script.display())
+}
+
+#[test]
+fn ai_程序工作时挡住睡眠_停下以后放开_关掉开关马上放开() {
+    let mut home = Home::new();
+    home.env = vec![("FR_KUAID_AWAKE_FAST".into(), "1".into())];
+    let exe = home.install("1.0.0-awake");
+    let command = fake_codex(&home, None);
+    let mut client = home.connect(&exe);
+    client.hello();
+    let awake = |client: &mut Client| client.call("daemon.status", json!({}))["awake"].clone();
+    let now = awake(&mut client);
+    assert_eq!(now["on"], true, "默认开：{now}");
+    assert_ne!(now["held"], true, "没有会话在工作：{now}");
+
+    // 终端里的假 Codex 干 5 秒活：挡住，干完停在输入上，过一会儿放开
+    let (_, opened) = client.open("awake", &home.dir);
+    client.line(&opened.term, &command);
+    wait_until("挡住睡眠", || {
+        let now = awake(&mut client);
+        now["held"] == true && now["working"].as_u64() >= Some(1)
+    });
+    wait_until("干完以后放开", || awake(&mut client)["held"] != true);
+
+    // 又在工作时关掉开关：马上放开
+    client.line(&opened.term, &command);
+    wait_until("又挡住", || awake(&mut client)["held"] == true);
+    client.call(
+        "state.apply",
+        json!({ "ops": [{ "op": "set_awake", "on": false }] }),
+    );
+    wait_until("关掉以后放开", || {
+        let now = awake(&mut client);
+        now["on"] == false && now["held"] != true
+    });
 }
 
 /// 运行记录里编号是 `id` 的那次。

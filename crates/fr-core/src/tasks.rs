@@ -70,6 +70,10 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell: Vec<String>,
     pub schedule: Schedule,
+    /// 运行前检查：到点先在仓库（没选仓库的在任务目录）里像在终端里那样运行这条命令，退出码不为 0
+    /// 就跳过这次（记「已跳过」和退出码），不建工作树、不开程序。空着不检查（能力 `task_check`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub check: String,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]
@@ -851,6 +855,7 @@ mod tests {
             schedule: Schedule::Daily {
                 time: Time::new(9, 0),
             },
+            check: String::new(),
             enabled: true,
             missed: Missed::CatchUp,
             overlap: Overlap::Skip,

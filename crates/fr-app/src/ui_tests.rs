@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
+use gpui_kit::test::{
+    TestAppContextExt as _, TestEventExt as _, TestQueryExt as _, TestWindowExt as _,
+};
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use crate::machines::LOCAL;
@@ -300,5 +302,242 @@ async fn 冲突在合并编辑器里全部采纳传入_提交合并(cx: &mut Tes
     let subject = git(&repo, &["log", "-1", "--format=%s"]);
     assert!(subject.starts_with("Merge branch 'other'"), "{subject}");
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 常驻进程里关掉_ai_工作时不睡眠_主机上跟着关(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Daemon, window, cx)
+        })
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "daemon-awake"))
+        .await;
+    let awake = |ui: &Ui| -> serde_json::Value {
+        serde_json::from_str(&ui.kuai(&["awake", "status", "--json"])).unwrap()
+    };
+    assert_eq!(awake(&ui)["on"], true, "默认开");
+    in_window(cx, handle, |window, cx| window.click("daemon-awake", cx));
+    wait(cx, "主机上关了", |_| awake(&ui)["on"] == false).await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 常驻进程里改休眠的闲置时长_关掉开关_主机上跟着改(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Daemon, window, cx)
+        })
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, "daemon-sleep-after")
+    })
+    .await;
+    let sleep = |ui: &Ui| -> serde_json::Value {
+        serde_json::from_str(&ui.kuai(&["sleep", "status", "--json"])).unwrap()
+    };
+    let now = sleep(&ui);
+    assert_eq!(
+        (now["on"].as_bool(), now["after"].as_u64()),
+        (Some(true), Some(30)),
+        "默认开、30 分钟"
+    );
+    in_window(cx, handle, |window, cx| {
+        window.click("daemon-sleep-after", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        !window.find_all_by_label("闲置 1 小时").is_empty()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        click_label(window, "闲置 1 小时", cx)
+    });
+    wait(cx, "主机上改成 1 小时", |_| {
+        sleep(&ui)["after"] == 60
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("daemon-sleep", cx));
+    wait(cx, "主机上关了", |_| sleep(&ui)["on"] == false).await;
+    // 关着时不能选时长
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "daemon-sleep-after") && !ready(window, "daemon-sleep-after")
+    })
+    .await;
+    assert_eq!(sleep(&ui)["after"], 60, "关开关不改时长");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 本地修改里写批注_改字_清单里复制出整理好的话_删掉(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let repo = changed_repo(&ui, "notes");
+    let (handle, _) = open_changes(&ui, Ui::settings(), &repo, cx).await;
+    in_window(cx, handle, |window, cx| {
+        window.within("unstaged").click(FIRST_FILE, cx)
+    });
+    // 改动：块标题、删掉的 one（第 0、1 行）、加上的 two（第 2 行）
+    let added = ("note-line", 2usize);
+    cx.wait_for(handle, WAIT, |window, _| window.try_find(added).is_some())
+        .await;
+    // 悬停那一行才出按钮：先把鼠标移过去
+    in_window(cx, handle, |window, cx| {
+        let at = window.find(added).bounds().center();
+        window.pointer_move(at, None, cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, added))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(added, cx);
+        window.input("改成", cx);
+        // 在框里打空格是打字，不是暂存选中的行
+        window.press("space", cx);
+        window.input("从配置读", cx);
+        window.click("note-save", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("note-edit", 0usize)) && shown(window, "repo-notes-chip")
+    })
+    .await;
+    let saved = ui.dir.join("settings.notes.json");
+    assert!(read(&saved).contains("改成 从配置读"), "{}", read(&saved));
+
+    // 改字：Ctrl+Enter 存
+    in_window(cx, handle, |window, cx| {
+        window.click(("note-edit", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "note-save"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.input("，默认 99", cx);
+        window.press("ctrl-enter", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "note-save") && shown(window, ("note-edit", 0usize))
+    })
+    .await;
+    assert!(
+        read(&saved).contains("改成 从配置读，默认 99\""),
+        "{}",
+        read(&saved)
+    );
+
+    // 清单里复制：整理好的一句话
+    in_window(cx, handle, |window, cx| window.click("repo-notes-chip", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "notes-copy"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("notes-copy", cx));
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("请按下面的批注修改（行号对应当前工作区）：\n\n1. a.txt:1\n   改成 从配置读，默认 99")
+    );
+
+    // 删掉：卡片和顶栏的「批注 1」都没了
+    in_window(cx, handle, |window, cx| {
+        window.click(("note-delete", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "repo-notes-chip") && window.try_find(("note-edit", 0usize)).is_none()
+    })
+    .await;
+    assert!(!read(&saved).contains("从配置读"), "{}", read(&saved));
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 新建会话开在新工作树_结束时问删不删_删了分支还在(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "worktree");
+    std::fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-q", "-m", "ignore"]);
+    std::fs::write(repo.join(".env"), "KEY=1").unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    ui.kuai(&["worktree", "set", &path, "--copy", ".env"]);
+    let mut settings = Ui::settings();
+    // 命令提示符、sh 不把输入记进历史文件
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 新建会话：在哪里工作选新工作树，填分支名
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "overview-new-repo"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-new-repo", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "new-place-chip"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("new-place-chip", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "place-new"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("place-new", cx);
+        window.input("kuai/ui-test", cx);
+    });
+    in_window(cx, handle, |window, cx| window.click("new-begin", cx));
+
+    // 开在新工作树里，被忽略的 .env 拷过去了
+    let (_, item) = first_terminal(&ui, handle, cx).await;
+    let tree = fr_core::worktree::default_path(&path, "kuai/ui-test");
+    let cwd = item["cwd"].as_str().unwrap_or_default();
+    assert!(fr_core::worktree::same_path(cwd, &tree), "{cwd} != {tree}");
+    assert_eq!(read(&Path::new(&tree).join(".env")), "KEY=1");
+    assert_eq!(item["made"]["branch"], "kuai/ui-test", "{item}");
+
+    // 点行上的 × 结束：问删不删，删除。行的序号按左栏的行数（仓库那一行也算）
+    let index = std::rc::Rc::new(std::cell::Cell::new(None));
+    let found = index.clone();
+    cx.wait_for(handle, WAIT, move |window, _| {
+        found.set((0..20usize).find(|at| window.try_find(("hub-term", *at)).is_some()));
+        found.get().is_some()
+    })
+    .await;
+    let index = index.get().unwrap_or_default();
+    in_window(cx, handle, |window, cx| {
+        let at = window.find(("hub-term", index)).bounds().center();
+        window.pointer_move(at, None, cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("hub-end-term", index))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("hub-end-term", index), cx)
+    });
+    // shell 刚画完提示符时还算「运行中」，结束前先问一句
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "wt-remove") || shown(window, "ok")
+    })
+    .await;
+    if in_window(cx, handle, |window, _| !shown(window, "wt-remove")) {
+        in_window(cx, handle, |window, cx| window.click("ok", cx));
+    }
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "wt-remove"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("wt-remove", cx));
+    wait(cx, "工作树删了", |_| !Path::new(&tree).exists()).await;
+    let branches = git(&repo, &["branch", "--list", "kuai/ui-test"]);
+    assert!(branches.contains("kuai/ui-test"), "分支留着：{branches}");
     ui.finish(cx);
 }

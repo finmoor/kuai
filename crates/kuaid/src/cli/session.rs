@@ -48,7 +48,16 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             join_wrapped,
         } => {
             let mut client = Client::connect(true)?;
-            let info = find(&mut client, &target)?;
+            let info = match find(&mut client, &target) {
+                Ok(info) => info,
+                // 已归档的对话会话按编号也读得到（转交时给新程序的是原会话的编号）
+                Err(err) => match target.session.as_deref() {
+                    Some(id) if !target.current && agent::is_agent_id(id) => {
+                        return chat_history(ctx, &mut client, id, tail.unwrap_or(50));
+                    }
+                    _ => return Err(err),
+                },
+            };
             let options = [
                 ("--area", area.is_some()),
                 ("--ansi", ansi),
@@ -227,6 +236,12 @@ fn state_label(info: &TermInfo) -> String {
         return tf!("等待代理 · {proxy}", proxy = wait.proxy.as_str());
     }
     if let Some(brief) = &info.agent {
+        if brief.handed {
+            return tr("已转交").into();
+        }
+        if brief.slept {
+            return tr("已休眠").into();
+        }
         return chat_status(brief.status).into();
     }
     if !info.alive {
@@ -683,9 +698,11 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
         prompt: String::new(),
     });
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
+    let worktree = new_worktree(&mut client, args.worktree.clone(), args.remote)?;
     let params = json!({
         "key": free_key(&mut client, &cwd)?, "cwd": cwd, "cols": cols, "rows": rows,
         "launch": launch, "start": start, "name": args.name.unwrap_or_default(),
+        "worktree": worktree,
     });
     if args.attach {
         return attach(
@@ -698,6 +715,23 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
     }
     let opened = open_detached(&mut client, m::TERM_OPEN, params)?;
     report_opened(ctx, &opened.term)
+}
+
+/// `--worktree`：新开工作树（常驻进程要认得）。
+fn new_worktree(
+    client: &mut Client,
+    branch: Option<String>,
+    remote: bool,
+) -> Result<Option<fr_core::worktree::NewWorktree>> {
+    let Some(branch) = branch else {
+        return Ok(None);
+    };
+    client.require(fr_core::protocol::CAP_WORKTREE)?;
+    let base = match remote {
+        true => fr_core::tasks::WorktreeBase::Remote,
+        false => fr_core::tasks::WorktreeBase::Head,
+    };
+    Ok(Some(fr_core::worktree::NewWorktree { branch, base }))
 }
 
 fn report_opened(ctx: &Ctx, term: &str) -> Result<()> {
@@ -957,21 +991,15 @@ fn resolve_program(client: &mut Client, query: &str, chat: bool) -> Result<(ArgS
     let style = ArgStyle::detect(&preset.command)
         .filter(|style| !chat || agent::Agent::of_style(*style).is_some());
     let style = style.ok_or_else(|| {
-        out::usage(match chat {
-            true => tf!(
-                "预设「{name}」须运行 Claude、Codex 或 OpenCode",
-                name = preset.name.as_str()
-            ),
-            false => tf!(
-                "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI",
-                name = preset.name.as_str()
-            ),
-        })
+        out::usage(tf!(
+            "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI",
+            name = preset.name.as_str()
+        ))
     })?;
     Ok((style, preset.command))
 }
 
-/// `session new --chat`：程序（claude、codex、opencode）或运行其中之一的预设。`--wait` 时首条消息
+/// `session new --chat`：程序（claude、codex、opencode、agy）或运行其中之一的预设。`--wait` 时首条消息
 /// 在开好以后再发，等这一轮的回复（同 `send --wait`）；新会话的编号写在标准错误（`--json` 时是
 /// 第一行）。
 fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
@@ -982,11 +1010,8 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
     }
     let mut client = Client::connect(true)?;
     let (style, command) = resolve_program(&mut client, program, true)?;
-    let agent = agent::Agent::of_style(style).ok_or_else(|| {
-        out::usage(tr(
-            "Antigravity CLI 没有对话会话，只能新建终端：kuai session new --preset agy",
-        ))
-    })?;
+    let agent = agent::Agent::of_style(style)
+        .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = program)))?;
     let mode = match args.mode {
         Some(mode) => {
             // 各程序支持的模式不一样（root 上 Claude 没有完全访问）：照程序报的核对
@@ -1009,12 +1034,31 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         }
         None => String::new(),
     };
-    let cwd = absolute(args.cwd.as_deref().unwrap_or("."));
+    let from = match args.from.as_deref() {
+        Some(query) => {
+            client.require(fr_core::protocol::CAP_HANDOFF)?;
+            let all = list_sessions(&mut client)?;
+            let info = pick(&all, query)?.clone();
+            if info.kind != SessionKind::Chat {
+                return Err(out::usage(tr("只能转交对话会话")));
+            }
+            Some(info)
+        }
+        None => None,
+    };
+    let cwd = match (args.cwd.as_deref(), &from) {
+        (Some(cwd), _) => absolute(cwd),
+        (None, Some(info)) => info.cwd.clone(),
+        (None, None) => absolute("."),
+    };
+    let worktree = new_worktree(&mut client, args.worktree.clone(), args.remote)?;
     let open = agent::Open {
         agent,
         command,
         key: free_key(&mut client, &cwd)?,
         cwd,
+        worktree,
+        from: from.map(|info| info.term).unwrap_or_default(),
         model: args.model.unwrap_or_default(),
         effort: args.effort.unwrap_or_default(),
         mode,

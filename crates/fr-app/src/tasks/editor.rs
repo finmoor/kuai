@@ -1,8 +1,9 @@
 //! 新建、编辑定时任务的对话框（原型见 `docs/design/scheduled-tasks/design-demos/`，第二版的对话框）。
 //!
 //! 左边是做什么、在哪做：名称、提示词、主机和仓库、在新的工作树中运行；右边是用什么、什么时候：
-//! 终端预设、模型、思考深度、时间（常用 / 高级的表达式），「更多选项」里是需要确认时、错过运行时间、
-//! 上一次仍在运行、保留会话、停下时通知。底下一直显示「将运行」的命令，跟着选的变。
+//! 终端预设、模型、思考深度、时间（常用 / 高级的表达式），「更多选项」里是运行前检查（主机的常驻进程
+//! 认得才有）、需要确认时、错过运行时间、上一次仍在运行、保留会话、停下时通知。底下一直显示「将运行」
+//! 的命令，跟着选的变。
 //!
 //! 保存时按预设拼好命令（`fr_core::task::compose`）一起存进任务：预设存在各台电脑的设置里，主机上
 //! 没有。认不出预设是哪个程序时模型、思考深度、需要确认时都灰着，提示词在程序启动后粘贴进去。
@@ -271,6 +272,8 @@ pub struct TaskEditor {
     days: Vec<u32>,
     cron: Entity<InputState>,
     more: bool,
+    /// 运行前检查的命令（[`model::Task::check`]）
+    check: Entity<InputState>,
     confirm: Confirm,
     missed: Missed,
     overlap: Overlap,
@@ -432,6 +435,10 @@ impl TaskEditor {
             .map(|task| task.launch.command.clone())
             .unwrap_or_default();
         let command = input(&command_text, tr("要运行的命令"), window, cx);
+        let check_text = (existing.as_ref())
+            .map(|task| task.check.clone())
+            .unwrap_or_default();
+        let check = input(&check_text, tr("留空不检查"), window, cx);
         // 时间：编辑时按任务的来，新建默认每天 09:00
         let schedule = existing
             .as_ref()
@@ -514,7 +521,7 @@ impl TaskEditor {
         let date = input(&date_text, "2026-11-28", window, cx);
         let cron = input(&cron_text, "*/30 * * * *", window, cx);
         let mut subscriptions = Vec::new();
-        for state in [&name, &model, &time, &date, &cron, &command] {
+        for state in [&name, &model, &time, &date, &cron, &command, &check] {
             subscriptions.push(cx.subscribe_in(
                 state,
                 window,
@@ -576,6 +583,7 @@ impl TaskEditor {
             custom: false,
             shell: Vec::new(),
             schedule: Schedule::Manual,
+            check: String::new(),
             enabled: true,
             missed: Missed::default(),
             overlap: Overlap::default(),
@@ -605,7 +613,9 @@ impl TaskEditor {
             date,
             days,
             cron,
-            more: false,
+            // 设了运行前检查的展开着：一眼看得见
+            more: !base.check.is_empty(),
+            check,
             confirm: base.confirm,
             missed: base.missed,
             overlap: base.overlap,
@@ -944,6 +954,15 @@ impl TaskEditor {
     }
 
     /// 所选主机的常驻进程以 root 运行（不知道的、没选主机的算不是）。
+    /// 选的主机认得运行前检查（常驻进程有 `task_check`）。
+    fn can_check(&self, cx: &App) -> bool {
+        let Some(machine) = &self.machine else {
+            return false;
+        };
+        (self.app.read(cx).links.get(machine))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_TASK_CHECK))
+    }
+
     fn host_root(&self, cx: &App) -> bool {
         self.book(cx).is_some_and(|book| book.file.root)
     }
@@ -1160,6 +1179,13 @@ impl TaskEditor {
             custom: self.custom,
             shell,
             schedule,
+            // 主机的常驻进程不认得的不出这一栏：编辑时原样留着（那样的主机上也不会有）
+            check: match self.can_check(cx) {
+                true => self.check.read(cx).value().trim().to_string(),
+                false => (self.editing.as_ref())
+                    .map(|old| old.check.clone())
+                    .unwrap_or_default(),
+            },
             enabled,
             missed: self.missed,
             overlap: self.overlap,
@@ -2411,6 +2437,9 @@ impl TaskEditor {
             .when(!self.more, |h| {
                 // 收着时把改过的写在后面，免得看不见
                 let mut changed: Vec<String> = Vec::new();
+                if self.can_check(cx) && !self.check.read(cx).value().trim().is_empty() {
+                    changed.push(tr("运行前检查").to_string());
+                }
                 if self.custom {
                     changed.push(tr("确认方式：命令指定").to_string());
                 } else if self.confirm != Confirm::Default {
@@ -2582,9 +2611,17 @@ impl TaskEditor {
                 cx.notify();
             }))
             .into_any_element();
+        let check = self.can_check(cx).then(|| {
+            row(
+                tr("运行前检查"),
+                Input::new(&self.check).small().into_any_element(),
+                Some(tr("退出码不为 0 时跳过这次，不运行程序。")),
+            )
+        });
         v_flex()
             .gap(px(8.))
             .child(header)
+            .children(check)
             .child(row(
                 tr("需要确认时"),
                 confirm_button,

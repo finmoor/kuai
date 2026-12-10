@@ -1567,7 +1567,7 @@ impl TaskPage {
                             })
                     }),
             );
-        // 位置、终端预设、模型、思考深度、需要确认时
+        // 位置、终端预设、模型、思考深度、需要确认时、运行前检查（设了才有）
         // 各格按内容的宽度排、再平分剩下的宽度，一行放不下就换行：主机名、仓库名、模型名长的时候
         // 不被等分的格子截断（只有一格独占一行还放不下时才截断）
         let cell = |label: &'static str, value: AnyElement| {
@@ -1708,7 +1708,16 @@ impl TaskPage {
                     .child(cell(tr("终端预设"), preset))
                     .child(cell(tr("模型"), model))
                     .child(cell(tr("思考深度"), effort))
-                    .child(cell(tr("需要确认时"), confirm)),
+                    .child(cell(tr("需要确认时"), confirm))
+                    .when(!task.check.is_empty(), |row| {
+                        row.child(cell(
+                            tr("运行前检查"),
+                            ui::clipped("task-check", task.check.clone())
+                                .text_sm()
+                                .font_family(crate::fonts::mono())
+                                .into_any_element(),
+                        ))
+                    }),
             )
             .child(command_row);
         let prompt = v_flex()

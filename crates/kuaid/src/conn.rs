@@ -84,6 +84,8 @@ pub struct Shared {
     pub repos: Arc<crate::repo::Repos>,
     /// 慢操作（`operation.*`）
     pub operations: crate::operation::Operations,
+    /// AI 干活时不让电脑睡眠
+    pub awake: crate::awake::Awake,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的
@@ -182,6 +184,7 @@ impl Shared {
             secrets,
             repos: Arc::new(crate::repo::Repos::new(events.clone())),
             operations: Default::default(),
+            awake: Default::default(),
             events,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
@@ -315,6 +318,7 @@ impl Shared {
             logon: crate::logon::status(),
             #[cfg(not(windows))]
             logon: None,
+            awake: Some(self.awake.status(!self.workspaces.get().awake_off)),
         }
     }
 
@@ -1514,7 +1518,12 @@ fn handle(
             Ok(session) => {
                 let name = text("name");
                 let (conn, shared) = (conn.clone(), shared.clone());
-                spawn(move || conn.reply(id, archive_session(&shared, &session, &name)));
+                // 为它新建的工作树照仓库的设置处理：删了的「继续」时照分支建回来
+                spawn(move || {
+                    let made = made_of(&shared, &session);
+                    conn.reply(id, archive_session(&shared, &session, &name));
+                    worktree_after(&shared, made);
+                });
             }
         },
         "relay.open" => {
@@ -1624,19 +1633,36 @@ fn handle(
             Ok(term) => {
                 let (conn, shared) = (conn.clone(), shared.clone());
                 spawn(move || {
+                    let made = made_of(&shared, &term);
                     if fr_core::agent::is_agent_id(&term) {
                         let closed = shared.agents.get(&term).is_some();
                         shared.agents.close(&term, false);
                         conn.reply(id, Ok(json!({ "closed": closed })));
-                        return;
+                    } else {
+                        let closed =
+                            shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
+                        shared.archive.forget_live(&term);
+                        conn.reply(id, Ok(json!({ "closed": closed })));
                     }
-                    let closed =
-                        shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
-                    shared.archive.forget_live(&term);
-                    conn.reply(id, Ok(json!({ "closed": closed })));
+                    worktree_after(&shared, made);
                 });
             }
         },
+        // 要运行几家的程序、上 npm 查：放到自己的线程里
+        m::PROGRAMS_STATUS => {
+            let ask = serde_json::from_value::<fr_core::programs::ProgramsAsk>(request.params)
+                .unwrap_or_default();
+            let conn = conn.clone();
+            spawn(move || {
+                let status = crate::programs::status(ask.refresh);
+                conn.reply(id, Ok(serde_json::to_value(status).unwrap_or_default()));
+            });
+        }
+        m::WORKTREE_STATUS | m::WORKTREE_REMOVE | m::WORKTREE_LIST => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (request.method.clone(), request.params);
+            spawn(move || conn.reply(id, worktree_request(&shared, &method, params)));
+        }
         // 不再等代理：终端里的命令不输入；对话会话不启动程序，排着的话还给客户端（放回输入框）
         m::SESSION_CANCEL_LAUNCH => {
             let cancelled = required(&request.params, "id").and_then(|session| {
@@ -1800,6 +1826,14 @@ fn handle(
                     }) {
                         crate::proxy::refresh();
                     }
+                    // 不睡眠的开关改了：马上照新的挡或放开
+                    if params
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, Op::SetAwake { .. }))
+                    {
+                        crate::awake::Awake::nudge(shared);
+                    }
                     Ok(serde_json::to_value(store)?)
                 });
             conn.reply(id, applied);
@@ -1859,26 +1893,37 @@ fn handle(
             *conn.auth_sock.lock().unwrap() = reported;
         }
         "term.open" => {
-            let opened = serde_json::from_value::<TermOpen>(request.params)
-                .map_err(bad)
-                .and_then(|params| {
-                    let mut env = term_env(shared, conn);
-                    if let Some(first) = &params.launch {
-                        env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
+            let params = serde_json::from_value::<TermOpen>(request.params).map_err(bad);
+            // 新开、建回工作树要一会儿（先获取远程的更久）：放到自己的线程里
+            if let Ok(params) = &params
+                && (params.worktree.is_some() || params.made.is_some())
+            {
+                let (conn, shared, params) = (conn.clone(), shared.clone(), params.clone());
+                spawn(move || {
+                    if let Err(err) = term_open_worktree(&shared, &conn, id, params) {
+                        conn.reply(id, Err(err));
                     }
-                    let created = shared
-                        .terms
-                        .open(&params, env, conn.caller(id), &conn.out)?;
-                    // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
-                    if let (Some(session), Some(first)) = (created, params.launch) {
-                        let name = params
-                            .start
-                            .as_ref()
-                            .map_or("", |start| start.name.as_str());
-                        crate::tasks::type_first(session, first, name, &params.shell);
-                    }
-                    Ok(())
                 });
+                return;
+            }
+            let opened = params.and_then(|params| {
+                let mut env = term_env(shared, conn);
+                if let Some(first) = &params.launch {
+                    env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
+                }
+                let created = shared
+                    .terms
+                    .open(&params, env, conn.caller(id), &conn.out)?;
+                // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
+                if let (Some(session), Some(first)) = (created, params.launch) {
+                    let name = params
+                        .start
+                        .as_ref()
+                        .map_or("", |start| start.name.as_str());
+                    crate::tasks::type_first(session, first, name, &params.shell);
+                }
+                Ok(())
+            });
             if let Err(err) = opened {
                 conn.reply(id, Err(err));
             }
@@ -2402,6 +2447,14 @@ fn simple(shared: &Shared, request: &Request) -> Result<Value> {
         m::TERM_PROGRAMS => Ok(json!({
             "items": shared.terms.programs(param("term").unwrap_or_default())
         })),
+        m::TERM_HOOK => {
+            let hook: fr_core::protocol::TermHook =
+                serde_json::from_value(request.params.clone()).map_err(bad)?;
+            if let Some(session) = shared.terms.get(&hook.term) {
+                session.hook(&hook.program, hook.event);
+            }
+            Ok(json!({}))
+        }
         other => Err(unknown(other)),
     }
 }
@@ -2464,7 +2517,18 @@ fn agent_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, metho
                 let result: Result<Value> = match method.as_str() {
                     "chat.open" => serde_json::from_value::<agent::Open>(params)
                         .map_err(bad)
-                        .and_then(|open| agents.open(open, Some(&shared.archive)))
+                        .and_then(|open| {
+                            // 新开工作树、继续归档的（工作树删了要建回来）：照那个仓库的设置
+                            let store = shared.workspaces.get();
+                            let setup = match (&open.worktree, open.archive.is_empty()) {
+                                (Some(_), _) => Some(store.worktree_of(&open.cwd, cfg!(windows))),
+                                (None, false) => (shared.archive.agent_entry(&open.archive).ok())
+                                    .and_then(|info| info.made)
+                                    .map(|made| store.worktree_of(&made.repo, cfg!(windows))),
+                                (None, true) => None,
+                            };
+                            agents.open_with(open, setup, Some(&shared.archive))
+                        })
                         .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
                         .map_err(bad)
@@ -2773,6 +2837,126 @@ fn term_params(request: &Request) -> Result<TermParams> {
 }
 
 /// 终端里的 shell 多带的环境变量：这条连接转发了 ssh-agent 的话，给它一个不随连接变的地址。
+/// 会话 `id` 为它新建的工作树（[`fr_core::protocol::TermInfo::made`]）。
+fn made_of(shared: &Shared, id: &str) -> Option<fr_core::worktree::Made> {
+    (shared.terms.sessions().into_iter())
+        .find(|info| info.term == id)
+        .and_then(|info| info.made)
+}
+
+/// 还有会话开在工作树 `path` 里：别动它。
+fn worktree_busy(shared: &Shared, path: &str) -> bool {
+    (shared.terms.sessions().iter()).any(|info| fr_core::worktree::inside(&info.cwd, path))
+}
+
+/// 会话结束了：为它新建的工作树按仓库的设置处理（见 [`crate::worktree::after_end`]）。
+fn worktree_after(shared: &Shared, made: Option<fr_core::worktree::Made>) {
+    if let Some(made) = made {
+        let busy = worktree_busy(shared, &made.path);
+        crate::worktree::after_end(&shared.workspaces.get(), &made, busy);
+    }
+}
+
+/// `worktree.*`（见 `crate::worktree`）：要跑 git，在自己的线程里。
+fn worktree_request(shared: &Shared, method: &str, params: Value) -> Result<Value> {
+    match method {
+        m::WORKTREE_STATUS => {
+            let made: fr_core::worktree::Made = serde_json::from_value(params).map_err(bad)?;
+            Ok(serde_json::to_value(crate::worktree::status(&made)?)?)
+        }
+        m::WORKTREE_REMOVE => {
+            let path = required(&params, "path")?;
+            // 没给仓库（命令行只给目录）：问 git 它的主工作树
+            let repo = match required(&params, "repo") {
+                Ok(repo) => repo,
+                Err(_) => crate::worktree::main_of(&path)?,
+            };
+            if worktree_busy(shared, &path) {
+                bail!(ApiError::new(
+                    ErrorCode::Conflict,
+                    tr("还有会话在此工作树中，请先结束")
+                ));
+            }
+            crate::worktree::remove_keep_branch(&repo, &path)?;
+            Ok(json!({}))
+        }
+        _ => {
+            let repo = required(&params, "repo")?;
+            Ok(json!({ "items": crate::worktree::list(&repo)? }))
+        }
+    }
+}
+
+/// `term.open` 带 `worktree`（按仓库的设置新开工作树、拷文件，见 `crate::worktree`）或 `made`（继续
+/// 归档的会话：工作树删了照分支建回来），终端开在里面；建了的、仓库设了准备命令的先输入它，运行完再
+/// 输入要运行的命令。
+fn term_open_worktree(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    id: u64,
+    mut params: TermOpen,
+) -> Result<()> {
+    let (new, old) = (params.worktree.take(), params.made.take());
+    // 同名的会话已经有了（连着点了两次）：只接上，不再建工作树
+    if (shared.terms.keys()).contains(&crate::term::session_key(&params.key)) {
+        let env = term_env(shared, conn);
+        (shared.terms).open_made(&params, None, env, conn.caller(id), &conn.out)?;
+        return Ok(());
+    }
+    let store = shared.workspaces.get();
+    // 第三项：刚建的（开不成要删）；第四项：要运行准备命令（刚建的、建回来的）
+    let (made, setup, fresh, prep) = match (new, old) {
+        (Some(new), _) => {
+            let setup = store.worktree_of(&params.cwd, cfg!(windows));
+            let (made, failed) = crate::worktree::for_session(&params.cwd, &new, &setup)?;
+            log_failed(&made, &failed);
+            (made, setup, true, true)
+        }
+        (None, Some(old)) => {
+            let setup = store.worktree_of(&old.repo, cfg!(windows));
+            let (failed, again) = crate::worktree::restore(&old, &setup)?;
+            log_failed(&old, &failed);
+            (old, setup, false, again)
+        }
+        (None, None) => unreachable!("只有带 worktree、made 的才到这里"),
+    };
+    params.cwd = made.path.clone();
+    let mut env = term_env(shared, conn);
+    if let Some(first) = &params.launch {
+        env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
+    }
+    let opened =
+        (shared.terms).open_made(&params, Some(made.clone()), env, conn.caller(id), &conn.out);
+    // 开不成：刚建的工作树和分支一起删掉（还没人动过）
+    let created = opened.inspect_err(|_| {
+        if fresh {
+            let repo = std::path::Path::new(&made.repo);
+            crate::worktree::remove(repo, &made.path, Some(&made.branch), Some(&made.base));
+        }
+    })?;
+    if let Some(session) = created {
+        let name = params
+            .start
+            .as_ref()
+            .map_or("", |start| start.name.as_str());
+        match (prep && !setup.prep.is_empty(), params.launch) {
+            (true, first) => {
+                crate::tasks::type_prep(session, setup.prep, first, name, &params.shell)
+            }
+            (false, Some(first)) => crate::tasks::type_first(session, first, name, &params.shell),
+            (false, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// 拷不进工作树的文件记日志（终端里没处写）。
+fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
+    for line in failed {
+        crate::daemon::log(&format!("工作树 {} 拷文件失败：{line}", made.path));
+    }
+}
+
 fn term_env(shared: &Shared, conn: &Conn) -> Vec<(String, String)> {
     let sock = conn.auth_sock.lock().unwrap().clone();
     let stable = match (&shared.control, sock) {
@@ -3979,6 +4163,15 @@ mod tests {
         if cfg!(windows) {
             capabilities.push(protocol::CAP_LOGON);
         }
+        capabilities.extend([
+            protocol::CAP_AWAKE,
+            protocol::CAP_TASK_CHECK,
+            protocol::CAP_SLEEP,
+            protocol::CAP_HANDOFF,
+            protocol::CAP_WORKTREE,
+            protocol::CAP_PROGRAMS,
+            protocol::CAP_HOOKS,
+        ]);
         assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");
         assert!(!hello.daemon);

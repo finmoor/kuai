@@ -385,6 +385,8 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     let shared = Shared::new(terms, Some(Box::new(daemon)), build);
     crate::tasks::Tasks::start(&shared);
     shared.start_archive();
+    crate::awake::Awake::start(&shared);
+    crate::agent::start_sleep(&shared);
     // 开着开机时启动的话，改成启动这一版
     crate::autostart::refresh();
     shared.start_askpass(&paths.run);

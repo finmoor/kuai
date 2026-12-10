@@ -30,7 +30,6 @@ use fr_core::schedule::{Schedule, Wall};
 use fr_core::task::{self, ArgStyle, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
 use fr_core::tasks::{
     self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, TrustAsk, TrustState,
-    WorktreeBase,
 };
 use fr_core::tf;
 
@@ -50,8 +49,8 @@ const GAP: i64 = 3;
 const BACKWARD: i64 = 10;
 /// 同时最多几个线程在启动任务（建工作树、开终端）
 const MAX_STARTS: usize = 3;
-/// 新建工作树前 `git fetch` 最多等多久
-const FETCH_WAIT: Duration = Duration::from_secs(120);
+/// 新工作树的准备命令最多等多久运行完，到了照样输入要运行的命令
+const PREP_WAIT: Duration = Duration::from_secs(30 * 60);
 /// 新开的终端多大（有客户端接上时会改成它的大小）
 const SIZE: (u16, u16) = (120, 36);
 /// 等提示符最多等多久，到了照样输入（tty 会把先打的字留给 shell）
@@ -528,6 +527,13 @@ impl Tasks {
             run.reason = reason;
             return self.record(shared, task, run);
         }
+        // 运行前检查不通过：跳过这次，不建工作树、不开程序
+        if let Some(reason) = precheck(task) {
+            crate::daemon::log(&format!("定时任务「{}」跳过：{reason}", task.name));
+            run.outcome = Outcome::Skipped;
+            run.reason = reason;
+            return self.record(shared, task, run);
+        }
         match self.launch(shared, task, &at, &mut run) {
             Ok(()) => {}
             Err(err) => {
@@ -626,7 +632,8 @@ impl Tasks {
         };
         let key_base = cwd.clone();
         if let Some(base) = task.worktree.filter(|_| !task.in_task_dir()) {
-            let made = make_worktree(task, at, base)?;
+            let name = tasks::worktree_name(&task.name, at);
+            let made = crate::worktree::make(&task.repo, &name, base, "")?;
             cwd = made.path.clone();
             run.worktree = Some(made.path);
             run.branch = Some(made.branch);
@@ -667,7 +674,7 @@ impl Tasks {
             Ok(session) => session,
             Err(err) => {
                 if let Some(path) = &run.worktree {
-                    remove_worktree(repo, path, run.branch.as_deref(), run.base.as_deref());
+                    crate::worktree::remove(repo, path, run.branch.as_deref(), run.base.as_deref());
                     if run.trusted {
                         untrust(&run.command, run.trust_file.as_deref(), path);
                     }
@@ -683,7 +690,8 @@ impl Tasks {
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
         let shell = shell_kind(&task.shell);
-        let launch = crate::proxy::adjust(&task.launch);
+        // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
+        let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), &session.cwd);
         let line = launch.typed_line(shell);
         let paste = (launch.prompt_via(shell) == PromptVia::Paste).then(|| task.prompt.clone());
         let weak = Arc::downgrade(shared);
@@ -841,7 +849,7 @@ impl Tasks {
             crate::daemon::log(&format!("无法确认工作树 {path} 属于哪个仓库，保留"));
             return None;
         };
-        let counted = count_changes(
+        let counted = crate::worktree::count_changes(
             Path::new(&target.repo),
             Path::new(&path),
             run.base.as_deref(),
@@ -866,7 +874,7 @@ impl Tasks {
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_millis(300));
                 }
-                if try_remove_worktree(
+                if crate::worktree::try_remove(
                     Path::new(&target.repo),
                     &path,
                     branch.as_deref(),
@@ -1095,6 +1103,30 @@ pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks
 }
 
 /// 任务运行的目录：选了仓库是仓库，没选是 `~/.kuai/tasks/<dir>`。
+/// 运行前检查最多等多久
+const CHECK_WAIT: Duration = Duration::from_secs(30);
+
+/// 运行前检查（[`Task::check`]）：在仓库（没选仓库的在任务目录，还没有就在主目录）里像在它的终端里
+/// 那样运行，最多等 [`CHECK_WAIT`]。没设、通过（退出码 0）是 None；不通过是记进运行记录的原因。
+fn precheck(task: &Task) -> Option<String> {
+    let script = task.check.trim();
+    if script.is_empty() {
+        return None;
+    }
+    let dir = run_dir(&task.repo, &task.dir)
+        .ok()
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| PathBuf::from(fr_core::dir::home()));
+    match crate::launch_env::check(script, &task.shell, &dir, CHECK_WAIT) {
+        Ok(out) if out.code == Some(0) => None,
+        Ok(out) => Some(match out.code {
+            Some(code) => tf!("检查退出码 {code}", code),
+            None => tr("检查被终止").to_string(),
+        }),
+        Err(err) => Some(tf!("检查失败：{err}", err = format!("{err:#}"))),
+    }
+}
+
 fn run_dir(repo: &str, dir: &str) -> Result<PathBuf> {
     match (repo.is_empty(), dir.is_empty()) {
         (false, _) => Ok(PathBuf::from(repo)),
@@ -1422,8 +1454,8 @@ pub(crate) fn type_first(
         if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
             return;
         }
-        // 等完再拼：等的时候代理的设置可能改了
-        let launch = crate::proxy::adjust(&first.launch);
+        // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）
+        let launch = crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd);
         let asked = !first.prompt.trim().is_empty();
         // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
         let line = match asked {
@@ -1432,6 +1464,37 @@ pub(crate) fn type_first(
         };
         let paste = (asked && launch.prompt_via(shell) == PromptVia::Paste).then_some(first.prompt);
         type_when_ready(session, line, paste);
+    });
+}
+
+/// 新工作树里新开的终端（`term.open` 带 `worktree`，见 `crate::worktree`）：先输入准备命令 `prep`，等它
+/// 运行完（shell 又闲下来，最多 [`PREP_WAIT`]），再照 [`type_first`] 输入要运行的命令；没有要运行的只
+/// 输入准备命令。会话结束了就不再输入。
+pub(crate) fn type_prep(
+    session: Arc<Session>,
+    prep: String,
+    first: Option<fr_core::protocol::TermLaunch>,
+    name: &str,
+    shell: &[String],
+) {
+    let (name, shell) = (name.to_string(), shell.to_vec());
+    std::thread::spawn(move || {
+        type_when_ready(session.clone(), prep, None);
+        let typed = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if !session.glance().alive {
+                return;
+            }
+            // 刚输入时程序可能还没起来：过一会儿再看
+            let done = typed.elapsed() >= Duration::from_secs(2) && !session.busy();
+            if done || typed.elapsed() >= PREP_WAIT {
+                break;
+            }
+        }
+        if let Some(first) = first {
+            type_first(session, first, &name, &shell);
+        }
     });
 }
 
@@ -1489,259 +1552,10 @@ fn type_when_ready(
     None
 }
 
-/// 新建的工作树。
-struct Made {
-    path: String,
-    branch: String,
-    base: String,
-}
-
-/// 在仓库旁边新建工作树和同名分支（`仓库.worktrees/任务名-月日-时分`），重名的加 `-2`、`-3`。
-fn make_worktree(task: &Task, at: &Wall, base: WorktreeBase) -> Result<Made> {
-    let repo = Path::new(&task.repo);
-    let start = match base {
-        WorktreeBase::Head => "HEAD".to_string(),
-        WorktreeBase::Remote => {
-            git_wait(repo, &["fetch", "--quiet", "origin"], FETCH_WAIT)
-                .context(tr("获取远程仓库失败"))?;
-            remote_default(repo)
-        }
-    };
-    let sha = text(fr_core::git::run(
-        repo,
-        &["rev-parse", "--verify", &format!("{start}^{{commit}}")],
-    )?);
-    let name = tasks::worktree_name(&task.name, at);
-    for n in 1..100 {
-        let branch = match n {
-            1 => name.clone(),
-            n => format!("{name}-{n}"),
-        };
-        let path = fr_core::worktree::default_path(&task.repo, &branch);
-        let taken = Path::new(&path).exists()
-            || fr_core::git::run(
-                repo,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{branch}"),
-                ],
-            )
-            .is_ok();
-        if taken {
-            continue;
-        }
-        fr_core::git::run(repo, &["worktree", "add", "-b", &branch, &path, &sha])?;
-        return Ok(Made {
-            path,
-            branch,
-            base: sha,
-        });
-    }
-    bail!(tr("无法新建工作树：同名的目录和分支过多"))
-}
-
-/// 执行 git，最多等 `wait`，到了连同子进程（ssh）结束掉、报错。网络不通时 `fetch` 不会自己结束。
-fn git_wait(repo: &Path, args: &[&str], wait: Duration) -> Result<Vec<u8>> {
-    let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    let (running, killer) = fr_core::exec::spawn(repo, &owned, None)?;
-    let done = Arc::new(AtomicBool::new(false));
-    let watchdog = {
-        let done = done.clone();
-        std::thread::spawn(move || {
-            let end = Instant::now() + wait;
-            while Instant::now() < end {
-                if done.load(Ordering::SeqCst) {
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            killer.kill();
-            true
-        })
-    };
-    let result = running.collect();
-    done.store(true, Ordering::SeqCst);
-    if watchdog.join().unwrap_or(false) {
-        bail!(
-            "{}",
-            tf!(
-                "git {join} 超时（{n} 秒）",
-                join = args.join(" "),
-                n = wait.as_secs().to_string()
-            )
-        );
-    }
-    let (out, finished) = result?;
-    if finished.code != Some(0) {
-        bail!(
-            "{}",
-            tf!(
-                "git {join} 失败：{stderr}",
-                join = args.join(" "),
-                stderr = finished.stderr.trim()
-            )
-        );
-    }
-    Ok(out)
-}
-
-/// 远程的默认分支（`origin/HEAD` 指向的）；没有就用当前分支的上游，再没有就是当前的提交。
-fn remote_default(repo: &Path) -> String {
-    let found = |args: &[&str]| {
-        fr_core::git::run(repo, args)
-            .ok()
-            .map(text)
-            .filter(|name| !name.is_empty() && name != "origin/HEAD")
-    };
-    found(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .or_else(|| found(&["rev-parse", "--abbrev-ref", "@{upstream}"]))
-        .unwrap_or_else(|| "HEAD".into())
-}
-
-/// `base..rev` 之间有几个提交。
-fn commits_beyond(dir: &Path, base: &str, rev: &str) -> Result<u32> {
-    let out = fr_core::git::run(dir, &["rev-list", "--count", &format!("{base}..{rev}")])?;
-    text(out).parse::<u32>().context(tr("无法读取提交数"))
-}
-
-/// 工作树、分支相对开出来的那个提交 `base` 改了什么：改了的文件（已提交的、暂存的、没提交的、新加的
-/// 一起算，不算被忽略的）加上新的提交数（`HEAD` 的、`branch` 的各算，提交了又还原的也有提交）。
-/// 任何一条 git 命令失败都报错，由调用的人保留工作树：读不出来绝不当成没有改动。工作树目录已经没了的
-/// 只看分支上有没有提交。
-fn count_changes(
-    repo: &Path,
-    worktree: &Path,
-    base: Option<&str>,
-    branch: Option<&str>,
-) -> Result<u32> {
-    let base = base.context(tr("未记录工作树的起点"))?;
-    // 起点在仓库里还认得：认不得说明仓库不对（改名、移走了）
-    fr_core::git::run(
-        repo,
-        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-    )?;
-    let mut files: Vec<String> = Vec::new();
-    let mut total = 0u32;
-    if worktree.is_dir() {
-        for args in [
-            &["diff", "--name-only", base][..],
-            &["ls-files", "--others", "--exclude-standard"][..],
-        ] {
-            let out = fr_core::git::run(worktree, args)?;
-            files.extend(
-                String::from_utf8_lossy(&out)
-                    .lines()
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_string),
-            );
-        }
-        total += commits_beyond(worktree, base, "HEAD")?;
-    }
-    if let Some(branch) = branch {
-        let reference = format!("refs/heads/{branch}");
-        let exists = fr_core::git::run(repo, &["rev-parse", "--verify", "--quiet", &reference]);
-        if exists.is_ok() {
-            total += commits_beyond(repo, base, &reference)?;
-        }
-    }
-    files.sort();
-    files.dedup();
-    Ok(files.len() as u32 + total)
-}
-
-/// 删除工作树和它的分支。删不了的记日志，不报错。
-fn remove_worktree(repo: &Path, path: &str, branch: Option<&str>, base: Option<&str>) {
-    try_remove_worktree(repo, path, branch, base, true);
-}
-
-/// 删除工作树和它的分支，删掉了返回 true。`last`：这是最后一次尝试，删不了记日志。
-/// 不加 `--force`：有没提交的改动、没跟踪的文件 git 自己会拒绝；拒绝了（git 出错）也不改成直接删
-/// 目录，下一次再试。只有 git 删到一半的（见 [`left_over`]）剩下的目录自己删。分支上有 `base` 以外的
-/// 提交的留着。
-fn try_remove_worktree(
-    repo: &Path,
-    path: &str,
-    branch: Option<&str>,
-    base: Option<&str>,
-    last: bool,
-) -> bool {
-    let dir = Path::new(path);
-    if dir.exists()
-        && let Err(err) = fr_core::git::run(repo, &["worktree", "remove", path])
-        && !(left_over(repo, dir) && std::fs::remove_dir_all(dir).is_ok())
-    {
-        if last {
-            crate::daemon::log(&format!("无法删除工作树 {path}：{err:#}"));
-        }
-        return false;
-    }
-    let _ = fr_core::git::run(repo, &["worktree", "prune"]);
-    if let Some(branch) = branch {
-        // 删之前再确认一次分支上没有新的提交
-        let untouched = base.is_some_and(|base| {
-            matches!(
-                commits_beyond(repo, base, &format!("refs/heads/{branch}")),
-                Ok(0)
-            )
-        });
-        match untouched {
-            true => {
-                if let Err(err) = fr_core::git::run(repo, &["branch", "-D", branch]) {
-                    crate::daemon::log(&format!("无法删除分支 {branch}：{err:#}"));
-                }
-            }
-            false => crate::daemon::log(&format!("分支 {branch} 无法确认没有新的提交，保留")),
-        }
-    }
-    // 最后删仓库旁边空着的 `仓库.worktrees`（里面还有别的就删不掉，不动）：它没了说明这次删完了
-    if let Some(parent) = dir.parent()
-        && parent
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().ends_with(".worktrees"))
-    {
-        let _ = std::fs::remove_dir(parent);
-    }
-    true
-}
-
-/// git 删到一半剩下的工作树目录：git 核对过干净才删，删目录时被占着（Windows 上终端里的程序还没
-/// 退干净）也照样注销这个工作树，之后再 `worktree remove` 只会说它不是工作树。要两样都对上：目录里
-/// 的 `.git` 没了或指的地方没了，`git worktree list` 也没有它（git 出错不算）。
-fn left_over(repo: &Path, dir: &Path) -> bool {
-    let link = dir.join(".git");
-    let unlinked = match std::fs::read_to_string(&link) {
-        Ok(text) => text
-            .trim()
-            .strip_prefix("gitdir:")
-            .is_some_and(|target| !dir.join(target.trim()).exists()),
-        // `.git` 是目录（不是工作树）、读不了的都不算
-        Err(_) => !link.exists(),
-    };
-    if !unlinked {
-        return false;
-    }
-    let args = fr_core::worktree::list_args(false);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Ok(out) = fr_core::git::run(repo, &args) else {
-        return false;
-    };
-    let real = std::fs::canonicalize(dir).ok();
-    let path = dir.to_string_lossy();
-    !fr_core::worktree::parse(&out, false).iter().any(|wt| {
-        fr_core::worktree::same_path(&wt.path, &path)
-            || (real.is_some() && std::fs::canonicalize(&wt.path).ok() == real)
-    })
-}
-
-fn text(out: Vec<u8>) -> String {
-    String::from_utf8_lossy(&out).trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktree::{count_changes, try_remove as try_remove_worktree};
 
     #[test]
     fn 任务目录归一个任务_别人的和没标记的不接着用() {
@@ -2007,6 +1821,7 @@ mod tests {
             custom: false,
             shell: Vec::new(),
             schedule,
+            check: String::new(),
             enabled: true,
             missed,
             overlap: Overlap::Skip,

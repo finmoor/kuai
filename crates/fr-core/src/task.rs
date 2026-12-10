@@ -89,7 +89,7 @@ pub fn model_problem(model: &str) -> Option<&'static str> {
 /// PowerShell、cmd 里都认。不加引号时有空格的会拆成几段（「Haiku 5.5」的「5.5」被 Claude Code
 /// 当成第一条消息，提示词丢了），`sonnet[1m]` 在 zsh 里被当成通配符报错。[`UNQUOTABLE`] 里的
 /// 符号加了引号也不行，保存前由 [`model_problem`] 拦下。
-fn shell_word(value: &str) -> String {
+pub fn shell_word(value: &str) -> String {
     let plain = value
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "-_./:@+=#".contains(c))
@@ -297,6 +297,22 @@ pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)
 /// 直接设给程序。
 pub fn command_settings_env(command: &str, cwd: Option<&Path>) -> Vec<(String, String)> {
     settings_env(&words(command), cwd)
+}
+
+/// 命令拆成词，带每个词在命令里从哪到哪（字节位置），引号去掉（同 [`words`]）。
+pub fn word_spans(command: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let rest = &command[at..];
+        let start = at + (rest.len() - rest.trim_start().len());
+        if start >= command.len() {
+            return out;
+        }
+        let end = start + word_len(&command[start..]);
+        out.push((start, end, unquote(&command[start..end])));
+        at = end;
+    }
 }
 
 /// 命令拆成词：空白分开，引号里的不分，引号去掉（不认反斜杠转义）。

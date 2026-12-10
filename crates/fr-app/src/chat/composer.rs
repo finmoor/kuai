@@ -4,7 +4,7 @@
 //! - 程序要确认时，要做的事放在卡片最上面，右下角「批准」「拒绝」「⋯」，写上原因再发送就是拒绝。
 //! - 程序提问时，问题和选项放在卡片最上面，右下角「跳过」「提交」，选「其他」用输入框里的字。
 //! - `/` 命令、`$` 技能、`@` 文件：打字时在卡片上方弹出，上下键选、回车或 Tab 换进去。
-//! - 额度用了 75% 以上时卡片上方一条提示。
+//! - 额度用了 75% 以上时卡片上方一条提示；用完了（100%）带「转交」（[`super::handoff`]）。
 
 use std::rc::Rc;
 
@@ -36,7 +36,7 @@ const USAGE_WARN: u8 = 75;
 type Pick = Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>;
 
 impl ChatView {
-    /// 输入框的占位字跟着状态换：等确认、等回答、干活、闲着。
+    /// 输入框的占位字跟着状态换：等确认、等回答、干活、休眠、闲着。
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = self.current_ask().map(|ask| &ask.kind);
         let text: SharedString = match ask {
@@ -48,6 +48,7 @@ impl ChatView {
                 true => tr("输入消息，加入这一轮").into(),
                 false => tr("输入消息，排队发送").into(),
             },
+            _ if self.state.info.slept => tr("已休眠 · 发送消息即恢复").into(),
             _ => {
                 let skills = self.state.caps.commands.iter().any(|command| command.skill);
                 match skills {
@@ -186,6 +187,19 @@ impl ChatView {
                 }
             });
         let ask_panel = ask.as_ref().map(|ask| self.render_ask(ask, cx));
+        // 填进来的批注（`notes.rs`）：发出去以后删掉
+        let noted = self.noted(cx).map(|n| {
+            h_flex()
+                .id("chat-noted")
+                .flex_none()
+                .gap(px(4.))
+                .ml(px(4.))
+                .text_size(fonts::chat_px(12.))
+                .text_color(muted)
+                .child(Icon::new(IconName::MessageSquareText).size(px(13.)))
+                .child(tf!("来自 {n} 条批注", n))
+                .tooltip(|window, cx| ui::tip(tr("发送后删除这些批注"), window, cx))
+        });
         let attach_button = div()
             .id("chat-attach")
             .flex_none()
@@ -309,6 +323,7 @@ impl ChatView {
                                     .gap(px(4.))
                                     .mt(px(4.))
                                     .child(attach_button)
+                                    .children(noted)
                                     .child(div().flex_1())
                                     .children(right),
                             ),
@@ -317,7 +332,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 额度用了 75% 以上：输入框上方一条（第六版 `.ub`），点「详情」看各个时段。
+    /// 额度用了 75% 以上：输入框上方一条（第六版 `.ub`），点「详情」看各个时段；用完了的带「转交」。
     fn usage_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let limits = self.state.info.limits.clone();
         let hot = limits
@@ -407,6 +422,25 @@ impl ChatView {
                             }))
                     }))
             });
+        let handoff =
+            (hot.used >= 100 && !self.archived && self.conn.can(fr_core::protocol::CAP_HANDOFF))
+                .then(|| {
+                    let choices = super::handoff::choices(&self.id.machine, cx);
+                    let view = cx.entity().downgrade();
+                    let pick: super::handoff::Pick = Rc::new(move |preset, _, cx| {
+                        view.update(cx, |_, cx| cx.emit(super::ChatEvent::HandOff { preset }))
+                            .ok();
+                    });
+                    Button::new("chat-usage-handoff")
+                        .ghost()
+                        .xsmall()
+                        .icon(ui::icon(IconName::ArrowLeftRight))
+                        .label(tr("转交"))
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, cx| {
+                            super::handoff::menu(menu, &choices, pick.clone(), cx)
+                        })
+                });
         Some(
             h_flex()
                 .gap(px(10.))
@@ -416,6 +450,7 @@ impl ChatView {
                 .text_color(muted)
                 .child(bar(hot.used, warning, track))
                 .child(div().flex_1().min_w_0().truncate().child(text))
+                .children(handoff)
                 .child(details)
                 .into_any_element(),
         )
@@ -485,6 +520,7 @@ impl ChatView {
                                             this.send_message(
                                                 "/compact".into(),
                                                 Vec::new(),
+                                                None,
                                                 window,
                                                 cx,
                                             )

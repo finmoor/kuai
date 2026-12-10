@@ -14,8 +14,8 @@ use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, ServerSettings, Toggle,
-    WorkspaceCmd,
+    AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, ServerSettings,
+    SleepCmd, Toggle, WorkspaceCmd,
 };
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
@@ -681,6 +681,71 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
             }
         }
     }
+}
+
+/// `kuai awake`：AI 工作时阻止此主机睡眠（存在状态文件里，和桌面端「常驻进程」页的是同一项）。
+pub fn awake(ctx: &Ctx, cmd: AwakeCmd) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_AWAKE)?;
+    match cmd {
+        AwakeCmd::Status => {}
+        AwakeCmd::Enable => drop(client.apply(vec![Op::SetAwake { on: true }])?),
+        AwakeCmd::Disable => drop(client.apply(vec![Op::SetAwake { on: false }])?),
+    }
+    let status: fr_core::protocol::DaemonStatus =
+        client.call_as(fr_core::protocol::method::DAEMON_STATUS, json!({}))?;
+    let awake = status.awake.unwrap_or_default();
+    if ctx.json {
+        return out::json(&awake);
+    }
+    if ctx.quiet {
+        return Ok(());
+    }
+    let line = match (awake.on, awake.error.is_empty(), awake.held, awake.working) {
+        (false, ..) => tr("AI 工作时不睡眠：已关闭").to_string(),
+        (true, false, ..) => tf!(
+            "AI 工作时不睡眠：已开启 · 无法阻止睡眠：{err}",
+            err = awake.error
+        ),
+        (true, true, true, 0) => {
+            tr("AI 工作时不睡眠：已开启 · 会话刚停止工作，稍后允许睡眠").to_string()
+        }
+        (true, true, true, n) => tf!(
+            "AI 工作时不睡眠：已开启 · {n} 个会话正在工作，已阻止睡眠",
+            n
+        ),
+        (true, true, false, _) => tr("AI 工作时不睡眠：已开启 · 无会话正在工作").to_string(),
+    };
+    println!("{line}");
+    Ok(())
+}
+
+/// `kuai sleep`：休眠闲置的对话会话（和桌面端「常驻进程」页的是同一项）。
+pub fn sleep(ctx: &Ctx, cmd: SleepCmd) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_SLEEP)?;
+    let set = |on: bool, after: u32| vec![Op::SetSleep { on, after }];
+    let store = match cmd {
+        SleepCmd::Status => client.store()?,
+        SleepCmd::Enable { after } => client.apply(set(true, after.unwrap_or(0)))?,
+        SleepCmd::Disable => client.apply(set(false, 0))?,
+    };
+    let (on, after) = (!store.sleep_off, store.sleep_minutes());
+    if ctx.json {
+        return out::json(&json!({ "on": on, "after": after }));
+    }
+    if ctx.quiet {
+        return Ok(());
+    }
+    let line = match on {
+        true => tf!(
+            "休眠闲置的对话会话：已开启 · 闲置 {span}",
+            span = fr_core::store::sleep_text(after)
+        ),
+        false => tr("休眠闲置的对话会话：已关闭").to_string(),
+    };
+    println!("{line}");
+    Ok(())
 }
 
 /// `kuai proxy`：看、设、清此主机的代理（存在状态文件里，和桌面端「常驻进程」页的是同一项）。

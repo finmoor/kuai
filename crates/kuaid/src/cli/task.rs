@@ -189,6 +189,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 (tr("思考深度"), task_text::effort(&task.effort)),
                 (tr("需要确认时"), task_text::confirm(task.confirm).into()),
                 (tr("将运行"), task.launch.command.clone()),
+                (tr("运行前检查"), task.check.clone()),
                 (tr("新建工作树"), worktree.into()),
                 (tr("替程序信任目录"), out::yes_no(task.trust)),
                 (tr("保留会话"), task_text::keep(task.keep)),
@@ -412,6 +413,7 @@ fn blank() -> Task {
         custom: false,
         shell: Vec::new(),
         schedule: Schedule::Manual,
+        check: String::new(),
         enabled: true,
         missed: Missed::CatchUp,
         overlap: Overlap::Skip,
@@ -488,6 +490,14 @@ fn edit(
             WorktreeArg::No => None,
             WorktreeArg::Head => Some(WorktreeBase::Head),
             WorktreeArg::Remote => Some(WorktreeBase::Remote),
+        };
+    }
+    if let Some(check) = &fields.check {
+        // 旧的常驻进程不认得这一项，存下去会丢掉
+        client.require(fr_core::protocol::CAP_TASK_CHECK)?;
+        task.check = match check.trim() {
+            "-" => String::new(),
+            text => text.to_string(),
         };
     }
     if let Some(keep) = fields.keep {

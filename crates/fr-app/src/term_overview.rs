@@ -9,9 +9,9 @@
 //! （[`archive`]）。临时会话单独一层。行都能拖着排顺序（[`DragTerm`]）：拖进「已固定」、拖过固定的
 //! 分隔就是固定 / 取消固定；没固定的排出来的先后记在本机（`TermHub::order`）。
 //!
-//! 右边：顶栏「仓库 / 会话名」，右边对话和终端切换、详情面板（[`details`]）、「⋯」（重命名、并排查看、
-//! 发送文件、重启、打开工作区、归档、结束）；下面是对话或终端画面。里面还在输出的终端，结束、重启
-//! 前先问一句。
+//! 右边：顶栏「仓库 / 会话名」，右边「转交」（对话会话，见 [`crate::chat::handoff`]）、详情面板
+//! （[`details`]）、「⋯」（重命名、并排查看、发送文件、重启、打开工作区、归档、结束）；下面是对话或终端
+//! 画面。里面还在输出的终端，结束、重启前先问一句。
 //!
 //! 固定（只记在这台电脑上）：
 //!
@@ -76,7 +76,8 @@ use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
 pub(crate) mod archive;
 mod details;
-mod quota;
+pub(crate) mod quota;
+mod worktree;
 
 /// 顶栏的高度（第五版 `.mh`）；并排查看、归档的顶上那一条一样高
 const HEAD_HEIGHT: f32 = 48.;
@@ -116,6 +117,15 @@ pub enum Go {
 }
 
 /// 右边的画面。
+/// 新开的终端开在哪个工作树里，开画面时交给 kuaid。
+#[derive(Clone)]
+pub(crate) enum Tree {
+    /// 新建（新建会话页选的）
+    New(fr_core::worktree::NewWorktree),
+    /// 继续归档的会话：原来为它新建的（删了照分支建回来）
+    Again(fr_core::worktree::Made),
+}
+
 struct Peek {
     slot: TermSlot,
     /// 接着的是 kuaid 里的哪个终端；自己开的、还没出现在列表里时不知道
@@ -344,6 +354,8 @@ pub struct TermOverview {
     start_dirs: Vec<(TermSlot, String)>,
     /// 新建会话页写了第一句话的：开出来时交给 kuaid 输入（只在新开的那一次用）
     first_runs: Vec<(TermSlot, fr_core::protocol::TermLaunch)>,
+    /// 新开的终端开在哪个工作树里（新建会话页、继续归档的会话）：开画面时交给 kuaid
+    new_trees: Vec<(TermSlot, Tree)>,
     /// 刚新建、重启的会话要输入的预设命令和起的名字（重启时留着原来的）：开出来时用一次
     fresh: Vec<(TermSlot, Option<presets::Start>, String)>,
     /// 右边显示着新建会话页（左边的「新建」）
@@ -902,6 +914,7 @@ impl TermOverview {
             aside: None,
             start_dirs: Vec::new(),
             first_runs: Vec::new(),
+            new_trees: Vec::new(),
             fresh: Vec::new(),
             composer: None,
             _composer: None,
@@ -2087,16 +2100,48 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new_terminal_first(entry, dir, start, None, window, cx);
+        self.new_terminal_first(entry, dir, start, None, None, window, cx);
     }
 
-    /// 同 [`Self::new_terminal_in`]，`first` 是新建会话页写的第一句话（由 kuaid 输入）。
+    /// 在主机的临时目录里新开一个终端运行 `start`（「AI 程序」的安装、更新、登录）。
+    pub fn new_bare_with(
+        &mut self,
+        start: presets::Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_bare_first(Some(start), None, window, cx);
+    }
+
+    /// 新建会话页开的终端：开在仓库的目录、新工作树或已有的工作树里。
+    fn new_terminal_at(
+        &mut self,
+        entry: RepoEntry,
+        place: crate::session_new::Place,
+        start: Option<presets::Start>,
+        first: Option<fr_core::protocol::TermLaunch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::session_new::Place;
+        let (dir, tree) = match place {
+            Place::Here => (String::new(), None),
+            Place::New(tree) => (String::new(), Some(Tree::New(tree))),
+            Place::Tree(path) => (path, None),
+        };
+        self.new_terminal_first(entry, dir, start, first, tree, window, cx);
+    }
+
+    /// 同 [`Self::new_terminal_in`]，`first` 是新建会话页写的第一句话（由 kuaid 输入），`tree`：开在
+    /// 哪个工作树里。
+    #[allow(clippy::too_many_arguments)]
     fn new_terminal_first(
         &mut self,
         entry: RepoEntry,
         dir: String,
         start: Option<presets::Start>,
         first: Option<fr_core::protocol::TermLaunch>,
+        tree: Option<Tree>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2141,6 +2186,9 @@ impl TermOverview {
                     }
                     if let Some(first) = first {
                         this.first_runs.push((slot.clone(), first));
+                    }
+                    if let Some(tree) = tree {
+                        this.new_trees.push((slot.clone(), tree));
                     }
                     this.open(slot, window, cx);
                 }
@@ -2231,14 +2279,9 @@ impl TermOverview {
                         first
                     });
                     match begin.repo {
-                        Some(entry) => this.new_terminal_first(
-                            entry,
-                            String::new(),
-                            begin.start,
-                            first,
-                            window,
-                            cx,
-                        ),
+                        Some(entry) => {
+                            this.new_terminal_at(entry, begin.place, begin.start, first, window, cx)
+                        }
                         None => this.new_bare_first(begin.start, first, window, cx),
                     }
                 }
@@ -2360,15 +2403,16 @@ impl TermOverview {
                     this.close_composer(cx);
                     let begin = crate::session_new::Begin::clone(begin);
                     if let Some(chat) = begin.chat {
-                        return this.new_agent(begin.repo, chat, begin.drafts, window, cx);
+                        let (repo, drafts, place) = (begin.repo, begin.drafts, begin.place);
+                        return this.new_agent(repo, chat, drafts, place, window, cx);
                     }
                     if !begin.drafts.is_empty() && begin.first.is_some() {
                         return this.new_terminal_files(begin, window, cx);
                     }
                     match begin.repo {
-                        Some(entry) => this.new_terminal_first(
+                        Some(entry) => this.new_terminal_at(
                             entry,
-                            String::new(),
+                            begin.place,
                             begin.start,
                             begin.first,
                             window,
@@ -2553,6 +2597,12 @@ impl TermOverview {
             None => None,
         };
         let first = std::cell::Cell::new(first);
+        // 新建的工作树同样只在新开的那一次交给 kuaid
+        let tree = match self.new_trees.iter().position(|(at, _)| *at == slot) {
+            Some(at) => Some(self.new_trees.remove(at).1),
+            None => None,
+        };
+        let tree = std::cell::Cell::new(tree);
         let machine = crate::machines::machine_of(&slot.entry).to_string();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
@@ -2561,6 +2611,11 @@ impl TermOverview {
                     // 退回到开在 Kuai 进程里的终端跟着画面走，这一页换一个终端它就结束了：不退
                     launch.fallback = None;
                     launch.first = first.take();
+                    match tree.take() {
+                        Some(Tree::New(new)) => launch.worktree = Some(new),
+                        Some(Tree::Again(made)) => launch.made = Some(made),
+                        None => {}
+                    }
                     Ok(launch)
                 },
                 window,
@@ -2752,10 +2807,21 @@ impl TermOverview {
         let ranked = self.forget_rank(slot, cx);
         // 没结束掉（连接断了）：不再藏着它，固定、位置也还回去，说一声。原来只记日志，终端在主机上
         // 接着跑，这一页却一直不列它
+        // 为它新建的工作树：结束、归档以后看要不要问删不删（删了的「继续」时照分支建回来）
+        let made = row.made.clone();
         let (id, slot) = (row.id, slot.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let Err(err) = closing.await else {
-                return;
+            let err = match closing.await {
+                Ok(()) => {
+                    if let Some(made) = made {
+                        this.update_in(cx, |this, window, cx| {
+                            this.after_session(&id.machine, &id.term, made, window, cx)
+                        })
+                        .ok();
+                    }
+                    return;
+                }
+                Err(err) => err,
             };
             this.update_in(cx, |this, window, cx| {
                 this.ending.retain(|other| *other != id);
@@ -3163,14 +3229,22 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
-        let events = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| match event {
-            ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
-                entry: entry.clone(),
-                path: path.clone(),
-                at: *at,
-                dir: *dir,
-            }),
-        });
+        let from = id.clone();
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ChatEvent, window, cx| match event {
+                ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
+                    entry: entry.clone(),
+                    path: path.clone(),
+                    at: *at,
+                    dir: *dir,
+                }),
+                ChatEvent::HandOff { preset } => {
+                    this.hand_off(from.clone(), entry.clone(), preset.clone(), window, cx)
+                }
+            },
+        );
         if focus {
             view.focus_handle(cx).focus(window, cx);
         }
@@ -3180,6 +3254,112 @@ impl TermOverview {
             view,
             _events: events,
         });
+    }
+
+    /// 转交（[`crate::chat::handoff`]）：在 `entry` 里用预设 `preset` 开新的对话会话，带上 `from` 的
+    /// 对话（kuaid 结束 `from` 的程序）。开好了显示新会话。
+    fn hand_off(
+        &mut self,
+        from: TermId,
+        entry: RepoEntry,
+        preset: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conn) = self.board.read(cx).conn(&from.machine) else {
+            let host = self.app.read(cx).machine_name(&from.machine);
+            let text = tf!("{host} 未连接。", host);
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        };
+        let Some(preset) = presets::all(&from.machine, cx)
+            .into_iter()
+            .find(|p| p.id == preset)
+        else {
+            return;
+        };
+        let Some(agent) = fr_core::task::ArgStyle::detect(&preset.command)
+            .and_then(fr_core::agent::Agent::of_style)
+        else {
+            return;
+        };
+        // 模型、思考深度、速度档照新建会话页给这个预设记下的
+        let form = self.app.read(cx).host_view(&self.host).form;
+        let (model, effort) = form
+            .chat_models
+            .get(&preset.id)
+            .cloned()
+            .unwrap_or_default();
+        let tier = form.chat_tiers.get(&preset.id).cloned().unwrap_or_default();
+        log::info!("会话页：转交 {} 给预设 {}", from.term, preset.id);
+        let machine = from.machine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened: Result<(u32, String), String> = async {
+                let number = archive::free_slot(&this, &conn, &entry, cx).await?;
+                let open = fr_core::agent::Open {
+                    agent,
+                    command: crate::chat::picker::chat_command(&preset.command),
+                    key: terminal::session_key(&entry.path, number),
+                    cwd: entry.path.clone(),
+                    model,
+                    effort,
+                    tier,
+                    from: from.term.clone(),
+                    no_resume: !crate::chat::auto_resume(),
+                    ..Default::default()
+                };
+                let opened = conn
+                    .agent_open(&open)
+                    .await
+                    .map_err(|err| format!("{err:#}"))?;
+                Ok((number, opened.id))
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| match opened {
+                Ok((number, term)) => {
+                    let slot = TermSlot { entry, number };
+                    let id = TermId { machine, term };
+                    this.show_agent(slot, id, conn, window, cx);
+                }
+                Err(err) => {
+                    let text = tf!("转交失败：{err}", err);
+                    window.push_notification(Notification::error(text).autohide(false), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 顶栏的「转交」：显示着的是对话会话、主机认得转交时才有。
+    fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        row.agent.as_ref()?;
+        let conn = self.board.read(cx).conn(&row.id.machine)?;
+        if !conn.can(fr_core::protocol::CAP_HANDOFF) || !row.online {
+            return None;
+        }
+        let choices = crate::chat::handoff::choices(&row.id.machine, cx);
+        let view = cx.entity().downgrade();
+        let (from, entry) = (row.id.clone(), row.entry.clone());
+        let pick: crate::chat::handoff::Pick = Rc::new(move |preset, window, cx| {
+            let (from, entry) = (from.clone(), entry.clone());
+            view.update(cx, |this, cx| {
+                this.hand_off(from, entry, preset, window, cx)
+            })
+            .ok();
+        });
+        Some(
+            Button::new("hub-handoff")
+                .ghost()
+                .small()
+                .icon(ui::icon(IconName::ArrowLeftRight))
+                .label(tr("转交"))
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, cx| {
+                    crate::chat::handoff::menu(menu, &choices, pick.clone(), cx)
+                })
+                .into_any_element(),
+        )
     }
 
     /// 新开的对话会话（`chat.open` 回来了）：显示它，光标进输入框。
@@ -3213,6 +3393,7 @@ impl TermOverview {
         repo: Option<RepoEntry>,
         begin: crate::session_new::ChatBegin,
         drafts: Vec<crate::chat::attach::Draft>,
+        place: crate::session_new::Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3261,11 +3442,18 @@ impl TermOverview {
                     let uploaded = crate::chat::attach::upload(conn.clone(), prepared.uploads);
                     paths.extend(uploaded.await?);
                 }
+                use crate::session_new::Place;
+                let (cwd, worktree) = match place {
+                    Place::Here => (entry.path.clone(), None),
+                    Place::New(tree) => (entry.path.clone(), Some(tree)),
+                    Place::Tree(path) => (path, None),
+                };
                 let open = fr_core::agent::Open {
                     agent: begin.agent,
                     command: begin.command.clone(),
                     key: terminal::session_key(&entry.path, number),
-                    cwd: entry.path.clone(),
+                    cwd,
+                    worktree,
                     model: begin.model.clone(),
                     effort: begin.effort.clone(),
                     tier: begin.tier.clone(),
@@ -4217,8 +4405,8 @@ impl TermOverview {
         Self::row_status(row, cx)
     }
 
-    /// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中，别的写多久以前有过输出。仓库页的
-    /// 详情面板也用它。
+    /// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中、已转交、已休眠（对话会话），别的写
+    /// 多久以前有过输出。仓库页的详情面板也用它。
     pub(crate) fn row_status(row: &Row, cx: &App) -> Div {
         let theme = cx.theme();
         let base = h_flex()
@@ -4250,6 +4438,16 @@ impl TermOverview {
             // 原型里是转圈的虚线圈：动画要整个窗口每帧重画，这里画静止的
             return base.child(icon(IconName::LoaderCircle)).child(tr("运行中"));
         }
+        if let Some(agent) = &row.agent {
+            if agent.handed {
+                return base
+                    .child(icon(IconName::ArrowLeftRight))
+                    .child(tr("已转交"));
+            }
+            if agent.slept {
+                return base.child(icon(IconName::Moon)).child(tr("已休眠"));
+            }
+        }
         base.child(Self::ago(row))
     }
 
@@ -4259,7 +4457,7 @@ impl TermOverview {
     }
 
     /// 多久以前：最近一次输出（AI 终端是最近一次干活）离现在多久，没输出过的从开出来算。
-    fn ago(row: &Row) -> String {
+    pub(crate) fn ago(row: &Row) -> String {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
@@ -4526,6 +4724,7 @@ impl TermOverview {
             false => tr("结束终端"),
         };
         let end = Self::row_button(("hub-end-term", index), IconName::X, cx)
+            .test_support()
             .tooltip(move |window, cx| ui::tip(end_tip, window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -4543,7 +4742,9 @@ impl TermOverview {
             .child(self.status_badge(row, cx));
         let tall = self.last_line(row, cx).is_some();
         let outer = Self::row_shell(("hub-term", index), on, tall, cx).pl(px(INDENT));
-        let outer = self.drag_row(outer, Spot::Row, row, pinned, cx);
+        let outer = self
+            .drag_row(outer, Spot::Row, row, pinned, cx)
+            .test_support();
         // 固定着的会话在「已固定」那一行里改名，这里只显示
         let line = self.term_line(("hub-term-name", index), row, !pinned, tail, cx);
         let repo = self.app.read(cx).repo_name(&row.entry);
@@ -5174,6 +5375,7 @@ impl TermOverview {
                             .text_color(fg),
                     )
             }));
+        let handoff = shown.as_ref().and_then(|row| self.handoff_button(row, cx));
         let details = ui::head_button(
             "hub-details",
             IconName::PanelRight,
@@ -5204,6 +5406,7 @@ impl TermOverview {
                 .pr(px(12.))
                 .gap(px(6.))
                 .child(crumb)
+                .children(handoff)
                 .child(details)
                 .child(more)
                 .into_any_element(),

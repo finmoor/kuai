@@ -306,6 +306,37 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
     }
 }
 
+/// `root` 和它下面的进程一共占的私有内存（Windows 是私有提交，Linux 是 RssAnon）：休眠对话会话时
+/// 写「释放多少」。读不出的进程不算，一个也读不出是 None。
+pub fn tree_memory(procs: &Procs, root: u32) -> Option<u64> {
+    let all = std::iter::once(root).chain(descendants(procs, root));
+    #[cfg(windows)]
+    let sizes: Vec<u64> = all.filter_map(win::private_bytes).collect();
+    #[cfg(target_os = "linux")]
+    let sizes: Vec<u64> = all
+        .filter_map(|pid| {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+            parse_rss_anon(&status)
+        })
+        .collect();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let sizes: Vec<u64> = all.filter_map(|_| None).collect();
+    (!sizes.is_empty()).then(|| sizes.iter().sum())
+}
+
+/// `/proc/<pid>/status` 里的 `RssAnon`（字节）。
+#[cfg(any(target_os = "linux", test))]
+fn parse_rss_anon(status: &str) -> Option<u64> {
+    let line = status.lines().find(|line| line.starts_with("RssAnon:"))?;
+    let kb: u64 = line["RssAnon:".len()..]
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()?;
+    Some(kb * 1024)
+}
+
 /// 进程名小写、去掉 `.exe`。
 #[cfg(any(windows, target_os = "linux", test))]
 fn plain(name: &str) -> String {
@@ -761,9 +792,12 @@ mod win {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+        PROCESS_VM_READ, QueryFullProcessImageNameW,
     };
 
     use super::Proc;
@@ -816,6 +850,26 @@ mod win {
             (ok != 0).then(|| {
                 (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
             })
+        }
+    }
+
+    /// 进程的私有提交（字节，任务管理器「详细信息」里的「提交大小」）。打不开是 None。
+    pub fn private_bytes(pid: u32) -> Option<u64> {
+        // SAFETY: 句柄用完关掉；结构按要求先填好大小，按扩展版的大小传
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            let ok = K32GetProcessMemoryInfo(
+                process,
+                (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+                counters.cb,
+            );
+            CloseHandle(process);
+            (ok != 0).then_some(counters.PrivateUsage as u64)
         }
     }
 
@@ -932,6 +986,22 @@ mod tests {
         assert_eq!(parse_start(stat), Some(98765));
         assert_eq!(parse_ppid(stat), Some(1));
         assert_eq!(plain("PowerShell.EXE"), "powershell");
+    }
+
+    #[test]
+    fn 读_proc_status_的私有内存() {
+        let status =
+            "Name:\tnode\nVmRSS:\t  512000 kB\nRssAnon:\t  421888 kB\nRssFile:\t 90112 kB\n";
+        assert_eq!(parse_rss_anon(status), Some(421888 * 1024));
+        assert_eq!(parse_rss_anon("Name:\tkthreadd\n"), None);
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn 量得出自己占的内存() {
+        let me = std::process::id();
+        let size = tree_memory(&Procs::take(), me);
+        assert!(size.is_some_and(|size| size > 1 << 20), "{size:?}");
     }
 
     #[test]

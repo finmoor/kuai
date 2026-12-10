@@ -256,6 +256,7 @@ impl Archive {
             cols: view.cols,
             rows: view.rows,
             last: view.last,
+            made: session.made(),
         };
         let stored = Stored { info: info.clone() };
         write_pair(dir, &info.id, &stored, &view.dump)?;
@@ -441,6 +442,7 @@ impl Archive {
                 cols: live.cols,
                 rows: live.rows,
                 last: live.last,
+                made: None,
             };
             let dump = std::fs::read(&bin).unwrap_or_default();
             let stored = Stored { info };
@@ -676,7 +678,7 @@ fn items(list: &[Stored]) -> Vec<Item> {
 }
 
 /// 进程名是哪个 AI 程序；不是的是 None。
-fn agent_of(name: &str) -> Option<&'static str> {
+pub(crate) fn agent_of(name: &str) -> Option<&'static str> {
     let name = name.trim().to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     AGENTS.into_iter().find(|agent| *agent == name)

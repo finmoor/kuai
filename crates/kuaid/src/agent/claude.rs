@@ -649,6 +649,10 @@ impl Driver for Claude {
         self.killed.store(true, Ordering::SeqCst);
         self.killer.kill();
     }
+
+    fn process(&self) -> Option<(u32, bool)> {
+        self.killer.pid().map(|pid| (pid, true))
+    }
 }
 
 /// 逐字输出时开的一块。

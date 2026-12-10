@@ -19,6 +19,10 @@
 //! 快到提示缓存过期时自己压缩对话。原来这些都算输出，看过的终端过一阵又成了待查看，「待查看 · N 分钟」
 //! 也从那一下重新算。现在运行中、静默多久、待查看多久都从干完活算起。kuaid 比 19 旧时照旧看屏幕上的
 //! 字变没变。
+//!
+//! 程序的钩子报着状态的 AI 终端（kuaid 的 `hook`，经预设开的 Claude Code、Codex，见 kuaid 的
+//! `hooks.rs`）不猜：在干的是运行中（想得久、跑不出字的命令也是），等确认、做完以后没看过的马上算
+//! 待查看，不等时长（[`hook_state`]），和对话会话一样。
 //! - 状态未知：所在主机断开了。列表留着（会话页里灰掉，写「未连接」带「重新连接」），不提醒；
 //!   重连以后接着算。
 //!
@@ -109,6 +113,7 @@ impl Agent {
             fr_core::agent::Agent::Claude => Agent::Claude,
             fr_core::agent::Agent::Codex => Agent::Codex,
             fr_core::agent::Agent::OpenCode => Agent::OpenCode,
+            fr_core::agent::Agent::Agy => Agent::Other,
         }
     }
 
@@ -201,6 +206,23 @@ pub fn state_of(
             TermState::Waiting
         }
         Kind::Agent(_) => TermState::Quiet,
+    }
+}
+
+/// 钩子报着状态的 AI 终端（[`TermInfo::hook`]）：在干的是运行中；等确认、做完以后没看过的算待查看，
+/// 不等时长；看过的是静默，还没干过活的是空闲。`work`：最近一次停下的时刻。
+pub fn hook_state(
+    hook: fr_core::protocol::HookState,
+    work: Option<Instant>,
+    seen: Option<Instant>,
+) -> TermState {
+    use fr_core::protocol::HookState;
+    let unseen = work.is_some_and(|at| !seen.is_some_and(|seen| seen >= at));
+    match hook {
+        HookState::Working => TermState::Running,
+        _ if unseen => TermState::Waiting,
+        HookState::Ready if work.is_none() => TermState::Idle,
+        _ => TermState::Quiet,
     }
 }
 
@@ -317,6 +339,8 @@ pub struct Row {
     pub start: Option<presets::Start>,
     /// 要运行的命令、对话会话的程序在等主机的代理就绪（见 `crate::proxy`）
     pub wait: Option<fr_core::proxy::Wait>,
+    /// 为它新建的工作树：结束时问要不要删（见 `term_overview/worktree.rs`）
+    pub made: Option<fr_core::worktree::Made>,
 }
 
 /// 定时任务开出来的终端是哪个任务的哪一次。这样的终端只在任务页里看（[`TermBoard::repos`]、
@@ -421,6 +445,12 @@ pub fn state_words(row: &Row) -> String {
         (TermState::Waiting, None) => tr("待查看").to_string(),
         (TermState::Quiet, Some(quiet)) => tf!("静默 {span}", span = span(quiet)),
         (TermState::Quiet, None) => tr("静默").to_string(),
+        (TermState::Idle, _) if row.agent.as_ref().is_some_and(|agent| agent.handed) => {
+            tr("已转交").to_string()
+        }
+        (TermState::Idle, _) if row.agent.as_ref().is_some_and(|agent| agent.slept) => {
+            tr("已休眠").to_string()
+        }
         (TermState::Idle, _) => tr("空闲").to_string(),
         (TermState::Unknown, _) => tr("状态未知").to_string(),
     }
@@ -953,10 +983,11 @@ impl TermBoard {
                     _ => Duration::MAX,
                 };
                 let seen = self.seen.get(&id).copied();
-                let state = match (online, &item.info.agent) {
-                    (false, _) => TermState::Unknown,
-                    (true, Some(brief)) => agent_state(brief.status, item.last_work, seen),
-                    (true, None) => state_of(item.active(kind), seen, kind, wait, now),
+                let state = match (online, &item.info.agent, item.info.hook) {
+                    (false, ..) => TermState::Unknown,
+                    (true, Some(brief), _) => agent_state(brief.status, item.last_work, seen),
+                    (true, None, Some(hook)) => hook_state(hook, item.last_work, seen),
+                    (true, None, None) => state_of(item.active(kind), seen, kind, wait, now),
                 };
                 let before = self.states.insert(id.clone(), state);
                 if before == Some(state) {
@@ -1312,6 +1343,7 @@ impl TermBoard {
             ssh: listed.info.ssh.clone(),
             start: listed.info.start.clone(),
             wait: listed.info.wait.clone(),
+            made: listed.info.made.clone(),
         }
     }
 
@@ -1408,6 +1440,36 @@ impl TermBoard {
         // 按开出来的先后：序号会重用（关掉的空出来，新开的用回它），按序号排新开的会插到中间
         rows.sort_by_key(|row| (row.born, row.number));
         Some(rows)
+    }
+
+    /// 仓库 `entry` 里能接批注（[`crate::notes`]）的 AI 会话：对话会话（转交出去的除外）和正跑着 AI 的
+    /// 终端，所在主机连着；最近干过活的在前。认法同 [`Self::terms_of`]。
+    pub fn sessions_of(&self, entry: &RepoEntry) -> Vec<Row> {
+        let machine = machine_of(entry);
+        let mut rows: Vec<Row> = (self.lists.get(machine).into_iter().flatten())
+            .filter_map(|listed| {
+                let number = terminal::session_number(&entry.path, &listed.info.key)?;
+                let mut row = self.make_row(machine, listed);
+                row.entry = entry.clone();
+                row.number = number;
+                Some(row)
+            })
+            .filter(|row| row.task.is_none() && row.ssh.is_none() && row.online)
+            .filter(|row| match &row.agent {
+                Some(agent) => !agent.handed,
+                None => row.alive && matches!(row.kind, Kind::Agent(_)),
+            })
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse((row.last_output, row.born)));
+        rows
+    }
+
+    /// 主机 `machine` 上开在目录 `dir` 里（或下面）的会话有几个（SSH 页的、编号是 `except` 的不算）。
+    pub fn sessions_in(&self, machine: &str, dir: &str, except: &str) -> usize {
+        (self.lists.get(machine).into_iter().flatten())
+            .filter(|listed| listed.info.ssh.is_none() && listed.info.term != except)
+            .filter(|listed| fr_core::worktree::inside(&listed.info.cwd, dir))
+            .count()
     }
 
     /// 全部工作区里的仓库和各自的终端，后面是各台主机上未加入工作区的仓库（主机仓库列表里不在
@@ -1629,7 +1691,7 @@ pub(crate) mod tests {
 
     use super::{Agent, ByRepo, Kind, TermState, free_number, group_unbound, kind_of, state_of};
     use super::{GroupKey, Program, RepoEntry, Row, TermId, WorkspaceKey, group_by_workspace};
-    use super::{Listed, TermInfo};
+    use super::{Listed, TermInfo, hook_state};
 
     /// 测试用的一行：不在乎的都给默认的。
     pub(crate) fn plain_row(id: TermId, entry: RepoEntry, number: u32) -> Row {
@@ -1657,6 +1719,7 @@ pub(crate) mod tests {
             asking: false,
             start: None,
             wait: None,
+            made: None,
         }
     }
 
@@ -1845,6 +1908,22 @@ pub(crate) mod tests {
         assert_eq!(listed.active(claude), ago(600));
         // 别的终端照旧看屏幕上的字
         assert_eq!(state(Kind::Command, None), TermState::Running);
+    }
+
+    #[test]
+    fn 钩子报着状态的_ai_终端不等时长() {
+        use fr_core::protocol::HookState::*;
+        let now = Instant::now() + Duration::from_secs(3600);
+        let ago = |secs| Some(now - Duration::from_secs(secs));
+        // 想得久、没出字也是运行中
+        assert_eq!(hook_state(Working, ago(600), None), TermState::Running);
+        // 做完、等确认：没看过的马上待查看，看过的静默
+        assert_eq!(hook_state(Done, ago(2), None), TermState::Waiting);
+        assert_eq!(hook_state(Done, ago(2), ago(1)), TermState::Quiet);
+        assert_eq!(hook_state(Asking, ago(2), ago(30)), TermState::Waiting);
+        assert_eq!(hook_state(Asking, ago(30), ago(2)), TermState::Quiet);
+        // 刚启动、还没干过活
+        assert_eq!(hook_state(Ready, None, None), TermState::Idle);
     }
 
     #[test]
