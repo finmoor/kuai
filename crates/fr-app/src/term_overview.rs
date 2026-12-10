@@ -1559,6 +1559,12 @@ impl TermOverview {
         self.set_peek(Some(peek), cx);
     }
 
+    /// 右边显示着的终端接上的 kuaid 终端编号，还没接上是 None（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn shown_term_id(&self, cx: &App) -> Option<String> {
+        self.peek.as_ref()?.view.read(cx).term_id()
+    }
+
     /// 换上显示的画面。换下来的还在忙（正在往里传文件、预设的命令还没输入）就先停着，忙完再放：
     /// 原来一换终端、离开这一页，传了一半的文件就停了。
     fn set_peek(&mut self, peek: Option<Peek>, cx: &mut Context<Self>) {

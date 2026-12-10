@@ -236,11 +236,16 @@ async fn 仓库里新建终端会话_打的命令在主机上运行(cx: &mut Tes
         .await;
     in_window(cx, handle, |window, cx| window.click("new-begin", cx));
 
-    // 开在仓库里；shell 起来了（画面上有了提示符）再打字：起来之前打的会丢
+    // 开在仓库里。界面接上这个终端、shell 起来了（画面上有了提示符）再打字：界面拿到编号之前打的
+    // 字直接扔掉，kuaid 那边有了提示符不算数
     let (id, item) = first_terminal(&ui, handle, cx).await;
     let cwd = item["cwd"].as_str().unwrap_or_default().replace('\\', "/");
     let want = repo.to_string_lossy().replace('\\', "/");
     assert!(cwd.eq_ignore_ascii_case(&want), "{cwd} != {want}");
+    cx.wait_for(handle, WAIT, |_, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(id.as_str())
+    })
+    .await;
     let capture = |ui: &Ui| ui.kuai(&["session", "capture", &id, "-n", "50"]);
     wait(cx, "终端里出现提示符", |_| {
         !capture(&ui).trim().is_empty()
