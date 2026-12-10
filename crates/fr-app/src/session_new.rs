@@ -1104,6 +1104,7 @@ impl Render for NewSession {
         });
         let send = div()
             .id("new-begin")
+            .test_support()
             .size(px(32.))
             .flex_none()
             .ml(px(4.))

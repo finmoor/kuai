@@ -1,0 +1,387 @@
+//! 界面的自动化测试：不开窗口跑真的界面（GPUI 的测试平台），按元素 ID 点、按键、打字，再核对界面和
+//! 结果（仓库里的提交、kuaid 里的会话）。写法见 docs/界面测试.md「自动化测试」，测试在 `ui_tests` 里。
+//!
+//! [`Ui::new`] 起一套隔开的环境：设置文件、本机 kuaid 的主目录在 `target/tmp/ui-<进程号>-<序号>/` 下，
+//! kuaid 用 `cargo test --workspace` 编出来的那个（经 `FR_KUAID_DIR` 交给客户端，和装好的一样先装进
+//! 主目录再启动）。环境变量是整个进程的，同一时间只跑一个界面测试（[`Ui`] 拿着锁）。测完不还原成没设：
+//! 测试函数返回后 GPUI 还会跑一轮排着的任务、退出，那时读写设置、连本机 kuaid 的落到空目录里。
+//!
+//! 界面上的元素要登记了才找得到：组件库的按钮、输入框、列表项自己登记；自己画的 `div` 加
+//! `.test_support()`（只在测试里起作用，平时原样返回）。输入框没有 ID 的，给它 `aria_label` 再按名字找。
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, MouseButton, TestAppContext,
+    Window, WindowBounds, WindowOptions, px, size,
+};
+
+use crate::app_state::AppState;
+use crate::machines::LOCAL;
+use crate::settings::Settings;
+use crate::workspace::{Role, Workspace};
+
+/// 等界面变化最多等多久：接的是真的 kuaid、真的 git，慢的 CI 机器上也够
+pub const WAIT: Duration = Duration::from_secs(30);
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+pub struct Ui {
+    pub dir: PathBuf,
+    kuaid: PathBuf,
+    /// [`Self::isolate_shell`] 改掉的 `HOME` 原来的值，丢弃时放回
+    restore: Vec<(&'static str, Option<OsString>)>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Ui {
+    /// 隔开的环境，初始化界面库。允许测试的调度器等外面的线程（kuaid 的连接、git 进程）。
+    pub fn new(cx: &mut TestAppContext) -> Ui {
+        let lock = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = target_tmp().join(format!(
+            "ui-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        let kuaid = place_kuaid(&bin);
+        let mut vars: Vec<(&str, OsString)> = vec![
+            ("FR_SETTINGS", dir.join("settings.json").into()),
+            ("FR_KUAID_HOME", dir.join("kuaid-home").into()),
+            ("FR_KUAID_DIR", bin.into()),
+            ("FR_SECRETS_PREFIX", "kuai-ui-test:".into()),
+        ];
+        if cfg!(windows) {
+            vars.push(("FR_AUTOSTART_KEY", r"Software\Kuai-test\ui\Run".into()));
+            let key = r"Software\Kuai-test\ui\KuaidRun";
+            vars.push(("FR_KUAID_AUTOSTART_KEY", key.into()));
+            vars.push(("FR_TOAST_ID", "Finmoor.Kuai.Test.UI".into()));
+        } else {
+            let file = dir.join("autostart").join("kuai.desktop");
+            vars.push(("FR_AUTOSTART_KEY", file.into()));
+        }
+        // SAFETY: 界面测试拿着锁一个一个跑；别的测试不读这几个变量
+        unsafe {
+            for (key, value) in vars {
+                std::env::set_var(key, value);
+            }
+            // 上一个测试设的开关
+            std::env::remove_var("FR_TEST_VIEW");
+        }
+        // 同 `main`：设了 FR_LOG 时日志打到标准错误（跑测试时加 --nocapture 看）
+        if std::env::var_os("FR_LOG").is_some() {
+            let _ = log::set_logger(&crate::LOGGER)
+                .map(|()| log::set_max_level(log::LevelFilter::Info));
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::fonts::init(cx);
+        });
+        Ui {
+            dir,
+            kuaid,
+            restore: Vec::new(),
+            _lock: lock,
+        }
+    }
+
+    /// 测试里在终端打字之前调（在 [`Self::workspace`] 之前，常驻进程带着它启动）：Linux 上 bash 等
+    /// 把输入历史记在 `~` 下，`HOME` 换到测试目录。Windows 上 PowerShell 的历史隔不开（PSReadLine
+    /// 经系统接口取路径，不看环境变量），打字的测试用命令提示符（设置的 `terminal_shell`）。
+    pub fn isolate_shell(&mut self) {
+        if cfg!(windows) {
+            return;
+        }
+        let home = self.dir.join("shell-home");
+        std::fs::create_dir_all(&home).unwrap();
+        self.restore.push(("HOME", std::env::var_os("HOME")));
+        // SAFETY: 同 `Ui::new`
+        unsafe { std::env::set_var("HOME", &home) };
+    }
+
+    /// 用测试的 kuaid 跑一条 `kuai` 命令（连的是测试的常驻进程），返回标准输出；失败 panic。
+    pub fn kuai(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new(&self.kuaid)
+            .args(args)
+            .env("FR_KUAID_HOME", self.dir.join("kuaid-home"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "kuai {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// 测试用的设置：中文界面（按文案找元素时不随系统变），不检查更新、不自动获取。
+    pub fn settings() -> Settings {
+        let mut settings = Settings::default();
+        settings.language = fr_core::i18n::Language::Chinese;
+        settings.welcome_skipped = true;
+        settings.auto_fetch_minutes = 0;
+        settings
+    }
+
+    /// 开一个窗口：同 `main` 里的那几步（连本机的 kuaid），看本机。不是主窗口，不发系统通知。
+    pub fn workspace(
+        &self,
+        settings: Settings,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<Workspace>, Entity<AppState>) {
+        cx.update(|cx| {
+            crate::keymap::sync(&settings, cx);
+            crate::terminal::set_prefs(&settings.terminal, cx);
+            let app = cx.new(|cx| AppState::new(settings, cx));
+            crate::presets::init(&app, cx);
+            let updater = cx.new(|cx| crate::update::Updater::new(app.clone(), cx));
+            let board = cx.new(|cx| crate::term_board::TermBoard::new(app.clone(), cx));
+            cx.set_global(crate::term_board::BoardHandle(board.clone()));
+            cx.set_global(crate::windows::Shared {
+                app: app.clone(),
+                updater: updater.clone(),
+                board: board.clone(),
+            });
+            let state = app.clone();
+            // 够宽够高：提交框不收成一行，左右分栏都放得下
+            let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+            let (handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
+                let role = Role::Extra {
+                    host: LOCAL.to_string(),
+                };
+                let workspace = cx.new(|cx| Workspace::new(app, updater, board, role, window, cx));
+                crate::windows::register(&workspace, window.window_handle(), cx);
+                workspace
+            })
+            .expect("打开窗口失败");
+            (handle, workspace, state)
+        })
+    }
+
+    /// 等本机的 kuaid 连上。
+    pub async fn local_ready(&self, app: &Entity<AppState>, cx: &mut TestAppContext) {
+        let app = app.clone();
+        wait(cx, "本机的 kuaid 连上", move |cx| {
+            matches!(
+                app.read(cx).status(LOCAL),
+                crate::app_state::ConnStatus::Ready(_)
+            )
+        })
+        .await;
+    }
+
+    /// 在测试目录下建一个 git 仓库（`main` 分支、测试用的提交人），再跑 `steps` 里的 git 命令。
+    pub fn git_repo(&self, name: &str, steps: &[&[&str]]) -> PathBuf {
+        let repo = self.dir.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        for step in steps {
+            git(&repo, step);
+        }
+        repo
+    }
+
+    /// 测完：关掉窗口，让本机的常驻进程退出（目录在丢弃时删）。
+    pub fn finish(self, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for window in cx.windows() {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+        });
+        cx.run_until_parked();
+        drop(self);
+    }
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        // 设置、kuaid 的主目录和程序指到空目录（见模块说明），不还原成没设：没设就是这台电脑真的 Kuai
+        let done = target_tmp().join(format!("ui-{}-done", std::process::id()));
+        // SAFETY: 同 `Ui::new`
+        unsafe {
+            std::env::set_var("FR_SETTINGS", done.join("settings.json"));
+            std::env::set_var("FR_KUAID_HOME", done.join("kuaid-home"));
+            std::env::set_var("FR_KUAID_DIR", done.join("bin"));
+            for (key, value) in self.restore.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        let _ = std::process::Command::new(&self.kuaid)
+            .arg("--stop")
+            .env("FR_KUAID_HOME", self.dir.join("kuaid-home"))
+            .output();
+        // 程序文件要等进程真的退出才删得掉
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&self.dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// 等 `ready` 成立，最多等 [`WAIT`]；等不到 panic，说明在等什么。看界面上的元素用 `cx.wait_for`。
+pub async fn wait(cx: &mut TestAppContext, what: &str, mut ready: impl FnMut(&App) -> bool) {
+    wait_some(cx, what, |cx| ready(cx).then_some(())).await
+}
+
+/// 同 [`wait`]，等到 `get` 给出值，返回它。
+pub async fn wait_some<T>(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut get: impl FnMut(&App) -> Option<T>,
+) -> T {
+    let mut waited = Duration::ZERO;
+    let step = Duration::from_millis(50);
+    loop {
+        if let Some(value) = cx.update(|cx| get(cx)) {
+            return value;
+        }
+        assert!(waited < WAIT, "等了 {WAIT:?} 还没有：{what}");
+        cx.executor().timer(step).await;
+        waited += step;
+    }
+}
+
+/// 登记了、看得见（动画停稳了）。
+pub fn shown(window: &Window, id: impl Into<ElementId>) -> bool {
+    window.try_find(id).is_some_and(|element| element.visible())
+}
+
+/// 元素看得见、能点（没禁用）。
+pub fn ready(window: &Window, id: impl Into<ElementId>) -> bool {
+    (window.try_find(id))
+        .is_some_and(|element| element.visible() && element.disabled() != Some(true))
+}
+
+/// 在窗口里做一件事（点、按键、打字、查元素），返回它的结果。
+pub fn in_window<R>(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    f: impl FnOnce(&mut Window, &mut App) -> R,
+) -> R {
+    cx.update_window(handle, |_, window, cx| f(window, cx))
+        .expect("测试窗口已经关了")
+}
+
+/// `scope`（比如列表的 ID）下面的 `id`：等它出现时用（`within` 在范围还没画出来时 panic）。
+pub fn find_in(
+    window: &Window,
+    scope: &'static str,
+    id: impl Into<ElementId>,
+) -> Option<ElementSnapshot> {
+    let scope = ElementId::from(scope);
+    (window.find_all(id).into_iter()).find(|element| element.path().contains(&scope))
+}
+
+/// 按无障碍名字（`aria_label`）点一个元素的正中：给没有 ID 的输入框用。
+pub fn click_label(window: &mut Window, label: &str, cx: &mut App) {
+    TestWindowExt::render_frame(window, cx);
+    let target = window.find_by_label(label);
+    let at = target.bounds().center();
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, MouseButton::Left, cx);
+    window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// 窗口里登记了的元素，一行一个（路径、名字、可见），找不到元素时打出来看。
+pub fn dump(window: &Window) -> String {
+    window
+        .elements()
+        .iter()
+        .map(|element| {
+            format!(
+                "{:?} label={:?} visible={}",
+                element.path(),
+                element.label(),
+                element.visible()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn git(repo: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// cargo 的 target/tmp（Defender 会拦系统临时目录里没签名的程序）。单元测试没有 `CARGO_TARGET_TMPDIR`，
+/// 从测试程序往上找 target 目录（里面有 `CACHEDIR.TAG`）。
+fn target_tmp() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let target = exe
+        .ancestors()
+        .find(|dir| dir.join("CACHEDIR.TAG").is_file())
+        .unwrap_or_else(|| panic!("{} 不在 cargo 的 target 目录下", exe.display()));
+    target.join("tmp")
+}
+
+/// 把 `cargo test --workspace` 编的 kuaid 按客户端找的样子放进 `bin/<编译目标>/`（见
+/// `fr_channel` 的 `binaries`），返回放好的程序。
+fn place_kuaid(bin: &Path) -> PathBuf {
+    let file = if cfg!(windows) { "kuaid.exe" } else { "kuaid" };
+    let exe = std::env::current_exe().unwrap();
+    let built = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(file))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} 的上级目录里没有 {file}：先 cargo build -p kuaid",
+                exe.display()
+            )
+        });
+    let triple = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "x86_64-pc-windows-msvc",
+        ("windows", "aarch64") => "aarch64-pc-windows-msvc",
+        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+        other => panic!("界面测试不支持 {other:?}"),
+    };
+    let dir = bin.join(triple);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = vec![(built, dir.join(file))];
+    if cfg!(windows) {
+        let conpty = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/conpty/x64");
+        for name in ["conpty.dll", "OpenConsole.exe"] {
+            files.push((conpty.join(name), dir.join(name)));
+        }
+    }
+    for (from, to) in &files {
+        if std::fs::hard_link(from, to).is_err() {
+            std::fs::copy(from, to).unwrap();
+        }
+    }
+    dir.join(file)
+}

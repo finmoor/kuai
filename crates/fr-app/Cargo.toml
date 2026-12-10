@@ -76,3 +76,7 @@ windows = { version = "0.62", features = [
     # ShellExecuteW 的显示方式（shell.rs 用默认程序打开文件）
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# 界面的自动化测试（src/testkit.rs）：不开窗口跑真的界面，按元素 ID 点、按键、输入
+gpui-kit = { workspace = true, features = ["test-support"] }

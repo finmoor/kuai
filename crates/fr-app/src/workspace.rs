@@ -2005,6 +2005,12 @@ impl Workspace {
             .update(cx, |overview, cx| overview.reveal_repo(entry, window, cx));
     }
 
+    /// 设置页开着没有（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn showing_settings(&self) -> bool {
+        self.showing_settings
+    }
+
     /// 打开设置页（Ctrl+,）；已经开着就关掉。
     pub fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = (!self.showing_settings).then_some(self.page);

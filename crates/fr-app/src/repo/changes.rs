@@ -2479,6 +2479,7 @@ impl RepoView {
                 Some(
                     h_flex()
                         .id(("change-file", row_ix))
+                        .test_support()
                         // 点右键先选中这个文件；点在多选的文件上就保持多选
                         .on_mouse_down(
                             MouseButton::Right,
@@ -2717,10 +2718,11 @@ impl RepoView {
                     h_flex()
                         .gap_2()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Textarea::new(&self.changes.message).h(px(32.))),
+                            div().flex_1().min_w_0().child(
+                                Textarea::new(&self.changes.message)
+                                    .aria_label(tr("提交说明"))
+                                    .h(px(32.)),
+                            ),
                         )
                         .child(
                             Button::new("commit-compact")
@@ -2936,6 +2938,7 @@ impl RepoView {
                             .items_start()
                             .child(
                                 Textarea::new(&self.changes.message)
+                                    .aria_label(tr("提交说明"))
                                     .appearance(false)
                                     .bordered(false)
                                     .p_0()
