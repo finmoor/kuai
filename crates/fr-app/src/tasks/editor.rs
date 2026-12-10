@@ -1687,9 +1687,7 @@ impl TaskEditor {
                             .child(tr("管理预设…"))
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
-                                crate::with_main_workspace(cx, |workspace, window, cx| {
-                                    workspace.open_host_presets(window, cx)
-                                });
+                                crate::hooks::host_page(crate::hooks::HostPage::Presets, cx);
                             }),
                     ),
             )

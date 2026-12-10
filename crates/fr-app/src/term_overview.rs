@@ -2641,7 +2641,8 @@ impl TermOverview {
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
                 move |cx| {
-                    let mut launch = crate::shell::terminal_launch(&entry, &app, number, &dir, cx)?;
+                    let mut launch =
+                        crate::terminal::terminal_launch(&entry, &app, number, &dir, cx)?;
                     // 退回到开在 Kuai 进程里的终端跟着画面走，这一页换一个终端它就结束了：不退
                     launch.fallback = None;
                     launch.first = first.take();
@@ -4522,7 +4523,7 @@ impl TermOverview {
             Some(at) => now.saturating_sub(at.elapsed().as_secs()),
             None => row.born,
         };
-        crate::tasks::text::ago(at, now)
+        fr_core::task_text::ago(at, now)
     }
 
     /// 终端前面的图标（占 14 像素宽）：形状看里面跑的程序（AI 助手是星芒，别的命令是三角，只有

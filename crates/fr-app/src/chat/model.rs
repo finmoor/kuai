@@ -365,7 +365,7 @@ pub fn fold_label(end: End, tools: usize) -> String {
 pub fn duration_label(ms: u64) -> String {
     match ms / 1000 {
         secs @ 0..10 => tf!("{s} 秒", s = format!("{}.{}", secs, ms % 1000 / 100)),
-        secs => crate::tasks::text::duration(secs),
+        secs => fr_core::task_text::duration(secs),
     }
 }
 

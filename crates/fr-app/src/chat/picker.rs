@@ -321,7 +321,7 @@ pub fn effort_label(level: &str) -> String {
         "none" => tr("不思考").to_string(),
         "minimal" => tr("最低").to_string(),
         "ultra" => trc("思考深度", "极致").to_string(),
-        other => crate::tasks::text::effort(other),
+        other => fr_core::task_text::effort(other),
     }
 }
 

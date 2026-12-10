@@ -2443,11 +2443,6 @@ impl Workspace {
         }
     }
 
-    /// 应用状态（主机、设置）。
-    pub fn app_entity(&self) -> Entity<AppState> {
-        self.app.clone()
-    }
-
     /// 获取、拉取、推送这些操作的快捷键：交给当前仓库（在子仓库里就是子仓库）。
     pub fn git_in_active(
         &mut self,

@@ -341,7 +341,7 @@ impl SshPage {
             SharedString::from(names.join(tr("、")))
         });
         let lasted = since.map(|since| {
-            SharedString::from(crate::tasks::text::uptime(now_secs().saturating_sub(since)))
+            SharedString::from(fr_core::task_text::uptime(now_secs().saturating_sub(since)))
         });
         let facts = section()
             .child(

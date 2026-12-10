@@ -66,8 +66,6 @@ mod undo;
 mod web;
 mod worktrees;
 
-pub(crate) use files::{local_file_name, same_version};
-pub(crate) use files_ops::new_copy_dir;
 pub(crate) use layout::{side_hidden, sidebar_open};
 pub(crate) use markdown::image_format;
 pub(crate) use ops::explain;

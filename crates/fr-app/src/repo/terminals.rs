@@ -722,7 +722,7 @@ impl RepoView {
         let dir = String::new();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
-                move |cx| crate::shell::terminal_launch(&entry, &app, number, &dir, cx),
+                move |cx| crate::terminal::terminal_launch(&entry, &app, number, &dir, cx),
                 window,
                 cx,
             );

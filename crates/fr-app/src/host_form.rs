@@ -1196,7 +1196,7 @@ impl HostForm {
         let home = ssh.home.clone();
         // 连同它开着的 SSH 会话、存着的密码
         self.app.update(cx, |app, cx| {
-            app.remove_host(&home, &id, cx);
+            crate::ssh::data::remove_host(app, &home, &id, cx);
         });
     }
 

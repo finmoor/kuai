@@ -22,6 +22,7 @@ use gpui_kit::*;
 
 use super::RepoView;
 use crate::settings::Layout;
+pub(crate) use crate::side_split::{SIDEBAR_DEFAULT, sidebar_open};
 
 /// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
 fn quiet_line() -> base::ResizeHandleRenderer {
@@ -65,8 +66,6 @@ impl Render for DragSplit {
     }
 }
 
-/// 侧栏不拖时的宽度（同会话页左栏）
-pub(super) const SIDEBAR_DEFAULT: f32 = 272.;
 /// 窗口窄于这么多时侧栏自动藏起
 pub(super) const AUTO_HIDE_BELOW: f32 = 1100.;
 /// 窗口窄于这么多时本地修改的文件列表和改动上下排
@@ -85,17 +84,6 @@ pub(super) const CHANGES_LIST_DEFAULT: f32 = 340.;
 const HISTORY_CHROME: f32 = 40. + 48. + 40. + 24. + 26.;
 /// 提交列表至少留这么高（三行）
 const COMMIT_LIST_MIN: f32 = 78.;
-
-/// 侧栏展开着时多宽（窗口宽 `vw`）：右边至少留 560 给提交列表或文件列表加改动。
-///
-/// 会话页左边的列表也用它，右边的画面才和仓库的终端页一样大。
-pub(crate) fn sidebar_open(layout: &Layout, vw: f32) -> f32 {
-    let max = (vw - 560.).min(480.);
-    layout
-        .sidebar
-        .unwrap_or(SIDEBAR_DEFAULT)
-        .clamp(160., max.max(160.))
-}
 
 /// 各块现在实际用的大小（逻辑像素）。
 #[derive(Clone, Copy, Debug, PartialEq)]

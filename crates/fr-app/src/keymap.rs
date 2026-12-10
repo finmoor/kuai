@@ -22,6 +22,9 @@ use crate::settings::Settings;
 /// 设置页录快捷键时的按键上下文：这里所有用过的键都绑成「什么都不做」，按什么都送到录制框。
 pub const RECORD_CONTEXT: &str = "KeyRecorder";
 
+/// 终端面板的按键上下文：焦点在终端里时哪些快捷键让给里面的程序，按它来定（见 main.rs）。
+pub const TERMINAL_CONTEXT: &str = "Terminal";
+
 /// 在当前仓库新开一个终端，运行这个预设（`preset` 是预设的 id，空的是只开 shell）。
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = kuai, no_json)]
@@ -422,7 +425,7 @@ pub fn sync(settings: &Settings, cx: &mut App) {
         .filter(|pair| !before.contains(pair))
         .cloned()
         .collect();
-    let terminal = predicate(crate::terminal::KEY_CONTEXT);
+    let terminal = predicate(TERMINAL_CONTEXT);
     let record = predicate(RECORD_CONTEXT);
     let ours: Vec<&'static str> = entries
         .iter()

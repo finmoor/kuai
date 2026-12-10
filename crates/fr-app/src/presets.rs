@@ -823,9 +823,7 @@ pub fn first_buttons(
 
 /// 「管理预设…」：到「管理此主机」的预设那一项（当前窗口的那台主机）。
 pub fn open_manage(cx: &mut App) {
-    crate::with_main_workspace(cx, |workspace, window, cx| {
-        workspace.open_host_presets(window, cx)
-    });
+    crate::hooks::host_page(crate::hooks::HostPage::Presets, cx);
 }
 
 /// 「运行命令…」：问一条命令，开一个终端输入它；勾了「同时存为预设」的另外给主机 `machine` 存一个预设。

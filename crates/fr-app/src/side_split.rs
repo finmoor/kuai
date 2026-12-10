@@ -1,6 +1,6 @@
 //! 主机页、工作区页、会话页左边那一栏右边的分隔条。
 //!
-//! 这三页左边那一栏和仓库页的侧栏一样宽，用的是设置里同一个数（见 [`crate::repo::sidebar_open`]）：
+//! 这三页左边那一栏和仓库页的侧栏一样宽，用的是设置里同一个数（见 [`sidebar_open`]）：
 //! 会话页的画面这样才和仓库的终端页一样大，换页时终端不用改行列。所以拖哪一页的分隔条，几页一起变；
 //! 双击回到默认宽度。这几页往左拖到头只是停在最窄，不像仓库页那样藏起。SSH 页的左栏只放导航和 SSH
 //! 终端，宽度单独记（[`ssh_handle`]）。
@@ -64,8 +64,22 @@ pub fn drag(
     let viewport = f32::from(window.viewport_size().width);
     let mut layout = app.read(cx).settings.layout;
     layout.sidebar = Some(from_left.max(0.));
-    let width = crate::repo::sidebar_open(&layout, viewport).round();
+    let width = sidebar_open(&layout, viewport).round();
     app.update(cx, |app, cx| {
         app.edit_layout(cx, |layout| layout.sidebar = Some(width))
     });
+}
+
+/// 侧栏不拖时的宽度（同会话页左栏）
+pub(crate) const SIDEBAR_DEFAULT: f32 = 272.;
+
+/// 侧栏展开着时多宽（窗口宽 `vw`）：右边至少留 560 给提交列表或文件列表加改动。
+///
+/// 会话页左边的列表也用它，右边的画面才和仓库的终端页一样大。
+pub(crate) fn sidebar_open(layout: &Layout, vw: f32) -> f32 {
+    let max = (vw - 560.).min(480.);
+    layout
+        .sidebar
+        .unwrap_or(SIDEBAR_DEFAULT)
+        .clamp(160., max.max(160.))
 }

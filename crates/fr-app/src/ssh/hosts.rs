@@ -473,7 +473,7 @@ impl SshPage {
             cx,
             move |cx| {
                 app.update(cx, |app, cx| {
-                    app.remove_host(&home, &id, cx);
+                    super::data::remove_host(app, &home, &id, cx);
                 })
             },
         );
@@ -1302,7 +1302,7 @@ impl SshPage {
             None => tr("无").into(),
         };
         let last: SharedString = match app.ssh_recent(&self.home, &server.id) {
-            Some(at) => crate::tasks::text::ago(at, now_secs()).into(),
+            Some(at) => fr_core::task_text::ago(at, now_secs()).into(),
             None => tr("从未连接").into(),
         };
         let port: SharedString = match used.port.is_empty() {

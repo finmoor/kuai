@@ -18,10 +18,11 @@ use gpui_kit::*;
 
 use super::dialogs::Ask;
 use super::files::{
-    Body, LocalCopy, OpenFile, Transfer, TreeRow, copies_dir, join, local_file_name, modified,
-    remove_copy, same_version, split,
+    Body, LocalCopy, OpenFile, Transfer, TreeRow, join, local_file_name, modified, remove_copy,
+    same_version, split,
 };
 use super::{Page, RepoView};
+pub(crate) use crate::copies::new_copy_dir;
 use crate::text::human_size;
 
 /// 一次最多上传这么多个文件（拖进来一个很大的目录时先拦住）
@@ -1329,72 +1330,6 @@ pub(super) fn downloads_dir() -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute() && dir.is_dir())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")));
     dir.filter(|dir| dir.is_dir())
-}
-
-/// 下载副本的子目录编号：整个进程一个计数。不用标签的编号，那是每个仓库页各自从头数的，两个
-/// 仓库页会撞上，关一个标签就删了另一个仓库的副本。
-static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// 新下载的一份副本放进哪个目录：[`copies_dir`] 下每次一个。文件名和主机上的一样（换掉本机不能用
-/// 的字符，见 [`local_file_name`]），默认程序的标题栏里看得出是哪个文件。
-///
-/// 每份的子目录当场独占地建好（Linux 上只给自己，0700）：已经有了（别的程序先建好的、上次同一个
-/// 进程号留下的）就换一个编号，下载不会写进别人建的目录里。建不了时把路径照样交出去，下载那边报错。
-pub(crate) fn new_copy_dir() -> PathBuf {
-    sweep_old_copies();
-    let root = copies_dir();
-    let _ = private_dir(&root, true);
-    loop {
-        let number = NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = root.join(format!("{}-{number}", std::process::id()));
-        match private_dir(&dir, false) {
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            _ => return dir,
-        }
-    }
-}
-
-/// 建一个只给自己的目录（Linux 上 0700）。`all` 为真时缺的上几层一起建、已经有了也算成（并改成
-/// 0700）；为假时只建这一层，已经有了算出错。
-fn private_dir(dir: &Path, all: bool) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        std::fs::DirBuilder::new()
-            .recursive(all)
-            .mode(0o700)
-            .create(dir)?;
-        if all {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    match all {
-        true => std::fs::create_dir_all(dir),
-        false => std::fs::create_dir(dir),
-    }
-}
-
-/// 清掉以前留下的副本：Kuai 没关标签页就退出时，副本留在临时目录里。别的进程的、七天没动过的删掉
-/// （本进程的还开着）。每个进程只清一次。
-fn sweep_old_copies() {
-    static SWEPT: std::sync::Once = std::sync::Once::new();
-    SWEPT.call_once(|| {
-        let mine = format!("{}-", std::process::id());
-        let Ok(entries) = std::fs::read_dir(copies_dir()) else {
-            return;
-        };
-        let week = Duration::from_secs(7 * 24 * 3600);
-        for entry in entries.flatten() {
-            let old = modified(&entry.path())
-                .and_then(|time| time.elapsed().ok())
-                .is_some_and(|age| age > week);
-            if old && !entry.file_name().to_string_lossy().starts_with(&mine) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    });
 }
 
 #[cfg(test)]

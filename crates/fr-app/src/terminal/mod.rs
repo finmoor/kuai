@@ -33,6 +33,7 @@ mod attach;
 mod colors;
 mod glyphs;
 mod keys;
+mod launch;
 mod links;
 mod prefs;
 mod preview;
@@ -40,6 +41,7 @@ mod scroll;
 
 pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
 pub(crate) use attach::{image_bytes, local_paths, uploads};
+pub use launch::terminal_launch;
 pub use links::LinkBase;
 pub use prefs::{font_choices, set_prefs, set_prefs_writer};
 pub use preview::preview;
@@ -3141,8 +3143,8 @@ impl Render for TerminalView {
 /// 光标闪烁：亮、灭各这么久
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
-/// 终端面板的按键上下文：焦点在终端里时哪些快捷键让给里面的程序，按它来定（见 main.rs）。
-pub const KEY_CONTEXT: &str = "Terminal";
+/// 终端面板的按键上下文（定义在键位表那边，它也要用）。
+pub use crate::keymap::TERMINAL_CONTEXT as KEY_CONTEXT;
 
 /// 一段样式相同、挨在一起的字。
 struct Run {
