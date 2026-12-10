@@ -177,7 +177,7 @@ pub struct AppState {
     /// 只在内存里，下次连接这台时换掉；主机改了地址、跳板机就丢掉，不会绑到新地址上
     typed_secrets: HashMap<String, (SecretKind, String)>,
     /// 各台主机上的定时任务和常驻进程的情况（见 `tasks`）
-    pub(crate) tasks: crate::tasks::TaskState,
+    pub(crate) tasks: crate::task_state::TaskState,
 }
 
 impl AppState {
@@ -205,7 +205,7 @@ impl AppState {
             local_machine: None,
             machine_ids: HashMap::new(),
             typed_secrets: HashMap::new(),
-            tasks: crate::tasks::TaskState::default(),
+            tasks: crate::task_state::TaskState::default(),
         };
         this.start_machines(cx);
         this
@@ -950,9 +950,8 @@ impl AppState {
     pub fn update_settings(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Settings)) {
         edit(&mut self.settings);
         self.settings.normalize();
-        // 终端的设置：开着的终端马上跟着变
-        crate::terminal::set_prefs(&self.settings.terminal, cx);
-        crate::chat::set_auto_resume(self.settings.auto_resume);
+        // 终端的设置：开着的终端马上跟着变；对话的「自动继续」
+        crate::hooks::settings_changed(&self.settings, cx);
         crate::keymap::sync(&self.settings, cx);
         self.save();
         cx.notify();

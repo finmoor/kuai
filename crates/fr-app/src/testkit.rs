@@ -141,6 +141,7 @@ impl Ui {
             crate::keymap::sync(&settings, cx);
             crate::terminal::set_prefs(&settings.terminal, cx);
             let app = cx.new(|cx| AppState::new(settings, cx));
+            crate::wire(&app, cx);
             crate::presets::init(&app, cx);
             let updater = cx.new(|cx| crate::update::Updater::new(app.clone(), cx));
             let board = cx.new(|cx| crate::term_board::TermBoard::new(app.clone(), cx));

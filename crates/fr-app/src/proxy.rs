@@ -38,9 +38,7 @@ pub fn waited(since: u64) -> String {
 
 /// 「代理设置…」：到窗口那台主机的「管理此主机 → 常驻进程」。
 pub fn open_settings(cx: &mut App) {
-    crate::with_main_workspace(cx, |workspace, window, cx| {
-        workspace.open_host_section(crate::manager::Section::Daemon, window, cx)
-    });
+    crate::hooks::host_page(crate::hooks::HostPage::Daemon, cx);
 }
 
 /// 主机 `key` 存的代理（规范的写法）；没设是空的。

@@ -868,7 +868,7 @@ impl QuotaPanel {
                 None => v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(tf!("{when}更新", when = crate::tasks::text::ago(0, age))),
+                    .child(tf!("{when}更新", when = fr_core::task_text::ago(0, age))),
             })
             .child(self.refresh_button("quota-pop-refresh", 24., asking, cx));
         let card = v_flex()

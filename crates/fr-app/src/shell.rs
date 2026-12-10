@@ -8,14 +8,12 @@ use fr_core::tf;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use futures::FutureExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
 
 use crate::app_state::AppState;
-use crate::settings::{RepoEntry, Server, Target};
-use crate::terminal::{Launch, LocalLaunch};
+use crate::settings::{Server, Target};
 
 /// CREATE_NO_WINDOW：不弹出控制台窗口
 #[cfg(windows)]
@@ -54,7 +52,7 @@ fn reap(child: std::process::Child) {
 }
 
 /// 路径换成这个系统的写法：Windows 上斜杠换成反斜杠，别的系统不动。
-fn native_path(path: &str) -> String {
+pub(crate) fn native_path(path: &str) -> String {
     if cfg!(windows) {
         path.replace('/', "\\")
     } else {
@@ -207,82 +205,6 @@ pub fn local_shells() -> Vec<LocalShell> {
     shells
 }
 
-/// 内置终端要跑什么：本机仓库是设置里选的 shell（没选、选的找不到了就用第一个找得到的），开在这台
-/// 电脑的 kuaid 里，kuaid 用不了时开在 Kuai 进程里；服务器上的仓库是开在服务器的 kuaid 里的终端，
-/// 经这台服务器的连接接上（没连着就先连）。
-///
-/// `number`：这个仓库的第几个终端（从 1 起）。服务器上的终端靠它起名字，下次打开这个仓库时
-/// 接上的还是原来那个。`dir`：开在仓库里的哪个目录（相对仓库根，空的是仓库根）。
-pub fn terminal_launch(
-    entry: &RepoEntry,
-    app: &Entity<AppState>,
-    number: u32,
-    dir: &str,
-    cx: &mut App,
-) -> Result<Launch, String> {
-    let root = entry.path.trim_end_matches(['/', '\\']);
-    // 已有的工作树给的是完整路径
-    let absolute = dir.starts_with(['/', '\\']) || dir.as_bytes().get(1) == Some(&b':');
-    let cwd = match (dir.is_empty(), absolute) {
-        (true, _) => entry.path.clone(),
-        (false, true) => dir.to_string(),
-        (false, false) => format!("{root}/{dir}"),
-    };
-    let Some(server) = &entry.server else {
-        let preferred = app.read(cx).settings.terminal_shell.clone();
-        let mut shells = local_shells();
-        let at = shells
-            .iter()
-            .position(|shell| shell.id == preferred)
-            .unwrap_or(0);
-        if shells.is_empty() {
-            return Err(no_shell().into());
-        }
-        let shell = shells.swap_remove(at);
-        let program = shell.program.to_string_lossy().into_owned();
-        let mut command = vec![program.clone()];
-        command.extend(shell.args.iter().cloned());
-        let local = LocalLaunch {
-            program,
-            args: shell.args,
-            cwd: Some(PathBuf::from(native_path(&cwd))),
-            env: Vec::new(),
-            keep: None,
-        };
-        // 开在这台电脑的 kuaid 里：Kuai 退出、更新以后终端还在，从别的电脑连上来看到的也是它
-        let connecting = app.update(cx, |app, cx| app.connect_local(cx));
-        return Ok(Launch {
-            connect: connecting.boxed_local(),
-            key: crate::terminal::session_key(&entry.path, number),
-            cwd: native_path(&cwd),
-            shell: command,
-            fallback: Some(local),
-            first: None,
-            worktree: None,
-            made: None,
-            archive: None,
-            ssh: None,
-        });
-    };
-    // 经别的服务器连的（A>B）：连接设置在那台服务器上
-    if !app.read(cx).knows_server(server) {
-        return Err(tr("未找到主机设置").into());
-    }
-    let connecting = app.update(cx, |app, cx| app.connect(server, cx));
-    Ok(Launch {
-        connect: connecting.boxed_local(),
-        key: crate::terminal::session_key(&entry.path, number),
-        cwd,
-        shell: Vec::new(),
-        fallback: None,
-        first: None,
-        worktree: None,
-        made: None,
-        archive: None,
-        ssh: None,
-    })
-}
-
 /// 本机终端用的 shell：设置里选的，没选、找不到了用第一个找得到的；程序和参数。一个都没有是空的。
 /// 本机的定时任务开终端时带上它，和手动开的终端一样。
 pub fn local_shell_command(app: &Entity<AppState>, cx: &App) -> Vec<String> {
@@ -301,7 +223,7 @@ pub fn local_shell_command(app: &Entity<AppState>, cx: &App) -> Vec<String> {
     command
 }
 
-fn no_shell() -> &'static str {
+pub(crate) fn no_shell() -> &'static str {
     if cfg!(windows) {
         tr("未找到可用的 shell（PowerShell、cmd）。")
     } else {

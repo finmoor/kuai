@@ -981,8 +981,7 @@ impl TerminalView {
             .and_then(|base| base.server.clone());
         match host {
             Some(host) if crate::port_forward::loopback(&url).is_some() => {
-                crate::with_main_workspace(cx, move |workspace, window, cx| {
-                    let app = workspace.app_entity();
+                crate::hooks::with_app(cx, move |app, window, cx| {
                     crate::port_forward::open(app, host, url, window, cx);
                 });
             }

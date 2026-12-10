@@ -15,7 +15,7 @@
 //! - 画法在 [`super::files_view`]，新建、改名、删除、上传、下载在 [`super::files_ops`]。
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use fr_channel::{Channel, FsEntry, FsStat, FsWrite};
@@ -30,6 +30,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{Page, RepoView};
+pub(crate) use crate::copies::{copies_dir, local_file_name, modified, same_version};
 
 /// 这么大以内的文件在编辑器里打开
 pub(super) const TEXT_LIMIT: u64 = 2 << 20;
@@ -342,32 +343,6 @@ impl LocalCopy {
     }
 }
 
-/// 本机文件的修改时间。
-pub(super) fn modified(path: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).ok()?.modified().ok()
-}
-
-/// 「用默认程序打开」下载的副本都放在这个目录下面，每次下载一个子目录（见 `new_copy_dir`）。Windows
-/// 上是 `%TEMP%\kuai-open`（本来就只有这个用户进得去）；Linux 上的 `/tmp` 是大家共用的，别的用户能先
-/// 建好同名的目录、读到副本，放在 `~/.cache/kuai/open`（`$XDG_CACHE_HOME`），建的时候只给自己。
-pub(super) fn copies_dir() -> PathBuf {
-    #[cfg(windows)]
-    return std::env::temp_dir().join("kuai-open");
-    #[cfg(not(windows))]
-    {
-        let env = |name| {
-            std::env::var_os(name)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        };
-        env("XDG_CACHE_HOME")
-            .or_else(|| env("HOME").map(|home| home.join(".cache")))
-            .unwrap_or_else(std::env::temp_dir)
-            .join("kuai")
-            .join("open")
-    }
-}
-
 /// 删掉一份副本所在的子目录。只删 [`copies_dir`] 下面的子目录，路径不对就不动。
 pub(super) fn remove_copy(copy: &LocalCopy) {
     let root = copies_dir();
@@ -376,44 +351,6 @@ pub(super) fn remove_copy(copy: &LocalCopy) {
     {
         let _ = std::fs::remove_dir_all(dir);
     }
-}
-
-/// 主机上的文件名变成本机能用的文件名。主机多半是 Linux，文件名里可以有 `\`、`:`、`*` 这些，
-/// 原样拼到本机路径上会落到下载目录外面（`..\`、`C:\…`），或者建不出来；保留的设备名（CON、
-/// NUL、COM1……）前面加 `_`，结尾的点和空格去掉（Windows 会自己去掉，那就不是同一个文件了）。
-pub(crate) fn local_file_name(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    while out.ends_with(['.', ' ']) {
-        out.pop();
-    }
-    if out.is_empty() {
-        return "file".into();
-    }
-    let stem = out
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit() && n != "0")
-    };
-    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
-        out.insert(0, '_');
-    }
-    out
-}
-
-/// 两次看到的是不是同一版：有没有、大小、修改时间都一样。
-pub(crate) fn same_version(a: &FsStat, b: &FsStat) -> bool {
-    a.exists == b.exists && a.size == b.size && a.mtime == b.mtime
 }
 
 /// 不在这里显示的文件：一张卡片，给出「用默认程序打开」「下载」。

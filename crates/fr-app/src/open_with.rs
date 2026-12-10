@@ -121,7 +121,7 @@ pub fn open_copy(channel: Channel, repo: &str, path: &str, window: &mut Window, 
                     .filter(|copy| {
                         copy.path.is_file()
                             && modified(&copy.path) == copy.mtime
-                            && crate::repo::same_version(&copy.remote, &stat)
+                            && crate::copies::same_version(&copy.remote, &stat)
                     })
                     .map(|copy| copy.path.to_string_lossy().into_owned())
             };
@@ -161,7 +161,7 @@ fn download_and_open(
     cx: &mut App,
 ) {
     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-    let dest = crate::repo::new_copy_dir().join(crate::repo::local_file_name(&name));
+    let dest = crate::copies::new_copy_dir().join(crate::copies::local_file_name(&name));
     log::info!("下载 {path} 到本机后用默认程序打开");
     let mut stream = channel.fs_download(&repo, &path, dest.clone());
     let key = (repo, path);

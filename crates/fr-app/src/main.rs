@@ -8,6 +8,7 @@ mod browser;
 mod chat;
 mod clone;
 mod command_palette;
+mod copies;
 mod desktop;
 mod diagnose;
 mod elevate;
@@ -15,6 +16,7 @@ mod ext_tools;
 mod fonts;
 mod graph_paint;
 mod history;
+mod hooks;
 mod host_add;
 mod host_form;
 mod instance;
@@ -49,6 +51,8 @@ mod side_split;
 mod signals;
 mod skill;
 mod ssh;
+mod ssh_state;
+mod task_state;
 mod tasks;
 mod term_board;
 mod term_end;
@@ -289,13 +293,24 @@ pub(crate) fn with_main_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut Ap
     windows::with_front_window(cx, f);
 }
 
-/// 在最前面的窗口的工作区上做一件事（菜单里点了「管理预设…」要打开设置页之类）。推迟到这一轮
-/// 处理完再做。
-pub(crate) fn with_main_workspace(
-    cx: &mut App,
-    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
-) {
-    windows::with_front(cx, f);
+/// 下层的模块要上层来做的事（见 `hooks`）：`main` 和测试建好应用状态就登记。
+pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
+    cx.set_global(hooks::Hooks {
+        app: app.clone(),
+        settings_changed: |settings, cx| {
+            terminal::set_prefs(&settings.terminal, cx);
+            chat::set_auto_resume(settings.auto_resume);
+        },
+        front_window: |cx, f| windows::with_front_window(cx, f),
+        host_page: |page, cx| {
+            windows::with_front(cx, move |ws, window, cx| match page {
+                hooks::HostPage::Presets => ws.open_host_presets(window, cx),
+                hooks::HostPage::Daemon => {
+                    ws.open_host_section(manager::Section::Daemon, window, cx)
+                }
+            })
+        },
+    });
 }
 
 /// 安装版的卸载程序在删文件之前调用（`tools/installer/kuai.iss`），不开窗口：
@@ -658,6 +673,7 @@ fn main() {
             let saved_extra = settings.windows.clone();
             terminal::set_prefs(&settings.terminal, cx);
             let app = cx.new(|cx| AppState::new(settings, cx));
+            wire(&app, cx);
             presets::init(&app, cx);
             // 在终端里按 Ctrl+加号、减号调了字号：存进设置
             terminal::set_prefs_writer(cx, {

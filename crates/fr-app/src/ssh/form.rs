@@ -246,7 +246,7 @@ impl FormPage {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_secs());
-                        tf!("上次连接 {when}", when = crate::tasks::text::ago(at, now)).into()
+                        tf!("上次连接 {when}", when = fr_core::task_text::ago(at, now)).into()
                     }
                     None => tr("从未连接").into(),
                 };
