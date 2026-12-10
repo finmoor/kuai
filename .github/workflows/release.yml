@@ -1,9 +1,9 @@
 # 推 v1.8.0 这样的标签就发版：测试、打包，把 Windows 的安装程序 kuai-<版本>-windows-x64-setup.exe、
 # 解压版 kuai-<版本>-windows-x64.zip 和 Linux 版（kuai_<版本>_amd64.deb、kuai-<版本>-linux-x64.AppImage、
 # 解压版 kuai-<版本>-linux-x64.tar.gz）传到 GitHub Releases。
-# kuaid 先单独编一份（windows 上编：要出 kuaid.exe），Windows、Linux 两个包都用这一份、同时打包
-# （两个平台的包里要带一模一样的 kuaid，见 tools/package-linux.sh），两边都打好了才建 Release，
-# 不会出现只有一半附件的版本。
+# kuaid 单独编一份（windows 上编：要出 kuaid.exe），Windows、Linux 两个包都用这一份
+# （两个平台的包里要带一模一样的 kuaid，见 tools/package-linux.sh）。两个打包任务不等它：先编界面程序，
+# 编完再等 kuaid 传上来（见「等 kuaid」），三份同时编。两边都打好了才建 Release，不会出现只有一半附件的版本。
 # 不重跑测试：发版的提交推 main 时 CI 已经在两个平台上测过（ci.yml），这里等那次 CI 跑完，没过就不
 # 发布；标签可以推 main 以后马上打，CI 和打包同时跑。
 # 手动运行（workflow_dispatch）只编、只打包，不等 CI、不建 Release（即使选的是标签）：改了这个文件、打包脚本以后先这样试一遍。
@@ -87,8 +87,11 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: kuaid
     runs-on: windows-latest
+    # 「等 kuaid」要看这次运行的任务和附件
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,6 +115,27 @@ jobs:
           $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) { throw "没装上：$iscc" }
           "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      # package.ps1 里同一条命令，到打包时已编好
+      - name: 编界面程序
+        run: cargo build --release -p fr-app
+
+      # 和 kuaid 任务同时开编，这里等它把 kuaid 传上来；它挂了就不打包
+      - name: 等 kuaid
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for i in $(seq 1 120); do
+            if gh api "$api/artifacts" --jq '.artifacts[].name' | grep -qx kuaid; then exit 0; fi
+            state=$(gh api "$api/jobs" --jq '.jobs[] | select(.name == "kuaid") | "\(.status) \(.conclusion // "")"')
+            echo "kuaid：$state"
+            case "$state" in completed*) echo "kuaid 任务没传上来"; exit 1 ;; esac
+            sleep 15
+          done
+          echo "等了 30 分钟，kuaid 还没编好"
+          exit 1
 
       - uses: actions/download-artifact@v4
         with:
@@ -141,8 +165,10 @@ jobs:
 
   # 在 22.04 上编：在哪个系统上编，就要那个版本及以上的 glibc（22.04 是 2.35）
   linux:
-    needs: kuaid
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,6 +182,27 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
+
+      # package-linux.sh 里同一条命令，到打包时已编好
+      - name: 编界面程序
+        run: cargo build --release -p fr-app
+
+      # 和 kuaid 任务同时开编，这里等它把 kuaid 传上来；它挂了就不打包
+      - name: 等 kuaid
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for i in $(seq 1 120); do
+            if gh api "$api/artifacts" --jq '.artifacts[].name' | grep -qx kuaid; then exit 0; fi
+            state=$(gh api "$api/jobs" --jq '.jobs[] | select(.name == "kuaid") | "\(.status) \(.conclusion // "")"')
+            echo "kuaid：$state"
+            case "$state" in completed*) echo "kuaid 任务没传上来"; exit 1 ;; esac
+            sleep 15
+          done
+          echo "等了 30 分钟，kuaid 还没编好"
+          exit 1
 
       - uses: actions/download-artifact@v4
         with:
