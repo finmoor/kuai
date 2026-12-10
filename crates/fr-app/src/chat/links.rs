@@ -213,8 +213,12 @@ fn link_end(body: &str, open: usize) -> Option<usize> {
 /// 行内代码里的字整段是一个网址、路径（前面的 `@` 不算）。
 fn whole(code: &str) -> Option<Target> {
     let lead = code.chars().take_while(|&c| c == '@').count();
-    let link = term_link::link_at(code, lead)?;
-    (link.span.start <= lead && link.span.end == code.chars().count()).then_some(link.target)
+    let covers =
+        |link: &term_link::Link| link.span.start <= lead && link.span.end == code.chars().count();
+    // 路径里有成对的括号（`教程（新版）.pdf`）时 link_at 在括号处断开、盖不满整段
+    (term_link::link_at(code, lead).filter(covers))
+        .or_else(|| term_link::bracketed_path_at(code, lead).filter(covers))
+        .map(|link| link.target)
 }
 
 /// 正文的一段（没有行内代码、链接）里的路径。
@@ -899,6 +903,11 @@ mod tests {
                     Target::Url("http://localhost:3000/a".into())
                 ),
             ]
+        );
+        // 路径里有成对的括号
+        assert_eq!(
+            found("PDF：`docs/教程（新版）.pdf`"),
+            vec![("`docs/教程（新版）.pdf`", path("docs/教程（新版）.pdf"))]
         );
     }
 
