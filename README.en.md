@@ -353,7 +353,13 @@ The Linux client is built on Linux after installing the GPUI development package
 |---|---|
 | `crates/fr-core` | Runs git, parses its output, lays out the commit graph; protocol and UI strings. Shared by the client and `kuaid` |
 | `crates/fr-channel` | Repository channel: in-process for local repositories, over SSH to `kuaid` for remote ones |
-| `crates/fr-app` | The GPUI client |
+| `crates/fr-ui` | The UI base: settings, hosts and presets, key bindings, themes and fonts, notifications, windows, shared widgets and dialogs; state shared by all windows |
+| `crates/fr-term` | The built-in terminal |
+| `crates/fr-git` | The Git page: history, changes, files, branches and submodules, merge and rebase; the repository list, clone |
+| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex and OpenCode directly |
+| `crates/fr-tasks` | Scheduled tasks |
+| `crates/fr-ssh` | The SSH page |
+| `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |
 | `crates/kuaid` | The resident program `kuaid` and the command line `kuai` for Linux and Windows hosts: runs git, hosts terminal sessions; the command line is in `src/cli/` |
 | `crates/fr-mount` | Maps a directory on a host to a drive letter or folder (WinFsp on Windows, FUSE on Linux) |
 | `tools/` | Packaging, installer script, UI test scripts |
