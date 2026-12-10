@@ -34,6 +34,10 @@ const SAVE_EVERY: u64 = 3;
 const CODEX_SLACK: Duration = Duration::from_secs(60);
 /// Codex 会话记录的第一行最多读这么多
 const CODEX_HEAD: usize = 64 * 1024;
+/// 不在跑了的会话认过的 Codex 会话号最多记这么多
+const RETIRED_KEEP: usize = 256;
+/// 不在跑了以后这么久之内写的还算它的（Codex 退出时最后写一次）
+const RETIRED_SLACK: Duration = Duration::from_secs(15);
 
 /// 认作 AI 程序的进程名（去掉 `.exe`、小写）。
 const AGENTS: [&str; 5] = ["claude", "codex", "opencode", "agy", "gemini"];
@@ -88,6 +92,29 @@ struct State {
     list: Vec<Stored>,
     /// 在跑的会话（按会话编号）
     live: HashMap<String, Live>,
+    /// 不在跑了的会话认过的 Codex 会话号和那时候：之后没人接着写的记录不再分给别的终端（不然同一个
+    /// 目录里还开着的 Codex 会把它当成自己最近写的）
+    retired: HashMap<String, SystemTime>,
+}
+
+impl State {
+    /// 不再记这个会话：认过的 Codex 会话号记进 `retired`。
+    fn drop_live(&mut self, term: &str) -> Option<Live> {
+        let live = self.live.remove(term)?;
+        if live.program == "codex"
+            && let Some(id) = &live.resume
+        {
+            self.retired.insert(id.clone(), SystemTime::now());
+            if self.retired.len() > RETIRED_KEEP
+                && let Some(oldest) = (self.retired.iter())
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(id, _)| id.clone())
+            {
+                self.retired.remove(&oldest);
+            }
+        }
+        Some(live)
+    }
 }
 
 pub struct Archive {
@@ -196,8 +223,7 @@ impl Archive {
         let live = {
             let mut state = self.state.lock().unwrap();
             state
-                .live
-                .remove(&session.id)
+                .drop_live(&session.id)
                 .filter(|live| live.created == session.created_at())
                 .unwrap_or_default()
         };
@@ -300,7 +326,7 @@ impl Archive {
         let Some(dir) = &self.dir else {
             return;
         };
-        self.state.lock().unwrap().live.remove(term);
+        self.state.lock().unwrap().drop_live(term);
         remove_pair(&Self::live_dir(dir), term);
     }
 
@@ -430,11 +456,22 @@ impl Archive {
 
     /// 看一次在跑的会话：认 AI 程序和它的会话号，`save` 时把画面变了的存下来。`task`：定时任务的
     /// 终端，只认不存（不归档）。
-    fn tick(&self, sessions: Vec<Arc<Session>>, task: impl Fn(&Session) -> bool, save: bool) {
+    fn tick(&self, mut sessions: Vec<Arc<Session>>, task: impl Fn(&Session) -> bool, save: bool) {
         let Some(dir) = &self.dir else {
             return;
         };
         let procs = Procs::take();
+        // 还没认出会话号的先认、后开的先认：Codex 按目录和最近写的找，同一个目录里先开的终端会把
+        // 后开的那个刚写的记录认走
+        {
+            let state = self.state.lock().unwrap();
+            let now = SystemTime::now();
+            sessions.sort_by_cached_key(|session| {
+                let live = (state.live.get(&session.id))
+                    .filter(|live| live.created == session.created_at());
+                claim_order(live, now)
+            });
+        }
         let mut seen = HashSet::new();
         for session in sessions {
             if !session.is_alive() || session.discarded() {
@@ -486,7 +523,9 @@ impl Archive {
                 }
                 (Some("codex"), _) => {
                     let taken = self.taken("codex", &session.id);
-                    if let Some(id) = codex_session(&codex_home(), &session.cwd, since, &taken) {
+                    let retired = self.state.lock().unwrap().retired.clone();
+                    let home = codex_home();
+                    if let Some(id) = codex_session(&home, &session.cwd, since, &taken, &retired) {
                         live.resume = Some(id);
                     }
                 }
@@ -538,12 +577,15 @@ impl Archive {
                 .live
                 .insert(session.id.clone(), live);
         }
-        // 已经不在了、没归档的（不该有）：忘掉
-        self.state
-            .lock()
-            .unwrap()
-            .live
-            .retain(|term, _| seen.contains(term));
+        // 已经不在了、没归档的（定时任务的终端）：忘掉
+        let mut state = self.state.lock().unwrap();
+        let gone: Vec<String> = (state.live.keys())
+            .filter(|term| !seen.contains(*term))
+            .cloned()
+            .collect();
+        for term in gone {
+            state.drop_live(&term);
+        }
     }
 
     /// 认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。定时任务结束一次运行时记下。
@@ -676,14 +718,23 @@ fn codex_home() -> PathBuf {
     }
 }
 
+/// 一轮里先认谁（[`Archive::tick`] 按这个排）：还没认出会话号的在前，同一类里后开的在前。
+fn claim_order(live: Option<&Live>, now: SystemTime) -> (bool, std::cmp::Reverse<SystemTime>) {
+    let claimed = live.is_some_and(|live| live.resume.is_some());
+    let since = live.and_then(|live| live.since).unwrap_or(now);
+    (claimed, std::cmp::Reverse(since))
+}
+
 /// 终端里的 Codex 在写哪份会话记录，返回会话号。记录在 `sessions/年/月/日/rollout-*.jsonl`，第一行
 /// `session_meta` 写着会话号和目录；Codex 不按进程登记，只能按「目录是 `cwd`、`since`（第一次看到
-/// 它在跑）以后还写过、别的终端没认」找，取最近写的。同一个目录里同时开两个 Codex 时可能认错。
+/// 它在跑）以后还写过、别的终端没认」找，取最近写的。`retired` 里的（不在跑了的终端认过的）在那以后
+/// 又写过才算。同一个目录里同时开两个 Codex 时仍可能认错。
 fn codex_session(
     home: &Path,
     cwd: &str,
     since: SystemTime,
     taken: &HashSet<String>,
+    retired: &HashMap<String, SystemTime>,
 ) -> Option<String> {
     let since = since.checked_sub(CODEX_SLACK).unwrap_or(UNIX_EPOCH);
     let place = place_key(cwd);
@@ -713,7 +764,10 @@ fn codex_session(
         })
         .filter_map(|(modified, path)| {
             let (id, dir) = codex_meta(&path)?;
-            (place_key(&dir) == place && !taken.contains(&id)).then_some((modified, id))
+            let stale = retired
+                .get(&id)
+                .is_some_and(|at| modified <= *at + RETIRED_SLACK);
+            (place_key(&dir) == place && !taken.contains(&id) && !stale).then_some((modified, id))
         })
         .max_by_key(|(modified, _)| *modified)
         .map(|(_, id)| id)
@@ -860,18 +914,98 @@ mod tests {
         write("rollout-2026-12-03T08-40-46-a.jsonl", mine, "/repo");
         write("rollout-2026-12-03T08-41-00-b.jsonl", other, "/elsewhere");
         let since = SystemTime::now();
+        let (none, gone) = (HashSet::new(), HashMap::new());
         assert_eq!(
-            codex_session(home, "/repo", since, &HashSet::new()).as_deref(),
+            codex_session(home, "/repo", since, &none, &gone).as_deref(),
             Some(mine)
         );
         // 别的终端认了的不要
         write("rollout-2026-12-03T08-42-00-c.jsonl", taken, "/repo");
         let claimed: HashSet<String> = [taken.to_string()].into();
-        let found = codex_session(home, "/repo", since, &claimed);
+        let found = codex_session(home, "/repo", since, &claimed, &gone);
         assert_eq!(found.as_deref(), Some(mine));
         // 第一次看到它以前很久就不写了的不算
         let later = SystemTime::now() + Duration::from_secs(600);
-        assert_eq!(codex_session(home, "/repo", later, &HashSet::new()), None);
+        assert_eq!(codex_session(home, "/repo", later, &none, &gone), None);
+    }
+
+    #[test]
+    fn 不在跑了的终端认过的记录_没人接着写就不再分给别人() {
+        let temp = TempDir::new();
+        let home = temp.0.as_path();
+        let day = home.join("sessions").join("2026").join("12").join("10");
+        std::fs::create_dir_all(&day).unwrap();
+        let now = SystemTime::now();
+        // 写入时间直接设：文件系统记的时间比 SystemTime 粗
+        let write = |name: &str, id: &str, at: SystemTime| {
+            let meta = json!({"type": "session_meta", "payload": {"id": id, "cwd": "/repo"}});
+            let path = day.join(name);
+            std::fs::write(&path, format!("{meta}\n")).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        let (mine, ended) = (
+            "01a23958-b516-7df2-90d1-49fe1dbefabc",
+            "02a23958-b516-7df2-90d1-49fe1dbefabc",
+        );
+        // 先开的终端自己的记录早些写的；刚结束的定时任务的晚些
+        write("rollout-a.jsonl", mine, now - Duration::from_secs(20));
+        write("rollout-b.jsonl", ended, now - Duration::from_secs(5));
+        let (since, none) = (now - Duration::from_secs(30), HashSet::new());
+        let found = codex_session(home, "/repo", since, &none, &HashMap::new());
+        assert_eq!(found.as_deref(), Some(ended), "不记的话认的是最近写的");
+        let retired: HashMap<String, SystemTime> = [(ended.to_string(), now)].into();
+        let found = codex_session(home, "/repo", since, &none, &retired);
+        assert_eq!(found.as_deref(), Some(mine));
+        // 退出时最后写的一次还算它的
+        write("rollout-b.jsonl", ended, now + Duration::from_secs(5));
+        let found = codex_session(home, "/repo", since, &none, &retired);
+        assert_eq!(found.as_deref(), Some(mine));
+        // 过后又有人接着写了（继续对话）：又能认
+        write("rollout-b.jsonl", ended, now + Duration::from_secs(60));
+        let found = codex_session(home, "/repo", since, &none, &retired);
+        assert_eq!(found.as_deref(), Some(ended));
+    }
+
+    #[test]
+    fn 不再记的终端认过的_codex_会话号记进_retired() {
+        let mut state = State::default();
+        let live = |program: &str, resume: &str| Live {
+            program: program.into(),
+            resume: Some(resume.into()),
+            ..Default::default()
+        };
+        state.live.insert("t1".into(), live("codex", "a"));
+        state.live.insert("t2".into(), live("claude", "b"));
+        state.drop_live("t1");
+        state.drop_live("t2");
+        assert!(state.retired.contains_key("a"));
+        assert!(!state.retired.contains_key("b"));
+        assert!(state.live.is_empty());
+    }
+
+    #[test]
+    fn 一轮里先认没认出会话号的_后开的先认() {
+        let now = SystemTime::now();
+        let live = |resume: Option<&str>, ago: u64| Live {
+            resume: resume.map(str::to_string),
+            since: Some(now - Duration::from_secs(ago)),
+            ..Default::default()
+        };
+        let (old_claimed, new_open, old_open) =
+            (live(Some("x"), 300), live(None, 10), live(None, 100));
+        let mut order = [
+            ("先开、认出了", claim_order(Some(&old_claimed), now)),
+            ("后开、没认出", claim_order(Some(&new_open), now)),
+            ("先开、没认出", claim_order(Some(&old_open), now)),
+            ("头一回看到", claim_order(None, now)),
+        ];
+        order.sort_by_key(|(_, key)| *key);
+        let names: Vec<&str> = order.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            ["头一回看到", "后开、没认出", "先开、没认出", "先开、认出了"]
+        );
     }
 
     #[test]
