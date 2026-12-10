@@ -12,6 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::repo::{ChangedFile, DiffAsk, End};
 use fr_core::status::{Entry, Kind};
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -24,7 +25,6 @@ use gpui_kit::*;
 use super::super::RepoView;
 use super::super::file_tree::{self, Row as ListRow};
 use super::{Area, Colors, FILE_ROW_HEIGHT, kind_color};
-use crate::ui;
 
 /// 一个文件暂存了多少。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -599,7 +599,7 @@ impl RepoView {
                             .text_color(c.muted)
                             .child(tr("更改")),
                     )
-                    .child(crate::ui::count_pill(shown.len(), false, cx))
+                    .child(fr_ui::ui::count_pill(shown.len(), false, cx))
                     .child(div().flex_1().min_w(px(4.)))
                     .when(picked > 1, |bar| {
                         bar.child(
@@ -814,7 +814,7 @@ impl RepoView {
                                     .px(px(5.))
                                     .rounded(px(7.))
                                     .bg(c.hunk)
-                                    .text_size(crate::ui::text_px(10.5))
+                                    .text_size(fr_ui::ui::text_px(10.5))
                                     .text_color(c.muted)
                                     .child(text)
                                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),

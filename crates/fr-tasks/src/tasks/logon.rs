@@ -6,6 +6,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::protocol::{Logon, LogonState};
+use fr_ui::app_state::AppState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -13,8 +14,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::AppState;
 
 /// 「Windows 密码」这一行。`busy`：常驻进程正在重启，按钮先不让点。
 pub fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &App) -> Div {
@@ -63,7 +62,7 @@ pub fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &Ap
             .disabled(busy)
             .on_click(move |_, window, cx| {
                 let (app, key) = (app.clone(), key.clone());
-                crate::ui::confirm(
+                fr_ui::ui::confirm(
                     tr("清除 Windows 密码？").to_string(),
                     tr("主机无人登录时，常驻进程将无法读取凭据管理器。").to_string(),
                     tr("清除"),
@@ -80,7 +79,7 @@ pub fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &Ap
                                     err = format!("{err:#}")
                                 );
                                 app.update(cx, |_, cx| {
-                                    cx.emit(crate::mapping::Notice::Error(text.into()))
+                                    cx.emit(fr_ui::mapping::Notice::Error(text.into()))
                                 });
                             }
                         })
@@ -225,7 +224,7 @@ impl Render for LogonDialog {
             .child(
                 div()
                     .text_sm()
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .child(self.account.clone()),
             )
             .child(div().h(px(4.)))

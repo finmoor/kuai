@@ -7,13 +7,12 @@
 use std::collections::BTreeMap;
 
 use fr_core::i18n::tr;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::ui;
 
 /// 树形里每深一层往右缩进多少。
 pub(super) const INDENT: f32 = 14.;
@@ -187,7 +186,7 @@ pub(super) fn dir_cells(
             .into_any_element(),
         div()
             .flex_none()
-            .text_size(crate::ui::text_px(11.))
+            .text_size(fr_ui::ui::text_px(11.))
             .text_color(muted)
             .child(files.to_string())
             .into_any_element(),

@@ -12,6 +12,7 @@ use std::ops::Range;
 use fr_core::i18n::tr;
 use fr_core::patch::{self, LineKind};
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
@@ -26,7 +27,6 @@ use gpui_kit::*;
 
 use super::stage_diff::{Row, StageDiff};
 use super::{Mode, RepoView};
-use crate::ui;
 
 /// 最多记这么多处匹配：再多也看不过来，省得一个字母搜出几十万处。
 const MAX_HITS: usize = 5000;
@@ -604,7 +604,7 @@ impl RepoView {
         let tip = match at {
             // 提交历史里 Ctrl+F 是搜提交
             Where::History => tr("在改动中搜索").into(),
-            _ => crate::keymap::with_key(tr("在改动中搜索（Ctrl+F）"), "git.find", cx),
+            _ => fr_ui::keymap::with_key(tr("在改动中搜索（Ctrl+F）"), "git.find", cx),
         };
         Button::new(("diff-search-toggle", at as usize))
             .xsmall()

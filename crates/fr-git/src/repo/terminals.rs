@@ -7,7 +7,7 @@
 //!
 //! 终端不跟着标签页结束：
 //!
-//! - 终端开在 kuaid 里，各有各的会话（名字见 [`crate::terminal::session_key`]）：服务器上的仓库
+//! - 终端开在 kuaid 里，各有各的会话（名字见 [`fr_term::terminal::session_key`]）：服务器上的仓库
 //!   是服务器的 kuaid，本机仓库是这台电脑上的 kuaid。关标签页、退出 Kuai 以后接着跑；再打开这个
 //!   仓库时问一遍 kuaid，原来留着几个就接回几个。
 //! - 开着的时候跟着主窗口的那份实时终端列表走（[`TermBoard`]，1.16 起）：会话页（标题栏上的
@@ -19,7 +19,7 @@
 //!
 //! 和会话页用同一套：名字、状态从实时列表来（起过的名字、同名加序号）；双击
 //! 名字、右键「重命名…」、F2 改名；行前的勾（鼠标移上去时盖在序号上）勾 2～4 个并排查看
-//! （[`crate::term_split`]）；F6 在侧栏和终端之间换，侧栏上 ↑↓ 换终端、Enter 进去输入。
+//! （[`fr_term::term_split`]）；F6 在侧栏和终端之间换，侧栏上 ↑↓ 换终端、Enter 进去输入。
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,6 +27,12 @@ use std::sync::Arc;
 use fr_channel::{Channel, Connection};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_term::term_board::{BoardHandle, Row as TermRow, TermBoard, free_number};
+use fr_term::term_split::{self, Handler};
+use fr_term::terminal::{self, Closing, TerminalEvent, TerminalView};
+use fr_ui::presets::{self, Start};
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -39,12 +45,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{HEAD_HEIGHT, Page, RepoView};
-use crate::presets::{self, Start};
-use crate::settings::RepoEntry;
-use crate::term_board::{BoardHandle, Row as TermRow, TermBoard, free_number};
-use crate::term_split::{self, Handler};
-use crate::terminal::{self, Closing, TerminalEvent, TerminalView};
-use crate::ui;
 
 /// 侧栏里一个终端一行的高度。
 const ROW_HEIGHT: f32 = 28.;
@@ -198,7 +198,7 @@ pub(super) fn launch_menu(
     move |popup, window, cx| {
         let machine = host
             .upgrade()
-            .map(|view| crate::machines::machine_of(&view.read(cx).entry).to_string())
+            .map(|view| fr_ui::machines::machine_of(&view.read(cx).entry).to_string())
             .unwrap_or_default();
         presets::menu(
             popup,
@@ -236,7 +236,7 @@ fn terminal_menu(
                 (split, this.board_row(index, cx).is_some())
             })
             .unwrap_or((None, false));
-        let rename_label = crate::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
+        let rename_label = fr_ui::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
         let menu = menu
             .submenu(
                 tr("新建终端"),
@@ -717,11 +717,11 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> usize {
         let (entry, app) = (self.entry.clone(), self.app.clone());
-        let machine = crate::machines::machine_of(&entry).to_string();
+        let machine = fr_ui::machines::machine_of(&entry).to_string();
         let dir = String::new();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
-                move |cx| crate::terminal::terminal_launch(&entry, &app, number, &dir, cx),
+                move |cx| fr_term::terminal::terminal_launch(&entry, &app, number, &dir, cx),
                 window,
                 cx,
             );
@@ -925,7 +925,7 @@ impl RepoView {
 
     /// 再开一个终端（侧栏的「新终端」、Ctrl+Shift+`），切到终端页显示它。运行「默认运行」的那个预设。
     pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = presets::default_start(crate::machines::machine_of(&self.entry), cx);
+        let start = presets::default_start(fr_ui::machines::machine_of(&self.entry), cx);
         self.new_terminal_with(String::new(), start, window, cx);
     }
 
@@ -1046,7 +1046,7 @@ impl RepoView {
         let board = self.terminals.board.as_ref()?;
         board
             .read(cx)
-            .conn(crate::machines::machine_of(&self.entry))
+            .conn(fr_ui::machines::machine_of(&self.entry))
     }
 
     /// 第 `index` 个终端还没接上（没选中过，或者还在连）时，[`TerminalView::kill`] 关不了 kuaid 里的
@@ -1089,7 +1089,7 @@ impl RepoView {
     fn closes_by_archive(&self, index: usize, cx: &App) -> bool {
         let agent = self
             .board_row(index, cx)
-            .is_some_and(|row| row.alive && row.program() == crate::term_board::Program::Agent);
+            .is_some_and(|row| row.alive && row.program() == fr_term::term_board::Program::Agent);
         agent && self.can_archive(index, cx)
     }
 
@@ -1119,7 +1119,7 @@ impl RepoView {
     }
 
     /// 结束、重启第 `index` 个终端。里面还在输出、或者除了 shell 还有程序在跑的先问一句，
-    /// 和终端页一样（见 [`crate::term_end`]）。
+    /// 和终端页一样（见 [`fr_term::term_end`]）。
     fn ask_first(
         &mut self,
         index: usize,
@@ -1143,7 +1143,7 @@ impl RepoView {
             .map(|row| row.label.clone())
             .or_else(|| terminal.label())
             .unwrap_or_else(|| tf!("终端 {n}", n = number.to_string()).into());
-        let ending = crate::term_end::Ending {
+        let ending = fr_term::term_end::Ending {
             term: target,
             exited: !terminal.is_running(),
             conn: terminal.conn().or_else(|| self.board_conn(cx)),
@@ -1165,7 +1165,7 @@ impl RepoView {
                 (None, _) => {}
             }
         };
-        crate::term_end::ask_first(self, ending, window, cx, run);
+        fr_term::term_end::ask_first(self, ending, window, cx, run);
     }
 
     /// 结束第 `index` 个终端。里面还在输出的先问。
@@ -1457,10 +1457,10 @@ impl RepoView {
                     tab.number,
                     self.terminal_name(index, cx),
                     row.as_ref()
-                        .map(crate::term_look::state_text)
+                        .map(fr_term::term_look::state_text)
                         .unwrap_or_default(),
                     row.as_ref()
-                        .map(|row| crate::term_look::state_color(row, cx))
+                        .map(|row| fr_term::term_look::state_color(row, cx))
                         .unwrap_or(muted),
                 )
             })
@@ -1647,14 +1647,14 @@ impl RepoView {
         );
         // 分体按钮：左边开「默认运行」的那个预设，右边的 ⌄ 列出全部预设。和 Git 页的过滤框一样大、
         // 一样的边框，切页时下面的东西不跳
-        let default = presets::default_preset(crate::machines::machine_of(&self.entry), cx);
+        let default = presets::default_preset(fr_ui::machines::machine_of(&self.entry), cx);
         let (icon, label, tip): (Icon, SharedString, SharedString) = match &default {
             Some(preset) => (
                 presets::icon(&preset.icon)
                     .size_3p5()
                     .text_color(presets::color(&preset.icon, preset.hue, cx)),
                 preset.name.clone().into(),
-                crate::keymap::with_key(
+                fr_ui::keymap::with_key(
                     &tf!(
                         "新建终端并运行 {name}（Ctrl+Shift+`）",
                         name = preset.name.clone()
@@ -1666,17 +1666,17 @@ impl RepoView {
             None => (
                 ui::icon(IconName::Plus).text_color(muted),
                 tr("新终端").into(),
-                crate::keymap::with_key(tr("新建终端（Ctrl+Shift+`）"), "new.default", cx),
+                fr_ui::keymap::with_key(tr("新建终端（Ctrl+Shift+`）"), "new.default", cx),
             ),
         };
-        let shortcut = crate::keymap::label("new.default", cx);
+        let shortcut = fr_ui::keymap::label("new.default", cx);
         let new_button = h_flex()
             .h(px(24.))
             .rounded(px(ui::RADIUS))
             .border_1()
             .border_color(border)
             .bg(bg)
-            .text_size(crate::ui::text_px(13.))
+            .text_size(fr_ui::ui::text_px(13.))
             .text_color(fg)
             .child(
                 h_flex()
@@ -1696,7 +1696,7 @@ impl RepoView {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(crate::ui::text_px(11.))
+                                .text_size(fr_ui::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(keys),
                         )
@@ -1728,7 +1728,7 @@ impl RepoView {
                     .gap(px(6.))
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_size(crate::ui::text_px(12.))
+                    .text_size(fr_ui::ui::text_px(12.))
                     .child(div().flex_1().min_w_0().truncate().child(
                         match n < term_split::MIN_CELLS {
                             true => tf!(
@@ -1816,10 +1816,10 @@ impl RepoView {
         // 程序和状态的图标、状态的字，和会话页的一样；还不在实时列表里的空着
         let (icon, state) = match &row {
             Some(row) => (
-                crate::term_look::term_icon(row, cx),
+                fr_term::term_look::term_icon(row, cx),
                 Some((
-                    crate::term_look::state_text(row),
-                    crate::term_look::state_color(row, cx),
+                    fr_term::term_look::state_text(row),
+                    fr_term::term_look::state_color(row, cx),
                 )),
             ),
             None => (div().flex_none().w(px(14.)), None),
@@ -1922,7 +1922,7 @@ impl RepoView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(crate::ui::text_px(11.))
+                    .text_size(fr_ui::ui::text_px(11.))
                     .text_color(muted)
                     .when(checked || picking, |el| el.invisible())
                     .when(!checked && !picking, |el| {
@@ -1949,7 +1949,7 @@ impl RepoView {
                 .flex_none()
                 .max_w(px(110.))
                 .truncate()
-                .text_size(crate::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(11.))
                 .text_color(color)
                 .group_hover("terminal-row", |s| s.invisible())
                 .child(text)
@@ -1958,7 +1958,7 @@ impl RepoView {
             tf!(
                 "{name}（{state}）",
                 name = row.label.clone(),
-                state = crate::term_look::state_text(row)
+                state = fr_term::term_look::state_text(row)
             )
         });
         let view = cx.entity().downgrade();
@@ -1994,7 +1994,7 @@ impl RepoView {
                     .pl(px(6.))
                     .pr(px(5.))
                     .rounded(px(ui::RADIUS))
-                    .text_size(crate::ui::text_px(13.))
+                    .text_size(fr_ui::ui::text_px(13.))
                     .text_color(if running { fg } else { muted })
                     .when(selected, |row| row.bg(selected_bg))
                     .when(!selected, |row| row.hover(|s| s.bg(hover)))
@@ -2062,15 +2062,15 @@ impl RepoView {
                     place: tf!("终端 {n}", n = number.to_string()).into(),
                     state: row
                         .as_ref()
-                        .map(crate::term_look::state_text)
+                        .map(fr_term::term_look::state_text)
                         .unwrap_or_default(),
                     state_color: row
                         .as_ref()
-                        .map(|row| crate::term_look::state_color(row, cx))
+                        .map(|row| fr_term::term_look::state_color(row, cx))
                         .unwrap_or(muted),
                     dot: row
                         .as_ref()
-                        .map(|row| crate::term_look::state_color(row, cx))
+                        .map(|row| fr_term::term_look::state_color(row, cx))
                         .unwrap_or(muted),
                     focused: focused == Some(number),
                     zoomed: terms.zoom == Some(number),
@@ -2304,7 +2304,7 @@ impl RepoView {
         });
         let place = self.app.read(cx).repo_name(&self.entry);
         presets::first_buttons(
-            crate::machines::machine_of(&self.entry),
+            fr_ui::machines::machine_of(&self.entry),
             place,
             on_start,
             cx,

@@ -19,6 +19,7 @@ use std::ops::Range;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -30,7 +31,6 @@ use gpui_kit::*;
 use super::detached::branch_name_from;
 use super::sidebar::{SideItem, stash_label};
 use super::{Mode, RepoView};
-use crate::ui;
 
 /// 最多读多少条 reflog（git 默认留 90 天，一般远到不了）
 const MAX_ENTRIES: usize = 2000;
@@ -480,7 +480,7 @@ impl RepoView {
             .map(|memo| {
                 memo.deleted_branches
                     .iter()
-                    .filter(|branch| now - branch.at < crate::settings::RepoMemo::KEEP_DELETED)
+                    .filter(|branch| now - branch.at < fr_ui::settings::RepoMemo::KEEP_DELETED)
                     .map(|branch| deleted_step(&branch.name, &branch.id, branch.at))
                     .collect()
             })
@@ -814,7 +814,7 @@ impl RepoView {
             .gap_2()
             .border_b_1()
             .border_color(border)
-            .text_size(crate::ui::text_px(11.))
+            .text_size(fr_ui::ui::text_px(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted)
             .child(div().w(px(TIME_WIDTH)).flex_none().child(tr("时间")))
@@ -1072,7 +1072,7 @@ impl RepoView {
                             .w(px(SHA_WIDTH))
                             .flex_none()
                             .text_xs()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_color(muted)
                             .child(short(&step.id).to_string()),
                     );

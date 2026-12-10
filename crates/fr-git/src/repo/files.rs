@@ -30,7 +30,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{Page, RepoView};
-pub use crate::copies::{copies_dir, local_file_name, modified, same_version};
+pub use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
 
 /// 这么大以内的文件在编辑器里打开
 pub(super) const TEXT_LIMIT: u64 = 2 << 20;
@@ -821,7 +821,7 @@ fn sort_entries(entries: &mut [FsEntry]) {
 impl RepoView {
     /// 仓库根在磁盘上的完整路径加上相对路径（状态栏、复制路径用）。服务器上的用 `/`，本机用 `\`。
     pub(super) fn full_path(&self, path: &str) -> String {
-        crate::open_with::full_path(&self.entry.path, self.entry.server.is_some(), path)
+        fr_ui::open_with::full_path(&self.entry.path, self.entry.server.is_some(), path)
     }
 
     /// 没保存的文件有几个（关标签页、退出前要问）。
@@ -1327,7 +1327,7 @@ impl RepoView {
         let Some(tab) = self.files.tabs.get_mut(self.files.active) else {
             return;
         };
-        if !crate::open_with::is_markdown(&tab.path) || tab.text().is_none() {
+        if !fr_ui::open_with::is_markdown(&tab.path) || tab.text().is_none() {
             return;
         }
         tab.rendered = !tab.rendered;

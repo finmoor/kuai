@@ -4,9 +4,9 @@
 //! 文件必须有仓库。「这台主机的仓库」是登记在它上面的，加上它的工作区里放着的（可以是经它连的
 //! 别的主机上的）。
 
-use crate::app_state::AppState;
-use crate::machines::{WorkspaceKey, machine_of, split_relay};
-use crate::settings::{RepoEntry, WsPick};
+use fr_ui::app_state::AppState;
+use fr_ui::machines::{WorkspaceKey, machine_of, split_relay};
+use fr_ui::settings::{RepoEntry, WsPick};
 
 /// 仓库算不算这台主机的（经它连的别的主机上的也算它的）。
 pub(crate) fn on_host(host: &str, entry: &RepoEntry) -> bool {

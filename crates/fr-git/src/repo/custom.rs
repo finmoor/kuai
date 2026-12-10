@@ -13,9 +13,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::presets::{self, Place, Preset, Vars};
 
 use super::RepoView;
-use crate::presets::{self, Place, Preset, Vars};
 
 /// 右键点的是什么：没有的那几样空着。
 #[derive(Clone, Default)]
@@ -59,7 +59,7 @@ pub(super) fn items(
     // 仓库所在的那台主机的预设
     let machine = view
         .upgrade()
-        .map(|view| crate::machines::machine_of(&view.read(cx).entry).to_string())
+        .map(|view| fr_ui::machines::machine_of(&view.read(cx).entry).to_string())
         .unwrap_or_default();
     let commands = presets::for_place(&machine, place, cx);
     if commands.is_empty() {
@@ -163,7 +163,7 @@ impl RepoView {
                     // 后台运行的命令只有这里看得到输出：通知留着，等人点「查看输出」或关掉
                     // （和推送成功带「创建合并请求」的那条一样）
                     let note = match this.output_opener(cx) {
-                        Some(open) => crate::ui::action_note(
+                        Some(open) => fr_ui::ui::action_note(
                             gpui_kit::component::notification::NotificationType::Success,
                             text,
                             move |_, _, cx| {
@@ -218,14 +218,14 @@ impl RepoView {
             None => cfg!(windows),
             Some(id) => matches!(
                 self.app.read(cx).status(id),
-                crate::app_state::ConnStatus::Ready(conn) if conn.hello.os == "windows"
+                fr_ui::app_state::ConnStatus::Ready(conn) if conn.hello.os == "windows"
             ),
         };
         if !windows {
             return Shell::Posix;
         }
         let program = match &self.entry.server {
-            None => crate::shell::local_shell_command(&self.app, cx)
+            None => fr_ui::shell::local_shell_command(&self.app, cx)
                 .into_iter()
                 .next()
                 .unwrap_or_default(),

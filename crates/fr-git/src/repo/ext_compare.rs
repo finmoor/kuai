@@ -17,6 +17,7 @@ use fr_core::i18n::tr;
 use fr_core::status::{Entry, Kind as StatusKind};
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ext_tools::{self, Files, Kind};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -25,7 +26,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::changes::Area;
-use crate::ext_tools::{self, Files, Kind};
 
 /// 一份要比的内容从哪来。
 #[derive(Clone, Debug)]
@@ -421,7 +421,7 @@ impl RepoView {
                         let view = cx.entity().downgrade();
                         let file = path.clone();
                         // 带着「标记为已解决」：不自动消失，切回来时按钮还在
-                        let note = crate::ui::action_note(
+                        let note = fr_ui::ui::action_note(
                             NotificationType::Success,
                             tf!("{path} 已在外部工具中合并", path = path.as_str()),
                             move |_, _, cx| {
@@ -461,13 +461,13 @@ impl RepoView {
             Kind::Diff => tr("尚未设置外部比较工具。"),
             Kind::Merge => tr("尚未设置外部合并工具。"),
         };
-        let note = crate::ui::action_note(NotificationType::Info, text, |_, _, cx| {
+        let note = fr_ui::ui::action_note(NotificationType::Info, text, |_, _, cx| {
             let me = cx.entity().downgrade();
             Button::new("ext-open-settings")
                 .small()
                 .label(tr("打开设置"))
                 .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(crate::OpenSettings), cx);
+                    window.dispatch_action(Box::new(fr_ui::OpenSettings), cx);
                     me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
                 })
         });

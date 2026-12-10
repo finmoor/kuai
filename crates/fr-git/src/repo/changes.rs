@@ -20,6 +20,7 @@ use fr_core::patch::{self, LineKind};
 use fr_core::repo::{DiffAsk, End as RepoEnd};
 use fr_core::status::{Entry, Kind, Status};
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::dialog::DialogFooter;
@@ -41,7 +42,6 @@ use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
 use super::stage_diff::{Row, StageDiff};
 use super::{Mode, RepoView};
-use crate::ui;
 
 #[path = "changes_single.rs"]
 mod single;
@@ -51,7 +51,7 @@ mod notes_view;
 use notes_view::Slot;
 
 const FILE_ROW_HEIGHT: f32 = 30.;
-/// diff 里每一行（包括块标题）的高度：跟着代码字号（见 [`crate::zoom`]）。uniform_list 按量出来的
+/// diff 里每一行（包括块标题）的高度：跟着代码字号（见 [`fr_ui::zoom`]）。uniform_list 按量出来的
 /// 一行给所有行排版，行高必须一样；块标题里的 xsmall 按钮高 20px，至少 22 才放得下
 fn diff_row_height(size: f32) -> f32 {
     (size * 1.7).round().max(22.)
@@ -136,7 +136,7 @@ pub(super) struct Changes {
     note_layout: Option<Rc<notes_view::NoteLayout>>,
     note_edit: Option<notes_view::NoteEdit>,
     note_reveal: Option<(String, u64)>,
-    note_target: Option<crate::term_board::TermId>,
+    note_target: Option<fr_term::term_board::TermId>,
 }
 
 impl Changes {
@@ -1210,8 +1210,8 @@ impl RepoView {
     fn sync_split_diff(&mut self, cx: &mut Context<Self>) {
         let files = match &self.changes.diff {
             Some(diff) if diff.editable() && self.split_mode(cx) => {
-                let text = crate::text::decode(diff.source());
-                DiffFile::parse(&crate::text::expand_patch_tabs(&text)).unwrap_or_default()
+                let text = fr_ui::text::decode(diff.source());
+                DiffFile::parse(&fr_ui::text::expand_patch_tabs(&text)).unwrap_or_default()
             }
             _ => Vec::new(),
         };
@@ -1304,7 +1304,7 @@ impl RepoView {
     /// 要标记为已解决的文件里还有冲突标记：说清楚，主按钮是「解决冲突…」，真要标记的点红色的那个。
     fn confirm_markers(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        crate::ui::cancel_pending_tip(window, cx);
+        fr_ui::ui::cancel_pending_tip(window, cx);
         let text = tf!(
             "{path} 标记为已解决后，冲突标记（<<<<<<<、=======、>>>>>>>）将随提交进入仓库。",
             path = path.as_str()
@@ -2758,7 +2758,7 @@ impl RepoView {
                             Button::new("commit-expand")
                                 .ghost()
                                 .small()
-                                .icon(crate::ui::icon(IconName::ChevronUp))
+                                .icon(fr_ui::ui::icon(IconName::ChevronUp))
                                 .tooltip(tr("展开提交框"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.changes.commit_expanded = true;
@@ -2775,7 +2775,7 @@ impl RepoView {
             Button::new("commit-collapse")
                 .xsmall()
                 .ghost()
-                .icon(crate::ui::icon_small(IconName::ChevronDown))
+                .icon(fr_ui::ui::icon_small(IconName::ChevronDown))
                 .tooltip(tr("收起提交框"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.changes.commit_expanded = false;
@@ -2856,7 +2856,7 @@ impl RepoView {
                 Button::new("recent-messages")
                     .ghost()
                     .small()
-                    .icon(crate::ui::icon(IconName::Clock))
+                    .icon(fr_ui::ui::icon(IconName::Clock))
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                         if recent.is_empty() {
                             return menu
@@ -3084,7 +3084,7 @@ impl RepoView {
                 Button::new("diff-whole-file")
                     .xsmall()
                     .ghost()
-                    .icon(crate::ui::icon(IconName::UnfoldVertical))
+                    .icon(fr_ui::ui::icon(IconName::UnfoldVertical))
                     .selected(self.changes.whole_file)
                     .tooltip(tr("显示整个文件"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_whole_file(cx))),
@@ -3093,7 +3093,7 @@ impl RepoView {
                 Button::new("diff-split")
                     .xsmall()
                     .ghost()
-                    .icon(crate::ui::icon(IconName::Columns2))
+                    .icon(fr_ui::ui::icon(IconName::Columns2))
                     .selected(self.split_mode(cx))
                     .tooltip(tr("并排显示：旧版在左，新版在右"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
@@ -3315,16 +3315,16 @@ impl RepoView {
                 .overflow_hidden()
                 .track_focus(&self.changes.diff_focus)
                 .on_key_down(cx.listener(Self::diff_key))
-                .on_action(cx.listener(|this, _: &crate::DiffLineUp, _, cx| {
+                .on_action(cx.listener(|this, _: &fr_ui::DiffLineUp, _, cx| {
                     this.split_step(false, false, cx)
                 }))
-                .on_action(cx.listener(|this, _: &crate::DiffLineDown, _, cx| {
+                .on_action(cx.listener(|this, _: &fr_ui::DiffLineDown, _, cx| {
                     this.split_step(true, false, cx)
                 }))
-                .on_action(cx.listener(|this, _: &crate::DiffExtendUp, _, cx| {
+                .on_action(cx.listener(|this, _: &fr_ui::DiffExtendUp, _, cx| {
                     this.split_step(false, true, cx)
                 }))
-                .on_action(cx.listener(|this, _: &crate::DiffExtendDown, _, cx| {
+                .on_action(cx.listener(|this, _: &fr_ui::DiffExtendDown, _, cx| {
                     this.split_step(true, true, cx)
                 }))
                 .child(bar)
@@ -3353,7 +3353,7 @@ impl RepoView {
                         .children(
                             split.then(|| self.width_guard(super::diff_tools::DiffAt::Changes)),
                         )
-                        .child(crate::zoom::wheel_zoom(self.app.clone())),
+                        .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
                 );
         div()
             .size_full()
@@ -3380,7 +3380,7 @@ impl RepoView {
         let warning = cx.theme().warning;
         let (found_bg, current_bg) = (warning.opacity(0.35), warning.opacity(0.8));
         let search = self.diff_search.at(Where::Changes);
-        let size = crate::zoom::code_size(cx);
+        let size = fr_ui::zoom::code_size(cx);
         let row_height = diff_row_height(size);
         let layout = self.changes.note_layout.clone();
         let writable = notes_view::notes_here(diff, false);
@@ -3413,7 +3413,7 @@ impl RepoView {
                         .h(px(row_height))
                         .w_full()
                         .px_3()
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_size(px(size - 1.))
                         .text_color(c.muted)
                         .child(text)
@@ -3422,7 +3422,7 @@ impl RepoView {
                         // 按钮在前、标题在后：窗口窄、标题长的时候按钮不会被挤到右边看不见的地方
                         let title = div()
                             .flex_none()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_size(px(size - 1.))
                             .text_color(c.muted)
                             .child(text);
@@ -3553,7 +3553,7 @@ impl RepoView {
                             .group("diff-line")
                             .h(px(row_height))
                             .w_full()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_size(px(size))
                             .when_some(bg, |d, bg| d.bg(bg))
                             .on_mouse_down(
@@ -3647,7 +3647,7 @@ fn line_number(n: Option<u32>, c: Colors) -> Div {
         .flex_none()
         .justify_end()
         .pr_2()
-        .text_size(crate::ui::text_px(12.))
+        .text_size(fr_ui::ui::text_px(12.))
         .text_color(c.muted)
         .child(n.map(|n| n.to_string()).unwrap_or_default())
 }

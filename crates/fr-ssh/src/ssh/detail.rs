@@ -180,8 +180,8 @@ impl SshPage {
         let memory_text = match latest.filter(|load| load.mem_total > 0) {
             Some(load) => format!(
                 "{} / {}",
-                crate::text::human_size(load.mem_used),
-                crate::text::human_size(load.mem_total)
+                fr_ui::text::human_size(load.mem_used),
+                fr_ui::text::human_size(load.mem_total)
             ),
             None => "—".to_string(),
         };
@@ -230,10 +230,10 @@ impl SshPage {
                         // 本机的文件能直接在文件管理器里指出来；别的主机上的给路径
                         match local {
                             true => Button::new("ssh-record-reveal")
-                                .label(crate::shell::reveal_label())
+                                .label(fr_ui::shell::reveal_label())
                                 .on_click(move |_, window, cx| {
-                                    let shown = crate::shell::reveal_in_explorer(&path);
-                                    crate::shell::report(shown, window, cx);
+                                    let shown = fr_ui::shell::reveal_in_explorer(&path);
+                                    fr_ui::shell::report(shown, window, cx);
                                 }),
                             false => Button::new("ssh-record-copy")
                                 .label(tr("复制路径"))
@@ -346,7 +346,7 @@ impl SshPage {
         let facts = section()
             .child(
                 info(IconName::Server, address.into(), None)
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.5))
                     .child(copy),
             )

@@ -18,6 +18,7 @@ use fr_core::i18n::{tr, tr_key, trc};
 use fr_core::rebase::{self, Action, Candidate, Item, Paused};
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -31,7 +32,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Mode, RepoView};
-use crate::ui;
 
 /// 一次最多整理这么多个提交：再多清单里也看不过来
 const MAX_COMMITS: usize = 200;
@@ -1021,7 +1021,7 @@ impl RepoView {
                         div()
                             .w(px(62.))
                             .flex_none()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_xs()
                             .text_color(muted)
                             .child(short(&id)),
@@ -1147,7 +1147,7 @@ impl RepoView {
                 div()
                     .w(px(62.))
                     .flex_none()
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .child(short(&curate.base)),
             )
             .child(ui::clipped("curate-base-subject", curate.base_subject.clone()).flex_1());

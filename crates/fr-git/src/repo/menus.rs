@@ -8,6 +8,7 @@ use fr_core::state::InProgress;
 use fr_core::status::{Entry, Kind};
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::settings::RepoEntry;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -22,7 +23,6 @@ use super::impact::{Impact, Listed, Row, Tone, find_row, list_commits};
 use super::sidebar::SideItem;
 use super::sidebar::SideSection;
 use super::{RepoEvent, RepoView};
-use crate::settings::RepoEntry;
 
 /// 合并的一种做法。
 struct MergeMode {
@@ -427,7 +427,7 @@ impl RepoView {
             super::custom::items(
                 menu,
                 &view,
-                crate::presets::Place::Commit,
+                fr_ui::presets::Place::Commit,
                 super::custom::At::commit(&id),
                 cx,
             )
@@ -660,7 +660,7 @@ impl RepoView {
                     }
                     let at = super::custom::At::branch(&name);
                     let menu = menu.separator().item(copy_item(tr("复制分支名"), name));
-                    super::custom::items(menu, &view, crate::presets::Place::Branch, at, cx)
+                    super::custom::items(menu, &view, fr_ui::presets::Place::Branch, at, cx)
                 }))
             }
             SideItem::Remote(i) => {
@@ -745,7 +745,7 @@ impl RepoView {
                     super::custom::items(
                         menu,
                         &view,
-                        crate::presets::Place::Branch,
+                        fr_ui::presets::Place::Branch,
                         super::custom::At::branch(&name),
                         cx,
                     )
@@ -956,8 +956,8 @@ impl RepoView {
             .map(|server| server.destination.clone());
         let conflicted = entry.unstaged == Some(Kind::Conflicted);
         let (ours, theirs) = self.side_labels();
-        let ext_diff = self.ext_label(crate::ext_tools::Kind::Diff, cx);
-        let ext_merge = self.ext_label(crate::ext_tools::Kind::Merge, cx);
+        let ext_diff = self.ext_label(fr_ui::ext_tools::Kind::Diff, cx);
+        let ext_merge = self.ext_label(fr_ui::ext_tools::Kind::Merge, cx);
         // 解决过冲突的文件：能恢复成冲突状态重来
         let redo = !conflicted && self.can_redo_conflict(&entry.path);
         Box::new(move |mut menu, _, cx| {
@@ -1060,8 +1060,8 @@ impl RepoView {
                         menu = menu.item(
                             PopupMenuItem::new(tr("在 VS Code 中打开（Remote-SSH）")).on_click(
                                 move |_, window, cx| {
-                                    let result = crate::shell::open_vscode_remote(&dest, &file);
-                                    crate::shell::report(result, window, cx);
+                                    let result = fr_ui::shell::open_vscode_remote(&dest, &file);
+                                    fr_ui::shell::report(result, window, cx);
                                 },
                             ),
                         );
@@ -1073,12 +1073,12 @@ impl RepoView {
                         let file2 = file.clone();
                         menu = menu
                             .item(PopupMenuItem::new(tr("用默认程序打开")).on_click(
-                                move |_, window, cx| crate::shell::open_file(&file, window, cx),
+                                move |_, window, cx| fr_ui::shell::open_file(&file, window, cx),
                             ))
                             .item(PopupMenuItem::new(tr("在 VS Code 中打开")).on_click(
                                 move |_, window, cx| {
-                                    let result = crate::shell::open_vscode(&file2);
-                                    crate::shell::report(result, window, cx);
+                                    let result = fr_ui::shell::open_vscode(&file2);
+                                    fr_ui::shell::report(result, window, cx);
                                 },
                             ));
                     }
@@ -1099,9 +1099,9 @@ impl RepoView {
             }
             if local {
                 let file = format!("{full_path}/{}", entry.path);
-                menu = menu.item(PopupMenuItem::new(crate::shell::reveal_label()).on_click(
+                menu = menu.item(PopupMenuItem::new(fr_ui::shell::reveal_label()).on_click(
                     move |_, window, cx| {
-                        crate::shell::report(crate::shell::reveal_in_explorer(&file), window, cx)
+                        fr_ui::shell::report(fr_ui::shell::reveal_in_explorer(&file), window, cx)
                     },
                 ));
             }
@@ -1112,7 +1112,7 @@ impl RepoView {
             super::custom::items(
                 menu,
                 &view,
-                crate::presets::Place::File,
+                fr_ui::presets::Place::File,
                 super::custom::At::file(&entry.path),
                 cx,
             )
@@ -1173,7 +1173,7 @@ impl RepoView {
                 branch: None,
                 file: Some(path.clone()),
             };
-            super::custom::items(menu, &view, crate::presets::Place::File, at, cx)
+            super::custom::items(menu, &view, fr_ui::presets::Place::File, at, cx)
         })
     }
 

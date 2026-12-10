@@ -2,12 +2,15 @@
 //! 设置建好、拷文件、运行准备命令（见 `kuaid/src/worktree.rs`）。只有仓库有，主机的 kuaid 要认得
 //! `worktree`。
 
+use fr_chat::chat::picker;
 use fr_core::i18n::{tr, tr_key};
 use fr_core::protocol::CAP_WORKTREE;
 use fr_core::store::WorktreeSetup;
 use fr_core::tasks::WorktreeBase;
 use fr_core::tf;
 use fr_core::worktree::{NewWorktree, Row};
+use fr_term::term_board::BoardHandle;
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::popover::{Popover, PopoverState};
@@ -17,10 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::NewSession;
-use crate::chat::picker;
-use crate::term_board::BoardHandle;
 use crate::workspace::scope;
-use crate::{fonts, ui};
 
 /// 会话开在哪（[`super::Begin::place`]）。
 #[derive(Clone, Debug, Default, PartialEq)]

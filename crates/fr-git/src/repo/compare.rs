@@ -30,6 +30,7 @@ use fr_core::repo::{
 };
 use fr_core::status::Kind;
 use fr_core::tf;
+use fr_ui::ui;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
@@ -53,7 +54,6 @@ use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
 use super::sidebar::SideItem;
 use super::{Mode, RepoView};
-use crate::ui;
 
 const ROW_HEIGHT: f32 = 24.;
 /// 「提交」一栏里每边最多列这么多个
@@ -1347,7 +1347,7 @@ impl RepoView {
                         div()
                             .flex_none()
                             .text_xs()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_color(muted)
                             .child(short(&sha).to_string())
                     })),
@@ -1451,7 +1451,7 @@ impl RepoView {
                 .child(title)
                 .child(
                     div()
-                        .text_size(crate::ui::text_px(11.))
+                        .text_size(fr_ui::ui::text_px(11.))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(muted)
                         .child(count.to_string()),
@@ -1638,20 +1638,20 @@ impl RepoView {
                         let stats: AnyElement = match (&item.origin, item.file.lines) {
                             (Origin::Untracked, _) => div()
                                 .flex_none()
-                                .text_size(crate::ui::text_px(11.))
+                                .text_size(fr_ui::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(tr("未跟踪"))
                                 .into_any_element(),
                             (_, None) => div()
                                 .flex_none()
-                                .text_size(crate::ui::text_px(11.))
+                                .text_size(fr_ui::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(tr("二进制"))
                                 .into_any_element(),
                             (_, Some((added, removed))) => h_flex()
                                 .flex_none()
                                 .gap(px(4.))
-                                .text_size(crate::ui::text_px(11.))
+                                .text_size(fr_ui::ui::text_px(11.))
                                 .child(div().text_color(added_color).child(format!("+{added}")))
                                 .child(div().text_color(removed_color).child(format!("−{removed}")))
                                 .into_any_element(),
@@ -1871,7 +1871,7 @@ impl RepoView {
                                 div()
                                     .flex_none()
                                     .text_xs()
-                                    .font_family(crate::fonts::mono())
+                                    .font_family(fr_ui::fonts::mono())
                                     .text_color(muted)
                                     .child(short(&id).to_string()),
                             )
@@ -2097,7 +2097,7 @@ impl RepoView {
                     .child(body)
                     .child(self.width_guard(super::diff_tools::DiffAt::Compare))
                     // 按住 Ctrl 滚滚轮调代码字号
-                    .child(crate::zoom::wheel_zoom(self.app.clone())),
+                    .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
             )
             .into_any_element()
     }

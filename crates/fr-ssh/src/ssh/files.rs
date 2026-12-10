@@ -24,6 +24,11 @@ use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
 use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress};
 use fr_core::tf;
+use fr_term::term_board::TermBoard;
+use fr_ui::app_state::AppState;
+use fr_ui::machines::LOCAL;
+use fr_ui::text::human_size;
+use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,11 +40,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::transfer::{self, Site, Spot, Step, join};
-use crate::app_state::AppState;
-use crate::machines::LOCAL;
-use crate::term_board::TermBoard;
-use crate::text::human_size;
-use crate::ui;
 
 /// 一行的高度
 const ROW: f32 = 30.;
@@ -462,7 +462,7 @@ impl FilesView {
         }
     }
 
-    fn connect(&self, via: &str, cx: &mut Context<Self>) -> crate::app_state::Connecting {
+    fn connect(&self, via: &str, cx: &mut Context<Self>) -> fr_ui::app_state::Connecting {
         self.app.update(cx, |app, cx| app.ssh_connect(via, cx))
     }
 
@@ -824,7 +824,7 @@ impl FilesView {
         let place = format!("{}:{}", self.site_name(&dst.site, cx), dst.path);
         let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
         let this = cx.entity().downgrade();
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             title,
             description,
             tr("覆盖"),
@@ -978,7 +978,7 @@ impl FilesView {
         let place = format!("{}:{}", self.site_name(&site, cx), listing.path);
         let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
         let (this, dir) = (cx.entity().downgrade(), listing.path);
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             title,
             description,
             tr("覆盖"),
@@ -1217,7 +1217,7 @@ impl FilesView {
                     Some(stamp) => {
                         self.edits[at].seen = Some(stamp);
                         let path = self.edits[at].local.to_string_lossy().into_owned();
-                        crate::shell::open_file(&path, window, cx);
+                        fr_ui::shell::open_file(&path, window, cx);
                     }
                     // 没下载成：不留
                     None => {
@@ -1246,7 +1246,7 @@ impl FilesView {
         if let Some(edit) = known {
             if edit.seen.is_some() {
                 let local = edit.local.to_string_lossy().into_owned();
-                crate::shell::open_file(&local, window, cx);
+                fr_ui::shell::open_file(&local, window, cx);
             }
             return;
         }
@@ -1366,7 +1366,7 @@ impl FilesView {
             return;
         }
         let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("新建文件夹"),
             tr("文件夹名称"),
             String::new(),
@@ -1395,7 +1395,7 @@ impl FilesView {
     fn rename(&mut self, side: Side, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.pane(side);
         let (this, dir, old) = (cx.entity().downgrade(), pane.path.clone(), name.to_string());
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("重命名"),
             tr("新名称"),
             old.clone(),
@@ -1433,7 +1433,7 @@ impl FilesView {
             return;
         };
         let (this, path) = (cx.entity().downgrade(), pane.full(name));
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("修改权限"),
             tr("例如 644"),
             format!("{:o}", entry.mode & 0o7777),
@@ -1485,7 +1485,7 @@ impl FilesView {
             false => tf!("将从 {host} 永久删除，无法撤销。", host),
         };
         let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             title,
             description,
             tr("删除"),
@@ -1532,7 +1532,7 @@ impl FilesView {
 
     fn go_dialog(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("前往目录"),
             tr("目录路径"),
             self.pane(side).path.clone(),
@@ -1766,7 +1766,7 @@ impl FilesView {
             .rounded(px(7.))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .font_family(crate::fonts::mono())
+            .font_family(fr_ui::fonts::mono())
             .text_size(ui::text_px(12.5))
             .child(
                 ui::clipped(("files-path-front", side.ix()), front.to_string())

@@ -5,17 +5,16 @@ use fr_core::i18n::{tr, tr_key, trc};
 use fr_core::store::{AfterEnd, Op, WorktreeSetup};
 use fr_core::tf;
 use fr_core::worktree::Row;
+use fr_term::term_board::TermBoard;
+use fr_ui::app_state::AppState;
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::AppState;
-use crate::settings::RepoEntry;
-use crate::term_board::TermBoard;
-use crate::ui;
 
 pub enum WorktreePageEvent {
     /// 回到仓库列表
@@ -99,7 +98,7 @@ impl WorktreePage {
     }
 
     fn machine(&self) -> String {
-        crate::machines::machine_of(&self.entry).to_string()
+        fr_ui::machines::machine_of(&self.entry).to_string()
     }
 
     /// 输入框照 `setup` 填。
@@ -347,7 +346,7 @@ impl WorktreePage {
                 .id(("wt-dir", index))
                 .truncate()
                 .text_color(muted)
-                .font_family(crate::fonts::mono())
+                .font_family(fr_ui::fonts::mono())
                 .child(path.clone())
                 .tooltip({
                     let path = path.clone();
@@ -419,7 +418,7 @@ fn segmented(now: AfterEnd, cx: &mut Context<WorktreePage>) -> Div {
 
 /// 主机上存的这个仓库的设置。
 fn saved(app: &AppState, entry: &RepoEntry) -> WorktreeSetup {
-    let machine = crate::machines::machine_of(entry);
+    let machine = fr_ui::machines::machine_of(entry);
     (app.machine(machine))
         .map(|loaded| loaded.store.worktree_of(&entry.path, loaded.windows))
         .unwrap_or_default()

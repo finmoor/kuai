@@ -36,9 +36,9 @@ use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
-use crate::settings::RepoEntry;
-use crate::term_board::TermId;
 use attach::{Draft, Drafts};
+use fr_term::term_board::TermId;
+use fr_ui::settings::RepoEntry;
 
 /// 打开时更早的条目一次取这么多
 const HISTORY_PAGE: usize = 300;
@@ -103,7 +103,7 @@ struct Noted(HashMap<TermId, NotedFill>);
 
 impl Global for Noted {}
 
-/// 把批注整理成的话（[`crate::notes::message`]）填进对话会话 `id` 的输入框，已有的字留在前面；记下是
+/// 把批注整理成的话（[`fr_ui::notes::message`]）填进对话会话 `id` 的输入框，已有的字留在前面；记下是
 /// `entry` 的哪几条批注，发出去以后删掉。还没给这个会话建对话页也行，建时接着用这个输入框。
 pub fn fill(
     id: &TermId,
@@ -1184,7 +1184,7 @@ impl ChatView {
                             pending.until = Some(Instant::now() + PENDING_MAX);
                         }
                         if let Some((entry, ids)) = noted {
-                            crate::notes::remove(&entry, &ids, cx);
+                            fr_ui::notes::remove(&entry, &ids, cx);
                         }
                     }
                     Err(err) => {
@@ -1346,7 +1346,11 @@ impl ChatView {
         }
     }
 
-    fn add_attachments(&mut self, items: Vec<crate::terminal::Attachment>, cx: &mut Context<Self>) {
+    fn add_attachments(
+        &mut self,
+        items: Vec<fr_term::terminal::Attachment>,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() || self.archived {
             return;
         }
@@ -1359,7 +1363,7 @@ impl ChatView {
     fn add_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         let items = paths
             .into_iter()
-            .map(crate::terminal::Attachment::File)
+            .map(fr_term::terminal::Attachment::File)
             .collect();
         self.add_attachments(items, cx);
     }
@@ -1515,7 +1519,7 @@ fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
     if bytes.len() > PICTURE_MAX_BYTES {
         return None;
     }
-    let format = crate::images::image_format(mime, &bytes)?;
+    let format = fr_ui::images::image_format(mime, &bytes)?;
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?

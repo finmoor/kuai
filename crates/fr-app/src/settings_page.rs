@@ -8,6 +8,11 @@
 
 use fr_core::i18n::{Language, tr};
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::palette::PALETTES;
+use fr_ui::settings::{
+    AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBoxVariant;
@@ -23,11 +28,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
-use crate::palette::PALETTES;
-use crate::settings::{
-    AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
-};
 use crate::update::{self, Updater};
 
 pub struct SettingsPage {
@@ -62,7 +62,7 @@ fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
             .py_1()
             .when(ix > 0, |row| row.border_t_1().border_color(border))
             .child(
-                crate::ui::clipped(("hosting-host", ix), host.clone())
+                fr_ui::ui::clipped(("hosting-host", ix), host.clone())
                     .flex_1()
                     .text_sm(),
             )
@@ -189,9 +189,9 @@ impl SettingsPage {
         let autostart = SettingItem::new(
             tr("开机时自动启动"),
             SettingField::switch(
-                |_| crate::autostart::enabled(),
+                |_| fr_ui::autostart::enabled(),
                 |on, cx| {
-                    if let Err(err) = crate::autostart::set(on) {
+                    if let Err(err) = fr_ui::autostart::set(on) {
                         report(format!("{err:#}"), cx);
                     }
                     cx.refresh_windows();
@@ -286,7 +286,7 @@ impl SettingsPage {
             SettingItem::new(
                 tr("代码字号"),
                 SettingField::dropdown(
-                    crate::settings::CODE_SIZES
+                    fr_ui::settings::CODE_SIZES
                         .map(|size| (size.to_string().into(), format!("{size} px").into()))
                         .collect(),
                     move |cx| get.read(cx).settings.code_font_size.to_string().into(),
@@ -307,7 +307,7 @@ impl SettingsPage {
             SettingItem::new(
                 tr("Tab 宽度"),
                 SettingField::dropdown(
-                    crate::settings::TAB_WIDTHS
+                    fr_ui::settings::TAB_WIDTHS
                         .iter()
                         .map(|width| {
                             (
@@ -328,11 +328,11 @@ impl SettingsPage {
             .description(tr("用于改动视图。"))
         };
         // 外部比较、合并工具：选一个认得的，或者自定义命令
-        let tool_choices = |kind: crate::ext_tools::Kind| {
+        let tool_choices = |kind: fr_ui::ext_tools::Kind| {
             let mut choices: Vec<(SharedString, SharedString)> =
                 vec![("".into(), tr("不使用").into())];
             choices.extend(
-                crate::ext_tools::PRESETS
+                fr_ui::ext_tools::PRESETS
                     .iter()
                     .filter(|p| {
                         // WinMerge 只有 Windows 版；比较、合并都能用的才列
@@ -340,7 +340,7 @@ impl SettingsPage {
                     })
                     // 没装的写明，选了也用不了
                     .map(|p| {
-                        let label: SharedString = match crate::ext_tools::installed(p.id) {
+                        let label: SharedString = match fr_ui::ext_tools::installed(p.id) {
                             true => p.name.into(),
                             false => tf!("{name}（未找到）", name = p.name).into(),
                         };
@@ -348,7 +348,7 @@ impl SettingsPage {
                     }),
             );
             let _ = kind;
-            choices.push((crate::ext_tools::CUSTOM.into(), tr("自定义命令").into()));
+            choices.push((fr_ui::ext_tools::CUSTOM.into(), tr("自定义命令").into()));
             choices
         };
         let diff_tool = {
@@ -356,7 +356,7 @@ impl SettingsPage {
             SettingItem::new(
                 tr("外部比较工具"),
                 SettingField::dropdown(
-                    tool_choices(crate::ext_tools::Kind::Diff),
+                    tool_choices(fr_ui::ext_tools::Kind::Diff),
                     move |cx| get.read(cx).settings.diff_tool.clone().into(),
                     move |value: SharedString, cx| {
                         set.update(cx, |app, cx| {
@@ -389,7 +389,7 @@ impl SettingsPage {
             SettingItem::new(
                 tr("外部合并工具"),
                 SettingField::dropdown(
-                    tool_choices(crate::ext_tools::Kind::Merge),
+                    tool_choices(fr_ui::ext_tools::Kind::Merge),
                     move |cx| get.read(cx).settings.merge_tool.clone().into(),
                     move |value: SharedString, cx| {
                         set.update(cx, |app, cx| {
@@ -526,7 +526,7 @@ impl SettingsPage {
                         .text_color(muted)
                         .child(tr("预览。改动立即作用于所有已打开的终端。")),
                 )
-                .child(crate::terminal::preview(cx))
+                .child(fr_term::terminal::preview(cx))
         });
 
         let font = {
@@ -538,7 +538,7 @@ impl SettingsPage {
                 tr("字体"),
                 SettingField::render(move |options, _, cx| {
                     let current: SharedString = read.read(cx).settings.terminal.font.clone().into();
-                    let mut fonts: Vec<FontOption> = crate::terminal::font_choices(cx)
+                    let mut fonts: Vec<FontOption> = fr_term::terminal::font_choices(cx)
                         .monospace
                         .iter()
                         .map(|name| FontOption::font(name.clone()))
@@ -586,7 +586,7 @@ impl SettingsPage {
                         family: None,
                     }];
                     fonts.extend(
-                        crate::terminal::font_choices(cx)
+                        fr_term::terminal::font_choices(cx)
                             .cjk
                             .iter()
                             .map(|name| FontOption::font(name.clone())),
@@ -787,7 +787,7 @@ impl SettingsPage {
             let mut options: Vec<(SharedString, SharedString)> =
                 vec![("auto".into(), tr("自动").into())];
             options.extend(
-                crate::shell::local_shells()
+                fr_ui::shell::local_shells()
                     .into_iter()
                     .map(|shell| (shell.id.into(), shell.label.into())),
             );
@@ -831,13 +831,13 @@ impl SettingsPage {
         };
         // AI 程序静默多久算待查看：各家分开设
         let wait = |label: &'static str,
-                    field: fn(&mut crate::settings::TermAlerts) -> &mut u32,
+                    field: fn(&mut fr_ui::settings::TermAlerts) -> &mut u32,
                     default: u32| {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
                 label,
                 SettingField::dropdown(
-                    crate::settings::TermAlerts::MINUTES
+                    fr_ui::settings::TermAlerts::MINUTES
                         .into_iter()
                         .map(|minutes| {
                             let text = match minutes == default {
@@ -861,7 +861,7 @@ impl SettingsPage {
                 .default_value(SharedString::from(default.to_string())),
             )
         };
-        let defaults_alerts = crate::settings::TermAlerts::default();
+        let defaults_alerts = fr_ui::settings::TermAlerts::default();
         let wait_claude = wait(
             tr("Claude Code 静默超时"),
             |a| &mut a.claude,
@@ -942,7 +942,7 @@ impl SettingsPage {
         SettingPage::new(tr("终端"))
             .icon(Icon::new(IconName::SquareTerminal))
             .default_open(true)
-            .group(crate::presets::settings_group())
+            .group(fr_ui::presets::settings_group())
             .group(SettingGroup::new().item(preview))
             .group(
                 SettingGroup::new()
@@ -1029,7 +1029,7 @@ impl SettingsPage {
                         } else {
                             &settings.light_theme
                         };
-                        crate::palette::find(id, dark).id.into()
+                        fr_ui::palette::find(id, dark).id.into()
                     },
                     move |value: SharedString, cx| {
                         set.update(cx, |app, cx| {
@@ -1075,7 +1075,7 @@ impl SettingsPage {
                         let app = app.clone();
                         move |_, window, cx| {
                             let active =
-                                crate::appearance::current_palette(&app.read(cx).settings, window)
+                                fr_ui::appearance::current_palette(&app.read(cx).settings, window)
                                     .id;
                             swatches(&app, active, cx)
                         }
@@ -1110,8 +1110,8 @@ impl SettingsPage {
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
                     .on_click(|_, window, cx| {
-                        let result = crate::shell::open_url(&update::repo_url());
-                        crate::shell::report(result, window, cx);
+                        let result = fr_ui::shell::open_url(&update::repo_url());
+                        fr_ui::shell::report(result, window, cx);
                     })
             }),
         )
@@ -1130,8 +1130,8 @@ impl SettingsPage {
                     .label(tr("打开"))
                     .on_click(|_, window, cx| {
                         let url = format!("{}/blob/main/CHANGELOG.md", update::repo_url());
-                        let result = crate::shell::open_url(&url);
-                        crate::shell::report(result, window, cx);
+                        let result = fr_ui::shell::open_url(&url);
+                        fr_ui::shell::report(result, window, cx);
                     })
             }),
         );
@@ -1145,8 +1145,8 @@ impl SettingsPage {
                     .label(tr("打开"))
                     .on_click(|_, window, cx| {
                         let url = format!("{}/issues/new", update::repo_url());
-                        let result = crate::shell::open_url(&url);
-                        crate::shell::report(result, window, cx);
+                        let result = fr_ui::shell::open_url(&url);
+                        fr_ui::shell::report(result, window, cx);
                     })
             }),
         )
@@ -1164,8 +1164,8 @@ impl SettingsPage {
                     .label(tr("打开"))
                     .on_click(|_, window, cx| {
                         let url = format!("{}/blob/main/LICENSE", update::repo_url());
-                        let result = crate::shell::open_url(&url);
-                        crate::shell::report(result, window, cx);
+                        let result = fr_ui::shell::open_url(&url);
+                        fr_ui::shell::report(result, window, cx);
                     })
             }),
         )
@@ -1182,8 +1182,8 @@ impl SettingsPage {
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
                     .on_click(|_, window, cx| {
-                        let result = crate::shell::open_url(fr_mount::WINFSP_URL);
-                        crate::shell::report(result, window, cx);
+                        let result = fr_ui::shell::open_url(fr_mount::WINFSP_URL);
+                        fr_ui::shell::report(result, window, cx);
                     })
             }),
         )
@@ -1203,7 +1203,7 @@ impl SettingsPage {
                         .small()
                         .label(tr("复制诊断信息…"))
                         .on_click(move |_, window, cx| {
-                            crate::diagnose::Summary::open(app.clone(), window, cx)
+                            fr_ui::diagnose::Summary::open(app.clone(), window, cx)
                         })
                 }),
             )
@@ -1211,7 +1211,7 @@ impl SettingsPage {
                 "含版本、系统、各主机上次连接结果和近期错误。可预览，不含密码、口令和令牌。",
             ))
         };
-        let file = crate::settings::file();
+        let file = fr_ui::settings::file();
         let folder = file.parent().map(|dir| dir.to_string_lossy().to_string());
         let path: SharedString = file.to_string_lossy().to_string().into();
         SettingPage::new(tr("关于"))
@@ -1253,8 +1253,8 @@ impl SettingsPage {
                                         .label(tr("打开文件夹"))
                                         .on_click(move |_, window, cx| {
                                             if let Some(folder) = &folder {
-                                                let result = crate::shell::open_folder(folder);
-                                                crate::shell::report(result, window, cx);
+                                                let result = fr_ui::shell::open_folder(folder);
+                                                fr_ui::shell::report(result, window, cx);
                                             }
                                         }),
                                 ),
@@ -1301,26 +1301,26 @@ impl FontOption {
 }
 
 /// 设置里界面（`chat` 为假）或对话视图的字体；空的是默认。
-fn text_font_of(settings: &crate::settings::Settings, chat: bool) -> &str {
+fn text_font_of(settings: &fr_ui::settings::Settings, chat: bool) -> &str {
     match chat {
         true => &settings.chat_font,
         false => &settings.ui_font,
     }
 }
 
-/// 外观页的「字体」：界面的第一项是默认（见 [`crate::fonts::apply`]），对话视图的是跟随界面。
+/// 外观页的「字体」：界面的第一项是默认（见 [`fr_ui::fonts::apply`]），对话视图的是跟随界面。
 /// 选的字体里没有中文时下面说一句：中文照旧由系统字体显示，不然看上去像换了没生效。
 fn text_font(app: &Entity<AppState>, chat: bool, cx: &App) -> SettingItem {
     let chosen = text_font_of(&app.read(cx).settings, chat);
     // 没选字体时不查（第一次挑系统字体要几十到几百毫秒）；没装的字体不说
     let latin_only = !chosen.is_empty() && {
-        let choices = crate::terminal::font_choices(cx);
+        let choices = fr_term::terminal::font_choices(cx);
         let has = |list: &[SharedString]| list.iter().any(|name| name.as_ref() == chosen);
         has(&choices.text) && !has(&choices.cjk)
     };
     let (read, write) = (app.clone(), app.clone());
     let (dirty, reset) = (app.clone(), app.clone());
-    let store = move |name: String, s: &mut crate::settings::Settings| match chat {
+    let store = move |name: String, s: &mut fr_ui::settings::Settings| match chat {
         true => s.chat_font = name,
         false => s.ui_font = name,
     };
@@ -1340,7 +1340,7 @@ fn text_font(app: &Entity<AppState>, chat: bool, cx: &App) -> SettingItem {
                 family: None,
             }];
             fonts.extend(
-                crate::terminal::font_choices(cx)
+                fr_term::terminal::font_choices(cx)
                     .text
                     .iter()
                     .map(|name| FontOption::font(name.clone())),
@@ -1382,7 +1382,7 @@ fn text_font(app: &Entity<AppState>, chat: bool, cx: &App) -> SettingItem {
 
 /// 外观页界面的「字号」。
 fn ui_size(app: &Entity<AppState>) -> SettingItem {
-    use crate::settings::{UI_SIZE, UI_SIZES};
+    use fr_ui::settings::{UI_SIZE, UI_SIZES};
     let (get, set) = (app.clone(), app.clone());
     SettingItem::new(
         tr("字号"),
@@ -1408,7 +1408,7 @@ fn chat_size(app: &Entity<AppState>) -> SettingItem {
     let mut options: Vec<(SharedString, SharedString)> =
         vec![(SharedString::default(), tr("跟随界面").into())];
     options.extend(
-        crate::settings::CHAT_SIZES
+        fr_ui::settings::CHAT_SIZES
             .map(|size| (size.to_string().into(), format!("{size} px").into())),
     );
     SettingItem::new(
@@ -1450,21 +1450,21 @@ fn font_preview() -> SettingItem {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .rounded(px(crate::ui::RADIUS))
+                    .rounded(px(fr_ui::ui::RADIUS))
                     .border_1()
                     .border_color(border)
                     .child(
                         div()
-                            .text_size(crate::ui::text_px(13.))
+                            .text_size(fr_ui::ui::text_px(13.))
                             .text_color(muted)
                             .child(tr("会话 · Git · 文件")),
                     )
                     .child(
                         div()
-                            .when_some(crate::fonts::chat_family(), |text, family| {
+                            .when_some(fr_ui::fonts::chat_family(), |text, family| {
                                 text.font_family(family)
                             })
-                            .text_size(crate::fonts::chat_px(crate::fonts::CHAT_BODY))
+                            .text_size(fr_ui::fonts::chat_px(fr_ui::fonts::CHAT_BODY))
                             .line_height(relative(1.65))
                             .child(tr("已修复 3 处问题，测试全部通过。")),
                     ),
@@ -1591,9 +1591,9 @@ fn swatches(app: &Entity<AppState>, active: &'static str, cx: &App) -> AnyElemen
                         .py_1()
                         .gap_1()
                         .text_xs()
-                        .child(crate::ui::clipped("palette-name", p.label()).flex_1())
+                        .child(fr_ui::ui::clipped("palette-name", p.label()).flex_1())
                         .when(on, |row| {
-                            row.child(crate::ui::icon_small(IconName::Check).text_color(accent))
+                            row.child(fr_ui::ui::icon_small(IconName::Check).text_color(accent))
                         }),
                 )
         }));
@@ -1632,7 +1632,7 @@ impl Render for SettingsPage {
                 Settings::new("settings")
                     .with_group_variant(GroupBoxVariant::Outline)
                     // 放得下英文最长的分组名（Scrolling and copying），随界面字号放大
-                    .sidebar_width(px(224. * crate::ui::scale(cx)))
+                    .sidebar_width(px(224. * fr_ui::ui::scale(cx)))
                     .default_selected_index(SelectIndex {
                         page_ix: self.start_page,
                         group_ix: None,

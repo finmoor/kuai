@@ -7,11 +7,11 @@
 //!
 //! 全局快捷键发给激活的那个窗口；别处要弹通知、开对话框时用最前面的那个（[`front`]）。
 
+use fr_term::term_board::TermBoard;
+use fr_ui::app_state::AppState;
+use fr_ui::settings::{RepoEntry, WindowState};
 use gpui_kit::*;
 
-use crate::app_state::AppState;
-use crate::settings::{RepoEntry, WindowState};
-use crate::term_board::TermBoard;
 use crate::update::Updater;
 use crate::workspace::Workspace;
 
@@ -118,7 +118,7 @@ pub(crate) fn local_receiver(cx: &App) -> Option<Open> {
         .filter(|open| {
             open.workspace
                 .upgrade()
-                .is_some_and(|ws| ws.read(cx).host() == crate::machines::LOCAL)
+                .is_some_and(|ws| ws.read(cx).host() == fr_ui::machines::LOCAL)
         })
         .collect();
     let active = cx.active_window();
@@ -213,11 +213,11 @@ fn save_places(cx: &mut App) {
     let Some(shared) = cx.try_global::<Shared>().cloned() else {
         return;
     };
-    let places: Vec<crate::settings::SavedWindow> = cx
+    let places: Vec<fr_ui::settings::SavedWindow> = cx
         .default_global::<Windows>()
         .places
         .iter()
-        .map(|(_, host, state)| crate::settings::SavedWindow {
+        .map(|(_, host, state)| fr_ui::settings::SavedWindow {
             host: host.clone(),
             window: Some(*state),
         })
@@ -255,7 +255,7 @@ pub(crate) fn open(
         front
             .handle
             .update(cx, |_, window, _| {
-                let mut state = crate::appearance::window_state(window);
+                let mut state = fr_ui::appearance::window_state(window);
                 state.x += 32.;
                 state.y += 32.;
                 state.maximized = false;
@@ -286,7 +286,7 @@ pub(crate) fn open(
 
 /// 启动时还原上次再开的那些窗口。`minimized`：开机自启的那种启动，这些窗口最小化着开，不一登录
 /// 就弹到眼前。
-pub(crate) fn restore(saved: Vec<crate::settings::SavedWindow>, minimized: bool, cx: &mut App) {
+pub(crate) fn restore(saved: Vec<fr_ui::settings::SavedWindow>, minimized: bool, cx: &mut App) {
     let mut stale = false;
     for window in saved {
         // 1.33.0 把关掉的窗口记了回去（大小是 0 或负的）：不开，从设置里去掉

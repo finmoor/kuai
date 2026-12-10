@@ -9,6 +9,8 @@ use std::ops::Range;
 use fr_core::i18n::tr;
 use fr_core::status::Kind;
 use fr_core::tf;
+use fr_ui::text::human_size;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
@@ -21,8 +23,6 @@ use gpui_kit::*;
 use super::files::{Body, Files, ImageDoc, Opaque, OpaqueDoc, OpenFile, TextDoc};
 use super::files_ops::{open_items, tree_menu, view_item};
 use super::{HEAD_HEIGHT, Page, RepoView, file_tree};
-use crate::text::human_size;
-use crate::ui;
 
 /// 左栏一行的高度（第五版 `.tr`，同 Git 页左栏的分组）
 const ROW_HEIGHT: f32 = 30.;
@@ -367,7 +367,7 @@ impl RepoView {
                             .group_hover("open-file", |s| s.visible()),
                     })
                     .tooltip(|window, cx| {
-                        let tip = crate::keymap::with_key(tr("关闭（Ctrl+W）"), "tab.close", cx);
+                        let tip = fr_ui::keymap::with_key(tr("关闭（Ctrl+W）"), "tab.close", cx);
                         ui::tip(tip, window, cx)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -574,7 +574,7 @@ impl RepoView {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(gpui_kit::transparent_black())
-                        .text_size(crate::ui::text_px(13.5))
+                        .text_size(fr_ui::ui::text_px(13.5))
                         .text_color(name_color)
                         .when(selected, |d| d.bg(active))
                         .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
@@ -600,7 +600,7 @@ impl RepoView {
                                     .flex_shrink(2.)
                                     .max_w(px(120.))
                                     .text_ellipsis_start()
-                                    .text_size(crate::ui::text_px(11.))
+                                    .text_size(fr_ui::ui::text_px(11.))
                                     .text_color(muted),
                             )
                         })
@@ -610,7 +610,7 @@ impl RepoView {
                                     .flex_none()
                                     .w(px(12.))
                                     .text_center()
-                                    .text_size(crate::ui::text_px(11.))
+                                    .text_size(fr_ui::ui::text_px(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(color)
                                     .child(letter),
@@ -737,7 +737,7 @@ impl RepoView {
                 )
                 .child(
                     div()
-                        .text_size(crate::ui::text_px(11.))
+                        .text_size(fr_ui::ui::text_px(11.))
                         .text_color(muted)
                         .child(detail),
                 )
@@ -920,9 +920,9 @@ impl RepoView {
         let changed = mark.is_some();
         let (changes_path, history_path) = (path.clone(), path.clone());
         // Markdown：「源文件｜预览」（原型 `.segs`）
-        let markdown = path.as_deref().is_some_and(crate::open_with::is_markdown) && text.is_some();
+        let markdown = path.as_deref().is_some_and(fr_ui::open_with::is_markdown) && text.is_some();
         let segments = markdown.then(|| {
-            let key = crate::keymap::label("file.preview", cx);
+            let key = fr_ui::keymap::label("file.preview", cx);
             h_flex()
                 .flex_none()
                 .mr(px(6.))
@@ -963,7 +963,7 @@ impl RepoView {
         });
         // 保存：带字（原型 `.act`），没得存时变淡
         let save_tip: Option<SharedString> = match can_save {
-            true => crate::keymap::label("file.save", cx).map(Into::into),
+            true => fr_ui::keymap::label("file.save", cx).map(Into::into),
             false if text.is_some() && !readonly && !saving => Some(tr("无未保存的修改").into()),
             false => None,
         };
@@ -1040,7 +1040,7 @@ impl RepoView {
         // 网页、SVG 多一个「在浏览器中打开」
         let web = path
             .as_deref()
-            .filter(|path| crate::open_with::is_web(path))
+            .filter(|path| fr_ui::open_with::is_web(path))
             .map(str::to_string);
         let browser = web.map(|web| {
             icon_button("file-browser", IconName::Globe, true, cx)
@@ -1148,7 +1148,7 @@ impl RepoView {
             menu = match remote {
                 true => {
                     let menu = match &server_id {
-                        Some(server) => crate::mapping::menu_items(
+                        Some(server) => fr_ui::mapping::menu_items(
                             menu,
                             &app,
                             server,
@@ -1167,11 +1167,11 @@ impl RepoView {
                     ))
                 }
                 false => menu.item(item(
-                    crate::shell::reveal_label(),
+                    fr_ui::shell::reveal_label(),
                     Box::new(move |this, window, cx| {
                         let path = this.full_path(&reveal);
-                        let result = crate::shell::reveal_in_explorer(&path);
-                        crate::shell::report(result, window, cx);
+                        let result = fr_ui::shell::reveal_in_explorer(&path);
+                        fr_ui::shell::report(result, window, cx);
                     }),
                 )),
             };
@@ -1184,11 +1184,11 @@ impl RepoView {
                         let path = this.full_path(&vscode);
                         let result = match &server {
                             Some(destination) => {
-                                crate::shell::open_vscode_remote(destination, &path)
+                                fr_ui::shell::open_vscode_remote(destination, &path)
                             }
-                            None => crate::shell::open_vscode(&path),
+                            None => fr_ui::shell::open_vscode(&path),
                         };
-                        crate::shell::report(result, window, cx);
+                        fr_ui::shell::report(result, window, cx);
                     }),
                 ))
             })
@@ -1388,11 +1388,11 @@ impl RepoView {
                     false => row.child(
                         Button::new("opaque-reveal")
                             .small()
-                            .label(crate::shell::reveal_label())
+                            .label(fr_ui::shell::reveal_label())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let full = this.full_path(&path);
-                                let result = crate::shell::reveal_in_explorer(&full);
-                                crate::shell::report(result, window, cx);
+                                let result = fr_ui::shell::reveal_in_explorer(&full);
+                                fr_ui::shell::report(result, window, cx);
                             })),
                     ),
                 });
@@ -1479,7 +1479,7 @@ impl RepoView {
             )
             .w_full()
             .text_ellipsis_start()
-            .text_size(crate::ui::text_px(11.))
+            .text_size(fr_ui::ui::text_px(11.))
             .text_color(muted)
         });
         v_flex()
@@ -1574,7 +1574,7 @@ impl RepoView {
                 )
                 .child(
                     div()
-                        .text_size(crate::ui::text_px(15.))
+                        .text_size(fr_ui::ui::text_px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
                         .child(tr("此目录为空")),
@@ -1737,7 +1737,7 @@ impl RepoView {
             .border_t_1()
             .border_color(border)
             .bg(tones.card)
-            .text_size(crate::ui::text_px(12.))
+            .text_size(fr_ui::ui::text_px(12.))
             .text_color(tones.dim);
         // 服务器上的文件：映射到本机了就写出本机路径（点一下复制），没有就给一个去映射的入口
         if let Some(server) = self.entry.server.clone() {
@@ -1791,7 +1791,7 @@ impl RepoView {
                     .child(tr("映射到本机…"))
                     .tooltip(|window, cx| ui::tip(tr("映射后可用本机程序打开"), window, cx))
                     .on_click(move |_, window, cx| {
-                        crate::mapping::map_dialog(
+                        fr_ui::mapping::map_dialog(
                             app.clone(),
                             server.clone(),
                             root.clone(),

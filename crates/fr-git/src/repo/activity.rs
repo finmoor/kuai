@@ -10,6 +10,7 @@ use std::time::Duration;
 use fr_channel::GitOutput;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -18,7 +19,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-use crate::ui;
 
 const MAX_ENTRIES: usize = 200;
 /// 一条记录里 git 的输出最多留这么多字节（留末尾）
@@ -148,7 +148,7 @@ impl Log {
             let said =
                 fr_core::git::redact_urls(said.lines().next().unwrap_or_default()).into_owned();
             let text = format!("{}：{said}", entry.label);
-            crate::diagnose::record_error(&self.name, &text);
+            fr_ui::diagnose::record_error(&self.name, &text);
         }
     }
 
@@ -385,7 +385,7 @@ impl Render for ActivityPanel {
                     .child(
                         ui::clipped("command", entry.command.clone())
                             .flex_1()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_xs()
                             .text_color(muted),
                     )
@@ -408,7 +408,7 @@ impl Render for ActivityPanel {
                         .gap_2()
                         .rounded(px(ui::RADIUS))
                         .bg(panel)
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_xs()
                         .child(div().whitespace_normal().child(entry.command.clone()))
                         .child(

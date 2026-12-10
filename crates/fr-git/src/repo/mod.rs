@@ -66,7 +66,7 @@ mod undo;
 mod web;
 mod worktrees;
 
-pub use crate::ui::more_tools;
+pub use fr_ui::ui::more_tools;
 pub use layout::{side_hidden, sidebar_open};
 pub use ops::explain;
 pub use palette::{FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands};
@@ -80,6 +80,9 @@ use fr_core::repo::Snapshot;
 use fr_core::state::InProgress;
 use fr_core::status::{self, Status};
 use fr_core::tf;
+use fr_ui::app_state::{AppState, HostConnected};
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -87,10 +90,6 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::{AppState, HostConnected};
-use crate::settings::RepoEntry;
-use crate::ui;
 
 use head::HEAD_HEIGHT;
 /// 仓库的订阅断了（仓库目录一度没了、换了，读不了）以后，第一次隔这么久重新订阅；还是订不上就加倍
@@ -144,16 +143,16 @@ pub enum RepoEvent {
     NewTerminal {
         entry: RepoEntry,
         dir: String,
-        start: Option<crate::presets::Start>,
+        start: Option<fr_ui::presets::Start>,
     },
     /// 在新窗口打开这个仓库
     Window(RepoEntry),
     /// 到会话页看这个会话（详情面板里点的）
-    Terminal(crate::term_board::TermId),
-    /// 批注整理成的话填进会话 `id`（见 [`crate::notes`]）：`notes` 是这个仓库的哪几条，交出去以后删掉
+    Terminal(fr_term::term_board::TermId),
+    /// 批注整理成的话填进会话 `id`（见 [`fr_ui::notes`]）：`notes` 是这个仓库的哪几条，交出去以后删掉
     Fill {
         entry: RepoEntry,
-        id: crate::term_board::TermId,
+        id: fr_term::term_board::TermId,
         text: String,
         notes: Vec<u64>,
     },
@@ -233,7 +232,7 @@ pub struct RepoView {
     reread_task: Option<Task<()>>,
     /// 从哪个工作区打开的（工作区页上打开的、会话页里列在哪个工作区下面）：侧栏顶上的工作区按钮
     /// 先写它，在几个工作区里时菜单里它排第一
-    home_hint: Option<crate::machines::WorkspaceKey>,
+    home_hint: Option<fr_ui::machines::WorkspaceKey>,
     history: history::History,
     changes: changes::Changes,
     sidebar: sidebar::Sidebar,
@@ -472,7 +471,7 @@ impl RepoView {
             .entry
             .server
             .as_deref()
-            .unwrap_or(crate::machines::LOCAL)
+            .unwrap_or(fr_ui::machines::LOCAL)
             != key
         {
             return;
@@ -781,7 +780,7 @@ impl RepoView {
 
     /// 仓库在哪：本机或服务器名（经别的服务器连的是它在那台服务器上的名字）。
     fn place(&self, cx: &App) -> String {
-        let machine = crate::machines::machine_of(&self.entry);
+        let machine = fr_ui::machines::machine_of(&self.entry);
         self.app.read(cx).machine_name(machine).to_string()
     }
 
@@ -792,7 +791,7 @@ impl RepoView {
             .entry
             .server
             .as_deref()
-            .and_then(crate::machines::split_relay)
+            .and_then(fr_ui::machines::split_relay)
         {
             Some((via, _)) => tf!(
                 "{place} · 经由 {via}",
@@ -839,7 +838,7 @@ pub fn open_in_items(
     menu: gpui_kit::component::menu::PopupMenu,
     dir: &str,
     via: &Option<SharedString>,
-    server: &Option<crate::settings::Server>,
+    server: &Option<fr_ui::settings::Server>,
     app: &Entity<AppState>,
     cx: &mut Context<gpui_kit::component::menu::PopupMenu>,
 ) -> gpui_kit::component::menu::PopupMenu {
@@ -861,15 +860,15 @@ pub fn open_in_items(
                     let menu = menu
                         .item(PopupMenuItem::new(tr("在外部终端中打开（ssh）")).on_click(
                             move |_, window, cx| {
-                                let result = crate::shell::open_terminal_ssh(&server, &a);
-                                crate::shell::report(result, window, cx);
+                                let result = fr_ui::shell::open_terminal_ssh(&server, &a);
+                                fr_ui::shell::report(result, window, cx);
                             },
                         ))
                         .item(
                             PopupMenuItem::new(tr("在 VS Code 中打开（Remote-SSH）")).on_click(
                                 move |_, window, cx| {
-                                    let result = crate::shell::open_vscode_remote(&dest2, &b);
-                                    crate::shell::report(result, window, cx);
+                                    let result = fr_ui::shell::open_vscode_remote(&dest2, &b);
+                                    fr_ui::shell::report(result, window, cx);
                                 },
                             ),
                         )
@@ -879,40 +878,40 @@ pub fn open_in_items(
                         Some(local) => {
                             let code = local.clone();
                             menu.item(
-                                PopupMenuItem::new(crate::shell::open_folder_label()).on_click(
+                                PopupMenuItem::new(fr_ui::shell::open_folder_label()).on_click(
                                     move |_, window, cx| {
-                                        let result = crate::shell::open_folder(&local);
-                                        crate::shell::report(result, window, cx)
+                                        let result = fr_ui::shell::open_folder(&local);
+                                        fr_ui::shell::report(result, window, cx)
                                     },
                                 ),
                             )
                             .item(
                                 PopupMenuItem::new(tr("用本机 VS Code 打开")).on_click(
                                     move |_, window, cx| {
-                                        let result = crate::shell::open_vscode(&code);
-                                        crate::shell::report(result, window, cx)
+                                        let result = fr_ui::shell::open_vscode(&code);
+                                        fr_ui::shell::report(result, window, cx)
                                     },
                                 ),
                             )
                         }
-                        None => crate::mapping::menu_items(menu, app, &server_id, &c, true, &c, cx),
+                        None => fr_ui::mapping::menu_items(menu, app, &server_id, &c, true, &c, cx),
                     }
                 }
                 None => menu
                     .item(PopupMenuItem::new(tr("在外部终端中打开")).on_click(
                         move |_, window, cx| {
-                            crate::shell::report(crate::shell::open_terminal(&a), window, cx)
+                            fr_ui::shell::report(fr_ui::shell::open_terminal(&a), window, cx)
                         },
                     ))
                     .item(PopupMenuItem::new(tr("在 VS Code 中打开")).on_click(
                         move |_, window, cx| {
-                            crate::shell::report(crate::shell::open_vscode(&b), window, cx)
+                            fr_ui::shell::report(fr_ui::shell::open_vscode(&b), window, cx)
                         },
                     ))
                     .item(
-                        PopupMenuItem::new(crate::shell::open_folder_label()).on_click(
+                        PopupMenuItem::new(fr_ui::shell::open_folder_label()).on_click(
                             move |_, window, cx| {
-                                crate::shell::report(crate::shell::open_folder(&c), window, cx)
+                                fr_ui::shell::report(fr_ui::shell::open_folder(&c), window, cx)
                             },
                         ),
                     ),
@@ -1174,7 +1173,7 @@ impl RepoView {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         // 诊断连上了：这一页借这个连接重新读取
                                         let view = cx.entity().downgrade();
-                                        let retry: crate::diagnose::Connected =
+                                        let retry: fr_ui::diagnose::Connected =
                                             std::rc::Rc::new(move |cx: &mut App| {
                                                 view.update(cx, |this, cx| {
                                                     if this.channel.is_none() {
@@ -1185,7 +1184,7 @@ impl RepoView {
                                                 })
                                                 .ok();
                                             });
-                                        crate::diagnose::Diagnose::open(
+                                        fr_ui::diagnose::Diagnose::open(
                                             this.app.clone(),
                                             &server,
                                             Some(retry),
@@ -1206,13 +1205,13 @@ impl RepoView {
             match self.error.clone() {
                 Some(err) => self.render_placeholder(err, true, cx),
                 None => {
-                    let machine = crate::machines::machine_of(&self.entry);
+                    let machine = fr_ui::machines::machine_of(&self.entry);
                     let text = match self.app.read(cx).retrying(machine) {
                         Some(retry) => tf!(
                             "正在重试连接 {cx}（{retry}/{total}）…",
                             cx = self.place(cx),
                             retry,
-                            total = crate::app_state::CONNECT_RETRIES
+                            total = fr_ui::app_state::CONNECT_RETRIES
                         ),
                         None => tf!("正在连接 {cx}…", cx = self.place(cx)),
                     };
@@ -1318,14 +1317,14 @@ impl Render for RepoView {
             .size_full()
             // 终端页的 F6、F2（会话页同样的键，见 `keymap.rs` 的 hub.*）：别的页不接，照常交给原来的处理
             .when(self.page == Page::Terminal, |root| {
-                root.on_action(cx.listener(|this, _: &crate::FocusSwitch, window, cx| {
+                root.on_action(cx.listener(|this, _: &fr_ui::FocusSwitch, window, cx| {
                     this.switch_terminal_focus(window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &crate::FocusSwitchBack, window, cx| {
+                .on_action(cx.listener(|this, _: &fr_ui::FocusSwitchBack, window, cx| {
                     this.switch_terminal_focus(window, cx)
                 }))
                 .on_action(cx.listener(
-                    |this, _: &crate::RenameTerminal, window, cx| {
+                    |this, _: &fr_ui::RenameTerminal, window, cx| {
                         this.rename_active_terminal(window, cx)
                     },
                 ))

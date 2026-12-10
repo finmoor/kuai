@@ -40,14 +40,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::app_state::AppState;
 use futures::channel::oneshot;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-
-use crate::app_state::AppState;
 
 /// 发版的 GitHub 仓库。
 pub const REPO: &str = "finmoor/kuai";
@@ -162,10 +161,10 @@ pub fn disabled() -> bool {
 /// 按启动时的程序路径认（`fr_core::exe`）：.deb 装好新版本以后、重启以前，现取的路径带着
 /// 「(deleted)」，原来认成解压版，升级的目录、刚升级完的记号都找错了地方。
 fn kind() -> Kind {
-    if crate::packaging::appimage().is_some() {
+    if fr_ui::packaging::appimage().is_some() {
         return Kind::AppImage;
     }
-    if crate::packaging::deb() {
+    if fr_ui::packaging::deb() {
         return Kind::Deb;
     }
     let installed = fr_core::exe::path()
@@ -581,7 +580,7 @@ impl Updater {
         };
         let release = release.clone();
         if self.installed {
-            return match relaunch(Path::new(crate::packaging::DEB_EXE)) {
+            return match relaunch(Path::new(fr_ui::packaging::DEB_EXE)) {
                 Ok(()) => true,
                 Err(err) => {
                     self.installed = false;
@@ -904,7 +903,7 @@ fn install_tag(kind: Kind) -> String {
         Kind::Deb => return "deb".into(),
         Kind::AppImage => (
             "appimage",
-            crate::packaging::appimage().map(Path::to_path_buf),
+            fr_ui::packaging::appimage().map(Path::to_path_buf),
         ),
         Kind::Installed => ("setup", exe_dir()),
         Kind::Portable => ("portable", exe_dir()),
@@ -928,9 +927,9 @@ fn staging_dir(version: &Version) -> PathBuf {
 /// （`/opt/kuai`，不用这个用户能写）；AppImage 看那个 .AppImage 文件所在的文件夹能不能写。
 fn install_dir() -> Result<PathBuf, Problem> {
     match kind() {
-        Kind::Deb => return Ok(PathBuf::from(crate::packaging::DEB_EXE).with_file_name("")),
+        Kind::Deb => return Ok(PathBuf::from(fr_ui::packaging::DEB_EXE).with_file_name("")),
         Kind::AppImage => {
-            let dir = crate::packaging::appimage()
+            let dir = fr_ui::packaging::appimage()
                 .and_then(Path::parent)
                 .ok_or_else(|| Problem::Install(tr("未找到程序目录").into()))?;
             return writable(dir);
@@ -1385,7 +1384,7 @@ fn install_deb(deb: &Path, digest: &str) -> Result<()> {
 /// AppImage：把启动的那个 .AppImage 文件换成新的（先写在它旁边，再改名盖过去：正在运行的那份
 /// 已经挂出来了，盖掉不碍事）。返回那个文件。
 fn replace_appimage(staged: &Path) -> Result<PathBuf> {
-    let file = crate::packaging::appimage()
+    let file = fr_ui::packaging::appimage()
         .context(tr("未找到程序目录"))?
         .to_path_buf();
     let name = file.file_name().context(tr("未找到程序目录"))?;
@@ -1590,13 +1589,13 @@ fn swap_in(staging: &Path, dir: &Path) -> Result<Swap> {
 fn relaunch(exe: &Path) -> Result<()> {
     let args = std::env::args_os().skip(1).filter(|arg| {
         let arg = arg.to_string_lossy();
-        arg != crate::autostart::MINIMIZED_FLAG && !arg.starts_with(crate::instance::WAIT_PID_FLAG)
+        arg != fr_ui::autostart::MINIMIZED_FLAG && !arg.starts_with(fr_ui::instance::WAIT_PID_FLAG)
     });
     std::process::Command::new(exe)
         .args(args)
         .arg(format!(
             "{}{}",
-            crate::instance::WAIT_PID_FLAG,
+            fr_ui::instance::WAIT_PID_FLAG,
             std::process::id()
         ))
         .spawn()

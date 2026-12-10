@@ -13,16 +13,15 @@ use std::collections::HashSet;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_git::repo::{FileAction, PaletteRef, RefAction, RefKind, RepoView};
+use fr_ui::app_state::AppState;
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::AppState;
-use crate::repo::{FileAction, PaletteRef, RefAction, RefKind, RepoView};
-use crate::settings::RepoEntry;
-use crate::ui;
 
 /// 一组里先列几个
 const GROUP_SHOWN: usize = 5;
@@ -598,7 +597,7 @@ impl Palette {
                     .when(!prefix.is_empty(), |chip| {
                         chip.child(
                             div()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .text_color(muted)
                                 .child(prefix),
                         )
@@ -839,7 +838,7 @@ impl Render for Palette {
                     .px_2()
                     .mt(px(2.))
                     .gap_2()
-                    .text_size(crate::ui::text_px(11.))
+                    .text_size(fr_ui::ui::text_px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
                     .child(group.title())
@@ -874,8 +873,8 @@ impl Render for Palette {
             // Tab 在这个上下文里绑成了「换一个」（见 `main.rs`）：这里是列出更多操作
             .key_context(crate::workspace::QUICK_OPEN_CONTEXT)
             .capture_key_down(cx.listener(Self::on_key))
-            .on_action(cx.listener(|this, _: &crate::NextProgram, _, cx| this.toggle_sub(cx)))
-            .on_action(cx.listener(|this, _: &crate::PrevProgram, _, cx| this.toggle_sub(cx)))
+            .on_action(cx.listener(|this, _: &fr_ui::NextProgram, _, cx| this.toggle_sub(cx)))
+            .on_action(cx.listener(|this, _: &fr_ui::PrevProgram, _, cx| this.toggle_sub(cx)))
             .child(self.render_scopes(scope, cx))
             .child(Input::new(&self.input))
             .child(match sub {

@@ -194,12 +194,12 @@ impl Render for FilePicker {
                     }))
                     .when(is_dir, |row| {
                         row.child(
-                            crate::ui::icon_small(gpui_kit::assets::IconName::Folder)
+                            fr_ui::ui::icon_small(gpui_kit::assets::IconName::Folder)
                                 .flex_none()
                                 .text_color(muted),
                         )
                     })
-                    .child(crate::ui::clipped("path", path).flex_1().text_sm())
+                    .child(fr_ui::ui::clipped("path", path).flex_1().text_sm())
                     // 目录没有逐行追溯
                     .when(!is_dir, |row| {
                         row.child(

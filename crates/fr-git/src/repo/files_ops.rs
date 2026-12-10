@@ -9,6 +9,7 @@ use std::time::Duration;
 use fr_channel::{FsWrite, UploadItem};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::text::human_size;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -22,8 +23,7 @@ use super::files::{
     same_version, split,
 };
 use super::{Page, RepoView};
-pub use crate::copies::new_copy_dir;
-use crate::text::human_size;
+pub use fr_ui::copies::new_copy_dir;
 
 /// 一次最多上传这么多个文件（拖进来一个很大的目录时先拦住）
 const UPLOAD_MAX: usize = 5000;
@@ -196,14 +196,14 @@ pub(super) fn view_item(
 pub(super) fn open_items(menu: PopupMenu, view: &WeakEntity<RepoView>, path: &str) -> PopupMenu {
     let item = |label, run| view_item(view, label, run);
     let mut menu = menu;
-    if crate::open_with::is_web(path) {
+    if fr_ui::open_with::is_web(path) {
         let path = path.to_string();
         menu = menu.item(item(
             tr("在浏览器中打开"),
             Box::new(move |this, window, cx| this.open_in_browser(path.clone(), window, cx)),
         ));
     }
-    if crate::open_with::is_markdown(path) {
+    if fr_ui::open_with::is_markdown(path) {
         let path = path.to_string();
         menu = menu.item(item(
             tr("打开预览"),
@@ -336,10 +336,10 @@ pub(super) fn tree_menu(
             ));
         if !remote {
             menu = menu.item(item(
-                crate::shell::reveal_label(),
+                fr_ui::shell::reveal_label(),
                 Box::new(move |this, window, cx| {
                     let path = this.full_path(&reveal);
-                    crate::shell::report(crate::shell::reveal_in_explorer(&path), window, cx);
+                    fr_ui::shell::report(fr_ui::shell::reveal_in_explorer(&path), window, cx);
                 }),
             ));
         } else {
@@ -351,7 +351,7 @@ pub(super) fn tree_menu(
                 state.full_path(&row.path),
             );
             if let Some(server) = state.entry.server.clone() {
-                menu = crate::mapping::menu_items(menu, &app, &server, &full, row.dir, &root, cx);
+                menu = fr_ui::mapping::menu_items(menu, &app, &server, &full, row.dir, &root, cx);
             }
             if !row.dir {
                 menu = menu.item(item(
@@ -704,7 +704,7 @@ impl RepoView {
         );
         let view = cx.entity().downgrade();
         let job = std::rc::Rc::new((dir, paths, clash));
-        crate::ui::cancel_pending_tip(window, cx);
+        fr_ui::ui::cancel_pending_tip(window, cx);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let run = |overwrite: bool| {
                 let (view, job) = (view.clone(), job.clone());
@@ -938,17 +938,17 @@ impl RepoView {
                         // 文件到了本机，界面上看不到：说一声，带「在资源管理器中显示」
                         let shown = dest.to_string_lossy().into_owned();
                         let text = tf!("已下载 {name}", name);
-                        let notification = crate::ui::action_note(
+                        let notification = fr_ui::ui::action_note(
                             NotificationType::Success,
                             text,
                             move |_, _, _| {
                                 let shown = shown.clone();
                                 Button::new("download-reveal")
                                     .small()
-                                    .label(crate::shell::reveal_label())
+                                    .label(fr_ui::shell::reveal_label())
                                     .on_click(move |_, window, cx| {
-                                        let result = crate::shell::reveal_in_explorer(&shown);
-                                        crate::shell::report(result, window, cx);
+                                        let result = fr_ui::shell::reveal_in_explorer(&shown);
+                                        fr_ui::shell::report(result, window, cx);
                                     })
                             },
                         );
@@ -974,7 +974,7 @@ impl RepoView {
 
     // ---------- 交给浏览器、默认程序 ----------
 
-    /// 在浏览器中打开仓库里的 `path`（网页、SVG），经本机网页服务（见 [`crate::web_serve`]）。编辑器
+    /// 在浏览器中打开仓库里的 `path`（网页、SVG），经本机网页服务（见 [`fr_ui::web_serve`]）。编辑器
     /// 里有没保存的修改时提示一下：浏览器里是磁盘上的那一版。
     pub(super) fn open_in_browser(
         &mut self,
@@ -991,7 +991,7 @@ impl RepoView {
             let text = tr("浏览器显示已保存版本。");
             window.push_notification(Notification::info(text), cx);
         }
-        crate::open_with::open_in_browser(&self.entry, self.channel.clone(), &path, window, cx);
+        fr_ui::open_with::open_in_browser(&self.entry, self.channel.clone(), &path, window, cx);
     }
 
     /// 用默认程序打开仓库里的 `path`。本机的直接打开；远程主机上的：映射着的开映射盘上的，文件页里
@@ -1004,10 +1004,10 @@ impl RepoView {
     ) {
         let full = self.full_path(&path);
         let Some(server) = self.entry.server.clone() else {
-            return crate::shell::open_file(&full, window, cx);
+            return fr_ui::shell::open_file(&full, window, cx);
         };
         if let Some(local) = self.app.read(cx).local_path(&server, &full) {
-            return crate::shell::open_file(&local, window, cx);
+            return fr_ui::shell::open_file(&local, window, cx);
         }
         let card = self
             .files
@@ -1019,7 +1019,7 @@ impl RepoView {
             return self.open_externally(id, window, cx);
         }
         if let Some((channel, repo)) = self.files_channel() {
-            crate::open_with::open_copy(channel, &repo, &path, window, cx);
+            fr_ui::open_with::open_copy(channel, &repo, &path, window, cx);
         }
     }
 
@@ -1033,7 +1033,7 @@ impl RepoView {
         };
         if self.entry.server.is_none() {
             let path = self.full_path(&tab.path);
-            crate::shell::open_file(&path, window, cx);
+            fr_ui::shell::open_file(&path, window, cx);
             return;
         }
         // 已经下载过：主机上的没变，或者在本机改过（还没传回去），直接打开那一份；本机没动过、
@@ -1044,7 +1044,7 @@ impl RepoView {
             && (copy.edited() || same_version(&copy.remote, &tab.stat))
         {
             let path = copy.path.to_string_lossy().into_owned();
-            crate::shell::open_file(&path, window, cx);
+            fr_ui::shell::open_file(&path, window, cx);
             return;
         }
         if tab.stat.size <= OPEN_ASK {
@@ -1131,7 +1131,7 @@ impl RepoView {
                     remove_copy(&old);
                 }
                 let shown = dest.to_string_lossy().into_owned();
-                crate::shell::open_file(&shown, window, cx);
+                fr_ui::shell::open_file(&shown, window, cx);
                 this.watch_local_copy(id, cx);
             })
             .ok();

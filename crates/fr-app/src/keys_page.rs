@@ -13,6 +13,9 @@ use std::time::Duration;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::keymap::{self, Check, Entry, Group, InTerminal};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -21,10 +24,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::AppState;
-use crate::keymap::{self, Check, Entry, Group, InTerminal};
-use crate::ui;
 
 /// 键盘图的一层：按着哪几个修饰键。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -409,7 +408,7 @@ impl KeysPage {
             .filter(|entry| keymap::changed(entry, &current))
             .count();
         let (app, page) = (self.app.clone(), cx.entity().downgrade());
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             tf!("将 {count} 项快捷键恢复为默认？", count),
             tr("此操作无法撤销。").to_string(),
             tr("全部恢复默认"),
@@ -870,7 +869,7 @@ impl KeysPage {
                             .bg(if lit { accent } else { bg.opacity(0.6) })
                             .px(px(5.))
                             .py(px(3.))
-                            .text_size(crate::ui::text_px(11.))
+                            .text_size(fr_ui::ui::text_px(11.))
                             .text_color(if lit { gpui_kit::white() } else { muted })
                             .child(cap)
                             .into_any_element();
@@ -1007,12 +1006,12 @@ impl KeysPage {
             let chips = candidates.into_iter().enumerate().map(|(ix, entry)| {
                 let (id, keys) = (entry.id.clone(), free.clone());
                 let icon = entry.preset.as_ref().map(|preset| {
-                    match crate::presets::everywhere(crate::machines::LOCAL, cx)
+                    match fr_ui::presets::everywhere(fr_ui::machines::LOCAL, cx)
                         .into_iter()
                         .find(|p| p.id == *preset)
                     {
-                        Some(p) => crate::presets::icon(&p.icon)
-                            .text_color(crate::presets::color(&p.icon, p.hue, cx)),
+                        Some(p) => fr_ui::presets::icon(&p.icon)
+                            .text_color(fr_ui::presets::color(&p.icon, p.hue, cx)),
                         None => ui::icon_small(IconName::SquareTerminal).text_color(muted),
                     }
                 });
@@ -1159,13 +1158,13 @@ impl KeysPage {
             .collect();
         let desc = desc.join(" · ");
         let icon = entry.preset.as_ref().map(|preset| {
-            match crate::presets::everywhere(crate::machines::LOCAL, cx)
+            match fr_ui::presets::everywhere(fr_ui::machines::LOCAL, cx)
                 .into_iter()
                 .find(|p| p.id == *preset)
             {
-                Some(p) => crate::presets::icon(&p.icon)
+                Some(p) => fr_ui::presets::icon(&p.icon)
                     .size_4()
-                    .text_color(crate::presets::color(&p.icon, p.hue, cx)),
+                    .text_color(fr_ui::presets::color(&p.icon, p.hue, cx)),
                 None => ui::icon(IconName::SquareTerminal).text_color(muted),
             }
         });

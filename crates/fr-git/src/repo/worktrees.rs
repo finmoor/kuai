@@ -17,6 +17,8 @@ use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_core::worktree::{self, Worktree};
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -36,8 +38,6 @@ use super::dialogs::ref_name_error;
 use super::sidebar::SideItem;
 use super::subs::{Child, PARALLEL, ROW_HEIGHT, Summary, Then, child_launch, summarize};
 use super::{Mode, RepoEvent, RepoView};
-use crate::settings::RepoEntry;
-use crate::ui;
 
 /// 对话框里的一个动作（确定、跟着分支名改位置），按钮、回车、输入框的变化共用。
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -264,7 +264,7 @@ impl RepoView {
             );
         let head = |label: &'static str| {
             div()
-                .text_size(crate::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
                 .child(label)
@@ -368,7 +368,7 @@ impl RepoView {
                 div().pl(px(20.)).min_w_0().child(
                     ui::clipped_with_tip(("tree-dir", ix), place, full)
                         .text_ellipsis_start()
-                        .text_size(crate::ui::text_px(11.))
+                        .text_size(fr_ui::ui::text_px(11.))
                         .text_color(muted),
                 ),
             );
@@ -457,7 +457,7 @@ impl RepoView {
                         .child(ui::clipped(("tree-subject", ix), s.subject.clone()).text_xs())
                         .child(
                             div()
-                                .text_size(crate::ui::text_px(11.))
+                                .text_size(fr_ui::ui::text_px(11.))
                                 .text_color(muted)
                                 .child(super::history::format_time(time)),
                         )
@@ -589,7 +589,7 @@ impl RepoView {
             };
             // 服务器上的工作树：映射到本机了就有本机路径
             let menu = menu.separator().item(copy);
-            let menu = crate::mapping::entry_items(menu, &app, &entry, cx);
+            let menu = fr_ui::mapping::entry_items(menu, &app, &entry, cx);
             if main {
                 return menu;
             }

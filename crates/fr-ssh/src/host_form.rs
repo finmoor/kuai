@@ -23,6 +23,11 @@ use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
 use fr_core::store::{GroupField, GroupTree, Host, Op};
 use fr_core::tf;
+use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::machines::LOCAL;
+use fr_ui::secrets::Saved;
+use fr_ui::settings::{Auth, Server, Target};
+use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -36,12 +41,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::{AppState, ConnStatus};
-use crate::machines::LOCAL;
-use crate::secrets::Saved;
-use crate::settings::{Auth, Server, Target};
 use crate::ssh::data::{KEY as SSH_KEY, kept, loose};
-use crate::ui;
 
 /// 选了跳板机以后，主机地址那一格的提示
 const HOST_VIA_JUMP: &str = "跳板机能访问到的地址，例如内网 IP";
@@ -120,14 +120,14 @@ pub fn drop_secret(id: &str, cx: &App) {
         .spawn(async move {
             let _serial = SECRET_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
             if secret_current(&id, ticket) {
-                crate::secrets::delete(&id);
+                fr_ui::secrets::delete(&id);
             }
         })
         .detach();
 }
 
 impl SecretJob {
-    /// 做完；出错时是给用户看的那句话。可能要等（见 [`crate::secrets::set`]），在后台线程上跑。
+    /// 做完；出错时是给用户看的那句话。可能要等（见 [`fr_ui::secrets::set`]），在后台线程上跑。
     /// `ticket` 是发起时领的号（[`secret_ticket`]），排到时已经作废的不做。
     fn run(self, server: &Server, ticket: u64) -> Result<(), String> {
         let _serial = SECRET_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -136,12 +136,12 @@ impl SecretJob {
         }
         match self {
             Self::Keep => Ok(()),
-            Self::Save(secret) => crate::secrets::set(server, &secret)
+            Self::Save(secret) => fr_ui::secrets::set(server, &secret)
                 .map_err(|err| tf!("密码保存失败：{err}。连接时请重新输入。", err)),
-            Self::Forget => crate::secrets::forget(&server.id)
+            Self::Forget => fr_ui::secrets::forget(&server.id)
                 .map_err(|err| tf!("未能清除保存的密码：{err}", err)),
             Self::Drop => {
-                crate::secrets::delete(&server.id);
+                fr_ui::secrets::delete(&server.id);
                 Ok(())
             }
         }
@@ -604,7 +604,7 @@ impl HostForm {
                 }
                 (true, None) => cx
                     .background_executor()
-                    .spawn(async move { crate::secrets::saved_for(&server) }),
+                    .spawn(async move { fr_ui::secrets::saved_for(&server) }),
                 (true, Some(None)) => Task::ready(Saved::Unknown),
                 (true, Some(Some(conn))) => {
                     let listing = conn.ssh_secrets();
@@ -1000,7 +1000,7 @@ impl HostForm {
                 tf!(
                     "kuaid {version} · {git}",
                     version = conn.hello.version,
-                    git = crate::diagnose::git_label(&conn.hello.git)
+                    git = fr_ui::diagnose::git_label(&conn.hello.git)
                 )
                 .into(),
             ),
@@ -1350,7 +1350,7 @@ impl HostForm {
             let before = last.map(|jump| settings.route(&jump.id));
             (before.into_iter().flatten().chain(last).cloned()).collect()
         };
-        crate::diagnose::Diagnose::open_form(self.app.clone(), &server, &route, secret, window, cx);
+        fr_ui::diagnose::Diagnose::open_form(self.app.clone(), &server, &route, secret, window, cx);
     }
 
     // ---- 画 ----
@@ -1543,7 +1543,7 @@ impl HostForm {
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_xs()
                         .text_color(muted)
                         .child(choice.destination.clone()),
@@ -1590,7 +1590,7 @@ impl HostForm {
                             PopupMenuItem::element(move |_, _| {
                                 h_flex().gap_3().child(name.clone()).child(
                                     div()
-                                        .font_family(crate::fonts::mono())
+                                        .font_family(fr_ui::fonts::mono())
                                         .text_xs()
                                         .text_color(muted)
                                         .child(destination.clone()),
@@ -1782,7 +1782,7 @@ impl HostForm {
         match self.inherited(GroupField::IdentityFile, cx) {
             Some((file, group)) => tf!(
                 "留空沿用分组：{file}（{group}）",
-                file = crate::settings::base_name(&file),
+                file = fr_ui::settings::base_name(&file),
                 group
             )
             .into(),
@@ -1838,7 +1838,7 @@ impl HostForm {
         };
         let (home, parent) = (ssh.home.clone(), ssh.group.clone());
         let (app, this) = (self.app.clone(), cx.entity().downgrade());
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("新建分组"),
             tr("例如「生产」"),
             String::new(),
@@ -2081,7 +2081,7 @@ impl Render for HostForm {
                 .child(match self.inherited(GroupField::IdentityFile, cx) {
                     Some((file, group)) => tf!(
                         "沿用分组的密钥 {file}（{group}）。",
-                        file = crate::settings::base_name(&file),
+                        file = fr_ui::settings::base_name(&file),
                         group
                     ),
                     None => tr("使用默认密钥和 ssh-agent。").to_string(),
@@ -2261,8 +2261,9 @@ impl Render for HostForm {
 
 #[cfg(test)]
 mod tests {
+    use fr_ui::settings::Server;
+
     use super::{merge_edit, split_pasted};
-    use crate::settings::Server;
 
     #[test]
     fn 保存只套表单改过的字段() {

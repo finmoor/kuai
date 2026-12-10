@@ -81,9 +81,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::presets::Start;
-use crate::win;
 use colors::Palette;
+use fr_ui::presets::Start;
+use fr_ui::win;
 use keys::WheelTarget;
 
 /// 字和面板边缘之间留的空
@@ -978,11 +978,11 @@ impl TerminalView {
                 // 等一下再切：GPUI 画下一帧时才把输入法上下文关联到窗口上（有地方接收文字时才关联），
                 // 焦点刚进来就切的话还没有上下文，切了不算数（实测）
                 if prefs::get(cx).ime_english
-                    && let Some(hwnd) = crate::win::hwnd(window)
+                    && let Some(hwnd) = fr_ui::win::hwnd(window)
                 {
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(IME_SWITCH_DELAY).await;
-                        crate::win::ime_english(hwnd);
+                        fr_ui::win::ime_english(hwnd);
                     })
                     .detach();
                 }
@@ -1083,7 +1083,7 @@ impl TerminalView {
 
     /// 调字号：`step` 是加几号，0 是回到默认。存进设置，所有终端一起变。
     fn zoom(&mut self, step: f32, cx: &mut Context<Self>) {
-        use crate::settings::TerminalSettings;
+        use fr_ui::settings::TerminalSettings;
         let mut prefs = prefs::get(cx);
         let size = if step == 0. {
             TerminalSettings::DEFAULT_SIZE
@@ -1215,9 +1215,9 @@ impl TerminalView {
     }
 
     /// 终端叫什么：程序自己设的标题；从预设开的、标题还是 shell 的，叫预设的名字（见
-    /// [`crate::presets::display_name`]）。
+    /// [`fr_ui::presets::display_name`]）。
     pub fn label(&self) -> Option<SharedString> {
-        crate::presets::display_name(self.title.as_deref(), self.run.as_ref())
+        fr_ui::presets::display_name(self.title.as_deref(), self.run.as_ref())
     }
 
     /// 开出来的 shell 里替用户输入这条命令、回车（新建终端时选的预设），会话叫 `name`（空的是默认的）。
@@ -1604,7 +1604,7 @@ impl TerminalView {
             TermEvent::Title(title) => {
                 // 提示过「程序没装」，后来程序起来了（自己装好后再运行的，它改了终端的标题，不再是
                 // shell 的）：提示条用不着了，收起
-                if self.missing.is_some() && !crate::presets::shell_title(&title) {
+                if self.missing.is_some() && !fr_ui::presets::shell_title(&title) {
                     self.missing = None;
                 }
                 self.title = Some(title.into());
@@ -2534,7 +2534,7 @@ impl TerminalView {
         }
         self.click_focus(window, cx);
         if self.menu_at(event.position, cx)
-            || prefs::get(cx).right_click == crate::settings::RightClick::Menu
+            || prefs::get(cx).right_click == fr_ui::settings::RightClick::Menu
         {
             return;
         }
@@ -2802,13 +2802,13 @@ impl TerminalView {
                         div()
                             .flex_none()
                             .text_color(muted)
-                            .child(crate::proxy::waited(wait.since)),
+                            .child(fr_ui::proxy::waited(wait.since)),
                     )
                     .child(
                         gpui_kit::component::button::Button::new("proxy-settings")
                             .xsmall()
                             .label(tr("代理设置…"))
-                            .on_click(|_, _, cx| crate::proxy::open_settings(cx)),
+                            .on_click(|_, _, cx| fr_ui::proxy::open_settings(cx)),
                     )
                     .child(
                         gpui_kit::component::button::Button::new("proxy-cancel")
@@ -2859,7 +2859,7 @@ impl TerminalView {
                                         div()
                                             .min_w_0()
                                             .whitespace_normal()
-                                            .font_family(crate::fonts::mono())
+                                            .font_family(fr_ui::fonts::mono())
                                             .text_color(muted)
                                             .child(command),
                                     )
@@ -2910,8 +2910,8 @@ impl Sending {
             0 => String::new(),
             total => tf!(
                 "：{sent} / {total}",
-                sent = crate::text::human_size(self.sent),
-                total = crate::text::human_size(total)
+                sent = fr_ui::text::human_size(self.sent),
+                total = fr_ui::text::human_size(total)
             ),
         };
         if self.count > 1 {
@@ -3144,7 +3144,7 @@ impl Render for TerminalView {
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 /// 终端面板的按键上下文（定义在键位表那边，它也要用）。
-pub use crate::keymap::TERMINAL_CONTEXT as KEY_CONTEXT;
+pub use fr_ui::keymap::TERMINAL_CONTEXT as KEY_CONTEXT;
 
 /// 一段样式相同、挨在一起的字。
 struct Run {

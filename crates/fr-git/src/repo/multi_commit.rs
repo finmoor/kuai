@@ -9,6 +9,7 @@
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
@@ -21,7 +22,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::menus::MenuFn;
-use crate::ui;
 
 /// 选中的一个提交。
 #[derive(Clone, Debug)]
@@ -318,7 +318,7 @@ impl RepoView {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_xs()
                             .text_color(muted)
                             .child(p.id[..p.id.len().min(8)].to_string()),

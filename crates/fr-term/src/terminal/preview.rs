@@ -3,12 +3,12 @@
 //! 是什么样，终端里就是什么样。
 
 use alacritty_terminal::vte::ansi::CursorShape;
+use fr_ui::settings::TerminalCursor;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::colors::Palette;
 use super::{CursorDraw, Frame, Run, Style, glyphs, paint_frame, prefs, stands_alone};
-use crate::settings::TerminalCursor;
 
 /// 颜色：None 是默认的前景色，Some 是 16 色里的第几个
 type Segment = (Option<u8>, &'static str);

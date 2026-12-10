@@ -4,15 +4,14 @@
 use fr_core::i18n::{tr, tr_key};
 use fr_core::programs::{Login, Programs, ProgramsAsk, State};
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::presets::{self, Start};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::AppState;
-use crate::presets::{self, Start};
-use crate::ui;
 
 pub enum ProgramsEvent {
     /// 在这台主机的新终端里运行

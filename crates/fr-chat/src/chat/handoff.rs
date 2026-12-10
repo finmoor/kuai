@@ -7,12 +7,11 @@ use fr_core::agent::Agent;
 use fr_core::i18n::tr;
 use fr_core::task::ArgStyle;
 use fr_core::tf;
+use fr_ui::presets;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::presets;
 
 /// 能接手的一个预设。
 #[derive(Clone)]
@@ -31,9 +30,9 @@ pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
         .filter(|preset| preset.shown)
         .filter(|preset| (ArgStyle::detect(&preset.command).and_then(Agent::of_style)).is_some())
         .map(|preset| Choice {
-            used: crate::quota_state::weekly_used(machine, &preset.name, cx)
+            used: fr_ui::quota_state::weekly_used(machine, &preset.name, cx)
                 .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used)),
-            name: crate::presets::program_name(&preset, true),
+            name: fr_ui::presets::program_name(&preset, true),
             id: preset.id,
             icon: preset.icon,
             hue: preset.hue,

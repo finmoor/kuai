@@ -2,14 +2,14 @@
 //! 终端页和详情面板、SSH 页都用。
 
 use fr_core::i18n::tr;
+use fr_ui::presets;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::presets;
 use crate::term_board::{Program, Row, TermState, state_words};
-use crate::ui;
 
 /// 列表、标签上写的终端名字：起过的名字；没起过是程序设的标题（完整路径只留程序名）或预设的
 /// 名字，同一个仓库里重名的加序号；都没有的写「终端 N」（[`TermBoard`] 算好的，见 [`Row::label`]）。

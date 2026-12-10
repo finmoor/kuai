@@ -1,6 +1,6 @@
 //! 终端的设置（字体、光标、往回翻多少行……）怎么到各个终端手里。
 //!
-//! 设置存在 [`crate::settings::TerminalSettings`] 里，所有终端共用。终端的视图不认识全局状态，
+//! 设置存在 [`fr_ui::settings::TerminalSettings`] 里，所有终端共用。终端的视图不认识全局状态，
 //! 所以放一份在界面库的全局变量里（[`set_prefs`]）：设置一变就换掉，开着的终端看到变化各自重画。
 //! 反过来，在终端里按 Ctrl+加号、减号调字号，经 [`set_prefs_writer`] 登记的函数存回设置。
 
@@ -9,9 +9,8 @@ use std::sync::OnceLock;
 
 use alacritty_terminal::term::Config;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
+use fr_ui::settings::{TerminalCursor, TerminalSettings};
 use gpui_kit::*;
-
-use crate::settings::{TerminalCursor, TerminalSettings};
 
 /// 现在生效的终端设置。
 pub(super) struct Prefs(TerminalSettings);
@@ -73,7 +72,7 @@ pub(super) fn config(prefs: &TerminalSettings) -> Config {
 /// 画字用的字体：选的等宽字体，里面没有的字（中文）先找选的中文字体，再由系统挑。
 pub(super) fn base_font(prefs: &TerminalSettings) -> Font {
     let mut font = font(SharedString::from(
-        crate::fonts::usable(&prefs.font).to_string(),
+        fr_ui::fonts::usable(&prefs.font).to_string(),
     ));
     if !prefs.cjk_font.is_empty() {
         font.fallbacks = Some(FontFallbacks::from_fonts(vec![prefs.cjk_font.clone()]));

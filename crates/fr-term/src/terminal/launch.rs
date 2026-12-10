@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 
 use fr_core::i18n::tr;
+use fr_ui::app_state::AppState;
+use fr_ui::settings::RepoEntry;
+use fr_ui::shell::{local_shells, native_path, no_shell};
 use futures::FutureExt as _;
 use gpui_kit::{App, Entity};
 
 use super::{Launch, LocalLaunch};
-use crate::app_state::AppState;
-use crate::settings::RepoEntry;
-use crate::shell::{local_shells, native_path, no_shell};
 
 /// 内置终端要跑什么：本机仓库是设置里选的 shell（没选、选的找不到了就用第一个找得到的），开在这台
 /// 电脑的 kuaid 里，kuaid 用不了时开在 Kuai 进程里；服务器上的仓库是开在服务器的 kuaid 里的终端，

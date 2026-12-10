@@ -9,13 +9,13 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::app_state::AppState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
 use crate::host_form::{HostForm, HostFormEvent, Mode, Step};
 
 pub enum HostAddEvent {
@@ -139,7 +139,7 @@ impl HostAdd {
                             .small()
                             .label(tr("诊断…"))
                             .on_click(move |_, window, cx| {
-                                crate::diagnose::Diagnose::open(app.clone(), &id, None, window, cx)
+                                fr_ui::diagnose::Diagnose::open(app.clone(), &id, None, window, cx)
                             }),
                     ),
                 )

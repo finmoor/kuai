@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fr_ui::images::{image_format, sniff_image};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::component::text::TextView;
@@ -19,7 +20,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::files::{Class, IMAGE_LIMIT, OpenFile, TextDoc, classify, split};
-use crate::images::{image_format, sniff_image};
 
 /// 一张图片读到哪了。
 #[derive(Clone)]
@@ -52,7 +52,7 @@ pub(super) fn resolve_link(dir: &str, link: &str) -> Option<String> {
         return None;
     }
     let link = link.split(['#', '?']).next().unwrap_or_default();
-    let link = crate::web_serve::decode_path(link).unwrap_or_else(|| link.to_string());
+    let link = fr_ui::web_serve::decode_path(link).unwrap_or_else(|| link.to_string());
     let (base, rest) = match link.strip_prefix('/') {
         Some(rest) => ("", rest.to_string()),
         None => (dir, link),
@@ -117,7 +117,7 @@ fn data_image(rest: &str) -> Option<(ImageFormat, Vec<u8>)> {
     let mime = meta.split(';').next().unwrap_or_default();
     let bytes = match base64 {
         true => fr_core::b64::decode(data)?,
-        false => crate::web_serve::decode_path(data)?.into_bytes(),
+        false => fr_ui::web_serve::decode_path(data)?.into_bytes(),
     };
     Some((image_format(mime, &bytes)?, bytes))
 }
@@ -225,7 +225,7 @@ impl RepoView {
                 // 只认完整的网址：`http.md`、`https-setup.md` 这类是仓库里的文件
                 let lower = url.trim().to_ascii_lowercase();
                 if lower.starts_with("http://") || lower.starts_with("https://") {
-                    return crate::shell::report(crate::shell::open_link(&url), window, cx);
+                    return fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx);
                 }
                 let Some(path) = resolve_link(&link_dir, &url) else {
                     return;
@@ -280,13 +280,13 @@ impl RepoView {
             let stat = stat.await;
             this.update_in(cx, |this, window, cx| match stat {
                 Ok(stat) if stat.dir => this.show_path(path, None, true, window, cx),
-                Ok(stat) if stat.exists && crate::open_with::is_markdown(&path) => {
+                Ok(stat) if stat.exists && fr_ui::open_with::is_markdown(&path) => {
                     this.preview_markdown(path, window, cx)
                 }
                 Ok(stat) if stat.exists => this.show_file(path, window, cx),
                 _ => {
                     let text = fr_core::tf!("未找到 {path}", path);
-                    crate::shell::report(Err(text), window, cx);
+                    fr_ui::shell::report(Err(text), window, cx);
                 }
             })
             .ok();

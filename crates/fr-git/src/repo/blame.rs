@@ -94,7 +94,7 @@ impl RepoView {
                             .lines
                             .iter()
                             .map(|line| {
-                                let text = crate::text::decode(&line.content);
+                                let text = fr_ui::text::decode(&line.content);
                                 let shown: String = text
                                     .chars()
                                     .take(MAX_CHARS)
@@ -332,7 +332,7 @@ impl RepoView {
                     .border_color(border)
                     .text_sm()
                     .child(div().text_color(muted).child(tr("逐行追溯")))
-                    .child(crate::ui::clipped("blame-path", view.path.clone()).flex_1())
+                    .child(fr_ui::ui::clipped("blame-path", view.path.clone()).flex_1())
                     // 追溯的是哪个版本：提交里的写短哈希，工作区写「当前版本」
                     .child(
                         div()
@@ -484,7 +484,7 @@ impl RepoView {
                                 .w(px(150.))
                                 .flex_none()
                                 .px_2()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .text_color(muted)
                                 .child(who),
                         )
@@ -494,7 +494,7 @@ impl RepoView {
                                 .flex_none()
                                 .pr_2()
                                 .text_color(muted)
-                                .child(crate::ui::clipped("what", what)),
+                                .child(fr_ui::ui::clipped("what", what)),
                         )
                         .child(
                             div()
@@ -511,7 +511,7 @@ impl RepoView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .text_sm()
                                 .whitespace_nowrap()
                                 .overflow_hidden()

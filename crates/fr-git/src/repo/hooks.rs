@@ -11,6 +11,7 @@
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
@@ -21,7 +22,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 use super::impact::{Row as ImpactRow, Tone, rows_box};
-use crate::ui;
 
 /// 一次提交要做的事（提交失败后「跳过钩子并提交」照它再来一遍）。
 #[derive(Clone)]
@@ -133,7 +133,7 @@ impl Render for FixupPicker {
                         div()
                             .w(px(64.))
                             .flex_none()
-                            .font_family(crate::fonts::mono())
+                            .font_family(fr_ui::fonts::mono())
                             .text_xs()
                             .text_color(muted)
                             .child(short(&row.id).to_string()),

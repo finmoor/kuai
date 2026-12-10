@@ -7,17 +7,16 @@
 use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_git::clone::{drive_root, expand_home, join};
+use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::browser::{BrowserEvent, RemoteBrowser};
+use fr_ui::open_dir;
+use fr_ui::settings::RepoEntry;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::app_state::{AppState, ConnStatus};
-use crate::browser::{BrowserEvent, RemoteBrowser};
-use crate::clone::{drive_root, expand_home, join};
-use crate::open_dir;
-use crate::settings::RepoEntry;
 
 pub enum NewProjectEvent {
     /// 建好了，打开这个仓库

@@ -38,7 +38,7 @@ impl TerminalView {
             theme.warning,
             theme.link,
         );
-        let mono = crate::fonts::mono();
+        let mono = fr_ui::fonts::mono();
         let line = || {
             h_flex()
                 .h(px(LINE))

@@ -11,14 +11,13 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-use crate::ui;
 
 /// 最多几格
 pub const MAX_CELLS: usize = 4;
@@ -205,7 +204,7 @@ pub fn cell(
         .bg(panel)
         .border_b_1()
         .border_color(border)
-        .text_size(crate::ui::text_px(12.))
+        .text_size(fr_ui::ui::text_px(12.))
         .cursor_pointer()
         .child(div().flex_none().size(px(7.)).rounded_full().bg(head.dot))
         .child(
@@ -222,7 +221,7 @@ pub fn cell(
                 .flex_shrink(10.)
                 .min_w_0()
                 .truncate()
-                .text_size(crate::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(11.))
                 .text_color(muted)
                 .child(head.place.clone()),
         )
@@ -230,7 +229,7 @@ pub fn cell(
         .child(
             div()
                 .flex_none()
-                .text_size(crate::ui::text_px(11.))
+                .text_size(fr_ui::ui::text_px(11.))
                 .text_color(head.state_color)
                 .child(head.state.clone()),
         )
@@ -272,7 +271,7 @@ pub fn placeholder(text: SharedString, cx: &App) -> AnyElement {
         .items_center()
         .justify_center()
         .px(px(16.))
-        .text_size(crate::ui::text_px(12.))
+        .text_size(fr_ui::ui::text_px(12.))
         .text_color(cx.theme().muted_foreground)
         .child(div().text_center().child(text))
         .into_any_element()
@@ -309,7 +308,7 @@ pub fn foot(target: Option<SharedString>, size: Option<(f32, f32)>, cx: &App) ->
         .border_t_1()
         .border_color(border)
         .overflow_hidden()
-        .text_size(crate::ui::text_px(11.))
+        .text_size(fr_ui::ui::text_px(11.))
         .text_color(muted)
         .child(keys("F6", tr("在侧栏和窗格之间切换")))
         .child(keys("Ctrl+Alt+←→", tr("换格子")))

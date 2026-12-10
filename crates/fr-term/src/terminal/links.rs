@@ -31,6 +31,9 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::term_link::{self, Place, Target};
 use fr_core::term_text;
+use fr_ui::link_open::{self, LinkAction, Open, middle_cut, network_path, opening, remote_split};
+use fr_ui::open_with;
+use fr_ui::settings::RepoEntry;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
@@ -38,9 +41,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Proxy, TerminalEvent, TerminalView};
-use crate::link_open::{self, LinkAction, Open, middle_cut, network_path, opening, remote_split};
-use crate::open_with;
-use crate::settings::RepoEntry;
 
 /// 问过的路径在不在，记这么久
 const CHECKED_FOR: Duration = Duration::from_secs(5);
@@ -841,7 +841,7 @@ impl TerminalView {
             }
             if let Some((path, window)) = missing {
                 cx.update_window(window, |_, window, cx| {
-                    crate::shell::report(Err(fr_core::tf!("找不到文件：{path}", path)), window, cx)
+                    fr_ui::shell::report(Err(fr_core::tf!("找不到文件：{path}", path)), window, cx)
                 })
                 .ok();
             }
@@ -980,12 +980,12 @@ impl TerminalView {
             .filter(|base| !base.local)
             .and_then(|base| base.server.clone());
         match host {
-            Some(host) if crate::port_forward::loopback(&url).is_some() => {
-                crate::hooks::with_app(cx, move |app, window, cx| {
-                    crate::port_forward::open(app, host, url, window, cx);
+            Some(host) if fr_ui::port_forward::loopback(&url).is_some() => {
+                fr_ui::hooks::with_app(cx, move |app, window, cx| {
+                    fr_ui::port_forward::open(app, host, url, window, cx);
                 });
             }
-            _ => crate::shell::report(crate::shell::open_link(&url), window, cx),
+            _ => fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx),
         }
     }
 
@@ -998,9 +998,9 @@ impl TerminalView {
                 self.open_remote_outside(path, dir, window, cx)
             }
             Open::Outside { path, dir: true } => {
-                crate::shell::report(crate::shell::open_folder(&path), window, cx)
+                fr_ui::shell::report(fr_ui::shell::open_folder(&path), window, cx)
             }
-            Open::Outside { path, dir: false } => crate::shell::open_file(&path, window, cx),
+            Open::Outside { path, dir: false } => fr_ui::shell::open_file(&path, window, cx),
         }
     }
 
@@ -1024,12 +1024,12 @@ impl TerminalView {
             }
             (false, None, _) => {
                 let text = tr("主机未连接，无法读取此文件。");
-                crate::shell::report(Err(text.into()), window, cx);
+                fr_ui::shell::report(Err(text.into()), window, cx);
             }
             _ => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
                 let text = tr("主机上仓库外的目录无法在此打开，已复制路径。");
-                crate::shell::report(Err(text.into()), window, cx);
+                fr_ui::shell::report(Err(text.into()), window, cx);
             }
         }
     }
@@ -1132,13 +1132,13 @@ impl TerminalView {
             LinkAction::Default(path) => match &base {
                 Some(base) if base.local => {
                     let full = open_with::full_path(&base.root, false, &path);
-                    crate::shell::open_file(&full, window, cx);
+                    fr_ui::shell::open_file(&full, window, cx);
                 }
                 Some(base) => match (base.channel)(cx) {
                     Some(channel) => open_with::open_copy(channel, &base.root, &path, window, cx),
                     None => {
                         let text = tr("主机未连接，无法读取此文件。");
-                        crate::shell::report(Err(text.into()), window, cx);
+                        fr_ui::shell::report(Err(text.into()), window, cx);
                     }
                 },
                 None => {}
@@ -1147,12 +1147,12 @@ impl TerminalView {
             LinkAction::OutsideFile(path) if !self.links_local() => {
                 self.open_remote_outside(path, false, window, cx)
             }
-            LinkAction::OutsideFile(path) => crate::shell::open_file(&path, window, cx),
+            LinkAction::OutsideFile(path) => fr_ui::shell::open_file(&path, window, cx),
             LinkAction::OutsideDir(path) => {
-                crate::shell::report(crate::shell::open_folder(&path), window, cx)
+                fr_ui::shell::report(fr_ui::shell::open_folder(&path), window, cx)
             }
             LinkAction::Reveal(path) => {
-                crate::shell::report(crate::shell::reveal_in_explorer(&path), window, cx)
+                fr_ui::shell::report(fr_ui::shell::reveal_in_explorer(&path), window, cx)
             }
             LinkAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }

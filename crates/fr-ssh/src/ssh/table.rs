@@ -196,7 +196,7 @@ pub(super) fn mono(
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
     ui::clipped_with_tip(id, text.clone(), text)
-        .font_family(crate::fonts::mono())
+        .font_family(fr_ui::fonts::mono())
         .text_size(ui::text_px(12.5))
         .text_color(cx.theme().muted_foreground)
 }

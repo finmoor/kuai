@@ -7,9 +7,9 @@
 
 use chrono::TimeZone as _;
 use fr_core::protocol::{ArchiveReason, Archived};
+use fr_term::term_board::Program;
 
 use super::*;
-use crate::term_board::Program;
 
 /// 侧栏里「已归档」展开着的一处：一个仓库（目录）的，或者全部临时会话的。
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -154,7 +154,7 @@ impl TermOverview {
             .then(|| presets::program_start(machine, std::slice::from_ref(&info.program), cx))
             .flatten();
         // 和在线的会话行一样：Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
-        let folder = crate::settings::base_name(terminal::split_session_key(&info.key).0);
+        let folder = fr_ui::settings::base_name(terminal::split_session_key(&info.key).0);
         let title = (!info.title.is_empty()).then(|| presets::without_folder(&info.title, folder));
         presets::display_name(title, start.as_ref()).unwrap_or_else(|| {
             let number = terminal::split_session_key(&info.key).1;
@@ -532,7 +532,7 @@ impl TermOverview {
     ) {
         let view = cx.entity().downgrade();
         let (machine, id) = (machine.to_string(), id.to_string());
-        crate::ui::confirm_in(
+        fr_ui::ui::confirm_in(
             tr("删除归档？").to_string(),
             tr("删除后无法恢复。").to_string(),
             tr("删除"),

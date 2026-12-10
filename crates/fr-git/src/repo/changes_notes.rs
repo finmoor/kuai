@@ -1,4 +1,4 @@
-//! 本地修改里的批注（`docs/design/six-features/` 第 1 条；存取、整理成一句话见 [`crate::notes`]）。
+//! 本地修改里的批注（`docs/design/six-features/` 第 1 条；存取、整理成一句话见 [`fr_ui::notes`]）。
 //!
 //! 悬停一行，行号那里出一个小按钮，点了在这一行下面写批注（这一行在选中的几行里时写给这几行）；写好
 //! 的画在它最后一行下面，文件列表里标出几条，顶栏的「批注 N」列出全部、填进会话。
@@ -13,6 +13,9 @@ use std::rc::Rc;
 use fr_core::i18n::tr;
 use fr_core::patch::LineKind;
 use fr_core::tf;
+use fr_term::term_board::{BoardHandle, Row as TermRow, TermId};
+use fr_ui::notes::{self, Note};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -26,9 +29,6 @@ use gpui_kit::*;
 use super::super::stage_diff::{Row, StageDiff};
 use super::super::{RepoEvent, RepoView, file_tree};
 use super::{Area, Colors, colors, kind_color};
-use crate::notes::{self, Note};
-use crate::term_board::{BoardHandle, Row as TermRow, TermId};
-use crate::ui;
 
 /// 正在写的框占几行
 const EDITOR_ROWS: usize = 6;
@@ -283,7 +283,7 @@ impl RepoView {
             self.changes.note_reveal = None;
             return None;
         }
-        let size = crate::zoom::code_size(cx);
+        let size = fr_ui::zoom::code_size(cx);
         let list = f32::from(diff.scroll.0.borrow().base_handle.bounds().size.width);
         let card = card_width(list);
         let notes = (all.into_iter())
@@ -835,7 +835,7 @@ fn notes_tray(
                         .gap(px(2.))
                         .child(
                             div()
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .text_xs()
                                 .text_color(c.muted)
                                 .truncate()
@@ -879,7 +879,7 @@ fn notes_tray(
                 .cursor_pointer()
                 .when(on, |d| d.bg(active))
                 .when(!on, |d| d.hover(|s| s.bg(c.hover)))
-                .child(crate::term_look::agent_icon(row, cx))
+                .child(fr_term::term_look::agent_icon(row, cx))
                 .child(
                     div()
                         .flex_1()
@@ -893,7 +893,7 @@ fn notes_tray(
                         .flex_none()
                         .text_xs()
                         .text_color(c.muted)
-                        .child(format!("{kind} · {}", crate::term_look::ago(row))),
+                        .child(format!("{kind} · {}", fr_term::term_look::ago(row))),
                 )
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
@@ -987,8 +987,9 @@ fn notes_tray(
 
 #[cfg(test)]
 mod tests {
+    use fr_ui::notes::Note;
+
     use super::{CARD_LINES, Slot, layout, shown_row, wrap};
-    use crate::notes::Note;
     use gpui_kit::SharedString;
 
     fn note(id: u64, line: u32, end: u32, removed: bool) -> (Note, Vec<SharedString>) {

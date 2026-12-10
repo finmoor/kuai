@@ -22,6 +22,7 @@ use fr_core::tasks::{
     self as model, Missed, ModelInfo, ModelList, Overlap, PresetRef, TaskOp, WorktreeBase,
 };
 use fr_core::tf;
+use fr_ui::app_state::AppState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -38,14 +39,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Models, TrustKey, host_now, local_now, text};
-use crate::app_state::AppState;
 // 模型多于这么多个时列表上面有搜索框（和对话页、新建会话页的模型栏一样）
-use crate::machines::LOCAL;
-use crate::mapping::Notice;
-use crate::presets::{self, Preset};
-use crate::settings::RepoEntry;
-use crate::ui;
-use crate::ui::SEARCH_FROM;
+use fr_ui::machines::LOCAL;
+use fr_ui::mapping::Notice;
+use fr_ui::presets::{self, Preset};
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
+use fr_ui::ui::SEARCH_FROM;
 
 /// 平均每天超过这么多次时提醒一句额度
 const BUSY_PER_DAY: f64 = 24.;
@@ -331,7 +331,7 @@ fn preset_ref(preset: &Preset) -> PresetRef {
 
 /// 主机 `machine` 上能选的预设（还没选主机时按本机的）：命令不空的。
 fn choices(machine: Option<&str>, cx: &App) -> Vec<Preset> {
-    presets::all(machine.unwrap_or(crate::machines::LOCAL), cx)
+    presets::all(machine.unwrap_or(fr_ui::machines::LOCAL), cx)
         .into_iter()
         .filter(|preset| !preset.command.trim().is_empty())
         .collect()
@@ -404,7 +404,7 @@ impl TaskEditor {
                 .map(preset_ref)
                 .unwrap_or_default(),
             (None, None) => {
-                presets::default_preset(machine.as_deref().unwrap_or(crate::machines::LOCAL), cx)
+                presets::default_preset(machine.as_deref().unwrap_or(fr_ui::machines::LOCAL), cx)
                     .filter(|preset| !preset.command.trim().is_empty())
                     .or_else(|| all.first().cloned())
                     .map(|preset| preset_ref(&preset))
@@ -1133,7 +1133,7 @@ impl TaskEditor {
         // 的命令换了解释器
         let shell = match (&self.editing, machine == LOCAL && cfg!(windows)) {
             (Some(task), _) => task.shell.clone(),
-            (None, true) => crate::shell::local_shell_command(&self.app, cx),
+            (None, true) => fr_ui::shell::local_shell_command(&self.app, cx),
             (None, false) => Vec::new(),
         };
         let id = match &self.editing {
@@ -1341,7 +1341,7 @@ impl TaskEditor {
                 c.text_color(theme.primary).bg(theme.primary.opacity(0.08))
             })
             .text_xs()
-            .when(mono, |c| c.font_family(crate::fonts::mono()))
+            .when(mono, |c| c.font_family(fr_ui::fonts::mono()))
             .cursor_pointer()
             .child(label)
     }
@@ -1566,7 +1566,7 @@ impl TaskEditor {
         let style = self.run_program(cx).0?;
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let name = app
-            .repo_name(&crate::machines::own_entry(machine, windows, repo))
+            .repo_name(&fr_ui::machines::own_entry(machine, windows, repo))
             .to_string();
         let program = text::program(style);
         let mut after = tr("信任后将启用项目设置（钩子、MCP 服务器等）。").to_string();
@@ -1687,7 +1687,7 @@ impl TaskEditor {
                             .child(tr("管理预设…"))
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
-                                crate::hooks::host_page(crate::hooks::HostPage::Presets, cx);
+                                fr_ui::hooks::host_page(fr_ui::hooks::HostPage::Presets, cx);
                             }),
                     ),
             )
@@ -2027,7 +2027,7 @@ impl TaskEditor {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .font_family(crate::fonts::mono())
+                                        .font_family(fr_ui::fonts::mono())
                                         .text_xs()
                                         .child(model.id.clone()),
                                 )
@@ -2241,7 +2241,7 @@ impl TaskEditor {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .font_family(crate::fonts::mono())
+                                .font_family(fr_ui::fonts::mono())
                                 .child(tr("分 时 日 月 周")),
                         ),
                 )
@@ -2683,12 +2683,12 @@ impl TaskEditor {
             true => div()
                 .flex_1()
                 .min_w_0()
-                .font_family(crate::fonts::mono())
+                .font_family(fr_ui::fonts::mono())
                 .child(Input::new(&self.command).small())
                 .into_any_element(),
             false => ui::clipped("task-editor-command", launch.command.clone())
                 .flex_shrink(1.)
-                .font_family(crate::fonts::mono())
+                .font_family(fr_ui::fonts::mono())
                 .into_any_element(),
         };
         let line = h_flex()

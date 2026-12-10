@@ -9,6 +9,9 @@
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
+use fr_ui::app_state::AppState;
+use fr_ui::machines::LOCAL;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -16,10 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
 use crate::host_form::{HostForm, HostFormEvent, Mode, Outline, Step};
-use crate::machines::LOCAL;
-use crate::ui;
 
 pub(super) enum FormEvent {
     /// 不加了、存下了但先不看、改完了：回主机页

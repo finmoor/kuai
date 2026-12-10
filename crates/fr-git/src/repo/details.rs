@@ -3,6 +3,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -11,7 +12,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{RepoEvent, RepoView};
-use crate::ui;
 
 /// 面板的宽度（同会话页）
 const CARD_WIDTH: f32 = 280.;
@@ -64,7 +64,7 @@ impl RepoView {
             .and_then(|id| app.server(id))
             .cloned();
         let via = (self.entry.server.as_deref())
-            .and_then(crate::machines::split_relay)
+            .and_then(fr_ui::machines::split_relay)
             .map(|(via, _)| app.machine_name(via));
         let section = || v_flex().p(px(6.));
         // 主机和目录，行尾复制路径
@@ -81,7 +81,7 @@ impl RepoView {
             .child(
                 ui::clipped("repo-details-path", path)
                     .flex_1()
-                    .font_family(crate::fonts::mono())
+                    .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.))
                     .text_color(tones.dim),
             )
@@ -149,11 +149,11 @@ impl RepoView {
                     row.on_click(move |_, window, cx| {
                         let result = match &open_server {
                             Some(server) => {
-                                crate::shell::open_vscode_remote(&server.destination, &open_dir)
+                                fr_ui::shell::open_vscode_remote(&server.destination, &open_dir)
                             }
-                            None => crate::shell::open_vscode(&open_dir),
+                            None => fr_ui::shell::open_vscode(&open_dir),
                         };
-                        crate::shell::report(result, window, cx);
+                        fr_ui::shell::report(result, window, cx);
                     })
                 })
         };
@@ -191,7 +191,7 @@ impl RepoView {
         let muted = theme.muted_foreground;
         let app = self.app.read(cx);
         let hint = self.home_hint.as_ref();
-        let homes = crate::ws_links::homes(app, &self.entry, hint);
+        let homes = fr_ui::ws_links::homes(app, &self.entry, hint);
         let end = match homes.first() {
             Some(key) => h_flex()
                 .gap(px(6.))
@@ -237,12 +237,12 @@ impl RepoView {
                             .text_color(muted),
                     ),
             );
-        crate::ws_links::button(
+        fr_ui::ws_links::button(
             button,
             &self.app,
             &self.entry,
             self.home_hint.clone(),
-            crate::ws_links::plain_add(&self.app),
+            fr_ui::ws_links::plain_add(&self.app),
             Anchor::TopRight,
             false,
             cx,
@@ -267,15 +267,15 @@ impl RepoView {
             .map(|(at, row)| {
                 let id = row.id.clone();
                 card_row(("repo-details-session", at), None, cx)
-                    .child(crate::term_look::agent_icon(row, cx))
+                    .child(fr_term::term_look::agent_icon(row, cx))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(crate::term_look::term_name(row, cx)),
+                            .child(fr_term::term_look::term_name(row, cx)),
                     )
-                    .child(crate::term_look::row_status(row, cx))
+                    .child(fr_term::term_look::row_status(row, cx))
                     .on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(RepoEvent::Terminal(id.clone()))),
                     )

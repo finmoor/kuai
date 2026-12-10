@@ -9,7 +9,7 @@
 //! （[`archive`]）。临时会话单独一层。行都能拖着排顺序（[`DragTerm`]）：拖进「已固定」、拖过固定的
 //! 分隔就是固定 / 取消固定；没固定的排出来的先后记在本机（`TermHub::order`）。
 //!
-//! 右边：顶栏「仓库 / 会话名」，右边「转交」（对话会话，见 [`crate::chat::handoff`]）、详情面板
+//! 右边：顶栏「仓库 / 会话名」，右边「转交」（对话会话，见 [`fr_chat::chat::handoff`]）、详情面板
 //! （[`details`]）、「⋯」（重命名、并排查看、发送文件、重启、打开工作区、归档、结束）；下面是对话或终端
 //! 画面。里面还在输出的终端，结束、重启前先问一句。
 //!
@@ -33,13 +33,13 @@
 //! 状态（运行中、静默、待查看、空闲、已退出、状态未知）见 [`TermBoard`]；主机断开时它的终端留在左栏里
 //! 灰掉，仓库行写「未连接」；主机没连着又没有会话可列时，左栏里是「连接」。会话可以改名（右键
 //! 「重命名…」、双击名字、F2），同一个仓库里重名的自动加序号。左栏里勾上 2～4 个可以并排查看
-//! （[`crate::term_split`]）；右键一个会话「与「…」并排」、「⋯」里的「并排查看」是直接和显示着的那个
+//! （[`fr_term::term_split`]）；右键一个会话「与「…」并排」、「⋯」里的「并排查看」是直接和显示着的那个
 //! 并排，并排着时用「添加」、右键「加入并排」再加。
 //!
 //! 定时任务开出来的终端不列在这一页（也不在仓库的终端页），在任务页里看、接着输入；在那里「转为普通
 //! 会话」以后才列在这里（[`TermBoard`] 只给这两页列普通的终端）。
 //!
-//! 左栏右边有分隔条，拖它改的就是仓库页侧栏的那个宽度（见 [`crate::side_split`]）。
+//! 左栏右边有分隔条，拖它改的就是仓库页侧栏的那个宽度（见 [`fr_ui::side_split`]）。
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -47,8 +47,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fr_channel::{Channel, Connection};
+use fr_chat::chat::{ChatEvent, ChatView};
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_term::term_board::{
+    GroupKey, Program, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
+};
+use fr_term::term_split::{self, Handler};
+use fr_term::terminal::{self, LinkBase, TerminalEvent, TerminalView};
+use fr_ui::app_state::AppState;
+use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
+use fr_ui::presets;
+use fr_ui::settings::{RepoEntry, TermSlot};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -60,17 +71,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::AppState;
-use crate::chat::{ChatEvent, ChatView};
-use crate::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
-use crate::presets;
-use crate::settings::{RepoEntry, TermSlot};
-use crate::term_board::{
-    GroupKey, Program, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
-};
-use crate::term_split::{self, Handler};
-use crate::terminal::{self, LinkBase, TerminalEvent, TerminalView};
-use crate::ui;
 use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
 pub(crate) mod archive;
@@ -136,7 +136,7 @@ struct Peek {
     _events: Subscription,
 }
 
-/// 右边显示着的对话会话（Claude、Codex、OpenCode 由主机直接驱动的，见 [`crate::chat`]）。
+/// 右边显示着的对话会话（Claude、Codex、OpenCode 由主机直接驱动的，见 [`fr_chat::chat`]）。
 struct AgentChat {
     slot: TermSlot,
     id: TermId,
@@ -159,7 +159,7 @@ struct Cell {
     peek: Option<Peek>,
 }
 
-/// 并排查看（[`crate::term_split`]）：哪几个、输入进哪一格、放大着哪一格。
+/// 并排查看（[`fr_term::term_split`]）：哪几个、输入进哪一格、放大着哪一格。
 struct Split {
     cells: Vec<Cell>,
     focus: usize,
@@ -262,7 +262,7 @@ impl Render for DragTerm {
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_md()
-            .text_size(crate::ui::text_px(13.))
+            .text_size(fr_ui::ui::text_px(13.))
             .text_color(theme.foreground)
             .when(self.pinned, |el| {
                 el.child(
@@ -272,12 +272,12 @@ impl Render for DragTerm {
                         .text_color(theme.muted_foreground),
                 )
             })
-            .child(crate::term_look::agent_icon(&self.row, cx))
+            .child(fr_term::term_look::agent_icon(&self.row, cx))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(crate::term_look::term_name(&self.row, cx)),
+                    .child(fr_term::term_look::term_name(&self.row, cx)),
             )
             .children(pin.map(|pin| {
                 h_flex()
@@ -288,7 +288,7 @@ impl Render for DragTerm {
                     .rounded(px(ui::RADIUS - 2.))
                     .bg(theme.primary)
                     .text_color(theme.primary_foreground)
-                    .text_size(crate::ui::text_px(12.))
+                    .text_size(fr_ui::ui::text_px(12.))
                     .child(Icon::new(IconName::Pin).size(px(11.)))
                     .child(match pin {
                         true => tr("放下后固定"),
@@ -393,7 +393,7 @@ pub struct TermOverview {
     picks: Vec<TermSlot>,
     /// 正并排查看着
     split: Option<Split>,
-    /// 右边显示着的对话会话的对话页（见 [`crate::chat`]）：显示的是对话会话时才建
+    /// 右边显示着的对话会话的对话页（见 [`fr_chat::chat`]）：显示的是对话会话时才建
     chat: Option<AgentChat>,
     /// 刚开、刚选中的对话会话：对话页建好以后光标进它的输入框
     chat_focus: bool,
@@ -489,7 +489,7 @@ fn ordered(rows: &[Row], pins: &[TermSlot], order: &[TermSlot]) -> (Vec<Row>, Ve
 /// 固定着的取消固定。返回新的固定的先后、排序（[`TermHub`] 的 `pinned_terms`、`order`）；拖到别的
 /// 仓库没固定的那一组里、落回原处的是 None。
 ///
-/// [`TermHub`]: crate::settings::TermHub
+/// [`TermHub`]: fr_ui::settings::TermHub
 fn rearrange(
     pins: &[TermSlot],
     order: &[TermSlot],
@@ -589,7 +589,7 @@ fn term_menu(
                 .find(&slot, cx)
                 .is_some_and(|row| row.agent.is_some())
         });
-        let rename_label = crate::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
+        let rename_label = fr_ui::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
         // 「设为定时任务…」：带入预设、仓库和第一条消息。定时任务开出来的终端不在这一页（在任务页）
         let task_item = {
             let term = view
@@ -646,7 +646,7 @@ fn term_menu(
                 window,
                 cx,
                 presets::menu_builder(
-                    crate::machines::machine_of(&new.1.entry).to_string(),
+                    fr_ui::machines::machine_of(&new.1.entry).to_string(),
                     repo.clone(),
                     on_start_in(&new.0, new.1.entry.clone()),
                 ),
@@ -778,9 +778,9 @@ fn split_menu(
                         .map(|row| {
                             (
                                 row.slot(),
-                                crate::term_look::term_name(row, cx),
-                                crate::term_look::state_text(row),
-                                crate::term_look::state_color(row, cx),
+                                fr_term::term_look::term_name(row, cx),
+                                fr_term::term_look::state_text(row),
+                                fr_term::term_look::state_color(row, cx),
                             )
                         })
                         .collect();
@@ -859,7 +859,7 @@ fn repo_menu(
                 window,
                 cx,
                 presets::menu_builder(
-                    crate::machines::machine_of(&new.1).to_string(),
+                    fr_ui::machines::machine_of(&new.1).to_string(),
                     place,
                     on_start_in(&new.0, new.1.clone()),
                 ),
@@ -904,11 +904,11 @@ fn workspace_items(
     let app = this.read(cx).app.clone();
     let first = this.read(cx).listed_under(entry, cx);
     let add = add_here(view);
-    crate::ws_links::context_items(menu, &app, entry, first.as_ref(), more, &add, window, cx)
+    fr_ui::ws_links::context_items(menu, &app, entry, first.as_ref(), more, &add, window, cx)
 }
 
 /// 在这一页放进工作区：挪到那一节、选中它（[`TermOverview::add_to_workspace`]）。
-fn add_here(view: &WeakEntity<TermOverview>) -> crate::ws_links::AddTo {
+fn add_here(view: &WeakEntity<TermOverview>) -> fr_ui::ws_links::AddTo {
     let view = view.clone();
     Rc::new(move |key, entry, window, cx| {
         view.update(cx, |this, cx| this.add_to_workspace(key, entry, window, cx))
@@ -1745,7 +1745,7 @@ impl TermOverview {
     }
 
     /// 点了侧栏里的一个会话（`pinned`：「已固定」里那一行）：显示它、焦点进去，马上算看过。程序自动
-    /// 选中的要等选到别的、离开这一页才算（见 [`crate::term_board`] 的说明）。
+    /// 选中的要等选到别的、离开这一页才算（见 [`fr_term::term_board`] 的说明）。
     fn click_term(
         &mut self,
         slot: TermSlot,
@@ -2238,7 +2238,7 @@ impl TermOverview {
         &mut self,
         repo: Option<RepoEntry>,
         prompt: String,
-        drafts: Vec<crate::chat::attach::Draft>,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2265,7 +2265,7 @@ impl TermOverview {
             Some(entry) => machine_of(entry).to_string(),
             None => self.host.clone(),
         };
-        let local = host == crate::machines::LOCAL;
+        let local = host == fr_ui::machines::LOCAL;
         let connecting = match local {
             true => None,
             false => self.app.update(cx, |app, cx| {
@@ -2278,7 +2278,7 @@ impl TermOverview {
             let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
             return self.restore_composer(begin.repo, prompt, begin.drafts, window, cx);
         }
-        let items: Vec<crate::terminal::Attachment> = begin
+        let items: Vec<fr_term::terminal::Attachment> = begin
             .drafts
             .iter()
             .map(|draft| draft.attachment.clone())
@@ -2287,23 +2287,23 @@ impl TermOverview {
             let paths: Result<Vec<String>, String> = async {
                 let Some(connecting) = connecting else {
                     return cx
-                        .background_spawn(async move { crate::terminal::local_paths(items) })
+                        .background_spawn(async move { fr_term::terminal::local_paths(items) })
                         .await;
                 };
                 let conn = connecting.await.map_err(|err| err.to_string())?;
                 let (uploads, folder) = cx
-                    .background_spawn(async move { crate::terminal::uploads(items) })
+                    .background_spawn(async move { fr_term::terminal::uploads(items) })
                     .await?;
                 if let Some(name) = folder {
                     return Err(tf!("不能发送文件夹：{name}", name));
                 }
-                crate::chat::attach::upload(conn, uploads).await
+                fr_chat::chat::attach::upload(conn, uploads).await
             }
             .await;
             this.update_in(cx, |this, window, cx| match paths {
                 Ok(paths) => {
                     let first = begin.first.map(|mut first| {
-                        first.prompt = crate::chat::attach::with_paths(&first.prompt, &paths);
+                        first.prompt = fr_chat::chat::attach::with_paths(&first.prompt, &paths);
                         first
                     });
                     match begin.repo {
@@ -2336,7 +2336,7 @@ impl TermOverview {
     ) {
         let host = self.host.clone();
         let connecting = self.app.update(cx, |app, cx| match host.as_str() {
-            crate::machines::LOCAL => Some(app.connect_local(cx)),
+            fr_ui::machines::LOCAL => Some(app.connect_local(cx)),
             host if app.knows_server(host) => Some(app.connect(host, cx)),
             _ => None,
         });
@@ -2367,7 +2367,7 @@ impl TermOverview {
                     // 目录照主机报的写（Windows 上也是正斜杠），终端列表里按同样的写法归到它
                     // （见 `term_board::owner`）
                     let entry = RepoEntry {
-                        server: (host != crate::machines::LOCAL).then(|| host.clone()),
+                        server: (host != fr_ui::machines::LOCAL).then(|| host.clone()),
                         path: dir.path.replace('\\', "/"),
                     };
                     let slot = TermSlot { entry, number: 1 };
@@ -2492,7 +2492,7 @@ impl TermOverview {
     /// 系统的选文件夹框，远程主机用目录浏览框。
     fn pick_composer_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.clone();
-        if host == crate::machines::LOCAL {
+        if host == fr_ui::machines::LOCAL {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: false,
                 directories: true,
@@ -2515,7 +2515,7 @@ impl TermOverview {
             .detach();
             return;
         }
-        use crate::browser::{BrowserEvent, RemoteBrowser};
+        use fr_ui::browser::{BrowserEvent, RemoteBrowser};
         let title = tf!(
             "选择 {name} 上的目录",
             name = self.app.read(cx).machine_name(&host)
@@ -2636,12 +2636,12 @@ impl TermOverview {
             None => None,
         };
         let archive = std::cell::Cell::new(archive);
-        let machine = crate::machines::machine_of(&slot.entry).to_string();
+        let machine = fr_ui::machines::machine_of(&slot.entry).to_string();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(
                 move |cx| {
                     let mut launch =
-                        crate::terminal::terminal_launch(&entry, &app, number, &dir, cx)?;
+                        fr_term::terminal::terminal_launch(&entry, &app, number, &dir, cx)?;
                     // 退回到开在 Kuai 进程里的终端跟着画面走，这一页换一个终端它就结束了：不退
                     launch.fallback = None;
                     launch.first = first.take();
@@ -2675,7 +2675,7 @@ impl TermOverview {
         self.set_peek(Some(peek), cx);
     }
 
-    /// 结束、重启前先问一句：里面还在输出、或者除了 shell 还有程序在跑的（见 [`crate::term_end`]）。
+    /// 结束、重启前先问一句：里面还在输出、或者除了 shell 还有程序在跑的（见 [`fr_term::term_end`]）。
     fn ask_first(
         &mut self,
         slot: &TermSlot,
@@ -2688,17 +2688,17 @@ impl TermOverview {
         };
         // 问的就是这个会话：问的这一会儿这个位置上换成了别的，不能做到别的身上
         let id = row.id.clone();
-        let ending = crate::term_end::Ending {
+        let ending = fr_term::term_end::Ending {
             conn: self.board.read(cx).conn(&row.id.machine),
             repo: self.app.read(cx).repo_name(&row.entry),
-            name: crate::term_look::term_name(&row, cx),
+            name: fr_term::term_look::term_name(&row, cx),
             row: Some(row),
             term: None,
             exited: false,
             restart,
         };
         let slot = slot.clone();
-        crate::term_end::ask_first(
+        fr_term::term_end::ask_first(
             self,
             ending,
             window,
@@ -3285,7 +3285,7 @@ impl TermOverview {
         });
     }
 
-    /// 转交（[`crate::chat::handoff`]）：在 `entry` 里用预设 `preset` 开新的对话会话，带上 `from` 的
+    /// 转交（[`fr_chat::chat::handoff`]）：在 `entry` 里用预设 `preset` 开新的对话会话，带上 `from` 的
     /// 对话（kuaid 结束 `from` 的程序）。开好了显示新会话。
     fn hand_off(
         &mut self,
@@ -3327,14 +3327,14 @@ impl TermOverview {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
                 let open = fr_core::agent::Open {
                     agent,
-                    command: crate::chat::picker::chat_command(&preset.command),
+                    command: fr_chat::chat::picker::chat_command(&preset.command),
                     key: terminal::session_key(&entry.path, number),
                     cwd: entry.path.clone(),
                     model,
                     effort,
                     tier,
                     from: from.term.clone(),
-                    no_resume: !crate::chat::auto_resume(),
+                    no_resume: !fr_chat::chat::auto_resume(),
                     ..Default::default()
                 };
                 let opened = conn
@@ -3367,10 +3367,10 @@ impl TermOverview {
         if !conn.can(fr_core::protocol::CAP_HANDOFF) || !row.online {
             return None;
         }
-        let choices = crate::chat::handoff::choices(&row.id.machine, cx);
+        let choices = fr_chat::chat::handoff::choices(&row.id.machine, cx);
         let view = cx.entity().downgrade();
         let (from, entry) = (row.id.clone(), row.entry.clone());
-        let pick: crate::chat::handoff::Pick = Rc::new(move |preset, window, cx| {
+        let pick: fr_chat::chat::handoff::Pick = Rc::new(move |preset, window, cx| {
             let (from, entry) = (from.clone(), entry.clone());
             view.update(cx, |this, cx| {
                 this.hand_off(from, entry, preset, window, cx)
@@ -3385,7 +3385,7 @@ impl TermOverview {
                 .label(tr("转交"))
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, cx| {
-                    crate::chat::handoff::menu(menu, &choices, pick.clone(), cx)
+                    fr_chat::chat::handoff::menu(menu, &choices, pick.clone(), cx)
                 })
                 .into_any_element(),
         )
@@ -3421,7 +3421,7 @@ impl TermOverview {
         &mut self,
         repo: Option<RepoEntry>,
         begin: crate::session_new::ChatBegin,
-        drafts: Vec<crate::chat::attach::Draft>,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
         place: crate::session_new::Place,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3431,7 +3431,7 @@ impl TermOverview {
             None => self.host.clone(),
         };
         let connecting = self.app.update(cx, |app, cx| match host.as_str() {
-            crate::machines::LOCAL => Some(app.connect_local(cx)),
+            fr_ui::machines::LOCAL => Some(app.connect_local(cx)),
             host if app.knows_server(host) => Some(app.connect(host, cx)),
             _ => None,
         });
@@ -3454,7 +3454,7 @@ impl TermOverview {
                             .await
                             .map_err(|err| format!("{err:#}"))?;
                         RepoEntry {
-                            server: (host != crate::machines::LOCAL).then(|| host.clone()),
+                            server: (host != fr_ui::machines::LOCAL).then(|| host.clone()),
                             path: dir.path.replace('\\', "/"),
                         }
                     }
@@ -3462,13 +3462,13 @@ impl TermOverview {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
                 // 图片转好格式；别的文件给路径，主机上的先传上去
                 let local = entry.server.is_none();
-                let items = crate::chat::attach::attachments(&drafts);
+                let items = fr_chat::chat::attach::attachments(&drafts);
                 let prepared = cx
-                    .background_spawn(async move { crate::chat::attach::prepare(items, local) })
+                    .background_spawn(async move { fr_chat::chat::attach::prepare(items, local) })
                     .await?;
                 let mut paths = prepared.paths;
                 if !prepared.uploads.is_empty() {
-                    let uploaded = crate::chat::attach::upload(conn.clone(), prepared.uploads);
+                    let uploaded = fr_chat::chat::attach::upload(conn.clone(), prepared.uploads);
                     paths.extend(uploaded.await?);
                 }
                 use crate::session_new::Place;
@@ -3486,9 +3486,9 @@ impl TermOverview {
                     model: begin.model.clone(),
                     effort: begin.effort.clone(),
                     tier: begin.tier.clone(),
-                    text: crate::chat::attach::with_paths(&begin.text, &paths),
+                    text: fr_chat::chat::attach::with_paths(&begin.text, &paths),
                     images: prepared.images,
-                    no_resume: !crate::chat::auto_resume(),
+                    no_resume: !fr_chat::chat::auto_resume(),
                     ..Default::default()
                 };
                 let opened = conn
@@ -3519,7 +3519,7 @@ impl TermOverview {
         &mut self,
         repo: Option<RepoEntry>,
         text: String,
-        drafts: Vec<crate::chat::attach::Draft>,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
         err: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3614,7 +3614,7 @@ impl TermOverview {
         match base {
             Some(row) => SplitEntry::With {
                 base: row.slot(),
-                name: term_split::menu_name(&crate::term_look::term_name(row, cx)),
+                name: term_split::menu_name(&fr_term::term_look::term_name(row, cx)),
             },
             None if self.split_choices(&hub, Some(slot), cx).is_empty() => SplitEntry::Nothing,
             None => SplitEntry::Choose,
@@ -3955,10 +3955,10 @@ impl TermOverview {
                 let row = row_in(hub, &cell.slot);
                 let head = match row {
                     Some(row) => term_split::Head {
-                        name: crate::term_look::term_name(row, cx),
+                        name: fr_term::term_look::term_name(row, cx),
                         place: Self::cell_place(app, row),
-                        state: crate::term_look::state_text(row),
-                        state_color: crate::term_look::state_color(row, cx),
+                        state: fr_term::term_look::state_text(row),
+                        state_color: fr_term::term_look::state_color(row, cx),
                         dot: Self::dot_color(row, cx),
                         focused: at == split.focus,
                         zoomed: split.zoom == Some(at),
@@ -4004,7 +4004,7 @@ impl TermOverview {
             .cells
             .get(split.focus)
             .and_then(|cell| row_in(hub, &cell.slot))
-            .map(|row| crate::term_look::term_name(row, cx));
+            .map(|row| fr_term::term_look::term_name(row, cx));
         // 最小的那格大概多大：右边的宽高按格数分（放大着的是整块）
         let viewport = window.viewport_size();
         let side = self.side_width(f32::from(viewport.width), cx);
@@ -4017,7 +4017,7 @@ impl TermOverview {
             (_, 2) => (w / 2., h),
             _ => (w / 2., h / 2.),
         };
-        let focus_key = crate::keymap::label("hub.focus", cx).unwrap_or_else(|| "F6".into());
+        let focus_key = fr_ui::keymap::label("hub.focus", cx).unwrap_or_else(|| "F6".into());
         let hint: SharedString = match typing {
             true => tf!("输入中 · {key} 回到侧栏", key = focus_key).into(),
             false => tf!("按 {key} 或点击格子输入", key = focus_key).into(),
@@ -4166,9 +4166,9 @@ impl TermOverview {
         // 括号、逗号要翻译：英文界面里是半角的
         let mut lines = vec![tf!(
             "{name}（{repo}，{state}）",
-            name = crate::term_look::term_name(row, cx),
+            name = fr_term::term_look::term_name(row, cx),
             repo,
-            state = crate::term_look::state_text(row)
+            state = fr_term::term_look::state_text(row)
         )];
         // 休眠的终端（恢复中、没接上的也算）程序没在跑：不写在跑的程序、静默的说明，写休眠的那句
         let slept = (row.slept.as_ref()).filter(|_| row.online && row.agent.is_none());
@@ -4187,7 +4187,7 @@ impl TermOverview {
                 false => tf!("正在运行：{names}", names = names.join(tr("、"))),
             });
         }
-        let agent = matches!(row.kind, crate::term_board::Kind::Agent(_));
+        let agent = matches!(row.kind, fr_term::term_board::Kind::Agent(_));
         if !row.online {
             lines.push(tf!(
                 "{host} 未连接，终端仍在主机上运行。",
@@ -4382,7 +4382,7 @@ impl TermOverview {
                 .child(Icon::new(IconName::ShieldAlert).size(px(13.)).flex_none())
                 .child(tr("等待确认"));
         }
-        crate::term_look::row_status(row, cx)
+        fr_term::term_look::row_status(row, cx)
     }
 
     /// 对话会话在等人确认、回答（kuaid 随列表报的）。终端会话看不出来，只知道停下了（待查看）。
@@ -4392,7 +4392,7 @@ impl TermOverview {
 
     /// 在这个仓库里新建定时任务（仓库行的右键菜单）。
     fn new_task_in(&mut self, entry: &RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let start = crate::tasks::editor::Start::New {
+        let start = fr_tasks::tasks::editor::Start::New {
             machine: Some(machine_of(entry).to_string()),
             repo: Some(entry.path.clone()),
             preset: None,
@@ -4413,7 +4413,7 @@ impl TermOverview {
             .filter(|row| term.is_none_or(|term| row.id.term == term))
             .and_then(|row| row.start);
         let preset = started.and_then(|start| {
-            presets::all(crate::machines::machine_of(&slot.entry), cx)
+            presets::all(fr_ui::machines::machine_of(&slot.entry), cx)
                 .into_iter()
                 .find(|preset| preset.command == start.command)
                 .map(|preset| preset.id)
@@ -4425,7 +4425,7 @@ impl TermOverview {
             .find(|peek| peek.slot == *slot)
             .and_then(|peek| peek.view.read(cx).first_message())
             .unwrap_or_default();
-        let start = crate::tasks::editor::Start::New {
+        let start = fr_tasks::tasks::editor::Start::New {
             machine: Some(machine_of(&slot.entry).to_string()),
             repo: Some(slot.entry.path.clone()),
             preset,
@@ -4436,12 +4436,12 @@ impl TermOverview {
 
     fn open_task_editor(
         &mut self,
-        start: crate::tasks::editor::Start,
+        start: fr_tasks::tasks::editor::Start,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let view = cx.entity().downgrade();
-        crate::tasks::editor::open(
+        fr_tasks::tasks::editor::open(
             self.app.clone(),
             start,
             Box::new(move |machine, id, cx| {
@@ -4477,7 +4477,7 @@ impl TermOverview {
                 (true, true) => fg.opacity(0.5),
                 (false, _) => muted,
             })
-            .child(crate::term_look::term_name(row, cx))
+            .child(fr_term::term_look::term_name(row, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     cx.stop_propagation();
@@ -4525,7 +4525,7 @@ impl TermOverview {
         let line = h_flex()
             .w_full()
             .gap(px(9.))
-            .child(crate::term_look::agent_icon(row, cx))
+            .child(fr_term::term_look::agent_icon(row, cx))
             .child(self.term_label(id, row, editable, cx))
             .child(tail.group_hover("hub-row", |s| s.invisible()));
         match self.last_line(row, cx) {
@@ -4903,10 +4903,10 @@ impl TermOverview {
         let app = self.app.read(cx);
         let id = self.host.clone();
         let status = app.status(&id);
-        let connecting = matches!(status, crate::app_state::ConnStatus::Connecting);
+        let connecting = matches!(status, fr_ui::app_state::ConnStatus::Connecting);
         // 刚才连过、没连上：把原因写出来，不然点了「连接」像没反应
         let failed = match status {
-            crate::app_state::ConnStatus::Failed(err) => Some(err),
+            fr_ui::app_state::ConnStatus::Failed(err) => Some(err),
             _ => None,
         };
         let label = tf!("连接 {name}", name = app.machine_name(&id));
@@ -4916,7 +4916,7 @@ impl TermOverview {
             .py(px(24.))
             .gap(px(12.))
             .items_center()
-            .text_size(crate::ui::text_px(12.))
+            .text_size(fr_ui::ui::text_px(12.))
             .text_color(muted)
             .child(tr("主机未连接，连接后显示终端。"))
             .children(failed.map(|err| {
@@ -4925,7 +4925,7 @@ impl TermOverview {
                     .gap(px(2.))
                     .text_color(danger)
                     .child(tr("连接失败"))
-                    .child(div().w_full().text_size(crate::ui::text_px(11.)).child(err))
+                    .child(div().w_full().text_size(fr_ui::ui::text_px(11.)).child(err))
             }))
             .child(
                 Button::new("hub-connect")
@@ -5149,7 +5149,7 @@ impl TermOverview {
                             cx,
                         )
                         .tooltip(|window, cx| {
-                            let tip = crate::keymap::with_key(
+                            let tip = fr_ui::keymap::with_key(
                                 tr("新建会话…（Ctrl+Shift+N）"),
                                 "new.pick",
                                 cx,
@@ -5202,7 +5202,7 @@ impl TermOverview {
             )
             .child(self.quota.clone())
             .children(picking)
-            .child(crate::side_split::handle("hub-side-split", &self.app))
+            .child(fr_ui::side_split::handle("hub-side-split", &self.app))
             .into_any_element()
     }
 
@@ -5243,7 +5243,7 @@ impl TermOverview {
         };
         let title = shown
             .as_ref()
-            .map(|row| crate::term_look::term_name(row, cx));
+            .map(|row| fr_term::term_look::term_name(row, cx));
         let crumb = h_flex()
             .flex_1()
             .min_w_0()
@@ -5282,12 +5282,12 @@ impl TermOverview {
             Some(row) => {
                 let pinned = self.pinned_term(&row.slot(), cx);
                 let repo = self.app.read(cx).repo_name(&row.entry);
-                crate::ui::more_tools("hub-more", term_menu(view, row.slot(), pinned, repo))
+                fr_ui::ui::more_tools("hub-more", term_menu(view, row.slot(), pinned, repo))
                     .into_any_element()
             }
             None => {
                 let pinned = self.pinned_repo(&entry, cx);
-                crate::ui::more_tools("hub-more", repo_menu(view, entry.clone(), pinned))
+                fr_ui::ui::more_tools("hub-more", repo_menu(view, entry.clone(), pinned))
                     .into_any_element()
             }
         };
@@ -5530,21 +5530,21 @@ impl Render for TermOverview {
             .capture_key_down(cx.listener(Self::on_key_first))
             .on_key_down(cx.listener(Self::on_key))
             .on_action(
-                cx.listener(|this, _: &crate::FocusSwitch, window, cx| {
+                cx.listener(|this, _: &fr_ui::FocusSwitch, window, cx| {
                     this.switch_focus(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &crate::FocusSwitchBack, window, cx| {
+            .on_action(cx.listener(|this, _: &fr_ui::FocusSwitchBack, window, cx| {
                 this.switch_focus(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &crate::RenameTerminal, window, cx| {
+            .on_action(cx.listener(|this, _: &fr_ui::RenameTerminal, window, cx| {
                 this.rename_current(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &crate::OpenTerminalRepo, _, cx| this.go(cx)))
+            .on_action(cx.listener(|this, _: &fr_ui::OpenTerminalRepo, _, cx| this.go(cx)))
             // 拖侧栏的分隔条：鼠标拖到画面上面也由这里按位置算宽度
             .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
-                    crate::side_split::drag(&this.app, event, window, cx);
+                |this, event: &DragMoveEvent<fr_ui::side_split::DragSide>, window, cx| {
+                    fr_ui::side_split::drag(&this.app, event, window, cx);
                     cx.notify();
                 },
             ))
@@ -5593,7 +5593,7 @@ mod tests {
             server: None,
             path: "/repo".into(),
         };
-        crate::term_board::testing::plain_row(id, entry, number)
+        fr_term::term_board::testing::plain_row(id, entry, number)
     }
 
     #[test]

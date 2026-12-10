@@ -13,6 +13,16 @@ use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
+use fr_git::clone::{CloneEvent, CloneView};
+use fr_git::repo_rows::{Block, Columns, Handlers, MenuFor, render_block};
+use fr_git::repo_scan::RepoScan;
+use fr_ssh::host_form::{HostForm, Mode};
+use fr_term::term_board::TermBoard;
+use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::browser::{BrowserEvent, RemoteBrowser};
+use fr_ui::machines::LOCAL;
+use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -25,17 +35,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app_state::{AppState, ConnStatus};
-use crate::browser::{BrowserEvent, RemoteBrowser};
-use crate::clone::{CloneEvent, CloneView};
-use crate::host_form::{HostForm, Mode};
-use crate::machines::LOCAL;
 use crate::new_project::{NewProjectEvent, NewProjectView};
-use crate::repo_rows::{Block, Columns, Handlers, MenuFor, render_block};
-use crate::repo_scan::RepoScan;
-use crate::settings::RepoEntry;
-use crate::term_board::TermBoard;
-use crate::ui;
 
 /// 左边顶上那一条的高度（和工作区页、会话页一样）
 const HEAD_HEIGHT: f32 = 52.;
@@ -52,9 +52,9 @@ pub enum ManagerEvent {
     /// 到会话页看这个仓库的终端（点了仓库那一行的终端个数）
     Terminals(RepoEntry),
     /// 在这个仓库里新开一个终端，运行选的这个（None 是只开 shell），到会话页显示
-    RunInTerminal(RepoEntry, Option<crate::presets::Start>),
+    RunInTerminal(RepoEntry, Option<fr_ui::presets::Start>),
     /// 在这台主机的临时目录里新开一个终端运行它（「AI 程序」的安装、更新、登录），到会话页显示
-    RunCommand(crate::presets::Start),
+    RunCommand(fr_ui::presets::Start),
 }
 
 pub struct ManagerView {
@@ -75,11 +75,11 @@ pub struct ManagerView {
     /// 自己（菜单里的事要回到这里做）
     me: WeakEntity<Self>,
     /// 添加主机页开着（见 `host_add`）：盖住这一页，加完、取消了才回来
-    adding: Option<Entity<crate::host_add::HostAdd>>,
+    adding: Option<Entity<fr_ssh::host_add::HostAdd>>,
     /// 「连接」里的表单：哪台主机的、表单（见 [`Self::conn_form`]）
     conn_form: Option<(String, Entity<HostForm>)>,
     /// 「常驻进程」里代理那一行（见 [`Self::proxy_field`]）
-    proxy_field: Option<Entity<crate::proxy::ProxyField>>,
+    proxy_field: Option<Entity<fr_ui::proxy::ProxyField>>,
     /// 「预设」下面的「kuai 技能」（见 [`Self::skill_card`]）
     skill_card: Option<Entity<crate::skill::SkillCard>>,
     /// 主机主目录下找到的仓库（连上、列表还空着时找一次，见 [`Self::discover`]）
@@ -134,8 +134,8 @@ const UNBOUND: &str = "-";
 pub(crate) fn terminal_summary(
     board: &TermBoard,
     entry: &RepoEntry,
-) -> Option<(usize, crate::term_board::TermState)> {
-    use crate::term_board::TermState;
+) -> Option<(usize, fr_term::term_board::TermState)> {
+    use fr_term::term_board::TermState;
     let rows = board.terms_of(entry)?;
     let alive: Vec<_> = rows.iter().filter(|row| row.alive).collect();
     let rank = |state: TermState| match state {
@@ -145,7 +145,7 @@ pub(crate) fn terminal_summary(
         TermState::Idle => 3,
         TermState::Unknown => 4,
     };
-    let state = |row: &&crate::term_board::Row| match row.wants_look() {
+    let state = |row: &&fr_term::term_board::Row| match row.wants_look() {
         true => TermState::Waiting,
         false => row.state,
     };
@@ -154,7 +154,7 @@ pub(crate) fn terminal_summary(
 }
 
 /// 工作区 `key` 里有没有这个仓库。
-fn holds(app: &AppState, key: &crate::machines::WorkspaceKey, entry: &RepoEntry) -> bool {
+fn holds(app: &AppState, key: &fr_ui::machines::WorkspaceKey, entry: &RepoEntry) -> bool {
     app.members(key).iter().any(|member| member == entry)
 }
 
@@ -238,7 +238,7 @@ impl ManagerView {
                             found
                                 .repos
                                 .iter()
-                                .map(|rel| crate::clone::join(&home, rel, false))
+                                .map(|rel| fr_git::clone::join(&home, rel, false))
                                 .collect(),
                         ),
                         truncated: found.truncated,
@@ -316,7 +316,7 @@ impl ManagerView {
 
     /// 「添加主机…」、欢迎页的「连接远程主机」：这一页换成添加主机页（见 `host_add`）。
     pub fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::host_add::{HostAdd, HostAddEvent};
+        use fr_ssh::host_add::{HostAdd, HostAddEvent};
         if let Some(page) = self.adding.clone() {
             page.update(cx, |page, cx| page.focus_address(window, cx));
             return;
@@ -401,7 +401,7 @@ impl ManagerView {
             }
             this.update_in(cx, |this, window, cx| {
                 let app = this.app.clone();
-                crate::open_dir::open_dirs(
+                fr_ui::open_dir::open_dirs(
                     &app,
                     None,
                     dirs,
@@ -508,7 +508,7 @@ fn local_badge(local: String, colors: Colors) -> Div {
         .child(Icon::new(IconName::HardDrive).size_3().flex_none())
         .child(
             ui::clipped("local", local)
-                .font_family(crate::fonts::mono())
+                .font_family(fr_ui::fonts::mono())
                 .text_ellipsis_start(),
         )
 }
@@ -544,7 +544,7 @@ fn git_notice(raw: &str, windows: bool) -> Option<Notice> {
     let minimum = format!("{major}.{minor}");
     match fr_core::git::parse_version(raw) {
         Some(version) => fr_core::git::too_old(Some(version)).map(|old| {
-            let (how, command) = crate::diagnose::git_command(windows, true);
+            let (how, command) = fr_ui::diagnose::git_command(windows, true);
             Notice {
                 text: tf!(
                     "主机 Git {old}（最低 {minimum}），无法打开仓库。请升级 Git 后重新连接。{how}",
@@ -559,7 +559,7 @@ fn git_notice(raw: &str, windows: bool) -> Option<Notice> {
             }
         }),
         None => {
-            let (how, command) = crate::diagnose::git_command(windows, false);
+            let (how, command) = fr_ui::diagnose::git_command(windows, false);
             Some(Notice {
                 text: tf!(
                     "主机上未找到 Git，无法打开仓库。请安装 Git 后重新连接。{how}",
@@ -631,7 +631,7 @@ impl ManagerView {
             .read(cx)
             .machine_keys()
             .into_iter()
-            .filter(|key| crate::machines::split_relay(key).is_some_and(|(via, _)| via == host))
+            .filter(|key| fr_ui::machines::split_relay(key).is_some_and(|(via, _)| via == host))
             .collect()
     }
 
@@ -738,7 +738,7 @@ impl ManagerView {
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<crate::proxy::ProxyField>> {
+    ) -> Option<Entity<fr_ui::proxy::ProxyField>> {
         let can = (self.app.read(cx).live_conn(key))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROXY));
         if !can {
@@ -752,7 +752,7 @@ impl ManagerView {
             return Some(field.clone());
         }
         let app = self.app.clone();
-        let field = cx.new(|cx| crate::proxy::ProxyField::new(app, key, window, cx));
+        let field = cx.new(|cx| fr_ui::proxy::ProxyField::new(app, key, window, cx));
         self.proxy_field = Some(field.clone());
         Some(field)
     }
@@ -838,7 +838,7 @@ impl ManagerView {
         }
         let place = (machine.clone(), self.app.read(cx).machine_name(&machine));
         let this = cx.entity().downgrade();
-        crate::ui::new_workspace_dialog(place, window, cx, move |name, machine, _, cx| {
+        fr_ui::ui::new_workspace_dialog(place, window, cx, move |name, machine, _, cx| {
             this.update(cx, |this, cx| {
                 let key = this
                     .app
@@ -875,7 +875,7 @@ impl ManagerView {
 
     fn rename_workspace(
         &mut self,
-        key: crate::machines::WorkspaceKey,
+        key: fr_ui::machines::WorkspaceKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -884,7 +884,7 @@ impl ManagerView {
         }
         let old = self.app.read(cx).workspace_name(&key).to_string();
         let app = self.app.clone();
-        crate::ui::ask_name(
+        fr_ui::ui::ask_name(
             tr("重命名工作区"),
             tr("新名称"),
             old,
@@ -900,7 +900,7 @@ impl ManagerView {
     /// 删掉一个工作区（先问一下）。每台电脑至少留一个。仓库还在列表里。
     fn delete_workspace(
         &mut self,
-        key: crate::machines::WorkspaceKey,
+        key: fr_ui::machines::WorkspaceKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -995,7 +995,7 @@ impl ManagerView {
             _ => String::new(),
         };
         let (app, id) = (self.app.clone(), server.id.clone());
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("移除主机 {name}？", name = server.name),
             tf!(
                 "{destination}\n{jump}{repos}主机上的内容不受影响。",
@@ -1066,12 +1066,12 @@ impl ManagerView {
                 machine = machine
             ));
         }
-        let terminals = crate::repo::parked_terminals_of(&entry, cx);
+        let terminals = fr_git::repo::parked_terminals_of(&entry, cx);
         if terminals > 0 {
             description.push('\n');
             description.push_str(&tf!("{n} 个后台终端将一并结束。", n = terminals));
         }
-        crate::ui::confirm(
+        fr_ui::ui::confirm(
             tf!("从列表中移除 {name}？", name = &name),
             description,
             tr("移除"),
@@ -1080,7 +1080,7 @@ impl ManagerView {
             cx,
             move |cx| {
                 app.update(cx, |app, cx| app.remove_repo(&entry, cx));
-                crate::repo::end_parked_terminals(&entry, cx);
+                fr_git::repo::end_parked_terminals(&entry, cx);
             },
         );
     }
@@ -1110,7 +1110,7 @@ impl ManagerView {
                         .py(px(4.))
                         .rounded(px(4.))
                         .bg(colors.muted.opacity(0.10))
-                        .font_family(crate::fonts::mono())
+                        .font_family(fr_ui::fonts::mono())
                         .text_color(colors.muted)
                         .whitespace_normal()
                         .child(command),
@@ -1147,7 +1147,7 @@ impl ManagerView {
                             .icon(ui::icon(IconName::Stethoscope))
                             .label(tr("诊断…"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                crate::diagnose::Diagnose::open(
+                                fr_ui::diagnose::Diagnose::open(
                                     this.app.clone(),
                                     &id,
                                     None,
@@ -1196,7 +1196,7 @@ impl ManagerView {
             }
             ConnStatus::Ready(conn) => {
                 let time = connect_time(conn.connect_time);
-                let text = match crate::machines::split_relay(key) {
+                let text = match fr_ui::machines::split_relay(key) {
                     // kuaid 的版本是那台电脑上常驻的那个报的：和 Kuai 同一个版本号，连接时不是这一版
                     // 的会被换掉，只有别的电脑上更新的 Kuai 升过它时才比这边新。经由哪台在名字
                     // 后面写着（列表里、上面的小标签），这里不重复
@@ -1208,7 +1208,7 @@ impl ManagerView {
                     None => tf!(
                         "已连接 · kuaid {version} · {git} · {time}{installed}",
                         version = conn.hello.version,
-                        git = crate::diagnose::git_label(&conn.hello.git),
+                        git = fr_ui::diagnose::git_label(&conn.hello.git),
                         time,
                         installed = if conn.installed {
                             tr(" · 已安装 kuaid")
@@ -1319,7 +1319,7 @@ impl ManagerView {
             )
             .into_any_element(),
         ];
-        let preset_count = crate::presets::all(&self.host_key(cx), cx).len();
+        let preset_count = fr_ui::presets::all(&self.host_key(cx), cx).len();
         rows.push(
             item(
                 Section::Presets,
@@ -1355,7 +1355,7 @@ impl ManagerView {
                     .px(px(16.))
                     .pt(px(12.))
                     .pb(px(4.))
-                    .text_size(crate::ui::text_px(11.))
+                    .text_size(fr_ui::ui::text_px(11.))
                     .text_color(colors.muted)
                     .child(tr("经此主机连接"))
                     .into_any_element(),
@@ -1440,7 +1440,7 @@ impl ManagerView {
                             )
                             .child(
                                 ui::clipped("servers-summary", summary)
-                                    .text_size(crate::ui::text_px(11.))
+                                    .text_size(fr_ui::ui::text_px(11.))
                                     .text_color(colors.muted),
                             ),
                     ),
@@ -1457,7 +1457,7 @@ impl ManagerView {
                     .children(rows),
             )
             .children(remove)
-            .child(crate::side_split::handle("servers-side-split", &self.app))
+            .child(fr_ui::side_split::handle("servers-side-split", &self.app))
             .into_any_element()
     }
 
@@ -1476,7 +1476,7 @@ impl ManagerView {
             let login: Option<SharedString> = app
                 .relayed_server(key)
                 .map(|server| server.destination.clone().into());
-            let via_name = crate::machines::split_relay(key).map(|(via, _)| app.machine_name(via));
+            let via_name = fr_ui::machines::split_relay(key).map(|(via, _)| app.machine_name(via));
             (app.machine_name(key), login, via_name)
         };
         let status = h_flex()
@@ -1587,7 +1587,7 @@ impl ManagerView {
             false => div().size(px(8.)).rounded_full().bg(dot).into_any_element(),
         };
         // 正在转发的端口（终端里点了主机上的 localhost 网址转过来的）：列出来，可以停掉
-        let forwards: Vec<AnyElement> = crate::port_forward::active(key, cx)
+        let forwards: Vec<AnyElement> = fr_ui::port_forward::active(key, cx)
             .into_iter()
             .map(|(port, local)| {
                 let id = key.to_string();
@@ -1597,7 +1597,7 @@ impl ManagerView {
                             .xsmall()
                             .ghost()
                             .label(tf!("停止转发 {port}（localhost:{local}）", port, local))
-                            .on_click(move |_, _, cx| crate::port_forward::stop(&id, port, cx)),
+                            .on_click(move |_, _, cx| fr_ui::port_forward::stop(&id, port, cx)),
                     )
                     .into_any_element()
             })
@@ -1652,7 +1652,7 @@ impl ManagerView {
                         .small()
                         .label(tr("诊断…"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            crate::diagnose::Diagnose::open(this.app.clone(), &id, None, window, cx)
+                            fr_ui::diagnose::Diagnose::open(this.app.clone(), &id, None, window, cx)
                         }))
                         .into_any_element(),
                 );
@@ -1800,7 +1800,7 @@ impl ManagerView {
                                 .gap(px(4.))
                                 .rounded(px(10.))
                                 .bg(secondary)
-                                .text_size(crate::ui::text_px(11.))
+                                .text_size(fr_ui::ui::text_px(11.))
                                 .text_color(colors.muted)
                                 // 工作区的色块：和会话页同一个颜色
                                 .child(ui::hue_mark(hue, 6.))
@@ -1827,7 +1827,7 @@ impl ManagerView {
                             .border_1()
                             .border_dashed()
                             .border_color(colors.border)
-                            .text_size(crate::ui::text_px(11.))
+                            .text_size(fr_ui::ui::text_px(11.))
                             .text_color(colors.muted)
                             .child(ui::icon_small(IconName::Plus))
                             .child(tr("工作区")),
@@ -2069,7 +2069,7 @@ impl ManagerView {
                                             .flex_1()
                                             .min_w_0()
                                             .child(div().text_sm().child(
-                                                crate::settings::base_name(&path).to_string(),
+                                                fr_ui::settings::base_name(&path).to_string(),
                                             ))
                                             .child(
                                                 ui::clipped(("discovered-path", ix), path.clone())
@@ -2402,7 +2402,7 @@ impl ManagerView {
             let bound = |entry: &RepoEntry| workspaces.iter().any(|(ws, ..)| holds(app, ws, entry));
             let total = repos.len();
             let unbound = repos.iter().filter(|entry| !bound(entry)).count();
-            let chosen = crate::machines::WorkspaceKey::new(key, &filter);
+            let chosen = fr_ui::machines::WorkspaceKey::new(key, &filter);
             let repos: Vec<RepoEntry> = repos
                 .into_iter()
                 .filter(|entry| match filter.as_str() {
@@ -2429,8 +2429,8 @@ impl ManagerView {
                 }));
                 // 新建终端（和工作区页、会话页的仓库右键一样）：到会话页显示
                 let place = menu_app.read(cx).repo_name(&entry);
-                let machine = crate::machines::machine_of(&entry).to_string();
-                let on_start: crate::presets::OnStart = Rc::new(move |start, _, cx| {
+                let machine = fr_ui::machines::machine_of(&entry).to_string();
+                let on_start: fr_ui::presets::OnStart = Rc::new(move |start, _, cx| {
                     let entry = term.1.clone();
                     term.0
                         .update(cx, |_, cx| {
@@ -2442,11 +2442,11 @@ impl ManagerView {
                     tr("新建终端"),
                     window,
                     cx,
-                    crate::presets::menu_builder(machine, place, on_start),
+                    fr_ui::presets::menu_builder(machine, place, on_start),
                 );
                 // 不在任何工作区里是「添加到工作区 ▸」；在的话是「打开工作区」，后面跟「添加到其他工作区 ▸」
-                let add = crate::ws_links::plain_add(&menu_app);
-                let menu = crate::ws_links::context_items(
+                let add = fr_ui::ws_links::plain_add(&menu_app);
+                let menu = fr_ui::ws_links::context_items(
                     menu, &menu_app, &entry, None, true, &add, window, cx,
                 );
                 let trees = at(&this);
@@ -2484,9 +2484,9 @@ impl ManagerView {
                 }
                 // 映射到本机只对直接连的服务器
                 let menu = match &entry.server {
-                    Some(server) if crate::machines::split_relay(server).is_none() => {
+                    Some(server) if fr_ui::machines::split_relay(server).is_none() => {
                         let path = entry.path.clone();
-                        crate::mapping::menu_items(menu, &menu_app, server, &path, true, &path, cx)
+                        fr_ui::mapping::menu_items(menu, &menu_app, server, &path, true, &path, cx)
                     }
                     _ => menu,
                 };
@@ -2522,7 +2522,7 @@ impl ManagerView {
                     entry: entry.clone(),
                     name: app.repo_name(entry),
                     aside: None,
-                    sub_names: crate::repo_rows::sub_names(app, entry, scanned.as_ref()),
+                    sub_names: fr_git::repo_rows::sub_names(app, entry, scanned.as_ref()),
                     scanned,
                     loading: scan.pending(entry),
                     offline: !live,
@@ -2562,7 +2562,7 @@ impl ManagerView {
             if let Some(server) = entry
                 .server
                 .clone()
-                .filter(|server| crate::machines::split_relay(server).is_none())
+                .filter(|server| fr_ui::machines::split_relay(server).is_none())
             {
                 let (map_app, path) = (self.app.clone(), entry.path.clone());
                 actions.push(
@@ -2573,7 +2573,7 @@ impl ManagerView {
                         .tooltip(tr("映射到本机…"))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            crate::mapping::map_dialog(
+                            fr_ui::mapping::map_dialog(
                                 map_app.clone(),
                                 server.clone(),
                                 path.clone(),
@@ -2652,10 +2652,10 @@ impl Render for ManagerView {
         };
         let background = theme.background;
         let viewport = window.viewport_size().width.as_f32();
-        let width = crate::repo::sidebar_open(&self.app.read(cx).settings.layout, viewport);
+        let width = fr_git::repo::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let selected = self.selected(cx);
         let side = self.render_side(&selected, width, colors, cx);
-        let compact = viewport < crate::repo_rows::COMPACT_BELOW;
+        let compact = viewport < fr_git::repo_rows::COMPACT_BELOW;
         // 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）；这台自己按左边选的那一项
         let relay = selected != self.host_key(cx);
         let mut parts: Vec<AnyElement> = Vec::new();
@@ -2681,7 +2681,7 @@ impl Render for ManagerView {
             let proxy = self
                 .proxy_field(&selected, window, cx)
                 .map(|field| field.into_any_element());
-            match crate::tasks::daemon::render(&self.app, &selected, proxy, window, cx) {
+            match fr_tasks::tasks::daemon::render(&self.app, &selected, proxy, window, cx) {
                 Some(daemon) => parts.push(daemon),
                 None if !relay => parts.push(
                     div()
@@ -2696,7 +2696,7 @@ impl Render for ManagerView {
         // 开着某个仓库的工作树页（还是这台主机的）：盖住仓库列表
         let worktrees = (self.worktrees.as_ref())
             .map(|(page, _)| page.clone())
-            .filter(|page| crate::machines::machine_of(page.read(cx).entry()) == selected);
+            .filter(|page| fr_ui::machines::machine_of(page.read(cx).entry()) == selected);
         if relay || self.section == Section::Repos {
             match worktrees {
                 Some(page) => parts.push(page.into_any_element()),
@@ -2707,7 +2707,7 @@ impl Render for ManagerView {
             parts.push(self.programs_page(&selected, cx).into_any_element());
         }
         if !relay && self.section == Section::Presets {
-            parts.push(crate::presets::host_section(&self.app, &selected, cx));
+            parts.push(fr_ui::presets::host_section(&self.app, &selected, cx));
             let loaded = self.app.read(cx).machine(&selected).is_some();
             if loaded && let Some(card) = self.skill_card(&selected, cx) {
                 parts.push(card.into_any_element());
@@ -2718,15 +2718,15 @@ impl Render for ManagerView {
             && self.section == Section::Maps
             && let Some(server) = self.app.read(cx).server(&selected).cloned()
         {
-            parts.push(crate::mapping::section(&self.app, &server, cx));
+            parts.push(fr_ui::mapping::section(&self.app, &server, cx));
         }
         h_flex()
             .size_full()
             .bg(background)
             // 拖左边那一栏的分隔条，见 side_split
             .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<crate::side_split::DragSide>, window, cx| {
-                    crate::side_split::drag(&this.app, event, window, cx);
+                |this, event: &DragMoveEvent<fr_ui::side_split::DragSide>, window, cx| {
+                    fr_ui::side_split::drag(&this.app, event, window, cx);
                     cx.notify();
                 },
             ))
