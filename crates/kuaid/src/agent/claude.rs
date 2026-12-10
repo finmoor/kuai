@@ -149,16 +149,51 @@ fn launch_env(start: &StartArgs) -> Vec<(String, String)> {
     env
 }
 
-/// 启动程序。预设命令的参数不带（cmd 里不好转义 JSON），环境变量见 [`launch_env`]。
-fn spawn(start: &StartArgs) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes)> {
+/// 启动程序。预设命令的参数不带（cmd 里不好转义 JSON），环境变量见 [`launch_env`]。`extra` 接在
+/// 参数后面。
+fn spawn(
+    start: &StartArgs,
+    extra: &[String],
+) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes)> {
     let env = launch_env(start);
     let mut env: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     env.extend(super::kuai_env(start));
-    crate::launch_env::spawn(&start.command, &args(start), &start.cwd, &DROP_ENV, &env)
+    let mut args = args(start);
+    args.extend_from_slice(extra);
+    crate::launch_env::spawn(&start.command, &args, &start.cwd, &DROP_ENV, &env)
+}
+
+/// 空的 MCP 配置，给 `--mcp-config`。
+const NO_MCP: &[u8] = br#"{"mcpServers":{}}"#;
+
+/// 列模型、读额度时不起 MCP 服务：问完就结束，起了用不上，还会在半路被结束（有的 MCP 服务因此留下
+/// 锁文件，之后起不来）。只带 `--strict-mcp-config` 时 `get_usage` 迟迟不答（2.1.341 实测，等 45 秒
+/// 三次两次没答），再给一份空的 `--mcp-config` 约 4 秒就答（不带时 9～17 秒）。JSON 经 cmd 传不了，写成文件。
+fn no_mcp_args() -> Vec<String> {
+    no_mcp_at(&crate::dirs::kuai_root().join("run").join("no-mcp.json"))
+}
+
+/// 文件写不了、路径经 cmd 传不过去时不带（照旧起 MCP）。
+fn no_mcp_at(path: &std::path::Path) -> Vec<String> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let ready = {
+        let _writing = lock(&WRITING);
+        let written = || {
+            let dir = path.parent().context("no parent")?;
+            std::fs::create_dir_all(dir)?;
+            super::write_atomic(path, NO_MCP)
+        };
+        std::fs::read(path).is_ok_and(|bytes| bytes == NO_MCP) || written().is_ok()
+    };
+    let path = path.to_string_lossy().into_owned();
+    match ready && crate::launch_env::passable(&path) {
+        true => vec!["--strict-mcp-config".into(), "--mcp-config".into(), path],
+        false => Vec::new(),
+    }
 }
 
 pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
-    let (tree, pipes) = spawn(start)?;
+    let (tree, pipes) = spawn(start, &[])?;
     let stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
     let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
@@ -233,7 +268,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         tier: String::new(),
         resume: String::new(),
     };
-    let (tree, pipes) = spawn(&start)?;
+    let (tree, pipes) = spawn(&start, &no_mcp_args())?;
     let killer = tree.killer();
     let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
@@ -299,7 +334,7 @@ pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
         tier: String::new(),
         resume: String::new(),
     };
-    let (tree, pipes) = spawn(&start)?;
+    let (tree, pipes) = spawn(&start, &no_mcp_args())?;
     let killer = tree.killer();
     let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;

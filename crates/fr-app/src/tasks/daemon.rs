@@ -150,6 +150,18 @@ pub fn render(
                 .child(facts.join(" · ")),
         )
         .child(div().flex_none().child(restart));
+    // 常驻进程经 ssh 拉起、带着 Redirection Guard（没能交给任务计划程序起：普通用户默认没有批处理
+    // 登录的权限，见 kuaid 的 `win_task`）：它开的终端进不了目录联接。这台的 Kuai 起来后会搬到桌面上
+    let guarded = (!local && !restarting)
+        .then_some(status.as_ref())
+        .flatten()
+        .filter(|status| status.info.guarded && status.info.session == Some(0))
+        .map(|_| {
+            div().px(px(14.)).pb(px(10.)).child(warning_note(
+                tr("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。"),
+                warning,
+            ))
+        });
     // 第二行：开机时启动
     let (title, description, on, usable, error): (&str, &str, bool, bool, Option<String>) =
         match local {
@@ -243,21 +255,7 @@ pub fn render(
                 .whitespace_normal()
                 .child(error)
         }))
-        .children(warn.map(|warn| {
-            h_flex()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(ui::RADIUS))
-                .bg(warning.opacity(0.12))
-                .text_xs()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(13.))
-                        .text_color(warning),
-                )
-                .child(div().min_w_0().whitespace_normal().child(warn))
-        }));
+        .children(warn.map(|warn| warning_note(warn, warning)));
     let third = div()
         .px(px(14.))
         .py(px(9.))
@@ -302,10 +300,28 @@ pub fn render(
                     .border_color(border)
                     .bg(secondary.opacity(0.5))
                     .child(first)
+                    .children(guarded)
                     .child(second)
                     .children(proxy)
                     .child(third),
             )
             .into_any_element(),
     )
+}
+
+/// 黄色的提示条：图标加一句话。
+fn warning_note(text: impl Into<SharedString>, warning: Hsla) -> Div {
+    h_flex()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(ui::RADIUS))
+        .bg(warning.opacity(0.12))
+        .text_xs()
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(13.))
+                .text_color(warning),
+        )
+        .child(div().min_w_0().whitespace_normal().child(text.into()))
 }

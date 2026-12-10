@@ -1,7 +1,8 @@
 //! 转接程序（`kuaid --connect`）：客户端每次经 ssh 启动它，它把 ssh 的标准输入输出接到常驻进程的
 //! 套接字上。接之前先办三件事：
 //!
-//! 1. 常驻进程没在跑就把它拉起来（Windows 上运行着 Kuai 的话请它来拉，常驻进程落在桌面上）。
+//! 1. 常驻进程没在跑就把它拉起来（Windows 上运行着 Kuai 的话请它来拉，常驻进程落在桌面上；经 ssh
+//!    来的交给任务计划程序拉，不带 sshd 的 Redirection Guard，见 [`crate::win_task`]）。
 //!    还是 1.x 的就请它原地换成自己这一版（过渡用，只留一版，见 [`upgrade_legacy`]）。
 //! 2. 常驻进程不是自己这一版、而且不比自己新，就让它原地换成自己这一版（终端会话留着）。
 //!    比自己新就不动它：别的电脑上有更新的客户端，新的 kuaid 认得旧客户端。
@@ -38,16 +39,22 @@ enum Started {
     Own(crate::win::Detached),
     /// 请运行着的 Kuai 拉起的（它说办了的时刻）：手里没有那个进程
     ByKuai(Instant),
+    /// 交给任务计划程序拉起的（运行任务的时刻）：手里没有那个进程；丢弃时删掉任务
+    ByTask {
+        at: Instant,
+        _task: crate::win_task::Scheduled,
+    },
 }
 
 #[cfg(windows)]
 impl Started {
-    /// 照着标准库的 `Child::try_wait`：`Some` 是它退出了（该再拉一次）。Kuai 拉起的看不到进程，
-    /// 过了 [`KUAI_WAIT`] 还连不上就当它没起来。
+    /// 照着标准库的 `Child::try_wait`：`Some` 是它退出了（该再拉一次）。Kuai、任务计划程序拉起的
+    /// 看不到进程，过了 [`KUAI_WAIT`]、[`TASK_WAIT`] 还连不上就当它没起来。
     fn try_wait(&mut self) -> std::io::Result<Option<()>> {
         match self {
             Started::Own(child) => child.try_wait(),
             Started::ByKuai(at) => Ok((at.elapsed() >= KUAI_WAIT).then_some(())),
+            Started::ByTask { at, .. } => Ok((at.elapsed() >= TASK_WAIT).then_some(())),
         }
     }
 }
@@ -55,9 +62,13 @@ impl Started {
 /// Kuai 说常驻进程拉起来了，等它听上端口最多这么久
 #[cfg(windows)]
 const KUAI_WAIT: Duration = Duration::from_secs(3);
+/// 任务计划程序起的常驻进程，等它听上管道最多这么久。普通用户默认没有批处理登录的权限，任务不运行，
+/// 等满了自己起
+#[cfg(windows)]
+const TASK_WAIT: Duration = Duration::from_secs(5);
 
-/// 拉起常驻进程、等它换完程序，最多等这么久
-const WAIT: Duration = Duration::from_secs(8);
+/// 拉起常驻进程、等它换完程序，最多等这么久（Windows 上可能先等满 [`TASK_WAIT`] 再自己起）
+const WAIT: Duration = Duration::from_secs(12);
 /// 日志文件超过这么大就从头写
 #[cfg(unix)]
 const LOG_LIMIT: u64 = 1 << 20;
@@ -119,6 +130,8 @@ pub fn connect() -> Result<()> {
             Ok(_) => break stream,
         }
     };
+    // 交给任务计划程序起的：连上了，删掉任务
+    drop(started);
     let mut stream = stream;
     let auth_sock = std::env::var("SSH_AUTH_SOCK")
         .ok()
@@ -252,8 +265,8 @@ fn connect_or_start(
                 Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
             };
         if need_start {
-            let first = started.is_none();
-            *started = Some(start_daemon(paths, first)?);
+            let previous = started.take();
+            *started = Some(start_daemon(paths, previous.as_ref())?);
         }
         ensure_time(
             deadline,
@@ -265,7 +278,7 @@ fn connect_or_start(
 
 /// 拉起常驻进程：自己一个会话，标准输入输出都不接在这条 ssh 连接上（不然 ssh 断不开）。
 #[cfg(unix)]
-fn start_daemon(paths: &Paths, _first: bool) -> Result<Child> {
+fn start_daemon(paths: &Paths, _previous: Option<&Child>) -> Result<Child> {
     use std::fs::OpenOptions;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -294,18 +307,54 @@ fn start_daemon(paths: &Paths, _first: bool) -> Result<Child> {
     cmd.spawn().context(tr("无法启动常驻进程"))
 }
 
-/// 拉起常驻进程。这台电脑上运行着 Kuai 就先请它来拉（常驻进程落在桌面上，见
-/// [`crate::win::ask_kuai`]），只问头一次；不然自己拉：脱离这条 ssh 连接的作业（不然连接一断就被
-/// sshd 杀掉），不带着我们的标准输入输出（它自己把输出接到日志文件上）。
+/// 拉起常驻进程（`previous` 是上一回怎么拉的、没拉起来）。依次：
+///
+/// 1. 这台电脑上运行着 Kuai 就请它来拉（常驻进程落在桌面上，见 [`crate::win::ask_kuai`]），只问头一次。
+/// 2. 我们带着 Redirection Guard（经 sshd 来的都带），自己拉的常驻进程跟着带、它开的终端进不了目录
+///    联接：交给任务计划程序拉（[`crate::win_task`]），只试一次。
+/// 3. 自己拉：脱离这条 ssh 连接的作业（不然连接一断就被 sshd 杀掉），不带着我们的标准输入输出（它
+///    自己把输出接到日志文件上）。
 #[cfg(windows)]
-fn start_daemon(paths: &Paths, first: bool) -> Result<Child> {
+fn start_daemon(paths: &Paths, previous: Option<&Child>) -> Result<Child> {
     let exe = crate::exe()?;
-    if first && crate::win::ask_kuai(&paths.run, &exe, None) {
+    if previous.is_none() && crate::win::ask_kuai(&paths.run, &exe, None) {
         return Ok(Started::ByKuai(Instant::now()));
+    }
+    match previous {
+        Some(Started::ByTask { .. }) => {
+            note(paths, "经任务计划程序启动的常驻进程未就绪，改为直接启动");
+        }
+        None | Some(Started::ByKuai(_)) if crate::win::redirect_guarded() => {
+            match crate::win_task::run(&paths.run, &exe, &["--spawn-daemon"]) {
+                Ok(task) => {
+                    return Ok(Started::ByTask {
+                        at: Instant::now(),
+                        _task: task,
+                    });
+                }
+                Err(err) => note(paths, &format!("无法经任务计划程序启动常驻进程：{err:#}")),
+            }
+        }
+        _ => {}
     }
     crate::win::spawn_detached(&exe, &["--daemon"])
         .map(Started::Own)
         .context(tr("无法启动常驻进程"))
+}
+
+/// 往常驻进程的日志里记一行。转接程序的标准错误接在 ssh 上，不往那里写。
+#[cfg(windows)]
+fn note(paths: &Paths, text: &str) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths.log());
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "[{secs}] {text}");
+    }
 }
 
 fn send(stream: &mut impl Write, method: &str, params: Value) -> Result<()> {

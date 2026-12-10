@@ -97,6 +97,29 @@ fn 初始化回的模型和命令() {
 }
 
 #[test]
+fn 列模型读额度不起_mcp_写一份空配置() {
+    let temp = crate::files::tests::TempDir::new();
+    let path = temp.0.join("run").join("no-mcp.json");
+    let shown = path.to_string_lossy().into_owned();
+    assert_eq!(
+        no_mcp_at(&path),
+        ["--strict-mcp-config", "--mcp-config", &shown]
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), NO_MCP);
+    // 被改过的写回去
+    std::fs::write(&path, b"{}").unwrap();
+    assert_eq!(no_mcp_at(&path).len(), 3);
+    assert_eq!(std::fs::read(&path).unwrap(), NO_MCP);
+}
+
+#[cfg(windows)]
+#[test]
+fn 列模型读额度_路径经_cmd_传不过去时照旧起_mcp() {
+    let temp = crate::files::tests::TempDir::new();
+    assert!(no_mcp_at(&temp.0.join("a&b").join("no-mcp.json")).is_empty());
+}
+
+#[test]
 fn 逐字输出的回复和一轮结束() {
     let (session, sink) = session();
     let mut handler = Handler::default();
@@ -728,7 +751,7 @@ fn settings_里设的环境变量交给程序() {
         tier: String::new(),
         resume: String::new(),
     };
-    let (tree, pipes) = spawn(&start).unwrap();
+    let (tree, pipes) = spawn(&start, &[]).unwrap();
     drop(pipes.stdin);
     let mut out = String::new();
     pipes.stdout.unwrap().read_to_string(&mut out).unwrap();
