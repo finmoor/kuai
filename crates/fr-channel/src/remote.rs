@@ -93,7 +93,7 @@ pub(crate) enum Pending {
     /// 终端的输出，和积着还没取走的有多少（见 [`crate::TERM_BACKLOG`]）
     Term(mpsc::UnboundedSender<Result<TermItem>>, Arc<Backlog>),
     /// 订阅 `state`：推来的快照、改动照做，交出整份
-    State(mpsc::UnboundedSender<Result<Store>>, StateFeed),
+    State(mpsc::UnboundedSender<Result<Store>>, Box<StateFeed>),
     /// 订阅 `sessions`：同上，交出整份会话列表
     TermList(mpsc::UnboundedSender<Result<Vec<TermInfo>>>, Items),
     /// 订阅 `archives`：同上，交出整份归档
@@ -595,7 +595,10 @@ impl Connection {
     /// 给一份新的。连接断了，流以一个错误结束。
     pub fn state_watch(&self) -> StateStream {
         let (tx, rx) = mpsc::unbounded();
-        let pending = Pending::State(tx.clone(), StateFeed::new(self.hello.os == "windows"));
+        let pending = Pending::State(
+            tx.clone(),
+            Box::new(StateFeed::new(self.hello.os == "windows")),
+        );
         let _cancel = self.subscribe(Topic::State, pending, move |err| {
             let _ = tx.unbounded_send(Err(err));
         });

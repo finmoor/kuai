@@ -249,7 +249,8 @@ impl Plain {
             '\n' => self.flush(out),
             // 回到这一行（折了行的是折出来的那一行）的开头
             '\r' => {
-                let pending = self.at > 0 && self.at == self.line.len() && self.at % self.cols == 0;
+                let pending =
+                    self.at > 0 && self.at == self.line.len() && self.at.is_multiple_of(self.cols);
                 let at = self.at - usize::from(pending);
                 self.at = at / self.cols * self.cols;
             }
@@ -303,11 +304,9 @@ impl Plain {
                 }
             }
             // 插进几个空格
-            '@' => {
-                if self.at <= self.line.len() {
-                    let blanks = std::iter::repeat_n(' ', count);
-                    self.line.splice(self.at..self.at, blanks);
-                }
+            '@' if self.at <= self.line.len() => {
+                let blanks = std::iter::repeat_n(' ', count);
+                self.line.splice(self.at..self.at, blanks);
             }
             _ => {}
         }

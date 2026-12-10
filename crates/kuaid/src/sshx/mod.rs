@@ -606,7 +606,7 @@ mod tests {
         // 不许问人：存着的照答，别的不答；没存密码的跳板机直接失败（用客户端的标记，不问）
         let (cmd, tags) = build(&saved, ("web", "true"), &askpass, true).unwrap();
         let tag = env_of(&cmd, fr_core::askpass::TAG_ENV).unwrap();
-        assert_eq!(tags, [tag.clone()]);
+        assert_eq!(tags, std::slice::from_ref(&tag));
         assert!(!args(&cmd).contains(&"BatchMode=yes".into()));
         let hops = env_of(&cmd, hop::HOPS_ENV).unwrap();
         assert!(hops.contains("BatchMode=yes"), "{hops}");
