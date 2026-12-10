@@ -40,7 +40,7 @@ const CANDIDATES: [&str; 10] = [
 ];
 
 /// 组件库的基准字号（rem）在界面字号是默认值时多大：界面上的字号都是照它定的
-pub const BASE_REM: f32 = 16.;
+pub(crate) const BASE_REM: f32 = 16.;
 /// 对话视图的正文在默认字号下多大
 pub const CHAT_BODY: f32 = 14.;
 /// 系统默认的界面字体（组件库认的名字）
@@ -113,12 +113,12 @@ fn usable_ui(name: &str) -> &str {
 }
 
 /// 界面字号是 `size` 时组件库的基准字号（rem）。
-pub fn rem_for(size: u8) -> f32 {
+pub(crate) fn rem_for(size: u8) -> f32 {
     BASE_REM * f32::from(size) / f32::from(UI_SIZE)
 }
 
 /// 对话视图的正文多大：设了的用设的，没设的跟着界面字号按比例变。
-pub fn chat_size(settings: &Settings) -> f32 {
+pub(crate) fn chat_size(settings: &Settings) -> f32 {
     match settings.chat_font_size {
         Some(size) => f32::from(size),
         None => CHAT_BODY * f32::from(settings.ui_font_size) / f32::from(UI_SIZE),

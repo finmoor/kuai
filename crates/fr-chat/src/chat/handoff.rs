@@ -16,12 +16,12 @@ use gpui_kit::*;
 /// 能接手的一个预设。
 #[derive(Clone)]
 pub struct Choice {
-    pub id: String,
-    pub name: String,
-    pub icon: String,
-    pub hue: Option<usize>,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) icon: String,
+    pub(crate) hue: Option<usize>,
     /// 订阅本周已用多少（「本周额度已用 34%」）；还没问到是 None
-    pub used: Option<String>,
+    pub(crate) used: Option<String>,
 }
 
 /// 主机 `machine` 上能接手的预设：能开成对话的、没隐藏的，按排的先后。

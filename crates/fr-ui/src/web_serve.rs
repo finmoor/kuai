@@ -80,7 +80,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// 仓库里 `path`（相对仓库根、`/` 分隔）交给浏览器打开的地址（一次性的，见模块说明）。第一次用时
 /// 起服务；`channel` 是这个仓库现在的通道，同一个仓库再来时换成它（连接断过、换过）。
-pub fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String, String> {
+pub(crate) fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String, String> {
     let mut server = lock(&SERVER);
     if server.is_none() {
         *server = Some(start().map_err(|err| tf!("无法启动本机网页服务：{err}", err))?);
@@ -114,7 +114,7 @@ pub fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String
 }
 
 /// 主机 `server` 连上了：这台主机上的仓库换到新的连接上读。
-pub fn connected(server: &str, channel: &Channel) {
+pub(crate) fn connected(server: &str, channel: &Channel) {
     let guard = lock(&SERVER);
     let Some(running) = guard.as_ref() else {
         return;
@@ -130,7 +130,7 @@ pub fn connected(server: &str, channel: &Channel) {
 /// 键满足 `gone` 的主机改了地址、跳板机，或者删掉了：那几台上的仓库的口令、还没用的票都作废，
 /// 浏览器里开着的页面再要文件时说地址已失效。不然改成另一台以后，旧地址读到的是新那台上同一路径
 /// 的仓库。
-pub fn forget_servers(gone: impl Fn(&str) -> bool) {
+pub(crate) fn forget_servers(gone: impl Fn(&str) -> bool) {
     let guard = lock(&SERVER);
     let Some(running) = guard.as_ref() else {
         return;

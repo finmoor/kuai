@@ -23,7 +23,7 @@ use super::files::{
     same_version, split,
 };
 use super::{Page, RepoView};
-pub use fr_ui::copies::new_copy_dir;
+pub(crate) use fr_ui::copies::new_copy_dir;
 
 /// 一次最多上传这么多个文件（拖进来一个很大的目录时先拦住）
 const UPLOAD_MAX: usize = 5000;

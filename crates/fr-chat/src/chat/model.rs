@@ -14,26 +14,26 @@ use fr_core::tf;
 
 /// 过程里的一行：一条，或者连着的几条读取、改文件合成一行（值是条目在 `items` 里的位置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     One(usize),
     Reads(Vec<usize>),
     Edits(Vec<usize>),
 }
 
 impl Step {
-    pub fn items(&self) -> &[usize] {
+    pub(crate) fn items(&self) -> &[usize] {
         match self {
             Step::One(at) => std::slice::from_ref(at),
             Step::Reads(list) | Step::Edits(list) => list,
         }
     }
 
-    pub fn first(&self) -> usize {
+    pub(crate) fn first(&self) -> usize {
         self.items()[0]
     }
 
     /// 是工具调用：进行中的一轮里连着的几行合成一段。
-    pub fn is_tool(&self, items: &[Item]) -> bool {
+    pub(crate) fn is_tool(&self, items: &[Item]) -> bool {
         match self {
             Step::One(at) => is_tool(&items[*at]),
             Step::Reads(_) | Step::Edits(_) => true,
@@ -43,7 +43,7 @@ impl Step {
 
 /// 一轮怎么结束的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum End {
+pub(crate) enum End {
     Running,
     /// 做完了，用了多久（毫秒）
     Done(u64),
@@ -64,20 +64,20 @@ impl End {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Turn {
+pub(crate) struct Turn {
     /// 带起它的那句话
-    pub head: Option<usize>,
-    pub steps: Vec<Step>,
+    pub(crate) head: Option<usize>,
+    pub(crate) steps: Vec<Step>,
     /// 结束了的一轮里提出的计划：不折起来
-    pub plans: Vec<usize>,
+    pub(crate) plans: Vec<usize>,
     /// 最后的回答、出错（结束了的一轮才分）
-    pub answer: Vec<usize>,
-    pub end: End,
+    pub(crate) answer: Vec<usize>,
+    pub(crate) end: End,
 }
 
 impl Turn {
     /// 这一轮的第一条（折叠行、改动这些现算的行的 key 从它来）。
-    pub fn first(&self) -> Option<usize> {
+    pub(crate) fn first(&self) -> Option<usize> {
         self.head
             .or_else(|| self.steps.first().map(Step::first))
             .or_else(|| self.plans.first().copied())
@@ -85,7 +85,7 @@ impl Turn {
     }
 
     /// 过程里调用了几次工具。
-    pub fn tools(&self, items: &[Item]) -> usize {
+    pub(crate) fn tools(&self, items: &[Item]) -> usize {
         self.steps
             .iter()
             .flat_map(Step::items)
@@ -95,14 +95,14 @@ impl Turn {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Block {
+pub(crate) enum Block {
     /// 一轮外的一条：提示、出错
     Plain(usize),
     Turn(Turn),
 }
 
 /// 工具调用：命令、改文件、读取搜索、别的工具、待办。
-pub fn is_tool(item: &Item) -> bool {
+pub(crate) fn is_tool(item: &Item) -> bool {
     matches!(
         item.body,
         Body::Command { .. } | Body::Edit { .. } | Body::Tool { .. } | Body::Todo { .. }
@@ -110,7 +110,7 @@ pub fn is_tool(item: &Item) -> bool {
 }
 
 /// 读取、搜索这类：连着的合成一行。
-pub fn is_read(item: &Item) -> bool {
+pub(crate) fn is_read(item: &Item) -> bool {
     matches!(
         &item.body,
         Body::Tool { class, .. } if matches!(
@@ -140,7 +140,7 @@ fn hidden(item: &Item) -> bool {
 }
 
 /// 把条目分成一块块。`live`：程序正在干活（最后一轮还没结束，不分回答）。
-pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
+pub(crate) fn blocks(items: &[Item], live: bool) -> Vec<Block> {
     #[derive(Default)]
     struct Open {
         head: Option<usize>,
@@ -209,7 +209,7 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
 }
 
 /// 过程里的条目合成一行行：连着的读取、搜索一行，连着的改文件一行。
-pub fn group(items: &[Item], body: &[usize]) -> Vec<Step> {
+pub(crate) fn group(items: &[Item], body: &[usize]) -> Vec<Step> {
     let mut out: Vec<Step> = Vec::new();
     for &at in body {
         let item = &items[at];
@@ -226,12 +226,12 @@ pub fn group(items: &[Item], body: &[usize]) -> Vec<Step> {
 
 /// 进行中的一轮里的一行：照常一行，或者连着的几次工具调用合成一段（值是 `steps` 里的位置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Live {
+pub(crate) enum Live {
     One(usize),
     Run(Vec<usize>),
 }
 
-pub fn live(items: &[Item], steps: &[Step]) -> Vec<Live> {
+pub(crate) fn live(items: &[Item], steps: &[Step]) -> Vec<Live> {
     fn flush(run: &mut Vec<usize>, out: &mut Vec<Live>) {
         match run.len() {
             0 => {}
@@ -257,12 +257,12 @@ pub fn live(items: &[Item], steps: &[Step]) -> Vec<Live> {
 
 /// 一轮里改了的一个文件：这一轮里改它的几次的对比连在一起。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileChange {
-    pub path: String,
-    pub op: EditOp,
-    pub hunks: Vec<Hunk>,
-    pub added: u32,
-    pub removed: u32,
+pub(crate) struct FileChange {
+    pub(crate) path: String,
+    pub(crate) op: EditOp,
+    pub(crate) hunks: Vec<Hunk>,
+    pub(crate) added: u32,
+    pub(crate) removed: u32,
 }
 
 /// 改成了的改文件条目（出错、拒绝的不算）。
@@ -275,13 +275,13 @@ fn done_edits<'a>(items: &'a [Item], steps: &'a [Step]) -> impl Iterator<Item = 
 }
 
 /// 这一轮有没有改成了的文件（排列表时每次都要问，不拼对比）。
-pub fn has_changes(items: &[Item], steps: &[Step]) -> bool {
+pub(crate) fn has_changes(items: &[Item], steps: &[Step]) -> bool {
     done_edits(items, steps)
         .any(|item| matches!(&item.body, Body::Edit { files, .. } if !files.is_empty()))
 }
 
 /// 这一轮改了的文件，按头一次改它的先后。
-pub fn changes(items: &[Item], steps: &[Step]) -> Vec<FileChange> {
+pub(crate) fn changes(items: &[Item], steps: &[Step]) -> Vec<FileChange> {
     let mut out: Vec<FileChange> = Vec::new();
     for item in done_edits(items, steps) {
         let Body::Edit { files, .. } = &item.body else {
@@ -308,7 +308,7 @@ pub fn changes(items: &[Item], steps: &[Step]) -> Vec<FileChange> {
 }
 
 /// 一条的指纹：内容变了、高度可能跟着变的才算进来（列表按它决定要不要重新量这一行）。
-pub fn sig(item: &Item) -> u64 {
+pub(crate) fn sig(item: &Item) -> u64 {
     let mut h = DefaultHasher::new();
     (&item.id, item.status, item.end.is_some()).hash(&mut h);
     match &item.body {
@@ -349,7 +349,7 @@ pub fn sig(item: &Item) -> u64 {
 }
 
 /// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「出错」；没写怎么结束的写几步。
-pub fn fold_label(end: End, tools: usize) -> String {
+pub(crate) fn fold_label(end: End, tools: usize) -> String {
     match end {
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
@@ -362,7 +362,7 @@ pub fn fold_label(end: End, tools: usize) -> String {
 }
 
 /// 用时：「6.2 秒」「42 秒」「1 分 05 秒」（十秒以上和任务页的写法一样）。
-pub fn duration_label(ms: u64) -> String {
+pub(crate) fn duration_label(ms: u64) -> String {
     match ms / 1000 {
         secs @ 0..10 => tf!("{s} 秒", s = format!("{}.{}", secs, ms % 1000 / 100)),
         secs => fr_core::task_text::duration(secs),
@@ -370,7 +370,7 @@ pub fn duration_label(ms: u64) -> String {
 }
 
 /// 路径在工作目录下面的只写相对的。
-pub fn short_path(path: &str, cwd: &str) -> String {
+pub(crate) fn short_path(path: &str, cwd: &str) -> String {
     let cwd = cwd.trim_end_matches(['/', '\\']);
     // 两种斜杠算一样（程序报 `C:\a\b`，仓库写成 `C:/a/b`），不分大小写
     let norm = |byte: u8| match byte {
@@ -390,7 +390,7 @@ pub fn short_path(path: &str, cwd: &str) -> String {
 }
 
 /// 模型的名字：「claude-opus-5-5」→「Opus 5.5」；认不出的原样（能力里有名字的先用那个）。
-pub fn model_label(model: &str) -> String {
+pub(crate) fn model_label(model: &str) -> String {
     // 后面带的上下文档位（`[1m]`）不写
     let base = match model.split_once('[') {
         Some((base, _)) if model.ends_with(']') => base,
@@ -422,7 +422,7 @@ pub fn model_label(model: &str) -> String {
 }
 
 /// token 数写短：「980」「43k」「1.2M」。
-pub fn tokens_label(n: u64) -> String {
+pub(crate) fn tokens_label(n: u64) -> String {
     match n {
         0..1000 => n.to_string(),
         1000..1_000_000 => format!("{}k", (n + 500) / 1000),

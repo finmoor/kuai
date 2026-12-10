@@ -272,7 +272,7 @@ fn resolved(store: &fr_core::store::Store) -> Host {
 }
 
 /// 主机的状态变了（或者程序刚启动）：换成这一份。返回预设变了没有（快捷键跟着预设走）。
-pub fn sync(machines: &HashMap<String, crate::machines::Machine>, cx: &mut App) -> bool {
+pub(crate) fn sync(machines: &HashMap<String, crate::machines::Machine>, cx: &mut App) -> bool {
     let next: HashMap<String, Host> = machines
         .iter()
         .map(|(key, machine)| (key.clone(), resolved(&machine.store)))
@@ -464,7 +464,7 @@ const LOGOS: [(&str, &[u8], Option<u32>); 4] = [
 const LOGO_DIR: &str = "kuai/logos/";
 
 /// 自己加的预设可以挑的线条图标。
-pub const GLYPHS: [&str; 12] = [
+pub(crate) const GLYPHS: [&str; 12] = [
     "play", "terminal", "sparkles", "code", "rocket", "globe", "wrench", "package", "server",
     "database", "bot", "zap",
 ];
@@ -827,12 +827,12 @@ pub fn first_buttons(
 }
 
 /// 「管理预设…」：到「管理此主机」的预设那一项（当前窗口的那台主机）。
-pub fn open_manage(cx: &mut App) {
+pub(crate) fn open_manage(cx: &mut App) {
     crate::hooks::host_page(crate::hooks::HostPage::Presets, cx);
 }
 
 /// 「运行命令…」：问一条命令，开一个终端输入它；勾了「同时存为预设」的另外给主机 `machine` 存一个预设。
-pub fn run_dialog(
+pub(crate) fn run_dialog(
     machine: SharedString,
     place: SharedString,
     on_start: OnStart,
@@ -1906,6 +1906,30 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
     });
 }
 
+/// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
+/// 自己起了名字的照写。
+pub fn program_name(preset: &Preset, chat: bool) -> String {
+    let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
+    let builtin = || {
+        builtins()
+            .iter()
+            .any(|own| own.id == preset.id && own.name == preset.name)
+    };
+    match agent {
+        Some(agent) if chat && builtin() => agent.label().to_string(),
+        _ => preset.name.clone(),
+    }
+}
+
+/// 模型能选的思考深度，最前面是「默认」（空的：用程序自己的设置，用户在程序里设过的照用）。
+pub fn effort_levels(model: &Model) -> Vec<String> {
+    let mut levels = model.efforts.clone();
+    if !levels.is_empty() && !levels.iter().any(String::is_empty) {
+        levels.insert(0, String::new());
+    }
+    levels
+}
+
 #[cfg(test)]
 mod tests {
     // 不用 `super::*`：那样会把界面库的 `test` 宏也带进来，盖掉标准的 `#[test]`
@@ -2193,28 +2217,4 @@ mod tests {
             }
         }
     }
-}
-
-/// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
-/// 自己起了名字的照写。
-pub fn program_name(preset: &Preset, chat: bool) -> String {
-    let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
-    let builtin = || {
-        builtins()
-            .iter()
-            .any(|own| own.id == preset.id && own.name == preset.name)
-    };
-    match agent {
-        Some(agent) if chat && builtin() => agent.label().to_string(),
-        _ => preset.name.clone(),
-    }
-}
-
-/// 模型能选的思考深度，最前面是「默认」（空的：用程序自己的设置，用户在程序里设过的照用）。
-pub fn effort_levels(model: &Model) -> Vec<String> {
-    let mut levels = model.efforts.clone();
-    if !levels.is_empty() && !levels.iter().any(String::is_empty) {
-        levels.insert(0, String::new());
-    }
-    levels
 }

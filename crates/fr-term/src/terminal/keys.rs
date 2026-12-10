@@ -8,7 +8,7 @@ use gpui_kit::Keystroke;
 
 /// 滚轮交给谁。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WheelTarget {
+pub(crate) enum WheelTarget {
     /// 程序要了鼠标（Claude Code、开了鼠标的 vim、htop）：照实报给它，它自己翻
     Report,
     /// 全屏的程序没要鼠标（less、vim）：没有可以往回翻的输出，当上下键
@@ -18,7 +18,7 @@ pub enum WheelTarget {
 }
 
 /// 按着 Shift 总是翻终端记着的输出，不交给程序（和 Windows 终端一样）。
-pub fn wheel_target(mode: TermMode, shift: bool) -> WheelTarget {
+pub(crate) fn wheel_target(mode: TermMode, shift: bool) -> WheelTarget {
     if shift {
         WheelTarget::Scrollback
     } else if mode.intersects(TermMode::MOUSE_MODE) {
@@ -32,7 +32,7 @@ pub fn wheel_target(mode: TermMode, shift: bool) -> WheelTarget {
 
 /// 这个按键要发的字节；`None` 表示不是这里管的（普通打字，或者只按了修饰键），见
 /// [`fr_core::keys::encode`]。`app_cursor`：程序把方向键切到了「应用模式」。
-pub fn encode(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
+pub(crate) fn encode(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let mods = &keystroke.modifiers;
     if mods.platform {
         return None;
@@ -48,7 +48,7 @@ pub fn encode(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
 }
 
 /// 滚一格滚轮报给要了鼠标的程序的字节（见 [`mouse_report`]）：上 64、下 65。
-pub fn wheel_report(
+pub(crate) fn wheel_report(
     up: bool,
     col: usize,
     row: usize,
@@ -64,7 +64,7 @@ pub fn wheel_report(
 /// `col`、`row` 从 0 起。程序开了 SGR（`sgr`）就用它（松开用小写 m，按键号不变），开了 UTF-8 坐标
 /// （`utf8`）次之，都没开是最早的写法（松开不分哪个键，按键号是 3）；后两种表示不了的坐标（最早的
 /// 写法超过 223）不报。
-pub fn mouse_report(
+pub(crate) fn mouse_report(
     button: u8,
     release: bool,
     col: usize,
@@ -93,7 +93,7 @@ pub fn mouse_report(
     Some(out)
 }
 
-pub use fr_core::keys::paste;
+pub(crate) use fr_core::keys::paste;
 
 #[cfg(test)]
 mod tests {

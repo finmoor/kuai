@@ -37,8 +37,8 @@ const SHOWN_MAX: usize = 60;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Spot {
     /// 在源里的字节范围（行内代码连同两边的反引号）
-    pub range: Range<usize>,
-    pub target: Target,
+    pub(crate) range: Range<usize>,
+    pub(crate) target: Target,
 }
 
 /// `text`（Markdown 源）里能当链接的各处，按先后：行内代码整段是一个网址、路径的，正文里的路径。

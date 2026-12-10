@@ -6,7 +6,7 @@ use fr_core::graph::{Segment, SegmentKind};
 use gpui_kit::*;
 
 /// 每条泳道的宽度
-pub const LANE_WIDTH: f32 = 14.;
+pub(crate) const LANE_WIDTH: f32 = 14.;
 /// 提交图那一列最多画多少条泳道，再多的往右截掉（截掉的线段 fr-core 不存，见那边的说明）
 pub const MAX_LANES: u16 = fr_core::graph::MAX_LANES;
 const LINE_WIDTH: f32 = 2.;
@@ -17,7 +17,7 @@ const PALETTE: [u32; 10] = [
     0x6fcf97,
 ];
 
-pub fn lane_color(index: u8) -> Hsla {
+pub(crate) fn lane_color(index: u8) -> Hsla {
     rgb(PALETTE[index as usize % PALETTE.len()]).into()
 }
 

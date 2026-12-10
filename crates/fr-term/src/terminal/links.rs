@@ -73,15 +73,15 @@ pub struct LinkBase {
 }
 
 /// 现拿仓库通道（见 [`LinkBase::channel`]）。
-pub type ChannelNow = Rc<dyn Fn(&App) -> Option<Channel>>;
+pub(crate) type ChannelNow = Rc<dyn Fn(&App) -> Option<Channel>>;
 
 /// 鼠标底下的链接：从哪一格到哪一格（含），单击时打开什么。
 #[derive(Clone, PartialEq)]
 pub(super) struct Hover {
-    pub start: GridPoint,
-    pub end: GridPoint,
+    pub(crate) start: GridPoint,
+    pub(crate) end: GridPoint,
     /// 没按 Ctrl、停够了显示的：画虚线、出提示，单击不打开
-    pub soft: bool,
+    pub(crate) soft: bool,
     open: Open,
 }
 
@@ -100,8 +100,8 @@ struct Candidate {
 
 /// 右键点在网址、路径上：菜单列它的几项（见 [`fill_menu`]）。
 pub(super) struct LinkMenu {
-    pub start: GridPoint,
-    pub end: GridPoint,
+    pub(crate) start: GridPoint,
+    pub(crate) end: GridPoint,
     /// 菜单顶上那一行：认出来的写法（路径带着行号）
     shown: String,
     state: MenuState,
@@ -149,9 +149,9 @@ pub(super) struct LinkUi {
     /// 终端开在哪个仓库：认路径用；没有就只认网址
     base: Option<LinkBase>,
     /// 鼠标底下的链接：按着 Ctrl 的画下划线，单击打开；没按 Ctrl、停够了的画虚线、出提示
-    pub hover: Option<Hover>,
+    pub(crate) hover: Option<Hover>,
     /// 鼠标最后在终端里的哪里（离开了是 None）、那时按着 Ctrl 没有：按下、松开 Ctrl 时重新看
-    pub mouse_at: Option<Point<Pixels>>,
+    pub(crate) mouse_at: Option<Point<Pixels>>,
     ctrl: bool,
     /// 问过的路径在不在（按 [`ask_key`]：同一个写法在不同的目录下是不同的文件）
     checked: HashMap<String, Checked>,
@@ -165,7 +165,7 @@ pub(super) struct LinkUi {
     rested: bool,
     rest_task: Option<Task<()>>,
     /// 右键点在了网址、路径上（菜单开着时也在）
-    pub menu: Option<LinkMenu>,
+    pub(crate) menu: Option<LinkMenu>,
     /// 开着的链接菜单：路径问到了以后重画它
     menu_view: Option<(WeakEntity<PopupMenu>, AnyWindowHandle)>,
     /// 提示：文字、做好的提示框（文字变了才重做）

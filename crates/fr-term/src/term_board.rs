@@ -108,7 +108,7 @@ pub enum Agent {
 
 impl Agent {
     /// 对话会话的程序算哪一档。
-    pub fn of_chat(agent: fr_core::agent::Agent) -> Agent {
+    pub(crate) fn of_chat(agent: fr_core::agent::Agent) -> Agent {
         match agent {
             fr_core::agent::Agent::Claude => Agent::Claude,
             fr_core::agent::Agent::Codex => Agent::Codex,
@@ -118,7 +118,7 @@ impl Agent {
     }
 
     /// 进程名（或者命令的第一个词）是哪家的；不是 AI 程序是 None。
-    pub fn of(program: &str) -> Option<Agent> {
+    pub(crate) fn of(program: &str) -> Option<Agent> {
         let name = program.trim().to_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
         match name {
@@ -159,7 +159,11 @@ const LAUNCHERS: &[&str] = &[
 ];
 
 /// 终端里跑的是哪一类：先看进程名，认不出（node 这类）再看这个终端是从哪个预设开的。
-pub fn kind_of(programs: Option<&[String]>, alive: bool, start: Option<&presets::Start>) -> Kind {
+pub(crate) fn kind_of(
+    programs: Option<&[String]>,
+    alive: bool,
+    start: Option<&presets::Start>,
+) -> Kind {
     if !alive {
         return Kind::Shell;
     }
@@ -185,7 +189,7 @@ pub fn kind_of(programs: Option<&[String]>, alive: bool, start: Option<&presets:
 }
 
 /// 按最近一次输出、最近一次看它的时刻和里面跑的程序算状态。`wait`：AI 终端静默多久算待查看。
-pub fn state_of(
+pub(crate) fn state_of(
     last_output: Option<Instant>,
     seen: Option<Instant>,
     kind: Kind,
@@ -211,7 +215,7 @@ pub fn state_of(
 
 /// 钩子报着状态的 AI 终端（[`TermInfo::hook`]）：在干的是运行中；等确认、做完以后没看过的算待查看，
 /// 不等时长；看过的是静默，还没干过活的是空闲。`work`：最近一次停下的时刻。
-pub fn hook_state(
+pub(crate) fn hook_state(
     hook: fr_core::protocol::HookState,
     work: Option<Instant>,
     seen: Option<Instant>,
@@ -227,7 +231,7 @@ pub fn hook_state(
 }
 
 /// 对话会话的状态（kuaid 报的，见 [`Row::agent`]）：一轮做完（闲着、停了、出错）以后没看过的算待查看。
-pub fn agent_state(
+pub(crate) fn agent_state(
     status: fr_core::agent::Status,
     work: Option<Instant>,
     seen: Option<Instant>,
@@ -322,9 +326,9 @@ pub struct Row {
     /// 所在主机连着
     pub online: bool,
     /// 最近一次输出的时刻：AI 终端是最近一次干活的（见 [`Listed::active`]）
-    pub last_output: Option<Instant>,
+    pub(crate) last_output: Option<Instant>,
     /// 开出来的时刻（这台电脑的 Unix 秒）
-    pub born: u64,
+    pub(crate) born: u64,
     /// 除了 shell 还在跑的程序（kuaid 随列表推）。空着是不知道
     pub programs: Option<Vec<String>>,
     /// 定时任务开出来的：哪个任务的哪一次
@@ -338,7 +342,7 @@ pub struct Row {
     /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
     pub start: Option<presets::Start>,
     /// 要运行的命令、对话会话的程序在等主机的代理就绪（见 `fr_ui::proxy`）
-    pub wait: Option<fr_core::proxy::Wait>,
+    pub(crate) wait: Option<fr_core::proxy::Wait>,
     /// 为它新建的工作树：结束时问要不要删（见 `term_overview/worktree.rs`）
     pub made: Option<fr_core::worktree::Made>,
     /// 休眠了（对话会话只有「休眠了」，别的是空的）：整行淡一档，终端底下一条说明
@@ -353,13 +357,13 @@ pub struct Row {
 pub struct TaskMark {
     pub task: String,
     pub run: String,
-    pub name: SharedString,
+    pub(crate) name: SharedString,
     /// 本该运行的时间（任务所在主机的时间）
-    pub at: fr_core::schedule::Wall,
+    pub(crate) at: fr_core::schedule::Wall,
     /// 实际开始的时刻（Unix 秒）：同一分钟里手动运行了几次时，名字里靠它的秒数区分
-    pub started: u64,
+    pub(crate) started: u64,
     /// 开在新建的工作树里
-    pub worktree: bool,
+    pub(crate) worktree: bool,
 }
 
 /// 终端里跑的是哪一类程序：会话页侧栏按它挑图标。
@@ -375,7 +379,7 @@ pub enum Program {
     Unknown,
 }
 
-pub use fr_core::session_name::AGENTS;
+pub(crate) use fr_core::session_name::AGENTS;
 
 impl Row {
     pub fn program(&self) -> Program {
@@ -418,7 +422,7 @@ impl Row {
     }
 
     /// 静默、待查看了多久（从最后一次输出算）；在运行、不知道的是 None。
-    pub fn quiet_for(&self) -> Option<Duration> {
+    pub(crate) fn quiet_for(&self) -> Option<Duration> {
         if !self.alive || !self.online {
             return None;
         }
@@ -441,7 +445,7 @@ pub fn span(duration: Duration) -> String {
 }
 
 /// 状态写成一个词（行尾、标签、提示里）：静默的、待查看的带上多久。
-pub fn state_words(row: &Row) -> String {
+pub(crate) fn state_words(row: &Row) -> String {
     if !row.online {
         return tr("状态未知").to_string();
     }
@@ -1154,7 +1158,7 @@ impl TermBoard {
     }
 
     /// 是定时任务开出来、还算那个任务的终端（只在任务页里看）。
-    pub fn is_task(&self, id: &TermId) -> bool {
+    pub(crate) fn is_task(&self, id: &TermId) -> bool {
         self.task_marks.contains_key(id)
     }
 
@@ -1416,7 +1420,7 @@ impl TermBoard {
 
     /// 这个会话在等代理就绪（[`Row::wait`]，不另算整行）。
     /// 终端 `id` 休眠了：kuaid 随列表报的（[`fr_core::protocol::TermInfo::slept`]）。
-    pub fn slept_of(&self, id: &TermId) -> Option<&fr_core::protocol::TermSlept> {
+    pub(crate) fn slept_of(&self, id: &TermId) -> Option<&fr_core::protocol::TermSlept> {
         self.lists
             .get(&id.machine)?
             .iter()
@@ -1426,7 +1430,7 @@ impl TermBoard {
             .as_ref()
     }
 
-    pub fn wait_of(&self, id: &TermId) -> Option<&fr_core::proxy::Wait> {
+    pub(crate) fn wait_of(&self, id: &TermId) -> Option<&fr_core::proxy::Wait> {
         self.lists
             .get(&id.machine)?
             .iter()

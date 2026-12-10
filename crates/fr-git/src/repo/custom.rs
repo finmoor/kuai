@@ -20,9 +20,9 @@ use super::RepoView;
 /// 右键点的是什么：没有的那几样空着。
 #[derive(Clone, Default)]
 pub(super) struct At {
-    pub sha: Option<String>,
-    pub branch: Option<String>,
-    pub file: Option<String>,
+    pub(crate) sha: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) file: Option<String>,
 }
 
 impl At {

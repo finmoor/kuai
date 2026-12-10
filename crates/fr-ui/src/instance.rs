@@ -310,11 +310,11 @@ mod imp {
     }
 
     /// 我们守的管道叫什么。
-    pub fn pipe_name(key: &str) -> Option<String> {
+    pub(crate) fn pipe_name(key: &str) -> Option<String> {
         Some(name_of(key))
     }
 
-    pub struct Guard(*mut c_void);
+    pub(crate) struct Guard(*mut c_void);
 
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -324,7 +324,7 @@ mod imp {
     }
 
     /// 建互斥量；已经有了（另一个 Kuai 在运行）返回 None。
-    pub fn take(key: &str, _settings: &Path) -> Result<Option<Guard>, String> {
+    pub(crate) fn take(key: &str, _settings: &Path) -> Result<Option<Guard>, String> {
         let name = wide(&format!(r"Local\Kuai-{key}"));
         // SAFETY：名字以 0 结尾；返回的句柄由 Guard 关，或者马上关掉
         unsafe {
@@ -342,7 +342,7 @@ mod imp {
     }
 
     /// 后台线程守着管道，收到的请求送进 `tx`。一个连接一个线程：哪个连上来不说话也挡不住别的。
-    pub fn listen(key: &str, tx: UnboundedSender<Incoming>) {
+    pub(crate) fn listen(key: &str, tx: UnboundedSender<Incoming>) {
         let name = wide(&name_of(key));
         let spawned = std::thread::Builder::new()
             .name("kuai-instance".into())
@@ -468,7 +468,7 @@ mod imp {
     }
 
     /// 把请求交给正在运行的 Kuai，它处理完返回 true。
-    pub fn forward(key: &str, _settings: &Path, request: &Request) -> bool {
+    pub(crate) fn forward(key: &str, _settings: &Path, request: &Request) -> bool {
         let Ok(line) = serde_json::to_string(request) else {
             return false;
         };
@@ -495,7 +495,7 @@ mod imp {
     }
 
     /// 等进程 `pid` 退出，最多等 `timeout`。已经退出了直接返回。
-    pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    pub(crate) fn wait_for_exit(pid: u32, timeout: Duration) {
         // SAFETY：只要了等待的权限；拿到的句柄马上关掉
         unsafe {
             let process = OpenProcess(SYNCHRONIZE, 0, pid);
@@ -508,7 +508,7 @@ mod imp {
     }
 
     /// 还没有窗口时报错用的系统对话框。
-    pub fn alert(text: &str) {
+    pub(crate) fn alert(text: &str) {
         let (text, caption) = (wide(text), wide("Kuai"));
         // SAFETY：两段文字都以 0 结尾，没有父窗口
         unsafe { MessageBoxW(0, text.as_ptr(), caption.as_ptr(), MB_ICONWARNING) };
@@ -559,16 +559,16 @@ mod imp {
         settings.with_file_name(name)
     }
 
-    pub fn pipe_name(_: &str) -> Option<String> {
+    pub(crate) fn pipe_name(_: &str) -> Option<String> {
         None
     }
 
     /// 拿着锁文件。
-    pub struct Guard(#[allow(dead_code)] File);
+    pub(crate) struct Guard(#[allow(dead_code)] File);
 
     /// 锁上锁文件，写上守着的套接字在哪：后启动的照着找过来，它算出来的运行目录和我们的不一样
     /// 也找得到。锁不上（另一个 Kuai 在运行）返回 None；建不出来、锁不了（文件系统不支持）是 Err。
-    pub fn take(key: &str, settings: &Path) -> Result<Option<Guard>, String> {
+    pub(crate) fn take(key: &str, settings: &Path) -> Result<Option<Guard>, String> {
         use std::os::unix::ffi::OsStrExt as _;
         let path = lock_path(settings);
         let failed = |err: std::io::Error| format!("{}：{err}", path.display());
@@ -607,7 +607,7 @@ mod imp {
     }
 
     /// 后台线程守着套接字，收到的请求送进 `tx`。一个连接一个线程：哪个连上来不说话也挡不住别的。
-    pub fn listen(key: &str, tx: UnboundedSender<Incoming>) {
+    pub(crate) fn listen(key: &str, tx: UnboundedSender<Incoming>) {
         let path = socket_path(key);
         // 上一个 Kuai 没收拾掉的（崩溃了）：锁在我们手里，这个文件肯定没人守了
         let _ = std::fs::remove_file(&path);
@@ -679,7 +679,7 @@ mod imp {
     }
 
     /// 把请求交给正在运行的 Kuai，它处理完返回 true。
-    pub fn forward(key: &str, settings: &Path, request: &Request) -> bool {
+    pub(crate) fn forward(key: &str, settings: &Path, request: &Request) -> bool {
         let Ok(line) = serde_json::to_string(request) else {
             return false;
         };
@@ -698,7 +698,7 @@ mod imp {
 
     /// 等进程 `pid` 退出，最多等 `timeout`。看 `/proc/<pid>/stat`：没有了或者成了僵尸（退出了、
     /// 还没被收尸）都算退出了。
-    pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    pub(crate) fn wait_for_exit(pid: u32, timeout: Duration) {
         let stat = PathBuf::from(format!("/proc/{pid}/stat"));
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -716,7 +716,7 @@ mod imp {
     }
 
     /// 还没有窗口时报错用的对话框：GNOME 有 zenity、KDE 有 kdialog，都没有就只打到标准错误。
-    pub fn alert(text: &str) {
+    pub(crate) fn alert(text: &str) {
         eprintln!("{text}");
         let shown = std::process::Command::new("zenity")
             .args([
@@ -744,20 +744,20 @@ mod imp {
 
     use super::{Incoming, Path, Request};
 
-    pub struct Guard;
+    pub(crate) struct Guard;
 
-    pub fn take(_: &str, _: &Path) -> Result<Option<Guard>, String> {
+    pub(crate) fn take(_: &str, _: &Path) -> Result<Option<Guard>, String> {
         Ok(Some(Guard))
     }
-    pub fn pipe_name(_: &str) -> Option<String> {
+    pub(crate) fn pipe_name(_: &str) -> Option<String> {
         None
     }
-    pub fn listen(_: &str, _: UnboundedSender<Incoming>) {}
-    pub fn forward(_: &str, _: &Path, _: &Request) -> bool {
+    pub(crate) fn listen(_: &str, _: UnboundedSender<Incoming>) {}
+    pub(crate) fn forward(_: &str, _: &Path, _: &Request) -> bool {
         false
     }
-    pub fn wait_for_exit(_: u32, _: Duration) {}
-    pub fn alert(text: &str) {
+    pub(crate) fn wait_for_exit(_: u32, _: Duration) {}
+    pub(crate) fn alert(text: &str) {
         eprintln!("{text}");
     }
 }

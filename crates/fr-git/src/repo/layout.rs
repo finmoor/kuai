@@ -22,7 +22,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-pub use fr_ui::side_split::{SIDEBAR_DEFAULT, sidebar_open};
+pub(crate) use fr_ui::side_split::{SIDEBAR_DEFAULT, sidebar_open};
 
 /// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
 fn quiet_line() -> base::ResizeHandleRenderer {
@@ -88,10 +88,10 @@ const COMMIT_LIST_MIN: f32 = 78.;
 /// 各块现在实际用的大小（逻辑像素）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sizes {
-    pub sidebar: f32,
-    pub changes_list: f32,
-    pub details_height: f32,
-    pub details_width: f32,
+    pub(crate) sidebar: f32,
+    pub(crate) changes_list: f32,
+    pub(crate) details_height: f32,
+    pub(crate) details_width: f32,
 }
 
 /// 该不该自动藏起（不看手动收起、展开）：窗口窄于 [`AUTO_HIDE_BELOW`]；或者本地修改页正并排着

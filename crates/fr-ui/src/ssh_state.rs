@@ -159,7 +159,7 @@ impl AppState {
     }
 
     /// 一次起 `count` 个（导入一批主机），互相也不重。
-    pub fn ssh_new_ids(&self, home: &str, prefix: char, count: usize) -> Vec<String> {
+    pub(crate) fn ssh_new_ids(&self, home: &str, prefix: char, count: usize) -> Vec<String> {
         let taken = |id: &str| self.settings.server(id).is_some();
         fr_core::ssh_import::new_ids(self.ssh_store(home), prefix, count, taken)
     }

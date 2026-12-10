@@ -57,22 +57,22 @@ const SETTLE: Duration = Duration::from_millis(120);
 #[derive(Default)]
 pub(super) struct ScrollUi {
     /// 上一帧固定住的输入区：打字时要不要回到底部、鼠标点在哪一行按它算
-    pub fixed: Rc<Cell<Fixed>>,
+    pub(crate) fixed: Rc<Cell<Fixed>>,
     /// 往回翻着时来了新输出（回到底部按钮上的蓝点）
-    pub unseen: bool,
+    pub(crate) unseen: bool,
     /// 上一次有输出时输入区上面的字的摘要（见 [`outside_digest`]）
-    pub outside: Option<u64>,
+    pub(crate) outside: Option<u64>,
     /// 摘要变了，过一会儿再看一次（见 `TerminalView::settle_outside`）
     settling: Option<Task<()>>,
     /// 正拖着滑块：按下时鼠标的 y、那时往回翻了几行
-    pub drag: Option<(Pixels, usize)>,
+    pub(crate) drag: Option<(Pixels, usize)>,
     /// 鼠标在滚动条上（滑块变宽、变深）
-    pub bar_hover: bool,
+    pub(crate) bar_hover: bool,
     /// 鼠标停在第几条消息的刻度上
-    pub hovered: Option<usize>,
+    pub(crate) hovered: Option<usize>,
 
     /// 刚跳到的那一行（网格上的行号）、跳的时刻：亮一下
-    pub flash: Option<(i32, Instant)>,
+    pub(crate) flash: Option<(i32, Instant)>,
     /// 消息在哪一行（见 [`ScrollUi::mark_lines`]）
     lines: RefCell<Option<Lines>>,
     /// 收到过几回输出（见 [`ScrollUi::saw_output`]）：屏幕原地重画、往回翻的行数没变时，靠它知道算好的
@@ -109,7 +109,7 @@ fn marks_key(marks: &[TermMark]) -> u64 {
 
 impl ScrollUi {
     /// 换了一个会话（新开、重启）：刻度、悬停、闪的都不要了。
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.unseen = false;
         self.outside = None;
         self.settling = None;
@@ -121,7 +121,7 @@ impl ScrollUi {
     }
 
     /// 终端有了新输出（屏幕上的字可能变了）。
-    pub fn saw_output(&mut self) {
+    pub(crate) fn saw_output(&mut self) {
         self.outputs = self.outputs.wrapping_add(1);
     }
 
@@ -129,7 +129,7 @@ impl ScrollUi {
     /// 大小缓存：之后有了输出，最多隔 `within` 重新找一次，中间记录长了就按多出来的行数往上挪，屏幕
     /// 原地重画的先用原来的（[`ScrollUi::recheck_in`] 说过多久再画一次）；`Duration::ZERO` 是现在就要
     /// 准的（点了刻度要跳过去）。
-    pub fn mark_lines(
+    pub(crate) fn mark_lines(
         &self,
         term: &Term<Proxy>,
         marks: &[TermMark],
@@ -243,18 +243,18 @@ pub(super) fn read_rows(term: &Term<Proxy>, from: i32, to: i32) -> Vec<Row> {
 /// 往回翻着时固定在画面最下面的输入区：现在的屏幕上从第 `top` 行起的 `len` 行，`len` 是 0 时没固定。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Fixed {
-    pub top: usize,
-    pub len: usize,
+    pub(crate) top: usize,
+    pub(crate) len: usize,
 }
 
 impl Fixed {
     /// 画面上从第几行起是固定的输入区。
-    pub fn split(self, rows: usize) -> usize {
+    pub(crate) fn split(self, rows: usize) -> usize {
         rows.saturating_sub(self.len)
     }
 
     /// 画面上的第 `row` 行显示的是网格上的哪一行。
-    pub fn line(self, row: usize, rows: usize, offset: usize) -> i32 {
+    pub(crate) fn line(self, row: usize, rows: usize, offset: usize) -> i32 {
         match self.len > 0 && row >= self.split(rows) {
             true => (self.top + row - self.split(rows)) as i32,
             false => row as i32 - offset as i32,
@@ -388,13 +388,13 @@ pub(super) fn shown(lines: &[Option<i32>], count: usize) -> Vec<usize> {
 /// 刻度怎么排：第一道的 y、两道之间多远、从第几条起画（放不下时只画最近的）。整列竖着居中。
 #[derive(Debug, PartialEq)]
 pub(super) struct Ticks {
-    pub start: f32,
-    pub step: f32,
-    pub first: usize,
+    pub(crate) start: f32,
+    pub(crate) step: f32,
+    pub(crate) first: usize,
 }
 
 impl Ticks {
-    pub fn new(count: usize, height: f32) -> Ticks {
+    pub(crate) fn new(count: usize, height: f32) -> Ticks {
         let room = (height - 16.).max(0.);
         let step = match count {
             0 | 1 => 0.,
@@ -413,12 +413,12 @@ impl Ticks {
     }
 
     /// 第 `index` 条的 y。
-    pub fn y(&self, index: usize) -> f32 {
+    pub(crate) fn y(&self, index: usize) -> f32 {
         self.start + self.step * (index - self.first) as f32
     }
 
     /// 鼠标在 `y`：离它最近的那一道，离得太远是 `None`。
-    pub fn hit(&self, y: f32, count: usize) -> Option<usize> {
+    pub(crate) fn hit(&self, y: f32, count: usize) -> Option<usize> {
         if count == 0 {
             return None;
         }

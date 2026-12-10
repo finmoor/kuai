@@ -21,14 +21,14 @@ use super::RepoView;
 #[derive(Clone, Debug)]
 pub(super) struct UndoPoint {
     /// 在哪个分支上；分离的 HEAD 是 None
-    pub branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// 操作前 HEAD 指向的提交
-    pub before: String,
+    pub(crate) before: String,
     /// 撤销时改动留在暂存区（`reset --soft`）：修改上次提交、并入之前的提交这类把暂存的改动写进
     /// 了提交的，撤销以后改动要还在。别的用 `--keep`
-    pub soft: bool,
+    pub(crate) soft: bool,
     /// 跟着一起动了的别的分支（整理提交时「一并移动」的）：（完整引用名，操作前指着的提交）
-    pub refs: Vec<(String, String)>,
+    pub(crate) refs: Vec<(String, String)>,
 }
 
 impl UndoPoint {

@@ -46,27 +46,31 @@ fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
 
 /// 过程里一步的一行：图标、做的事、对着什么，右边是加减了几行、小字、牌子。
 pub(super) struct Line {
-    pub icon: IconName,
+    pub(crate) icon: IconName,
     /// 正在跑：图标换成转圈
-    pub busy: bool,
+    pub(crate) busy: bool,
     /// 在等确认：图标和字用提醒的颜色
-    pub waiting: bool,
-    pub verb: SharedString,
-    pub target: String,
+    pub(crate) waiting: bool,
+    pub(crate) verb: SharedString,
+    pub(crate) target: String,
     /// 对着的是路径、命令：等宽字
-    pub mono: bool,
+    pub(crate) mono: bool,
     /// 对着的是路径：放不下时省略开头，露出文件名
-    pub path: bool,
-    pub added: u32,
-    pub removed: u32,
+    pub(crate) path: bool,
+    pub(crate) added: u32,
+    pub(crate) removed: u32,
     /// 右边的小字：读了几行、用时、几步
-    pub note: String,
+    pub(crate) note: String,
     /// 拒绝了、出错了
-    pub chip: Option<SharedString>,
+    pub(crate) chip: Option<SharedString>,
 }
 
 impl Line {
-    pub fn new(icon: IconName, verb: impl Into<SharedString>, target: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        icon: IconName,
+        verb: impl Into<SharedString>,
+        target: impl Into<String>,
+    ) -> Self {
         Line {
             icon,
             busy: false,

@@ -47,11 +47,11 @@ type ModelKey = (String, ArgStyle, String);
 /// （前面设的 `CLAUDE_CONFIG_DIR` 决定信任记在哪）、仓库或任务目录分开存。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrustKey {
-    pub machine: String,
+    pub(crate) machine: String,
     pub style: ArgStyle,
-    pub command: String,
-    pub repo: String,
-    pub dir: String,
+    pub(crate) command: String,
+    pub(crate) repo: String,
+    pub(crate) dir: String,
 }
 
 impl TrustKey {
@@ -118,7 +118,7 @@ const LOGON_AUTO_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 各台主机的任务和常驻进程，键和 `AppState::machines` 一样。
 #[derive(Default)]
-pub struct TaskState {
+pub(crate) struct TaskState {
     books: HashMap<String, Book>,
     watches: HashMap<String, Task<()>>,
     daemons: HashMap<String, Daemon>,
@@ -135,7 +135,7 @@ pub struct TaskState {
 
 impl TaskState {
     /// 这几台不要了（删掉、改了地址、认出来是重复的）。
-    pub fn forget(&mut self, gone: impl Fn(&String) -> bool) {
+    pub(crate) fn forget(&mut self, gone: impl Fn(&String) -> bool) {
         self.books.retain(|key, _| !gone(key));
         self.watches.retain(|key, _| !gone(key));
         self.daemons.retain(|key, _| !gone(key));
@@ -185,7 +185,7 @@ pub fn local_now() -> (Wall, i32) {
 
 impl AppState {
     /// 和一台主机接上了（`machine_connected`）：订阅它的任务。
-    pub fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
+    pub(crate) fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
         let key = key.to_string();
         let windows = conn.hello.os == "windows";
         self.tasks.restarting.remove(&key);
@@ -224,7 +224,7 @@ impl AppState {
     }
 
     /// 和一台主机断开了：读到的留着、只读。
-    pub fn tasks_dropped(&mut self, key: &str) {
+    pub(crate) fn tasks_dropped(&mut self, key: &str) {
         self.tasks.watches.remove(key);
         if let Some(book) = self.tasks.books.get_mut(key) {
             book.live = false;
@@ -233,7 +233,7 @@ impl AppState {
     }
 
     /// 这几台不要了。
-    pub fn forget_tasks(&mut self, gone: impl Fn(&String) -> bool) {
+    pub(crate) fn forget_tasks(&mut self, gone: impl Fn(&String) -> bool) {
         self.tasks.forget(gone);
     }
 

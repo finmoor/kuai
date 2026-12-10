@@ -29,7 +29,7 @@ pub struct Scanned {
     /// 子仓库：相对仓库根的路径（正斜杠），按名字排。还没找过是 None
     pub subs: Option<Vec<String>>,
     /// 子仓库太多、目录太深，没找全（kuaid 找到上限就停）：只有前面这些
-    pub truncated: bool,
+    pub(crate) truncated: bool,
     /// 仓库自己（键是空串）和各个子仓库的分支、改动数
     pub states: HashMap<String, Summary>,
     /// 最近一次开始读的时候
@@ -54,7 +54,7 @@ pub struct RepoScan {
 
 /// 子仓库在磁盘上的路径。本机的 Windows 路径用反斜杠，和单独打开它时的写法一样（终端、记住的东西
 /// 按路径认，见 `RepoView::sub_path`）。
-pub fn sub_path(root: &RepoEntry, relative: &str) -> String {
+pub(crate) fn sub_path(root: &RepoEntry, relative: &str) -> String {
     let windows_local = root.server.is_none() && root.path.contains('\\');
     match windows_local {
         true => format!(

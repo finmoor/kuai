@@ -168,8 +168,8 @@ impl Render for DragRow {
 /// 拆分停下时：要拆的那个提交改了哪些文件、原来的说明（见 [`RepoView::split_left`]）。
 pub(super) struct Split {
     /// 清单里写的那个提交（重放之前的哈希）
-    pub stopped: String,
-    pub files: Vec<String>,
+    pub(crate) stopped: String,
+    pub(crate) files: Vec<String>,
 }
 
 impl Curate {

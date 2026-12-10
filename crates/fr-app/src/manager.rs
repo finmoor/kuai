@@ -2652,7 +2652,7 @@ impl Render for ManagerView {
         };
         let background = theme.background;
         let viewport = window.viewport_size().width.as_f32();
-        let width = fr_git::repo::sidebar_open(&self.app.read(cx).settings.layout, viewport);
+        let width = fr_ui::side_split::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let selected = self.selected(cx);
         let side = self.render_side(&selected, width, colors, cx);
         let compact = viewport < fr_git::repo_rows::COMPACT_BELOW;

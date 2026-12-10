@@ -123,7 +123,7 @@ impl Workspace {
         let (bg, border) = (theme.sidebar, theme.sidebar_border);
         let side = (!fr_git::repo::side_hidden(&layout, vw, false)).then(|| {
             v_flex()
-                .w(px(fr_git::repo::sidebar_open(&layout, vw)))
+                .w(px(fr_ui::side_split::sidebar_open(&layout, vw)))
                 .flex_none()
                 .h_full()
                 .relative()

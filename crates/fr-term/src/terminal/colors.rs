@@ -18,14 +18,14 @@ const LIGHT: [u32; 16] = [
 ];
 
 /// 把终端里的颜色换成界面能画的颜色。
-pub struct Palette {
-    pub foreground: Hsla,
-    pub background: Hsla,
+pub(crate) struct Palette {
+    pub(crate) foreground: Hsla,
+    pub(crate) background: Hsla,
     base: &'static [u32; 16],
 }
 
 impl Palette {
-    pub fn new(foreground: Hsla, background: Hsla, dark: bool) -> Self {
+    pub(crate) fn new(foreground: Hsla, background: Hsla, dark: bool) -> Self {
         Self {
             foreground,
             background,
@@ -34,7 +34,7 @@ impl Palette {
     }
 
     /// `overrides` 是程序自己改过的颜色（OSC 4、10、11），改过的以它为准。
-    pub fn resolve(&self, color: Color, overrides: &Colors) -> Hsla {
+    pub(crate) fn resolve(&self, color: Color, overrides: &Colors) -> Hsla {
         match color {
             Color::Spec(rgb) => from_rgb(rgb),
             Color::Indexed(index) => match overrides[index as usize] {
@@ -49,7 +49,7 @@ impl Palette {
     }
 
     /// 16 个基本色里的第几个（设置页的预览用）。
-    pub fn ansi(&self, index: u8) -> Hsla {
+    pub(crate) fn ansi(&self, index: u8) -> Hsla {
         self.indexed(index.min(15))
     }
 
@@ -92,13 +92,13 @@ impl Palette {
 }
 
 /// 暗一档（SGR 2）：淡掉三分之一。
-pub fn dim(mut color: Hsla) -> Hsla {
+pub(crate) fn dim(mut color: Hsla) -> Hsla {
     color.a *= 0.66;
     color
 }
 
 /// 界面的颜色换回终端协议里的 RGB（程序问「背景是什么颜色」时回答用）。
-pub fn to_rgb(color: Hsla) -> Rgb {
+pub(crate) fn to_rgb(color: Hsla) -> Rgb {
     let rgba: Rgba = color.into();
     let byte = |value: f32| (value * 255.).round().clamp(0., 255.) as u8;
     Rgb {

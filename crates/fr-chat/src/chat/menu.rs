@@ -226,7 +226,7 @@ fn find_files<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
 }
 
 /// 上下键在菜单里挪；没弹菜单返回 false（交给输入框）。
-pub fn step<T: MenuHost>(this: &mut T, delta: i32, cx: &mut Context<T>) -> bool {
+pub(crate) fn step<T: MenuHost>(this: &mut T, delta: i32, cx: &mut Context<T>) -> bool {
     let Some(open) = &mut this.token_menu().open else {
         return false;
     };
@@ -240,7 +240,7 @@ pub fn step<T: MenuHost>(this: &mut T, delta: i32, cx: &mut Context<T>) -> bool 
 }
 
 /// 回车、Tab：把菜单里选着的换进输入框；没弹菜单返回 false。
-pub fn pick<T: MenuHost>(this: &mut T, window: &mut Window, cx: &mut Context<T>) -> bool {
+pub(crate) fn pick<T: MenuHost>(this: &mut T, window: &mut Window, cx: &mut Context<T>) -> bool {
     let Some(open) = &this.token_menu().open else {
         return false;
     };
@@ -271,7 +271,7 @@ fn insert<T: MenuHost>(
 }
 
 /// Esc：收起菜单（输入框里那个词没变就不再弹）；没弹菜单返回 false。
-pub fn close<T: MenuHost>(this: &mut T, cx: &mut Context<T>) -> bool {
+pub(crate) fn close<T: MenuHost>(this: &mut T, cx: &mut Context<T>) -> bool {
     let menu = this.token_menu();
     let Some(open) = menu.open.take() else {
         return false;

@@ -14,8 +14,8 @@
 
 pub mod daemon;
 pub mod editor;
-pub mod logon;
+pub(crate) mod logon;
 pub mod page;
-pub mod text;
+pub(crate) mod text;
 
 pub use fr_ui::task_state::*;

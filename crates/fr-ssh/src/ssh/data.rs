@@ -4,13 +4,18 @@
 use fr_core::store::Op;
 use gpui_kit::{App, Context};
 
-pub use fr_ui::ssh_state::*;
+pub(crate) use fr_ui::ssh_state::*;
 
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 
 /// 删 SSH 页的主机，连同它开着的 SSH 会话、存着的密码。
-pub fn remove_host(app: &mut AppState, home: &str, id: &str, cx: &mut Context<AppState>) -> bool {
+pub(crate) fn remove_host(
+    app: &mut AppState,
+    home: &str,
+    id: &str,
+    cx: &mut Context<AppState>,
+) -> bool {
     if !app.apply(home, vec![Op::RemoveHost { id: id.to_string() }], cx) {
         return false;
     }
@@ -20,7 +25,7 @@ pub fn remove_host(app: &mut AppState, home: &str, id: &str, cx: &mut Context<Ap
 }
 
 /// 结束电脑 `home` 上主机 `id` 开着的 SSH 会话（主机删了、添加到一半取消了）。
-pub fn close_host_sessions(app: &AppState, home: &str, id: &str, cx: &App) {
+pub(crate) fn close_host_sessions(app: &AppState, home: &str, id: &str, cx: &App) {
     let Some(conn) = app.ssh_conn(home) else {
         return;
     };
@@ -40,7 +45,7 @@ pub fn close_host_sessions(app: &AppState, home: &str, id: &str, cx: &App) {
 }
 
 /// 删掉主机存着的密码、口令（本机窗口：凭据管理器；别的主机的窗口：那台主机上）。
-pub fn drop_host_secret(app: &AppState, home: &str, id: &str, cx: &App) {
+pub(crate) fn drop_host_secret(app: &AppState, home: &str, id: &str, cx: &App) {
     match home == LOCAL {
         true => crate::host_form::drop_secret(id, cx),
         false => {

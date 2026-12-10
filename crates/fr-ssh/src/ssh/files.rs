@@ -75,7 +75,7 @@ fn fit(width: f32) -> Fit {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Side {
+pub(crate) enum Side {
     Left,
     Right,
 }
@@ -97,7 +97,7 @@ impl Side {
 }
 
 /// 要主页面做的事。
-pub enum FilesEvent {
+pub(crate) enum FilesEvent {
     /// 「在终端中打开」：给这台主机再开一个终端，从这个目录开始
     Terminal(String),
     /// 开了「跟随终端目录」：把终端现在的目录报过来
@@ -240,7 +240,7 @@ struct Target {
 /// 右键菜单里一项做的事。
 type Act = fn(&mut FilesView, &Target, &mut Window, &mut Context<FilesView>);
 
-pub struct FilesView {
+pub(crate) struct FilesView {
     app: Entity<AppState>,
     board: Entity<TermBoard>,
     /// 窗口的那台主机
@@ -286,7 +286,7 @@ impl Drop for FilesView {
 
 /// 终端标题里的当前目录。多数发行版 bash 默认的提示符把标题设成 `用户名@主机名: 目录`（Debian、
 /// Ubuntu）或 `用户名@主机名:目录`（Fedora、RHEL）；别的写法认不出。
-pub fn title_dir(title: &str) -> Option<&str> {
+pub(crate) fn title_dir(title: &str) -> Option<&str> {
     let (who, dir) = title.split_once(':')?;
     let dir = dir.trim();
     let named = who.contains('@') && !who.contains(char::is_whitespace);
@@ -333,7 +333,7 @@ fn child_name<'a>(parent: &str, path: &'a str) -> Option<&'a str> {
 }
 
 impl FilesView {
-    pub fn new(
+    pub(crate) fn new(
         app: Entity<AppState>,
         board: Entity<TermBoard>,
         home: String,
@@ -381,12 +381,12 @@ impl FilesView {
         this
     }
 
-    pub fn following(&self) -> bool {
+    pub(crate) fn following(&self) -> bool {
         self.follow
     }
 
     /// 终端的目录（标题里认出来的，`~` 开头的是主目录下的）：开着跟随、和上次报的不一样就进去。
-    pub fn follow_dir(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn follow_dir(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.follow || self.followed.as_deref() == Some(dir) {
             return;
         }
@@ -885,7 +885,7 @@ impl FilesView {
 
     /// 把这台电脑上的 `paths` 传到右栏那台主机的 `dir` 里（终端所在的目录：`~` 开头的是主目录下的，
     /// None 是主目录）。先列一遍那个目录：有同名的先问。
-    pub fn upload(
+    pub(crate) fn upload(
         &mut self,
         paths: Vec<PathBuf>,
         dir: Option<String>,

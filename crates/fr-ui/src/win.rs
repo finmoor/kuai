@@ -64,7 +64,7 @@ mod imp {
     /// 输入法的「中文」位：清掉它就是英文（字母、数字）模式
     const IME_CMODE_NATIVE: isize = 1;
 
-    pub fn hwnd(window: &Window) -> Option<Hwnd> {
+    pub(crate) fn hwnd(window: &Window) -> Option<Hwnd> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         match handle.as_raw() {
             RawWindowHandle::Win32(handle) => Some(Hwnd(handle.hwnd.get())),
@@ -74,12 +74,12 @@ mod imp {
 
     // SAFETY（这一组）：句柄来自还开着的主窗口；这几个函数对失效的句柄只是返回失败，不会出事
 
-    pub fn hide(hwnd: Hwnd) {
+    pub(crate) fn hide(hwnd: Hwnd) {
         unsafe { ShowWindow(hwnd.0, SW_HIDE) };
     }
 
     /// 把藏起来或最小化的窗口叫出来，放到最前面。
-    pub fn show(hwnd: Hwnd) {
+    pub(crate) fn show(hwnd: Hwnd) {
         unsafe {
             if IsIconic(hwnd.0) != 0 {
                 ShowWindow(hwnd.0, SW_RESTORE);
@@ -90,7 +90,7 @@ mod imp {
         }
     }
 
-    pub fn flash(hwnd: Hwnd) {
+    pub(crate) fn flash(hwnd: Hwnd) {
         let info = FlashInfo {
             size: size_of::<FlashInfo>() as u32,
             hwnd: hwnd.0,
@@ -101,7 +101,7 @@ mod imp {
         unsafe { FlashWindowEx(&info) };
     }
 
-    pub fn wheel_lines() -> f32 {
+    pub(crate) fn wheel_lines() -> f32 {
         let mut lines: u32 = 0;
         // SAFETY：这一项往给的地址写一个 u32
         let ok = unsafe {
@@ -119,7 +119,7 @@ mod imp {
     /// 直接改输入法上下文（`ImmSetConversionStatus`）不认，要发 `WM_IME_CONTROL` 给默认窗口；
     /// 只清掉「中文」位、留着中文标点位（0x401 → 0x400）也不认，仍是中文，设成 0 才切过去。
     /// 没有输入法的什么都不做。
-    pub fn ime_english(hwnd: Hwnd) {
+    pub(crate) fn ime_english(hwnd: Hwnd) {
         // SAFETY：句柄是还开着的主窗口；输入法默认窗口属于同一个线程，消息同步处理完就返回
         unsafe {
             let ime = ImmGetDefaultIMEWnd(hwnd.0);
@@ -133,7 +133,7 @@ mod imp {
         }
     }
 
-    pub fn set_dark_frame(hwnd: Hwnd, dark: bool) {
+    pub(crate) fn set_dark_frame(hwnd: Hwnd, dark: bool) {
         let value: i32 = dark.into();
         // 值是一个 4 字节的 BOOL，长度照实给
         unsafe {
@@ -163,12 +163,12 @@ mod imp {
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-    pub fn hwnd(window: &Window) -> Option<Hwnd> {
+    pub(crate) fn hwnd(window: &Window) -> Option<Hwnd> {
         x11_id(window).map(|id| Hwnd(id as isize))
     }
 
     /// X11 上的窗口号；Wayland 上没有。
-    pub fn x11_id(window: &Window) -> Option<u32> {
+    pub(crate) fn x11_id(window: &Window) -> Option<u32> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         // GPUI 的 Window 自己也有 window_handle()，要写明是 raw-window-handle 的那个
         let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -217,7 +217,7 @@ mod imp {
 
     /// 藏起来：照 ICCCM 撤回窗口（取消映射，再给根窗口补一条合成的 UnmapNotify），窗口管理器把它
     /// 从任务栏、Dock 上拿掉。
-    pub fn hide(hwnd: Hwnd) {
+    pub(crate) fn hide(hwnd: Hwnd) {
         let id = hwnd.0 as u32;
         report(
             "把窗口藏起来",
@@ -244,7 +244,7 @@ mod imp {
     }
 
     /// 叫出来：藏起来的重新映射，再请窗口管理器激活（最小化的也还原）。
-    pub fn show(hwnd: Hwnd) {
+    pub(crate) fn show(hwnd: Hwnd) {
         activate_x11(hwnd.0 as u32, None);
     }
 
@@ -255,7 +255,7 @@ mod imp {
     /// 带上令牌里的时间戳发 `_NET_ACTIVE_WINDOW`。没有令牌：以任务栏、窗口切换器的身份（source=2）
     /// 发。GPUI 的 `activate_window` 发的是 source=1、时间戳为 0，mutter 防抢焦点，只让 Dock 上的
     /// 图标标出来。
-    pub fn activate_x11(id: u32, token: Option<&str>) {
+    pub(crate) fn activate_x11(id: u32, token: Option<&str>) {
         report(
             "把窗口叫到前面",
             (|| {
@@ -285,14 +285,14 @@ mod imp {
     }
 
     /// 不闪：要提醒时由 GPUI 的 `request_attention` 设 `_NET_WM_STATE_DEMANDS_ATTENTION`（见 workspace）。
-    pub fn flash(_: Hwnd) {}
-    pub fn wheel_lines() -> f32 {
+    pub(crate) fn flash(_: Hwnd) {}
+    pub(crate) fn wheel_lines() -> f32 {
         3.
     }
     /// 标题栏是自己画的（客户端装饰），没有系统画的边框要跟着变。
-    pub fn set_dark_frame(_: Hwnd, _: bool) {}
+    pub(crate) fn set_dark_frame(_: Hwnd, _: bool) {}
     /// 输入法由各家的框架管（IBus、Fcitx），没有统一的切法，不做。
-    pub fn ime_english(_: Hwnd) {}
+    pub(crate) fn ime_english(_: Hwnd) {}
 }
 
 /// Wayland 上拿别人给的 xdg-activation 令牌激活窗口。GPUI 自己的 `activate_window` 用的是它最近
@@ -352,7 +352,7 @@ mod wayland {
     }
 
     /// 不是 Wayland 的窗口返回 Ok(false)。
-    pub fn activate(window: &Window, token: &str) -> anyhow::Result<bool> {
+    pub(crate) fn activate(window: &Window, token: &str) -> anyhow::Result<bool> {
         let display = match HasDisplayHandle::display_handle(window)?.as_raw() {
             RawDisplayHandle::Wayland(display) => display.display,
             _ => return Ok(false),
@@ -399,17 +399,17 @@ mod imp {
     use super::Hwnd;
     use gpui_kit::Window;
 
-    pub fn hwnd(_: &Window) -> Option<Hwnd> {
+    pub(crate) fn hwnd(_: &Window) -> Option<Hwnd> {
         None
     }
-    pub fn hide(_: Hwnd) {}
-    pub fn show(_: Hwnd) {}
-    pub fn flash(_: Hwnd) {}
-    pub fn wheel_lines() -> f32 {
+    pub(crate) fn hide(_: Hwnd) {}
+    pub(crate) fn show(_: Hwnd) {}
+    pub(crate) fn flash(_: Hwnd) {}
+    pub(crate) fn wheel_lines() -> f32 {
         3.
     }
-    pub fn set_dark_frame(_: Hwnd, _: bool) {}
-    pub fn ime_english(_: Hwnd) {}
+    pub(crate) fn set_dark_frame(_: Hwnd, _: bool) {}
+    pub(crate) fn ime_english(_: Hwnd) {}
 }
 
 pub fn hwnd(window: &Window) -> Option<Hwnd> {
@@ -474,7 +474,7 @@ pub fn ime_english(hwnd: Hwnd) {
 }
 
 /// 系统画的窗口边框、系统菜单跟着主题变深、变浅。
-pub fn set_dark_frame(window: &Window, dark: bool) {
+pub(crate) fn set_dark_frame(window: &Window, dark: bool) {
     if let Some(hwnd) = hwnd(window) {
         imp::set_dark_frame(hwnd, dark);
     }

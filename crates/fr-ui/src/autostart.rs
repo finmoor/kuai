@@ -50,11 +50,11 @@ mod imp {
     use winreg::enums::HKEY_CURRENT_USER;
 
     /// 启动项记在哪两个键里。
-    pub struct Keys {
+    pub(crate) struct Keys {
         /// Run 键
-        pub run: String,
+        pub(crate) run: String,
         /// 任务管理器记「禁用」的键
-        pub approved: String,
+        pub(crate) approved: String,
     }
 
     impl Keys {
@@ -83,11 +83,11 @@ mod imp {
         Ok(path.strip_prefix(r"\\?\").unwrap_or(&path).to_string())
     }
 
-    pub fn enabled() -> bool {
+    pub(crate) fn enabled() -> bool {
         enabled_in(&Keys::current())
     }
 
-    pub fn enabled_in(keys: &Keys) -> bool {
+    pub(crate) fn enabled_in(keys: &Keys) -> bool {
         let Ok(exe) = exe() else {
             return false;
         };
@@ -115,11 +115,11 @@ mod imp {
         }
     }
 
-    pub fn set(on: bool) -> Result<()> {
+    pub(crate) fn set(on: bool) -> Result<()> {
         set_in(&Keys::current(), on)
     }
 
-    pub fn set_in(keys: &Keys, on: bool) -> Result<()> {
+    pub(crate) fn set_in(keys: &Keys, on: bool) -> Result<()> {
         if on {
             let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
                 .create_subkey(&keys.run)
@@ -147,7 +147,7 @@ mod imp {
     use fr_core::i18n::tr;
     use std::path::PathBuf;
 
-    pub fn file() -> Option<PathBuf> {
+    pub(crate) fn file() -> Option<PathBuf> {
         if let Some(file) = std::env::var_os("FR_AUTOSTART_KEY").filter(|file| !file.is_empty()) {
             return Some(PathBuf::from(file));
         }
@@ -169,14 +169,14 @@ mod imp {
             .context(tr("无法获取程序路径"))
     }
 
-    pub fn enabled() -> bool {
+    pub(crate) fn enabled() -> bool {
         let (Some(file), Ok(exe)) = (file(), exe()) else {
             return false;
         };
         std::fs::read_to_string(file).is_ok_and(|text| entry_enabled(&text, &exe))
     }
 
-    pub fn set(on: bool) -> Result<()> {
+    pub(crate) fn set(on: bool) -> Result<()> {
         let file = file().context(tr("添加启动项失败"))?;
         if on {
             let text = desktop_entry(&exe()?).context(tr("添加启动项失败"))?;
@@ -212,7 +212,7 @@ fn desktop_entry(exe: &str) -> Option<String> {
 /// 按 desktop entry 的规矩把程序路径写进 `Exec=`：加双引号，里面的 `"`、`` ` ``、`$`、`\` 前面加
 /// 反斜杠；整个值再按字符串的规矩把反斜杠写两遍，换行、制表符、回车写成 `\n`、`\t`、`\r`（原来原样
 /// 写进去，一行断成两行）；`%` 写成 `%%`（不然当成 `%f` 这类占位）。别的控制字符写不进去，是 None。
-pub fn exec_quote(path: &str) -> Option<String> {
+pub(crate) fn exec_quote(path: &str) -> Option<String> {
     let mut quoted = String::from("\"");
     for c in path.chars() {
         match c {

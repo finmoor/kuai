@@ -45,11 +45,11 @@ pub const COMPACT_BELOW: f32 = 1100.;
 #[derive(Clone, Copy)]
 pub struct Columns {
     /// 悬停的按钮留几个的宽度
-    pub slots: usize,
+    pub(crate) slots: usize,
     /// 留出终端个数那一列（这一页上有仓库开着终端时）
-    pub terms: bool,
+    pub(crate) terms: bool,
     /// 窗口窄：不写「已打开」（开着的图标是主色），分支那一列窄一点，不画小标签
-    pub compact: bool,
+    pub(crate) compact: bool,
 }
 
 impl Columns {
@@ -68,7 +68,7 @@ impl Columns {
 }
 
 /// 点了一行里的什么：在哪个页面上由调用的地方决定做什么。
-pub type OnEntry<T> = Rc<dyn Fn(&mut T, RepoEntry, &mut Window, &mut Context<T>)>;
+pub(crate) type OnEntry<T> = Rc<dyn Fn(&mut T, RepoEntry, &mut Window, &mut Context<T>)>;
 
 /// 右键菜单。参数是那一行的仓库（子仓库那一行是子仓库）和它是不是子仓库。
 pub type MenuFor =
@@ -105,7 +105,7 @@ pub struct Block {
 
 /// 标出来的那一行上一帧画在哪；后一项：是要标的那个本身（子仓库收着、还没找到时标在仓库那一行上，
 /// 不算）。
-pub type HitCell = Rc<Cell<Option<(Bounds<Pixels>, bool)>>>;
+pub(crate) type HitCell = Rc<Cell<Option<(Bounds<Pixels>, bool)>>>;
 
 /// 在标出来的那一行上量一下画在哪（[`Block::hit_at`]）。
 fn measured(row: AnyElement, cell: Option<&HitCell>, exact: bool) -> AnyElement {

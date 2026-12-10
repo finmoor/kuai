@@ -30,7 +30,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{Page, RepoView};
-pub use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
+pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
 
 /// 这么大以内的文件在编辑器里打开
 pub(super) const TEXT_LIMIT: u64 = 2 << 20;
@@ -65,14 +65,14 @@ impl Encoding {
 #[derive(Debug, PartialEq)]
 pub(super) struct Decoded {
     /// 换行统一成 `\n`
-    pub text: String,
-    pub encoding: Encoding,
+    pub(crate) text: String,
+    pub(crate) encoding: Encoding,
     /// 开头有 BOM（写回去时照样带上）
-    pub bom: bool,
+    pub(crate) bom: bool,
     /// 换行是 CRLF（两种混着的按多的算）
-    pub crlf: bool,
+    pub(crate) crlf: bool,
     /// 不能编辑的原因：写回去得不到原来的字节
-    pub readonly: Option<&'static str>,
+    pub(crate) readonly: Option<&'static str>,
 }
 
 /// 把文件内容变成能编辑的文字；`None` 是二进制文件。
@@ -289,30 +289,30 @@ fn indent_of(text: &str) -> TabSize {
 
 /// 在编辑器里打开的文件。
 pub(super) struct TextDoc {
-    pub editor: Entity<EditorState>,
+    pub(crate) editor: Entity<EditorState>,
     /// 和磁盘上一样的那份文字（换行已经统一成 `\n`）
     saved: SharedString,
     /// 有没保存的修改
-    pub dirty: bool,
-    pub encoding: Encoding,
-    pub bom: bool,
-    pub crlf: bool,
-    pub readonly: Option<&'static str>,
-    pub wrap: bool,
+    pub(crate) dirty: bool,
+    pub(crate) encoding: Encoding,
+    pub(crate) bom: bool,
+    pub(crate) crlf: bool,
+    pub(crate) readonly: Option<&'static str>,
+    pub(crate) wrap: bool,
     /// 状态栏里显示的语言名
-    pub language: &'static str,
-    pub saving: bool,
+    pub(crate) language: &'static str,
+    pub(crate) saving: bool,
     /// 磁盘上的被别的程序改了，这里又有没保存的修改
-    pub conflict: bool,
+    pub(crate) conflict: bool,
     save_task: Option<Task<()>>,
     _subscription: Subscription,
 }
 
 /// 直接显示的图片。
 pub(super) struct ImageDoc {
-    pub image: Arc<Image>,
+    pub(crate) image: Arc<Image>,
     /// 宽、高（读得出来的话）
-    pub size: Option<(u32, u32)>,
+    pub(crate) size: Option<(u32, u32)>,
 }
 
 /// 不在这里显示的文件为什么不显示。
@@ -328,12 +328,12 @@ pub(super) enum Opaque {
 
 /// 本机上的一份副本：服务器上的文件拿默认程序打开时先下载到这里。
 pub(super) struct LocalCopy {
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// 下载好时的修改时间，之后变了就是在本机改过
-    pub mtime: Option<std::time::SystemTime>,
-    pub changed: bool,
+    pub(crate) mtime: Option<std::time::SystemTime>,
+    pub(crate) changed: bool,
     /// 下载（或者传回去）时主机上那份的属性：之后再看到的和它不一样，就是在主机上被改过
-    pub remote: FsStat,
+    pub(crate) remote: FsStat,
 }
 
 impl LocalCopy {
@@ -355,10 +355,10 @@ pub(super) fn remove_copy(copy: &LocalCopy) {
 
 /// 不在这里显示的文件：一张卡片，给出「用默认程序打开」「下载」。
 pub(super) struct OpaqueDoc {
-    pub reason: Opaque,
+    pub(crate) reason: Opaque,
     /// 正在下载（或者传回去）：说明、已经传了多少、一共多少
-    pub busy: Option<(SharedString, u64, u64)>,
-    pub local: Option<LocalCopy>,
+    pub(crate) busy: Option<(SharedString, u64, u64)>,
+    pub(crate) local: Option<LocalCopy>,
     pub(super) task: Option<Task<()>>,
     pub(super) poll: Option<Task<()>>,
 }
@@ -395,16 +395,16 @@ pub(super) fn open_editor_search(editor: &Entity<EditorState>, window: &mut Wind
 }
 
 pub(super) struct OpenFile {
-    pub id: u64,
+    pub(crate) id: u64,
     /// 相对仓库根
-    pub path: String,
+    pub(crate) path: String,
     /// 预览：再点别的文件就把它换掉
-    pub preview: bool,
-    pub body: Body,
+    pub(crate) preview: bool,
+    pub(crate) body: Body,
     /// 载入、保存时磁盘上的样子
-    pub stat: FsStat,
+    pub(crate) stat: FsStat,
     /// 磁盘上的文件没了
-    pub deleted: bool,
+    pub(crate) deleted: bool,
     /// 磁盘上的变了，等着重新载入（要有窗口才能做，画之前处理）
     stale: bool,
     /// 每次载入、保存加一：之前发出去的查询回来时对不上就不算数
@@ -414,7 +414,7 @@ pub(super) struct OpenFile {
     /// 读回来以后光标跳到这里（终端里按住 Ctrl 单击了带行号的路径，见 [`RepoView::show_path`]）
     jump: Option<Position>,
     /// Markdown 显示成排好的样子（预览），不是源文件（见 [`RepoView::toggle_markdown_preview`]）
-    pub rendered: bool,
+    pub(crate) rendered: bool,
 }
 
 impl OpenFile {
@@ -451,27 +451,27 @@ impl OpenFile {
 /// 树里的一行。过滤时是匹配到的一个文件。
 #[derive(Clone)]
 pub(super) struct TreeRow {
-    pub path: String,
-    pub name: SharedString,
-    pub depth: usize,
-    pub dir: bool,
-    pub link: bool,
+    pub(crate) path: String,
+    pub(crate) name: SharedString,
+    pub(crate) depth: usize,
+    pub(crate) dir: bool,
+    pub(crate) link: bool,
     /// 展开着的目录
-    pub open: bool,
+    pub(crate) open: bool,
     /// 被 .gitignore 忽略（自己或者上面的目录）
-    pub ignored: bool,
+    pub(crate) ignored: bool,
     /// 子仓库的目录
-    pub repo: bool,
+    pub(crate) repo: bool,
     /// 过滤时：所在的目录，写在名字后面
-    pub parent: Option<SharedString>,
+    pub(crate) parent: Option<SharedString>,
 }
 
 /// 正在进行的一批上传或者一次下载（侧栏最下面的一条）。
 pub(super) struct Transfer {
-    pub id: u64,
-    pub label: SharedString,
-    pub sent: u64,
-    pub total: u64,
+    pub(crate) id: u64,
+    pub(crate) label: SharedString,
+    pub(crate) sent: u64,
+    pub(crate) total: u64,
     /// 丢弃就是取消
     pub(super) _task: Task<()>,
 }
@@ -481,9 +481,9 @@ pub(super) struct Files {
     dirs: HashMap<String, Vec<FsEntry>>,
     listing: HashMap<String, Task<()>>,
     expanded: HashSet<String>,
-    pub selected: Option<String>,
+    pub(crate) selected: Option<String>,
     rows: Arc<Vec<TreeRow>>,
-    pub filter: Entity<InputState>,
+    pub(crate) filter: Entity<InputState>,
     needle: String,
     /// 仓库里所有的文件（跟踪的，和没跟踪又没被忽略的），连同子仓库里的（前面加上子仓库的目录），
     /// 排好序；过滤时用，第一次过滤时才读
@@ -493,7 +493,7 @@ pub(super) struct Files {
     all_loading: bool,
     /// 读 `all_files` 时的子仓库：子仓库找完以后变了的，过滤时重读
     all_subs: Vec<String>,
-    pub show_ignored: bool,
+    pub(crate) show_ignored: bool,
     /// 被忽略的路径（`git ls-files -o -i --directory` 给的，目录不带末尾的斜杠）
     ignored: HashSet<String>,
     ignored_task: Option<Task<()>>,
@@ -505,28 +505,28 @@ pub(super) struct Files {
     marks: HashMap<String, Kind>,
     /// 里面有改动的目录
     dirty_dirs: HashSet<String>,
-    pub scroll: UniformListScrollHandle,
-    pub focus: FocusHandle,
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) focus: FocusHandle,
     /// 要在树里显示出来的路径：它上面的目录都列好以后滚过去
     reveal: Option<String>,
-    pub tabs: Vec<OpenFile>,
-    pub active: usize,
+    pub(crate) tabs: Vec<OpenFile>,
+    pub(crate) active: usize,
     next_id: u64,
-    pub transfers: Vec<Transfer>,
+    pub(crate) transfers: Vec<Transfer>,
     /// 根目录列不出来的原因
-    pub error: Option<SharedString>,
+    pub(crate) error: Option<SharedString>,
     /// 根目录列过了
-    pub loaded: bool,
+    pub(crate) loaded: bool,
     /// 拖着本机的文件停在哪个目录上（仓库根是空字符串）
-    pub drop_target: Option<String>,
+    pub(crate) drop_target: Option<String>,
     /// 终端里单击了仓库里的路径时还没连上仓库（刚打开）：连上后再打开（见 `RepoView::show_path`）
     shown: Option<Shown>,
     /// Markdown 预览里远程主机上的图片（见 [`super::markdown`]）
-    pub md_images: super::markdown::MdImages,
+    pub(crate) md_images: super::markdown::MdImages,
     /// 左栏「打开的文件」收起了
-    pub open_folded: bool,
+    pub(crate) open_folded: bool,
     /// 左栏「文件」（目录树）收起了：只在有打开的文件时有这个标题
-    pub tree_folded: bool,
+    pub(crate) tree_folded: bool,
 }
 
 /// 等着打开的仓库里的路径（见 [`Files::shown`]）：路径、行列、是不是目录。
@@ -825,7 +825,7 @@ impl RepoView {
     }
 
     /// 没保存的文件有几个（关标签页、退出前要问）。
-    pub fn unsaved_files(&self) -> usize {
+    pub(crate) fn unsaved_files(&self) -> usize {
         self.files.tabs.iter().filter(|tab| tab.dirty()).count()
     }
 
