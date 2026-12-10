@@ -400,7 +400,7 @@ impl CloneView {
 
 /// 本机只写了盘符（`D:`）时补成盘的根目录：`git -C D:` 进的是那个盘的「当前目录」，
 /// 和预览里拼出来的 `D:\名字` 不是一个地方。
-pub(crate) fn drive_root(path: &str) -> String {
+pub fn drive_root(path: &str) -> String {
     let bytes = path.as_bytes();
     match bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         true => format!("{path}\\"),
@@ -409,7 +409,7 @@ pub(crate) fn drive_root(path: &str) -> String {
 }
 
 /// 服务器上的 `~`、`~/…` 换成主目录 `home`：git -C 不展开 `~`（目录浏览器里能用，这里也要能用）。
-pub(crate) fn expand_home(path: &str, home: &str) -> String {
+pub fn expand_home(path: &str, home: &str) -> String {
     let home = home.trim_end_matches(['/', '\\']);
     if path == "~" {
         return home.to_string();
@@ -421,7 +421,7 @@ pub(crate) fn expand_home(path: &str, home: &str) -> String {
 }
 
 /// 目录和文件夹名拼成完整路径。本机用反斜杠，服务器上用斜杠。
-pub(crate) fn join(parent: &str, name: &str, local: bool) -> String {
+pub fn join(parent: &str, name: &str, local: bool) -> String {
     // Windows 本机用反斜杠，别的（服务器上的、Linux 本机）用正斜杠
     let separator = if local && cfg!(windows) { '\\' } else { '/' };
     // 反斜杠只在 Windows 的路径里是分隔符（本机是 Windows，或者写着盘符的 Windows 主机）；Linux 上

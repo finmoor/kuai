@@ -216,7 +216,7 @@ impl Focusable for SshPage {
 }
 
 /// 主机的地址写成 `用户名@地址`，不是 22 的端口跟在后面。
-pub(crate) fn where_text(destination: &str) -> String {
+pub fn where_text(destination: &str) -> String {
     let target = Target::parse(destination);
     let port = match target.port.as_str() {
         "" | "22" => String::new(),

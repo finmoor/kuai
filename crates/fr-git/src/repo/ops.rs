@@ -26,7 +26,7 @@ use super::impact::{Impact, Row, Tone, list_commits};
 
 /// 怎么拉取：照配置（合并或变基）、用变基、只快进。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PullMode {
+pub enum PullMode {
     Default,
     Rebase,
     FfOnly,
@@ -1454,7 +1454,7 @@ fn identity_missing(detail: &str) -> bool {
         || text.contains("author identity unknown")
 }
 
-pub(crate) fn explain(detail: &str) -> Option<&'static str> {
+pub fn explain(detail: &str) -> Option<&'static str> {
     let text = detail.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     if has(&[

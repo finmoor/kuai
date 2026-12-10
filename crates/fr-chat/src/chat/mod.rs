@@ -13,7 +13,7 @@
 pub mod attach;
 pub mod caps;
 mod composer;
-pub(crate) use composer::reset_label;
+pub use composer::reset_label;
 pub mod handoff;
 mod links;
 pub mod menu;

@@ -30,7 +30,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{Page, RepoView};
-pub(crate) use crate::copies::{copies_dir, local_file_name, modified, same_version};
+pub use crate::copies::{copies_dir, local_file_name, modified, same_version};
 
 /// 这么大以内的文件在编辑器里打开
 pub(super) const TEXT_LIMIT: u64 = 2 << 20;

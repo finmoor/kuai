@@ -1,0 +1,20 @@
+[package]
+name = "fr-ssh"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fr-core.workspace = true
+fr-channel.workspace = true
+fr-ui.workspace = true
+fr-term.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+chrono = "0.4"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

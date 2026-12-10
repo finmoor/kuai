@@ -40,7 +40,7 @@ use crate::settings::RepoEntry;
 use crate::ui;
 
 /// 同时对几个子仓库执行 git（读状态、获取、拉取）。服务器上每条命令是一个 git 进程。
-pub(crate) const PARALLEL: usize = 6;
+pub const PARALLEL: usize = 6;
 /// 总览表一行的高度
 pub(super) const ROW_HEIGHT: f32 = 44.;
 
@@ -73,7 +73,7 @@ impl Child {
 
 /// 总览表里一个子仓库（或者工作树）的情况。
 #[derive(Clone, Default)]
-pub(crate) struct Summary {
+pub struct Summary {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub upstream: bool,
@@ -198,7 +198,7 @@ fn folder(path: &str) -> &str {
 }
 
 /// 一个仓库的情况（kuaid 的 `repo.status`：订阅着的用现成的）。
-pub(crate) async fn summarize(channel: Channel, repo: String) -> Summary {
+pub async fn summarize(channel: Channel, repo: String) -> Summary {
     let failed = |error: String| Summary {
         error: Some(error.into()),
         ..Default::default()

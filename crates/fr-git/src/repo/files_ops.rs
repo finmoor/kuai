@@ -22,7 +22,7 @@ use super::files::{
     same_version, split,
 };
 use super::{Page, RepoView};
-pub(crate) use crate::copies::new_copy_dir;
+pub use crate::copies::new_copy_dir;
 use crate::text::human_size;
 
 /// 一次最多上传这么多个文件（拖进来一个很大的目录时先拦住）

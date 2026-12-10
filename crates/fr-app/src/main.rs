@@ -1,24 +1,15 @@
 // 发布版不带控制台窗口；日志要看的话把标准错误重定向到文件
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod chat;
-mod clone;
 mod command_palette;
-mod host_add;
-mod host_form;
 mod keys_page;
 mod manager;
 mod new_project;
 mod programs_page;
 mod prompt;
-mod repo;
-mod repo_rows;
-mod repo_scan;
 mod session_new;
 mod settings_page;
 mod skill;
-mod ssh;
-mod tasks;
 mod term_overview;
 #[cfg(test)]
 mod testkit;
@@ -30,6 +21,14 @@ mod windows;
 mod workspace;
 mod worktree_page;
 
+#[allow(unused_imports)]
+use fr_chat::chat;
+#[allow(unused_imports)]
+use fr_git::{clone, repo, repo_rows, repo_scan};
+#[allow(unused_imports)]
+use fr_ssh::{host_add, host_form, ssh};
+#[allow(unused_imports)]
+use fr_tasks::tasks;
 #[allow(unused_imports)]
 use fr_term::{term_board, term_end, term_look, term_split, terminal};
 #[cfg(target_os = "linux")]

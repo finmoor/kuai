@@ -66,14 +66,12 @@ mod undo;
 mod web;
 mod worktrees;
 
-pub(crate) use crate::ui::more_tools;
-pub(crate) use layout::{side_hidden, sidebar_open};
-pub(crate) use ops::explain;
-pub(crate) use palette::{
-    FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands,
-};
-pub(crate) use subs::{PARALLEL, Summary, summarize};
-pub(crate) use terminals::{end_parked_terminals, parked_terminals_of, parked_terminals_running};
+pub use crate::ui::more_tools;
+pub use layout::{side_hidden, sidebar_open};
+pub use ops::explain;
+pub use palette::{FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands};
+pub use subs::{PARALLEL, Summary, summarize};
+pub use terminals::{end_parked_terminals, parked_terminals_of, parked_terminals_running};
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
@@ -520,7 +518,7 @@ impl RepoView {
     }
 
     /// 切走了：不再订阅，切回来时重新订阅（那时读到的就是最新的）。
-    pub(super) fn unsubscribe_repo(&mut self) {
+    pub fn unsubscribe_repo(&mut self) {
         self.repo_task = None;
         self.parked = None;
         self.watch_retry.task = None;
@@ -837,7 +835,7 @@ impl RepoView {
 }
 
 /// 「打开」菜单的前一半：把仓库交给外面的终端、VS Code、资源管理器（后一半是托管平台的网页）。
-pub(crate) fn open_in_items(
+pub fn open_in_items(
     menu: gpui_kit::component::menu::PopupMenu,
     dir: &str,
     via: &Option<SharedString>,
@@ -1284,12 +1282,12 @@ thread_local! {
 const COMPACT_TOOLBAR_BELOW: f32 = 1000.;
 
 /// 工具栏现在是不是只留图标。
-pub(crate) fn compact_toolbar() -> bool {
+pub fn compact_toolbar() -> bool {
     COMPACT_TOOLBAR.with(|compact| compact.get())
 }
 
 /// 按窗口的宽度记下工具栏要不要只留图标（画之前调）。
-pub(crate) fn note_window_width(width: f32) {
+pub fn note_window_width(width: f32) {
     COMPACT_TOOLBAR.with(|compact| compact.set(width < COMPACT_TOOLBAR_BELOW));
 }
 

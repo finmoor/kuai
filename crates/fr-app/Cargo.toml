@@ -11,6 +11,10 @@ repository.workspace = true
 winresource = "0.1"
 
 [dependencies]
+fr-ssh.workspace = true
+fr-tasks.workspace = true
+fr-chat.workspace = true
+fr-git.workspace = true
 fr-term.workspace = true
 fr-ui.workspace = true
 fr-core.workspace = true

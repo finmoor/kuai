@@ -2012,8 +2012,12 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "fr-channel",
+ "fr-chat",
  "fr-core",
+ "fr-git",
  "fr-mount",
+ "fr-ssh",
+ "fr-tasks",
  "fr-term",
  "fr-ui",
  "futures",
@@ -2055,6 +2059,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-chat"
+version = "2.4.0"
+dependencies = [
+ "chrono",
+ "fr-channel",
+ "fr-core",
+ "fr-term",
+ "fr-ui",
+ "futures",
+ "gpui-kit",
+ "image",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-core"
 version = "2.4.0"
 dependencies = [
@@ -2069,6 +2089,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-git"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "encoding_rs",
+ "fr-channel",
+ "fr-core",
+ "fr-term",
+ "fr-ui",
+ "futures",
+ "gpui-kit",
+ "image",
+ "log",
+ "serde_json",
+ "similar",
+ "ureq",
+]
+
+[[package]]
 name = "fr-mount"
 version = "2.4.0"
 dependencies = [
@@ -2078,6 +2118,33 @@ dependencies = [
  "fuser",
  "futures",
  "libc",
+ "log",
+]
+
+[[package]]
+name = "fr-ssh"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "fr-channel",
+ "fr-core",
+ "fr-term",
+ "fr-ui",
+ "futures",
+ "gpui-kit",
+]
+
+[[package]]
+name = "fr-tasks"
+version = "2.4.0"
+dependencies = [
+ "alacritty_terminal",
+ "fr-channel",
+ "fr-core",
+ "fr-term",
+ "fr-ui",
+ "gpui-kit",
  "log",
 ]
 
