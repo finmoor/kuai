@@ -53,9 +53,13 @@ mod term_memory;
 mod term_overview;
 mod term_split;
 mod terminal;
+#[cfg(test)]
+mod testkit;
 mod text;
 mod toast;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod update;
 mod update_view;
 mod web_serve;
