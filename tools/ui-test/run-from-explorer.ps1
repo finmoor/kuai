@@ -8,7 +8,7 @@
 # 默认不显示窗口（.cmd 的黑框不弹出来；它再启动的带窗口的程序照常显示），-Show 照常显示。
 #
 # 做法：拿资源管理器桌面窗口的自动化对象调 ShellExecute，调用在资源管理器的进程里执行
-# （Kuai 甩掉 Redirection Guard 用的是同一个办法，crates/fr-app/src/redirect_guard.rs）。
+# （Kuai 甩掉 Redirection Guard 用的是同一个办法，crates/fr-ui/src/redirect_guard.rs）。
 # 没有登录到桌面（经 ssh 来的会话）时找不到桌面窗口，报错。
 #
 # 查一个进程带没带着 Redirection Guard：GetProcessMitigationPolicy 的第 16 项（ProcessRedirectionTrustPolicy），
