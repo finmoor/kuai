@@ -59,6 +59,7 @@ use crate::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use crate::term_overview::{Go, TermOverview};
 use crate::toast::Toasts;
 use crate::ui;
+use crate::ui::{Submit, ask_name};
 use crate::update::{UpdateEvent, Updater};
 use crate::win::{self, Hwnd};
 use repo_list::RepoList;
@@ -3164,74 +3165,6 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
     }
 }
 
-/// 对话框里「确定」要做的事：回车和点按钮共用。
-type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// 问一个名字的小对话框：一个输入框，回车或点确定时关掉并调用 `on_ok`。
-/// `allow_empty` 为假时名字是空的就不关。`path` 是给仓库改名时它的路径：写在输入框下面，可以复制。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ask_name<T: 'static>(
-    title: &'static str,
-    placeholder: &'static str,
-    value: String,
-    ok: &'static str,
-    allow_empty: bool,
-    path: Option<SharedString>,
-    window: &mut Window,
-    cx: &mut Context<T>,
-    on_ok: impl Fn(String, &mut Window, &mut App) + 'static,
-) {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-    if !value.is_empty() {
-        input.update(cx, |state, cx| state.set_value(value, window, cx));
-    }
-    let submit: Submit = {
-        let input = input.clone();
-        Rc::new(move |window, cx| {
-            let name = input.read(cx).value().trim().to_string();
-            if name.is_empty() && !allow_empty {
-                return;
-            }
-            window.close_dialog(cx);
-            on_ok(name, window, cx);
-        })
-    };
-    let first_build = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if first_build.replace(false) {
-            input.focus_handle(cx).focus(window, cx);
-        }
-        let (on_enter, on_click) = (submit.clone(), submit.clone());
-        dialog
-            .title(title)
-            .w(px(420.))
-            .on_ok(move |_, window, cx| {
-                on_enter(window, cx);
-                false
-            })
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(Input::new(&input))
-                    .children(path.clone().map(|path| path_row(path, cx))),
-            )
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(ok)
-                            .on_click(move |_, window, cx| on_click(window, cx)),
-                    ),
-            )
-    });
-}
-
 /// 新建工作区的对话框：只填名称。存在哪台电脑由调用的地方定（`place`：键和名字；窗口看的那台
 /// 主机），不在这里选。点「新建」或回车时关掉并调用 `on_ok(名称, 电脑)`。
 pub(crate) fn new_workspace_dialog(
@@ -3293,39 +3226,6 @@ pub(crate) fn new_workspace_dialog(
                     ),
             )
     });
-}
-
-/// 重命名仓库的对话框里写路径的一行：放不下省略开头（悬停看全），右边是复制按钮。
-fn path_row(path: SharedString, cx: &App) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground;
-    let copy = path.clone();
-    h_flex()
-        .gap_2()
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(muted)
-                .child(tr("路径")),
-        )
-        .child(
-            ui::clipped("repo-path", path)
-                .flex_1()
-                .text_ellipsis_start()
-                .text_xs()
-                .font_family(crate::fonts::mono())
-                .text_color(muted),
-        )
-        .child(
-            Button::new("copy-path")
-                .ghost()
-                .xsmall()
-                .icon(ui::icon(IconName::Copy))
-                .tooltip(tr("复制路径"))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
-                }),
-        )
 }
 
 /// 「终端待查看」那条提醒的类别（同一个终端只留一条，前往以后去掉）。

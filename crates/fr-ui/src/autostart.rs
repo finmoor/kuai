@@ -212,7 +212,7 @@ fn desktop_entry(exe: &str) -> Option<String> {
 /// 按 desktop entry 的规矩把程序路径写进 `Exec=`：加双引号，里面的 `"`、`` ` ``、`$`、`\` 前面加
 /// 反斜杠；整个值再按字符串的规矩把反斜杠写两遍，换行、制表符、回车写成 `\n`、`\t`、`\r`（原来原样
 /// 写进去，一行断成两行）；`%` 写成 `%%`（不然当成 `%f` 这类占位）。别的控制字符写不进去，是 None。
-pub(crate) fn exec_quote(path: &str) -> Option<String> {
+pub fn exec_quote(path: &str) -> Option<String> {
     let mut quoted = String::from("\"");
     for c in path.chars() {
         match c {

@@ -5,7 +5,7 @@
 /// 后退最多记这么多步
 const MAX: usize = 50;
 
-pub(crate) struct History<T> {
+pub struct History<T> {
     back: Vec<T>,
     forward: Vec<T>,
 }

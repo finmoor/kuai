@@ -824,7 +824,7 @@ impl FilesView {
         let place = format!("{}:{}", self.site_name(&dst.site, cx), dst.path);
         let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
         let this = cx.entity().downgrade();
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             title,
             description,
             tr("覆盖"),
@@ -978,7 +978,7 @@ impl FilesView {
         let place = format!("{}:{}", self.site_name(&site, cx), listing.path);
         let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
         let (this, dir) = (cx.entity().downgrade(), listing.path);
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             title,
             description,
             tr("覆盖"),
@@ -1366,7 +1366,7 @@ impl FilesView {
             return;
         }
         let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("新建文件夹"),
             tr("文件夹名称"),
             String::new(),
@@ -1395,7 +1395,7 @@ impl FilesView {
     fn rename(&mut self, side: Side, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.pane(side);
         let (this, dir, old) = (cx.entity().downgrade(), pane.path.clone(), name.to_string());
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("重命名"),
             tr("新名称"),
             old.clone(),
@@ -1433,7 +1433,7 @@ impl FilesView {
             return;
         };
         let (this, path) = (cx.entity().downgrade(), pane.full(name));
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("修改权限"),
             tr("例如 644"),
             format!("{:o}", entry.mode & 0o7777),
@@ -1485,7 +1485,7 @@ impl FilesView {
             false => tf!("将从 {host} 永久删除，无法撤销。", host),
         };
         let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             title,
             description,
             tr("删除"),
@@ -1532,7 +1532,7 @@ impl FilesView {
 
     fn go_dialog(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("前往目录"),
             tr("目录路径"),
             self.pane(side).path.clone(),

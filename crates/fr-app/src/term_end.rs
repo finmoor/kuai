@@ -93,7 +93,7 @@ fn confirm<V: 'static>(
 ) {
     let (title, text, ok) = texts(repo, name, restart, programs.and_then(names));
     let this = cx.entity().downgrade();
-    crate::manager::confirm_in(
+    crate::ui::confirm_in(
         title.to_string(),
         text,
         ok,

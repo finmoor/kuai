@@ -439,18 +439,22 @@ pub fn program_start(machine: &str, programs: &[String], cx: &App) -> Option<Sta
 const LOGOS: [(&str, &[u8], Option<u32>); 4] = [
     (
         "claude-code",
-        include_bytes!("../assets/logos/claude-code.svg"),
+        include_bytes!("../../fr-app/assets/logos/claude-code.svg"),
         Some(0xD97757),
     ),
-    ("openai", include_bytes!("../assets/logos/openai.svg"), None),
+    (
+        "openai",
+        include_bytes!("../../fr-app/assets/logos/openai.svg"),
+        None,
+    ),
     (
         "opencode",
-        include_bytes!("../assets/logos/opencode.svg"),
+        include_bytes!("../../fr-app/assets/logos/opencode.svg"),
         None,
     ),
     (
         "antigravity",
-        include_bytes!("../assets/logos/antigravity.svg"),
+        include_bytes!("../../fr-app/assets/logos/antigravity.svg"),
         Some(0x3186FF),
     ),
 ];

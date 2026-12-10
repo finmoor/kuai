@@ -1,0 +1,94 @@
+//! Kuai 界面的底层：组件和配色、设置、应用状态（主机、连接）、预设、键位表、打开文件和网址、本机副本，
+//! 以及全局的动作。上层的包（终端、Git、对话、定时任务、SSH、主程序）都建在它上面；改上层时不用重编它。
+
+pub mod app_state;
+pub mod appearance;
+pub mod autostart;
+pub mod browser;
+pub mod copies;
+pub mod desktop;
+pub mod diagnose;
+pub mod elevate;
+pub mod ext_tools;
+pub mod fonts;
+pub mod graph_paint;
+pub mod history;
+pub mod hooks;
+pub mod instance;
+pub mod keymap;
+pub mod link_open;
+pub mod machines;
+pub mod mapping;
+pub mod notes;
+pub mod open_dir;
+pub mod open_with;
+pub mod packaging;
+pub mod palette;
+pub mod port_forward;
+pub mod presets;
+pub mod proxy;
+pub mod redirect_guard;
+pub mod secrets;
+pub mod settings;
+pub mod shell;
+pub mod side_split;
+#[cfg(target_os = "linux")]
+pub mod signals;
+pub mod ssh_state;
+pub mod task_state;
+pub mod term_memory;
+pub mod text;
+pub mod toast;
+pub mod ui;
+pub mod web_serve;
+pub mod win;
+pub mod zoom;
+
+// 全局的动作：快捷键、菜单触发，由上层（工作区、各页）接
+gpui_kit::actions!(
+    kuai,
+    [
+        ToggleFrameOverlay,
+        Refresh,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        FindCommit,
+        QuickOpen,
+        ShowChanges,
+        ShowHistory,
+        OpenSettings,
+        OpenTerminal,
+        NewTerminal,
+        ToggleSidebar,
+        ShowFiles,
+        SaveFile,
+        TogglePreview,
+        GoBack,
+        GoForward,
+        ShowTerminals,
+        PickNewTerminal,
+        GoToHead,
+        NextProgram,
+        PrevProgram,
+        DiffLineUp,
+        DiffLineDown,
+        DiffExtendUp,
+        DiffExtendDown,
+        Fetch,
+        Pull,
+        Push,
+        StashChanges,
+        PopStash,
+        NewBranch,
+        FocusSwitch,
+        FocusSwitchBack,
+        RenameTerminal,
+        OpenTerminalRepo
+    ]
+);
+
+/// 窗口标题里的程序名：开发版后面写明是哪一个（见 `fr_core::profile`）。
+pub fn app_title() -> String {
+    format!("Kuai{}", fr_core::profile::suffix())
+}

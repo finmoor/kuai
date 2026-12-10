@@ -589,7 +589,7 @@ impl TaskPage {
                 repo
             ),
         };
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             tf!("将「{name}」转为普通会话？", name = label.as_str()),
             text,
             tr("转为普通会话"),
@@ -698,7 +698,7 @@ impl TaskPage {
     ) {
         let app = self.app.clone();
         let page = cx.entity().downgrade();
-        crate::manager::confirm(
+        crate::ui::confirm(
             tf!("删除定时任务「{name}」？", name = task.name.as_str()),
             tr("将删除运行记录，不影响已打开的会话。").to_string(),
             tr("删除"),

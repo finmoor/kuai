@@ -464,7 +464,7 @@ impl SshPage {
             detail.push('\n');
             detail.push_str(tf!("将结束 {n} 个终端。", n = count.to_string()).trim_end());
         }
-        crate::manager::confirm(
+        crate::ui::confirm(
             tf!("移除主机 {name}？", name = host.name),
             detail,
             tr("移除主机"),
@@ -660,7 +660,7 @@ impl SshPage {
             None => Filter::All,
         };
         let (this, id) = (cx.entity().downgrade(), id.to_string());
-        crate::manager::confirm(
+        crate::ui::confirm(
             tf!("删除分组 {name}？", name),
             detail,
             tr("删除分组"),

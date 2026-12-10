@@ -9,7 +9,7 @@ use fr_channel::FsStat;
 /// 「用默认程序打开」下载的副本都放在这个目录下面，每次下载一个子目录（见 `new_copy_dir`）。Windows
 /// 上是 `%TEMP%\kuai-open`（本来就只有这个用户进得去）；Linux 上的 `/tmp` 是大家共用的，别的用户能先
 /// 建好同名的目录、读到副本，放在 `~/.cache/kuai/open`（`$XDG_CACHE_HOME`），建的时候只给自己。
-pub(crate) fn copies_dir() -> PathBuf {
+pub fn copies_dir() -> PathBuf {
     #[cfg(windows)]
     return std::env::temp_dir().join("kuai-open");
     #[cfg(not(windows))]
@@ -28,7 +28,7 @@ pub(crate) fn copies_dir() -> PathBuf {
 }
 
 /// 本机文件的修改时间。
-pub(crate) fn modified(path: &Path) -> Option<std::time::SystemTime> {
+pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
@@ -41,7 +41,7 @@ static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 ///
 /// 每份的子目录当场独占地建好（Linux 上只给自己，0700）：已经有了（别的程序先建好的、上次同一个
 /// 进程号留下的）就换一个编号，下载不会写进别人建的目录里。建不了时把路径照样交出去，下载那边报错。
-pub(crate) fn new_copy_dir() -> PathBuf {
+pub fn new_copy_dir() -> PathBuf {
     sweep_old_copies();
     let root = copies_dir();
     let _ = private_dir(&root, true);
@@ -101,7 +101,7 @@ fn sweep_old_copies() {
 /// 主机上的文件名变成本机能用的文件名。主机多半是 Linux，文件名里可以有 `\`、`:`、`*` 这些，
 /// 原样拼到本机路径上会落到下载目录外面（`..\`、`C:\…`），或者建不出来；保留的设备名（CON、
 /// NUL、COM1……）前面加 `_`，结尾的点和空格去掉（Windows 会自己去掉，那就不是同一个文件了）。
-pub(crate) fn local_file_name(name: &str) -> String {
+pub fn local_file_name(name: &str) -> String {
     let mut out: String = name
         .chars()
         .map(|c| match c {
@@ -132,6 +132,6 @@ pub(crate) fn local_file_name(name: &str) -> String {
 }
 
 /// 两次看到的是不是同一版：有没有、大小、修改时间都一样。
-pub(crate) fn same_version(a: &FsStat, b: &FsStat) -> bool {
+pub fn same_version(a: &FsStat, b: &FsStat) -> bool {
     a.exists == b.exists && a.size == b.size && a.mtime == b.mtime
 }

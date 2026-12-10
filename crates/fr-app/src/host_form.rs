@@ -1838,7 +1838,7 @@ impl HostForm {
         };
         let (home, parent) = (ssh.home.clone(), ssh.group.clone());
         let (app, this) = (self.app.clone(), cx.entity().downgrade());
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("新建分组"),
             tr("例如「生产」"),
             String::new(),

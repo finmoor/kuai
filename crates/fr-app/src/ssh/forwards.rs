@@ -468,7 +468,7 @@ impl SshPage {
         };
         let (this, app) = (cx.entity().downgrade(), self.app.clone());
         let (home, id) = (self.home.clone(), forward.id.clone());
-        crate::manager::confirm(
+        crate::ui::confirm(
             tf!("删除端口转发 {name}？", name = name),
             String::new(),
             tr("删除"),

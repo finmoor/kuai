@@ -142,7 +142,7 @@ pub fn render(
                     true => tr("重启本机常驻进程？").to_string(),
                     false => tf!("重启 {host} 上的常驻进程？", host = host.to_string()),
                 };
-                crate::manager::confirm(
+                crate::ui::confirm(
                     title,
                     description,
                     tr("重启"),

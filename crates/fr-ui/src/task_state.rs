@@ -185,7 +185,7 @@ pub fn local_now() -> (Wall, i32) {
 
 impl AppState {
     /// 和一台主机接上了（`machine_connected`）：订阅它的任务。
-    pub(crate) fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
+    pub fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
         let key = key.to_string();
         let windows = conn.hello.os == "windows";
         self.tasks.restarting.remove(&key);
@@ -224,7 +224,7 @@ impl AppState {
     }
 
     /// 和一台主机断开了：读到的留着、只读。
-    pub(crate) fn tasks_dropped(&mut self, key: &str) {
+    pub fn tasks_dropped(&mut self, key: &str) {
         self.tasks.watches.remove(key);
         if let Some(book) = self.tasks.books.get_mut(key) {
             book.live = false;
@@ -233,7 +233,7 @@ impl AppState {
     }
 
     /// 这几台不要了。
-    pub(crate) fn forget_tasks(&mut self, gone: impl Fn(&String) -> bool) {
+    pub fn forget_tasks(&mut self, gone: impl Fn(&String) -> bool) {
         self.tasks.forget(gone);
     }
 

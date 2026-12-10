@@ -465,7 +465,7 @@ impl AppState {
     }
 
     /// 一台服务器被移除、停用了：它的映射都断开。返回的任务在在路上的写入都落地后结束。
-    pub(crate) fn unmount_server(&mut self, server: &str, cx: &mut Context<Self>) -> Task<()> {
+    pub fn unmount_server(&mut self, server: &str, cx: &mut Context<Self>) -> Task<()> {
         let ids: Vec<String> = self
             .server(server)
             .map(|server| server.mappings.iter().map(|m| m.id.clone()).collect())
@@ -475,7 +475,7 @@ impl AppState {
 
     /// 断开这几条映射（主机已经从名单里移除时，它的映射只有旧名单里还查得到）。返回的任务同
     /// [`Self::unmount_server`]。
-    pub(crate) fn unmount_mappings(&mut self, ids: &[String], cx: &mut Context<Self>) -> Task<()> {
+    pub fn unmount_mappings(&mut self, ids: &[String], cx: &mut Context<Self>) -> Task<()> {
         let closing: Vec<Task<()>> = ids.iter().map(|id| self.unmount_mapping(id, cx)).collect();
         cx.background_executor().spawn(async move {
             for closing in closing {
@@ -486,7 +486,7 @@ impl AppState {
 
     /// 连上了一台服务器：映射着的换到新的连接上，设了自动映射的映射上。连上的不是挂上时那台电脑
     /// （改了地址）：盘上打开着的文件、读到的内容都是原来那台的，不能接着用新连接读写，断开重新映射。
-    pub(crate) fn mappings_connected(
+    pub fn mappings_connected(
         &mut self,
         server: &str,
         conn: &std::sync::Arc<fr_channel::Connection>,
