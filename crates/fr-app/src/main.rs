@@ -1,82 +1,56 @@
 // 发布版不带控制台窗口；日志要看的话把标准错误重定向到文件
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app_state;
-mod appearance;
-mod autostart;
-mod browser;
 mod chat;
 mod clone;
 mod command_palette;
-mod copies;
-mod desktop;
-mod diagnose;
-mod elevate;
-mod ext_tools;
-mod fonts;
-mod graph_paint;
-mod history;
-mod hooks;
 mod host_add;
 mod host_form;
-mod instance;
-mod keymap;
 mod keys_page;
-mod link_open;
-mod machines;
 mod manager;
-mod mapping;
 mod new_project;
-mod notes;
-mod open_dir;
-mod open_with;
-mod packaging;
-mod palette;
-mod port_forward;
-mod presets;
 mod programs_page;
 mod prompt;
-mod proxy;
-mod redirect_guard;
 mod repo;
 mod repo_rows;
 mod repo_scan;
-mod secrets;
 mod session_new;
-mod settings;
 mod settings_page;
-mod shell;
-mod side_split;
-#[cfg(target_os = "linux")]
-mod signals;
 mod skill;
 mod ssh;
-mod ssh_state;
-mod task_state;
 mod tasks;
 mod term_board;
 mod term_end;
-mod term_memory;
 mod term_overview;
 mod term_split;
 mod terminal;
 #[cfg(test)]
 mod testkit;
-mod text;
-mod toast;
-mod ui;
 #[cfg(test)]
 mod ui_tests;
 mod update;
 mod update_view;
-mod web_serve;
-mod win;
 mod windows;
 mod workspace;
 mod worktree_page;
 mod ws_links;
-mod zoom;
 
+#[cfg(target_os = "linux")]
+#[allow(unused_imports)]
+use fr_ui::signals;
+#[allow(unused_imports)]
+use fr_ui::{
+    CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch, FindCommit,
+    FocusSwitch, FocusSwitchBack, GoBack, GoForward, GoToHead, NewBranch, NewTerminal, NextProgram,
+    NextTab, OpenSettings, OpenTerminal, OpenTerminalRepo, PickNewTerminal, PopStash, PrevProgram,
+    PrevTab, Pull, Push, QuickOpen, Refresh, RenameTerminal, SaveFile, ShowChanges, ShowFiles,
+    ShowHistory, ShowTerminals, StashChanges, ToggleFrameOverlay, TogglePreview, ToggleSidebar,
+    app_state, app_title, appearance, autostart, browser, copies, desktop, diagnose, elevate,
+    ext_tools, fonts, graph_paint, history, hooks, instance, keymap, link_open, machines, mapping,
+    notes, open_dir, open_with, packaging, palette, port_forward, presets, proxy, redirect_guard,
+    secrets, settings, shell, side_split, ssh_state, task_state, term_memory, text, toast, ui,
+    web_serve, win, zoom,
+};
 use std::path::PathBuf;
 
 use futures::StreamExt as _;
@@ -85,49 +59,6 @@ use gpui_kit::*;
 
 use crate::app_state::AppState;
 use crate::workspace::Workspace;
-
-gpui_kit::actions!(
-    kuai,
-    [
-        ToggleFrameOverlay,
-        Refresh,
-        CloseTab,
-        NextTab,
-        PrevTab,
-        FindCommit,
-        QuickOpen,
-        ShowChanges,
-        ShowHistory,
-        OpenSettings,
-        OpenTerminal,
-        NewTerminal,
-        ToggleSidebar,
-        ShowFiles,
-        SaveFile,
-        TogglePreview,
-        GoBack,
-        GoForward,
-        ShowTerminals,
-        PickNewTerminal,
-        GoToHead,
-        NextProgram,
-        PrevProgram,
-        DiffLineUp,
-        DiffLineDown,
-        DiffExtendUp,
-        DiffExtendDown,
-        Fetch,
-        Pull,
-        Push,
-        StashChanges,
-        PopStash,
-        NewBranch,
-        FocusSwitch,
-        FocusSwitchBack,
-        RenameTerminal,
-        OpenTerminalRepo
-    ]
-);
 
 /// 焦点在终端里时，键位表里出现过的键除了终端里也可用的快捷键（[`keymap::terminal_keeps`]，再加上
 /// Ctrl+Alt+Shift+F 帧耗时浮层）一律不当快捷键；设置页录快捷键时（[`keymap::RECORD_CONTEXT`]）全都不当。
@@ -198,11 +129,6 @@ fn git_action<A: Action>(cx: &mut App, op: repo::GitShortcut) {
     cx.on_action(move |_: &A, cx: &mut App| {
         windows::with_front(cx, move |ws, window, cx| ws.git_in_active(op, window, cx));
     });
-}
-
-/// 窗口标题里的程序名：开发版后面写明是哪一个（见 `fr_core::profile`）。
-pub(crate) fn app_title() -> String {
-    format!("Kuai{}", fr_core::profile::suffix())
 }
 
 /// 开窗口用的选项：标题栏自己画，所以用组件库配套的窗口选项。`place` 是上次记下的位置。

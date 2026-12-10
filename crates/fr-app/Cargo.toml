@@ -11,6 +11,7 @@ repository.workspace = true
 winresource = "0.1"
 
 [dependencies]
+fr-ui.workspace = true
 fr-core.workspace = true
 fr-channel.workspace = true
 fr-mount.workspace = true

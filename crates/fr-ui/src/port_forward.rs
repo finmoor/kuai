@@ -110,7 +110,7 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
         name = &name,
         port
     );
-    crate::manager::confirm_in(
+    crate::ui::confirm_in(
         tf!("转发主机端口 {port}？", port),
         description,
         tr("转发并打开"),

@@ -409,7 +409,7 @@ impl KeysPage {
             .filter(|entry| keymap::changed(entry, &current))
             .count();
         let (app, page) = (self.app.clone(), cx.entity().downgrade());
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             tf!("将 {count} 项快捷键恢复为默认？", count),
             tr("此操作无法撤销。").to_string(),
             tr("全部恢复默认"),

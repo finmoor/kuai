@@ -2014,6 +2014,7 @@ dependencies = [
  "fr-channel",
  "fr-core",
  "fr-mount",
+ "fr-ui",
  "futures",
  "gpui-kit",
  "gpui-pre",
@@ -2077,6 +2078,34 @@ dependencies = [
  "futures",
  "libc",
  "log",
+]
+
+[[package]]
+name = "fr-ui"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "encoding_rs",
+ "fr-channel",
+ "fr-core",
+ "fr-mount",
+ "futures",
+ "gpui-kit",
+ "libc",
+ "log",
+ "oo7",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "windows 0.62.2",
+ "winreg",
+ "x11rb",
+ "zbus 6.2.1",
 ]
 
 [[package]]

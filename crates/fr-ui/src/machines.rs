@@ -45,7 +45,7 @@ use crate::settings::{Auth, Front, RepoEntry, Settings, Tabs};
 /// （那时设置里的是准的，每次启动都拿它整表换掉本机 kuaid 记的），没有的加上。跳板机要先在名单
 /// 里，所以一轮一轮地排；排不动了（跳板机不在了、绕成了圈）就把排在前面的那台改为直接连再排，
 /// 还是写不进去的（没有地址）不交。
-pub(crate) fn handover_ops(store: &Store, old: &[crate::settings::Server]) -> Vec<Op> {
+pub fn handover_ops(store: &Store, old: &[crate::settings::Server]) -> Vec<Op> {
     let mut preview = store.clone();
     let mut ops = Vec::new();
     let mut left: Vec<fr_core::store::Server> =
@@ -177,7 +177,7 @@ pub fn relay_key(via: &str, server: &str) -> String {
 
 /// 两份服务器列表之间，到哪几台的路变了：地址、跳板机改了或者删掉了的，和经它们连的（跳板机可以
 /// 套几层）。新加的不算。
-pub(crate) fn changed_routes(
+pub fn changed_routes(
     old: &[fr_core::store::Server],
     new: &[fr_core::store::Server],
 ) -> Vec<String> {
@@ -454,7 +454,7 @@ fn now_millis() -> u64 {
 /// 旧设置里的本机仓库、工作区（和工作区里服务器上的仓库）、本机仓库起的名字，交给本机时的改动；
 /// 各个工作区开着的标签页挪到新的记法里，现在用的工作区跟着换过去。`local` 是本机现在的状态，
 /// 新工作区的 id 不和它里面的重。
-pub(crate) fn migration_ops(settings: &mut Settings, local: &Store) -> Vec<Op> {
+pub fn migration_ops(settings: &mut Settings, local: &Store) -> Vec<Op> {
     let mut ops: Vec<Op> = settings
         .repos
         .iter()
@@ -522,7 +522,7 @@ pub(crate) fn migration_ops(settings: &mut Settings, local: &Store) -> Vec<Op> {
 }
 
 /// 旧设置里服务器 `key` 上的仓库和它们起的名字，第一次连上时并进服务器的列表。并过了就是空的。
-pub(crate) fn merge_ops(settings: &Settings, key: &str) -> Vec<Op> {
+pub fn merge_ops(settings: &Settings, key: &str) -> Vec<Op> {
     if key == LOCAL
         || split_relay(key).is_some()
         || settings.merged_servers.iter().any(|id| id == key)
@@ -555,7 +555,7 @@ impl AppState {
 
     /// 启动时调用一次：读本机的状态文件先画出来（主机名单也在里面）；2.1 以前存在设置里的主机名单、
     /// 第一次用 1.14 时旧设置里的仓库列表和工作区交给本机。然后连本机的 kuaid 收改动。
-    pub(crate) fn start_machines(&mut self, cx: &mut Context<Self>) {
+    pub fn start_machines(&mut self, cx: &mut Context<Self>) {
         let path = fr_core::store::path();
         let store = (self.hand_over_servers(&path)).unwrap_or_else(|| fr_core::store::load(&path));
         self.machines
@@ -734,7 +734,7 @@ impl AppState {
     /// 记下连上的电脑 `key` 是哪台（握手时报的）。名单里的主机是哪台由本机的 kuaid 连上它时记进
     /// 名单（别的电脑经本机连它时也认得），这边不用管；经别的电脑连着的那几台里认出重复的，不再
     /// 单独订阅。
-    pub(crate) fn learn_machine(&mut self, key: &str, machine: &str, cx: &mut Context<Self>) {
+    pub fn learn_machine(&mut self, key: &str, machine: &str, cx: &mut Context<Self>) {
         match key == LOCAL {
             true => self.local_machine = Some(machine.to_string()),
             false => drop(
@@ -777,7 +777,7 @@ impl AppState {
     /// 经别的电脑连上的这台认出来就是本机或者已有的一台：说一声（它从服务器页上收起来了）。
     /// 服务器页上那一行要读到经由的那台的服务器列表才有；还没读到时（恢复标签页时自动连的）
     /// 那一行没出现过，名字也查不到，不说。
-    pub(crate) fn note_duplicate(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub fn note_duplicate(&mut self, key: &str, cx: &mut Context<Self>) {
         let target = self.ids().canonical(key);
         log::info!("{key} 和 {} 是同一台电脑", self.machine_name(&target));
         let (Some(_), Some(name)) = (
@@ -803,7 +803,7 @@ impl AppState {
 
     /// 改电脑 `machine` 保存的东西：先改这边读到的那份（界面马上跟着变），再交给那台电脑；还没连上
     /// 就等连上了再交。断开着改不了：说一声，返回假。
-    pub(crate) fn apply(&mut self, machine: &str, ops: Vec<Op>, cx: &mut Context<Self>) -> bool {
+    pub fn apply(&mut self, machine: &str, ops: Vec<Op>, cx: &mut Context<Self>) -> bool {
         if ops.is_empty() {
             return true;
         }
@@ -954,7 +954,7 @@ impl AppState {
 
     /// 等本机的改动都交到本机的 kuaid。请它连主机、存密码之前要等：它照自己那份名单办，这边刚加的
     /// 主机、刚改的地址它可能还没收到。
-    pub(crate) fn local_synced(&mut self) -> impl Future<Output = ()> + Send + use<> {
+    pub fn local_synced(&mut self) -> impl Future<Output = ()> + Send + use<> {
         let waiting = (!self.local_settled()).then(|| {
             let (tx, rx) = futures::channel::oneshot::channel();
             self.local_waiters.push(tx);
@@ -992,7 +992,7 @@ impl AppState {
     }
 
     /// 本机的 kuaid 连不上：攒着的改动直接写进状态文件。
-    pub(crate) fn local_unavailable(&mut self, cx: &mut Context<Self>) {
+    pub fn local_unavailable(&mut self, cx: &mut Context<Self>) {
         // 旧设置里的预设也在这时交给本机
         let mut ops: Vec<Op> = self.presets_merge_op(LOCAL).into_iter().collect();
         let merging = !ops.is_empty();
@@ -1069,12 +1069,7 @@ impl AppState {
 
     /// 和一台电脑接上了：先交攒着的改动（和旧设置里它上面的仓库），再订阅它的改动。
     /// 订阅的第一份就是改完的。
-    pub(crate) fn machine_connected(
-        &mut self,
-        key: &str,
-        conn: Arc<Connection>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn machine_connected(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
         // 同一个连接被几处等着，会来几次
         if self
             .links
@@ -1171,7 +1166,7 @@ impl AppState {
     }
 
     /// 收到一份那台电脑现在的。
-    pub(crate) fn store_arrived(&mut self, key: &str, store: Store, cx: &mut Context<Self>) {
+    pub fn store_arrived(&mut self, key: &str, store: Store, cx: &mut Context<Self>) {
         let windows = self
             .links
             .get(key)
@@ -1260,7 +1255,7 @@ impl AppState {
     /// 毛病在本机这一段（本机的 kuaid 一时用不了）也值得；登录被拒绝、主机密钥不对要人来处理（见
     /// [`fr_channel::LoginFailure::needs_user`]）；登录上以后才出的错（kuaid 起不来、git 太旧）等也
     /// 等不好。本机的 kuaid、经别的电脑连的（错误只有一句话）一直试。
-    pub(crate) fn worth_retrying(&self, key: &str) -> bool {
+    pub fn worth_retrying(&self, key: &str) -> bool {
         if key == LOCAL {
             return true;
         }
@@ -1281,7 +1276,7 @@ impl AppState {
     /// [`Self::retry_now`]）。每一轮里直接连的 ssh 连不上还先重试几次（`connect_with`）。断开了的、连不上的服务器都在这里接着连，连上以后它上面的仓库标签页、
     /// 终端跟着接上（[`HostConnected`]）。要密码的不弹窗：存着密码的照样连得上，没存的、登录被拒绝的
     /// 不再试，等用户点「重试」。不用了（删掉了、已经连上了）就不连了。
-    pub(crate) fn schedule_reconnect(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub fn schedule_reconnect(&mut self, key: &str, cx: &mut Context<Self>) {
         self.schedule_reconnect_after(key, RECONNECT_FIRST, cx);
     }
 
@@ -1577,7 +1572,7 @@ impl AppState {
 
     /// 现在用的工作区不在了（别的电脑删了、还没定）：换一个。那台电脑还连着就换成它上面的第一个，
     /// 不然回到本机最近用的那个。服务器还没连上的先不动，连上了再看。
-    pub(crate) fn resolve_current(&mut self, cx: &mut Context<Self>) {
+    pub fn resolve_current(&mut self, cx: &mut Context<Self>) {
         let key = self.settings.current.clone();
         let next = match self.machines.get(&key.machine) {
             Some(machine) if machine.store.workspaces.iter().any(|w| w.id == key.id) => return,
@@ -1597,7 +1592,7 @@ impl AppState {
     }
 
     /// 本机最近用的工作区；都没用过就是第一个。
-    pub(crate) fn recent_local(&self) -> WorkspaceKey {
+    pub fn recent_local(&self) -> WorkspaceKey {
         let Some(local) = self.machines.get(LOCAL) else {
             return WorkspaceKey::default();
         };

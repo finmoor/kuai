@@ -6,8 +6,13 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use fr_core::i18n::tr;
+
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -654,4 +659,169 @@ mod tests {
         let same = hue_slots(["a", "a"]);
         assert_eq!(same[1], (same[0] + 1) % HUES);
     }
+}
+
+/// 移除之前问一下。`danger` 时按钮是红的，回车不执行，要明确点按钮。
+pub fn confirm(
+    title: String,
+    description: String,
+    ok: &'static str,
+    danger: bool,
+    window: &mut Window,
+    cx: &mut App,
+    action: impl Fn(&mut App) + 'static,
+) {
+    confirm_in(title, description, ok, danger, window, cx, move |_, cx| {
+        action(cx)
+    });
+}
+
+/// 同 [`confirm`]，要做的事还用得到窗口（比如接着要建视图、放焦点）。
+pub fn confirm_in(
+    title: String,
+    description: String,
+    ok: &'static str,
+    danger: bool,
+    window: &mut Window,
+    cx: &mut App,
+    action: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let action = Rc::new(action);
+    cancel_pending_tip(window, cx);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let action = action.clone();
+        let run = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            window.close_dialog(cx);
+            action(window, cx);
+        };
+        let on_enter = run.clone();
+        alert
+            .title(title.clone())
+            .description(description.clone())
+            .on_ok(move |event, window, cx| {
+                if !danger {
+                    on_enter(event, window, cx);
+                }
+                false
+            })
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("cancel")
+                            .label(tr("取消"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("ok")
+                            .label(ok)
+                            .with_variant(if danger {
+                                ButtonVariant::Danger
+                            } else {
+                                ButtonVariant::Primary
+                            })
+                            .on_click(run),
+                    ),
+            )
+    });
+}
+
+/// 对话框里「确定」要做的事：回车和点按钮共用。
+pub type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// 问一个名字的小对话框：一个输入框，回车或点确定时关掉并调用 `on_ok`。
+/// `allow_empty` 为假时名字是空的就不关。`path` 是给仓库改名时它的路径：写在输入框下面，可以复制。
+#[allow(clippy::too_many_arguments)]
+pub fn ask_name<T: 'static>(
+    title: &'static str,
+    placeholder: &'static str,
+    value: String,
+    ok: &'static str,
+    allow_empty: bool,
+    path: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    on_ok: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    if !value.is_empty() {
+        input.update(cx, |state, cx| state.set_value(value, window, cx));
+    }
+    let submit: Submit = {
+        let input = input.clone();
+        Rc::new(move |window, cx| {
+            let name = input.read(cx).value().trim().to_string();
+            if name.is_empty() && !allow_empty {
+                return;
+            }
+            window.close_dialog(cx);
+            on_ok(name, window, cx);
+        })
+    };
+    let first_build = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first_build.replace(false) {
+            input.focus_handle(cx).focus(window, cx);
+        }
+        let (on_enter, on_click) = (submit.clone(), submit.clone());
+        dialog
+            .title(title)
+            .w(px(420.))
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(Input::new(&input))
+                    .children(path.clone().map(|path| path_row(path, cx))),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("cancel")
+                            .label(tr("取消"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("ok")
+                            .primary()
+                            .label(ok)
+                            .on_click(move |_, window, cx| on_click(window, cx)),
+                    ),
+            )
+    });
+}
+
+/// 重命名仓库的对话框里写路径的一行：放不下省略开头（悬停看全），右边是复制按钮。
+fn path_row(path: SharedString, cx: &App) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let copy = path.clone();
+    h_flex()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("路径")),
+        )
+        .child(
+            clipped("repo-path", path)
+                .flex_1()
+                .text_ellipsis_start()
+                .text_xs()
+                .font_family(crate::fonts::mono())
+                .text_color(muted),
+        )
+        .child(
+            Button::new("copy-path")
+                .ghost()
+                .xsmall()
+                .icon(icon(IconName::Copy))
+                .tooltip(tr("复制路径"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
+                }),
+        )
 }

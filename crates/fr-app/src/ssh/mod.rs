@@ -826,7 +826,7 @@ impl SshPage {
             return;
         }
         let (this, slot) = (cx.entity().downgrade(), slot.clone());
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             tf!("结束 {host} 的{name}？", host = host, name = line.name),
             tr("将断开 SSH 连接并终止终端中的程序。此操作无法撤销。").to_string(),
             tr("结束终端"),
@@ -886,7 +886,7 @@ impl SshPage {
             Some(row) if row.named => row.label.to_string(),
             _ => String::new(),
         };
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("重命名终端"),
             tr("留空使用默认名称"),
             current,

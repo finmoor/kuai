@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-const ICON: &[u8] = include_bytes!("../assets/icon.png");
+const ICON: &[u8] = include_bytes!("../../fr-app/assets/icon.png");
 
 /// 启动时调一次（在后台线程上，不耽误开窗口）。
 pub fn integrate() {

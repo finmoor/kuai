@@ -52,7 +52,7 @@ fn reap(child: std::process::Child) {
 }
 
 /// 路径换成这个系统的写法：Windows 上斜杠换成反斜杠，别的系统不动。
-pub(crate) fn native_path(path: &str) -> String {
+pub fn native_path(path: &str) -> String {
     if cfg!(windows) {
         path.replace('/', "\\")
     } else {
@@ -75,7 +75,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 }
 
 /// 找一个程序：给的是存在的路径就用它，否则在 PATH 里找（外部比较、合并工具用）。
-pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
+pub fn find_program(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() || name.contains(['/', '\\']) {
         return is_program(path).then(|| path.to_path_buf());
@@ -84,7 +84,7 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
 }
 
 /// VS Code 的命令行工具在哪（外部比较、合并工具用）。
-pub(crate) fn code_program() -> Option<PathBuf> {
+pub fn code_program() -> Option<PathBuf> {
     code_cmd().ok()
 }
 
@@ -223,7 +223,7 @@ pub fn local_shell_command(app: &Entity<AppState>, cx: &App) -> Vec<String> {
     command
 }
 
-pub(crate) fn no_shell() -> &'static str {
+pub fn no_shell() -> &'static str {
     if cfg!(windows) {
         tr("未找到可用的 shell（PowerShell、cmd）。")
     } else {

@@ -406,7 +406,7 @@ pub struct Settings {
     /// 2.1 以前密码、口令存在这台电脑的钥匙圈里（Linux），还没交给本机 kuaid 的那几台主机的 id
     /// （见 `AppState::hand_over_secrets`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) old_secrets: Vec<String>,
+    pub old_secrets: Vec<String>,
     /// 这台电脑为各台主机记的：上次打开的目录、映射到本机的目录
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_prefs: Vec<HostPrefs>,
@@ -1162,7 +1162,7 @@ impl Settings {
     /// 换上新读到的名单：`servers` 是本机 kuaid 存着的那几项，各台拼上这台电脑记的偏好。换完按它把
     /// 已移除的主机名下记的东西清掉。返回变没变（头一次读到也算变了）。只给
     /// `AppState::refresh_servers` 用。
-    pub(crate) fn set_servers(&mut self, servers: &[fr_core::store::Server]) -> bool {
+    pub fn set_servers(&mut self, servers: &[fr_core::store::Server]) -> bool {
         let next: Vec<Server> = servers
             .iter()
             .map(|server| Server::of(server, self.host_pref(&server.id)))
@@ -1177,12 +1177,12 @@ impl Settings {
     }
 
     /// 2.1 以前存在设置里的主机名单，还没交给本机 kuaid 的。
-    pub(crate) fn old_servers(&self) -> &[Server] {
+    pub fn old_servers(&self) -> &[Server] {
         &self.old_servers
     }
 
     /// 旧名单交给本机的 kuaid 了：设置里不再留。
-    pub(crate) fn old_servers_handed(&mut self) {
+    pub fn old_servers_handed(&mut self) {
         self.old_servers.clear();
     }
 
@@ -1192,7 +1192,7 @@ impl Settings {
     }
 
     /// 改这台电脑为主机 `id` 记的偏好（没记过就新建），界面读的名单跟着换。改完是空的不留。
-    pub(crate) fn edit_host_pref(&mut self, id: &str, edit: impl FnOnce(&mut HostPrefs)) {
+    pub fn edit_host_pref(&mut self, id: &str, edit: impl FnOnce(&mut HostPrefs)) {
         let at = match self.host_prefs.iter().position(|prefs| prefs.id == id) {
             Some(at) => at,
             None => {
@@ -1217,7 +1217,7 @@ impl Settings {
     /// 1.16 以前开着的标签页是每个工作区各记一份（[`View`]）。改成全局一份时只带上现在用的工作区
     /// 那一份，别的工作区的不自动开出来，免得一升级标题栏就堆满。
     /// 迁过了（[`Self::tabs`] 有了）就不再动。
-    pub(crate) fn migrate_tabs(&mut self) {
+    pub fn migrate_tabs(&mut self) {
         if self.tabs.is_some() {
             return;
         }

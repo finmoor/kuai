@@ -263,7 +263,7 @@ fn run_init<T: 'static>(
 }
 
 /// 在已有的目录里建仓库，回仓库根（git 给的写法）。
-pub(crate) async fn init(channel: &Channel, dir: &str) -> Result<String, String> {
+pub async fn init(channel: &Channel, dir: &str) -> Result<String, String> {
     let failed = |err: &dyn std::fmt::Display| tf!("初始化仓库失败：{err}", err);
     match channel.repo_init(dir).await {
         Ok(Some(root)) => Ok(root),
@@ -274,7 +274,7 @@ pub(crate) async fn init(channel: &Channel, dir: &str) -> Result<String, String>
 
 /// 仓库列表里的一项。本机是 Windows 时路径换成 Windows 的写法，和以前加进来的一致。
 /// git 给的仓库根目录（`rev-parse --show-toplevel`）在列表里的写法：Windows 本机换成反斜杠。
-pub(crate) fn entry(server: Option<String>, root: &str) -> RepoEntry {
+pub fn entry(server: Option<String>, root: &str) -> RepoEntry {
     let path = match server {
         None if cfg!(windows) => root.replace('/', "\\"),
         _ => root.to_string(),

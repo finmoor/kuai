@@ -219,7 +219,7 @@ fn encode_path(path: &str) -> String {
 }
 
 /// 网址里的路径还原：`%XX` 解开，要是合法的 UTF-8。
-pub(crate) fn decode_path(path: &str) -> Option<String> {
+pub fn decode_path(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

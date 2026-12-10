@@ -429,7 +429,7 @@ fn fill_connected(
 }
 
 /// 握手报的 git（`git --version` 的输出）在状态里怎么写：「git 2.45.1」，没有 git 是「未找到 git」。
-pub(crate) fn git_label(raw: &str) -> String {
+pub fn git_label(raw: &str) -> String {
     match raw.trim() {
         "" => tr("未找到 git").to_string(),
         raw => format!("git {}", raw.trim_start_matches("git version ")),
@@ -438,7 +438,7 @@ pub(crate) fn git_label(raw: &str) -> String {
 
 /// 主机上装（`old` 是升级）git 的命令，和它前面那一句（「Debian、Ubuntu 安装命令：」这类）。
 /// Ubuntu 20.04 这类旧系统自带的低于要求，要从 git 官方的 PPA 装；Windows 用 winget。
-pub(crate) fn git_command(windows: bool, old: bool) -> (&'static str, &'static str) {
+pub fn git_command(windows: bool, old: bool) -> (&'static str, &'static str) {
     match (windows, old) {
         (false, false) => (
             tr("Debian、Ubuntu 安装命令："),

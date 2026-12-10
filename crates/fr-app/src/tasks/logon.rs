@@ -63,7 +63,7 @@ pub fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &Ap
             .disabled(busy)
             .on_click(move |_, window, cx| {
                 let (app, key) = (app.clone(), key.clone());
-                crate::manager::confirm(
+                crate::ui::confirm(
                     tr("清除 Windows 密码？").to_string(),
                     tr("主机无人登录时，常驻进程将无法读取凭据管理器。").to_string(),
                     tr("清除"),

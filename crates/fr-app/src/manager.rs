@@ -586,70 +586,6 @@ fn connect_time(elapsed: std::time::Duration) -> String {
     }
 }
 
-/// 移除之前问一下。`danger` 时按钮是红的，回车不执行，要明确点按钮。
-pub(crate) fn confirm(
-    title: String,
-    description: String,
-    ok: &'static str,
-    danger: bool,
-    window: &mut Window,
-    cx: &mut App,
-    action: impl Fn(&mut App) + 'static,
-) {
-    confirm_in(title, description, ok, danger, window, cx, move |_, cx| {
-        action(cx)
-    });
-}
-
-/// 同 [`confirm`]，要做的事还用得到窗口（比如接着要建视图、放焦点）。
-pub(crate) fn confirm_in(
-    title: String,
-    description: String,
-    ok: &'static str,
-    danger: bool,
-    window: &mut Window,
-    cx: &mut App,
-    action: impl Fn(&mut Window, &mut App) + 'static,
-) {
-    let action = Rc::new(action);
-    ui::cancel_pending_tip(window, cx);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let action = action.clone();
-        let run = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            window.close_dialog(cx);
-            action(window, cx);
-        };
-        let on_enter = run.clone();
-        alert
-            .title(title.clone())
-            .description(description.clone())
-            .on_ok(move |event, window, cx| {
-                if !danger {
-                    on_enter(event, window, cx);
-                }
-                false
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(tr("取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .label(ok)
-                            .with_variant(if danger {
-                                ButtonVariant::Danger
-                            } else {
-                                ButtonVariant::Primary
-                            })
-                            .on_click(run),
-                    ),
-            )
-    });
-}
-
 /// 名字后面的小标签：`accent` 时用强调色（「经由 …」），否则是灰的（「跳板机」）。
 fn name_tag(
     key: String,
@@ -948,7 +884,7 @@ impl ManagerView {
         }
         let old = self.app.read(cx).workspace_name(&key).to_string();
         let app = self.app.clone();
-        crate::workspace::ask_name(
+        crate::ui::ask_name(
             tr("重命名工作区"),
             tr("新名称"),
             old,
@@ -1059,7 +995,7 @@ impl ManagerView {
             _ => String::new(),
         };
         let (app, id) = (self.app.clone(), server.id.clone());
-        confirm(
+        crate::ui::confirm(
             tf!("移除主机 {name}？", name = server.name),
             tf!(
                 "{destination}\n{jump}{repos}主机上的内容不受影响。",
@@ -1135,7 +1071,7 @@ impl ManagerView {
             description.push('\n');
             description.push_str(&tf!("{n} 个后台终端将一并结束。", n = terminals));
         }
-        confirm(
+        crate::ui::confirm(
             tf!("从列表中移除 {name}？", name = &name),
             description,
             tr("移除"),

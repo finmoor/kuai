@@ -532,7 +532,7 @@ impl TermOverview {
     ) {
         let view = cx.entity().downgrade();
         let (machine, id) = (machine.to_string(), id.to_string());
-        crate::manager::confirm_in(
+        crate::ui::confirm_in(
             tr("删除归档？").to_string(),
             tr("删除后无法恢复。").to_string(),
             tr("删除"),

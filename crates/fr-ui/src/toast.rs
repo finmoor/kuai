@@ -100,7 +100,7 @@ mod imp {
     const GROUP: &str = "terminal";
     /// 图标放在设置文件旁边
     const ICON_FILE: &str = "notification-icon.png";
-    const ICON: &[u8] = include_bytes!("../assets/icon.png");
+    const ICON: &[u8] = include_bytes!("../../fr-app/assets/icon.png");
 
     fn app_id() -> String {
         std::env::var("FR_TOAST_ID")

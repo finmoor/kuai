@@ -13,6 +13,7 @@ repository = "https://github.com/finmoor/kuai"
 fr-core = { path = "crates/fr-core" }
 fr-channel = { path = "crates/fr-channel" }
 fr-mount = { path = "crates/fr-mount" }
+fr-ui = { path = "crates/fr-ui" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

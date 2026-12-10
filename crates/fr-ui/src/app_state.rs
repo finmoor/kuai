@@ -16,7 +16,7 @@ use crate::machines::{LOCAL, Machine, split_relay};
 use crate::settings::{self, Auth, Layout, RepoEntry, RepoMemo, Server, Settings, WindowState};
 
 /// 正在进行或已经结束的连接；多处等同一个连接时共用。
-pub(crate) type Connecting = Shared<Task<Result<Arc<Connection>, SharedString>>>;
+pub type Connecting = Shared<Task<Result<Arc<Connection>, SharedString>>>;
 
 /// 存设置失败的原因往这里送（见 [`AppState::save`]）。
 static SAVE_FAILED: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<String>> =
@@ -31,7 +31,7 @@ pub fn save_failures() -> futures::channel::mpsc::UnboundedReceiver<String> {
 
 /// 一次连接没成，错在哪一段。留给诊断和后台重连看（见 [`AppState::last_fault`]）。
 #[derive(Debug, Clone, Default)]
-pub(crate) enum Fault {
+pub enum Fault {
     /// 登录阶段：连不上、登录不了哪台跳板机或者目标主机
     Login(fr_channel::LoginFailure),
     /// 本机这一段：本机的 kuaid 用不了、等结果时和它的连接断了，没走到主机
@@ -45,7 +45,7 @@ pub(crate) enum Fault {
 
 impl Fault {
     /// 请本机的 kuaid 连主机、测试连接没成的错误是哪一种。
-    pub(crate) fn of(err: &anyhow::Error) -> Fault {
+    pub fn of(err: &anyhow::Error) -> Fault {
         use fr_core::protocol::{ApiError, ErrorCode};
         if let Some(failure) = fr_channel::login_failure(err) {
             return Fault::Login(failure.clone());
@@ -66,7 +66,7 @@ impl Fault {
     }
 
     /// 在登录阶段的哪一步；别的是 None。
-    pub(crate) fn login(&self) -> Option<&fr_channel::LoginFailure> {
+    pub fn login(&self) -> Option<&fr_channel::LoginFailure> {
         match self {
             Fault::Login(failure) => Some(failure),
             _ => None,
@@ -89,7 +89,7 @@ type FailureSlot = Arc<std::sync::Mutex<Fault>>;
 
 /// 直接连的服务器 ssh 连不上（超时、连接被拒绝、对方断开，多半是网络抖了一下、电脑刚醒）时，同一次
 /// 连接里再试几次，都不行才算连不上。登录被拒绝、主机密钥不对的不再试（见 [`Fault::brief`]）。
-pub(crate) const CONNECT_RETRIES: u32 = 5;
+pub const CONNECT_RETRIES: u32 = 5;
 /// 每次重试前等多久
 const CONNECT_RETRY_GAP: Duration = Duration::from_secs(2);
 /// 一次就等了这么久才失败的不再试：多半是登录上以后主机那头卡住了（启动脚本卡在挂死的网络盘上，
@@ -146,38 +146,38 @@ pub struct AppState {
     /// 过一会儿再存设置的任务（拖动窗口时位置一直在变，不每次都写文件）
     save_later: Option<Task<()>>,
     /// 映射到本机的目录（见 `mapping`）
-    pub(crate) mounts: crate::mapping::Mounts,
+    pub mounts: crate::mapping::Mounts,
     /// 各台电脑保存的仓库列表和工作区，这次运行里读到的（见 `machines`）
-    pub(crate) machines: HashMap<String, Machine>,
+    pub machines: HashMap<String, Machine>,
     /// 各台电脑那边已经接好的连接：改动经它交过去，改动经它推过来
-    pub(crate) links: HashMap<String, Arc<Connection>>,
+    pub links: HashMap<String, Arc<Connection>>,
     /// 还没接好就要交的改动（第一次连上时一起交）
-    pub(crate) pending: HashMap<String, Vec<fr_core::store::Op>>,
+    pub pending: HashMap<String, Vec<fr_core::store::Op>>,
     /// 各台电脑上正在交、还没回话的那几批改动（各一个号，见 `AppState::sending_batch`）。这期间那台
     /// 推过来的那份可能还不含它们，先放在 `held` 里不换上：界面、按主机名单做的事（断开、卸映射）
     /// 不来回跳
-    pub(crate) sending: HashMap<String, Vec<u64>>,
+    pub sending: HashMap<String, Vec<u64>>,
     /// 下一批改动的号
-    pub(crate) next_batch: u64,
+    pub next_batch: u64,
     /// 见 `sending`：交的这会儿收到的最新一份
-    pub(crate) held: HashMap<String, fr_core::store::Store>,
+    pub held: HashMap<String, fr_core::store::Store>,
     /// 等本机的改动都交到本机 kuaid 的（见 `AppState::local_synced`）
-    pub(crate) local_waiters: Vec<futures::channel::oneshot::Sender<()>>,
+    pub local_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     /// 订阅各台电脑改动的任务；丢弃就不订阅了
-    pub(crate) watches: HashMap<String, Task<()>>,
+    pub watches: HashMap<String, Task<()>>,
     /// 断开、连不上以后在后台重连的任务（见 `AppState::schedule_reconnect`），连上、不用了就去掉
-    pub(crate) reconnects: HashMap<String, Task<()>>,
+    pub reconnects: HashMap<String, Task<()>>,
     /// 上一次因为窗口回到前台马上重连是什么时候（`AppState::retry_now`）
-    pub(crate) reconnect_kicked: Option<Instant>,
+    pub reconnect_kicked: Option<Instant>,
     /// 本机的标识（`fr_core::store::machine_id`）：启动时读文件，本机的 kuaid 握手时报的为准
-    pub(crate) local_machine: Option<String>,
+    pub local_machine: Option<String>,
     /// 这次运行里连上的各台电脑握手时报的标识（直接配置的、经别的电脑连的都记）
-    pub(crate) machine_ids: HashMap<String, String>,
+    pub machine_ids: HashMap<String, String>,
     /// 连上时用的、在弹窗里输入的密码或口令（哪一种、内容），等用户点「保存」（见 [`SecretTyped`]）。
     /// 只在内存里，下次连接这台时换掉；主机改了地址、跳板机就丢掉，不会绑到新地址上
     typed_secrets: HashMap<String, (SecretKind, String)>,
     /// 各台主机上的定时任务和常驻进程的情况（见 `tasks`）
-    pub(crate) tasks: crate::task_state::TaskState,
+    pub tasks: crate::task_state::TaskState,
 }
 
 impl AppState {
@@ -217,7 +217,7 @@ impl AppState {
 
     /// 主机 `id` 依次经过的跳板机的 id 和名字：本机的 kuaid 连它、转发它的端口时替哪台跳板机问的话，
     /// 照这个写明。
-    pub(crate) fn host_jumps(&self, id: &str) -> Vec<(String, String)> {
+    pub fn host_jumps(&self, id: &str) -> Vec<(String, String)> {
         (self.settings.route(id).iter())
             .map(|jump| (jump.id.clone(), jump.name.clone()))
             .collect()
@@ -225,7 +225,7 @@ impl AppState {
 
     /// 请本机的 kuaid 转发主机 `key` 的端口时，途中替哪几台问的话怎么写明：它的名字，依次经过的
     /// 跳板机（id、名字）。经别的主机连的（`sa>sb`）：`sa` 和它的跳板机算途中的。不认得的是 None。
-    pub(crate) fn forward_names(&self, key: &str) -> Option<(String, Vec<(String, String)>)> {
+    pub fn forward_names(&self, key: &str) -> Option<(String, Vec<(String, String)>)> {
         match split_relay(key) {
             None => Some((self.server(key)?.name.clone(), self.host_jumps(key))),
             Some((via, _)) => {
@@ -382,7 +382,7 @@ impl AppState {
     }
 
     /// 最近一次连这台没成，错在哪一段。连上了的、没连过的没人看（是 [`Fault::After`]）。
-    pub(crate) fn last_fault(&self, id: &str) -> Fault {
+    pub fn last_fault(&self, id: &str) -> Fault {
         let fault = self
             .faults
             .get(id)
@@ -391,7 +391,7 @@ impl AppState {
     }
 
     /// 最近一次连这台没成，等一下再试可能就好（见 [`Fault::brief`]）。
-    pub(crate) fn failed_briefly(&self, id: &str) -> bool {
+    pub fn failed_briefly(&self, id: &str) -> bool {
         self.last_fault(id).brief()
     }
 
@@ -466,7 +466,7 @@ impl AppState {
 
     /// 同 [`Self::connect`]。`no_prompt`：要密码、口令、确认主机密钥时不弹窗，存着的答不了这一次就算
     /// 连不上（启动时自动连接用）。已经在连的沿用它原来的连法。
-    pub(crate) fn connect_with(
+    pub fn connect_with(
         &mut self,
         id: &str,
         no_prompt: bool,
@@ -749,7 +749,7 @@ impl AppState {
 
     /// 本机 kuaid 的主机名单有变化——这边改的，或者别处改的（命令行、别的前端）：界面读的那份跟着
     /// 换（[`Settings::set_servers`]），再按变了什么收拾这次运行里跟主机有关的东西。
-    pub(crate) fn refresh_servers(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_servers(&mut self, cx: &mut Context<Self>) {
         let Some(local) = self.machines.get(LOCAL) else {
             return;
         };
@@ -847,7 +847,7 @@ impl AppState {
     /// 键是 `key` 的电脑换了（改了地址、跳板机，或者删掉了）：原来那台握手时报的标识、读到的仓库
     /// 列表和工作区、接好的连接和订阅都是原来那台的，丢掉，等连上新的那台再来。`and_relayed` 为真时
     /// 经它连的那几台（`key>…`）也一样。原来只清标识，界面照旧显示原来那台的仓库，改动也还交给它。
-    pub(crate) fn forget_target(&mut self, key: &str, and_relayed: bool, cx: &mut Context<Self>) {
+    pub fn forget_target(&mut self, key: &str, and_relayed: bool, cx: &mut Context<Self>) {
         let relayed = format!("{key}>");
         let gone = |k: &String| k == key || (and_relayed && k.starts_with(&relayed));
         self.machine_ids.retain(|k, _| !gone(k));
@@ -1061,7 +1061,7 @@ impl AppState {
     /// 存设置。存不了时记日志，在界面上说一声（主窗口收着 [`save_failures`] 弹通知）：原来只写
     /// 日志，设置页上改了照样生效，重启以后全没了，用户不知道。同一个原因连着出只说一次；读设置时
     /// 就出了问题、这次不写的，启动时已经说过了，不再说。
-    pub(crate) fn save(&self) {
+    pub fn save(&self) {
         let Err(err) = settings::save(&self.settings) else {
             return;
         };
