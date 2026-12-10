@@ -487,7 +487,14 @@ fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<(GridPoint, GridPoint
         found.push(link);
     }
     let text: String = chars.iter().collect();
-    if let Some(link) = term_link::link_at(&text, at) {
+    let strict = term_link::link_at(&text, at);
+    // 路径里成对的括号（`教程（新版）.pdf`）连着的一段先问，不在再按在括号处断开的
+    let bracketed = term_link::bracketed_path_at(&text, at).filter(|link| {
+        strict
+            .as_ref()
+            .is_none_or(|strict| strict.span != link.span)
+    });
+    for link in bracketed.into_iter().chain(strict) {
         let single = (
             cells[link.span.start],
             cells[link.span.end - 1],
@@ -1503,6 +1510,24 @@ mod tests {
             );
         }
         assert!(find(&term, at(1, 1)).is_none());
+    }
+
+    #[test]
+    fn 路径里成对的括号连着认_不在再按括号断开的() {
+        let term = term(60, 4, r"PDF: C:\d\教程（新版）.pdf ok".as_bytes());
+        // 中文占两格：「程」在第 12 格，最后的 f 在第 25 格
+        for point in [at(0, 8), at(0, 17)] {
+            let found = candidates(&term, point);
+            assert_eq!(
+                found[0],
+                (at(0, 5), at(0, 25), path(r"C:\d\教程（新版）.pdf")),
+                "{point:?}"
+            );
+        }
+        assert_eq!(
+            candidates(&term, at(0, 8))[1],
+            (at(0, 5), at(0, 12), path(r"C:\d\教程"))
+        );
     }
 
     #[test]

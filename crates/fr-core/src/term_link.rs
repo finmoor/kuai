@@ -317,6 +317,96 @@ fn path_at(chars: &[char], at: usize) -> Option<Link> {
     })
 }
 
+/// 括号紧贴在路径里、成对的（`教程（新版）.pdf`、`file(1).txt`）连着认作一段；没有这样的括号时没有。
+/// [`link_at`] 在括号处断开（说明文字常紧跟在路径后面：`a.md（新版）`），所以先按这一段找文件，
+/// 不在再按它。
+pub fn bracketed_path_at(text: &str, at: usize) -> Option<Link> {
+    let chars: Vec<char> = text.chars().collect();
+    let inside = |c: char| path_char(c) || matches!(c, '(' | ')' | '（' | '）');
+    if at >= chars.len() || !inside(chars[at]) {
+        return None;
+    }
+    let mut start = at;
+    while start > 0 && inside(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = at + 1;
+    while end < chars.len() && inside(chars[end]) {
+        end += 1;
+    }
+    while start < end && chars[start] == '@' {
+        start += 1;
+    }
+    loop {
+        while end > start && matches!(chars[end - 1], '.' | ':' | '!') {
+            end -= 1;
+        }
+        if end <= start {
+            return None;
+        }
+        // 整段被一对括号括着：括号不算
+        if end - start >= 2
+            && closing(chars[start]) == Some(chars[end - 1])
+            && balanced(&chars[start + 1..end - 1])
+        {
+            start += 1;
+            end -= 1;
+            continue;
+        }
+        if balanced(&chars[start..end]) {
+            break;
+        }
+        // 配不上对：去掉头上的左括号、尾上的右括号再看
+        if opening(chars[start]) {
+            start += 1;
+        } else if matches!(chars[end - 1], ')' | '）') {
+            end -= 1;
+        } else {
+            return None;
+        }
+    }
+    let token = &chars[start..end];
+    if at < start || at >= end || !token.iter().any(|&c| opening(c)) {
+        return None;
+    }
+    let token: String = token.iter().collect();
+    let (path, line, col) = split_position(&token);
+    looks_like_path(path).then(|| Link {
+        span: start..end,
+        target: Target::Path {
+            path: path.to_string(),
+            line,
+            col,
+        },
+    })
+}
+
+fn opening(c: char) -> bool {
+    closing(c).is_some()
+}
+
+/// 左括号配的右括号
+fn closing(c: char) -> Option<char> {
+    match c {
+        '(' => Some(')'),
+        '（' => Some('）'),
+        _ => None,
+    }
+}
+
+/// 括号都配得上对
+fn balanced(chars: &[char]) -> bool {
+    let mut open: Vec<char> = Vec::new();
+    for &c in chars {
+        if let Some(close) = closing(c) {
+            open.push(close);
+        } else if matches!(c, ')' | '）') && open.pop() != Some(c) {
+            return false;
+        }
+    }
+    open.is_empty()
+}
+
 /// `src/x.rs:12:5` 分成路径、行号、列号。Windows 盘符后面的冒号不算（`C:\x`）。
 fn split_position(token: &str) -> (&str, Option<u32>, Option<u32>) {
     let mut numbers: Vec<u32> = Vec::new();
@@ -537,6 +627,55 @@ mod tests {
             line,
             col,
         }
+    }
+
+    /// [`bracketed_path_at`]：鼠标在 `needle` 的第一个字上时的链接那几个字。
+    fn bracketed(text: &str, needle: &str) -> Option<String> {
+        let byte = text.find(needle).expect("needle");
+        let at = text[..byte].chars().count();
+        bracketed_path_at(text, at).map(|link| {
+            text.chars()
+                .skip(link.span.start)
+                .take(link.span.len())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn 路径里成对的括号() {
+        let text = "PDF：C:\\docs\\交付中枢使用教程（新版）.pdf";
+        let whole = Some("C:\\docs\\交付中枢使用教程（新版）.pdf".to_string());
+        assert_eq!(bracketed(text, "docs"), whole);
+        assert_eq!(bracketed(text, "新版"), whole);
+        // link_at 在括号处断开
+        assert_eq!(
+            at(text, "docs").map(|l| l.0),
+            Some("C:\\docs\\交付中枢使用教程".into())
+        );
+        assert_eq!(
+            bracketed("见 out/file(1).txt。", "out"),
+            Some("out/file(1).txt".into())
+        );
+        // 括着整段的、配不上对的括号不算；没有括号的不给
+        assert_eq!(
+            bracketed("（见 docs/a（新版）.md）", "docs"),
+            Some("docs/a（新版）.md".into())
+        );
+        assert_eq!(
+            bracketed("(src/a(1).rs)", "src"),
+            Some("src/a(1).rs".into())
+        );
+        assert_eq!(bracketed("src/a.rs）", "src"), None);
+        assert_eq!(bracketed("src/a.rs", "src"), None);
+        // 说明文字紧跟在后面的：给带括号的一段（不在再按 link_at 的）
+        assert_eq!(
+            bracketed("改了 docs/a.md（新版）。", "docs"),
+            Some("docs/a.md（新版）".into())
+        );
+        assert_eq!(
+            at("改了 docs/a.md（新版）。", "docs").map(|l| l.0),
+            Some("docs/a.md".into())
+        );
     }
 
     #[test]
