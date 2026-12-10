@@ -39,11 +39,11 @@ const TERMS_WIDTH: f32 = 60.;
 /// 名字和路径最窄缩到这么宽：再窄就连名字都看不见了，宁可让小标签先让位
 const NAME_MIN: f32 = 120.;
 /// 窗口窄于这个宽度时各行用窄的排法（和标题栏上三个页面只留图标是同一个宽度）
-pub(crate) const COMPACT_BELOW: f32 = 1100.;
+pub const COMPACT_BELOW: f32 = 1100.;
 
 /// 一页上各行怎么分列（同一页的行一样，才对得齐）。
 #[derive(Clone, Copy)]
-pub(crate) struct Columns {
+pub struct Columns {
     /// 悬停的按钮留几个的宽度
     pub slots: usize,
     /// 留出终端个数那一列（这一页上有仓库开着终端时）
@@ -68,14 +68,14 @@ impl Columns {
 }
 
 /// 点了一行里的什么：在哪个页面上由调用的地方决定做什么。
-pub(crate) type OnEntry<T> = Rc<dyn Fn(&mut T, RepoEntry, &mut Window, &mut Context<T>)>;
+pub type OnEntry<T> = Rc<dyn Fn(&mut T, RepoEntry, &mut Window, &mut Context<T>)>;
 
 /// 右键菜单。参数是那一行的仓库（子仓库那一行是子仓库）和它是不是子仓库。
-pub(crate) type MenuFor =
+pub type MenuFor =
     Rc<dyn Fn(PopupMenu, RepoEntry, bool, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// 一个仓库要画的东西。
-pub(crate) struct Block {
+pub struct Block {
     pub entry: RepoEntry,
     pub name: SharedString,
     /// 名字后面淡淡写的那一截（工作区页上写服务器上的仓库在哪台）
@@ -105,7 +105,7 @@ pub(crate) struct Block {
 
 /// 标出来的那一行上一帧画在哪；后一项：是要标的那个本身（子仓库收着、还没找到时标在仓库那一行上，
 /// 不算）。
-pub(crate) type HitCell = Rc<Cell<Option<(Bounds<Pixels>, bool)>>>;
+pub type HitCell = Rc<Cell<Option<(Bounds<Pixels>, bool)>>>;
 
 /// 在标出来的那一行上量一下画在哪（[`Block::hit_at`]）。
 fn measured(row: AnyElement, cell: Option<&HitCell>, exact: bool) -> AnyElement {
@@ -127,7 +127,7 @@ fn measured(row: AnyElement, cell: Option<&HitCell>, exact: bool) -> AnyElement 
 }
 
 /// 一行里能点的几样。
-pub(crate) struct Handlers<T> {
+pub struct Handlers<T> {
     pub open: OnEntry<T>,
     pub fold: OnEntry<T>,
     /// 点终端个数；没有就只显示
@@ -148,7 +148,7 @@ impl<T> Clone for Handlers<T> {
 
 /// 画一个仓库和它下面的子仓库。`key` 让每一行的元素 id 不重；`actions` 是仓库那一行悬停时出来的
 /// 按钮；`columns` 见 [`Columns`]。
-pub(crate) fn render_block<T: 'static>(
+pub fn render_block<T: 'static>(
     key: usize,
     block: Block,
     actions: Vec<AnyElement>,
@@ -417,11 +417,7 @@ pub(crate) fn render_block<T: 'static>(
 
 /// 一个仓库下面各个子仓库显示的名字：给子仓库起过名字的（标签页右键「重命名…」）用起的名字，
 /// 没起过的是目录名。
-pub(crate) fn sub_names(
-    app: &AppState,
-    root: &RepoEntry,
-    scanned: Option<&Scanned>,
-) -> Vec<SharedString> {
+pub fn sub_names(app: &AppState, root: &RepoEntry, scanned: Option<&Scanned>) -> Vec<SharedString> {
     scanned
         .and_then(|scanned| scanned.subs.as_ref())
         .map(|subs| {

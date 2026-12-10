@@ -114,7 +114,7 @@ fn secret_current(id: &str, ticket: u64) -> bool {
 
 /// SSH 页本机窗口里的主机移除、取消添加了：存着的凭据在后台删掉，排在已发起的保存之后，没开始的
 /// 保存作废。
-pub(crate) fn drop_secret(id: &str, cx: &App) {
+pub fn drop_secret(id: &str, cx: &App) {
     let (id, ticket) = (id.to_string(), secret_ticket(id));
     cx.background_executor()
         .spawn(async move {

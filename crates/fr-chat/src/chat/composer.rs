@@ -1054,7 +1054,7 @@ fn limit_label(name: &str) -> String {
 }
 
 /// 什么时候重置（Unix 秒）：「19:00 重置」「12 月 10 日 15:28 重置」。会话页左栏的额度也用。
-pub(crate) fn reset_label(at: u64) -> String {
+pub fn reset_label(at: u64) -> String {
     use chrono::{Datelike as _, Local, TimeZone as _};
     let Some(when) = Local.timestamp_opt(at as i64, 0).single() else {
         return String::new();

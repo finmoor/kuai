@@ -1,0 +1,20 @@
+[package]
+name = "fr-tasks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fr-core.workspace = true
+fr-channel.workspace = true
+fr-ui.workspace = true
+fr-term.workspace = true
+gpui-kit.workspace = true
+log = "0.4"
+# 内置终端：伪终端（Windows 上是 ConPTY）和终端仿真，画由 terminal/ 自己来
+alacritty_terminal = "0.26"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

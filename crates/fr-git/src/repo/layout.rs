@@ -22,7 +22,7 @@ use gpui_kit::*;
 
 use super::RepoView;
 use crate::settings::Layout;
-pub(crate) use crate::side_split::{SIDEBAR_DEFAULT, sidebar_open};
+pub use crate::side_split::{SIDEBAR_DEFAULT, sidebar_open};
 
 /// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
 fn quiet_line() -> base::ResizeHandleRenderer {
@@ -102,7 +102,7 @@ pub(super) fn auto_hide(layout: &Layout, vw: f32, split: bool) -> bool {
 }
 
 /// 侧栏现在藏着：手动收起的，或者该自动藏起（见 [`auto_hide`]）、又没手动展开的。
-pub(crate) fn side_hidden(layout: &Layout, vw: f32, split: bool) -> bool {
+pub fn side_hidden(layout: &Layout, vw: f32, split: bool) -> bool {
     layout.sidebar_collapsed || (auto_hide(layout, vw, split) && !layout.narrow_open)
 }
 

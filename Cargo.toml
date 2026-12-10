@@ -15,6 +15,10 @@ fr-channel = { path = "crates/fr-channel" }
 fr-mount = { path = "crates/fr-mount" }
 fr-ui = { path = "crates/fr-ui" }
 fr-term = { path = "crates/fr-term" }
+fr-git = { path = "crates/fr-git" }
+fr-chat = { path = "crates/fr-chat" }
+fr-tasks = { path = "crates/fr-tasks" }
+fr-ssh = { path = "crates/fr-ssh" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

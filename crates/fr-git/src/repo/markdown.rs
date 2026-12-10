@@ -32,7 +32,7 @@ enum Fetch {
 /// Markdown 预览里的图片：仓库里的按相对仓库根的路径、网址上的按地址记着读回来的。预览画到没读过的
 /// 图片时，把它发给读图片的任务（第一次预览时起，见 [`RepoView::start_md_images`]）。
 #[derive(Default)]
-pub(crate) struct MdImages {
+pub struct MdImages {
     got: Arc<Mutex<HashMap<String, Fetch>>>,
     want: Option<UnboundedSender<String>>,
     _task: Option<Task<()>>,
