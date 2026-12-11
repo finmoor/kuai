@@ -283,17 +283,10 @@ fn path_at(chars: &[char], at: usize) -> Option<Link> {
         return None;
     }
     let token: String = chars[start..end].iter().collect();
-    // `src/x.rs#L12`（GitHub 的写法，Claude Code 不能写超链接时把链接这样写出来）
-    let fragment = token
-        .rsplit_once('#')
-        .and_then(|(path, fragment)| Some((path, fragment_position(fragment)?)));
-    let (path, mut line, mut col) = match fragment {
-        Some((path, (line, col))) => (path, Some(line), col),
-        None => split_position(&token),
-    };
+    let (path, mut line, mut col, fragment) = token_position(&token);
     // `Foo.cs(12,5)`、`Foo.cs(12)`：行号写在后面的括号里
     let mut span_end = start + path.chars().count();
-    if fragment.is_some() {
+    if fragment {
         span_end = end;
     } else if line.is_none() && span_end == end {
         if let Some((n, (l, c))) = paren_position(&chars[end..]) {
@@ -370,7 +363,7 @@ pub fn bracketed_path_at(text: &str, at: usize) -> Option<Link> {
         return None;
     }
     let token: String = token.iter().collect();
-    let (path, line, col) = split_position(&token);
+    let (path, line, col, _) = token_position(&token);
     looks_like_path(path).then(|| Link {
         span: start..end,
         target: Target::Path {
@@ -405,6 +398,21 @@ fn balanced(chars: &[char]) -> bool {
         }
     }
     open.is_empty()
+}
+
+/// 一段路径和后面写的行号、列号：`src/x.rs#L12`（GitHub 的写法，Claude Code 不能写超链接时把链接
+/// 这样写出来）或者 `src/x.rs:12:5`（[`split_position`]）。最后一项是不是 `#L` 的写法。
+fn token_position(token: &str) -> (&str, Option<u32>, Option<u32>, bool) {
+    let fragment = token
+        .rsplit_once('#')
+        .and_then(|(path, fragment)| Some((path, fragment_position(fragment)?)));
+    match fragment {
+        Some((path, (line, col))) => (path, Some(line), col, true),
+        None => {
+            let (path, line, col) = split_position(token);
+            (path, line, col, false)
+        }
+    }
 }
 
 /// `src/x.rs:12:5` 分成路径、行号、列号。Windows 盘符后面的冒号不算（`C:\x`）。
@@ -675,6 +683,15 @@ mod tests {
         assert_eq!(
             at("改了 docs/a.md（新版）。", "docs").map(|l| l.0),
             Some("docs/a.md".into())
+        );
+        // 带括号又带 `#L` 行号的：和不带括号的一样拆出行号
+        let text = "见 out/file(1).txt#L12C3 这里";
+        let byte = text.find("out").unwrap();
+        let link = bracketed_path_at(text, text[..byte].chars().count()).unwrap();
+        assert_eq!(link.target, path("out/file(1).txt", Some(12), Some(3)));
+        assert_eq!(
+            bracketed("见 out/file(1).txt:7 这里", "out"),
+            Some("out/file(1).txt:7".into())
         );
     }
 

@@ -286,6 +286,30 @@ pub fn run_in(command: &str, args: &str, dir: &std::path::Path, wait: Duration) 
     }
 }
 
+/// 直接运行程序 `exe`（完整路径），参数 `args` 原样一个个传过去、不经 shell：程序路径、参数是从别的进程
+/// 的命令行读来的（OpenCode 的服务地址这些），交给 shell 会被当成语法解析。环境同 [`run_in`] 的（登录
+/// shell 里的），在目录 `dir` 里运行，最多等 `wait`。
+pub fn run_exe(
+    exe: &std::path::Path,
+    args: &[String],
+    dir: &std::path::Path,
+    wait: Duration,
+) -> Result<Output> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .env_clear()
+        .envs(Env::for_command("").vars)
+        .env("NO_COLOR", "1")
+        .current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
+    }
+    finish(cmd, wait)
+}
+
 /// 定时任务的运行前检查（`Task::check`）：像在它的终端里那样在 `dir` 里运行 `script`，带上代理，
 /// 最多等 `wait`。Linux 用终端开的那个 shell（登录、交互）；Windows 用任务的 shell `shell`（空的照
 /// 终端的默认），PowerShell 加 `-NoProfile`。

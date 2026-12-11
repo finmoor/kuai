@@ -17,14 +17,29 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use fr_core::protocol::{SleepReason, TermMark, TermSlept};
+use fr_core::protocol::{HookState, SleepReason, TermMark, TermSlept};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Activity, Client, Ended, Inner, Launch, Registry, Screen, Session, Size, Spawn, State,
-    now_secs, push_dump,
+    Activity, Caller, Client, Ended, INTERRUPT_HINTS, Inner, Launch, Registry, SPINNER_ROWS,
+    Screen, Session, Size, Spawn, State, marks_message, now_secs, push_dump,
 };
+
+/// 只读画面（休眠的、归档的）不再把鼠标、焦点交给程序：程序已经不在了，拖选、滚轮、复制都由客户端自己
+/// 处理。接在还原的输出后面。
+pub(crate) const READ_ONLY_MODES: &[u8] =
+    b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l";
+
+/// 怎么让会话休眠（[`Registry::put_to_sleep`]）。
+#[derive(Debug, Clone, Copy)]
+pub enum Sleep {
+    /// 闲置了这么久（自动休眠）：先存进盘再结束程序，存不下就不休眠；结束前再核对一遍还闲着（这期间
+    /// 有人接上来、按了回车、程序又干活了就作罢）
+    Idle(Duration),
+    /// 程序已经没了（电脑重启、托管进程被结束）：存不下也留在内存里，常驻进程停下、升级交接前再存
+    Gone,
+}
 
 /// 恢复要用的（和画面一起存进盘）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +50,9 @@ pub struct Plan {
     pub resume: String,
     /// 恢复时在 shell 里输入的命令：带上了会话号、权限模式（钩子、代理由 `crate::doze` 输入时再加）
     pub command: String,
+    /// AI 程序实际的工作目录（在终端里 `cd` 过再开的）：恢复时 shell 开在这里；没有的开在终端的目录
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub reason: SleepReason,
     /// 结束程序时释放的内存（字节）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,46 +301,133 @@ impl Registry {
     }
 
     /// 让会话 `live` 休眠：照它现在的画面换成一个没有进程的会话（编号不变），接着的客户端搬过去，结束
-    /// 它里面的程序。已经不在登记表里的（刚被结束、换掉了）是 None。
-    pub fn put_to_sleep(&self, live: &Session, plan: Plan) -> Option<Arc<Session>> {
+    /// 它里面的程序。`how` 见 [`Sleep`]。没休眠（已经不在登记表里、闲置休眠存不下或又有人用了）是 None。
+    pub fn put_to_sleep(&self, live: &Session, plan: Plan, how: Sleep) -> Option<Arc<Session>> {
+        // 闲置休眠先存进盘：存不下就不结束程序，不然常驻进程重启以后接不回来
+        let mut stored = None;
+        if let Sleep::Idle(after) = how {
+            let first = {
+                let mut state = live.state.lock().unwrap();
+                if !idle_for(&mut state, after) {
+                    return None;
+                }
+                snapshot_of(live, &mut state)
+            };
+            if let Err(err) = self.store_asleep(&first, &plan) {
+                crate::daemon::log(&format!(
+                    "无法存下休眠的终端 {}，这次不休眠：{err:#}",
+                    live.id
+                ));
+                return None;
+            }
+            stored = Some(first);
+        }
         let mut sessions = self.0.sessions.lock().unwrap();
         let listed =
             (sessions.get(&live.id)).is_some_and(|other| std::ptr::eq(Arc::as_ptr(other), live));
-        if !listed {
-            return None;
-        }
-        let (snapshot, clients) = {
+        let taken = listed.then(|| {
             let mut state = live.state.lock().unwrap();
-            (
+            // 存盘的工夫里有人接上来、按了回车、程序又干活了：作罢
+            if let Sleep::Idle(after) = how
+                && !idle_for(&mut state, after)
+            {
+                return None;
+            }
+            Some((
                 snapshot_of(live, &mut state),
                 std::mem::take(&mut state.clients),
-            )
+            ))
+        });
+        let Some((snapshot, clients)) = taken.flatten() else {
+            drop(sessions);
+            if stored.is_some() {
+                self.unstore(&live.id);
+            }
+            return None;
         };
         let dormant = self.dormant(&snapshot, plan);
-        {
-            // 画面一样：先重置再还原（同 `catch_up`）
-            let mut state = dormant.state.lock().unwrap();
-            let dump = state.screen.redump();
-            for client in clients.into_iter().filter(|client| !client.out.is_closed()) {
-                push_dump(&client.out, client.request, &dump);
-                state.clients.push(Client {
-                    lagging: false,
-                    ..client
-                });
-            }
-        }
+        // 刻度和原来的一样，不用再发
+        move_clients(&mut dormant.state.lock().unwrap(), clients, false);
         sessions.insert(live.id.clone(), dormant.clone());
         drop(sessions);
         live.discard();
         live.backend.kill();
-        self.store_asleep(&snapshot, &dormant.asleep.as_ref()?.plan);
+        let plan = &dormant.asleep.as_ref()?.plan;
+        match stored {
+            // 存盘以后画面又变了：再存一份。存不下的话盘上那份旧一点，照样接得回来
+            Some(first) if first.dump == snapshot.dump && first.marks == snapshot.marks => {}
+            Some(_) => {
+                if let Err(err) = self.store_asleep(&snapshot, plan) {
+                    crate::daemon::log(&format!("无法更新休眠的终端 {} 的画面：{err:#}", live.id));
+                }
+            }
+            None => {
+                if let Err(err) = self.store_asleep(&snapshot, plan) {
+                    crate::daemon::log(&format!(
+                        "无法存下休眠的终端 {}，先留在内存里：{err:#}",
+                        live.id
+                    ));
+                }
+            }
+        }
         Some(dormant)
     }
 
-    /// 把会话 `live` 存成休眠的（常驻进程要停了：下次启动读回来），不动登记表。
-    pub fn save_asleep(&self, live: &Session, plan: &Plan) {
+    /// 存了休眠记录却没休眠成：删掉。同一个编号已经换成休眠的（别处让它休眠了）不删。
+    fn unstore(&self, id: &str) {
+        let asleep = self.get(id).is_some_and(|other| other.asleep.is_some());
+        if !asleep {
+            self.forget_asleep(id);
+        }
+    }
+
+    /// 把会话 `live` 存成休眠的（常驻进程要停了：下次启动读回来），不动登记表。存不下报错（调用的
+    /// 改为归档）。
+    pub fn save_asleep(&self, live: &Session, plan: &Plan) -> Result<()> {
         let snapshot = snapshot_of(live, &mut live.state.lock().unwrap());
-        self.store_asleep(&snapshot, plan);
+        self.store_asleep(&snapshot, plan)
+    }
+
+    /// 休眠的会话 `dormant` 盘上没有记录（当初存不下，只留在内存里）的，现在存：常驻进程要停了、升级要
+    /// 交接了（新程序从盘上读休眠的会话）。
+    pub fn keep_asleep(&self, dormant: &Session) -> Result<()> {
+        let Some(asleep) = &dormant.asleep else {
+            return Ok(());
+        };
+        let Some(dir) = self.0.sleep_dir.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        if dir.join(format!("{}.json", dormant.id)).exists() {
+            return Ok(());
+        }
+        let snapshot = snapshot_of(dormant, &mut dormant.state.lock().unwrap());
+        self.store_asleep(&snapshot, &asleep.plan)
+    }
+
+    /// 刚接上会话 `attached` 的客户端 `caller`：这期间会话休眠了、恢复了（同一个编号换成了另一个），
+    /// 搬到登记表里现在的那个上（换的那一下只搬走了当时接着的客户端）。
+    pub(super) fn follow(&self, attached: &Arc<Session>, caller: Caller) {
+        let mut at = attached.clone();
+        loop {
+            let Some(current) = self.get(&at.id) else {
+                return;
+            };
+            if Arc::ptr_eq(&current, &at) {
+                return;
+            }
+            let client = {
+                let mut state = at.state.lock().unwrap();
+                let index = (state.clients.iter())
+                    .position(|c| c.conn == caller.conn && c.request == caller.request);
+                index.map(|index| state.clients.remove(index))
+            };
+            // 换的那一下已经搬走了
+            let Some(client) = client else {
+                return;
+            };
+            move_clients(&mut current.state.lock().unwrap(), vec![client], true);
+            at = current;
+        }
     }
 
     /// 照存下的画面建一个休眠的会话放进登记表（常驻进程意外退出前在跑的，见 `crate::archive`）。编号
@@ -337,12 +442,18 @@ impl Registry {
             sessions.insert(snapshot.id.clone(), dormant.clone());
         }
         self.bump_next(&snapshot.id);
-        self.store_asleep(&snapshot, &plan);
+        // 存不下的先留在内存里：意外退出前的在跑记录还在（见 `crate::archive`），下次启动照样补
+        if let Err(err) = self.store_asleep(&snapshot, &plan) {
+            crate::daemon::log(&format!(
+                "无法存下休眠的终端 {}，先留在内存里：{err:#}",
+                snapshot.id
+            ));
+        }
         Some(dormant)
     }
 
     /// 常驻进程启动时：读回存着的休眠的会话。编号已经被接过来的会话占了的不要（交接过来的就是它）。
-    /// 返回读回了几个。
+    /// 读不了的留着下次再读（编号照样不再分给新会话），坏了的改名留着。返回读回了几个。
     pub fn restore_asleep(&self) -> usize {
         let Some(dir) = self.0.sleep_dir.lock().unwrap().clone() else {
             return 0;
@@ -356,14 +467,35 @@ impl Registry {
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
-            let stored: Option<Stored> = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-            let Some(stored) = stored else {
-                let _ = std::fs::remove_file(&path);
-                continue;
+            if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
+                self.bump_next(id);
+            }
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    crate::daemon::log(&format!("无法读取休眠的终端 {}：{err}", path.display()));
+                    continue;
+                }
             };
-            let dump = std::fs::read(path.with_extension("bin")).unwrap_or_default();
+            let stored: Stored = match serde_json::from_slice(&bytes) {
+                Ok(stored) => stored,
+                Err(err) => {
+                    crate::daemon::log(&format!(
+                        "休眠的终端 {} 的记录已损坏，改名留着：{err}",
+                        path.display()
+                    ));
+                    let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+                    continue;
+                }
+            };
+            let dump = match std::fs::read(path.with_extension("bin")) {
+                Ok(dump) => dump,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(err) => {
+                    crate::daemon::log(&format!("无法读取休眠的终端 {} 的画面：{err}", stored.id));
+                    continue;
+                }
+            };
             let snapshot = Snapshot {
                 id: stored.id.clone(),
                 key: stored.key,
@@ -409,15 +541,19 @@ impl Registry {
         };
         let shell = self.0.names.shell(&dormant.id, dormant.created);
         let size = dormant.state.lock().unwrap().screen.size();
+        // 程序当初开在哪就在哪恢复（目录没了的开在终端的目录）；会话照旧算终端的目录
+        let dir = (asleep.plan.cwd.clone())
+            .filter(|dir| Path::new(dir).is_dir())
+            .unwrap_or_else(|| dormant.cwd.clone());
         let backend = (self.0.spawner)(&Spawn {
             term: dormant.id.clone(),
-            cwd: dormant.cwd.clone(),
+            cwd: dir.clone(),
             size,
             env,
             shell,
             program: Vec::new(),
         })
-        .with_context(|| tf!("无法在 {dir} 中打开终端", dir = dormant.cwd))?;
+        .with_context(|| tf!("无法在 {dir} 中打开终端", dir = dir))?;
         let screen = Screen::new(size);
         let woke = Arc::new(Session {
             id: dormant.id.clone(),
@@ -468,15 +604,9 @@ impl Registry {
         }
         let clients = std::mem::take(&mut dormant.state.lock().unwrap().clients);
         {
+            // 刻度跟着新的画面重记：接着的客户端的旧刻度清掉
             let mut state = woke.state.lock().unwrap();
-            let dump = state.screen.redump();
-            for client in clients.into_iter().filter(|client| !client.out.is_closed()) {
-                push_dump(&client.out, client.request, &dump);
-                state.clients.push(Client {
-                    lagging: false,
-                    ..client
-                });
-            }
+            move_clients(&mut state, clients, true);
             state.viewed = Some(Instant::now());
         }
         woke.discard.store(false, Ordering::Release);
@@ -512,6 +642,7 @@ impl Registry {
     fn dormant(&self, snapshot: &Snapshot, plan: Plan) -> Arc<Session> {
         let mut screen = Screen::new(snapshot.size);
         screen.advance(&snapshot.dump);
+        screen.advance(READ_ONLY_MODES);
         let mut activity = Activity::new(&screen);
         activity.work = snapshot.work.and_then(instant_of);
         activity.last_change = activity.work;
@@ -549,10 +680,10 @@ impl Registry {
         }
     }
 
-    /// 写进盘。写不进去就算了：常驻进程重启以后它没了（程序那边的会话还在，归档里也没有）。
-    fn store_asleep(&self, snapshot: &Snapshot, plan: &Plan) {
+    /// 写进盘（没设目录的只在内存里，算存好了）。写不进去报错：调用的决定还休不休眠。
+    fn store_asleep(&self, snapshot: &Snapshot, plan: &Plan) -> Result<()> {
         let Some(dir) = self.0.sleep_dir.lock().unwrap().clone() else {
-            return;
+            return Ok(());
         };
         let stored = Stored {
             id: snapshot.id.clone(),
@@ -565,29 +696,58 @@ impl Registry {
             work: snapshot.work,
             plan: plan.clone(),
         };
-        let written = std::fs::create_dir_all(&dir)
+        std::fs::create_dir_all(&dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| write_atomic(&dir.join(format!("{}.bin", snapshot.id)), &snapshot.dump))
             .and_then(|()| {
                 let text = serde_json::to_vec_pretty(&stored)?;
                 write_atomic(&dir.join(format!("{}.json", snapshot.id)), &text)
-            });
-        if let Err(err) = written {
-            crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", snapshot.id));
-        }
+            })
     }
 }
 
-/// 存下的画面 `dump`（`size` 大小）最后 `rows` 行的字。
-pub fn dump_tail(dump: &[u8], size: Size, rows: usize) -> String {
+/// 会话这会儿还闲着（自动休眠结束程序前再核对，条件同 `crate::doze::sleep_idle`）：终端还在，没有客户端
+/// 接着，`after` 以内没干过活、没人按过回车、没人看过，输入区没有没发的字，程序没在忙、没在等人确认。
+fn idle_for(state: &mut State, after: Duration) -> bool {
+    let now = Instant::now();
+    let long = |at: Option<Instant>| at.is_none_or(|at| now.saturating_duration_since(at) >= after);
+    let draft = match state.screen.full_screen() {
+        true => state.drafting,
+        false => (state.screen.entered()).is_some_and(|(text, _)| !text.trim().is_empty()),
+    };
+    let hooked = (state.hook)
+        .is_some_and(|hook| matches!(hook.state, HookState::Working | HookState::Asking));
+    state.exit.is_none()
+        && !state.clients.iter().any(|client| !client.out.is_closed())
+        && (state.work(now)).is_some_and(|at| now.saturating_duration_since(at) >= after)
+        && long(state.entered)
+        && long(state.viewed)
+        && !draft
+        && !hooked
+        && !state.screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS)
+}
+
+/// 把客户端 `clients` 搬到另一个会话（它的状态 `state`）上：先重置再还原它现在的画面（同 `catch_up`）。
+/// `marks`：刻度也换成它的（恢复的会话从空的重记，客户端的旧刻度要清掉）。
+fn move_clients(state: &mut State, clients: Vec<Client>, marks: bool) {
+    let dump = state.screen.redump();
+    for client in clients.into_iter().filter(|client| !client.out.is_closed()) {
+        push_dump(&client.out, client.request, &dump);
+        if marks {
+            (client.out).push(&marks_message(client.request, &state.marks), &[]);
+        }
+        state.clients.push(Client {
+            lagging: false,
+            ..client
+        });
+    }
+}
+
+/// 存下的画面 `dump`（`size` 大小）里 Claude Code 状态行上写的权限模式（见 [`Screen::claude_mode`]）。
+pub fn dump_claude_mode(dump: &[u8], size: Size) -> Option<&'static str> {
     let mut screen = Screen::new(size);
     screen.advance(dump);
-    screen.capture(
-        fr_core::protocol::CaptureArea::Screen,
-        Some(rows),
-        false,
-        false,
-    )
+    screen.claude_mode()
 }
 
 /// 照会话现在的样子拍下来。
@@ -620,7 +780,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::term::Caller;
     use crate::term::tests::{fake_registry, mailbox};
     use fr_core::protocol::TermOpen;
 
@@ -629,6 +788,7 @@ mod tests {
             program: "claude".into(),
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            cwd: None,
             reason: SleepReason::Idle,
             freed: Some(512 << 20),
             at: now_secs(),
@@ -676,7 +836,7 @@ mod tests {
     #[test]
     fn 休眠留着画面和客户端_打字开始恢复_换上去以后客户端跟过去() {
         let (registry, fakes, live, mut inbox) = opened();
-        let dormant = registry.put_to_sleep(&live, plan()).unwrap();
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
         assert!(
             *fakes.lock().unwrap()[0].killed.lock().unwrap(),
             "程序结束了"
@@ -688,7 +848,10 @@ mod tests {
         let info = registry.list().remove(0);
         assert!(info.alive && info.slept.is_some());
         assert_eq!(info.programs.as_deref(), Some(&["claude".to_string()][..]));
-        assert!(registry.put_to_sleep(&live, plan()).is_none(), "已经换掉了");
+        assert!(
+            registry.put_to_sleep(&live, plan(), Sleep::Gone).is_none(),
+            "已经换掉了"
+        );
 
         let woken = Arc::new(Mutex::new(Vec::new()));
         let calls = woken.clone();
@@ -734,7 +897,7 @@ mod tests {
                 .clone()
         };
         let awake = mark(&registry);
-        let dormant = registry.put_to_sleep(&live, plan()).unwrap();
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
         let asleep = mark(&registry);
         assert_ne!(awake, asleep, "休眠了");
         registry.on_wake(Box::new(|_| {}));
@@ -750,7 +913,7 @@ mod tests {
         let (registry, fakes, live, _inbox) = opened();
         // 恢复由测试自己做
         registry.on_wake(Box::new(|_| {}));
-        let dormant = registry.put_to_sleep(&live, plan()).unwrap();
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
         dormant.typed(b"go".to_vec());
         let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
         registry.wake_failed(&dormant, Some(&woke), "No conversation found".into());
@@ -775,7 +938,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (registry, _fakes, live, _inbox) = opened();
         registry.set_sleep_dir(dir.clone());
-        registry.put_to_sleep(&live, plan()).unwrap();
+        registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
         assert!(dir.join(format!("{}.json", live.id)).exists());
 
         let (again, _) = fake_registry();
@@ -802,6 +965,168 @@ mod tests {
         // 结束了：存着的删掉
         assert!(again.close(&live.id));
         assert!(!dir.join(format!("{}.json", live.id)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 闲置休眠_有人接着不休眠_存不下不休眠_存下了才结束程序() {
+        let (registry, fakes, live, _inbox) = opened();
+        live.output(b"\r\n");
+        let hour = Duration::from_secs(3600);
+        let idle = |live: &Session| {
+            let mut state = live.state.lock().unwrap();
+            state.activity.work = Instant::now().checked_sub(2 * hour);
+            state.viewed = None;
+        };
+        idle(&live);
+        let idle_sleep = || registry.put_to_sleep(&live, plan(), Sleep::Idle(hour));
+        assert!(idle_sleep().is_none(), "有客户端接着");
+        registry.detach(1, None);
+        idle(&live);
+        // 存休眠记录的目录建不出来（同名的是个文件）：不休眠，程序接着跑
+        let base = std::env::temp_dir().join(format!("kuaid-sleep-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let blocked = base.join("asleep");
+        std::fs::write(&blocked, b"").unwrap();
+        registry.set_sleep_dir(blocked);
+        assert!(idle_sleep().is_none());
+        assert!(
+            !*fakes.lock().unwrap()[0].killed.lock().unwrap(),
+            "程序还在"
+        );
+        assert!(Arc::ptr_eq(&registry.get(&live.id).unwrap(), &live));
+        // 刚按过回车：不休眠
+        let dir = base.join("ok");
+        registry.set_sleep_dir(dir.clone());
+        live.state.lock().unwrap().entered = Some(Instant::now());
+        assert!(idle_sleep().is_none());
+        assert!(
+            !dir.join(format!("{}.json", live.id)).exists(),
+            "没休眠成的不留记录"
+        );
+        live.state.lock().unwrap().entered = None;
+        // 存得下：存好了才结束程序
+        let dormant = idle_sleep().unwrap();
+        assert!(*fakes.lock().unwrap()[0].killed.lock().unwrap());
+        assert!(dir.join(format!("{}.json", live.id)).exists());
+        assert!(dormant.asleep().is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn 换会话那一下以后才接上的客户端_跟到现在的会话上() {
+        let (registry, _fakes, live, _inbox) = opened();
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        // 拿到的还是旧的那个，换完以后才接上
+        let (out, mut inbox) = mailbox();
+        let caller = Caller {
+            conn: 2,
+            request: 7,
+        };
+        live.attach(caller, &out, Size::new(20, 4), false, false);
+        registry.follow(&live, caller);
+        assert!(
+            live.state.lock().unwrap().clients.is_empty(),
+            "旧的上面不留"
+        );
+        let moved = (dormant.state.lock().unwrap().clients.iter())
+            .any(|client| client.conn == 2 && client.request == 7);
+        assert!(moved);
+        inbox.opened();
+        // 旧会话还原的画面，搬过去时重发的画面和刻度
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(inbox.next());
+        }
+        assert!(got.iter().any(|(_, dump)| first_line(dump) == "hello"));
+        // 接着收现在这个会话的输出：恢复以后客户端还在
+        registry.on_wake(Box::new(|_| {}));
+        dormant.typed(b"x".to_vec());
+        let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
+        woke.output(b"resumed");
+        assert!(registry.wake_done(&dormant, &woke));
+        let (_, dump) = inbox.next();
+        assert_eq!(first_line(&dump), "resumed");
+    }
+
+    #[test]
+    fn 恢复以后客户端的旧刻度清掉() {
+        let (registry, _fakes, live, mut inbox) = opened();
+        let mark = TermMark {
+            text: "修一下".into(),
+            at: 1,
+        };
+        live.state.lock().unwrap().marks = vec![mark.clone()];
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        assert_eq!(dormant.state.lock().unwrap().marks, [mark], "休眠的照留");
+        inbox.next();
+        registry.on_wake(Box::new(|_| {}));
+        dormant.typed(b"x".to_vec());
+        let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
+        assert!(registry.wake_done(&dormant, &woke));
+        inbox.next();
+        let (marks, _) = inbox.next();
+        let marks: fr_core::protocol::TermMarks =
+            serde_json::from_value(marks.result.unwrap()).unwrap();
+        assert!(marks.marks.is_empty());
+    }
+
+    #[test]
+    fn 编号记在盘上_重启以后接着往下编() {
+        let dir = std::env::temp_dir().join(format!("kuaid-term-next-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("term-next");
+        let open = |registry: &Registry, key: &str| {
+            let (out, mut inbox) = mailbox();
+            let params = TermOpen {
+                key: key.into(),
+                cwd: "/repo".into(),
+                cols: 20,
+                rows: 4,
+                ..TermOpen::default()
+            };
+            let caller = Caller {
+                conn: 1,
+                request: 1,
+            };
+            registry.open(&params, Vec::new(), caller, &out).unwrap();
+            inbox.opened().term
+        };
+        let (registry, _) = fake_registry();
+        registry.set_id_file(file.clone());
+        assert_eq!(open(&registry, "/a"), "t1");
+        assert_eq!(open(&registry, "/b"), "t2");
+        // 常驻进程重启：不再从 t1 编
+        let (again, _) = fake_registry();
+        again.set_id_file(file);
+        assert_eq!(open(&again, "/c"), "t3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 读回休眠的_画面读不了的留着下次再读_记录坏了的改名留着() {
+        let dir = std::env::temp_dir().join(format!("kuaid-asleep-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (registry, _fakes, live, _inbox) = opened();
+        registry.set_sleep_dir(dir.clone());
+        registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        // 画面那个文件读不了（这里是个目录）
+        let bin = dir.join(format!("{}.bin", live.id));
+        std::fs::remove_file(&bin).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(dir.join("t9.json"), b"{broken").unwrap();
+        let (again, _) = fake_registry();
+        again.set_sleep_dir(dir.clone());
+        assert_eq!(again.restore_asleep(), 0);
+        assert!(
+            dir.join(format!("{}.json", live.id)).exists(),
+            "留着下次再读"
+        );
+        assert!(dir.join("t9.json.bad").exists());
+        // 编号照样往后让
+        assert!(again.0.next.load(Ordering::Relaxed) >= 10);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -864,6 +1189,7 @@ mod tests {
             program: "claude".into(),
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            cwd: None,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),
@@ -886,6 +1212,7 @@ mod tests {
             program: "claude".into(),
             resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
             command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            cwd: None,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),

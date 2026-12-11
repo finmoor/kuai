@@ -38,12 +38,13 @@ use crate::out::Outbox;
 #[cfg(windows)]
 pub use programs::process_image;
 pub use programs::{
-    Procs, commands_running, descendants, descends, process_args, process_cwd, process_env,
-    tree_memory,
+    Procs, activity_running, commands_running, descendants, descends, process_args, process_cwd,
+    process_env, tree_memory,
 };
 use screen::Screen;
 pub use screen::Size;
-pub use sleep::{Plan, Snapshot, dump_tail};
+pub(crate) use sleep::READ_ONLY_MODES;
+pub use sleep::{Plan, Sleep, Snapshot, dump_claude_mode};
 
 /// 程序结束了、一直没有客户端来看的会话，留这么久就忘掉
 const KEEP_ENDED: Duration = Duration::from_secs(24 * 3600);
@@ -500,7 +501,8 @@ impl Session {
             last: state.screen.last_text(),
             cols: size.cols,
             rows: size.rows,
-            dump: state.screen.dump(),
+            // 归档、在跑记录还原出来是只读的：程序要的鼠标、焦点不再交给它
+            dump: [state.screen.dump(), READ_ONLY_MODES.to_vec()].concat(),
             exit: state.exit,
             entered: !state.marks.is_empty() || state.asked.is_some(),
         }
@@ -756,6 +758,14 @@ impl Session {
         self.created
     }
 
+    /// 起的名字（见 `crate::names`）；没起是空的。归档时没给名字用它。
+    pub fn given_name(&self) -> String {
+        match self.registry.upgrade() {
+            Some(inner) => inner.names.name(&self.id, self.created),
+            None => String::new(),
+        }
+    }
+
     /// 为它新建的工作树（见 `crate::names`）：归档时带上，「继续」时目录删了照分支建回来。
     pub fn made(&self) -> Option<fr_core::worktree::Made> {
         let inner = self.registry.upgrade()?;
@@ -922,6 +932,11 @@ impl Session {
             .screen
             .entered()
             .is_some_and(|(text, _)| !text.trim().is_empty())
+    }
+
+    /// Claude Code 状态行上写的权限模式（见 [`Screen::claude_mode`]）；读不出是 None。
+    pub(crate) fn claude_mode(&self) -> Option<&'static str> {
+        self.state.lock().unwrap().screen.claude_mode()
     }
 
     /// 屏幕最后几行（看程序的状态行用），折了行的连成一行。
@@ -1146,6 +1161,8 @@ struct Inner {
     sleep_dir: Mutex<Option<std::path::PathBuf>>,
     /// 往休眠的会话里输入时调用（起恢复的线程）
     on_wake: Mutex<Option<sleep::WakeHook>>,
+    /// 下一个编号记在哪（见 [`Registry::set_id_file`]）；空着只在内存里
+    id_file: Mutex<Option<std::path::PathBuf>>,
 }
 
 /// 起名字用到的会话以外的（见 [`crate::names::Context`]）。
@@ -1314,7 +1331,35 @@ impl Registry {
             context: Mutex::default(),
             sleep_dir: Mutex::default(),
             on_wake: Mutex::default(),
+            id_file: Mutex::default(),
         }))
+    }
+
+    /// 下一个编号记在 `path`（常驻进程启动时设）：重启以后接着往下编，不再分出以前用过的编号。客户端、
+    /// 定时任务的运行记录按编号记着的（看没看过、「打开会话」）不会认到重启后新开的会话上。
+    pub fn set_id_file(&self, path: std::path::PathBuf) {
+        let kept = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok());
+        if let Some(next) = kept {
+            self.set_next(next);
+        }
+        *self.0.id_file.lock().unwrap() = Some(path);
+    }
+
+    /// 记下下一个编号（开了新会话以后）。写不进去只记日志：重启以后编号可能重用。
+    fn save_next(&self) {
+        let file = self.0.id_file.lock().unwrap();
+        let Some(path) = file.as_ref() else {
+            return;
+        };
+        let next = self.0.next.load(Ordering::Relaxed);
+        let temp = path.with_extension("tmp");
+        let written =
+            std::fs::write(&temp, next.to_string()).and_then(|()| std::fs::rename(&temp, path));
+        if let Err(err) = written {
+            crate::daemon::log(&format!("无法记下终端编号：{err}"));
+        }
     }
 
     /// 会话起的名字、开它的预设记在哪（见 `crate::names`）。
@@ -1355,7 +1400,7 @@ impl Registry {
                 .map(|info| now.saturating_sub(info.age))
                 .ok_or_else(|| ApiError::not_found(tr("会话已结束")))?,
         };
-        self.0.names.set(id, created, name, start, no_sleep);
+        self.0.names.set(id, created, name, start, no_sleep)?;
         Ok(())
     }
 
@@ -1425,6 +1470,7 @@ impl Registry {
             if let Some(session) = existing {
                 drop(opening);
                 session.attach(caller, out, size, false, false);
+                self.follow(&session, caller);
                 return Ok(None);
             }
             if key.is_empty() || opening.keys.insert(key.clone()) {
@@ -1478,6 +1524,7 @@ impl Registry {
             if let Some(session) = existing {
                 drop(opening);
                 session.attach(caller, out, size, false, false);
+                self.follow(&session, caller);
                 return Ok(None);
             }
             if key.is_empty() || opening.keys.insert(key.clone()) {
@@ -1529,6 +1576,7 @@ impl Registry {
         } = new;
         let cwd = cwd.as_str();
         let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
+        self.save_next();
         let backend = (self.0.spawner)(&Spawn {
             term: id.clone(),
             cwd: cwd.to_string(),
@@ -1640,6 +1688,7 @@ impl Registry {
             .get(term)
             .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
         session.attach(caller, out, size, false, watch);
+        self.follow(&session, caller);
         Ok(())
     }
 
@@ -1800,7 +1849,12 @@ impl Registry {
 
     /// 升级换程序前：把每个会话拍下来。调用前要先让伪终端那一层停止读输出。
     pub fn freeze(&self) -> (u64, Vec<Frozen>) {
-        // 休眠的存在盘上，新程序自己读（见 [`Self::restore_asleep`]）
+        // 休眠的存在盘上，新程序自己读（见 [`Self::restore_asleep`]）；当初没存下的现在存
+        for session in self.all() {
+            if let Err(err) = self.keep_asleep(&session) {
+                crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", session.id));
+            }
+        }
         let frozen = self
             .all()
             .iter()

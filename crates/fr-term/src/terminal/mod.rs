@@ -2283,6 +2283,24 @@ impl TerminalView {
             return;
         }
         if !self.is_alive() {
+            // 只读的画面（归档、任务回放、程序结束了）照样能复制、Shift+翻页往回看
+            let only_ctrl = mods.control && !mods.alt && !mods.platform;
+            if only_ctrl && key == "c" && (mods.shift || self.selected_text().is_some()) {
+                self.copy(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if mods.shift && !mods.control && !mods.alt && matches!(key, "pageup" | "pagedown") {
+                if let Some(session) = &self.session {
+                    session.term.lock().scroll_display(match key {
+                        "pageup" => Scroll::PageUp,
+                        _ => Scroll::PageDown,
+                    });
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             // 正在连的时候按回车不管；连接断了是重新接上，别的是重新开
             if key == "enter" && self.connecting.is_none() && self.watch.is_none() {
                 // 进程结束了按 Enter 是重新启动：从预设开的再输入一遍；连接断了只是重新接上，不再输入
@@ -2397,6 +2415,10 @@ impl TerminalView {
     /// Shift、没往回翻时交给它，给的是它要的那几样模式。按着 Shift 是 Kuai 自己选字（和 Windows
     /// 终端一样）。原来只把滚轮报给程序，点击、拖动都留给自己选字，opencode 的按钮点不了。
     fn mouse_mode(&self, shift: bool) -> Option<TermMode> {
+        // 程序不在了（归档、任务回放、结束了、连接断了）：画面上留着的鼠标模式不算，Kuai 自己选字、滚动
+        if !self.is_alive() {
+            return None;
+        }
         let session = self.session.as_ref()?;
         let term = session.term.lock();
         let mode = *term.mode();

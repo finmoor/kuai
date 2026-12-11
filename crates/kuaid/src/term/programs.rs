@@ -306,6 +306,137 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
     }
 }
 
+/// 常驻的辅助进程：命令行（程序名和参数，小写）里有这些字的，连同它下面的进程，不算程序在跑的东西
+/// （见 [`activity_in`]）。OpenCode 用到哪种语言才起那种语言的语言服务；MCP 服务断了重连的晚起。
+#[cfg(any(windows, target_os = "linux", test))]
+const HELPERS: &[&str] = &[
+    "language-server",
+    "language_server",
+    "languageserver",
+    "langserver",
+    "lsp",
+    "gopls",
+    "rust-analyzer",
+    "clangd",
+    "jdtls",
+    "tsserver",
+    "mcp",
+    "modelcontextprotocol",
+];
+
+/// 系统给控制台程序配的进程（Windows 上起不带窗口的控制台程序时有），不算。
+#[cfg(any(windows, target_os = "linux", test))]
+const CONSOLE_HOSTS: &[&str] = &["conhost", "openconsole"];
+
+/// 休眠前看（`crate::doze`）：终端的 `shell` 里运行的程序下面有没有休眠会打断的东西（见
+/// [`activity_in`]）。比 [`commands_running`] 宽：程序直接起的、不是 shell 的进程也算，拿不准的算。
+/// 拍不了进程快照时当作有。
+pub fn activity_running(procs: &Procs, shell: u32) -> bool {
+    #[cfg(windows)]
+    {
+        if procs.all.is_empty() {
+            return true;
+        }
+        let below = descendants(procs, shell);
+        let find = |pid: u32| procs.all.iter().find(|p| p.pid == pid);
+        activity_in(
+            &below,
+            shell,
+            |pid| find(pid).map(|p| p.ppid),
+            |pid| find(pid).map(|p| plain(&p.name)),
+            win::created,
+            |pid| win::command_line(pid).unwrap_or_default(),
+            // FILETIME 是 100 纳秒一格
+            HELPER_GRACE.as_secs() * 10_000_000,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let below = descendants(procs, shell);
+        let stat = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        // SAFETY: 只读一个系统常量
+        let tick = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+            .ok()
+            .filter(|tick| *tick > 0)
+            .unwrap_or(100);
+        activity_in(
+            &below,
+            shell,
+            |pid| parse_ppid(&stat(pid)?),
+            |pid| parse_comm(&stat(pid)?).map(|name| plain(&name)),
+            |pid| parse_start(&stat(pid)?),
+            |pid| cmdline(pid as i32).join(" "),
+            HELPER_GRACE.as_secs() * tick,
+        )
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (procs, shell);
+        false
+    }
+}
+
+/// `shell` 下面的进程 `below` 里有没有休眠会打断的（见 [`activity_running`]）：从终端的 shell 往下，一路是
+/// shell 的（npm 的包装、在终端里敲的脚本）不算，碰到的第一个不是 shell 的是终端里运行的程序；它下面比它
+/// 晚启动 `grace` 以上的进程算，不管是不是 shell（AI 程序可以不经 shell 直接起命令，也可以垫一层沙箱）。
+/// 启动时就起的（MCP 服务这些）、认得出的常驻辅助进程（[`HELPERS`]，看命令行 `line`）连同它下面的、
+/// 控制台附带的不算。查不到启动时间的算：拿不准当作在跑，休眠会连它一起结束。
+#[cfg(any(windows, target_os = "linux", test))]
+fn activity_in(
+    below: &[u32],
+    shell: u32,
+    parent: impl Fn(u32) -> Option<u32>,
+    name: impl Fn(u32) -> Option<String>,
+    born: impl Fn(u32) -> Option<u64>,
+    line: impl Fn(u32) -> String,
+    grace: u64,
+) -> bool {
+    let is_shell = |pid: u32| name(pid).is_some_and(|name| SHELLS.contains(&name.as_str()));
+    let helper = |pid: u32| {
+        let text = format!("{} {}", name(pid).unwrap_or_default(), line(pid)).to_lowercase();
+        HELPERS.iter().any(|word| text.contains(word))
+    };
+    below.iter().any(|&pid| {
+        // 刚退出的查不到名字：不算
+        let Some(own) = name(pid) else {
+            return false;
+        };
+        if CONSOLE_HOSTS.contains(&own.as_str()) {
+            return false;
+        }
+        // 往上到终端的 shell 下面那一个：[pid, 父进程, …]
+        let mut chain = vec![pid];
+        loop {
+            let at = chain[chain.len() - 1];
+            let Some(up) = parent(at).filter(|up| *up != at) else {
+                return false;
+            };
+            if up == shell {
+                break;
+            }
+            if chain.len() >= ANCESTRY {
+                return false;
+            }
+            chain.push(up);
+        }
+        // 从上往下第一个不是 shell 的是终端里运行的程序；一路都是 shell、它自己就是程序的不算
+        let Some(top) = (0..chain.len())
+            .rev()
+            .find(|&index| !is_shell(chain[index]))
+        else {
+            return false;
+        };
+        if top == 0 {
+            return false;
+        }
+        let late = match (born(pid), born(chain[top])) {
+            (Some(at), Some(program)) => at >= program.saturating_add(grace),
+            _ => true,
+        };
+        late && !chain[..top].iter().any(|&pid| helper(pid))
+    })
+}
+
 /// `root` 和它下面的进程一共占的私有内存（Windows 是私有提交，Linux 是 RssAnon）：休眠对话会话时
 /// 写「释放多少」。读不出的进程不算，一个也读不出是 None。
 pub fn tree_memory(procs: &Procs, root: u32) -> Option<u64> {
@@ -976,6 +1107,77 @@ mod tests {
         assert!(run(&[(3, 1, "codex", 10), (4, 3, "pwsh", u64::MAX)]));
         // 在终端里敲的脚本（一路都是 shell）不算
         assert!(!run(&[(2, 1, "bash", 50), (3, 2, "sh", 60)]));
+    }
+
+    #[test]
+    fn 休眠前看_程序晚起的进程都算_启动时起的和语言服务不算() {
+        // (进程号, 父进程号, 名字, 启动时间, 命令行)；1 是终端的 shell
+        let base = [
+            (2, 1, "cmd", 0, ""),                          // npm 的 claude.cmd 包装
+            (3, 2, "node", 1, ""),                         // Claude Code
+            (4, 3, "cmd", 2, "cmd /c npx -y some-server"), // 启动时起的 MCP 服务
+            (5, 4, "node", 3, "node some-server"),
+            (6, 3, "conhost", 40, ""),
+        ];
+        let run = |extra: &[(u32, u32, &str, u64, &str)]| {
+            let rows: Vec<_> = base.iter().chain(extra).copied().collect();
+            let below: Vec<u32> = rows.iter().map(|row| row.0).collect();
+            let row = |pid: u32| rows.iter().find(|row| row.0 == pid).copied();
+            activity_in(
+                &below,
+                1,
+                |pid| row(pid).map(|row| row.1),
+                |pid| row(pid).map(|row| row.2.to_string()),
+                // u64::MAX 当作查不到
+                |pid| row(pid).map(|row| row.3).filter(|at| *at != u64::MAX),
+                |pid| row(pid).map(|row| row.4.to_string()).unwrap_or_default(),
+                5,
+            )
+        };
+        assert!(!run(&[]), "只有包装、程序和启动时起的");
+        // 程序直接起的命令（不经 shell）
+        assert!(run(&[(7, 3, "cargo", 40, "cargo build")]));
+        // 晚起的语言服务、断了重连的 MCP 服务，连同它们下面的，不算
+        assert!(!run(&[
+            (7, 3, "node", 40, "node typescript-language-server --stdio"),
+            (8, 7, "node", 41, "node tsserver.js"),
+            (9, 3, "uvx", 50, "uvx mcp-server-fetch"),
+        ]));
+        // 查不到启动时间的当作在跑
+        assert!(run(&[(7, 3, "python", u64::MAX, "python job.py")]));
+        // 垫了一层沙箱：和起命令的那层同时起，照程序算
+        let sandboxed = |at| {
+            activity_in(
+                &[3, 4, 5],
+                1,
+                |pid| {
+                    [(3, 1), (4, 3), (5, 4)]
+                        .iter()
+                        .find(|r| r.0 == pid)
+                        .map(|r| r.1)
+                },
+                |pid| match pid {
+                    3 => Some("codex".to_string()),
+                    4 => Some("codex-linux-sandbox".to_string()),
+                    _ => Some("bash".to_string()),
+                },
+                |pid| Some(if pid == 3 { 10 } else { at }),
+                |_| String::new(),
+                5,
+            )
+        };
+        assert!(sandboxed(30));
+        assert!(!sandboxed(12), "启动时起的");
+        // 在终端里敲的脚本（一路都是 shell）不算
+        assert!(!activity_in(
+            &[2, 3],
+            1,
+            |pid| Some(pid - 1),
+            |pid| Some(["bash", "sh"][pid as usize - 2].to_string()),
+            |pid| Some(pid as u64 * 100),
+            |_| String::new(),
+            5,
+        ));
     }
 
     #[test]
