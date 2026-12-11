@@ -312,16 +312,8 @@ pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// 思考深度写成字（空的是默认）。
-pub fn effort_label(level: &str) -> String {
-    match level {
-        "" | "auto" | "default" => trc("思考深度", "默认").to_string(),
-        "none" => tr("不思考").to_string(),
-        "minimal" => tr("最低").to_string(),
-        "ultra" => trc("思考深度", "极致").to_string(),
-        other => fr_core::task_text::effort(other),
-    }
-}
+/// 思考深度写成字（空的是默认）：和手机版共用。
+pub use fr_core::task_text::effort_label;
 
 /// 一种权限模式：图标、名字、说明。
 pub(crate) struct ModeInfo {

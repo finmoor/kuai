@@ -132,18 +132,20 @@ struct State {
     shown: Option<Vec<HostView>>,
 }
 
-struct Inner {
-    dir: PathBuf,
+pub(crate) struct Inner {
+    pub(crate) dir: PathBuf,
     listener: Arc<dyn Listener>,
     state: Mutex<State>,
     changed: Condvar,
     /// 算好、交给界面在这把锁里一起做：晚算的列表不会被早算的盖掉
     out: Mutex<()>,
+    /// 手机刚开的终端（还没打开过）：打开时照手机的大小
+    pub(crate) started: Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(uniffi::Object)]
 pub struct Core {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 #[uniffi::export]
@@ -179,6 +181,7 @@ impl Core {
                 }),
                 changed: Condvar::new(),
                 out: Mutex::new(()),
+                started: Mutex::default(),
             }),
         })
     }
@@ -302,6 +305,9 @@ impl Core {
             match state.runs.get_mut(&host) {
                 Some(run) => {
                     let shared = Shared::new(&term, run.board.info(&term), listener);
+                    if self.inner.started.lock().unwrap().remove(&term) {
+                        shared.claim();
+                    }
                     run.open_terms();
                     run.terms.push(Arc::downgrade(&shared));
                     // 在锁里接上：和换连接（`set_conn`）排着先后，不会接到换下来的旧连接上
@@ -378,6 +384,18 @@ impl Core {
 }
 
 impl Inner {
+    /// 连着时这台的连接。
+    pub(crate) fn conn_of(&self, host: &str) -> Option<Arc<Connection>> {
+        let state = self.state.lock().unwrap();
+        state.runs.get(host).and_then(|run| run.conn.clone())
+    }
+
+    /// 看这台的会话列表（还有仓库、预设）。没有这台是 None。
+    pub(crate) fn read_board<T>(&self, host: &str, f: impl FnOnce(&Board) -> T) -> Option<T> {
+        let state = self.state.lock().unwrap();
+        state.runs.get(host).map(|run| f(&run.board))
+    }
+
     /// 这台现在的信号和第几轮。
     fn marks(&self, id: &str) -> (u64, u64) {
         let state = self.state.lock().unwrap();

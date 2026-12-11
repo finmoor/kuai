@@ -46,6 +46,20 @@ pub fn sources(presets: &[crate::preset::Preset]) -> Vec<Source> {
         .collect()
 }
 
+/// 一档叫什么：「5 小时」「本周」「本周（Fable）」。
+pub fn window_label(window: &Window) -> String {
+    let span = match window.span.as_str() {
+        "5h" => crate::i18n::tr("5 小时").to_string(),
+        "7d" => crate::i18n::tr("本周").to_string(),
+        "1d" => crate::i18n::tr("今天").to_string(),
+        other => other.to_string(),
+    };
+    match window.scope.is_empty() {
+        true => span,
+        false => crate::tf!("{span}（{scope}）", span, scope = &window.scope),
+    }
+}
+
 /// `quota.get` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaAsk {

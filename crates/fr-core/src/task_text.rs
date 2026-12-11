@@ -213,6 +213,33 @@ pub fn effort(effort: &str) -> String {
     }
 }
 
+/// Claude Code 内置的别名（2.1.333 的程序里读到的，它没有列模型的命令）：(别名, 说明, 组名)。
+pub fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
+    let (latest, long) = (tr("最新版别名"), tr("100 万上下文"));
+    [
+        ("fable", "Fable", latest),
+        ("opus", "Opus", latest),
+        ("sonnet", "Sonnet", latest),
+        ("haiku", "Haiku", latest),
+        ("best", tr("能用的最强模型"), latest),
+        ("opusplan", tr("Opus 规划，Sonnet 执行"), latest),
+        ("fable[1m]", "Fable", long),
+        ("opus[1m]", "Opus", long),
+        ("sonnet[1m]", "Sonnet", long),
+    ]
+}
+
+/// 对话会话的思考深度写成字（程序报的编号；空的是默认）。
+pub fn effort_label(level: &str) -> String {
+    match level {
+        "" | "auto" | "default" => trc("思考深度", "默认").to_string(),
+        "none" => tr("不思考").to_string(),
+        "minimal" => tr("最低").to_string(),
+        "ultra" => trc("思考深度", "极致").to_string(),
+        other => effort(other),
+    }
+}
+
 /// 「将运行」命令后面那个小牌：提示词前面要跟的参数（Antigravity CLI 的 `-i`、OpenCode 的
 /// `--prompt`）也写出来，免得以为命令后面直接跟提示词。
 pub fn prompt_chip(launch: &Launch) -> String {

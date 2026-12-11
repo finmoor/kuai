@@ -128,21 +128,8 @@ fn models(style: Option<ArgStyle>) -> &'static [&'static str] {
     }
 }
 
-/// Claude Code 内置的别名（2.1.333 的程序里读到的，它没有列模型的命令）：(别名, 说明, 组名)。
-pub fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
-    let (latest, long) = (tr("最新版别名"), tr("100 万上下文"));
-    [
-        ("fable", "Fable", latest),
-        ("opus", "Opus", latest),
-        ("sonnet", "Sonnet", latest),
-        ("haiku", "Haiku", latest),
-        ("best", tr("能用的最强模型"), latest),
-        ("opusplan", tr("Opus 规划，Sonnet 执行"), latest),
-        ("fable[1m]", "Fable", long),
-        ("opus[1m]", "Opus", long),
-        ("sonnet[1m]", "Sonnet", long),
-    ]
-}
+/// Claude Code 内置的别名：和手机版共用。
+pub use fr_core::task_text::claude_aliases;
 
 /// 模型列表对齐用的点：放在模型输入框的左下角，列表从这里往下展开、和输入框一样宽。开、关由输入框右边
 /// 的箭头和「全部 N 个」管，这个点本身点不到。

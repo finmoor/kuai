@@ -389,6 +389,18 @@ fn snapshot(emu: &Emu, palette: &Palette) -> (Vec<TermLine>, i32, i32, bool) {
     (lines, row, col, offset > 0)
 }
 
+/// 最近一次量的手机上放得下几列几行（高 16 位列、低 16 位行）：新开的终端照它开
+static LAST_VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 新开终端用的大小：手机上最近一次量的；还没开过终端时 80×30（手机输入时再改）。
+pub(crate) fn last_view() -> (u16, u16) {
+    let packed = LAST_VIEW.load(std::sync::atomic::Ordering::Relaxed);
+    match packed {
+        0 => (80, 30),
+        packed => ((packed >> 16) as u16, (packed & 0xffff) as u16),
+    }
+}
+
 /// 一个打开着的终端（界面拿着 [`TermHandle`]，关掉时在 Kotlin 那头 `close()` 放下；核心记着弱引用：重连、列表变了时找得到它）。
 pub(crate) struct Shared {
     pub(crate) id: String,
@@ -494,6 +506,11 @@ impl Shared {
             state.attached += 1;
         }
         self.set_phase(TermPhase::Connecting);
+    }
+
+    /// 手机开的终端：一开始就照手机的大小（界面量好告诉 [`TermHandle::set_view`] 时改）。
+    pub(crate) fn claim(&self) {
+        self.state.lock().unwrap().mine = true;
     }
 
     /// 这一轮接上的还是现在的（不是换下来的旧连接）。
@@ -658,6 +675,10 @@ pub struct TermHandle {
 impl TermHandle {
     /// 手机上放得下几行几列（界面量好、转屏、键盘弹出时告诉这里）。
     pub fn set_view(&self, cols: u16, rows: u16) {
+        LAST_VIEW.store(
+            (u32::from(cols) << 16) | u32::from(rows),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         {
             let mut state = self.shared.state.lock().unwrap();
             let view = Size::new(cols, rows);
