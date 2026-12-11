@@ -39,7 +39,7 @@ import io.github.finmoor.kuai.core.HostView
 /** 切换主机：各台的状态、别的主机上有几个待查看。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HostSheet(hosts: List<HostView>, current: String?, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+fun HostSheet(hosts: List<HostView>, current: String?, onPick: (String) -> Unit, onAdd: () -> Unit, onDismiss: () -> Unit) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -66,6 +66,20 @@ fun HostSheet(hosts: List<HostView>, current: String?, onPick: (String) -> Unit,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
             )
             hosts.forEach { host -> HostLine(host, host.id == current) { onPick(host.id) } }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(onClick = onAdd)
+                    .padding(start = 14.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    Ico(R.drawable.ic_scan_line, p.accText, size = 20.dp)
+                }
+                Text(stringResource(R.string.add_host), color = p.accText, fontSize = 16.sp)
+            }
         }
     }
 }

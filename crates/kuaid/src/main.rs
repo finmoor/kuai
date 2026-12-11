@@ -50,6 +50,7 @@ mod models;
 mod names;
 mod operation;
 mod out;
+mod pair;
 #[cfg(windows)]
 mod pipe;
 mod private;
@@ -125,6 +126,8 @@ fn main() {
         // SSH 会话里跑的是这个：包着 ssh，把它的标准错误接到日志（见 `sshx::run`）
         [sshx::RUN_FLAG, log, program @ ..] => sshx::run(log, program),
         ["--connect"] => bridge::connect(),
+        // 手机扫码后用临时密钥登录，sshd 只许运行这个（见 `pair`）
+        ["--pair", id] => pair::run(id),
         ["--daemon"] => daemon::run(None),
         ["--daemon", "--resume", state] => daemon::run(Some(state)),
         ["--stop"] => bridge::stop(),

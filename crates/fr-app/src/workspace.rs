@@ -2679,7 +2679,7 @@ impl Workspace {
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
-        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 8] = [
+        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 9] = [
             (
                 "app.open_local",
                 tr("在本机打开仓库…"),
@@ -2731,10 +2731,16 @@ impl Workspace {
                 |this, window, cx| this.open_settings_at(3, window, cx),
             ),
             (
+                "settings.phone",
+                tr("手机"),
+                tr("设置"),
+                |this, window, cx| this.open_settings_at(4, window, cx),
+            ),
+            (
                 "settings.about",
                 tr("关于"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(4, window, cx),
+                |this, window, cx| this.open_settings_at(5, window, cx),
             ),
         ];
         for (id, name, group, run) in app_commands {

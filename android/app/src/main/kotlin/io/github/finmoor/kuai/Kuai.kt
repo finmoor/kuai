@@ -56,6 +56,11 @@ class Kuai : Application() {
                 if (debuggable && external != null && core.importDebug(external.path)) {
                     Log.i(TAG, "已导入调试用的主机")
                 }
+                try {
+                    core.setSigner(StoreKey())
+                } catch (e: Exception) {
+                    Log.e(TAG, "密钥库不可用", e)
+                }
                 core.setForeground(foreground)
                 core.start()
                 this.core = core
@@ -68,6 +73,17 @@ class Kuai : Application() {
     fun setForeground(on: Boolean) {
         foreground = on
         core?.setForeground(on)
+    }
+
+    /** 添加了主机：重读主机列表、连上新的。 */
+    fun reload() {
+        thread(name = "core-reload") {
+            try {
+                core?.start()
+            } catch (e: Exception) {
+                Log.e(TAG, "重读主机失败", e)
+            }
+        }
     }
 
     fun select(host: String) {

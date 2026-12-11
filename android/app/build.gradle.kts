@@ -56,6 +56,11 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
+    // 扫码：CameraX 取帧、ZXing 认二维码（不依赖 Google 服务）
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.zxing.core)
     // UniFFI 生成的绑定经 JNA 调 Rust 核心；aar 里带各 ABI 的 libjnidispatch.so
     implementation(variantOf(libs.jna) { artifactType("aar") })
 }

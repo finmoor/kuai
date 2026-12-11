@@ -23,6 +23,7 @@ pub mod ignore;
 pub mod keys;
 pub mod log;
 pub mod operation;
+pub mod pair;
 pub mod patch;
 pub mod patchfile;
 pub mod preset;

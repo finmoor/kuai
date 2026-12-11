@@ -13,7 +13,6 @@
 //! - `term-demo`：开终端跑一个每秒加一的计数，断开，等 3 秒，重连接回，核对数字接着往上数。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -89,7 +88,8 @@ fn hop(spec: &str, key_file: &PathBuf) -> Result<Hop> {
 
 fn run() -> Result<()> {
     let args = parse_args()?;
-    let key = load_key(&args.key)?;
+    let key =
+        fr_mobile::keys::Keys::new(vec![fr_mobile::keys::Identity::File(load_key(&args.key)?)]);
     let mut route = Route {
         jump: match (&args.jump, &args.jump_key) {
             (Some(jump), Some(file)) => Some(hop(jump, file)?),
@@ -211,7 +211,7 @@ fn demo_term(home: &str) -> TermOpen {
     }
 }
 
-fn term_demo(route: &Route, key: &Arc<russh::keys::PrivateKey>) -> Result<()> {
+fn term_demo(route: &Route, key: &fr_mobile::keys::Keys) -> Result<()> {
     let (connection, timings) = connect(route, key, via(route))?;
     print_hello(&connection);
     print!("第一次连接：");
