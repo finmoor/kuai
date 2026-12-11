@@ -139,6 +139,8 @@ pub enum Streamed {
 struct RelayExit {
     /// 结束了：退出码（被结束的、起不来的、链路断了的是 None）
     code: Mutex<Option<Option<i32>>>,
+    /// 转接的那台说：它用知道的私钥口令只试了公钥认证，被拒绝了（见 [`Link::relay`]）
+    keyed: Arc<AtomicBool>,
     done: Condvar,
     /// 这一头要它结束的时刻
     killed: Mutex<Option<Instant>>,
@@ -283,10 +285,16 @@ impl Link {
                     let _ = end.stderr.send(format!("{}\n", err.message).into_bytes());
                     None
                 }
-                None => (response.result.as_ref())
-                    .and_then(|result| result.get("code"))
-                    .and_then(Value::as_i64)
-                    .and_then(|code| i32::try_from(code).ok()),
+                None => {
+                    let result = response.result.as_ref();
+                    let keyed = result.and_then(|result| result.get("keyed"));
+                    if keyed.and_then(Value::as_bool) == Some(true) {
+                        end.exit.keyed.store(true, Ordering::Release);
+                    }
+                    (result.and_then(|result| result.get("code")))
+                        .and_then(Value::as_i64)
+                        .and_then(|code| i32::try_from(code).ok())
+                }
             };
             end.exit.finish(code);
         }
@@ -427,18 +435,21 @@ impl Link {
 
     /// 请那台主机起 ssh 连它名单里的 `server`、在上面执行 `command`（它的 `relay.open`），交回这个
     /// ssh 的三根管子。怎么登录照它的名单、先用它知道的密码；它替 ssh 问的话交给 `ask`，`quiet` 时
-    /// 不许问。开着的时候这条链路算有人用。
+    /// 不许问；`plain`：用密钥登录的那几台不用它知道的口令（同直连的重拨）。另交回一个标记：结束时
+    /// 它说用知道的口令只试了公钥认证、被拒绝了，就置上。开着的时候这条链路算有人用。
     pub fn relay(
         self: &Arc<Self>,
         (server, command): (&str, &str),
-        quiet: bool,
+        (quiet, plain): (bool, bool),
         ask: Asker,
-    ) -> Result<Pipes> {
-        let params = json!({ "server": server, "command": command, "quiet": quiet });
+    ) -> Result<(Pipes, Arc<AtomicBool>)> {
+        let params =
+            json!({ "server": server, "command": command, "quiet": quiet, "plain": plain });
         let (id, line) = self.request(m::RELAY_OPEN, params);
         let (stdout, out) = mpsc::channel();
         let (stderr, err) = mpsc::channel();
         let exit = Arc::new(RelayExit::default());
+        let keyed = exit.keyed.clone();
         {
             let mut state = self.state.lock().unwrap();
             if let Some(down) = &state.down {
@@ -457,7 +468,7 @@ impl Link {
         // 写不进去的不在这里返回：ssh 已经被结束，读的线程收尾时这条转接跟着到头（见 [`Self::fail`]）
         let _ = self.write(protocol::ROOT, &line, &[]);
         let link = self.clone();
-        Ok(Pipes {
+        let pipes = Pipes {
             stdin: Box::new(RelayIn {
                 link: link.clone(),
                 id,
@@ -465,7 +476,8 @@ impl Link {
             stdout: Box::new(RelayOut::new(out)),
             stderr: Box::new(RelayOut::new(err)),
             ctl: Arc::new(RelayCtl { link, id, exit }),
-        })
+        };
+        Ok((pipes, keyed))
     }
 
     /// 往转接的 ssh 的标准输入写；`eof`：写完关掉它。转接已经结束了是错误。

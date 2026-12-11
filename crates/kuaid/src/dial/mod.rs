@@ -289,6 +289,8 @@ struct Plan<'a> {
     given: Option<&'a str>,
     /// 目标主机知道的密码、口令不用（测试连接时表单里点了「清除」）：没有 `given` 就问
     no_saved: bool,
+    /// 经转接的：转接的那台用知道的私钥口令只试了公钥认证，被拒绝了（见 [`Dialer::retry_plain`]）
+    relay_keyed: AtomicBool,
 }
 
 /// 怎么到目标主机上执行一条命令。
@@ -331,6 +333,7 @@ impl<'a> Plan<'a> {
             local,
             given,
             no_saved,
+            relay_keyed: AtomicBool::new(false),
         })
     }
 
@@ -609,10 +612,12 @@ impl Hosts {
                     self.establish(&plan, &kit, front, plain)
                 })?
             }
-            // 登录归转接的那台管：它知道的口令答不上时怎么再试也是它的事
+            // 登录归转接的那台管；它知道的口令答不上（要第二步验证）时同直连，不用它再拨一次
             Some(relay) => {
                 let plan = self.relayed(key, relay, front, local)?;
-                self.establish(&plan, &kit, front, false)?
+                self.retry_plain(&plan, front, |plain| {
+                    self.establish(&plan, &kit, front, plain)
+                })?
             }
         };
         let logon = self.logon_password(key, local, &ready);
@@ -693,6 +698,7 @@ impl Hosts {
             local,
             given: None,
             no_saved: false,
+            relay_keyed: AtomicBool::new(false),
         })
     }
 
@@ -741,16 +747,19 @@ impl Hosts {
     /// 知道的私钥口令只在只用公钥认证的那次 ssh 里自动回答（见 `login::command`）：主机在键盘交互
     /// 认证里也能问一句像解私钥的话，8.3 以前的 OpenSSH 分不出是谁在问。只用公钥登录不上（主机还要
     /// 键盘交互的第二步，比如动态口令）时，不带知道的口令再来一次：ssh 问的每一句都交给前端。
-    /// 不许问人的不再来。
+    /// 不许问人的不再来。经转接的，口令是转接的那台知道的：它说用了、被拒绝了才再来。
     fn retry_plain<T>(
         &self,
         plan: &Plan,
         front: &Front,
         run: impl Fn(bool) -> Result<T>,
     ) -> Result<T> {
-        let keyed =
-            (plan.nodes()).any(|node| !node.password_auth && plan.secret(self, &node.id).is_some());
         let first = run(false);
+        let keyed = match &plan.hop {
+            Hop::Relay { .. } => plan.relay_keyed.load(Ordering::Acquire),
+            Hop::Ssh { .. } => (plan.nodes())
+                .any(|node| !node.password_auth && plan.secret(self, &node.id).is_some()),
+        };
         let denied = matches!(&first, Err(err) if DialFailure::of(err).is_some_and(|failure| failure.denied));
         match denied && keyed && !front.quiet {
             true => run(true),
@@ -957,6 +966,7 @@ impl Hosts {
         plain: bool,
         body: impl FnOnce(Pipes) -> Result<T>,
     ) -> Result<T> {
+        let mut relay_keyed = None;
         let (pipes, tags) = match &plan.hop {
             Hop::Ssh { target, route } => {
                 let target = Node {
@@ -970,12 +980,20 @@ impl Hosts {
                 link, server, via, ..
             } => {
                 let asker = front.relay_asker(via);
-                (link.relay((server, script), front.quiet, asker)?, None)
+                let (pipes, keyed) = link.relay((server, script), (front.quiet, plain), asker)?;
+                relay_keyed = Some(keyed);
+                (pipes, None)
             }
         };
         front.abort.watch(&pipes.ctl);
         let result = body(pipes);
         front.abort.clear();
+        if let Some(keyed) = relay_keyed
+            && result.is_err()
+            && keyed.load(Ordering::Acquire)
+        {
+            plan.relay_keyed.store(true, Ordering::Release);
+        }
         if let Some(tags) = &tags {
             self.learn(plan, tags, result.as_ref().err().map(DialFailure::of));
         }
