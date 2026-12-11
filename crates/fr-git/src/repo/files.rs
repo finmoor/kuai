@@ -26,7 +26,6 @@ use fr_core::tf;
 use futures::FutureExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position, Search, TabSize};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::{Page, RepoView};
@@ -1864,7 +1863,7 @@ impl RepoView {
                             doc.saving = false;
                         }
                         let text = tf!("保存失败：{err}", err = format!("{:#}", err));
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                         return;
                     }
                 };

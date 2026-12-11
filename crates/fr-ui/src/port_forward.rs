@@ -165,7 +165,7 @@ fn start(
                 }
                 Err(err) => {
                     let text = tf!("端口转发失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(crate::failure::from_text(&text), cx);
                 }
             })
             .ok();

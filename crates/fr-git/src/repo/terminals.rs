@@ -8,7 +8,6 @@ use fr_term::term_board::{BoardHandle, Row as TermRow, TermBoard};
 use fr_ui::presets::{self, Start};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -134,7 +133,7 @@ impl RepoView {
         let start = match start.map(|start| self.expand_start(start, cx)).transpose() {
             Ok(start) => start,
             Err(text) => {
-                window.push_notification(Notification::error(text).autohide(false), cx);
+                window.push_notification(fr_ui::failure::from_text(&text), cx);
                 return;
             }
         };

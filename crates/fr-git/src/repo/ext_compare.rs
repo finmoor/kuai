@@ -293,7 +293,7 @@ impl RepoView {
                     },
                     (Err(err), _) | (_, Err(err)) => {
                         let text = tf!("无法读取待比较文件：{err}", err = format!("{err:#}"));
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                         return;
                     }
                 };
@@ -395,7 +395,7 @@ impl RepoView {
                 (Err(err), ..) | (_, Err(err), ..) | (_, _, Err(err), _) | (.., Err(err)) => {
                     cx.update(|window, cx| {
                         let text = tf!("无法读取待合并文件：{err}", err = format!("{err:#}"));
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                     })
                     .ok();
                     return;
@@ -475,11 +475,11 @@ impl RepoView {
                             err,
                             file = merged_file.display()
                         );
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                     }
                     Err(err) => {
                         let text = tf!("合并结果未写回：{err}", err);
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                     }
                     Ok(_) if has_marker(&result) => {
                         let text = tf!("{path} 仍有冲突标记。", path = path.as_str());

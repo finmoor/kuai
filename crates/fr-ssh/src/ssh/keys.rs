@@ -255,9 +255,7 @@ impl SshPage {
                     this.ask_keys(m::SSH_KEY_IMPORT, ask, private, window, cx);
                     cx.notify();
                 }
-                Err(text) => {
-                    window.push_notification(Notification::error(text).autohide(false), cx)
-                }
+                Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
             })
             .ok();
         })

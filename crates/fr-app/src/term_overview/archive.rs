@@ -557,7 +557,7 @@ impl TermOverview {
                 }
                 Err(err) => {
                     let text = tf!("无法继续：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();
@@ -610,7 +610,7 @@ impl TermOverview {
             if let Err(err) = delete.await {
                 cx.update(|window, cx| {
                     let text = tf!("无法删除归档：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             }

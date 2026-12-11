@@ -131,7 +131,7 @@ impl RepoView {
         let command = match presets::expand(&preset.command, &self.custom_vars(&at, cx), shell) {
             Ok(command) => command,
             Err(text) => {
-                window.push_notification(Notification::error(text).autohide(false), cx);
+                window.push_notification(fr_ui::failure::from_text(&text), cx);
                 return;
             }
         };

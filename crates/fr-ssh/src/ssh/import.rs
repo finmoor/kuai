@@ -125,9 +125,7 @@ impl SshPage {
                     };
                     this.open_import(import, cx);
                 }
-                Err(text) => {
-                    window.push_notification(Notification::error(text).autohide(false), cx)
-                }
+                Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
             })
             .ok();
         })
@@ -208,7 +206,7 @@ impl SshPage {
             this.update_in(cx, |_, window, cx| {
                 let names = failed.join("、");
                 let text = tf!("{names} 已导入，密码未保存：{err}", names, err);
-                window.push_notification(Notification::error(text).autohide(false), cx);
+                window.push_notification(fr_ui::failure::from_text(&text), cx);
             })
             .ok();
         })

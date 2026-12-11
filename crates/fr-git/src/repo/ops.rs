@@ -17,8 +17,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::RepoView;
@@ -148,7 +146,7 @@ impl RepoView {
                 }
                 Err(err) => {
                     let text = tf!("无法核对文件内容，未执行：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();
@@ -1456,11 +1454,6 @@ impl RepoView {
     }
 }
 
-/// 报错通知里 git 原文最多放几行；完整的内容点「复制全部」拿。
-const SHOWN_LINES: usize = 30;
-/// git 原文那一块最高这么高，再多就在块里滚动：通知不能把提交按钮和改动区都盖住。
-const DETAIL_HEIGHT: f32 = 96.;
-
 /// 操作失败的通知：常见的情况先用中文说原因和下一步，下面一个小块放 git 的原文（太长只留末尾，
 /// 块里可以滚动），「复制全部」把完整的报错放进剪贴板。通知不会自己消失。
 pub(super) fn failure(window: &mut Window, cx: &mut App, label: &str, detail: String) {
@@ -1487,7 +1480,7 @@ pub(super) fn with_detail(note: Notification, title: &str, detail: &str) -> Noti
 }
 
 /// 点了打开底部「输出」的按钮（见 `output.rs` 的 `output_opener`）。
-pub(super) type OpenOutput = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(super) type OpenOutput = fr_ui::failure::OpenOutput;
 
 /// 同 [`with_detail`]；给了 `open` 时「复制全部」旁边多一个「查看输出」，点了收起这条通知。
 pub(super) fn with_detail_and(
@@ -1496,54 +1489,7 @@ pub(super) fn with_detail_and(
     detail: &str,
     open: Option<OpenOutput>,
 ) -> Notification {
-    let shown = SharedString::from(tail(detail, SHOWN_LINES));
-    let full = format!("{title}\n{detail}");
-    note.content(move |_, _, cx| {
-        let theme = cx.theme();
-        let full = full.clone();
-        let me = cx.entity().downgrade();
-        let open = open.clone();
-        v_flex()
-            .mt_2()
-            .gap_2()
-            .child(
-                div()
-                    .id("error-detail")
-                    .max_h(px(DETAIL_HEIGHT))
-                    .overflow_y_scroll()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme.muted)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(shown.clone()),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("copy-error")
-                            .xsmall()
-                            .label(tr("复制全部"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                            }),
-                    )
-                    .when_some(open, |row, open| {
-                        row.child(
-                            Button::new("view-output")
-                                .xsmall()
-                                .label(tr("查看输出"))
-                                .on_click(move |_, window, cx| {
-                                    open(window, cx);
-                                    me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                                }),
-                        )
-                    }),
-            )
-            .into_any_element()
-    })
+    fr_ui::failure::with_detail_and(note, title, Some(detail), detail, open)
 }
 
 /// 常见失败的中文说明和下一步。认的是 git 报错里不随语言变的那部分；认不出来就只显示原文。
@@ -1622,19 +1568,6 @@ pub(crate) fn explain(detail: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// 最后 `n` 行；前面有省略时在开头注明省了多少行。
-fn tail(text: &str, n: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= n {
-        return lines.join("\n");
-    }
-    tf!(
-        "…（省略前 {n} 行，请用「复制全部」）\n{n2}",
-        n = lines.len() - n,
-        n2 = lines[lines.len() - n..].join("\n")
-    )
 }
 
 /// 给人看的命令行：带凭据的地址遮掉，太长就截断。
@@ -1905,10 +1838,9 @@ fn output_text(out: &GitOutput) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Writing, clip, explain, identity_missing, strip_progress, tail, write_end, writing_key,
-    };
+    use super::{Writing, clip, explain, identity_missing, strip_progress, write_end, writing_key};
     use fr_core::stash::kept_autostash;
+    use fr_ui::failure::tail;
 
     #[test]
     fn 取消推送时远程结果未知() {

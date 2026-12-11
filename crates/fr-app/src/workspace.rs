@@ -2212,7 +2212,7 @@ impl Workspace {
                 Ok(()) => fr_ui::notes::remove(&entry, &notes, cx),
                 Err(err) => {
                     let text = tf!("填入失败：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();

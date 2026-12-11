@@ -31,7 +31,6 @@ use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -654,7 +653,7 @@ impl TaskPage {
         fr_term::term_end::ask_first(self, ending, window, cx, move |this, window, cx| {
             let Some(conn) = this.board.read(cx).conn(&id.machine) else {
                 let text = tf!("结束终端失败：{err}", err = tr("未连接"));
-                window.push_notification(Notification::error(text).autohide(false), cx);
+                window.push_notification(fr_ui::failure::from_text(&text), cx);
                 return;
             };
             let closing = conn.term_close(&id.term);
@@ -664,7 +663,7 @@ impl TaskPage {
                 };
                 this.update_in(cx, |_, window, cx| {
                     let text = tf!("结束终端失败：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             })
@@ -1355,7 +1354,7 @@ impl TaskPage {
                 Ok(_) => {}
                 Err(err) => {
                     let text = tf!("无法信任此目录：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();

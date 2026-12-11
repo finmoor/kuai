@@ -146,14 +146,14 @@ fn tell_settings_problems(
     }
     if let Some(err) = unlocked {
         let text = fr_core::tf!("设置文件锁定失败：{err}。本次设置改动不会保存。", err);
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     }
     let mut failures = app_state::save_failures();
     window
         .spawn(cx, async move |cx| {
             while let Some(text) = failures.next().await {
                 let told = cx.update(|window, cx| {
-                    window.push_notification(Notification::error(text).autohide(false), cx)
+                    window.push_notification(fr_ui::failure::from_text(&text), cx)
                 });
                 if told.is_err() {
                     break;
