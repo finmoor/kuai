@@ -4237,5 +4237,6 @@
   "打开 SSH 页": "Open the SSH page",
   "密码和私钥口令存入 ~/.kuai 下仅本人可读的文件。": "Passwords and key passphrases are kept in a file under ~/.kuai that only you can read.",
   "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录": "Cannot read the preset's --settings (use an absolute path instead of a relative one), so the Claude Code configuration directory is unknown.",
-  "工作树在其他标签页中有未保存的文件或正在进行的操作，请先处理。": "The worktree has unsaved files or an operation in progress in another tab. Finish those first."
+  "工作树在其他标签页中有未保存的文件或正在进行的操作，请先处理。": "The worktree has unsaved files or an operation in progress in another tab. Finish those first.",
+  "主机上的 kuaid 版本较旧，预设中的 $branch、$sha 等变量按原样运行。": "The kuaid on this host is out of date, so $branch, $sha and other variables in the preset are run as written."
 }

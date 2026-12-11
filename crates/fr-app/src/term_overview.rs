@@ -2222,14 +2222,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 仓库变量只有 Git 页换得了：这里按原样交给 shell，说一声
-        if start
-            .as_ref()
-            .is_some_and(|start| presets::repo_vars_in(&start.command))
-        {
-            let text = tr("预设中的 $branch、$sha 等变量只在 Git 页展开，此处按原样运行。");
-            window.push_notification(Notification::warning(text), cx);
-        }
+        let vars = (start.as_ref()).is_some_and(|start| presets::repo_vars_in(&start.command));
         let connecting = self.app.update(cx, |app, cx| match &entry.server {
             Some(server) if !app.knows_server(server) => None,
             Some(server) => Some(app.connect(server, cx)),
@@ -2245,7 +2238,12 @@ impl TermOverview {
         };
         cx.spawn_in(window, async move |this, cx| {
             let listed = match connecting.await {
-                Ok(conn) => conn.term_list().await.map_err(|err| format!("{err:#}")),
+                Ok(conn) => {
+                    // 仓库变量由 kuaid 照仓库换；旧版的不换，按原样交给 shell
+                    let raw = vars && !conn.can(fr_core::protocol::CAP_REPO_VARS);
+                    let terms = conn.term_list().await.map_err(|err| format!("{err:#}"));
+                    terms.map(|terms| (terms, raw))
+                }
                 Err(err) => Err(err.to_string()),
             };
             this.update_in(cx, |this, window, cx| match listed {
@@ -2253,7 +2251,13 @@ impl TermOverview {
                     let prompt = first.map(|first| first.prompt);
                     this.host_moved(machine_of(&entry), prompt, Vec::new(), window, cx);
                 }
-                Ok(terms) => {
+                Ok((terms, raw)) => {
+                    if raw {
+                        let text = tr(
+                            "主机上的 kuaid 版本较旧，预设中的 $branch、$sha 等变量按原样运行。",
+                        );
+                        window.push_notification(Notification::warning(text), cx);
+                    }
                     let mut used: Vec<u32> = terms
                         .iter()
                         .filter_map(|term| terminal::session_number(&entry.path, &term.key))

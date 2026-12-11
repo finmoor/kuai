@@ -629,8 +629,26 @@ fn argv_launch(mut params: TermOpen) -> Result<TermOpen> {
             exits: false,
         },
         prompt: String::new(),
+        repo_vars: false,
     });
     Ok(params)
+}
+
+/// 新开终端要输入的命令里的仓库变量（[`fr_core::protocol::TermLaunch::repo_vars`]）照 `params.cwd`
+/// 所在的仓库、这个终端开的 shell 换掉。值没法安全引用（cmd 里的引号、百分号）报错，不开终端。
+fn repo_vars_launch(params: &mut TermOpen, store: &Store) -> Result<()> {
+    let Some(first) = params.launch.as_mut().filter(|first| first.repo_vars) else {
+        return Ok(());
+    };
+    first.repo_vars = false;
+    if !fr_core::preset::repo_vars_in(&first.launch.command) {
+        return Ok(());
+    }
+    let vars = crate::repo::vars_at(&params.cwd, store);
+    let shell = crate::tasks::shell_kind(&params.shell);
+    first.launch.command = fr_core::preset::expand(&first.launch.command, &vars, shell)
+        .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
+    Ok(())
 }
 
 /// 缺了这个参数，或者它不对。
@@ -2036,7 +2054,8 @@ fn handle(
                 });
                 return;
             }
-            let opened = params.and_then(|params| {
+            let opened = params.and_then(|mut params| {
+                repo_vars_launch(&mut params, &shared.workspaces.get())?;
                 let mut env = term_env(shared, conn);
                 if let Some(first) = &params.launch {
                     env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
@@ -3149,8 +3168,9 @@ fn term_open_worktree(
     if let Some(first) = &params.launch {
         env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
     }
-    let opened =
-        (shared.terms).open_made(&params, Some(made.clone()), env, conn.caller(id), &conn.out);
+    let opened = repo_vars_launch(&mut params, &shared.workspaces.get()).and_then(|()| {
+        (shared.terms).open_made(&params, Some(made.clone()), env, conn.caller(id), &conn.out)
+    });
     // 开不成：刚建的工作树和分支一起删掉（还没人动过）
     let created = opened.inspect_err(|_| {
         if fresh {
@@ -4403,6 +4423,7 @@ mod tests {
             protocol::CAP_TERM_ARGV,
             protocol::CAP_CHAT_UNQUEUE,
             protocol::CAP_FS_MODE,
+            protocol::CAP_REPO_VARS,
         ]);
         assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");

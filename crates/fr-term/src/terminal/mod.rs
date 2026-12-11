@@ -1319,7 +1319,8 @@ impl TerminalView {
         self.run = start;
     }
 
-    /// 交给 kuaid 输入的 `run`（新开、重启时；接上已有的会话不输入）。
+    /// 交给 kuaid 输入的 `run`（新开、重启时；接上已有的会话不输入）。命令里还留着仓库变量的（不是
+    /// 从 Git 页开的）由 kuaid 照仓库换。
     fn run_launch(&self) -> Option<fr_core::protocol::TermLaunch> {
         let start = self.run.as_ref().filter(|_| self.run_armed)?;
         Some(fr_core::protocol::TermLaunch {
@@ -1330,6 +1331,7 @@ impl TerminalView {
                 exits: false,
             },
             prompt: String::new(),
+            repo_vars: fr_ui::presets::repo_vars_in(&start.command),
         })
     }
 

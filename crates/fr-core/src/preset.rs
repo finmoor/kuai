@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::task::Shell;
+use crate::tf;
 
 /// 一个预设。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +326,183 @@ pub fn merge(list: &mut Vec<Preset>, incoming: &[Preset]) {
     }
 }
 
+/// 命令里的变量换成什么。没有的（比如在提交上点的没有 `$file`）换成空的。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Vars {
+    pub sha: String,
+    pub branch: String,
+    pub file: String,
+    pub repo: String,
+    pub remote: String,
+}
+
+/// 命令里有没有 [`expand`] 认的变量（`$sha`、`$branch`、`$file`、`$repo`、`$remote`）。
+pub fn repo_vars_in(command: &str) -> bool {
+    command.match_indices('$').any(|(at, _)| {
+        let name: String = (command[at + 1..].chars())
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        matches!(name.as_str(), "sha" | "branch" | "file" | "repo" | "remote")
+    })
+}
+
+/// 把命令里的 `$sha`、`$branch`、`$file`、`$repo`、`$remote` 换成值，按命令所在的 `shell` 引用：
+/// 值里有空格、引号、`$` 这些字符时，Posix 用单引号（里面的 `'` 写成 `'\''`），PowerShell 用单引号
+/// （里面的 `'` 写两遍），cmd 用双引号；已经写在引号里的按那种引号转义，不再加引号。值是别人推送的
+/// 分支名、仓库里的文件名，不能让它在 shell 里被执行。cmd 里的 `"`、`%`、换行没有可靠的引用写法，
+/// 返回说明、不运行。认不得的 `$名字`（shell 自己的变量）原样留着。
+pub fn expand(command: &str, vars: &Vars, shell: Shell) -> Result<String, String> {
+    let mut out = String::with_capacity(command.len() + 32);
+    // 现在在哪种引号里：值要不要自己加引号看它
+    let mut quote: Option<char> = None;
+    let mut rest = command;
+    while let Some(c) = rest.chars().next() {
+        if c != '$' {
+            let escape = match shell {
+                Shell::Posix => '\\',
+                Shell::PowerShell => '`',
+                Shell::Cmd => '^',
+            };
+            // 转义符后面那个字符是字面的，不改变引号状态（单引号里没有转义）
+            if c == escape && quote != Some('\'') && shell != Shell::Cmd {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+                if let Some(next) = rest.chars().next() {
+                    out.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+                continue;
+            }
+            match (quote, c) {
+                (None, '"') => quote = Some(c),
+                (None, '\'') if shell != Shell::Cmd => quote = Some(c),
+                (Some(open), c) if c == open => quote = None,
+                _ => {}
+            }
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let name: String = rest[1..]
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        let value = match name.as_str() {
+            "sha" => Some(&vars.sha),
+            "branch" => Some(&vars.branch),
+            "file" => Some(&vars.file),
+            "repo" => Some(&vars.repo),
+            "remote" => Some(&vars.remote),
+            _ => None,
+        };
+        match value {
+            Some(value) => {
+                out.push_str(&quote_value(value, shell, quote, &name)?);
+                rest = &rest[1 + name.len()..];
+            }
+            None => {
+                out.push('$');
+                rest = &rest[1..];
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 一个值在 `quote` 这种引号里（None 是不在引号里）怎样写进 `shell` 的命令。
+fn quote_value(
+    value: &str,
+    shell: Shell,
+    quote: Option<char>,
+    name: &str,
+) -> Result<String, String> {
+    // 不加引号也不会被 shell 改写：开头的 `-`、`~`、`=`、`@` 另算（选项、主目录、命令展开、展开参数）
+    let safe = !value.is_empty()
+        && !value.starts_with(['-', '~', '=', '@'])
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_./:+-=@".contains(c));
+    let mut out = String::with_capacity(value.len() + 2);
+    match shell {
+        Shell::Posix => match quote {
+            Some('\'') => out.push_str(&value.replace('\'', "'\\''")),
+            Some(_) => {
+                for c in value.chars() {
+                    match c {
+                        '"' | '\\' | '$' | '`' => {
+                            out.push('\\');
+                            out.push(c);
+                        }
+                        // 交互的 bash 在双引号里也做历史展开
+                        '!' => out.push_str("\"'!'\""),
+                        _ => out.push(c),
+                    }
+                }
+            }
+            None if safe => out.push_str(value),
+            None => {
+                out.push('\'');
+                out.push_str(&value.replace('\'', "'\\''"));
+                out.push('\'');
+            }
+        },
+        Shell::PowerShell => {
+            // PowerShell 把弯引号当成直引号
+            let single =
+                |c: char| matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}');
+            let double = |c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}');
+            match quote {
+                Some('\'') => {
+                    for c in value.chars() {
+                        out.push(c);
+                        if single(c) {
+                            out.push(c);
+                        }
+                    }
+                }
+                Some(_) => {
+                    for c in value.chars() {
+                        if double(c) || c == '`' || c == '$' {
+                            out.push('`');
+                        }
+                        out.push(c);
+                    }
+                }
+                None if safe => out.push_str(value),
+                None => {
+                    out.push('\'');
+                    for c in value.chars() {
+                        out.push(c);
+                        if single(c) {
+                            out.push(c);
+                        }
+                    }
+                    out.push('\'');
+                }
+            }
+        }
+        Shell::Cmd => {
+            // `%变量%` 在引号里也会展开，`"` 无法转义，换行会截断命令
+            if value.contains(['"', '%', '\r', '\n']) {
+                return Err(tf!(
+                    "命令提示符无法安全引用 ${name} 中的引号、百分号或换行，已取消运行。",
+                    name = name
+                ));
+            }
+            match quote {
+                Some(_) => out.push_str(value),
+                None if safe => out.push_str(value),
+                None => {
+                    out.push('"');
+                    out.push_str(value);
+                    out.push('"');
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +594,107 @@ mod tests {
         assert_eq!(preset.places, vec![Place::Commit]);
         assert!(!preset.shown && !preset.background);
         assert_eq!(serde_json::to_string(&preset).unwrap(), text);
+    }
+
+    fn vars(branch: &str) -> Vars {
+        Vars {
+            branch: branch.to_string(),
+            file: branch.to_string(),
+            ..Default::default()
+        }
+    }
+
+    const NASTY: [&str; 6] = [
+        "a$(calc)b",
+        "x`calc`y",
+        "it's;rm -rf",
+        "a\"b & c",
+        "-rf",
+        "100%done !x",
+    ];
+
+    #[test]
+    fn 变量按_posix_引用_值里的符号不被执行() {
+        let one = |command: &str, value: &str| expand(command, &vars(value), Shell::Posix).unwrap();
+        assert_eq!(one("git switch $branch", "main"), "git switch main");
+        assert_eq!(
+            one("git switch $branch", "a$(calc)b"),
+            "git switch 'a$(calc)b'"
+        );
+        assert_eq!(one("echo $file", "it's;x"), r"echo 'it'\''s;x'");
+        // 已在引号里：按那种引号转义
+        assert_eq!(
+            one(r#"echo "$file""#, "a$(c)`d`\"e\\"),
+            r#"echo "a\$(c)\`d\`\"e\\""#
+        );
+        assert_eq!(one("echo '$file'", "it's"), r"echo 'it'\''s'");
+        // 开头是减号、空值也加引号；认不得的变量原样
+        assert_eq!(one("rm $file", "-rf"), "rm '-rf'");
+        assert_eq!(one("rm $file", ""), "rm ''");
+        assert_eq!(one("echo $HOME $branch", "x"), "echo $HOME x");
+        // 命令里反斜杠转义的引号不改变引号状态
+        assert_eq!(one(r#"echo \" $file"#, "a b"), r#"echo \" 'a b'"#);
+    }
+
+    #[test]
+    fn 变量按_powershell_引用_值里的符号不被执行() {
+        let one =
+            |command: &str, value: &str| expand(command, &vars(value), Shell::PowerShell).unwrap();
+        assert_eq!(one("git switch $branch", "main"), "git switch main");
+        // 单引号里 $() 不展开；值里的单引号写两遍，弯单引号一样
+        assert_eq!(
+            one("git switch $branch", "a$(calc)b"),
+            "git switch 'a$(calc)b'"
+        );
+        assert_eq!(one("echo $file", "it's"), "echo 'it''s'");
+        assert_eq!(one("echo $file", "a\u{2019}b"), "echo 'a\u{2019}\u{2019}b'");
+        // 双引号里：反引号转义 $、反引号、直弯双引号
+        assert_eq!(
+            one(r#"echo "$file""#, "a$(c)`d`\"\u{201c}"),
+            "echo \"a`$(c)``d```\"`\u{201c}\""
+        );
+        assert_eq!(one("echo '$file'", "it's"), "echo 'it''s'");
+        assert_eq!(one("echo $file", "a,b"), "echo 'a,b'");
+    }
+
+    #[test]
+    fn 变量按_cmd_引用_没法安全引用的拒绝() {
+        let one = |command: &str, value: &str| expand(command, &vars(value), Shell::Cmd);
+        assert_eq!(
+            one("git switch $branch", "main").unwrap(),
+            "git switch main"
+        );
+        assert_eq!(one("echo $file", "a b&c").unwrap(), "echo \"a b&c\"");
+        assert_eq!(one(r#"echo "$file""#, "a&b").unwrap(), "echo \"a&b\"");
+        for bad in ["a\"&calc", "%PATH%", "a\nb"] {
+            assert!(one("echo $file", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 值里的变量名不会被再展开() {
+        // 值里写着 `$file`：当成普通文字，不是占位符
+        let vars = Vars {
+            branch: "$file".into(),
+            file: "SECRET".into(),
+            ..Default::default()
+        };
+        for shell in [Shell::Posix, Shell::PowerShell, Shell::Cmd] {
+            let out = expand("echo $branch", &vars, shell).unwrap();
+            assert!(!out.contains("SECRET"), "{shell:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn 各种值在_posix_和_powershell_里都被单引号括起来() {
+        for shell in [Shell::Posix, Shell::PowerShell] {
+            for value in NASTY {
+                let out = expand("echo $file", &vars(value), shell).unwrap();
+                assert!(
+                    out.starts_with("echo '") && out.ends_with('\''),
+                    "{shell:?} {out}"
+                );
+            }
+        }
     }
 }

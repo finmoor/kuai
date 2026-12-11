@@ -47,6 +47,52 @@ fn git_ok(root: &Path, args: Vec<String>, stdin: Option<Vec<u8>>) -> Vec<u8> {
     git(root, args, stdin).unwrap_or_default()
 }
 
+/// 预设命令里的仓库变量照目录 `dir` 所在的仓库换成什么（同 Git 页：当前分支、HEAD、仓库的名字、
+/// 上游所在的远程，没有上游是 origin 或第一个远程）。`$file` 没有，是空的；不是仓库的都是空的。
+pub fn vars_at(dir: &str, store: &fr_core::store::Store) -> fr_core::preset::Vars {
+    let root = Path::new(dir);
+    let read = |args: &[&str]| -> String {
+        let args = args.iter().map(|arg| arg.to_string()).collect();
+        String::from_utf8_lossy(&git_ok(root, args, None))
+            .trim()
+            .to_string()
+    };
+    let top = read(&["rev-parse", "--show-toplevel"]);
+    if top.is_empty() {
+        return fr_core::preset::Vars::default();
+    }
+    let remotes = read(&["remote"]);
+    let remotes: Vec<&str> = remotes.lines().filter(|name| !name.is_empty()).collect();
+    let upstream = read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    let remote = (remotes.iter())
+        .filter(|name| {
+            upstream
+                .strip_prefix(**name)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|name| name.len())
+        .or_else(|| remotes.iter().find(|name| **name == "origin"))
+        .or_else(|| remotes.first())
+        .map_or_else(|| "origin".to_string(), |name| name.to_string());
+    let windows = cfg!(windows);
+    let repo = (store
+        .name_of(dir, windows)
+        .or_else(|| store.name_of(&top, windows)))
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        let path = Path::new(dir);
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    });
+    fr_core::preset::Vars {
+        sha: read(&["rev-parse", "-q", "--verify", "HEAD"]),
+        branch: read(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        file: String::new(),
+        repo,
+        remote,
+    }
+}
+
 /// 同 [`git`]，打开仓库这类入口用：起不来（没有 git）时再找一次（[`crate::conn::refind_git`]），找到了
 /// 重跑。主机上装好 git 以后点「重试」就行。
 fn git_refind(root: &Path, args: Vec<String>) -> Result<Vec<u8>> {

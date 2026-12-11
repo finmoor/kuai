@@ -401,3 +401,57 @@ fn 读_补丁预检_导出_按磁盘比_影响预览的开关() {
     assert_eq!(unpushed["total"], 1);
     assert_eq!(unpushed["commits"][0]["subject"], "merge topic");
 }
+
+#[test]
+fn 新开终端的预设命令_仓库变量照目录的仓库换() {
+    let dir = TempDir::new();
+    let repo = dir.0.join("demo repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "feat/it's"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(
+        &repo,
+        &["remote", "add", "upstream", "https://example.com/u.git"],
+    );
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let cwd = repo.to_string_lossy().into_owned();
+    let launch = |command: &str, repo_vars: bool| super::TermOpen {
+        cwd: cwd.clone(),
+        // 引号的写法看 shell：Windows 上指定 PowerShell，别处是 sh
+        shell: match cfg!(windows) {
+            true => vec!["powershell.exe".into()],
+            false => Vec::new(),
+        },
+        launch: Some(fr_core::protocol::TermLaunch {
+            launch: fr_core::task::Launch {
+                command: command.into(),
+                prompt: fr_core::task::PromptVia::Paste,
+                prompt_flag: String::new(),
+                exits: false,
+            },
+            prompt: String::new(),
+            repo_vars,
+        }),
+        ..Default::default()
+    };
+    let store = fr_core::store::Store::default();
+    let run = |command: &str, repo_vars: bool| {
+        let mut params = launch(command, repo_vars);
+        super::repo_vars_launch(&mut params, &store).unwrap();
+        let first = params.launch.unwrap();
+        assert!(!first.repo_vars);
+        first.launch.command
+    };
+    let branch = match cfg!(windows) {
+        true => "'feat/it''s'",
+        false => r"'feat/it'\''s'",
+    };
+    assert_eq!(
+        run("git log $branch $sha --remote=$remote $repo $HOME", true),
+        format!("git log {branch} {head} --remote=upstream 'demo repo' $HOME")
+    );
+    // 没要求换的（Git 页换好了的、命令行给的命令）原样
+    assert_eq!(run("echo $branch", false), "echo $branch");
+}

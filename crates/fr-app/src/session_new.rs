@@ -611,9 +611,11 @@ impl NewSession {
                     command: launch.command.clone(),
                     ..Start::of(preset)
                 };
+                let repo_vars = presets::repo_vars_in(&launch.command);
                 let first = (!text.is_empty() || !drafts.is_empty()).then_some(TermLaunch {
                     launch,
                     prompt: text.clone(),
+                    repo_vars,
                 });
                 (Some(start), first)
             }
