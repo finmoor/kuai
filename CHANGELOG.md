@@ -2,7 +2,7 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
-## 2.4.1
+## 2.5.0
 
 - 闲置的 AI 终端（Claude Code、Codex、OpenCode、Antigravity CLI）自动休眠以释放内存，输入时接回原来的对话
 - 休眠的会话留在侧栏原处、变淡；常驻进程或电脑重启后，AI 终端按休眠留着
