@@ -25,7 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::stage_diff::{Row, StageDiff};
+use super::stage_diff::SearchLine;
 use super::{Mode, RepoView};
 
 /// 最多记这么多处匹配：再多也看不过来，省得一个字母搜出几十万处。
@@ -221,29 +221,15 @@ fn patch_hits(text: &str, needle: &str, case: bool) -> (Vec<Hit>, usize) {
 }
 
 /// 在本地修改的改动里找：按显示出来的文字找（制表符已经换成空格），字的位置才对得上。
-fn stage_hits(diff: &StageDiff, needle: &str, case: bool) -> Vec<Hit> {
+fn stage_hits(lines: &[SearchLine], needle: &str, case: bool) -> Vec<Hit> {
     let mut hits = Vec::new();
-    for (row, kind) in diff.rows.iter().enumerate() {
-        let Row::Line(hunk, line) = *kind else {
-            continue;
-        };
-        let (Some(line), Some(text)) = (
-            diff.file
-                .hunks
-                .get(hunk)
-                .and_then(|hunk| hunk.lines.get(line)),
-            diff.texts.get(row),
-        ) else {
-            continue;
-        };
-        let old = line.kind == LineKind::Removed;
-        let number = if old { line.old_no } else { line.new_no }.unwrap_or(0);
-        for range in occurrences(text, needle, case, MAX_HITS - hits.len()) {
+    for line in lines {
+        for range in occurrences(&line.text, needle, case, MAX_HITS - hits.len()) {
             hits.push(Hit {
                 file: 0,
-                old,
-                line: number,
-                row,
+                old: line.old,
+                line: line.line,
+                row: line.row,
                 range,
             });
             if hits.len() >= MAX_HITS {
@@ -323,12 +309,25 @@ impl RepoView {
         let (needle, case) = (search.input.read(cx).value().to_string(), search.case);
         match (needle.is_empty(), at) {
             (true, _) => self.set_diff_hits(at, Vec::new(), jump, cx),
+            // 也放到后台：大的改动每敲一个字都扫一遍会卡
             (false, Where::Changes) => {
-                let hits = match self.changes_diff() {
-                    Some(diff) => stage_hits(diff, &needle, case),
-                    None => Vec::new(),
+                let Some(diff) = self.changes_diff() else {
+                    return self.set_diff_hits(at, Vec::new(), jump, cx);
                 };
-                self.set_diff_hits(at, hits, jump, cx);
+                let (lines, size) = (diff.lines.clone(), diff.source().len());
+                let task = cx.spawn(async move |this, cx| {
+                    if size > SETTLE_SIZE {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(150))
+                            .await;
+                    }
+                    let hits = cx
+                        .background_spawn(async move { stage_hits(&lines, &needle, case) })
+                        .await;
+                    this.update(cx, |this, cx| this.set_diff_hits(at, hits, jump, cx))
+                        .ok();
+                });
+                self.diff_search.at_mut(at).searching = Some(task);
             }
             // 补丁要解析一遍才找得了，大的要好一会儿：放到后台，找好了再放上来（原来每敲一个字
             // 都在界面线程上把整份补丁解析一遍）
