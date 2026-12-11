@@ -4096,5 +4096,6 @@
   "切换工作区": "Switch workspace",
   "子仓库有改动": "Sub-repositories have changes",
   "此主机上的仓库…": "Repositories on this host…",
-  "添加到「{name}」": "Add to “{name}”"
+  "添加到「{name}」": "Add to “{name}”",
+  "主机上未安装 kuaid。请先用电脑上的 Kuai 连接此主机。": "kuaid is not installed on this host. Connect to it with Kuai on your computer first."
 }

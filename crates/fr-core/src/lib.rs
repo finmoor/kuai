@@ -4,6 +4,7 @@ pub mod agent;
 pub mod askpass;
 pub mod b64;
 pub mod blame;
+pub mod boot;
 pub mod claude_code;
 pub mod compare;
 pub mod diff;

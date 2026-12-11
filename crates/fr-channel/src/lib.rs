@@ -43,8 +43,8 @@ pub use fr_core::protocol::{
 #[cfg(unix)]
 pub use remote::local_run_dir;
 pub use remote::{
-    Connection, FailedAt, HostOptions, LocalTrouble, LoginFailure, StageHandler, TestSecret,
-    TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
+    Connection, ExternalLink, ExternalPipes, FailedAt, HostOptions, LocalTrouble, LoginFailure,
+    StageHandler, TestSecret, TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
 };
 pub use repo::{OperationStream, RepoStream};
 

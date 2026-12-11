@@ -3,7 +3,8 @@
 //! 只连这台电脑上的 kuaid：起它的转接程序（`kuaid --connect`），由它接到常驻进程上，没在跑就拉起来。
 //! 别的主机由本机的 kuaid 去连（到一台主机它只有一条 ssh，各个客户端共用）：再开一条到它的连接，握手
 //! 时带上主机（[`Connection::connect_host`]），之后这条连接上的消息它都原样转过去。连接断了，开在
-//! kuaid 里的终端还在。
+//! kuaid 里的终端还在。手机上没有本机的 kuaid：App 自带的 SSH 登录主机，在那条通道里起主机上的转接
+//! 程序（[`Connection::connect_external`]）。
 //!
 //! 线程：一个写线程把请求依次写进转接程序的标准输入；一个读线程读响应，按编号交给等待的 future。
 
@@ -11,7 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Cursor, Read, Write};
+use std::io::{BufRead as _, BufReader, BufWriter, Cursor, Read, Write};
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use fr_core::boot::{MISSING_MARKER, START_MARKER};
 use fr_core::events::{Event, Items, StateFeed, Subscribe, Topic};
 use fr_core::operation::Operation;
 use fr_core::protocol::{
@@ -164,20 +166,51 @@ impl Names {
     }
 }
 
-/// 连接底下的那个进程：这台电脑上 kuaid 的转接程序。
-struct Link(Mutex<Child>);
+/// 连接底下的那一段：这台电脑上 kuaid 的转接程序，或者调用方给的（手机上 App 自带的 SSH，见
+/// [`Connection::connect_external`]）。
+enum Link {
+    Process(Mutex<Child>),
+    External(Box<dyn ExternalLink>),
+}
 
 impl Link {
-    /// 等它结束，返回退出码（被杀掉的为空）。
+    /// 等它结束，返回退出码（被杀掉的、不知道的为空）。
     fn wait(&self) -> Option<i32> {
-        let waited = self.0.lock().unwrap().wait();
-        waited.ok().and_then(|status| status.code())
+        match self {
+            Link::Process(child) => {
+                let waited = child.lock().unwrap().wait();
+                waited.ok().and_then(|status| status.code())
+            }
+            Link::External(link) => link.wait(),
+        }
     }
 
     /// 结束它。只结束它自己：它下面可能挂着它拉起的常驻进程和终端。
     fn kill(&self) {
-        let _ = self.0.lock().unwrap().kill();
+        match self {
+            Link::Process(child) => {
+                let _ = child.lock().unwrap().kill();
+            }
+            Link::External(link) => link.kill(),
+        }
     }
+}
+
+/// 连接底下那一段由调用方提供时，结束它、等它退出的办法。
+pub trait ExternalLink: Send + Sync {
+    /// 结束它：关掉执行启动脚本的那条通道（或者整条 SSH 连接）。
+    fn kill(&self);
+    /// 等它结束，返回主机上那条命令的退出码；不知道时为空。
+    fn wait(&self) -> Option<i32>;
+}
+
+/// 调用方提供的连接底下那一段：在主机上执行启动脚本的那条命令的标准输入、标准输出、标准错误，和
+/// 结束、等退出的办法。
+pub struct ExternalPipes {
+    pub stdin: Box<dyn Write + Send>,
+    pub stdout: Box<dyn Read + Send>,
+    pub stderr: Box<dyn Read + Send>,
+    pub link: Box<dyn ExternalLink>,
 }
 
 /// 那个进程的三根管子，和它本身（结束、等它退出用）。
@@ -210,7 +243,7 @@ fn spawn_pipes(mut cmd: Command) -> Result<Pipes> {
         stdin: Box::new(stdin),
         stdout: Box::new(stdout),
         stderr: Box::new(stderr),
-        link: Arc::new(Link(Mutex::new(child))),
+        link: Arc::new(Link::Process(Mutex::new(child))),
     })
 }
 
@@ -353,13 +386,44 @@ impl Connection {
     /// 直接启动一个 kuaid 进程（测试用，比如本机的 `kuaid --stdio`）。
     pub fn spawn_stdio(cmd: Command) -> Result<Connection> {
         let started = Instant::now();
-        let (inner, hello) = start(spawn_pipes(cmd)?)?;
+        let (inner, hello) = start(spawn_pipes(cmd)?, None)?;
         Ok(Connection {
             destination: tr("本机 kuaid").into(),
             hello,
             connect_time: started.elapsed(),
             installed: false,
             local: true,
+            typed: TypedSecret::default(),
+            inner,
+        })
+    }
+
+    /// 连接底下那一段由调用方提供（手机：App 自带的 SSH 登录主机以后开的 exec 通道）。`open` 拿到要在
+    /// 主机上执行的启动脚本，返回执行它的那一段；之后的握手、请求复用、终端都和别的连接一样。
+    /// `destination` 是给人看的主机名（报错里用）。
+    ///
+    /// 用主机上的固定入口（`~/.kuai/bin/kuai`，见 [`fr_core::boot::entry_script`]），始终是常驻进程在跑的
+    /// 那一版：不上传、不升级也不降级，没有就报错，由电脑上的 Kuai 去装。只认 Linux 主机。会阻塞，放在
+    /// 后台线程里调用。
+    pub fn connect_external(
+        destination: &str,
+        open: impl FnOnce(&str) -> Result<ExternalPipes>,
+    ) -> Result<Connection> {
+        let started = Instant::now();
+        let external = open(&fr_core::boot::entry_script())?;
+        let pipes = Pipes {
+            stdin: external.stdin,
+            stdout: external.stdout,
+            stderr: external.stderr,
+            link: Arc::new(Link::External(external.link)),
+        };
+        let (inner, hello) = start(pipes, Some(destination))?;
+        Ok(Connection {
+            destination: destination.to_string(),
+            hello,
+            connect_time: started.elapsed(),
+            installed: false,
+            local: false,
             typed: TypedSecret::default(),
             inner,
         })
@@ -2502,8 +2566,10 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// 在接好的管子上和 kuaid 握手，开始收发。
-fn start(pipes: Pipes) -> Result<(Arc<Inner>, Hello)> {
+/// 在接好的管子上和 kuaid 握手，开始收发。`remote`：管子接的是主机上执行启动脚本的那条命令
+/// （[`Connection::connect_external`]），值是给人看的主机名：先跳过启动脚本打的标记之前的输出；
+/// 为空是这台电脑上直接起的转接程序。
+fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     let Pipes {
         mut stdin,
         stdout,
@@ -2512,6 +2578,25 @@ fn start(pipes: Pipes) -> Result<(Arc<Inner>, Hello)> {
     } = pipes;
     let stderr = collect_stderr(stderr);
     let deadline = Deadline::start(link.clone(), HANDSHAKE_TIMEOUT);
+    let destination = match remote {
+        Some(name) => name.to_string(),
+        None => tr("本机 kuaid").to_string(),
+    };
+    // 连不上：等它退出（读线程可能还没把最后的报错收齐），按超时还是失败报，带上它最后说的话
+    let failed = |deadline: &Deadline| {
+        let _ = link.wait();
+        std::thread::sleep(Duration::from_millis(50));
+        let hint = match deadline.timed_out() {
+            true => tr("连接超时"),
+            false => tr("连接失败"),
+        };
+        let reason = tf!("连接 {destination}：{hint}", destination, hint);
+        let tail = stderr.tail();
+        match tail.is_empty() {
+            true => anyhow!("{reason}"),
+            false => anyhow!("{}", tf!("{reason}：{tail}", reason, tail)),
+        }
+    };
     let hello = Request {
         id: 0,
         method: m::HELLO.into(),
@@ -2528,29 +2613,34 @@ fn start(pipes: Pipes) -> Result<(Arc<Inner>, Hello)> {
     let _ = stdin.write_all(&first).and_then(|()| stdin.flush());
 
     let mut reader: BufReader<Box<dyn Read + Send>> = BufReader::with_capacity(1 << 20, stdout);
+    // 主机上的启动脚本：标记之前是登录时打印的东西（`.bashrc` 之类），跳过；没有 kuaid 的不装
+    // （手机上没有安装包），请用户用电脑连一次（写法同本机 kuaid 拨号时，见 `kuaid` 的 `dial`）
+    if remote.is_some() {
+        loop {
+            let mut line = String::new();
+            // 一行最多读这么多：主机那头打了很长、不换行的东西也不会一直往内存里攒
+            let read = (&mut reader).take(64 << 10).read_line(&mut line);
+            if read.unwrap_or(0) == 0 {
+                return Err(failed(&deadline));
+            }
+            let line = line.trim_end();
+            if line == START_MARKER {
+                break;
+            }
+            if line.starts_with(MISSING_MARKER) {
+                link.kill();
+                bail!(
+                    "{}",
+                    tr("主机上未安装 kuaid。请先用电脑上的 Kuai 连接此主机。")
+                );
+            }
+        }
+    }
     let response = match protocol::read_message::<_, Response>(&mut reader) {
         Ok(Some((response, _))) => response,
         Err(err) if !deadline.timed_out() => return Err(err),
         // 读到头了（转接程序退出了），或者期限到了、它被结束了
-        Ok(None) | Err(_) => {
-            let _ = link.wait();
-            // 读线程可能还没把最后的报错收齐
-            std::thread::sleep(Duration::from_millis(50));
-            let hint = match deadline.timed_out() {
-                true => tr("连接超时"),
-                false => tr("连接失败"),
-            };
-            let reason = tf!(
-                "连接 {destination}：{hint}",
-                destination = tr("本机 kuaid"),
-                hint
-            );
-            let tail = stderr.tail();
-            match tail.is_empty() {
-                true => bail!("{reason}"),
-                false => bail!("{}", tf!("{reason}：{tail}", reason, tail)),
-            }
-        }
+        Ok(None) | Err(_) => return Err(failed(&deadline)),
     };
     drop(deadline);
     if let Some(err) = response.error {
@@ -2865,9 +2955,9 @@ mod tests {
             stdin: Box::new(to_kuaid),
             stdout: Box::new(from_kuaid),
             stderr: Box::new(std::io::empty()),
-            link: Arc::new(Link(Mutex::new(idle.spawn().unwrap()))),
+            link: Arc::new(Link::Process(Mutex::new(idle.spawn().unwrap()))),
         };
-        let (inner, hello) = start(pipes).expect("和假的 kuaid 握手没成");
+        let (inner, hello) = start(pipes, None).expect("和假的 kuaid 握手没成");
         Connection {
             destination: "本机 kuaid".into(),
             hello,
@@ -2877,6 +2967,65 @@ mod tests {
             typed: TypedSecret::default(),
             inner,
         }
+    }
+
+    /// 手机那条路（调用方给连接底下那一段）：启动脚本走固定入口；标记前登录时打印的东西跳过，之后照常
+    /// 握手；主机上没有 kuaid 时说明请用电脑连一次；标记出来以前就断了按连接失败报，带上主机名。
+    #[test]
+    fn 调用方给的连接_跳过标记前的输出_没有kuaid时说明() {
+        struct Gone;
+        impl ExternalLink for Gone {
+            fn kill(&self) {}
+            fn wait(&self) -> Option<i32> {
+                Some(0)
+            }
+        }
+        // 主机那头：先打 `before`，`answer` 时再像转接程序一样答握手
+        let host = |before: &'static str, answer: bool| {
+            let (from_host, to_client) = std::io::pipe().unwrap();
+            let (from_client, to_host) = std::io::pipe().unwrap();
+            std::thread::spawn(move || {
+                let mut writer = to_client;
+                let _ = writer.write_all(before.as_bytes());
+                if !answer {
+                    return;
+                }
+                let mut reader = BufReader::new(from_client);
+                if let Ok(Some((request, _))) = protocol::read_message::<_, Request>(&mut reader) {
+                    assert_eq!(request.method, m::HELLO);
+                    let hello = Response {
+                        result: Some(json!(hello_of("host"))),
+                        ..Response::default()
+                    };
+                    let _ = protocol::write_message(&mut writer, &hello, &[]);
+                }
+            });
+            move |script: &str| {
+                assert!(script.contains("/.kuai/bin/kuai"), "{script}");
+                Ok(ExternalPipes {
+                    stdin: Box::new(to_host),
+                    stdout: Box::new(from_host),
+                    stderr: Box::new(std::io::empty()),
+                    link: Box::new(Gone),
+                })
+            }
+        };
+        let conn = Connection::connect_external(
+            "dev-server",
+            host("Welcome to Ubuntu\n\n上次登录：周四\nKUAID-START\n", true),
+        )
+        .expect("握手没成");
+        assert_eq!(conn.hello.version, "host");
+        assert!(!conn.local);
+        let missing = |before| {
+            let err = Connection::connect_external("dev-server", host(before, false));
+            format!("{:#}", err.err().unwrap())
+        };
+        let said = missing("KUAID-MISSING Linux x86_64\n");
+        assert!(said.contains("Kuai"), "{said}");
+        assert!(!said.starts_with("连接 dev-server"), "{said}");
+        let said = missing("Permission denied (publickey)\n");
+        assert!(said.starts_with("连接 dev-server"), "{said}");
     }
 
     /// 等一个 future，最多十秒：卡住了让测试失败，不一直挂着。
