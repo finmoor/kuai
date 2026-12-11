@@ -220,6 +220,12 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         workspace_open: |id, cx| {
             (windows::all(cx).iter()).any(|open| open.workspace.entity_id() == id)
         },
+        repo_busy: |entry, cx| {
+            (windows::all(cx).iter())
+                .filter_map(|open| open.workspace.upgrade())
+                .map(|ws| ws.read(cx).tabs_of(entry, cx).1)
+                .sum()
+        },
     });
 }
 

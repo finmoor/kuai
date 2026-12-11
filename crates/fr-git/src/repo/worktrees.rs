@@ -698,6 +698,16 @@ impl RepoView {
                 return;
             }
         }
+        // 作为仓库另开的标签页（这个窗口、别的窗口）：有没保存的文件、正在做操作的，先处理完
+        let opened = RepoEntry {
+            server: self.entry.server.clone(),
+            path: self.tree_dir(path),
+        };
+        if fr_ui::hooks::repo_busy(&opened, cx) > 0 {
+            let text = tr("工作树在其他标签页中有未保存的文件或正在进行的操作，请先处理。");
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        }
         let changes = self
             .worktrees
             .summaries
