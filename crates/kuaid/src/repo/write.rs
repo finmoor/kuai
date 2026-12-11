@@ -739,7 +739,8 @@ pub fn fingerprint(
     Ok(format!("{:016x}", hasher.finish()))
 }
 
-/// 做一个写：等锁、核对、做，把结果记在 `op` 的第一项上。
+/// 做一个写：等锁、核对、做，把结果记在 `op` 的第一项上。动过手的，记结果前先 `reread`（重读仓库、
+/// 推给订阅的）：等结果的收到回话时已经推了。
 pub fn run(
     locks: &Locks,
     op: &Arc<Op>,
@@ -747,6 +748,7 @@ pub fn run(
     expect: &Expect,
     job: Job,
     env: &[(String, String)],
+    reread: &dyn Fn(),
 ) {
     let run = Run {
         op,
@@ -812,6 +814,7 @@ pub fn run(
         extra.kept_autostash =
             watch_stash && fr_core::stash::kept_autostash(&run.stashes(), &stashed);
     }
+    reread();
     finish(op, result, extra);
 }
 

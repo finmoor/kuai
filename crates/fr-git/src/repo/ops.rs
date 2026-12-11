@@ -178,7 +178,7 @@ impl RepoView {
     }
 
     /// 写操作结束了（[`Self::run_write_with`]）：收起「正在做」，按结果提示。停在一半、推送结果
-    /// 未知、按清单停下、写前核对没对上的不调 `on_done`，别的交给它。最后刷新。
+    /// 未知、按清单停下、写前核对没对上的不调 `on_done`，别的交给它。
     fn op_finished<T>(
         &mut self,
         end: OpEnd<T>,
@@ -314,7 +314,8 @@ impl RepoView {
             .autohide(false);
             window.push_notification(note, cx);
         }
-        self.refresh(cx);
+        // kuaid 回话前已经重读、推过来了
+        self.refresh_with(false, cx);
         cx.notify();
     }
 

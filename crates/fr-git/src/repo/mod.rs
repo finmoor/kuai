@@ -574,6 +574,12 @@ impl RepoView {
     /// 一遍（写完以后、切回窗口时；`.git/config` 这类监听不到的也读得到），变了的推过来。看不见的
     /// 标签页不订阅，切过来时再说。
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_with(true, cx);
+    }
+
+    /// 同 [`Self::refresh`]；`reread` 为假时订阅着就不再请 kuaid 重读（写完：kuaid 回话前已经重读、
+    /// 推过来了）。
+    fn refresh_with(&mut self, reread: bool, cx: &mut Context<Self>) {
         // 服务器连接断了：重新连，连上后会再刷新
         if let Some(Channel::Remote(conn)) = &self.channel
             && !conn.is_alive()
@@ -610,6 +616,9 @@ impl RepoView {
         }
         if let Some(snapshot) = self.parked.take() {
             self.apply_snapshot(snapshot, cx);
+        }
+        if !reread {
+            return;
         }
         let reread = channel.repo_refresh(&self.entry.path);
         self.reread_task = Some(cx.spawn(async move |_, _| {
