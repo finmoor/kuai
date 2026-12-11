@@ -9,6 +9,7 @@ pub mod app;
 pub mod board;
 pub mod hosts;
 pub mod ssh;
+pub mod term;
 
 pub use ssh::{Hop, Line, Route, Timings, Via, connect, load_key, parse_public_key};
 

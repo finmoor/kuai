@@ -16,6 +16,7 @@ mod binaries;
 mod local;
 mod remote;
 mod repo;
+mod restore;
 
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
@@ -47,6 +48,7 @@ pub use remote::{
     StageHandler, TestSecret, TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
 };
 pub use repo::{OperationStream, RepoStream};
+pub use restore::Restore;
 
 /// 一次 git 调用的结果。
 #[derive(Debug, Clone, Default)]

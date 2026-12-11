@@ -17,6 +17,7 @@ uniffi.workspace = true
 fr-core.workspace = true
 fr-channel.workspace = true
 anyhow.workspace = true
+alacritty_terminal.workspace = true
 futures.workspace = true
 log.workspace = true
 serde.workspace = true
