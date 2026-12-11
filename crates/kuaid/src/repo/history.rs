@@ -551,7 +551,9 @@ fn log_args(view: &LogView, basis: &Basis) -> Option<(Vec<String>, Plan)> {
         Some(refs) => Scope::Refs(refs.clone()),
         None => Scope::All,
     };
-    let from_head = view.file.is_some()
+    // 文件历史从给的第一个引用往回（逐行追溯往前翻），没给是 HEAD
+    let file_from = (view.refs.as_ref()).and_then(|refs| refs.first().cloned());
+    let from_head = (view.file.is_some() && file_from.is_none())
         || matches!(scope, Scope::All)
         || view
             .refs
@@ -561,7 +563,7 @@ fn log_args(view: &LogView, basis: &Basis) -> Option<(Vec<String>, Plan)> {
         return None;
     }
     let mut args = match (&view.file, &view.find) {
-        (Some(path), _) => gitlog::file_log_args(path),
+        (Some(path), _) => gitlog::file_log_args(path, file_from.as_deref().unwrap_or("HEAD")),
         (None, Some(find)) => gitlog::find_log_args(&scope, &view.hidden, find.by, &find.text),
         (None, None) => gitlog::scoped_log_args(&scope, &view.hidden),
     };
@@ -680,6 +682,33 @@ mod tests {
         let gone = broken(5, true);
         let err = gone.page(4, 2, &stop).unwrap_err();
         assert_eq!(ApiError::code_of(&err), Some(ErrorCode::Conflict));
+    }
+
+    /// 文件历史给了引用：从它往回（逐行追溯翻到的旧版本），HEAD 还没有提交也照读；没给从 HEAD。
+    #[test]
+    fn 文件历史从给的引用往回() {
+        let basis = Basis {
+            history: String::new(),
+            head: None,
+            stashes: Vec::new(),
+        };
+        let view = |refs: Option<Vec<String>>| LogView {
+            refs,
+            file: Some("src/a.rs".into()),
+            ..LogView::default()
+        };
+        let (args, plan) = log_args(&view(Some(vec!["abc^".into()])), &basis).unwrap();
+        assert!(plan.linear);
+        let at = args.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(args[at - 1], "abc^");
+        assert_eq!(args[at + 1], "src/a.rs");
+        assert!(log_args(&view(None), &basis).is_none());
+        let head = Basis {
+            head: Some("h".into()),
+            ..basis
+        };
+        let (args, _) = log_args(&view(None), &head).unwrap();
+        assert!(args.contains(&"HEAD".to_string()));
     }
 
     fn raw(id: &str, parents: &[&str]) -> Raw {

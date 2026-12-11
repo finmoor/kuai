@@ -144,7 +144,8 @@ impl RepoView {
     }
 
     /// 往更早的版本追：`line` 给了就追那一行（改它的那个提交之前的版本），没给按选中的行，再没有
-    /// 就按这个版本里最近改过文件的那个提交。追不动（文件就是那个提交加进来的）时说明原因。
+    /// 就按文件历史里最近改过文件的那个提交（[`Self::blame_before_last_change`]）。追不动（文件就是
+    /// 那个提交加进来的）时说明原因。
     fn blame_older(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = &self.blame else {
             return;
@@ -153,6 +154,11 @@ impl RepoView {
             return;
         };
         let line = line.or(view.selected);
+        // 没选行：照文件历史找这个版本最近一次改它的提交（只删了行的提交不在各行的归属里，作者时间
+        // 也不代表先后）。还没提交的改动算最近一次，更早的是 HEAD 里的
+        if line.is_none() && !data.commits.iter().any(|commit| commit.uncommitted()) {
+            return self.blame_before_last_change(window, cx);
+        }
         let picked = match line {
             Some(line) => data
                 .lines
@@ -161,8 +167,7 @@ impl RepoView {
             None => data
                 .commits
                 .iter()
-                .filter(|commit| !commit.uncommitted())
-                .max_by_key(|commit| commit.time)
+                .find(|commit| commit.uncommitted())
                 .map(|commit| (commit, 0)),
         };
         let Some((commit, orig_line)) = picked else {
@@ -197,6 +202,75 @@ impl RepoView {
         if let Some(view) = &mut self.blame {
             view.back = back;
         }
+    }
+
+    /// 「更早的版本」没选行：问文件历史这个版本最近一次改文件的提交，看它之前的版本。改名、只删了行的
+    /// 也认得：在各行的归属里有它的，照 git 记的上一版（带改名前的路径）；没有的看它的父提交里的同一个
+    /// 路径。
+    fn blame_before_last_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(view), Some(channel)) = (&self.blame, self.channel.clone()) else {
+            return;
+        };
+        let ask = fr_core::repo::LogAsk {
+            repo: self.entry.path.clone(),
+            view: fr_core::repo::LogView {
+                refs: view.rev.clone().map(|rev| vec![rev]),
+                file: Some(view.path.clone()),
+                ..Default::default()
+            },
+            cursor: None,
+            limit: Some(1),
+        };
+        let request = channel.repo_log(&ask);
+        cx.spawn_in(window, async move |this, cx| {
+            let found = request.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(view) = &this.blame else {
+                    return;
+                };
+                let last = match found {
+                    Ok(page) => page.items.into_iter().next(),
+                    Err(err) => {
+                        let text = tf!("读取失败：{err}", err = format!("{err:#}"));
+                        window.push_notification(
+                            gpui_kit::component::notification::Notification::error(text),
+                            cx,
+                        );
+                        return;
+                    }
+                };
+                let Some(last) = last else {
+                    return;
+                };
+                let known = (view.data.as_ref())
+                    .and_then(|data| data.commits.iter().find(|commit| commit.id == last.id));
+                let target = match known {
+                    Some(commit) => commit.previous.clone(),
+                    None => (!last.parents.is_empty())
+                        .then(|| (format!("{}^", last.id), view.path.clone())),
+                };
+                let Some((rev, path)) = target else {
+                    let text = tf!(
+                        "没有更早的版本，此文件由 {id} 添加。",
+                        id = &last.id[..last.id.len().min(8)]
+                    );
+                    window.push_notification(
+                        gpui_kit::component::notification::Notification::info(text),
+                        cx,
+                    );
+                    return;
+                };
+                let mut trail = view.trail.clone();
+                trail.push((view.path.clone(), view.rev.clone()));
+                let back = view.back;
+                this.open_blame(path, Some(rev), trail, None, cx);
+                if let Some(view) = &mut this.blame {
+                    view.back = back;
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 退回上一步看的版本（较新的那个）。
