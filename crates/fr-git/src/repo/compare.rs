@@ -1008,10 +1008,11 @@ impl RepoView {
         }
     }
 
-    /// 到提交历史里看这个提交。
+    /// 到提交历史里看这个提交（「在所有提交中显示」）。
     fn reveal_from_compare(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_file_views(window, cx);
         self.sidebar_select_history();
+        self.widen_history(cx);
         self.reveal_commit(&id, cx);
         cx.notify();
     }

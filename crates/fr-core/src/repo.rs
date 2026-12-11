@@ -136,7 +136,7 @@ pub struct LogView {
     /// 贮藏画进去：紧挨在贮藏时的 HEAD 上面，新的在上
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stashes: bool,
-    /// 文件历史：从 HEAD 往回改过这个文件的提交，跟着改名。连成一条线画
+    /// 文件历史：从 HEAD（给了 `refs` 是它的第一个）往回改过这个文件的提交，跟着改名。连成一条线画
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// 让 git 找的提交（按路径、改动内容、出现次数）。连成一条线画

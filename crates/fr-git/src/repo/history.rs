@@ -734,6 +734,15 @@ impl RepoView {
     }
 
     /// 在提交图里找到并选中一个提交（点侧栏的分支、标签时用）。
+    /// 要在「所有提交」里看的（比较页跳过来的）：只看着当前分支、一个引用时，要看的可能不在里面，
+    /// 回到所有分支。
+    pub(super) fn widen_history(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.history.scope, Scope::All) {
+            self.history.scope = Scope::All;
+            self.restart_history(cx);
+        }
+    }
+
     pub(super) fn reveal_commit(&mut self, id: &str, cx: &mut Context<Self>) {
         // 列表还没读完（刚从文件历史回到全部提交、正在重读）：先记着，读到了再定位
         let (found, complete) = match &self.history.load {
