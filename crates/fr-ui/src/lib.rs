@@ -34,6 +34,7 @@ pub mod redirect_guard;
 pub mod secrets;
 pub mod settings;
 pub mod shell;
+pub mod side_row;
 pub mod side_split;
 #[cfg(target_os = "linux")]
 pub mod signals;

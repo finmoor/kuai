@@ -329,7 +329,7 @@ impl SshPage {
                 }))
         };
         let copied = address.clone();
-        let copy = Self::row_button("ssh-detail-copy", IconName::Copy, cx)
+        let copy = fr_ui::side_row::row_button("ssh-detail-copy", IconName::Copy, cx)
             .cursor_pointer()
             .tooltip(|window, cx| ui::tip(tr("复制"), window, cx))
             .on_click(move |_, _, cx| {
