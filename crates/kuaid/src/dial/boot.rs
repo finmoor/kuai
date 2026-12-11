@@ -1,14 +1,10 @@
-//! 在主机上启动、安装 kuaid 用的脚本。
+//! 在主机上启动、安装 kuaid 用的脚本：按版本启动、测试连接、安装，本机 kuaid 拨号才用。
 //!
-//! 登录上以后执行一条启动脚本：这一版的 kuaid 装了就打一行 [`START_MARKER`]、接到它的转接程序上
-//! （`kuaid --connect`），没装就打一行 [`MISSING_MARKER`] 报告系统和架构，由拨号的一方装上再来。
-//! 主机是 Linux 还是 Windows 事先不知道，两种写法各一套。
+//! 启动脚本的写法、它打的标记（[`START_MARKER`]、[`MISSING_MARKER`]）和经固定入口的那一条在
+//! [`fr_core::boot`]，手机自带的 SSH 连主机时也用。
 
-/// 启动脚本找到 kuaid 时先打这一行；前面的输出（比如 `.bashrc` 打印的东西）都跳过
-pub(super) const START_MARKER: &str = "KUAID-START";
-/// 没装 kuaid 时打这一行，后面跟系统和 CPU 架构（Linux 上是 `uname -s` 和 `uname -m`）
-pub(super) const MISSING_MARKER: &str = "KUAID-MISSING";
-
+pub(super) use fr_core::boot::{MISSING_MARKER, START_MARKER, entry_script, windows_entry_script};
+use fr_core::boot::{cmd_home, launch_script, sh_home, windows_launch_script};
 use fr_core::profile::{self, Profile};
 
 /// 主机是哪种系统。
@@ -28,35 +24,6 @@ impl Os {
     }
 }
 
-/// sh 的写法：`.kuai` 放在哪个目录下，返回（前缀，那个目录的写法）。正式版没有前缀，是 `$HOME`；
-/// 开发版先设 `FR_KUAID_HOME`（主机上另起的主目录，见 `fr_core::profile`），启动的 kuaid 也认它，
-/// 不碰主机上在用的常驻进程。
-fn sh_home(profile: &Profile) -> (String, &'static str) {
-    match profile {
-        Profile::Release => (String::new(), "$HOME"),
-        Profile::Dev(_) => (
-            format!(
-                r#"export FR_KUAID_HOME="{}"; "#,
-                profile::remote_home_sh(profile)
-            ),
-            "$FR_KUAID_HOME",
-        ),
-    }
-}
-
-/// 同 [`sh_home`]，按 Windows 上 `cmd /v:on` 的写法，返回（前缀，那个目录的写法，从用户主目录算起
-/// `.kuai` 的相对路径）。
-fn cmd_home(profile: &Profile) -> (String, String, String) {
-    match profile {
-        Profile::Release => (String::new(), "!USERPROFILE!".into(), ".kuai".into()),
-        Profile::Dev(name) => (
-            format!("set FR_KUAID_HOME={}& ", profile::remote_home_cmd(profile)),
-            "!FR_KUAID_HOME!".into(),
-            format!(r".kuai-dev\{name}\.kuai"),
-        ),
-    }
-}
-
 /// 远程执行的启动脚本：这一版的 kuaid 装了就启动它的转接程序，没装就报告系统和架构。
 /// 包一层 `sh -c`，用户的登录 shell 是 fish 之类时也能跑。
 pub(super) fn bootstrap_script(dir: &str) -> String {
@@ -65,25 +32,6 @@ pub(super) fn bootstrap_script(dir: &str) -> String {
 
 fn bootstrap_script_for(profile: &Profile, dir: &str) -> String {
     launch_script(profile, &format!("{dir}/kuaid"))
-}
-
-/// 没有给这种主机装的安装包时用的启动脚本：不挑版本，经主机上的固定入口 `~/.kuai/bin/kuai` 启动转接
-/// 程序（入口 2.1 起常驻进程启动时建，始终是它在跑的那一版）。没有入口照 [`bootstrap_script`] 报告
-/// 系统和架构。
-pub(super) fn entry_script() -> String {
-    entry_script_for(profile::current())
-}
-
-fn entry_script_for(profile: &Profile) -> String {
-    launch_script(profile, "bin/kuai")
-}
-
-/// `program`（`~/.kuai` 下的路径）在就启动它的转接程序，不在就报告系统和架构。
-fn launch_script(profile: &Profile, program: &str) -> String {
-    let (pre, home) = sh_home(profile);
-    format!(
-        r#"sh -c '{pre}A="{home}/.kuai/{program}"; if [ -x "$A" ]; then echo {START_MARKER}; exec "$A" --connect; fi; echo "{MISSING_MARKER} $(uname -s) $(uname -m)"'"#
-    )
 }
 
 /// 测试连接用的脚本：先打 `git --version`（握手时在标记前的几行里找它），再照 [`bootstrap_script`]
@@ -143,41 +91,14 @@ pub(super) fn server_os(name: &str) -> Option<Os> {
     }
 }
 
-/// Windows 服务器上的启动脚本，做的事和 [`bootstrap_script`] 一样。
-///
-/// 包一层 `cmd /c`：sshd 的默认 shell 是命令提示符、Windows PowerShell 还是 PowerShell 7，这一行
-/// 都能原样交给 cmd（里面没有 `$`、反引号和双引号），而且经 cmd 启动的程序直接拿到 ssh 的标准输入
-/// 输出，字节原样过。先进到版本目录再按名字启动：主目录带空格时路径不用加引号。
-/// `if` 外面那层括号不能省：`if 条件 (…) & 后面的` 在条件不成立时连「后面的」也不执行。
-///
-/// 主目录用延迟展开（`/v:on` 加 `!USERPROFILE!`）：`%USERPROFILE%` 是先展开再解析的，用户名里合法的
-/// `&`、括号会被 cmd 当成语法，启动、安装都会坏；延迟展开在解析之后，里面是什么都只是路径。
+/// Windows 服务器上的启动脚本，做的事和 [`bootstrap_script`] 一样，写法见
+/// [`fr_core::boot::windows_launch_script`]。
 pub(super) fn windows_bootstrap_script(dir: &str) -> String {
     windows_bootstrap_script_for(profile::current(), dir)
 }
 
 fn windows_bootstrap_script_for(profile: &Profile, dir: &str) -> String {
     windows_launch_script(profile, dir, "kuaid.exe")
-}
-
-/// Windows 服务器上的 [`entry_script`]：入口是 `%USERPROFILE%\.kuai\bin\kuai.exe`。
-pub(super) fn windows_entry_script() -> String {
-    windows_entry_script_for(profile::current())
-}
-
-fn windows_entry_script_for(profile: &Profile) -> String {
-    windows_launch_script(profile, "bin", "kuai.exe")
-}
-
-/// `%USERPROFILE%\.kuai\<dir>\<program>` 在就启动它的转接程序，不在就报告系统和架构。
-///
-/// 启动时写 `.\<program>`：光写名字，设了 `NoDefaultCurrentDirectoryInExePath` 的系统上 cmd 不在
-/// 当前目录里找，会落到 PATH 里别的那一个（固定入口所在的目录就在 PATH 里）。
-fn windows_launch_script(profile: &Profile, dir: &str, program: &str) -> String {
-    let (pre, home, _) = cmd_home(profile);
-    format!(
-        r#"cmd /v:on /c "{pre}2>nul cd /d {home}\.kuai\{dir} || (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0) & (if not exist {program} (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0)) & echo {START_MARKER}& .\{program} --connect""#
-    )
 }
 
 /// Windows 服务器上的安装脚本：标准输入进来的是一个 tar 包，里面是 `kuaid.exe` 和它带的 ConPTY，
@@ -249,6 +170,7 @@ fn install_script_for(profile: &Profile, dir: &str, size: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_core::boot::{entry_script_for, windows_entry_script_for};
 
     /// 正式版的写法；开发版的见 [`开发版在主机上另起主目录_不碰正式版的`]
     const R: &Profile = &Profile::Release;
