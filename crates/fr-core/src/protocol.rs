@@ -1769,6 +1769,24 @@ pub struct Archived {
     pub made: Option<crate::worktree::Made>,
 }
 
+impl Archived {
+    /// 为什么归档的，写成字（列表、详情里）；更新的 kuaid 加的原因是 None。
+    pub fn reason_text(&self) -> Option<String> {
+        Some(match self.reason {
+            ArchiveReason::Manual => tr("手动归档").to_string(),
+            ArchiveReason::Exited => match self.exit {
+                Some(code) if code != 0 => {
+                    tf!("程序已退出（退出码 {code}）", code = code.to_string())
+                }
+                _ => tr("程序已退出").to_string(),
+            },
+            ArchiveReason::Stopped => tr("常驻进程已停止").to_string(),
+            ArchiveReason::Lost => tr("常驻进程意外退出").to_string(),
+            ArchiveReason::Other => return None,
+        })
+    }
+}
+
 /// 为什么归档。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

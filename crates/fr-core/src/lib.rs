@@ -38,6 +38,7 @@ pub mod repo;
 pub mod schedule;
 pub mod secrets;
 pub mod session_name;
+pub mod session_state;
 pub mod show;
 pub mod skill;
 pub mod ssh;

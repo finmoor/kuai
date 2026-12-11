@@ -1,0 +1,81 @@
+package io.github.finmoor.kuai
+
+import android.app.Application
+import android.content.pm.ApplicationInfo
+import android.util.Log
+import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.Listener
+import io.github.finmoor.kuai.core.SessionGroup
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/** Rust 核心推来的主机和会话列表（在 Rust 的线程上写，界面收集）。 */
+class Board : Listener {
+    /** 核心还没给过主机列表时是空的（还在启动） */
+    private val _hosts = MutableStateFlow<List<HostView>?>(null)
+    private val _sessions = MutableStateFlow<Map<String, List<SessionGroup>>>(emptyMap())
+    val hosts: StateFlow<List<HostView>?> = _hosts
+    val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
+
+    override fun hostsChanged(hosts: List<HostView>) {
+        _hosts.value = hosts
+    }
+
+    override fun sessionsChanged(host: String, groups: List<SessionGroup>) {
+        _sessions.update { it + (host to groups) }
+    }
+}
+
+class Kuai : Application() {
+    val board = Board()
+
+    /** Rust 核心：在后台线程上建（加载库要几百毫秒），建好之前是空的。 */
+    @Volatile
+    var core: Core? = null
+        private set
+
+    /** 现在看的主机（记在设置里，下次打开还是它）。 */
+    val current = MutableStateFlow<String?>(null)
+
+    @Volatile
+    private var foreground = true
+
+    override fun onCreate() {
+        super.onCreate()
+        current.value = getSharedPreferences("ui", MODE_PRIVATE).getString("host", null)
+        thread(name = "core-start") {
+            try {
+                val core = Core(filesDir.path, Locale.getDefault().language, board)
+                // 调试版：添加主机做好以前，从 adb 推进外部目录的 hosts.json 和 key 导入
+                val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                val external = getExternalFilesDir(null)
+                if (debuggable && external != null && core.importDebug(external.path)) {
+                    Log.i(TAG, "已导入调试用的主机")
+                }
+                core.setForeground(foreground)
+                core.start()
+                this.core = core
+            } catch (e: Exception) {
+                Log.e(TAG, "启动失败", e)
+            }
+        }
+    }
+
+    fun setForeground(on: Boolean) {
+        foreground = on
+        core?.setForeground(on)
+    }
+
+    fun select(host: String) {
+        current.value = host
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putString("host", host).apply()
+    }
+
+    companion object {
+        const val TAG = "Kuai"
+    }
+}

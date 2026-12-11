@@ -18,6 +18,13 @@ fr-core.workspace = true
 fr-channel.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 # 加密用 ring：交叉编译到安卓只要 NDK 的 clang，不像默认的 aws-lc-rs 还要 CMake
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+
+# 日志进 logcat（标签 kuai-core）
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"

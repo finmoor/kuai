@@ -1,5 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Kuai</string>
-    <string name="core_version">Core %1$s</string>
+    <string name="hosts">Hosts</string>
+    <string name="host_connected">Connected</string>
+    <string name="host_unreachable">Unreachable</string>
+    <string name="host_key_changed">Host key changed</string>
+    <string name="host_disabled">Disabled</string>
+    <string name="host_connecting">Connecting…</string>
+    <string name="waiting_count">%1$d waiting</string>
+    <string name="no_hosts">No hosts yet</string>
+    <string name="no_hosts_body">Add a host from Kuai on your computer: Settings → Phone.</string>
+    <string name="no_sessions">No sessions</string>
+    <string name="archived_count">Archived (%1$d)</string>
+    <string name="connecting_to">Connecting to %1$s…</string>
+    <string name="unreachable_title">Can\'t connect to %1$s</string>
+    <string name="last_connected">Last connected %1$s</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="key_changed_title">The host key of %1$s has changed</string>
+    <string name="key_changed_body">It doesn\'t match the key recorded when the host was added, so the connection was stopped. If the host was reinstalled, generate a new QR code on your computer.</string>
+    <string name="host_disabled_title">Host disabled</string>
+    <string name="new_session">New session</string>
+    <string name="yesterday_at">Yesterday %1$s</string>
 </resources>

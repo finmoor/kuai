@@ -402,15 +402,16 @@ impl Connection {
     /// 主机上执行的启动脚本，返回执行它的那一段；之后的握手、请求复用、终端都和别的连接一样。
     /// `destination` 是给人看的主机名（报错里用）。
     ///
-    /// 用主机上的固定入口（`~/.kuai/bin/kuai`，见 [`fr_core::boot::entry_script`]），始终是常驻进程在跑的
-    /// 那一版：不上传、不升级也不降级，没有就报错，由电脑上的 Kuai 去装。只认 Linux 主机。会阻塞，放在
-    /// 后台线程里调用。
+    /// 用主机上 `profile` 那一套的固定入口（`~/.kuai/bin/kuai`，见 [`fr_core::boot::entry_script_for`]；
+    /// 手机连的总是正式版），始终是常驻进程在跑的那一版：不上传、不升级也不降级，没有就报错，由电脑上的
+    /// Kuai 去装。只认 Linux 主机。会阻塞，放在后台线程里调用。
     pub fn connect_external(
         destination: &str,
+        profile: &fr_core::profile::Profile,
         open: impl FnOnce(&str) -> Result<ExternalPipes>,
     ) -> Result<Connection> {
         let started = Instant::now();
-        let external = open(&fr_core::boot::entry_script())?;
+        let external = open(&fr_core::boot::entry_script_for(profile))?;
         let pipes = Pipes {
             stdin: external.stdin,
             stdout: external.stdout,
@@ -3010,15 +3011,17 @@ mod tests {
                 })
             }
         };
+        let release = fr_core::profile::Profile::Release;
         let conn = Connection::connect_external(
             "dev-server",
+            &release,
             host("Welcome to Ubuntu\n\n上次登录：周四\nKUAID-START\n", true),
         )
         .expect("握手没成");
         assert_eq!(conn.hello.version, "host");
         assert!(!conn.local);
         let missing = |before| {
-            let err = Connection::connect_external("dev-server", host(before, false));
+            let err = Connection::connect_external("dev-server", &release, host(before, false));
             format!("{:#}", err.err().unwrap())
         };
         let said = missing("KUAID-MISSING Linux x86_64\n");

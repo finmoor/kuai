@@ -4,27 +4,8 @@
 //! 开了、结束了、有输出变成没输出时 kuaid 推过来，每个终端带着「多久没有输出了」、屏幕上最后一行
 //! 字和除了 shell 还在跑的程序。不用把每个终端都接上。
 //!
-//! 状态（[`TermState`]，`docs/design/sessions-status/` 第 1 节，方向 B）看输出和里面跑的程序：
-//!
-//! - 运行中：[`QUIET`] 以内有过输出。
-//! - 空闲：只有 shell（回到了提示符），或者还没输出过。
-//! - 静默：有程序在跑、超过 [`QUIET`] 没有输出。普通命令（`pnpm dev`、`cargo test`）一直是静默，
-//!   不提醒：长时间不出字是常态。
-//! - 待查看：AI 终端（[`Kind::Agent`]）静默超过设置里给这家定的时长，之后还没看过。只有它标记在会话行上、
-//!   弹右下角提示和系统通知。时长默认 Claude Code、Codex 3 分钟，别的 2 分钟（设置 → 终端 → 提醒）。
-//!
-//! AI 终端的「输出」只算干活（kuaid 的 `work_ms`，见 [`Listed::active`]）：屏幕上的字
-//! 连续变了几秒以上，冒出了「esc to interrupt」（Claude Code、Codex 干活时写着），或者有人按过回车
-//! 之后的变化。闲着的 Claude Code 自己会改屏幕：检查更新时底栏闪一秒、闲久了底栏加提示、加一段回顾、
-//! 快到提示缓存过期时自己压缩对话。原来这些都算输出，看过的终端过一阵又成了待查看，「待查看 · N 分钟」
-//! 也从那一下重新算。现在运行中、静默多久、待查看多久都从干完活算起。kuaid 比 19 旧时照旧看屏幕上的
-//! 字变没变。
-//!
-//! 程序的钩子报着状态的 AI 终端（kuaid 的 `hook`，经预设开的 Claude Code、Codex，见 kuaid 的
-//! `hooks.rs`）不猜：在干的是运行中（想得久、跑不出字的命令也是），等确认、做完以后没看过的马上算
-//! 待查看，不等时长（[`hook_state`]），和对话会话一样。
-//! - 状态未知：所在主机断开了。列表留着（会话页里灰掉，写「未连接」带「重新连接」），不提醒；
-//!   重连以后接着算。
+//! 状态（运行中、静默、待查看、空闲）怎么算见 [`fr_core::session_state`]（手机也用它）。所在主机断开时
+//! 是状态未知：列表留着（会话页里灰掉，写「未连接」带「重新连接」），不提醒；重连以后接着算。
 //!
 //! 对话会话（主机直接驱动的 Claude、Codex、OpenCode，见 [`crate::chat`]）不看屏幕：状态由 kuaid
 //! 随列表报（[`Row::agent`]）。在做、正在启动的是运行中；等人确认、回答的，和一轮做完以后还没看过的是
@@ -53,13 +34,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fr_channel::{Connection, TermInfo};
-use fr_core::i18n::tr;
 use fr_core::protocol::{Archived, SESSION_NAME_MAX};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of};
 use fr_ui::presets;
-use fr_ui::settings::{RepoEntry, TermAlerts, TermSlot};
+use fr_ui::settings::{RepoEntry, TermSlot};
 use fr_ui::term_memory::{self, MachineMemo, Memory, SeenMemo};
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -68,8 +48,6 @@ use gpui_kit::*;
 
 use crate::terminal;
 
-/// 这么久没有新输出就不算在运行了
-pub const QUIET: Duration = Duration::from_secs(10);
 /// 重新算一遍状态的间隔
 const TICK: Duration = Duration::from_secs(1);
 /// 每隔几秒问一次各台主机的 kuaid 还在不在（心跳，见 [`TermBoard::heartbeat`]）
@@ -82,170 +60,8 @@ const REDRAW_EVERY: u32 = 30;
 /// 「看过」有变化时隔这么多次存一次盘
 const SAVE_EVERY: u32 = 30;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TermState {
-    /// [`QUIET`] 以内有过输出
-    Running,
-    /// 有程序在跑、超过 [`QUIET`] 没有输出：普通命令，没到时长、或者已经看过的 AI 终端
-    Quiet,
-    /// AI 终端静默超过所设时长，之后还没看过
-    Waiting,
-    /// 只有 shell（回到了提示符），或者还没输出过
-    Idle,
-    /// 所在主机没连着：终端还在那台上跑，不知道现在怎么样
-    Unknown,
-}
-
-/// 认作 AI 助手的程序分几档，提醒的时长各设各的。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Agent {
-    Claude,
-    Codex,
-    OpenCode,
-    /// 别的（[`AGENTS`] 里的）
-    Other,
-}
-
-impl Agent {
-    /// 对话会话的程序算哪一档。
-    pub(crate) fn of_chat(agent: fr_core::agent::Agent) -> Agent {
-        match agent {
-            fr_core::agent::Agent::Claude => Agent::Claude,
-            fr_core::agent::Agent::Codex => Agent::Codex,
-            fr_core::agent::Agent::OpenCode => Agent::OpenCode,
-            fr_core::agent::Agent::Agy => Agent::Other,
-        }
-    }
-
-    /// 进程名（或者命令的第一个词）是哪家的；不是 AI 程序是 None。
-    pub(crate) fn of(program: &str) -> Option<Agent> {
-        let name = program.trim().to_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name);
-        match name {
-            "claude" => Some(Agent::Claude),
-            "codex" => Some(Agent::Codex),
-            "opencode" => Some(Agent::OpenCode),
-            _ if AGENTS.contains(&name) => Some(Agent::Other),
-            _ => None,
-        }
-    }
-
-    /// 静默多久算「待查看」（设置里定的）。
-    pub fn wait(self, alerts: &TermAlerts) -> Duration {
-        let minutes = match self {
-            Agent::Claude => alerts.claude,
-            Agent::Codex => alerts.codex,
-            Agent::OpenCode => alerts.opencode,
-            Agent::Other => alerts.other,
-        };
-        Duration::from_secs(u64::from(minutes.max(1)) * 60)
-    }
-}
-
-/// 提醒上算哪一类：只有 AI 终端静默久了才提醒。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    /// 只有 shell（回到了提示符），或者程序已经结束
-    Shell,
-    /// 别的命令，不提醒；不知道在跑什么也算这一类
-    Command,
-    Agent(Agent),
-}
-
-/// 进程名是这些的认不出是什么程序（kuaid 认不出 node 运行的是哪个 npm 命令时报 node，脚本叫 python）：
-/// 要看这个终端是从哪个预设开的。
-const LAUNCHERS: &[&str] = &[
-    "node", "bun", "deno", "python", "python3", "py", "cmd", "sh", "bash", "npx", "pnpm",
-];
-
-/// 终端里跑的是哪一类：先看进程名，认不出（node 这类）再看这个终端是从哪个预设开的。
-pub(crate) fn kind_of(
-    programs: Option<&[String]>,
-    alive: bool,
-    start: Option<&presets::Start>,
-) -> Kind {
-    if !alive {
-        return Kind::Shell;
-    }
-    let Some(programs) = programs else {
-        return Kind::Command;
-    };
-    if programs.is_empty() {
-        return Kind::Shell;
-    }
-    if let Some(agent) = programs.iter().find_map(|name| Agent::of(name)) {
-        return Kind::Agent(agent);
-    }
-    let launcher = programs.iter().any(|name| {
-        let name = name.trim().to_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name);
-        name.is_empty() || LAUNCHERS.contains(&name)
-    });
-    let started = start.and_then(|start| Agent::of(&presets::program_of(&start.command)));
-    match (launcher, started) {
-        (true, Some(agent)) => Kind::Agent(agent),
-        _ => Kind::Command,
-    }
-}
-
-/// 按最近一次输出、最近一次看它的时刻和里面跑的程序算状态。`wait`：AI 终端静默多久算待查看。
-pub(crate) fn state_of(
-    last_output: Option<Instant>,
-    seen: Option<Instant>,
-    kind: Kind,
-    wait: Duration,
-    now: Instant,
-) -> TermState {
-    let Some(at) = last_output else {
-        return TermState::Idle;
-    };
-    let quiet = now.saturating_duration_since(at);
-    if quiet < QUIET {
-        return TermState::Running;
-    }
-    match kind {
-        Kind::Shell => TermState::Idle,
-        Kind::Command => TermState::Quiet,
-        Kind::Agent(_) if quiet >= wait && !seen.is_some_and(|seen| seen >= at) => {
-            TermState::Waiting
-        }
-        Kind::Agent(_) => TermState::Quiet,
-    }
-}
-
-/// 钩子报着状态的 AI 终端（[`TermInfo::hook`]）：在干的是运行中；等确认、做完以后没看过的算待查看，
-/// 不等时长；看过的是静默，还没干过活的是空闲。`work`：最近一次停下的时刻。
-pub(crate) fn hook_state(
-    hook: fr_core::protocol::HookState,
-    work: Option<Instant>,
-    seen: Option<Instant>,
-) -> TermState {
-    use fr_core::protocol::HookState;
-    let unseen = work.is_some_and(|at| !seen.is_some_and(|seen| seen >= at));
-    match hook {
-        HookState::Working => TermState::Running,
-        _ if unseen => TermState::Waiting,
-        HookState::Ready if work.is_none() => TermState::Idle,
-        _ => TermState::Quiet,
-    }
-}
-
-/// 对话会话的状态（kuaid 报的，见 [`Row::agent`]）：一轮做完（闲着、停了、出错）以后没看过的算待查看。
-pub(crate) fn agent_state(
-    status: fr_core::agent::Status,
-    work: Option<Instant>,
-    seen: Option<Instant>,
-) -> TermState {
-    use fr_core::agent::Status;
-    match status {
-        Status::Starting | Status::Running => TermState::Running,
-        Status::Waiting => TermState::Waiting,
-        Status::Idle | Status::Stopped | Status::Failed | Status::Other => match work {
-            Some(at) if !seen.is_some_and(|seen| seen >= at) => TermState::Waiting,
-            _ => TermState::Idle,
-        },
-    }
-}
+pub use fr_core::session_state::{Agent, Kind, QUIET, TermState, span};
+pub(crate) use fr_core::session_state::{agent_state, hook_state, kind_of, state_of};
 
 /// 哪台电脑上的哪个终端。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -379,8 +195,6 @@ pub enum Program {
     Unknown,
 }
 
-pub(crate) use fr_core::session_name::AGENTS;
-
 impl Row {
     pub fn program(&self) -> Program {
         // 已经结束的不用 kuaid 报也知道：没报的也画成 shell，不画成「不知道」的状态点
@@ -433,44 +247,23 @@ impl Row {
     }
 }
 
-/// 一段时长粗略地说：40 秒、3 分钟、2 小时、1 天。
-pub fn span(duration: Duration) -> String {
-    let secs = duration.as_secs();
-    match secs {
-        0..60 => tf!("{n} 秒", n = secs.max(1).to_string()),
-        60..3600 => tf!("{n} 分钟", n = (secs / 60).to_string()),
-        3600..86400 => tf!("{n} 小时", n = (secs / 3600).to_string()),
-        _ => tf!("{n} 天", n = (secs / 86400).to_string()),
-    }
-}
-
 /// 状态写成一个词（行尾、标签、提示里）：静默的、待查看的带上多久。
 pub(crate) fn state_words(row: &Row) -> String {
-    if !row.online {
-        return tr("状态未知").to_string();
-    }
-    if !row.alive {
-        return tr("已退出").to_string();
-    }
-    if let Some(slept) = row.slept.as_ref().filter(|_| !row.wants_look()) {
-        return match (slept.waking, &slept.failed) {
-            (true, _) => tr("正在恢复").to_string(),
-            (false, Some(_)) => tr("恢复失败").to_string(),
-            (false, None) => tr("已休眠").to_string(),
-        };
-    }
-    match (row.state, row.quiet_for()) {
-        (TermState::Running, _) => tr("运行中").to_string(),
-        (TermState::Waiting, Some(quiet)) => tf!("待查看 · {span}", span = span(quiet)),
-        (TermState::Waiting, None) => tr("待查看").to_string(),
-        (TermState::Quiet, Some(quiet)) => tf!("静默 {span}", span = span(quiet)),
-        (TermState::Quiet, None) => tr("静默").to_string(),
-        (TermState::Idle, _) if row.agent.as_ref().is_some_and(|agent| agent.handed) => {
-            tr("已转交").to_string()
-        }
-        (TermState::Idle, _) => tr("空闲").to_string(),
-        (TermState::Unknown, _) => tr("状态未知").to_string(),
-    }
+    fr_core::session_state::words(&fr_core::session_state::Look {
+        online: row.online,
+        alive: row.alive,
+        slept: row
+            .slept
+            .as_ref()
+            .map(|slept| fr_core::session_state::Slept {
+                waking: slept.waking,
+                failed: slept.failed.is_some(),
+            }),
+        wants_look: row.wants_look(),
+        state: row.state,
+        quiet_for: row.quiet_for(),
+        handed: row.agent.as_ref().is_some_and(|agent| agent.handed),
+    })
 }
 
 /// 最小的、还没用上的终端序号。
@@ -996,7 +789,7 @@ impl TermBoard {
                 };
                 let kind = self.kinds.get(&id).copied().unwrap_or(Kind::Command);
                 let wait = match kind {
-                    Kind::Agent(agent) => agent.wait(&alerts),
+                    Kind::Agent(agent) => alerts.wait(agent),
                     _ => Duration::MAX,
                 };
                 let seen = self.seen.get(&id).copied();
@@ -1790,7 +1583,7 @@ mod tests {
     use super::testing::plain_row;
     use super::{Agent, ByRepo, Kind, TermState, free_number, group_unbound, kind_of, state_of};
     use super::{GroupKey, Program, RepoEntry, Row, TermId, WorkspaceKey, group_by_workspace};
-    use super::{Listed, TermInfo, hook_state};
+    use super::{Listed, TermInfo};
 
     #[test]
     fn 未加入工作区的仓库按主机分节_没有终端的也列() {
@@ -1926,31 +1719,6 @@ mod tests {
     }
 
     #[test]
-    fn 终端的状态_只有_ai_终端静默久了才待查看() {
-        let now = Instant::now() + Duration::from_secs(3600);
-        let ago = |secs| Some(now - Duration::from_secs(secs));
-        let claude = Kind::Agent(Agent::Claude);
-        let wait = Duration::from_secs(180);
-        let state = |last, seen, kind| state_of(last, seen, kind, wait, now);
-        // 还没输出过：空闲
-        assert_eq!(state(None, None, claude), TermState::Idle);
-        // 10 秒以内有过输出：运行中，看没看过、跑的是什么都一样
-        assert_eq!(state(ago(3), None, claude), TermState::Running);
-        assert_eq!(state(ago(3), ago(1), Kind::Shell), TermState::Running);
-        // 回到提示符的 shell：空闲；普通命令：一直是静默，不提醒
-        assert_eq!(state(ago(600), None, Kind::Shell), TermState::Idle);
-        assert_eq!(state(ago(3600), None, Kind::Command), TermState::Quiet);
-        // AI 终端：没到时长是静默，到了、没看过是待查看
-        assert_eq!(state(ago(40), None, claude), TermState::Quiet);
-        assert_eq!(state(ago(180), None, claude), TermState::Waiting);
-        // 停下以前看过不算（之后又有过输出）
-        assert_eq!(state(ago(300), ago(400), claude), TermState::Waiting);
-        // 停下以后看过：静默
-        assert_eq!(state(ago(300), ago(200), claude), TermState::Quiet);
-        assert_eq!(state(ago(300), ago(300), claude), TermState::Quiet);
-    }
-
-    #[test]
     fn ai_终端看干活_闲着时屏幕一下子的变化不算() {
         let now = Instant::now() + Duration::from_secs(3600);
         let ago = |secs| Some(now - Duration::from_secs(secs));
@@ -1977,60 +1745,6 @@ mod tests {
         assert_eq!(listed.active(claude), ago(600));
         // 别的终端照旧看屏幕上的字
         assert_eq!(state(Kind::Command, None), TermState::Running);
-    }
-
-    #[test]
-    fn 钩子报着状态的_ai_终端不等时长() {
-        use fr_core::protocol::HookState::*;
-        let now = Instant::now() + Duration::from_secs(3600);
-        let ago = |secs| Some(now - Duration::from_secs(secs));
-        // 想得久、没出字也是运行中
-        assert_eq!(hook_state(Working, ago(600), None), TermState::Running);
-        // 做完、等确认：没看过的马上待查看，看过的静默
-        assert_eq!(hook_state(Done, ago(2), None), TermState::Waiting);
-        assert_eq!(hook_state(Done, ago(2), ago(1)), TermState::Quiet);
-        assert_eq!(hook_state(Asking, ago(2), ago(30)), TermState::Waiting);
-        assert_eq!(hook_state(Asking, ago(30), ago(2)), TermState::Quiet);
-        // 刚启动、还没干过活
-        assert_eq!(hook_state(Ready, None, None), TermState::Idle);
-    }
-
-    #[test]
-    fn 认出是哪家_ai_程序() {
-        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
-        assert_eq!(Agent::of("claude"), Some(Agent::Claude));
-        assert_eq!(Agent::of("Codex.exe"), Some(Agent::Codex));
-        assert_eq!(Agent::of("gemini"), Some(Agent::Other));
-        assert_eq!(Agent::of("cargo"), None);
-        assert_eq!(kind_of(Some(&names(&[])), true, None), Kind::Shell);
-        assert_eq!(kind_of(None, true, None), Kind::Command, "没报程序");
-        assert_eq!(
-            kind_of(Some(&names(&["claude"])), false, None),
-            Kind::Shell,
-            "已结束"
-        );
-        assert_eq!(
-            kind_of(Some(&names(&["opencode"])), true, None),
-            Kind::Agent(Agent::OpenCode)
-        );
-        // Windows 上 npm 装的 Codex 进程名是 node：看从哪个预设开的
-        let codex = fr_ui::presets::Start::command("codex --yolo");
-        assert_eq!(
-            kind_of(Some(&names(&["node"])), true, Some(&codex)),
-            Kind::Agent(Agent::Codex)
-        );
-        assert_eq!(kind_of(Some(&names(&["node"])), true, None), Kind::Command);
-        // 命令写的是脚本（定时任务的自定义命令、npm 的 .cmd）：进程名是 cmd，按命令认
-        let script = fr_ui::presets::Start::command("C:\\npm\\claude.cmd --model x");
-        assert_eq!(
-            kind_of(Some(&names(&["cmd"])), true, Some(&script)),
-            Kind::Agent(Agent::Claude)
-        );
-        // 从 Codex 的预设开的终端里后来跑了 cargo：不算
-        assert_eq!(
-            kind_of(Some(&names(&["cargo"])), true, Some(&codex)),
-            Kind::Command
-        );
     }
 
     #[test]

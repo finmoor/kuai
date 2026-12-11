@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use fr_channel::{Connection, TermItem};
 use fr_core::protocol::TermOpen;
-use fr_mobile::{Hop, Route, Timings, connect, load_key, parse_public_key};
+use fr_mobile::{Hop, Route, Timings, Via, connect, load_key, parse_public_key};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 fn main() {
@@ -115,7 +115,7 @@ fn run() -> Result<()> {
     };
     match args.command.first().map(String::as_str) {
         Some("hello") | None => {
-            let (connection, timings) = connect(&route, &key)?;
+            let (connection, timings) = connect(&route, &key, via(&route))?;
             print_hello(&connection);
             print_timings(&timings);
         }
@@ -128,7 +128,7 @@ fn run() -> Result<()> {
                 .unwrap_or(5);
             let mut totals = Vec::new();
             for i in 1..=times {
-                let (connection, timings) = connect(&route, &key)?;
+                let (connection, timings) = connect(&route, &key, via(&route))?;
                 print!("第 {i} 次：");
                 print_timings(&timings);
                 totals.push(timings.total);
@@ -212,7 +212,7 @@ fn demo_term(home: &str) -> TermOpen {
 }
 
 fn term_demo(route: &Route, key: &Arc<russh::keys::PrivateKey>) -> Result<()> {
-    let (connection, timings) = connect(route, key)?;
+    let (connection, timings) = connect(route, key, via(route))?;
     print_hello(&connection);
     print!("第一次连接：");
     print_timings(&timings);
@@ -244,7 +244,7 @@ fn term_demo(route: &Route, key: &Arc<russh::keys::PrivateKey>) -> Result<()> {
     std::thread::sleep(Duration::from_secs(3));
 
     let again = Instant::now();
-    let (connection, timings) = connect(route, key)?;
+    let (connection, timings) = connect(route, key, via(route))?;
     print!("重连：");
     print_timings(&timings);
     let rx = pump(connection.term_open(&demo_term(&home)));
@@ -363,5 +363,17 @@ async fn delayed(
                 }
             }
         }
+    }
+}
+
+/// 给了跳板机就经跳板机，否则直连（`FR_MOBILE_AUTO=1` 时自动选）。
+fn via(route: &Route) -> Via {
+    match (
+        std::env::var_os("FR_MOBILE_AUTO").is_some(),
+        route.jump.is_some(),
+    ) {
+        (true, _) => Via::Auto,
+        (false, true) => Via::Jump,
+        (false, false) => Via::Direct,
     }
 }

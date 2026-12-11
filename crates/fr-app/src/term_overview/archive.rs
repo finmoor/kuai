@@ -6,7 +6,7 @@
 //! `agent_close`）；程序自己退出、kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
 
 use chrono::TimeZone as _;
-use fr_core::protocol::{ArchiveReason, Archived};
+use fr_core::protocol::Archived;
 use fr_term::term_board::Program;
 
 use super::*;
@@ -65,20 +65,6 @@ fn full_when(secs: u64) -> String {
         .single()
         .map(|at| at.format("%m-%d %H:%M").to_string())
         .unwrap_or_default()
-}
-
-/// 为什么归档的，写成字。
-fn reason_text(info: &Archived) -> Option<String> {
-    Some(match info.reason {
-        ArchiveReason::Manual => tr("手动归档").to_string(),
-        ArchiveReason::Exited => match info.exit {
-            Some(code) if code != 0 => tf!("程序已退出（退出码 {code}）", code = code.to_string()),
-            _ => tr("程序已退出").to_string(),
-        },
-        ArchiveReason::Stopped => tr("常驻进程已停止").to_string(),
-        ArchiveReason::Lost => tr("常驻进程意外退出").to_string(),
-        ArchiveReason::Other => return None,
-    })
 }
 
 /// 能「继续」：对话会话都能；终端要认得出程序、有会话号（见 [`resume_start`]）。
@@ -276,7 +262,7 @@ impl TermOverview {
             && self.composer.is_none();
         let label = Self::archive_label(&item.machine, &item.info, cx);
         let mut tip = vec![label.to_string()];
-        tip.push(match reason_text(&item.info) {
+        tip.push(match item.info.reason_text() {
             Some(reason) => tf!(
                 "{when} 结束 · {reason}",
                 when = full_when(item.info.ended),
@@ -664,7 +650,7 @@ impl TermOverview {
                             .text_color(fg),
                     ),
             );
-        let detail = match reason_text(&info) {
+        let detail = match info.reason_text() {
             Some(reason) => tf!(
                 "· {when} 结束 · {reason}",
                 when = full_when(info.ended),
