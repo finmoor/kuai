@@ -128,7 +128,7 @@ fn chip_of(item: &Item) -> Option<SharedString> {
                 exit: Some(code), ..
             },
         ) => Some(tf!("退出码 {code}", code = code.to_string()).into()),
-        (ItemStatus::Failed, _) => Some(tr("出错").into()),
+        (ItemStatus::Failed, _) => Some(tr("失败").into()),
         _ => None,
     }
 }
