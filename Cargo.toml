@@ -30,6 +30,8 @@ sha2 = "0.10"
 encoding_rs = "0.8"
 # 终端仿真：客户端画终端、kuaid 记屏幕用同一个版本，两边对同一串输出的理解才一样
 alacritty_terminal = "0.26"
+# 手机客户端：Rust 核心导出给 Kotlin（fr-mobile），生成绑定的命令行（fr-mobile-bindgen）版本必须一致
+uniffi = "0.33"
 # 只开用得到的图片格式。版本和 GPUI 用的一致，不多编一份
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff", "ico", "pnm", "jpeg", "gif", "webp"] }
 # HTTP（rustls）：检查更新、下载发布包，Markdown 预览下网址上的图片

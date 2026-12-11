@@ -6,9 +6,14 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# 手机客户端的 Rust 核心（技术验证阶段）：App 自带的 SSH（russh），直连或经跳板机连到主机，
-# 在上面跑 fr-channel 原来的握手、请求复用和终端。电脑版不用它。
+# 手机客户端的 Rust 核心：App 自带的 SSH（russh），直连或经跳板机连到主机，在上面跑 fr-channel
+# 原来的握手、请求复用和终端。经 UniFFI 导出给安卓（Kotlin）。电脑版不用它。
+[lib]
+# cdylib 给安卓，lib 给探针
+crate-type = ["cdylib", "lib"]
+
 [dependencies]
+uniffi.workspace = true
 fr-core.workspace = true
 fr-channel.workspace = true
 anyhow.workspace = true

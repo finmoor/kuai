@@ -1,0 +1,137 @@
+import javax.inject.Inject
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// Rust 核心编哪几种 ABI：真机 arm64-v8a，模拟器 x86_64。只装模拟器时加 -Pkuai.abis=x86_64，省一半编译
+val rustAbis = providers.gradleProperty("kuai.abis").orElse("arm64-v8a,x86_64").get()
+    .split(",").map { it.trim() }
+val minSdkVersion = 26
+
+android {
+    namespace = "io.github.finmoor.kuai"
+    // AndroidX 新版要求用 37.2 编译；targetSdk 仍是 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    ndkVersion = "28.2.13676358"
+
+    defaultConfig {
+        applicationId = "io.github.finmoor.kuai"
+        minSdk = minSdkVersion
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        // JNA 的 aar 带四种 ABI，只留 Rust 核心编了的
+        ndk { abiFilters += rustAbis }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui.tooling.preview)
+    debugImplementation(libs.compose.ui.tooling)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.kotlinx.coroutines.android)
+    // UniFFI 生成的绑定经 JNA 调 Rust 核心；aar 里带各 ABI 的 libjnidispatch.so
+    implementation(variantOf(libs.jna) { artifactType("aar") })
+}
+
+/** 用 cargo-ndk 编 Rust 核心（crates/fr-mobile），输出 `<abi>/libfr_mobile.so`。 */
+abstract class CargoNdk : DefaultTask() {
+    @get:Input abstract val abis: ListProperty<String>
+    @get:Input abstract val release: Property<Boolean>
+    @get:Input abstract val platform: Property<Int>
+    @get:Internal abstract val workspace: DirectoryProperty
+    @get:Internal abstract val ndk: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+    @get:Inject abstract val exec: ExecOperations
+
+    init {
+        // 要不要重编由 cargo 判断，没改时一两秒
+        doNotTrackState("cargo 自己判断要不要重编")
+    }
+
+    @TaskAction
+    fun build() {
+        val out = output.get().asFile
+        out.deleteRecursively()
+        val args = mutableListOf("cargo", "ndk")
+        abis.get().forEach { args += listOf("-t", it) }
+        args += listOf("-P", platform.get().toString(), "-o", out.absolutePath, "build", "-p", "fr-mobile")
+        if (release.get()) args += "--release"
+        exec.exec {
+            workingDir = workspace.get().asFile
+            environment("ANDROID_NDK_HOME", ndk.get().asFile.absolutePath)
+            commandLine(args)
+        }
+    }
+}
+
+/** 从编出来的 libfr_mobile.so 生成 Kotlin 绑定（UniFFI，包名见 crates/fr-mobile/uniffi.toml）。 */
+abstract class UniffiBindgen : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val library: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val config: RegularFileProperty
+    @get:Internal abstract val workspace: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+    @get:Inject abstract val exec: ExecOperations
+
+    @TaskAction
+    fun generate() {
+        val out = output.get().asFile
+        out.deleteRecursively()
+        exec.exec {
+            workingDir = workspace.get().asFile
+            commandLine(
+                "cargo", "run", "-q", "-p", "fr-mobile-bindgen", "--features", "cli", "--",
+                "generate", "--library", library.get().asFile.absolutePath,
+                "--language", "kotlin", "--out-dir", out.absolutePath, "--no-format",
+            )
+        }
+    }
+}
+
+val workspaceDir: Directory = rootProject.layout.projectDirectory.dir("..")
+
+androidComponents {
+    onVariants { variant ->
+        val suffix = variant.name.replaceFirstChar { it.uppercase() }
+        val cargo = tasks.register<CargoNdk>("cargoNdk$suffix") {
+            abis = rustAbis
+            release = variant.buildType == "release"
+            platform = minSdkVersion
+            workspace = workspaceDir
+            ndk = androidComponents.sdkComponents.ndkDirectory
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoNdk::output)
+        val bindgen = tasks.register<UniffiBindgen>("uniffiBindgen$suffix") {
+            library = cargo.flatMap { it.output.file("${rustAbis.first()}/libfr_mobile.so") }
+            config = workspaceDir.file("crates/fr-mobile/uniffi.toml")
+            workspace = workspaceDir
+        }
+        variant.sources.kotlin?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::output)
+    }
+}

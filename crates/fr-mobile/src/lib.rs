@@ -1,4 +1,4 @@
-//! 手机客户端的 Rust 核心（技术验证阶段）。
+//! 手机客户端的 Rust 核心，经 UniFFI 导出给安卓。
 //!
 //! 手机就是又一个 Kuai 客户端：App 里自带 SSH（russh），登录主机后经主机上的固定入口
 //! `~/.kuai/bin/kuai --connect` 接上那里的常驻进程，之后的握手、请求复用、终端都交给 fr-channel
@@ -20,6 +20,14 @@ use russh::client::{self, Handle, Handler};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use tokio::runtime::Runtime;
+
+uniffi::setup_scaffolding!();
+
+/// 核心的版本：和电脑版、kuaid 同一个版本号
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").into()
+}
 
 /// 每一步（连上、握手、登录、开通道）最多等这么久
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
