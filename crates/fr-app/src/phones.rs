@@ -528,7 +528,7 @@ struct JumpChoice {
     destination: String,
     /// 解析出来的地址；还在解析是 None
     address: Option<Address>,
-    /// 内网地址：手机在外面连不到，不能选
+    /// 内网地址：手机在外面连不到，要填端口转发后的地址
     private: bool,
 }
 
@@ -617,18 +617,16 @@ impl JumpPicker {
         this
     }
 
-    /// 选一台：填上它的地址（`fill`），登录上去检查。
+    /// 选一台：填上它的地址（`fill`；内网地址不填，等人填端口转发后的），登录上去检查。
     fn pick(&mut self, id: String, fill: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.picked = Some(id.clone());
-        if fill
-            && let Some(address) = self
-                .choices
-                .iter()
-                .find(|choice| choice.id == id)
-                .and_then(|choice| choice.address.clone())
-        {
+        if fill && let Some(choice) = self.choices.iter().find(|choice| choice.id == id) {
+            let shown = match (&choice.address, choice.private) {
+                (Some(address), false) => address.shown(),
+                _ => String::new(),
+            };
             self.input
-                .update(cx, |state, cx| state.set_value(address.shown(), window, cx));
+                .update(cx, |state, cx| state.set_value(shown, window, cx));
         }
         let conn = pair_conn(self.app.read(cx), &id);
         let conn = match conn {
@@ -710,13 +708,12 @@ impl Render for JumpPicker {
                         Radio::new(("jump-pick", ix))
                             .label(format!("{} · {}", choice.name, choice.destination))
                             .checked(on)
-                            .disabled(choice.private)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.pick(id.clone(), true, window, cx)
                             })),
                     )
                     .when(choice.private, |row| {
-                        row.child(muted_text(tr("内网地址，手机在外网无法连接"), cx).pl_6())
+                        row.child(muted_text(tr("内网地址，需经端口转发对外"), cx).pl_6())
                     })
                     .into_any_element()
             })
@@ -735,7 +732,22 @@ impl Render for JumpPicker {
                 .child(tr("检查通过：可写入 authorized_keys")),
             Some(Err(why)) => danger_text(why.clone(), cx),
         };
-        let ok = self.picked.is_some() && matches!(self.check, Some(Ok(_)));
+        let typed = self.input.read(cx).value().trim().to_string();
+        let picked_private = self
+            .choices
+            .iter()
+            .any(|choice| Some(choice.id.as_str()) == self.picked.as_deref() && choice.private);
+        // 填的是内网 IP：手机在外面连不到（经 VPN 的可以，只提醒）
+        let typed_private = Address::parse(&typed).is_some_and(|address| {
+            address
+                .host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(fr_core::pair::private_ip)
+        });
+        let ok = self.picked.is_some()
+            && matches!(self.check, Some(Ok(_)))
+            && !(picked_private && typed.is_empty());
         v_flex()
             .gap_2()
             .child(
@@ -760,7 +772,10 @@ impl Render for JumpPicker {
             )
             .child(div().mt_2().text_sm().child(tr("手机连接的地址")))
             .child(Input::new(&self.input))
-            .child(muted_text(tr("经端口转发对外时改为公网地址和端口。"), cx))
+            .child(match typed_private {
+                true => danger_text(tr("手机在外网无法连接此地址"), cx),
+                false => muted_text(tr("经端口转发对外时改为公网地址和端口。"), cx),
+            })
             .child(check)
             .child(muted_text(
                 tr("手机的公钥写入此账户，只能转发、不能登录。建议用专用账户，不用 root。"),
@@ -1135,8 +1150,13 @@ impl AddPhone {
                             k: host_key,
                             t: ticket.id.clone(),
                         };
-                        if is_jump {
-                            qr.j = Some(host.clone());
+                        if let (true, Some((_, _, jump_address))) = (is_jump, &jump) {
+                            // 手机连跳板机用设好的地址（端口转发后的），经它转发时用原地址
+                            qr.j = Some(QrHost {
+                                a: jump_address.host.clone(),
+                                p: jump_address.port,
+                                ..host.clone()
+                            });
                         }
                         qr.h.push(host);
                     }
@@ -1643,7 +1663,8 @@ fn qr_view(code: &qrcode::QrCode, dim: bool) -> AnyElement {
         .into_iter()
         .map(|color| color == qrcode::Color::Dark)
         .collect();
-    let side = 220.;
+    // 内容多（临时密钥、各台的主机密钥），码很密：画大些，手机隔远一点也认得出
+    let side = 300.;
     div()
         .size(px(side))
         .flex_none()
@@ -1653,23 +1674,29 @@ fn qr_view(code: &qrcode::QrCode, dim: bool) -> AnyElement {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    let quiet = 4.;
-                    let cell = bounds.size.width / (width as f32 + quiet * 2.);
+                    // 每格取整到屏幕像素：格子大小不一，相机容易认错
+                    let quiet = 4;
+                    let total = (width + quiet * 2) as f32;
+                    let scale = window.scale_factor();
+                    let cell_dev = (f32::from(bounds.size.width) * scale / total)
+                        .floor()
+                        .max(1.);
+                    let cell = px(cell_dev / scale);
+                    let pad =
+                        ((f32::from(bounds.size.width) * scale - cell_dev * total) / 2.).floor();
+                    let left = px(((f32::from(bounds.origin.x) * scale).round() + pad) / scale);
+                    let top = px(((f32::from(bounds.origin.y) * scale).round() + pad) / scale);
                     let black = gpui_kit::black();
                     for (index, on) in dark.iter().enumerate() {
                         if !*on {
                             continue;
                         }
                         let (x, y) = (
-                            (index % width) as f32 + quiet,
-                            (index / width) as f32 + quiet,
+                            (index % width + quiet) as f32,
+                            (index / width + quiet) as f32,
                         );
-                        let origin = point(bounds.origin.x + cell * x, bounds.origin.y + cell * y);
-                        // 多出一点，相邻的块之间不留缝
-                        window.paint_quad(fill(
-                            Bounds::new(origin, size(cell + px(0.5), cell + px(0.5))),
-                            black,
-                        ));
+                        let origin = point(left + cell * x, top + cell * y);
+                        window.paint_quad(fill(Bounds::new(origin, size(cell, cell)), black));
                     }
                 },
             )

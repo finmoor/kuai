@@ -257,7 +257,12 @@ impl Core {
         }
         self.inner.changed.notify_all();
         let touched = |host: &&crate::hosts::HostConfig| only.is_none_or(|id| id == host.id);
-        for host in config.hosts.iter().filter(|host| host.enabled).filter(touched) {
+        for host in config
+            .hosts
+            .iter()
+            .filter(|host| host.enabled)
+            .filter(touched)
+        {
             let (inner, id) = (self.inner.clone(), host.id.clone());
             let (wake, generation) = self.inner.marks(&id);
             std::thread::Builder::new()

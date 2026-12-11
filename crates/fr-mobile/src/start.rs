@@ -199,7 +199,10 @@ fn term_efforts(style: ArgStyle, model: &str) -> Vec<String> {
 
 /// 这个目录里没用过的最小序号（`keys`：主机上现有的会话的名字）。
 /// 开一个终端，拿到编号就放下流：会话留着，界面另外接上。
-pub(crate) async fn open_term(conn: &fr_channel::Connection, open: &TermOpen) -> anyhow::Result<String> {
+pub(crate) async fn open_term(
+    conn: &fr_channel::Connection,
+    open: &TermOpen,
+) -> anyhow::Result<String> {
     let mut stream = conn.term_open(open);
     while let Some(item) = stream.next().await {
         if let TermItem::Opened { term, .. } = item? {

@@ -35,6 +35,8 @@ pub struct PairPlan {
     pub hosts: Vec<PairHost>,
     /// 跳板机；没设是 None
     pub jump: Option<PairHost>,
+    /// 跳板机也是要添加的主机之一（同一张登记单，只登录一次）
+    pub jump_is_host: bool,
 }
 
 /// 一台主机添加到哪一步了。
@@ -92,6 +94,14 @@ fn view(host: &QrHost) -> PairHost {
     }
 }
 
+/// 跳板机也是要添加的主机时它的登记单号：电脑上只开了一张，手机只登录、交换一次。
+fn shared(qr: &Qr) -> Option<&str> {
+    let jump = qr.j.as_ref()?;
+    qr.h.iter()
+        .any(|host| host.t == jump.t)
+        .then_some(jump.t.as_str())
+}
+
 fn read(text: &str) -> Result<Qr> {
     let qr = Qr::decode(text)
         .ok_or_else(|| anyhow!("{}", tr("不是 Kuai 的添加主机二维码，或版本不兼容")))?;
@@ -119,6 +129,7 @@ impl Core {
         Ok(PairPlan {
             hosts: qr.h.iter().map(view).collect(),
             jump: qr.j.as_ref().map(view),
+            jump_is_host: shared(&qr).is_some(),
         })
     }
 
@@ -245,21 +256,32 @@ async fn register(
     listener: &dyn PairListener,
 ) -> Result<Vec<Option<String>>> {
     listener.code(code.to_string());
-    // 跳板机：先登录，内网主机经它转发；它自己也要登记（只许转发）
+    // 跳板机也是要添加的主机：它那一行的进度跟着跳板机走
+    let shared = shared(qr);
+    let mirrors: Vec<u32> =
+        qr.h.iter()
+            .enumerate()
+            .filter(|(_, host)| Some(host.t.as_str()) == shared)
+            .map(|(index, _)| index as u32)
+            .collect();
+    let jump_step = |step: PairStep| {
+        for index in &mirrors {
+            listener.step(*index, step.clone());
+        }
+        listener.step(JUMP_INDEX, step);
+    };
+    // 跳板机：先登录，内网主机经它转发；它自己也要登记（只许转发，也是要添加的主机时照常）
     let jump = match &qr.j {
         None => None,
         Some(host) => {
-            listener.step(JUMP_INDEX, PairStep::Connecting);
+            jump_step(PairStep::Connecting);
             let hop = hop(host)?;
             let handle = ssh::login::<tokio::net::TcpStream>(&hop, temp, None, true)
                 .await
                 .map_err(|err| {
-                    listener.step(
-                        JUMP_INDEX,
-                        PairStep::Failed {
-                            reason: format!("{err:#}"),
-                        },
-                    );
+                    jump_step(PairStep::Failed {
+                        reason: format!("{err:#}"),
+                    });
                     err
                 })?;
             Some(Arc::new(handle))
@@ -269,25 +291,25 @@ async fn register(
         let Some(handle) = &jump else {
             return Ok(());
         };
-        let result = exchange(handle, hello, code, || {
-            listener.step(JUMP_INDEX, PairStep::Waiting)
-        })
-        .await;
+        let result = exchange(handle, hello, code, || jump_step(PairStep::Waiting)).await;
         match &result {
+            // 也是要添加的主机：「完成」等试连过了再报
             Ok(()) => listener.step(JUMP_INDEX, PairStep::Done),
-            Err(err) => listener.step(
-                JUMP_INDEX,
-                PairStep::Failed {
-                    reason: format!("{err:#}"),
-                },
-            ),
+            Err(err) => jump_step(PairStep::Failed {
+                reason: format!("{err:#}"),
+            }),
         }
         result
     };
     let hosts = qr.h.iter().enumerate().map(|(index, host)| {
         let jump = jump.clone();
+        let mirror = Some(host.t.as_str()) == shared;
         async move {
             let index = index as u32;
+            if mirror {
+                // 跳板机那次登录已经登记了，结果见下面 `jumped`
+                return None;
+            }
             listener.step(index, PairStep::Connecting);
             let result = async {
                 let hop = hop(host)?;

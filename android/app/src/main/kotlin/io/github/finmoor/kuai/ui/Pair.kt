@@ -466,7 +466,8 @@ private fun RunScreen(plan: PairPlan, progress: Progress) {
                 }
             }
             Card {
-                plan.jump?.let { StepRow(it, steps[JUMP]) }
+                // 跳板机也是要添加的主机时只列一行
+                plan.jump?.takeIf { !plan.jumpIsHost }?.let { StepRow(it, steps[JUMP]) }
                 plan.hosts.forEachIndexed { i, host -> StepRow(host, steps[i.toUInt()]) }
             }
         }
