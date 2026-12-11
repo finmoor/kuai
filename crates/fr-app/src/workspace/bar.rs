@@ -3,7 +3,7 @@
 //! 标题栏从左到右：左边一栏的总开关、主机按钮（这个窗口看的是哪台主机，点开换主机、管理主机）、
 //! 后退前进、「会话、Git、文件」三个并排；设置、管理主机、管理工作区开着时后面多一个能关的标签。
 //! 样子照第五版（`docs/design/chat-view/`，照 T3 Code）：不加分隔线，选中的页垫一层浅底。
-//! Git 和文件共用当前仓库；仓库在左栏里选（`repo_list.rs`）。
+//! Git 和文件共用当前仓库；仓库在标题栏下面那一行标签里选（`repo_tabs.rs`）。
 
 use fr_ui::settings::WsPick;
 
@@ -361,23 +361,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ctrl+Tab、Ctrl+Shift+Tab：仓库那一行里换到下一个、上一个仓库，到头绕回去。
+    /// Ctrl+Tab、Ctrl+Shift+Tab：仓库标签里换到下一个、上一个，到头绕回去。
     pub fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.side(cx), Some(Side::Git | Side::Files)) {
             return;
         }
-        let (repos, at) = {
-            let app = self.app.read(cx);
-            let repos = scope::repos_of(app, &self.host, &self.group);
-            let current = self.front_repo();
-            let at = current.and_then(|current| {
-                repos
-                    .iter()
-                    .position(|repo| repo.same_repo(&current) || repo.contains(&current))
-            });
-            (repos, at)
-        };
-        let count = repos.len() as isize;
+        let tabs = self.tab_spots(cx);
+        let at = repo_tabs::active_index(&tabs, self.front_repo().as_ref());
+        let count = tabs.len() as isize;
         if count == 0 {
             return;
         }
@@ -386,7 +377,7 @@ impl Workspace {
             None if step > 0 => 0,
             None => count - 1,
         };
-        self.open_in_side(repos[next as usize].clone(), window, cx);
+        self.open_in_side(tabs[next as usize].entry.clone(), window, cx);
     }
 
     // ---- 标题栏 ----

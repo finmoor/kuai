@@ -1,6 +1,6 @@
 //! 文件页的画法（`docs/design/git-files/`，同 Git 页）。
 //!
-//! 左栏（接在工作区和仓库列表下面）：过滤框和「⋯」，打开的文件（有打开的才有），目录树，最下面是
+//! 左栏：过滤框和「⋯」，固定的目录（有固定的才有），打开的文件（有打开的才有），目录树，最下面是
 //! 正在进行的上传、下载。右边：顶栏（面包屑和状态；保存、改动、历史、新建会话；详情面板、「⋯」），
 //! 下面一个圆角框：提示条（冲突、文件被删、只读的原因），内容（编辑器、图片，或者一张卡片），状态条。
 
@@ -107,7 +107,7 @@ fn mark_of(kind: Kind, cx: &App) -> (&'static str, Hsla) {
 impl RepoView {
     // ---------- 侧栏 ----------
 
-    /// 文件页的左栏，接在工作区和仓库列表下面。
+    /// 文件页的左栏。
     pub(super) fn render_files_side(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, danger, accent) = (theme.muted_foreground, theme.danger, theme.primary);
@@ -177,10 +177,13 @@ impl RepoView {
             .into_any_element()
         };
         let root_drop = self.files.drop_target.as_deref() == Some("");
-        // 有打开的文件时上面一节「打开的文件」，目录树前面加一个「文件」标题，两节都能收起
+        // 有固定的目录、打开的文件时上面各一节「已固定」「打开的文件」，目录树前面加一个「文件」标题，
+        // 各节都能收起
+        let pinned = self.pinned_dirs(cx);
         let open = !self.files.tabs.is_empty();
-        let tree_open = !(open && self.files.tree_folded);
-        let tree_head = open.then(|| {
+        let grouped = open || !pinned.is_empty();
+        let tree_open = !(grouped && self.files.tree_folded);
+        let tree_head = grouped.then(|| {
             self.files_group(
                 "files-tree-head",
                 tr("文件"),
@@ -190,6 +193,7 @@ impl RepoView {
                 cx,
             )
         });
+        let pinned_dirs = (!pinned.is_empty()).then(|| self.render_pinned_dirs(pinned, cx));
         let open_files = open.then(|| self.render_open_files(cx));
         v_flex()
             .flex_1()
@@ -203,6 +207,7 @@ impl RepoView {
                     .child(ui::filter_field(&self.files.filter, cx).flex_1())
                     .child(super::more_tools("files-more", self.files_more_menu(cx))),
             )
+            .children(pinned_dirs)
             .children(open_files)
             .children(tree_head)
             .when(tree_open, |side| {
@@ -289,6 +294,110 @@ impl RepoView {
                 toggle(&mut this.files);
                 cx.notify();
             }))
+    }
+
+    /// 左栏「已固定」：固定的目录（目录树里右键「固定到侧栏」），点了在目录树里显示出来、展开；鼠标
+    /// 移上去行尾是取消固定。目录不在了（删了、改了名）的画淡。
+    fn render_pinned_dirs(&self, dirs: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, fg, hover) = (theme.muted_foreground, theme.foreground, theme.list_hover);
+        let dim = ui::tones(cx).dim;
+        let folded = self.files.pinned_folded;
+        let head = self.files_group(
+            "pinned-dirs-head",
+            tr("已固定"),
+            Some(dirs.len()),
+            !folded,
+            |files| files.pinned_folded = !files.pinned_folded,
+            cx,
+        );
+        if folded {
+            return head.into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        let rows: Vec<AnyElement> = (dirs.into_iter().enumerate())
+            .map(|(ix, dir)| {
+                let (parent, name) = super::files::split(&dir);
+                let (name, parent) = (name.to_string(), parent.to_string());
+                let gone = self.files.loaded && !self.files.dir_known(&dir);
+                let (unpin, go, tip) = (dir.clone(), dir.clone(), dir.clone());
+                let menu_view = view.clone();
+                let menu_dir = dir.clone();
+                let close = div()
+                    .id(("pinned-dir-unpin", ix))
+                    .flex_none()
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted)
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .invisible()
+                    .group_hover("pinned-dir", |s| s.visible())
+                    .child(Icon::new(IconName::PinOff).size(px(13.)))
+                    .tooltip(|window, cx| ui::tip(tr("取消固定"), window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_pinned_dir(unpin.clone(), cx);
+                    }));
+                h_flex()
+                    .id(("pinned-dir", ix))
+                    .group("pinned-dir")
+                    .flex_none()
+                    .h(px(ROW_HEIGHT))
+                    .mx(px(8.))
+                    .pl(px(10.))
+                    .pr(px(5.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .text_size(ui::text_px(13.5))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .when(gone, |row| row.opacity(0.5))
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .size(px(15.))
+                            .flex_none()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .truncate()
+                            .child(ui::one_line(name)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui::text_px(12.))
+                            .text_color(dim)
+                            .child(ui::one_line(parent)),
+                    )
+                    .child(close)
+                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go_to_pinned_dir(go.clone(), window, cx)
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let (view, dir) = (menu_view.clone(), menu_dir.clone());
+                        menu.item(view_item(
+                            &view,
+                            tr("取消固定"),
+                            Box::new(move |this, _, cx| this.toggle_pinned_dir(dir.clone(), cx)),
+                        ))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .flex_none()
+            .child(head)
+            .children(rows)
+            .into_any_element()
     }
 
     /// 左栏「打开的文件」（替掉原来的标签行）：正在看的垫一层底，预览的名字是斜体；没保存的行尾一个点，
@@ -838,8 +947,8 @@ impl RepoView {
         let can_save = text.is_some() && !readonly && !saving && (dirty || deleted);
         let rendered = tab.is_some_and(|tab| tab.rendered);
         let slash = || div().flex_none().text_color(tones.dim).child("/");
-        // 面包屑：仓库，后面一段一段的路径（点一段在目录树里显示出来），文件名不弱化
-        let mut crumb = self.render_repo_crumb(cx).child(slash());
+        // 面包屑：一段一段的路径（点一段在目录树里显示出来），文件名不弱化；仓库名在窗口的标签行上
+        let mut crumb = super::head::crumb_row();
         match &path {
             None => {
                 crumb = crumb.child(

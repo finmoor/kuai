@@ -274,9 +274,11 @@ pub(super) fn tree_menu(
                 ))
                 .separator();
         }
-        // 目录：看改过它里面文件的提交
+        // 目录：看改过它里面文件的提交；固定到左栏
         if let Some(row) = row.as_ref().filter(|row| row.dir && !row.path.is_empty()) {
             let history = format!("{}/", row.path.trim_end_matches('/'));
+            let pin = row.path.clone();
+            let pinned = this.read(cx).pinned_dirs(cx).contains(&row.path);
             menu = menu
                 .item(item(
                     tr("目录历史"),
@@ -284,6 +286,13 @@ pub(super) fn tree_menu(
                         this.show_page(Page::Git, window, cx);
                         this.show_file_history(history.clone(), window, cx);
                     }),
+                ))
+                .item(item(
+                    match pinned {
+                        true => tr("从侧栏取消固定"),
+                        false => tr("固定到侧栏"),
+                    },
+                    Box::new(move |this, _, cx| this.toggle_pinned_dir(pin.clone(), cx)),
                 ))
                 .separator();
         }

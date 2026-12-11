@@ -1,5 +1,5 @@
-//! 左栏（`docs/design/git-files/`）：上面是窗口给的工作区和仓库列表（`workspace/repo_list.rs`），
-//! 下面是这一页的内容。Git 页：本地修改、所有提交等导航几行，过滤框，分支、远程、标签、贮藏、子模块；
+//! 左栏（`docs/design/git-files/`）：这一页的内容（工作区和仓库在窗口的标签行上）。Git 页：本地修改、
+//! 所有提交等导航几行，过滤框，分支、远程、标签、贮藏、子模块；
 //! 终端页是这个仓库的几个终端（见 [`super::terminals`]），文件页见 [`super::files_view`]。
 //!
 //! 分支、远程分支、标签按名字里的 `/` 排成目录树；远程分支先按远程分，每个远程一个文件夹
@@ -683,7 +683,7 @@ impl RepoView {
         }
     }
 
-    /// 左栏：顶上工作区和仓库列表（窗口给的），下面这一页的内容。藏着时不画。
+    /// 左栏：这一页的内容；子仓库的页面顶上多一个返回。藏着时不画。
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.sidebar_hidden(cx) {
             return None;
@@ -699,8 +699,8 @@ impl RepoView {
             .bg(bg)
             .border_r_1()
             .border_color(border)
-            .children(self.side_top.clone())
-            // 子仓库的页面：仓库列表下面一个整行的「返回 <根仓库>」
+            .pt(px(8.))
+            // 子仓库的页面：顶上一个整行的「返回 <根仓库>」
             .children(self.render_back(cx));
         let side = match self.page {
             Page::Terminal => side.child(self.render_terminal_side(cx)),

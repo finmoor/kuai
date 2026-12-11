@@ -2832,8 +2832,6 @@
   "读取失败": "Could not read",
   "显示更早的对话": "Show earlier messages",
   "仓库|分组": "Repositories",
-  "{n} 个仓库有改动": "{n} {n|repository has|repositories have} changes",
-  "{n} 个仓库待推送或拉取": "{n} {n|repository has|repositories have} commits to push or pull",
   "全部 {n} 个分支…": "All {n} {n|branch|branches}…",
   "待拉取、待推送的数量可能过期": "Incoming and outgoing counts may be out of date",
   "此仓库的会话 · {n}": "Sessions in this repository · {n}",
@@ -4089,5 +4087,14 @@
   "点击「继续」恢复。": "Click “Continue” to resume.",
   "· 回答完闲置 10 分钟后自动结束": "· Ended automatically after 10 idle minutes",
   "在「{place}」中新开会话，接着这次对话": "Start a new session in “{place}” and continue this conversation",
-  "查看": "View"
+  "查看": "View",
+  "固定到侧栏": "Pin to sidebar",
+  "从侧栏取消固定": "Unpin from sidebar",
+  "固定到标签栏": "Pin to tab bar",
+  "固定「{name}」": "Pin “{name}”",
+  "更多仓库": "More repositories",
+  "切换工作区": "Switch workspace",
+  "子仓库有改动": "Sub-repositories have changes",
+  "此主机上的仓库…": "Repositories on this host…",
+  "添加到「{name}」": "Add to “{name}”"
 }

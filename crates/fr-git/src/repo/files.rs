@@ -525,6 +525,8 @@ pub(super) struct Files {
     pub(crate) md_images: super::markdown::MdImages,
     /// 左栏「打开的文件」收起了
     pub(crate) open_folded: bool,
+    /// 左栏「已固定」（固定的目录）收起了
+    pub(crate) pinned_folded: bool,
     /// 左栏「文件」（目录树）收起了：只在有打开的文件时有这个标题
     pub(crate) tree_folded: bool,
 }
@@ -576,6 +578,7 @@ impl Files {
             shown: None,
             md_images: Default::default(),
             open_folded: false,
+            pinned_folded: false,
             tree_folded: false,
         };
         (files, subscription)
@@ -587,6 +590,15 @@ impl Files {
 
     pub(super) fn filtering(&self) -> bool {
         !self.needle.is_empty()
+    }
+
+    /// 这个目录在不在：它所在的目录列过了、里面没有它才算不在；没列过的当它在。
+    pub(super) fn dir_known(&self, dir: &str) -> bool {
+        let (parent, name) = split(dir);
+        match self.dirs.get(parent) {
+            Some(entries) => entries.iter().any(|entry| entry.dir && entry.name == name),
+            None => true,
+        }
     }
 
     pub(super) fn active_tab(&self) -> Option<&OpenFile> {
@@ -1009,7 +1021,7 @@ impl RepoView {
         }));
     }
 
-    fn files_filter_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn files_filter_changed(&mut self, cx: &mut Context<Self>) {
         let needle = self.files.filter.read(cx).value().trim().to_string();
         if needle == self.files.needle {
             return;
@@ -1158,6 +1170,46 @@ impl RepoView {
         self.files.show_ignored = !self.files.show_ignored;
         self.files.rebuild();
         cx.notify();
+    }
+
+    /// 文件页左栏固定的目录（相对仓库根），按固定的先后。
+    pub(super) fn pinned_dirs(&self, cx: &App) -> Vec<String> {
+        (self.app.read(cx).settings.memo(&self.entry))
+            .map(|memo| memo.pinned_dirs.clone())
+            .unwrap_or_default()
+    }
+
+    /// 固定、取消固定一个目录（文件页左栏「已固定」）。
+    pub(super) fn toggle_pinned_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        let entry = self.entry.clone();
+        self.app.update(cx, |app, cx| {
+            app.edit_memo(&entry, cx, |memo| {
+                match memo.pinned_dirs.iter().position(|pinned| *pinned == dir) {
+                    Some(at) => drop(memo.pinned_dirs.remove(at)),
+                    None => memo.pinned_dirs.push(dir),
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    /// 点了「已固定」里的目录：在目录树里显示出来、展开，焦点给目录树。在过滤着的先清掉过滤。
+    pub(super) fn go_to_pinned_dir(
+        &mut self,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.files.filtering() {
+            self.files
+                .filter
+                .update(cx, |filter, cx| filter.set_value("", window, cx));
+            self.files_filter_changed(cx);
+        }
+        self.files.tree_folded = false;
+        self.reveal_in_tree(&dir, cx);
+        self.expand_dir(dir, cx);
+        self.files.focus.focus(window, cx);
     }
 
     /// 在树里显示出这个路径：上面的目录都展开，选中它，滚到看得见的地方。

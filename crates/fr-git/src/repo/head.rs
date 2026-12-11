@@ -43,6 +43,15 @@ struct Act {
     dot: Option<Hsla>,
 }
 
+/// 面包屑那一行（Git、文件两页共用）：放不下时缩它，字号同顶栏。
+pub(super) fn crumb_row() -> Div {
+    h_flex()
+        .min_w_0()
+        .flex_shrink(1.)
+        .gap(px(8.))
+        .text_size(ui::text_px(14.))
+}
+
 impl RepoView {
     /// Git 页的顶栏。
     pub(super) fn render_head(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -194,58 +203,9 @@ impl RepoView {
             .child(more)
     }
 
-    /// 面包屑：仓库，「/」，分支 ⌄。
+    /// 面包屑：分支 ⌄（仓库名在窗口的标签行上）。
     fn render_crumb(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let dim = ui::tones(cx).dim;
-        self.render_repo_crumb(cx)
-            .child(div().flex_none().text_color(dim).child("/"))
-            .child(self.render_branch_button(cx))
-    }
-
-    /// 面包屑前半（Git、文件两页共用）：仓库色块、仓库名（子仓库的页面前面是根仓库，点了返回）。
-    pub(super) fn render_repo_crumb(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let dim = ui::tones(cx).dim;
-        let app = self.app.read(cx);
-        let name = app.repo_name(&self.entry);
-        let root = self.sub_of.as_ref().map(|of| of.name.clone());
-        let place = format!("{}\n{}", self.place_label(cx), self.entry.path);
-        let slash = || div().flex_none().text_color(dim).child("/");
-        h_flex()
-            .min_w_0()
-            .flex_shrink(1.)
-            .gap(px(8.))
-            .text_size(ui::text_px(14.))
-            .child(ui::repo_chip(root.as_ref().unwrap_or(&name), 17., cx))
-            .when_some(root, |crumb, root| {
-                crumb
-                    .child(
-                        div()
-                            .id("head-root")
-                            .flex_shrink(2.)
-                            .min_w_0()
-                            .max_w(px(160.))
-                            .truncate()
-                            .text_color(muted)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(fg))
-                            .child(root.clone())
-                            .tooltip(move |window, cx| {
-                                ui::tip(tf!("返回 {name}", name = root.clone()), window, cx)
-                            })
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.leave_to_root(window, cx)),
-                            ),
-                    )
-                    .child(slash())
-            })
-            .child(
-                ui::clipped_with_tip("head-repo", name, place)
-                    .flex_shrink(2.)
-                    .max_w(px(240.))
-                    .text_color(muted),
-            )
+        crumb_row().child(self.render_branch_button(cx))
     }
 
     /// 面包屑最后的分支：点开切换分支、新建分支；左栏的分支拖到这里是合并或变基。

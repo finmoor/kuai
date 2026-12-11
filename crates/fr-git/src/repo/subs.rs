@@ -514,8 +514,7 @@ impl RepoView {
                     name: self.app.read(cx).repo_name(&self.entry),
                     worktree: matches!(child, Child::Worktree(_)),
                 };
-                let top = self.side_top.clone();
-                let view = cx.new(|cx| RepoView::new_sub(entry, app, of, top, window, cx));
+                let view = cx.new(|cx| RepoView::new_sub(entry, app, of, window, cx));
                 // 子仓库里要求在新标签页里打开别的仓库（它的子模块）：转给工作区
                 cx.subscribe(&view, |_, _, event: &RepoEvent, cx| match event {
                     RepoEvent::Open(entry) => cx.emit(RepoEvent::Open(entry.clone())),
@@ -639,7 +638,7 @@ impl RepoView {
             div()
                 .flex_none()
                 .px(px(10.))
-                .pt(px(8.))
+                .pb(px(8.))
                 .child(
                     h_flex()
                         .id("back-to-root")
