@@ -1,0 +1,89 @@
+# 安卓版发布：推标签 android-v<版本>（如 android-v0.1.0）时编发布版 APK、签名、发到 GitHub Releases。
+# 手动运行（workflow_dispatch）只编、不发布，APK 留在这次运行的附件里。
+name: android
+
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null
+
+      - name: Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: 版本
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/android-v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 签名用的密钥库
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KUAI_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: 编 APK
+        working-directory: android
+        env:
+          KUAI_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KUAI_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KUAI_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon -Pkuai.abis=arm64-v8a -Pkuai.version=${{ steps.ver.outputs.version }} assembleRelease
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release*.apk ../dist/kuai-android-${{ steps.ver.outputs.version }}.apk
+          (cd ../dist && sha256sum *.apk > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/
+
+      - name: 发布
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 发布说明只放这一版的条目；--latest=false：电脑版的升级检查看的是最新发布
+          awk -v ver="## ${{ steps.ver.outputs.version }}" '$0 == ver { on = 1; next } /^## / { on = 0 } on && /^- /' \
+            android/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/*.apk dist/SHA256SUMS.txt \
+            --title "Kuai Android ${{ steps.ver.outputs.version }}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --latest=false
