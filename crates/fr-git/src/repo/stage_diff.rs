@@ -6,6 +6,7 @@
 use fr_core::i18n::tr;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use fr_core::patch::{self, FileDiff, LineKind};
 use fr_core::repo::DiffAsk;
@@ -54,6 +55,27 @@ pub(super) enum Row {
     Line(usize, usize),
 }
 
+/// 搜索用的一个改动行：视图里第几行、是不是删掉的那一边、那一边的行号、显示的字。
+pub(super) struct SearchLine {
+    pub(super) row: usize,
+    pub(super) old: bool,
+    pub(super) line: u32,
+    pub(super) text: SharedString,
+}
+
+/// 解析好的一份改动（[`StageDiff::parse`]，大的在后台线程上做），配上界面的东西成 [`StageDiff`]。
+pub(super) struct Parsed {
+    file: FileDiff,
+    typechange: bool,
+    rows: Vec<Row>,
+    texts: Vec<SharedString>,
+    inline: Vec<Marks>,
+    widest: Option<usize>,
+    notice: Option<SharedString>,
+    source: Vec<u8>,
+    lines: Arc<Vec<SearchLine>>,
+}
+
 pub(super) struct StageDiff {
     pub(super) area: Area,
     pub(super) entry: Entry,
@@ -84,6 +106,8 @@ pub(super) struct StageDiff {
     pub(super) error: Option<SharedString>,
     /// git 给的原始 diff，重读时拿来比较有没有变
     pub(super) source: Vec<u8>,
+    /// 搜索用的改动行：交给后台去找，不用在界面线程上扫
+    pub(super) lines: Arc<Vec<SearchLine>>,
     /// 这份改动是怎么读的、kuaid 回的 `rev`：按块、按行操作时交回去，kuaid 核对还是这一份
     basis: Option<(DiffAsk, String)>,
 }
@@ -131,6 +155,11 @@ impl StageDiff {
         out: &[u8],
         scroll: UniformListScrollHandle,
     ) -> Self {
+        Self::from_parsed(area, entry, Self::parse(out), scroll)
+    }
+
+    /// 解析、逐行解码、算行内差异：不碰界面，大的补丁放到后台线程上做。
+    pub(super) fn parse(out: &[u8]) -> Parsed {
         let mut parts = patch::parse(out).into_iter();
         let mut file = parts.next().unwrap_or_default();
         // 文件类型改了：git 写成先删掉一个、再新建一个。后面几段的块接到第一段后面，
@@ -189,23 +218,68 @@ impl StageDiff {
             .enumerate()
             .max_by_key(|(_, t)| t.len())
             .map(|(i, _)| i);
-        let selected = vec![false; rows.len()];
         let inline = if file.is_combined() {
             Vec::new()
         } else {
             inline_marks(&file, &rows, &texts)
         };
+        let lines = (rows.iter().enumerate())
+            .filter_map(|(row, kind)| {
+                let Row::Line(hunk, line) = *kind else {
+                    return None;
+                };
+                let line = file.hunks.get(hunk)?.lines.get(line)?;
+                let old = line.kind == LineKind::Removed;
+                Some(SearchLine {
+                    row,
+                    old,
+                    line: if old { line.old_no } else { line.new_no }.unwrap_or(0),
+                    text: texts.get(row)?.clone(),
+                })
+            })
+            .collect();
+        Parsed {
+            file,
+            typechange,
+            rows,
+            texts,
+            inline,
+            widest,
+            notice,
+            source: out.to_vec(),
+            lines: Arc::new(lines),
+        }
+    }
+
+    /// 解析好的配上界面的东西。
+    pub(super) fn from_parsed(
+        area: Area,
+        entry: Entry,
+        parsed: Parsed,
+        scroll: UniformListScrollHandle,
+    ) -> Self {
+        let Parsed {
+            file,
+            typechange,
+            rows,
+            texts,
+            inline,
+            widest,
+            notice,
+            source,
+            lines,
+        } = parsed;
         Self {
             area,
             entry,
             file,
             typechange,
+            selected: vec![false; rows.len()],
             rows,
             texts,
             highlights: Vec::new(),
             highlighted_dark: None,
             inline,
-            selected,
             anchor: None,
             cursor: None,
             dragging: false,
@@ -214,7 +288,8 @@ impl StageDiff {
             scroll,
             notice,
             error: None,
-            source: out.to_vec(),
+            source,
+            lines,
             basis: None,
         }
     }
@@ -309,6 +384,7 @@ impl StageDiff {
             notice: None,
             error: Some(error),
             source: Vec::new(),
+            lines: Arc::default(),
             basis: None,
         }
     }

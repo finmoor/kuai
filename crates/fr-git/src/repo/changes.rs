@@ -105,6 +105,8 @@ pub(super) struct Changes {
     /// 那份改动生成补丁），等操作以后重读的那一份
     diff_gen: u64,
     diff_task: Option<Task<()>>,
+    /// 并排视图在后台解析的那一份（见 `sync_split_diff`）
+    split_task: Option<Task<()>>,
     message: Entity<TextareaState>,
     amend: bool,
     /// 勾选「修改上次提交」时自动填进去的说明；取消勾选时如果没改过就清空
@@ -227,6 +229,7 @@ impl Changes {
             diff_stale: false,
             diff_gen: 0,
             diff_task: None,
+            split_task: None,
             message,
             amend: false,
             amend_message: None,
@@ -1153,6 +1156,21 @@ impl RepoView {
         let generation = self.changes.diff_gen;
         self.changes.diff_task = Some(cx.spawn(async move |this, cx| {
             let result = diff_tools::read_patch(&channel, &ask, ws).await;
+            // 解析、逐行解码在后台做（大的补丁要好一会儿）；内容没变的不用解析
+            let unchanged = this.update(cx, |this, _| match (&result, &this.changes.diff) {
+                (Ok(read), Some(old)) => old.same_source(area, &entry.path, &read.patch),
+                _ => false,
+            });
+            let parsed = match &result {
+                Ok(read) if read.omitted == 0 && matches!(unchanged, Ok(false)) => {
+                    let patch = read.patch.clone();
+                    Some(
+                        cx.background_spawn(async move { StageDiff::parse(&patch) })
+                            .await,
+                    )
+                }
+                _ => None,
+            };
             this.update(cx, |this, cx| {
                 // 选中的文件已经换了：这个结果作废
                 if this.changes.selected.as_ref() != Some(&(area, entry.path.clone())) {
@@ -1183,14 +1201,18 @@ impl RepoView {
                         })
                         .ok();
                 });
-                this.changes.diff = Some(match result {
+                this.changes.diff = Some(match (result, parsed) {
                     // 太大没给内容：不能当成没有改动
-                    Ok(read) if read.omitted > 0 => {
+                    (Ok(read), _) if read.omitted > 0 => {
                         StageDiff::failed(area, entry, diff_tools::too_large(), scroll)
                     }
-                    Ok(read) => StageDiff::new(area, entry, &read.patch, scroll)
+                    (Ok(read), Some(parsed)) => StageDiff::from_parsed(area, entry, parsed, scroll)
                         .with_basis(ask.clone(), read.rev.clone()),
-                    Err(err) => StageDiff::failed(area, entry, format!("{err:#}").into(), scroll),
+                    (Ok(read), None) => StageDiff::new(area, entry, &read.patch, scroll)
+                        .with_basis(ask.clone(), read.rev.clone()),
+                    (Err(err), _) => {
+                        StageDiff::failed(area, entry, format!("{err:#}").into(), scroll)
+                    }
                 });
                 this.sync_split_diff(cx);
                 cx.notify();
@@ -1264,16 +1286,38 @@ impl RepoView {
         self.changes.hold_selection = false;
     }
 
-    /// 并排视图显示的内容跟上 `diff`：同一份补丁交给组件库再解析一遍。不能按行操作的
-    /// （二进制、有冲突的）不走并排视图。
+    /// 并排视图显示的内容跟上 `diff`：同一份补丁交给组件库再解析一遍（在后台，大的补丁要好一会儿）。
+    /// 不能按行操作的（二进制、有冲突的）不走并排视图。
     fn sync_split_diff(&mut self, cx: &mut Context<Self>) {
-        let files = match &self.changes.diff {
-            Some(diff) if diff.editable() && self.split_mode(cx) => {
-                let text = fr_ui::text::decode(diff.source());
-                DiffFile::parse(&fr_ui::text::expand_patch_tabs(&text)).unwrap_or_default()
-            }
-            _ => Vec::new(),
+        let source = match &self.changes.diff {
+            Some(diff) if diff.editable() && self.split_mode(cx) => Some(diff.source().to_vec()),
+            _ => None,
         };
+        let Some(source) = source else {
+            self.changes.split_task = None;
+            self.set_split_files(Vec::new(), cx);
+            return;
+        };
+        self.changes.split_task = Some(cx.spawn(async move |this, cx| {
+            let parse = {
+                let source = source.clone();
+                async move {
+                    let text = fr_ui::text::decode(&source);
+                    DiffFile::parse(&fr_ui::text::expand_patch_tabs(&text)).unwrap_or_default()
+                }
+            };
+            let files = cx.background_spawn(parse).await;
+            this.update(cx, |this, cx| {
+                // 解析期间换了一份改动：作废，等新的那份
+                if (this.changes.diff.as_ref()).is_some_and(|diff| diff.source() == source) {
+                    this.set_split_files(files, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn set_split_files(&mut self, files: Vec<DiffFile>, cx: &mut Context<Self>) {
         let whole = self.changes.whole_file;
         self.changes.split.update(cx, |state, cx| {
             // 整个文件：补丁里带的上下文全都显示；否则只留改动附近三行，别的折起来
@@ -1283,6 +1327,7 @@ impl RepoView {
         });
         self.changes.split_selection = None;
         self.changes.hold_selection = false;
+        cx.notify();
     }
 
     /// 切换「显示整个文件」，重读选中文件的改动。
