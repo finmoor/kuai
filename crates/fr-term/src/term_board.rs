@@ -63,7 +63,6 @@ use fr_ui::settings::{RepoEntry, TermAlerts, TermSlot};
 use fr_ui::term_memory::{self, MachineMemo, Memory, SeenMemo};
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use crate::terminal;
@@ -1287,7 +1286,7 @@ impl TermBoard {
                         this.refresh_meta(cx);
                         cx.notify();
                     }
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             }
@@ -1323,7 +1322,7 @@ impl TermBoard {
                         listed.info.no_sleep = !on;
                         cx.notify();
                     }
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             }

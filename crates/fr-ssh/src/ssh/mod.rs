@@ -886,7 +886,7 @@ impl SshPage {
                 if let Err(err) = closing.await {
                     let text = tf!("结束终端失败：{err}", err = format!("{err:#}"));
                     cx.update(|window, cx| {
-                        window.push_notification(Notification::error(text).autohide(false), cx)
+                        window.push_notification(fr_ui::failure::from_text(&text), cx)
                     })
                     .ok();
                 }

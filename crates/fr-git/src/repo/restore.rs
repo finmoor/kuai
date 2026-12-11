@@ -11,7 +11,6 @@ use fr_core::write::{self, Write, WriteAsk};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use super::RepoView;
@@ -73,7 +72,7 @@ impl RepoView {
                             "无法确定目标版本里有没有此文件，未恢复：{err}",
                             err = format!("{err:#}")
                         );
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                     })
                     .ok();
                     return;

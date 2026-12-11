@@ -221,7 +221,7 @@ impl SshPage {
             cx.update(|window, cx| match (result, was) {
                 (Err(err), _) => {
                     let text = tf!("无法记录输出：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
                 (Ok(_), Some(path)) if !on => {
                     let text = tf!("输出已保存到 {path}", path = path);

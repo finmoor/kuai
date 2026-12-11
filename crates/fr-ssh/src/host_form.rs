@@ -1268,9 +1268,7 @@ impl HostForm {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
                 match done {
-                    Err(text) => {
-                        window.push_notification(Notification::error(text).autohide(false), cx)
-                    }
+                    Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
                     Ok(()) if unbound && !forgot => {
                         let text = match auth {
                             Auth::Password => tr("地址已修改，保存的密码已清除。"),

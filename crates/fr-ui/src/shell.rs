@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
 
 use crate::app_state::AppState;
@@ -25,7 +24,7 @@ const NEW_CONSOLE: u32 = 0x0000_0010;
 /// 启动失败时弹出原因；成功就什么都不做。
 pub fn report(result: Result<(), String>, window: &mut Window, cx: &mut App) {
     if let Err(text) = result {
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(crate::failure::from_text(&text), cx);
     }
 }
 

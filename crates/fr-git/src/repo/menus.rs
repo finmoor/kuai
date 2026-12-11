@@ -1876,7 +1876,7 @@ impl RepoView {
                 // 数不出远程会丢哪些：不能显示成「无」再让人确认
                 if let Some(err) = lost.error.as_ref().or(pushed.error.as_ref()) {
                     let text = tf!("无法核实强制推送的影响，未推送：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                     return;
                 }
                 let push =

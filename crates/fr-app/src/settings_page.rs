@@ -17,7 +17,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
@@ -1612,7 +1611,7 @@ fn swatches(app: &Entity<AppState>, active: &'static str, cx: &App) -> AnyElemen
 /// 设置页里出了错（比如写注册表失败）：在主窗口上弹通知。
 fn report(text: String, cx: &mut App) {
     crate::with_main_window(cx, move |window, cx| {
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     });
 }
 

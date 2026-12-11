@@ -770,7 +770,7 @@ impl RepoView {
                 }
                 Err(err) => {
                     let text = tf!("读取补丁文件失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();

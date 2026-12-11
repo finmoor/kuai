@@ -496,7 +496,7 @@ impl FilesView {
     }
 
     fn fail(text: String, window: &mut Window, cx: &mut App) {
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     }
 
     /// 列出 `path`（空的是主目录）。

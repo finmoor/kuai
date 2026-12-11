@@ -2240,7 +2240,7 @@ impl TermOverview {
         });
         let Some(connecting) = connecting else {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
-            window.push_notification(Notification::error(text).autohide(false), cx);
+            window.push_notification(fr_ui::failure::from_text(&text), cx);
             if let Some(first) = first {
                 self.restore_composer(Some(entry), first.prompt, Vec::new(), window, cx);
             }
@@ -2300,7 +2300,7 @@ impl TermOverview {
                 }
                 Err(err) => {
                     let text = tf!("终端启动失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                     if let Some(first) = first {
                         this.restore_composer(Some(entry), first.prompt, Vec::new(), window, cx);
                     }
@@ -2349,7 +2349,7 @@ impl TermOverview {
         };
         if !local && connecting.is_none() {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
-            window.push_notification(Notification::error(text).autohide(false), cx);
+            window.push_notification(fr_ui::failure::from_text(&text), cx);
             let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
             return self.restore_composer(begin.repo, prompt, begin.drafts, window, cx);
         }
@@ -2395,7 +2395,7 @@ impl TermOverview {
                 }
                 Err(err) => {
                     let text = tf!("终端启动失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                     let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
                     this.restore_composer(begin.repo, prompt, begin.drafts, window, cx);
                 }
@@ -2423,7 +2423,7 @@ impl TermOverview {
         });
         let Some(connecting) = connecting else {
             let text = tf!("终端启动失败：{err}", err = tr("未找到主机设置"));
-            window.push_notification(Notification::error(text).autohide(false), cx);
+            window.push_notification(fr_ui::failure::from_text(&text), cx);
             if let Some(first) = first {
                 self.restore_composer(None, first.prompt, Vec::new(), window, cx);
             }
@@ -2464,7 +2464,7 @@ impl TermOverview {
                 }
                 Err(err) => {
                     let text = tf!("终端启动失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                     if let Some(first) = first {
                         this.restore_composer(None, first.prompt, Vec::new(), window, cx);
                     }
@@ -2864,7 +2864,7 @@ impl TermOverview {
             true => tf!("终端重启失败：{err}", err),
             false => tf!("结束终端失败：{err}", err),
         };
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     }
 
     fn end_now(
@@ -2966,7 +2966,7 @@ impl TermOverview {
                 match archive {
                     true => {
                         let text = tf!("归档失败：{err}", err = format!("{err:#}"));
-                        window.push_notification(Notification::error(text).autohide(false), cx);
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
                     }
                     false => Self::failed(false, &format!("{err:#}"), window, cx),
                 }
@@ -3504,7 +3504,7 @@ impl TermOverview {
                 }
                 Err(err) => {
                     let text = tf!("转交失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();
