@@ -4230,5 +4230,9 @@
   "{place} 中以下 {count} 个同名项将被替换（同名目录合并）：\n\n{list}": "These {count} {count|item|items} in {place} will be replaced (folders with the same name are merged):\n\n{list}",
   "预设中的 $branch、$sha 等变量只在 Git 页展开，此处按原样运行。": "Variables such as $branch and $sha in the preset are expanded only on the Git page. The command runs as written here.",
   "无法确认克隆是否已中止：{err}": "Could not confirm whether the clone stopped: {err}",
-  "没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。": "No matches. There are too many files, so only the first {n} were searched. Enter a more specific path."
+  "没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。": "No matches. There are too many files, so only the first {n} were searched. Enter a more specific path.",
+  "SSH 页": "SSH page",
+  "SSH（Ctrl+Shift+H）": "SSH (Ctrl+Shift+H)",
+  "直接登录主机的终端和文件，不安装 kuaid。": "Sign in to a host's terminal and files directly, without installing kuaid.",
+  "打开 SSH 页": "Open the SSH page"
 }

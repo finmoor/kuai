@@ -433,9 +433,10 @@ impl Workspace {
             narrow,
             cx,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Ssh, window, cx)))
-        .when(narrow, |seg| {
-            seg.tooltip(|window, cx| ui::tip("SSH", window, cx))
+        .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx)))
+        .tooltip(|window, cx| {
+            let text = fr_ui::keymap::with_key(tr("SSH（Ctrl+Shift+H）"), "page.ssh", cx);
+            ui::tip(text, window, cx)
         });
         let admin = self.render_admin_tab(cx);
         // Linux 上标题栏是自己画的，关闭按钮默认直接关窗口，不经 `on_window_should_close`：
