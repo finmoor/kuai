@@ -17,7 +17,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
@@ -99,7 +98,7 @@ fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Trash)
-                    .tooltip(tr("删除：下次用到这台主机时再询问"))
+                    .tooltip(tr("删除：下次使用此主机时再询问"))
                     .on_click(move |_, _, cx| {
                         let host = drop_host.clone();
                         drop_app.update(cx, |app, cx| {
@@ -246,7 +245,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。",
+                "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。改动随下一条消息生效，已排定的请在对话中取消。",
             ))
         };
         let auto_fetch = {
@@ -1627,7 +1626,7 @@ fn swatches(app: &Entity<AppState>, active: &'static str, cx: &App) -> AnyElemen
 /// 设置页里出了错（比如写注册表失败）：在主窗口上弹通知。
 fn report(text: String, cx: &mut App) {
     crate::with_main_window(cx, move |window, cx| {
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     });
 }
 

@@ -606,6 +606,15 @@ async fn pump(
     }
 }
 
+/// 写进程序的是用户敲的字、粘贴的东西（休眠着时要提示点「继续」），不是鼠标、焦点这些转义序列。
+fn typed(bytes: &[u8]) -> bool {
+    match bytes.first() {
+        Some(0x1b) => bytes.starts_with(b"\x1b[200~"),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 fn quoted(program: &str) -> String {
     if program.contains([' ', '\t']) && !program.starts_with('"') {
         format!("\"{program}\"")
@@ -631,8 +640,20 @@ struct Sending {
     _task: Task<()>,
 }
 
-/// 用户敲的字另外交给它一份（见 [`TerminalView::on_typed`]）。
-pub type TypedHook = Rc<dyn Fn(&[u8], &mut App)>;
+/// 用户往终端里敲的（[`TerminalView::on_typed`] 收到的）。「同时输入」时别的终端按自己的模式再编一遍
+/// （[`TerminalView::mirror`]）：括号粘贴、方向键的应用模式各个终端可能不一样，不照搬这边编好的字节。
+#[derive(Clone, Debug)]
+pub enum Typed {
+    /// 粘贴的文字（没包括号粘贴的标记）
+    Paste(String),
+    /// 按的键（不是普通打字的那些，见 `keys::encode`）
+    Key(gpui_kit::Keystroke),
+    /// 别的（输入法上屏的字、Ctrl+C、贴的文件路径）：原样写
+    Bytes(Vec<u8>),
+}
+
+/// 用户敲的另外交给它一份（见 [`TerminalView::on_typed`]）。
+pub type TypedHook = Rc<dyn Fn(&Typed, &mut App)>;
 
 /// 从外面拖进来的文件交给它（见 [`TerminalView::on_dropped`]）。
 pub type DropHook = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
@@ -1125,8 +1146,12 @@ impl TerminalView {
         self.drop_hook = Some(hook);
     }
 
-    /// 别的终端里敲的字照样写进这个终端（「同时输入」），不再交给 [`Self::on_typed`] 的那一头。
-    pub fn mirror(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    /// 别的终端里敲的照样写进这个终端（「同时输入」），按这个终端自己的模式编（见 [`Typed`]），不再
+    /// 交给 [`Self::on_typed`] 的那一头。
+    pub fn mirror(&mut self, typed: &Typed, cx: &mut Context<Self>) {
+        let Some(bytes) = keys::encode_typed(typed, self.mode()) else {
+            return;
+        };
         if let Some(session) = &self.session {
             let mut term = session.term.lock();
             term.scroll_display(Scroll::Bottom);
@@ -1241,7 +1266,8 @@ impl TerminalView {
         self.run = start;
     }
 
-    /// 交给 kuaid 输入的 `run`（新开、重启时；接上已有的会话不输入）。
+    /// 交给 kuaid 输入的 `run`（新开、重启时；接上已有的会话不输入）。命令里还留着仓库变量的（不是
+    /// 从 Git 页开的）由 kuaid 照仓库换。
     fn run_launch(&self) -> Option<fr_core::protocol::TermLaunch> {
         let start = self.run.as_ref().filter(|_| self.run_armed)?;
         Some(fr_core::protocol::TermLaunch {
@@ -1252,6 +1278,7 @@ impl TerminalView {
                 exits: false,
             },
             prompt: String::new(),
+            repo_vars: fr_ui::presets::repo_vars_in(&start.command),
         })
     }
 
@@ -1792,11 +1819,11 @@ impl TerminalView {
         self.run_give_up = None;
     }
 
-    /// 往程序的输入里写。休眠着的不写：敲了字（不是鼠标、焦点这些转义序列）的提示点「继续」。
+    /// 往程序的输入里写。休眠着的不写：敲了字、粘贴了（不是鼠标、焦点这些转义序列）的提示点「继续」。
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let bytes = bytes.into();
         if self.dormant.get() {
-            if bytes.first().is_some_and(|first| *first != 0x1b) {
+            if typed(&bytes) {
                 self.blocked.set(true);
             }
             return;
@@ -1823,12 +1850,16 @@ impl TerminalView {
 
     /// 用户敲进去的东西（粘贴、输入法）：先回到最底下、去掉选区，再写。
     fn input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        self.type_bytes(bytes, false, cx);
+        self.type_in(Typed::Bytes(bytes), false, cx);
     }
 
-    /// 写用户敲的东西。往回翻着、输入区固定住时画面不动（看得见输入区里打的字），`enter`（按的是
-    /// 回车）才回到最底下；没固定住时和原来一样，一打字就回到最底下，不然看不见光标。
-    fn type_bytes(&mut self, bytes: Vec<u8>, enter: bool, cx: &mut Context<Self>) {
+    /// 写用户敲的东西（按这个终端的模式编好，见 [`Typed`]）。往回翻着、输入区固定住时画面不动（看得见
+    /// 输入区里打的字），`enter`（按的是回车）才回到最底下；没固定住时和原来一样，一打字就回到最底下，
+    /// 不然看不见光标。
+    fn type_in(&mut self, typed: Typed, enter: bool, cx: &mut Context<Self>) {
+        let Some(bytes) = keys::encode_typed(&typed, self.mode()) else {
+            return;
+        };
         // 这边在往里输入：「只看」的画面把大小要过来（见 `wants_size`）
         self.size_wanted = true;
         // 用户抢先敲了：预设的命令不替他输入了
@@ -1848,7 +1879,7 @@ impl TerminalView {
             term.selection = None;
         }
         if let Some(hook) = self.typed_hook.clone() {
-            hook(&bytes, cx);
+            hook(&typed, cx);
         }
         self.write(bytes);
         cx.notify();
@@ -1937,7 +1968,7 @@ impl TerminalView {
             return false;
         }
         log::info!("Ctrl+Shift+C：Kuai 没选字，刚在程序里拖选过，当 Ctrl+C 转给程序");
-        self.type_bytes(vec![0x03], false, cx);
+        self.type_in(Typed::Bytes(vec![0x03]), false, cx);
         true
     }
 
@@ -1971,8 +2002,7 @@ impl TerminalView {
         };
         match attach::from_clipboard(item, false, chrono::Local::now()) {
             Some(attach::Pasted::Text(text)) => {
-                let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
-                self.input(keys::paste(&text, bracketed), cx);
+                self.type_in(Typed::Paste(text), false, cx);
                 if mixed {
                     self.flash = Some(tr("已粘贴文字。按 Alt+V 发送剪贴板中的图片或文件。").into());
                 }
@@ -2028,6 +2058,8 @@ impl TerminalView {
         self.flash = None;
         let refuse = if !self.is_alive() {
             Some(tr("终端未运行，无法发送。"))
+        } else if self.asleep(cx) {
+            Some(tr("会话已休眠，点击「继续」后再发送。"))
         } else if self.sending.is_some() {
             Some(tr("上一批文件仍在发送。"))
         } else {
@@ -2168,6 +2200,12 @@ impl TerminalView {
         if paths.is_empty() {
             return;
         }
+        // 传的这一会儿休眠了：贴不进去，说一声，不悄悄丢掉
+        if self.asleep(cx) {
+            self.flash = Some(tr("会话已休眠，未贴入文件路径。").into());
+            cx.notify();
+            return;
+        }
         let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
         let windows = self.session.as_ref().is_some_and(Session::on_windows);
         self.input(attach::paste_paths(paths, bracketed, windows), cx);
@@ -2230,6 +2268,24 @@ impl TerminalView {
             return;
         }
         if !self.is_alive() {
+            // 只读的画面（归档、任务回放、程序结束了）照样能复制、Shift+翻页往回看
+            let only_ctrl = mods.control && !mods.alt && !mods.platform;
+            if only_ctrl && key == "c" && (mods.shift || self.selected_text().is_some()) {
+                self.copy(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if mods.shift && !mods.control && !mods.alt && matches!(key, "pageup" | "pagedown") {
+                if let Some(session) = &self.session {
+                    session.term.lock().scroll_display(match key {
+                        "pageup" => Scroll::PageUp,
+                        _ => Scroll::PageDown,
+                    });
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             // 正在连的时候按回车不管；连接断了是重新接上，别的是重新开
             if key == "enter" && self.connecting.is_none() && self.watch.is_none() {
                 // 进程结束了按 Enter 是重新启动：从预设开的再输入一遍；连接断了只是重新接上，不再输入
@@ -2286,13 +2342,13 @@ impl TerminalView {
             return;
         }
         let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
-        if let Some(bytes) = keys::encode(keystroke, app_cursor) {
+        if keys::encode(keystroke, app_cursor).is_some() {
             // 只是一个回车（不是 Shift、Alt 加回车那种换行）：发出去一条消息
             let enter = key == "enter" && !mods.modified();
             if enter {
                 self.record_mark();
             }
-            self.type_bytes(bytes, enter, cx);
+            self.type_in(Typed::Key(keystroke.clone()), enter, cx);
             cx.stop_propagation();
         }
     }
@@ -2344,6 +2400,10 @@ impl TerminalView {
     /// Shift、没往回翻时交给它，给的是它要的那几样模式。按着 Shift 是 Kuai 自己选字（和 Windows
     /// 终端一样）。原来只把滚轮报给程序，点击、拖动都留给自己选字，opencode 的按钮点不了。
     fn mouse_mode(&self, shift: bool) -> Option<TermMode> {
+        // 程序不在了（归档、任务回放、结束了、连接断了）：画面上留着的鼠标模式不算，Kuai 自己选字、滚动
+        if !self.is_alive() {
+            return None;
+        }
         let session = self.session.as_ref()?;
         let term = session.term.lock();
         let mode = *term.mode();
@@ -2691,22 +2751,10 @@ fn not_found_line(line: &str, word: &str) -> bool {
             || lower.contains("不是内部或外部命令"))
 }
 
-/// 常用的几个程序的安装命令，和装的时候要不要 npm。Claude Code 用官方安装脚本：不要 Node.js，普通
-/// 用户就能装。原来给的是 `npm install -g`，新开的 VPS 上没有 npm，系统源的 Node.js 版本又不够新，
-/// 普通用户全局安装还没有权限（在全新的 Ubuntu 24.04 上实测）。`windows` 是终端里的
-/// shell 在 Windows 上：可能是 PowerShell、命令提示符或 Git Bash，所以交给 `powershell` 去跑，
-/// 哪种 shell 里都能直接运行。
+/// 常用的几个程序的安装命令，和装的时候要不要 npm：和「AI 程序」的安装按钮同一份
+/// （[`fr_core::programs::Program::install`]）。`windows` 是终端里的 shell 在 Windows 上。
 fn install_command(word: &str, windows: bool) -> Option<(&'static str, bool)> {
-    match (word, windows) {
-        ("claude", false) => Some(("curl -fsSL https://claude.ai/install.sh | bash", false)),
-        ("claude", true) => Some((
-            r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
-            false,
-        )),
-        ("codex", _) => Some(("npm install -g @openai/codex", true)),
-        ("opencode", _) => Some(("npm install -g opencode-ai", true)),
-        _ => None,
-    }
+    fr_core::programs::Program::of_bin(word)?.install(windows)
 }
 
 /// 把 `%USERPROFILE%\.local\bin` 加进用户的 PATH。Windows 上 Claude Code 的官方安装脚本装在那里，
@@ -3242,6 +3290,8 @@ struct Frame {
     background: Hsla,
     focused: bool,
     marked: Option<String>,
+    /// 组的字画在哪一格（第几行、第几列），候选框也跟着它；和光标分开：恢复中光标不画、组字照画
+    marked_at: Option<(usize, usize)>,
     /// 画字用的字体（不带粗体、斜体）和字号
     font: Font,
     font_size: Pixels,
@@ -3334,6 +3384,11 @@ fn prepaint(
         let fixed_top = (fixed.len > 0).then_some(split);
         (rects, shapes, runs, cursor, dashes, fixed_top, flash)
     };
+    let (draw_cursor, anchor) = cursor_use(this.is_alive(), this.slept(cx).map(|s| s.waking));
+    let marked_at = cursor
+        .as_ref()
+        .filter(|_| anchor)
+        .map(|cursor| (cursor.row, cursor.col));
     let mut frame = Frame {
         origin: bounds.origin,
         cell,
@@ -3341,22 +3396,19 @@ fn prepaint(
         shapes,
         runs,
         dashes,
-        // 进程结束了、够不着了就不画光标；休眠的画面是存下的，也不画
-        cursor: cursor.filter(|_| this.is_alive() && this.slept(cx).is_none()),
+        cursor: cursor.filter(|_| draw_cursor),
         foreground: palette.foreground,
         background: palette.background,
         focused,
         marked: this.marked.clone(),
+        marked_at,
         font: base_font,
         font_size,
         fixed_top: fixed,
         flash,
         accents,
     };
-    let cursor_bounds = frame
-        .cursor
-        .as_ref()
-        .map(|cursor| frame.cell_bounds(cursor.row, cursor.col, 1));
+    let cursor_bounds = marked_at.map(|(row, col)| frame.cell_bounds(row, col, 1));
     // 闪到「灭」的那半拍不画光标；它的位置照记（输入法的候选框跟着它）
     if this.blink_hidden && focused && this.marked.is_none() {
         frame.cursor = None;
@@ -3386,6 +3438,16 @@ fn prepaint(
         window.invalidate_character_coordinates();
     }
     Some(frame)
+}
+
+/// 光标画不画、给不给输入法当位置（组的字画在那里、候选框跟着它）。`slept` 是休眠着时在不在恢复。
+/// 进程结束了、够不着了都不要；休眠的画面是存下的，光标不画；恢复中敲的字会送出，位置照给。
+fn cursor_use(alive: bool, slept: Option<bool>) -> (bool, bool) {
+    match slept {
+        _ if !alive => (false, false),
+        None => (true, true),
+        Some(waking) => (false, waking),
+    }
 }
 
 type Snapshot = (
@@ -3801,7 +3863,7 @@ fn paint_frame(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &
             }
         }
         // 输入法正在组的字：画在光标那里，带下划线
-        if let (Some(marked), Some(cursor)) = (&frame.marked, &frame.cursor) {
+        if let (Some(marked), Some((row, col))) = (&frame.marked, frame.marked_at) {
             let text: SharedString = marked.clone().into();
             let style = Style {
                 color: frame.foreground,
@@ -3816,7 +3878,7 @@ fn paint_frame(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &
                 &[text_run(text.len(), style, &frame.font)],
                 None,
             );
-            let mut origin = frame.cell_bounds(cursor.row, cursor.col, 1).origin;
+            let mut origin = frame.cell_bounds(row, col, 1).origin;
             // 光标靠近右边、放不下时往左挪，不让正在组的字被裁掉
             let right = bounds.origin.x + bounds.size.width;
             if origin.x + line.width > right {
@@ -3848,9 +3910,27 @@ mod tests {
     // 不能 `use super::*`：那样 `#[test]` 会变成界面库里同名的那个宏
     use super::{
         CursorShape, Feed, Grid, Palette, Processor, Proxy, Term, TermEvent, session_key,
-        session_number, snapshot,
+        session_number, snapshot, typed,
     };
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn 恢复中光标不画_组字和候选框照样有位置_休眠着都没有() {
+        assert_eq!(super::cursor_use(true, None), (true, true));
+        assert_eq!(super::cursor_use(true, Some(true)), (false, true));
+        assert_eq!(super::cursor_use(true, Some(false)), (false, false));
+        assert_eq!(super::cursor_use(false, None), (false, false));
+    }
+
+    #[test]
+    fn 休眠时敲字和粘贴要提示_鼠标焦点的转义不算() {
+        assert!(typed(b"a"));
+        assert!(typed(b"\r"));
+        assert!(typed(b"\x1b[200~/tmp/a.png\x1b[201~"), "括号粘贴");
+        assert!(!typed(b"\x1b[I"), "焦点");
+        assert!(!typed(b"\x1b[<0;3;4M"), "鼠标");
+        assert!(!typed(b""));
+    }
 
     #[test]
     fn 有新内容的唤醒排着的只有一个() {
@@ -4109,8 +4189,9 @@ mod missing_tests {
             ))
         );
         assert_eq!(
-            install_command("opencode", false).map(|(_, npm)| npm),
-            Some(true)
+            install_command("opencode", false),
+            Some(("npm install -g @opencode/cli", true)),
+            "和「AI 程序」装同一个包（OpenCode 2）"
         );
         assert_eq!(
             install_command("codex", false).map(|(_, npm)| npm),

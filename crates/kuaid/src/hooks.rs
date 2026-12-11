@@ -168,7 +168,8 @@ struct Found<'a> {
     files: &'a Path,
     cwd: &'a Path,
     /// 参数是命令前面设的环境变量
-    codex_notify: fn(&[(String, String)]) -> Notify,
+    /// 预设命令运行时用户的 Codex 配的 `notify`（[`codex_notify_set`]）
+    codex_notify: fn(&str) -> Notify,
 }
 
 /// 用户的 Codex 配的 `notify`。
@@ -204,7 +205,7 @@ fn with_hooks(command: &str, found: &Found) -> Option<String> {
                 return None;
             }
             let mut words = vec![forward(found.entry), "hook".into(), "codex".into()];
-            match (found.codex_notify)(&fr_core::task::command_env(command)) {
+            match (found.codex_notify)(command) {
                 Notify::None => {}
                 Notify::Command(theirs) => {
                     words.push("--".into());
@@ -316,9 +317,18 @@ fn write_settings(dir: &Path, settings: &Value) -> Option<PathBuf> {
         return Some(path);
     }
     std::fs::create_dir_all(dir).ok()?;
-    let temp = dir.join(format!(".{}.tmp", std::process::id()));
-    std::fs::write(&temp, &text).ok()?;
-    std::fs::rename(&temp, &path).ok()?;
+    // 临时文件每次一个：几个终端同时开、同时恢复时各写各的，不会把别人的内容改名到自己的名字上
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!(".{}-{n}.tmp", std::process::id()));
+    let written = std::fs::write(&temp, &text).and_then(|()| std::fs::rename(&temp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+        // 别人刚写了同样的内容（同名就是同样的设置）
+        return std::fs::read_to_string(&path)
+            .is_ok_and(|old| old == text)
+            .then_some(path);
+    }
     Some(path)
 }
 
@@ -332,15 +342,18 @@ fn forward(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// 用户的 Codex 配的 `notify`：`CODEX_HOME`（命令前面设的优先）下 `config.toml` 的顶层。
-fn codex_notify_set(env: &[(String, String)]) -> Notify {
-    let home = (env.iter().rev().find(|(name, _)| name == "CODEX_HOME"))
-        .map(|(_, value)| match value.strip_prefix("~/") {
-            Some(rest) => crate::dirs::home_dir().join(rest),
-            None => PathBuf::from(value),
-        })
-        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
-        .unwrap_or_else(|| crate::dirs::home_dir().join(".codex"));
+/// 用户的 Codex 配的 `notify`：预设命令 `command` 运行时的 `CODEX_HOME`（和模型、信任同一套：登录
+/// shell 里设的、命令前面写的，见 [`crate::launch_env::Env`]）下 `config.toml` 的顶层。环境读不到、
+/// 目录认不出时说不准，回 [`Notify::Unknown`]：不接管用户的 `notify`。
+fn codex_notify_set(command: &str) -> Notify {
+    let env = crate::launch_env::Env::for_command(command);
+    if env.check().is_err() {
+        return Notify::Unknown;
+    }
+    let home = match env.dir("CODEX_HOME") {
+        Ok(dir) => dir.unwrap_or_else(|| env.home().join(".codex")),
+        Err(_) => return Notify::Unknown,
+    };
     let text = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
     top_level_notify(&text)
 }
@@ -404,6 +417,31 @@ mod tests {
             cwd,
             codex_notify: |_| Notify::None,
         }
+    }
+
+    #[test]
+    fn 同时合几份不同的设置_各自的文件内容是自己的() {
+        let dir = scratch("concurrent");
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let settings = json!({ "env": { "N": n.to_string() } });
+                    let path = write_settings(&dir, &settings).unwrap();
+                    let read: Value =
+                        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                    assert_eq!(read, settings);
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let left: Vec<_> = (std::fs::read_dir(&dir).unwrap().flatten())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "不留临时文件");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

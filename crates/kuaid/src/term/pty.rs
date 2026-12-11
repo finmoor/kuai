@@ -81,7 +81,7 @@ impl Pty {
             .open(&slave_path)
             .with_context(|| tf!("无法打开 {path}", path = slave_path))?;
 
-        let shell = login_shell();
+        let (shell, shell_args) = pick_shell(&spawn.shell);
         let mut cmd = match spawn.program.split_first() {
             // 不是 shell（SSH 会话的 ssh）：原样起它
             Some((program, args)) => {
@@ -93,7 +93,7 @@ impl Pty {
                 let name = shell.rsplit('/').next().unwrap_or("sh");
                 let mut cmd = Command::new(&shell);
                 // 名字前面加 - ：shell 按登录 shell 启动，会读 profile
-                cmd.arg0(format!("-{name}"));
+                cmd.arg0(format!("-{name}")).args(&shell_args);
                 cmd
             }
         };
@@ -504,4 +504,28 @@ pub(crate) fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String,
 /// 给 [`super::Registry`] 用的：开一个真的伪终端。
 pub fn spawner() -> super::Spawner {
     Box::new(|spawn| Ok(Box::new(Pty::spawn(spawn)?) as Box<dyn Backend>))
+}
+
+/// 开哪个 shell、带什么参数：客户端点名的（`chosen`，本机终端设置里选的程序和参数）照它，没点名的
+/// 用登录 shell。
+fn pick_shell(chosen: &[String]) -> (String, Vec<String>) {
+    match chosen.split_first() {
+        Some((program, args)) => (program.clone(), args.to_vec()),
+        None => (login_shell(), Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{login_shell, pick_shell};
+
+    #[test]
+    fn 本机终端照设置里选的_shell_开_没选的用登录_shell() {
+        let chosen = ["/usr/bin/zsh".to_string(), "-i".to_string()];
+        assert_eq!(
+            pick_shell(&chosen),
+            ("/usr/bin/zsh".into(), vec!["-i".into()])
+        );
+        assert_eq!(pick_shell(&[]), (login_shell(), Vec::new()));
+    }
 }

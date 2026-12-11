@@ -34,8 +34,6 @@ pub(crate) struct Spot {
     pub(crate) host: Option<String>,
     /// 完整的路径
     pub(crate) path: String,
-    /// 这边存着的密码、口令（见 [`fr_ui::app_state::AppState::ssh_secrets`]）
-    pub(crate) secrets: BTreeMap<String, String>,
 }
 
 impl Spot {
@@ -45,7 +43,6 @@ impl Spot {
                 host: self.host.clone(),
                 path: path.to_string(),
             },
-            secrets: self.secrets.clone(),
             ..Default::default()
         }
     }
@@ -128,8 +125,6 @@ async fn copy(
     stop: &Stop,
     report: &mut (dyn FnMut(SftpProgress) + Send),
 ) -> Result<(u32, u64)> {
-    let mut secrets = from.secrets;
-    secrets.extend(to.secrets);
     let ask = SftpCopy {
         from: Place {
             host: from.host,
@@ -140,7 +135,7 @@ async fn copy(
             path: to.path,
         },
         overwrite,
-        secrets,
+        secrets: BTreeMap::new(),
     };
     // 取消时丢掉这个流，kuaid 那边跟着停下
     let mut stream = from.conn.sftp_copy(ask);
@@ -196,6 +191,14 @@ async fn relay(
         let dir = join(&from.path, &rel);
         let listing = or_stop(stop, from.conn.sftp_list(from.ask(&dir))).await?;
         for entry in listing.entries {
+            // 名字要拼到目标目录下面，主机回的不可信（旧版 kuaid 不查）：带分隔符、`..`、控制字符的
+            // 拼出来会走出目标目录
+            if !fr_core::protocol::sftp_name_ok(&entry.name) {
+                bail!(tf!(
+                    "无法传输 {name}：名称含有不支持的字符",
+                    name = entry.name
+                ));
+            }
             let child = join(&rel, &entry.name);
             match (entry.dir, entry.link) {
                 (true, true) => {}

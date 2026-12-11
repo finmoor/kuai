@@ -95,6 +95,8 @@ const STARTUP_FAILED: &str = "startup-failed";
 const WORK_PREFIX: &str = "download-";
 /// 解压版换文件时，原来的文件先挪进程序文件夹里的这个文件夹（后面接进程号），见 [`Swap`]
 const OLD_PREFIX: &str = ".kuai-update-old-";
+/// 还原没成时留下的原文件（[`Swap::undo`]）：启动时不清理，等人自己处理
+const KEPT_PREFIX: &str = ".kuai-update-kept";
 
 /// 每次下载的编号：取消以后马上重下，新的一次用新的工作目录，旧线程还在写也碰不到它。
 static NEXT_DOWNLOAD: AtomicU64 = AtomicU64::new(0);
@@ -187,6 +189,8 @@ pub enum Stage {
         release: Release,
         got: Arc<AtomicU64>,
         cancel: Arc<AtomicBool>,
+        /// 下载线程已经把这次的结果放进了暂存目录（在 [`PUBLISH`] 锁里设）
+        published: Arc<AtomicBool>,
     },
     /// 下好、对过校验值、放进了暂存目录，等重启
     Ready(Release),
@@ -474,13 +478,19 @@ impl Updater {
         }
         let got = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(AtomicBool::new(false));
         let (tx, mut rx) = oneshot::channel();
         let spawned = {
-            let (release, got, cancel) = (release.clone(), got.clone(), cancel.clone());
+            let (release, got, cancel, published) = (
+                release.clone(),
+                got.clone(),
+                cancel.clone(),
+                published.clone(),
+            );
             std::thread::Builder::new()
                 .name("kuai-update".into())
                 .spawn(move || {
-                    let _ = tx.send(fetch_and_stage(&release, &got, &cancel));
+                    let _ = tx.send(fetch_and_stage(&release, &got, &cancel, &published));
                 })
         };
         if let Err(err) = spawned {
@@ -497,6 +507,7 @@ impl Updater {
             release: release.clone(),
             got,
             cancel,
+            published,
         };
         cx.notify();
         self._work = Some(cx.spawn(async move |this, cx| {
@@ -540,14 +551,25 @@ impl Updater {
     /// 不下了。
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Stage::Downloading {
-            release, cancel, ..
+            release,
+            cancel,
+            published,
+            ..
         } = &self.stage
         {
             // 和放进暂存目录互斥：取消以后那个线程不会再把它放进去
             let publishing = PUBLISH.lock();
             cancel.store(true, Ordering::Relaxed);
+            // 线程已经放进去了、界面还没轮询到：撤掉这次放进去的，不然下次启动照样换上。
+            // 撤不掉就如实显示已下好
+            let kept = published.load(Ordering::Relaxed)
+                && fs::remove_dir_all(staging_dir(&release.version)).is_err();
             drop(publishing);
-            self.stage = Stage::Available(release.clone());
+            self.stage = if kept {
+                Stage::Ready(release.clone())
+            } else {
+                Stage::Available(release.clone())
+            };
             self._work = None;
             cx.notify();
         }
@@ -580,7 +602,7 @@ impl Updater {
         };
         let release = release.clone();
         if self.installed {
-            return match relaunch(Path::new(fr_ui::packaging::DEB_EXE)) {
+            return match relaunch(Path::new(fr_ui::packaging::DEB_EXE), false) {
                 Ok(()) => true,
                 Err(err) => {
                     self.installed = false;
@@ -598,7 +620,7 @@ impl Updater {
             self.install_deb_in_background(release, staging, cx);
             return false;
         }
-        match install_and_launch(&staging) {
+        match install_and_launch(&staging, &Carry::default()) {
             Ok(()) => true,
             Err(err) => {
                 let problem = Problem::Install(format!("{err:#}"));
@@ -665,8 +687,9 @@ impl Updater {
 
 /// 启动时（画任何界面之前）：上次下好了新版本、没点重启就退出了，先换上，再拉起新版本。
 /// 返回 true 表示新版本已经拉起来了，这个进程该退出了。.deb 的不在这时装：要弹管理员认证，
-/// 还没开窗口就弹会让人摸不着头脑。
-pub fn apply_staged_at_startup() -> bool {
+/// 还没开窗口就弹会让人摸不着头脑。`minimized`、`open` 是这次启动带的（开机自启的最小化、
+/// 要打开的目录），拉起的新版本照样带上。
+pub fn apply_staged_at_startup(minimized: bool, open: Option<&str>) -> bool {
     if install_dir().is_err() {
         return false;
     }
@@ -680,7 +703,11 @@ pub fn apply_staged_at_startup() -> bool {
     if peek_done_mark().as_deref() == Some(env!("CARGO_PKG_VERSION")) {
         return false;
     }
-    match install_and_launch(&staging_dir(&version)) {
+    let carry = Carry {
+        minimized,
+        open: open.map(str::to_string),
+    };
+    match install_and_launch(&staging_dir(&version), &carry) {
         Ok(()) => true,
         Err(err) => {
             // 原来只记日志、暂存的留着，每次启动都再试一遍同一个版本，界面上什么都看不到。
@@ -1002,7 +1029,12 @@ fn write_new(from: &Path, to: &Path) -> Result<File> {
 }
 
 /// 在下载线程里跑：下载、核对校验值、放进暂存目录（安装程序直接放，发布包解压）。
-fn fetch_and_stage(release: &Release, got: &AtomicU64, cancel: &AtomicBool) -> Result<(), Problem> {
+fn fetch_and_stage(
+    release: &Release,
+    got: &AtomicU64,
+    cancel: &AtomicBool,
+    published: &AtomicBool,
+) -> Result<(), Problem> {
     let Some(expected) = &release.asset.sha256 else {
         return Err(Problem::Download(tr("GitHub 未提供文件校验值").into()));
     };
@@ -1022,7 +1054,9 @@ fn fetch_and_stage(release: &Release, got: &AtomicU64, cancel: &AtomicBool) -> R
         if staging.exists() {
             fs::remove_dir_all(&staging).map_err(|err| Problem::Install(err.to_string()))?;
         }
-        fs::rename(&staged, &staging).map_err(|err| Problem::Install(err.to_string()))
+        fs::rename(&staged, &staging).map_err(|err| Problem::Install(err.to_string()))?;
+        published.store(true, Ordering::Relaxed);
+        Ok(())
     });
     let _ = fs::remove_dir_all(&work);
     result
@@ -1314,20 +1348,28 @@ fn common_top(entries: &[(PathBuf, bool)]) -> Option<PathBuf> {
 // ---------- 换上 ----------
 
 /// 换上暂存目录里的新版本，打开新的 Kuai。成功后调用方马上退出。
-fn install_and_launch(staging: &Path) -> Result<()> {
+fn install_and_launch(staging: &Path, carry: &Carry) -> Result<()> {
     verify_staged(staging)?;
     let setup = staging.join(SETUP_EXE);
     if setup.is_file() {
-        return run_setup(&setup);
+        return run_setup(&setup, carry);
     }
     let appimage = staging.join(APPIMAGE_FILE);
     if appimage.is_file() {
         let file = replace_appimage(&appimage)?;
         let _ = fs::remove_dir_all(staging);
-        return relaunch(&file);
+        return relaunch(&file, carry.minimized);
     }
     let exe = install(staging)?;
-    relaunch(&exe)
+    relaunch(&exe, carry.minimized)
+}
+
+/// 拉起新版本时要带过去的。启动时换上新版本的，开机自启的最小化和要打开的目录照样带上
+/// （原来都丢了：开机自启弹出窗口，命令行给的目录不打开）；人点「重启」的用默认值。
+#[derive(Default)]
+struct Carry {
+    minimized: bool,
+    open: Option<String>,
 }
 
 /// 提权以后跑的（`$1` 是暂存的 .deb，`$2` 是它该有的 SHA-256）：先拷进只有 root 能写的临时
@@ -1410,7 +1452,7 @@ fn replace_appimage(staged: &Path) -> Result<PathBuf> {
 /// 安装版：在后台跑新的安装程序，不弹向导。它先等这个进程退出（`/waitpid`），装到这份 Kuai
 /// 所在的文件夹，装好后打开新的 Kuai（`/relaunch`），见 `tools/installer/kuai.iss`。
 /// 没装上的话新的 Kuai 不会打开；下次启动时读到记号里还是自己的版本号，就知道没装上。
-fn run_setup(setup: &Path) -> Result<()> {
+fn run_setup(setup: &Path, carry: &Carry) -> Result<()> {
     let exe = fr_core::exe::path()?;
     let dir = exe.parent().context(tr("未找到程序目录"))?;
     let dir = dir.to_string_lossy();
@@ -1428,6 +1470,13 @@ fn run_setup(setup: &Path) -> Result<()> {
     let log = own_dir().join(SETUP_LOG);
     raw_switch(&mut command, "DIR", dir);
     raw_switch(&mut command, "LOG", &log.to_string_lossy());
+    // 装好后拉起新的 Kuai 时带上（见 kuai.iss 的 RelaunchParams）
+    if carry.minimized {
+        command.arg("/minimized=1");
+    }
+    if let Some(open) = &carry.open {
+        raw_switch(&mut command, "open", open);
+    }
     command
         .arg(format!("/waitpid={}", std::process::id()))
         .spawn()
@@ -1454,8 +1503,11 @@ fn install(staging: &Path) -> Result<PathBuf> {
     let dir = exe.parent().context(tr("未找到程序目录"))?;
     let swap = swap_in(staging, dir)?;
     if let Err(err) = self_replace::self_replace(staging.join(EXE)) {
-        swap.undo();
-        return Err(anyhow::Error::new(err).context(tf!("无法替换 {path}", path = EXE)));
+        let err = anyhow::Error::new(err).context(tf!("无法替换 {path}", path = EXE));
+        return Err(match swap.undo() {
+            Ok(()) => err,
+            Err(undo) => undo.context(format!("{err:#}")),
+        });
     }
     swap.finish();
     let _ = fs::write(own_dir().join(DONE_MARK), env!("CARGO_PKG_VERSION"));
@@ -1526,19 +1578,38 @@ impl Swap {
         Ok(())
     }
 
-    /// 没换成：换过的挪回去，新建的文件夹删掉。
-    fn undo(self) {
+    /// 没换成：换过的挪回去，新建的文件夹删掉。有原文件没挪回去时备份不删：改成启动时不清理的
+    /// 名字（[`KEPT_PREFIX`]）留着，报错里写明在哪。原来不管挪没挪回去都删掉整个备份。
+    fn undo(self) -> Result<()> {
+        let mut failed = Vec::new();
         for (rel, had) in self.done.iter().rev() {
             let target = self.dir.join(rel);
-            let _ = fs::remove_file(&target);
-            if *had {
-                let _ = fs::rename(self.backup.join(rel), &target);
+            let removed = !matches!(
+                fs::remove_file(&target),
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound
+            );
+            if *had && !(removed && fs::rename(self.backup.join(rel), &target).is_ok()) {
+                failed.push(rel.display().to_string());
             }
         }
         for dir in self.made.iter().rev() {
             let _ = fs::remove_dir(dir);
         }
-        let _ = fs::remove_dir_all(&self.backup);
+        if failed.is_empty() {
+            let _ = fs::remove_dir_all(&self.backup);
+            return Ok(());
+        }
+        let kept = self.dir.join(unique_name(KEPT_PREFIX));
+        let backup = if fs::rename(&self.backup, &kept).is_ok() {
+            kept
+        } else {
+            self.backup.clone()
+        };
+        anyhow::bail!(tf!(
+            "无法还原 {files}，原文件保存在 {path}",
+            files = failed.join("、"),
+            path = backup.display()
+        ))
     }
 
     /// 都换好了：换下来的删掉（Windows 上正在运行的删不掉，升级后启动时再删，见
@@ -1577,19 +1648,23 @@ fn swap_in(staging: &Path, dir: &Path) -> Result<Swap> {
     };
     for rel in &files {
         if let Err(err) = swap.put(staging, rel) {
-            swap.undo();
-            return Err(err);
+            return Err(match swap.undo() {
+                Ok(()) => err,
+                Err(undo) => undo.context(format!("{err:#}")),
+            });
         }
     }
     Ok(swap)
 }
 
-/// 拉起新的 Kuai，参数照旧（开机自启带的「最小化」不带：人正看着呢）。
+/// 拉起新的 Kuai，参数照旧。开机自启带的「最小化」只在 `keep_minimized` 时带（启动时换上新版本
+/// 的）；人点「重启」的不带：人正看着呢。
 /// 只运行一个 Kuai（`instance.rs`）：新的先等这个进程退出再启动，不然会把自己交给正在退出的这个。
-fn relaunch(exe: &Path) -> Result<()> {
+fn relaunch(exe: &Path, keep_minimized: bool) -> Result<()> {
     let args = std::env::args_os().skip(1).filter(|arg| {
         let arg = arg.to_string_lossy();
-        arg != fr_ui::autostart::MINIMIZED_FLAG && !arg.starts_with(fr_ui::instance::WAIT_PID_FLAG)
+        (keep_minimized || arg != fr_ui::autostart::MINIMIZED_FLAG)
+            && !arg.starts_with(fr_ui::instance::WAIT_PID_FLAG)
     });
     std::process::Command::new(exe)
         .args(args)
@@ -1699,8 +1774,8 @@ mod tests {
     // 不能 `use super::*`：gpui_kit 里也有个叫 test 的属性宏，会盖住标准库的 #[test]
     use super::{CHECK_EVERY, wait_before_next};
     use super::{
-        EXE, GhAsset, GhRelease, Kind, PACKAGE_SUFFIX, READY_MARK, SETUP_EXE, Version, common_top,
-        extract, install_tag, stage_single, swap_in, verify_staged, writable,
+        EXE, GhAsset, GhRelease, KEPT_PREFIX, Kind, PACKAGE_SUFFIX, READY_MARK, SETUP_EXE, Swap,
+        Version, common_top, extract, install_tag, stage_single, swap_in, verify_staged, writable,
     };
     use super::{parse_release, plain};
     use std::fs::{self, File};
@@ -1911,6 +1986,39 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["a", "b"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 还原没成_备份留着() {
+        let root = std::env::temp_dir().join(format!("kuai-undo-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("installed");
+        let backup = dir.join(".kuai-update-old-1");
+        fs::create_dir_all(&backup).unwrap();
+        // a 换上了新的、原来的在备份里；b 的位置上是个删不掉的文件夹，原来的挪不回去
+        fs::write(dir.join("a"), b"new a").unwrap();
+        fs::write(backup.join("a"), b"old a").unwrap();
+        fs::create_dir_all(dir.join("b/x")).unwrap();
+        fs::write(backup.join("b"), b"old b").unwrap();
+        let swap = Swap {
+            dir: dir.clone(),
+            backup: backup.clone(),
+            done: vec![("a".into(), true), ("b".into(), true)],
+            made: Vec::new(),
+        };
+        assert!(swap.undo().is_err());
+        assert_eq!(fs::read(dir.join("a")).unwrap(), b"old a");
+        // 备份换成启动时不清理的名字留着，b 原来的还在里面
+        assert!(!backup.exists());
+        let kept: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(KEPT_PREFIX))
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(kept[0].join("b")).unwrap(), b"old b");
         let _ = fs::remove_dir_all(&root);
     }
 

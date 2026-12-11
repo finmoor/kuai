@@ -37,6 +37,10 @@ pub fn merge(run: &Run, ask: w::Merge) -> Done {
         None => {}
     }
     if ask.no_commit {
+        // 只快进时没有「提交之前」可停，分支会直接挪：不做
+        if ask.mode == Some(w::MergeMode::FfOnly) {
+            return Err(invalid("no_commit"));
+        }
         // 能快进的合并没有「提交之前」这一步，`--no-commit` 等于没说：默认做法下不让它快进，才停得下来
         if ask.mode.is_none() {
             args.push("--no-ff");
@@ -162,6 +166,13 @@ pub fn reset(run: &Run, ask: w::Reset) -> Done {
             return Err(Fail::Changed(None));
         }
     }
+    // --hard 会直接盖掉挡在目标里的未跟踪文件，撤销也找不回：确认框承诺保留未跟踪文件，有就不做
+    if ask.mode == w::ResetMode::Hard {
+        let blocked = untracked_in_way(run, &ask.target)?;
+        if !blocked.is_empty() {
+            return Err(Fail::Other(blocked_text(&blocked)));
+        }
+    }
     run.must(Step::new(&["reset", "-q", mode, &ask.target]))?;
     for (name, to, from) in &ask.refs {
         run.must(Step::new(&["update-ref", name, to, from]))?;
@@ -169,10 +180,99 @@ pub fn reset(run: &Run, ask: w::Reset) -> Done {
     Ok(None)
 }
 
+/// 「这几个未跟踪的文件会被盖掉」：列前 5 个。
+fn blocked_text(paths: &[String]) -> String {
+    let n = paths.len();
+    let mut shown = paths.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+    if n > 5 {
+        shown = fr_core::tf!("{shown} 等", shown);
+    }
+    fr_core::tf!(
+        "{n} 个未跟踪文件将被覆盖，操作未执行：{shown}。请先移走这些文件。",
+        n,
+        shown
+    )
+}
+
+/// `reset --hard` 会盖掉的未跟踪（含忽略的）文件：目标提交里有、暂存区里没有、工作区里却已经有
+/// 东西的路径；或者它的某一级上级在工作区里是没跟踪的文件（要换成目录）。
+fn untracked_in_way(run: &Run, target: &str) -> Result<Vec<String>, Fail> {
+    use std::collections::HashSet;
+    let fold = run
+        .probe(&["config", "--bool", "core.ignorecase"])
+        .as_deref()
+        == Some("true");
+    let key = |path: &[u8]| match fold {
+        true => String::from_utf8_lossy(path).to_lowercase(),
+        false => String::from_utf8_lossy(path).into_owned(),
+    };
+    let index = run.read(&["ls-files", "-z", "--full-name"])?;
+    let tracked: HashSet<String> = (index.split(|b| *b == 0))
+        .filter(|path| !path.is_empty())
+        .map(key)
+        .collect();
+    let tree = run.read(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", target])?;
+    let mut found = Vec::new();
+    let mut checked: HashSet<&[u8]> = HashSet::new();
+    for path in tree.split(|b| *b == 0).filter(|path| !path.is_empty()) {
+        if tracked.contains(&key(path)) {
+            continue;
+        }
+        if std::fs::symlink_metadata(native(&run.root, path)).is_ok() {
+            found.push(String::from_utf8_lossy(path).into_owned());
+            continue;
+        }
+        // 上级目录在工作区里是个没跟踪的文件
+        let mut end = path.len();
+        while let Some(slash) = path[..end].iter().rposition(|b| *b == b'/') {
+            let dir = &path[..slash];
+            end = slash;
+            if !checked.insert(dir) || tracked.contains(&key(dir)) {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(native(&run.root, dir));
+            if meta.is_ok_and(|meta| !meta.is_dir()) {
+                found.push(String::from_utf8_lossy(dir).into_owned());
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// git 给的路径（`/` 分隔、原样的字节）在这台主机上的位置。
+fn native(root: &std::path::Path, path: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        root.join(std::ffi::OsStr::from_bytes(path))
+    }
+    #[cfg(not(unix))]
+    {
+        root.join(String::from_utf8_lossy(path).as_ref())
+    }
+}
+
 /// 现在停在一半的是什么：按清单停下的变基没有 `REBASE_HEAD`，看变基目录。
 fn current(run: &Run) -> Option<InProgress> {
     run.in_progress()
         .or_else(|| run.rebase().map(|_| InProgress::Rebase))
+}
+
+/// 界面上看到的变基停在 `at` 这个提交上：现在不是（终端里继续、跳过到了下一个）就不做。
+fn same_step(run: &Run, op: InProgress, at: Option<&str>) -> Result<(), Fail> {
+    let Some(at) = at else {
+        return Ok(());
+    };
+    let now = match op {
+        InProgress::Rebase => run.rebase().and_then(|paused| paused.stopped),
+        _ => None,
+    };
+    match now.as_deref() == Some(at) {
+        true => Ok(()),
+        false => Err(Fail::Changed(None)),
+    }
 }
 
 /// `repo.op.continue`：合并是提交（`message` 不给用 git 准备的说明）。变基一并移动的分支现在在哪
@@ -183,6 +283,7 @@ pub fn resume(run: &Run, ask: w::Continue) -> Done {
     if now != Some(ask.op) {
         return Err(Fail::Changed(None));
     }
+    same_step(run, ask.op, ask.at.as_deref())?;
     let step = match (ask.op, ask.message.filter(|text| !text.trim().is_empty())) {
         (InProgress::Merge, Some(message)) => {
             Step::new(&["commit", "-F", "-"]).input(message.into_bytes())
@@ -202,14 +303,157 @@ pub fn resume(run: &Run, ask: w::Continue) -> Done {
 }
 
 /// `repo.op.skip`、`repo.op.abort`（`flag`）
-pub fn skip_abort(run: &Run, op: InProgress, flag: &str) -> Done {
+pub fn skip_abort(run: &Run, ask: w::OpState, flag: &str) -> Done {
+    let op = ask.op;
     if current(run) != Some(op) {
         return Err(Fail::Changed(None));
     }
+    same_step(run, op, ask.at.as_deref())?;
     // 合并没有「跳过」
     if op == InProgress::Merge && flag == "--skip" {
         return Err(invalid("op"));
     }
     run.must(Step::new(&[op.command(), flag]))?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 只快进又要暂不提交：快进没有提交前可停，不做。
+    #[test]
+    fn 只快进不能暂不提交() {
+        let dir = crate::files::tests::TempDir::new();
+        let ops = crate::operation::Operations::default();
+        let op = ops.start("test", &["x".into()]);
+        let run = Run {
+            op: &op,
+            item: 0,
+            root: dir.0.clone(),
+            env: &[],
+        };
+        let ask = w::Merge {
+            rev: "main".into(),
+            mode: Some(w::MergeMode::FfOnly),
+            no_commit: true,
+        };
+        assert!(matches!(merge(&run, ask), Err(Fail::Other(_))));
+        assert!(op.snapshot().0.items[0].steps.is_empty());
+    }
+
+    /// 跳过、中止核对变基停着的那一步：走到了别的提交（终端里继续、跳过了）就不做。
+    #[test]
+    fn 跳过中止核对变基停着的那一步() {
+        let dir = crate::files::tests::TempDir::new();
+        let repo = dir.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| fr_core::git::run(&repo, args);
+        git(&["init", "-q", "-b", "main"]).unwrap();
+        git(&["config", "user.name", "t"]).unwrap();
+        git(&["config", "user.email", "t@example.com"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "0\n").unwrap();
+        git(&["add", "a.txt"]).unwrap();
+        git(&["commit", "-q", "-m", "base"]).unwrap();
+        git(&["checkout", "-q", "-b", "side"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "side\n").unwrap();
+        git(&["commit", "-q", "-am", "side"]).unwrap();
+        git(&["checkout", "-q", "main"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "main\n").unwrap();
+        git(&["commit", "-q", "-am", "main"]).unwrap();
+        git(&["checkout", "-q", "side"]).unwrap();
+        // 有冲突，停下
+        let _ = git(&["rebase", "main"]);
+
+        let ops = crate::operation::Operations::default();
+        let op = ops.start("test", &["x".into()]);
+        let run = Run {
+            op: &op,
+            item: 0,
+            root: repo.clone(),
+            env: &[],
+        };
+        let stopped = run.rebase().and_then(|paused| paused.stopped).unwrap();
+        let other = w::OpState {
+            op: InProgress::Rebase,
+            at: Some("0".repeat(stopped.len())),
+        };
+        assert!(matches!(
+            skip_abort(&run, other, "--abort"),
+            Err(Fail::Changed(_))
+        ));
+        assert!(run.rebase().is_some());
+        let same = w::OpState {
+            op: InProgress::Rebase,
+            at: Some(stopped),
+        };
+        assert!(skip_abort(&run, same, "--abort").is_ok());
+        assert!(run.rebase().is_none());
+    }
+
+    /// 硬重置会盖掉挡路的未跟踪文件：先查出来、不做，文件都还在。
+    #[test]
+    fn 硬重置前查出会被覆盖的未跟踪文件() {
+        let dir = crate::files::tests::TempDir::new();
+        let repo = dir.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = fr_core::git::run(&repo, args).unwrap();
+            String::from_utf8_lossy(&out).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("new.txt"), "tracked\n").unwrap();
+        std::fs::create_dir_all(repo.join("d")).unwrap();
+        std::fs::write(repo.join("d").join("x.txt"), "x\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "second"]);
+        let second = git(&["rev-parse", "HEAD"]);
+        git(&["reset", "-q", "--hard", &first]);
+        // 目标里有、现在没跟踪的：一个同名文件、一个占了目录位置的文件；无关的未跟踪文件不算
+        std::fs::write(repo.join("new.txt"), "mine\n").unwrap();
+        std::fs::write(repo.join("d"), "mine\n").unwrap();
+        std::fs::write(repo.join("other.txt"), "mine\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+
+        let ops = crate::operation::Operations::default();
+        let op = ops.start("test", &["x".into()]);
+        let run = Run {
+            op: &op,
+            item: 0,
+            root: repo.clone(),
+            env: &[],
+        };
+        assert_eq!(untracked_in_way(&run, &second).unwrap(), ["d", "new.txt"]);
+        let ask = w::Reset {
+            target: second.clone(),
+            mode: w::ResetMode::Hard,
+            refs: Vec::new(),
+        };
+        assert!(matches!(reset(&run, ask), Err(Fail::Other(_))));
+        assert_eq!(git(&["rev-parse", "HEAD"]), first);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("new.txt")).unwrap(),
+            "mine\n"
+        );
+        assert_eq!(std::fs::read_to_string(repo.join("d")).unwrap(), "mine\n");
+
+        // 挡路的移走了：照常重置，没挡路的未跟踪文件留着
+        std::fs::remove_file(repo.join("new.txt")).unwrap();
+        std::fs::remove_file(repo.join("d")).unwrap();
+        assert!(untracked_in_way(&run, &second).unwrap().is_empty());
+        let ask = w::Reset {
+            target: second.clone(),
+            mode: w::ResetMode::Hard,
+            refs: Vec::new(),
+        };
+        assert!(reset(&run, ask).is_ok());
+        assert_eq!(git(&["rev-parse", "HEAD"]), second);
+        assert!(repo.join("other.txt").is_file());
+    }
 }

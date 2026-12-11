@@ -207,6 +207,9 @@ struct NodeState {
     checked: Instant,
     /// 删掉了（不再按路径认它）：再写报「不存在」，不会写到同名新建的文件上
     gone: bool,
+    /// 主机上这个路径已换成了别的文件（写入被主机拒绝，见 [`NodeState::adopt`]）：之后打开这个
+    /// 路径的用新节点，不然也写不进去
+    replaced: bool,
     /// 删掉时还开着，主机上改成了藏起来的名字：最后一个句柄关掉时删（[`Mount::hide`]）
     orphan: bool,
     /// 开着的句柄数：[`Mount::open`]、[`Mount::create`] 各加一，[`Mount::close`] 减一。不看 `Arc` 的
@@ -227,10 +230,21 @@ impl NodeState {
         }
         if stat.mtime != self.stat.mtime || stat.size != self.stat.size {
             self.cache.renew();
-            self.stat = stat;
+            self.adopt(stat);
         }
         self.checked = Instant::now();
         self.cache.fill(asked.first, asked.count, bytes);
+    }
+
+    /// 换成主机给的属性。身份（[`FsStat::id`]）认头一次知道的那个：之后主机上这个路径换成了别的
+    /// 文件，开着旧文件的这个节点写入时带着旧身份，主机才会拒绝（见 `fr_core::files::write_at`），
+    /// 不能跟着认成新的。
+    fn adopt(&mut self, stat: FsStat) {
+        let id = self.stat.id;
+        self.stat = stat;
+        if id != 0 {
+            self.stat.id = id;
+        }
     }
 }
 
@@ -563,6 +577,13 @@ fn now_millis() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
+/// 新建时主机上用的权限位：组和其他人的照程序要的，属主的读写（目录还有进入）总是留着，特殊位不要。
+/// 程序拿着新建时的句柄照样能写（`git` 的对象文件就是 0444 建、再写进去），这边的写入却要在主机
+/// 上按路径重新打开它，属主没有写权限就写不进去了。属主就是主机上跑 kuaid 的这个用户。
+fn host_mode(mode: u32, dir: bool) -> u32 {
+    (mode & 0o777) | if dir { 0o700 } else { 0o600 }
+}
+
 fn split(path: &str) -> (&str, &str) {
     match path.rfind('/') {
         Some(at) => (&path[..at], &path[at + 1..]),
@@ -579,6 +600,7 @@ fn stat_of(entry: &FsEntry) -> FsStat {
         // 原来一律可写：同一个只读文件列目录时没有只读属性、看属性时又是只读
         readonly: entry.readonly,
         mode: entry.mode,
+        id: entry.id,
     }
 }
 
@@ -630,6 +652,8 @@ pub(crate) fn status_of(message: &str, windows: bool) -> NTSTATUS {
         // ERROR_NOT_SAME_DEVICE / EXDEV：改名跨了主机上的文件系统。原来算成读写出错（EIO），
         // `mv` 收不到「跨设备」，不会改成复制再删
         (true, 17) | (false, 18) => STATUS_NOT_SAME_DEVICE,
+        // ERROR_FILE_INVALID / ESTALE：开着的文件在主机上换成了别的（见 `fr_core::files::write_at`）
+        (true, 1006) | (false, 116) => STATUS_FILE_INVALID,
         _ => STATUS_UNEXPECTED_IO_ERROR,
     }
 }
@@ -665,16 +689,22 @@ fn settle(incoming: mpsc::Receiver<Pending>, sink: Arc<Sink>) {
             // 都落地了：修改时间以服务器上的为准。大小不动：截断要先等写入落地，这里不会有，可
             // 在路上的那些各自估的末尾不一定对。追加的末尾是主机定的（别的程序也在追加时比这边估的
             // 长），以主机上的为准
-            Ok(stat) if state.flying.is_empty() => {
-                state.stat.mtime = stat.mtime;
-                if pending.append {
-                    state.stat.size = stat.size;
+            Ok(stat) => {
+                // 身份还不知道（Windows 主机列目录时不给）：认写进去的这个
+                if state.stat.id == 0 {
+                    state.stat.id = stat.id;
+                }
+                if state.flying.is_empty() {
+                    state.stat.mtime = stat.mtime;
+                    if pending.append {
+                        state.stat.size = stat.size;
+                    }
                 }
             }
-            Ok(_) => {}
             Err((status, message)) => {
                 log::warn!("写入 /{} 失败：{message}", state.path);
                 state.resync = true;
+                state.replaced |= status == STATUS_FILE_INVALID;
                 state.cache.renew();
                 // 只记第一个错：后面的多半是它引出来的
                 if state.failed.is_none() {
@@ -705,6 +735,7 @@ fn failure(place: &str, path: &str, status: NTSTATUS, message: &str, deleting: b
         STATUS_ACCESS_DENIED => tr("没有写入权限"),
         STATUS_MEDIA_WRITE_PROTECTED => tr("主机目录为只读"),
         STATUS_OBJECT_NAME_NOT_FOUND => tr("文件已被删除或移走"),
+        STATUS_FILE_INVALID => tr("文件已在主机上被替换"),
         STATUS_CONNECTION_DISCONNECTED => tr("主机连接已断开"),
         STATUS_IO_TIMEOUT => tr("主机响应超时"),
         _ => message,
@@ -785,6 +816,21 @@ impl Mount {
         lock(&self.dirs).clear();
         lock(&self.stats).clear();
         lock(&self.pace).reset();
+        // 开着的文件读到的内容也不能再用：断开的这段时间主机上可能改了。扔掉，下次读时先问主机
+        // （见 `refresh`）。原来留着，重连以后照样读到旧内容
+        let nodes: Vec<Arc<Node>> = lock(&self.nodes)
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for node in nodes {
+            let mut state = lock(&node.state);
+            state.cache.renew();
+            if let Some(stale) = Instant::now().checked_sub(TTL) {
+                state.checked = stale;
+            }
+            drop(state);
+            node.arrived.notify_all();
+        }
     }
 
     fn channel(&self) -> Nt<Channel> {
@@ -839,11 +885,14 @@ impl Mount {
         }
     }
 
+    /// 记下这边知道的属性。身份不记：开着已被替换的旧文件的节点记的是旧身份，按它认会把这个路径上
+    /// 新开的节点当成被替换的（见 [`Self::node`]）。身份只认主机列目录给的。
     fn remember(&self, path: &str, stat: FsStat) {
         let mut stats = lock(&self.stats);
         if stats.len() > CACHE_MAX {
             stats.retain(|_, (at, _)| at.elapsed() < TTL);
         }
+        let stat = FsStat { id: 0, ..stat };
         stats.insert(self.key(path), (Instant::now(), stat));
     }
 
@@ -918,8 +967,22 @@ impl Mount {
         Ok(stat)
     }
 
-    /// 同一个路径共用一个 [`Node`]。
+    /// 同一个路径共用一个 [`Node`]。主机上这个路径已换成了别的文件（身份不同）时不共用：开着的
+    /// 旧节点不再按路径认，它再写会被主机拒绝（见 [`NodeState::adopt`]），这次打开的用新节点。
+    /// 身份不知道（Windows 主机列目录时不给）时照旧共用，大小、时间变了就跟着认新的，身份也随之
+    /// 作废：不然这次打开的也写不进去。
     fn node(&self, path: &str, stat: FsStat) -> Arc<Node> {
+        let existing = lock(&self.nodes)
+            .get(&self.key(path))
+            .and_then(Weak::upgrade);
+        if let Some(old) = existing {
+            let state = lock(&old.state);
+            let (known, replaced) = (state.stat.id, state.replaced);
+            drop(state);
+            if replaced || (known != 0 && stat.id != 0 && known != stat.id && !stat.dir) {
+                self.detach(path, &old);
+            }
+        }
         let (node, reused) = {
             let mut nodes = lock(&self.nodes);
             match nodes.get(&self.key(path)).and_then(Weak::upgrade) {
@@ -938,6 +1001,7 @@ impl Mount {
                             unsynced: false,
                             checked: Instant::now(),
                             gone: false,
+                            replaced: false,
                             orphan: false,
                             handles: 0,
                             #[cfg(windows)]
@@ -989,7 +1053,7 @@ impl Mount {
             && !state.dirty
         {
             if stat.mtime != state.stat.mtime || stat.size != state.stat.size {
-                state.stat = stat;
+                state.adopt(stat);
                 state.cache.renew();
                 node.arrived.notify_all();
             }
@@ -1017,7 +1081,11 @@ impl Mount {
         Ok(self.node(path, stat))
     }
 
-    fn create(&self, path: &str, dir: bool) -> Nt<Arc<Node>> {
+    /// 新建目录（`dir`）或空文件。`mode`：要的权限位（Linux 映射里程序给的，已去掉它的 umask），
+    /// 主机上建的时候就按它建（见 [`host_mode`]）；旧版 kuaid 不认，建好马上改，改不了就删掉刚建
+    /// 的、报错，不留一个比要求宽松的。原来不管，主机按 kuaid 的 umask 建，要 0600 的私有文件落成
+    /// 0644。
+    fn create(&self, path: &str, dir: bool, mode: Option<u32>) -> Nt<Arc<Node>> {
         self.writable()?;
         if !representable(split(path).1) {
             return Err(STATUS_OBJECT_NAME_INVALID);
@@ -1038,8 +1106,12 @@ impl Mount {
             return Err(STATUS_OBJECT_NAME_COLLISION);
         }
         let channel = self.channel()?;
-        let stat = if dir {
-            self.wait("fs.mkdir", path, channel.fs_mkdir(&self.root, path))?;
+        let mode = mode.map(|mode| host_mode(mode, dir));
+        let applied = channel.creates_with_mode();
+        let given = mode.filter(|_| applied);
+        let mut stat = if dir {
+            let making = channel.fs_mkdir_mode(&self.root, path, given);
+            self.wait("fs.mkdir", path, making)?;
             FsStat {
                 exists: true,
                 dir: true,
@@ -1048,9 +1120,24 @@ impl Mount {
             }
         } else {
             // 马上在服务器上建出来：别的程序接着就会来查它在不在
-            let making = channel.fs_resize(&self.root, path, 0, true);
+            let making = channel.fs_resize_mode(&self.root, path, 0, true, given);
             self.wait("fs.resize", path, making)?
         };
+        if let Some(mode) = mode.filter(|_| !applied) {
+            let changing = channel.fs_chmod(&self.root, path, mode);
+            match self.wait("fs.chmod", path, changing) {
+                Ok(changed) => {
+                    stat.mode = changed.mode;
+                    stat.readonly = changed.readonly;
+                }
+                Err(code) => {
+                    let removing = channel.fs_remove_kind(&self.root, path, dir);
+                    let _ = self.wait("fs.remove", path, removing);
+                    self.invalidate(path);
+                    return Err(code);
+                }
+            }
+        }
         self.invalidate(path);
         self.remember(path, stat);
         Ok(self.node(path, stat))
@@ -1074,7 +1161,7 @@ impl Mount {
         {
             let path = state.path.clone();
             if let Ok(stat) = self.wait("fs.stat", &path, channel.fs_stat(&self.root, &path)) {
-                state.stat = stat;
+                state.adopt(stat);
                 state.checked = Instant::now();
                 self.remember(&path, stat);
             }
@@ -1209,11 +1296,18 @@ impl Mount {
 
     fn read(&self, node: &Arc<Node>, buffer: &mut [u8], offset: u64) -> Nt<usize> {
         let mut state = self.drain(node, lock(&node.state));
+        // 上次和主机对过超过 [`TTL`]：先问一次，主机上变了就扔掉留着的旧数据（见 `refresh`）。原来
+        // 只在读到末尾时才问，一直读留着的那几格的程序看不到别处的修改
+        let mut refreshed = false;
+        if state.checked.elapsed() >= TTL {
+            refreshed = true;
+            drop(state);
+            self.refresh(node);
+            state = self.drain(node, lock(&node.state));
+        }
         // 是哪一路连着往后读的：头一遍认，从头再读时不再算一次
         let mut followed = None;
         let mut restarts = 0;
-        // 读到这边记的末尾时问过主机没有（见 `refresh`）
-        let mut refreshed = false;
         'again: loop {
             // 这次读到的都要是同一代的。等数据时不锁着文件，这期间文件可能变了（这边写了、截断了，
             // 或者读回来的数据说主机上的变了）：已经拷出去的是旧的，从头再读，不然前半是旧的、
@@ -1367,6 +1461,10 @@ impl Mount {
                 .landed
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // 等的时候开始卸载了：`finish` 可能已经等过这个文件，再发出去的赶不上卸载
+            if self.closing.load(Relaxed) {
+                return Err(STATUS_CONNECTION_DISCONNECTED);
+            }
             if let Some(status) = state.failed.take() {
                 return Err(status);
             }
@@ -1379,9 +1477,10 @@ impl Mount {
             // 追加的交给主机接在它那时的末尾（`O_APPEND`）：这边记的末尾可能旧了（主机上别的程序
             // 也在追加），按它算偏移会盖掉人家刚写的。同一个文件的写入 kuaid 按先后做，连着追加的几段
             // 不会乱
+            let (path, id) = (&state.path, state.stat.id);
             let writing = match to_end {
-                true => channel.fs_append(&self.root, &state.path, chunk.to_vec()),
-                false => channel.fs_pwrite(&self.root, &state.path, at, chunk.to_vec(), false),
+                true => channel.fs_append(&self.root, path, chunk.to_vec(), id),
+                false => channel.fs_pwrite(&self.root, path, at, chunk.to_vec(), false, id),
             };
             self.counters.calls.fetch_add(1, Relaxed);
             self.counters.up.fetch_add(size, Relaxed);
@@ -1434,7 +1533,8 @@ impl Mount {
         if state.unsynced && !state.stat.dir {
             let path = state.path.clone();
             let syncing = self.channel()?.fs_sync(&self.root, &path);
-            state.stat = self.wait("fs.sync", &path, syncing)?;
+            let stat = self.wait("fs.sync", &path, syncing)?;
+            state.adopt(stat);
             state.unsynced = false;
             self.remember(&path, state.stat);
         }
@@ -1564,6 +1664,42 @@ impl Mount {
         self.invalidate(&from);
         self.remember(&from, FsStat::default());
         Ok(to)
+    }
+
+    /// [`Self::hide`] 之后要做的没成（Linux 上改名盖掉开着的文件，源文件改名失败）：藏起来的改回
+    /// `original`，不再当成删掉的。改不回去时留在藏起来的名字下，也不在关掉时删，记日志。
+    /// 返回改回去了没有。
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn unhide(&self, node: &Node, hidden: &str, original: &str) -> bool {
+        let restored = self.channel().and_then(|channel| {
+            self.wait(
+                "fs.rename",
+                hidden,
+                channel.fs_rename(&self.root, hidden, original),
+            )
+        });
+        let mut state = lock(&node.state);
+        state.orphan = false;
+        if let Err(status) = restored {
+            log::warn!("改不回 /{original}，留在 /{hidden}（{status}）");
+            return false;
+        }
+        state.path = original.to_string();
+        drop(state);
+        {
+            let mut nodes = lock(&self.nodes);
+            let key = self.key(hidden);
+            if nodes
+                .get(&key)
+                .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), node))
+                && let Some(weak) = nodes.remove(&key)
+            {
+                nodes.insert(self.key(original), weak);
+            }
+        }
+        self.invalidate(hidden);
+        self.invalidate(original);
+        true
     }
 
     /// 打开来要写内容（`writing`）而主机上这个用户写不了这个文件：打开时就拒绝。原来打开照样
@@ -1698,8 +1834,13 @@ impl Mount {
             return Ok(state.stat);
         }
         let path = state.path.clone();
-        let resizing = self.channel()?.fs_resize(&self.root, &path, size, false);
-        state.stat = self.wait("fs.resize", &path, resizing)?;
+        let resizing = self
+            .channel()?
+            .fs_resize(&self.root, &path, size, state.stat.id);
+        let stat = self
+            .wait("fs.resize", &path, resizing)
+            .inspect_err(|status| state.replaced |= *status == STATUS_FILE_INVALID)?;
+        state.adopt(stat);
         state.checked = Instant::now();
         state.cache.renew();
         node.arrived.notify_all();
@@ -1717,7 +1858,8 @@ impl Mount {
         };
         let path = state.path.clone();
         let touching = self.channel()?.fs_touch(&self.root, &path, mtime);
-        state.stat = self.wait("fs.touch", &path, touching)?;
+        let stat = self.wait("fs.touch", &path, touching)?;
+        state.adopt(stat);
         state.dirty = true;
         state.unsynced = true;
         self.remember(&path, state.stat);
@@ -1849,6 +1991,12 @@ mod tests {
         );
         assert_eq!(windows("x (os error 17)"), STATUS_NOT_SAME_DEVICE);
         assert_eq!(linux("x (os error 17)"), STATUS_OBJECT_NAME_COLLISION);
+        // 开着的文件在主机上换成了别的：ESTALE / ERROR_FILE_INVALID
+        assert_eq!(
+            linux("x: Stale file handle (os error 116)"),
+            STATUS_FILE_INVALID
+        );
+        assert_eq!(windows("x (os error 1006)"), STATUS_FILE_INVALID);
     }
 
     #[cfg(windows)]
@@ -2414,13 +2562,43 @@ mod tests {
     }
 
     #[test]
+    fn 主机上换成了别的文件_开着旧文件的写不进去_新打开的照写() {
+        let dir = TempDir::new();
+        dir.write("a.txt", b"old");
+        let mount = local_mount(&dir);
+        let node = mount.open("a.txt").unwrap();
+        // 先写一次：Windows 主机列目录时不给身份，从写的回音认
+        mount.write(&node, b"OLD", 0, false, false).unwrap();
+        mount.commit(&node).unwrap();
+        // 主机上别的程序写个新文件改名盖掉它（编辑器保存、git 检出）
+        dir.write("a.tmp", b"new file");
+        std::fs::rename(dir.0.join("a.tmp"), dir.0.join("a.txt")).unwrap();
+        // 写入先收下，落地时被主机拒绝，下一次 Flush 报出来；截断当场拒绝
+        mount.write(&node, b"X", 0, false, false).unwrap();
+        assert!(matches!(mount.commit(&node), Err(STATUS_FILE_INVALID)));
+        assert!(matches!(
+            mount.resize(&node, 0, false),
+            Err(STATUS_FILE_INVALID)
+        ));
+        assert_eq!(std::fs::read(dir.0.join("a.txt")).unwrap(), b"new file");
+        // 这时新打开的是另一个节点，照写
+        let fresh = mount.open("a.txt").unwrap();
+        assert!(!Arc::ptr_eq(&fresh, &node));
+        mount.write(&fresh, b"N", 0, false, false).unwrap();
+        mount.commit(&fresh).unwrap();
+        assert_eq!(std::fs::read(dir.0.join("a.txt")).unwrap(), b"New file");
+        mount.close(fresh, true);
+        mount.close(node, true);
+    }
+
+    #[test]
     fn 删掉以后同名新建的是另一个_删掉的那个写不进去() {
         let dir = TempDir::new();
         dir.write("a.txt", b"a");
         let mount = local_mount(&dir);
         let node = mount.open("a.txt").unwrap();
         mount.remove(&node, false, Some(false)).unwrap();
-        let fresh = mount.create("a.txt", false).unwrap();
+        let fresh = mount.create("a.txt", false, None).unwrap();
         assert!(!Arc::ptr_eq(&fresh, &node));
         assert!(matches!(
             mount.write(&node, b"x", 0, false, false),
@@ -2449,7 +2627,7 @@ mod tests {
         assert!(!dir.0.join("open.txt").exists());
         assert!(mount.list("", Duration::ZERO).unwrap().is_empty());
         // 同名新建的是另一个文件
-        let fresh = mount.create("open.txt", false).unwrap();
+        let fresh = mount.create("open.txt", false, None).unwrap();
         assert!(!Arc::ptr_eq(&fresh, &node));
         mount.write(&fresh, b"new", 0, false, false).unwrap();
         mount.close(fresh, true);
@@ -2468,6 +2646,105 @@ mod tests {
         assert!(dir.0.join(&hidden).exists());
         mount.close(node, true);
         assert!(!dir.0.join(&hidden).exists());
+    }
+
+    #[test]
+    fn 藏起来以后改名没成_放回原处_关了也不删() {
+        let dir = TempDir::new();
+        dir.write("target.txt", b"keep");
+        let mount = local_mount(&dir);
+        let node = mount.open("target.txt").unwrap();
+        let hidden = mount.hide(&node).unwrap();
+        assert!(!dir.0.join("target.txt").exists());
+        // 源文件改名失败（Linux 上盖掉开着的文件那一步）：放回原处
+        assert!(mount.unhide(&node, &hidden, "target.txt"));
+        assert!(!dir.0.join(&hidden).exists());
+        assert_eq!(std::fs::read(dir.0.join("target.txt")).unwrap(), b"keep");
+        // 开着的接着读写原处的
+        mount.write(&node, b"KEEP", 0, false, false).unwrap();
+        mount.commit(&node).unwrap();
+        mount.close(node, true);
+        assert_eq!(std::fs::read(dir.0.join("target.txt")).unwrap(), b"KEEP");
+    }
+
+    #[test]
+    fn 重连以后开着的文件不再用读到的旧内容() {
+        let dir = TempDir::new();
+        dir.write("a.txt", b"old content");
+        let mount = local_mount(&dir);
+        let node = mount.open("a.txt").unwrap();
+        assert_eq!(read_at(&mount, &node, 0, 64), b"old content");
+        // 断开的这段时间主机上改了
+        dir.write("a.txt", b"NEW!");
+        mount.set_channel(Some(Channel::Local));
+        assert_eq!(read_at(&mount, &node, 0, 64), b"NEW!");
+        mount.close(node, false);
+    }
+
+    #[test]
+    fn 开着的文件读留着的那几格_过了一会儿也看得到别处的修改() {
+        let dir = TempDir::new();
+        dir.write("b.txt", b"first");
+        let mount = local_mount(&dir);
+        let node = mount.open("b.txt").unwrap();
+        assert_eq!(read_at(&mount, &node, 0, 3), b"fir");
+        dir.write("b.txt", b"second version");
+        std::thread::sleep(TTL + Duration::from_millis(200));
+        assert_eq!(read_at(&mount, &node, 0, 3), b"sec");
+        mount.close(node, false);
+    }
+
+    #[test]
+    fn 放不回原处时留在藏起来的名字下_关了也不删() {
+        let dir = TempDir::new();
+        dir.write("target.txt", b"keep");
+        let mount = local_mount(&dir);
+        let node = mount.open("target.txt").unwrap();
+        let hidden = mount.hide(&node).unwrap();
+        // 原处已经有了别的文件：不盖掉它
+        dir.write("target.txt", b"other");
+        assert!(!mount.unhide(&node, &hidden, "target.txt"));
+        assert_eq!(std::fs::read(dir.0.join("target.txt")).unwrap(), b"other");
+        mount.close(node, false);
+        assert_eq!(std::fs::read(dir.0.join(&hidden)).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 新建的文件和目录按要的权限位建() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new();
+        let mount = local_mount(&dir);
+        let file = mount.create("secret.txt", false, Some(0o600)).unwrap();
+        mount.close(file, false);
+        let made = mount.create("private", true, Some(0o700)).unwrap();
+        mount.close(made, false);
+        let mode = |name: &str| {
+            std::fs::metadata(dir.0.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("secret.txt"), 0o600);
+        assert_eq!(mode("private"), 0o700);
+        // 0444 建的（git 的对象文件）：拿着新建的句柄照样写得进去，组和其他人仍是只读
+        let object = mount.create("object", false, Some(0o444)).unwrap();
+        mount.write(&object, b"data", 0, false, false).unwrap();
+        mount.commit(&object).unwrap();
+        mount.close(object, true);
+        assert_eq!(std::fs::read(dir.0.join("object")).unwrap(), b"data");
+        assert_eq!(mode("object"), 0o644);
+    }
+
+    #[test]
+    fn 新建时主机上的权限位_属主读写总留着() {
+        assert_eq!(host_mode(0o600, false), 0o600);
+        assert_eq!(host_mode(0o444, false), 0o644);
+        assert_eq!(host_mode(0o4755, false), 0o755);
+        assert_eq!(host_mode(0o750, true), 0o750);
+        assert_eq!(host_mode(0o555, true), 0o755);
+        assert_eq!(host_mode(0o100_640, false), 0o640);
     }
 
     #[test]
@@ -2756,8 +3033,8 @@ mod tests {
         mount.close(node, true);
 
         // 新建一个（含新目录），写进去，再改名盖掉 a.bin：资源管理器、编辑器存盘就是这样
-        mount.create("sub", true).unwrap();
-        let made = mount.create("sub/b.txt", false).unwrap();
+        mount.create("sub", true, None).unwrap();
+        let made = mount.create("sub/b.txt", false, None).unwrap();
         let text = "新的内容\r\n".repeat(1000).into_bytes();
         mount.write(&made, &text, 0, false, false).unwrap();
         mount.commit(&made).unwrap();

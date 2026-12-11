@@ -40,6 +40,26 @@ static ENTRIES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::d
 /// 客户端断开就清掉（[`drop_conn`]）。和 [`ENTRIES`] 一起锁时先锁那个。
 static TYPED: LazyLock<Mutex<HashMap<(u64, String), String>>> = LazyLock::new(Mutex::default);
 
+/// 正在生成密钥的 ssh-keygen 要设的新口令，按标记（见 [`register_keygen`]）。
+static KEYGEN: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+
+/// 登记一个生成密钥的 ssh-keygen：它问新口令（两遍）时答 `passphrase`，别的不答。口令不放进
+/// ssh-keygen 的参数：同一台电脑上别的用户看得到进程的命令行。返回要设到它的环境变量
+/// `FR_ASKPASS_TAG` 上的标记，用完撤掉（[`forget`]）。
+pub fn register_keygen(passphrase: &str) -> String {
+    let tag = format!("{PREFIX}{}", fr_core::askpass::random_token());
+    (KEYGEN.lock().unwrap()).insert(tag.clone(), passphrase.to_string());
+    tag
+}
+
+/// ssh-keygen 问的是不是新口令（`Enter passphrase (empty for no passphrase):`，新版带路径；
+/// 第二遍 `Enter same passphrase again:`）。
+fn asks_new_passphrase(prompt: &str) -> bool {
+    let prompt = prompt.trim_start();
+    prompt.starts_with("Enter same passphrase again")
+        || (prompt.starts_with("Enter passphrase") && prompt.contains("empty for no passphrase"))
+}
+
 /// 连 `host` 用的密码、口令：存着的（`saved`），没有就是这个客户端连着的期间输入过的。
 pub fn known(conn: u64, host: &str, saved: Option<String>) -> Option<String> {
     saved.or_else(|| {
@@ -210,8 +230,18 @@ pub fn drop_conn(conn: u64) {
     TYPED.lock().unwrap().retain(|(owner, _), _| *owner != conn);
 }
 
+/// 这几台主机删了、登录变了（地址、用户名、私钥）、存着的清除了：各个客户端输入过的都不留，
+/// 不交给改过的主机。
+pub fn forget_hosts(hosts: &[String]) {
+    TYPED
+        .lock()
+        .unwrap()
+        .retain(|(_, host), _| !hosts.contains(host));
+}
+
 pub fn forget(tag: &str) {
     ENTRIES.lock().unwrap().remove(tag);
+    KEYGEN.lock().unwrap().remove(tag);
 }
 
 /// 带着标记 `tag` 的 ssh 问了 `prompt`。不是这里登记的标记是 None。
@@ -221,6 +251,12 @@ pub fn forget(tag: &str) {
 pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
     if !tag.starts_with(PREFIX) {
         return None;
+    }
+    if let Some(passphrase) = KEYGEN.lock().unwrap().get(tag) {
+        return Some(match asks_new_passphrase(prompt) {
+            true => Reply::Saved(passphrase.clone()),
+            false => Reply::Refuse,
+        });
     }
     let mut entries = ENTRIES.lock().unwrap();
     let entry = entries.get_mut(tag)?;
@@ -254,6 +290,29 @@ pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 生成密钥时只答新口令的两问() {
+        let tag = register_keygen("secret-1");
+        let saved = Some(Reply::Saved("secret-1".into()));
+        // 旧版、新版 ssh-keygen 的问法，第二遍
+        assert_eq!(
+            reply(&tag, "Enter passphrase (empty for no passphrase): "),
+            saved
+        );
+        let newer = "Enter passphrase for \"/home/u/.ssh/k\" (empty for no passphrase): ";
+        assert_eq!(reply(&tag, newer), saved);
+        assert_eq!(reply(&tag, "Enter same passphrase again: "), saved);
+        // 别的提问（登录密码、解别的私钥）不答
+        assert_eq!(reply(&tag, "u@h's password: "), Some(Reply::Refuse));
+        assert_eq!(
+            reply(&tag, "Enter passphrase for key '/home/u/.ssh/id': "),
+            Some(Reply::Refuse)
+        );
+        // 撤掉以后不认
+        forget(&tag);
+        assert_eq!(reply(&tag, "Enter same passphrase again: "), None);
+    }
 
     #[test]
     fn 存着的只答问对的那一种_只答一次() {

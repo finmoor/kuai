@@ -22,7 +22,7 @@ mod windows;
 mod workspace;
 mod worktree_page;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fr_chat::chat;
 use fr_git::repo;
@@ -32,7 +32,7 @@ use fr_ui::{
     CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch, FindCommit, GoBack,
     GoForward, GoToHead, NewBranch, NewTerminal, NextProgram, NextTab, OpenSettings, OpenTerminal,
     PickNewTerminal, PopStash, PrevProgram, PrevTab, Pull, Push, QuickOpen, Refresh, SaveFile,
-    ShowChanges, ShowFiles, ShowHistory, ShowTerminals, StashChanges, ToggleFrameOverlay,
+    ShowChanges, ShowFiles, ShowHistory, ShowSsh, ShowTerminals, StashChanges, ToggleFrameOverlay,
     TogglePreview, ToggleSidebar, app_state, app_title, appearance, autostart, desktop, fonts,
     hooks, instance, keymap, packaging, presets, redirect_guard, secrets, settings, toast,
 };
@@ -147,15 +147,14 @@ fn tell_settings_problems(
     }
     if let Some(err) = unlocked {
         let text = fr_core::tf!("设置文件锁定失败：{err}。本次设置改动不会保存。", err);
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     }
     let mut failures = app_state::save_failures();
     window
         .spawn(cx, async move |cx| {
-            while let Some(err) = failures.next().await {
-                let text = fr_core::tf!("设置未能保存：{err}", err);
+            while let Some(text) = failures.next().await {
                 let told = cx.update(|window, cx| {
-                    window.push_notification(Notification::error(text).autohide(false), cx)
+                    window.push_notification(fr_ui::failure::from_text(&text), cx)
                 });
                 if told.is_err() {
                     break;
@@ -221,6 +220,12 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         go_to_workspace: workspace::go_to_workspace,
         workspace_open: |id, cx| {
             (windows::all(cx).iter()).any(|open| open.workspace.entity_id() == id)
+        },
+        repo_busy: |entry, cx| {
+            (windows::all(cx).iter())
+                .filter_map(|open| open.workspace.upgrade())
+                .map(|ws| ws.read(cx).tabs_of(entry, cx).1)
+                .sum()
         },
     });
 }
@@ -289,7 +294,7 @@ fn remove_local_kuaid() {
         dir.file_name()
             .is_none_or(|name| name.to_string_lossy() != current)
     });
-    for dir in versions {
+    for dir in &versions {
         let exe = dir.join("kuaid.exe");
         if !exe.is_file() {
             continue;
@@ -317,6 +322,23 @@ fn remove_local_kuaid() {
             }
         };
         if stopped {
+            break;
+        }
+    }
+    // 常驻进程的开机时启动（Run 键）和存着 Windows 密码的任务：程序删了，这两样留着的话开机、
+    // 登录时去运行不存在的程序，任务里还存着密码。旧版 kuaid 没有这个命令，换下一版试
+    for dir in &versions {
+        let exe = dir.join("kuaid.exe");
+        if !exe.is_file() {
+            continue;
+        }
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--remove-startup")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        fr_core::ssh::no_window(&mut cmd);
+        if cmd.status().is_ok_and(|status| status.success()) {
             break;
         }
     }
@@ -358,21 +380,32 @@ fn remove_kuai_files(root: &std::path::Path) -> bool {
 }
 
 /// 测试实例（设了 `FR_SETTINGS`）没另设 `FR_KUAID_HOME` 时，给它在设置文件旁边单独一套本机
-/// kuaid 的状态（`kuaid-home`）。不然本机的 kuaid、工作区、主机列表和日常在用的是同一份：测试设置
-/// 里的主机列表一交过去，日常的就被换掉，失去主机的仓库也从工作区里删掉。要和日常的共用，把
-/// `FR_KUAID_HOME` 明确设成那一套。
+/// kuaid 的状态（见 [`kuaid_home_for`]）。不然本机的 kuaid、工作区、主机列表和日常在用的是同一份：
+/// 测试设置里的主机列表一交过去，日常的就被换掉，失去主机的仓库也从工作区里删掉。要和日常的共用，
+/// 把 `FR_KUAID_HOME` 明确设成那一套。反过来只设了 `FR_KUAID_HOME` 的，设置文件也放进那个目录：
+/// 日常的设置里记的标签页、主机偏好会照这一套的主机名单被清掉。
 fn isolate_test_instance() {
-    let Some(settings) = std::env::var_os("FR_SETTINGS").filter(|path| !path.is_empty()) else {
-        return;
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let (key, value) = match (set("FR_SETTINGS"), set("FR_KUAID_HOME")) {
+        (Some(settings), None) => ("FR_KUAID_HOME", kuaid_home_for(Path::new(&settings))),
+        (None, Some(home)) => (
+            "FR_SETTINGS",
+            PathBuf::from(home).join("kuai-settings.json"),
+        ),
+        _ => return,
     };
-    if std::env::var_os("FR_KUAID_HOME").is_some_and(|dir| !dir.is_empty()) {
-        return;
-    }
-    let home = PathBuf::from(settings)
-        .parent()
-        .map_or_else(|| PathBuf::from("kuaid-home"), |dir| dir.join("kuaid-home"));
     // SAFETY: 启动的第一件事，这时还没有别的线程在读环境变量
-    unsafe { std::env::set_var("FR_KUAID_HOME", &home) };
+    unsafe { std::env::set_var(key, value) };
+}
+
+/// 设置文件 `settings` 配的本机 kuaid 主目录：放在它旁边，同一个目录里的几份设置各用各的
+/// （`settings.json` 是 `kuaid-home`，`b.json` 是 `kuaid-home-b`）。单实例也是按设置文件分的。
+fn kuaid_home_for(settings: &Path) -> PathBuf {
+    let dir = settings.parent().map(Path::to_path_buf).unwrap_or_default();
+    match settings.file_stem().and_then(|stem| stem.to_str()) {
+        None | Some("settings") => dir.join("kuaid-home"),
+        Some(stem) => dir.join(format!("kuaid-home-{stem}")),
+    }
 }
 
 /// Linux：桌面启动这个进程时给的激活令牌（Wayland 的 `XDG_ACTIVATION_TOKEN`、X11 的
@@ -452,7 +485,7 @@ fn main() {
         return;
     }
     // 上次下好了新版本、没点重启就退出了：先换上，拉起新版本，这个进程就不开窗口了
-    if update::apply_staged_at_startup() {
+    if update::apply_staged_at_startup(start_minimized, open_arg.as_deref()) {
         return;
     }
     // Linux：应用菜单里的 Kuai 和图标（解压即用，没有安装程序）
@@ -520,6 +553,7 @@ fn main() {
             release_keys_to_terminal(cx);
             workspace_action::<OpenSettings>(cx, |ws, window, cx| ws.toggle_settings(window, cx));
             workspace_action::<ShowTerminals>(cx, |ws, window, cx| ws.toggle_terms(window, cx));
+            workspace_action::<ShowSsh>(cx, |ws, window, cx| ws.show_ssh(window, cx));
             workspace_action::<PickNewTerminal>(cx, |ws, window, cx| {
                 ws.pick_new_terminal(window, cx)
             });
@@ -661,4 +695,26 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod isolate_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn 同一个目录里的几份设置各用各的_kuaid() {
+        let dir = PathBuf::from("t");
+        assert_eq!(
+            super::kuaid_home_for(&dir.join("settings.json")),
+            dir.join("kuaid-home")
+        );
+        assert_eq!(
+            super::kuaid_home_for(&dir.join("b.json")),
+            dir.join("kuaid-home-b")
+        );
+        assert_eq!(
+            super::kuaid_home_for(Path::new("settings.json")),
+            PathBuf::from("kuaid-home")
+        );
+    }
 }

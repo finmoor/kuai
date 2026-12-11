@@ -31,6 +31,10 @@ const AGY_ARGS: &str = match cfg!(windows) {
     false => "--log-file /dev/null usage --json",
 };
 
+/// [`Login::home`] 以它开头的：Claude Code 预设的 `--settings` 是相对路径或读不出来，配置目录随运行
+/// 的目录变，算不出是哪个登录（后面接着命令，各条分开）。不去读，有对话会话读到的照用。
+const UNSURE: &str = "?";
+
 /// 一个登录：程序加上它用的配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没设是空的）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Login {
@@ -52,6 +56,12 @@ impl Login {
                 };
             }
         };
+        if program == Program::Claude && fr_core::task::command_settings_unreadable(command, None) {
+            return Login {
+                program,
+                home: format!("{UNSURE}{command}"),
+            };
+        }
         let settings = match program {
             Program::Claude => fr_core::task::command_settings_env(command, None),
             _ => Vec::new(),
@@ -166,7 +176,12 @@ fn refresh(login: &Login, command: &str, force: bool) {
     if !force && !due(login, now()) {
         return;
     }
-    let result = probe(login.program, command);
+    let result = match login.home.starts_with(UNSURE) {
+        true => Err(anyhow!(tr(
+            "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录"
+        ))),
+        false => probe(login.program, command),
+    };
     let now = now();
     let mut cache = lock(cache());
     let entry = cache.entry(login.clone()).or_default();
@@ -232,7 +247,8 @@ fn probe(program: Program, command: &str) -> Result<Read> {
     }
 }
 
-/// 缓存里的 → 回答：照登录的先后，同一个订阅合成一项（名字用先出现的那个预设的）。
+/// 缓存里的 → 回答：照登录的先后，同一个订阅合成一项（名字用先出现的那个预设的，读数用最近读到的
+/// 那个登录的）。
 fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>) -> Quota {
     let mut accounts: Vec<(String, Account)> = Vec::new();
     for (login, _, names) in logins {
@@ -246,20 +262,29 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
             true => format!("{:?}/{}", login.program, login.home),
             false => format!("{:?}#{}", login.program, read.identity),
         };
+        // 短的档在前（5 小时、每天、每周），同样长的不分模型的在前
+        let mut windows = read.windows.clone();
+        windows.sort_by_key(|window| (window.minutes, !window.scope.is_empty()));
         if let Some((_, account)) = accounts.iter_mut().find(|(other, _)| *other == key) {
             for name in names {
                 if account.name != *name && !account.also.contains(name) {
                     account.also.push(name.clone());
                 }
             }
+            // 同一个订阅的另一个登录读得更近：用它的
+            if *at > account.read {
+                account.plan = read.plan.clone();
+                account.windows = windows;
+                account.extra_usage = read.extra_usage;
+                account.resets_left = read.resets_left;
+                account.read = *at;
+                account.error = entry.error.clone();
+            }
             continue;
         }
         let Some((first, rest)) = names.split_first() else {
             continue;
         };
-        // 短的档在前（5 小时、每天、每周），同样长的不分模型的在前
-        let mut windows = read.windows.clone();
-        windows.sort_by_key(|window| (window.minutes, !window.scope.is_empty()));
         accounts.push((
             key,
             Account {

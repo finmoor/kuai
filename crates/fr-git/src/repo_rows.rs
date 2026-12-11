@@ -535,7 +535,7 @@ fn state_cells(
             (Some(branch), _) => branch.clone().into(),
             // 分离的 HEAD：写提交号的前几位
             (None, Some(head)) => head.chars().take(8).collect::<String>().into(),
-            (None, None) => tr("尚无提交").into(),
+            (None, None) => tr("暂无提交").into(),
         }),
         None if offline => Some(tr("未连接").into()),
         None if loading => Some("…".into()),

@@ -76,12 +76,13 @@ pub struct Relays(Mutex<HashMap<u64, Relay>>);
 
 impl Relays {
     /// 接上起好的 ssh（`pipes`，照 `way` 连的），它的输出作为请求 `id` 的流发给客户端：标准输出
-    /// `chunk: true`，标准错误 `chunk: true, err: true`，结束时最后一条 `result` 是 `{code}`。登录得
-    /// 怎么样告诉 `on_login`（至多一次，「登录上了」先于那块输出发出去）；它在最后一条之前丢掉。
+    /// `chunk: true`，标准错误 `chunk: true, err: true`，结束时最后一条 `result` 是 `{code}`；`keyed`
+    /// （用知道的私钥口令只试了公钥认证）又被拒绝了的，带上 `keyed: true`。登录得怎么样告诉
+    /// `on_login`（至多一次，「登录上了」先于那块输出发出去）；它在最后一条之前丢掉。
     pub fn open(
         self: &Arc<Self>,
         id: u64,
-        (pipes, way): (Pipes, Way),
+        (pipes, way, keyed): (Pipes, Way, bool),
         out: &Outbox,
         on_login: impl Fn(Login) + Send + 'static,
     ) {
@@ -136,14 +137,19 @@ impl Relays {
             // 输出都读完了才等：ssh 这时已经结束或者正在结束
             let code = ctl.wait();
             let said = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
-            if !passed && crate::dial::start::auth_refused(&said) {
+            let denied = !passed && crate::dial::start::auth_refused(&said);
+            if denied {
                 on_login(Login::Denied);
             }
             drop(on_login);
             relays.0.lock().unwrap().remove(&id);
+            let result = match denied && keyed {
+                true => json!({ "code": code, "keyed": true }),
+                false => json!({ "code": code }),
+            };
             let done = Response {
                 id,
-                result: Some(json!({ "code": code })),
+                result: Some(result),
                 ..Default::default()
             };
             out.push(&done, &[]);
@@ -390,7 +396,7 @@ mod tests {
         cmd.args(["hash-object", "--stdin"]);
         let pipes = crate::dial::pipes::spawn(cmd).unwrap();
         let way = Way::of(&store(), "s49").unwrap();
-        relays.open(5, (pipes, way), &out, |_| {});
+        relays.open(5, (pipes, way, false), &out, |_| {});
         relays.input(5, b"hel".to_vec(), false);
         relays.input(5, b"lo\n".to_vec(), true);
         let mut reader = std::io::BufReader::new(reader);
@@ -417,5 +423,49 @@ mod tests {
         // 结束了的转接不再记着
         assert!(relays.0.lock().unwrap().is_empty());
         out.close();
+    }
+
+    #[test]
+    fn 用知道的口令只试公钥被拒绝_结束时告诉客户端() {
+        let refused = |keyed: bool| {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let out = Outbox::new(writer);
+            let relays = Arc::new(Relays::default());
+            let said = "u@h: Permission denied (publickey,keyboard-interactive).";
+            #[cfg(windows)]
+            let cmd = {
+                use std::os::windows::process::CommandExt as _;
+                let mut cmd = Command::new("cmd");
+                cmd.raw_arg(format!("/c echo {said} 1>&2 & exit 255"));
+                cmd
+            };
+            #[cfg(not(windows))]
+            let cmd = {
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", &format!("echo '{said}' >&2; exit 255")]);
+                cmd
+            };
+            let pipes = crate::dial::pipes::spawn(cmd).unwrap();
+            let way = Way::of(&store(), "s49").unwrap();
+            let seen = Arc::new(Mutex::new(None));
+            let noted = seen.clone();
+            relays.open(9, (pipes, way, keyed), &out, move |result| {
+                *noted.lock().unwrap() = Some(result);
+            });
+            let mut reader = std::io::BufReader::new(reader);
+            let result = loop {
+                let (response, _) = fr_core::protocol::read_message::<_, Response>(&mut reader)
+                    .unwrap()
+                    .unwrap();
+                if !response.chunk {
+                    break response.result.unwrap();
+                }
+            };
+            out.close();
+            assert_eq!(*seen.lock().unwrap(), Some(Login::Denied));
+            result
+        };
+        assert_eq!(refused(true)["keyed"], true);
+        assert_eq!(refused(false).get("keyed"), None);
     }
 }

@@ -35,6 +35,16 @@ pub(super) struct ArchivePeek {
     body: ArchiveBody,
 }
 
+impl ArchivePeek {
+    pub(super) fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 /// 归档右边显示的内容。
 enum ArchiveBody {
     /// 存下的终端画面
@@ -90,11 +100,38 @@ fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Sta
 /// 见 [`fr_core::preset::resume_command`]。定时任务的「继续对话」也用。
 pub(crate) use fr_core::preset::resume_command;
 
+/// 路径比较前统一写法：Windows 路径（带盘符）的反斜杠当分隔符换成 `/`，Linux 路径里的反斜杠是
+/// 名字里的普通字符，原样留着。
+fn norm_path(path: &str, windows: bool) -> String {
+    let path = match windows {
+        true => path.replace('\\', "/"),
+        false => path.to_string(),
+    };
+    path.trim_end_matches('/').to_string()
+}
+
+/// 重开会话（重启、继续归档）时开在哪里，给 [`fr_term::terminal::terminal_launch`]：仓库里的子目录
+/// 相对仓库根；仓库外的（已有的工作树）给完整路径，不退回仓库根；就是仓库根、不知道的是空的。
+pub(super) fn launch_dir(root: &str, cwd: &str) -> String {
+    let windows = root.as_bytes().get(1) == Some(&b':');
+    let (r, c) = (norm_path(root, windows), norm_path(cwd, windows));
+    let same = match windows {
+        true => c.eq_ignore_ascii_case(&r),
+        false => c == r,
+    };
+    if c.is_empty() || same {
+        return String::new();
+    }
+    match sub_dir(root, cwd) {
+        sub if !sub.is_empty() => sub,
+        _ => cwd.to_string(),
+    }
+}
+
 /// 会话开在仓库里的哪个子目录（相对仓库根；就是仓库根、不在仓库里的是空的）。
 fn sub_dir(root: &str, cwd: &str) -> String {
-    let norm = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_string();
-    let (root, cwd) = (norm(root), norm(cwd));
     let windows = root.as_bytes().get(1) == Some(&b':');
+    let (root, cwd) = (norm_path(root, windows), norm_path(cwd, windows));
     let len = root.len();
     let inside = cwd.len() > len
         && cwd.is_char_boundary(len)
@@ -187,7 +224,8 @@ impl TermOverview {
             return;
         }
         let open = self.archive_folds.contains(&fold);
-        items.push(self.render_fold(*index, fold, list.len(), open, cx));
+        let lit = self.cursor == super::Cursor::Fold && self.fold_on.as_ref() == Some(&fold);
+        items.push(self.render_fold(*index, fold, list.len(), open, lit, cx));
         *index += 1;
         if !open {
             return;
@@ -205,10 +243,12 @@ impl TermOverview {
         fold: Fold,
         count: usize,
         open: bool,
+        lit: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fg = cx.theme().foreground;
         let dim = ui::tones(cx).dim;
+        let selected = cx.theme().sidebar_accent;
         h_flex()
             .id(("hub-archive-fold", index))
             .flex_none()
@@ -221,6 +261,7 @@ impl TermOverview {
             .cursor_pointer()
             .text_size(ui::text_px(13.))
             .text_color(dim)
+            .when(lit, |s| s.bg(selected).text_color(fg))
             .hover(|s| s.text_color(fg))
             .child(
                 h_flex()
@@ -241,6 +282,8 @@ impl TermOverview {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
+                this.fold_on = Some(fold.clone());
+                this.cursor = super::Cursor::Fold;
                 this.toggle_fold(&fold, cx);
             }))
             .into_any_element()
@@ -282,6 +325,7 @@ impl TermOverview {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.open_archive(&for_open, window, cx);
+                this.cursor = super::Cursor::Archived;
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             .child(Self::archive_icon(&item.machine, &item.info, cx))
@@ -306,7 +350,7 @@ impl TermOverview {
                 let (open, delete) = (for_menu.clone(), for_menu.clone());
                 menu.when(resume, |menu| {
                     menu.item(
-                        PopupMenuItem::new(tr("继续")).on_click(move |_, window, cx| {
+                        PopupMenuItem::new(tr("继续对话")).on_click(move |_, window, cx| {
                             go.update(cx, |this, cx| {
                                 this.open_archive(&open, window, cx);
                                 this.continue_archive(window, cx);
@@ -439,7 +483,7 @@ impl TermOverview {
         let (dir, tree) = match info.made.clone() {
             // 为它新建的工作树：开在那里，删了的由 kuaid 照分支建回来
             Some(made) => (made.path.clone(), Some(super::Tree::Again(made))),
-            None => (sub_dir(&peek.entry.path, &info.cwd), None),
+            None => (launch_dir(&peek.entry.path, &info.cwd), None),
         };
         let entry = peek.entry.clone();
         self.new_terminal_first(entry, dir, Some(start), None, tree, continued, window, cx);
@@ -499,7 +543,7 @@ impl TermOverview {
                 }
                 Err(err) => {
                     let text = tf!("无法继续：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();
@@ -552,7 +596,7 @@ impl TermOverview {
             if let Err(err) = delete.await {
                 cx.update(|window, cx| {
                     let text = tf!("无法删除归档：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             }
@@ -661,22 +705,8 @@ impl TermOverview {
         let resume = can_continue(&peek.machine, &info, cx);
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
         let icon = Icon::new(IconName::Archive).size(px(14.));
+        // 和定时任务结束的横幅一样：次要的在前，主操作「继续对话」在最右
         let banner = ui::banner("archive-detail", icon, tr("已归档"), detail, cx)
-            .when(resume, |banner| {
-                banner.child(
-                    Button::new("archive-continue")
-                        .small()
-                        .primary()
-                        .label(tr("继续"))
-                        .tooltip(match info.agent {
-                            Some(_) => tr("恢复这个会话，接着对话"),
-                            None => tr("在原目录新开会话，接着这次对话"),
-                        })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.continue_archive(window, cx)),
-                        ),
-                )
-            })
             .child(
                 Button::new("archive-delete")
                     .small()
@@ -685,7 +715,22 @@ impl TermOverview {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.delete_archive(&machine, &archive_id, window, cx)
                     })),
-            );
+            )
+            .when(resume, |banner| {
+                banner.child(
+                    Button::new("archive-continue")
+                        .small()
+                        .primary()
+                        .label(tr("继续对话"))
+                        .tooltip(match info.agent {
+                            Some(_) => tr("恢复这个会话，接着对话"),
+                            None => tr("在原目录新开会话，接着这次对话"),
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.continue_archive(window, cx)),
+                        ),
+                )
+            });
         let body = match &peek.body {
             ArchiveBody::Chat { view, .. } => div()
                 .relative()
@@ -749,7 +794,7 @@ pub(super) async fn free_slot(
 
 #[cfg(test)]
 mod tests {
-    use super::{resume_command, sub_dir};
+    use super::{launch_dir, resume_command, sub_dir};
 
     #[test]
     fn 继续的命令_带上会话号和预设里的参数() {
@@ -789,5 +834,20 @@ mod tests {
         assert_eq!(sub_dir("C:/repo", "C:/repo2/x"), "");
         assert_eq!(sub_dir("/home/a/repo", "/home/a/repo/src/"), "src");
         assert_eq!(sub_dir("/home/a/repo", "/home/a/Repo/src"), "");
+        // Linux 上反斜杠是名字里的字符，不当分隔符
+        assert_eq!(sub_dir("/home/a/repo", "/home/a/repo/a\\b"), "a\\b");
+    }
+
+    #[test]
+    fn 重开会话的目录_仓库外的工作树给完整路径_不退回仓库根() {
+        assert_eq!(launch_dir("C:/repo", "C:\\repo\\src"), "src");
+        assert_eq!(launch_dir("C:/repo", "c:\\Repo"), "", "就是仓库根");
+        assert_eq!(launch_dir("C:/repo", ""), "", "不知道");
+        assert_eq!(launch_dir("C:/repo", "D:/trees/fix"), "D:/trees/fix");
+        assert_eq!(
+            launch_dir("/home/a/repo", "/home/a/repo-fix"),
+            "/home/a/repo-fix"
+        );
+        assert_eq!(launch_dir("/home/a/repo", "/home/a/repo/"), "");
     }
 }

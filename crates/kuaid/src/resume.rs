@@ -5,10 +5,11 @@
 //!   的进程号（`Starting language server process with pid N`），开、换会话时写 `Created conversation
 //!   <会话号>`、`Streaming conversation <会话号>`。进程号是终端 shell 的后代（[`crate::term::descends`]）的
 //!   日志就是这个终端里的，取最后写的会话号；认出来以后只接着读新写的。
-//! - OpenCode 的会话存在它的服务里，不按进程登记：在终端的目录里运行终端里那份程序的
-//!   `session list --format json`（带上它的 `--standalone`、`--server`），取目录对得上、别的终端没认的；
-//!   标题和终端标题（`OC | 会话名`）对得上的优先，没有再取 `since` 以后更新过的里最近的。每问一次起一个
-//!   进程，只在终端标题换了（开了、换了会话）时问（[`OpenCodeAsk`]）。
+//! - OpenCode 的会话存在它的服务里，不按进程登记：在终端的目录里直接运行终端里那份程序的
+//!   `session list --format json`（带上它的 `--standalone`、`--server`；不经 shell），取目录对得上、
+//!   别的终端没认的；标题和终端标题（`OC | 会话名`）对得上的只有一个才算，没有再看 `since` 以后更新过的，
+//!   也只有一个才算：拿不准的不认（不休眠、归档不能「继续」），免得接到别的对话上。每问一次起一个进程，
+//!   只在终端标题换了（开了、换了会话）时问（[`OpenCodeAsk`]）。
 
 use std::collections::HashSet;
 use std::io::{BufRead as _, BufReader, Seek as _, SeekFrom};
@@ -45,6 +46,13 @@ pub(crate) struct AgyLog {
     path: PathBuf,
     pid: u32,
     read: u64,
+}
+
+impl AgyLog {
+    /// 写这份日志的进程号。
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
 }
 
 /// 终端（shell 进程号 `shell`）里的 Antigravity CLI 新写的会话号；没有新写的是 None（照旧用上次的）。
@@ -168,6 +176,11 @@ pub(crate) struct OpenCodeAsk {
 }
 
 impl OpenCodeAsk {
+    /// 上次问时终端标题里的会话名。
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
     /// 会话名是 `title` 时，现在该不该问。
     pub(crate) fn due(&mut self, title: &str) -> bool {
         if title.is_empty() {
@@ -216,8 +229,11 @@ pub(crate) fn opencode_session(
     taken: &HashSet<String>,
 ) -> Option<String> {
     let (program, flags) = opencode_process(procs, shell)?;
-    let args = format!("session list --format json -n 50{flags}");
-    let out = crate::launch_env::run_in(&program, &args, Path::new(cwd), OPENCODE_WAIT).ok()?;
+    let mut args: Vec<String> = ["session", "list", "--format", "json", "-n", "50"]
+        .map(str::to_string)
+        .into();
+    args.extend(flags);
+    let out = crate::launch_env::run_exe(&program, &args, Path::new(cwd), OPENCODE_WAIT).ok()?;
     if out.code != Some(0) {
         return None;
     }
@@ -225,21 +241,24 @@ pub(crate) fn opencode_session(
     pick_opencode(&list, cwd, title, since, taken)
 }
 
-/// 终端里的 OpenCode：程序（完整路径；查不到路径是 `opencode`）和它命令行里要照带的
-/// ` --standalone`、` --server <网址>`（用的是哪个服务，会话就在哪）。它自己起的服务（`serve`）
-/// 也叫 opencode，先认界面那个。没有在跑的是 None。
-fn opencode_process(procs: &Procs, shell: u32) -> Option<(String, String)> {
+/// 终端里的 OpenCode：程序的完整路径和它命令行里要照带的 `--standalone`、`--server <网址>`（用的是哪个
+/// 服务，会话就在哪），一个参数一项。它自己起的服务（`serve`）也叫 opencode，先认界面那个。没有在跑的、
+/// 查不到程序路径的是 None（不按名字去找别的 opencode）。
+fn opencode_process(procs: &Procs, shell: u32) -> Option<(PathBuf, Vec<String>)> {
     let (pid, args) = crate::term::descendants(procs, shell)
         .into_iter()
         .filter(|pid| program_name(*pid).as_deref() == Some("opencode"))
         .map(|pid| (pid, crate::term::process_args(pid)))
         .min_by_key(|(_, args)| args.get(1).is_some_and(|sub| sub == "serve"))?;
-    let program = image(pid)
-        .map(|path| quoted(&path))
-        .unwrap_or_else(|| "opencode".to_string());
-    let mut flags = String::new();
+    let program = PathBuf::from(image(pid)?);
+    Some((program, service_flags(&args)))
+}
+
+/// OpenCode 命令行 `args` 里要照带的 `--standalone`、`--server <网址>`。
+fn service_flags(args: &[String]) -> Vec<String> {
+    let mut flags = Vec::new();
     if args.iter().any(|arg| arg == "--standalone") {
-        flags.push_str(" --standalone");
+        flags.push("--standalone".to_string());
     }
     let server = (args.iter())
         .position(|arg| arg == "--server")
@@ -249,25 +268,13 @@ fn opencode_process(procs: &Procs, shell: u32) -> Option<(String, String)> {
             (args.iter()).find_map(|arg| arg.strip_prefix("--server=").map(str::to_string))
         });
     if let Some(url) = server {
-        flags.push_str(&format!(" --server {}", quoted(&url)));
+        flags.extend(["--server".to_string(), url]);
     }
-    Some((program, flags))
-}
-
-/// 放进命令行的一个词：带空格、反斜杠这些的加双引号。
-fn quoted(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./:@+=".contains(c));
-    match plain {
-        true => word.to_string(),
-        false => format!("\"{word}\""),
-    }
+    flags
 }
 
 /// 进程的程序名（小写，去掉 `.exe`）。
-fn program_name(pid: u32) -> Option<String> {
+pub(crate) fn program_name(pid: u32) -> Option<String> {
     #[cfg(windows)]
     let name = image(pid)?.rsplit(['\\', '/']).next()?.to_lowercase();
     #[cfg(target_os = "linux")]
@@ -322,16 +329,24 @@ fn pick_opencode(
                 && dir_key(&session.directory) == place
         })
     };
-    let named = mine()
+    // 只有一个的才算：同名的好几个、这次开起来以后更新过的好几个都拿不准
+    let only = |found: Vec<&OpenCodeSession>| match found.as_slice() {
+        [one] => Some(one.id.clone()),
+        _ => None,
+    };
+    let named: Vec<&OpenCodeSession> = mine()
         .filter(|session| !title.is_empty() && same_title(&session.title, title))
-        .max_by_key(|session| session.updated);
-    named
-        .or_else(|| {
-            mine()
+        .collect();
+    match named.len() {
+        0 => only(mine().filter(|session| session.updated >= since).collect()),
+        1 => only(named),
+        _ => only(
+            named
+                .into_iter()
                 .filter(|session| session.updated >= since)
-                .max_by_key(|session| session.updated)
-        })
-        .map(|session| session.id.clone())
+                .collect(),
+        ),
+    }
 }
 
 /// 比目录用的写法：Windows 上不分大小写、斜杠统一；末尾的斜杠不算。
@@ -470,11 +485,8 @@ I1209 19:23:08.200000       1 conversation_manager.go:1300] Streaming conversati
             pick_opencode(&list, cwd, "以前…", since, &none).as_deref(),
             Some("ses_old")
         );
-        // 标题对不上：取 since 以后更新过的里最近的，别的终端认了的跳过
-        assert_eq!(
-            pick_opencode(&list, cwd, "", since, &none).as_deref(),
-            Some("ses_newer")
-        );
+        // 标题对不上：since 以后更新过的只有一个才算（好几个拿不准，不认），别的终端认了的跳过
+        assert_eq!(pick_opencode(&list, cwd, "", since, &none), None);
         let taken = HashSet::from(["ses_newer".to_string()]);
         assert_eq!(
             pick_opencode(&list, cwd, "", since, &taken).as_deref(),
@@ -482,6 +494,38 @@ I1209 19:23:08.200000       1 conversation_manager.go:1300] Streaming conversati
         );
         let late = since + Duration::from_secs(3600);
         assert_eq!(pick_opencode(&list, cwd, "", late, &none), None);
+        // 同名的好几个：这次开起来以后更新过的只有一个才算
+        let twins = vec![
+            session("ses_a", "新会话", ms(5_000), dir),
+            session("ses_b", "新会话", ms(10_100), dir),
+        ];
+        assert_eq!(
+            pick_opencode(&twins, cwd, "新会话", since, &none).as_deref(),
+            Some("ses_b")
+        );
+        assert_eq!(
+            pick_opencode(&twins, cwd, "新会话", UNIX_EPOCH, &none),
+            None
+        );
+    }
+
+    #[test]
+    fn opencode_的服务参数一个一项_不拼成命令行() {
+        let args = |line: &[&str]| line.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            service_flags(&args(&[
+                "opencode",
+                "--standalone",
+                "--server",
+                "http://a b/&x"
+            ])),
+            args(&["--standalone", "--server", "http://a b/&x"])
+        );
+        assert_eq!(
+            service_flags(&args(&["opencode", "--server=http://h:1"])),
+            args(&["--server", "http://h:1"])
+        );
+        assert!(service_flags(&args(&["opencode", "C:\\w\\repo"])).is_empty());
     }
 
     #[test]

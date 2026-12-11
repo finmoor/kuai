@@ -29,7 +29,7 @@ pub(super) fn parse_patch(bytes: &[u8]) -> (String, Result<Vec<DiffFile>, Shared
 }
 
 /// 看改动时补丁最多取这么大（kuaid 默认只给 16 MiB），再往后的文件不给。
-pub(super) const PATCH_MAX: u64 = 256 << 20;
+pub(super) const PATCH_MAX: u64 = fr_core::repo::PATCH_VIEW_MAX;
 
 /// 读回来的补丁（[`read_patch`]）。
 pub(super) struct ReadPatch {
@@ -72,6 +72,12 @@ pub(super) async fn read_patch(
         omitted: result.files.iter().filter(|file| file.omitted).count(),
         rev: result.rev,
     })
+}
+
+/// 要看的文件的补丁超过 [`PATCH_MAX`]、kuaid 没给内容时写的话（不能说成没有改动）。
+pub(super) fn too_large() -> SharedString {
+    let size = fr_core::files::human_size(PATCH_MAX);
+    tf!("改动超过 {size}，无法显示。", size).into()
 }
 
 /// 忽略空白时不能按块、按行操作，按钮上的提示。

@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use anyhow::{Context as _, Result};
+use fr_core::tf;
+
 use fr_core::protocol::{SESSION_NAME_MAX, SessionStart, TermInfo};
 use fr_core::schedule::Wall;
 use fr_core::session_name::{Item, TaskOf, labels};
@@ -75,16 +78,24 @@ pub struct Names {
     /// 存在哪；空的只记在内存里（测试）
     path: Mutex<Option<PathBuf>>,
     map: Mutex<BTreeMap<String, Entry>>,
+    /// 启动时文件读不了（不是没有、不是坏了）：先不往里写，免得盖掉；写之前再读一次
+    unread: Mutex<bool>,
 }
 
 impl Names {
-    /// 读 `path` 里记下的，之后的改动写回去。
+    /// 读 `path` 里记下的，之后的改动写回去。没有的从空的开始；坏了的改名留着，从空的开始；读不了的
+    /// 先不写（见 [`Self::write`]）。
     pub fn load(&self, path: PathBuf) {
-        let read = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, Entry>>(&bytes).ok());
-        if let Some(read) = read {
-            *self.map.lock().unwrap() = read;
+        match read_file(&path) {
+            Ok(read) => *self.map.lock().unwrap() = read,
+            Err(Unread::Broken(err)) => {
+                crate::daemon::log(&format!("{} 已损坏，改名留着：{err}", path.display()));
+                let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+            }
+            Err(Unread::Failed(err)) => {
+                crate::daemon::log(&format!("无法读取 {}：{err}", path.display()));
+                *self.unread.lock().unwrap() = true;
+            }
         }
         *self.path.lock().unwrap() = Some(path);
     }
@@ -112,7 +123,16 @@ impl Names {
             true => drop(map.remove(id)),
             false => drop(map.insert(id.to_string(), entry)),
         }
-        self.save(&map);
+        self.save(&mut map);
+    }
+
+    /// 会话 `id`（`created` 时开的）起的名字；没起是空的。
+    pub fn name(&self, id: &str, created: u64) -> String {
+        let map = self.map.lock().unwrap();
+        (map.get(id))
+            .filter(|entry| entry.matches(created))
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default()
     }
 
     /// 为会话 `id`（`created` 时开的）新建的工作树。
@@ -146,7 +166,8 @@ impl Names {
         (map.get(id)).is_some_and(|entry| entry.matches(created) && entry.no_sleep)
     }
 
-    /// 改起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，没给的不变。返回改没改。
+    /// 改起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，没给的不变。先写进文件，
+    /// 写成了才算改了：写不进去报错，内存里也不改。返回改没改。
     pub fn set(
         &self,
         id: &str,
@@ -154,7 +175,7 @@ impl Names {
         name: Option<&str>,
         start: Option<Option<SessionStart>>,
         no_sleep: Option<bool>,
-    ) -> bool {
+    ) -> Result<bool> {
         let mut map = self.map.lock().unwrap();
         let old = map.get(id).filter(|entry| entry.matches(created)).cloned();
         let mut entry = old.clone().unwrap_or(Entry {
@@ -180,14 +201,17 @@ impl Names {
             (None, true) => false,
             (old, _) => old.as_ref() != Some(&entry),
         };
+        if !changed {
+            return Ok(false);
+        }
+        let mut next = map.clone();
         match empty {
-            true => drop(map.remove(id)),
-            false => drop(map.insert(id.to_string(), entry)),
+            true => drop(next.remove(id)),
+            false => drop(next.insert(id.to_string(), entry)),
         }
-        if changed {
-            self.save(&map);
-        }
-        changed
+        self.write(&mut next)?;
+        *map = next;
+        Ok(true)
     }
 
     /// 列表里的会话填上记下的名字、预设，去掉列表里已经没有的会话的，再算好列表里写的名字。
@@ -212,7 +236,7 @@ impl Names {
                 }
             }
             if map.len() != before {
-                self.save(&map);
+                self.save(&mut map);
             }
         }
         let items: Vec<Item> = list
@@ -236,18 +260,54 @@ impl Names {
         }
     }
 
-    /// 写回文件。写不进去就算了：只是重启以后名字没了。
-    fn save(&self, map: &BTreeMap<String, Entry>) {
-        let Some(path) = self.path.lock().unwrap().clone() else {
-            return;
-        };
-        let Ok(text) = serde_json::to_vec_pretty(map) else {
-            return;
-        };
-        let temp = path.with_extension("tmp");
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::rename(&temp, &path);
+    /// 顺带写回文件（新开、去掉没了的会话）：写不进去只记日志，重启以后这几个的名字没了。
+    fn save(&self, map: &mut BTreeMap<String, Entry>) {
+        if let Err(err) = self.write(map) {
+            crate::daemon::log(&format!("无法保存会话的名字：{err:#}"));
         }
+    }
+
+    /// 写回文件（没设文件的只在内存里）。启动时读不了的先再读一次，读到了把文件里有、内存里没有的
+    /// 合进来再写；还读不了报错，不盖掉它。
+    fn write(&self, map: &mut BTreeMap<String, Entry>) -> Result<()> {
+        let Some(path) = self.path.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        let mut unread = self.unread.lock().unwrap();
+        if *unread {
+            match read_file(&path) {
+                Ok(read) => {
+                    for (id, entry) in read {
+                        map.entry(id).or_insert(entry);
+                    }
+                    *unread = false;
+                }
+                Err(Unread::Broken(_)) => *unread = false,
+                Err(Unread::Failed(err)) => {
+                    return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display()));
+                }
+            }
+        }
+        let text = serde_json::to_vec_pretty(map)?;
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, text)
+            .and_then(|()| std::fs::rename(&temp, &path))
+            .with_context(|| tf!("无法写入 {path}", path = path.display()))
+    }
+}
+
+/// [`read_file`] 读不出来：坏了（读得到、解析不了），还是读不了。
+enum Unread {
+    Broken(serde_json::Error),
+    Failed(std::io::Error),
+}
+
+/// 读记下的；文件没有是空的。
+fn read_file(path: &std::path::Path) -> std::result::Result<BTreeMap<String, Entry>, Unread> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(Unread::Broken),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(err) => Err(Unread::Failed(err)),
     }
 }
 
@@ -278,14 +338,17 @@ mod tests {
         let mut list = [info("t1", "c:/a", 10), info("t2", &key2, 5)];
         names.apply(&mut list, &Context::default(), 1000);
         assert_eq!([&list[0].label, &list[1].label], ["pwsh", "pwsh #2"]);
-        assert!(names.set("t2", 995, Some("  后端  "), None, None));
-        assert!(!names.set("t2", 996, Some("后端"), None, None), "没变");
+        assert!(names.set("t2", 995, Some("  后端  "), None, None).unwrap());
+        assert!(
+            !names.set("t2", 996, Some("后端"), None, None).unwrap(),
+            "没变"
+        );
         names.apply(&mut list, &Context::default(), 1001);
         assert_eq!(
             (list[1].name.as_str(), list[1].label.as_str()),
             ("后端", "后端")
         );
-        assert!(names.set("t2", 995, Some(""), None, None));
+        assert!(names.set("t2", 995, Some(""), None, None).unwrap());
         let mut list = [info("t1", "c:/a", 11), info("t2", &key2, 6)];
         names.apply(&mut list, &Context::default(), 1001);
         assert_eq!(
@@ -310,7 +373,7 @@ mod tests {
         assert_eq!(list[0].label, "pwsh");
         // 程序没起来：不再算预设的，起的名字留着
         names.opened("t2", 9000, "前端", Some(start.clone()), None, &[]);
-        assert!(names.set("t2", 9000, None, Some(None), None));
+        assert!(names.set("t2", 9000, None, Some(None), None).unwrap());
         let mut list = [info("t2", "c:/a", 1)];
         names.apply(&mut list, &Context::default(), 9001);
         assert_eq!(
@@ -326,14 +389,42 @@ mod tests {
     fn 不自动休眠_记下_改回去就去掉() {
         let names = Names::default();
         assert!(!names.no_sleep("t5", 3000));
-        assert!(names.set("t5", 3000, None, None, Some(true)));
+        assert!(names.set("t5", 3000, None, None, Some(true)).unwrap());
         assert!(names.no_sleep("t5", 3001), "开出来的时刻差一两秒也认");
         assert!(!names.no_sleep("t5", 9000), "编号重用的不认");
         let mut list = [info("t5", "c:/a", 5)];
         names.apply(&mut list, &Context::default(), 3005);
         assert!(list[0].no_sleep);
-        assert!(names.set("t5", 3000, None, None, Some(false)));
+        assert!(names.set("t5", 3000, None, None, Some(false)).unwrap());
         assert!(names.map.lock().unwrap().is_empty(), "什么都没记的不留");
+    }
+
+    #[test]
+    fn 坏了的改名留着_读不了的不盖掉_改名写不进去报错() {
+        let dir = std::env::temp_dir().join(format!("kuaid-names-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 坏了的：改名留着，从空的开始
+        let path = dir.join("names.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let names = Names::default();
+        names.load(path.clone());
+        assert!(dir.join("names.json.bad").exists());
+        assert!(names.set("t1", 100, Some("前端"), None, None).unwrap());
+        // 读不了的（这里是个目录）：改名报错，内存里也不改
+        let blocked = dir.join("blocked.json");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let names = Names::default();
+        names.load(blocked.clone());
+        assert!(names.set("t2", 100, Some("后端"), None, None).is_err());
+        let mut list = [info("t2", "c:/a", 1)];
+        names.apply(&mut list, &Context::default(), 101);
+        assert_eq!(list[0].name, "", "没写成的不算改了");
+        // 后来读得到了（这里是删掉了）：照常写
+        std::fs::remove_dir_all(&blocked).unwrap();
+        assert!(names.set("t2", 100, Some("后端"), None, None).unwrap());
+        assert!(blocked.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

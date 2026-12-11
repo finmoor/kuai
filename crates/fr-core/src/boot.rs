@@ -13,15 +13,16 @@ pub const START_MARKER: &str = "KUAID-START";
 /// 没装 kuaid 时打这一行，后面跟系统和 CPU 架构（Linux 上是 `uname -s` 和 `uname -m`）
 pub const MISSING_MARKER: &str = "KUAID-MISSING";
 
-/// sh 的写法：`.kuai` 放在哪个目录下，返回（前缀，那个目录的写法）。正式版没有前缀，是 `$HOME`；
-/// 开发版先设 `FR_KUAID_HOME`（主机上另起的主目录，见 [`profile`]），启动的 kuaid 也认它，
-/// 不碰主机上在用的常驻进程。
+/// sh 的写法：`.kuai` 放在哪个目录下，返回（前缀，那个目录的写法）。前缀先设 `FR_PROFILE`：主机上
+/// 启动的 kuaid 和这边用同一套（开发版的程序被当成正式版用、反过来都一样），它再去连下一台时也照
+/// 这一套装、找。正式版是 `$HOME`；开发版再设 `FR_KUAID_HOME`（主机上另起的主目录，见 [`profile`]），
+/// 启动的 kuaid 也认它，不碰主机上在用的常驻进程。
 pub fn sh_home(profile: &Profile) -> (String, &'static str) {
     match profile {
-        Profile::Release => (String::new(), "$HOME"),
-        Profile::Dev(_) => (
+        Profile::Release => ("export FR_PROFILE=release; ".to_string(), "$HOME"),
+        Profile::Dev(name) => (
             format!(
-                r#"export FR_KUAID_HOME="{}"; "#,
+                r#"export FR_PROFILE="{name}"; export FR_KUAID_HOME="{}"; "#,
                 profile::remote_home_sh(profile)
             ),
             "$FR_KUAID_HOME",
@@ -33,9 +34,16 @@ pub fn sh_home(profile: &Profile) -> (String, &'static str) {
 /// `.kuai` 的相对路径）。
 pub fn cmd_home(profile: &Profile) -> (String, String, String) {
     match profile {
-        Profile::Release => (String::new(), "!USERPROFILE!".into(), ".kuai".into()),
+        Profile::Release => (
+            "set FR_PROFILE=release& ".into(),
+            "!USERPROFILE!".into(),
+            ".kuai".into(),
+        ),
         Profile::Dev(name) => (
-            format!("set FR_KUAID_HOME={}& ", profile::remote_home_cmd(profile)),
+            format!(
+                "set FR_PROFILE={name}& set FR_KUAID_HOME={}& ",
+                profile::remote_home_cmd(profile)
+            ),
             "!FR_KUAID_HOME!".into(),
             format!(r".kuai-dev\{name}\.kuai"),
         ),

@@ -108,7 +108,7 @@ Name: "{autodesktop}\Kuai"; Filename: "{app}\kuai.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\kuai.exe"; Description: "{cm:LaunchProgram,Kuai}"; Flags: nowait postinstall skipifsilent
 ; Kuai 自己升级时（静默安装）装好后打开新的
-Filename: "{app}\kuai.exe"; Flags: nowait; Check: RelaunchAfterUpdate
+Filename: "{app}\kuai.exe"; Parameters: "{code:RelaunchParams}"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [UninstallDelete]
 ; 升级时下载、暂存的东西
@@ -155,6 +155,20 @@ end;
 function RelaunchAfterUpdate(): Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
+{ 拉起新的 Kuai 时带上的参数：Kuai 启动时换上新版本的，带着开机自启的最小化（/minimized=1）和
+  要打开的目录（/open="…"） }
+function RelaunchParams(Param: String): String;
+var
+  Open: String;
+begin
+  Result := '';
+  if ExpandConstant('{param:minimized|0}') = '1' then
+    Result := '--minimized';
+  Open := ExpandConstant('{param:open|}');
+  if Open <> '' then
+    Result := Result + ' "' + Open + '"';
 end;
 
 { 这个文件夹里的 kuai.exe 还在运行吗（问 WMI；问不成当作没在运行） }

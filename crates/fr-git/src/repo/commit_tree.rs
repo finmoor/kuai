@@ -383,11 +383,9 @@ impl RepoView {
             return;
         };
         let name = file_tree::split_name(&path).1.to_string();
-        let downloads = super::files_ops::downloads_dir().unwrap_or_else(std::env::temp_dir);
-        let chosen = cx.prompt_for_new_path(&downloads, Some(&name));
         let repo = self.entry.path.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(dest))) = chosen.await else {
+            let Some(dest) = super::files_ops::pick_save_path(name, cx).await else {
                 return;
             };
             let ask = BlobAsk {
@@ -397,13 +395,18 @@ impl RepoView {
                 max_bytes: Some(SAVE_MAX),
                 ..Default::default()
             };
-            let result = (channel.repo_blob(&ask).await).and_then(|(blob, bytes)| {
-                if blob.truncated {
+            let result = match channel.repo_blob(&ask).await {
+                Ok((blob, _)) if blob.truncated => {
                     let size = fr_ui::text::human_size(blob.size);
-                    anyhow::bail!(tf!("文件过大（{size}）", size));
+                    Err(anyhow::anyhow!(tf!("文件过大（{size}）", size)))
                 }
-                std::fs::write(&dest, bytes).map_err(anyhow::Error::from)
-            });
+                // 先写到旁边再换：写到一半失败，盖掉的那个文件还在
+                Ok((_, bytes)) => cx
+                    .background_spawn(async move { fr_core::files::save_as(&dest, &bytes) })
+                    .await
+                    .map_err(anyhow::Error::from),
+                Err(err) => Err(err),
+            };
             let Err(err) = result else {
                 return;
             };

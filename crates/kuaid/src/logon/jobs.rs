@@ -6,7 +6,7 @@
 //! - 本机 Kuai 以管理员身份运行的 `kuai --logon-task <编号>`（弹 UAC）：只领那一件。
 //!
 //! 领了的办完报结果（[`Jobs::finish`]），交活的等这个结果（[`Jobs::wait`]）。活只在内存里，过了期限
-//! 没办完就算失败。
+//! 没办完就算失败，连同密码删掉；清除密码时没领的删掉、领走的作废（[`Jobs::revoke_all`]）。
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
@@ -36,6 +36,8 @@ struct Job {
     open: bool,
     state: State,
     deadline: Instant,
+    /// 领走以后作废了（清除了密码、交活的不等了）：报结果时删掉，不留给谁
+    void: bool,
 }
 
 enum State {
@@ -53,8 +55,12 @@ impl Jobs {
             open,
             state: State::Waiting,
             deadline: Instant::now() + ttl,
+            void: false,
         };
-        self.inner.lock().unwrap().jobs.insert(token.clone(), job);
+        let mut inner = self.inner.lock().unwrap();
+        purge(&mut inner);
+        inner.jobs.insert(token.clone(), job);
+        drop(inner);
         self.changed.notify_all();
         token
     }
@@ -67,13 +73,15 @@ impl Jobs {
         stopped: &dyn Fn() -> bool,
     ) -> Option<(String, String)> {
         let mut inner = self.inner.lock().unwrap();
+        purge(&mut inner);
         if let Some(token) = token {
             let job = inner.jobs.get_mut(token)?;
             if !matches!(job.state, State::Waiting) || job.deadline <= Instant::now() {
                 return None;
             }
             job.state = State::Taken;
-            return Some((token.to_string(), job.password.clone()));
+            // 领走就不留：之后谁也用不着，免得过期、断开时还留在内存里
+            return Some((token.to_string(), std::mem::take(&mut job.password)));
         }
         inner.brokers += 1;
         self.changed.notify_all();
@@ -84,7 +92,7 @@ impl Jobs {
             });
             if let Some((token, job)) = found {
                 job.state = State::Taken;
-                break Some((token.clone(), job.password.clone()));
+                break Some((token.clone(), std::mem::take(&mut job.password)));
             }
             if stopped() {
                 break None;
@@ -109,12 +117,42 @@ impl Jobs {
         true
     }
 
-    /// 领了活的报结果。
-    pub fn finish(&self, token: &str, result: Result<(), String>) {
-        if let Some(job) = self.inner.lock().unwrap().jobs.get_mut(token) {
-            job.state = State::Done(result);
+    /// 领了活的报结果。返回这件活是不是已经作废了（[`Self::revoke_all`]）：作废的办成了要撤回。
+    pub fn finish(&self, token: &str, result: Result<(), String>) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let void = inner.jobs.get(token).is_some_and(|job| job.void);
+        match void {
+            true => {
+                inner.jobs.remove(token);
+            }
+            false => {
+                if let Some(job) = inner.jobs.get_mut(token) {
+                    job.state = State::Done(result);
+                }
+            }
         }
+        drop(inner);
         self.changed.notify_all();
+        void
+    }
+
+    /// 清除密码时：没领的删掉，领走了的作废（办完报结果时由报结果的撤回）。
+    pub fn revoke_all(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .jobs
+            .retain(|_, job| matches!(job.state, State::Taken));
+        for job in inner.jobs.values_mut() {
+            job.void = true;
+            job.password.clear();
+        }
+        drop(inner);
+        self.changed.notify_all();
+    }
+
+    /// 清掉过期的（连同密码）。
+    pub fn sweep(&self) {
+        purge(&mut self.inner.lock().unwrap());
     }
 
     /// 不办了（UAC 里点了取消）：没领走的删掉。
@@ -141,15 +179,41 @@ impl Jobs {
                 inner.jobs.remove(token);
                 return result;
             }
+            if job.void {
+                return Err(tr("操作已失效。请重试。").to_string());
+            }
             if job.deadline <= Instant::now() {
                 inner.jobs.remove(token);
                 return Err(tr("等待超时").to_string());
             }
+            // 交活的不等了（断开了）：没领的连同密码删掉，领走了的作废
             if stopped() {
+                match job.state {
+                    State::Waiting => {
+                        inner.jobs.remove(token);
+                    }
+                    _ => {
+                        if let Some(job) = inner.jobs.get_mut(token) {
+                            job.void = true;
+                            job.password.clear();
+                        }
+                    }
+                }
                 return Err(tr("已取消").to_string());
             }
             inner = self.changed.wait_timeout(inner, TICK).unwrap().0;
         }
+    }
+}
+
+/// 过了期限的活连同密码删掉（领走了还没报结果的留着等结果，密码先清掉）。
+fn purge(inner: &mut Inner) {
+    let now = Instant::now();
+    inner
+        .jobs
+        .retain(|_, job| job.deadline > now || matches!(job.state, State::Taken));
+    for job in inner.jobs.values_mut().filter(|job| job.deadline <= now) {
+        job.password.clear();
     }
 }
 
@@ -196,6 +260,33 @@ mod tests {
         assert_eq!(jobs.take(None, &|| true), None);
         jobs.cancel(&mine);
         assert!(jobs.wait(&mine, &|| false).is_err());
+    }
+
+    #[test]
+    fn 清除密码时_没领的删掉_领走的办完要撤回() {
+        let jobs = Jobs::default();
+        let waiting = jobs.submit("a", false, TTL);
+        let taken = jobs.submit("b", false, TTL);
+        assert!(jobs.take(Some(&taken), &|| false).is_some());
+        jobs.revoke_all();
+        assert_eq!(jobs.take(Some(&waiting), &|| false), None);
+        assert!(jobs.wait(&taken, &|| false).is_err());
+        // 领走的报结果：作废了，要撤回；记录不留
+        assert!(jobs.finish(&taken, Ok(())));
+        assert!(jobs.inner.lock().unwrap().jobs.is_empty());
+    }
+
+    #[test]
+    fn 交活的不等了_没领的连密码一起删掉() {
+        let jobs = Jobs::default();
+        let token = jobs.submit("pw", false, TTL);
+        assert!(jobs.wait(&token, &|| true).is_err());
+        assert!(jobs.inner.lock().unwrap().jobs.is_empty());
+        // 过了期限的，下一次交活、领活时删掉
+        let old = jobs.submit("old", true, Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(40));
+        jobs.submit("new", true, TTL);
+        assert!(!jobs.inner.lock().unwrap().jobs.contains_key(&old));
     }
 
     #[test]

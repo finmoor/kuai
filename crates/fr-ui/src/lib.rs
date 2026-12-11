@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod diagnose;
 pub mod elevate;
 pub mod ext_tools;
+pub mod failure;
 pub mod fonts;
 pub mod graph_paint;
 pub mod history;
@@ -33,6 +34,7 @@ pub mod redirect_guard;
 pub mod secrets;
 pub mod settings;
 pub mod shell;
+pub mod side_row;
 pub mod side_split;
 #[cfg(target_os = "linux")]
 pub mod signals;
@@ -70,6 +72,7 @@ gpui_kit::actions!(
         GoBack,
         GoForward,
         ShowTerminals,
+        ShowSsh,
         PickNewTerminal,
         GoToHead,
         NextProgram,

@@ -72,7 +72,7 @@ impl SshPage {
                     let asked = this.update(cx, |this, cx| {
                         let app = this.app.read(cx);
                         let conn = app.ssh_conn(&home)?;
-                        Some(conn.ssh_load(&id, app.ssh_secrets(&home, &id)))
+                        Some(conn.ssh_load(&id, Default::default()))
                     });
                     let Ok(stream) = asked else {
                         return;
@@ -221,7 +221,7 @@ impl SshPage {
             cx.update(|window, cx| match (result, was) {
                 (Err(err), _) => {
                     let text = tf!("无法记录输出：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
                 (Ok(_), Some(path)) if !on => {
                     let text = tf!("输出已保存到 {path}", path = path);
@@ -329,7 +329,7 @@ impl SshPage {
                 }))
         };
         let copied = address.clone();
-        let copy = Self::row_button("ssh-detail-copy", IconName::Copy, cx)
+        let copy = fr_ui::side_row::row_button("ssh-detail-copy", IconName::Copy, cx)
             .cursor_pointer()
             .tooltip(|window, cx| ui::tip(tr("复制"), window, cx))
             .on_click(move |_, _, cx| {

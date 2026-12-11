@@ -271,6 +271,32 @@ fn 写_丢弃能撤销_按行暂存和丢弃_提交() {
     assert!(op.items[0].message.as_deref().unwrap().contains("a.txt"));
     std::fs::remove_dir_all(repo.join("d")).unwrap();
 
+    // 已跟踪的加上 9 个以上未跟踪的一起丢弃：clean 不认 --pathspec-from-file，分开写在命令行上；
+    // 名字里的 [ 照字面认（不当通配符，不连带别的文件）
+    let names: Vec<String> = (0..12).map(|n| format!("n[{n}].txt")).collect();
+    for name in &names {
+        std::fs::write(repo.join(name), "n").unwrap();
+    }
+    std::fs::write(repo.join("n1.txt"), "keep").unwrap();
+    let ask = json!({ "repo": path, "tracked": ["a.txt"], "untracked": names });
+    let (_, op) = write(&mut client, "repo.index.discard", ask);
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert_eq!(read(&repo, "a.txt"), "1\n2\n3\n");
+    assert!(names.iter().all(|name| !repo.join(name).exists()));
+    assert_eq!(read(&repo, "n1.txt"), "keep");
+    let record = op.items[0].data.as_ref().unwrap()["overwritten"].clone();
+    let (_, op) = write(
+        &mut client,
+        "repo.undo.overwrite",
+        json!({ "repo": path, "record": record }),
+    );
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert_eq!(read(&repo, "a.txt"), "1\nX\n3\nY\n");
+    assert!(names.iter().all(|name| read(&repo, name) == "n"));
+    for name in names.iter().chain(["n1.txt".to_string()].iter()) {
+        std::fs::remove_file(repo.join(name)).unwrap();
+    }
+
     // 按行暂存：只暂存 2 改成 X 的那两行
     let id = client.send(
         "repo.diff",
@@ -695,11 +721,19 @@ fn 写_工作树_远程_作者_忽略() {
         json!({ "repo": path, "path": tree_path }),
     );
     assert_eq!(outcome(&op), "failed");
-    let (_, op) = write(
-        &mut client,
-        "repo.worktree.delete",
-        json!({ "repo": path, "path": tree_path, "force": true }),
-    );
+    // 还有会话开在里面（会话页、别的窗口开的）：强制也不删，同会话页的「移除」
+    let mut opener = connect(&shared);
+    let open = json!({ "key": tree_path, "cwd": tree_path, "cols": 20, "rows": 4 });
+    opener.send("term.open", open, &[]);
+    let opened: fr_core::protocol::TermOpened =
+        serde_json::from_value(opener.next().0.result.unwrap()).unwrap();
+    let delete = json!({ "repo": path, "path": tree_path, "force": true });
+    client.send("repo.worktree.delete", delete.clone(), &[]);
+    let refused = client.next().0.error.expect("有会话时不删");
+    assert!(refused.message.contains("还有会话"), "{}", refused.message);
+    assert!(tree.exists());
+    client.call("session.close", json!({ "id": opened.term }));
+    let (_, op) = write(&mut client, "repo.worktree.delete", delete);
     assert_eq!(outcome(&op), "done", "{op:?}");
     assert!(!tree.exists());
     // 检出已有的分支建一个，目录删了以后清掉记录
@@ -1055,6 +1089,13 @@ fn 写_变基_整理_并入之前的提交() {
     assert_eq!(outcome(&op), "done", "{op:?}");
     let paused = op.items[0].rebase.clone().expect("停下了");
     assert!(paused.curating && paused.amend.is_some(), "{paused:?}");
+    // 停着时做的普通写（丢弃）不带变基状态（不是这次停下的），撤销记录照常给
+    std::fs::write(repo.join("x.txt"), "scratch\n").unwrap();
+    let ask = json!({ "repo": path, "tracked": ["x.txt"], "untracked": [] });
+    let (_, op) = write(&mut client, "repo.index.discard", ask);
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert!(op.items[0].rebase.is_none(), "{op:?}");
+    assert!(data(&op)["overwritten"].is_object(), "{op:?}");
     let (_, op) = write(
         &mut client,
         "repo.op.continue",
@@ -1115,6 +1156,17 @@ fn 写_冲突_补丁_恢复文件() {
     assert_eq!(outcome(&op), "done", "{op:?}");
     assert!(conflicted(&repo));
     assert!(read(&repo, "a.txt").contains("<<<<<<<"));
+    // 全部暂存（两种）不带冲突的文件，别的照暂存
+    std::fs::write(repo.join("b.txt"), "2\n").unwrap();
+    for tracked_only in [true, false] {
+        let all = json!({ "repo": path, "tracked_only": tracked_only });
+        let (_, op) = write(&mut client, "repo.index.stage", all);
+        assert_eq!(outcome(&op), "done", "{op:?}");
+        assert!(conflicted(&repo), "{op:?}");
+        assert_eq!(indexed(&repo, "b.txt"), "2\n");
+        git(&repo, &["restore", "--staged", "b.txt"]);
+    }
+    std::fs::write(repo.join("b.txt"), "1\n").unwrap();
     let hash = git(&repo, &["hash-object", "--no-filters", "--", "a.txt"])
         .trim()
         .to_string();
@@ -1181,6 +1233,12 @@ fn 写_冲突_补丁_恢复文件() {
     let (_, op) = write_with(&mut client, "repo.patch.apply", idle, &patch);
     assert_eq!(outcome(&op), "changed", "{op:?}");
     assert_eq!(head(&repo), before);
+    // 没带 expect.idle 也不做，原来那个 am 不被中止
+    let no_idle = json!({ "repo": path, "commits": true });
+    let (_, op) = write_with(&mut client, "repo.patch.apply", no_idle, &patch);
+    assert_eq!(outcome(&op), "changed", "{op:?}");
+    assert!(op.items[0].steps.is_empty(), "{op:?}");
+    assert!(apply_dir.exists());
     std::fs::remove_dir_all(&apply_dir).unwrap();
 
     // 只应用改动：能撤销
@@ -1290,11 +1348,21 @@ fn 写_获取_拉取_推送_快进_克隆() {
     assert_eq!(subject(&repo, "HEAD"), "mine");
     assert_eq!(git(&repo, &["rev-parse", "HEAD~1"]).trim(), o2);
 
-    // 上游在远程上没了：FETCH_HEAD 里没有要合并的，不合并
+    // 上游在远程上没了：FETCH_HEAD 里没有要合并的，不合并；本地留着的旧跟踪分支也不拿来变基
+    git(&other, &["push", "-q", "origin", "main:gone"]);
+    let (_, op) = write(&mut client, "repo.remote.fetch", json!({ "repo": path }));
+    ok(&op);
+    git(&other, &["push", "-q", "origin", "--delete", "gone"]);
     git(&repo, &["config", "branch.main.merge", "refs/heads/gone"]);
     let before = head(&repo);
     let (_, op) = write(&mut client, "repo.branch.pull", json!({ "repo": path }));
     assert_eq!(outcome(&op), "failed");
+    assert!(op.items[0].message.is_some(), "{op:?}");
+    assert_eq!(head(&repo), before);
+    // 变基也不照留下的旧跟踪分支做
+    let rebase = json!({ "repo": path, "mode": "rebase" });
+    let (_, op) = write(&mut client, "repo.branch.pull", rebase);
+    assert_eq!(outcome(&op), "failed", "{op:?}");
     assert!(op.items[0].message.is_some(), "{op:?}");
     assert_eq!(head(&repo), before);
     git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);

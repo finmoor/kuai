@@ -1,0 +1,93 @@
+//! 左栏的行，会话页和 SSH 页共用：行高、圆角、缩进，顶上的导航行，选中、悬停的底色，行尾的小按钮。
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::ui;
+
+/// 一行的高度
+pub const ROW_HEIGHT: f32 = 34.;
+/// 分组那一行（仓库、主机）的高度
+pub const FOLDER_HEIGHT: f32 = 32.;
+/// 分组下面的行的缩进：图标和分组名对齐（左边 10、色块 16、间隔 10）
+pub const INDENT: f32 = 36.;
+/// 行的圆角
+pub const ROW_RADIUS: f32 = 9.;
+
+/// 一行的外壳：圆角，选中（`on`）、悬停的底色，`group` 给行尾悬停才出现的按钮用。高度是
+/// [`ROW_HEIGHT`]，左右留白、间隔由各行定。
+pub fn row_shell(
+    id: impl Into<ElementId>,
+    group: &'static str,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (selected, hover) = (theme.sidebar_accent, theme.list_hover);
+    h_flex()
+        .id(id)
+        .group(group)
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .rounded(px(ROW_RADIUS))
+        .cursor_pointer()
+        .text_size(ui::text_px(14.))
+        .when(on, |el| el.bg(selected))
+        .when(!on, |el| el.hover(|s| s.bg(hover)))
+}
+
+/// 左栏顶上的一行（「新建会话」「定时任务」）；`on` 是右边正显示着它。
+pub fn nav_row(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, selected, hover) = (
+        theme.foreground,
+        theme.muted_foreground,
+        theme.sidebar_accent,
+        theme.list_hover,
+    );
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(ROW_HEIGHT))
+        .px(px(10.))
+        .gap(px(10.))
+        .rounded(px(ROW_RADIUS))
+        .cursor_pointer()
+        .text_size(ui::text_px(14.))
+        .text_color(fg)
+        .when(on, |row| row.bg(selected))
+        .when(!on, |row| row.hover(|s| s.bg(hover)))
+        .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+/// 行尾鼠标移上去才出现的小按钮。
+pub fn row_button(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, hover) = (
+        theme.foreground,
+        theme.muted_foreground,
+        theme.secondary_hover,
+    );
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(24.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(muted)
+        .hover(|s| s.bg(hover).text_color(fg))
+        .child(Icon::new(icon).size(px(14.)))
+}

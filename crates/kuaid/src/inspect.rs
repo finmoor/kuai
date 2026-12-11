@@ -70,6 +70,10 @@ fn describe(dirs: Dirs) -> Vec<DaemonPath> {
         ("ssh_logs", dirs.ssh_logs),
         ("drop", dirs.drop),
     ]);
+    // 管理的主机的密码（`secrets.rs`）：Windows 上存在凭据管理器里，没有文件
+    if cfg!(not(windows)) || crate::dirs::isolated() {
+        list.push(("host_secrets", state.with_file_name(crate::secrets::FILE)));
+    }
     if let Some(dir) = dirs.archive {
         list.push(("archive", dir));
     }

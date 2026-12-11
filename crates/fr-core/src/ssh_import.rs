@@ -46,6 +46,13 @@ pub struct Candidate {
     /// 默认勾上：托管平台的（`User git`）、已经有的不勾
     #[serde(default)]
     pub on: bool,
+    /// 这次导入新加的（导入前主机表里没有）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
+    /// 原来经跳板机连接，导入后跳板没了、会改走直连（多级跳板不保留；跳板机不在主机表、这一批里）：
+    /// 默认不勾
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jump_lost: bool,
 }
 
 /// `~/.ssh/config` 里的一台：存别名。
@@ -157,10 +164,15 @@ pub fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
             Some(_) => false,
             None => !password.is_empty(),
         };
+        // 一级跳板记下跳的那台；多级的不保留，记着跳板没了
         let hops = bookmark["connectionHoppings"].as_array();
-        let jump = match hops.map(Vec::as_slice) {
-            Some([only]) => target_of(only).map(|(destination, _)| destination),
-            _ => None,
+        let (jump, jump_lost) = match hops.map(Vec::as_slice) {
+            None | Some([]) => (None, false),
+            Some([only]) => match target_of(only) {
+                Some((destination, _)) => (Some(destination), false),
+                None => (None, true),
+            },
+            Some(_) => (None, true),
         };
         items.push(Candidate {
             name: filled(text_of(bookmark, "title")).unwrap_or_else(|| text_of(bookmark, "host")),
@@ -173,6 +185,8 @@ pub fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
             note: filled(text_of(bookmark, "description")),
             start_dir: filled(text_of(bookmark, "startDirectory")),
             exists: false,
+            imported: false,
+            jump_lost,
             on: true,
         });
     }
@@ -181,11 +195,18 @@ pub fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
 
 /// 主机表里已经有的地址标出来，不勾。
 pub fn settle(items: &mut [Candidate], hosts: &[Host]) {
+    // 跳板机要在主机表里或者这一批里，不然导入后没有跳板
+    let known: Vec<String> = (hosts.iter().map(|host| host.destination.clone()))
+        .chain(items.iter().map(|item| item.destination.clone()))
+        .collect();
     for item in items {
         item.exists = hosts
             .iter()
             .any(|host| host.destination == item.destination);
-        item.on &= !item.exists;
+        if item.jump.as_ref().is_some_and(|jump| !known.contains(jump)) {
+            item.jump_lost = true;
+        }
+        item.on &= !item.exists && !item.jump_lost;
     }
 }
 
@@ -378,12 +399,12 @@ mod tests {
         assert_eq!(db.groups, ["生产"]);
         assert_eq!(db.start_dir.as_deref(), Some("/srv"));
         assert_eq!(db.jump.as_deref(), Some("deploy@203.0.113.7"));
-        // 多级跳转不认
+        // 多级跳转不认：记着跳板没了
         assert_eq!(
             (items[2].name.as_str(), items[2].jump.as_deref()),
             ("两级", None)
         );
-        assert!(!items[2].password_auth);
+        assert!(!items[2].password_auth && items[2].jump_lost && !db.jump_lost);
         // 只有书签的数组、单独一条书签
         let (list, _) = parse_electerm(r#"[{"host": "a.example.com", "password": "x"}]"#).unwrap();
         assert!(list[0].password_auth && list[0].password.is_some());
@@ -394,6 +415,34 @@ mod tests {
         assert!(parse_electerm(r#"{"bookmarks": [{"name": "x"}]}"#).is_none());
         assert!(parse_electerm("not json").is_none());
         assert!(parse_electerm("").is_none());
+    }
+
+    #[test]
+    fn 跳板没了的认得出来_默认不勾() {
+        let item = |name: &str, jump: Option<&str>| Candidate {
+            name: name.into(),
+            destination: name.into(),
+            jump: jump.map(str::to_string),
+            on: true,
+            ..Candidate::default()
+        };
+        let known = Host {
+            id: "h1".into(),
+            destination: "bastion".into(),
+            ..Host::default()
+        };
+        // 跳板在主机表里、在这一批里的照常；都不在的跳板没了
+        let mut items = vec![
+            item("a", Some("bastion")),
+            item("b", Some("c")),
+            item("c", None),
+            item("d", Some("gone")),
+        ];
+        settle(&mut items, &[known]);
+        let lost: Vec<bool> = items.iter().map(|item| item.jump_lost).collect();
+        assert_eq!(lost, [false, false, false, true]);
+        let on: Vec<bool> = items.iter().map(|item| item.on).collect();
+        assert_eq!(on, [true, true, true, false]);
     }
 
     #[test]

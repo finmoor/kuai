@@ -174,6 +174,7 @@ fn frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Frame {
         background: palette.background,
         focused: true,
         marked: None,
+        marked_at: None,
         font,
         font_size,
         fixed_top: None,

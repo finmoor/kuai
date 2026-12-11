@@ -47,6 +47,52 @@ fn git_ok(root: &Path, args: Vec<String>, stdin: Option<Vec<u8>>) -> Vec<u8> {
     git(root, args, stdin).unwrap_or_default()
 }
 
+/// 预设命令里的仓库变量照目录 `dir` 所在的仓库换成什么（同 Git 页：当前分支、HEAD、仓库的名字、
+/// 上游所在的远程，没有上游是 origin 或第一个远程）。`$file` 没有，是空的；不是仓库的都是空的。
+pub fn vars_at(dir: &str, store: &fr_core::store::Store) -> fr_core::preset::Vars {
+    let root = Path::new(dir);
+    let read = |args: &[&str]| -> String {
+        let args = args.iter().map(|arg| arg.to_string()).collect();
+        String::from_utf8_lossy(&git_ok(root, args, None))
+            .trim()
+            .to_string()
+    };
+    let top = read(&["rev-parse", "--show-toplevel"]);
+    if top.is_empty() {
+        return fr_core::preset::Vars::default();
+    }
+    let remotes = read(&["remote"]);
+    let remotes: Vec<&str> = remotes.lines().filter(|name| !name.is_empty()).collect();
+    let upstream = read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    let remote = (remotes.iter())
+        .filter(|name| {
+            upstream
+                .strip_prefix(**name)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|name| name.len())
+        .or_else(|| remotes.iter().find(|name| **name == "origin"))
+        .or_else(|| remotes.first())
+        .map_or_else(|| "origin".to_string(), |name| name.to_string());
+    let windows = cfg!(windows);
+    let repo = (store
+        .name_of(dir, windows)
+        .or_else(|| store.name_of(&top, windows)))
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        let path = Path::new(dir);
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    });
+    fr_core::preset::Vars {
+        sha: read(&["rev-parse", "-q", "--verify", "HEAD"]),
+        branch: read(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        file: String::new(),
+        repo,
+        remote,
+    }
+}
+
 /// 同 [`git`]，打开仓库这类入口用：起不来（没有 git）时再找一次（[`crate::conn::refind_git`]），找到了
 /// 重跑。主机上装好 git 以后点「重试」就行。
 fn git_refind(root: &Path, args: Vec<String>) -> Result<Vec<u8>> {
@@ -255,6 +301,21 @@ impl Model {
         line(&self.root, summary)
     }
 
+    /// 客户端 `conn` 的请求 `id` 订阅这个仓库：取现在的、登记，和读完推出去（[`Self::refresh`]）
+    /// 不交错。锁外取的话，取完以后推出去的新的会被登记时当成改动的这一份盖回旧的。
+    pub fn join(
+        &self,
+        events: &Events,
+        conn: u64,
+        id: u64,
+        out: &crate::out::Outbox,
+        summary: bool,
+    ) {
+        let _reading = self.reading.lock().unwrap();
+        let now = Now::Items(self.items(summary));
+        events.join_at(conn, id, out, (Topic::Repo, &self.line(summary)), now, None);
+    }
+
     /// 现在的对象：只要头部的只有 `head`。
     pub fn items(&self, summary: bool) -> Vec<Item> {
         let last = self.last.lock().unwrap().clone();
@@ -319,8 +380,9 @@ impl Model {
 pub struct Repos {
     events: Arc<Events>,
     models: Arc<Mutex<HashMap<String, Arc<Model>>>>,
-    /// 问过的路径在哪个仓库（仓库根、`FETCH_HEAD`），每页历史不用都问一遍 git
-    located: Mutex<HashMap<String, (String, PathBuf)>>,
+    /// 问过的路径在哪个仓库（仓库根、`FETCH_HEAD`），每页历史不用都问一遍 git。写不用它（见
+    /// [`Repos::locate_now`]）；监听结束（仓库目录没了、换了）时去掉指向那个仓库的
+    located: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     logs: history::Logs,
     /// 各 git 目录的写锁
     locks: write::Locks,
@@ -331,14 +393,15 @@ impl Repos {
         Repos {
             events,
             models: Arc::default(),
-            located: Mutex::default(),
+            located: Arc::default(),
             logs: history::Logs::default(),
             locks: write::Locks::default(),
         }
     }
 
-    /// 写（[`fr_core::write`]）：在后台做，进度、结果记在 `op` 上；做完重读这个仓库，订阅的马上收到。
-    /// `env` 带发起的客户端的标记，要密码时问它。
+    /// 写（[`fr_core::write`]）：在后台做，进度、结果记在 `op` 上；做完先重读这个仓库、推给订阅的，
+    /// 再记结果（等结果的收到回话时已经推了，不用再要 `repo.refresh`）。`env` 带发起的客户端的标记，
+    /// 要密码时问它。
     pub fn write(
         self: &Arc<Self>,
         op: Arc<crate::operation::Op>,
@@ -349,7 +412,7 @@ impl Repos {
         let lang = fr_core::i18n::lang();
         std::thread::spawn(move || {
             let _lang = fr_core::i18n::scoped(Some(lang));
-            let root = match repos.locate(&ask.repo) {
+            let root = match repos.locate_now(&ask.repo) {
                 Ok((root, _)) => root,
                 Err(err) => {
                     let state = fr_core::operation::ItemState::Failed;
@@ -357,10 +420,12 @@ impl Repos {
                 }
             };
             let job = write::job(ask.write, ask.payload);
-            write::run(&repos.locks, &op, &root, &ask.expect, job, &env);
-            if let Err(err) = repos.refresh(&root) {
-                crate::daemon::log(&format!("{err:#}"));
-            }
+            let reread = || {
+                if let Err(err) = repos.refresh(&root) {
+                    crate::daemon::log(&format!("{err:#}"));
+                }
+            };
+            write::run(&repos.locks, &op, &root, &ask.expect, job, &env, &reread);
         });
     }
 
@@ -372,6 +437,12 @@ impl Repos {
         {
             return Ok((root, fetch_head));
         }
+        self.locate_now(path)
+    }
+
+    /// 同 [`Self::locate`]，不用记着的：写、写前核对用。路径被挪走、链接改了指向、里面的目录自己成了
+    /// 仓库时，原来的仓库根还在，记着的照样「对」，写会落到原来的仓库上。
+    fn locate_now(&self, path: &str) -> Result<(String, PathBuf)> {
         let found = locate(path)?;
         let mut located = self.located.lock().unwrap();
         if located.len() > 1000 {
@@ -456,7 +527,7 @@ impl Repos {
         crate::operation::run(op, remote::PARALLEL, move |op, ix| {
             let _lang = fr_core::i18n::scoped(Some(lang));
             let target = op.snapshot().0.items[ix].target.clone();
-            let root = match repos.locate(&target) {
+            let root = match repos.locate_now(&target) {
                 Ok((root, _)) => PathBuf::from(root),
                 Err(err) => {
                     let state = fr_core::operation::ItemState::Failed;
@@ -615,8 +686,9 @@ impl Repos {
             }
             m::REPO_FINGERPRINT => {
                 let ask: fr_core::write::FingerprintAsk = ask(params)?;
+                let (root, _) = self.locate_now(&ask.repo)?;
                 let token =
-                    write::fingerprint(&root(&ask.repo)?, &ask.tracked, &ask.untracked, &[])?;
+                    write::fingerprint(Path::new(&root), &ask.tracked, &ask.untracked, &[])?;
                 plain(json!({ "token": token }))
             }
             m::REPO_REBASE_PLAN => {
@@ -718,6 +790,7 @@ impl Repos {
         let weak: Weak<Model> = Arc::downgrade(model);
         let events = self.events.clone();
         let (models, ended) = (self.models.clone(), self.events.clone());
+        let located = self.located.clone();
         let root = model.root.clone();
         let watcher = fr_core::watch::watch(
             Path::new(&model.root),
@@ -728,6 +801,10 @@ impl Repos {
             },
             move |reason| {
                 models.lock().unwrap().remove(&root);
+                located
+                    .lock()
+                    .unwrap()
+                    .retain(|_, (known, _)| *known != root);
                 let error = ApiError::new(ErrorCode::Failed, reason);
                 for summary in [false, true] {
                     ended.close_at(Topic::Repo, &line(&root, summary), &error);
@@ -754,25 +831,48 @@ impl Repos {
         }
     }
 
+    /// 在 `root` 所在仓库的写锁里做 `work`（和 Git 页的写排队，见 `write::Locks::with`）。
+    pub fn with_write_lock<T>(&self, root: &Path, work: impl FnOnce() -> T) -> T {
+        self.locks.with(root, work)
+    }
+
     /// 没人订阅的停掉监听、丢掉；久没人取的提交历史也丢掉。退订、客户端断开后调用。
     pub fn tidy(&self) {
         self.logs.prune();
-        let idle: Vec<String> = (self.models.lock().unwrap().values())
-            .filter(|model| {
-                !(self.events).wanted_at(Topic::Repo, &model.line(false))
-                    && !(self.events).wanted_at(Topic::Repo, &model.line(true))
-            })
-            .map(|model| model.root.clone())
-            .collect();
+        // 看和拿掉在同一把锁里，别人手上还拿着的（刚打开、还没登记订阅）不收：收了的话它登记上了
+        // 也没人监听，一直停在第一份
+        let idle: Vec<String> = {
+            let mut models = self.models.lock().unwrap();
+            let idle: Vec<String> = (models.values())
+                .filter(|model| {
+                    Arc::strong_count(*model) == 1
+                        && !(self.events).wanted_at(Topic::Repo, &model.line(false))
+                        && !(self.events).wanted_at(Topic::Repo, &model.line(true))
+                })
+                .map(|model| model.root.clone())
+                .collect();
+            for root in &idle {
+                models.remove(root);
+            }
+            idle
+        };
         for root in idle {
-            self.drop_model(&root);
+            for summary in [false, true] {
+                self.events.forget(Topic::Repo, &line(&root, summary));
+            }
         }
     }
 
     /// `repo.status`：几个仓库的头部。订阅着的用现成的，别的现读（几个一起读）。
     pub fn status(&self, paths: &[String]) -> Vec<StatusItem> {
         let one = |path: &String| {
+            // 列的是登记的仓库（根目录）：它自己的 `.git` 没了的不是仓库了，不往上找到外面那个仓库
+            let gone = !Path::new(path).join(".git").exists();
             let found = match self.locate(path) {
+                Ok(_) if gone => Err(anyhow::anyhow!(ApiError::new(
+                    ErrorCode::NotFound,
+                    fr_core::tf!("{dir} 不是 Git 仓库", dir = path.as_str())
+                ))),
                 Ok((root, fetch_head)) => match self.cached(&root) {
                     Some(snapshot) => Ok(snapshot.head.clone()),
                     None => read_head(&root, &fetch_head),
@@ -844,4 +944,61 @@ fn read_head(root: &str, fetch_head: &Path) -> Result<Head> {
         fetched: modified(fetch_head),
         ..Head::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 记着的仓库根还在，路径却已经归了别的仓库（里面的目录自己成了仓库）：写用的重新问，问到的记下来。
+    #[test]
+    fn 写前重新找仓库() {
+        let dir = crate::files::tests::TempDir::new();
+        let outer = dir.0.join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        fr_core::git::run(&outer, &["init", "-q"]).unwrap();
+        let repos = Repos::new(Arc::new(Events::default()));
+        let path = inner.to_string_lossy().to_string();
+        let same =
+            |a: &str, b: &Path| Path::new(a).canonicalize().unwrap() == b.canonicalize().unwrap();
+        assert!(same(&repos.locate(&path).unwrap().0, &outer));
+        fr_core::git::run(&inner, &["init", "-q"]).unwrap();
+        // 读用记着的（原来的仓库根还在）
+        assert!(same(&repos.locate(&path).unwrap().0, &outer));
+        // 写重新问
+        assert!(same(&repos.locate_now(&path).unwrap().0, &inner));
+        assert!(same(&repos.locate(&path).unwrap().0, &inner));
+    }
+
+    /// 写做完时订阅的那份已经是写完的样子：等结果的收到回话不用再要 `repo.refresh`。
+    #[test]
+    fn 写做完时订阅的已经重读过() {
+        let dir = crate::files::tests::TempDir::new();
+        let root = dir.0.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        fr_core::git::run(&root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        let path = root.to_string_lossy().to_string();
+        let repos = Arc::new(Repos::new(Arc::new(Events::default())));
+        let model = repos.open(&path).unwrap();
+        let staged = |model: &Model| {
+            let last = model.last.lock().unwrap().clone().unwrap();
+            let file = (last.items.iter()).find(|(kind, key, _)| *kind == "file" && key == "a.txt");
+            file.is_some_and(|(_, _, value)| value.get("staged").is_some())
+        };
+        assert!(!staged(&model));
+        let ops = crate::operation::Operations::default();
+        let op = ops.start("repo.index.stage", std::slice::from_ref(&path));
+        let ask = fr_core::write::WriteAsk {
+            repo: path.clone(),
+            expect: Default::default(),
+            write: fr_core::write::Write::Stage(Default::default()),
+            payload: Vec::new(),
+        };
+        repos.write(op.clone(), ask, Vec::new());
+        op.wait_done(std::time::Duration::from_secs(30));
+        assert!(op.snapshot().0.done);
+        assert!(staged(&model));
+    }
 }

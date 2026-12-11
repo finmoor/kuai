@@ -285,6 +285,28 @@ pub fn parse_list(out: &[u8]) -> Vec<PatchFile> {
     files
 }
 
+/// 列出补丁里的文件（[`parse_list`]），改名的原路径以补丁里 `rename from`、`rename to` 那两行为准
+/// （C 式引号照 git 的规则解）：摘要里的 `旧 => 新` 只是给人看的，路径里本来就有 ` => `、花括号时
+/// 拆不对，原路径漏了，撤销时会删掉新文件却放不回旧文件。
+pub fn list(out: &[u8], patch: &[u8]) -> Vec<PatchFile> {
+    let mut files = parse_list(out);
+    for (old, new) in renames(patch) {
+        if let Some(file) = files.iter_mut().find(|file| file.path == new) {
+            file.orig = Some(old);
+        }
+    }
+    files
+}
+
+/// 补丁里改名的文件：（原路径，新路径）。
+pub fn renames(patch: &[u8]) -> Vec<(String, String)> {
+    crate::diff::index(patch)
+        .into_iter()
+        .filter(|file| file.status == crate::diff::Status::Renamed)
+        .filter_map(|file| Some((file.old_path?, file.path)))
+        .collect()
+}
+
 /// 解 `rename ` 后面的 `旧 => 新 (87%)`；公共的目录前缀、后缀写成 `前缀{旧 => 新}后缀`。
 fn rename_paths(rest: &str) -> Option<(String, String)> {
     let rest = rest.rsplit_once(" (").map_or(rest, |(path, _)| path);
@@ -352,8 +374,9 @@ pub fn english() -> Vec<(String, String)> {
 }
 
 /// 解析 [`check_args`] 的输出（标准错误）：每个文件一段，`Checking patch 路径...` 开头，后面是它的
-/// 报错。返回（路径，结果）；改名的按新路径记。
-pub fn parse_check(stderr: &[u8]) -> Vec<(String, Fit)> {
+/// 报错。返回（路径，结果）；改名的按新路径记。`known` 是补丁里的文件（[`list`]）：普通路径里本来就
+/// 有 ` => ` 时按它认，不当成改名拆开。
+pub fn parse_check(stderr: &[u8], known: &[String]) -> Vec<(String, Fit)> {
     let text = String::from_utf8_lossy(stderr);
     let mut out: Vec<(String, Fit)> = Vec::new();
     // 正在看哪个文件的报错
@@ -361,11 +384,7 @@ pub fn parse_check(stderr: &[u8]) -> Vec<(String, Fit)> {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Checking patch ") {
             let name = rest.strip_suffix("...").unwrap_or(rest);
-            let name = match name.split_once(" => ") {
-                Some((_, new)) => new,
-                None => name,
-            };
-            let path = unquote(name);
+            let path = checked_name(name, known);
             // 同一个文件检查几次（提交补丁里几个提交都改了它）：合成一条，已经记了不好的就留着
             current = Some(match out.iter().position(|(seen, _)| *seen == path) {
                 Some(at) => at,
@@ -414,6 +433,44 @@ pub fn parse_check(stderr: &[u8]) -> Vec<(String, Fit)> {
         }
     }
     out
+}
+
+/// `Checking patch` 后面的名字：认得的整个就是；改名是 `旧 => 新`（两边各自可能带引号），
+/// 按每个 ` => ` 试，新路径认得的那个；都认不得按第一个分。
+fn checked_name(name: &str, known: &[String]) -> String {
+    let whole = unquote(name);
+    if known.contains(&whole) {
+        return whole;
+    }
+    let splits: Vec<usize> = name.match_indices(" => ").map(|(at, _)| at).collect();
+    if let Some(new) = (splits.iter())
+        .map(|&at| unquote(&name[at + 4..]))
+        .find(|new| known.contains(new))
+    {
+        return new;
+    }
+    match splits.first() {
+        Some(&at) => unquote(&name[at + 4..]),
+        None => whole,
+    }
+}
+
+/// 预检没过（`code` 不是 0）却没认出是哪个文件的问题（报错对不上文件、没跑到 `Checking patch`）：
+/// 认不出的都算应用不了，不把漏掉的当成能直接应用。`files` 是补丁里的文件。
+pub fn settle(fits: &mut Vec<(String, Fit)>, code: Option<i32>, files: &[String]) {
+    if code == Some(0) {
+        return;
+    }
+    if !fits.iter().any(|(_, fit)| *fit != Fit::Clean) {
+        for (_, fit) in fits.iter_mut() {
+            *fit = Fit::Failed;
+        }
+    }
+    for file in files {
+        if !fits.iter().any(|(path, _)| path == file) {
+            fits.push((file.clone(), Fit::Failed));
+        }
+    }
 }
 
 /// git 用 C 的写法括起来的路径（带引号、反斜杠、控制字符的才这样）还原；没括的原样。
@@ -559,7 +616,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
     fn 预检的结果按文件分() {
         let plain = "Checking patch a.txt...\nerror: while searching for:\nl1\nl2\n\nerror: patch failed: a.txt:1\nerror: a.txt: patch does not apply\nChecking patch b.txt...\nerror: b.txt: No such file or directory\nChecking patch keep.txt...\nChecking patch new.txt...\nerror: new.txt: already exists in working directory\nChecking patch \"\\344\\270\\255 \\\"x\\\".txt\"...\nChecking patch old.rs => new.rs...\n";
         assert_eq!(
-            parse_check(plain.as_bytes()),
+            parse_check(plain.as_bytes(), &[]),
             [
                 ("a.txt".to_string(), Fit::Mismatch),
                 ("b.txt".to_string(), Fit::Missing),
@@ -570,7 +627,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
             ]
         );
         let three = "Checking patch a.txt...\nApplied patch to 'a.txt' with conflicts.\nChecking patch b.txt...\nerror: b.txt: does not exist in index\nChecking patch keep.txt...\nFalling back to direct application...\nChecking patch new.txt...\nPerforming three-way merge...\nApplied patch to 'new.txt' with conflicts.\n";
-        let fits = parse_check(three.as_bytes());
+        let fits = parse_check(three.as_bytes(), &[]);
         assert_eq!(fits[0].1, Fit::Mismatch);
         assert_eq!(fits[1].1, Fit::Missing);
         assert_eq!(fits[2].1, Fit::Clean);
@@ -633,7 +690,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         // 干净时都能应用
         let (_, finished) = run(check_args(false, false), &diff);
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
-        let fits = parse_check(finished.stderr.as_bytes());
+        let fits = parse_check(finished.stderr.as_bytes(), &[]);
         assert_eq!(fits.len(), 4, "{}", finished.stderr);
         assert!(fits.iter().all(|(_, fit)| *fit == Fit::Clean));
         assert_eq!(fits[3].0, "中文 名.txt");
@@ -652,7 +709,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         git(&["commit", "-q", "-m", "main 上的改动"]);
         let (_, finished) = run(check_args(false, false), &diff);
         assert_ne!(finished.code, Some(0));
-        let fits = parse_check(finished.stderr.as_bytes());
+        let fits = parse_check(finished.stderr.as_bytes(), &[]);
         let fit = |name: &str| fits.iter().find(|(path, _)| path == name).unwrap().1;
         assert_eq!(fit("a.txt"), Fit::Mismatch, "{}", finished.stderr);
         assert_eq!(fit("b.txt"), Fit::Missing);
@@ -660,7 +717,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(fit("中文 名.txt"), Fit::Clean);
         // 三方合并：a、new 能带着冲突应用，b 不存在还是不行
         let (_, finished) = run(check_args(true, false), &diff);
-        let fits = parse_check(finished.stderr.as_bytes());
+        let fits = parse_check(finished.stderr.as_bytes(), &[]);
         let fit = |name: &str| fits.iter().find(|(path, _)| path == name).unwrap().1;
         assert_eq!(fit("a.txt"), Fit::Mismatch, "{}", finished.stderr);
         assert_eq!(fit("b.txt"), Fit::Missing);
@@ -700,6 +757,58 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         let files = parse_list(out);
         assert_eq!(files[0].orig.as_deref(), Some("f2.txt"));
         assert_eq!(files[1].orig.as_deref(), Some("d 1/sub/old.txt"));
+    }
+
+    /// 路径里本来就有 ` => `、花括号：原路径按补丁里的 `rename from` 取，不靠拆摘要。
+    #[test]
+    fn 改名的原路径按补丁里的记录取() {
+        let patch = b"diff --git \"a/x {1 => 2}.txt\" \"b/y => z.txt\"\n\
+similarity index 100%\n\
+rename from x {1 => 2}.txt\n\
+rename to y => z.txt\n";
+        let out = b"0\t0\ty => z.txt\x00 rename x {1 => 2}.txt => y => z.txt (100%)\n";
+        let files = list(out, patch);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "y => z.txt");
+        assert_eq!(files[0].orig.as_deref(), Some("x {1 => 2}.txt"));
+        assert_eq!(
+            renames(b"diff --git \"a/\\303\\251\" b/e\nrename from \"\\303\\251\"\nrename to e\n"),
+            [("é".to_string(), "e".to_string())]
+        );
+    }
+
+    /// 普通路径里的 ` => ` 认得出；预检没过又认不出是哪个文件的，都算应用不了。
+    #[test]
+    fn 预检认路径_没过时不把漏掉的当能应用() {
+        let known = vec!["a => b.txt".to_string(), "c.txt".to_string()];
+        let text = "Checking patch a => b.txt...\nerror: a => b.txt: patch does not apply\nChecking patch old.txt => c.txt...\n";
+        let fits = parse_check(text.as_bytes(), &known);
+        assert_eq!(
+            fits,
+            [
+                ("a => b.txt".to_string(), Fit::Mismatch),
+                ("c.txt".to_string(), Fit::Clean)
+            ]
+        );
+        // 没过、报错对不上文件：都算应用不了，没列出来的也补上
+        let mut fits = parse_check(b"error: corrupt patch at line 3\n", &known);
+        settle(&mut fits, Some(128), &known);
+        assert_eq!(
+            fits,
+            [
+                ("a => b.txt".to_string(), Fit::Failed),
+                ("c.txt".to_string(), Fit::Failed)
+            ]
+        );
+        // 过了：照原样
+        let mut fits = vec![("c.txt".to_string(), Fit::Clean)];
+        settle(&mut fits, Some(0), &known);
+        assert_eq!(fits, [("c.txt".to_string(), Fit::Clean)]);
+        // 没过、认出了一个：别的照原样，没跑到的补上算应用不了
+        let mut fits = vec![("c.txt".to_string(), Fit::Mismatch)];
+        settle(&mut fits, Some(1), &known);
+        assert_eq!(fits[1], ("a => b.txt".to_string(), Fit::Failed));
+        assert_eq!(fits[0].1, Fit::Mismatch);
     }
 
     /// 真的 git：改名补丁列出原路径，`--index` 预检认得出工作区和暂存区不一致。
@@ -751,7 +860,7 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(plain.code, Some(0), "{}", plain.stderr);
         let (_, indexed) = run(check_args(false, true), &diff);
         assert_ne!(indexed.code, Some(0), "{}", indexed.stderr);
-        let fits = parse_check(indexed.stderr.as_bytes());
+        let fits = parse_check(indexed.stderr.as_bytes(), &[]);
         assert!(fits.iter().any(|(_, fit)| *fit != Fit::Clean), "{fits:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }

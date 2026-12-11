@@ -12,16 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable as _, h_fl
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub use fr_ui::ui::SEARCH_FROM;
-
-/// 搜索框里的字对得上这个模型：每个词都出现在编号、名字或说明里（不分大小写）。
-pub fn model_hit(query: &str, id: &str, name: &str, detail: &str) -> bool {
-    let text = format!("{id} {name} {detail}").to_lowercase();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| text.contains(word))
-}
+pub use fr_ui::ui::{SEARCH_FROM, model_hit};
 
 /// 模型列表最高多高：有搜索框时让出它的高度，弹层总高不变（窗口矮时弹层本就会盖住按钮）。
 pub fn list_high(search: bool) -> Pixels {

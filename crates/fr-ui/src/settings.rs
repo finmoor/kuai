@@ -403,6 +403,10 @@ pub struct Settings {
     /// 名单读到了没有：读到之前不按它清理标签页这些（见 [`Self::normalize`]）
     #[serde(skip)]
     servers_loaded: bool,
+    /// 这边刚移除、本机的 kuaid 还没确认的主机：它们名下记的映射、标签页这些先留着，确认了再清
+    /// （没存成的话主机回来了，东西还在）。见 [`Self::set_servers`]
+    #[serde(skip)]
+    unconfirmed: std::collections::HashSet<String>,
     /// 2.1 以前存在设置里的主机名单：读进来交给本机的 kuaid（`machines::handover_ops`），交成了才
     /// 不再写回（见 [`Self::old_servers_handed`]）
     #[serde(default, rename = "servers", skip_serializing_if = "Vec::is_empty")]
@@ -411,6 +415,10 @@ pub struct Settings {
     /// （见 `AppState::hand_over_secrets`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) old_secrets: Vec<String>,
+    /// Linux：钥匙圈里 SSH 页主机的密码、口令都已交给本机的 kuaid（见
+    /// `AppState::hand_over_ssh_secrets`）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ssh_secrets_moved: bool,
     /// 这台电脑为各台主机记的：上次打开的目录、映射到本机的目录
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) host_prefs: Vec<HostPrefs>,
@@ -587,7 +595,7 @@ pub struct Settings {
     /// 各个仓库自己记的东西
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) repo_memos: Vec<RepoMemo>,
-    /// 会话页（标题栏上的「会话」）里固定到顶上的终端和仓库、收起的工作区
+    /// 会话页（标题栏上的「会话」）里固定到顶上的终端和仓库、收起的仓库
     #[serde(default, skip_serializing_if = "TermHub::is_empty")]
     pub term_hub: TermHub,
     /// 上次关闭时窗口的位置和大小
@@ -673,6 +681,42 @@ impl TabOrder {
     pub fn is_empty(&self) -> bool {
         self.pinned.is_empty() && self.order.is_empty()
     }
+
+    /// 仓库换了一种写法（`from` → `to`，同一台电脑认出来了）：固定的、排过的跟着换，它的子仓库
+    /// 也换；已经有新写法的去掉旧的。返回改了没有。
+    pub fn remap(&mut self, from: &RepoEntry, to: &RepoEntry) -> bool {
+        let moved = |entry: &RepoEntry| -> Option<RepoEntry> {
+            if entry == from {
+                return Some(to.clone());
+            }
+            from.contains(entry).then(|| RepoEntry {
+                server: to.server.clone(),
+                path: format!(
+                    "{}{}",
+                    to.path.trim_end_matches(['/', '\\']),
+                    &entry.path[from.path.trim_end_matches(['/', '\\']).len()..]
+                ),
+            })
+        };
+        let mut changed = false;
+        for list in [&mut self.pinned, &mut self.order] {
+            let mut out: Vec<RepoEntry> = Vec::with_capacity(list.len());
+            for entry in list.drain(..) {
+                let entry = match moved(&entry) {
+                    Some(new) => {
+                        changed = true;
+                        new
+                    }
+                    None => entry,
+                };
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+            }
+            *list = out;
+        }
+        changed
+    }
 }
 
 /// 新建会话页上次选的（各台主机各记各的）。
@@ -737,21 +781,12 @@ pub struct TermHub {
     /// 固定的仓库，按固定的先后
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_repos: Vec<RepoEntry>,
-    /// 收起的工作区
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub collapsed: Vec<WorkspaceKey>,
     /// 收起的仓库：下面不列它的终端
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_repos: Vec<RepoEntry>,
-    /// 收起的「未加入工作区」（哪台主机的那一节：本机是空串）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) collapsed_unbound: Vec<String>,
     /// 会话页左栏收起了「临时会话」的主机（本机是空串）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_temp: Vec<String>,
-    /// 侧栏只列哪台电脑上的工作区：没有是全部，空的是本机，别的是服务器的 id。固定的不受它影响
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
 }
 
 impl TermHub {
@@ -759,11 +794,8 @@ impl TermHub {
         self.pinned_terms.is_empty()
             && self.order.is_empty()
             && self.pinned_repos.is_empty()
-            && self.collapsed.is_empty()
             && self.collapsed_repos.is_empty()
-            && self.collapsed_unbound.is_empty()
             && self.collapsed_temp.is_empty()
-            && self.scope.is_none()
     }
 }
 
@@ -999,8 +1031,10 @@ impl Default for Settings {
         let mut settings = Self {
             servers: Vec::new(),
             servers_loaded: false,
+            unconfirmed: Default::default(),
             old_servers: Vec::new(),
             old_secrets: Vec::new(),
+            ssh_secrets_moved: false,
             host_prefs: Vec::new(),
             repos: Vec::new(),
             open_tabs: Vec::new(),
@@ -1146,9 +1180,14 @@ impl Settings {
         }
         // 主机移除了，记的它上面的东西就不留。经主机连的那几台（`A>B`）跟着那台主机。名单还没
         // 读到（刚读完设置文件，名单在本机的 kuaid 那里）时都留着，读到以后再理一遍；旧名单里还没
-        // 交出去的也算在
+        // 交出去的也算在；这边刚移除、还没确认的也先留着
         let (servers, old, loaded) = (&self.servers, &self.old_servers, self.servers_loaded);
-        let listed = |id: &str| !loaded || servers.iter().chain(old).any(|server| server.id == id);
+        let unconfirmed = &self.unconfirmed;
+        let listed = |id: &str| {
+            !loaded
+                || servers.iter().chain(old).any(|server| server.id == id)
+                || unconfirmed.contains(id)
+        };
         let known =
             |key: &str| listed(crate::machines::split_relay(key).map_or(key, |(via, _)| via));
         let known_machine = |machine: &str| machine == crate::machines::LOCAL || listed(machine);
@@ -1182,11 +1221,13 @@ impl Settings {
         }
         self.migrate_tabs();
         let (servers, old, loaded) = (&self.servers, &self.old_servers, self.servers_loaded);
+        let unconfirmed = &self.unconfirmed;
         if let Some(tabs) = &mut self.tabs {
             tabs.normalize(&|machine| {
                 machine == crate::machines::LOCAL
                     || !loaded
                     || servers.iter().chain(old).any(|server| server.id == machine)
+                    || unconfirmed.contains(machine)
             });
         }
     }
@@ -1197,14 +1238,33 @@ impl Settings {
     }
 
     /// 换上新读到的名单：`servers` 是本机 kuaid 存着的那几项，各台拼上这台电脑记的偏好。换完按它把
-    /// 已移除的主机名下记的东西清掉。返回变没变（头一次读到也算变了）。只给
-    /// `AppState::refresh_servers` 用。
-    pub(crate) fn set_servers(&mut self, servers: &[fr_core::store::Server]) -> bool {
+    /// 已移除的主机名下记的东西清掉。`confirmed`：名单是存下了的（kuaid 推来、从文件读的）；不是的
+    /// （这边刚改、还没存成）移除了的主机名下记的先留着，等确认了再清。返回名单变没变（头一次读到
+    /// 也算变了）。只给 `AppState::refresh_servers` 用。
+    pub(crate) fn set_servers(
+        &mut self,
+        servers: &[fr_core::store::Server],
+        confirmed: bool,
+    ) -> bool {
         let next: Vec<Server> = servers
             .iter()
             .map(|server| Server::of(server, self.host_pref(&server.id)))
             .collect();
+        let was_unconfirmed = !self.unconfirmed.is_empty();
+        match confirmed {
+            true => self.unconfirmed.clear(),
+            false => self.unconfirmed.extend(
+                (self.servers.iter())
+                    .filter(|old| !next.iter().any(|server| server.id == old.id))
+                    .map(|old| old.id.clone()),
+            ),
+        }
         if self.servers_loaded && self.servers == next {
+            // 名单没变，先前留着的确认了：按名单清（算变了，好存盘）
+            if was_unconfirmed && confirmed {
+                self.normalize();
+                return true;
+            }
             return false;
         }
         self.servers = next;
@@ -1565,11 +1625,27 @@ impl Mapping {
         }
     }
 
-    /// 服务器上的 `path` 在不在这条映射里；在的话给出它在本机的路径。
+    /// 服务器上的 `path` 在不在这条映射里；在的话给出它在本机的路径。照主机的规矩比：Windows 主机
+    /// （映射的是盘符开头的目录）不分大小写，`\` 和 `/` 都是分隔符；Linux 主机分大小写，`\` 是文件名
+    /// 里的字。原来一律把 `\` 当分隔符、分大小写比，和映射盘（`fr-mount`）的规矩不一样。
     pub(crate) fn local_path(&self, path: &str) -> Option<String> {
-        let clean = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_string();
+        let windows_host = {
+            let b = self.remote.as_bytes();
+            b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        };
+        let clean = |path: &str| {
+            let path = match windows_host {
+                true => path.replace('\\', "/"),
+                false => path.to_string(),
+            };
+            path.trim_end_matches('/').to_string()
+        };
         let (root, path) = (clean(&self.remote), clean(path));
-        let rest = match path.strip_prefix(&root) {
+        let rest = match windows_host {
+            true => strip_prefix_nocase(&path, &root),
+            false => path.strip_prefix(&root),
+        };
+        let rest = match rest {
             Some("") => "",
             // 根是 `/` 时 root 是空的，path 的开头就是 `/`
             Some(rest) if rest.starts_with('/') => &rest[1..],
@@ -1584,6 +1660,18 @@ impl Mapping {
             (false, false) => format!("{base}/{rest}"),
         })
     }
+}
+
+/// `path` 以 `prefix` 开头（不分大小写）时返回剩下的部分。
+fn strip_prefix_nocase<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut chars = path.char_indices();
+    for want in prefix.chars() {
+        let (_, got) = chars.next()?;
+        if !got.to_lowercase().eq(want.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(chars.next().map_or("", |(at, _)| &path[at..]))
 }
 
 /// 这台电脑为一台主机记的。主机本身的设置在本机的 kuaid 那里，各个前端共用；这几项只对这台电脑
@@ -1629,6 +1717,11 @@ impl Server {
             disabled: server.disabled,
             machine: server.machine.clone(),
         }
+    }
+
+    /// 这台现在这种登录（[`fr_core::secrets::binding_of`]）：存密码时带上，kuaid 照它核对。
+    pub fn binding(&self) -> String {
+        fr_core::secrets::binding_of(&self.stored())
     }
 
     /// 存进本机 kuaid 名单的那几项（这台电脑记的偏好不在里面）。用密码登录时填过的私钥文件也留着
@@ -1980,6 +2073,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 仓库换了写法_标签的固定和先后跟着换() {
+        let at = |server: &str, path: &str| RepoEntry {
+            server: Some(server.to_string()),
+            path: path.to_string(),
+        };
+        let mut order = TabOrder {
+            pinned: vec![at("a>b", "/r"), at("a>b", "/r/sub"), at("b", "/r")],
+            order: vec![at("x", "/y"), at("a>b", "/r2")],
+        };
+        assert!(order.remap(&at("a>b", "/r"), &at("b", "/r")));
+        // 已经有新写法的去掉旧的；子仓库跟着换；/r2 不是 /r 下面的，不动
+        assert_eq!(order.pinned, [at("b", "/r"), at("b", "/r/sub")]);
+        assert_eq!(order.order, [at("x", "/y"), at("a>b", "/r2")]);
+        assert!(!order.remap(&at("q", "/r"), &at("b", "/r")));
+    }
+
+    #[test]
     fn 设置里有几项读不出来_别的照读() {
         let text = r#"{
             "language": "en",
@@ -2294,12 +2404,17 @@ mod tests {
             root.local_path("/etc/hosts").as_deref(),
             Some(r"M:\etc\hosts")
         );
-        // Windows 服务器：反斜杠、正斜杠都认
+        // Windows 服务器：反斜杠、正斜杠都认，不分大小写，接的时候保留原来的写法
         let windows = map(r"D:\repos", "N:");
         assert_eq!(
             windows.local_path("D:/repos/kuai").as_deref(),
             Some(r"N:\kuai")
         );
+        assert_eq!(
+            windows.local_path(r"d:\Repos\Kuai\README.md").as_deref(),
+            Some(r"N:\Kuai\README.md")
+        );
+        assert_eq!(windows.local_path(r"D:\repository"), None);
         // Linux 上映射成的文件夹：正斜杠
         let linux = map("/srv/app", "/home/me/Kuai/app/");
         assert!(!linux.is_drive());
@@ -2308,10 +2423,9 @@ mod tests {
             linux.local_path("/srv/app/src/main.rs").as_deref(),
             Some("/home/me/Kuai/app/src/main.rs")
         );
-        assert_eq!(
-            linux.local_path(r"/srv/app\docs").as_deref(),
-            Some("/home/me/Kuai/app/docs")
-        );
+        // Linux 服务器：反斜杠是文件名里的字（`/srv` 下名为 `app\docs` 的文件），分大小写
+        assert_eq!(linux.local_path(r"/srv/app\docs"), None);
+        assert_eq!(linux.local_path("/srv/App/src"), None);
 
         // 映射记在这台电脑为主机记的偏好里：存了再读回来一样，没起名称的不写进文件
         let mut settings = Settings::default();
@@ -2359,9 +2473,9 @@ mod tests {
             ..listed("s2")
         };
         // 头一次读到算变了（哪怕是空的：这以后才按名单清理）
-        assert!(Settings::default().set_servers(&[]));
-        assert!(settings.set_servers(&[listed("s1"), password.clone()]));
-        assert!(!settings.set_servers(&[listed("s1"), password.clone()]));
+        assert!(Settings::default().set_servers(&[], true));
+        assert!(settings.set_servers(&[listed("s1"), password.clone()], true));
+        assert!(!settings.set_servers(&[listed("s1"), password.clone()], true));
         let s2 = settings.server("s2").unwrap().clone();
         assert_eq!(s2.auth, Auth::Password);
         assert_eq!(s2.jump.as_deref(), Some("s1"));
@@ -2391,14 +2505,27 @@ mod tests {
             name: "开发机".into(),
             ..listed("s1")
         };
-        assert!(settings.set_servers(&[renamed, password]));
+        assert!(settings.set_servers(&[renamed, password.clone()], true));
         let s1 = settings.server("s1").unwrap();
         assert_eq!(
             (s1.name.as_str(), s1.last_dir.as_deref()),
             ("开发机", Some("/data/src"))
         );
+        // 这边刚移除、还没存成：偏好先留着；没存成主机回来了，偏好还在
+        let back = [listed("s1"), password.clone()];
+        assert!(settings.set_servers(std::slice::from_ref(&password), false));
+        assert!(settings.host_pref("s1").is_some());
+        assert!(settings.set_servers(&back, true));
+        assert_eq!(
+            settings.server("s1").unwrap().last_dir.as_deref(),
+            Some("/data/src")
+        );
+        // 存成了（名单没再变）：这时才清
+        assert!(settings.set_servers(std::slice::from_ref(&password), false));
+        assert!(settings.set_servers(&[password], true));
+        assert!(settings.host_pref("s1").is_none());
         // 主机移除了：它的偏好不留
-        assert!(settings.set_servers(&[]));
+        assert!(settings.set_servers(&[], true));
         assert!(settings.host_prefs.is_empty());
     }
 
@@ -2439,7 +2566,7 @@ mod tests {
         assert_eq!(again.old_servers(), settings.old_servers());
         assert_eq!(again.host_prefs, settings.host_prefs);
         // 本机 kuaid 的名单里还没有它们时，它们名下记的东西照样留着
-        settings.set_servers(&[]);
+        settings.set_servers(&[], true);
         assert_eq!(settings.host_prefs.len(), 1);
         assert_eq!(settings.merged_servers, ["s1", "s2"]);
         assert_eq!(settings.tabs().repos.len(), 1);
@@ -2451,7 +2578,7 @@ mod tests {
                 .unwrap()
                 .contains("\"servers\"")
         );
-        settings.set_servers(&[listed("s1")]);
+        settings.set_servers(&[listed("s1")], true);
         settings.normalize();
         assert_eq!(settings.merged_servers, ["s1"]);
         assert!(settings.tabs().repos.is_empty());
@@ -2732,14 +2859,10 @@ mod tests {
             super::parse(&text).unwrap().term_hub.collapsed_repos,
             vec![slot.entry]
         );
-        // 只选了看哪台服务器也要存下来；选的是本机（空的）和没选不是一回事
-        let mut settings = Settings::default();
-        settings.term_hub.scope = Some(String::new());
-        let text = serde_json::to_string(&settings).unwrap();
-        assert_eq!(
-            super::parse(&text).unwrap().term_hub.scope,
-            Some(String::new())
-        );
+        // 旧版存的「只看一台」和收起的工作区照样读得进来，存回去就没有了
+        let old = r#"{"term_hub":{"scope":"","collapsed":[{"machine":"","name":"w"}],"collapsed_unbound":[""]}}"#;
+        let text = serde_json::to_string(&super::parse(old).unwrap()).unwrap();
+        assert!(!text.contains("term_hub"), "{text}");
     }
 
     #[test]
@@ -2797,7 +2920,7 @@ mod tests {
         assert_eq!(settings.tabs().repos.len(), 3);
         assert_eq!(settings.tabs().front, Front::Repo(gone.clone()));
         // 读到了
-        settings.set_servers(&[listed("s1")]);
+        settings.set_servers(&[listed("s1")], true);
         let tabs = settings.tabs();
         assert_eq!(tabs.repos, [entry(None, "C:/a"), relayed]);
         assert_eq!(tabs.front, Front::Workspaces);

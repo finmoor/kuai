@@ -258,6 +258,49 @@ pub struct Overwritten {
     /// 做完时这些文件在暂存区里的样子（散列）：撤销前核对
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<String>,
+    /// 连暂存区一起改的：做之前这些文件在暂存区里的条目（`git ls-files -s -z` 的输出）。撤销时照它放回，
+    /// 模式也回去；旧版不写、不带回来，没有时照工作区更新暂存区
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_before: Option<String>,
+    /// 比 `before`、`after` 细的样子（可执行位、符号链接，见 [`crate::workfile::Shot`]）。旧版不写、
+    /// 也不带回来：没有时照 `before`、`after` 撤销
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shots: Option<Shots>,
+}
+
+/// [`Overwritten::shots`]：做之前、做完时各文件细的样子。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shots {
+    pub before: Vec<crate::workfile::Shot>,
+    pub after: Vec<crate::workfile::Shot>,
+}
+
+impl Overwritten {
+    /// 各文件做之前、做完时的样子：有细的用细的。
+    pub fn shots(&self) -> (Vec<crate::workfile::Shot>, Vec<crate::workfile::Shot>) {
+        use crate::workfile::Shot;
+        match &self.shots {
+            Some(shots)
+                if shots.before.len() == self.files.len()
+                    && shots.after.len() == self.files.len() =>
+            {
+                (shots.before.clone(), shots.after.clone())
+            }
+            _ => (
+                self.before.iter().map(Shot::from_snap).collect(),
+                self.after.iter().map(Shot::from_snap).collect(),
+            ),
+        }
+    }
+
+    /// 变了、却放不回去的文件数（目录这类存不了的）。
+    pub fn lost(&self) -> usize {
+        use crate::workfile::Shot;
+        let (before, after) = self.shots();
+        (before.iter().zip(&after))
+            .filter(|(b, a)| b != a && (**b == Shot::Unknown || **a == Shot::Unknown))
+            .count()
+    }
 }
 
 /// [`Write::UndoOverwrite`]：撤销一次覆盖。改了的文件都还是做完时的样子（暂存区也是）才放回，
@@ -534,9 +577,13 @@ pub enum ResetMode {
 }
 
 /// 确认时停在一半的是什么操作：现在不是它就不做（`changed`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpState {
     pub op: crate::state::InProgress,
+    /// 变基停在哪个提交上（[`crate::rebase::Paused::stopped`]）：给了就核对，同一次变基走到了别的
+    /// 提交也不做。旧版 kuaid 不认，只比 `op`（HEAD 另由 [`Expect::head`] 核对）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// [`Write::Continue`]：接着做停在一半的操作。合并是提交，`message` 是提交说明（不给用 git 准备的）。
@@ -546,6 +593,9 @@ pub struct Continue {
     pub op: crate::state::InProgress,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 同 [`OpState::at`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// [`Write::ConflictTake`]：有冲突的文件整个取一边，标记为已解决。

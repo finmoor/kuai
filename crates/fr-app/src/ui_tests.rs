@@ -446,7 +446,9 @@ async fn 本地修改里写批注_改字_清单里复制出整理好的话_删�
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(
         copied.as_deref(),
-        Some("请按下面的批注修改（行号对应当前工作区）：\n\n1. a.txt:1\n   改成 从配置读，默认 99")
+        Some(
+            "请按下面的批注修改（行号对应当前工作区）：\n\n1. a.txt:1\n   > two\n   改成 从配置读，默认 99"
+        )
     );
 
     // 删掉：卡片和顶栏的「批注 1」都没了

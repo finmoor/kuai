@@ -43,7 +43,6 @@ use fr_ui::settings::{RepoEntry, TermSlot};
 use fr_ui::term_memory::{self, MachineMemo, Memory, SeenMemo};
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use crate::terminal;
@@ -75,8 +74,6 @@ pub struct TermId {
 /// 正显示在窗口里的终端。
 #[derive(Clone, PartialEq)]
 pub enum Shown {
-    /// 仓库标签页的终端页上：哪个仓库的第几个终端
-    Repo(RepoEntry, u32),
     /// 会话页里选中的
     Term(TermId),
     /// 会话页里正往里输入的：和仓库终端页上显示着的一样，一直算看过
@@ -161,6 +158,8 @@ pub struct Row {
     pub(crate) wait: Option<fr_core::proxy::Wait>,
     /// 为它新建的工作树：结束时问要不要删（见 `term_overview/worktree.rs`）
     pub made: Option<fr_core::worktree::Made>,
+    /// 开在哪个目录（kuaid 报的启动目录，不跟着 `cd` 变）：重启时照样开在这里
+    pub cwd: String,
     /// 休眠了（对话会话只有「休眠了」，别的是空的）：整行淡一档，终端底下一条说明
     pub slept: Option<fr_core::protocol::TermSlept>,
     /// 标了不自动休眠
@@ -264,6 +263,33 @@ pub(crate) fn state_words(row: &Row) -> String {
         quiet_for: row.quiet_for(),
         handed: row.agent.as_ref().is_some_and(|agent| agent.handed),
     })
+}
+
+/// 一台主机的会话里属于仓库 `entry` 的（SSH 终端不算；`agents`：对话会话也算），带上在这个仓库里的
+/// 序号。按会话的名字认，见 [`TermBoard::terms_of`]。
+fn in_repo<'a>(
+    list: &'a [Listed],
+    entry: &'a RepoEntry,
+    agents: bool,
+) -> impl Iterator<Item = (&'a Listed, u32)> + 'a {
+    list.iter()
+        .filter(move |listed| agents || listed.info.agent.is_none())
+        .filter(|listed| listed.info.ssh.is_none())
+        .filter_map(|listed| {
+            let number = terminal::session_number(&entry.path, &listed.info.key)?;
+            Some((listed, number))
+        })
+}
+
+/// 改名没改成：这边先写上的名字 `sent` 还在（主机推来的新列表没换掉）就换回原来的 `name`、`label`，
+/// 回换了没有。
+fn undo_name(info: &mut TermInfo, sent: &str, name: String, label: String) -> bool {
+    if info.name != sent {
+        return false;
+    }
+    info.name = name;
+    info.label = label;
+    true
 }
 
 /// 最小的、还没用上的终端序号。
@@ -770,7 +796,7 @@ impl TermBoard {
         // 先不记：它在列表里还得写着「待查看」，选到别的、离开这一页时才记（见 `set_shown`）
         if matches!(
             self.shown,
-            Some(Shown::Repo(..) | Shown::Typing(_) | Shown::Split(_) | Shown::Task(_))
+            Some(Shown::Typing(_) | Shown::Split(_) | Shown::Task(_))
         ) {
             for id in &shown {
                 self.see(id.clone(), now);
@@ -876,9 +902,6 @@ impl TermBoard {
             self.shown = shown;
             match &self.shown {
                 None => log::info!("正显示的终端：没有"),
-                Some(Shown::Repo(entry, number)) => {
-                    log::info!("正显示的终端：{} 的第 {number} 个", entry.path)
-                }
                 Some(Shown::Term(id)) => log::info!("正显示的终端：会话页里选中的 {}", id.term),
                 Some(Shown::Typing(id)) => {
                     log::info!("正显示的终端：会话页里正在输入的 {}", id.term)
@@ -894,21 +917,10 @@ impl TermBoard {
 
     /// 正显示着的终端（并排时是几个）。
     fn shown_ids(&self) -> Vec<TermId> {
-        let one = |entry: &RepoEntry, number: u32| -> Option<TermId> {
-            let machine = machine_of(entry);
-            let term = self.lists.get(machine)?.iter().find(|listed| {
-                terminal::session_number(&entry.path, &listed.info.key) == Some(number)
-            })?;
-            Some(TermId {
-                machine: machine.to_string(),
-                term: term.info.term.clone(),
-            })
-        };
         match &self.shown {
             None => Vec::new(),
             Some(Shown::Term(id) | Shown::Typing(id) | Shown::Task(id)) => vec![id.clone()],
             Some(Shown::Split(ids)) => ids.clone(),
-            Some(Shown::Repo(entry, number)) => one(entry, *number).into_iter().collect(),
         }
     }
 
@@ -1031,29 +1043,43 @@ impl TermBoard {
         self.watches.get(machine).map(|(conn, _)| conn.clone())
     }
 
+    /// 列表里的这个会话。
+    fn listed_mut(&mut self, id: &TermId) -> Option<&mut Listed> {
+        (self.lists.get_mut(&id.machine))
+            .and_then(|list| list.iter_mut().find(|listed| listed.info.term == id.term))
+    }
+
     /// 给终端起名字（空的是改回默认的）：交给 kuaid 记，所有客户端都跟着变。起了名字的这边先写上，
-    /// 不等 kuaid 推来新的列表。改不了（连接断了）说一声。
+    /// 不等 kuaid 推来新的列表。改不了（连接断了）说一声，先写上的改回去。
     pub fn rename(&mut self, id: &TermId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.conn(&id.machine) else {
             return;
         };
         let name: String = name.trim().chars().take(SESSION_NAME_MAX).collect();
-        let listed = (self.lists.get_mut(&id.machine))
-            .and_then(|list| list.iter_mut().find(|listed| listed.info.term == id.term));
-        if let Some(listed) = listed
+        let mut before = None;
+        if let Some(listed) = self.listed_mut(id)
             && !name.is_empty()
         {
+            before = Some((listed.info.name.clone(), listed.info.label.clone()));
             listed.info.name = name.clone();
             listed.info.label = name.clone();
             self.refresh_meta(cx);
             cx.notify();
         }
         let call = conn.session_rename(&id.term, &name);
-        cx.spawn_in(window, async move |_, cx| {
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
             if let Err(err) = call.await {
                 let text = tf!("重命名失败：{err}", err = format!("{err:#}"));
-                cx.update(|window, cx| {
-                    window.push_notification(Notification::error(text), cx);
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(listed) = this.listed_mut(&id)
+                        && let Some((name0, label0)) = before
+                        && undo_name(&mut listed.info, &name, name0, label0)
+                    {
+                        this.refresh_meta(cx);
+                        cx.notify();
+                    }
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             }
@@ -1061,7 +1087,7 @@ impl TermBoard {
         .detach();
     }
 
-    /// 会话不自动休眠（`on`）或者恢复默认：交给 kuaid 记，这边先改上。改不了说一声。
+    /// 会话不自动休眠（`on`）或者恢复默认：交给 kuaid 记，这边先改上。改不了说一声，先改的改回去。
     pub fn set_no_sleep(
         &mut self,
         id: &TermId,
@@ -1072,18 +1098,24 @@ impl TermBoard {
         let Some(conn) = self.conn(&id.machine) else {
             return;
         };
-        let listed = (self.lists.get_mut(&id.machine))
-            .and_then(|list| list.iter_mut().find(|listed| listed.info.term == id.term));
-        if let Some(listed) = listed {
+        if let Some(listed) = self.listed_mut(id) {
             listed.info.no_sleep = on;
             cx.notify();
         }
         let call = conn.session_no_sleep(&id.term, on);
-        cx.spawn_in(window, async move |_, cx| {
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
             if let Err(err) = call.await {
                 let text = tf!("设置失败：{err}", err = format!("{err:#}"));
-                cx.update(|window, cx| {
-                    window.push_notification(Notification::error(text), cx);
+                this.update_in(cx, |this, window, cx| {
+                    // 主机推来的新列表已经换掉的不动
+                    if let Some(listed) = this.listed_mut(&id)
+                        && listed.info.no_sleep == on
+                    {
+                        listed.info.no_sleep = !on;
+                        cx.notify();
+                    }
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 })
                 .ok();
             }
@@ -1180,6 +1212,7 @@ impl TermBoard {
             start: listed.info.start.clone(),
             wait: listed.info.wait.clone(),
             made: listed.info.made.clone(),
+            cwd: listed.info.cwd.clone(),
             slept: listed.info.slept.clone().or_else(|| {
                 (listed.info.agent.as_ref())
                     .filter(|brief| brief.slept)
@@ -1276,14 +1309,19 @@ impl TermBoard {
     /// 认出的仓库：没登记过的子仓库 owner 认不出，给的是 kuaid 那种小写、正斜杠的写法，和打开的这个
     /// 标签页的写法对不上，仓库的终端页就看不到自己的终端。
     pub fn terms_of(&self, entry: &RepoEntry) -> Option<Vec<Row>> {
+        self.rows_of(entry, false)
+    }
+
+    /// 同 [`Self::terms_of`]，对话会话也算：会话页左栏列的就是这些（正在看哪条、固定、拖动排序都按
+    /// 它）。并排、终端才有的操作用 [`Self::terms_of`]。
+    pub fn listed_of(&self, entry: &RepoEntry) -> Option<Vec<Row>> {
+        self.rows_of(entry, true)
+    }
+
+    fn rows_of(&self, entry: &RepoEntry, agents: bool) -> Option<Vec<Row>> {
         let machine = machine_of(entry);
-        let mut rows: Vec<Row> = self
-            .lists
-            .get(machine)?
-            .iter()
-            .filter(|listed| listed.info.agent.is_none())
-            .filter_map(|listed| {
-                let number = terminal::session_number(&entry.path, &listed.info.key)?;
+        let mut rows: Vec<Row> = in_repo(self.lists.get(machine)?, entry, agents)
+            .filter_map(|(listed, number)| {
                 let mut row = self.make_row(machine, listed);
                 row.entry = entry.clone();
                 row.number = number;
@@ -1342,19 +1380,6 @@ impl TermBoard {
             .collect();
         groups.extend(group_unbound(listed, rows));
         groups
-    }
-
-    /// 电脑 `machine` 上的工作区里的仓库和各自的终端（会话页只看一台主机时用）。和 [`Self::repos`]
-    /// 不一样的地方：只在这台电脑的工作区之间去重。同一个仓库也在别的电脑的工作区里时，[`Self::repos`]
-    /// 把它归到排在前面的那个工作区（比如本机现在用的），这里照样列在这台电脑的工作区里；不然
-    /// 这台电脑的工作区会因为仓库都被别处占了而整个不见。未加入工作区的那几节这里不管（从
-    /// [`Self::repos`] 里挑）。
-    pub fn repos_on(&self, machine: &str, cx: &App) -> Vec<RepoGroup> {
-        let app = self.app.read(cx);
-        let mut keys = workspace_order(app);
-        keys.retain(|key| key.machine == machine);
-        let workspaces = self.reachable_members(keys, app);
-        group_by_workspace(workspaces, self.all_rows()).0
     }
 
     /// 侧栏里列不列：本机的总列，主机上的要那台连着，或者断开了、列表还留着（灰掉，见
@@ -1513,21 +1538,23 @@ fn owner(app: &AppState, machine: &str, key: &str, cwd: &str) -> (RepoEntry, u32
         // 不绑仓库的会话：按开它时的目录写，和新建时记的一样（Windows 上键是小写、正斜杠的，
         // 照键写就和新建时记的对不上，侧栏里选不中、标签栏里没有它）
         if fr_core::protocol::is_session_dir(path) && !cwd.is_empty() {
-            // 一律写成正斜杠（kuaid 报的就是这样；本机开终端时会换成反斜杠再交过去）
+            // Windows 路径写成正斜杠（kuaid 报的就是这样；本机开终端时会换成反斜杠再交过去），Linux
+            // 路径里的反斜杠是名字里的字符，原样
             let entry = RepoEntry {
                 server: (machine != LOCAL).then(|| machine.to_string()),
-                path: cwd.replace('\\', "/"),
+                path: fr_core::dir::forward_slashes(cwd),
             };
             return (entry, number);
         }
         // 开在不是仓库的目录里的会话（新建会话页的「其他目录…」）：同上，按开它时的目录写。开它时的
         // 目录和名字里的路径是同一个才这样（只是大小写、斜杠不一样）
-        let same = |a: &str, b: &str| {
-            a.replace('\\', "/")
-                .eq_ignore_ascii_case(&b.replace('\\', "/"))
+        let same = |a: &str, b: &str| match fr_core::dir::is_windows_path(a) {
+            true => (fr_core::dir::forward_slashes(a))
+                .eq_ignore_ascii_case(&fr_core::dir::forward_slashes(b)),
+            false => a == b,
         };
         let path = match !cwd.is_empty() && same(cwd, path) {
-            true => cwd.replace('\\', "/"),
+            true => fr_core::dir::forward_slashes(cwd),
             false => path.to_string(),
         };
         let entry = RepoEntry {
@@ -1570,6 +1597,7 @@ pub mod testing {
             start: None,
             wait: None,
             made: None,
+            cwd: String::new(),
             slept: None,
             no_sleep: false,
         }
@@ -1745,6 +1773,69 @@ mod tests {
         assert_eq!(listed.active(claude), ago(600));
         // 别的终端照旧看屏幕上的字
         assert_eq!(state(Kind::Command, None), TermState::Running);
+    }
+
+    #[test]
+    fn 会话页按仓库取会话时对话会话也算_终端操作只取终端() {
+        let entry = RepoEntry {
+            server: None,
+            path: "C:/repo".into(),
+        };
+        let listed = |number: u32, agent: bool, ssh: bool| Listed {
+            info: TermInfo {
+                key: crate::terminal::session_key(&entry.path, number),
+                agent: agent.then(fr_core::agent::Brief::default),
+                ssh: ssh.then(Default::default),
+                ..Default::default()
+            },
+            last_output: None,
+            last_work: None,
+            owner: (entry.clone(), number),
+            born: 0,
+        };
+        let list = vec![
+            listed(1, false, false),
+            listed(2, true, false),
+            listed(3, false, true),
+        ];
+        let numbers = |agents: bool| -> Vec<u32> {
+            super::in_repo(&list, &entry, agents)
+                .map(|(_, number)| number)
+                .collect()
+        };
+        assert_eq!(
+            numbers(true),
+            [1, 2],
+            "会话页：终端和对话会话，SSH 终端不算"
+        );
+        assert_eq!(numbers(false), [1], "并排、终端操作：只有终端");
+    }
+
+    #[test]
+    fn 改名没改成_先写上的改回去_主机已推来新名字的不动() {
+        let mut info = TermInfo {
+            name: "新名字".into(),
+            label: "新名字".into(),
+            ..Default::default()
+        };
+        assert!(super::undo_name(
+            &mut info,
+            "新名字",
+            String::new(),
+            "终端 1".into()
+        ));
+        assert_eq!((info.name.as_str(), info.label.as_str()), ("", "终端 1"));
+        let mut info = TermInfo {
+            name: "别处改的".into(),
+            ..Default::default()
+        };
+        assert!(!super::undo_name(
+            &mut info,
+            "新名字",
+            String::new(),
+            "终端 1".into()
+        ));
+        assert_eq!(info.name, "别处改的");
     }
 
     #[test]

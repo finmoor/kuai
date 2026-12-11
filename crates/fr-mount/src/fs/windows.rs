@@ -152,6 +152,9 @@ unsafe fn mount<'a>(fs: Fs) -> &'a Mount {
 /// 一次打开。
 struct Handle {
     node: Arc<Node>,
+    /// 打开来写的（要了写内容、追加的权限）。只读的关掉时不等写入、不取走写入的错：那是写的句柄
+    /// 的，被只读的取走后写的程序就收不到了（同 Linux 上的 `writing`）
+    writer: bool,
     /// 算在「开着的文件」里。程序关掉句柄（Cleanup）就不算了：系统的缓存还会把它留一阵才
     /// Close，那一阵不算开着
     counted: AtomicBool,
@@ -188,14 +191,21 @@ fn guard(run: impl FnOnce() -> Nt<()>) -> NTSTATUS {
     }
 }
 
-/// 交出去一个打开的文件：记一下有几个文件开着。
-unsafe fn hand_out(mount: &Mount, node: Arc<Node>, context: *mut Ctx, info: *mut FileInfo) {
+/// 交出去一个打开的文件：记一下有几个文件开着。`granted` 是系统给这个句柄的权限。
+unsafe fn hand_out(
+    mount: &Mount,
+    node: Arc<Node>,
+    granted: u32,
+    context: *mut Ctx,
+    info: *mut FileInfo,
+) {
     let stat = lock(&node.state).stat;
     if !stat.dir {
         mount.open_files.fetch_add(1, Relaxed);
     }
     let handle = Handle {
         node,
+        writer: granted & (FILE_WRITE_DATA | FILE_APPEND_DATA) != 0,
         counted: AtomicBool::new(!stat.dir),
     };
     unsafe {
@@ -242,7 +252,7 @@ unsafe extern "C" fn create(
     fs: Fs,
     name: PWSTR,
     options: u32,
-    _granted: u32,
+    granted: u32,
     _attributes: u32,
     _descriptor: *mut c_void,
     _allocation: u64,
@@ -251,8 +261,8 @@ unsafe extern "C" fn create(
 ) -> NTSTATUS {
     guard(|| unsafe {
         let mount = mount(fs);
-        let node = mount.create(&remote_path(name), options & FILE_DIRECTORY_FILE != 0)?;
-        hand_out(mount, node, context, info);
+        let node = mount.create(&remote_path(name), options & FILE_DIRECTORY_FILE != 0, None)?;
+        hand_out(mount, node, granted, context, info);
         Ok(())
     })
 }
@@ -269,7 +279,7 @@ unsafe extern "C" fn open(
         let mount = mount(fs);
         let node = mount.open(&remote_path(name))?;
         mount.check_write(&node, granted & (FILE_WRITE_DATA | FILE_APPEND_DATA) != 0)?;
-        hand_out(mount, node, context, info);
+        hand_out(mount, node, granted, context, info);
         Ok(())
     })
 }
@@ -298,7 +308,11 @@ unsafe extern "C" fn cleanup(fs: Fs, context: Ctx, _name: PWSTR, flags: u32) {
             let _ = mount.remove(node, true, None);
             return Ok(());
         }
-        mount.commit(node).map(|_| ())
+        // 只读的不等写入、不取走写入的错（见 `Handle::writer`）
+        match handle(context).writer {
+            true => mount.commit(node).map(|_| ()),
+            false => Ok(()),
+        }
     });
 }
 
@@ -307,7 +321,8 @@ unsafe extern "C" fn close(fs: Fs, context: Ctx) {
         let mount = mount(fs);
         let handle = Box::from_raw(context.cast::<Handle>());
         handle.uncount(mount);
-        mount.close(handle.node, true);
+        let writer = handle.writer;
+        mount.close(handle.node, writer);
         Ok(())
     });
 }

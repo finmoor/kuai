@@ -37,7 +37,20 @@ pub fn list(ask: &ModelAsk) -> Result<ModelList> {
     let prefix = task::program_prefix(&ask.command)
         .context(tr("预设命令为空"))?
         .to_string();
-    let key = (ask.style, prefix);
+    // OpenCode 连哪个服务（命令里写的、主机的代理设置要它用自己的）不同，模型也不同：分开存
+    let server = task::opencode_server(&ask.command);
+    let standalone =
+        ask.style == ArgStyle::OpenCode && server.is_empty() && crate::proxy::opencode_standalone();
+    let key = (
+        ask.style,
+        format!(
+            "{prefix}{server}{}",
+            match standalone {
+                true => " --standalone",
+                false => "",
+            }
+        ),
+    );
     if !ask.refresh
         && let Some(list) = cached(&key)
     {
@@ -45,11 +58,10 @@ pub fn list(ask: &ModelAsk) -> Result<ModelList> {
     }
     let list = match ask.style {
         ArgStyle::Codex => codex(&ask.command)?,
-        // 主机的代理设置要 OpenCode 用自己的服务时，列模型也一样
-        ArgStyle::OpenCode => match crate::proxy::opencode_standalone() {
-            true => run_models(&ask.command, "models --standalone", parse_opencode)?,
-            false => run_models(&ask.command, "models", parse_opencode)?,
-        },
+        ArgStyle::OpenCode if standalone => {
+            run_models(&ask.command, "models --standalone", parse_opencode)?
+        }
+        ArgStyle::OpenCode => run_models(&ask.command, &format!("models{server}"), parse_opencode)?,
         ArgStyle::Antigravity => run_models(&ask.command, "models", parse_agy)?,
         ArgStyle::Claude => bail!(tr("Claude Code 不支持列出模型")),
     };

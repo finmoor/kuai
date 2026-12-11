@@ -255,9 +255,7 @@ impl SshPage {
                     this.ask_keys(m::SSH_KEY_IMPORT, ask, private, window, cx);
                     cx.notify();
                 }
-                Err(text) => {
-                    window.push_notification(Notification::error(text).autohide(false), cx)
-                }
+                Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
             })
             .ok();
         })
@@ -276,7 +274,6 @@ impl SshPage {
         let ask = SshKeyAsk {
             name: key.clone(),
             host: host.to_string(),
-            secrets: self.app.read(cx).ssh_secrets(&home, host),
             ..Default::default()
         };
         self.keys.installing.push(key.clone());

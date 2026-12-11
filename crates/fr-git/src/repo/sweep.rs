@@ -403,7 +403,7 @@ impl RepoView {
             .collect();
         if picked.is_empty() {
             let text = tr("无法删除当前分支。");
-            window.push_notification(Notification::info(text), cx);
+            window.push_notification(Notification::warning(text), cx);
             return;
         }
         let skipped = names.len() - picked.len();

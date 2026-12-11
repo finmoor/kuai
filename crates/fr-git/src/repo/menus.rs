@@ -889,11 +889,13 @@ impl RepoView {
                 }))
             }
             SideItem::Stash(i) => {
-                let target = self.refs.stashes.get(i)?.target.clone();
+                let stash = self.refs.stashes.get(i)?;
+                let (target, selector) = (stash.target.clone(), stash.selector.clone());
                 Some(Box::new(move |menu, _, _| {
-                    // 按提交认，点的时候再换成 stash@{n}：菜单开着时又贮藏了一个（或者删了一个），
-                    // 原来的 stash@{n} 就对着别的了
-                    let (a, b, c) = (target.clone(), target.clone(), target.clone());
+                    // 记下提交和编号，点的时候再认（见 `stash_now`）：菜单开着时又贮藏了一个（或者
+                    // 删了一个），原来的 stash@{n} 就对着别的了
+                    let pick = (target.clone(), selector.clone());
+                    let (a, b, c) = (pick.clone(), pick.clone(), pick.clone());
                     let menu = super::patch_io::patch_items(
                         menu,
                         &view,
@@ -904,7 +906,7 @@ impl RepoView {
                         &view,
                         tr("应用（保留贮藏）"),
                         move |this, w, cx| {
-                            if let Some(stash) = this.stash_now(&a) {
+                            if let Some(stash) = this.stash_pick(&a, w, cx) {
                                 this.stash_apply(stash.selector, w, cx)
                             }
                         },
@@ -913,26 +915,26 @@ impl RepoView {
                         &view,
                         tr("弹出（应用并删除）"),
                         move |this, w, cx| {
-                            if let Some(stash) = this.stash_now(&b) {
+                            if let Some(stash) = this.stash_pick(&b, w, cx) {
                                 this.stash_pop(stash.selector, w, cx)
                             }
                         },
                     ))
                     .separator()
                     .item({
-                        let target = target.clone();
+                        let pick = pick.clone();
                         item(&view, tr("重命名…"), move |this, w, cx| {
-                            this.rename_stash_dialog(target.clone(), w, cx)
+                            this.rename_stash_dialog(pick.clone(), w, cx)
                         })
                     })
                     .item({
-                        let target = target.clone();
+                        let pick = pick.clone();
                         item(&view, tr("转为分支…"), move |this, w, cx| {
-                            this.stash_branch_dialog(target.clone(), w, cx)
+                            this.stash_branch_dialog(pick.clone(), w, cx)
                         })
                     })
                     .item(item(&view, tr("删除…"), move |this, w, cx| {
-                        if let Some(stash) = this.stash_now(&c) {
+                        if let Some(stash) = this.stash_pick(&c, w, cx) {
                             this.stash_drop(stash.selector, stash.message, w, cx)
                         }
                     }))
@@ -1438,21 +1440,49 @@ impl RepoView {
         let (target, label) = (short(&id).to_string(), cur.clone());
         // 确认框写的是现在这个分支：确认时 HEAD 已经换了（切了分支、别处提交了）就不重置，不然动的
         // 是确认框里没写的那个分支，--hard 还丢掉它的改动
-        let expect = self.head_expect();
+        let mut expect = self.head_expect();
+        // --hard 丢掉的是确认框里数的那些改动：确认框开着时又有了新改动（agent 还在写、别处暂存）
+        // 就不做。挡在目标里的未跟踪文件由 kuaid 执行前查出来，有就不做
+        let guard = match mode {
+            write::ResetMode::Hard => {
+                expect.staged = (self.status.as_ref())
+                    .map(|s| write::staged_digest(s.head.as_deref(), s.entries.iter()));
+                self.guard_content(vec![".".into()], Vec::new(), cx)
+            }
+            _ => None,
+        };
         let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let (id, cur) = (id.clone(), cur.clone());
-            let reset = write::Reset {
-                target: id.clone(),
-                mode,
-                refs: Vec::new(),
+            let go = move |this: &mut Self,
+                           expect: write::Expect,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+                let reset = write::Reset {
+                    target: id.clone(),
+                    mode,
+                    refs: Vec::new(),
+                };
+                let ask = WriteAsk::new(&this.entry.path, Write::Reset(reset)).expect(expect);
+                // 撤销只把分支放回去：--hard 丢掉的没提交的改动回不来（确认框里写了）
+                let point = this.undo_point();
+                this.run_write(tr("重置"), ask, window, cx, move |this, data, w, cx| {
+                    let text = tf!("{cur} 已重置到 {id}", cur, id = short(&id));
+                    this.notify_written(text, point, data.as_ref(), w, cx);
+                });
             };
-            let ask = WriteAsk::new(&this.entry.path, Write::Reset(reset)).expect(expect.clone());
-            // 撤销只把分支放回去：--hard 丢掉的没提交的改动回不来（确认框里写了）
-            let point = this.undo_point();
-            this.run_write(tr("重置"), ask, window, cx, move |this, data, w, cx| {
-                let text = tf!("{cur} 已重置到 {id}", cur, id = short(&id));
-                this.notify_written(text, point, data.as_ref(), w, cx);
-            });
+            match guard.clone() {
+                Some(guard) => {
+                    let base = expect.clone();
+                    this.with_content(guard, window, cx, move |this, content, window, cx| {
+                        let expect = write::Expect {
+                            content: content.content,
+                            ..base
+                        };
+                        go(this, expect, window, cx)
+                    });
+                }
+                None => go(this, expect.clone(), window, cx),
+            }
         };
         let Some(channel) = self.channel.clone() else {
             return;
@@ -1540,23 +1570,27 @@ impl RepoView {
     ) {
         let cur = self.current_label();
         let rev = merge_rev(&name, &full, &self.refs);
+        // 确认框写的是现在的分支和这时的 {name}：确认时切了分支、{name} 又动了就不合并
+        let expect = self.head_and_ref_expect(&full);
         // 先在对象库里试合一遍，确认框里写会不会冲突、冲突在哪（主机上的 git 太旧就不写）
         let predict = self.predict_merge(rev.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let predicted = predict.await;
             this.update_in(cx, |this, window, cx| {
-                this.merge_dialog(name, rev, cur, predicted, window, cx)
+                this.merge_dialog(name, rev, cur, expect, predicted, window, cx)
             })
             .ok();
         })
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn merge_dialog(
         &mut self,
         name: String,
         rev: String,
         cur: String,
+        expect: write::Expect,
         predicted: Option<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1582,12 +1616,20 @@ impl RepoView {
             cx,
             move |this, picked, checks, window, cx| {
                 let mode = MERGE_MODES.get(picked).unwrap_or(&MERGE_MODES[0]);
+                let no_commit = checks.first().copied().unwrap_or(false);
+                // 快进没有「提交之前」可以停：两样一起选，能快进时分支就直接挪了
+                if no_commit && mode.mode == Some(write::MergeMode::FfOnly) {
+                    let text = tr("「仅快进」不能和「合并后暂不提交」同时选择，未合并。");
+                    window.push_notification(Notification::warning(text), cx);
+                    return;
+                }
                 let merge = write::Merge {
                     rev: rev.clone(),
                     mode: mode.mode,
-                    no_commit: checks.first().copied().unwrap_or(false),
+                    no_commit,
                 };
-                let ask = WriteAsk::new(&this.entry.path, Write::Merge(merge));
+                let ask =
+                    WriteAsk::new(&this.entry.path, Write::Merge(merge)).expect(expect.clone());
                 let name = name.clone();
                 let point = this.undo_point();
                 this.run_write(tr("合并"), ask, window, cx, move |this, data, w, cx| {
@@ -1623,25 +1665,29 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
+        // 确认框数的是现在这个分支、这时的目标：确认时切了分支、目标又动了就不变基
+        let expect = self.head_and_ref_expect(&target);
         // 数出会重新生成的提交（当前分支有、目标上没有的），其中几个已推送
         let range = vec![format!("{target}..HEAD")];
         let moved = list_commits(channel, self.entry.path.clone(), range, false, true);
         cx.spawn_in(window, async move |this, cx| {
             let moved = moved.await;
             this.update_in(cx, |this, window, cx| {
-                this.confirm_rebase_onto(target, shown, cur, moved, window, cx);
+                this.confirm_rebase_onto(target, shown, cur, moved, expect, window, cx);
             })
             .ok();
         })
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn confirm_rebase_onto(
         &mut self,
         target: String,
         shown: String,
         cur: String,
         moved: Listed,
+        expect: write::Expect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1704,7 +1750,7 @@ impl RepoView {
                 let rebase = Write::Rebase(write::Rebase {
                     onto: target.clone(),
                 });
-                let ask = WriteAsk::new(&this.entry.path, rebase);
+                let ask = WriteAsk::new(&this.entry.path, rebase).expect(expect.clone());
                 let point = this.undo_point();
                 this.run_write(tr("变基"), ask, window, cx, move |this, data, w, cx| {
                     let text = tf!("已变基到 {shown}", shown);
@@ -1745,9 +1791,10 @@ impl RepoView {
     ) {
         let name = branch.name.clone();
         let upstream = branch.upstream.as_deref();
+        // 按配置的远程拆上游（远程名里可以有 `/`），和批量推送一样
         let (remote, remote_branch, set_upstream) =
-            match upstream.and_then(|upstream| upstream.split_once('/')) {
-                Some((remote, remote_branch)) => (remote.into(), remote_branch.into(), false),
+            match upstream.and_then(|upstream| self.split_remote_ref(upstream)) {
+                Some((remote, remote_branch)) => (remote, remote_branch, false),
                 None => (self.default_remote(), name.clone(), true),
             };
         if force {
@@ -1794,36 +1841,55 @@ impl RepoView {
             let fetch_error = fetched.result.as_ref().err().cloned();
             let record = (fetched.output)
                 .ok_or_else(|| anyhow::anyhow!(fetch_error.clone().unwrap_or_default()));
-            // 远程上的这个分支现在指向哪（取不到时是上次取到的）：推送时按它比（--force-with-lease）
-            let expect = (channel.repo_rev_parse(&repo, vec![tracking.clone()]).await)
-                .ok()
-                .and_then(|mut found| found.pop().flatten());
+            // 远程上的这个分支现在指向哪（取不到时是上次取到的）：推送时按它比（--force-with-lease）；
+            // 本地分支在哪：预览按这两个固定的提交算，推的时候核对本地分支没动
             let local = format!("refs/heads/{name}");
-            let (lost, pushed) = match &expect {
-                Some(_) => {
+            let found = (channel
+                .repo_rev_parse(&repo, vec![tracking.clone(), local.clone()])
+                .await)
+                .unwrap_or_default();
+            let expect = found.first().cloned().flatten();
+            let local_id = found.get(1).cloned().flatten();
+            let (lost, pushed) = match (&expect, &local_id) {
+                (Some(remote_id), Some(local_id)) => {
                     let lost = list_commits(
                         channel.clone(),
                         repo.clone(),
-                        vec![format!("{local}..{tracking}")],
+                        vec![format!("{local_id}..{remote_id}")],
                         true,
                         false,
                     );
                     let mine = list_commits(
                         channel.clone(),
                         repo.clone(),
-                        vec![format!("{tracking}..{local}")],
+                        vec![format!("{remote_id}..{local_id}")],
                         false,
                         false,
                     );
                     (lost.await, mine.await)
                 }
-                None => (Listed::default(), Listed::default()),
+                _ => (Listed::default(), Listed::default()),
             };
             this.update_in(cx, |this, window, cx| {
                 this.op_progress = None;
                 this.activity.end(id, &record, fetched.cancelled);
+                // 数不出远程会丢哪些：不能显示成「无」再让人确认
+                if let Some(err) = lost.error.as_ref().or(pushed.error.as_ref()) {
+                    let text = tf!("无法核实强制推送的影响，未推送：{err}", err);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
+                    return;
+                }
                 let push =
                     push_branch_to(&name, &remote, &remote_branch, set_upstream, Some(&expect));
+                let pinned = write::Expect {
+                    revs: (local_id.iter())
+                        .map(|id| write::Rev {
+                            rev: local.clone(),
+                            id: Some(id.clone()),
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
                 this.confirm_force_push(
                     name,
                     remote,
@@ -1832,7 +1898,7 @@ impl RepoView {
                     lost,
                     pushed,
                     fetch_error,
-                    push,
+                    (push, pinned),
                     window,
                     cx,
                 );
@@ -1852,7 +1918,7 @@ impl RepoView {
         lost: Listed,
         pushed: Listed,
         fetch_error: Option<String>,
-        push: write::Push,
+        (push, pinned): (write::Push, write::Expect),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1923,7 +1989,9 @@ impl RepoView {
             true,
             window,
             cx,
-            move |this, window, cx| this.run_push(tr("推送"), push.clone(), window, cx),
+            move |this, window, cx| {
+                this.run_push_expect(tr("推送"), push.clone(), pinned.clone(), window, cx)
+            },
         );
     }
 
@@ -1963,7 +2031,19 @@ impl RepoView {
         let Some((remote, branch)) = self.split_remote_ref(&full) else {
             return;
         };
-        let delete = push_refs(remote.clone(), vec![format!(":refs/heads/{branch}")]);
+        let mut delete = push_refs(remote.clone(), vec![format!(":refs/heads/{branch}")]);
+        // 只删确认时看到的那个位置：远程上又有人推了新提交的不删（--force-with-lease）
+        let seen = full.strip_prefix("refs/remotes/").and_then(|name| {
+            (self.refs.remotes.iter())
+                .find(|b| b.name == name)
+                .map(|b| b.target.clone())
+        });
+        if let (Some(to), Some(id)) = (delete.to.first_mut(), seen) {
+            to.lease = Some(write::Lease {
+                name: format!("refs/heads/{branch}"),
+                id,
+            });
+        }
         let description = tf!(
             "将删除 {remote} 的分支 {branch}，协作者将无法访问；本地分支不受影响。",
             remote,
@@ -2304,12 +2384,37 @@ impl RepoView {
     /// 子模块目录里没有，git 会往上找到这个仓库，打开的标签页叫子模块、动的却是这个仓库。没初始化
     /// 就问要不要初始化。
     /// 现在列表里提交是 `target` 的那个贮藏（菜单按提交认，见 `side_menu`）。没了是 None。
-    pub(super) fn stash_now(&self, target: &str) -> Option<fr_core::refs::Stash> {
-        self.refs
-            .stashes
-            .iter()
-            .find(|stash| stash.target == target)
-            .cloned()
+    pub(super) fn stash_now(
+        &self,
+        (target, selector): &(String, String),
+    ) -> Option<fr_core::refs::Stash> {
+        let stashes = &self.refs.stashes;
+        if let Some(stash) =
+            (stashes.iter()).find(|s| s.selector == *selector && s.target == *target)
+        {
+            return Some(stash.clone());
+        }
+        // 编号变了：按提交找，同一个提交有几条（改名中途失败留下的）认不准，不选
+        let mut same = stashes.iter().filter(|s| s.target == *target);
+        match (same.next(), same.next()) {
+            (Some(one), None) => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// 同 [`Self::stash_now`]，认不准时提示重新选。
+    pub(super) fn stash_pick(
+        &self,
+        pick: &(String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<fr_core::refs::Stash> {
+        let stash = self.stash_now(pick);
+        if stash.is_none() {
+            let text = tr("贮藏列表已变化，请重新选择。");
+            window.push_notification(Notification::warning(text), cx);
+        }
+        stash
     }
 
     /// 在新标签页中打开子模块 `path`（相对仓库根目录）。按路径不按下标：菜单开着时子模块列表可能
@@ -2373,8 +2478,10 @@ impl RepoView {
         let go = write::Continue {
             op: state,
             message: used_message.then_some(message),
+            at: self.op_step(state),
         };
-        let ask = WriteAsk::new(&self.entry.path, Write::Continue(go));
+        // 继续的是看着的这一次：HEAD、变基停的那一步都还是界面上的
+        let ask = WriteAsk::new(&self.entry.path, Write::Continue(go)).expect(self.head_expect());
         // 做完能撤销：变基回到开始前的位置（这时 HEAD 是分离的，开始前的位置记在变基目录里），
         // 别的回到现在的 HEAD（合并、挑拣、还原停下时 HEAD 还没动）
         let point = match state {
@@ -2407,6 +2514,8 @@ impl RepoView {
             ),
             _ => tr("将丢弃此提交的改动和冲突解决结果。").to_string(),
         };
+        // 确认框说的是现在这一步：确认时已经换了一次操作、走到了下一步就不跳过
+        let (at, expect) = (self.op_step(state), self.head_expect());
         self.confirm(
             tr("跳过此提交？"),
             description,
@@ -2414,11 +2523,20 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let skip = Write::Skip(write::OpState { op: state });
-                let ask = WriteAsk::new(&this.entry.path, skip);
+                let op = write::OpState {
+                    op: state,
+                    at: at.clone(),
+                };
+                let ask = WriteAsk::new(&this.entry.path, Write::Skip(op)).expect(expect.clone());
                 this.run_write(tr("跳过"), ask, window, cx, |_, _, _, _| {});
             },
         );
+    }
+
+    /// 停在一半的操作现在在哪一步（变基停在的提交），写的时候 kuaid 核对。
+    fn op_step(&self, state: InProgress) -> Option<String> {
+        let paused = self.rebase.as_ref().filter(|_| state == InProgress::Rebase);
+        paused.and_then(|paused| paused.stopped.clone())
     }
 
     pub(super) fn abort_in_progress(
@@ -2429,6 +2547,8 @@ impl RepoView {
     ) {
         let name = self.op_name(state);
         let description = tf!("恢复到{name}之前的状态，已解决的冲突将丢失。", name);
+        // 确认框说的是现在这一次：确认时已经换了一次同类操作（HEAD 变了）就不中止
+        let (at, expect) = (self.op_step(state), self.head_expect());
         self.confirm(
             tf!("中止{name}？", name),
             description,
@@ -2436,8 +2556,11 @@ impl RepoView {
             window,
             cx,
             move |this, window, cx| {
-                let abort = Write::Abort(write::OpState { op: state });
-                let ask = WriteAsk::new(&this.entry.path, abort);
+                let op = write::OpState {
+                    op: state,
+                    at: at.clone(),
+                };
+                let ask = WriteAsk::new(&this.entry.path, Write::Abort(op)).expect(expect.clone());
                 this.run_write(tf!("中止{name}", name), ask, window, cx, |_, _, _, _| {});
             },
         );

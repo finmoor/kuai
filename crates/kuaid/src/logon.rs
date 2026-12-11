@@ -23,6 +23,7 @@ use fr_core::protocol::{
     ApiError, Elevate, ErrorCode, Logon, LogonAsk, LogonDone, LogonJob, LogonState, LogonTake,
     LogonWait, method as m,
 };
+use fr_core::tf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -89,12 +90,19 @@ impl Memo {
             .unwrap_or_default()
     }
 
-    fn save(&self) {
+    /// 存盘；写不了记日志并返回错误。
+    fn save(&self) -> Result<()> {
         let path = Self::path();
         let text = serde_json::to_vec_pretty(self).unwrap_or_default();
-        if let Err(err) = std::fs::write(&path, text) {
-            crate::daemon::log(&format!("无法写入 {}：{err}", path.display()));
-        }
+        std::fs::write(&path, text).map_err(|err| {
+            let text = tf!(
+                "无法写入 {path}：{reason}",
+                path = path.display(),
+                reason = err
+            );
+            crate::daemon::log(&text);
+            anyhow::anyhow!(text)
+        })
     }
 
     /// 存上了：失败的记录清掉；`manual` 是手动设置的，恢复连接时自动设置。
@@ -102,8 +110,13 @@ impl Memo {
         let mut memo = Memo::load();
         memo.auto |= manual;
         memo.failed = None;
-        memo.save();
+        let _ = memo.save();
     }
+}
+
+/// 卸载时：删掉存着 Windows 密码的任务（没有不算错）。
+pub fn remove() -> Result<()> {
+    task::delete()
 }
 
 /// `daemon.status` 里的 `logon`。连不上任务计划程序的没有。
@@ -130,6 +143,17 @@ pub fn status() -> Option<Logon> {
 }
 
 static JOBS: std::sync::LazyLock<jobs::Jobs> = std::sync::LazyLock::new(Default::default);
+/// 清除过几次密码：保存在途时清除了的（注册前后这个数变了），注册上的撤回，不算保存成功
+static CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 保存开始以后清除过密码：刚注册上的撤回，报错。
+fn cleared_since(seen: u64) -> Result<()> {
+    if CLEARED.load(std::sync::atomic::Ordering::SeqCst) != seen {
+        let _ = task::delete();
+        anyhow::bail!(tr("密码已清除"));
+    }
+    Ok(())
+}
 
 /// 经 ssh 来的请求，等转接程序来领活最多等这么久（它和客户端几乎同时连上）
 const BROKER_WAIT: Duration = Duration::from_secs(3);
@@ -141,14 +165,19 @@ const UAC_TTL: Duration = Duration::from_secs(300);
 /// `daemon.logon`：保存、清除。
 pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Result<Outcome> {
     if ask.clear {
+        // 先作废在途的保存：没领的删掉，领走的、正在注册的办完撤回
+        CLEARED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        JOBS.revoke_all();
         task::delete()?;
         let mut memo = Memo::load();
         memo.auto = false;
         memo.failed = None;
-        memo.save();
+        // 记不住「不自动保存」的话下次连上又会注册：报错，不说清除成功
+        memo.save()?;
         crate::daemon::log("清除 Windows 密码");
         return Ok(Outcome::Done);
     }
+    let seen = CLEARED.load(std::sync::atomic::Ordering::SeqCst);
     let password = (ask.password.as_deref())
         .filter(|password| !password.is_empty())
         .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, tr("请输入密码")))?;
@@ -162,13 +191,22 @@ pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Resu
     };
     let how = if crate::win::elevated() {
         task::register(password, true)?;
+        cleared_since(seen)?;
         "带开机触发器"
     } else if from.bridged && JOBS.broker(broker_wait) {
         let token = JOBS.submit(password, true, BROKER_TTL);
         JOBS.wait(&token, stopped).map_err(anyhow::Error::msg)?;
+        cleared_since(seen)?;
         "由转接程序注册，带开机触发器"
     } else if !ask.auto && from.can_elevate() {
         let token = JOBS.submit(password, false, UAC_TTL);
+        // UAC 那头可能一直没人来领、交活的客户端也走了：到期清掉，不把密码留在内存里
+        let _ = std::thread::Builder::new()
+            .name("kuaid-logon-sweep".into())
+            .spawn(|| {
+                std::thread::sleep(UAC_TTL + Duration::from_secs(1));
+                JOBS.sweep();
+            });
         return Ok(Outcome::Elevate(elevate(token)?));
     } else {
         // 没有提权的进程能办：注册不带开机触发器的。自动设置时不把带着开机触发器的换掉
@@ -176,6 +214,7 @@ pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Resu
             return Ok(Outcome::Done);
         }
         task::register(password, false)?;
+        cleared_since(seen)?;
         "常驻进程未提权，不带开机触发器"
     };
     Memo::saved(!ask.auto);
@@ -233,7 +272,10 @@ pub fn take(ask: &LogonTake, from: &Requester, stopped: &dyn Fn() -> bool) -> Re
 /// `daemon.logon.done`：领了活的报结果。
 pub fn done(ask: &LogonDone, from: &Requester) -> Result<()> {
     trusted(from)?;
-    JOBS.finish(&ask.token, ask.error.clone().map_or(Ok(()), Err));
+    // 领走以后清除了密码：注册上的撤回
+    if JOBS.finish(&ask.token, ask.error.clone().map_or(Ok(()), Err)) && ask.error.is_none() {
+        task::delete()?;
+    }
     Ok(())
 }
 
@@ -267,7 +309,7 @@ pub fn start(note: &dyn Fn(&str)) -> Option<bool> {
             });
             if memo.failed.is_some() != failed.is_some() {
                 memo.failed = failed;
-                memo.save();
+                let _ = memo.save();
             }
             note(if started {
                 "经保存了 Windows 密码的任务启动常驻进程"

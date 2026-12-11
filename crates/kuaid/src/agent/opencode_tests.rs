@@ -252,7 +252,7 @@ fn 模型列表_服务刚起来是空的_等加载完再读() {
         r#"{"location":{"directory":"/w"},"data":[{"providerID":"openai","id":"gpt-6.2-sol","name":"GPT"}]}"#,
     ]);
     let http = Http::new(port, "opencode", "p");
-    let list = model_list(&http, Instant::now() + Duration::from_secs(10));
+    let list = model_list(&http, Instant::now() + Duration::from_secs(10)).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(served.load(Ordering::SeqCst), 2);
 }
@@ -261,8 +261,15 @@ fn 模型列表_服务刚起来是空的_等加载完再读() {
 fn 模型列表_过了等待时间是空的就不再问() {
     let (port, served) = fake_server(vec![r#"{"data":[]}"#]);
     let http = Http::new(port, "opencode", "p");
-    assert!(model_list(&http, Instant::now()).is_empty());
+    assert!(model_list(&http, Instant::now()).unwrap().is_empty());
     assert_eq!(served.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn 模型列表_回答读不懂是错_不当成没有模型() {
+    let (port, _) = fake_server(vec![r#"{"error":"boom"}"#]);
+    let http = Http::new(port, "opencode", "p");
+    assert!(model_list(&http, Instant::now()).is_err());
 }
 
 #[test]
@@ -287,4 +294,65 @@ fn 模型名() {
     assert_eq!(model_ref("", ""), None);
     assert_eq!(agent_of("plan"), "plan");
     assert_eq!(agent_of("edits"), "build");
+}
+
+/// 事件流断过：照服务现在的样子校准，已经答了的收起、新来的补上，服务那边停了的这一轮收尾。
+#[test]
+fn 事件流重连后校准待答和这一轮() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    ev(&mut handler, &sink, "session.execution.started", json!({}));
+    ev(
+        &mut handler,
+        &sink,
+        "permission.asked",
+        json!({ "id": "old", "sessionID": "s", "action": "bash", "resources": ["ls"] }),
+    );
+    let permission =
+        json!({ "id": "new", "sessionID": "s", "action": "edit", "resources": ["a.rs"] });
+    let form = json!({ "id": "f1", "sessionID": "s", "title": "选", "fields": [{ "key": "k", "type": "string" }] });
+    handler.resync(&sink, Some(true), Some(vec![permission]), Some(vec![form]));
+    let asks: Vec<String> = (state(&session).asks.iter())
+        .map(|ask| ask.id.clone())
+        .collect();
+    assert_eq!(asks, ["pnew", "ff1"], "答了的收起，断着时来的补上");
+    assert!(handler.turn);
+    // 读不到的那项不动；服务那边停了：收尾，写一句
+    handler.resync(&sink, Some(false), None, None);
+    assert!(!handler.turn);
+    let state = state(&session);
+    assert!(state.asks.is_empty(), "这一轮完了，待答的跟着收起");
+    assert!((state.items.iter()).any(|item| matches!(&item.body, Body::Notice { warn: true, .. })));
+    assert_ne!(state.info.status, Status::Running);
+}
+
+/// 接着用原会话：休眠时换了的模型、深度、模式和会话现在的不一样才补交。
+#[test]
+fn 恢复时补交休眠时换的设置() {
+    let start = |model: &str, effort: &str, mode: &str| StartArgs {
+        command: "opencode".into(),
+        cwd: "/w".into(),
+        term: String::new(),
+        model: model.into(),
+        effort: effort.into(),
+        mode: mode.into(),
+        tier: String::new(),
+        resume: "ses1".into(),
+    };
+    let found = json!({ "model": { "providerID": "openai", "id": "gpt", "variant": "low" }, "agent": "build" });
+    let (set, actual) = catch_up_set(&found, &start("openai/gpt", "low", "edits"));
+    assert!(set.model.is_none() && set.mode.is_none(), "一样的不补交");
+    assert_eq!(actual.0, "openai/gpt");
+    let (set, actual) = catch_up_set(&found, &start("openai/gpt", "high", "plan"));
+    assert_eq!(set.model.as_deref(), Some("openai/gpt"));
+    assert_eq!(set.effort.as_deref(), Some("high"));
+    assert_eq!(set.mode.as_deref(), Some("plan"));
+    assert_eq!(
+        actual,
+        ("openai/gpt".into(), "low".into(), "edits".into()),
+        "交不成照实际的"
+    );
+    // 会话里读不出模型的不动
+    let (set, _) = catch_up_set(&json!({}), &start("openai/gpt", "high", "plan"));
+    assert!(set.model.is_none() && set.mode.is_none());
 }

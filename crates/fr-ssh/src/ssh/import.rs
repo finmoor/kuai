@@ -1,6 +1,6 @@
 //! 主机页的「导入」：`~/.ssh/config`（窗口那台主机的，由它的 kuaid 读），electerm 导出的书签（在这台
 //! 电脑上选文件）。读出来的列在右边的面板里，勾选后一批存进主机表（读法、改法见
-//! `fr_core::ssh_import`）。密码本机窗口进系统的凭据管理器，别的主机的窗口存在那台主机上。
+//! `fr_core::ssh_import`）。密码存在窗口那台电脑的 kuaid 上。
 
 use std::path::Path;
 
@@ -125,9 +125,7 @@ impl SshPage {
                     };
                     this.open_import(import, cx);
                 }
-                Err(text) => {
-                    window.push_notification(Notification::error(text).autohide(false), cx)
-                }
+                Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
             })
             .ok();
         })
@@ -170,7 +168,7 @@ impl SshPage {
         self.keep_passwords(plan.secrets, window, cx);
     }
 
-    /// 导入的密码：本机窗口存进系统的凭据管理器，别的主机的窗口存在那台主机上。
+    /// 导入的密码：存在窗口那台电脑的 kuaid 上，主机表先落到那边再存。
     fn keep_passwords(
         &self,
         secrets: Vec<(Host, String)>,
@@ -180,42 +178,35 @@ impl SshPage {
         if secrets.is_empty() {
             return;
         }
-        let conn = match self.is_local() {
-            true => None,
-            false => self.app.read(cx).ssh_conn(&self.home),
-        };
-        let local = self.is_local();
+        let conn = self.app.read(cx).ssh_conn(&self.home);
+        let synced = self.app.update(cx, |app, _| app.synced(&self.home));
         cx.spawn_in(window, async move |this, cx| {
-            let failed: Option<String> = match conn {
+            synced.await;
+            // 一台一台存：存不了的接着存别的，最后一起报（主机已经加上了，可以在主机设置里补存）
+            let (failed, err): (Vec<String>, Option<String>) = match conn {
                 Some(conn) => {
-                    let mut failed = None;
+                    let (mut failed, mut last) = (Vec::new(), None);
                     for (host, secret) in &secrets {
                         let saved = conn.ssh_secret(&host.id, Some(secret.as_str())).await;
                         if let Err(err) = saved {
-                            failed = Some(format!("{err:#}"));
-                            break;
+                            failed.push(host.name.clone());
+                            last = Some(format!("{err:#}"));
                         }
                     }
-                    failed
+                    (failed, last)
                 }
-                // 钥匙圈锁着时要等用户，不在界面线程上存
-                None if local => {
-                    let save = async move {
-                        let mut each = secrets.iter();
-                        each.find_map(|(host, secret)| {
-                            fr_ui::secrets::set(&data::loose(host), secret).err()
-                        })
-                    };
-                    cx.background_spawn(save).await
+                None => {
+                    let names = secrets.iter().map(|(host, _)| host.name.clone()).collect();
+                    (names, Some(tr("主机未连接").to_string()))
                 }
-                None => Some(tr("主机未连接").to_string()),
             };
-            let Some(err) = failed else {
+            let Some(err) = err else {
                 return;
             };
             this.update_in(cx, |_, window, cx| {
-                let text = tf!("主机已导入，密码未保存：{err}", err = err);
-                window.push_notification(Notification::error(text).autohide(false), cx);
+                let names = failed.join("、");
+                let text = tf!("{names} 已导入，密码未保存：{err}", names, err);
+                window.push_notification(fr_ui::failure::from_text(&text), cx);
             })
             .ok();
         })
@@ -338,6 +329,16 @@ impl SshPage {
                             .text_size(ui::text_px(12.))
                             .text_color(muted)
                             .child(tr("已存在")),
+                    )
+                })
+                // 原来经跳板机连接、跳板导入不了：勾上就是改走直连
+                .when(item.jump_lost && !item.exists, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(12.))
+                            .text_color(danger)
+                            .child(tr("跳板未导入，将直连")),
                     )
                 });
             body = body.child(row);

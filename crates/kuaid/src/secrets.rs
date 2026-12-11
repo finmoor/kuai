@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::private;
 
-const FILE: &str = "host-secrets.json";
+pub(crate) const FILE: &str = "host-secrets.json";
 
 /// 存、删、取排着队做：「看一眼再删」（[`Secrets::drop_stale`]）中间不会插进一次保存
 static LOCK: Mutex<()> = Mutex::new(());
@@ -53,9 +53,9 @@ fn login(server: &Server) -> Login<'_> {
 }
 
 /// 给这台主机存的、输入的密码或口令对哪种登录作数：密码对地址，私钥口令对私钥文件
-/// （[`fr_core::secrets::binding`]）。
+/// （[`fr_core::secrets::binding_of`]，客户端核对的也是它）。
 pub fn binding_of(server: &Server) -> String {
-    kept::binding(login(server))
+    kept::binding_of(server)
 }
 
 /// 两份配置是不是同一种登录：给一份存的密码、口令对另一份还作不作数。
@@ -79,7 +79,8 @@ impl Secrets {
             #[cfg(windows)]
             Place::Credman(prefix) => kept::credman::read(&format!("{prefix}{id}")),
             Place::File(path) => {
-                let mut all: BTreeMap<String, Kept> = private::load(path);
+                let mut all: BTreeMap<String, Kept> =
+                    private::read(path).map_err(|err| format!("{err:#}"))?;
                 let entry = all.remove(id).map(|kept| Entry {
                     secret: kept.secret,
                     account: kept.account,
@@ -97,7 +98,7 @@ impl Secrets {
             Place::Credman(prefix) => kept::credman::delete(&format!("{prefix}{id}"))
                 .map_err(|err| anyhow::anyhow!("{err}")),
             Place::File(path) => {
-                let mut all: BTreeMap<String, Kept> = private::load(path);
+                let mut all: BTreeMap<String, Kept> = private::read(path)?;
                 if all.remove(id).is_none() {
                     return Ok(());
                 }
@@ -136,6 +137,23 @@ impl Secrets {
     /// 存下（已有就换掉），记下它对这台主机现在这种登录作数。
     pub fn set(&self, server: &Server, secret: &str) -> Result<()> {
         let _lock = LOCK.lock().unwrap();
+        self.put(server, secret)
+    }
+
+    /// 同 [`Self::set`]，但已经存着对得上这台主机现在这种登录的就不换（返回假）：交接旧钥匙圈里的
+    /// 时用，不盖掉新存的。看和存在同一把锁里。
+    pub fn set_unless_usable(&self, server: &Server, secret: &str) -> Result<bool> {
+        let _lock = LOCK.lock().unwrap();
+        let usable = (self.read(&server.id).ok())
+            .is_some_and(|entries| entries.iter().any(|e| kept::usable(e, login(server))));
+        if usable {
+            return Ok(false);
+        }
+        self.put(server, secret).map(|()| true)
+    }
+
+    /// [`Self::set`]：持着 [`LOCK`] 调。
+    fn put(&self, server: &Server, secret: &str) -> Result<()> {
         let binding = binding_of(server);
         match &self.0 {
             #[cfg(windows)]
@@ -145,7 +163,8 @@ impl Secrets {
                     .map_err(|err| anyhow::anyhow!("{err}"))
             }
             Place::File(path) => {
-                let mut all: BTreeMap<String, Kept> = private::load(path);
+                // 读不出来就不存：照空表写回会冲掉别的主机存着的
+                let mut all: BTreeMap<String, Kept> = private::read(path)?;
                 let kept = Kept {
                     secret: secret.into(),
                     account: server.destination.clone(),
@@ -267,6 +286,30 @@ mod tests {
         assert_eq!(secrets.get(&b).as_deref(), Some("pb"));
         secrets.delete("s2").unwrap();
         assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 文件读不出来_不当成空的整份写回() {
+        let dir =
+            std::env::temp_dir().join(format!("kuaid-host-secrets-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Secrets::new(&dir.join("workspaces.json"));
+        let file = dir.join(FILE);
+        let a = server("s1", "a@h", true);
+        // 内容认不出：存、删都报错，原文件不动；状态是「不知道」，不说成「没存」
+        std::fs::write(&file, "{ 写到一半").unwrap();
+        assert!(secrets.set(&a, "pa").is_err());
+        assert!(secrets.delete("s2").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ 写到一半");
+        assert_eq!(secrets.status(&a), SecretStatus::Unknown);
+        assert_eq!(secrets.get(&a), None);
+        // 读不了（这里拿目录顶着）：同样不写
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(secrets.set(&a, "pa").is_err());
+        assert!(file.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

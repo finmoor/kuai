@@ -129,6 +129,56 @@ pub fn add_env(env: &mut Vec<(String, String)>) {
     }
 }
 
+/// 开 shell 时带的代理是 `opened`，现在是 [`current`]：不一样时（等的时候改了、清了）在要输入的命令
+/// 前面加一句改这个 shell 的环境（`shell` 的写法），没改是空的。
+pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String {
+    use fr_core::task::Shell;
+    let now = current();
+    if now.as_ref() == opened {
+        return String::new();
+    }
+    let vars = |proxy: Option<&Proxy>| {
+        let mut env = Vec::new();
+        if let Some(proxy) = proxy {
+            fr_core::proxy::apply(&mut env, proxy, cfg!(windows));
+        }
+        env
+    };
+    let set = vars(now.as_ref());
+    let unset: Vec<String> = (vars(opened).into_iter())
+        .map(|(key, _)| key)
+        .filter(|key| !set.iter().any(|(name, _)| name == key))
+        .collect();
+    let (mut parts, join): (Vec<String>, &str) = match shell {
+        Shell::Posix => (
+            (set.iter())
+                .map(|(key, value)| format!("export {key}='{}'", value.replace('\'', r"'\''")))
+                .chain(unset.iter().map(|key| format!("unset {key}")))
+                .collect(),
+            "; ",
+        ),
+        Shell::PowerShell => (
+            (set.iter())
+                .map(|(key, value)| format!("$env:{key}='{}'", value.replace('\'', "''")))
+                .chain(unset.iter().map(|key| format!("$env:{key}=$null")))
+                .collect(),
+            "; ",
+        ),
+        Shell::Cmd => (
+            (set.iter())
+                .map(|(key, value)| format!("set \"{key}={value}\""))
+                .chain(unset.iter().map(|key| format!("set \"{key}=\"")))
+                .collect(),
+            " & ",
+        ),
+    };
+    if parts.is_empty() {
+        return String::new();
+    }
+    parts.push(String::new());
+    parts.join(join)
+}
+
 /// kuaid 替用户输入的命令按代理的设置改：OpenCode 以 `--standalone` 启动（[`opencode_standalone`]）。
 pub fn adjust(launch: &fr_core::task::Launch) -> fr_core::task::Launch {
     let mut launch = launch.clone();
@@ -174,7 +224,8 @@ pub fn state() -> Option<State> {
     let proxy = current()?;
     Some(State {
         ready: ready(&proxy),
-        url: proxy.url.clone(),
+        // 密码不往外报（常驻进程页、`kuai status --json`）
+        url: proxy.shown(),
         waiting: WAITING.load(Ordering::SeqCst),
     })
 }
@@ -274,5 +325,18 @@ mod tests {
         assert!(probe(&up));
         drop(listener);
         assert!(!probe(&up));
+    }
+    #[test]
+    fn 等的时候清了代理_输入前先清掉_shell_里开的时候那份() {
+        use fr_core::task::Shell;
+        // 单元测试里没设代理（不读状态文件）
+        assert_eq!(env_prefix(None, Shell::Posix), "");
+        let old = Proxy::parse("http://127.0.0.1:7890").unwrap();
+        let posix = env_prefix(Some(&old), Shell::Posix);
+        assert!(posix.contains("unset HTTP_PROXY") && posix.ends_with("; "));
+        let ps = env_prefix(Some(&old), Shell::PowerShell);
+        assert!(ps.contains("$env:HTTPS_PROXY=$null") && ps.ends_with("; "));
+        let cmd = env_prefix(Some(&old), Shell::Cmd);
+        assert!(cmd.contains(r#"set "HTTP_PROXY=""#) && cmd.ends_with(" & "));
     }
 }

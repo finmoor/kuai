@@ -224,11 +224,13 @@ pub(crate) fn blocking<T: Send + 'static>(
 const COPY_CHUNK: usize = 1 << 20;
 
 /// 把 `source` 复制成 `target`，边复制边报进度。先写到旁边的临时文件，复制完才改成正式的名字；
-/// 没人等了（取消）就停下并删掉临时文件。`target` 已经有文件时，`overwrite` 为假就失败。
+/// 没人等了（取消）就停下并删掉临时文件。`target` 已经有文件时，`overwrite` 为假就失败；`expect`
+/// 给了的话，换之前它得还是这个样子（同 kuaid 那边的 `fs.upload`）。
 pub(crate) fn copy(
     source: &Path,
     target: &Path,
     overwrite: bool,
+    expect: Option<fr_core::protocol::FsExpect>,
     tx: &futures::channel::mpsc::UnboundedSender<Result<UploadItem>>,
 ) -> Result<()> {
     if !overwrite && std::fs::symlink_metadata(target).is_ok() {
@@ -255,6 +257,15 @@ pub(crate) fn copy(
             return Ok(());
         }
     }
+    // 复制的这段时间里别人改了、删了：不换（临时文件丢弃时删掉）
+    if let Some(expect) = expect
+        && !fr_core::files::unchanged(target, expect)
+    {
+        bail!(
+            "{}",
+            tf!("{path} 已被修改，未覆盖", path = target.display())
+        );
+    }
     part.finish()?;
     let _ = tx.unbounded_send(Ok(UploadItem::Done(target.to_string_lossy().into_owned())));
     Ok(())
@@ -273,15 +284,34 @@ impl PartFile {
             std::fs::create_dir_all(parent)
                 .with_context(|| tf!("无法创建 {path}", path = parent.display()))?;
         }
+        // 每次各建各的（序号，名字已有就换一个）：同一个进程里同时下载到同一处的不会截断、删掉对方的
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let name = target.file_name().unwrap_or_default().to_string_lossy();
-        let part = target.with_file_name(format!(".{name}.kuai-{}.part", std::process::id()));
-        let file =
-            File::create(&part).with_context(|| tf!("无法创建 {path}", path = part.display()))?;
-        Ok(PartFile {
-            file: Some(file),
-            part,
-            target: target.to_path_buf(),
-        })
+        let mut tries = 0;
+        loop {
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let part =
+                target.with_file_name(format!(".{name}.kuai-{}-{seq}.part", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&part)
+            {
+                Ok(file) => {
+                    return Ok(PartFile {
+                        file: Some(file),
+                        part,
+                        target: target.to_path_buf(),
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {
+                    tries += 1;
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| tf!("无法创建 {path}", path = part.display()));
+                }
+            }
+        }
     }
 
     pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<()> {

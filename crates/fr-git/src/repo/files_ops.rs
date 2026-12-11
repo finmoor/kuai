@@ -6,12 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fr_channel::{FsWrite, UploadItem};
+use fr_channel::{FsStat, FsWrite, UploadItem};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::text::human_size;
 use futures::StreamExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -62,10 +62,9 @@ pub(super) fn name_error(name: &str, nested: bool) -> Option<String> {
     None
 }
 
-/// 把选中、拖进来的文件和目录排成要传的一个个文件：本机路径，和放到目标目录下的相对路径。
-/// `.git` 目录（拖进来的是一个仓库时里面有）不传：文件页不往 Git 的数据目录里写。
 /// 计划里哪些文件主机上已经有了（相对 `dir` 的路径，按计划的顺序）。从 `dir` 往下逐层列目录，
 /// 只进计划里有、主机上也有的目录；同名比较不分大小写（Windows 主机上本来就不分，宁可多报）。
+/// 计划里的空目录不算：已经有了就合进去。
 async fn existing_files(
     channel: &fr_channel::Channel,
     repo: &str,
@@ -124,42 +123,58 @@ async fn existing_files(
         }
     }
     plan.iter()
-        .filter(|(_, relative)| {
+        .filter(|(local, relative)| {
             let (parent, name) = match relative.rsplit_once('/') {
                 Some((parent, name)) => (parent, name),
                 None => ("", relative.as_str()),
             };
-            listed
-                .get(parent)
-                .is_some_and(|names| names.contains_key(&name.to_lowercase()))
+            !local.is_dir()
+                && listed
+                    .get(parent)
+                    .is_some_and(|names| names.contains_key(&name.to_lowercase()))
         })
         .map(|(_, relative)| relative.clone())
         .collect()
 }
 
+/// 把选中、拖进来的文件和目录排成要传的一项项：本机路径，和放到目标目录下的相对路径。文件一个个
+/// 列出来；空目录也列（本机路径是那个目录），传的时候建出来。同 SSH 页的传输：里面指向目录的符号
+/// 链接（Windows 的目录联接也算）不跟（可能绕回来，或者把别处的目录传上去），指向文件的传文件；
+/// 直接选、拖的那几个是链接的照样跟。`.git` 目录（拖进来的是一个仓库时里面有）不传：文件页不往
+/// Git 的数据目录里写。
 fn plan_upload(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>, String> {
     fn walk(
         local: &Path,
         relative: String,
+        top: bool,
         plan: &mut Vec<(PathBuf, String)>,
     ) -> Result<(), String> {
         if plan.len() > UPLOAD_MAX {
             return Err(tf!("文件超过 {max} 个，请分批上传。", max = UPLOAD_MAX));
         }
+        let link = !top
+            && std::fs::symlink_metadata(local).is_ok_and(|meta| meta.file_type().is_symlink());
         if !local.is_dir() {
             plan.push((local.to_path_buf(), relative));
+            return Ok(());
+        }
+        if link {
             return Ok(());
         }
         let entries = std::fs::read_dir(local)
             .map_err(|err| tf!("无法读取 {path}：{err}", path = local.display(), err))?;
         let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
         children.sort();
+        let before = plan.len();
         for child in children {
             let name = child.file_name().unwrap_or_default().to_string_lossy();
             if fr_core::files::is_git_name(&name) {
                 continue;
             }
-            walk(&child, format!("{relative}/{name}"), plan)?;
+            walk(&child, format!("{relative}/{name}"), false, plan)?;
+        }
+        if plan.len() == before {
+            plan.push((local.to_path_buf(), relative));
         }
         Ok(())
     }
@@ -169,7 +184,7 @@ fn plan_upload(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>, String> {
         if name.is_empty() || fr_core::files::is_git_name(&name) {
             continue;
         }
-        walk(path, name.into_owned(), &mut plan)?;
+        walk(path, name.into_owned(), true, &mut plan)?;
     }
     if plan.is_empty() && !paths.is_empty() {
         return Err(tr("无可传输文件（不含 .git 目录）。").into());
@@ -289,8 +304,8 @@ pub(super) fn tree_menu(
                 ))
                 .item(item(
                     match pinned {
-                        true => tr("从侧栏取消固定"),
-                        false => tr("固定到侧栏"),
+                        true => tr("取消固定"),
+                        false => tr("固定"),
                     },
                     Box::new(move |this, _, cx| this.toggle_pinned_dir(pin.clone(), cx)),
                 ))
@@ -386,7 +401,7 @@ pub(super) fn tree_menu(
 impl RepoView {
     /// 报错：右下角弹一条。
     fn files_error(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
     }
 
     pub(super) fn copy_path(&self, path: &str, relative: bool, cx: &mut Context<Self>) {
@@ -713,48 +728,19 @@ impl RepoView {
         );
         let view = cx.entity().downgrade();
         let job = std::rc::Rc::new((dir, paths, clash));
-        fr_ui::ui::cancel_pending_tip(window, cx);
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let run = |overwrite: bool| {
-                let (view, job) = (view.clone(), job.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    window.close_dialog(cx);
-                    let (dir, paths, clash) = (job.0.clone(), job.1.clone(), job.2.clone());
-                    view.update(cx, |this, cx| {
-                        this.start_upload(dir, paths, clash, overwrite, window, cx)
-                    })
-                    .ok();
-                }
-            };
-            let (skip, on_enter, overwrite) = (run(false), run(false), run(true));
-            alert
-                .title(tr("覆盖同名文件？"))
-                .description(description.clone())
-                .on_ok(move |event, window, cx| {
-                    on_enter(event, window, cx);
-                    false
+        fr_ui::ui::confirm_clash(
+            description,
+            tr("仅上传新文件"),
+            window,
+            cx,
+            move |overwrite, window, cx| {
+                let (dir, paths, clash) = (job.0.clone(), job.1.clone(), job.2.clone());
+                view.update(cx, |this, cx| {
+                    this.start_upload(dir, paths, clash, overwrite, window, cx)
                 })
-                .footer(
-                    gpui_kit::component::dialog::DialogFooter::new()
-                        .child(
-                            Button::new("cancel")
-                                .label(tr("取消"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("overwrite")
-                                .label(tr("覆盖"))
-                                .with_variant(ButtonVariant::Danger)
-                                .on_click(overwrite),
-                        )
-                        .child(
-                            Button::new("skip")
-                                .label(tr("仅上传新文件"))
-                                .with_variant(ButtonVariant::Primary)
-                                .on_click(skip),
-                        ),
-                )
-        });
+                .ok();
+            },
+        );
     }
 
     /// 照计划上传。`clash` 是核对时主机上已有的文件（相对路径）：`overwrite` 为真时覆盖它们，
@@ -804,6 +790,20 @@ impl RepoView {
                 }
                 .into();
                 let dest = join(&dir, &relative);
+                // 空目录：建出来；主机上已经有这个目录就合进去
+                if local.is_dir() {
+                    if let Err(err) = channel.fs_mkdir(&repo, &dest).await
+                        && !(channel.fs_stat(&repo, &dest).await).is_ok_and(|s| s.exists && s.dir)
+                    {
+                        let err = format!("{err:#}");
+                        let text = match remote {
+                            true => tf!("上传 {name} 失败：{err}", name, err),
+                            false => tf!("复制 {name} 失败：{err}", name, err),
+                        };
+                        return failed(text, cx);
+                    }
+                    continue;
+                }
                 let replace = clash.contains(&relative);
                 let mut stream = channel.fs_upload(&repo, &dest, local, replace);
                 let mut done = false;
@@ -884,10 +884,8 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let name = split(&path).1.to_string();
-        let downloads = downloads_dir().unwrap_or_else(std::env::temp_dir);
-        let picked = cx.prompt_for_new_path(&downloads, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(dest))) = picked.await else {
+            let Some(dest) = pick_save_path(name, cx).await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
@@ -1003,8 +1001,8 @@ impl RepoView {
         fr_ui::open_with::open_in_browser(&self.entry, self.channel.clone(), &path, window, cx);
     }
 
-    /// 用默认程序打开仓库里的 `path`。本机的直接打开；远程主机上的：映射着的开映射盘上的，文件页里
-    /// 显示成卡片的用卡片那一份（本机改过可以传回去），其余的下载一份到本机再开。
+    /// 用默认程序打开仓库里的 `path`。本机的直接打开；远程主机上的：文件页里显示成卡片的照卡片的
+    /// 按钮（[`Self::open_externally`]），映射着的开映射盘上的，其余的下载一份到本机再开。
     pub(super) fn open_with_default(
         &mut self,
         path: String,
@@ -1015,9 +1013,6 @@ impl RepoView {
         let Some(server) = self.entry.server.clone() else {
             return fr_ui::shell::open_file(&full, window, cx);
         };
-        if let Some(local) = self.app.read(cx).local_path(&server, &full) {
-            return fr_ui::shell::open_file(&local, window, cx);
-        }
         let card = self
             .files
             .tabs
@@ -1027,6 +1022,9 @@ impl RepoView {
         if let Some(id) = card {
             return self.open_externally(id, window, cx);
         }
+        if let Some(local) = self.app.read(cx).local_path(&server, &full) {
+            return fr_ui::shell::open_file(&local, window, cx);
+        }
         if let Some((channel, repo)) = self.files_channel() {
             fr_ui::open_with::open_copy(channel, &repo, &path, window, cx);
         }
@@ -1034,24 +1032,37 @@ impl RepoView {
 
     // ---------- 用默认程序打开 ----------
 
-    /// 用系统给这种文件设的默认程序打开。本机仓库直接打开；服务器上的先下载一份到本机的
-    /// 临时目录再打开（太大的先问一下）。
+    /// 用系统给这种文件设的默认程序打开。本机仓库直接打开；服务器上的：本机副本改过、还没传回去的
+    /// 开那一份；映射着的开映射盘上的，存了就是主机上的（同树上右键的「用默认程序打开」，原来卡片
+    /// 这里不看映射，存的只是副本）；其余的先下载一份到本机的临时目录再打开（太大的先问一下）。
     pub(super) fn open_externally(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.files.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        if self.entry.server.is_none() {
+        let Some(server) = self.entry.server.clone() else {
             let path = self.full_path(&tab.path);
             fr_ui::shell::open_file(&path, window, cx);
             return;
+        };
+        let copy = match &tab.body {
+            Body::Opaque(doc) => doc.local.as_ref().filter(|copy| copy.path.is_file()),
+            _ => None,
+        };
+        if let Some(copy) = copy.filter(|copy| copy.edited()) {
+            let path = copy.path.to_string_lossy().into_owned();
+            fr_ui::shell::open_file(&path, window, cx);
+            return;
         }
-        // 已经下载过：主机上的没变，或者在本机改过（还没传回去），直接打开那一份；本机没动过、
-        // 主机上的变了，重新下载
-        if let Body::Opaque(doc) = &tab.body
-            && let Some(copy) = &doc.local
-            && copy.path.is_file()
-            && (copy.edited() || same_version(&copy.remote, &tab.stat))
+        if let Some(local) = self
+            .app
+            .read(cx)
+            .local_path(&server, &self.full_path(&tab.path))
         {
+            fr_ui::shell::open_file(&local, window, cx);
+            return;
+        }
+        // 已经下载过、主机上的没变：直接打开那一份；主机上的变了，重新下载
+        if let Some(copy) = copy.filter(|copy| same_version(&copy.remote, &tab.stat)) {
             let path = copy.path.to_string_lossy().into_owned();
             fr_ui::shell::open_file(&path, window, cx);
             return;
@@ -1205,6 +1216,7 @@ impl RepoView {
                     doc.busy = None;
                 }
                 cx.notify();
+                // 传的时候带上这里看到（或用户确认过）的样子：传完时主机上的又变了就不换
                 match now {
                     Ok(now) if !same_version(&now, &remote) => this.confirm(
                         tr("覆盖主机上的文件？"),
@@ -1215,10 +1227,14 @@ impl RepoView {
                         tr("上传并覆盖"),
                         window,
                         cx,
-                        move |this, window, cx| this.upload_now(id, window, cx),
+                        move |this, window, cx| this.upload_now(id, now, window, cx),
                     ),
-                    // 查不了（比如断线了）照常传，传不上会报错
-                    _ => this.upload_now(id, window, cx),
+                    Ok(now) => this.upload_now(id, now, window, cx),
+                    // 查不了（比如断线了）：不传，副本留着，之后再传
+                    Err(err) => {
+                        let text = tf!("上传 {name} 失败：{err}", name, err = format!("{err:#}"));
+                        this.files_error(text, window, cx);
+                    }
                 }
             })
             .ok();
@@ -1226,7 +1242,9 @@ impl RepoView {
         cx.notify();
     }
 
-    fn upload_now(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// 把本机副本传回去。`seen`：刚才看到（或用户确认过）的主机上的样子：在的话传完时它得还是这样
+    /// 才换，删了的话只新建、不盖掉这期间别人建的同名文件。
+    fn upload_now(&mut self, id: u64, seen: FsStat, window: &mut Window, cx: &mut Context<Self>) {
         let Some((channel, repo)) = self.files_channel() else {
             return;
         };
@@ -1241,7 +1259,10 @@ impl RepoView {
             return;
         };
         let (local, sent_mtime) = (copy.path.clone(), modified(&copy.path));
-        let mut stream = channel.fs_upload(&repo, &path, local, true);
+        let mut stream = match seen.exists {
+            true => channel.fs_upload_over(&repo, &path, local, seen.into()),
+            false => channel.fs_upload(&repo, &path, local, false),
+        };
         let stat = channel.clone();
         let label: SharedString = tr("正在上传…").into();
         doc.busy = Some((label.clone(), 0, 0));
@@ -1322,9 +1343,22 @@ impl RepoView {
     }
 }
 
+/// 问存到哪，默认在「下载」文件夹，建议的名字是 `name`。选了给出路径，取消是 None。查「下载」
+/// 文件夹要运行程序、看磁盘（见 [`downloads_dir`]），放到后台，查好了再弹保存框：原来在界面线程里
+/// 等，那一下整个窗口卡住。
+pub(super) async fn pick_save_path(name: String, cx: &mut AsyncWindowContext) -> Option<PathBuf> {
+    let downloads = (cx.background_executor())
+        .spawn(async { downloads_dir().unwrap_or_else(std::env::temp_dir) })
+        .await;
+    let picked = cx
+        .update(|_, cx| cx.prompt_for_new_path(&downloads, Some(&name)))
+        .ok()?;
+    picked.await.ok()?.ok()?
+}
+
 /// 「下载」文件夹：Windows 是 `<用户目录>\Downloads`；Linux 问 `xdg-user-dir`（中文桌面上叫「下载」），
-/// 问不到用 `~/Downloads`。不存在时是 None。
-pub(super) fn downloads_dir() -> Option<PathBuf> {
+/// 问不到用 `~/Downloads`。不存在时是 None。会运行程序、看磁盘，不在界面线程里调。
+fn downloads_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let dir = std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"));
     #[cfg(not(windows))]
@@ -1380,6 +1414,45 @@ mod tests {
         assert_eq!(relative, ["a.txt", "包/b.txt", "包/子/c.txt"]);
         assert_eq!(plan[2].0, root.join("包/子/c.txt"));
         assert!(plan_upload(&[root.join("包/.git")]).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 上传的清单_空目录也建_里面指向目录的链接不跟() {
+        let root = std::env::temp_dir().join(format!("kuai-plan-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("包/空")).unwrap();
+        std::fs::create_dir_all(root.join("外面")).unwrap();
+        std::fs::write(root.join("包/a.txt"), b"a").unwrap();
+        std::fs::write(root.join("外面/秘密.txt"), b"x").unwrap();
+        let linked = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(root.join("外面"), root.join("包/链接")).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                // 目录联接不要权限（符号链接要开发者模式）
+                std::process::Command::new("cmd")
+                    .args(["/c", "mklink", "/J"])
+                    .arg(root.join("包").join("链接"))
+                    .arg(root.join("外面"))
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            }
+        };
+        let plan = plan_upload(&[root.join("包")]).unwrap();
+        let relative: Vec<&str> = plan.iter().map(|(_, to)| to.as_str()).collect();
+        assert_eq!(relative, ["包/a.txt", "包/空"]);
+        assert_eq!(plan[1].0, root.join("包/空"));
+        // 直接拖的是链接：照样跟
+        if linked {
+            let plan = plan_upload(&[root.join("包").join("链接")]).unwrap();
+            let relative: Vec<&str> = plan.iter().map(|(_, to)| to.as_str()).collect();
+            assert_eq!(relative, ["链接/秘密.txt"]);
+        }
+        // 先删联接再删目录：remove_dir_all 不跟联接
+        let _ = std::fs::remove_dir(root.join("包").join("链接"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

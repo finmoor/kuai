@@ -16,7 +16,6 @@ use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -156,7 +155,7 @@ fn ask_remove(
                         };
                         let text = tf!("删除工作树失败：{err}", err = format!("{err:#}"));
                         cx.update(|window, cx| {
-                            window.push_notification(Notification::error(text).autohide(false), cx)
+                            window.push_notification(fr_ui::failure::from_text(&text), cx)
                         })
                         .ok();
                     })

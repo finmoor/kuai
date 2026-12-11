@@ -97,7 +97,7 @@ pub(super) enum Then {
     Files,
 }
 
-/// 在子仓库、工作树里新建终端的菜单（见 [`presets::menu`]）：选了就进到它里面、在它的终端页开。
+/// 在子仓库、工作树里新建终端的菜单（见 [`presets::menu`]）：选了就在它里面开（交给会话页）。
 /// `enter` 是进去的那一步（子仓库、工作树各自的）；`place` 是它的名字，写在「运行命令」对话框的标题里。
 pub(super) fn child_launch(
     view: WeakEntity<RepoView>,
@@ -300,15 +300,6 @@ impl RepoView {
                 .sum::<usize>()
     }
 
-    /// 根仓库和进过的子仓库里一共有几个本机终端的程序正在运行。
-    pub fn local_terminals_with_subs(&self, cx: &App) -> usize {
-        let subs = self.subs.views.iter();
-        self.local_terminals_running(cx)
-            + subs
-                .map(|(_, view)| view.read(cx).local_terminals_with_subs(cx))
-                .sum::<usize>()
-    }
-
     pub(super) fn has_subs(&self) -> bool {
         self.sub_of.is_none() && !self.subs.paths.is_empty()
     }
@@ -493,6 +484,36 @@ impl RepoView {
     ) {
         let entry = self.sub_entry(relative);
         self.enter_child(Child::Sub(relative.to_string()), entry, then, window, cx);
+    }
+
+    /// `entry` 是这个仓库的子仓库（找到过、或者进过的）：进到它里面，返回 true。标签行、「⌄」里
+    /// 点子仓库用它，和侧栏进去的是同一个页面（打开的文件、草稿、在看哪儿都一样）；不是的返回 false。
+    pub fn open_sub(
+        &mut self,
+        entry: &RepoEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let entered = self
+            .subs
+            .views
+            .iter()
+            .find_map(|(child, view)| match child {
+                Child::Sub(relative) if view.read(cx).entry.same_repo(entry) => {
+                    Some(relative.clone())
+                }
+                _ => None,
+            });
+        let found = entered.or_else(|| {
+            (self.subs.paths.iter())
+                .find(|relative| self.sub_entry(relative).same_repo(entry))
+                .cloned()
+        });
+        let Some(relative) = found else {
+            return false;
+        };
+        self.enter_sub(&relative, Then::Stay, window, cx);
+        true
     }
 
     /// 进到一个子仓库或者工作树：页面整个换成它的。进过的接着用原来的页面。
@@ -1025,7 +1046,7 @@ impl RepoView {
             let text = match (total, self.subs.scanning) {
                 (0, true) => tr("正在查找子仓库…"),
                 (0, false) => tr("未找到子仓库"),
-                _ => tr("无匹配的子仓库"),
+                _ => tr("没有匹配的子仓库"),
             };
             div()
                 .flex_1()

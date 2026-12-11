@@ -2,8 +2,9 @@
 //!
 //! - 闲置：「常驻进程」设置里开着休眠时每分钟看一次（[`sleep_idle`]）。终端里跑着接得上的 AI 程序
 //!   （Claude Code、Codex、OpenCode、Antigravity CLI，认出了会话号），程序闲着（没在干活、没在等人
-//!   确认、输入区没有没发的字、下面没有在跑的命令），设置的时长内没干过活、没人按过回车、没人接着看，
-//!   就结束程序、留下画面。标了「不自动休眠」的、定时任务的、SSH 会话不休眠。
+//!   确认、输入区没有没发的字、下面没有在跑的命令，见 [`crate::term::commands_running`]），设置的时长
+//!   内没干过活、没人按过回车、没人接着看，就结束程序、留下画面：程序自己起的常驻进程（dev server
+//!   这些）跟着结束。标了「不自动休眠」的、定时任务的、SSH 会话不休眠。
 //! - 电脑重启、常驻进程停了：里面跑着 AI 程序的终端照样留着，按休眠（[`on_end`]、[`on_stop`]、
 //!   [`recovered`]）。
 //! - 恢复：往休眠的终端里输入就开始（[`wake`]）：照原来的 shell 另开一个终端，输入恢复的命令（照开它的
@@ -17,12 +18,10 @@ use fr_core::task::{Launch, PromptVia};
 
 use crate::archive::{Recovered, agent_of};
 use crate::conn::Shared;
-use crate::term::{Plan, Procs, Session, Size, Snapshot};
+use crate::term::{Plan, Procs, Session, Size, Sleep, Snapshot};
 
 /// 接得上的 AI 程序（恢复的命令见 [`fr_core::preset::resume_command`]）
 const PROGRAMS: [&str; 4] = ["claude", "codex", "opencode", "agy"];
-/// 看屏幕最后几行（权限模式）
-const TAIL_ROWS: usize = 6;
 /// 没接上时看整个屏幕（恢复时新开的 shell，屏幕上只有输入的命令和程序写的）
 const FAILURE_ROWS: usize = 100;
 /// 等 shell 的提示符最多多久，到了照样输入（同 `crate::tasks`）
@@ -40,8 +39,10 @@ const READY_QUIET: Duration = Duration::from_secs(3);
 const READY_WAIT: Duration = Duration::from_secs(90);
 /// 交了字、按了回车，过这么久字还在输入框里（程序还在忙，回车没发出去），再按一次回车
 const SENT_CHECK: Duration = Duration::from_secs(3);
+/// 粘贴以后等这么久再按回车（同 `crate::term` 的 `term.send`）
+const PASTE_SETTLE: Duration = Duration::from_millis(300);
 
-/// 常驻进程启动时：休眠的终端存在哪、往里输入时恢复；读回存着的。
+/// 常驻进程启动时：休眠的终端存在哪、点「继续」时恢复；读回存着的。
 pub fn start(shared: &Arc<Shared>) {
     shared
         .terms
@@ -69,8 +70,12 @@ pub fn sleep_idle(shared: &Shared, after: Duration, minutes: u32) -> usize {
             continue;
         };
         let freed = plan.freed;
-        // 量的时候有人接上来了：作罢
-        if !session.watched() && shared.terms.put_to_sleep(&session, plan).is_some() {
+        // 量的时候有人接上来了、又动过了：作罢（结束程序前在登记表的锁里再核对一遍）
+        if !session.watched()
+            && (shared.terms)
+                .put_to_sleep(&session, plan, Sleep::Idle(after))
+                .is_some()
+        {
             let size = freed.map(fr_core::files::human_size).unwrap_or_default();
             crate::daemon::log(&format!(
                 "终端 {} 闲置 {minutes} 分钟，已休眠 {size}",
@@ -126,6 +131,7 @@ fn idle_plan(
     }
     let procs = procs.get_or_insert_with(Procs::take);
     let shell = session.shell_pid()?;
+    // 下面还有在跑的命令不动：休眠会连它一起结束。只看命令，程序自己起的常驻进程不算
     if !runs(session, procs, &program)
         || crate::term::commands_running(procs, shell)
         || hosts_service(procs, shell)
@@ -133,14 +139,12 @@ fn idle_plan(
         return None;
     }
     let freed = crate::term::tree_memory(procs, shell);
-    let tail = session.tail_text(TAIL_ROWS);
     let id = (session.id.as_str(), session.created_at());
     plan_for(
         shared,
         id,
-        &program,
-        &resume,
-        &tail,
+        (&program, &resume, shared.archive.agent_dir(session)),
+        session.claude_mode(),
         SleepReason::Idle,
         freed,
     )
@@ -188,20 +192,20 @@ pub fn on_end(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
     if !shared.archive.agent_state(session).0 {
         return false;
     }
-    let tail = session.tail_text(TAIL_ROWS);
     let id = (session.id.as_str(), session.created_at());
     let Some(plan) = plan_for(
         shared,
         id,
-        &program,
-        &resume,
-        &tail,
+        (&program, &resume, shared.archive.agent_dir(session)),
+        session.claude_mode(),
         SleepReason::Restart,
         None,
     ) else {
         return false;
     };
-    let kept = shared.terms.put_to_sleep(session, plan).is_some();
+    let kept = (shared.terms)
+        .put_to_sleep(session, plan, Sleep::Gone)
+        .is_some();
     if kept {
         crate::daemon::log(&format!("终端 {} 被结束，按休眠留着", session.id));
     }
@@ -220,7 +224,7 @@ fn killed(code: Option<i32>) -> bool {
 }
 
 /// 常驻进程要停了（[`crate::archive::Archive::stop_all`]）：里面正跑着接得上的 AI 程序的终端存成休眠的，
-/// 下次启动读回来。返回存了没有。
+/// 下次启动读回来。返回存了没有（存不下的调用的照常归档）。
 pub fn on_stop(shared: &Shared, session: &Session) -> bool {
     if session.ssh.is_some() {
         return false;
@@ -231,21 +235,27 @@ pub fn on_stop(shared: &Shared, session: &Session) -> bool {
     if !runs(session, &Procs::take(), &program) {
         return false;
     }
-    let tail = session.tail_text(TAIL_ROWS);
     let id = (session.id.as_str(), session.created_at());
     let Some(plan) = plan_for(
         shared,
         id,
-        &program,
-        &resume,
-        &tail,
+        (&program, &resume, shared.archive.agent_dir(session)),
+        session.claude_mode(),
         SleepReason::Restart,
         None,
     ) else {
         return false;
     };
-    shared.terms.save_asleep(session, &plan);
-    true
+    match shared.terms.save_asleep(session, &plan) {
+        Ok(()) => true,
+        Err(err) => {
+            crate::daemon::log(&format!(
+                "无法把终端 {} 存成休眠的，改为归档：{err:#}",
+                session.id
+            ));
+            false
+        }
+    }
 }
 
 /// 常驻进程意外退出前在跑、里面跑着 AI 程序的终端（[`crate::archive::Archive::recover`]）：按休眠放回
@@ -260,6 +270,7 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
         rows,
         program,
         resume,
+        dir,
         dump,
         changed,
     } = recovered;
@@ -270,13 +281,11 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
         (0, _) | (_, 0) => Size::new(120, 36),
         _ => Size::new(cols, rows),
     };
-    let tail = crate::term::dump_tail(&dump, size, TAIL_ROWS);
     let Some(plan) = plan_for(
         shared,
         (&term, created),
-        &program,
-        &resume,
-        &tail,
+        (&program, &resume, dir),
+        crate::term::dump_claude_mode(&dump, size),
         SleepReason::Restart,
         None,
     ) else {
@@ -296,17 +305,17 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
 }
 
 /// 恢复要用的：命令照开它的预设（程序对得上的；对不上的照这个程序的预设，自己加的优先），去掉原来的
-/// 「继续」参数，带上会话号 `resume`；Claude Code 再带上屏幕最后几行 `tail` 写着的权限模式。`id`：
-/// 会话编号和开出来的时刻。
+/// 「继续」参数，带上会话号；Claude Code 再带上休眠前状态行上的权限模式 `mode`（见 [`with_mode`]）。
+/// `id`：会话编号和开出来的时刻；`agent`：程序、会话号、程序实际的工作目录（查不到是 None）。
 fn plan_for(
     shared: &Shared,
     id: (&str, u64),
-    program: &str,
-    resume: &str,
-    tail: &str,
+    agent: (&str, &str, Option<String>),
+    mode: Option<&str>,
     reason: SleepReason,
     freed: Option<u64>,
 ) -> Option<Plan> {
+    let (program, resume, cwd) = agent;
     let started = (shared.terms.names().start(id.0, id.1))
         .map(|start| start.command)
         .filter(|command| fr_core::preset::program_of(command) == program);
@@ -320,17 +329,14 @@ fn plan_for(
     };
     let base = without_resume(program, &base);
     let mut command = fr_core::preset::resume_command(program, &base, resume)?;
-    if program == "claude"
-        && !has_mode(&base)
-        && let Some(mode) = claude_mode(tail)
-    {
-        command.push_str(" --permission-mode ");
-        command.push_str(mode);
+    if program == "claude" {
+        command = with_mode(&command, mode);
     }
     Some(Plan {
         program: program.to_string(),
         resume: resume.to_string(),
         command,
+        cwd,
         reason,
         freed,
         at: unix_now(),
@@ -413,27 +419,47 @@ fn without_resume(program: &str, command: &str) -> String {
     out
 }
 
-/// 命令里写了 Claude Code 的权限模式。
-fn has_mode(command: &str) -> bool {
-    command.split_whitespace().any(|word| {
-        word == "--permission-mode"
-            || word.starts_with("--permission-mode=")
-            || word == "--dangerously-skip-permissions"
-    })
-}
-
-/// Claude Code 屏幕底下写着的权限模式（`⏵⏵ auto mode on` 这样）；默认的（什么都没写）是 None。
-fn claude_mode(tail: &str) -> Option<&'static str> {
-    const MODES: [(&str, &str); 4] = [
-        ("auto mode on", "auto"),
-        ("accept edits on", "acceptEdits"),
-        ("bypass permissions on", "bypassPermissions"),
-        ("plan mode on", "plan"),
-    ];
-    let tail = tail.to_lowercase();
-    (MODES.iter())
-        .find(|(text, _)| tail.contains(text))
-        .map(|(_, mode)| *mode)
+/// Claude Code 恢复的命令 `command` 带上休眠前的权限模式 `mode`：只认输入框下面状态行上写的（见
+/// [`fr_core::term_text::claude_mode`]，回答、工具输出里的字不算）。读不出（`None`，确认框、菜单开着）
+/// 照命令原样；命令里写了别的 `--permission-mode` 的换成读出的；写了 `--dangerously-skip-permissions`
+/// 的是预设点名的，照留。
+fn with_mode(command: &str, mode: Option<&str>) -> String {
+    let Some(mode) = mode else {
+        return command.to_string();
+    };
+    if (command.split_whitespace()).any(|word| word == "--dangerously-skip-permissions") {
+        return command.to_string();
+    }
+    let words = fr_core::task::word_spans(command);
+    let mut drop = vec![false; words.len()];
+    let mut i = 0;
+    while let Some((_, _, word)) = words.get(i) {
+        if word.starts_with("--permission-mode=") {
+            drop[i] = true;
+        } else if word == "--permission-mode" {
+            drop[i] = true;
+            if words.get(i + 1).is_some() {
+                drop[i + 1] = true;
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    let had = drop.iter().any(|dropped| *dropped);
+    let mut out = String::new();
+    let mut from = 0;
+    for (index, (start, end, _)) in words.iter().enumerate() {
+        if drop[index] {
+            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
+            out.push_str(&command[from..before]);
+            from = *end;
+        }
+    }
+    out.push_str(&command[from..]);
+    if mode == "default" && !had {
+        return out;
+    }
+    format!("{out} --permission-mode {mode}")
 }
 
 /// 往休眠的终端 `dormant` 里输入了（[`crate::term::Registry::on_wake`]）：在别的线程里恢复。
@@ -485,17 +511,31 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
         }
     };
     match bring_up(shared, &woke, &plan) {
-        Ok(()) => {
+        Ok(ready) => {
             if !shared.terms.wake_done(dormant, &woke) {
                 return;
             }
             crate::daemon::log(&format!("已恢复终端 {}（{}）", dormant.id, plan.program));
-            // 输入的字原样交出去；只按了回车的不交（回车只是叫醒它）
+            // 输入的字原样交出去；只按了回车的不交（回车只是叫醒它）。程序没就绪（等到最后还在忙、在等人
+            // 确认）、交之前又不在输入框了的不交：字会落进确认框、退出后的 shell 里
             let (text, enter) = asleep.take_typed();
-            if !text.is_empty() {
-                woke.send(&text, true, enter);
-                if enter {
-                    confirm_sent(&woke);
+            if text.is_empty() {
+                return;
+            }
+            if !ready || !takes_input(&woke, &plan.program) {
+                crate::daemon::log(&format!(
+                    "终端 {} 恢复后程序未就绪，输入的字没有交出",
+                    dormant.id
+                ));
+                return;
+            }
+            woke.send(&text, true, false);
+            if enter {
+                // 粘贴以后、按回车以前再看一眼
+                std::thread::sleep(PASTE_SETTLE);
+                if takes_input(&woke, &plan.program) {
+                    woke.typed(b"\r".to_vec());
+                    confirm_sent(&woke, &plan.program);
                 }
             }
         }
@@ -506,10 +546,29 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     }
 }
 
-/// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪。没接上返回原因（程序在屏幕上写的）。
-fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<(), String> {
+/// 程序 `program` 在会话 `session` 里跑着、等着输入：没在干活、没在等人确认（钩子报的、屏幕上的提示）。
+fn takes_input(session: &Session, program: &str) -> bool {
+    session.is_alive()
+        && runs(session, &Procs::take(), program)
+        && !matches!(
+            session.hook_state(),
+            Some(HookState::Working | HookState::Asking)
+        )
+        && !session.shows_busy()
+}
+
+/// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪。返回就绪了没有：等到 [`READY_WAIT`] 程序还在忙、
+/// 在等人确认的照样换上去（让人看到），但不算就绪。没接上返回原因（程序在屏幕上写的）。
+fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, String> {
     let shell = (shared.terms.names()).shell(&woke.id, woke.created_at());
     let shell = crate::tasks::shell_kind(&shell);
+    // 和新开时一样：设了代理、还没就绪时先等（列表里写着在等，能取消），等完再拼命令
+    let opened = crate::proxy::current();
+    match woke.wait_launch(&plan.program, None) {
+        crate::proxy::Waited::Ready => {}
+        crate::proxy::Waited::Cancelled => return Err(fr_core::i18n::tr("已取消").to_string()),
+        crate::proxy::Waited::TimedOut(proxy) => return Err(crate::proxy::timed_out(&proxy)),
+    }
     // 和新开时一样带上代理、状态钩子
     let launch = Launch {
         command: plan.command.clone(),
@@ -517,8 +576,10 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<(), Str
         prompt_flag: String::new(),
         exits: false,
     };
-    let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), &woke.cwd);
-    let line = launch.typed_line(shell);
+    let dir = plan.cwd.as_deref().unwrap_or(&woke.cwd);
+    let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
+    // 等的时候改了代理：shell 里还是开的时候那份，先换成现在的
+    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &launch.typed_line(shell);
     let begun = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(100));
@@ -557,14 +618,18 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<(), Str
             Some(HookState::Working | HookState::Asking)
         ) || woke.shows_busy();
         let quiet = glance.quiet.is_some_and(|quiet| quiet >= READY_QUIET);
-        if (at.elapsed() >= READY_MIN && quiet && !busy) || typed.elapsed() >= READY_WAIT {
-            return Ok(());
+        if at.elapsed() >= READY_MIN && quiet && !busy {
+            return Ok(true);
+        }
+        if typed.elapsed() >= READY_WAIT {
+            return Ok(false);
         }
     }
 }
 
-/// 交了字、按了回车以后（见 [`SENT_CHECK`]）：字还留在输入框里、这期间没人再打字，再按一次回车。
-fn confirm_sent(woke: &Session) {
+/// 交了字、按了回车以后（见 [`SENT_CHECK`]）：字还留在输入框里、这期间没人再打字，程序 `program` 还在
+/// 等着输入（不是退出后露出的 shell、不是确认框），再按一次回车。
+fn confirm_sent(woke: &Session, program: &str) {
     let keys = woke.keystrokes();
     let begun = Instant::now();
     while begun.elapsed() < SENT_CHECK {
@@ -573,7 +638,7 @@ fn confirm_sent(woke: &Session) {
             return;
         }
     }
-    if !woke.shows_busy() {
+    if takes_input(woke, program) {
         woke.typed(b"\r".to_vec());
     }
 }
@@ -631,6 +696,7 @@ mod tests {
             program: "claude".into(),
             resume: id.into(),
             command: format!("claude --resume {id} --permission-mode auto"),
+            cwd: None,
             reason: fr_core::protocol::SleepReason::Idle,
             freed: None,
             at: 0,
@@ -710,19 +776,51 @@ mod tests {
     }
 
     #[test]
-    fn 认出_claude_code_的权限模式_命令里写了的不加() {
+    fn 恢复带上状态行上的权限模式_读不出照原样_预设点名跳过的照留() {
+        let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
+        let base = format!("claude --resume {id}");
         assert_eq!(
-            claude_mode("> \n  ⏵⏵ auto mode on (shift+tab to cycle)"),
-            Some("auto")
+            with_mode(&base, Some("auto")),
+            format!("{base} --permission-mode auto")
+        );
+        assert_eq!(with_mode(&base, Some("default")), base, "默认的不加");
+        assert_eq!(with_mode(&base, None), base, "读不出照原样");
+        // 预设写了别的模式：换成休眠前的
+        assert_eq!(
+            with_mode(
+                &format!("claude --permission-mode plan --resume {id}"),
+                Some("acceptEdits")
+            ),
+            format!("claude --resume {id} --permission-mode acceptEdits")
         );
         assert_eq!(
-            claude_mode("  ⏸ plan mode on (shift+tab to cycle)"),
-            Some("plan")
+            with_mode(
+                &format!("claude --permission-mode=auto --resume {id}"),
+                Some("default")
+            ),
+            format!("claude --resume {id} --permission-mode default")
         );
-        assert_eq!(claude_mode("  ? for shortcuts"), None);
-        assert!(has_mode("claude --permission-mode=plan"));
-        assert!(has_mode("claude --dangerously-skip-permissions"));
-        assert!(!has_mode("claude --allow-dangerously-skip-permissions"));
+        let skip = format!("claude --dangerously-skip-permissions --resume {id}");
+        assert_eq!(with_mode(&skip, Some("plan")), skip);
+    }
+
+    #[test]
+    fn 回答里写着的模式不算_只认输入框下面的状态行() {
+        let rule = "─".repeat(40);
+        let mut screen = crate::term::screen::Screen::new(Size::new(60, 12));
+        // 回答里提到 bypass permissions on，状态行上什么都没写
+        let text = format!(
+            "● 设置里可以打开 bypass permissions on\r\n\r\n{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts\r\n"
+        );
+        screen.advance(text.as_bytes());
+        assert_eq!(screen.claude_mode(), Some("default"));
+        // 状态行上写着
+        let mut screen = crate::term::screen::Screen::new(Size::new(60, 12));
+        let text = format!(
+            "● 好的\r\n\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ plan mode on (shift+tab to cycle)\r\n"
+        );
+        screen.advance(text.as_bytes());
+        assert_eq!(screen.claude_mode(), Some("plan"));
     }
 
     #[test]

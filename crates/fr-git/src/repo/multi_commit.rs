@@ -116,6 +116,14 @@ impl RepoView {
                 Some(at) => self.select_commit(at, cx),
                 None => self.select_commit(ix, cx),
             }
+        } else if let Some(current) = self.history.selected_commit().map(|c| c.id.to_string())
+            && !self.history.multi.contains(&current)
+        {
+            // 去掉的是主选中的那个：换成多选里最后点的，高亮、详情和批量操作说的是同一批
+            let at = (self.history.multi.iter().rev()).find_map(|id| self.history.position(id));
+            if let Some(at) = at {
+                self.focus_commit_in_multi(at, cx);
+            }
         }
         cx.notify();
     }

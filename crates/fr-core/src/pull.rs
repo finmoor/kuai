@@ -94,9 +94,11 @@ pub fn finish_args(finish: Finish, autostash: bool) -> Vec<String> {
             args
         }
     };
-    if autostash {
-        args.push("--autostash".into());
-    }
+    // 选了不贮藏就不贮藏：盖过仓库配置的 `rebase.autoStash`、`merge.autoStash`
+    args.push(match autostash {
+        true => "--autostash".into(),
+        false => "--no-autostash".into(),
+    });
     if !matches!(finish, Finish::Rebase { .. }) {
         args.push("FETCH_HEAD".into());
     }
@@ -210,7 +212,16 @@ mod tests {
         let rebase = finish_args(Finish::Rebase { merges: true }, true);
         assert_eq!(rebase, ["rebase", "--rebase-merges", "--autostash"]);
         let merge = finish_args(Finish::Merge(Some("--no-ff")), false);
-        assert_eq!(merge, ["merge", "--no-edit", "--no-ff", "FETCH_HEAD"]);
+        assert_eq!(
+            merge,
+            [
+                "merge",
+                "--no-edit",
+                "--no-ff",
+                "--no-autostash",
+                "FETCH_HEAD"
+            ]
+        );
         let ff_only = finish_args(Finish::FfOnly, true);
         assert_eq!(
             ff_only,
