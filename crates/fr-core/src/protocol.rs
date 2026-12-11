@@ -50,6 +50,7 @@ pub const API: u32 = 1;
 /// - `term_argv`：新开终端时给程序和参数（[`TermOpen::argv`]），kuaid 按终端开的 shell 加引号拼成一行
 /// - `chat_unqueue`：撤回对话里还排着、没交给程序的一句（`chat.unqueue`、[`crate::agent::Queued::sent`]）
 /// - `fs_mode`：新建目录、文件时按给的权限位建（`fs.mkdir`、`fs.resize` 的 `mode`，Linux 映射用）
+/// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -69,6 +70,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_TERM_ARGV,
     CAP_CHAT_UNQUEUE,
     CAP_FS_MODE,
+    CAP_REPO_VARS,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -124,6 +126,9 @@ pub const CAP_CHAT_UNQUEUE: &str = "chat_unqueue";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_MODE: &str = "fs_mode";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_REPO_VARS: &str = "repo_vars";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -1202,6 +1207,11 @@ pub struct TermLaunch {
     /// 第一句话；空着只输入命令
     #[serde(default)]
     pub prompt: String,
+    /// 命令里的仓库变量（`$branch`、`$sha`、`$repo`、`$remote`，见 [`crate::preset::expand`]）由
+    /// kuaid 照终端所在目录的仓库、开的 shell 换掉。Git 页自己换好了再交，不带它。没有
+    /// [`CAP_REPO_VARS`] 的 kuaid 不认
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub repo_vars: bool,
 }
 
 /// 终端流的第一条消息。

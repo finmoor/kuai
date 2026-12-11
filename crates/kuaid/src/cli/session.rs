@@ -783,7 +783,7 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
         (None, false) => (Some(command_line(&args.command, client.windows())), None),
         (None, true) => (None, None),
     };
-    // 只输入命令，不带第一句话
+    // 只输入命令，不带第一句话。预设里的仓库变量由常驻进程照目录的仓库换
     let launch = command.map(|command| TermLaunch {
         launch: Launch {
             command,
@@ -792,6 +792,7 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
             exits: false,
         },
         prompt: String::new(),
+        repo_vars: start.is_some(),
     });
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
     let worktree = new_worktree(&mut client, args.worktree.clone(), args.remote)?;
