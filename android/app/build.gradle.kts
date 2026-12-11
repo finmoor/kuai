@@ -22,14 +22,29 @@ android {
         applicationId = "io.github.finmoor.kuai"
         minSdk = minSdkVersion
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // 发版时 CI 照标签 android-v<版本> 传进来
+        versionName = providers.gradleProperty("kuai.version").orElse("0.1.0").get()
+        versionCode = versionName!!.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
         // JNA 的 aar 带四种 ABI，只留 Rust 核心编了的
         ndk { abiFilters += rustAbis }
     }
 
+    // 发布版的签名：密钥库和密码从环境变量来（CI 里是仓库的 Secrets），没有就不签名
+    val keystore = System.getenv("KUAI_KEYSTORE")
+    if (keystore != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("KUAI_STORE_PASSWORD")
+                keyAlias = System.getenv("KUAI_KEY_ALIAS")
+                keyPassword = System.getenv("KUAI_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
