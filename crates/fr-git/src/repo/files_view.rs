@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::files::{Body, Files, ImageDoc, Opaque, OpaqueDoc, OpenFile, TextDoc};
+use super::files::{Body, Files, ImageDoc, Opaque, OpaqueDoc, OpenFile, TextDoc, TreeRow};
 use super::files_ops::{open_items, tree_menu, view_item};
 use super::{HEAD_HEIGHT, Page, RepoView, file_tree};
 
@@ -297,7 +297,7 @@ impl RepoView {
     }
 
     /// 左栏「已固定」：固定的目录（目录树里右键「固定到侧栏」），点了在目录树里显示出来、展开；鼠标
-    /// 移上去行尾是取消固定。目录不在了（删了、改了名）的画淡。
+    /// 移上去行尾是取消固定，右键和目录树里的这个目录一样。目录不在了（删了、改了名）的画淡。
     fn render_pinned_dirs(&self, dirs: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover) = (theme.muted_foreground, theme.foreground, theme.list_hover);
@@ -321,8 +321,17 @@ impl RepoView {
                 let (name, parent) = (name.to_string(), parent.to_string());
                 let gone = self.files.loaded && !self.files.dir_known(&dir);
                 let (unpin, go, tip) = (dir.clone(), dir.clone(), dir.clone());
-                let menu_view = view.clone();
-                let menu_dir = dir.clone();
+                let menu_row = TreeRow {
+                    path: dir.clone(),
+                    name: name.clone().into(),
+                    depth: 0,
+                    dir: true,
+                    link: false,
+                    open: false,
+                    ignored: false,
+                    repo: false,
+                    parent: None,
+                };
                 let close = div()
                     .id(("pinned-dir-unpin", ix))
                     .flex_none()
@@ -382,14 +391,7 @@ impl RepoView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.go_to_pinned_dir(go.clone(), window, cx)
                     }))
-                    .context_menu(move |menu, _, _| {
-                        let (view, dir) = (menu_view.clone(), menu_dir.clone());
-                        menu.item(view_item(
-                            &view,
-                            tr("取消固定"),
-                            Box::new(move |this, _, cx| this.toggle_pinned_dir(dir.clone(), cx)),
-                        ))
-                    })
+                    .context_menu(tree_menu(view.clone(), Some(menu_row)))
                     .into_any_element()
             })
             .collect();
