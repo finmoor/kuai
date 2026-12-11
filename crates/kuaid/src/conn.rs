@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::agent::Agent::Agy;
 use fr_core::events::{Subscribe, Topic};
 use fr_core::exec::{self, Killer, OnStderr};
 use fr_core::i18n::{Lang, tr};
@@ -648,6 +649,12 @@ fn required(params: &Value, name: &str) -> Result<String> {
 }
 
 /// 升级、搬家、结束只有常驻进程做得了（`--stdio` 起的不行）。
+/// 握手的 `client` 是 2.4 以前的 Kuai：不认识 Antigravity（[`Agy`]），会话、归档列表里有一条就
+/// 整份读不了，给它的不带这几条。不报名字的（测试、探测工具）不算。
+fn before_agy(client: &str) -> bool {
+    fr_core::tasks::client_version(client).is_some_and(|version| version < (2, 4, 0))
+}
+
 fn not_resident() -> anyhow::Error {
     ApiError::new(ErrorCode::Unsupported, tr("kuaid 未以常驻进程方式运行")).into()
 }
@@ -1270,6 +1277,7 @@ fn open_scope(
     )?;
     let conn = Conn::join(shared, wire.outbox(open.scope), Some(root), Arc::new(|| {}));
     *conn.lang.lock().unwrap() = lang;
+    shared.events.set_legacy(conn.id, before_agy(&open.client));
     *conn.client.lock().unwrap() = open.client;
     root.carrier.store(true, Ordering::Relaxed);
     scopes.insert(open.scope, (conn, Watchers::new()));
@@ -1807,7 +1815,17 @@ fn handle(
             }
         }
         m::SESSION_LIST => {
-            let items = shared.terms.sessions();
+            let mut items = shared.terms.sessions();
+            if before_agy(&conn.client.lock().unwrap()) {
+                items.retain(|info| (info.agent.as_ref()).is_none_or(|brief| brief.agent != Agy));
+            }
+            conn.reply(id, Ok(json!({ "items": items })));
+        }
+        m::ARCHIVE_LIST => {
+            let mut items = shared.archive.list();
+            if before_agy(&conn.client.lock().unwrap()) {
+                items.retain(|info| info.agent != Some(Agy));
+            }
             conn.reply(id, Ok(json!({ "items": items })));
         }
         m::SESSION_SET => {
@@ -2161,6 +2179,7 @@ fn handle(
             }
             let lang = Lang::parse(&ask.lang);
             *conn.lang.lock().unwrap() = lang;
+            shared.events.set_legacy(conn.id, before_agy(&ask.client));
             *conn.client.lock().unwrap() = ask.client.clone();
             // 握手时说的语言马上就用：版本对不上的错误也照它的语言写
             let _lang = fr_core::i18n::scoped(lang);
