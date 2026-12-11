@@ -32,6 +32,8 @@ const TICK: Duration = Duration::from_secs(10);
 const SAVE_EVERY: u64 = 3;
 /// 「继续」的归档：程序这么久还没起来、起来又退出了，算没接上，归档留着
 const CONTINUE_WAIT: Duration = Duration::from_secs(60);
+/// 「继续」的归档：归档的那个程序一直跑了这么久（会话号还没认出来），算接上了
+const CONTINUE_STEADY: Duration = Duration::from_secs(10);
 /// 找 Codex 的会话记录时，比第一次看到它早这么久写的也算（看的间隔）
 const CODEX_SLACK: Duration = Duration::from_secs(60);
 /// Codex 会话记录的第一行最多读这么多
@@ -149,13 +151,15 @@ struct State {
     pending: Vec<Pending>,
 }
 
-/// 一个「继续」了的归档：认出的会话号和归档的对得上才删掉它；对不上、认不出来（程序没起来、起来又
-/// 退出了、终端结束了）留着，可以再「继续」。
+/// 一个「继续」了的归档：接上了（认出的会话号对得上，或者会话号认不出、归档的程序跑稳了）删掉它；
+/// 认出的是别的会话、没接上（程序没起来、起来又退出了、终端结束了）留着，可以再「继续」。
 struct Pending {
     archive: String,
     term: String,
     created: u64,
     at: Instant,
+    /// 归档的那个程序这一阵一直在跑：从什么时候起
+    running: Option<Instant>,
 }
 
 /// 认 Codex 会话号时读过的记录（见 [`codex_session`]）：第一行不会变，按文件记着；最近一次写的时刻
@@ -412,11 +416,13 @@ impl Archive {
             term: session.id.clone(),
             created: session.created_at(),
             at: Instant::now(),
+            running: None,
         });
     }
 
     /// 看「继续」的归档接上了没有：接上了的删掉。
     fn settle(&self) {
+        let now = Instant::now();
         let mut done = Vec::new();
         {
             let mut guard = self.state.lock().unwrap();
@@ -426,7 +432,7 @@ impl Archive {
                 list,
                 ..
             } = &mut *guard;
-            pending.retain(|pending| {
+            pending.retain_mut(|pending| {
                 let Some((want, program)) = (list.iter())
                     .find(|stored| stored.info.id == pending.archive)
                     .map(|stored| (stored.info.resume.clone(), stored.info.program.clone()))
@@ -450,9 +456,20 @@ impl Archive {
                     }
                     return false;
                 }
-                // 会话号还没认出来：拿不准接上的是不是原来的对话，不删。归档的那个程序还在跑就接着等
-                // 它认出来；不跑了、终端结束了，归档留着
+                // 会话号还没认出来：归档的那个程序跑稳了算接上；不跑了、终端结束了，归档留着
                 let running = live.running && (program.is_empty() || live.program == program);
+                if running
+                    && pending
+                        .running
+                        .is_some_and(|at| now - at >= CONTINUE_STEADY)
+                {
+                    done.push(pending.archive.clone());
+                    return false;
+                }
+                pending.running = match running {
+                    true => pending.running.or(Some(now)),
+                    false => None,
+                };
                 running || pending.at.elapsed() < CONTINUE_WAIT
             });
         }
@@ -1386,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn 继续的归档_接上了才删_没接上的留着() {
+    fn 继续的归档_接上了或跑稳了才删_没接上的留着() {
         let temp = TempDir::new();
         let dir = temp.0.clone();
         let archive = Archive::new(dir.clone());
@@ -1394,6 +1411,7 @@ mod tests {
         let other = "1c2d3e4f-b38b-4794-9ba4-5e4da514d632";
         for name in [
             "matched",
+            "steady",
             "unverified",
             "gone",
             "exited",
@@ -1413,22 +1431,24 @@ mod tests {
         };
         {
             let mut state = archive.state.lock().unwrap();
-            let mut pending = |archive: &str, term: &str, at| {
+            let mut pending = |archive: &str, term: &str, at, running| {
                 state.pending.push(Pending {
                     archive: archive.into(),
                     term: term.into(),
                     created: 10,
                     at,
+                    running,
                 })
             };
-            // 认出的会话号对得上；程序一直在跑、会话号还没认出来；终端结束了；程序起来又退出了；
-            // 认出的是另一个会话；跑着的是别的程序
-            pending("matched", "t1", Instant::now());
-            pending("unverified", "t2", long_ago(90));
-            pending("gone", "t3", long_ago(61));
-            pending("exited", "t4", long_ago(61));
-            pending("wrong", "t5", long_ago(20));
-            pending("elsewhere", "t6", long_ago(20));
+            // 认出的会话号对得上；程序跑稳了、会话号还没认出来；刚跑起来；终端结束了；程序起来又
+            // 退出了；认出的是另一个会话；跑着的是别的程序
+            pending("matched", "t1", Instant::now(), None);
+            pending("steady", "t2", long_ago(20), Some(long_ago(11)));
+            pending("unverified", "t7", long_ago(5), None);
+            pending("gone", "t3", long_ago(61), None);
+            pending("exited", "t4", long_ago(61), None);
+            pending("wrong", "t5", long_ago(20), None);
+            pending("elsewhere", "t6", long_ago(20), None);
             let live = |program: &str, resume: Option<&str>, running| Live {
                 created: 10,
                 program: program.into(),
@@ -1440,6 +1460,7 @@ mod tests {
                 .live
                 .insert("t1".into(), live("claude", Some(id), true));
             state.live.insert("t2".into(), live("claude", None, true));
+            state.live.insert("t7".into(), live("claude", None, true));
             state.live.insert("t4".into(), live("claude", None, false));
             state
                 .live
@@ -1449,12 +1470,13 @@ mod tests {
         archive.settle();
         let left: Vec<String> = archive.list().into_iter().map(|info| info.id).collect();
         assert_eq!(left, ["unverified", "gone", "exited", "wrong", "elsewhere"]);
-        // 会话号还没认出来、归档的程序还在跑的接着等；跑着别的程序的等到超时
+        // 刚跑起来的接着等；跑着别的程序的等到超时
         let pending: Vec<String> = (archive.state.lock().unwrap().pending.iter())
             .map(|pending| pending.archive.clone())
             .collect();
         assert_eq!(pending, ["unverified", "elsewhere"]);
         assert!(!dir.join("matched.json").exists());
+        assert!(!dir.join("steady.json").exists());
     }
 
     #[test]

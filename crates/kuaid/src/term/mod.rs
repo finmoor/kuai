@@ -38,8 +38,8 @@ use crate::out::Outbox;
 #[cfg(windows)]
 pub use programs::process_image;
 pub use programs::{
-    Procs, activity_running, commands_running, descendants, descends, process_args, process_cwd,
-    process_env, tree_memory,
+    Procs, commands_running, descendants, descends, process_args, process_cwd, process_env,
+    tree_memory,
 };
 use screen::Screen;
 pub use screen::Size;
