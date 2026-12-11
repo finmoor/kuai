@@ -231,7 +231,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。",
+                "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。改动随下一条消息生效，已排定的请在对话中取消。",
             ))
         };
         let auto_fetch = {

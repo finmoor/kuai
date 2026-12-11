@@ -438,6 +438,7 @@ fn path_label(name: &str) -> &str {
         "skills" => tr("kuai 技能的安装记录"),
         "task_screens" => tr("任务运行结束时的终端画面"),
         "agents" => tr("对话会话"),
+        "host_secrets" => tr("主机密码"),
         "ssh_secrets" => tr("SSH 密码"),
         "ssh_logs" => tr("SSH 日志"),
         "drop" => tr("发送到终端的文件"),

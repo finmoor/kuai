@@ -151,8 +151,7 @@ fn tell_settings_problems(
     let mut failures = app_state::save_failures();
     window
         .spawn(cx, async move |cx| {
-            while let Some(err) = failures.next().await {
-                let text = fr_core::tf!("设置未能保存：{err}", err);
+            while let Some(text) = failures.next().await {
                 let told = cx.update(|window, cx| {
                     window.push_notification(Notification::error(text).autohide(false), cx)
                 });
@@ -288,7 +287,7 @@ fn remove_local_kuaid() {
         dir.file_name()
             .is_none_or(|name| name.to_string_lossy() != current)
     });
-    for dir in versions {
+    for dir in &versions {
         let exe = dir.join("kuaid.exe");
         if !exe.is_file() {
             continue;
@@ -316,6 +315,23 @@ fn remove_local_kuaid() {
             }
         };
         if stopped {
+            break;
+        }
+    }
+    // 常驻进程的开机时启动（Run 键）和存着 Windows 密码的任务：程序删了，这两样留着的话开机、
+    // 登录时去运行不存在的程序，任务里还存着密码。旧版 kuaid 没有这个命令，换下一版试
+    for dir in &versions {
+        let exe = dir.join("kuaid.exe");
+        if !exe.is_file() {
+            continue;
+        }
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--remove-startup")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        fr_core::ssh::no_window(&mut cmd);
+        if cmd.status().is_ok_and(|status| status.success()) {
             break;
         }
     }
@@ -451,7 +467,7 @@ fn main() {
         return;
     }
     // 上次下好了新版本、没点重启就退出了：先换上，拉起新版本，这个进程就不开窗口了
-    if update::apply_staged_at_startup() {
+    if update::apply_staged_at_startup(start_minimized, open_arg.as_deref()) {
         return;
     }
     // Linux：应用菜单里的 Kuai 和图标（解压即用，没有安装程序）

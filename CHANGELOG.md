@@ -69,7 +69,7 @@
 - 新增全局选项 `--host <主机>`：在电脑上直接操作该主机上的会话、仓库等，`--host A>B` 指经 A 连接的 B
 - 经其他主机连接的主机，由那台主机用它保存的密码登录
 - 经其他主机连接的主机也能转发端口
-- Linux 上主机的密码改存在 `~/.kuai` 下仅本人可读的文件中
+- Linux 上主机的密码改存在主机状态文件旁仅本人可读的文件中（位置见 `kuai daemon paths`）
 - 命令行中终端、对话的命令并入 `session`，去掉 `term`、`chat`
 - 新增 kuai 技能：在「管理此主机 → 预设」或用 `kuai skill install` 装给 Claude Code、Codex、OpenCode、Antigravity CLI 等，它们就会用 `kuai`
 - 新增 `kuai models`：列出程序在主机上可用的模型、思考深度和权限模式

@@ -1060,6 +1060,12 @@ impl ManagerView {
     pub fn shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         self.want_scan(cx);
+        // 从终端（刚装完、登录完）回到「AI 程序」：再问一遍
+        if self.section == Section::Programs
+            && let Some((page, _)) = &self.programs
+        {
+            page.update(cx, |page, cx| page.load(true, cx));
+        }
         cx.notify();
     }
 

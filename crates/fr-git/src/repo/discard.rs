@@ -74,7 +74,9 @@ impl RepoView {
                             h_flex().flex_1().child(
                                 Checkbox::new("discard-quiet")
                                     .label(tr("不再询问"))
-                                    .tooltip(tr("可在通知中撤销，在「设置 → Git」中恢复确认。"))
+                                    .tooltip(tr(
+                                        "可在通知中撤销，在「设置 → 常规 → Git」中恢复确认。",
+                                    ))
                                     .checked(checked.get())
                                     .on_click(move |on, window, _| {
                                         checked.set(*on);

@@ -106,6 +106,11 @@ impl Memo {
     }
 }
 
+/// 卸载时：删掉存着 Windows 密码的任务（没有不算错）。
+pub fn remove() -> Result<()> {
+    task::delete()
+}
+
 /// `daemon.status` 里的 `logon`。连不上任务计划程序的没有。
 pub fn status() -> Option<Logon> {
     let found = match task::find() {

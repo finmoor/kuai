@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::private;
 
-const FILE: &str = "host-secrets.json";
+pub(crate) const FILE: &str = "host-secrets.json";
 
 /// 存、删、取排着队做：「看一眼再删」（[`Secrets::drop_stale`]）中间不会插进一次保存
 static LOCK: Mutex<()> = Mutex::new(());
