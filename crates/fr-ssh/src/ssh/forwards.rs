@@ -298,17 +298,13 @@ impl SshPage {
         if self.forwards.setting.contains_key(&id) {
             return;
         }
-        let secrets = match on {
-            true => self.app.read(cx).ssh_secrets(&home, &forward.host),
-            false => BTreeMap::new(),
-        };
         self.forwards.setting.insert(id.clone(), on);
         self.forwards.states.remove(&id);
         let connecting = self.app.update(cx, |app, cx| app.ssh_connect(&home, cx));
         cx.spawn_in(window, async move |this, cx| {
             let set = async {
                 let conn = connecting.await.map_err(|err| err.to_string())?;
-                let set = conn.ssh_forward_set(&id, on, secrets).await;
+                let set = conn.ssh_forward_set(&id, on, BTreeMap::new()).await;
                 set.map_err(|err| err.to_string())
             }
             .await;

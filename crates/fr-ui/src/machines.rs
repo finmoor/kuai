@@ -1160,6 +1160,7 @@ impl AppState {
         self.watch_tasks(key, conn.clone(), cx);
         if key == LOCAL {
             self.hand_over_secrets(&conn, cx);
+            self.hand_over_ssh_secrets(&conn, cx);
         }
         let key = key.to_string();
         // 攒着的先交。另起一个任务：订阅的任务可能半路被丢掉（这台换了、认出是重复的），交的这一批

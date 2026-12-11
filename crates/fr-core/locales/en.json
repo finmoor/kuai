@@ -4234,5 +4234,6 @@
   "SSH 页": "SSH page",
   "SSH（Ctrl+Shift+H）": "SSH (Ctrl+Shift+H)",
   "直接登录主机的终端和文件，不安装 kuaid。": "Sign in to a host's terminal and files directly, without installing kuaid.",
-  "打开 SSH 页": "Open the SSH page"
+  "打开 SSH 页": "Open the SSH page",
+  "密码和私钥口令存入 ~/.kuai 下仅本人可读的文件。": "Passwords and key passphrases are kept in a file under ~/.kuai that only you can read."
 }

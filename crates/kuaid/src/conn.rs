@@ -383,7 +383,7 @@ impl Shared {
         if ids.is_empty() {
             return;
         }
-        crate::sshx::secrets::prune(&self.ssh_secrets(), &self.workspaces.get());
+        crate::sshx::secrets::prune(&self.ssh_secrets(), &self.workspaces.get(), ids);
         self.ssh_forget_cached(ids);
     }
 
@@ -2277,7 +2277,7 @@ fn open_ssh(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: &SshOpen) -
         .open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
             let helper = own_exe()?;
             let store = shared.workspaces.get();
-            // 请求里带的优先（本机的 Kuai 从系统的凭据管理器取的），没带的用这台电脑存的
+            // 请求里带的优先（这次连接期间输入的），没带的用这台电脑存的
             let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
             secrets.extend(params.secrets.clone());
             crate::sshx::plan(
@@ -2872,7 +2872,7 @@ fn sftp_request(
             _ => sftp::close(pool, ask.handle, ask.from.as_ref()).and_then(|()| done(json!({}))),
         };
     }
-    // 这台电脑存着的密码，加上客户端带来的（本机的 Kuai 从系统的凭据管理器取的）
+    // 这台电脑存着的密码，加上客户端带来的（这次连接期间输入的）
     let dial = |carried| {
         let store = shared.workspaces.get();
         let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);

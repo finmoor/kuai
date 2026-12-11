@@ -12,7 +12,7 @@
 //! 窗口窄时（[`Fit`]）：先收起修改时间一列、路径另起一行，再窄收起大小一列，名字总有地方。
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -481,21 +481,12 @@ impl FilesView {
         }
     }
 
-    /// 这边存着的密码、口令（本机窗口从系统的凭据管理器取）。
-    fn secrets(&self, site: &Site, cx: &App) -> BTreeMap<String, String> {
-        match &site.host {
-            Some(host) => self.app.read(cx).ssh_secrets(&site.via, host),
-            None => BTreeMap::new(),
-        }
-    }
-
-    fn ask(&self, site: &Site, path: &str, cx: &App) -> SftpAsk {
+    fn ask(&self, site: &Site, path: &str) -> SftpAsk {
         SftpAsk {
             place: Place {
                 host: site.host.clone(),
                 path: path.to_string(),
             },
-            secrets: self.secrets(site, cx),
             ..Default::default()
         }
     }
@@ -515,7 +506,7 @@ impl FilesView {
         pane.load = Load::Loading;
         pane.asked = path.clone();
         let (turn, site) = (pane.turn, pane.site.clone());
-        let ask = self.ask(&site, &path, cx);
+        let ask = self.ask(&site, &path);
         let connecting = self.connect(&site.via, cx);
         cx.spawn_in(window, async move |this, cx| {
             let listed = async {
@@ -945,7 +936,7 @@ impl FilesView {
             return;
         }
         let site = self.pane(Side::Right).site.clone();
-        let (home, secrets) = (self.homes.get(&site).cloned(), self.secrets(&site, cx));
+        let home = self.homes.get(&site).cloned();
         let connecting = self.connect(&site.via, cx);
         cx.spawn_in(window, async move |this, cx| {
             let host = site.host.clone();
@@ -954,7 +945,6 @@ impl FilesView {
                     host: host.clone(),
                     path,
                 },
-                secrets: secrets.clone(),
                 ..Default::default()
             };
             let listed = async {
@@ -1147,7 +1137,6 @@ impl FilesView {
         let ((from_site, from_path), (to_site, to_path)) = (job.from.clone(), job.to.clone());
         let overwrite = job.overwrite;
         let direct = from_site.via == to_site.via;
-        let secrets = (self.secrets(&from_site, cx), self.secrets(&to_site, cx));
         let connecting = (
             self.connect(&from_site.via, cx),
             self.connect(&to_site.via, cx),
@@ -1159,13 +1148,11 @@ impl FilesView {
                     conn: (connecting.0.await).map_err(|err| anyhow!(err.to_string()))?,
                     host: from_site.host,
                     path: from_path,
-                    secrets: secrets.0,
                 };
                 let to = Spot {
                     conn: (connecting.1.await).map_err(|err| anyhow!(err.to_string()))?,
                     host: to_site.host,
                     path: to_path,
-                    secrets: secrets.1,
                 };
                 // 这个任务被丢掉（取消）时 `_stopper` 跟着丢掉，后台那边收尾
                 let (mut steps, _stopper) = transfer::start(from, to, direct, overwrite, &executor);
@@ -1309,7 +1296,7 @@ impl FilesView {
         let Some(edit) = self.edits.iter().find(|edit| edit.id == id) else {
             return;
         };
-        let ask = self.ask(&edit.site, &edit.path, cx);
+        let ask = self.ask(&edit.site, &edit.path);
         let connecting = self.connect(&edit.site.via, cx);
         cx.spawn_in(window, async move |this, cx| {
             let there = async {
@@ -1411,7 +1398,7 @@ impl FilesView {
         let name = (edit.path.rsplit('/').next())
             .unwrap_or_default()
             .to_string();
-        let ask = self.ask(&edit.site, &edit.path, cx);
+        let ask = self.ask(&edit.site, &edit.path);
         let connecting = self.connect(&edit.site.via, cx);
         cx.spawn_in(window, async move |this, cx| {
             let there = async {
@@ -1552,7 +1539,7 @@ impl FilesView {
                         return Self::fail(text, window, cx);
                     }
                     let site = this.pane(side).site.clone();
-                    let ask = this.ask(&site, &join(&dir, &name), cx);
+                    let ask = this.ask(&site, &join(&dir, &name));
                     let failed = |err: String| tf!("新建文件夹失败：{err}", err);
                     this.run(side, m::SFTP_MKDIR, vec![ask], failed, window, cx);
                     this.pick_only(side, &name);
@@ -1586,7 +1573,7 @@ impl FilesView {
                     let site = this.pane(side).site.clone();
                     let ask = SftpAsk {
                         to: Some(join(&dir, &name)),
-                        ..this.ask(&site, &join(&dir, &old), cx)
+                        ..this.ask(&site, &join(&dir, &old))
                     };
                     let failed = |err: String| tf!("重命名失败：{err}", err);
                     this.run(side, m::SFTP_RENAME, vec![ask], failed, window, cx);
@@ -1622,7 +1609,7 @@ impl FilesView {
                     let site = this.pane(side).site.clone();
                     let ask = SftpAsk {
                         mode: Some(mode),
-                        ..this.ask(&site, &path, cx)
+                        ..this.ask(&site, &path)
                     };
                     let failed = |err: String| tf!("修改权限失败：{err}", err);
                     this.run(side, m::SFTP_CHMOD, vec![ask], failed, window, cx);
@@ -1674,7 +1661,7 @@ impl FilesView {
                     }
                     let site = this.pane(side).site.clone();
                     let asks = (names.iter())
-                        .map(|name| this.ask(&site, &join(&dir, name), cx))
+                        .map(|name| this.ask(&site, &join(&dir, name)))
                         .collect();
                     let failed = |err: String| tf!("删除失败：{err}", err);
                     this.run(side, m::SFTP_REMOVE, asks, failed, window, cx);
