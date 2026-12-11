@@ -201,7 +201,7 @@ Get it from [GitHub Releases](https://github.com/finmoor/kuai/releases/latest):
 | Other Linux | `kuai-<version>-linux-x64.AppImage` | Make it executable and run it |
 | Linux | `kuai-<version>-linux-x64.tar.gz` | Portable; extract and run `kuai` in it |
 
-The binaries are not code-signed: on first run Windows may show "Windows protected your PC"; choose "More info", then "Run anyway". You can check each download against the SHA-256 shown next to it on the Releases page. When a new version is out, a notice appears in the title bar and one click updates Kuai; `kuaid` on your hosts needs no separate update.
+Free code signing for the Windows builds is provided by SignPath.io, certificate by SignPath Foundation; see the [code signing policy](CODE_SIGNING_POLICY.md). Versions released before signing was set up (2.6.0 and earlier) are not signed: on first run Windows may show "Windows protected your PC"; choose "More info", then "Run anyway". You can check each download against the SHA-256 shown next to it on the Releases page. When a new version is out, a notice appears in the title bar and one click updates Kuai; `kuaid` on your hosts needs no separate update.
 
 <details>
 <summary><b>Requirements and installation details</b></summary>
@@ -258,7 +258,7 @@ Kuai does not implement its own connection or authentication; it leaves both to 
 - **Programs on the host cannot reach your computer.** In Kuai's protocol only your computer sends requests to the host (the host side only ever asks you to type a password when one is needed), so programs on the host, Claude Code included, cannot read or write files on your computer; files on the host arrive on your computer only when you open, download or map them. Clipboard read requests from the terminal (OSC 52) go unanswered: a program can write to the clipboard but cannot read what is in it. URLs and paths printed in a terminal open only when you click them, and Kuai asks before forwarding a `localhost` port from the host. The exception is ssh-agent forwarding: when it is on (the option in the host's settings, or `ForwardAgent yes` in `~/.ssh/config`), programs on the host can use your keys to sign in to other machines for as long as you are connected, so leave it off unless you need it.
 - **Host keys.** The first time you connect to a host, Kuai shows its key fingerprint and records it in `known_hosts` only after you confirm; if the key later changes, Kuai refuses to connect. To look up a fingerprint, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host (the file name depends on the key type).
 - **Passwords and key passphrases** are kept in Windows Credential Manager, and on Linux in the keyring (Secret Service) or in a file under `~/.kuai` that only you can read, not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
-- **Updates.** New versions are downloaded from GitHub Releases and checked against their SHA-256 before installing; a file that does not match is not installed. `kuaid` ships inside the client and is uploaded over SSH, so the host downloads nothing. The installers are not code-signed yet.
+- **Updates.** New versions are downloaded from GitHub Releases and checked against their SHA-256 before installing; a file that does not match is not installed. `kuaid` ships inside the client and is uploaded over SSH, so the host downloads nothing. The Windows programs and installer are code-signed; see [Code signing policy](#code-signing-policy).
 - **Open source.** The client and `kuaid` are both in this repository, to read and to build yourself.
 
 Keep in mind: Kuai does not restrict what programs in a terminal do on the host. Claude Code and the like have all the rights of the signed-in user there, exactly as when you run them over plain SSH, and can use `kuai` to work with the other sessions on that host (typing into another terminal, for example); keys and tokens stored on the host (git credentials, API keys and so on) are theirs to use as well, so keep only what the project needs on the host.
@@ -365,6 +365,10 @@ The Linux client is built on Linux after installing the GPUI development package
 | `tools/` | Packaging, installer script, UI test scripts |
 
 The "开发" section of the [Chinese README](README.md#开发) has the full notes on building, testing and releasing.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). `kuai.exe`, `kuaid.exe` and the Windows installer are signed; all of them are built from this repository's source by the release workflow, and every signing request is approved by hand. Committers, reviewers and approvers: [finmoor](https://github.com/finmoor). Kuai collects no usage data and, apart from the hosts you add and actions you start, only contacts GitHub to check for updates; see [Security](#security) above. The full policy is in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 ## License
 

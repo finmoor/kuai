@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath 项目 kuai 的工件配置「installer」：签 Inno Setup 编出的安装程序。
+     里面的 kuai.exe、kuaid.exe 在打包前已经按 binaries.xml 签过；Inno Setup 的包 SignPath 拆不开，
+     所以分两次签。这个文件只是留底：要在 SignPath 网页上的项目里新建同名（slug：installer）的
+     工件配置，把内容贴进去。 -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="kuai-${version}-windows-x64-setup.exe" product-name="Kuai" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

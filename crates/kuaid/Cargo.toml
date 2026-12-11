@@ -6,6 +6,11 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[build-dependencies]
+# 给 Windows 版 kuaid.exe 嵌产品名和版本号（代码签名要核对，见 CODE_SIGNING_POLICY.md）；
+# 编 Linux 版时 build.rs 直接返回，不影响交叉编译
+winresource = "0.1"
+
 # 服务器上的常驻程序：在服务器上执行 git、托管终端会话，经 ssh 的 stdin/stdout 和客户端通信。
 # 只能依赖纯 Rust 的库，才能从 Windows 直接交叉编译出 Linux 静态程序。
 [dependencies]
