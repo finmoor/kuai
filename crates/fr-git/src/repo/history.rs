@@ -734,6 +734,15 @@ impl RepoView {
     }
 
     /// 在提交图里找到并选中一个提交（点侧栏的分支、标签时用）。
+    /// 要在「所有提交」里看的（比较页跳过来的）：只看着当前分支、一个引用时，要看的可能不在里面，
+    /// 回到所有分支。
+    pub(super) fn widen_history(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.history.scope, Scope::All) {
+            self.history.scope = Scope::All;
+            self.restart_history(cx);
+        }
+    }
+
     pub(super) fn reveal_commit(&mut self, id: &str, cx: &mut Context<Self>) {
         // 列表还没读完（刚从文件历史回到全部提交、正在重读）：先记着，读到了再定位
         let (found, complete) = match &self.history.load {
@@ -1615,6 +1624,15 @@ impl RepoView {
         self.load_details(id, cx);
     }
 
+    /// 多选里换一个当主选中的（详情、改动跟着它），多选不动。
+    pub(super) fn focus_commit_in_multi(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.history.commit_at(ix).map(|c| c.id.to_string()) else {
+            return;
+        };
+        self.history.selected = Some(ix);
+        self.load_details(id, cx);
+    }
+
     /// 比较两个提交：列表里靠后的（早的）当基准。
     pub(super) fn compare_commits(
         &mut self,
@@ -1668,7 +1686,9 @@ impl RepoView {
             disk: false,
         };
         let ws = self.ignore_ws;
-        // 换了要看的提交：旧的详情和改动马上撤掉，免得高亮的是这个提交、下面显示的还是上一个的
+        // 换了要看的提交：旧的详情和改动马上撤掉，免得高亮的是这个提交、下面显示的还是上一个的。
+        // 上一个提交里打开的文件预览也收起：读失败时它会挡住新提交的报错
+        self.history.preview = None;
         self.history.details = None;
         self.history.ws_note = None;
         self.history.image = None;

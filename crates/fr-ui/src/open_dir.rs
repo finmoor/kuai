@@ -73,7 +73,7 @@ pub fn open_dir<T: 'static>(
     // 本机的目录先看在不在：`git -C` 进不去时报的错和「不是仓库」分不开，会被当成可以初始化
     if server.is_none() && !Path::new(&dir).is_dir() {
         let text = tf!("未找到目录 {dir}", dir);
-        window.push_notification(Notification::error(text).autohide(false), cx);
+        window.push_notification(crate::failure::from_text(&text), cx);
         return;
     }
     let on_open: OnOpen<T> = Box::new(on_open);

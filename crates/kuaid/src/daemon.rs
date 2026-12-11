@@ -212,6 +212,11 @@ impl Control for Daemon {
             return anyhow!(tr("正在更新"));
         }
         log(&format!("升级：替换为 {}", exe.display()));
+        if let Err(err) = shared.drain_writes() {
+            self.upgrading.store(false, Ordering::Release);
+            log(&format!("升级失败：{err:#}"));
+            return err;
+        }
         shared.kill_git();
         shared.terms.hold_opens();
         // 从这里起不再读终端的输出：程序写的东西留在伪终端里，新程序接着读
@@ -247,6 +252,7 @@ impl Control for Daemon {
         drop(gate);
         shared.terms.release_opens();
         shared.sync_forwards(None);
+        shared.operations.reopen();
         self.upgrading.store(false, Ordering::Release);
         log(&format!("升级失败：{failed:#}"));
         failed

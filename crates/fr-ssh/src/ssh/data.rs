@@ -7,7 +7,6 @@ use gpui_kit::{App, Context};
 pub(crate) use fr_ui::ssh_state::*;
 
 use fr_ui::app_state::AppState;
-use fr_ui::machines::LOCAL;
 
 /// 删 SSH 页的主机，连同它开着的 SSH 会话、存着的密码。
 pub(crate) fn remove_host(
@@ -44,16 +43,11 @@ pub(crate) fn close_host_sessions(app: &AppState, home: &str, id: &str, cx: &App
         .detach();
 }
 
-/// 删掉主机存着的密码、口令（本机窗口：凭据管理器；别的主机的窗口：那台主机上）。
+/// 删掉主机存着的密码、口令（窗口那台电脑的 kuaid 上）。
 pub(crate) fn drop_host_secret(app: &AppState, home: &str, id: &str, cx: &App) {
-    match home == LOCAL {
-        true => crate::host_form::drop_secret(id, cx),
-        false => {
-            if let Some(conn) = app.ssh_conn(home) {
-                cx.background_executor()
-                    .spawn(conn.ssh_secret(id, None))
-                    .detach();
-            }
-        }
+    if let Some(conn) = app.ssh_conn(home) {
+        cx.background_executor()
+            .spawn(conn.ssh_secret(id, None))
+            .detach();
     }
 }

@@ -66,6 +66,10 @@ pub fn run(ctx: &Ctx, cmd: WorktreeCmd) -> Result<()> {
             if ctx.json {
                 return out::json(&json!({ "items": rows }));
             }
+            // 工作树没有编号：-q 只输出目录
+            if ctx.quiet {
+                return out::ids(rows.iter().map(|row| row.path.as_str()));
+            }
             let mut table = Table::new(&[tr("分支"), tr("目录"), tr("状态")]);
             for row in rows {
                 let state = match (row.main, row.gone, row.changed) {
@@ -80,9 +84,14 @@ pub fn run(ctx: &Ctx, cmd: WorktreeCmd) -> Result<()> {
         }
         WorktreeCmd::Remove { path } => {
             let full = absolute(&path);
+            out::confirm(
+                ctx,
+                &[format!("  {full}")],
+                &tf!("删除工作树 {path} 吗？分支保留。", path = full),
+            )?;
             client.call(m::WORKTREE_REMOVE, json!({ "path": full }))?;
             if !ctx.quiet && !ctx.json {
-                println!("{}", tf!("已删除 {path}", path = full));
+                outln!("{}", tf!("已删除 {path}", path = full));
             }
             Ok(())
         }

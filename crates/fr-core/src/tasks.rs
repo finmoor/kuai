@@ -6,7 +6,8 @@
 //! 不会把任务弄丢。
 //!
 //! 时间都是主机的本地时间（[`Wall`]），见 [`crate::schedule`]。要运行的命令由客户端保存时按终端
-//! 预设拼好（[`crate::task::compose`]）：预设存在各台电脑的设置里，主机上没有。
+//! 预设拼好（[`crate::task::compose`]），连同预设的名字、图标存进任务（[`PresetRef`]）：之后预设
+//! 改了、删了，任务照存下的运行，编辑时才按主机上现在的预设（[`crate::preset`]）重拼。
 
 use std::path::{Path, PathBuf};
 
@@ -123,6 +124,14 @@ impl Task {
     pub fn stays(&self) -> bool {
         self.style().is_some() && !self.launch.exits
     }
+
+    /// 改成 `schedule` 以后启不启用（没说要启用、暂停时）：仅一次的任务运行过就停用了，改了时间算
+    /// 重新安排，重新启用；没改时间保持原样（可能是人暂停的）。桌面和命令行同一个规矩。
+    pub fn enabled_after(&self, schedule: &crate::schedule::Schedule) -> bool {
+        self.enabled
+            || (matches!(schedule, crate::schedule::Schedule::Once { .. })
+                && *schedule != self.schedule)
+    }
 }
 
 fn yes() -> bool {
@@ -133,10 +142,10 @@ fn default_keep() -> u32 {
     3
 }
 
-/// 任务用的终端预设：显示用的名字、图标、颜色，和预设本来的命令（编辑时重新拼命令用）。
+/// 任务用的终端预设在保存那时的样子：显示用的名字、图标、颜色，和预设本来的命令（编辑时重新拼命令用）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetRef {
-    /// 客户端设置里预设的 id（`claude`、`custom-1`）
+    /// 预设的 id（`claude`、`custom-1`）：主机上的预设（旧版本是客户端设置里的，迁移时照搬了 id）
     #[serde(default)]
     pub id: String,
     pub name: String,
@@ -271,7 +280,8 @@ pub struct Run {
     /// 0 是没记（旧版本的记录）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub term_at: u64,
-    /// 启动时任务选的仓库：清理工作树、分支只认这个，不看之后改过的任务
+    /// 启动时任务选的仓库：清理工作树、分支、「继续对话」只认这个，不看之后改过的任务（旧版本只在新建
+    /// 工作树时记）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repo: String,
     /// 启动时运行的程序的命令（清理时认是哪家 AI 助手）
@@ -299,6 +309,16 @@ pub struct Run {
     /// 闲置结束时，它最后干完活以后没有客户端接着看过：客户端照旧写「待查看」
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
+    /// 开了终端、命令还没输完（等提示符、等程序起来再粘贴提示词）。输完清掉；常驻进程这时退出了，
+    /// 重启后记成失败，到点的那次照错过的重新排
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+    /// 启动时任务拼好的命令（没加钩子、代理）和它是不是交互的 AI 程序（[`Task::stays`]）：「继续对话」
+    /// 照这次的，不看之后改过的任务。空的是旧版本的记录
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub launch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
 }
 
 /// 一个修改动作。
@@ -306,7 +326,12 @@ pub struct Run {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TaskOp {
     /// 新建，或者按 id 整个换掉
-    Set { task: Box<Task> },
+    Set {
+        task: Box<Task>,
+        /// 是新建：编号已经有了就拒绝，两处同时新建撞了号不会互相覆盖。旧版 kuaid 不认，照旧换掉
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new: bool,
+    },
     /// 删除任务和它的运行记录（运行出来的会话不动）
     Remove { id: String },
     /// 启用、暂停
@@ -364,6 +389,12 @@ impl Clock {
         Wall::from_minutes(seconds.div_euclid(60))
     }
 
+    /// 1970 年以来第 `secs` 秒是主机本地时间的哪一分钟（运行记录的开始时间按主机时区显示）。
+    pub fn wall_at(&self, secs: u64) -> Wall {
+        let secs = i64::try_from(secs).unwrap_or(i64::MAX);
+        Wall::from_minutes(secs.div_euclid(60) + i64::from(self.offset))
+    }
+
     /// `UTC+8`、`UTC-3:30`、`UTC+0`。
     pub fn offset_text(&self) -> String {
         let sign = if self.offset < 0 { '-' } else { '+' };
@@ -399,6 +430,10 @@ pub struct TaskFile {
     /// [`crate::task::ArgStyle::confirm_usable`]）：客户端按握手的 `root` 填，不传不存
     #[serde(skip)]
     pub root: bool,
+    /// 启动时任务文件读不了（不是没有，也不是内容坏了）的原因：这时任务是空的、不许存盘（见
+    /// [`load`]）。不传不存
+    #[serde(skip)]
+    pub unreadable: Option<String>,
 }
 
 impl TaskFile {
@@ -424,8 +459,11 @@ impl TaskFile {
         let mut next = self.clone();
         for op in ops {
             match op {
-                TaskOp::Set { task } => {
+                TaskOp::Set { task, new } => {
                     let mut task = (**task).clone();
+                    if *new && next.task(&task.id).is_some() {
+                        bail!(tr("任务编号已存在，请重试"));
+                    }
                     if let Some(old) = next.task(&task.id)
                         && task.rev != 0
                         && task.rev != old.rev
@@ -510,11 +548,19 @@ impl TaskFile {
         Ok(changed)
     }
 
-    /// 加一条运行记录（放在最前面），返回它的编号。每个任务的历史（已结束、跳过、失败的）只留最近
-    /// [`RUNS_KEPT`] 条；会话还开着的运行不裁剪，免得重叠检查、会话归属和工作树清理失去依据。
-    pub fn add_run(&mut self, mut run: Run) -> String {
+    /// 先占一个运行记录的编号：等代理时显示的和记下来的是同一个编号，客户端拿它跟到底。
+    pub fn reserve_run(&mut self) -> String {
         self.next_run += 1;
-        run.id = format!("r{}", self.next_run);
+        format!("r{}", self.next_run)
+    }
+
+    /// 加一条运行记录（放在最前面），返回它的编号（占好了的照用，见 [`Self::reserve_run`]）。每个任务
+    /// 的历史（已结束、跳过、失败的）只留最近 [`RUNS_KEPT`] 条；会话还开着的运行不裁剪，免得重叠检查、
+    /// 会话归属和工作树清理失去依据。
+    pub fn add_run(&mut self, mut run: Run) -> String {
+        if run.id.is_empty() {
+            run.id = self.reserve_run();
+        }
         let id = run.id.clone();
         let task = run.task.clone();
         self.runs.insert(0, run);
@@ -539,6 +585,38 @@ impl TaskFile {
             .iter()
             .any(|task| task.enabled && !matches!(task.schedule, Schedule::Manual))
     }
+}
+
+/// 整个换掉任务（[`TaskOp::Set`]）时，发来的客户端（握手的 `client`：`kuai/2.3.1`、`kuai-cli/2.3.1`）
+/// 比哪些任务字段早：它不认得那些字段，发来的一定是空的，照旧值留下，不清掉。没报名字、认不出的写法
+/// 不动。
+pub fn keep_unknown(ops: &mut [TaskOp], file: &TaskFile, client: &str) {
+    let Some(version) = client_version(client) else {
+        return;
+    };
+    for op in ops {
+        let TaskOp::Set { task, .. } = op else {
+            continue;
+        };
+        let Some(old) = file.task(&task.id) else {
+            continue;
+        };
+        // 运行前检查：2.4.0 加的
+        if version < (2, 4, 0) {
+            task.check = old.check.clone();
+        }
+    }
+}
+
+/// 握手的 `client` 里的版本号。空的（测试、探测工具这类不报名字的，2.0 起 Kuai 都报）认不出，不动。
+pub fn client_version(client: &str) -> Option<(u32, u32, u32)> {
+    let (_, version) = client.rsplit_once('/')?;
+    let mut parts = version.split(['.', '-', '+']).map(str::parse::<u32>);
+    Some((
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ))
 }
 
 /// `models.list` 的参数。
@@ -659,8 +737,21 @@ pub fn check(task: &Task) -> Result<()> {
     if let Err(err) = task.schedule.check() {
         bail!("{}", cron_error_text(&err));
     }
+    // 选了命令提示符（Windows 主机，本机设置里选的）：`opencode run` 收不到提示词。没选的由 kuaid 定
+    // （默认是 PowerShell），运行前再查一遍
+    let cmd = task.shell.first().is_some_and(|program| {
+        let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+        name.to_lowercase().trim_end_matches(".exe") == "cmd"
+    });
+    if cmd && task.launch.unreachable_in(crate::task::Shell::Cmd) {
+        bail!(tr(CMD_NO_PROMPT));
+    }
     Ok(())
 }
+
+/// 命令提示符里给 `opencode run` 传不了提示词（[`crate::task::Launch::unreachable_in`]）。
+pub const CMD_NO_PROMPT: &str =
+    crate::i18n::tr_key("命令提示符中无法给 opencode run 传提示词，请改用 PowerShell 或不指定模型");
 
 /// 表达式写错了的说明，界面上也用它。
 pub fn cron_error_text(err: &crate::schedule::CronError) -> String {
@@ -681,21 +772,55 @@ pub fn cron_error_text(err: &crate::schedule::CronError) -> String {
 }
 
 /// 读任务文件。没有就是空的；坏了读上一份，也坏了就从空的开始，坏的那份改名留着。
+/// 读不了（不是没有，也不是坏了；升级交接时旧的 kuaid 正在换文件，Windows 上会一时打不开）多试
+/// 几次，还是读不了就空着、不许存盘（[`TaskFile::unreadable`]）：拿上一份顶着再存，会把读不到的
+/// 任务冲掉。
 pub fn load(path: &Path) -> TaskFile {
-    match read(path) {
-        Ok(Some(mut file)) => {
-            // 旧版本存的任务没有修订号：从 1 起，保存时才查得出别处改过
-            for task in &mut file.tasks {
-                task.rev = task.rev.max(1);
-            }
-            return file;
+    let io = |err: &anyhow::Error| err.downcast_ref::<std::io::Error>().is_some();
+    let unreadable = |err: &anyhow::Error| TaskFile {
+        unreadable: Some(format!("{err:#}")),
+        ..Default::default()
+    };
+    let backup = || match read(&path.with_file_name(BACKUP)) {
+        Ok(file) => file.unwrap_or_default(),
+        Err(err) if io(&err) => {
+            eprintln!("{err:#}");
+            unreadable(&err)
         }
-        Ok(None) => {}
+        Err(_) => TaskFile::default(),
+    };
+    let mut tries = 0;
+    let first = loop {
+        match read(path) {
+            Err(err) if io(&err) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => break other,
+        }
+    };
+    let mut file = match first {
+        Ok(Some(file)) => file,
+        Ok(None) => backup(),
+        Err(err) if io(&err) => {
+            eprintln!("{err:#}");
+            return unreadable(&err);
+        }
         Err(err) => {
             eprintln!("{err:#}");
             let _ = std::fs::rename(path, path.with_extension("json.broken"));
+            backup()
         }
+    };
+    // 旧版本存的任务没有修订号：从 1 起，保存时才查得出别处改过（从上一份读的也一样）
+    for task in &mut file.tasks {
+        task.rev = task.rev.max(1);
     }
+    file
+}
+
+/// 任务文件 `path` 的上一份（保存时留下的）；没有、读不出是空的。
+pub fn load_backup(path: &Path) -> TaskFile {
     read(&path.with_file_name(BACKUP))
         .ok()
         .flatten()
@@ -715,19 +840,18 @@ fn read(path: &Path) -> Result<Option<TaskFile>> {
         .with_context(|| tf!("{path} 格式错误", path = path.display()))
 }
 
-/// 写任务文件：先写临时文件再改名，原来那份留作上一份。主机的钟不存。
+/// 写任务文件：先写临时文件再改名，原来那份留作上一份。主机的钟不存。启动时读不了的不存。
 pub fn save(path: &Path, file: &TaskFile) -> Result<()> {
+    if let Some(why) = &file.unreadable {
+        bail!("{why}");
+    }
     let dir = path.parent().context(tr("状态文件的路径无效"))?;
     std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     let mut file = file.clone();
     file.clock = None;
     let text = serde_json::to_string_pretty(&file)?;
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, text).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
-    if path.exists() {
-        let _ = std::fs::copy(path, path.with_file_name(BACKUP));
-    }
-    std::fs::rename(&temp, path).with_context(|| tf!("无法写入 {path}", path = path.display()))
+    // 任务的命令里可能有令牌：同状态文件，只有自己能读
+    crate::store::replace_private(path, text.as_bytes(), &path.with_file_name(BACKUP))
 }
 
 /// 工作树的目录名和分支名：任务名里路径和分支名用不了的字符换成横线，后面加运行的月日和时分
@@ -880,7 +1004,8 @@ mod tests {
         let mut file = TaskFile::default();
         assert!(
             file.apply(&[TaskOp::Set {
-                task: Box::new(task("a"))
+                task: Box::new(task("a")),
+                new: false,
             }])
             .unwrap()
         );
@@ -890,7 +1015,8 @@ mod tests {
         assert!(
             !file
                 .apply(&[TaskOp::Set {
-                    task: Box::new(task("a"))
+                    task: Box::new(task("a")),
+                    new: false,
                 }])
                 .unwrap()
         );
@@ -899,7 +1025,8 @@ mod tests {
         renamed.name = "评审".into();
         assert!(
             file.apply(&[TaskOp::Set {
-                task: Box::new(renamed)
+                task: Box::new(renamed),
+                new: false,
             }])
             .unwrap()
         );
@@ -929,9 +1056,11 @@ mod tests {
             .apply(&[
                 TaskOp::Set {
                     task: Box::new(task("a")),
+                    new: false,
                 },
                 TaskOp::Set {
                     task: Box::new(bad),
+                    new: false,
                 },
             ])
             .unwrap_err();
@@ -945,6 +1074,7 @@ mod tests {
         let err = file
             .apply(&[TaskOp::Set {
                 task: Box::new(cron),
+                new: false,
             }])
             .unwrap_err();
         assert_eq!(err.to_string(), "表达式的第 2 段（时）有误：25");
@@ -953,6 +1083,7 @@ mod tests {
         manual.schedule = Schedule::Manual;
         file.apply(&[TaskOp::Set {
             task: Box::new(manual),
+            new: false,
         }])
         .unwrap();
         assert!(!file.has_scheduled());
@@ -963,6 +1094,7 @@ mod tests {
         let mut file = TaskFile::default();
         file.apply(&[TaskOp::Set {
             task: Box::new(task("a")),
+            new: false,
         }])
         .unwrap();
         let run = file.add_run(Run {
@@ -985,6 +1117,7 @@ mod tests {
         let mut file = TaskFile::default();
         file.apply(&[TaskOp::Set {
             task: Box::new(task("a")),
+            new: false,
         }])
         .unwrap();
         let started = now_secs() - 90;
@@ -1088,6 +1221,7 @@ mod tests {
         let mut file = TaskFile::default();
         file.apply(&[TaskOp::Set {
             task: Box::new(task("a")),
+            new: false,
         }])
         .unwrap();
         file.add_run(Run {
@@ -1112,6 +1246,13 @@ mod tests {
         save(&path, &file).unwrap();
         std::fs::write(&path, "{").unwrap();
         assert_eq!(load(&path), file);
+        // 读不了（这里拿目录顶着）：不拿上一份顶着，空着、不许存，原处不动
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir(&path).unwrap();
+        let blocked = load(&path);
+        assert!(blocked.unreadable.is_some() && blocked.tasks.is_empty());
+        assert!(save(&path, &blocked).is_err());
+        assert!(path.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
         // 旧文件里没有的字段取默认
         let text = r#"{"tasks":[{"id":"a","name":"n","prompt":"p","repo":"/r",
@@ -1244,6 +1385,7 @@ mod tests {
         let mut file = TaskFile::default();
         file.apply(&[TaskOp::Set {
             task: Box::new(free),
+            new: false,
         }])
         .unwrap();
         let run = file.add_run(Run {
@@ -1264,6 +1406,7 @@ mod tests {
     fn set(task: &Task) -> TaskOp {
         TaskOp::Set {
             task: Box::new(task.clone()),
+            new: false,
         }
     }
 
@@ -1298,6 +1441,126 @@ mod tests {
         // 没有修订号的（新建）照常建
         file.apply(&[set(&task("a"))]).unwrap();
         assert_eq!(file.task("a").unwrap().rev, 1);
+    }
+
+    #[test]
+    fn 一次性任务停用后改了时间重新启用_没改时间或人暂停的照旧() {
+        use crate::schedule::Date;
+        let once = |hour| Schedule::Once {
+            date: Date {
+                year: 2026,
+                month: 12,
+                day: 1,
+            },
+            time: Time::new(hour, 0),
+        };
+        let mut done = task("a");
+        done.schedule = once(3);
+        done.enabled = false;
+        assert!(done.enabled_after(&once(4)));
+        assert!(!done.enabled_after(&once(3)));
+        // 周期任务停用了是人暂停的，改时间不动
+        let daily = Schedule::Daily {
+            time: Time::new(3, 0),
+        };
+        assert!(!done.enabled_after(&daily));
+        done.enabled = true;
+        assert!(done.enabled_after(&once(3)));
+    }
+
+    #[test]
+    fn 从上一份读出来的旧任务也补修订号() {
+        let dir = std::env::temp_dir().join(format!("fr-tasks-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut old = task("a");
+        old.rev = 0;
+        let text = serde_json::to_string(&TaskFile {
+            tasks: vec![old],
+            ..Default::default()
+        })
+        .unwrap();
+        std::fs::write(dir.join(BACKUP), text).unwrap();
+        // 主文件没有（或坏了）：读上一份
+        let file = load(&dir.join(FILE));
+        assert_eq!(file.task("a").unwrap().rev, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 新建时编号撞上已有的任务_拒绝不覆盖() {
+        let mut file = TaskFile::default();
+        file.apply(&[set(&task("a"))]).unwrap();
+        let mut other = task("a");
+        other.name = "别处同时新建的".into();
+        let add = TaskOp::Set {
+            task: Box::new(other),
+            new: true,
+        };
+        assert!(file.apply(&[add]).is_err());
+        assert_eq!(file.task("a").unwrap().name, "每日提交评审");
+        // 旧版的新建不带标记，发出去的 JSON 和原来一样
+        let json = serde_json::to_value(set(&task("b"))).unwrap();
+        assert!(json.get("new").is_none());
+    }
+
+    #[test]
+    fn 旧客户端整个换掉任务时_不认得的运行前检查照旧留着() {
+        let mut file = TaskFile::default();
+        let mut checked = task("a");
+        checked.check = "test -f ready".into();
+        file.apply(&[set(&checked)]).unwrap();
+        let edit = |client: &str| {
+            let mut sent = file.task("a").unwrap().clone();
+            sent.check = String::new();
+            sent.prompt = "改了".into();
+            let mut ops = vec![set(&sent)];
+            keep_unknown(&mut ops, &file, client);
+            let TaskOp::Set { task, .. } = &ops[0] else {
+                unreachable!()
+            };
+            (task.check.clone(), task.prompt.clone())
+        };
+        assert_eq!(edit("kuai/2.3.1"), ("test -f ready".into(), "改了".into()));
+        // 不报名字的（测试、探测工具）不猜
+        assert_eq!(edit(""), (String::new(), "改了".into()));
+        // 认得这个字段的客户端清空了就是清空
+        assert_eq!(edit("kuai/2.4.0"), (String::new(), "改了".into()));
+        assert_eq!(edit("kuai-cli/2.6.0"), (String::new(), "改了".into()));
+        assert_eq!(edit("别的写法"), (String::new(), "改了".into()));
+    }
+
+    #[test]
+    fn 命令提示符里指定了模型的_opencode_任务保存时拒绝() {
+        use crate::task::{ArgStyle, Confirm};
+        let mut one = task("a");
+        one.preset.command = "opencode".into();
+        one.preset.style = Some(ArgStyle::OpenCode);
+        one.launch = compose(
+            "opencode",
+            Some(ArgStyle::OpenCode),
+            "anthropic/claude",
+            "",
+            Confirm::ReadOnly,
+        );
+        assert!(one.launch.exits);
+        one.shell = vec![r"C:\Windows\System32\cmd.exe".into()];
+        assert!(check(&one).is_err());
+        // PowerShell、没选（kuaid 定）的照常
+        one.shell = vec!["pwsh.exe".into()];
+        assert!(check(&one).is_ok());
+        one.shell = Vec::new();
+        assert!(check(&one).is_ok());
+        // 交互的 OpenCode 起来以后粘贴，cmd 里也行
+        one.launch = compose(
+            "opencode",
+            Some(ArgStyle::OpenCode),
+            "",
+            "",
+            Confirm::ReadOnly,
+        );
+        one.shell = vec!["cmd.exe".into()];
+        assert!(check(&one).is_ok());
     }
 
     #[test]

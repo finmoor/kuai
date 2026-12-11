@@ -25,6 +25,8 @@ pub struct ProgramsPage {
     /// 读到的；还没读过是 None
     status: Option<Result<Programs, String>>,
     loading: bool,
+    /// 正在问的时候又要重问（装完、登录完回来）：问完再问一遍
+    again: bool,
 }
 
 impl EventEmitter<ProgramsEvent> for ProgramsPage {}
@@ -36,6 +38,7 @@ impl ProgramsPage {
             key: key.to_string(),
             status: None,
             loading: false,
+            again: false,
         };
         page.load(false, cx);
         page
@@ -48,6 +51,7 @@ impl ProgramsPage {
     /// 问主机；`refresh` 时不用它存着的（装完、登录完回来）。
     pub fn load(&mut self, refresh: bool, cx: &mut Context<Self>) {
         if self.loading {
+            self.again |= refresh;
             return;
         }
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
@@ -62,6 +66,9 @@ impl ProgramsPage {
             this.update(cx, |this, cx| {
                 this.loading = false;
                 this.status = Some(status);
+                if std::mem::take(&mut this.again) {
+                    this.load(true, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -121,7 +128,14 @@ impl ProgramsPage {
         let mut actions = h_flex().gap(px(6.)).justify_end();
         let me = state.clone();
         if state.version.is_empty() {
-            if let Some(command) = state.program.install() {
+            // 和终端里找不到程序时提示的同一条命令（Claude Code 用官方脚本，不要 Node.js）
+            let windows = (self.app.read(cx).live_conn(&self.key))
+                .is_some_and(|conn| conn.hello.os == "windows");
+            if let Some(command) = state
+                .program
+                .install(windows)
+                .map(|(command, _)| command.to_string())
+            {
                 let name = tf!("安装 {program}", program = label);
                 actions = actions.child(
                     Button::new(("program-install", index))

@@ -4,6 +4,7 @@
 //! 是它自己（并排的那几个留着）。主机页按住 Ctrl 多选后的面板（并排打开、全部连接、运行快捷命令）
 //! 也在这里。
 
+use fr_term::terminal::Typed;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 
@@ -69,15 +70,14 @@ impl SshPage {
         beside
     }
 
-    /// 终端 `from` 里敲了字：并排着、开着「同时输入」时也送进其余几个。
-    pub(super) fn typed_in(&mut self, from: &TermSlot, bytes: &[u8], cx: &mut Context<Self>) {
+    /// 终端 `from` 里敲了字：并排着、开着「同时输入」时也送进其余几个（各按自己的模式编）。
+    pub(super) fn typed_in(&mut self, from: &TermSlot, typed: &Typed, cx: &mut Context<Self>) {
         if !self.broadcast || !self.splitting() || !self.split.contains(from) {
             return;
         }
         for slot in self.split.iter().filter(|slot| *slot != from) {
             if let Some(tab) = self.tab(slot) {
-                tab.view
-                    .update(cx, |view, cx| view.mirror(bytes.to_vec(), cx));
+                tab.view.update(cx, |view, cx| view.mirror(typed, cx));
             }
         }
     }
@@ -242,7 +242,7 @@ impl SshPage {
             let overlay = self.render_overlay(host, line, server.as_ref(), &state, cx);
             let dimmed = matches!(state, SshState::Lost(_) | SshState::Offline);
             let (focus_slot, out_slot) = (line.slot.clone(), line.slot.clone());
-            let out = Self::row_button(("ssh-pane-out", index), IconName::X, cx)
+            let out = fr_ui::side_row::row_button(("ssh-pane-out", index), IconName::X, cx)
                 .cursor_pointer()
                 .tooltip(|window, cx| ui::tip(tr("移出并排"), window, cx))
                 // 不算点了这一格：眼前的那个不跟着换

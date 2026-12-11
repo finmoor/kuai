@@ -625,7 +625,9 @@ impl Workspace {
                         fr_ui::mapping::Notice::Warning(text) => {
                             Notification::warning(text.clone())
                         }
-                        fr_ui::mapping::Notice::Error(text) => Notification::error(text.clone()),
+                        fr_ui::mapping::Notice::Error(text) => {
+                            Notification::error(text.clone()).autohide(false)
+                        }
                         fr_ui::mapping::Notice::NeedWinFsp if !cfg!(windows) => {
                             Notification::warning(tr(
                                 "映射需 fuse3。请安装：sudo apt install fuse3（Fedora：sudo dnf install fuse3）。",
@@ -947,7 +949,7 @@ impl Workspace {
             others.iter().map(|ws| count(ws.read(cx), cx)).sum()
         };
         Losses {
-            terminals: self.live_terminals(cx) + sum(Workspace::open_terminals),
+            terminals: self.open_terminals(cx) + sum(Workspace::open_terminals),
             unsaved: self.unsaved_files(cx) + sum(Workspace::unsaved_files),
             busy: self.busy_repos(cx) + sum(Workspace::busy_repos),
             mapped: self.app.read(cx).mapped_open_files(),
@@ -1465,18 +1467,9 @@ impl Workspace {
             .sum()
     }
 
-    /// 一共有几个本机终端的程序正在运行（退出 Kuai 时将结束）：打开的标签页中的，加上关掉的标签页
-    /// 留下的。
-    fn live_terminals(&self, cx: &App) -> usize {
-        self.open_terminals(cx) + fr_git::repo::parked_terminals_running(cx)
-    }
-
-    /// 这个窗口打开着的标签页里的本机终端（关掉的标签页留下的另算，各窗口共用）。
+    /// 这个窗口里开在 Kuai 进程里、程序还在跑的终端（退出 Kuai 时将结束；开在 kuaid 里的不算）。
     fn open_terminals(&self, cx: &App) -> usize {
-        self.tabs
-            .iter()
-            .map(|tab| tab.view.read(cx).local_terminals_with_subs(cx))
-            .sum()
+        self.overview.read(cx).local_running(cx)
     }
 
     /// 显示着的仓库标签页（设置页盖着时也算）。
@@ -1504,6 +1497,34 @@ impl Workspace {
     fn unsafe_to_drop(tab: &RepoTab, cx: &App) -> bool {
         let view = tab.view.read(cx);
         view.unsaved_with_subs(cx) > 0 || view.busy_with_subs(cx).is_some()
+    }
+
+    /// 开着仓库 `entry` 的标签页：几个，其中有未保存的文件、正在执行操作的几个（从列表中移除仓库前
+    /// 核对）。
+    pub(crate) fn tabs_of(&self, entry: &RepoEntry, cx: &App) -> (usize, usize) {
+        let mine = self.tabs.iter().filter(|tab| tab.entry.same_repo(entry));
+        mine.fold((0, 0), |(open, busy), tab| {
+            (open + 1, busy + usize::from(Self::unsafe_to_drop(tab, cx)))
+        })
+    }
+
+    /// 仓库 `entry` 从列表中移除了：它的标签页关掉（原来只是不画了，页面还开着）。
+    pub(crate) fn drop_repo_tabs(
+        &mut self,
+        entry: &RepoEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tabs.iter().any(|tab| tab.entry.same_repo(entry)) {
+            return;
+        }
+        let was = (!self.showing_settings).then_some(self.page);
+        let front = self.front_repo();
+        self.tabs.retain(|tab| !tab.entry.same_repo(entry));
+        self.refocus(front, Page::Terms);
+        self.page_changed(was, window, cx);
+        self.persist(cx);
+        cx.notify();
     }
 
     /// 服务器被移除了：它上面的仓库的标签页跟着关掉，经它连的也关。有没保存的文件、正在做操作的
@@ -1581,7 +1602,7 @@ impl Workspace {
         for (ix, to) in repos.into_iter().rev() {
             let from = self.tabs[ix].entry.clone();
             log::info!("标签页换成同一台电脑的写法：{from:?} → {to:?}");
-            self.app.update(cx, |app, _| app.repin(&from, &to));
+            self.app.update(cx, |app, cx| app.repin(&from, &to, cx));
             if self.tabs.iter().any(|tab| tab.entry == to) {
                 self.tabs.remove(ix);
             } else {
@@ -1616,8 +1637,40 @@ impl Workspace {
         if self.send_elsewhere(&entry, cx) {
             return;
         }
+        // 开着的仓库的子仓库（标签行上固定的、「⌄」里点的）：在那个仓库里进去，和侧栏进去的是同一个
+        // 页面。原来另开一个标签页，同一个子仓库两份页面，打开的文件、草稿各是各的
+        if !self.tabs.iter().any(|tab| tab.entry.same_repo(&entry))
+            && let Some(ix) = (self.tabs.iter().enumerate())
+                .filter(|(_, tab)| tab.entry.contains(&entry))
+                .max_by_key(|(_, tab)| tab.entry.path.len())
+                .map(|(ix, _)| ix)
+        {
+            let view = self.tabs[ix].view.clone();
+            if view.update(cx, |view, cx| view.open_sub(&entry, window, cx)) {
+                self.show_page(Page::Repo(ix), window, cx);
+                return;
+            }
+        }
         let ix = self.ensure_tab(entry, window, cx);
         self.show_page(Page::Repo(ix), window, cx);
+    }
+
+    /// 打开仓库，回到它自己这一层（进着子仓库、工作树的退出来）：「⌄」里点了仓库自己。点标签是接着
+    /// 上次看的那一层。
+    fn open_root_in_side(&mut self, entry: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(entry, window, cx);
+        if let Some(view) = self.active_repo().map(|tab| tab.view.clone()) {
+            while view.update(cx, |view, cx| view.back_to_root(window, cx)) {}
+        }
+        self.apply_side(window, cx);
+    }
+
+    /// 正看着的仓库：进着子仓库、工作树时是里面那个（标签行按它选中）。
+    fn shown_repo(&self, cx: &App) -> Option<RepoEntry> {
+        match self.page {
+            Page::Repo(ix) => (self.tabs.get(ix)).map(|tab| tab.shown(cx).read(cx).entry().clone()),
+            _ => None,
+        }
     }
 
     /// 要打开的仓库是别的主机上的（也不在这台主机的工作区里），那台主机又开着窗口：交给那个窗口
@@ -1962,7 +2015,7 @@ impl Workspace {
         let app = self.app.clone();
         let view = cx.new(|cx| RepoView::new(entry.clone(), app, window, cx));
         // 仓库页要求打开另一个仓库（子模块）
-        cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+        cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
             RepoEvent::Open(entry) => this.open_in_side(entry.clone(), window, cx),
             RepoEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
             RepoEvent::Sessions(entry) => this.show_terminals_of(entry, window, cx),
@@ -1990,7 +2043,16 @@ impl Workspace {
                     overview.new_terminal_in(entry, dir, start, window, cx)
                 });
             }
-            RepoEvent::Page => this.persist(cx),
+            RepoEvent::Page => {
+                // 仓库自己换了页（工作树菜单「在文件页中打开」、子仓库里）：标题栏选的跟着实际的
+                // 走，切仓库标签、Ctrl+Tab 照它选页。原来只记下，切到别的仓库跳回原来选的那页
+                if let Some(tab) = this.active_repo()
+                    && tab.view == *view
+                {
+                    this.want_files = tab.shown(cx).read(cx).on_files();
+                }
+                this.persist(cx)
+            }
         })
         .detach();
         // 上次关这个仓库的标签页时说明框里还有没提交的内容：放回去
@@ -2072,14 +2134,14 @@ impl Workspace {
                 page => page,
             };
             self.show_page(back, window, cx);
-            // 焦点还在看不见的会话页上：放回显示出来的终端里
-            if let Some(tab) = self.active_repo() {
-                tab.shown(cx)
-                    .update(cx, |view, cx| view.focus_shown_terminal(window, cx));
-            }
         } else {
             self.show_terms(window, cx);
         }
+    }
+
+    /// Ctrl+Shift+H、欢迎页的「SSH」：到 SSH 页。
+    pub fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::Ssh, window, cx);
     }
 
     /// 到会话页（标题栏上的「会话」）。
@@ -2150,7 +2212,7 @@ impl Workspace {
                 Ok(()) => fr_ui::notes::remove(&entry, &notes, cx),
                 Err(err) => {
                     let text = tf!("填入失败：{err}", err = format!("{err:#}"));
-                    window.push_notification(Notification::error(text), cx);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
             })
             .ok();
@@ -2423,24 +2485,7 @@ impl Workspace {
         if self.page == Page::Tasks {
             return self.tasks_page.read(cx).shown_for_board();
         }
-        let view = self.active_repo()?.shown(cx);
-        let view = view.read(cx);
-        // 仓库终端页并排着：那几格都算显示着
-        let split = view.split_terminals();
-        if split.len() > 1 {
-            let board = self.board.read(cx);
-            let ids = split
-                .iter()
-                .filter_map(|(entry, number)| {
-                    let rows = board.terms_of(entry)?;
-                    let row = rows.into_iter().find(|row| row.number == *number)?;
-                    Some(row.id)
-                })
-                .collect();
-            return Some(Shown::Split(ids));
-        }
-        let (entry, number) = view.shown_terminal()?;
-        Some(Shown::Repo(entry, number))
+        None
     }
 
     fn active_repo(&self) -> Option<&RepoTab> {
@@ -2506,7 +2551,7 @@ impl Workspace {
 
     /// Ctrl+Shift+`：当前仓库再开一个终端，切到它的终端页显示它（在会话页上时开在那里）。
     pub fn new_terminal_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = fr_ui::presets::default_start(&self.active_machine(), cx);
+        let start = fr_ui::presets::default_start(&self.active_machine(cx), cx);
         self.start_terminal_in_active(start, window, cx);
     }
 
@@ -2520,7 +2565,7 @@ impl Workspace {
     ) {
         let start = match preset.is_empty() {
             true => None,
-            false => match fr_ui::presets::all(&self.active_machine(), cx)
+            false => match fr_ui::presets::all(&self.active_machine(cx), cx)
                 .into_iter()
                 .find(|p| p.id == preset)
             {
@@ -2531,11 +2576,16 @@ impl Workspace {
         self.start_terminal_in_active(start, window, cx);
     }
 
-    /// 新建终端的快捷键用哪台主机的预设：在仓库上是仓库所在的那台，别处是窗口的主机。
-    fn active_machine(&self) -> String {
+    /// 新建终端的快捷键用哪台主机的预设：新终端开在哪台就用哪台的（同侧栏右键）。在仓库上是仓库
+    /// 所在的那台；别处开在会话页选中的仓库里（可能是经这台转接的另一台），没选的是窗口的主机。
+    /// 原来别处一律用窗口主机的预设，会话页选着转接主机上的仓库时把窗口主机的命令拿到那台去跑。
+    fn active_machine(&self, cx: &App) -> String {
         match self.active_repo() {
             Some(tab) => fr_ui::machines::machine_of(&tab.entry).to_string(),
-            None => self.host.clone(),
+            None => match self.overview.read(cx).target_repo() {
+                Some(entry) => fr_ui::machines::machine_of(&entry).to_string(),
+                None => self.host.clone(),
+            },
         }
     }
 
@@ -2640,6 +2690,15 @@ impl Workspace {
         let mut rows = Vec::new();
         let mut runners = std::collections::HashMap::new();
         let keymap = &self.app.read(cx).settings.keymap;
+        // 各条做得成做不成，照实际处理它的地方的条件（原来只看 Git、文件两组要仓库页，别的选了
+        // 没反应，还记进「最近用过」）：会话页那几个只在会话页、仓库终端页接；Markdown 预览要在
+        // 文件页开着 Markdown；预设要是新终端开在的那台主机上有的（同快捷键，见 `active_machine`）
+        let shown = repo.map(|repo| repo.read(cx));
+        let on_hub = self.page == Page::Terms && !self.showing_settings;
+        let markdown = shown.is_some_and(|view| view.can_preview_markdown());
+        let presets: Vec<String> = (fr_ui::presets::all(&self.active_machine(cx), cx).into_iter())
+            .map(|preset| preset.id)
+            .collect();
         for entry in fr_ui::keymap::entries(cx) {
             // 面板自己不列；只列出来看的（终端里的键）没有可做的事
             let Some(action) = entry.make_action().filter(|_| entry.id != "quick") else {
@@ -2659,12 +2718,27 @@ impl Workspace {
                 entry.group,
                 fr_ui::keymap::Group::Git | fr_ui::keymap::Group::File
             );
+            let missing_preset = entry
+                .preset
+                .as_deref()
+                .is_some_and(|preset| !preset.is_empty() && !presets.iter().any(|p| p == preset));
+            let why_not = if needs_repo && repo.is_none() {
+                Some(tr("不在仓库页"))
+            } else if entry.group == fr_ui::keymap::Group::Hub && !on_hub {
+                Some(tr("不在会话页"))
+            } else if entry.id == "file.preview" && !markdown {
+                Some(tr("未打开 Markdown 文件"))
+            } else if missing_preset {
+                Some(tr("此主机上没有这个预设"))
+            } else {
+                None
+            };
             rows.push(CommandRow {
                 id: entry.id.clone(),
                 name,
                 group: entry.group.title().into(),
                 keys: keys.into(),
-                why_not: (needs_repo && repo.is_none()).then(|| tr("不在仓库页").into()),
+                why_not: why_not.map(Into::into),
             });
             runners.insert(entry.id.clone(), PaletteRun::Action(action));
         }
@@ -2682,7 +2756,7 @@ impl Workspace {
         let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 9] = [
             (
                 "app.open_local",
-                tr("在本机打开仓库…"),
+                tr("添加本机仓库…"),
                 tr("仓库"),
                 |this, window, cx| {
                     this.show_page(Page::Servers, window, cx);
@@ -2856,8 +2930,8 @@ impl Workspace {
     fn welcome(&self, cx: &App) -> bool {
         let app = self.app.read(cx);
         !self.showing_settings
-            // 点「添加主机…」会切到主机页，不能再被欢迎页盖住
-            && self.page != Page::Servers
+            // 点「添加主机…」会切到主机页，点「SSH」、按 Ctrl+Shift+H 会切到 SSH 页，都不能再被欢迎页盖住
+            && !matches!(self.page, Page::Servers | Page::Ssh)
             && !app.settings.welcome_skipped
             && app.settings.servers().is_empty()
             && self.tabs.is_empty()
@@ -2866,7 +2940,7 @@ impl Workspace {
                 .is_some_and(|repos| repos.is_empty())
     }
 
-    /// 欢迎页：两张卡片，底下「暂时跳过」。「连接远程主机」整张可点；「在本机开始」里列三件事
+    /// 欢迎页：三张卡片，底下「暂时跳过」。「连接远程主机」「SSH」整张可点；「在本机开始」里列三件事
     /// （打开仓库、新建项目、克隆），各点各的（`docs/design/sandbox-1126/` 第 3 题方向 A）。
     fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -2884,7 +2958,7 @@ impl Workspace {
                 .relative()
                 .flex()
                 .flex_col()
-                .w(px(290.))
+                .w(px(260.))
                 .p(px(20.))
                 .rounded(px(14.))
                 .border_1()
@@ -2986,7 +3060,7 @@ impl Workspace {
                 h_flex()
                     .flex_wrap()
                     .justify_center()
-                    // 两张一样高：短的那张把最后一行压到底
+                    // 几张一样高：短的把最后一行压到底
                     .items_stretch()
                     .gap(px(16.))
                     .child(
@@ -3034,7 +3108,7 @@ impl Workspace {
                                         local_row(
                                             "welcome-open",
                                             IconName::FolderGit2,
-                                            tr("打开仓库…"),
+                                            tr("添加本机仓库…"),
                                             true,
                                         )
                                         .on_click(
@@ -3079,6 +3153,29 @@ impl Workspace {
                                         ),
                                     ),
                             ),
+                    )
+                    .child(
+                        shell(false)
+                            .id("welcome-ssh")
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(primary))
+                            .children(head(
+                                IconName::SquareTerminal,
+                                "SSH",
+                                tr("直接登录主机的终端和文件，不安装 kuaid。"),
+                                false,
+                            ))
+                            .child(div().flex_1().min_h(px(14.)))
+                            .child(
+                                h_flex()
+                                    .gap(px(4.))
+                                    .text_size(fr_ui::ui::text_px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(primary)
+                                    .child(tr("打开 SSH 页"))
+                                    .child(Icon::new(IconName::ChevronRight).size(px(14.))),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx))),
                     ),
             )
             .child(

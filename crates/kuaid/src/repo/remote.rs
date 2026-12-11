@@ -28,11 +28,14 @@ fn last_line(text: &str) -> Option<String> {
 }
 
 /// 跑一条 git，标准错误里的进度隔一会儿报到第 `item` 项上：（成功没有，标准输出，标准错误）。
+/// 取消了的不再开始；`net`（联网的获取）可以中途结束，别的（合并会改工作区、暂存区）做完才停，
+/// 和单个仓库的写一样（中途结束会留下锁文件、改了一半的工作区）。
 fn run(
     op: &Arc<Op>,
     item: usize,
     root: &Path,
     args: &[&str],
+    net: bool,
     env: &[(String, String)],
 ) -> (bool, Vec<u8>, String) {
     if op.cancelled() {
@@ -63,9 +66,13 @@ fn run(
         Ok(started) => started,
         Err(err) => return (false, Vec::new(), format!("{err:#}")),
     };
-    op.running(item, Some(killer));
+    if net {
+        op.running(item, Some(killer));
+    }
     let collected = running.collect();
-    op.running(item, None);
+    if net {
+        op.running(item, None);
+    }
     match collected {
         Ok((out, finished)) => (finished.code == Some(0), out, finished.stderr),
         Err(err) => (false, Vec::new(), format!("{err:#}")),
@@ -95,7 +102,7 @@ pub fn fetch(op: &Arc<Op>, item: usize, root: &Path, prune: bool, env: &[(String
     if prune {
         args.push("--prune");
     }
-    match run(op, item, root, &args, env) {
+    match run(op, item, root, &args, true, env) {
         (true, _, _) => op.finish(item, ItemState::Done, "fetched", tr("已获取").into(), None),
         (false, _, stderr) => failed(op, item, stderr),
     }
@@ -110,7 +117,7 @@ pub fn pull(op: &Arc<Op>, item: usize, root: &Path, env: &[(String, String)]) {
         "--branch",
         "--untracked-files=no",
     ];
-    let (ok, out, stderr) = run(op, item, root, &check, env);
+    let (ok, out, stderr) = run(op, item, root, &check, false, env);
     if !ok {
         return failed(op, item, stderr);
     }
@@ -124,7 +131,7 @@ pub fn pull(op: &Arc<Op>, item: usize, root: &Path, env: &[(String, String)]) {
         return op.finish(item, ItemState::Skipped, "no_upstream", message, None);
     }
     // 只取当前分支的远程
-    match run(op, item, root, &["fetch", "--progress"], env) {
+    match run(op, item, root, &["fetch", "--progress"], true, env) {
         (true, _, _) => {}
         (false, _, stderr) => return failed(op, item, stderr),
     }
@@ -135,7 +142,7 @@ pub fn pull(op: &Arc<Op>, item: usize, root: &Path, env: &[(String, String)]) {
         "HEAD...@{upstream}",
         "--",
     ];
-    let (ok, out, stderr) = run(op, item, root, &count, env);
+    let (ok, out, stderr) = run(op, item, root, &count, false, env);
     // 左边只在 HEAD 上（待推送），右边只在上游（待拉取）
     let Some((ahead, behind)) = ok.then(|| compare::parse_count(&out)).flatten() else {
         return failed(op, item, stderr);
@@ -158,7 +165,7 @@ pub fn pull(op: &Arc<Op>, item: usize, root: &Path, env: &[(String, String)]) {
         return op.finish(item, ItemState::Skipped, "diverged", message, None);
     }
     let merge = ["merge", "--ff-only", "--no-edit", "@{upstream}"];
-    match run(op, item, root, &merge, env) {
+    match run(op, item, root, &merge, false, env) {
         (true, _, _) => {
             let message = fr_core::tf!("已快进 {behind} 个提交", behind);
             op.finish(item, ItemState::Done, "fast_forwarded", message, None)

@@ -278,3 +278,24 @@ fn 短的档在前() {
         .collect();
     assert_eq!(order, [("5h", ""), ("7d", ""), ("7d", "Fable")]);
 }
+
+#[test]
+fn 相对路径的_settings_算不出登录_各自一组不去读() {
+    let relative = "claude --settings work/claude.json";
+    let a = Login::of(Program::Claude, relative);
+    assert!(a.home.starts_with(UNSURE));
+    // 和不带 --settings 的默认登录分开，两条相对路径的也分开
+    assert_ne!(a, Login::of(Program::Claude, "claude"));
+    assert_ne!(
+        a,
+        Login::of(Program::Claude, "claude --settings other.json")
+    );
+    // 写在命令里的 JSON 照读
+    let inline = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"/opt/c"}}'"#;
+    assert_eq!(Login::of(Program::Claude, inline).home, "/opt/c");
+    refresh(&a, relative, true);
+    let cache = lock(cache());
+    let entry = &cache[&a];
+    assert!(entry.read.is_none());
+    assert!(entry.error.contains("--settings"), "{}", entry.error);
+}

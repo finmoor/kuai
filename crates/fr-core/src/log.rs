@@ -176,9 +176,9 @@ pub fn parse_pending(out: &[u8]) -> (Vec<Box<str>>, Vec<Box<str>>) {
     (ahead, behind)
 }
 
-/// 文件历史的参数：从 HEAD 往回，只要改过这个文件的提交，跟着改名往回找。
-pub fn file_log_args(path: &str) -> Vec<String> {
-    ["log", "--follow", "-z", FORMAT, "HEAD", "--"]
+/// 文件历史的参数：从 `from`（平常是 HEAD）往回，只要改过这个文件的提交，跟着改名往回找。
+pub fn file_log_args(path: &str, from: &str) -> Vec<String> {
+    ["log", "--follow", "-z", FORMAT, from, "--"]
         .iter()
         .map(|s| s.to_string())
         .chain([path.to_string()])

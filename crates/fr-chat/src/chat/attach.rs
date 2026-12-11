@@ -51,6 +51,26 @@ impl Draft {
 #[derive(Default)]
 pub struct Drafts(pub Vec<Draft>);
 
+/// 主机还回来的一张图（不再等代理时排着的话附的）放回附件。认不出的跳过。
+pub(crate) fn draft_of(image: &NewImage) -> Option<Draft> {
+    let format = match image.mime.as_str() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        "image/gif" => ImageFormat::Gif,
+        "image/webp" => ImageFormat::Webp,
+        _ => return None,
+    };
+    let bytes = fr_core::b64::decode(&image.data)?;
+    let name = match image.name.is_empty() {
+        true => format!("image.{}", image.mime.rsplit('/').next().unwrap_or("png")),
+        false => image.name.clone(),
+    };
+    Some(Draft::new(Attachment::Image {
+        name,
+        image: Image::from_bytes(format, bytes),
+    }))
+}
+
 /// 按扩展名看是不是图片（预览、发的时候当图片）。
 pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension()

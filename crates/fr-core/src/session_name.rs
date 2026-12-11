@@ -256,8 +256,17 @@ const PROGRAM_TAGS: [&str; 1] = ["OC | "];
 /// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`PROGRAM_TAGS`]）；
 /// 都没有的原样。
 pub fn without_status(title: &str) -> &str {
+    let rest = without_mark(title);
+    PROGRAM_TAGS
+        .iter()
+        .find_map(|tag| rest.strip_prefix(tag))
+        .map_or(rest, str::trim_start)
+}
+
+/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）；没有的原样。
+fn without_mark(title: &str) -> &str {
     let title = title.trim_start();
-    let rest = match title.chars().next() {
+    match title.chars().next() {
         Some(mark) if status_mark(mark) => {
             let after = &title[mark.len_utf8()..];
             let after = after.strip_prefix('\u{FE0F}').unwrap_or(after);
@@ -267,19 +276,22 @@ pub fn without_status(title: &str) -> &str {
             }
         }
         _ => title,
-    };
-    PROGRAM_TAGS
-        .iter()
-        .find_map(|tag| rest.strip_prefix(tag))
-        .map_or(rest, str::trim_start)
+    }
 }
 
 /// 去掉标题末尾和 `folder` 同名的「 | 目录名」。Codex（0.172）的标题是「会话标题 | 目录名」，终端开在
 /// 仓库根上时目录名就是仓库名：会话页按仓库分组、仓库标签页上都写着，再写一遍重复，还把会话标题挤成
 /// 省略号。开在子目录里的（目录名和仓库名不同）、不是这种写法的原样。不分大小写：Windows 上 kuaid
-/// 报的路径是小写的。
+/// 报的路径是小写的。前面写着程序标记的（OpenCode 的「OC | 会话名」）不是这种写法：会话名正好和
+/// 目录同名时不能当目录名去掉。
 pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
     let title = title.trim_end();
+    if PROGRAM_TAGS
+        .iter()
+        .any(|tag| without_mark(title).starts_with(tag))
+    {
+        return title;
+    }
     let folder = folder.trim();
     match title.rsplit_once(" | ") {
         Some((head, tail))
@@ -568,6 +580,12 @@ mod tests {
         assert_eq!(without_folder("repo-codex", "repo-codex"), "repo-codex");
         assert_eq!(without_folder("x|repo-codex", "repo-codex"), "x|repo-codex");
         assert_eq!(without_folder(title, ""), title);
+        // OpenCode 的会话名正好和仓库同名：不是 Codex 的写法，原样，去掉程序标记后照会话名
+        assert_eq!(without_folder("OC | kuai", "kuai"), "OC | kuai");
+        assert_eq!(
+            display_name(Some(without_folder("OC | kuai", "kuai")), None).as_deref(),
+            Some("kuai")
+        );
         // 和去状态符一起：干活时的标题
         let start = SessionStart::command("codex");
         let working = without_folder("⠼ Count to 15 and finish | repo-codex", "repo-codex");

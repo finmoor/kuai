@@ -50,6 +50,31 @@ const COLUMN: f32 = 736.;
 /// 仓库现在在哪个分支（会话页知道的话）。
 pub type BranchOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<SharedString>>;
 
+/// 对话会话交给程序的模型、思考深度（见 [`NewSession::chat_used`]）：记着的模型 `model` 不在主机报的
+/// 列表里的发空的（程序的默认）；思考深度只发显示的模型（记着的，不然是默认的）有的一档。
+fn chat_choice(caps: &Caps, model: &str, effort: &str) -> (String, String) {
+    let shown = caps
+        .model(model)
+        .or_else(|| caps.models.iter().find(|model| model.default))
+        .or_else(|| caps.models.first());
+    let effort = match shown.is_some_and(|shown| effort_levels(shown).iter().any(|e| e == effort)) {
+        true => effort.to_string(),
+        false => String::new(),
+    };
+    let model = (caps.model(model)).map(|model| model.id.clone());
+    (model.unwrap_or_default(), effort)
+}
+
+/// 启动失败放回来的首条消息 `back` 和输入框里现在的 `now` 合在一起：空的那边不算，两边都有的原来写的
+/// 接在后面。
+fn merge_prompt(now: &str, back: &str) -> String {
+    match (now.trim().is_empty(), back.trim().is_empty()) {
+        (true, _) => back.to_string(),
+        (false, true) => now.to_string(),
+        (false, false) => format!("{}\n\n{back}", now.trim_end()),
+    }
+}
+
 /// 记下的条目还认得：仓库得还在列表里；不是仓库的目录得是这台主机上开过会话的。
 fn restore_entry(
     entry: &RepoEntry,
@@ -142,6 +167,8 @@ pub struct NewSession {
     model_query: Entity<InputState>,
     /// 弹层里换了程序、模型列表还没读到：读到后有搜索框就把焦点给它（弹层关了作罢）
     search_focus: bool,
+    /// 这一页打开后重读过的读失败的模型列表（程序、命令），见 [`Self::sync_caps`]
+    caps_retried: Vec<(Agent, String)>,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
     looked: Option<(ArgStyle, String)>,
     placeholder: Option<SharedString>,
@@ -275,6 +302,7 @@ impl NewSession {
             chat_tier,
             model_query,
             search_focus: false,
+            caps_retried: Vec::new(),
             looked: None,
             placeholder: None,
             menu: TokenMenu::default(),
@@ -314,15 +342,29 @@ impl NewSession {
         cx.notify();
     }
 
-    /// 把写好的第一句话放回输入框（启动失败后重开这一页时）。
-    pub fn set_prompt(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.input
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+    /// 还没写字、没附文件。
+    pub fn is_blank(&self, cx: &App) -> bool {
+        self.input.read(cx).value().trim().is_empty() && self.drafts.read(cx).0.is_empty()
     }
 
-    /// 把附件放回去（启动失败后重开这一页时）。
-    pub fn set_drafts(&mut self, drafts: Vec<Draft>, cx: &mut Context<Self>) {
-        self.drafts.update(cx, |list, _| list.0 = drafts);
+    /// 启动失败：把写好的首条消息、附件放回来。输入框空着就填上；等的这一会儿已经写了新的，原来写的
+    /// 接在后面、附件加在后面，两份都不丢。
+    pub fn put_back(
+        &mut self,
+        text: String,
+        drafts: Vec<Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.input.read(cx).value().to_string();
+        let merged = merge_prompt(&now, &text);
+        if merged != now {
+            self.input
+                .update(cx, |input, cx| input.set_value(merged, window, cx));
+        }
+        if !drafts.is_empty() {
+            self.drafts.update(cx, |list, _| list.0.extend(drafts));
+        }
         cx.notify();
     }
 
@@ -426,11 +468,17 @@ impl NewSession {
         chat_caps::get(&self.target(), agent, &command, cx)
     }
 
-    /// 开成对话时，主机上还没问过这个程序的能力就去问（连着才问，连上后重画再来）。
-    fn sync_caps(&self, cx: &mut Context<Self>) {
-        if !self.chat_on(cx) || self.caps(cx).is_some() {
+    /// 开成对话时，主机上还没问过这个程序的能力就去问（连着才问，连上后重画再来）。读失败记在全局：
+    /// 这一页打开后再重读一次，不然关了再开也一直是失败（只重读一次，不在每次重画时反复读）。
+    fn sync_caps(&mut self, cx: &mut Context<Self>) {
+        if !self.chat_on(cx) {
             return;
         }
+        let failed = match self.caps(cx) {
+            None => false,
+            Some(CapsState::Failed(_)) => true,
+            Some(_) => return,
+        };
         let (Some(agent), Some(preset)) = (self.agent(cx), self.chosen(cx)) else {
             return;
         };
@@ -439,7 +487,27 @@ impl NewSession {
             return;
         };
         let command = picker::chat_command(&preset.command);
+        if failed {
+            let tried = (agent, command.clone());
+            if self.caps_retried.contains(&tried) {
+                return;
+            }
+            self.caps_retried.push(tried);
+        }
         cx.defer(move |cx| chat_caps::load(conn, &target, agent, &command, false, cx));
+    }
+
+    /// 「重新读取」：模型列表读失败时再去主机上问一次。
+    fn reload_caps(&mut self, cx: &mut Context<Self>) {
+        let (Some(agent), Some(preset)) = (self.agent(cx), self.chosen(cx)) else {
+            return;
+        };
+        let target = self.target();
+        let Some(conn) = self.app.read(cx).live_conn(&target) else {
+            return;
+        };
+        let command = picker::chat_command(&preset.command);
+        chat_caps::load(conn, &target, agent, &command, true, cx);
     }
 
     /// 对话会话现在选的模型：选过的（还在列表里），不然是程序的默认。
@@ -477,6 +545,15 @@ impl NewSession {
         cx.notify();
     }
 
+    /// 交给程序的模型、思考深度，和弹层显示的一致：记着的模型已不在列表里的不发（用程序的默认），思考
+    /// 深度只发显示的那个模型有的一档。模型列表还没读到时照记着的发。
+    fn chat_used(&self, cx: &App) -> (String, String) {
+        match self.caps(cx) {
+            Some(CapsState::Ready(caps)) => chat_choice(&caps, &self.chat_model, &self.chat_effort),
+            _ => (self.chat_model.clone(), self.chat_effort.clone()),
+        }
+    }
+
     /// 交给程序的速度档：选过、这个模型也有的；别的空着，用程序设置里的。
     fn chat_tier_used(&self, cx: &App) -> String {
         let Some(CapsState::Ready(caps)) = self.caps(cx) else {
@@ -507,14 +584,17 @@ impl NewSession {
             false => Vec::new(),
         };
         let chat = match (self.chat_on(cx), self.agent(cx), &preset) {
-            (true, Some(agent), Some(preset)) => Some(ChatBegin {
-                agent,
-                command: picker::chat_command(&preset.command),
-                model: self.chat_model.clone(),
-                effort: self.chat_effort.clone(),
-                tier: self.chat_tier_used(cx),
-                text: text.clone(),
-            }),
+            (true, Some(agent), Some(preset)) => {
+                let (model, effort) = self.chat_used(cx);
+                Some(ChatBegin {
+                    agent,
+                    command: picker::chat_command(&preset.command),
+                    model,
+                    effort,
+                    tier: self.chat_tier_used(cx),
+                    text: text.clone(),
+                })
+            }
             _ => None,
         };
         let (start, first) = match (&chat, &preset) {
@@ -531,9 +611,11 @@ impl NewSession {
                     command: launch.command.clone(),
                     ..Start::of(preset)
                 };
+                let repo_vars = presets::repo_vars_in(&launch.command);
                 let first = (!text.is_empty() || !drafts.is_empty()).then_some(TermLaunch {
                     launch,
                     prompt: text.clone(),
+                    repo_vars,
                 });
                 (Some(start), first)
             }
@@ -755,9 +837,9 @@ impl NewSession {
             _ => false,
         };
         let text: SharedString = match (self.chat_on(cx), skills()) {
-            (true, true) => tr("输入第一句话。@ 文件，$ 技能，/ 命令").into(),
-            (true, false) => tr("输入第一句话。@ 文件，/ 命令").into(),
-            (false, _) => tr("输入第一句话（可留空），程序启动后发送").into(),
+            (true, true) => tr("输入首条消息。@ 文件，$ 技能，/ 命令").into(),
+            (true, false) => tr("输入首条消息。@ 文件，/ 命令").into(),
+            (false, _) => tr("输入首条消息（可留空），程序启动后发送").into(),
         };
         if self.placeholder.as_ref() != Some(&text) {
             self.placeholder = Some(text.clone());
@@ -1401,8 +1483,24 @@ fn chat_columns(
         Some(CapsState::Ready(caps)) => caps,
         Some(CapsState::Failed(err)) => {
             let text = tf!("模型列表读取失败：{err}", err);
+            let view = view.clone();
+            let reload = div()
+                .id("new-caps-reload")
+                .px(px(10.))
+                .pb(px(7.))
+                .text_size(fonts::chat_px(13.))
+                .text_color(cx.theme().primary)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .child(tr("重新读取"))
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.reload_caps(cx)).ok();
+                });
             return (
-                models.child(picker::empty(text, cx)).into_any_element(),
+                models
+                    .child(picker::empty(text, cx))
+                    .child(reload)
+                    .into_any_element(),
                 efforts.child(picker::empty("—", cx)).into_any_element(),
                 None,
             );
@@ -1429,7 +1527,7 @@ fn chat_columns(
     if caps.models.is_empty() {
         models = models.child(picker::empty(tr("无模型可选"), cx));
     } else if shown.is_empty() {
-        models = models.child(picker::empty(tr("无匹配项"), cx));
+        models = models.child(picker::empty(tr("没有匹配的模型"), cx));
     }
     let first = shown.first().map(|(_, model)| model.id.clone());
     for &(index, model) in &shown {
@@ -1550,7 +1648,7 @@ fn terminal_columns(
                 .on_click(pick_model(String::new())),
         );
     } else if choices.is_empty() && all > 0 {
-        models = models.child(picker::empty(tr("无匹配项"), cx));
+        models = models.child(picker::empty(tr("没有匹配的模型"), cx));
     }
     // 上次选的不在列表里（列表还没读到、主机上没有了）：照样列出来，看得出选的是它
     let mut rows = choices;
@@ -1618,7 +1716,39 @@ fn terminal_columns(
 mod tests {
     use fr_ui::settings::{RepoEntry, SessionForm};
 
-    use super::{restore_entry, restore_path};
+    use super::{chat_choice, merge_prompt, restore_entry, restore_path};
+
+    #[test]
+    fn 对话会话发的模型和思考深度跟显示的一致() {
+        use fr_core::agent::{Caps, Model};
+        let model = |id: &str, efforts: &[&str], default: bool| Model {
+            id: id.into(),
+            efforts: efforts.iter().map(|e| e.to_string()).collect(),
+            default,
+            ..Default::default()
+        };
+        let caps = Caps {
+            models: vec![
+                model("a", &["low", "high"], true),
+                model("b", &["low"], false),
+            ],
+            ..Default::default()
+        };
+        let pair = |model: &str, effort: &str| chat_choice(&caps, model, effort);
+        assert_eq!(pair("b", "low"), ("b".into(), "low".into()));
+        // 记着的模型下架了：显示默认的 a，不发旧名字；思考深度照 a 的
+        assert_eq!(pair("gone", "high"), (String::new(), "high".into()));
+        // 这个模型没有这一档：不发
+        assert_eq!(pair("b", "high"), ("b".into(), String::new()));
+    }
+
+    #[test]
+    fn 启动失败放回首条消息时不盖掉新写的() {
+        assert_eq!(merge_prompt("", "原来的"), "原来的");
+        assert_eq!(merge_prompt("  ", "原来的"), "原来的");
+        assert_eq!(merge_prompt("新写的", ""), "新写的");
+        assert_eq!(merge_prompt("新写的\n", "原来的"), "新写的\n\n原来的");
+    }
 
     fn entry(server: Option<&str>, path: &str) -> RepoEntry {
         RepoEntry {

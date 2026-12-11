@@ -9,17 +9,45 @@ use fr_core::write::{self as w, ApplyAction};
 use serde_json::json;
 
 use super::snap::{expand, overwrite};
-use super::{Done, Fail, Run, Step, with_paths};
+use super::{Done, Fail, Run, Step, check_paths, clean_steps, with_paths};
 
-/// `repo.index.stage`
+/// `repo.index.stage`。全部暂存（不给 `paths`）不带冲突的文件：暂存它等于标记为已解决，带着冲突标记
+/// 提交进去就坏了。界面上的列表最多两万条，冲突在后面时界面看不见，这里按完整的状态排除。
 pub fn stage(run: &Run, ask: w::Stage) -> Done {
     let step = match &ask.paths {
         Some(paths) => with_paths(&["add", "-A"], paths)?,
-        None if ask.tracked_only => Step::new(&["add", "-u"]),
-        None => Step::new(&["add", "-A"]),
+        None => {
+            let all = if ask.tracked_only { "-u" } else { "-A" };
+            let conflicts = names(run, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+            if conflicts.is_empty() {
+                Step::new(&["add", all])
+            } else {
+                // 名字认不全的排除不了：不做，免得把它当成已解决暂存进去
+                check_paths(&conflicts)?;
+                // 把要暂存的一个个列出来：git add -u 不管 `:(exclude)`，冲突的照样暂存
+                let mut paths = names(run, &["diff", "--name-only", "--no-renames", "-z"])?;
+                if !ask.tracked_only {
+                    paths.extend(names(run, &["ls-files", "-o", "--exclude-standard", "-z"])?);
+                }
+                paths.retain(|path| !conflicts.contains(path));
+                if paths.is_empty() {
+                    return Ok(None);
+                }
+                with_paths(&["add", all], &paths)?
+            }
+        }
     };
     run.must(step)?;
     Ok(None)
+}
+
+/// 一条输出以 NUL 分隔的文件名的 git（`-z`）读出的文件名。
+fn names(run: &Run, args: &[&str]) -> Result<Vec<String>, Fail> {
+    let out = run.read(args)?;
+    Ok((out.split(|b| *b == 0))
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect())
 }
 
 /// `repo.index.unstage`
@@ -40,15 +68,24 @@ pub fn discard(run: &Run, ask: w::Discard) -> Done {
             name = "paths"
         )));
     }
+    // 各步先备齐（参数不对的这时就报），再动文件
+    let checkout = match ask.tracked.is_empty() {
+        true => None,
+        false => Some(with_paths(&["checkout", "-q"], &ask.tracked)?),
+    };
+    // -d：未跟踪的目录在状态里是一项，要连目录一起删
+    let clean = match ask.untracked.is_empty() {
+        true => Vec::new(),
+        false => clean_steps(&["-f", "-d", "-q"], &ask.untracked)?,
+    };
     let mut files = ask.tracked.clone();
     files.extend(expand(run, &ask.untracked));
     overwrite(run, files, false, false, |run| {
-        if !ask.tracked.is_empty() {
-            run.must(with_paths(&["checkout", "-q"], &ask.tracked)?)?;
+        if let Some(step) = checkout {
+            run.must(step)?;
         }
-        if !ask.untracked.is_empty() {
-            // -d：未跟踪的目录在状态里是一项，要连目录一起删
-            run.must(with_paths(&["clean", "-f", "-d", "-q"], &ask.untracked)?)?;
+        for step in clean {
+            run.must(step)?;
         }
         Ok(())
     })
@@ -56,10 +93,12 @@ pub fn discard(run: &Run, ask: w::Discard) -> Done {
 
 /// `repo.index.apply`：重新比一遍，和显示的那份（`rev`）对上才按选中的生成补丁。
 pub fn apply(run: &Run, ask: w::Apply) -> Done {
+    // 和看的时候一样的上限：看得到的改动按行做时重读出来也是完整的
     let diff = DiffAsk {
         from: ask.from.clone(),
         paths: ask.paths.clone(),
         context: ask.context,
+        max_bytes: Some(fr_core::repo::PATCH_VIEW_MAX),
         ..DiffAsk::new(String::new(), ask.to.clone())
     };
     let (read, bytes) = super::super::read::diff(&run.root, &diff)

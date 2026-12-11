@@ -594,17 +594,26 @@ impl Driver for Claude {
             .remove(&ask.id)
             .context(tr("此问题已回答"))?;
         let response = permission_response(&pending, ask, answer);
-        if response["behavior"] == "deny" {
-            inner.handler.declined.insert(pending.tool_use_id.clone());
-        }
-        inner.write(&json!({
+        let denied = response["behavior"] == "deny";
+        let written = inner.write(&json!({
             "type": "control_response",
             "response": {
                 "subtype": "success",
                 "request_id": ask.id,
                 "response": response,
             },
-        }))
+        }));
+        // 没写进去：放回待答，卡片还能再点（同 OpenCode）
+        match (&written, denied) {
+            (Ok(()), true) => {
+                inner.handler.declined.insert(pending.tool_use_id.clone());
+            }
+            (Ok(()), false) => {}
+            (Err(_), _) => {
+                inner.handler.asks.insert(ask.id.clone(), pending);
+            }
+        }
+        written
     }
 
     fn interrupt(&self) -> Result<()> {

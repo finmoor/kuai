@@ -73,11 +73,12 @@ pub fn record_error(source: &str, text: &str) {
 }
 
 /// 最近的错误，一行一条（新的在后）。
-fn errors_text() -> Vec<String> {
+fn errors_text(only: Option<&dyn Fn(&str) -> bool>) -> Vec<String> {
     ERRORS
         .lock()
         .unwrap()
         .iter()
+        .filter(|entry| only.is_none_or(|only| only(&entry.source)))
         .map(|entry| {
             let text = entry.text.replace(['\r', '\n'], " ");
             format!(
@@ -157,6 +158,8 @@ struct Target {
     via: Option<String>,
     auth: Auth,
     identity_file: Option<String>,
+    /// 复制时另外要藏的地址：转接时沿路各台的（转接的那台、它经过的跳板机、目标在它名单里的地址）
+    relay: Vec<String>,
 }
 
 impl Target {
@@ -165,6 +168,15 @@ impl Target {
             let via_name = app
                 .server(via)
                 .map_or_else(|| via.to_string(), |s| s.name.clone());
+            // 沿路的地址：这边名单里转接的那台和它的跳板机，那台名单里的目标和目标的跳板机
+            let mut relay: Vec<String> = (app.settings.route(via).into_iter())
+                .map(|jump| jump.destination.clone())
+                .collect();
+            relay.extend(app.server(via).map(|s| s.destination.clone()));
+            if let Some(Ok((far, jumps))) = (app.machine(via)).map(|m| m.store.route(server)) {
+                relay.extend(jumps.iter().map(|jump| jump.destination.clone()));
+                relay.push(far.destination.clone());
+            }
             return Some(Target {
                 id: id.to_string(),
                 name: {
@@ -180,6 +192,7 @@ impl Target {
                 via: Some(via_name),
                 auth: Auth::Key,
                 identity_file: None,
+                relay,
             });
         }
         let server: &Server = app.server(id)?;
@@ -197,6 +210,7 @@ impl Target {
             via: None,
             auth: server.auth,
             identity_file: server.identity_file.clone(),
+            relay: Vec::new(),
         })
     }
 
@@ -506,12 +520,15 @@ fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Host
         steps[layout.git()].skip(tr("主机无法运行 kuaid"));
         return;
     }
-    // 系统对、CPU 架构这一版不支持（ARM 的主机）：不再说「首次连接时自动安装」
-    if !probe.arch_supported {
+    // 系统对、安装包里没有这种 CPU 架构的 kuaid（ARM 的主机）：装不了；主机上已有能用的照样连得上
+    if !probe.arch_supported && probe.kuaid != Some(true) {
         kuaid.set(
             State::Bad,
-            tf!("不支持 {arch} 架构的主机", arch = &probe.arch),
-            tf!("{system} · 请改用 x86_64（amd64）的主机", system),
+            tf!("安装包未包含 {arch} 架构的 kuaid", arch = &probe.arch),
+            tf!(
+                "{system} · 无法安装；主机上已有可用的 kuaid 时仍可连接",
+                system
+            ),
         );
         steps[layout.git()].skip(tr("主机无法运行 kuaid"));
         return;
@@ -618,8 +635,72 @@ impl Redact {
         for (from, to) in &self.pairs {
             out = out.replace(from, to);
         }
-        hide_ipv4(&out)
+        hide_accounts(&hide_ipv6(&hide_ipv4(&out)))
     }
+}
+
+/// 文字里的 IPv6 地址换成 `<地址>`：前后不挨着字母、数字，只有十六进制数和冒号（可以夹 IPv4 的点），
+/// 带 `::` 或者有 7 个冒号的。时刻（`12:34:56`）、Rust 的路径（`a::b`）不算。
+fn hide_ipv6(text: &str) -> String {
+    let label = format!("<{}>", tr("地址"));
+    let chars: Vec<char> = text.chars().collect();
+    let part = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let starts = part(chars[i]) && (i == 0 || !(word(chars[i - 1]) || chars[i - 1] == ':'));
+        if starts {
+            let end = (i..chars.len())
+                .find(|&at| !part(chars[at]))
+                .unwrap_or(chars.len());
+            let run: String = chars[i..end].iter().collect();
+            let run = run.trim_end_matches('.');
+            let end = i + run.chars().count();
+            let colons = run.matches(':').count();
+            let bounded = chars.get(end).is_none_or(|&c| !word(c));
+            let hex = run.chars().any(|c| c.is_ascii_hexdigit());
+            if bounded && hex && (run.contains("::") || colons == 7) {
+                out.push_str(&label);
+                i = end;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 文字里 `账号@主机` 的账号换成 `<用户>`（ssh 的原话里常带着登录用的账号）。
+fn hide_accounts(text: &str) -> String {
+    let label = format!("<{}>", tr("用户"));
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if name(chars[i]) && (i == 0 || !name(chars[i - 1])) {
+            let end = (i..chars.len())
+                .find(|&at| !name(chars[at]))
+                .unwrap_or(chars.len());
+            // 后面跟着 @ 和主机名（或者已经换掉的 `<…>`）
+            let host = chars
+                .get(end + 1)
+                .is_some_and(|&c| c.is_alphanumeric() || c == '<' || c == '[');
+            if chars.get(end) == Some(&'@') && host {
+                out.push_str(&label);
+                i = end;
+                continue;
+            }
+            out.extend(&chars[i..end]);
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// 文字里的 IPv4 地址换成 `<地址>`。
@@ -762,8 +843,9 @@ fn steps_text(target: &Target, steps: &[Step]) -> String {
     out
 }
 
-fn errors_section() -> String {
-    let errors = errors_text();
+/// 最近的错误那一段；`only` 给了只列来源（主机、仓库的名字）对得上的。
+fn errors_section(only: Option<&dyn Fn(&str) -> bool>) -> String {
+    let errors = errors_text(only);
     let mut out = tf!("最近的错误（最多 {n} 条）", n = MAX_ERRORS);
     out.push('\n');
     match errors.is_empty() {
@@ -878,6 +960,7 @@ impl Diagnose {
             via: None,
             auth: server.auth,
             identity_file: server.identity_file.clone(),
+            relay: Vec::new(),
         };
         let test = FormTest {
             // 测试用不着转发 ssh-agent
@@ -1037,11 +1120,14 @@ impl Diagnose {
 
     /// 复制出去的文字。
     fn report(&self) -> String {
+        // 藏地址时只附这台的（别的主机的报错里有它们的地址，表里没有）
+        let mine = [Some(self.target.name.as_str()), self.target.via.as_deref()];
+        let related = |source: &str| mine.contains(&Some(source));
         let text = format!(
             "{}\n{}\n{}",
             header(self.at),
             steps_text(&self.target, &self.shown_steps()),
-            errors_section()
+            errors_section(self.hide.then_some(&related as &dyn Fn(&str) -> bool))
         );
         match self.hide {
             true => self.redact().apply(&text),
@@ -1057,6 +1143,10 @@ impl Diagnose {
         );
         for (ix, (_, destination)) in self.target.jumps.iter().enumerate() {
             let label = format!("<{}>", tf!("跳板机 {n}", n = ix + 1));
+            redact.host(destination, &label);
+        }
+        for (ix, destination) in self.target.relay.iter().enumerate() {
+            let label = format!("<{}>", tf!("转接主机 {n}", n = ix + 1));
             redact.host(destination, &label);
         }
         redact
@@ -1353,7 +1443,7 @@ impl Summary {
             tr("各主机最新连接结果"),
             hosts,
             String::new(),
-            errors_section()
+            errors_section(None)
         );
         match self.hide {
             true => redact.apply(&text),
@@ -1434,6 +1524,7 @@ mod tests {
             via: None,
             auth: Auth::Key,
             identity_file: None,
+            relay: Vec::new(),
         }
     }
 
@@ -1624,6 +1715,26 @@ mod tests {
         assert_eq!(hide_ipv4("at 10.0.0.1."), "at <地址>.");
         assert_eq!(hide_ipv4("v300.1.1.1"), "v300.1.1.1");
         assert_eq!(hide_ipv4("999.1.1.1"), "999.1.1.1");
+    }
+
+    /// 表里没有的（转接时目标的地址只在那台的名单里）：IPv6 和账号照样藏，时刻、路径不误伤。
+    #[test]
+    fn 表里没有的_ipv6_和账号也藏() {
+        let redact = Redact { pairs: Vec::new() };
+        let text = "root@[2001:db8::7]:22 拒绝 · fe80::1 · 2001:0db8:85a3:0000:0000:8a2e:0370:7334\n\
+                    12-11 15:30:13 · fr_core::store · deploy@build.example.com: Permission denied";
+        assert_eq!(
+            redact.apply(text),
+            "<用户>@[<地址>]:22 拒绝 · <地址> · <地址>\n\
+             12-11 15:30:13 · fr_core::store · <用户>@build.example.com: Permission denied"
+        );
+        // 转接的目标：沿路的地址在表里
+        let mut redact = Redact { pairs: Vec::new() };
+        redact.host("ops@far.example.com", "<转接主机 1>");
+        assert_eq!(
+            redact.apply("ssh: connect to far.example.com: refused"),
+            "ssh: connect to <转接主机 1>: refused"
+        );
     }
 
     #[test]

@@ -470,6 +470,8 @@ impl Core {
             let launch = preset.as_ref().map(|preset| TermLaunch {
                 launch: task::compose(&preset.command, style, model, effort, Confirm::default()),
                 prompt: text.clone(),
+                // 命令里的仓库变量由 kuaid 照仓库换掉（电脑上开终端也是）
+                repo_vars: fr_core::preset::repo_vars_in(&preset.command),
             });
             let start = preset
                 .as_ref()

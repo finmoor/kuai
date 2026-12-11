@@ -322,8 +322,8 @@ impl Target {
     }
 
     /// 地址里有没有 [`Self::parse`] 解释不了、会悄悄丢掉或者原样交给 ssh 的部分：方括号后面跟的
-    /// 不是「:端口」、只有左方括号、一个冒号后面不是端口、主机名里有空白。表单保存和测试连接前拿它
-    /// 校验，免得填错的地址被改成另一个目标。
+    /// 不是「:端口」、只有左方括号、一个冒号后面不是端口、主机名里有空白，或者主机名不是
+    /// [`Self::plain_host`]。表单保存和测试连接前拿它校验，免得填错的地址被改成另一个目标。
     pub fn well_formed(destination: &str) -> bool {
         let text = destination.trim();
         let rest = text
@@ -334,7 +334,7 @@ impl Target {
         if rest.chars().any(char::is_whitespace) {
             return false;
         }
-        match rest.strip_prefix('[') {
+        let shape = match rest.strip_prefix('[') {
             Some(inner) => inner.split_once(']').is_some_and(|(host, tail)| {
                 !host.is_empty() && (tail.is_empty() || tail.strip_prefix(':').is_some_and(port))
             }),
@@ -344,7 +344,19 @@ impl Target {
                 Some((_, tail)) if !tail.contains(':') => port(tail),
                 _ => true,
             },
-        }
+        };
+        shape && Self::plain_host(&Self::parse(text).host)
+    }
+
+    /// 主机名能不能原样交给 ssh：经跳板机时它是 `ProxyCommand` 里的 `%h`，ssh 把它拼进一条交给
+    /// shell（Windows 上是 cmd）执行的命令。只认字母、数字（含 ssh 配置里起的中文别名）和 `.`、`-`、
+    /// `_`、`:`（IPv6），开头不能是 `-`。
+    pub fn plain_host(host: &str) -> bool {
+        !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
     }
 
     /// `user@host:port`，没有的段不写。VS Code 的 Remote-SSH 认这种写法。
@@ -427,12 +439,27 @@ mod tests {
             "ssh://u@[2001:db8::1]:2222",
             "[::1]",
             "u@2001:db8::1",
+            "dev_01.example.com",
+            "开发机",
         ] {
             assert!(Target::well_formed(good), "{good}");
         }
         // 方括号后面多了东西、只有左方括号、一个冒号后面不是端口、有空格：parse 会丢掉或者原样交给 ssh
         for bad in [
             "[::1]xyz", "[::1]:", "[::1", "::1]", "dev:abc", "dev:", "my host",
+        ] {
+            assert!(!Target::well_formed(bad), "{bad}");
+        }
+        // 主机名里有 shell 的元字符：经跳板机时会被 ProxyCommand 当命令执行
+        for bad in [
+            "root@host;calc",
+            "u@a&b",
+            "u@$(id)",
+            "u@`id`",
+            "u@h|x",
+            "u@-oProxyCommand=x",
+            "u@h%x",
+            "u@",
         ] {
             assert!(!Target::well_formed(bad), "{bad}");
         }

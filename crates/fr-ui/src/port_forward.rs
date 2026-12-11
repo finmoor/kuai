@@ -159,13 +159,13 @@ fn start(
         handle
             .update(cx, |_, window, cx| match opened {
                 Ok((local, stream)) => {
-                    keep((host, port), local, stream, cx);
+                    keep((host, port), local, stream, handle, cx);
                     // 转发上了不另提示（浏览器打开了就是）；停止在主机页的 ⋯ 里
                     open_local(local, &tail, window, cx);
                 }
                 Err(err) => {
                     let text = tf!("端口转发失败：{err}", err);
-                    window.push_notification(Notification::error(text).autohide(false), cx);
+                    window.push_notification(crate::failure::from_text(&text), cx);
                 }
             })
             .ok();
@@ -173,19 +173,43 @@ fn start(
     .detach();
 }
 
-/// 记下开起来的一条，守着它：断了就从表里拿掉，下次点重新转。
-fn keep(key: (String, u16), local: u16, mut stream: ForwardStream, cx: &mut App) {
+/// 记下开起来的一条，守着它：自己断了就从表里拿掉、在发起的窗口 `window` 里说一声（停止的是先从表里
+/// 拿掉，不提示），下次点重新转。
+fn keep(
+    key: (String, u16),
+    local: u16,
+    mut stream: ForwardStream,
+    window: AnyWindowHandle,
+    cx: &mut App,
+) {
     let forwards = cx.default_global::<Forwards>();
     forwards.serial += 1;
     let serial = forwards.serial;
     let at = key.clone();
     let keep = cx.spawn(async move |cx| {
-        while let Some(Ok(_)) = stream.next().await {}
+        let ended = loop {
+            match stream.next().await {
+                Some(Ok(_)) => continue,
+                Some(Err(err)) => break Some(format!("{err:#}")),
+                None => break None,
+            }
+        };
         cx.update(|cx| {
             let forwards = cx.default_global::<Forwards>();
-            if (forwards.open.get(&at)).is_some_and(|forward| forward.serial == serial) {
-                forwards.open.remove(&at);
+            if !(forwards.open.get(&at)).is_some_and(|forward| forward.serial == serial) {
+                return;
             }
+            forwards.open.remove(&at);
+            // 列着转发的地方跟着重画
+            cx.refresh_windows();
+            let text = match ended {
+                Some(err) => tf!("端口转发已断开：{err}", err),
+                None => tr("端口转发已断开").to_string(),
+            };
+            let shown = window.update(cx, |_, window, cx| {
+                window.push_notification(Notification::warning(text), cx)
+            });
+            drop(shown);
         });
     });
     let forward = Forward {

@@ -74,8 +74,8 @@ pub fn open_in_browser(
     crate::shell::report(opened, window, cx);
 }
 
-/// 这次运行里「用默认程序打开」下载过的副本（按仓库根和路径记）：同一个文件再打开时，主机上的没变、
-/// 本机也没改过，就直接打开那一份，不再下一遍。
+/// 这次运行里「用默认程序打开」下载过的副本（按哪台电脑、仓库根和路径记）：同一个文件再打开时，
+/// 主机上的没变、本机也没改过，就直接打开那一份，不再下一遍。
 struct Copy {
     path: PathBuf,
     /// 下载好时的修改时间：变了就是在本机改过（这份不传回去，改过的不拿来复用）
@@ -83,7 +83,19 @@ struct Copy {
     remote: FsStat,
 }
 
-static COPIES: Mutex<Option<HashMap<(String, String), Copy>>> = Mutex::new(None);
+/// 副本按（电脑的标识、仓库根、路径）记。只按仓库根和路径记的话，两台主机上同一路径、大小和修改
+/// 时间碰巧一样的文件会打开成另一台的那一份。
+type CopyKey = (String, String, String);
+
+static COPIES: Mutex<Option<HashMap<CopyKey, Copy>>> = Mutex::new(None);
+
+/// 通道连的是哪台电脑（[`fr_channel::Hello::machine`]）。本机的是空串。
+fn machine_of(channel: &Channel) -> String {
+    match channel {
+        Channel::Local => String::new(),
+        Channel::Remote(conn) => conn.hello.machine.clone(),
+    }
+}
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
@@ -112,7 +124,7 @@ pub fn open_copy(channel: Channel, repo: &str, path: &str, window: &mut Window, 
                     return;
                 }
             };
-            let key = (repo.clone(), path.clone());
+            let key = (machine_of(&channel), repo.clone(), path.clone());
             let reuse = {
                 let copies = COPIES.lock().unwrap_or_else(|err| err.into_inner());
                 copies
@@ -164,7 +176,7 @@ fn download_and_open(
     let dest = crate::copies::new_copy_dir().join(crate::copies::local_file_name(&name));
     log::info!("下载 {path} 到本机后用默认程序打开");
     let mut stream = channel.fs_download(&repo, &path, dest.clone());
-    let key = (repo, path);
+    let key = (machine_of(&channel), repo, path);
     window
         .spawn(cx, async move |cx| {
             let mut said = false;

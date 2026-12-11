@@ -13,13 +13,17 @@ use fr_core::tasks::{
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{ConfirmArg, MissedArg, OverlapArg, TaskCmd, TaskFields, WorktreeArg};
+use super::args::{ConfirmArg, MissedArg, OverlapArg, TaskCmd, TaskFields, Toggle, WorktreeArg};
 use super::client::Client;
 use super::data::{is_dir, read_json, repo_path, toggle};
 use super::out::{self, Ctx, Table};
 
 /// 等运行结束时多久看一次
 const POLL: Duration = Duration::from_secs(2);
+/// 连着这么多次看到命令跑完了才算：一次没动静可能是程序还没起来
+const CALM: u32 = 2;
+/// 命令跑完以后等这么久再读运行记录：最后一行由常驻进程隔几秒记一次（`tasks::TICK`）
+const NOTED: Duration = Duration::from_secs(6);
 
 fn tasks(client: &mut Client) -> Result<TaskFile> {
     let mut file: TaskFile = client.call_as(fr_core::protocol::method::TASK_GET, json!({}))?;
@@ -92,6 +96,14 @@ fn state_of(task: &Task) -> &'static str {
     }
 }
 
+/// 运行实际开始的时刻，按主机的时区（和桌面一样；不知道主机时区时按本机的）。
+fn started_at(file: &TaskFile, run: &Run) -> String {
+    match &file.clock {
+        Some(clock) if run.started > 0 => out::wall(clock.wall_at(run.started)),
+        _ => out::local(run.started),
+    }
+}
+
 /// 下次运行（主机的本地时间）。
 fn next_run(file: &TaskFile, task: &Task) -> String {
     let Some(clock) = &file.clock else {
@@ -105,8 +117,11 @@ fn next_run(file: &TaskFile, task: &Task) -> String {
         .unwrap_or_default()
 }
 
+/// 一次运行的状态，和任务页一致（能由运行记录定下的那几种）。
 fn outcome_text(run: &Run) -> String {
     match run.outcome {
+        Outcome::Started if run.detached => tr("已转为会话").into(),
+        Outcome::Started if run.ended.is_some() && run.unseen => tr("待查看").into(),
         Outcome::Started if run.ended.is_some() => tr("已结束").into(),
         Outcome::Started => tr("运行中").into(),
         Outcome::Skipped => tf!("已跳过：{reason}", reason = task_text::reason(&run.reason)),
@@ -122,6 +137,79 @@ fn run_json(run: &Run) -> Value {
     let mut value = serde_json::to_value(run).unwrap_or_default();
     out::times(&mut value, &["started", "ended", "term_at"], &[]);
     value
+}
+
+/// `task run --wait` 跟着运行 `id`：等代理的等它启动；启动了等这次的命令跑完（程序退出回到 shell、
+/// 交互的 AI 程序答完停在输入上，见 [`finished`]），或者会话结束。返回最后看到的运行记录和超时没有。
+fn follow_run(
+    client: &mut Client,
+    id: &str,
+    stays: bool,
+    limit: Option<Duration>,
+) -> Result<(Run, bool)> {
+    let started = std::time::Instant::now();
+    let mut calm = 0;
+    loop {
+        std::thread::sleep(POLL);
+        let file = tasks(client)?;
+        let Some(run) = file.runs.iter().find(|item| item.id == id).cloned() else {
+            bail!("{}", tr("运行记录已删除"));
+        };
+        match run.outcome {
+            Outcome::Skipped | Outcome::Failed => bail!("{}", outcome_text(&run)),
+            Outcome::Started if run.ended.is_some() => return Ok((run, false)),
+            // 命令还没输完的不看
+            Outcome::Started if !run.pending => {
+                calm = match finished(client, &run, stays)? {
+                    true => calm + 1,
+                    false => 0,
+                };
+                if calm >= CALM {
+                    // 交互的 AI 程序已经停了好几秒，最后的回复记上了；命令刚退出的等常驻进程记上
+                    if !stays {
+                        std::thread::sleep(NOTED);
+                    }
+                    let file = tasks(client)?;
+                    let now = file.runs.iter().find(|item| item.id == id).cloned();
+                    return Ok((now.unwrap_or(run), false));
+                }
+            }
+            _ => {}
+        }
+        if limit.is_some_and(|limit| started.elapsed() >= limit) {
+            return Ok((run, true));
+        }
+    }
+}
+
+/// 这次运行的终端里命令跑完了没有：和常驻进程判断「上一次仍在运行」同一个规矩
+/// （[`crate::tasks::running`]）。会话没了、程序退出了算跑完。
+fn finished(client: &mut Client, run: &Run, stays: bool) -> Result<bool> {
+    use fr_core::protocol::{ApiError, ErrorCode, TermInfo};
+    let Some(term) = run.term.as_deref() else {
+        return Ok(true);
+    };
+    let got = client.call_as::<TermInfo>(
+        fr_core::protocol::method::SESSION_GET,
+        json!({ "id": term }),
+    );
+    let info = match got {
+        Ok(info) => info,
+        Err(err) if ApiError::code_of(&err) == Some(ErrorCode::NotFound) => return Ok(true),
+        Err(err) => return Err(err),
+    };
+    let ms = Duration::from_millis;
+    let glance = crate::term::Glance {
+        alive: info.alive,
+        column: None,
+        quiet: info.idle_ms.map(ms),
+        work: info.work_ms.map(ms),
+        entered: None,
+        viewed: None,
+    };
+    // 列不出程序的（旧版本、刚换过程序）当作还在跑
+    let busy = || (info.programs.as_ref()).is_none_or(|programs| !programs.is_empty());
+    Ok(!crate::tasks::running(stays, &glance, info.age, busy))
 }
 
 pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
@@ -150,7 +238,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             .cap(1, 32);
             for task in &file.tasks {
                 let last = (file.runs_of(&task.id).next())
-                    .map(|run| format!("{} {}", out::local(run.started), outcome_text(run)))
+                    .map(|run| format!("{} {}", started_at(&file, run), outcome_text(run)))
                     .unwrap_or_default();
                 table.row(vec![
                     task.id.clone(),
@@ -192,7 +280,14 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 (tr("运行前检查"), task.check.clone()),
                 (tr("新建工作树"), worktree.into()),
                 (tr("替程序信任目录"), out::yes_no(task.trust)),
-                (tr("保留会话"), task_text::keep(task.keep)),
+                // 交互的 AI 程序闲置久了自己结束，不按保留会话的数目结束
+                (
+                    tr("保留会话"),
+                    match task.stays() {
+                        true => String::new(),
+                        false => task_text::keep(task.keep),
+                    },
+                ),
                 (tr("错过的运行"), task_text::missed(task.missed).into()),
                 (
                     tr("上次运行尚未结束时"),
@@ -243,7 +338,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 table.row(vec![
                     run.id.clone(),
                     name(&run.task),
-                    out::local(run.started),
+                    started_at(&file, run),
                     outcome_text(run),
                     run.term.clone().unwrap_or_default(),
                     run.seconds.map(out::span).unwrap_or_default(),
@@ -252,17 +347,29 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             }
             table.print()
         }
-        TaskCmd::Run { task, wait } => {
-            let id = find(&file, &task)?.id.clone();
-            let run: Run =
-                client.call_as(fr_core::protocol::method::TASK_RUN, json!({ "id": id }))?;
-            if run.outcome != Outcome::Started {
+        TaskCmd::Run {
+            task,
+            wait,
+            timeout,
+        } => {
+            let limit = timeout.as_deref().map(out::parse_span).transpose()?;
+            let task = find(&file, &task)?.clone();
+            let run: Run = client.call_as(
+                fr_core::protocol::method::TASK_RUN,
+                json!({ "id": task.id }),
+            )?;
+            // 等代理就绪的已经交给常驻进程了（就绪后照常运行），不是失败
+            if matches!(run.outcome, Outcome::Skipped | Outcome::Failed) {
                 bail!("{}", outcome_text(&run));
             }
             if !wait {
                 return match (ctx.json, ctx.quiet) {
                     (true, _) => out::json(&run_json(&run)),
                     (_, true) => out::ids([run.id.as_str()]),
+                    _ if run.outcome == Outcome::Waiting => {
+                        outln!("{}", outcome_text(&run));
+                        Ok(())
+                    }
                     _ => {
                         let term = run.term.clone().unwrap_or_default();
                         outln!(
@@ -273,42 +380,57 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     }
                 };
             }
-            let ended = loop {
-                std::thread::sleep(POLL);
-                let file = tasks(&mut client)?;
-                let Some(now) = file.runs.iter().find(|item| item.id == run.id) else {
-                    bail!("{}", tr("运行记录已删除"));
-                };
-                if now.ended.is_some() {
-                    break now.clone();
-                }
-            };
-            match ctx.json {
-                true => out::json(&run_json(&ended)),
-                false => {
-                    outln!("{}", ended.last);
-                    Ok(())
-                }
+            // 旧版的常驻进程等代理时不给编号，跟不了
+            if run.id.is_empty() {
+                bail!("{}", tr("主机的常驻进程版本过旧，无法等待此次运行"));
+            }
+            let (done, expired) = follow_run(&mut client, &run.id, task.stays(), limit)?;
+            match (ctx.json, ctx.quiet) {
+                (true, _) => out::json(&run_json(&done))?,
+                (_, true) => out::ids([done.id.as_str()])?,
+                _ => outln!("{}", done.last),
+            }
+            match expired {
+                true => Err(out::failed(tr("等待超时：程序仍在运行"))),
+                false => Ok(()),
             }
         }
         TaskCmd::Enable { tasks: wanted } => enable(&mut client, &file, wanted, true),
         TaskCmd::Disable { tasks: wanted } => enable(&mut client, &file, wanted, false),
         TaskCmd::Add(fields) => {
             let store = client.store()?;
-            let mut task = match &fields.from {
-                Some(path) => read_json(path)?,
-                None => blank(),
+            // 文件里写了 `trust`（明确关掉的也算）照它；没写的才按新建的默认
+            let (mut task, has_trust) = match &fields.from {
+                Some(path) => {
+                    let value: Value = read_json(path)?;
+                    let has_trust = mentions_trust(&value);
+                    (task_of(path, value)?, has_trust)
+                }
+                None => (blank(), false),
             };
             task.id = new_id(&file);
             task.rev = 0;
-            edit(&mut task, &fields, &store, &file, &mut client, true)?;
-            let id = task.id.clone();
-            apply(
-                &mut client,
-                vec![TaskOp::Set {
-                    task: Box::new(task),
-                }],
-            )?;
+            edit(&mut task, &fields, &store, &file, &mut client, !has_trust)?;
+            // 新建：编号撞上别处同时新建的，主机拒绝（不覆盖），换个编号再试
+            let mut tries = 0;
+            let id = loop {
+                let id = task.id.clone();
+                let op = TaskOp::Set {
+                    task: Box::new(task.clone()),
+                    new: true,
+                };
+                match apply(&mut client, vec![op]) {
+                    Ok(_) => break id,
+                    Err(err) => {
+                        let now = tasks(&mut client)?;
+                        tries += 1;
+                        if tries >= 3 || now.task(&id).is_none() {
+                            return Err(err);
+                        }
+                        task.id = new_id(&now);
+                    }
+                }
+            };
             match (ctx.json, ctx.quiet) {
                 (true, _) => out::json(&json!({ "id": id })),
                 (_, true) => out::ids([id.as_str()]),
@@ -332,6 +454,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 &mut client,
                 vec![TaskOp::Set {
                     task: Box::new(task),
+                    new: false,
                 }],
             )?;
             Ok(())
@@ -357,6 +480,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Screen { run } => {
+            out::raw_only(ctx)?;
             let found = (file.runs.iter())
                 .find(|item| item.id == run)
                 .ok_or_else(|| out::not_found(trc("对象", "运行记录"), &run))?;
@@ -369,6 +493,11 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             let mut stdout = out::stdout();
             stdout.write_all(&bytes)?;
             stdout.write_all(b"\x1b[0m\r\n")?;
+            // 和任务页打开存下的画面一样，算看过了
+            if found.unseen {
+                let run = found.id.clone();
+                apply(&mut client, vec![TaskOp::Seen { run }])?;
+            }
             Ok(())
         }
     }
@@ -423,14 +552,73 @@ fn blank() -> Task {
     }
 }
 
-/// 照选项改任务，再按预设、模型、思考深度、需要确认时重新拼命令。`new`：新建的。
+/// `--from` 的文件里写了 `trust` 没有（明确关掉的也算写了）。
+fn mentions_trust(value: &Value) -> bool {
+    value.get("trust").is_some()
+}
+
+/// 存下去的「替程序信任目录」：给了 `--trust` 照它；`default_trust` 时按新建的默认（`asks`：会问
+/// 信任的程序替它信任）；不然照原来的 `current`。
+fn trust_of(given: Option<Toggle>, default_trust: bool, current: bool, asks: bool) -> bool {
+    match (given, default_trust) {
+        (Some(_), _) => toggle(given, current),
+        (None, true) => asks,
+        (None, false) => current,
+    }
+}
+
+/// `--from` 读出来的 JSON 当任务读。
+fn task_of(path: &std::path::Path, value: Value) -> Result<Task> {
+    serde_json::from_value(value).map_err(|err| {
+        out::usage(tf!(
+            "{path} 的内容无效：{err}",
+            path = path.display(),
+            err = err
+        ))
+    })
+}
+
+/// 「需要确认时」各种的参数写法（`--confirm` 的值）。
+const CONFIRMS: [(Confirm, &str); 5] = [
+    (Confirm::Default, "default"),
+    (Confirm::ReadOnly, "read-only"),
+    (Confirm::AcceptEdits, "accept-edits"),
+    (Confirm::Auto, "auto"),
+    (Confirm::SkipAll, "skip-all"),
+];
+
+/// 「需要确认时」选的这种在这台主机上用不了的原因：程序没有这种写法（列出能用的），和 root 上的
+/// Claude Code 不能全部跳过，分开说。
+fn confirm_problem(style: ArgStyle, confirm: Confirm, root: bool) -> Option<String> {
+    if style.confirm_usable(confirm, root) {
+        return None;
+    }
+    if style.confirm_args(confirm).is_some() {
+        return Some(tr("以 root 运行时 Claude Code 不能跳过全部确认").to_string());
+    }
+    let id = |wanted: Confirm| (CONFIRMS.iter()).find(|(confirm, _)| *confirm == wanted);
+    let usable: Vec<&str> = (CONFIRMS.iter())
+        .filter(|(confirm, _)| style.confirm_usable(*confirm, root))
+        .map(|(_, id)| *id)
+        .collect();
+    let program = fr_core::agent::Agent::of_style(style).map_or("", |agent| agent.label());
+    Some(tf!(
+        "{program} 不支持确认方式 {mode}，可用：{modes}",
+        program = program,
+        mode = id(confirm).map_or("", |(_, id)| *id),
+        modes = usable.join(", ")
+    ))
+}
+
+/// 照选项改任务，再按预设、模型、思考深度、需要确认时重新拼命令。`default_trust`：没给 `--trust`
+/// 时按新建的默认（会问信任的程序替它信任），不然照任务原来的。
 fn edit(
     task: &mut Task,
     fields: &TaskFields,
     store: &fr_core::store::Store,
     file: &TaskFile,
     client: &mut Client,
-    new: bool,
+    default_trust: bool,
 ) -> Result<()> {
     if let Some(name) = &fields.name {
         task.name = name.clone();
@@ -483,7 +671,10 @@ fn edit(
         }
     }
     if let Some(schedule) = &fields.schedule {
-        task.schedule = parse_schedule(schedule)?;
+        let schedule = parse_schedule(schedule)?;
+        // 和桌面一样：运行过停用了的一次性任务改了时间算重新安排（`--enabled` 另说的照它）
+        task.enabled = task.enabled_after(&schedule);
+        task.schedule = schedule;
     }
     if let Some(worktree) = fields.worktree {
         task.worktree = match worktree {
@@ -544,17 +735,11 @@ fn edit(
     }
     // 新建时：替会问信任的程序信任运行的目录，没人在场时才不会停在确认上
     let asks = task.style().is_some_and(ArgStyle::asks_trust);
-    task.trust = match (fields.trust, new) {
-        (Some(_), _) => toggle(fields.trust, task.trust),
-        (None, true) => asks,
-        (None, false) => task.trust,
-    };
+    task.trust = trust_of(fields.trust, default_trust, task.trust, asks);
     if let Some(style) = task.style()
-        && !style.confirm_usable(task.confirm, client.hello.root)
+        && let Some(problem) = confirm_problem(style, task.confirm, client.hello.root)
     {
-        return Err(out::usage(tr(
-            "以 root 运行时 Claude Code 不能跳过全部确认",
-        )));
+        return Err(out::usage(problem));
     }
     fr_core::tasks::check(task).map_err(|err| out::usage(format!("{err:#}")))?;
     Ok(())
@@ -570,6 +755,37 @@ fn optional(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 导入任务_文件里明确关掉的信任照留_没写的按新建默认() {
+        let file = json!({ "name": "x", "trust": false });
+        assert!(!trust_of(None, !mentions_trust(&file), false, true));
+        let file = json!({ "name": "x" });
+        assert!(trust_of(None, !mentions_trust(&file), false, true));
+        // 命令行给了的照命令行
+        assert!(trust_of(Some(Toggle::Yes), false, false, true));
+        assert!(!trust_of(Some(Toggle::No), true, true, true));
+    }
+
+    #[test]
+    fn 确认方式用不了_程序不支持和_root_限制分开说() {
+        let problem = confirm_problem(ArgStyle::OpenCode, Confirm::ReadOnly, false).unwrap();
+        assert!(
+            problem.contains("read-only") && problem.contains("auto"),
+            "{problem}"
+        );
+        assert!(!problem.contains("root"), "{problem}");
+        let problem = confirm_problem(ArgStyle::Claude, Confirm::SkipAll, true).unwrap();
+        assert!(problem.contains("root"), "{problem}");
+        assert_eq!(
+            confirm_problem(ArgStyle::Claude, Confirm::SkipAll, false),
+            None
+        );
+        assert_eq!(
+            confirm_problem(ArgStyle::OpenCode, Confirm::Auto, true),
+            None
+        );
+    }
 
     #[test]
     fn 时间的写法() {

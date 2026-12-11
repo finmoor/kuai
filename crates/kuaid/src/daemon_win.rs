@@ -222,6 +222,11 @@ impl Control for Daemon {
             return anyhow!(tr("正在更新"));
         }
         log(&format!("升级：替换为 {}", exe.display()));
+        if let Err(err) = shared.drain_writes() {
+            self.upgrading.store(false, Ordering::Release);
+            log(&format!("升级失败：{err:#}"));
+            return err;
+        }
         shared.kill_git();
         // 不再开新的终端，正在开的开完（暂停、拍快照都包括它）
         shared.terms.hold_opens();
@@ -229,6 +234,7 @@ impl Control for Daemon {
         // 确认停下就不换：交接出去的屏幕会缺一段
         if !shared.terms.pause_all() {
             shared.terms.release_opens();
+            shared.operations.reopen();
             self.upgrading.store(false, Ordering::Release);
             log("升级失败：终端托管进程没有确认暂停");
             return anyhow!(tr("无法更新：终端托管进程未确认暂停"));
@@ -261,6 +267,7 @@ impl Control for Daemon {
                 let _ = std::fs::remove_file(&path);
                 shared.terms.resume_all();
                 shared.terms.release_opens();
+                shared.operations.reopen();
                 self.upgrading.store(false, Ordering::Release);
                 log(&format!("升级失败：{failed:#}"));
                 failed
@@ -620,10 +627,20 @@ pub fn clean_old_versions() {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let version = name.starts_with(|c: char| c.is_ascii_digit());
-        if version && name != mine && name != current.trim() {
+        if version && name != mine && name != current.trim() && !unpacking(&entry) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// 别的客户端正在解包的临时目录（`<版本>.tmp.<随机数>`，见 `dial::boot::windows_install_script`）：
+/// 一小时内建的留着，放久了的（上传中途断了留下的）才删。
+fn unpacking(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    let age = (entry.metadata().and_then(|meta| meta.modified()))
+        .ok()
+        .and_then(|at| at.elapsed().ok());
+    name.contains(".tmp") && age.is_some_and(|age| age < std::time::Duration::from_secs(3600))
 }
 
 /// 往日志里写一行（常驻进程的标准错误接在日志文件上）。

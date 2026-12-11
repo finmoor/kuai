@@ -397,6 +397,13 @@ impl Screen {
         Some((text, fr_core::term_text::continued(&rows, cursor, shown)))
     }
 
+    /// Claude Code 输入框下面状态行上写的权限模式（见 [`fr_core::term_text::claude_mode`]）：只认状态行，
+    /// 回答、工具输出里的字不算。看不到输入框（备用屏、确认框开着）是 None。
+    pub fn claude_mode(&self) -> Option<&'static str> {
+        let (rows, _, _) = self.input_rows()?;
+        fr_core::term_text::claude_mode(&rows)
+    }
+
     /// 在备用屏上：全屏程序（OpenCode、vim 这样）开着。
     pub fn full_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)

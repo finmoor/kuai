@@ -96,6 +96,11 @@ impl Awake {
             state.last_working = Some(now);
         }
         let want = wanted(on, state.last_working, now, timing().linger);
+        // 挡着的没了（Linux 上 systemd-inhibit 中途退出）：不再报挡着，还要挡的下面重新挡
+        if state.hold.as_mut().is_some_and(|hold| !hold.alive()) {
+            crate::daemon::log("阻止睡眠的进程已退出");
+            state.hold = None;
+        }
         match (want, state.hold.is_some()) {
             (true, false) if state.error.is_empty() => match Hold::take() {
                 Ok(hold) => {
@@ -175,6 +180,11 @@ impl Hold {
             _ => anyhow::bail!("{}", tr("系统拒绝阻止睡眠")),
         }
     }
+
+    /// 还挡着：挡着的线程是自己的，一直在。
+    fn alive(&mut self) -> bool {
+        true
+    }
 }
 
 #[cfg(unix)]
@@ -222,6 +232,11 @@ impl Hold {
         }
         Ok(Hold { child })
     }
+
+    /// 还挡着：systemd-inhibit 还在（中途被结束、logind 重启时它会退出）。
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 #[cfg(unix)]
@@ -256,6 +271,22 @@ mod tests {
             linger
         ));
         assert!(!wanted(false, Some(now), now, linger));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 挡着的进程退出了就不算挡着() {
+        let child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut hold = Hold { child };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hold.alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!hold.alive());
     }
 
     #[test]

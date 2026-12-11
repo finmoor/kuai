@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::task::Shell;
+use crate::tf;
 
 /// 一个预设。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,17 +148,19 @@ pub fn program_of(command: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令。认不出的
-/// 程序是 None。归档的「继续」、定时任务的「继续对话」、休眠的终端恢复时用。
+/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令，里面原来的
+/// 「继续」参数先去掉（[`without_resume`]）。认不出的程序是 None。归档的「继续」、定时任务的「继续
+/// 对话」、休眠的终端恢复都用它。
 pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
+    let command = without_resume(program, command.trim());
     let command = command.trim();
     match program {
         "claude" => Some(format!("{command} --resume {id}")),
-        // `codex resume <会话号>` 后面照带预设里的参数（`--no-alt-screen`）
+        // `codex resume <会话号>` 紧跟程序那个词（前面的环境变量、带引号的路径不拆开），后面照带预设里
+        // 的参数（`--no-alt-screen`）
         "codex" => {
-            let (exe, rest) = command
-                .split_once(char::is_whitespace)
-                .unwrap_or((command, ""));
+            let end = crate::task::program_span(command).map_or(command.len(), |(_, end)| end);
+            let (exe, rest) = command.split_at(end);
             Some(match rest.trim() {
                 "" => format!("{exe} resume {id}"),
                 rest => format!("{exe} resume {id} {rest}"),
@@ -168,11 +172,98 @@ pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> 
     }
 }
 
+/// 去掉命令里原来的「继续」参数（`claude -c`、`codex resume --last`、`--session <会话号>` 这些）：继续时
+/// 换成指名会话号的。别的参数、写法原样留着。
+pub fn without_resume(program: &str, command: &str) -> String {
+    let words = crate::task::word_spans(command);
+    let Some((_, end)) = crate::task::program_span(command) else {
+        return command.to_string();
+    };
+    let Some(at) = (words.iter()).position(|(_, word_end, _)| *word_end == end) else {
+        return command.to_string();
+    };
+    // 不带值的、带一个值的（值写在后面一个词里，或者用等号连着）
+    let (flags, valued): (&[&str], &[&str]) = match program {
+        "claude" => (&["-c", "--continue", "--fork-session"], &["--session-id"]),
+        "opencode" => (&["-c", "--continue", "--fork"], &["-s", "--session"]),
+        "agy" => (&["-c", "--continue"], &["--conversation"]),
+        _ => (&[], &[]),
+    };
+    let mut drop = vec![false; words.len()];
+    let mut i = at + 1;
+    // Codex 的子命令：`codex resume [会话号 | --last]`、`codex fork …`
+    if program == "codex"
+        && let Some((_, _, sub)) = words.get(i)
+        && (sub == "resume" || sub == "fork")
+    {
+        drop[i] = true;
+        i += 1;
+        while let Some((_, _, word)) = words.get(i) {
+            if word == "--last" || word == "--all" {
+                drop[i] = true;
+            } else if !word.starts_with('-') && crate::claude_code::valid_session(word) {
+                drop[i] = true;
+                break;
+            } else if !word.starts_with('-') {
+                break;
+            }
+            i += 1;
+        }
+    }
+    while let Some((_, _, word)) = words.get(i) {
+        let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
+        if flags.contains(&word.as_str()) {
+            drop[i] = true;
+        } else if program == "claude" && (name == "-r" || name == "--resume") {
+            // 会话号可以不写
+            drop[i] = true;
+            if !word.contains('=')
+                && let Some((_, _, next)) = words.get(i + 1)
+                && !next.starts_with('-')
+                && crate::claude_code::valid_session(next)
+            {
+                drop[i + 1] = true;
+                i += 1;
+            }
+        } else if valued.contains(&name) {
+            drop[i] = true;
+            if !word.contains('=') && words.get(i + 1).is_some() {
+                drop[i + 1] = true;
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    // 去掉一个词连同它前面的空白
+    let mut out = String::new();
+    let mut from = 0;
+    for (index, (start, end, _)) in words.iter().enumerate() {
+        if drop[index] {
+            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
+            out.push_str(&command[from..before]);
+            from = *end;
+        }
+    }
+    out.push_str(&command[from..]);
+    out
+}
+
 /// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     let mut presets = store.presets.clone().unwrap_or_else(builtins);
     upgrade_builtins(&mut presets);
     presets
+}
+
+/// 存之前查一遍：名称、命令不能空着（菜单里成了没名字、点了只开 shell 的一项）。返回原因。
+pub fn check(preset: &Preset) -> Result<(), &'static str> {
+    if preset.name.trim().is_empty() {
+        return Err(tr("名称不能为空"));
+    }
+    if preset.command.trim().is_empty() {
+        return Err(tr("命令不能为空"));
+    }
+    Ok(())
 }
 
 /// 自己加的预设的 id 的开头。
@@ -235,9 +326,212 @@ pub fn merge(list: &mut Vec<Preset>, incoming: &[Preset]) {
     }
 }
 
+/// 命令里的变量换成什么。没有的（比如在提交上点的没有 `$file`）换成空的。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Vars {
+    pub sha: String,
+    pub branch: String,
+    pub file: String,
+    pub repo: String,
+    pub remote: String,
+}
+
+/// 命令里有没有 [`expand`] 认的变量（`$sha`、`$branch`、`$file`、`$repo`、`$remote`）。
+pub fn repo_vars_in(command: &str) -> bool {
+    command.match_indices('$').any(|(at, _)| {
+        let name: String = (command[at + 1..].chars())
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        matches!(name.as_str(), "sha" | "branch" | "file" | "repo" | "remote")
+    })
+}
+
+/// 把命令里的 `$sha`、`$branch`、`$file`、`$repo`、`$remote` 换成值，按命令所在的 `shell` 引用：
+/// 值里有空格、引号、`$` 这些字符时，Posix 用单引号（里面的 `'` 写成 `'\''`），PowerShell 用单引号
+/// （里面的 `'` 写两遍），cmd 用双引号；已经写在引号里的按那种引号转义，不再加引号。值是别人推送的
+/// 分支名、仓库里的文件名，不能让它在 shell 里被执行。cmd 里的 `"`、`%`、换行没有可靠的引用写法，
+/// 返回说明、不运行。认不得的 `$名字`（shell 自己的变量）原样留着。
+pub fn expand(command: &str, vars: &Vars, shell: Shell) -> Result<String, String> {
+    let mut out = String::with_capacity(command.len() + 32);
+    // 现在在哪种引号里：值要不要自己加引号看它
+    let mut quote: Option<char> = None;
+    let mut rest = command;
+    while let Some(c) = rest.chars().next() {
+        if c != '$' {
+            let escape = match shell {
+                Shell::Posix => '\\',
+                Shell::PowerShell => '`',
+                Shell::Cmd => '^',
+            };
+            // 转义符后面那个字符是字面的，不改变引号状态（单引号里没有转义）
+            if c == escape && quote != Some('\'') && shell != Shell::Cmd {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+                if let Some(next) = rest.chars().next() {
+                    out.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+                continue;
+            }
+            match (quote, c) {
+                (None, '"') => quote = Some(c),
+                (None, '\'') if shell != Shell::Cmd => quote = Some(c),
+                (Some(open), c) if c == open => quote = None,
+                _ => {}
+            }
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let name: String = rest[1..]
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        let value = match name.as_str() {
+            "sha" => Some(&vars.sha),
+            "branch" => Some(&vars.branch),
+            "file" => Some(&vars.file),
+            "repo" => Some(&vars.repo),
+            "remote" => Some(&vars.remote),
+            _ => None,
+        };
+        match value {
+            Some(value) => {
+                out.push_str(&quote_value(value, shell, quote, &name)?);
+                rest = &rest[1 + name.len()..];
+            }
+            None => {
+                out.push('$');
+                rest = &rest[1..];
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 一个值在 `quote` 这种引号里（None 是不在引号里）怎样写进 `shell` 的命令。
+fn quote_value(
+    value: &str,
+    shell: Shell,
+    quote: Option<char>,
+    name: &str,
+) -> Result<String, String> {
+    // 不加引号也不会被 shell 改写：开头的 `-`、`~`、`=`、`@` 另算（选项、主目录、命令展开、展开参数）
+    let safe = !value.is_empty()
+        && !value.starts_with(['-', '~', '=', '@'])
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_./:+-=@".contains(c));
+    let mut out = String::with_capacity(value.len() + 2);
+    match shell {
+        Shell::Posix => match quote {
+            Some('\'') => out.push_str(&value.replace('\'', "'\\''")),
+            Some(_) => {
+                for c in value.chars() {
+                    match c {
+                        '"' | '\\' | '$' | '`' => {
+                            out.push('\\');
+                            out.push(c);
+                        }
+                        // 交互的 bash 在双引号里也做历史展开
+                        '!' => out.push_str("\"'!'\""),
+                        _ => out.push(c),
+                    }
+                }
+            }
+            None if safe => out.push_str(value),
+            None => {
+                out.push('\'');
+                out.push_str(&value.replace('\'', "'\\''"));
+                out.push('\'');
+            }
+        },
+        Shell::PowerShell => {
+            // PowerShell 把弯引号当成直引号
+            let single =
+                |c: char| matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}');
+            let double = |c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}');
+            match quote {
+                Some('\'') => {
+                    for c in value.chars() {
+                        out.push(c);
+                        if single(c) {
+                            out.push(c);
+                        }
+                    }
+                }
+                Some(_) => {
+                    for c in value.chars() {
+                        if double(c) || c == '`' || c == '$' {
+                            out.push('`');
+                        }
+                        out.push(c);
+                    }
+                }
+                None if safe => out.push_str(value),
+                None => {
+                    out.push('\'');
+                    for c in value.chars() {
+                        out.push(c);
+                        if single(c) {
+                            out.push(c);
+                        }
+                    }
+                    out.push('\'');
+                }
+            }
+        }
+        Shell::Cmd => {
+            // `%变量%` 在引号里也会展开，`"` 无法转义，换行会截断命令
+            if value.contains(['"', '%', '\r', '\n']) {
+                return Err(tf!(
+                    "命令提示符无法安全引用 ${name} 中的引号、百分号或换行，已取消运行。",
+                    name = name
+                ));
+            }
+            match quote {
+                Some(_) => out.push_str(value),
+                None if safe => out.push_str(value),
+                None => {
+                    out.push('"');
+                    out.push_str(value);
+                    out.push('"');
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 继续命令_环境变量和带引号的路径不拆开_原来的继续参数换掉() {
+        let id = "0199a2b3-c4d5";
+        assert_eq!(
+            resume_command("codex", "CODEX_HOME=~/.codex2 codex --no-alt-screen", id).unwrap(),
+            format!("CODEX_HOME=~/.codex2 codex resume {id} --no-alt-screen")
+        );
+        assert_eq!(
+            resume_command("codex", r#""C:\Program Files\codex.cmd" -m gpt"#, id).unwrap(),
+            format!(r#""C:\Program Files\codex.cmd" resume {id} -m gpt"#)
+        );
+        // 预设里本来带着继续参数：换成这个会话号，不叠加
+        assert_eq!(
+            resume_command("codex", "codex resume --last --no-alt-screen", id).unwrap(),
+            format!("codex resume {id} --no-alt-screen")
+        );
+        assert_eq!(
+            resume_command("claude", "claude -c --model opus", id).unwrap(),
+            format!("claude --model opus --resume {id}")
+        );
+        assert_eq!(
+            resume_command("opencode", "opencode --session abc", id).unwrap(),
+            format!("opencode --session {id}")
+        );
+    }
 
     fn preset(id: &str, name: &str, command: &str) -> Preset {
         Preset {
@@ -251,6 +545,13 @@ mod tests {
             places: Vec::new(),
             background: false,
         }
+    }
+
+    #[test]
+    fn 名称命令空着的预设不能存() {
+        assert!(check(&preset("custom-1", "开发服务器", "npm run dev")).is_ok());
+        assert!(check(&preset("custom-1", " ", "npm run dev")).is_err());
+        assert!(check(&preset("custom-1", "开发服务器", "")).is_err());
     }
 
     #[test]
@@ -293,5 +594,107 @@ mod tests {
         assert_eq!(preset.places, vec![Place::Commit]);
         assert!(!preset.shown && !preset.background);
         assert_eq!(serde_json::to_string(&preset).unwrap(), text);
+    }
+
+    fn vars(branch: &str) -> Vars {
+        Vars {
+            branch: branch.to_string(),
+            file: branch.to_string(),
+            ..Default::default()
+        }
+    }
+
+    const NASTY: [&str; 6] = [
+        "a$(calc)b",
+        "x`calc`y",
+        "it's;rm -rf",
+        "a\"b & c",
+        "-rf",
+        "100%done !x",
+    ];
+
+    #[test]
+    fn 变量按_posix_引用_值里的符号不被执行() {
+        let one = |command: &str, value: &str| expand(command, &vars(value), Shell::Posix).unwrap();
+        assert_eq!(one("git switch $branch", "main"), "git switch main");
+        assert_eq!(
+            one("git switch $branch", "a$(calc)b"),
+            "git switch 'a$(calc)b'"
+        );
+        assert_eq!(one("echo $file", "it's;x"), r"echo 'it'\''s;x'");
+        // 已在引号里：按那种引号转义
+        assert_eq!(
+            one(r#"echo "$file""#, "a$(c)`d`\"e\\"),
+            r#"echo "a\$(c)\`d\`\"e\\""#
+        );
+        assert_eq!(one("echo '$file'", "it's"), r"echo 'it'\''s'");
+        // 开头是减号、空值也加引号；认不得的变量原样
+        assert_eq!(one("rm $file", "-rf"), "rm '-rf'");
+        assert_eq!(one("rm $file", ""), "rm ''");
+        assert_eq!(one("echo $HOME $branch", "x"), "echo $HOME x");
+        // 命令里反斜杠转义的引号不改变引号状态
+        assert_eq!(one(r#"echo \" $file"#, "a b"), r#"echo \" 'a b'"#);
+    }
+
+    #[test]
+    fn 变量按_powershell_引用_值里的符号不被执行() {
+        let one =
+            |command: &str, value: &str| expand(command, &vars(value), Shell::PowerShell).unwrap();
+        assert_eq!(one("git switch $branch", "main"), "git switch main");
+        // 单引号里 $() 不展开；值里的单引号写两遍，弯单引号一样
+        assert_eq!(
+            one("git switch $branch", "a$(calc)b"),
+            "git switch 'a$(calc)b'"
+        );
+        assert_eq!(one("echo $file", "it's"), "echo 'it''s'");
+        assert_eq!(one("echo $file", "a\u{2019}b"), "echo 'a\u{2019}\u{2019}b'");
+        // 双引号里：反引号转义 $、反引号、直弯双引号
+        assert_eq!(
+            one(r#"echo "$file""#, "a$(c)`d`\"\u{201c}"),
+            "echo \"a`$(c)``d```\"`\u{201c}\""
+        );
+        assert_eq!(one("echo '$file'", "it's"), "echo 'it''s'");
+        assert_eq!(one("echo $file", "a,b"), "echo 'a,b'");
+    }
+
+    #[test]
+    fn 变量按_cmd_引用_没法安全引用的拒绝() {
+        let one = |command: &str, value: &str| expand(command, &vars(value), Shell::Cmd);
+        assert_eq!(
+            one("git switch $branch", "main").unwrap(),
+            "git switch main"
+        );
+        assert_eq!(one("echo $file", "a b&c").unwrap(), "echo \"a b&c\"");
+        assert_eq!(one(r#"echo "$file""#, "a&b").unwrap(), "echo \"a&b\"");
+        for bad in ["a\"&calc", "%PATH%", "a\nb"] {
+            assert!(one("echo $file", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 值里的变量名不会被再展开() {
+        // 值里写着 `$file`：当成普通文字，不是占位符
+        let vars = Vars {
+            branch: "$file".into(),
+            file: "SECRET".into(),
+            ..Default::default()
+        };
+        for shell in [Shell::Posix, Shell::PowerShell, Shell::Cmd] {
+            let out = expand("echo $branch", &vars, shell).unwrap();
+            assert!(!out.contains("SECRET"), "{shell:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn 各种值在_posix_和_powershell_里都被单引号括起来() {
+        for shell in [Shell::Posix, Shell::PowerShell] {
+            for value in NASTY {
+                let out = expand("echo $file", &vars(value), shell).unwrap();
+                assert!(
+                    out.starts_with("echo '") && out.ends_with('\''),
+                    "{shell:?} {out}"
+                );
+            }
+        }
     }
 }

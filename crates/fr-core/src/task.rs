@@ -178,7 +178,7 @@ impl ArgStyle {
 }
 
 /// 命令里程序那个词从哪到哪（字节位置）：跳过前面的环境变量赋值和 `env`。带引号的路径连引号一起算。
-fn program_span(command: &str) -> Option<(usize, usize)> {
+pub fn program_span(command: &str) -> Option<(usize, usize)> {
     let mut at = 0;
     loop {
         let rest = &command[at..];
@@ -255,6 +255,12 @@ pub fn command_env(command: &str) -> Vec<(String, String)> {
 /// 文件路径是相对的按 `cwd`（那个进程的工作目录）解析；`cwd` 是 None（取不到）时不按 kuaid 自己的
 /// 目录猜，当作读不了。只读不超过 [`SETTINGS_MAX`] 字节的普通文件。
 pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)> {
+    settings_lookup(args, cwd).unwrap_or_default()
+}
+
+/// 同 [`settings_env`]；写了 `--settings` 却读不出来（相对路径而不知道目录、文件读不了、不是 JSON）是
+/// Err：不知道它设了什么，配置目录这些推不出来。
+fn settings_lookup(args: &[String], cwd: Option<&Path>) -> Result<Vec<(String, String)>, ()> {
     let value = args.iter().enumerate().rev().find_map(|(index, arg)| {
         match arg.strip_prefix("--settings")? {
             "" => args.get(index + 1).map(String::as_str),
@@ -262,7 +268,7 @@ pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)
         }
     });
     let Some(value) = value.map(str::trim) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let text = match value.starts_with('{') {
         true => value.to_string(),
@@ -271,18 +277,13 @@ pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)
             let path = match (path.is_absolute(), cwd) {
                 (true, _) => path.to_path_buf(),
                 (false, Some(cwd)) => cwd.join(path),
-                (false, None) => return Vec::new(),
+                (false, None) => return Err(()),
             };
-            match read_small(&path) {
-                Some(text) => text,
-                None => return Vec::new(),
-            }
+            read_small(&path).ok_or(())?
         }
     };
-    let Ok(settings) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    settings
+    let settings = serde_json::from_str::<serde_json::Value>(&text).map_err(|_| ())?;
+    Ok(settings
         .get("env")
         .and_then(serde_json::Value::as_object)
         .map(|env| {
@@ -290,13 +291,19 @@ pub fn settings_env(args: &[String], cwd: Option<&Path>) -> Vec<(String, String)
                 .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// 预设命令里 `--settings` 设的环境变量（见 [`settings_env`]）：对话会话不带命令的参数，kuaid 把这些
 /// 直接设给程序。
 pub fn command_settings_env(command: &str, cwd: Option<&Path>) -> Vec<(String, String)> {
     settings_env(&words(command), cwd)
+}
+
+/// 预设命令写了 `--settings`、却读不出来（见 [`settings_lookup`]）：不在终端里、不知道目录时的相对
+/// 路径也是。主机级的事（装技能）遇到它说明原因，不当作没写去猜默认目录。
+pub fn command_settings_unreadable(command: &str, cwd: Option<&Path>) -> bool {
+    settings_lookup(&words(command), cwd).is_err()
 }
 
 /// 命令拆成词，带每个词在命令里从哪到哪（字节位置），引号去掉（同 [`words`]）。
@@ -435,6 +442,41 @@ impl Shell {
             Shell::Cmd => format!("\"%{PROMPT_ENV}%\""),
         }
     }
+
+    /// 程序和参数（`argv`）拼成在这种 shell 里输入的一行，每个词按它的规矩加引号：PowerShell 里程序
+    /// 要加引号时前面加调用运算符 `&`（不然引号里的只是一个字符串，不运行）；cmd 用双引号。没有可靠
+    /// 写法的词返回 Err(那个词)：换行（会提前回车），PowerShell、cmd 里的 `"`（Windows PowerShell 5.1
+    /// 传给原生程序时不转义），cmd 里的 `%`（会被展开）。
+    pub fn argv_line(self, argv: &[String]) -> Result<String, String> {
+        let mut out = Vec::new();
+        for (index, word) in argv.iter().enumerate() {
+            let refused = word.contains(['\n', '\r'])
+                || (self != Shell::Posix && word.contains('"'))
+                || (self == Shell::Cmd && word.contains('%'));
+            if refused {
+                return Err(word.clone());
+            }
+            let safe = match self {
+                Shell::Posix => "-_./:=@%+,",
+                Shell::PowerShell => r"-_./:=%+\",
+                Shell::Cmd => r"-_./:=+,@\",
+            };
+            let plain = !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || safe.contains(c));
+            out.push(match (plain, self) {
+                (true, _) => word.clone(),
+                (false, Shell::Posix) => format!("'{}'", word.replace('\'', r"'\''")),
+                (false, Shell::PowerShell) if index == 0 => {
+                    format!("& '{}'", word.replace('\'', "''"))
+                }
+                (false, Shell::PowerShell) => format!("'{}'", word.replace('\'', "''")),
+                (false, Shell::Cmd) => format!("\"{word}\""),
+            });
+        }
+        Ok(out.join(" "))
+    }
 }
 
 impl Launch {
@@ -447,6 +489,12 @@ impl Launch {
             (PromptVia::Arg, Shell::PowerShell) if !self.exits => PromptVia::Paste,
             (via, _) => via,
         }
+    }
+
+    /// 在这种 shell 里送不到提示词：运行结束即退出的程序（`opencode run`）只能在命令行里带上提示词，
+    /// cmd 里作为参数传不安全（见 [`Launch::prompt_via`]），粘贴又来不及（程序已经带着空消息运行了）。
+    pub fn unreachable_in(&self, shell: Shell) -> bool {
+        self.exits && self.prompt == PromptVia::Arg && self.prompt_via(shell) == PromptVia::Paste
     }
 
     /// kuaid 替用户输入的整行（[`Launch::line`] 之外再加几个界面上不写的参数）：Codex 不在启动时
@@ -553,6 +601,8 @@ pub fn compose(
             };
             let model = shell_word(&format!("{model}{variant}"));
             add(&mut command, &format!("run -m {model}"));
+            // 预设选了哪个服务照带：列模型、交互界面用的也是它
+            command.push_str(&opencode_server(base));
             exits = true;
         }
         ArgStyle::OpenCode => prompt_flag = "--prompt",
@@ -564,6 +614,42 @@ pub fn compose(
         prompt_flag: prompt_flag.to_string(),
         exits,
     }
+}
+
+/// [`compose`] 反过来：`command` 是预设的命令 `base` 原样、或加上模型和思考深度拼出来的（新建会话页
+/// 开的终端），认出加的模型、思考深度（没加的是空的）。照认出的再拼一遍和 `command` 一字不差才算；
+/// 不是这样拼出来的是 None。
+pub fn model_in(base: &str, command: &str) -> Option<(String, String)> {
+    let command = command.trim();
+    if command == base.trim() {
+        return Some((String::new(), String::new()));
+    }
+    let style = ArgStyle::detect(base)?;
+    let all = words(command);
+    let after = |flag: &str| {
+        let at = all.iter().position(|word| word == flag)?;
+        all.get(at + 1).cloned()
+    };
+    let (model, effort) = match style {
+        ArgStyle::Claude | ArgStyle::Antigravity => (after("--model"), after("--effort")),
+        ArgStyle::Codex => {
+            let effort = (all.windows(2))
+                .find(|pair| pair[0] == "-c")
+                .and_then(|pair| pair[1].strip_prefix("model_reasoning_effort="))
+                .map(str::to_string);
+            (after("-m"), effort)
+        }
+        ArgStyle::OpenCode => match after("-m") {
+            Some(spec) => match spec.split_once('#') {
+                Some((model, effort)) => (Some(model.to_string()), Some(effort.to_string())),
+                None => (Some(spec), None),
+            },
+            None => (None, None),
+        },
+    };
+    let (model, effort) = (model.unwrap_or_default(), effort.unwrap_or_default());
+    let again = compose(base, Some(style), &model, &effort, Confirm::default()).command;
+    (again == command).then_some((model, effort))
 }
 
 /// 人写的命令（任务的「将运行」切到「自定义」）：原样运行，不加模型、思考深度、「需要确认时」的
@@ -622,6 +708,39 @@ const OPENCODE_MANAGE: &[&str] = &[
     "serve",
 ];
 
+/// OpenCode 命令里选服务的参数（` --standalone`、` --server <网址>`，带前面的空格、原样）：列模型、运行
+/// 任务都照带，连的是同一个服务。不是 OpenCode、没写的是空的。
+pub fn opencode_server(command: &str) -> String {
+    let mut out = String::new();
+    if ArgStyle::detect(command) != Some(ArgStyle::OpenCode) {
+        return out;
+    }
+    let Some((_, end)) = program_span(command) else {
+        return out;
+    };
+    let words = word_spans(command);
+    let mut i = (words.iter())
+        .position(|(_, word_end, _)| *word_end == end)
+        .map_or(words.len(), |at| at + 1);
+    while let Some((start, stop, word)) = words.get(i) {
+        let text = &command[*start..*stop];
+        if word == "--standalone" || word.starts_with("--server=") {
+            out.push(' ');
+            out.push_str(text);
+        } else if word == "--server"
+            && let Some((from, to, _)) = words.get(i + 1)
+        {
+            out.push(' ');
+            out.push_str(text);
+            out.push(' ');
+            out.push_str(&command[*from..*to]);
+            i += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// OpenCode 的命令加上 `--standalone`：用自己的服务，不连这台电脑上已在运行的后台服务（主机设了
 /// 代理、选了以 `--standalone` 启动时 kuaid 输入前加，见 `Store::opencode_standalone`）。不是
 /// OpenCode、管理用的子命令、已带 `--standalone` 或 `--server` 的原样返回。
@@ -641,8 +760,122 @@ pub fn opencode_standalone(command: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn 程序和参数按各家_shell_加引号() {
+        let argv = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let words = argv(&[r"C:\Program Files\Tool\x.exe", "a b", "it's", "--n=1"]);
+        assert_eq!(
+            Shell::PowerShell.argv_line(&words).unwrap(),
+            r"& 'C:\Program Files\Tool\x.exe' 'a b' 'it''s' --n=1"
+        );
+        assert_eq!(
+            Shell::Cmd.argv_line(&words).unwrap(),
+            r#""C:\Program Files\Tool\x.exe" "a b" "it's" --n=1"#
+        );
+        assert_eq!(
+            Shell::Posix
+                .argv_line(&argv(&["/opt/my tool/x", "a b", "it's"]))
+                .unwrap(),
+            r"'/opt/my tool/x' 'a b' 'it'\''s'"
+        );
+        // 不用加引号的照原样；PowerShell 里程序不加引号时不加 &
+        assert_eq!(
+            Shell::PowerShell
+                .argv_line(&argv(&["npm", "run", "dev"]))
+                .unwrap(),
+            "npm run dev"
+        );
+        // 没有可靠写法的拒绝
+        assert!(Shell::Cmd.argv_line(&argv(&["echo", "100%"])).is_err());
+        assert!(
+            Shell::PowerShell
+                .argv_line(&argv(&["echo", r#"a"b"#]))
+                .is_err()
+        );
+        assert!(Shell::Posix.argv_line(&argv(&["echo", "a\nb"])).is_err());
+        assert!(Shell::Posix.argv_line(&argv(&["echo", r#"a"b"#])).is_ok());
+    }
+
     fn line(base: &str, model: &str, effort: &str, confirm: Confirm) -> String {
         compose(base, ArgStyle::detect(base), model, effort, confirm).line(Shell::Posix)
+    }
+
+    #[test]
+    fn 从拼好的命令认出加的模型和思考深度() {
+        let pair = |model: &str, effort: &str| Some((model.to_string(), effort.to_string()));
+        for (base, model, effort) in [
+            ("claude --settings x.json", "opus", "high"),
+            ("codex --no-alt-screen", "gpt-6", "xhigh"),
+            ("opencode", "openai/gpt-6", "high"),
+            ("agy", "gemini-4", ""),
+            ("claude", "my model", ""),
+        ] {
+            let command = compose(
+                base,
+                ArgStyle::detect(base),
+                model,
+                effort,
+                Confirm::default(),
+            );
+            assert_eq!(
+                model_in(base, &command.command),
+                pair(model, effort),
+                "{base}"
+            );
+        }
+        assert_eq!(model_in("claude", "claude"), pair("", ""), "原样的");
+        assert_eq!(model_in("claude", "codex -m x"), None, "别的预设");
+        assert_eq!(
+            model_in("claude", "claude --model x --verbose"),
+            None,
+            "后面又加了别的"
+        );
+    }
+
+    #[test]
+    fn opencode_选的服务_列模型和运行任务照带() {
+        assert_eq!(opencode_server("opencode --standalone"), " --standalone");
+        assert_eq!(
+            opencode_server("X=1 opencode --server http://h:4096 --x"),
+            " --server http://h:4096"
+        );
+        assert_eq!(
+            opencode_server("opencode --server=http://h"),
+            " --server=http://h"
+        );
+        assert_eq!(opencode_server("claude --server x"), "");
+        let run = compose(
+            "opencode --server http://h:4096",
+            Some(ArgStyle::OpenCode),
+            "a/b",
+            "",
+            Confirm::ReadOnly,
+        );
+        assert!(run.exits);
+        assert!(run.command.starts_with("opencode run -m a/b"));
+        assert!(run.command.ends_with(" --server http://h:4096"));
+    }
+
+    #[test]
+    fn 命令提示符里送不到_opencode_run_的提示词() {
+        let run = compose(
+            "opencode",
+            Some(ArgStyle::OpenCode),
+            "a/b",
+            "",
+            Confirm::ReadOnly,
+        );
+        assert!(run.unreachable_in(Shell::Cmd));
+        assert!(!run.unreachable_in(Shell::PowerShell));
+        assert!(!run.unreachable_in(Shell::Posix));
+        let tui = compose(
+            "opencode",
+            Some(ArgStyle::OpenCode),
+            "",
+            "",
+            Confirm::ReadOnly,
+        );
+        assert!(!tui.unreachable_in(Shell::Cmd));
     }
 
     #[test]
@@ -1028,15 +1261,15 @@ mod tests {
             launch.line(Shell::Posix),
             r#"opencode --auto --prompt="$KUAI_TASK_PROMPT""#
         );
-        // 预设里给交互界面的参数不带到 run 上
+        // 预设里给交互界面的参数不带到 run 上，选服务的（--standalone、--server）带上
         assert_eq!(
             line(
-                "XDG_CONFIG_HOME=~/alt opencode --standalone",
+                "XDG_CONFIG_HOME=~/alt opencode --print-logs --standalone",
                 "openai/gpt-6.2-sol",
                 "xhigh",
                 Confirm::Default
             ),
-            r#"XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh " $KUAI_TASK_PROMPT""#
+            r#"XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh --standalone " $KUAI_TASK_PROMPT""#
         );
         assert!(ArgStyle::OpenCode.effort_needs_model());
         assert!(!ArgStyle::Claude.effort_needs_model());

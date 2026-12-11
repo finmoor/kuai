@@ -351,12 +351,12 @@ pub fn sig(item: &Item) -> u64 {
     h.finish()
 }
 
-/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「出错」；没写怎么结束的写几步。
+/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败」；没写怎么结束的写几步。
 pub fn fold_label(end: End, tools: usize) -> String {
     match end {
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
-        End::Failed(_) => tr("出错").to_string(),
+        End::Failed(_) => tr("失败").to_string(),
         End::Running | End::Open => match tools {
             0 => String::new(),
             n => tf!("{n} 步", n = n.to_string()),
@@ -535,7 +535,7 @@ pub fn chip_of(item: &Item) -> Option<String> {
                 exit: Some(code), ..
             },
         ) => Some(tf!("退出码 {code}", code = code.to_string())),
-        (ItemStatus::Failed, _) => Some(tr("出错").to_string()),
+        (ItemStatus::Failed, _) => Some(tr("失败").to_string()),
         _ => None,
     }
 }
@@ -957,6 +957,10 @@ impl Ctx<'_> {
             }) => tr("允许访问网页？").to_string(),
             Some(Body::Tool { name, .. }) => tf!("允许调用 {name}？", name = tool_name(name)),
             _ => match &ask.kind {
+                // Codex 要额外的权限（范围写在说明里）
+                AskKind::Approve { title, .. } if title == "permissions" => {
+                    tr("允许授予额外权限？").to_string()
+                }
                 AskKind::Approve { title, .. } if !title.is_empty() => {
                     tf!("允许 {title}？", title = tool_name(title))
                 }

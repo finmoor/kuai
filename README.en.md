@@ -49,20 +49,20 @@ Run Claude Code on your own computer and the laptop runs hot with the fans on; c
 | With SSH alone | With Kuai |
 |---|---|
 | The SSH session drops and the half-finished task goes with it, so you wrap everything in tmux | Terminals live on the server: lose the network, close the window or the laptop, and they keep running. Open Kuai again and the screen is as you left it |
-| Several tasks are running and you cannot tell which one is waiting for you | One page lists the terminals of every repository on this host (one window per host) and tells you when one stops |
+| Several tasks are running and you cannot tell which one is waiting for you | One page lists the terminals of every repository on this host (one host per window) and tells you when one stops |
 | To show it a screenshot you upload the file first, then paste the path | Paste the screenshot or drop the file on the terminal; it is uploaded for you |
 | It changed dozens of files and all you have is `git diff` in a terminal | Review side by side, stage the lines you want, discard the rest |
 | It rebased or reset a branch into a mess and you dig through the reflog to get it back | Recover commits lists every move of your branches, and you create a branch at any step; a rebase, reset or merge done in Kuai can simply be undone |
 | To fix two lines you reach for vim or set up a remote editor | The file tree and editor are right there; Ctrl-click a path in the terminal to land on that line |
 | On another computer you set everything up again | Workspaces are stored on the server: connect from another computer and the repositories and terminals are there |
 
-Kuai installs a small resident program, `kuaid` (about 3 MB, no root, no open port), on the server and talks to it over SSH: terminals run on the server, git runs on the server, files are read and written on the server, and Kuai on your computer only draws the result. Repositories on this computer work the same way.
+Kuai installs a small resident program, `kuaid` (about 3 MB, no root, no open port), on the host and talks to it over SSH: terminals run on the host, git runs on the host, files are read and written on the host, and Kuai on your computer only draws the result. Repositories on this computer work the same way.
 
 > The name is the Chinese word for chopsticks (筷子, *kuàizi*): chopsticks instead of a fork. 筷 also sounds like 快, "fast".
 
 ## Three jobs, one window
 
-Sessions, Git and Files sit side by side in the title bar, and each window shows one host. Let it run, review what it changed, fix two lines yourself, all without leaving the window.
+Sessions, Git and Files sit side by side in the title bar, next to the SSH page, and each window shows one host. Let it run, review what it changed, fix two lines yourself, all without leaving the window.
 
 ### ① Run: close the laptop, it keeps working
 
@@ -70,7 +70,7 @@ Sessions run on the host: inside a repository, or without one, in a scratch dire
 
 ![The Sessions page: terminals of each repository listed on the left, a Claude Code session on the right](assets/screenshots/en/terminals.png)
 
-- **Told when it stops**: the Sessions page gathers the terminals of every repository on this host (one window per host; open another window for another host) and tells running, waiting and idle ones apart. You are notified when an AI assistant stops and waits for you, with a system notification when Kuai is in the background
+- **Told when it stops**: the Sessions page gathers the terminals of every repository on this host (one host per window; open another window for another host) and tells running, waiting and idle ones apart. You are notified when an AI assistant stops and waits for you, with a system notification when Kuai is in the background
 - **Several tasks at once**: a repository can have several terminals; rename them, or view 2 to 4 side by side
 - **Hand it a screenshot**: copy a screenshot and paste, or drop images and files on the terminal; they are uploaded to the host
 - **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI or a command of your own, or continue the last conversation
@@ -130,7 +130,9 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Terminal**: open a new terminal in the file's directory
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
-Also: Chinese and English UI, 13 color themes, start at sign-in, several windows per host, customizable shortcuts, and one-click updates verified by SHA-256.
+The SSH page is an SSH client: sign in to any host's terminal, browse and transfer files, set up port forwards and quick commands, with no `kuaid` needed on the host.
+
+Also: Chinese and English UI, 13 color themes, start at sign-in, several windows for the same host, customizable shortcuts, and one-click updates verified by SHA-256.
 
 ## Command line
 
@@ -165,7 +167,7 @@ Running Claude Code on your own computer takes more than a terminal window: each
 2. Click the host button in the top-left corner, choose "Add host…" and enter the address, port, user name and password of your VPS (or pick a host alias from `~/.ssh/config`; switch to "Key" for key sign-in). Click "Connect". If it cannot connect, the reason shows on the right, with "Diagnose…" next to it.
 3. On first connection Kuai shows the host key fingerprint for you to verify (the dialog explains how); after you confirm, it installs `kuaid` under `~/.kuai` on the host and starts it: **no root, no port open to the network**, and the host does not need Internet access.
 4. Once connected, click "Open". The page lists the repositories found under your home directory; click "Open" on one. You can also use "Open repository…" to pick a directory yourself, or "Clone…" and "New project…".
-5. On the Sessions page click "New", choose the repository and Claude Code (model and reasoning effort are optional), write your first message and press Enter. A folder that is not a repository works too: click "Other folder…" when choosing the repository. If Claude Code is not installed on the host yet, the terminal shows the install command at the top and "Run" installs it (Claude Code uses the official installer and needs no Node.js; Codex and OpenCode install through npm); then sign in as prompted.
+5. On the Sessions page click "New session", choose the repository and Claude Code (model and reasoning effort are optional), write your first message and press Enter. A folder that is not a repository works too: click "Other folder…" when choosing the repository. If Claude Code is not installed on the host yet, the terminal shows the install command at the top and "Run" installs it (Claude Code uses the official installer and needs no Node.js; Codex and OpenCode install through npm); then sign in as prompted.
 6. When it is done, press <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> to go to the repository's Git page (or click Git in the title bar), review the changes, stage by line, commit and push.
 
 For a repository on this computer: choose "Manage this computer…" from the host menu and click "Add local repository…", or run `kuai <path>` from a command line.
@@ -214,7 +216,7 @@ The binaries are not code-signed: on first run Windows may show "Windows protect
 | Directory mapping | On Windows, [WinFsp](https://winfsp.dev/) (Kuai offers to install it through winget if it is missing); on Linux, fuse3, folders only |
 
 - The Windows installer puts Kuai in `%LOCALAPPDATA%\Programs\Kuai`; it starts from the Start menu and uninstalls from Settings → Apps. The portable Kuai folder can live anywhere.
-- On Linux the .deb installs into `/opt/kuai` and starts from the application menu or as `kuai`; the AppImage and the portable build add Kuai to the application menu on first run.
+- On Linux the .deb installs into `/opt/kuai` and starts from the application menu or as `/opt/kuai/kuai` (`kuai` is the command line); the AppImage and the portable build add Kuai to the application menu on first run.
 - Updating: the installer build runs the new installer in the background and the portable build replaces its files; on Linux the .deb is installed by apt after the system asks for administrator authentication, and the AppImage replaces its own file. You can also check from Settings → About. Release notes are in [CHANGELOG.md](CHANGELOG.md) (in Chinese).
 
 </details>
@@ -257,7 +259,7 @@ Kuai does not implement its own connection or authentication; it leaves both to 
 - **No root and no port open to the network on the host.** `kuaid` lives in the user's home directory and runs as the signed-in user, with no more rights than that user already has over SSH. On Linux hosts it listens on no port at all, only on a Unix socket in `~/.kuai/run`; the directory and the socket are accessible to that user alone, and it checks that whoever connects is that user. On Windows hosts it accepts connections only from that user's account through a named pipe; it listens on no port and refuses connections from the network.
 - **Programs on the host cannot reach your computer.** In Kuai's protocol only your computer sends requests to the host (the host side only ever asks you to type a password when one is needed), so programs on the host, Claude Code included, cannot read or write files on your computer; files on the host arrive on your computer only when you open, download or map them. Clipboard read requests from the terminal (OSC 52) go unanswered: a program can write to the clipboard but cannot read what is in it. URLs and paths printed in a terminal open only when you click them, and Kuai asks before forwarding a `localhost` port from the host. The exception is ssh-agent forwarding: when it is on (the option in the host's settings, or `ForwardAgent yes` in `~/.ssh/config`), programs on the host can use your keys to sign in to other machines for as long as you are connected, so leave it off unless you need it.
 - **Host keys.** The first time you connect to a host, Kuai shows its key fingerprint and records it in `known_hosts` only after you confirm; if the key later changes, Kuai refuses to connect. To look up a fingerprint, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host (the file name depends on the key type).
-- **Passwords and key passphrases** are kept in Windows Credential Manager, and on Linux in the keyring (Secret Service) or in a file under `~/.kuai` that only you can read, not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
+- **Passwords and key passphrases** are kept in Windows Credential Manager, and on Linux in a file under `~/.kuai` that only you can read, not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
 - **Updates.** New versions are downloaded from GitHub Releases and checked against their SHA-256 before installing; a file that does not match is not installed. `kuaid` ships inside the client and is uploaded over SSH, so the host downloads nothing. The installers are not code-signed yet.
 - **Open source.** The client and `kuaid` are both in this repository, to read and to build yourself.
 
@@ -301,6 +303,7 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Shift+B | Collapse or expand the sidebar (shared by the Sessions, Git and Files pages; hidden when collapsed) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
 | Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
+| Ctrl+Shift+H | Open the SSH page |
 | Ctrl+Shift+N | New session: pick a repository (or a folder, or none) and a program, write the first message |
 | Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (the terminal's border turns the accent color while it has the input) |
 | F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page |
@@ -356,7 +359,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-ui` | The UI base: settings, hosts and presets, key bindings, themes and fonts, notifications, windows, shared widgets and dialogs; state shared by all windows |
 | `crates/fr-term` | The built-in terminal |
 | `crates/fr-git` | The Git page: history, changes, files, branches and submodules, merge and rebase; the repository list, clone |
-| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex and OpenCode directly |
+| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex, OpenCode and Antigravity CLI directly |
 | `crates/fr-tasks` | Scheduled tasks |
 | `crates/fr-ssh` | The SSH page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |

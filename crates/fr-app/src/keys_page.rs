@@ -390,14 +390,51 @@ impl KeysPage {
         self.stop_recording(window, cx);
     }
 
+    /// 恢复这一项的默认键。默认键已分给别的操作的，先问一下：恢复就从那一项去掉。
     fn reset(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let id = id.to_string();
-        self.app.update(cx, |app, cx| {
-            app.update_settings(cx, |settings| {
-                settings.keymap.remove(&id);
+        let entries = keymap::entries(cx);
+        let Some(entry) = entries.iter().find(|entry| entry.id == id).cloned() else {
+            return;
+        };
+        let conflicts = keymap::reset_conflicts(&entry, &entries, &self.keymap(cx));
+        if conflicts.is_empty() {
+            self.app.update(cx, |app, cx| {
+                app.update_settings(cx, |settings| {
+                    keymap::reset(&mut settings.keymap, &entry, &entries)
+                })
+            });
+            self.stop_recording(window, cx);
+            return;
+        }
+        let body = conflicts
+            .iter()
+            .map(|(other, keys)| {
+                tf!(
+                    "将从「{name}」移除 {keys}。",
+                    name = other.name,
+                    keys = keymap::display(keys)
+                )
             })
-        });
-        self.stop_recording(window, cx);
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (app, page) = (self.app.clone(), cx.entity().downgrade());
+        fr_ui::ui::confirm_in(
+            tr("恢复默认快捷键？").to_string(),
+            body,
+            tr("恢复"),
+            false,
+            window,
+            cx,
+            move |window, cx| {
+                app.update(cx, |app, cx| {
+                    app.update_settings(cx, |settings| {
+                        keymap::reset(&mut settings.keymap, &entry, &entries)
+                    })
+                });
+                page.update(cx, |page, cx| page.stop_recording(window, cx))
+                    .ok();
+            },
+        );
     }
 
     /// 全部恢复默认：改过的键一下子都没了、没法撤销，先问一下（红按钮，回车不执行）。

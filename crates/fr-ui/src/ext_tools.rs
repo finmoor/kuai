@@ -274,14 +274,18 @@ pub fn command(kind: Kind, tool: &str, custom: &str, files: &Files) -> Result<Co
     let (program, args): (PathBuf, Vec<String>) = match tool {
         "" => {
             return Err(match kind {
-                Kind::Diff => tr("尚未设置外部比较工具。请在「设置 → 外部工具」中选择。").into(),
-                Kind::Merge => tr("尚未设置外部合并工具。请在「设置 → 外部工具」中选择。").into(),
+                Kind::Diff => {
+                    tr("尚未设置外部比较工具。请在「设置 → 常规 → 外部工具」中选择。").into()
+                }
+                Kind::Merge => {
+                    tr("尚未设置外部合并工具。请在「设置 → 常规 → 外部工具」中选择。").into()
+                }
             });
         }
         CUSTOM => {
             let mut parts = split_command(custom).into_iter();
             let Some(program) = parts.next().filter(|p| !p.is_empty()) else {
-                return Err(tr("请在「设置 → 外部工具」中填写自定义命令。").into());
+                return Err(tr("请在「设置 → 常规 → 外部工具」中填写自定义命令。").into());
             };
             let found =
                 crate::shell::find_program(&program).unwrap_or_else(|| PathBuf::from(&program));
@@ -293,7 +297,7 @@ pub fn command(kind: Kind, tool: &str, custom: &str, files: &Files) -> Result<Co
             };
             let Some(program) = locate(preset) else {
                 return Err(tf!(
-                    "未找到 {name}。请检查安装和 PATH，或在「设置 → 外部工具」中改用自定义命令。",
+                    "未找到 {name}。请检查安装和 PATH，或在「设置 → 常规 → 外部工具」中改用自定义命令。",
                     name = preset.name
                 ));
             };

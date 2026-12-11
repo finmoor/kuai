@@ -34,6 +34,16 @@ pub fn binding(login: Login) -> String {
     format!("v1:{hex}")
 }
 
+/// 名单里一台主机现在这种登录的 [`binding`]：kuaid 存、取都按它，客户端存密码时带上填的时候的那一份
+/// 核对（见 [`crate::protocol::HostSecretSet::binding`]）。
+pub fn binding_of(server: &crate::store::Server) -> String {
+    binding(Login {
+        password_auth: server.password_auth,
+        destination: &server.destination,
+        key_file: (server.identity_file.as_deref()).filter(|_| !server.password_auth),
+    })
+}
+
 /// 存着的这条能不能给这种登录用（见 [`binding`]）。
 pub fn usable(entry: &Entry, login: Login) -> bool {
     match &entry.binding {

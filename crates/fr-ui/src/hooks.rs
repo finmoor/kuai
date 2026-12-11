@@ -33,6 +33,8 @@ pub struct Hooks {
     pub workspace_open: fn(EntityId, &App) -> bool,
     /// 当前窗口换到工作区 `key`，选中仓库 `entry`
     pub go_to_workspace: fn(WorkspaceKey, Option<RepoEntry>, &mut Window, &mut App),
+    /// 各窗口里开着仓库 `entry` 的标签页中，有没保存的文件、正在做操作的有几个
+    pub repo_busy: fn(&RepoEntry, &App) -> usize,
 }
 
 impl Global for Hooks {}
@@ -70,6 +72,12 @@ pub fn host_page(page: HostPage, cx: &mut App) {
 pub fn workspace_open(id: EntityId, cx: &App) -> bool {
     cx.try_global::<Hooks>()
         .is_some_and(|hooks| (hooks.workspace_open)(id, cx))
+}
+
+/// 各窗口里开着仓库 `entry` 的标签页中，有没保存的文件、正在做操作的有几个（没登记时是 0）。
+pub fn repo_busy(entry: &RepoEntry, cx: &App) -> usize {
+    cx.try_global::<Hooks>()
+        .map_or(0, |hooks| (hooks.repo_busy)(entry, cx))
 }
 
 /// 当前窗口换到工作区 `key`，选中仓库 `entry`（没登记时什么也不做）。

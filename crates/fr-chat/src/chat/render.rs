@@ -208,12 +208,14 @@ impl ChatView {
 
     // ---------- 用户的话、回答 ----------
 
-    /// 用户的话：靠右的气泡，贴的图在上面。
+    /// 用户的话：靠右的气泡，贴的图在上面。没交给程序的（程序退出、启动失败、被拒收）下面标「未送达」。
     fn render_user(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let item = self.state.items[at].clone();
         let Body::User { text, images } = &item.body else {
             return div().into_any_element();
         };
+        let undelivered = item.status == ItemStatus::Failed;
+        let danger = cx.theme().danger;
         let thumbs: Vec<AnyElement> = images
             .iter()
             .enumerate()
@@ -236,6 +238,14 @@ impl ChatView {
                 )
             })
             .when(!text.is_empty(), |el| el.child(bubble(text, cx)))
+            .when(undelivered, |el| {
+                el.child(
+                    div()
+                        .text_size(fonts::chat_px(12.))
+                        .text_color(danger)
+                        .child(tr("未送达")),
+                )
+            })
             .into_any_element()
     }
 
@@ -1083,13 +1093,20 @@ impl ChatView {
 
     // ---------- 现算的 ----------
 
-    /// 排着队的话：虚线框的气泡，下面写「排队中」。
+    /// 排着队的话：虚线框的气泡，下面写「排队中」；还没交给程序的跟着「撤回」（放回输入框）。
     fn render_queued(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(queued) = self.state.info.queued.get(at) else {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let (muted, line) = (theme.muted_foreground, ui::tones(cx).line_strong);
+        let (muted, line, fg) = (
+            theme.muted_foreground,
+            ui::tones(cx).line_strong,
+            theme.foreground,
+        );
+        let can_withdraw =
+            !queued.sent && !self.archived && self.conn.can(fr_core::protocol::CAP_CHAT_UNQUEUE);
+        let id = queued.id.clone();
         let text = match queued.images {
             0 => queued.text.clone(),
             n => tf!(
@@ -1115,10 +1132,24 @@ impl ChatView {
                     .text_color(muted)
                     .child(div().whitespace_normal().child(text))
                     .child(
-                        div()
+                        h_flex()
+                            .gap(px(10.))
                             .text_size(fonts::chat_px(12.))
                             .text_color(ui::tones(cx).dim)
-                            .child(tr("排队中")),
+                            .child(tr("排队中"))
+                            .when(can_withdraw, |row| {
+                                row.child(
+                                    div()
+                                        .id(("chat-unqueue", at))
+                                        .text_color(fg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.underline())
+                                        .child(tr("撤回"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.unqueue(&id, window, cx)
+                                        })),
+                                )
+                            }),
                     ),
             )
             .into_any_element()

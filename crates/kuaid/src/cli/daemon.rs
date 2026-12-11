@@ -44,6 +44,10 @@ pub fn status(ctx: &Ctx) -> Result<()> {
     );
     if ctx.json {
         let mut value = serde_json::to_value(&status)?;
+        // 旧版 kuaid 报的代理地址带着密码
+        if let Some(proxy) = &status.proxy {
+            value["proxy"]["url"] = json!(fr_core::proxy::shown(&proxy.url));
+        }
         value["running"] = json!(true);
         value["sessions"] = json!({ "terminal": terms, "ssh": ssh, "chat": chat });
         return out::json(&value);
@@ -438,6 +442,7 @@ fn path_label(name: &str) -> &str {
         "skills" => tr("kuai 技能的安装记录"),
         "task_screens" => tr("任务运行结束时的终端画面"),
         "agents" => tr("对话会话"),
+        "host_secrets" => tr("主机密码"),
         "ssh_secrets" => tr("SSH 密码"),
         "ssh_logs" => tr("SSH 日志"),
         "drop" => tr("发送到终端的文件"),
@@ -527,6 +532,18 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
         refresh: args.refresh,
     };
     let quota: Quota = client.call_as(m::QUOTA_GET, json!(ask))?;
+    // 要了刷新、有的没读成：退出码不为 0（显示的是之前读到的）
+    let failed = |quota: &Quota| -> Result<()> {
+        match args.refresh
+            && quota
+                .accounts
+                .iter()
+                .any(|account| !account.error.is_empty())
+        {
+            true => Err(out::failed(tr("部分订阅的额度未能更新"))),
+            false => Ok(()),
+        }
+    };
     if ctx.json {
         let mut value = serde_json::to_value(&quota)?;
         if let Some(accounts) = value["accounts"].as_array_mut() {
@@ -538,7 +555,12 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
             }
         }
         out::times(&mut value, &["now"], &[]);
-        return out::json(&value);
+        out::json(&value)?;
+        return failed(&quota);
+    }
+    // 额度没有编号可写
+    if ctx.quiet {
+        return failed(&quota);
     }
     if quota.accounts.is_empty() {
         errln!("{}", tr("暂无提供额度数据的订阅"));
@@ -572,7 +594,22 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
             ]);
         }
     }
-    table.print()
+    table.print()?;
+    // 有旧读数、这次没读成的：表里是之前的，写明什么时候读的、为什么没更新
+    for account in &quota.accounts {
+        if !account.windows.is_empty() && !account.error.is_empty() {
+            errln!(
+                "{}",
+                tf!(
+                    "{name}：未能更新（{error}），显示的是 {at} 读到的",
+                    name = account.name.as_str(),
+                    error = account.error.as_str(),
+                    at = out::local(account.read)
+                )
+            );
+        }
+    }
+    failed(&quota)
 }
 
 /// `programs`：此主机上 AI 程序的版本、新版、登录状态（同「管理此主机 → AI 程序」）。

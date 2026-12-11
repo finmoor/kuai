@@ -482,13 +482,14 @@ impl Filesystem for Fuse {
         _req: &Request,
         parent: INodeNo,
         name: &OsStr,
-        _mode: u32,
-        _umask: u32,
+        mode: u32,
+        umask: u32,
         reply: ReplyEntry,
     ) {
         let made = guarded(|| {
             let path = self.child(parent, name)?;
-            let node = self.mount.create(&path, true)?;
+            // 权限位照程序要的建（去掉它的 umask），见 `Mount::create`
+            let node = self.mount.create(&path, true, Some(mode & !umask))?;
             let stat = lock(&node.state).stat;
             self.mount.close(node, false);
             Ok((path, stat))
@@ -533,17 +534,31 @@ impl Filesystem for Fuse {
             let node = self.mount.open(&from)?;
             let replace = !flags.contains(RenameFlags::RENAME_NOREPLACE);
             // 要盖掉的是还开着的文件：先藏起来（见 `Mount::hide`），开着它的程序接着读写原来那个，
-            // 不会写到改名过来的这个上
+            // 不会写到改名过来的这个上。改名没成时藏起来的放回原处（`Mount::unhide`），不然它会在
+            // 最后一个句柄关掉时被删，改名报了错、原文件却没了
             let result = (|| {
+                let mut hidden = None;
                 if let Some(target) = self.mount.opened(&to).filter(|_| replace)
                     && !Arc::ptr_eq(&target, &node)
                     && !lock(&target.state).stat.dir
                     && self.is_open(&target)
                 {
-                    let hidden = self.mount.hide(&target)?;
-                    self.moved(&to, &hidden);
+                    // 目录盖不了文件。藏起来以后 `Mount::rename` 看不到目标，类型要先在这里核对
+                    if lock(&node.state).stat.dir {
+                        return Err(STATUS_NOT_A_DIRECTORY);
+                    }
+                    let path = self.mount.hide(&target)?;
+                    self.moved(&to, &path);
+                    hidden = Some((target, path));
                 }
-                self.mount.rename(&node, &to, replace)
+                let renamed = self.mount.rename(&node, &to, replace);
+                if renamed.is_err()
+                    && let Some((target, path)) = hidden
+                    && self.mount.unhide(&target, &path, &to)
+                {
+                    self.moved(&path, &to);
+                }
+                renamed
             })();
             self.mount.close(node, false);
             result?;
@@ -777,15 +792,16 @@ impl Filesystem for Fuse {
         _req: &Request,
         parent: INodeNo,
         name: &OsStr,
-        _mode: u32,
-        _umask: u32,
+        mode: u32,
+        umask: u32,
         flags: i32,
         reply: ReplyCreate,
     ) {
         let created = guarded(|| {
             let path = self.child(parent, name)?;
             let writing = flags & libc::O_ACCMODE != libc::O_RDONLY;
-            let node = match self.mount.create(&path, false) {
+            // 权限位照程序要的建（去掉它的 umask），见 `Mount::create`
+            let node = match self.mount.create(&path, false, Some(mode & !umask)) {
                 Ok(node) => node,
                 // 内核以为没有、主机上其实有（别处刚建的）：不是 O_EXCL 就当作打开它，和 open 一样：
                 // 打开来写的才看写不写得了、才截断；是目录的报 EISDIR（原来当成新建的文件交出去）

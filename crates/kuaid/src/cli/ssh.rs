@@ -1,7 +1,7 @@
 //! SSH 页的东西：`ssh connect`、主机、分组、密码、端口转发、快捷命令、密钥、导入。主机表经
 //! `state.apply` 改，和桌面端的 SSH 页是同一份；密码存在这台主机上。
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
 use fr_core::protocol::{ForwardState, SshImported, SshKey, method as m};
 use fr_core::ssh_import::Candidate;
@@ -41,11 +41,26 @@ fn find_host<'a>(store: &'a Store, query: &str) -> Result<&'a Host> {
     })
 }
 
-/// 分组：编号、完整路径（`生产/web`）或名字。
+/// 分组：编号、完整路径（`生产/web`）或名字。同级可以重名：完整路径对上几个就报歧义，列出编号。
 fn find_group<'a>(store: &'a Store, query: &str) -> Result<&'a Group> {
-    let tree = store.group_tree();
-    if let Some(found) = (store.groups.iter()).find(|group| tree.path(&group.id, "/") == query) {
+    if let Some(found) = store.groups.iter().find(|group| group.id == query) {
         return Ok(found);
+    }
+    let tree = store.group_tree();
+    let by_path: Vec<&Group> = (store.groups.iter())
+        .filter(|group| tree.path(&group.id, "/") == query)
+        .collect();
+    match by_path.as_slice() {
+        [] => {}
+        [found] => return Ok(found),
+        many => {
+            let list: Vec<String> = (many.iter())
+                .map(|group| format!("  {}  {}", group.id, tree.path(&group.id, "/")))
+                .collect();
+            let what = trc("对象", "分组");
+            let head = tf!("「{query}」匹配多个{what}。请使用编号：", query, what);
+            return Err(out::usage(format!("{head}\n{}", list.join("\n"))));
+        }
     }
     out::resolve(&store.groups, query, trc("对象", "分组"), |group| {
         (&group.id, &group.name)
@@ -283,11 +298,29 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
             let picked = (out::targets(hosts)?.iter())
                 .map(|query| find_host(&store, query))
                 .collect::<Result<Vec<_>>>()?;
-            let impact: Vec<String> = (picked.iter())
+            let mut impact: Vec<String> = (picked.iter())
                 .map(|host| format!("  {}  {}  {}", host.id, host.name, host.destination))
                 .collect();
+            // 同桌面端：经它们连接的主机改为直接连接，开着的终端结束
+            let mut rerouted: Vec<String> = Vec::new();
+            for host in &picked {
+                for other in store.rerouted_without(&host.id) {
+                    let gone = picked.iter().any(|pick| pick.id == other.id);
+                    if !gone && !rerouted.contains(&other.name) {
+                        rerouted.push(other.name.clone());
+                    }
+                }
+            }
+            if !rerouted.is_empty() {
+                let names = rerouted.join(tr("、"));
+                let text = tf!(
+                    "{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n",
+                    names
+                );
+                impact.push(text.trim_end().to_string());
+            }
             let question = tf!(
-                "删除这 {n} 台 SSH 主机吗？已保存的密码将一并删除。",
+                "删除这 {n} 台 SSH 主机吗？已保存的密码将一并删除，开着的终端将结束。",
                 n = picked.len()
             );
             out::confirm(ctx, &impact, &question)?;
@@ -460,9 +493,16 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
         }
         SshSecretCmd::Delete { hosts } => {
             let picked = (out::targets(hosts)?.iter())
-                .map(|query| find_host(&store, query).map(|host| host.id.clone()))
+                .map(|query| {
+                    find_host(&store, query).map(|host| (host.id.clone(), host.name.clone()))
+                })
                 .collect::<Result<Vec<_>>>()?;
-            for id in picked {
+            let impact: Vec<String> = (picked.iter())
+                .map(|(id, name)| format!("  {id}  {name}"))
+                .collect();
+            let question = tf!("删除这 {n} 台主机保存的密码吗？", n = picked.len());
+            out::confirm(ctx, &impact, &question)?;
+            for (id, _) in picked {
                 client.call(m::SSH_SECRET_DELETE, json!({ "host": id }))?;
             }
             Ok(())
@@ -789,8 +829,10 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
             public.push(".pub");
             let public = std::fs::read_to_string(public).unwrap_or_default();
             let params = json!({ "name": name, "public": public.trim() });
-            client.call_with(m::SSH_KEY_IMPORT, params, &bytes)?;
-            created(ctx, &name)
+            let (reply, _) = client.call_with(m::SSH_KEY_IMPORT, params, &bytes)?;
+            // 重名的主机上在后面加了序号：报实际存下的（旧版 kuaid 不回，报请求的）
+            let saved = reply["name"].as_str().map_or(name, str::to_string);
+            created(ctx, &saved)
         }
         SshKeyCmd::Install { key, to } => {
             let key = find(&list(client)?, &key)?;
@@ -829,10 +871,13 @@ fn import(ctx: &Ctx, client: &mut Client, cmd: SshImportCmd) -> Result<()> {
     if ctx.json {
         return out::json(&done);
     }
+    // 「已导入」只算这次新加的，导入前就有的是「已有」
     let mark = |item: &Candidate| match (item.exists, dry_run, item.on) {
-        (true, true, _) => tr("已有"),
-        (true, false, _) => tr("已导入"),
+        (true, false, _) if item.imported => tr("已导入"),
+        (true, _, _) => tr("已有"),
         (false, true, true) => tr("将导入"),
+        // 原来经跳板机连接、跳板导入不了的不导入（导入了会改走直连）
+        (false, _, _) if item.jump_lost => tr("跳板未导入"),
         _ => tr("跳过"),
     };
     let mut table = Table::new(&[tr("名称"), tr("目标"), tr("分组"), tr("结果")]);
@@ -859,6 +904,11 @@ fn import(ctx: &Ctx, client: &mut Client, cmd: SshImportCmd) -> Result<()> {
     }
     if done.skipped > 0 {
         outln!("{}", tf!("已跳过 {n} 条非 SSH 书签", n = done.skipped));
+    }
+    // 主机加上了、密码没存成的：报错退出，用 `kuai ssh secret set` 补存
+    if let Some(err) = &done.unsaved_error {
+        let names = done.unsaved.join("、");
+        bail!(tf!("{names} 已导入，密码未保存：{err}", names, err));
     }
     Ok(())
 }

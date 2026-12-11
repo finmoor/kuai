@@ -23,6 +23,7 @@ use fr_term::terminal::{self, Launch, SshLaunch, SshState, TerminalView};
 use fr_ui::app_state::{AppState, HostConnected};
 use fr_ui::machines::LOCAL;
 use fr_ui::settings::{Target, TermSlot};
+use fr_ui::side_row::{self, FOLDER_HEIGHT, INDENT, ROW_HEIGHT, ROW_RADIUS};
 use fr_ui::ui;
 use futures::FutureExt as _;
 use gpui_kit::assets::IconName;
@@ -43,6 +44,7 @@ mod forwards;
 mod hosts;
 mod import;
 mod keys;
+mod nav;
 mod snippets;
 mod split;
 mod table;
@@ -54,13 +56,6 @@ use fr_core::store::Host;
 
 /// 顶栏的高度（和会话页一样）
 const HEAD_HEIGHT: f32 = 48.;
-/// 左栏里一行的高度
-const ROW_HEIGHT: f32 = 34.;
-/// 主机那一行的高度
-const FOLDER_HEIGHT: f32 = 32.;
-/// 终端行的缩进：图标和主机名对齐
-const INDENT: f32 = 36.;
-const ROW_RADIUS: f32 = 9.;
 /// 左栏不拖时的宽度：只放导航和 SSH 终端，比会话页的窄（拖过的单独记在 `Layout::ssh_sidebar`）
 const SIDE_DEFAULT: f32 = 200.;
 /// 左栏最窄
@@ -261,12 +256,13 @@ impl SshPage {
         });
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, window, cx| {
+                this.check_near(cx);
                 this.drop_removed(window, cx);
                 cx.notify()
             }),
-            cx.observe(&board, |this, _, cx| {
+            cx.observe_in(&board, window, |this, _, window, cx| {
                 this.forget_ended(cx);
-                this.prune_files(cx);
+                this.prune_files(window, cx);
                 cx.notify()
             }),
             // 发起连接的那台电脑连回来了：停着的终端自己接上
@@ -665,28 +661,44 @@ impl SshPage {
         files.update(cx, |files, cx| files.follow_dir(&dir, window, cx));
     }
 
-    /// 终端都没了的主机，文件不留（正在传的跟着停下）。
-    fn prune_files(&mut self, cx: &App) {
+    /// 终端都没了的主机，文件不留（正在传的跟着停下）。编辑的副本有改动没传回去的留着，说一声在哪。
+    fn prune_files(&mut self, window: &mut Window, cx: &mut App) {
         if self.files.is_empty() {
             return;
         }
         let rows = self.rows(cx);
         let tabs = &self.tabs;
-        self.files.retain(|host, _| {
+        let mut kept = Vec::new();
+        self.files.retain(|host, view| {
             let mine = |entry: &fr_ui::settings::RepoEntry| data::host_of(entry) == Some(host);
-            rows.iter().any(|row| mine(&row.entry)) || tabs.iter().any(|tab| mine(&tab.slot.entry))
+            let live = rows.iter().any(|row| mine(&row.entry))
+                || tabs.iter().any(|tab| mine(&tab.slot.entry));
+            if !live {
+                kept.extend(view.read(cx).unsynced_copies());
+            }
+            live
         });
+        for path in kept {
+            let text = tf!("修改未传回主机，副本保留在 {path}", path = path.display());
+            window.push_notification(Notification::warning(text).autohide(false), cx);
+        }
     }
 
-    /// 右边显示这个终端：手里没有它的画面就建一个（kuaid 里有同名的会话是接上，没有就连过去）。
+    /// 右边显示这个终端，焦点进去。
     fn select(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(slot, window, cx);
+        self.focus_scene(window, cx);
+    }
+
+    /// 右边显示这个终端，焦点不动（左栏上按 ↑↓ 时）：手里没有它的画面就建一个（kuaid 里有同名的
+    /// 会话是接上，没有就连过去）。
+    fn show(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_tab(&slot, window, cx);
         self.shown = Some(slot);
         self.filing = false;
         self.scene = Scene::Term;
         self.form = None;
         self.group_form = None;
-        self.focus_scene(window, cx);
         cx.notify();
     }
 
@@ -703,7 +715,6 @@ impl SshPage {
         let view = cx.new(|cx| {
             TerminalView::new(
                 move |cx| {
-                    let secrets = app.read(cx).ssh_secrets(&home, &host);
                     let connecting = app.update(cx, |app, cx| app.ssh_connect(&home, cx));
                     Ok(Launch {
                         connect: connecting.boxed_local(),
@@ -717,7 +728,7 @@ impl SshPage {
                         archive: None,
                         ssh: Some(SshLaunch {
                             host: host.clone(),
-                            secrets,
+                            secrets: Default::default(),
                             dir: dir.clone(),
                         }),
                     })
@@ -726,14 +737,16 @@ impl SshPage {
                 cx,
             )
         });
+        // 程序打印的本地地址在 SSH 主机上：不在本机直接打开
+        view.update(cx, |view, _| view.set_ssh_links());
         // 「同时输入」：这个终端里敲的字交给这一页，由它送进并排的其余几个（见 `split`）
         let (page, from) = (cx.entity().downgrade(), slot.clone());
         view.update(cx, |view, _| {
-            view.on_typed(std::rc::Rc::new(move |bytes, cx| {
-                let (page, from, bytes) = (page.clone(), from.clone(), bytes.to_vec());
+            view.on_typed(std::rc::Rc::new(move |typed, cx| {
+                let (page, from, typed) = (page.clone(), from.clone(), typed.clone());
                 // 这时终端的画面正被占着：等它放手再送
                 cx.defer(move |cx| {
-                    page.update(cx, |this, cx| this.typed_in(&from, &bytes, cx))
+                    page.update(cx, |this, cx| this.typed_in(&from, &typed, cx))
                         .ok();
                 });
             }))
@@ -776,7 +789,7 @@ impl SshPage {
             self.tabs.retain(|tab| tab.slot != slot);
             self.start_dirs.remove(&slot);
             self.leave(&slot, window, cx);
-            self.prune_files(cx);
+            self.prune_files(window, cx);
         }
         self.report_dir(window, cx);
         cx.notify();
@@ -826,9 +839,13 @@ impl SshPage {
         }
         let (this, slot) = (cx.entity().downgrade(), slot.clone());
         fr_ui::ui::confirm_in(
-            tf!("结束 {host} 的{name}？", host = host, name = line.name),
-            tr("将断开 SSH 连接并终止终端中的程序。此操作无法撤销。").to_string(),
-            tr("结束终端"),
+            tr("结束终端？").to_string(),
+            tf!(
+                "将断开与 {host} 的 SSH 连接并终止终端「{name}」中的程序。此操作无法撤销。",
+                host = host,
+                name = line.name
+            ),
+            tr("结束"),
             true,
             window,
             cx,
@@ -863,7 +880,7 @@ impl SshPage {
                 if let Err(err) = closing.await {
                     let text = tf!("结束终端失败：{err}", err = format!("{err:#}"));
                     cx.update(|window, cx| {
-                        window.push_notification(Notification::error(text).autohide(false), cx)
+                        window.push_notification(fr_ui::failure::from_text(&text), cx)
                     })
                     .ok();
                 }
@@ -871,7 +888,7 @@ impl SshPage {
             .detach();
         }
         self.leave(slot, window, cx);
-        self.prune_files(cx);
+        self.prune_files(window, cx);
         cx.notify();
     }
 
@@ -987,37 +1004,6 @@ impl SshPage {
         });
     }
 
-    /// 左栏顶上的一行。
-    fn nav_row(
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        on: bool,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, selected, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.list_hover,
-        );
-        h_flex()
-            .id(id)
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .text_color(fg)
-            .when(on, |row| row.bg(selected))
-            .when(!on, |row| row.hover(|s| s.bg(hover)))
-            .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-    }
-
     /// 行尾的状态：连着是绿点，正在连转圈，连不上红点，断开灰点。
     fn mark_badge(mark: Mark, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -1041,27 +1027,6 @@ impl SshPage {
         }
     }
 
-    /// 行尾鼠标移上去才出现的小按钮。
-    fn row_button(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.secondary_hover,
-        );
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(24.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .hover(|s| s.bg(hover).text_color(fg))
-            .child(Icon::new(icon).size(px(14.)))
-    }
-
     /// 左栏里的一个终端。`narrow`：左栏缩着一半（有分组栏）。
     fn render_line(
         &self,
@@ -1071,12 +1036,7 @@ impl SshPage {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, selected, hover) = (
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.list_hover,
-        );
+        let muted = cx.theme().muted_foreground;
         let on = self.scene == Scene::Term && self.shown.as_ref() == Some(&line.slot);
         let (for_click, for_end) = (line.slot.clone(), line.slot.clone());
         // 左栏窄，名称可能截断：提示里写全
@@ -1086,27 +1046,16 @@ impl SshPage {
             host.name,
             Self::mark_tip(line.mark)
         );
-        let end = Self::row_button(("ssh-end", index), IconName::X, cx)
+        let end = side_row::row_button(("ssh-end", index), IconName::X, cx)
             .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.end(&for_end, window, cx);
             }));
-        h_flex()
-            .id(("ssh-term", index))
-            .group("ssh-row")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(ROW_HEIGHT))
+        side_row::row_shell(("ssh-term", index), "ssh-row", on, cx)
             .pl(px(if narrow { NARROW_INDENT } else { INDENT }))
             .pr(px(12.))
             .gap(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .when(on, |el| el.bg(selected))
-            .when(!on, |el| el.hover(|s| s.bg(hover)))
             .child(
                 Icon::new(IconName::SquareTerminal)
                     .size(px(15.))
@@ -1303,7 +1252,7 @@ impl SshPage {
                     .pt(px(8.))
                     .pb(px(2.))
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-new",
                             IconName::SquarePen,
                             tr("新建连接"),
@@ -1313,7 +1262,7 @@ impl SshPage {
                         .on_click(cx.listener(|this, _, window, cx| this.show_hosts(window, cx))),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-nav-forwards",
                             IconName::ArrowLeftRight,
                             tr("端口转发"),
@@ -1326,7 +1275,7 @@ impl SshPage {
                         ),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-nav-snippets",
                             IconName::Zap,
                             tr("快捷命令"),
@@ -1338,7 +1287,7 @@ impl SshPage {
                         ),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-nav-keys",
                             IconName::KeyRound,
                             trc("列表", "密钥"),
@@ -1862,6 +1811,7 @@ impl Render for SshPage {
         };
         let lines = self.lines(cx);
         self.sync_load(&lines, cx);
+        self.sync_forward_watch(cx);
         let sidebar = (!collapsed).then(|| self.render_side(&lines, layered, cx));
         let groups = (layered || leaving).then(|| self.render_group_tree(cx));
         let left = self.render_left(sidebar, groups, layered, (full, half), cx);
@@ -1882,6 +1832,18 @@ impl Render for SshPage {
             .id("ssh-page")
             .size_full()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(
+                cx.listener(|this, _: &fr_ui::FocusSwitch, window, cx| {
+                    this.switch_focus(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &fr_ui::FocusSwitchBack, window, cx| {
+                this.switch_focus(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &fr_ui::RenameTerminal, window, cx| {
+                this.rename_shown(window, cx)
+            }))
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<fr_ui::side_split::DragSide>, window, cx| {
                     this.drag_side(event, window, cx);

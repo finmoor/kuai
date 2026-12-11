@@ -181,14 +181,20 @@ pub fn patch_check(root: &Path, patch: Vec<u8>) -> Result<r::PatchCheck> {
     }
     let listed = run(root, patchfile::list_args(), Some(patch.clone()), &[])?;
     let (files, error) = match listed {
-        (Some(0), out, _) => (Some(patchfile::parse_list(&out)), None),
+        (Some(0), out, _) => (Some(patchfile::list(&out, &patch)), None),
         (_, _, stderr) => (None, Some(stderr.trim().to_string())),
     };
+    let names: Vec<String> = (files.iter().flatten())
+        .map(|file| file.path.clone())
+        .collect();
     let english = patchfile::english();
+    // 退出码也看：没过却认不出是哪个文件的，不当成能直接应用
     let check = |three_way: bool, index: bool| -> Result<_> {
         let list = patchfile::check_args(three_way, index);
-        let (_, _, stderr) = run(root, list, Some(patch.clone()), &english)?;
-        Ok(patchfile::parse_check(stderr.as_bytes()))
+        let (code, _, stderr) = run(root, list, Some(patch.clone()), &english)?;
+        let mut fits = patchfile::parse_check(stderr.as_bytes(), &names);
+        patchfile::settle(&mut fits, code, &names);
+        Ok(fits)
     };
     Ok(r::PatchCheck {
         files,

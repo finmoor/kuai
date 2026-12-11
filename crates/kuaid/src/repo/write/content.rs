@@ -71,10 +71,17 @@ fn replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// `repo.patch.apply` 作为提交应用（`git am`）：没成时中止，仓库回到原样。
+/// `repo.patch.apply` 作为提交应用（`git am`）：没成时中止，仓库回到原样。已经有停在一半的
+/// `git am`、变基、合并（终端里做的）就不做：不然没成时中止的是用户原来那个，他解决了的冲突就没了。
+/// 不靠调用方带 `expect.idle`，在锁里自己看。
 pub fn am(run: &Run, ask: w::PatchApply, patch: Vec<u8>) -> Done {
     if patch.is_empty() {
         return Err(invalid("patch"));
+    }
+    if run.busy() {
+        return Err(Fail::Changed(Some(
+            tr("仓库中有未完成的 Git 操作，未应用。请先完成或中止。").into(),
+        )));
     }
     let out = run.step(Step::args(patchfile::am_args(ask.three_way)).input(patch));
     if out.ok() {

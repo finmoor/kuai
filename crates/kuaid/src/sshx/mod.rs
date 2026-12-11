@@ -200,8 +200,44 @@ fn build(
     ))
 }
 
-/// 登录后先进 `dir` 再开登录 shell 的那条远程命令。`~` 开头的留给远程的 shell 展开。
+/// 连 SSH 页的主机 `host` 现在连到哪、怎么登录（沿路各台的地址、登录方式、私钥、转发代理）：连接
+/// 留着复用时拿它对一遍，主机改过就不再复用。
+pub fn route_sig(store: &Store, host: &str) -> String {
+    let Ok((target, route)) = store.host_route(host) else {
+        return String::new();
+    };
+    (route.iter().chain([&target]))
+        .map(|node| {
+            format!(
+                "{}\n{}\n{}\n{}\n{}",
+                node.id,
+                node.destination,
+                node.password_auth,
+                node.identity_file.as_deref().unwrap_or_default(),
+                node.forward_agent
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// 从 `before` 到 `after`，删掉了的、登录变了的 SSH 页主机（地址、用户名、登录方式、私钥，含分组
+/// 带来的；见 [`secrets::binding_of`]）：给它们存的、输入过的密码和口令不再作数。
+pub fn changed_logins(before: &Store, after: &Store) -> Vec<String> {
+    (before.hosts.iter())
+        .map(|host| &host.id)
+        .filter(|id| secrets::current(before, id) != secrets::current(after, id))
+        .cloned()
+        .collect()
+}
+
+/// 登录后先进 `dir` 再开登录 shell 的那条远程命令。`~` 开头的留给远程的 shell 展开。Windows 的路径
+/// （`C:\work`，SFTP 列出的 `/C:/work` 也是）换成命令提示符的写法：OpenSSH 默认的 shell 是它，
+/// 默认改成 PowerShell 的照样能运行。
 fn enter_dir(dir: &str) -> String {
+    if let Some(path) = windows_path(dir) {
+        return format!("cmd /k cd /d \"{path}\"");
+    }
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     let target = match dir.strip_prefix("~/") {
         Some(rest) => format!("~/{}", quote(rest)),
@@ -209,6 +245,18 @@ fn enter_dir(dir: &str) -> String {
         None => quote(dir),
     };
     format!("cd {target} && exec \"${{SHELL:-sh}}\" -l")
+}
+
+/// `dir` 是 Windows 的路径（带盘符）时，反斜杠写法的它。
+fn windows_path(dir: &str) -> Option<String> {
+    let dir = dir
+        .strip_prefix('/')
+        .filter(|rest| rest.get(1..2) == Some(":"))
+        .unwrap_or(dir);
+    let bytes = dir.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let rest_ok = bytes.len() == 2 || matches!(bytes[2], b'\\' | b'/');
+    (drive && rest_ok && !dir.contains('"')).then(|| dir.replace('/', "\\"))
 }
 
 fn path_text(path: &Path) -> String {
@@ -399,15 +447,16 @@ impl Link {
         line: Option<record::Seed>,
     ) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        match (on, state.record.is_some()) {
-            (true, false) if !state.ended => {
+        match (on, state.record.take()) {
+            (true, None) if !state.ended => {
                 let recorder = record::Recorder::start(&record::dir(), name, cols, line)?;
                 state.record = Some(recorder);
             }
-            (false, true) => {
-                state.record.take().map(record::Recorder::finish);
+            // 停下：最后一行没写成告诉开关的客户端（记录已经停了）
+            (false, Some(recorder)) => {
+                recorder.finish()?;
             }
-            _ => {}
+            (_, kept) => state.record = kept,
         }
         Ok(())
     }
@@ -450,7 +499,9 @@ impl Link {
             return state.reason.clone();
         }
         state.ended = true;
-        state.record.take().map(record::Recorder::finish);
+        if let Some(Err(err)) = state.record.take().map(record::Recorder::finish) {
+            crate::daemon::log(&format!("SSH 记录输出的末尾没写成：{err:#}"));
+        }
         let lost = matches!(code, Some(255) | None);
         state.reason = match !state.connected || lost {
             true => ssh::failure(&self.read_log()),
@@ -539,6 +590,58 @@ mod tests {
             destination: destination.into(),
             ..Host::default()
         }
+    }
+
+    #[test]
+    fn 登录变了的主机认得出来_留着复用的连接跟着作废() {
+        let grouped = |id: &str, destination: &str| Host {
+            group: Some("g".into()),
+            password_auth: true,
+            ..host(id, destination)
+        };
+        let before = Store {
+            hosts: vec![
+                grouped("a", "203.0.113.1"),
+                host("b", "203.0.113.2"),
+                host("c", "203.0.113.3"),
+            ],
+            groups: vec![fr_core::store::Group {
+                id: "g".into(),
+                name: "g".into(),
+                user: Some("deploy".into()),
+                ..Default::default()
+            }],
+            ..Store::default()
+        };
+        // a 的分组改了默认用户名；b 只改了备注；c 删了
+        let mut after = before.clone();
+        after.groups[0].user = Some("root".into());
+        after.hosts[1].note = Some("备注".into());
+        after.hosts.remove(2);
+        assert_eq!(changed_logins(&before, &after), ["a", "c"]);
+        assert_ne!(route_sig(&before, "a"), route_sig(&after, "a"));
+        assert_eq!(route_sig(&before, "b"), route_sig(&after, "b"));
+        // 换了跳板机：登录没变，连接不能复用
+        let mut jumped = before.clone();
+        jumped.hosts[1].jump = Some("c".into());
+        assert!(changed_logins(&before, &jumped).is_empty());
+        assert_ne!(route_sig(&before, "b"), route_sig(&jumped, "b"));
+    }
+
+    #[test]
+    fn 主机改了_各个客户端输入过的密码不再用() {
+        let (ask, id) = ("u@h's password: ", "forgotten-host");
+        let tag = answers::register(41, id, None, true);
+        assert!(matches!(
+            answers::reply(&tag, ask),
+            Some(answers::Reply::Ask(_))
+        ));
+        answers::answered(&tag, ask, "pw");
+        answers::confirm(std::slice::from_ref(&tag));
+        answers::forget(&tag);
+        assert_eq!(answers::known(41, id, None), Some("pw".to_string()));
+        answers::forget_hosts(&[id.to_string()]);
+        assert_eq!(answers::known(41, id, None), None);
     }
 
     fn args(cmd: &Command) -> Vec<String> {
@@ -835,5 +938,20 @@ mod tests {
         sweep(&run, std::slice::from_ref(&log));
         assert!(log.exists() && !stale.exists() && other.exists());
         let _ = std::fs::remove_dir_all(&run);
+    }
+
+    #[test]
+    fn 初始目录_windows_路径用命令提示符的写法() {
+        assert_eq!(enter_dir(r"C:\work\app"), r#"cmd /k cd /d "C:\work\app""#);
+        assert_eq!(enter_dir("/C:/Users/me"), r#"cmd /k cd /d "C:\Users\me""#);
+        assert_eq!(enter_dir("D:"), r#"cmd /k cd /d "D:""#);
+        assert_eq!(
+            enter_dir("/srv/app"),
+            r#"cd '/srv/app' && exec "${SHELL:-sh}" -l"#
+        );
+        assert_eq!(
+            enter_dir("C:abc"),
+            r#"cd 'C:abc' && exec "${SHELL:-sh}" -l"#
+        );
     }
 }

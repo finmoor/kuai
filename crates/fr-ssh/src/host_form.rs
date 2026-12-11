@@ -15,13 +15,13 @@
 //! ssh-v5.html`），多了分组、连接后运行、备注。SSH 页的主机和上面两处管理的主机是两回事，互不相干：
 //!
 //! - 保存在窗口那台电脑的 SSH 页主机表里（它的 kuaid 保存），由它发起连接，只用 SSH、不装常驻进程；
-//!   密码本机窗口里由这边存进系统的凭据管理器（见 `secrets`），别的主机的窗口里存在那台上。
+//!   密码也存在那台电脑上（它的 kuaid 保存，和命令行 `kuai ssh secret` 是同一份）。
 //! - 添加时由表单自己开一个 SSH 会话试着连：连上了那个会话留着，就是它的第一个终端。
 
 use fr_channel::{SecretKind, SecretStatus, TermItem, TestSecret};
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
-use fr_core::store::{GroupField, GroupTree, Host, Op};
+use fr_core::store::{GroupField, GroupTree, Host};
 use fr_core::tf;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
@@ -82,70 +82,6 @@ enum SecretJob {
     Forget,
     /// 已经不作数了（登录方式、地址、私钥文件改了）：删掉，删不了就算了（留着也不会交错）
     Drop,
-}
-
-/// SSH 页本机窗口里的凭据（这边存）的存、删按主机排队：同一时刻只做一件，后发起的作废先发起还没做的
-/// （旧值不覆盖新值，删了不再被写回）。
-static SECRET_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static SECRET_TICKETS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
-
-/// 给这台主机的凭据变更领一个号；之后领的号比它大，它就作废。
-fn secret_ticket(id: &str) -> u64 {
-    let mut tickets = SECRET_TICKETS.lock().unwrap_or_else(|e| e.into_inner());
-    match tickets.iter_mut().find(|(at, _)| at == id) {
-        Some((_, latest)) => {
-            *latest += 1;
-            *latest
-        }
-        None => {
-            tickets.push((id.to_string(), 1));
-            1
-        }
-    }
-}
-
-fn secret_current(id: &str, ticket: u64) -> bool {
-    let tickets = SECRET_TICKETS.lock().unwrap_or_else(|e| e.into_inner());
-    tickets
-        .iter()
-        .find(|(at, _)| at == id)
-        .is_none_or(|(_, latest)| *latest == ticket)
-}
-
-/// SSH 页本机窗口里的主机移除、取消添加了：存着的凭据在后台删掉，排在已发起的保存之后，没开始的
-/// 保存作废。
-pub(crate) fn drop_secret(id: &str, cx: &App) {
-    let (id, ticket) = (id.to_string(), secret_ticket(id));
-    cx.background_executor()
-        .spawn(async move {
-            let _serial = SECRET_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-            if secret_current(&id, ticket) {
-                fr_ui::secrets::delete(&id);
-            }
-        })
-        .detach();
-}
-
-impl SecretJob {
-    /// 做完；出错时是给用户看的那句话。可能要等（见 [`fr_ui::secrets::set`]），在后台线程上跑。
-    /// `ticket` 是发起时领的号（[`secret_ticket`]），排到时已经作废的不做。
-    fn run(self, server: &Server, ticket: u64) -> Result<(), String> {
-        let _serial = SECRET_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        if !secret_current(&server.id, ticket) {
-            return Ok(());
-        }
-        match self {
-            Self::Keep => Ok(()),
-            Self::Save(secret) => fr_ui::secrets::set(server, &secret)
-                .map_err(|err| tf!("密码保存失败：{err}。连接时请重新输入。", err)),
-            Self::Forget => fr_ui::secrets::forget(&server.id)
-                .map_err(|err| tf!("未能清除保存的密码：{err}", err)),
-            Self::Drop => {
-                fr_ui::secrets::delete(&server.id);
-                Ok(())
-            }
-        }
-    }
 }
 
 /// 保存改已有的主机：只把表单里改过的字段（和载入时的 `base` 比）套到现在的设置 `now` 上，没动的字段
@@ -544,6 +480,25 @@ impl HostForm {
         lookup(self.app.read(cx), home, id)
     }
 
+    /// SSH 页的表单：填的 `server` 连同分组（照表单里现在选的）套上分组默认值以后的样子，密码、
+    /// 口令对它作数（同 kuaid、开终端时取的时候）。管理的主机原样返回。
+    fn bound(&self, server: &Server, cx: &App) -> Server {
+        let Some(ssh) = &self.ssh else {
+            return server.clone();
+        };
+        let extras = (self.extras(cx)).merged(&ssh.base, self.stored_extras(cx));
+        (self.app.read(cx)).ssh_bound(&ssh.home, &ssh_host(server, extras))
+    }
+
+    /// 同 [`Self::bound`]，用的是存着的分组（存着的设置 `stored` 对哪种登录作数）。
+    fn bound_stored(&self, stored: &Server, cx: &App) -> Server {
+        let Some(ssh) = &self.ssh else {
+            return stored.clone();
+        };
+        let host = ssh_host(stored, self.stored_extras(cx));
+        self.app.read(cx).ssh_bound(&ssh.home, &host)
+    }
+
     /// `jump` 能不能当主机 `id` 的跳板机：是同一张表里的另一台主机（管理的主机、SSH 页的主机各选
     /// 各的），而且不经这台连接（不然绕圈）。
     fn can_jump(&self, id: &str, jump: &str, cx: &App) -> bool {
@@ -564,8 +519,8 @@ impl HostForm {
         let editing = matches!(self.mode, Mode::Edit(_));
         self.baseline = editing.then(|| old.clone());
         let target = Target::parse(&old.destination);
-        // 存没存要问（本机的 kuaid、窗口那台主机；钥匙圈在 Linux 上可能要等 D-Bus）：问回来以前按
-        // 「不知道」处理（保存时留着原值）
+        // 存没存要问（本机的 kuaid、窗口那台主机的 kuaid）：问回来以前按「不知道」处理（保存时留着
+        // 原值）
         self.saved = match editing {
             true => Saved::Unknown,
             false => Saved::Absent,
@@ -584,11 +539,9 @@ impl HostForm {
         if editing {
             let generation = self.load_gen;
             let (server, shown) = (old.clone(), old.clone());
-            // 别的主机的窗口：密码存在那台上，问它；连不上就按「不知道」
-            let remote = self
-                .remote_home()
-                .map(|home| self.app.read(cx).ssh_conn(home));
-            let reading = match (self.ssh.is_some(), remote) {
+            // SSH 页的主机：密码存在窗口那台电脑的 kuaid 上，问它；连不上就按「不知道」
+            let conn = self.app.read(cx).ssh_conn(self.home());
+            let reading = match (self.ssh.is_some(), conn) {
                 // 管理的主机：密码在本机的 kuaid 那里，问它；问不了按「不知道」
                 (false, _) => {
                     let asking =
@@ -602,11 +555,8 @@ impl HostForm {
                         }
                     })
                 }
-                (true, None) => cx
-                    .background_executor()
-                    .spawn(async move { fr_ui::secrets::saved_for(&server) }),
-                (true, Some(None)) => Task::ready(Saved::Unknown),
-                (true, Some(Some(conn))) => {
+                (true, None) => Task::ready(Saved::Unknown),
+                (true, Some(conn)) => {
                     let listing = conn.ssh_secrets();
                     cx.background_executor().spawn(async move {
                         match listing.await {
@@ -895,8 +845,8 @@ impl HostForm {
     }
 
     /// 存、删这台主机的密码或口令。管理的主机：交给本机的 kuaid（它只给名单里的主机存，这边刚改的
-    /// 名单它先收到）。SSH 页的主机：本机窗口进系统的凭据管理器（可能要等用户解锁钥匙圈），别的主机
-    /// 的窗口存在那台主机上。出错时是给用户看的那句话。
+    /// 名单它先收到）。SSH 页的主机：存在窗口那台电脑的 kuaid 上，主机表先落到那边再存（它也只给表里
+    /// 的主机存）。出错时是给用户看的那句话。
     fn secret_task(
         &self,
         server: &Server,
@@ -917,7 +867,11 @@ impl HostForm {
             };
             let saving = secret.is_some();
             let doing = self.app.update(cx, |app, cx| match secret {
-                Some(secret) => app.set_host_secret(&server.id, secret, Some(kind), cx),
+                // 照表单上填的那种登录存：期间别处改了地址的不存给新地址
+                Some(secret) => {
+                    let binding = server.binding();
+                    app.set_host_secret(&server.id, secret, Some(kind), Some(binding), cx)
+                }
                 None => app.delete_host_secret(&server.id, cx),
             });
             return cx.background_executor().spawn(async move {
@@ -929,26 +883,23 @@ impl HostForm {
                 }
             });
         }
-        let server = server.clone();
-        let Some(home) = self.remote_home() else {
-            let ticket = secret_ticket(&server.id);
-            return cx
-                .background_executor()
-                .spawn(async move { job.run(&server, ticket) });
-        };
+        let home = self.home().to_string();
         let secret = match job {
             SecretJob::Keep => return Task::ready(Ok(())),
             SecretJob::Save(secret) => Some(secret),
             SecretJob::Forget | SecretJob::Drop => None,
         };
         let app = self.app.read(cx);
-        let Some(conn) = app.ssh_conn(home) else {
-            let name = app.machine_name(home);
+        let Some(conn) = app.ssh_conn(&home) else {
+            let name = app.machine_name(&home);
             return Task::ready(Err(tf!("{name} 未连接，无法修改。", name = name.as_ref())));
         };
-        let call = conn.ssh_secret(&server.id, secret.as_deref());
+        let synced = self.app.update(cx, |app, _| app.synced(&home));
+        let id = server.id.clone();
         cx.background_executor().spawn(async move {
-            call.await.map(drop).map_err(|err| {
+            synced.await;
+            let saved = conn.ssh_secret(&id, secret.as_deref()).await;
+            saved.map(drop).map_err(|err| {
                 let err = format!("{err:#}");
                 match secret.is_some() {
                     true => tf!("密码保存失败：{err}。连接时请重新输入。", err),
@@ -1089,11 +1040,12 @@ impl HostForm {
         };
         server.id = id.clone();
         let host = ssh_host(&server, self.extras(cx));
-        // 那台电脑没连着存不了（`put_host` 已经说了）
-        let (put, at) = (host.clone(), home.clone());
-        if !(self.app).update(cx, |app, cx| app.put_host(&at, put, cx)) {
+        // 那台电脑没连着存不了（`put_host` 已经说了）。只交这一次：再交一遍会盖掉别处刚改的
+        let Some(synced) = (self.app).update(cx, |app, cx| {
+            (app.put_host(&home, host, cx)).then(|| app.synced(&home))
+        }) else {
             return;
-        }
+        };
         self.added = Some(id.clone());
         let job = match (secret.is_empty(), again) {
             (false, _) => SecretJob::Save(secret.clone()),
@@ -1105,11 +1057,10 @@ impl HostForm {
         let connecting = app.update(cx, |app, cx| app.ssh_connect(&home, cx));
         let probing = cx.spawn(async move |this, cx| {
             let failed = saving.await.err();
-            // 主机表先落到那台电脑上，再让它连
+            // 主机表先落到那台电脑上，再让它连（没存成的，`apply` 已经说了）
             let landed = async {
                 let conn = connecting.await.map_err(|err| err.to_string())?;
-                let applied = conn.state_apply(vec![Op::PutHost { host }]).await;
-                applied.map_err(|err| format!("{err:#}"))?;
+                synced.await;
                 Ok::<_, String>(conn)
             }
             .await;
@@ -1118,8 +1069,7 @@ impl HostForm {
                     this.problem = failed.map(Into::into);
                     cx.notify();
                     match landed {
-                        // 本机窗口：沿路各台存着的密码、口令带上
-                        Ok(conn) => Some((conn, app.read(cx).ssh_secrets(&home, &id))),
+                        Ok(conn) => Some(conn),
                         Err(err) => {
                             this.set_probe(Probe::Failed(err.into()));
                             None
@@ -1128,11 +1078,12 @@ impl HostForm {
                 })
                 .ok()
                 .flatten();
-            let Some((conn, mut secrets)) = ready else {
+            let Some(conn) = ready else {
                 return;
             };
-            // 这次填的直接带：钥匙圈锁着没存成也用得上
-            if home == LOCAL && !secret.is_empty() {
+            // 这次填的直接带：没存成也用得上
+            let mut secrets = std::collections::BTreeMap::new();
+            if !secret.is_empty() {
                 secrets.insert(id.clone(), secret);
             }
             let key = format!("{SSH_KEY}{id}");
@@ -1173,6 +1124,52 @@ impl HostForm {
             ssh.probing = Some(probing);
         }
         cx.notify();
+    }
+
+    /// 「仍然保存」：照表单现在填的存下（连不上以后改过的也存上），不再连，关掉。留着这台：表单
+    /// 关掉时不再当成没连上的移除。
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.added.clone() else {
+            return;
+        };
+        let Some((mut server, secret)) = self.collect_or_show(cx) else {
+            return;
+        };
+        server.id = id;
+        let saved = match &self.ssh {
+            Some(ssh) => {
+                let (home, host) = (ssh.home.clone(), ssh_host(&server, self.extras(cx)));
+                (self.app).update(cx, |app, cx| app.put_host(&home, host, cx))
+            }
+            // 期间在别处移除了：不再加回来
+            None => (self.app)
+                .update(cx, |app, cx| app.update_server(server.clone(), cx))
+                .is_some(),
+        };
+        if !saved {
+            return;
+        }
+        // 这次清空了密码：存着的那份不要了（同「连接」）
+        let job = match secret.is_empty() {
+            false => SecretJob::Save(secret),
+            true => SecretJob::Drop,
+        };
+        // 表单马上关掉：没存成的由主窗口提示
+        let (saving, app) = (self.secret_task(&server, job, cx), self.app.clone());
+        cx.spawn(async move |_, cx| {
+            // 说明由 `secret_task` 写好了（「密码保存失败：…」）
+            if let Err(text) = saving.await {
+                app.update(cx, |_, cx| {
+                    cx.emit(fr_ui::mapping::Notice::Error(text.into()))
+                });
+            }
+        })
+        .detach();
+        if let Some(ssh) = &mut self.ssh {
+            ssh.probing = None;
+        }
+        self.added = None;
+        cx.emit(HostFormEvent::Close);
     }
 
     fn set_probe(&mut self, probe: Probe) {
@@ -1237,7 +1234,11 @@ impl HostForm {
         // 的也留着）。密码只对原来的地址作数，口令只对原来的私钥文件作数：改了就不留，不然旧密码会
         // 自动交给新地址；存着的对不上现在这种登录的（见 secrets::binding）也删掉
         let had_secret = self.saved == Saved::Usable;
-        let bound = same_secret_binding(&old, &server);
+        // SSH 页的主机按套上分组默认值以后的比：换了分组、分组的默认用户名、私钥不一样也算改了
+        let bound = match self.ssh.is_some() {
+            true => same_secret_binding(&self.bound_stored(&old, cx), &self.bound(&server, cx)),
+            false => same_secret_binding(&old, &server),
+        };
         let keep = matches!(self.saved, Saved::Usable | Saved::Unknown)
             && auth == old.auth
             && bound
@@ -1267,9 +1268,7 @@ impl HostForm {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
                 match done {
-                    Err(text) => {
-                        window.push_notification(Notification::error(text).autohide(false), cx)
-                    }
+                    Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
                     Ok(()) if unbound && !forgot => {
                         let text = match auth {
                             Auth::Password => tr("地址已修改，保存的密码已清除。"),
@@ -2005,11 +2004,7 @@ impl HostForm {
                         .ghost()
                         .label(tr("仍然保存"))
                         .tooltip(tr("保存此主机，稍后连接"))
-                        // 留着这台：表单关掉时不再当成没连上的移除
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.added = None;
-                            cx.emit(HostFormEvent::Close)
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.keep(cx))),
                 )
             }),
         )
@@ -2153,7 +2148,7 @@ impl Render for HostForm {
                     tf!("密码和私钥口令保存在 {home}。", home = home.as_ref()).into()
                 }
                 (None, true) => tr("密码和私钥口令存入 Windows 凭据管理器。").into(),
-                (None, false) => tr("密码和私钥口令存入系统钥匙圈。").into(),
+                (None, false) => tr("密码和私钥口令存入 ~/.kuai 下仅本人可读的文件。").into(),
             };
             div().mt(px(-6.)).text_xs().text_color(muted).child(text)
         });

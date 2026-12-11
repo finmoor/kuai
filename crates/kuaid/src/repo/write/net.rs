@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fr_core::i18n::tr;
-use fr_core::operation::ItemState;
 use fr_core::{pull, tf, write as w};
 use serde_json::json;
 
@@ -46,6 +45,7 @@ pub fn pull(run: &Run, ask: w::Pull) -> Done {
             tr("处于分离的 HEAD 状态，请先切换到分支。").into(),
         ));
     };
+    let head = run.probe(&["rev-parse", "-q", "--verify", "HEAD"]);
     if let Some(upstream) = &ask.upstream {
         plain(upstream, "upstream")?;
         let set = format!("--set-upstream-to={upstream}");
@@ -59,8 +59,23 @@ pub fn pull(run: &Run, ask: w::Pull) -> Done {
         None => pull::decide(&config, &branch, false),
     };
     run.must(Step::args(pull::fetch_args()).net())?;
-    if !matches!(finish, pull::Finish::Rebase { .. }) && !fetch_head_merges(run) {
-        return Err(Fail::Other(tr("未找到远程的上游分支，未合并。").into()));
+    // 联网的这一会儿终端里切了分支、提交了：再并就并到别的分支、别的 HEAD 上了
+    if run
+        .probe(&["symbolic-ref", "-q", "--short", "HEAD"])
+        .as_deref()
+        != Some(branch.as_str())
+        || run.probe(&["rev-parse", "-q", "--verify", "HEAD"]) != head
+    {
+        let text = tr("获取期间分支或 HEAD 已变化，未合并。请重新拉取。");
+        return Err(Fail::Changed(Some(text.into())));
+    }
+    // 上游在远程上没了：本地的跟踪分支还留着旧提交，变基也不能照它做
+    if !fetch_head_merges(run) {
+        let text = match finish {
+            pull::Finish::Rebase { .. } => tr("未找到远程的上游分支，未变基。"),
+            _ => tr("未找到远程的上游分支，未合并。"),
+        };
+        return Err(Fail::Other(text.into()));
     }
     run.must(Step::args(pull::finish_args(finish, ask.autostash)))?;
     Ok(None)
@@ -200,7 +215,9 @@ fn push_spec(spec: &str) -> bool {
     }
 }
 
-/// `repo.clone`：克隆到 `parent` 下的 `name`。目标已有东西的不做；没成、取消时删掉这次建的。
+/// `repo.clone`：克隆到 `parent` 下的 `name`。目标已有东西的不做。先克隆到旁边一个这次独占新建的目录里，
+/// 做完再改成目标的名字：同一个目标同时克隆两次、克隆期间别人往目标里放了东西，后到的一个报「不为空」，
+/// 没成、取消时只删这次建的那个目录，不碰目标。
 pub fn clone(op: &Arc<Op>, ask: w::CloneAsk, env: &[(String, String)]) -> Done {
     plain(&ask.url, "url")?;
     let name = ask.name.as_str();
@@ -213,28 +230,39 @@ pub fn clone(op: &Arc<Op>, ask: w::CloneAsk, env: &[(String, String)]) -> Done {
         return Err(invalid("parent"));
     }
     let target = parent.join(name);
-    let created = !target.exists();
-    let was_empty = !created && target.is_dir() && empty(&target);
-    if !created && !was_empty {
-        return Err(Fail::Other(tf!(
+    let not_empty = || {
+        Fail::Other(tf!(
             "{target} 不为空。请更换名称或删除该目录。",
             target = target.display().to_string()
-        )));
+        ))
+    };
+    if target.exists() && !(target.is_dir() && empty(&target)) {
+        return Err(not_empty());
     }
     std::fs::create_dir_all(parent).map_err(|err| Fail::Other(err.to_string()))?;
-    op.update(0, |it| it.state = ItemState::Running);
+    // 已经取消了不开始（和取消是同一次转换，见 `Op::begin`）
+    if !op.begin(0) {
+        return Err(Fail::Other(tr("已取消").into()));
+    }
+    let temp = scratch(parent, name).map_err(|err| Fail::Other(err.to_string()))?;
+    let temp_name = temp.file_name().unwrap_or_default().to_string_lossy();
     let run = Run {
         op,
         item: 0,
         root: parent.to_path_buf(),
         env,
     };
-    let args = ["clone", "--progress", "--", &ask.url, name].map(String::from);
-    let out = run.step(Step::args(args.to_vec()).net());
+    let args = ["clone", "--progress", "--", &ask.url, &temp_name].map(String::from);
+    let shown = format!("git clone --progress -- {} {name}", ask.url);
+    let out = run.step(Step::args(args.to_vec()).net().shown(shown));
     if !out.ok() {
-        // git 没成会自己清掉；被结束的（取消）来不及，这里清
-        clear(&target, created);
+        // git 没成会自己清掉一部分；被结束的（取消）来不及，这里清（这个目录是这次建的）
+        clear(&temp);
         return Err(Fail::Step);
+    }
+    if publish(&temp, &target).is_err() {
+        clear(&temp);
+        return Err(not_empty());
     }
     let found = fr_core::git::run(&target, &["rev-parse", "--show-toplevel"]);
     let root = found.map(|out| String::from_utf8_lossy(&out).trim().to_string());
@@ -248,24 +276,62 @@ fn empty(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
 
-/// 删掉没克隆完的：这次建的整个删掉，原来就在的空目录只清里面的。刚结束的 git 可能还占着文件（Windows），
-/// 多试几次。
-fn clear(target: &Path, created: bool) {
-    for _ in 0..15 {
-        let removed = match created {
-            true => std::fs::remove_dir_all(target),
-            false => std::fs::read_dir(target).and_then(|entries| {
-                for entry in entries {
-                    let path = entry?.path();
-                    match path.is_dir() && !path.is_symlink() {
-                        true => std::fs::remove_dir_all(&path)?,
-                        false => std::fs::remove_file(&path)?,
-                    }
+/// 在 `parent` 下独占新建一个临时目录（已有同名的换个名字）：和目标在同一处，做完改名不跨盘。
+fn scratch(parent: &Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos() as u64);
+    loop {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = parent.join(format!(
+            ".{name}.clone-{}-{stamp:x}-{seq}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// 克隆好的目录改成目标的名字。目标是原来就在的空目录：先删它（不空就删不掉，说明有人放了东西），
+/// 改名没成再建回去。刚结束的 git、杀毒软件可能还占着文件（Windows），被拒绝时多试几次；目标被别人
+/// 占了的不等。
+fn publish(temp: &Path, target: &Path) -> std::io::Result<()> {
+    let removed = match std::fs::remove_dir(target) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err),
+    };
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(temp, target) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    && tries < 15
+                    && !target.exists() =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(err) => {
+                if removed {
+                    let _ = std::fs::create_dir(target);
                 }
-                Ok(())
-            }),
-        };
-        match removed {
+                return Err(err);
+            }
+        }
+    }
+}
+
+/// 删掉没克隆完的（这次建的临时目录）。刚结束的 git 可能还占着文件（Windows），多试几次。
+fn clear(dir: &Path) {
+    for _ in 0..15 {
+        match std::fs::remove_dir_all(dir) {
             Ok(()) => return,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -290,17 +356,42 @@ mod tests {
     }
 
     #[test]
-    fn 没克隆完的_新建的整个删_原来在的只清里面() {
+    fn 没克隆完的只删这次建的() {
         let base = crate::files::tests::TempDir::new();
-        let made = base.0.join("made");
+        std::fs::create_dir_all(&base.0).unwrap();
+        let made = scratch(&base.0, "r").unwrap();
+        let again = scratch(&base.0, "r").unwrap();
+        assert_ne!(made, again);
         std::fs::create_dir_all(made.join(".git").join("objects")).unwrap();
-        clear(&made, true);
+        clear(&made);
         assert!(!made.exists());
-        let kept = base.0.join("kept");
-        std::fs::create_dir_all(kept.join(".git").join("objects")).unwrap();
-        std::fs::write(kept.join("a.txt"), b"a").unwrap();
-        clear(&kept, false);
-        assert!(kept.is_dir());
-        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 0);
+        assert!(again.is_dir());
+    }
+
+    /// 改成目标的名字：目标不存在、是空目录的能改；期间有人放了东西的不改，也不动他的东西。
+    #[test]
+    fn 克隆好了才改成目标的名字_不碰别人的() {
+        let base = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&base.0).unwrap();
+        let fresh = |tag: &str| {
+            let dir = scratch(&base.0, tag).unwrap();
+            std::fs::write(dir.join("a.txt"), tag).unwrap();
+            dir
+        };
+        let target = base.0.join("new");
+        publish(&fresh("1"), &target).unwrap();
+        assert_eq!(std::fs::read_to_string(target.join("a.txt")).unwrap(), "1");
+        let empty_dir = base.0.join("empty");
+        std::fs::create_dir(&empty_dir).unwrap();
+        publish(&fresh("2"), &empty_dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(empty_dir.join("a.txt")).unwrap(),
+            "2"
+        );
+        // 另一笔先占了目标：这一笔改不过去，他的还在
+        let late = fresh("3");
+        assert!(publish(&late, &target).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("a.txt")).unwrap(), "1");
+        assert!(late.is_dir());
     }
 }

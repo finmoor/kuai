@@ -79,6 +79,14 @@ fn split_effort(id: &str) -> (&str, &str) {
     }
 }
 
+/// 只换模型时的深度：原来的新模型也有就沿用，没有的用新模型默认的（模型列表里没有它的照旧）。
+fn keep_effort(caps: &Caps, base: &str, effort: &str) -> String {
+    match caps.model(base) {
+        Some(model) if !model.efforts.iter().any(|e| e == effort) => model.effort.clone(),
+        _ => effort.to_string(),
+    }
+}
+
 /// 名字和深度拼回程序认的模型名。
 fn join_effort(base: &str, effort: &str) -> String {
     match effort.is_empty() {
@@ -415,11 +423,12 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
 
 /// 新建会话页列模型（`chat.caps`）：不开会话（`session/new` 会在程序那边留下一个会话），问
 /// `agy models`。
-pub(crate) fn probe(command: &str) -> Result<Caps> {
+/// 模型列表（借定时任务的那份，见 `crate::models`）。`refresh`：不用存着的，重新问程序。
+pub(crate) fn probe(command: &str, refresh: bool) -> Result<Caps> {
     let list = crate::models::list(&fr_core::tasks::ModelAsk {
         style: fr_core::task::ArgStyle::Antigravity,
         command: command.to_string(),
-        refresh: false,
+        refresh,
     })?;
     let pairs: Vec<(String, String)> = (list.models.into_iter())
         .map(|model| (model.id, model.name))
@@ -435,7 +444,10 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
 enum Pending {
     /// `session/prompt`：回答就是这一轮完了
     Prompt,
-    Other,
+    /// `session/set_model`：程序答应了才换（名字、深度）
+    Model(String, String),
+    /// `session/set_mode`：程序答应了才换（连同本地的完全访问）
+    Mode(String),
 }
 
 struct Acp {
@@ -486,17 +498,43 @@ impl Acp {
                 else {
                     return;
                 };
-                if let Pending::Prompt = pending {
-                    let error = (value.get("error"))
-                        .map(|e| e["message"].as_str().unwrap_or("error").to_string());
-                    inner
-                        .handler
-                        .on_prompt_done(&self.sink, &value["result"], error);
-                    // 排着的话：这一轮完了接着发
-                    if let Some((id, content)) = inner.handler.queue.pop_front() {
-                        self.sink.delivered(&id);
-                        self.sink.begin_turn();
-                        let _ = inner.prompt(content);
+                let error = (value.get("error"))
+                    .map(|e| e["message"].as_str().unwrap_or("error").to_string());
+                match (pending, error) {
+                    (Pending::Model(base, effort), None) => self.sink.info(|info| {
+                        info.model = base.clone();
+                        info.effort = effort.clone();
+                    }),
+                    (Pending::Mode(mode), None) => {
+                        inner.handler.full = mode == "full";
+                        self.sink.info(|info| info.mode = mode.clone());
+                    }
+                    // 程序不答应：原来的不动，对话里写原因
+                    (Pending::Model(..) | Pending::Mode(_), Some(error)) => {
+                        let text = fr_core::tf!("更换失败：{err}", err = error);
+                        let id = self.sink.local_id();
+                        let mut item = self.sink.new_item(
+                            id,
+                            ItemStatus::Done,
+                            Body::Notice { text, warn: true },
+                        );
+                        item.end = Some(item.at);
+                        self.sink.item(item);
+                    }
+                    (Pending::Prompt, error) => {
+                        inner
+                            .handler
+                            .on_prompt_done(&self.sink, &value["result"], error);
+                        // 排着的话：这一轮完了接着发。写不进去的标未送达，这一轮算失败
+                        if let Some((id, content)) = inner.handler.queue.pop_front() {
+                            self.sink.delivered(&id);
+                            self.sink.begin_turn();
+                            if inner.prompt(content).is_err() {
+                                inner.handler.running = false;
+                                self.sink.undelivered(&id);
+                                self.sink.end_turn(TurnEnd::Failed);
+                            }
+                        }
                     }
                 }
                 Vec::new()
@@ -540,11 +578,17 @@ impl Driver for Acp {
         let mut inner = lock(&self.inner);
         match (how, inner.handler.running) {
             (Delivery::Start, _) => inner.prompt(content),
-            // 排着的，这一轮刚好完了：照交出排着的那样记进对话再发
+            // 排着的，这一轮刚好完了：照交出排着的那样记进对话再发；写不进去的这一轮算失败
             (_, false) => {
                 self.sink.delivered(&message.id);
                 self.sink.begin_turn();
-                inner.prompt(content)
+                let sent = inner.prompt(content);
+                if sent.is_err() {
+                    inner.handler.running = false;
+                    self.sink.undelivered(&message.id);
+                    self.sink.end_turn(TurnEnd::Failed);
+                }
+                sent
             }
             (_, true) => {
                 inner.handler.queue.push_back((message.id.clone(), content));
@@ -568,10 +612,31 @@ impl Driver for Acp {
             true => json!({ "outcome": "cancelled" }),
             false => json!({ "outcome": "selected", "optionId": option }),
         };
-        write_line(
+        let written = write_line(
             &mut inner.stdin,
             &json!({ "jsonrpc": "2.0", "id": pending.request, "result": { "outcome": outcome } }),
-        )
+        );
+        // 没写进去：放回待答，卡片还能再点（同 OpenCode）
+        if written.is_err() {
+            inner.handler.asks.insert(ask.id.clone(), pending);
+        }
+        written
+    }
+
+    fn notes(&self) -> bool {
+        false
+    }
+
+    fn queues(&self) -> bool {
+        true
+    }
+
+    fn unqueue(&self, id: &str) -> bool {
+        let mut inner = lock(&self.inner);
+        let queue = &mut inner.handler.queue;
+        let before = queue.len();
+        queue.retain(|(queued, _)| queued != id);
+        queue.len() != before
     }
 
     fn interrupt(&self) -> Result<()> {
@@ -596,17 +661,17 @@ impl Driver for Acp {
         )
     }
 
+    /// 换模型、深度、权限模式：程序答应了才改显示和本地的完全访问（见 [`Pending::Model`]）。
     fn set(&self, set: &Set) -> Result<()> {
         let info = self.sink.current();
+        let caps = sink_caps(&self.sink);
         let mut inner = lock(&self.inner);
         let session = inner.handler.session.clone();
         if let Some(mode) = &set.mode {
-            inner.handler.full = mode == "full";
-            let id = mode_id(mode);
             inner.request(
                 "session/set_mode",
-                json!({ "sessionId": session, "modeId": id }),
-                Pending::Other,
+                json!({ "sessionId": session, "modeId": mode_id(mode) }),
+                Pending::Mode(mode.clone()),
             )?;
         }
         if set.model.is_some() || set.effort.is_some() {
@@ -614,26 +679,14 @@ impl Driver for Acp {
             let (base, named) = split_effort(&model);
             let effort = match (named, &set.effort) {
                 ("", Some(effort)) => effort.clone(),
-                ("", None) => info.effort.clone(),
+                ("", None) => keep_effort(&caps, base, &info.effort),
                 (named, _) => named.to_string(),
             };
             inner.request(
                 "session/set_model",
                 json!({ "sessionId": session, "modelId": join_effort(base, &effort) }),
-                Pending::Other,
+                Pending::Model(base.to_string(), effort),
             )?;
-            drop(inner);
-            let base = base.to_string();
-            self.sink.info(|info| {
-                info.model = base.clone();
-                info.effort = effort.clone();
-            });
-        } else {
-            drop(inner);
-        }
-        if let Some(mode) = &set.mode {
-            let mode = mode.clone();
-            self.sink.info(|info| info.mode = mode.clone());
         }
         Ok(())
     }
@@ -779,10 +832,14 @@ impl Handler {
                 sink.caps(caps);
             }
             "current_mode_update" => {
-                if let Some(mode) = update["currentModeId"].as_str().and_then(our_mode)
-                    && !self.full
-                {
-                    sink.info(|info| info.mode = mode.to_string());
+                if let Some(mode) = update["currentModeId"].as_str().and_then(our_mode) {
+                    // 完全访问在程序那边是 auto：报了别的就不再是完全访问，本地放行跟着关
+                    if self.full && mode != "auto" {
+                        self.full = false;
+                    }
+                    if !self.full {
+                        sink.info(|info| info.mode = mode.to_string());
+                    }
                 }
             }
             "session_info_update" => {

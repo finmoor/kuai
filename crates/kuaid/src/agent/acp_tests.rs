@@ -228,3 +228,49 @@ fn 打断和出错() {
             .any(|item| matches!(&item.body, Body::Error { text } if text == "quota exceeded"))
     );
 }
+
+/// 只换模型：原来的深度新模型也有才沿用，没有的用新模型默认的。
+#[test]
+fn 换模型时核对深度() {
+    let model = |id: &str, efforts: &[&str], effort: &str| Model {
+        id: id.into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        effort: effort.into(),
+        ..Default::default()
+    };
+    let caps = Caps {
+        models: vec![
+            model("gemini-4", &["low", "high"], "low"),
+            model("flash", &[], ""),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(keep_effort(&caps, "gemini-4", "high"), "high");
+    assert_eq!(keep_effort(&caps, "gemini-4", "xhigh"), "low");
+    assert_eq!(keep_effort(&caps, "flash", "high"), "");
+    assert_eq!(keep_effort(&caps, "unknown", "high"), "high");
+}
+
+/// 完全访问时程序报了别的模式（不是 auto）：本地放行跟着关，显示照程序的。
+#[test]
+fn 模式通知会纠正完全访问() {
+    let (session, sink) = session();
+    let mut handler = Handler {
+        full: true,
+        ..Default::default()
+    };
+    sink.info(|info| info.mode = "full".into());
+    let mode = |handler: &mut Handler, id: &str| {
+        update(
+            handler,
+            &sink,
+            json!({ "sessionUpdate": "current_mode_update", "currentModeId": id }),
+        )
+    };
+    mode(&mut handler, "auto");
+    assert!(handler.full);
+    assert_eq!(state(&session).info.mode, "full");
+    mode(&mut handler, "default");
+    assert!(!handler.full);
+    assert_eq!(state(&session).info.mode, "supervised");
+}

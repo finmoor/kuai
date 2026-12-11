@@ -1081,10 +1081,8 @@ impl AddPhone {
         };
         let jump = jump.filter(|_| !forward.is_empty());
         let app = self.app.read(cx);
-        let conns: Result<Vec<_>, String> = picked
-            .iter()
-            .map(|(id, ..)| pair_conn(app, id))
-            .collect();
+        let conns: Result<Vec<_>, String> =
+            picked.iter().map(|(id, ..)| pair_conn(app, id)).collect();
         let jump_conn = jump.as_ref().map(|(id, ..)| pair_conn(app, id));
         let (conns, jump_conn) = match (conns, jump_conn.transpose()) {
             (Ok(conns), Ok(jump_conn)) => (conns, jump_conn),
@@ -1120,12 +1118,10 @@ impl AddPhone {
                             forward: if is_jump { forward.clone() } else { Vec::new() },
                             jump_only: false,
                         };
-                        let ticket = conn.pair_start(&start).await.map_err(|err| {
-                            anyhow::anyhow!(
-                                "{}",
-                                format!("{name}：{err:#}")
-                            )
-                        })?;
+                        let ticket = conn
+                            .pair_start(&start)
+                            .await
+                            .map_err(|err| anyhow::anyhow!("{name}：{err:#}"))?;
                         let host_key = ticket.host_keys.first().cloned().ok_or_else(|| {
                             anyhow::anyhow!("{}", tf!("读不到 {name} 的主机公钥", name = name))
                         })?;

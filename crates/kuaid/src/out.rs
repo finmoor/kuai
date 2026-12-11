@@ -148,6 +148,17 @@ impl Queue {
     }
 }
 
+/// 结果太大、对方读不了（[`protocol::fits`]）时换成的报错。整个发出去的话对方当坏消息断开连接，
+/// 同一连接上别的请求、终端都跟着断（大仓库的提交文件清单、整份补丁）。
+fn oversize(id: u64, size: usize) -> Response {
+    let text = fr_core::tf!("结果过大（{size} 字节），无法传输。", size);
+    Response {
+        id,
+        error: Some(protocol::ApiError::new(protocol::ErrorCode::Failed, text)),
+        ..Default::default()
+    }
+}
+
 impl Outbox {
     /// 只有一个队列的链路（见 [`Wire::outbox`]）。
     #[cfg(test)]
@@ -162,9 +173,15 @@ impl Outbox {
         frame
     }
 
-    /// 放一条消息；队列里积得多了先等。已经关了就丢掉。
+    /// 放一条消息；队列里积得多了先等。已经关了就丢掉。超过对方读的上限的换成这个请求的报错
+    /// （见 [`oversize`]）。
     pub fn send(&self, response: &Response, payload: &[u8]) {
-        let frame = self.encode(response, payload);
+        let mut frame = self.encode(response, payload);
+        // 那一行 JSON（带换行）后面是附带的字节
+        let line = frame.len() - payload.len() - 1;
+        if !protocol::fits(line, payload.len()) {
+            frame = self.encode(&oversize(response.id, line.max(payload.len())), &[]);
+        }
         let mut queue = self.0.queue.lock().unwrap();
         while queue.bytes > HIGH_WATER && !queue.closed {
             queue = self.0.room.wait(queue).unwrap();
@@ -370,6 +387,32 @@ mod tests {
         while !out.0.queue.lock().unwrap().frames.is_empty() {
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// 对方读不了的大结果换成这个请求的报错，连接还能接着用。
+    #[test]
+    fn 结果过大换成报错_连接不断() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let out = Outbox::new(writer);
+        let big = Response {
+            id: 7,
+            result: Some(serde_json::Value::String("x".repeat(64 << 20))),
+            ..Default::default()
+        };
+        out.send(&big, &[]);
+        let (after, payload) = chunk(8, 3);
+        out.send(&after, &payload);
+        let mut reader = BufReader::new(reader);
+        let (got, _) = protocol::read_message::<_, Response>(&mut reader)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.id, 7);
+        assert!(got.result.is_none() && got.error.is_some(), "{got:?}");
+        let (got, payload) = protocol::read_message::<_, Response>(&mut reader)
+            .unwrap()
+            .unwrap();
+        assert_eq!((got.id, payload.len()), (8, 3));
+        out.close();
     }
 
     #[test]

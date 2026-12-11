@@ -141,6 +141,8 @@ struct Pending {
     window: AnyWindowHandle,
     /// 对话视图里点的（见 [`TerminalView::open_link`]）：不在时说一声这个路径，不看鼠标底下的
     missing: Option<String>,
+    /// 单击处排在它后面的写法：它问到不在时接着看这些（单击时记下的，不看鼠标后来挪到哪）
+    rest: Vec<Candidate>,
 }
 
 /// 链接这一块的状态（[`TerminalView`] 里的 `links`）。
@@ -148,6 +150,8 @@ struct Pending {
 pub(super) struct LinkUi {
     /// 终端开在哪个仓库：认路径用；没有就只认网址
     base: Option<LinkBase>,
+    /// SSH 页的终端：程序打印的本地地址（localhost:3000）在 SSH 主机上，本机打开连不到它
+    ssh: bool,
     /// 鼠标底下的链接：按着 Ctrl 的画下划线，单击打开；没按 Ctrl、停够了的画虚线、出提示
     pub(crate) hover: Option<Hover>,
     /// 鼠标最后在终端里的哪里（离开了是 None）、那时按着 Ctrl 没有：按下、松开 Ctrl 时重新看
@@ -242,6 +246,18 @@ fn line_at(term: &Term<Proxy>, point: GridPoint) -> (Vec<char>, Vec<GridPoint>) 
 /// 问一个路径时记的名字：提示符里的目录（没有是空的）和路径的写法。
 fn ask_key(dir: Option<&str>, raw: &str) -> String {
     format!("{}\n{raw}", dir.unwrap_or(""))
+}
+
+/// 几个写法 `all` 里排在问的是 `key` 的那个后面的；没有它是空的。
+fn after_key(mut all: Vec<Candidate>, key: &str) -> Vec<Candidate> {
+    let at = all.iter().position(|candidate| match &candidate.target {
+        Target::Path { path, .. } => ask_key(candidate.dir.as_deref(), path) == key,
+        Target::Url(_) => false,
+    });
+    match at {
+        Some(at) => all.split_off(at + 1),
+        None => Vec::new(),
+    }
 }
 
 /// `point` 那一行和它上面，最近一行写着目录的 shell 提示符里的目录（见 [`term_text::prompt_dir`]）：
@@ -524,6 +540,11 @@ fn hyperlink_at(
 
 impl TerminalView {
     /// 告诉终端它开在哪个仓库（认链接里的路径用，见 [`LinkBase`]）。
+    /// SSH 页的终端（见 [`LinkUi::ssh`]）。
+    pub fn set_ssh_links(&mut self) {
+        self.links.ssh = true;
+    }
+
     pub fn set_link_base(&mut self, base: LinkBase) {
         self.links.base = Some(base);
         self.links.checked.clear();
@@ -826,7 +847,7 @@ impl TerminalView {
                                 missing = pending.missing.map(|path| (path, pending.window));
                                 None
                             }
-                            None => this.pending_next(pending),
+                            None => this.pending_next(pending, cx),
                         },
                         None => None,
                     };
@@ -861,22 +882,50 @@ impl TerminalView {
         true
     }
 
-    /// 按住 Ctrl 单击时等着的写法问到不在：鼠标底下已经认出了别的写法（问到的时候重新看过）就开它，
-    /// 别的写法还在问就接着等它。
-    fn pending_next(&mut self, pending: Pending) -> Option<(Open, AnyWindowHandle)> {
-        if let Some(hover) = &self.links.hover {
-            return Some((hover.open.clone(), pending.window));
-        }
-        let (key, at) = self.links.waiting.clone()?;
-        if key != pending.key {
+    /// 按住 Ctrl 单击时等着的写法问到不在：接着看单击处排在它后面的写法（[`Pending::rest`]，不看
+    /// 鼠标后来挪到的地方）。认出来的开它，还要问的接着等它，都不在的作罢。
+    fn pending_next(
+        &mut self,
+        pending: Pending,
+        cx: &mut Context<Self>,
+    ) -> Option<(Open, AnyWindowHandle)> {
+        let Pending {
+            window, mut rest, ..
+        } = pending;
+        while !rest.is_empty() {
+            let Candidate { target, dir, .. } = rest.remove(0);
+            let (path, at) = match target {
+                Target::Url(url) => return Some((Open::Url(url), window)),
+                Target::Path { path, line, col } => {
+                    (path, line.map(|line| (line, col.unwrap_or(1))))
+                }
+            };
+            let key = ask_key(dir.as_deref(), &path);
+            let known = (self.links.checked.get(&key))
+                .filter(|checked| checked.at.elapsed() < CHECKED_FOR)
+                .map(|checked| checked.found.clone());
+            match known {
+                _ if self.links.asking.contains(&key) => {}
+                Some(Some(found)) => return Some((opening(found, at), window)),
+                Some(None) => continue,
+                None if self.check_path(path, dir, key.clone(), false, cx) => {}
+                None => continue,
+            }
             self.links.pending = Some(Pending {
                 key,
                 at,
-                window: pending.window,
+                window,
                 missing: None,
+                rest,
             });
+            return None;
         }
         None
+    }
+
+    /// 单击处 `position` 排在等着的 `key` 后面的写法（见 [`Pending::rest`]）。
+    fn rest_after(&self, position: Point<Pixels>, key: &str) -> Vec<Candidate> {
+        after_key(self.targets_at(position), key)
     }
 
     /// 本机的仓库：当场看路径 `raw` 在不在（右键菜单要马上列出来），结果记下。看不了（不是本机的
@@ -961,11 +1010,13 @@ impl TerminalView {
             "按住 Ctrl 单击时路径 {} 还在问：问到了再开",
             key.replace('\n', " ")
         );
+        let rest = self.rest_after(event.position, &key);
         self.links.pending = Some(Pending {
             key,
             at,
             window: window.window_handle(),
             missing: None,
+            rest,
         });
         true
     }
@@ -979,11 +1030,18 @@ impl TerminalView {
             .as_ref()
             .filter(|base| !base.local)
             .and_then(|base| base.server.clone());
+        let loopback = fr_ui::port_forward::loopback(&url).is_some();
         match host {
-            Some(host) if fr_ui::port_forward::loopback(&url).is_some() => {
+            Some(host) if loopback => {
                 fr_ui::hooks::with_app(cx, move |app, window, cx| {
                     fr_ui::port_forward::open(app, host, url, window, cx);
                 });
+            }
+            None if loopback && self.links.ssh => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                let text =
+                    tr("这是 SSH 主机上的地址，已复制。请在「端口转发」中添加转发后在本机打开。");
+                fr_ui::shell::report(Err(text.into()), window, cx);
             }
             _ => fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx),
         }
@@ -1313,7 +1371,8 @@ pub(super) fn fill_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::{GridColumn, GridLine, GridPoint, Target, Term, candidates, prompt_dir_above};
+    use super::{Candidate, GridColumn, GridLine, GridPoint, Target, Term, after_key, ask_key};
+    use super::{candidates, prompt_dir_above};
     use crate::terminal::{Grid, Proxy};
     use alacritty_terminal::vte::ansi::Processor;
 
@@ -1327,6 +1386,28 @@ mod tests {
 
     fn at(line: i32, col: usize) -> GridPoint {
         GridPoint::new(GridLine(line), GridColumn(col))
+    }
+
+    #[test]
+    fn ctrl_单击等着的写法不在时只接着看单击处后面的写法() {
+        let candidate = |raw: &str| Candidate {
+            start: at(0, 0),
+            end: at(0, 5),
+            target: path(raw),
+            dir: None,
+        };
+        let all = vec![
+            candidate("a/b.rs:3"),
+            candidate("b.rs:3"),
+            candidate("b.rs"),
+        ];
+        let rest = after_key(all.clone(), &ask_key(None, "b.rs:3"));
+        assert_eq!(rest.len(), 1);
+        assert!(matches!(&rest[0].target, Target::Path { path, .. } if path == "b.rs"));
+        assert!(
+            after_key(all, &ask_key(None, "别处的")).is_empty(),
+            "不是这里的不接着看"
+        );
     }
 
     /// 排在最前面的那个写法

@@ -2,12 +2,13 @@
 //! 新建一个文件夹，初始化成 Git 仓库，加进列表并打开。
 //!
 //! 填项目名称和位置（默认主目录，可以「浏览…」），总是在位置下新建一个子文件夹：不会把主目录本身
-//! 初始化成仓库。名字重了、位置不存在都在对话框里说，不建半截。
+//! 初始化成仓库。名字重了、位置不存在都在对话框里说，不建半截；初始化失败时本次建的空文件夹删掉，
+//! 删不掉的再点「创建」接着初始化。
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::tf;
-use fr_git::clone::{drive_root, expand_home, join};
+use fr_git::clone::{drive_root, host_dir, join};
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::browser::{BrowserEvent, RemoteBrowser};
 use fr_ui::open_dir;
@@ -32,6 +33,8 @@ pub struct NewProjectView {
     /// 进度或错误
     status: Option<(SharedString, bool)>,
     busy: bool,
+    /// 上次在这里建好了文件夹、初始化失败且没删掉的（完整路径）：同一个位置再创建时接着初始化
+    left: Option<String>,
     _connect: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -110,6 +113,7 @@ impl NewProjectView {
             parent,
             status,
             busy: false,
+            left: None,
             _connect: connect,
             _subscriptions: subscriptions,
         }
@@ -120,13 +124,13 @@ impl NewProjectView {
         self.name.focus_handle(cx).focus(window, cx);
     }
 
-    /// 位置换成 git、kuaid 认得的写法：本机只写了盘符的补成盘的根目录，主机上的 `~` 换成主目录。
+    /// 位置换成 git、kuaid 认得的写法：只写了盘符的补成盘的根目录，主机上的 `~` 换成主目录。
     fn parent_dir(&self, cx: &App) -> String {
         let parent = self.parent.read(cx).value().trim().to_string();
         match &self.server {
             None => drive_root(&parent),
             Some(id) => match self.app.read(cx).status(id) {
-                ConnStatus::Ready(conn) => expand_home(&parent, &conn.hello.home),
+                ConnStatus::Ready(conn) => host_dir(&parent, &conn.hello),
                 _ => parent,
             },
         }
@@ -167,21 +171,26 @@ impl NewProjectView {
         let channel = self
             .app
             .update(cx, |app, cx| app.channel_for(server.as_deref(), cx));
+        let again = self.left.as_deref() == Some(target.as_str());
         self.busy = true;
         self.status = Some((tr("正在创建…").into(), false));
         cx.spawn_in(window, async move |this, cx| {
             let result = match channel.await {
-                Ok(channel) => make(&channel, &parent, &name, &target).await,
-                Err(err) => Err(err.to_string()),
+                Ok(channel) => make(&channel, &parent, &name, &target, again).await,
+                Err(err) => Err((err.to_string(), again)),
             };
             this.update_in(cx, |this, _, cx| {
                 this.busy = false;
                 match result {
                     Ok(root) => {
                         this.status = None;
+                        this.left = None;
                         cx.emit(NewProjectEvent::Done(open_dir::entry(server, &root)));
                     }
-                    Err(err) => this.status = Some((err.into(), true)),
+                    Err((err, left)) => {
+                        this.left = left.then_some(target);
+                        this.status = Some((err.into(), true));
+                    }
                 }
                 cx.notify();
             })
@@ -246,25 +255,49 @@ impl NewProjectView {
     }
 }
 
-/// 在 `parent` 下建 `name`，初始化成仓库，返回仓库根目录（git 给的写法）。位置得先在；名字重了不建。
-async fn make(channel: &Channel, parent: &str, name: &str, target: &str) -> Result<String, String> {
-    channel
-        .list_dir(parent)
-        .await
-        .map_err(|err| tf!("无法访问位置：{err}", err = format!("{err:#}")))?;
-    if let Ok(listing) = channel.list_dir_with(parent, true).await
-        && listing
-            .items
-            .iter()
-            .any(|entry| entry.name.eq_ignore_ascii_case(name))
-    {
-        return Err(tf!("「{name}」已存在，请换一个名称", name));
+/// 位置 `parent` 下已有的 `existing` 和要建的 `name` 算不算重名：Windows 的位置（盘符、`\\` 开头的
+/// 网络路径）不分大小写，别的按原样比。拿不准的（不分大小写的其他盘）由建文件夹的结果兜底。
+fn same_name(parent: &str, existing: &str, name: &str) -> bool {
+    let windows = parent.as_bytes().get(1) == Some(&b':') || parent.starts_with("\\\\");
+    match windows {
+        true => existing.to_lowercase() == name.to_lowercase(),
+        false => existing == name,
     }
-    channel
-        .fs_mkdir(parent, name)
-        .await
-        .map_err(|err| tf!("无法创建文件夹：{err}", err = format!("{err:#}")))?;
-    open_dir::init(channel, target).await
+}
+
+/// 在 `parent` 下建 `name`，初始化成仓库，返回仓库根目录（git 给的写法）。位置得先在；名字重了不建。
+/// `again`：上次在这里建好了文件夹、初始化失败，这次直接接着初始化。失败时第二项是本次建的文件夹
+/// 还留不留着：空的删掉（同名可以直接重试），删不掉的留着下次接着用。
+async fn make(
+    channel: &Channel,
+    parent: &str,
+    name: &str,
+    target: &str,
+    again: bool,
+) -> Result<String, (String, bool)> {
+    if !again {
+        let failed = |err: String| (err, false);
+        channel
+            .list_dir(parent)
+            .await
+            .map_err(|err| failed(tf!("无法访问位置：{err}", err = format!("{err:#}"))))?;
+        if let Ok(listing) = channel.list_dir_with(parent, true).await
+            && (listing.items.iter()).any(|entry| same_name(parent, &entry.name, name))
+        {
+            return Err(failed(tf!("「{name}」已存在，请换一个名称", name)));
+        }
+        channel
+            .fs_mkdir(parent, name)
+            .await
+            .map_err(|err| failed(tf!("无法创建文件夹：{err}", err = format!("{err:#}"))))?;
+    }
+    match open_dir::init(channel, target).await {
+        Ok(root) => Ok(root),
+        Err(err) => {
+            let left = channel.fs_remove_kind(parent, name, true).await.is_err();
+            Err((err, left))
+        }
+    }
 }
 
 impl Render for NewProjectView {
@@ -349,7 +382,19 @@ impl Render for NewProjectView {
 
 #[cfg(test)]
 mod tests {
-    use super::NewProjectView;
+    use super::{NewProjectView, same_name};
+
+    #[test]
+    fn 重名_windows_的位置不分大小写_别的按原样比() {
+        assert!(same_name("C:\\Users\\me", "App", "app"));
+        assert!(same_name("C:/Users/me", "项目", "项目"));
+        assert!(same_name("\\\\nas\\share", "App", "APP"));
+        assert!(
+            !same_name("/home/me", "App", "app"),
+            "Linux 上大小写不同是两个名字"
+        );
+        assert!(same_name("/home/me", "app", "app"));
+    }
 
     #[test]
     fn 项目名称里不能有路径的字符() {

@@ -136,7 +136,7 @@ pub struct LogView {
     /// 贮藏画进去：紧挨在贮藏时的 HEAD 上面，新的在上
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stashes: bool,
-    /// 文件历史：从 HEAD 往回改过这个文件的提交，跟着改名。连成一条线画
+    /// 文件历史：从 HEAD（给了 `refs` 是它的第一个）往回改过这个文件的提交，跟着改名。连成一条线画
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// 让 git 找的提交（按路径、改动内容、出现次数）。连成一条线画
@@ -324,6 +324,10 @@ pub struct CompareResult {
     pub behind: u32,
     pub ahead_commits: Vec<CommitRow>,
     pub behind_commits: Vec<CommitRow>,
+    /// 两端的共同祖先（`git merge-base` 的第一个）：「从共同祖先比较」时旧的一端是它。没有共同
+    /// 祖先、旧版 kuaid 不给时是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_base: Option<String>,
 }
 
 /// `repo.pending {repo}` 的结果：当前分支和上游各多出的提交。没有上游的都是空的。
@@ -436,6 +440,10 @@ pub struct FindAsk {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
 }
+
+/// 看改动时补丁最多取这么大（[`DiffAsk::max_bytes`]，不给是 16 MiB）。按块、按行写的时候 kuaid 照
+/// 这个上限重读，看得到的改动就能按行操作。
+pub const PATCH_VIEW_MAX: u64 = 256 << 20;
 
 /// `repo.diff`、`repo.diff.files` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

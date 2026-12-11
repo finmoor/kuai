@@ -168,8 +168,10 @@ impl Render for ProxyField {
         let typed = self.typed(cx);
         let changed = typed.as_ref().is_some_and(|typed| *typed != saved);
         let asked = (self.app.read(cx).daemon(&self.key)).map(|daemon| daemon.status.proxy.clone());
-        let state =
-            (asked.clone().flatten()).filter(|state| !saved.is_empty() && state.url == saved);
+        // 新版 kuaid 报的地址密码换成了 `***`
+        let state = (asked.clone().flatten()).filter(|state| {
+            !saved.is_empty() && (state.url == saved || state.url == fr_core::proxy::shown(&saved))
+        });
         // 问到的还是改之前的（刚保存、别处刚改）：马上再问；连不上：过一会儿再问，代理起来了这里
         // 就换成「已就绪」；已就绪：隔得久些再问，代理停了换成「无法连接」。没问过的由常驻进程那一栏去问
         let stale = state.is_none() && asked.is_some() && !saved.is_empty();

@@ -216,6 +216,8 @@ impl RepoView {
             "{path} 将恢复冲突标记，并丢弃解决结果。",
             path = path.as_str()
         );
+        // 丢的是确认框打开时的解决结果：确认期间又改了这个文件（终端里补写、暂存）就不做
+        let guard = self.guard_content(vec![path.clone()], Vec::new(), cx);
         self.confirm(
             tf!("重新解决 {name} 的冲突？", name),
             description,
@@ -224,18 +226,23 @@ impl RepoView {
             cx,
             move |this, window, cx| {
                 let path = path.clone();
-                let reopen = Write::ConflictReopen(write::ConflictFile { path: path.clone() });
-                let ask = WriteAsk::new(&this.entry.path, reopen);
-                this.run_write(
-                    tr("重新解决冲突"),
-                    ask,
-                    window,
-                    cx,
-                    move |this, _, _, cx| {
-                        this.show_changes(cx);
-                        this.select_change(&path, cx);
-                    },
-                );
+                let Some(guard) = guard.clone() else {
+                    return;
+                };
+                this.with_content(guard, window, cx, move |this, expect, window, cx| {
+                    let reopen = Write::ConflictReopen(write::ConflictFile { path: path.clone() });
+                    let ask = WriteAsk::new(&this.entry.path, reopen).expect(expect);
+                    this.run_write(
+                        tr("重新解决冲突"),
+                        ask,
+                        window,
+                        cx,
+                        move |this, _, _, cx| {
+                            this.show_changes(cx);
+                            this.select_change(&path, cx);
+                        },
+                    );
+                });
             },
         );
     }

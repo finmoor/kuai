@@ -2,11 +2,12 @@
 //! 文件、会话结束后怎么处理，存在主机上，见 `Store::worktrees`），和仓库现有的工作树。
 
 use fr_core::i18n::{tr, tr_key, trc};
+use fr_core::protocol::CAP_WORKTREE;
 use fr_core::store::{AfterEnd, Op, WorktreeSetup};
 use fr_core::tf;
 use fr_core::worktree::Row;
 use fr_term::term_board::TermBoard;
-use fr_ui::app_state::AppState;
+use fr_ui::app_state::{AppState, HostConnected};
 use fr_ui::settings::RepoEntry;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
@@ -38,6 +39,16 @@ pub struct WorktreePage {
 }
 
 impl EventEmitter<WorktreePageEvent> for WorktreePage {}
+
+/// 主机上的 kuaid 不认工作树（没有 [`CAP_WORKTREE`]）：给人看的说明；认得是 None。
+pub(crate) fn too_old(conn: &fr_channel::Connection) -> Option<String> {
+    (!conn.can(CAP_WORKTREE)).then(|| {
+        tf!(
+            "此主机的 kuaid {version} 不支持此功能，请更新",
+            version = conn.hello.version.as_str()
+        )
+    })
+}
 
 impl WorktreePage {
     pub fn new(
@@ -77,6 +88,12 @@ impl WorktreePage {
         }));
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&board, |_, _, cx| cx.notify()));
+        // 所在的主机（重新）连上了：重新读工作树。原来只在打开时读一次，打开时没连上就一直报错
+        subscriptions.push(cx.subscribe(&app, |this, _, event: &HostConnected, cx| {
+            if event.0 == this.machine() {
+                this.load(cx);
+            }
+        }));
         let mut page = Self {
             app,
             board,
@@ -119,6 +136,10 @@ impl WorktreePage {
             self.rows = Some(Err(tr("主机未连接").to_string()));
             return;
         };
+        if let Some(old) = too_old(&conn) {
+            self.rows = Some(Err(old));
+            return;
+        }
         let list = conn.worktree_list(&self.entry.path);
         cx.spawn(async move |this, cx| {
             let rows = list.await.map_err(|err| format!("{err:#}"));
@@ -172,6 +193,13 @@ impl WorktreePage {
 
     fn apply(&self, setup: WorktreeSetup, cx: &mut Context<Self>) -> bool {
         let (machine, path) = (self.machine(), self.entry.path.clone());
+        // 旧版 kuaid 不认这项设置：存进去也不起作用
+        if let Some(old) = (self.app.read(cx).live_conn(&machine)).and_then(|conn| too_old(&conn)) {
+            self.app.update(cx, |_, cx| {
+                cx.emit(fr_ui::mapping::Notice::Warning(old.into()));
+            });
+            return false;
+        }
         let op = Op::SetWorktree { path, setup };
         self.app
             .update(cx, |app, cx| app.apply(&machine, vec![op], cx))
@@ -271,11 +299,19 @@ impl WorktreePage {
         );
         let rows = match &self.rows {
             None => return div().into_any_element(),
+            // 读不到：写原因，给「重新读取」（别的窗口、命令行改了工作树也能点它重读）
             Some(Err(err)) => {
-                return div()
+                return h_flex()
+                    .gap(px(10.))
                     .text_sm()
                     .text_color(muted)
                     .child(err.clone())
+                    .child(
+                        Button::new("wt-reload")
+                            .small()
+                            .label(tr("重新读取"))
+                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    )
                     .into_any_element();
             }
             Some(Ok(rows)) => rows,

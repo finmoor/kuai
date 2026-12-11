@@ -1,7 +1,7 @@
 //! 会话：`session`（终端、SSH、对话都在这里，同一个动作按会话的种类做）、`archive`，和
 //! `ssh connect`（开出来的也是会话）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +12,8 @@ use fr_core::agent::{self, Body, Event as ChatEvent, Status};
 use fr_core::events::{Event, Items, Subscribe, Topic};
 use fr_core::i18n::{tr, trc};
 use fr_core::protocol::{
-    ArchiveReason, Archived, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch, TermOpened,
-    method as m,
+    ArchiveReason, Archived, HookState, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch,
+    TermOpened, method as m,
 };
 use fr_core::task::{ArgStyle, Launch, PromptVia};
 use fr_core::tf;
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::args::{
     ArchiveCmd, AreaArg, KindArg, ModelsArgs, SessionCmd, SessionList, SessionNew, SessionTarget,
 };
-use super::client::{Chunk, Client, Writer};
+use super::client::{self, Chunk, Client, Writer};
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
 
@@ -46,6 +46,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             tail,
             ansi,
             join_wrapped,
+            before,
         } => {
             let mut client = Client::connect(true)?;
             let info = match find(&mut client, &target) {
@@ -53,11 +54,14 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 // 已归档的对话会话按编号也读得到（转交时给新程序的是原会话的编号）
                 Err(err) => match target.session.as_deref() {
                     Some(id) if !target.current && agent::is_agent_id(id) => {
-                        return chat_history(ctx, &mut client, id, tail.unwrap_or(50));
+                        return chat_history(ctx, &mut client, id, tail.unwrap_or(50), before);
                     }
                     _ => return Err(err),
                 },
             };
+            if before.is_some() && info.kind != SessionKind::Chat {
+                return Err(out::usage(tr("--before 仅用于对话会话")));
+            }
             let options = [
                 ("--area", area.is_some()),
                 ("--ansi", ansi),
@@ -65,7 +69,9 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             ];
             for_terminal(&info, &options)?;
             match info.kind {
-                SessionKind::Chat => chat_history(ctx, &mut client, &info.term, tail.unwrap_or(50)),
+                SessionKind::Chat => {
+                    chat_history(ctx, &mut client, &info.term, tail.unwrap_or(50), before)
+                }
                 _ => {
                     let area = area.unwrap_or(AreaArg::Screen);
                     capture(ctx, &mut client, &info.term, area, tail, ansi, join_wrapped)
@@ -105,12 +111,12 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 }
                 return chat_follow(ctx, &mut client, &info.term, Some(send), limit);
             }
-            wait_ready(&mut client, &info)?;
             let params =
                 json!({ "term": info.term, "text": text, "paste": !no_paste, "enter": enter });
             if wait {
                 return term_wait(ctx, &mut client, &info, params, limit);
             }
+            wait_ready(&mut client, &info, None)?;
             client.call(m::TERM_SEND, params)?;
             Ok(())
         }
@@ -161,6 +167,9 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             Ok(())
         }
         SessionCmd::Close { sessions, current } => {
+            if current && !sessions.is_empty() {
+                return Err(both_targets());
+            }
             let mut client = Client::connect(true)?;
             let all = list_sessions(&mut client)?;
             let wanted = match current {
@@ -225,9 +234,34 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
         SessionCmd::Archive { target, name } => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
+            // 归档后会话就结束了：和 close 一样要确认
+            let impact = [format!(
+                "  {}  {}  {}",
+                info.term,
+                name_of(&info),
+                shown(&info.cwd, &client.hello.home)
+            )];
+            let question = tf!("归档并结束 {term} 吗？", term = info.term);
+            out::confirm(ctx, &impact, &question)?;
             let name = name.unwrap_or_default();
+            let result =
+                client.call(m::SESSION_ARCHIVE, json!({ "id": info.term, "name": name }))?;
+            // 没说过话的对话会话：结束了，没有可存的，回 `{}`（和桌面端一样当没有归档）
+            if result.get("id").is_none() {
+                return match (ctx.json, ctx.quiet) {
+                    (true, _) => out::json(&json!({ "term": info.term, "archive": null })),
+                    (_, true) => Ok(()),
+                    _ => {
+                        outln!(
+                            "{}",
+                            tf!("已结束 {term}，对话为空，未归档", term = info.term)
+                        );
+                        Ok(())
+                    }
+                };
+            }
             let archived: Archived =
-                client.call_as(m::SESSION_ARCHIVE, json!({ "id": info.term, "name": name }))?;
+                serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
             match (ctx.json, ctx.quiet) {
                 (true, _) => out::json(&archive_json(&archived)),
                 (_, true) => out::ids([archived.id.as_str()]),
@@ -250,7 +284,7 @@ fn kind_label(kind: SessionKind) -> &'static str {
     }
 }
 
-/// 现在怎么样：等待代理、运行中、已结束；对话会话按程序的状态；SSH 按连到哪一步。
+/// 现在怎么样：等待代理、运行中、已退出；对话会话按程序的状态；SSH 按连到哪一步。
 fn state_label(info: &TermInfo) -> String {
     if let Some(wait) = &info.wait {
         return tf!("等待代理 · {proxy}", proxy = wait.proxy.as_str());
@@ -271,8 +305,13 @@ fn state_label(info: &TermInfo) -> String {
             (false, None) => tr("已休眠").into(),
         };
     }
+    // 和会话页同一个词
     if !info.alive {
-        return tr("已结束").into();
+        return tr("已退出").into();
+    }
+    // AI 程序的钩子报着状态：照它（和桌面端一样），不看进程还在不在
+    if let Some(hook) = info.hook {
+        return hook_label(hook).into();
     }
     match &info.ssh {
         Some(ssh) if ssh.connected => tr("已连接").into(),
@@ -280,6 +319,16 @@ fn state_label(info: &TermInfo) -> String {
         Some(_) => tr("正在连接").into(),
         None if info.programs.as_ref().is_some_and(|list| !list.is_empty()) => tr("运行中").into(),
         None => tr("空闲").into(),
+    }
+}
+
+/// 钩子报的 AI 程序的状态：在干的是运行中，等确认的、一轮做完等人说话的分开写。
+fn hook_label(hook: HookState) -> &'static str {
+    match hook {
+        HookState::Working => tr("运行中"),
+        HookState::Asking => tr("等待确认"),
+        HookState::Done => tr("待查看"),
+        HookState::Ready => tr("空闲"),
     }
 }
 
@@ -300,19 +349,11 @@ fn name_of(info: &TermInfo) -> String {
     fr_core::session_name::shown(info)
 }
 
-/// 主目录写成 `~`。Windows 上主目录报的是正斜杠、会话的目录是反斜杠，两种都认，不分大小写。
+/// 主目录写成 `~`，按办事的那台主机的规矩（见 [`fr_core::dir::tilde`]）：Windows 上主目录报的是
+/// 正斜杠、会话的目录是反斜杠，两种都认，不分大小写；别的系统上分大小写。
 pub fn shown(path: &str, home: &str) -> String {
-    let home = home.trim_end_matches(['/', '\\']);
-    let norm = |text: &str| text.replace('\\', "/").to_lowercase();
-    if home.is_empty() || path.len() < home.len() || !path.is_char_boundary(home.len()) {
-        return path.to_string();
-    }
-    let (head, rest) = path.split_at(home.len());
-    match norm(head) == norm(home) {
-        true if rest.is_empty() => "~".into(),
-        true if rest.starts_with(['/', '\\']) => format!("~{rest}"),
-        _ => path.to_string(),
-    }
+    let windows = client::remote().map_or(cfg!(windows), |remote| remote.windows);
+    fr_core::dir::tilde(path, home, windows)
 }
 
 pub fn list_sessions(client: &mut Client) -> Result<Vec<TermInfo>> {
@@ -335,7 +376,7 @@ fn current_term() -> Result<String> {
     std::env::var("KUAI_TERM")
         .ok()
         .filter(|term| !term.is_empty())
-        .ok_or_else(|| out::usage(tr("仅可在 Kuai 打开的终端中使用 --current")))
+        .ok_or_else(|| out::usage(tr("仅可在 Kuai 打开的终端或对话会话中使用 --current")))
 }
 
 /// 照编号、会话名（键）、标题找会话。
@@ -353,9 +394,15 @@ fn pick<'a>(all: &'a [TermInfo], query: &str) -> Result<&'a TermInfo> {
     .map(|(_, info)| *info)
 }
 
+/// 既给了会话又加了 `--current`：不猜用哪个（关错会话收不回）。
+fn both_targets() -> anyhow::Error {
+    out::usage(tr("无法同时指定会话和 --current"))
+}
+
 fn find(client: &mut Client, target: &SessionTarget) -> Result<TermInfo> {
     let query = match (&target.session, target.current) {
-        (_, true) => current_term()?,
+        (Some(_), true) => return Err(both_targets()),
+        (None, true) => current_term()?,
         (Some(query), false) => query.clone(),
         (None, false) => return Err(out::usage(tr("请指定会话"))),
     };
@@ -687,12 +734,21 @@ pub fn find_preset(store: &fr_core::store::Store, query: &str) -> Result<fr_core
 
 /// 新会话的名字：这个目录还没用过的最小序号（和桌面端一样从 1 起）。
 fn free_key(client: &mut Client, cwd: &str) -> Result<String> {
-    let keys: Vec<String> = list_sessions(client)?
+    free_key_except(client, cwd, &[])
+}
+
+/// 同 [`free_key`]，`taken` 里的也当用过了（刚被同时新建的别人抢走的）。
+fn free_key_except(client: &mut Client, cwd: &str, taken: &[String]) -> Result<String> {
+    let mut keys: Vec<String> = list_sessions(client)?
         .into_iter()
         .map(|info| info.key)
         .collect();
+    keys.extend(taken.iter().cloned());
     Ok(crate::tasks::free_key(&keys, cwd, 1))
 }
+
+/// 名字被同时新建的别人抢走时，最多换几次
+const KEY_TRIES: usize = 5;
 
 fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
     if args.text.is_some() {
@@ -702,19 +758,32 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
     }
     let mut client = Client::connect(true)?;
     let cwd = absolute(args.cwd.as_deref().unwrap_or("."));
+    // 程序和参数（多于一项）：交给常驻进程按它开的 shell 加引号；旧版的在这边照系统猜着加
+    let argv = args.command.len() > 1
+        && (client.hello.capabilities.iter()).any(|cap| cap == fr_core::protocol::CAP_TERM_ARGV);
     let (command, start) = match (&args.preset, args.command.is_empty()) {
         (Some(_), false) => return Err(out::usage(tr("无法同时使用 --preset 和命令"))),
         (Some(query), true) => {
-            let preset = find_preset(&client.store()?, query)?;
+            let store = client.store()?;
+            // 只写 `--preset`：主机的默认预设（桌面「新终端」运行的那个）
+            let query = match query.is_empty() {
+                false => query.as_str(),
+                true if store.preset_default.is_empty() => {
+                    return Err(out::usage(tr("未设置默认预设")));
+                }
+                true => store.preset_default.as_str(),
+            };
+            let preset = find_preset(&store, query)?;
             (
                 Some(preset.command.clone()),
                 Some(SessionStart::of(&preset)),
             )
         }
+        (None, false) if argv => (None, None),
         (None, false) => (Some(command_line(&args.command, client.windows())), None),
         (None, true) => (None, None),
     };
-    // 只输入命令，不带第一句话
+    // 只输入命令，不带第一句话。预设里的仓库变量由常驻进程照目录的仓库换
     let launch = command.map(|command| TermLaunch {
         launch: Launch {
             command,
@@ -723,24 +792,42 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
             exits: false,
         },
         prompt: String::new(),
+        repo_vars: start.is_some(),
     });
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
     let worktree = new_worktree(&mut client, args.worktree.clone(), args.remote)?;
-    let params = json!({
-        "key": free_key(&mut client, &cwd)?, "cwd": cwd, "cols": cols, "rows": rows,
-        "launch": launch, "start": start, "name": args.name.unwrap_or_default(),
-        "worktree": worktree,
+    let argv = match argv {
+        true => args.command.clone(),
+        false => Vec::new(),
+    };
+    let mut params = json!({
+        "cwd": cwd, "cols": cols, "rows": rows, "launch": launch, "start": start,
+        "name": args.name.unwrap_or_default(), "worktree": worktree, "argv": argv,
     });
+    // 同一个名字的会话已经有了，kuaid 接上它、回 created 为假（别的 kuai 同时在这个目录新建，
+    // 挑中了同一个名字）：那不是这次新建的，换一个名字再开
+    let mut taken = Vec::new();
+    let opened = loop {
+        let key = free_key_except(&mut client, &cwd, &taken)?;
+        params["key"] = json!(key);
+        let opened = open_detached(&mut client, m::TERM_OPEN, params.clone())?;
+        if opened.created {
+            break opened;
+        }
+        taken.push(key);
+        if taken.len() >= KEY_TRIES {
+            return Err(out::failed(tr("新建终端失败：会话名称冲突，请重试")));
+        }
+    };
     if args.attach {
         return attach(
             &mut client,
-            m::TERM_OPEN,
-            params,
+            m::TERM_ATTACH,
+            json!({ "term": opened.term }),
             false,
             &detach_bytes("Ctrl+]")?,
         );
     }
-    let opened = open_detached(&mut client, m::TERM_OPEN, params)?;
     report_opened(ctx, &opened.term)
 }
 
@@ -794,14 +881,12 @@ pub fn ssh_connect(
     host_id: &str,
     attach_after: bool,
 ) -> Result<()> {
-    let prefix = format!("{}{host_id}/", fr_core::protocol::SSH_KEY);
-    let used: Vec<u32> = (list_sessions(client)?.iter())
-        .filter_map(|info| info.key.strip_prefix(&prefix)?.parse().ok())
+    let keys: Vec<String> = (list_sessions(client)?.into_iter())
+        .map(|info| info.key)
         .collect();
-    let number = (1..).find(|n| !used.contains(n)).unwrap_or(1);
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
     let params = json!({
-        "host": host_id, "key": format!("{prefix}{number}"), "cols": cols, "rows": rows,
+        "host": host_id, "key": ssh_key(host_id, &keys), "cols": cols, "rows": rows,
     });
     if attach_after {
         return attach(client, m::SSH_OPEN, params, false, &detach_bytes("Ctrl+]")?);
@@ -836,6 +921,19 @@ pub fn ssh_connect(
         anyhow::bail!("{}", tf!("连接失败：{reason}", reason = reason));
     }
     report_opened(ctx, &term)
+}
+
+/// 主机 `host_id` 的下一个 SSH 会话的名字：同桌面端（第 1 个就是 `ssh/<id>`，之后加分隔符和序号，
+/// 见 [`fr_core::task::term_key`]），桌面的终端列表里认得出是哪台主机的。`keys` 是已有会话的名字。
+fn ssh_key(host_id: &str, keys: &[String]) -> String {
+    let path = format!("{}{host_id}", fr_core::protocol::SSH_KEY);
+    let used: Vec<u32> = (keys.iter())
+        .map(|key| fr_core::session_name::split_key(key))
+        .filter(|(at, _)| *at == path)
+        .map(|(_, number)| number)
+        .collect();
+    let number = (1..).find(|n| !used.contains(n)).unwrap_or(1);
+    fr_core::task::term_key(&path, number)
 }
 
 /// 接入终端：按键原样送过去，输出原样写到这个终端；按断开键或者程序结束时回来。
@@ -994,7 +1092,10 @@ fn start_input(
 // ---------- chat ----------
 
 /// 程序（claude、codex、opencode、agy）或运行其中之一的预设：参数风格和预设的命令（写程序名时
-/// 命令空着，用程序名）。`chat`：要开对话会话，预设须运行 Claude、Codex 或 OpenCode。
+/// 命令空着，用程序名）。`chat`：要开对话会话，预设须运行 Claude、Codex、OpenCode 或 Antigravity CLI。
+///
+/// 预设优先：内置预设的编号就是程序名（`claude`），用户改过它的命令（换了配置目录、可执行文件）时，
+/// 和桌面端一样照改过的运行；没有这个预设才按程序名。
 fn resolve_program(client: &mut Client, query: &str, chat: bool) -> Result<(ArgStyle, String)> {
     const NAMED: [(&str, ArgStyle); 4] = [
         ("claude", ArgStyle::Claude),
@@ -1002,17 +1103,17 @@ fn resolve_program(client: &mut Client, query: &str, chat: bool) -> Result<(ArgS
         ("opencode", ArgStyle::OpenCode),
         ("agy", ArgStyle::Antigravity),
     ];
-    if let Some((_, style)) = NAMED
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(query))
-    {
-        return Ok((*style, String::new()));
-    }
     let store = client.store()?;
     let known = (fr_core::preset::resolved(&store).iter())
         .any(|preset| preset.id == query || preset.name.to_lowercase() == query.to_lowercase());
     if !known {
-        return Err(out::usage(tf!("未找到程序或预设：{name}", name = query)));
+        return match NAMED
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(query))
+        {
+            Some((_, style)) => Ok((*style, String::new())),
+            None => Err(out::usage(tf!("未找到程序或预设：{name}", name = query))),
+        };
     }
     let preset = find_preset(&store, query)?;
     let style = ArgStyle::detect(&preset.command)
@@ -1039,15 +1140,23 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
     let (style, command) = resolve_program(&mut client, program, true)?;
     let agent = agent::Agent::of_style(style)
         .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = program)))?;
-    let mode = match args.mode {
-        Some(mode) => {
-            // 各程序支持的模式不一样（root 上 Claude 没有完全访问）：照程序报的核对
+    // 各程序支持的模式、速度档不一样（root 上 Claude 没有完全访问）：照程序报的核对
+    let caps: Option<agent::Caps> = match args.mode.is_some() || args.tier.is_some() {
+        true => {
             let ask = agent::CapsAsk {
                 agent,
                 command: command.clone(),
                 refresh: false,
             };
-            let caps: agent::Caps = client.call_as(m::CHAT_CAPS, json!(ask))?;
+            Some(client.call_as(m::CHAT_CAPS, json!(ask))?)
+        }
+        false => None,
+    };
+    if let (Some(tier), Some(caps)) = (&args.tier, &caps) {
+        check_tier(caps, args.model.as_deref(), tier)?;
+    }
+    let mode = match (args.mode, &caps) {
+        (Some(mode), Some(caps)) => {
             let ids: Vec<&str> = caps.modes.iter().map(|mode| mode.id.as_str()).collect();
             if !ids.is_empty() && !ids.contains(&mode.id()) {
                 return Err(out::usage(tf!(
@@ -1059,7 +1168,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             }
             mode.id().to_string()
         }
-        None => String::new(),
+        _ => String::new(),
     };
     let from = match args.from.as_deref() {
         Some(query) => {
@@ -1089,6 +1198,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         model: args.model.unwrap_or_default(),
         effort: args.effort.unwrap_or_default(),
         mode,
+        tier: args.tier.clone().unwrap_or_default(),
         text: match args.wait {
             true => String::new(),
             false => text.clone(),
@@ -1117,33 +1227,35 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
     report_opened(ctx, &opened.id)
 }
 
-/// `kuai models`：程序在这台主机上可用的模型。Claude、Codex、OpenCode 问对话接口（带思考深度和权限
-/// 模式），Antigravity CLI 问定时任务用的模型列表。
+/// `--tier`：所选模型（没选是默认的那个）能用的速度档才行，标准（[`agent::TIER_STANDARD`]）都行。
+/// 程序没报模型的不核对。
+fn check_tier(caps: &agent::Caps, model: Option<&str>, tier: &str) -> Result<()> {
+    let picked = match model {
+        Some(id) => caps.models.iter().find(|item| item.id == id),
+        None => caps.models.iter().find(|item| item.default),
+    };
+    let Some(picked) = picked else {
+        return Ok(());
+    };
+    if tier == agent::TIER_STANDARD || picked.tiers.iter().any(|item| item.id == tier) {
+        return Ok(());
+    }
+    let mut ids = vec![agent::TIER_STANDARD];
+    ids.extend(picked.tiers.iter().map(|item| item.id.as_str()));
+    Err(out::usage(tf!(
+        "{model} 不支持速度档 {tier}，可用：{tiers}",
+        model = picked.id.as_str(),
+        tier = tier,
+        tiers = ids.join(", ")
+    )))
+}
+
+/// `kuai models`：程序在这台主机上可用的模型、思考深度、速度档和权限模式（四家都问对话接口）。
 pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
     let (style, command) = resolve_program(&mut client, &args.program, false)?;
-    let Some(agent) = agent::Agent::of_style(style) else {
-        let ask = fr_core::tasks::ModelAsk {
-            style,
-            command: match command.is_empty() {
-                true => "agy".to_string(),
-                false => command,
-            },
-            refresh: args.refresh,
-        };
-        let list: fr_core::tasks::ModelList = client.call_as(m::MODELS_LIST, json!(ask))?;
-        if ctx.json {
-            return out::json(&json!({ "models": list.models }));
-        }
-        if ctx.quiet {
-            return out::ids(list.models.iter().map(|model| model.id.as_str()));
-        }
-        let mut table = Table::new(&[tr("模型"), tr("名称")]);
-        for model in &list.models {
-            table.row(vec![model.id.clone(), model.name.clone()]);
-        }
-        return table.print();
-    };
+    let agent = agent::Agent::of_style(style)
+        .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = args.program)))?;
     let ask = agent::CapsAsk {
         agent,
         command,
@@ -1156,7 +1268,13 @@ pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
     if ctx.quiet {
         return out::ids(caps.models.iter().map(|model| model.id.as_str()));
     }
-    let mut table = Table::new(&[tr("模型"), tr("名称"), tr("思考深度")]).cap(1, 32);
+    // 有速度档的（Claude 快速、Codex 的档位）多一列：`session new --tier` 用这里的编号
+    let tiers = caps.models.iter().any(|model| !model.tiers.is_empty());
+    let mut heads = vec![tr("模型"), tr("名称"), tr("思考深度")];
+    if tiers {
+        heads.push(tr("速度档"));
+    }
+    let mut table = Table::new(&heads).cap(1, 32);
     for model in &caps.models {
         let efforts: Vec<String> = (model.efforts.iter())
             .map(|effort| match *effort == model.effort {
@@ -1168,7 +1286,12 @@ pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
             true => tf!("{model}（默认）", model = model.id.as_str()),
             false => model.id.clone(),
         };
-        table.row(vec![id, model.name.clone(), efforts.join(", ")]);
+        let mut row = vec![id, model.name.clone(), efforts.join(", ")];
+        if tiers {
+            let ids: Vec<&str> = model.tiers.iter().map(|tier| tier.id.as_str()).collect();
+            row.push(ids.join(", "));
+        }
+        table.row(row);
     }
     table.print()?;
     let modes: Vec<String> = (caps.modes.iter())
@@ -1184,11 +1307,18 @@ pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
     Ok(())
 }
 
-/// 对话会话最近的 `limit` 条。
-fn chat_history(ctx: &Ctx, client: &mut Client, id: &str, limit: usize) -> Result<()> {
+/// 对话会话的 `limit` 条：最近的，给了 `before` 是第 `before` 条之前的（往前翻页）。前面还有的在
+/// 标准错误里说怎么接着读。
+fn chat_history(
+    ctx: &Ctx,
+    client: &mut Client,
+    id: &str,
+    limit: usize,
+    before: Option<usize>,
+) -> Result<()> {
     let ask = agent::HistoryAsk {
         id: id.to_string(),
-        before: usize::MAX,
+        before: before.unwrap_or(usize::MAX),
         limit,
     };
     let history: agent::History = client.call_as(m::CHAT_HISTORY, json!(ask))?;
@@ -1200,11 +1330,18 @@ fn chat_history(ctx: &Ctx, client: &mut Client, id: &str, limit: usize) -> Resul
         printer.item(item);
     }
     printer.finish();
+    if history.first > 0 && !ctx.quiet {
+        errln!(
+            "{}",
+            tf!("前面还有 {n} 条，加 --before {n} 接着读", n = history.first)
+        );
+    }
     Ok(())
 }
 
-/// 跟着对话会话：回复逐字写出来，`--json` 时每件事原样一行。`send` 给了就先说这句话，等这一轮
-/// 结束（只写回复）：程序等人确认时、到了 `limit` 时停下，退出码 1；没给就一直跟着，到 Ctrl+C。
+/// 跟着对话会话：回复逐字写出来，`--json` 时每件事原样一行。`send` 给了就先说这句话，等它所在的
+/// 那一轮结束，只写这一轮里它之后的（`--json` 时也只给这些条）：程序等人确认时、到了 `limit` 时
+/// 停下，退出码 1；没给就一直跟着，到 Ctrl+C。`limit` 从发出这句话算起：发送、订阅、等回复都算。
 fn chat_follow(
     ctx: &Ctx,
     client: &mut Client,
@@ -1212,33 +1349,22 @@ fn chat_follow(
     send: Option<agent::Send>,
     limit: Option<Duration>,
 ) -> Result<()> {
-    let waiting = send.is_some();
-    if let Some(send) = &send {
-        client.call(m::CHAT_SEND, json!(send))?;
-    }
-    let watch = client.send(m::CHAT_WATCH, json!({ "id": id }), &[])?;
-    let expired = deadline(&client.writer, limit.filter(|_| waiting));
-    let mut printer = Printer::default();
-    // 等回复时：刚说的那句在第几轮，只写这一轮的
-    let mut from_turn: Option<u32> = None;
-    // 刚说的那句已经交给了程序（还排着的，这一轮还没开始）
-    let mut delivered = !waiting;
-    let (mut busy_seen, mut replied) = (false, false);
-    let mut failure = None;
-    // 等的这一轮出错结束（程序报错：会话照旧空闲，错误是一条消息）
-    let mut turn_failed = false;
-    let failed = |item: &agent::Item, from_turn: Option<u32>| {
-        waiting
-            && from_turn.is_none_or(|turn| item.turn >= turn)
-            && matches!(
-                item.body,
-                Body::Turn {
-                    outcome: agent::TurnEnd::Failed,
-                    ..
-                }
-            )
+    let expired = deadline(&client.writer, limit.filter(|_| send.is_some()));
+    let timed_out = || out::failed(tr("等待超时：这一轮尚未结束"));
+    let late = |err: anyhow::Error| match expired.load(Ordering::Relaxed) {
+        true => timed_out(),
+        false => err,
     };
-    let (mut asked, mut needs_answer) = (false, false);
+    let mut wait = match &send {
+        Some(send) => {
+            let sent: agent::Sent = client.call_as(m::CHAT_SEND, json!(send)).map_err(late)?;
+            Some(Wait::new(sent.id, send.text.clone()))
+        }
+        None => None,
+    };
+    let mut follow = Follow::default();
+    let watch = (client.send(m::CHAT_WATCH, json!({ "id": id }), &[])).map_err(late)?;
+    let mut printer = Printer::default();
     let result = client.follow(watch, &mut |chunk: Chunk| {
         let Some(result) = chunk.result else {
             return Ok(!chunk.last);
@@ -1246,68 +1372,11 @@ fn chat_follow(
         let events: Vec<ChatEvent> =
             serde_json::from_value(result["events"].clone()).unwrap_or_default();
         for event in events {
-            if ctx.json {
-                out::json_line(&event)?;
-            }
-            let status = match &event {
-                ChatEvent::Snapshot(snapshot) => {
-                    if waiting {
-                        let user = |item: &&agent::Item| matches!(item.body, Body::User { .. });
-                        let last = snapshot.items.iter().map(|item| item.turn).max();
-                        match snapshot.info.queued.is_empty() {
-                            true => {
-                                from_turn =
-                                    snapshot.items.iter().rev().find(user).map(|item| item.turn);
-                                delivered = from_turn.is_some();
-                            }
-                            // 还排着（程序正忙、在等代理）：从下一轮起
-                            false => from_turn = Some(last.unwrap_or(0) + 1),
-                        }
-                    }
-                    for item in &snapshot.items {
-                        replied |= show_item(item, from_turn, waiting, ctx.json, &mut printer);
-                        turn_failed |= failed(item, from_turn);
-                    }
-                    if waiting && !snapshot.asks.is_empty() {
-                        needs_answer = true;
-                        return Ok(false);
-                    }
-                    Some((snapshot.info.status, snapshot.info.error.clone()))
-                }
-                ChatEvent::Info(info) => Some((info.status, info.error.clone())),
-                ChatEvent::Item(item) => {
-                    let mine = from_turn.is_none_or(|turn| item.turn >= turn);
-                    delivered |= mine && matches!(item.body, Body::User { .. });
-                    replied |= show_item(item, from_turn, waiting, ctx.json, &mut printer);
-                    turn_failed |= failed(item, from_turn);
-                    None
-                }
-                ChatEvent::Append { id, text } if !ctx.json => {
-                    printer.append(id, text);
-                    None
-                }
-                // 等回复时停下：确认留给人
-                ChatEvent::Ask(_) if waiting => {
-                    needs_answer = true;
-                    return Ok(false);
-                }
-                ChatEvent::Ask(_) if !ctx.json && !asked => {
-                    asked = true;
-                    printer.finish();
-                    errln!("{}", tr("程序正在等待确认。请在 Kuai 中处理。"));
-                    None
-                }
-                _ => None,
+            let going = match wait.as_mut() {
+                Some(wait) => wait.event(&event, ctx.json, &mut printer)?,
+                None => follow.event(&event, ctx.json, &mut printer)?,
             };
-            let Some((status, error)) = status else {
-                continue;
-            };
-            if status == Status::Failed {
-                failure = Some(error);
-                return Ok(!waiting);
-            }
-            busy_seen |= status.busy();
-            if waiting && delivered && !status.busy() && (busy_seen || replied) {
+            if !going {
                 return Ok(false);
             }
         }
@@ -1315,19 +1384,226 @@ fn chat_follow(
     });
     printer.finish();
     if expired.load(Ordering::Relaxed) {
-        return Err(out::failed(tr("等待超时：这一轮尚未结束")));
+        return Err(timed_out());
     }
     result?;
-    if needs_answer {
-        return Err(out::failed(tr("程序正在等待确认。请在 Kuai 中处理。")));
+    match wait {
+        Some(wait) => wait.outcome(),
+        None => follow.outcome(),
     }
-    if let Some(error) = failure {
-        anyhow::bail!("{}", tf!("对话出错：{error}", error = error));
+}
+
+/// 一直跟着（`attach`，不等回复）：每件事原样一行（`--json`），或者写成文字。
+#[derive(Default)]
+struct Follow {
+    /// 说过「程序正在等待确认」了
+    asked: bool,
+    failure: Option<String>,
+}
+
+impl Follow {
+    fn event(&mut self, event: &ChatEvent, json: bool, printer: &mut Printer) -> Result<bool> {
+        if json {
+            out::json_line(event)?;
+        }
+        match event {
+            ChatEvent::Snapshot(snapshot) => {
+                if !json {
+                    snapshot.items.iter().for_each(|item| printer.item(item));
+                }
+                self.status(snapshot.info.status, &snapshot.info.error);
+            }
+            ChatEvent::Info(info) => self.status(info.status, &info.error),
+            ChatEvent::Item(item) if !json => printer.item(item),
+            ChatEvent::Append { id, text } if !json => printer.append(id, text),
+            ChatEvent::Ask(_) if !json && !self.asked => {
+                self.asked = true;
+                printer.finish();
+                errln!("{}", tr("程序正在等待确认。请在 Kuai 中处理。"));
+            }
+            _ => {}
+        }
+        Ok(true)
     }
-    if turn_failed {
-        return Err(out::failed(tr("这一轮出错。")));
+
+    fn status(&mut self, status: Status, error: &str) {
+        if status == Status::Failed {
+            self.failure = Some(error.to_string());
+        }
     }
-    Ok(())
+
+    fn outcome(self) -> Result<()> {
+        match self.failure {
+            Some(error) => anyhow::bail!("{}", tf!("对话出错：{error}", error = error)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `send --wait`：认出刚说的那句话所在的一轮，只给这一轮里它之后的，等这一轮结束。别人同时说的话、
+/// 排在前面的话的回复都不算。
+struct Wait {
+    /// 这句话的编号（`chat.send` 回的）。旧版 kuaid 不回：按原文认，认出来以后填上
+    id: String,
+    text: String,
+    /// 它在第几轮：交给程序以后才知道
+    turn: Option<u32>,
+    /// 认出它之前就有的条：插进正在干的一轮时，前面那些是别的话的回复
+    before: HashSet<String>,
+    /// 这一轮里写出去的条（逐字输出只接这些）
+    shown: HashSet<String>,
+    /// 这一轮怎么结束的
+    end: Option<agent::TurnEnd>,
+    /// 交给程序以后程序忙过
+    busy: bool,
+    failure: Option<String>,
+    needs_answer: bool,
+}
+
+impl Wait {
+    fn new(id: String, text: String) -> Wait {
+        Wait {
+            id,
+            text,
+            turn: None,
+            before: HashSet::new(),
+            shown: HashSet::new(),
+            end: None,
+            busy: false,
+            failure: None,
+            needs_answer: false,
+        }
+    }
+
+    /// 处理一件事，返回还要不要接着等。
+    fn event(&mut self, event: &ChatEvent, json: bool, printer: &mut Printer) -> Result<bool> {
+        match event {
+            ChatEvent::Snapshot(snapshot) => {
+                if self.id.is_empty() {
+                    self.bind_by_text(snapshot);
+                }
+                for item in &snapshot.items {
+                    // 旧版没认出来（还排着）：快照里的都是以前的
+                    if self.id.is_empty() {
+                        self.before.insert(item.id.clone());
+                        continue;
+                    }
+                    self.item(item, json, printer)?;
+                }
+                if self.end.is_some() {
+                    return Ok(false);
+                }
+                if self.turn.is_some() && !snapshot.asks.is_empty() {
+                    self.needs_answer = true;
+                    return Ok(false);
+                }
+                // 快照里的「出错」可能是以前的（这句话还排着、没交出去）
+                let fresh = self.turn.is_some();
+                Ok(self.status(snapshot.info.status, &snapshot.info.error, fresh))
+            }
+            ChatEvent::Info(info) => Ok(self.status(info.status, &info.error, true)),
+            ChatEvent::Item(item) => {
+                self.item(item, json, printer)?;
+                Ok(self.end.is_none())
+            }
+            ChatEvent::Append { id, text } if self.shown.contains(id) => {
+                match json {
+                    true => out::json_line(event)?,
+                    false => printer.append(id, text),
+                }
+                Ok(true)
+            }
+            // 这一轮里程序等人确认：停下，留给人。还没轮到这句话时的确认是前面那一轮的
+            ChatEvent::Ask(_) if self.turn.is_some() => {
+                self.needs_answer = true;
+                Ok(false)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    /// 旧版 kuaid（不回编号）：快照里最后一句话的原文和这句一样就是它。这句话还排着的等它交出去，
+    /// 不认成以前说过的同一句。
+    fn bind_by_text(&mut self, snapshot: &agent::Snapshot) {
+        if (snapshot.info.queued.iter()).any(|queued| queued.text == self.text) {
+            return;
+        }
+        let last =
+            (snapshot.items.iter().rev()).find(|item| matches!(item.body, Body::User { .. }));
+        if let Some(item) = last.filter(|item| self.said(item)) {
+            self.id = item.id.clone();
+        }
+    }
+
+    /// 是这句话：用户说的、原文一样。
+    fn said(&self, item: &agent::Item) -> bool {
+        matches!(&item.body, Body::User { text, .. } if *text == self.text)
+    }
+
+    fn item(&mut self, item: &agent::Item, json: bool, printer: &mut Printer) -> Result<()> {
+        let Some(turn) = self.turn else {
+            let mine = match self.id.is_empty() {
+                false => item.id == self.id && matches!(item.body, Body::User { .. }),
+                true => !self.before.contains(&item.id) && self.said(item),
+            };
+            match mine {
+                true => {
+                    self.id = item.id.clone();
+                    self.turn = Some(item.turn);
+                }
+                false => {
+                    self.before.insert(item.id.clone());
+                }
+            }
+            return Ok(());
+        };
+        if item.turn != turn || item.id == self.id || self.before.contains(&item.id) {
+            return Ok(());
+        }
+        if let Body::Turn { outcome, .. } = item.body {
+            self.end = Some(outcome);
+        } else {
+            self.shown.insert(item.id.clone());
+        }
+        match json {
+            true => out::json_line(&ChatEvent::Item(Box::new(item.clone())))?,
+            false => printer.item(item),
+        }
+        Ok(())
+    }
+
+    /// 会话的状态变了，返回还要不要接着等：出错了（`fresh`：是这句话说出以后的）不等；交给程序以后
+    /// 程序忙过又停了，没收到这一轮结束的那一条（程序退出了），也不等。
+    fn status(&mut self, status: Status, error: &str, fresh: bool) -> bool {
+        if status == Status::Failed && fresh {
+            self.failure = Some(error.to_string());
+            return false;
+        }
+        if self.turn.is_none() {
+            return true;
+        }
+        if status.busy() {
+            self.busy = true;
+            return true;
+        }
+        !self.busy
+    }
+
+    fn outcome(self) -> Result<()> {
+        if self.needs_answer {
+            return Err(out::failed(tr("程序正在等待确认。请在 Kuai 中处理。")));
+        }
+        if let Some(error) = self.failure {
+            anyhow::bail!("{}", tf!("对话出错：{error}", error = error));
+        }
+        match self.end {
+            Some(agent::TurnEnd::Failed) => Err(out::failed(tr("这一轮出错。"))),
+            Some(agent::TurnEnd::Stopped) => Err(out::failed(tr("这一轮已停止。"))),
+            Some(_) => Ok(()),
+            None if self.busy => Err(out::failed(tr("程序已结束"))),
+            None => Err(out::failed(tr("会话已结束"))),
+        }
+    }
 }
 
 /// `--timeout`：到点关掉连接，卡在读上的马上回来。返回到点了没有。
@@ -1358,12 +1634,13 @@ const READY_LIMIT: Duration = Duration::from_secs(20);
 const FRESH_SECS: u64 = 30;
 
 /// 刚开、屏幕上还没有字的终端，等 shell 画出提示符再送：不然 `--wait` 看它没动静，当成已经跑完。
-fn wait_ready(client: &mut Client, info: &TermInfo) -> Result<()> {
+/// 到了 `until` 不再等。
+fn wait_ready(client: &mut Client, info: &TermInfo, until: Option<Instant>) -> Result<()> {
     if info.idle_ms.is_some() || info.age >= FRESH_SECS {
         return Ok(());
     }
     let started = Instant::now();
-    while started.elapsed() < READY_LIMIT {
+    while started.elapsed() < READY_LIMIT && until.is_none_or(|until| Instant::now() < until) {
         std::thread::sleep(POLL);
         let now = client.call_as::<TermInfo>(m::SESSION_GET, json!({ "id": info.term }))?;
         let settled = (now.idle_ms).is_some_and(|idle| Duration::from_millis(idle) >= READY_QUIET);
@@ -1374,12 +1651,18 @@ fn wait_ready(client: &mut Client, info: &TermInfo) -> Result<()> {
     Ok(())
 }
 
+/// 超时以后截取输出最多再用这么久：卡住的请求到这时断开
+const GRACE: Duration = Duration::from_secs(3);
+
 /// 终端的 `send --wait`：送进去，等跑完，输出这期间新增的内容。
 ///
 /// 没有 shell 集成，靠进程和输出判断：送之前除了 shell 没有别的程序的（在提示符下，送的是命令），等
 /// 命令起的程序都结束、输出停了 [`SETTLE`]；送之前就有程序在跑的（AI 程序、ssh、REPL），是给它的
 /// 输入，等输出停了 [`QUIET`]，或者它退出了。不算 shell 内置命令（PowerShell 的 `Start-Sleep`）：
 /// 它们不起程序，输出一停就算跑完。新增的内容：送之前、之后各截一份（含滚动历史），去掉之前就有的。
+/// 休眠的终端：送进去的字等程序恢复好了才交给它，从恢复好起算；恢复失败报原因。
+///
+/// `limit` 从这里算起：等 shell 起来、截屏、送、等跑完都算；到点后截取输出最多再用 [`GRACE`]。
 fn term_wait(
     ctx: &Ctx,
     client: &mut Client,
@@ -1387,16 +1670,31 @@ fn term_wait(
     params: Value,
     limit: Option<Duration>,
 ) -> Result<()> {
+    let until = limit.map(|limit| Instant::now() + limit);
+    let late = || until.is_some_and(|until| Instant::now() >= until);
+    let cut = deadline(&client.writer, limit.map(|limit| limit + GRACE));
+    let cut_off = |err: anyhow::Error| match cut.load(Ordering::Relaxed) {
+        true => out::failed(tr("等待超时：程序仍在运行")),
+        false => err,
+    };
     let term = info.term.as_str();
-    let before = all_lines(client, term)?;
-    let busy = !programs(client, term)?.is_empty();
-    client.call(m::TERM_SEND, params)?;
-    let started = Instant::now();
+    let mut asleep = info.slept.is_some();
+    let (before, busy) = (|| -> Result<_> {
+        wait_ready(client, info, until)?;
+        let before = all_lines(client, term)?;
+        // 休眠的终端里是闲着的 AI 程序：送的是给它的输入
+        let busy = asleep || !programs(client, term)?.is_empty();
+        client.call(m::TERM_SEND, params)?;
+        Ok((before, busy))
+    })()
+    .map_err(cut_off)?;
+    // 从送进去（休眠的从恢复好）起算
+    let mut since = Instant::now();
     // 连着几次看到除了 shell 没有别的程序
     let mut calm = 0;
     let expired = loop {
         std::thread::sleep(POLL);
-        if limit.is_some_and(|limit| started.elapsed() >= limit) {
+        if late() {
             break true;
         }
         let now = match client.call_as::<TermInfo>(m::SESSION_GET, json!({ "id": term })) {
@@ -1408,24 +1706,40 @@ fn term_wait(
             {
                 break false;
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(cut_off(err)),
         };
         if !now.alive {
             break false;
         }
+        if let Some(slept) = &now.slept {
+            if let Some(reason) = &slept.failed {
+                return Err(out::failed(tf!("终端未能恢复：{reason}", reason = reason)));
+            }
+            asleep = true;
+            continue;
+        }
+        if asleep {
+            asleep = false;
+            since = Instant::now();
+            calm = 0;
+        }
         let quiet = Duration::from_millis(now.idle_ms.unwrap_or(u64::MAX));
-        calm = match programs(client, term)?.is_empty() {
+        calm = match programs(client, term).map_err(cut_off)?.is_empty() {
             true => calm + 1,
             false => 0,
         };
-        let finished = calm >= 3 && quiet >= SETTLE && started.elapsed() >= SETTLE;
-        let answered = busy && quiet >= QUIET && started.elapsed() >= QUIET;
+        let finished = calm >= 3 && quiet >= SETTLE && since.elapsed() >= SETTLE;
+        let answered = busy && quiet >= QUIET && since.elapsed() >= QUIET;
         if finished || answered {
             break false;
         }
     };
+    // 到点了连接还会在 GRACE 后断开：截不到就当没有新内容
     let after = all_lines(client, term).unwrap_or_default();
-    let added = new_lines(&before, &after);
+    let added = match after.is_empty() {
+        true => &after[..],
+        false => new_lines(&before, &after),
+    };
     let end = (added.iter())
         .rposition(|line| !line.is_empty())
         .map_or(0, |last| last + 1);
@@ -1434,7 +1748,7 @@ fn term_wait(
         true => out::json(&json!({ "term": term, "text": text }))?,
         false => outln!("{text}"),
     }
-    match expired {
+    match expired || cut.load(Ordering::Relaxed) {
         true => Err(out::failed(tr("等待超时：程序仍在运行"))),
         false => Ok(()),
     }
@@ -1474,25 +1788,6 @@ fn new_lines<'a>(before: &[String], after: &'a [String]) -> &'a [String] {
         kept = kept.max(same);
     }
     &after[kept..]
-}
-
-/// 跟着对话时的一条：等回复时只写刚说的那一轮、不重复自己说的话。返回写了没有（算回复了）。
-fn show_item(
-    item: &agent::Item,
-    from_turn: Option<u32>,
-    waiting: bool,
-    json: bool,
-    printer: &mut Printer,
-) -> bool {
-    let mine = from_turn.is_none_or(|turn| item.turn >= turn);
-    let echo = waiting && matches!(item.body, Body::User { .. });
-    if !mine || echo {
-        return false;
-    }
-    if !json {
-        printer.item(item);
-    }
-    waiting
 }
 
 /// 把对话写成给人看的文字：回复原样，命令、工具各一行。
@@ -1606,6 +1901,7 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
         ArchiveCmd::Show { archive, screen } => {
             let item = find(&archive)?;
             if screen {
+                out::raw_only(ctx)?;
                 let mut stdout = out::stdout();
                 client.stream(m::ARCHIVE_VIEW, json!({ "id": item.id }), |chunk| {
                     if chunk.result.is_none() {
@@ -1691,6 +1987,247 @@ fn archive_json(item: &Archived) -> Value {
 mod tests {
     use super::*;
 
+    fn item(id: &str, turn: u32, body: Body) -> agent::Item {
+        agent::Item {
+            id: id.into(),
+            turn,
+            body,
+            ..Default::default()
+        }
+    }
+
+    fn user(id: &str, turn: u32, text: &str) -> agent::Item {
+        let body = Body::User {
+            text: text.into(),
+            images: Vec::new(),
+        };
+        item(id, turn, body)
+    }
+
+    fn reply(id: &str, turn: u32) -> agent::Item {
+        item(id, turn, Body::Assistant { text: "ok".into() })
+    }
+
+    fn turn_end(id: &str, turn: u32, outcome: agent::TurnEnd) -> agent::Item {
+        item(id, turn, Body::Turn { ms: 1, outcome })
+    }
+
+    fn info(status: Status, queued: &[(&str, &str)]) -> agent::Info {
+        agent::Info {
+            status,
+            queued: (queued.iter())
+                .map(|(id, text)| agent::Queued {
+                    id: id.to_string(),
+                    text: text.to_string(),
+                    images: 0,
+                    sent: false,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn ask() -> ChatEvent {
+        let kind = agent::AskKind::Plan {
+            text: String::new(),
+            choices: Vec::new(),
+        };
+        ChatEvent::Ask(Box::new(agent::Ask {
+            id: "q1".into(),
+            item: String::new(),
+            kind,
+        }))
+    }
+
+    fn snapshot(info: agent::Info, items: Vec<agent::Item>) -> ChatEvent {
+        ChatEvent::Snapshot(Box::new(agent::Snapshot {
+            info,
+            items,
+            ..Default::default()
+        }))
+    }
+
+    /// 依次处理，返回停在第几件（没停是 None）。
+    fn run(wait: &mut Wait, events: Vec<ChatEvent>) -> Option<usize> {
+        let mut printer = Printer::default();
+        (events.iter()).position(|event| !wait.event(event, true, &mut printer).unwrap())
+    }
+
+    #[test]
+    fn 等回复_按编号认出自己那一轮_前面排着的回复和别人插的话不算() {
+        let mut wait = Wait::new("u9".into(), "我的".into());
+        let events = vec![
+            // 别人的话正在干，我的还排着；快照里有同样原文的旧话
+            snapshot(
+                info(Status::Running, &[("u9", "我的")]),
+                vec![
+                    user("u1", 1, "我的"),
+                    turn_end("k1", 1, agent::TurnEnd::Done),
+                    user("u5", 2, "别人的"),
+                ],
+            ),
+            ChatEvent::Item(Box::new(reply("r1", 2))),
+            // 前一轮里的确认不是我的
+            ask(),
+            ChatEvent::Item(Box::new(turn_end("k2", 2, agent::TurnEnd::Done))),
+            ChatEvent::Info(Box::new(info(Status::Idle, &[("u9", "我的")]))),
+            ChatEvent::Item(Box::new(user("u9", 3, "我的"))),
+            ChatEvent::Info(Box::new(info(Status::Running, &[]))),
+            ChatEvent::Item(Box::new(reply("r2", 3))),
+            ChatEvent::Append {
+                id: "r2".into(),
+                text: "!".into(),
+            },
+            // 别人的旧条更新了：不算
+            ChatEvent::Item(Box::new(reply("r1", 2))),
+            ChatEvent::Item(Box::new(turn_end("k3", 3, agent::TurnEnd::Done))),
+            ChatEvent::Item(Box::new(reply("r3", 4))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(10));
+        assert_eq!(wait.turn, Some(3));
+        assert_eq!(wait.shown, HashSet::from(["r2".to_string()]));
+        assert!(wait.outcome().is_ok());
+    }
+
+    #[test]
+    fn 等回复_插进正在干的一轮_只给自己之后的() {
+        let mut wait = Wait::new("u9".into(), "插一句".into());
+        let events = vec![
+            snapshot(
+                info(Status::Running, &[]),
+                vec![
+                    user("u5", 2, "先说的"),
+                    reply("r1", 2),
+                    user("u9", 2, "插一句"),
+                    reply("r2", 2),
+                ],
+            ),
+            ChatEvent::Item(Box::new(reply("r1", 2))),
+            ChatEvent::Item(Box::new(turn_end("k2", 2, agent::TurnEnd::Failed))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(2));
+        assert_eq!(wait.shown, HashSet::from(["r2".to_string()]));
+        assert!(wait.outcome().is_err(), "这一轮出错");
+    }
+
+    #[test]
+    fn 等回复_旧版不回编号_按原文认_排着的不认成以前的() {
+        let mut wait = Wait::new(String::new(), "我的".into());
+        let events = vec![
+            snapshot(
+                info(Status::Running, &[("u9", "我的")]),
+                vec![
+                    user("u1", 1, "我的"),
+                    reply("r0", 1),
+                    user("u5", 2, "别人的"),
+                ],
+            ),
+            ChatEvent::Item(Box::new(turn_end("k2", 2, agent::TurnEnd::Done))),
+            ChatEvent::Item(Box::new(user("u9", 3, "我的"))),
+            ChatEvent::Item(Box::new(reply("r2", 3))),
+            ChatEvent::Item(Box::new(turn_end("k3", 3, agent::TurnEnd::Done))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(4));
+        assert_eq!(wait.turn, Some(3));
+        assert_eq!(wait.shown, HashSet::from(["r2".to_string()]));
+        // 已经交出去的：快照里最后一句就是
+        let mut wait = Wait::new(String::new(), "我的".into());
+        let events = vec![
+            snapshot(
+                info(Status::Running, &[]),
+                vec![user("u1", 1, "旧的"), user("u9", 2, "我的"), reply("r2", 2)],
+            ),
+            ChatEvent::Item(Box::new(turn_end("k2", 2, agent::TurnEnd::Done))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(1));
+        assert_eq!(wait.shown, HashSet::from(["r2".to_string()]));
+    }
+
+    #[test]
+    fn 等回复_交出去以后程序等确认或出错就停_之前的出错不算() {
+        // 快照里的出错是以前的：这句话还排着
+        let mut wait = Wait::new("u9".into(), "x".into());
+        let events = vec![
+            snapshot(info(Status::Failed, &[("u9", "x")]), Vec::new()),
+            ChatEvent::Item(Box::new(user("u9", 1, "x"))),
+            ask(),
+        ];
+        assert_eq!(run(&mut wait, events), Some(2));
+        assert!(wait.needs_answer);
+        // 交出去以后出错
+        let mut wait = Wait::new("u9".into(), "x".into());
+        let events = vec![
+            snapshot(info(Status::Starting, &[("u9", "x")]), Vec::new()),
+            ChatEvent::Info(Box::new(info(Status::Failed, &[]))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(1));
+        assert!(wait.outcome().is_err());
+        // 程序忙过又停了、没有这一轮结束的那一条（程序退出了）
+        let mut wait = Wait::new("u9".into(), "x".into());
+        let events = vec![
+            snapshot(info(Status::Running, &[]), vec![user("u9", 1, "x")]),
+            ChatEvent::Info(Box::new(info(Status::Stopped, &[]))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(1));
+        assert!(wait.outcome().is_err());
+    }
+
+    #[test]
+    fn 速度档_按所选模型核对_标准都行() {
+        let tier = |id: &str| agent::Tier {
+            id: id.into(),
+            ..Default::default()
+        };
+        let caps = agent::Caps {
+            models: vec![
+                agent::Model {
+                    id: "fast-one".into(),
+                    default: true,
+                    tiers: vec![tier("priority")],
+                    ..Default::default()
+                },
+                agent::Model {
+                    id: "plain".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(check_tier(&caps, None, "priority").is_ok());
+        assert!(check_tier(&caps, Some("plain"), "priority").is_err());
+        assert!(check_tier(&caps, Some("plain"), agent::TIER_STANDARD).is_ok());
+        // 程序没报这个模型：不核对
+        assert!(check_tier(&caps, Some("other"), "priority").is_ok());
+    }
+
+    #[test]
+    fn 终端状态_钩子报着的照钩子_不看进程() {
+        let info = TermInfo {
+            alive: true,
+            programs: Some(vec!["claude".into()]),
+            hook: Some(HookState::Done),
+            ..Default::default()
+        };
+        assert_eq!(state_label(&info), tr("待查看"));
+        let info = TermInfo {
+            hook: Some(HookState::Asking),
+            ..info
+        };
+        assert_eq!(state_label(&info), tr("等待确认"));
+        let info = TermInfo { hook: None, ..info };
+        assert_eq!(state_label(&info), tr("运行中"));
+    }
+
+    #[test]
+    fn ssh_会话名同桌面端_序号接着已有的() {
+        let keys = |list: &[&str]| list.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        assert_eq!(ssh_key("h1", &[]), "ssh/h1");
+        // 第 2 个空着先用它；别的主机的、旧版命令行的（`ssh/h1/1`）不算
+        let taken = keys(&["ssh/h1", "ssh/h1\u{1f}3", "ssh/h2", "ssh/h1/1"]);
+        assert_eq!(ssh_key("h1", &taken), "ssh/h1\u{1f}2");
+        assert_eq!(ssh_key("h2", &taken), "ssh/h2\u{1f}2");
+    }
+
     #[test]
     fn 会话按编号的数排() {
         let mut ids = vec!["t10", "c2", "t3", "t1", "c10"];
@@ -1746,8 +2283,6 @@ mod tests {
         assert_eq!(shown("/home/a/repo", "/home/a"), "~/repo");
         assert_eq!(shown("/home/a", "/home/a/"), "~");
         assert_eq!(shown("/home/ab", "/home/a"), "/home/ab");
-        assert_eq!(shown(r"C:\Users\a\repo", r"C:\Users\a"), r"~\repo");
-        assert_eq!(shown(r"C:\Users\a\repo", "C:/Users/a"), r"~\repo");
         assert_eq!(shown("/home/中文/x", "/home/中"), "/home/中文/x");
     }
 

@@ -410,7 +410,12 @@ impl TermOverview {
         let rows: Vec<Row> = match temp {
             true => Vec::new(),
             false => repo_in(hub, home)
-                .map(|(_, rows)| rows.clone())
+                .map(|(_, rows)| {
+                    // 和左栏一样：固定的在前，再按拖过的先后
+                    let pins = &self.app.read(cx).settings.term_hub;
+                    let (pinned, own) = ordered(rows, &pins.pinned_terms, &pins.order);
+                    pinned.into_iter().chain(own).collect()
+                })
                 .unwrap_or_default(),
         };
         let looking = |row: &Row| self.shown.as_ref() == Some(&row.slot());

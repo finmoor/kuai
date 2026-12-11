@@ -28,6 +28,9 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
     pub text: String,
+    /// 写的时候最后那一行的内容：前面插了、删了行以后靠它重新找到那一行，发给会话时也一起带上
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 impl Note {
@@ -73,6 +76,8 @@ struct Book {
 #[derive(Default)]
 struct Notes {
     book: Option<Book>,
+    /// 盘上的读不出来（不是没有）：不往回写，免得只剩新写的几条把原来的整本盖掉
+    frozen: bool,
 }
 
 impl Global for Notes {}
@@ -96,17 +101,56 @@ fn file() -> PathBuf {
     settings.with_file_name(format!("{stem}.notes.json"))
 }
 
-fn book(cx: &mut App) -> &mut Book {
+fn notes(cx: &mut App) -> &mut Notes {
     let notes = cx.default_global::<Notes>();
-    notes.book.get_or_insert_with(|| {
-        std::fs::read(file())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    })
+    if notes.book.is_none() {
+        let (book, frozen) = load(&file());
+        notes.book = Some(book);
+        notes.frozen = frozen;
+    }
+    notes
 }
 
-/// 写进去（先写临时文件再改名）。失败只记日志。
+/// 从盘上读，返回（批注，往后不往回写）。没有这个文件是空的；读不出来的不写，界面上说一声；
+/// 内容坏了的原文件改名留着，从空的开始。原来读不出来、坏了都当成空的，写第一条批注就把整本盖掉。
+fn load(path: &std::path::Path) -> (Book, bool) {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Book::default(), false),
+        Err(err) => {
+            crate::app_state::report_problem(tf!(
+                "无法读取批注：{err}。本次批注改动不会保存。",
+                err
+            ));
+            return (Book::default(), true);
+        }
+    };
+    if let Ok(book) = serde_json::from_slice(&bytes) {
+        return (book, false);
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let bad = path.with_extension(format!("json.bad-{stamp}"));
+    match std::fs::rename(path, &bad) {
+        Ok(()) => {
+            crate::app_state::report_problem(tf!(
+                "批注文件已损坏，已另存为 {path}",
+                path = bad.display()
+            ));
+            (Book::default(), false)
+        }
+        Err(err) => {
+            crate::app_state::report_problem(tf!(
+                "无法读取批注：{err}。本次批注改动不会保存。",
+                err
+            ));
+            (Book::default(), true)
+        }
+    }
+}
+
+/// 写进去（先写临时文件再改名）。写不了的在界面上说一声。
 fn save(book: &Book) {
     let path = file();
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
@@ -116,27 +160,32 @@ fn save(book: &Book) {
         .and_then(|()| std::fs::rename(&tmp, &path));
     if let Err(err) = written {
         let _ = std::fs::remove_file(&tmp);
-        log::warn!("无法保存批注：{err}");
+        crate::app_state::report_problem(tf!("批注未能保存：{err}", err));
     }
 }
 
 /// 这个仓库的批注，按文件、行号排。
 pub fn of(entry: &RepoEntry, cx: &mut App) -> Vec<Note> {
-    let mut notes = book(cx).repos.get(&key(entry)).cloned().unwrap_or_default();
+    let book = notes(cx).book.get_or_insert_default();
+    let mut notes = book.repos.get(&key(entry)).cloned().unwrap_or_default();
     notes.sort_by(|a, b| (&a.path, a.removed, a.line).cmp(&(&b.path, b.removed, b.line)));
     notes
 }
 
 /// 改这个仓库的批注，改完存盘。
 fn edit(entry: &RepoEntry, cx: &mut App, change: impl FnOnce(&mut Vec<Note>)) {
-    let book = book(cx);
+    let all = notes(cx);
+    let frozen = all.frozen;
+    let book = all.book.get_or_insert_default();
     let key = key(entry);
     let notes = book.repos.entry(key.clone()).or_default();
     change(notes);
     if notes.is_empty() {
         book.repos.remove(&key);
     }
-    save(book);
+    if !frozen {
+        save(book);
+    }
     cx.refresh_windows();
 }
 
@@ -151,6 +200,7 @@ pub fn add(entry: &RepoEntry, mut note: Note, cx: &mut App) {
         };
         if let Some(old) = notes.iter_mut().find(same) {
             old.text = note.text;
+            old.anchor = note.anchor;
             return;
         }
         let now = std::time::SystemTime::now()
@@ -187,6 +237,17 @@ pub fn message(notes: &[Note]) -> String {
     out.push_str("\n\n");
     for (n, note) in notes.iter().enumerate() {
         out.push_str(&format!("{}. {}\n", n + 1, note.place()));
+        // 那一行写的时候的内容：行号对不上了也认得出是哪一行
+        if let Some(anchor) = note
+            .anchor
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            out.push_str("   > ");
+            out.push_str(anchor);
+            out.push('\n');
+        }
         for line in note.text.trim().lines() {
             out.push_str("   ");
             out.push_str(line);
@@ -208,7 +269,39 @@ mod tests {
             end,
             removed,
             text: text.into(),
+            anchor: None,
         }
+    }
+
+    #[test]
+    fn 读不出来的不往回写_坏了的另存() {
+        let dir = std::env::temp_dir().join(format!("kuai-notes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 没有：空的，照常写
+        let (book, frozen) = load(&dir.join("none.notes.json"));
+        assert!(book.repos.is_empty() && !frozen);
+        // 读不出来（这里是个文件夹）：不往回写
+        let unreadable = dir.join("dir.notes.json");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        assert!(load(&unreadable).1);
+        // 内容坏了：原文件改名留着，从空的开始
+        let broken = dir.join("broken.notes.json");
+        std::fs::write(&broken, b"{not json").unwrap();
+        let (book, frozen) = load(&broken);
+        assert!(book.repos.is_empty() && !frozen);
+        assert!(!broken.exists());
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("broken.notes.json.bad-")
+            })
+            .count();
+        assert_eq!(kept, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -229,5 +322,13 @@ mod tests {
         assert!(notes[1].covers(9, false));
         assert!(!notes[1].covers(9, true));
         assert!(!notes[1].covers(12, false));
+        // 带着那一行的内容
+        let mut with = note("src/a.ts", 16, 16, false, "改成从配置读");
+        with.anchor = Some("  let port = 8080;".into());
+        assert_eq!(
+            message(&[with]),
+            "请按下面的批注修改（行号对应当前工作区）：\n\n\
+             1. src/a.ts:16\n   > let port = 8080;\n   改成从配置读"
+        );
     }
 }

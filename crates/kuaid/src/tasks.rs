@@ -79,12 +79,28 @@ const SETTLED: Duration = Duration::from_secs(10);
 const RESUMED: Duration = Duration::from_secs(60);
 /// 提示词没送到的原因（记在运行记录的 `reason`）
 const NOT_DELIVERED: &str = fr_core::i18n::tr_key("提示词发送失败：程序未启动或已退出");
+/// 工作树留着的原因（记在运行记录的 `reason`）
+const KEPT_UNKNOWN: &str = fr_core::i18n::tr_key("无法确认工作树有没有改动，已保留");
+const KEPT_IGNORED: &str = fr_core::i18n::tr_key("工作树中有新的被 Git 忽略的文件，已保留");
+const KEPT_FAILED: &str = fr_core::i18n::tr_key("工作树未能删除，已保留");
+/// 等代理、运行前检查的时候任务被暂停了、改了计划：这次不再运行（记成跳过）
+const PAUSED: &str = fr_core::i18n::tr_key("任务已暂停");
+const RESCHEDULED: &str = fr_core::i18n::tr_key("任务的计划已更改");
+/// 开了终端、命令没输完常驻进程就退出了（见 [`Run::pending`]）
+const INTERRUPTED: &str = fr_core::i18n::tr_key("命令发送失败：常驻进程已退出");
 
 /// 到期、等着启动的一次运行。
 struct Job {
     task: String,
     at: Wall,
     trigger: Trigger,
+}
+
+/// 开了终端、等着输入的命令（[`Tasks::launch`] 返回，记下运行记录以后才输）。
+struct Typing {
+    session: Arc<Session>,
+    line: String,
+    paste: Option<String>,
 }
 
 #[derive(Default)]
@@ -116,18 +132,23 @@ pub struct Tasks {
     offset: Mutex<Option<i32>>,
     /// 还没看过第一次时间（常驻进程刚启动）
     first: AtomicBool,
+    /// 读进来时就「命令还没输完」的运行（上一个常驻进程留下的，见 [`Self::undelivered`]）：只收拾
+    /// 这些，不碰这个进程刚开、还在输命令的
+    left_pending: Mutex<HashSet<String>>,
     queue: Mutex<Queue>,
     hold: Mutex<Hold>,
     /// 「上一次仍在运行」就跳过的任务，正在检查、启动中的：检查和登记之间没有空隙
     starting: Mutex<HashSet<String>>,
-    /// 在等代理的运行（[`Outcome::Waiting`]，编号 `w…`）：不存盘，推给订阅的、`task.get` 时放在
-    /// 运行记录的最前面。只在持着 `file` 的锁时动它
+    /// 在等代理的运行（[`Outcome::Waiting`]，编号是占好的运行记录编号）：不存盘，推给订阅的、
+    /// `task.get` 时放在运行记录的最前面；记下运行记录时换掉（[`Self::unshow`]），中间不断档。只在
+    /// 持着 `file` 的锁时动它
     waiting: Mutex<Vec<Run>>,
     /// 点了取消（`task.cancel`）、还没停下的等代理的运行
     cancelled: Mutex<HashSet<String>>,
-    next_wait: std::sync::atomic::AtomicU64,
     /// 闲置多久结束（[`IDLE`]）
     idle: Duration,
+    /// 后台删工作树删不掉的运行和原因，下一次看时间时记进运行记录（见 [`Self::take_cleanups`]）
+    cleaned: Arc<Mutex<Vec<(String, &'static str)>>>,
 }
 
 /// `starting` 里的一个占位，离开时拿掉。
@@ -167,7 +188,12 @@ fn mine(run: &Run, session: &Session) -> bool {
 impl Tasks {
     /// 任务存在 `path`。
     pub fn new(path: PathBuf) -> Tasks {
-        let file = tasks::load(&path);
+        let mut file = tasks::load(&path);
+        kept_leftovers(&mut file);
+        let left_pending = (file.runs.iter())
+            .filter(|run| run.pending)
+            .map(|run| run.id.clone())
+            .collect();
         Tasks {
             screens: path.with_file_name("task-screens"),
             path,
@@ -176,16 +202,17 @@ impl Tasks {
             held: Mutex::default(),
             offset: Mutex::default(),
             first: AtomicBool::new(true),
+            left_pending: Mutex::new(left_pending),
             queue: Mutex::default(),
             hold: Mutex::default(),
             starting: Mutex::default(),
             waiting: Mutex::default(),
             cancelled: Mutex::default(),
-            next_wait: Default::default(),
             idle: std::env::var("FR_KUAID_TASK_IDLE")
                 .ok()
                 .and_then(|ms| ms.parse().ok())
                 .map_or(IDLE, Duration::from_millis),
+            cleaned: Arc::default(),
         }
     }
 
@@ -245,6 +272,13 @@ impl Tasks {
         events.join(conn, id, out, Topic::Tasks, now, since);
     }
 
+    /// 客户端 `client`（握手报的版本）发来的一串改动：它不认得的任务字段照旧值留下
+    /// （[`tasks::keep_unknown`]），再照 [`Self::apply`] 执行。
+    pub fn apply_from(&self, mut ops: Vec<TaskOp>, client: &str) -> Result<TaskFile> {
+        tasks::keep_unknown(&mut ops, &self.file.lock().unwrap(), client);
+        self.apply(&ops)
+    }
+
     /// 执行一串改动，存盘，推给订阅的。
     pub fn apply(&self, ops: &[TaskOp]) -> Result<TaskFile> {
         let mut file = self.file.lock().unwrap();
@@ -276,12 +310,14 @@ impl Tasks {
         }
     }
 
-    /// 改了内存里的这一份以后：存盘、推给订阅的。存不了盘记日志，内存里的照用。
-    fn commit(&self, file: &TaskFile) {
-        if let Err(err) = self.save(file) {
+    /// 改了内存里的这一份以后：存盘、推给订阅的，返回存上了没有。存不了盘记日志，内存里的照用。
+    fn commit(&self, file: &TaskFile) -> bool {
+        let saved = self.save(file);
+        if let Err(err) = &saved {
             crate::daemon::log(&format!("无法保存定时任务：{err:#}"));
         }
         self.notify(file);
+        saved.is_ok()
     }
 
     /// 推给订阅的。持着 `file` 的锁调用：推出去的先后和改的先后一致。
@@ -301,15 +337,18 @@ impl Tasks {
             .map_err(|_| anyhow::anyhow!(tr("未保存终端画面")))
     }
 
-    /// 删掉运行记录里已经没有了的画面。
+    /// 删掉运行记录里已经没有了的画面：存上盘的这一份、上一份（主文件坏了读它）都没有了的才删。
+    /// 只在存盘成功后调用：没存上时盘上的记录还指着它们。
     fn prune_screens(&self, file: &TaskFile) {
         let Ok(entries) = std::fs::read_dir(&self.screens) else {
             return;
         };
+        let backup = tasks::load_backup(&self.path);
+        let kept =
+            |run: &str| (file.runs.iter().chain(&backup.runs)).any(|r| r.id == run && r.screen);
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let run = name.trim_end_matches(".bin");
-            if !file.runs.iter().any(|r| r.id == run && r.screen) {
+            if !kept(name.trim_end_matches(".bin")) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -339,10 +378,12 @@ impl Tasks {
             .task(id)
             .cloned()
             .with_context(|| tf!("任务 {id} 不存在", id))?;
-        // 设了代理、还没就绪：先回「等待代理就绪」，在后台等（最多 10 分钟）再照常启动、记录
+        // 设了代理、还没就绪：先回「等待代理就绪」（带着占好的运行记录编号，记下来还是它），在后台等
+        // （最多 10 分钟）再照常启动、记录
         if let Some(proxy) = crate::proxy::blocked() {
             let at = clock::now().wall;
             let waiting = Run {
+                id: self.file.lock().unwrap().reserve_run(),
                 task: task.id.clone(),
                 at,
                 started: now_secs(),
@@ -355,23 +396,29 @@ impl Tasks {
                 }),
                 ..Default::default()
             };
-            let shared = shared.clone();
+            let (shared, id) = (shared.clone(), waiting.id.clone());
             std::thread::spawn(move || {
-                shared.tasks.start_run(&shared, &task, at, Trigger::Manual);
+                let tasks = &shared.tasks;
+                tasks.start_run(&shared, &task, at, Trigger::Manual, false, id);
             });
             return Ok(waiting);
         }
-        Ok(self.start_run(shared, &task, clock::now().wall, Trigger::Manual))
+        let at = clock::now().wall;
+        Ok(self.start_run(shared, &task, at, Trigger::Manual, false, String::new()))
     }
 
     /// 看一次时间：登记到点的，跟着在运行的。
     fn tick(&self, shared: &Arc<Shared>) {
+        // 刚启动的第一次：上次中途退出的，已经启动过的不再启动；命令没输完的（`retry`）照没启动过算
+        let startup = self.first.swap(false, Ordering::SeqCst);
+        let retry = match startup {
+            true => self.undelivered(shared),
+            false => HashSet::new(),
+        };
         // 先跟着已有的运行：kuaid 重启后旧记录先结清，再开新的会话
         self.follow(shared);
         let current = clock::now();
         let (now, offset) = (current.wall, current.clock.offset);
-        // 刚启动的第一次：上次中途退出的，已经启动过的不再启动
-        let startup = self.first.swap(false, Ordering::SeqCst);
         let shifted = self
             .offset
             .lock()
@@ -388,21 +435,17 @@ impl Tasks {
             let prev = start_from(checked, now, shifted);
             if now > prev {
                 let (due, skipped, spent) = derive(&file, prev, now, |task, at| {
-                    startup
-                        && file.runs.iter().any(|run| {
-                            run.task == task && run.at == *at && run.trigger != Trigger::Manual
-                        })
+                    startup && launched(&file, task, at, &retry)
                 });
                 jobs = due;
                 for run in skipped {
                     file.add_run(run);
                     changed = true;
                 }
-                // 错过以后选了跳过的一次性任务：这一次的计划用掉了，停用
+                // 错过以后选了跳过的一次性任务：这一次的计划用掉了，停用（和运行过的一样加修订号）
                 for id in spent {
-                    if let Some(task) = file.task_mut(&id) {
-                        task.enabled = false;
-                        changed = true;
+                    if let Some(task) = file.task(&id).cloned() {
+                        changed |= spend(&mut file, &task);
                     }
                 }
             }
@@ -475,7 +518,7 @@ impl Tasks {
                 file.task(&job.task).filter(|task| task.enabled).cloned()
             };
             if let Some(task) = task {
-                tasks.start_run(shared, &task, job.at, job.trigger);
+                tasks.start_run(shared, &task, job.at, job.trigger, true, String::new());
             }
         }
     }
@@ -497,9 +540,24 @@ impl Tasks {
         }
     }
 
-    /// 运行一次：开终端、输入命令，记一条运行记录（跳过、失败的也记）。
-    fn start_run(&self, shared: &Arc<Shared>, task: &Task, at: Wall, trigger: Trigger) -> Run {
+    /// 运行一次：开终端，记一条运行记录（跳过、失败的也记），再输入命令。`hold`：到点登记的
+    /// （存盘的游标停着，见 [`Hold`]），命令输完才放开：常驻进程在这之前退出的，重启后重新排。
+    /// `id`：占好的运行记录编号（等代理的立即运行），空着现在占。
+    fn start_run(
+        &self,
+        shared: &Arc<Shared>,
+        task: &Task,
+        at: Wall,
+        trigger: Trigger,
+        hold: bool,
+        id: String,
+    ) -> Run {
+        let id = match id.is_empty() {
+            true => self.file.lock().unwrap().reserve_run(),
+            false => id,
+        };
         let mut run = Run {
+            id,
             task: task.id.clone(),
             at,
             started: now_secs(),
@@ -527,51 +585,148 @@ impl Tasks {
             run.reason = reason;
             return self.record(shared, task, run);
         }
-        // 运行前检查不通过：跳过这次，不建工作树、不开程序
-        if let Some(reason) = precheck(task) {
-            crate::daemon::log(&format!("定时任务「{}」跳过：{reason}", task.name));
-            run.outcome = Outcome::Skipped;
-            run.reason = reason;
-            return self.record(shared, task, run);
+        // 等代理、做检查都要一会儿：每一步之后按现在的任务来
+        let task = match self.recheck(task, trigger) {
+            Ok(task) => task,
+            Err(reason) => return self.dropped(shared, task, run, reason),
+        };
+        // 运行前检查不通过：跳过这次，不建工作树、不开程序。检查在这次运行的目录里跑：仓库不在了、
+        // 任务目录用不了的照运行失败记
+        if !task.check.trim().is_empty() {
+            let dir = match self.place(&task) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    run.outcome = Outcome::Failed;
+                    run.reason = format!("{err:#}");
+                    return self.record(shared, &task, run);
+                }
+            };
+            if let Some(reason) = precheck(&task, &dir) {
+                crate::daemon::log(&format!("定时任务「{}」跳过：{reason}", task.name));
+                run.outcome = Outcome::Skipped;
+                run.reason = reason;
+                return self.record(shared, &task, run);
+            }
         }
-        match self.launch(shared, task, &at, &mut run) {
-            Ok(()) => {}
+        let task = match self.recheck(&task, trigger) {
+            Ok(task) => task,
+            Err(reason) => return self.dropped(shared, &task, run, reason),
+        };
+        let typing = match self.launch(shared, &task, &at, &mut run) {
+            Ok(typing) => typing,
             Err(err) => {
                 run.outcome = Outcome::Failed;
                 run.reason = format!("{err:#}");
                 crate::daemon::log(&format!("定时任务「{}」运行失败：{err:#}", task.name));
+                None
+            }
+        };
+        let recorded = self.record(shared, &task, run);
+        if let Some(typing) = typing {
+            self.type_in(shared, typing, &task, hold);
+        }
+        recorded
+    }
+
+    /// 等代理、运行前检查这些要等一会儿的步骤之后，按现在的任务来（改了的用改过的）。删了的是
+    /// `Err(None)`：不再运行、不记；到点运行的暂停了、计划改了的是 `Err(Some(原因))`：记成跳过。
+    /// 点「立即运行」的只看删没删。
+    fn recheck(&self, task: &Task, trigger: Trigger) -> Result<Task, Option<&'static str>> {
+        let file = self.file.lock().unwrap();
+        let current = file.task(&task.id).ok_or(None)?;
+        if trigger != Trigger::Manual {
+            if !current.enabled {
+                return Err(Some(PAUSED));
+            }
+            if current.schedule != task.schedule {
+                return Err(Some(RESCHEDULED));
             }
         }
+        Ok(current.clone())
+    }
+
+    /// [`Self::recheck`] 不让运行的这一次：删了的不记，别的记成跳过。
+    fn dropped(
+        &self,
+        shared: &Shared,
+        task: &Task,
+        mut run: Run,
+        why: Option<&'static str>,
+    ) -> Run {
+        run.outcome = Outcome::Skipped;
+        if let Some(why) = why {
+            run.reason = tr(why).to_string();
+        }
         self.record(shared, task, run)
+    }
+
+    /// 这次运行不再算在等代理（要记下运行记录了、或者不记了）：从推给客户端的那份里拿掉，返回有没有
+    /// 拿掉。持着 `file` 的锁调用。
+    fn unshow(&self, id: &str) -> bool {
+        self.cancelled.lock().unwrap().remove(id);
+        let mut waiting = self.waiting.lock().unwrap();
+        let before = waiting.len();
+        waiting.retain(|shown| shown.id != id);
+        waiting.len() != before
+    }
+
+    /// 记下运行记录以后在后台输入命令。输完（[`Self::delivered`]）以前运行记录带着
+    /// [`Run::pending`]；`hold` 的，存盘的游标也停到那时。
+    fn type_in(&self, shared: &Arc<Shared>, typing: Typing, task: &Task, hold: bool) {
+        if hold {
+            // 这一张占位由输命令的线程放开：工作线程放开它自己那张时游标还停着
+            self.hold.lock().unwrap_or_else(|e| e.into_inner()).inflight += 1;
+        }
+        let weak = Arc::downgrade(shared);
+        let task = task.clone();
+        std::thread::spawn(move || {
+            let Typing {
+                session,
+                line,
+                paste,
+            } = typing;
+            let (term, term_at) = (session.id.clone(), session.created_at());
+            let reason = type_when_ready(session, line, paste);
+            // 常驻进程在退出：运行记录还带着「还没输完」，重启后重新排
+            let Some(shared) = Weak::upgrade(&weak) else {
+                return;
+            };
+            shared.tasks.delivered(&term, term_at, reason, &task);
+            if hold {
+                shared.tasks.finish_job();
+            }
+        });
     }
 
     /// 启动前等代理就绪（最多 [`crate::proxy::background_limit`]）：等的时候这次运行以
     /// [`Outcome::Waiting`] 推给订阅的（不存盘）。就绪了是 None；取消了、超时了是要记的结果和原因。
     fn wait_proxy(&self, task: &Task, run: &Run) -> Option<(Outcome, String)> {
-        let id = format!("w{}", self.next_wait.fetch_add(1, Ordering::SeqCst) + 1);
+        let id = run.id.clone();
         let waited = crate::proxy::wait_ready(
             &run_name(task),
             Some(crate::proxy::background_limit()),
             || self.cancelled.lock().unwrap().contains(&id),
             |wait| {
+                // 等完了（无论结果）不在这里拿掉：记下运行记录时一起换掉（[`Self::unshow`]），
+                // 客户端跟着这个编号不会断档
+                let Some(wait) = wait else {
+                    return;
+                };
                 let file = self.file.lock().unwrap();
                 {
                     let mut waiting = self.waiting.lock().unwrap();
                     waiting.retain(|shown| shown.id != id);
-                    if let Some(wait) = wait {
-                        let shown = Run {
-                            id: id.clone(),
-                            outcome: Outcome::Waiting,
-                            wait: Some(wait),
-                            ..run.clone()
-                        };
-                        waiting.insert(0, shown);
-                    }
+                    let shown = Run {
+                        id: id.clone(),
+                        outcome: Outcome::Waiting,
+                        wait: Some(wait),
+                        ..run.clone()
+                    };
+                    waiting.insert(0, shown);
                 }
                 self.notify(&file);
             },
         );
-        self.cancelled.lock().unwrap().remove(&id);
         match waited {
             crate::proxy::Waited::Ready => None,
             crate::proxy::Waited::Cancelled => {
@@ -613,21 +768,25 @@ impl Tasks {
         })
     }
 
-    /// 新建工作树（需要的话）、替程序信任运行的目录（需要的话）、开终端、等提示符输入命令。失败时
-    /// 建了的工作树删掉。没选仓库的在任务目录里运行，没有就新建。
-    fn launch(&self, shared: &Arc<Shared>, task: &Task, at: &Wall, run: &mut Run) -> Result<()> {
+    /// 新建工作树（需要的话）、替程序信任运行的目录（需要的话）、开终端，返回要输入的命令（由
+    /// [`Self::type_in`] 等提示符出来再输）。失败时建了的工作树删掉。没选仓库的在任务目录里运行，没有
+    /// 就新建。
+    fn launch(
+        &self,
+        shared: &Arc<Shared>,
+        task: &Task,
+        at: &Wall,
+        run: &mut Run,
+    ) -> Result<Option<Typing>> {
+        // 命令提示符里 `opencode run` 收不到提示词：不建工作树、不开终端（不然带着空消息运行一次）
+        if task.launch.unreachable_in(shell_kind(&task.shell)) {
+            bail!("{}", tr(tasks::CMD_NO_PROMPT));
+        }
         let repo = Path::new(&task.repo);
         // 终端会话按这个目录起名（`目录␟序号`）
+        let place = self.place(task)?;
         let mut cwd = match task.in_task_dir() {
-            true => {
-                let dir = run_dir("", &task.dir)?;
-                let ran = self.file.lock().unwrap().runs_of(&task.id).next().is_some();
-                claim_dir(&dir, &task.id, ran)?;
-                crate::dirs::shown(&dir.to_string_lossy())
-            }
-            false if !repo.is_dir() => {
-                bail!("{}", tf!("仓库不存在：{path}", path = task.repo.as_str()))
-            }
+            true => crate::dirs::shown(&place.to_string_lossy()),
             false => task.repo.clone(),
         };
         let key_base = cwd.clone();
@@ -689,25 +848,40 @@ impl Tasks {
         };
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
+        run.pending = true;
         let shell = shell_kind(&task.shell);
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
         let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), &session.cwd);
         let line = launch.typed_line(shell);
         let paste = (launch.prompt_via(shell) == PromptVia::Paste).then(|| task.prompt.clone());
-        let weak = Arc::downgrade(shared);
-        let (term, term_at) = (session.id.clone(), session.created_at());
-        std::thread::spawn(move || {
-            if let Some(reason) = type_when_ready(session, line, paste)
-                && let Some(shared) = Weak::upgrade(&weak)
-            {
-                shared.tasks.note(&term, term_at, reason);
-            }
-        });
-        Ok(())
+        Ok(Some(Typing {
+            session,
+            line,
+            paste,
+        }))
     }
 
-    /// 在这次运行（还没结束的，按终端编号和开出来的时刻找）的记录里补一句说明。
-    fn note(&self, term: &str, term_at: u64, reason: &'static str) {
+    /// 这次运行在哪个目录：选了仓库的是仓库（不在了报错）；没选的是任务目录，没有就新建、认领
+    /// （[`claim_dir`]）。
+    fn place(&self, task: &Task) -> Result<PathBuf> {
+        if !task.in_task_dir() {
+            let repo = PathBuf::from(&task.repo);
+            if !repo.is_dir() {
+                bail!("{}", tf!("仓库不存在：{path}", path = task.repo.as_str()));
+            }
+            return Ok(repo);
+        }
+        let dir = run_dir("", &task.dir)?;
+        // 真在这个目录里开过终端才算运行过：因目录被占而失败、跳过的不算
+        let ran = (self.file.lock().unwrap().runs_of(&task.id))
+            .any(|run| run.outcome == Outcome::Started && run.term.is_some());
+        claim_dir(&dir, &task.id, ran)?;
+        Ok(dir)
+    }
+
+    /// 命令输完了（`reason` 是没送到的原因）：这次运行（按终端编号和开出来的时刻找）去掉「还没
+    /// 输完」，补上说明；到点的一次性任务这时才用掉计划。
+    fn delivered(&self, term: &str, term_at: u64, reason: Option<&'static str>, task: &Task) {
         let mut file = self.file.lock().unwrap();
         let Some(run) = file
             .runs
@@ -716,11 +890,47 @@ impl Tasks {
         else {
             return;
         };
-        if !run.reason.is_empty() {
-            run.reason.push('；');
+        run.pending = false;
+        if let Some(reason) = reason {
+            add_reason(run, tr(reason));
         }
-        run.reason.push_str(tr(reason).as_ref());
+        if spends_once(run, task) {
+            spend(&mut file, task);
+        }
         self.commit(&file);
+    }
+
+    /// 常驻进程刚启动：上次开了终端、命令没输完（[`Run::pending`]）就退出了的运行，记成失败（还开着的
+    /// 终端结束掉，工作树照常收拾），返回它们的编号：到点的那次不算启动过，照错过的重新排。
+    fn undelivered(&self, shared: &Shared) -> HashSet<String> {
+        let left = std::mem::take(&mut *self.left_pending.lock().unwrap());
+        let mut file = self.file.lock().unwrap();
+        let ids: Vec<String> = (file.runs.iter())
+            .filter(|run| run.pending && left.contains(&run.id))
+            .map(|run| run.id.clone())
+            .collect();
+        for id in &ids {
+            let Some(run) = file.runs.iter().find(|run| run.id == *id).cloned() else {
+                continue;
+            };
+            if run.ended.is_none() {
+                self.close_run(shared, &mut file, id, true);
+            } else if let Some(session) = run.term.as_deref().and_then(|t| shared.terms.get(t))
+                && mine(&run, &session)
+            {
+                // 退出前已记成结束，终端交接给了新的常驻进程
+                shared.terms.close(&session.id);
+            }
+            if let Some(run) = file.run_mut(id) {
+                run.pending = false;
+                run.outcome = Outcome::Failed;
+                add_reason(run, tr(INTERRUPTED));
+            }
+        }
+        if !ids.is_empty() {
+            self.commit(&file);
+        }
+        ids.into_iter().collect()
     }
 
     /// 这个任务有没有一次还在运行（开着的运行里有一次 [`running`]）。
@@ -736,25 +946,30 @@ impl Tasks {
             let Some(session) = self.session_of(shared, run) else {
                 return false;
             };
-            let age = now_secs().saturating_sub(run.started);
+            let age = now_secs().saturating_sub(opened_at(run));
             running(stays, &session.glance(), age, || session.busy())
         })
     }
 
-    /// 记下一次运行；正式的一次性触发用掉计划，任务停用（点「立即运行」的试运行不算）；超出「保留
-    /// 会话」的旧会话结束掉（交互的 AI 程序不算：闲置久了自己结束，见 [`idle_out`]）。
+    /// 记下一次运行；正式的一次性触发用掉计划，任务停用（点「立即运行」的试运行不算；命令还没输完
+    /// 的输完再算，见 [`Self::delivered`]）；超出「保留会话」的旧会话结束掉（交互的 AI 程序不算：
+    /// 闲置久了自己结束，见 [`idle_out`]）。任务在这之前被删了的不记（开出来的会话照删任务的规矩不动）。
     fn record(&self, shared: &Shared, task: &Task, run: Run) -> Run {
         let mut file = self.file.lock().unwrap();
+        let shown = self.unshow(&run.id);
+        let Some(keep) = file.task(&task.id).map(|task| task.keep) else {
+            if shown {
+                self.notify(&file);
+            }
+            return run;
+        };
         // 刚开的会话还没人接过，不会被拿掉，这时一定在登记表里
         self.session_of(shared, &run);
-        let spends_once =
-            run.trigger != Trigger::Manual && matches!(task.schedule, Schedule::Once { .. });
+        let spends = !run.pending && spends_once(&run, task);
         let id = file.add_run(run);
-        if spends_once && let Some(task) = file.task_mut(&task.id) {
-            task.enabled = false;
-            task.rev += 1;
+        if spends {
+            spend(&mut file, task);
         }
-        let keep = file.task(&task.id).map_or(task.keep, |task| task.keep);
         if keep > 0 && !stays(task) {
             let old: Vec<String> = file
                 .runs_of(&task.id)
@@ -766,8 +981,9 @@ impl Tasks {
                 self.close_run(shared, &mut file, &id, true);
             }
         }
-        self.commit(&file);
-        self.prune_screens(&file);
+        if self.commit(&file) {
+            self.prune_screens(&file);
+        }
         file.runs
             .iter()
             .find(|run| run.id == id)
@@ -848,18 +1064,25 @@ impl Tasks {
         let path = run.worktree.clone()?;
         let Some(target) = target else {
             crate::daemon::log(&format!("无法确认工作树 {path} 属于哪个仓库，保留"));
+            add_reason(run, tr(KEPT_UNKNOWN));
             return None;
         };
-        let counted = crate::worktree::count_changes(
+        let counted = cleanup_changes(
             Path::new(&target.repo),
             Path::new(&path),
             run.base.as_deref(),
             run.branch.as_deref(),
         );
         let changes = match counted {
-            Ok(changes) => changes,
+            Ok((changes, 0)) => changes,
+            Ok((changes, ignored)) => {
+                let n = ignored.to_string();
+                add_reason(run, &tf!("工作树中有 {n} 个被 Git 忽略的文件，已保留", n));
+                changes
+            }
             Err(err) => {
                 crate::daemon::log(&format!("无法确认工作树 {path} 有没有改动，保留：{err:#}"));
+                add_reason(run, tr(KEPT_UNKNOWN));
                 return None;
             }
         };
@@ -867,19 +1090,36 @@ impl Tasks {
         if changes > 0 {
             return None;
         }
-        // 终端里的 shell 刚结束：Windows 上它还没退出时目录删不掉，放到后台多试几次
+        // 终端里的 shell 刚结束：Windows 上它还没退出时目录删不掉，放到后台多试几次。删不掉的由
+        // [`Self::take_cleanups`] 改回「保留」
         let (branch, base) = (run.branch.clone(), run.base.clone());
         let trusted = run.trusted;
+        let (id, cleaned) = (run.id.clone(), self.cleaned.clone());
+        let guard = crate::worktree::guard(&path);
         Some(std::thread::spawn(move || {
+            let kept = |reason: &'static str| {
+                let mut cleaned = cleaned.lock().unwrap_or_else(|e| e.into_inner());
+                cleaned.push((id.clone(), reason));
+            };
             for attempt in 0..20 {
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_millis(300));
+                }
+                // 还是工作树的（git 没删过）每次删之前再数一遍被忽略的文件：程序刚退出时可能还在写
+                let dir = Path::new(&path);
+                if dir.join(".git").is_file() {
+                    match crate::worktree::ignored_outputs(dir) {
+                        Ok(found) if found.is_empty() => {}
+                        Ok(_) => return kept(KEPT_IGNORED),
+                        Err(_) => return kept(KEPT_UNKNOWN),
+                    }
                 }
                 if crate::worktree::try_remove(
                     Path::new(&target.repo),
                     &path,
                     branch.as_deref(),
                     base.as_deref(),
+                    guard.as_ref(),
                     attempt == 19,
                 ) {
                     if trusted {
@@ -888,7 +1128,28 @@ impl Tasks {
                     return;
                 }
             }
+            kept(KEPT_FAILED);
         }))
+    }
+
+    /// 后台删工作树删不掉的（[`Self::close_run`]）：运行记录从「已删除」改回保留，写上原因。改了返回
+    /// true。持着 `file` 的锁调用。
+    fn take_cleanups(&self, file: &mut TaskFile) -> bool {
+        let done: Vec<(String, &'static str)> = {
+            let mut cleaned = self.cleaned.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *cleaned)
+        };
+        let mut changed = false;
+        for (id, reason) in done {
+            if let Some(run) = file.run_mut(&id) {
+                if run.changes == Some(0) {
+                    run.changes = None;
+                }
+                add_reason(run, tr(reason));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// 是定时任务开出来、还算那个任务的终端（不归档：任务页自己存画面）。转成普通会话的不算。
@@ -943,7 +1204,7 @@ impl Tasks {
             open.iter()
                 .any(|(run, ..)| run.term.as_deref() == Some(term.as_str()))
         });
-        let mut changed = false;
+        let mut changed = self.take_cleanups(&mut file);
         for (run, replies, stays) in open {
             let id = run.id.clone();
             let Some(session) = self.session_of(shared, &run) else {
@@ -958,9 +1219,14 @@ impl Tasks {
                 changed = true;
                 continue;
             }
-            let age = Duration::from_secs(now_secs().saturating_sub(run.started));
-            // 在等后台命令的（Claude Code 的后台任务跑完会自己接着干）不算闲着
-            if stays && idle_out(&glance, age, self.idle) && !session.commands_running() {
+            let age = Duration::from_secs(now_secs().saturating_sub(opened_at(&run)));
+            // 在等后台命令的（Claude Code 的后台任务跑完会自己接着干）不算闲着；输入区里有没发出去的
+            // 字的不结束（和普通终端休眠一样）
+            if stays
+                && idle_out(&glance, age, self.idle)
+                && !session.commands_running()
+                && !session.has_draft()
+            {
                 let run = file.run_mut(&id).expect("上面刚找到");
                 run.idle_closed = true;
                 run.unseen = unseen(&glance, age);
@@ -973,8 +1239,7 @@ impl Tasks {
             changed |= note_last(run, last, replies);
             changed |= settle(run, glance.quiet, glance.entered, now_secs());
         }
-        if changed {
-            self.commit(&file);
+        if changed && self.commit(&file) {
             self.prune_screens(&file);
         }
     }
@@ -1033,11 +1298,18 @@ fn derive(
                 want(next, Trigger::Scheduled);
                 at = next;
             }
-        } else if let Some(at) = task.schedule.latest_between(&prev, &now) {
-            match (at == now, task.missed) {
-                (true, _) => want(at, Trigger::Scheduled),
-                (false, Missed::CatchUp) => want(at, Trigger::CatchUp),
-                (false, Missed::Skip) => {
+        } else if let Some(latest) = task.schedule.latest_between(&prev, &now) {
+            // 恢复时这一分钟也到点：之前错过的最近一次另外按设置处理（补运行的和这一次挨着，按
+            // 「上一次仍在运行」的设置决定是否都运行），再照常运行这一次
+            let current = latest == now;
+            let missed = match current {
+                true => task.schedule.latest_between(&prev, &now.plus_minutes(-1)),
+                false => Some(latest),
+            };
+            match (missed, task.missed) {
+                (None, _) => {}
+                (Some(at), Missed::CatchUp) => want(at, Trigger::CatchUp),
+                (Some(at), Missed::Skip) => {
                     if !seen(&task.id, &at) {
                         skipped.push(Run {
                             task: task.id.clone(),
@@ -1047,11 +1319,15 @@ fn derive(
                             reason: tr("主机未运行").to_string(),
                             ..Default::default()
                         });
+                        // 一次性任务只有一个时刻：错过了就用掉了（这一分钟不会再到点）
                         if matches!(task.schedule, Schedule::Once { .. }) {
                             spent.push(task.id.clone());
                         }
                     }
                 }
+            }
+            if current {
+                want(now, Trigger::Scheduled);
             }
         }
     }
@@ -1107,18 +1383,15 @@ pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks
 /// 运行前检查最多等多久
 const CHECK_WAIT: Duration = Duration::from_secs(30);
 
-/// 运行前检查（[`Task::check`]）：在仓库（没选仓库的在任务目录，还没有就在主目录）里像在它的终端里
-/// 那样运行，最多等 [`CHECK_WAIT`]。没设、通过（退出码 0）是 None；不通过是记进运行记录的原因。
-fn precheck(task: &Task) -> Option<String> {
+/// 运行前检查（[`Task::check`]）：在这次运行的目录 `dir`（仓库或任务目录，见 [`Tasks::place`]）里像在
+/// 它的终端里那样运行，最多等 [`CHECK_WAIT`]。没设、通过（退出码 0）是 None；不通过是记进运行记录的
+/// 原因。
+fn precheck(task: &Task, dir: &Path) -> Option<String> {
     let script = task.check.trim();
     if script.is_empty() {
         return None;
     }
-    let dir = run_dir(&task.repo, &task.dir)
-        .ok()
-        .filter(|dir| dir.is_dir())
-        .unwrap_or_else(|| PathBuf::from(fr_core::dir::home()));
-    match crate::launch_env::check(script, &task.shell, &dir, CHECK_WAIT) {
+    match crate::launch_env::check(script, &task.shell, dir, CHECK_WAIT) {
         Ok(out) if out.code == Some(0) => None,
         Ok(out) => Some(match out.code {
             Some(code) => tf!("检查退出码 {code}", code),
@@ -1268,8 +1541,8 @@ fn stays(task: &Task) -> bool {
 /// 一次运行算不算仍在运行：会话还活着，刚开（命令还没敲完、程序还没起来），或者还在干。交互的
 /// AI 助手（`stays`）回答完、等人确认时程序都还在，只看它 [`WORKING`] 以内干没干活（和会话页的
 /// 「运行中」一致）；别的看 shell 里还有没有程序在跑（`busy`），静默的程序不是停了。还没干过活、
-/// 没输出过的，开出来 [`STARTING`] 以内也算。`age`：开始了几秒。
-fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce() -> bool) -> bool {
+/// 没输出过的，开出来 [`STARTING`] 以内也算。`age`：终端开了几秒。`kuai task run --wait` 也照这个算。
+pub(crate) fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce() -> bool) -> bool {
     if !glance.alive {
         return false;
     }
@@ -1283,13 +1556,14 @@ fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce() -> bool) 
     }
 }
 
-/// 交互的 AI 程序该不该闲置结束：回答完（`idle` 以上没干活；没干过活的从开始算，`age` 是开始了
-/// 多久）、`idle` 以上没有客户端接着（只看的也算）。等人确认的也算闲置：存下的画面上看得到它在问
-/// 什么，继续对话时再答。
+/// 交互的 AI 程序该不该闲置结束：回答完（`idle` 以上没干活；没干过活的从开终端算，`age` 是开了
+/// 多久）、`idle` 以上没有客户端接着（只看的也算）、也没人在里面按过回车。等人确认的也算闲置：存下的
+/// 画面上看得到它在问什么，继续对话时再答。
 fn idle_out(glance: &Glance, age: Duration, idle: Duration) -> bool {
     glance.alive
         && glance.work.unwrap_or(age) >= idle
         && glance.viewed.is_none_or(|viewed| viewed >= idle)
+        && glance.entered.is_none_or(|entered| entered >= idle)
 }
 
 /// 闲置结束时算不算没看过：它最后一次干活以后（没干过活的从开始算）没有客户端接着过。
@@ -1335,6 +1609,86 @@ fn settle(run: &mut Run, quiet: Option<Duration>, entered: Option<Duration>, now
             resumed
         }
         _ => false,
+    }
+}
+
+/// 一次运行收尾时工作树算几个改动：改的文件、新的提交（[`crate::worktree::count_changes`]），没有的
+/// 再数新出现的被 Git 忽略的文件（常见缓存目录里的不算，见 [`crate::worktree::ignored_outputs`]）：
+/// `git worktree remove` 会把它们连同目录删掉。返回（改动数，其中被忽略的文件数）。
+fn cleanup_changes(
+    repo: &Path,
+    worktree: &Path,
+    base: Option<&str>,
+    branch: Option<&str>,
+) -> Result<(u32, usize)> {
+    let changes = crate::worktree::count_changes(repo, worktree, base, branch)?;
+    if changes > 0 || !worktree.is_dir() {
+        return Ok((changes, 0));
+    }
+    let ignored = crate::worktree::ignored_outputs(worktree)?.len();
+    Ok((ignored as u32, ignored))
+}
+
+/// 刚启动时补排以前看：这个任务的这个计划时刻已经启动过（有到点的运行记录；命令没输完、在 `retry`
+/// 里的不算）。
+fn launched(file: &TaskFile, task: &str, at: &Wall, retry: &HashSet<String>) -> bool {
+    file.runs.iter().any(|run| {
+        run.task == task
+            && run.at == *at
+            && run.trigger != Trigger::Manual
+            && !retry.contains(&run.id)
+    })
+}
+
+/// 这次运行用掉一次性任务的计划：到点（含补运行）的、仅一次的任务。点「立即运行」的试运行不算。
+fn spends_once(run: &Run, task: &Task) -> bool {
+    run.trigger != Trigger::Manual && matches!(task.schedule, Schedule::Once { .. })
+}
+
+/// 用掉一次性任务 `task`（启动时那一份）的计划：停用，加修订号（开着的旧编辑窗口保存时会被拒）。
+/// 计划已经改了（改到了别的时间）、已经停用了的不动：改期后的那次照常运行。改了返回 true。
+fn spend(file: &mut TaskFile, task: &Task) -> bool {
+    match file.task_mut(&task.id) {
+        Some(current) if current.enabled && current.schedule == task.schedule => {
+            current.enabled = false;
+            current.rev += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 这次运行的会话开出来的时刻（1970 年以来的秒数）：等代理、建工作树、准备命令都在开终端之前，
+/// 闲置、「刚开」都从这时算。旧版本的记录没记，用开始的时间。
+fn opened_at(run: &Run) -> u64 {
+    run.term_at.max(run.started)
+}
+
+/// 在运行记录的说明（[`Run::reason`]）后面加一句，已经有了的不重复加。
+fn add_reason(run: &mut Run, text: &str) {
+    if text.is_empty() || run.reason.split('；').any(|part| part == text) {
+        return;
+    }
+    if !run.reason.is_empty() {
+        run.reason.push('；');
+    }
+    run.reason.push_str(text);
+}
+
+/// 常驻进程启动时：记成工作树已删除（改动 0）、目录却还在的运行（上次退出前没删完，或者旧版本没记
+/// 删不掉的），改回保留。
+fn kept_leftovers(file: &mut TaskFile) {
+    for run in &mut file.runs {
+        let left = run.changes == Some(0)
+            && run.ended.is_some()
+            && run
+                .worktree
+                .as_deref()
+                .is_some_and(|path| Path::new(path).exists());
+        if left {
+            run.changes = None;
+            add_reason(run, tr(KEPT_FAILED));
+        }
     }
 }
 
@@ -1451,6 +1805,8 @@ pub(crate) fn type_first(
             .unwrap_or_default(),
         name => name.to_string(),
     };
+    // shell 是带着这时的代理开的（见 `crate::term::pty::shell_env`）
+    let opened = crate::proxy::current();
     std::thread::spawn(move || {
         if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
             return;
@@ -1463,6 +1819,8 @@ pub(crate) fn type_first(
             true => launch.typed_line(shell),
             false => launch.line(shell),
         };
+        // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
+        let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
         let paste = (asked && launch.prompt_via(shell) == PromptVia::Paste).then_some(first.prompt);
         type_when_ready(session, line, paste);
     });
@@ -1720,6 +2078,29 @@ mod tests {
             ..done
         };
         assert!(!idle_out(&ended, min(40), idle));
+        // 有人不到 10 分钟以前在里面按过回车：不结束
+        let typed = |ago: u64| Glance {
+            entered: Some(min(ago)),
+            ..done
+        };
+        assert!(!idle_out(&typed(3), min(40), idle));
+        assert!(idle_out(&typed(10), min(40), idle));
+    }
+
+    #[test]
+    fn 闲置和刚开都从开终端算_等代理建工作树的时间不算() {
+        let run = Run {
+            started: 1_000,
+            term_at: 1_700,
+            ..Default::default()
+        };
+        assert_eq!(opened_at(&run), 1_700);
+        // 旧版本的记录没记开终端的时刻
+        let old = Run {
+            started: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(opened_at(&old), 1_000);
     }
 
     #[test]
@@ -1872,6 +2253,220 @@ mod tests {
         let (due, skipped, spent) = derive(&file, at(8, 0), at(10, 30), |_, _| false);
         assert_eq!((due.len(), skipped.len(), spent.len()), (1, 0, 0));
         assert_eq!(due[0].trigger, Trigger::CatchUp);
+    }
+
+    #[test]
+    fn 恢复时这一分钟也到点_之前错过的照设置补运行或记跳过() {
+        let file = file_of(vec![sample("a", Schedule::Hourly, Missed::CatchUp)]);
+        let (due, skipped, _) = derive(&file, at(8, 0), at(10, 0), |_, _| false);
+        let got: Vec<(Wall, Trigger)> = due.iter().map(|job| (job.at, job.trigger)).collect();
+        assert_eq!(
+            got,
+            [
+                (at(9, 0), Trigger::CatchUp),
+                (at(10, 0), Trigger::Scheduled)
+            ]
+        );
+        assert!(skipped.is_empty());
+        let file = file_of(vec![sample("a", Schedule::Hourly, Missed::Skip)]);
+        let (due, skipped, _) = derive(&file, at(8, 0), at(10, 0), |_, _| false);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].at, at(10, 0));
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].at, at(9, 0));
+        // 之前没有错过的（上一次就在恢复前）：只运行这一次
+        let (due, skipped, _) = derive(&file, at(9, 0), at(10, 0), |_, _| false);
+        assert_eq!((due.len(), skipped.len()), (1, 0));
+    }
+
+    #[test]
+    fn 运行前检查在运行的目录里跑_仓库不在了照失败算() {
+        let dir = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let tasks = Tasks::new(dir.0.join("tasks.json"));
+        let mut task = sample("a", Schedule::Manual, Missed::Skip);
+        task.repo = dir.0.join("没了").to_string_lossy().into_owned();
+        assert!(tasks.place(&task).is_err());
+        task.repo = dir.0.to_string_lossy().into_owned();
+        assert_eq!(tasks.place(&task).unwrap(), dir.0);
+    }
+
+    #[test]
+    fn 画面只删存上盘的和上一份都不再引用的_存不上盘时不删() {
+        let dir = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(dir.0.join("task-screens")).unwrap();
+        for run in ["r1", "r2", "r3"] {
+            std::fs::write(dir.0.join("task-screens").join(format!("{run}.bin")), "x").unwrap();
+        }
+        let with = |id: &str| Run {
+            id: id.into(),
+            task: "a".into(),
+            screen: true,
+            ..Default::default()
+        };
+        let backup = TaskFile {
+            runs: vec![with("r1")],
+            ..Default::default()
+        };
+        std::fs::write(
+            dir.0.join("tasks.json.bak"),
+            serde_json::to_string(&backup).unwrap(),
+        )
+        .unwrap();
+        let tasks = Tasks::new(dir.0.join("tasks.json"));
+        let file = TaskFile {
+            runs: vec![with("r2")],
+            ..Default::default()
+        };
+        tasks.prune_screens(&file);
+        let left = |run: &str| {
+            dir.0
+                .join("task-screens")
+                .join(format!("{run}.bin"))
+                .exists()
+        };
+        assert!(left("r1") && left("r2") && !left("r3"));
+        // 存不上盘（目录的位置是个文件）：commit 报没存上
+        std::fs::write(dir.0.join("blocked"), "").unwrap();
+        let stuck = Tasks::new(dir.0.join("blocked").join("tasks.json"));
+        assert!(!stuck.commit(&file));
+    }
+
+    fn once_at(hour: u32) -> Schedule {
+        use fr_core::schedule::{Date, Time};
+        Schedule::Once {
+            date: Date {
+                year: 2026,
+                month: 11,
+                day: 28,
+            },
+            time: Time::new(hour, 0),
+        }
+    }
+
+    #[test]
+    fn 一次性任务改了时间_旧的那次不停用新计划_停用时加修订号() {
+        let mut file = file_of(vec![sample("a", once_at(3), Missed::CatchUp)]);
+        let old = file.task("a").cloned().unwrap();
+        file.task_mut("a").unwrap().schedule = once_at(4);
+        assert!(!spend(&mut file, &old));
+        assert!(file.task("a").unwrap().enabled);
+        let current = file.task("a").cloned().unwrap();
+        assert!(spend(&mut file, &current));
+        let after = file.task("a").unwrap();
+        assert!(!after.enabled);
+        assert_eq!(after.rev, current.rev + 1);
+        // 已经停用的不再加
+        assert!(!spend(&mut file, &current));
+    }
+
+    #[test]
+    fn 等代理的时候任务暂停_删除_改了计划_按现在的任务来() {
+        use fr_core::schedule::Time;
+        let dir = crate::files::tests::TempDir::new();
+        let tasks = Tasks::new(dir.0.join("tasks.json"));
+        let daily = |hour| Schedule::Daily {
+            time: Time::new(hour, 0),
+        };
+        let set = |task: Task| {
+            tasks
+                .apply(&[TaskOp::Set {
+                    task: Box::new(task),
+                    new: false,
+                }])
+                .unwrap()
+        };
+        set(sample("a", daily(3), Missed::Skip));
+        let old = tasks.get().task("a").cloned().unwrap();
+        // 只改了提示词：照改过的运行
+        set(Task {
+            prompt: "新的".into(),
+            ..old.clone()
+        });
+        assert_eq!(
+            tasks.recheck(&old, Trigger::Scheduled).unwrap().prompt,
+            "新的"
+        );
+        // 暂停了：到点的跳过，立即运行的照样运行
+        let enable = |enabled| {
+            tasks
+                .apply(&[TaskOp::Enable {
+                    id: "a".into(),
+                    enabled,
+                }])
+                .unwrap()
+        };
+        enable(false);
+        assert_eq!(tasks.recheck(&old, Trigger::Scheduled), Err(Some(PAUSED)));
+        assert_eq!(tasks.recheck(&old, Trigger::CatchUp), Err(Some(PAUSED)));
+        assert!(tasks.recheck(&old, Trigger::Manual).is_ok());
+        // 改了计划：旧计划的这次跳过
+        enable(true);
+        let current = tasks.get().task("a").cloned().unwrap();
+        set(Task {
+            schedule: daily(4),
+            ..current
+        });
+        assert_eq!(
+            tasks.recheck(&old, Trigger::Scheduled),
+            Err(Some(RESCHEDULED))
+        );
+        // 删了：都不再运行、不记
+        tasks.apply(&[TaskOp::Remove { id: "a".into() }]).unwrap();
+        assert_eq!(tasks.recheck(&old, Trigger::Scheduled), Err(None));
+        assert_eq!(tasks.recheck(&old, Trigger::Manual), Err(None));
+    }
+
+    #[test]
+    fn 命令没输完常驻进程就退出_重启后记成失败_到点的那次重新排() {
+        let dir = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let workspaces = || crate::workspaces::Workspaces::new(dir.0.join("workspaces.json"));
+        let (terms, _) = crate::term::tests::fake_registry();
+        let shared = Shared::with_dirs(terms, None, "1.0.0".into(), dir.0.clone(), workspaces());
+        let mut task = sample("a", once_at(3), Missed::CatchUp);
+        task.repo = dir.0.to_string_lossy().into_owned();
+        task.custom = true;
+        task.preset.style = None;
+        task.launch = fr_core::task::custom_launch("kuai-test-program");
+        shared
+            .tasks
+            .apply(&[TaskOp::Set {
+                task: Box::new(task),
+                new: false,
+            }])
+            .unwrap();
+        let task = shared.tasks.get().task("a").cloned().unwrap();
+        let run = shared.tasks.start_run(
+            &shared,
+            &task,
+            at(3, 0),
+            Trigger::Scheduled,
+            true,
+            String::new(),
+        );
+        // 记下了、命令还没输完：一次性任务的计划还没用掉
+        assert_eq!(run.outcome, Outcome::Started);
+        assert!(run.pending);
+        assert!(shared.tasks.get().task("a").unwrap().enabled);
+        // 这个进程自己刚开的不算上次留下的：第一次看时间时不收拾它
+        assert!(shared.tasks.undelivered(&shared).is_empty());
+        assert!((shared.tasks.get().runs.iter()).any(|r| r.id == run.id && r.pending));
+        // 常驻进程这时退出了，重启
+        let (terms, _) = crate::term::tests::fake_registry();
+        let again = Shared::with_dirs(terms, None, "1.0.0".into(), dir.0.clone(), workspaces());
+        let retry = again.tasks.undelivered(&again);
+        assert!(retry.contains(&run.id));
+        let file = again.tasks.get();
+        let failed = file.runs.iter().find(|r| r.id == run.id).unwrap();
+        assert_eq!(failed.outcome, Outcome::Failed);
+        assert!(!failed.pending);
+        assert!(failed.ended.is_some());
+        assert_eq!(failed.reason, tr(INTERRUPTED));
+        // 到点的那次不算启动过，照错过的重新排；别的照旧算
+        assert!(!launched(&file, "a", &at(3, 0), &retry));
+        assert!(launched(&file, "a", &at(3, 0), &HashSet::new()));
+        assert!(file.task("a").unwrap().enabled);
     }
 
     #[test]
@@ -2059,6 +2654,7 @@ mod tests {
             ],
         );
         let path = wt.to_string_lossy().into_owned();
+        let guard = crate::worktree::guard(&path);
         // 有没跟踪的文件：git 拒绝，目录和分支都在
         std::fs::write(wt.join("keep.txt"), "x").unwrap();
         assert!(!try_remove_worktree(
@@ -2066,6 +2662,7 @@ mod tests {
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             true
         ));
         assert!(wt.join("keep.txt").exists());
@@ -2076,6 +2673,7 @@ mod tests {
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             true
         ));
         assert!(wt.join("keep.txt").exists());
@@ -2086,6 +2684,7 @@ mod tests {
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             true
         ));
         assert!(!wt.exists());
@@ -2116,6 +2715,7 @@ mod tests {
             ],
         );
         let path = wt.to_string_lossy().into_owned();
+        let guard = crate::worktree::guard(&path);
         let admin = std::process::Command::new("git")
             .arg("-C")
             .arg(&wt)
@@ -2131,6 +2731,7 @@ mod tests {
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             true
         ));
         assert!(wt.join("a.txt").exists());
@@ -2141,6 +2742,7 @@ mod tests {
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             true
         ));
         assert!(!wt.exists());
@@ -2173,6 +2775,7 @@ mod tests {
             ],
         );
         let path = wt.to_string_lossy().into_owned();
+        let guard = crate::worktree::guard(&path);
         let mut busy = std::process::Command::new("ping")
             .args(["-n", "60", "127.0.0.1"])
             .current_dir(&wt)
@@ -2184,6 +2787,7 @@ mod tests {
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             false
         ));
         assert!(wt.exists());
@@ -2191,7 +2795,14 @@ mod tests {
         busy.wait().unwrap();
         let removed = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
-            try_remove_worktree(&repo, &path, Some("task"), Some(&base), false)
+            try_remove_worktree(
+                &repo,
+                &path,
+                Some("task"),
+                Some(&base),
+                guard.as_ref(),
+                false,
+            )
         });
         assert!(removed && !wt.exists());
         let _ = std::fs::remove_dir_all(&repo);
@@ -2216,12 +2827,14 @@ mod tests {
         std::fs::write(wt.join("a.txt"), "2").unwrap();
         git_in(&wt, &["commit", "-q", "-am", "work"]);
         let path = wt.to_string_lossy().into_owned();
+        let guard = crate::worktree::guard(&path);
         // 直接问删：工作树干净能删，但分支上有提交，分支必须留着
         assert!(try_remove_worktree(
             &repo,
             &path,
             Some("task"),
             Some(&base),
+            guard.as_ref(),
             true
         ));
         let branches = std::process::Command::new("git")
@@ -2232,6 +2845,131 @@ mod tests {
             .unwrap();
         assert!(!String::from_utf8_lossy(&branches.stdout).trim().is_empty());
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn 收尾时新出现的被忽略文件算改动_缓存目录里的不算() {
+        let (repo, _) = repo("ignored");
+        std::fs::write(
+            repo.join(".gitignore"),
+            "out/\ntarget/\nnode_modules/\n.env\n",
+        )
+        .unwrap();
+        git_in(&repo, &["add", ".gitignore"]);
+        git_in(&repo, &["commit", "-q", "-m", "ignore"]);
+        let base = String::from_utf8_lossy(
+            &std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .trim()
+        .to_string();
+        let wt = repo.with_extension("wt");
+        let wt_path = wt.to_str().unwrap();
+        git_in(
+            &repo,
+            &["worktree", "add", "-q", "-b", "task", wt_path, &base],
+        );
+        let count = || cleanup_changes(&repo, &wt, Some(&base), Some("task")).unwrap();
+        assert_eq!(count(), (0, 0));
+        // 编译产物、依赖目录（哪一层都算）不算
+        std::fs::create_dir_all(wt.join("target/debug")).unwrap();
+        std::fs::write(wt.join("target/debug/app"), "x").unwrap();
+        std::fs::create_dir_all(wt.join("web/node_modules/pkg")).unwrap();
+        std::fs::write(wt.join("web/node_modules/pkg/i.js"), "x").unwrap();
+        assert_eq!(count(), (0, 0));
+        // AI 写进被忽略目录的报告、.env：算改动，留着
+        std::fs::create_dir_all(wt.join("out")).unwrap();
+        std::fs::write(wt.join("out/report.md"), "x").unwrap();
+        std::fs::write(wt.join(".env"), "KEY=1").unwrap();
+        assert_eq!(count(), (2, 2));
+        // 有普通改动的照旧只数改动
+        std::fs::write(wt.join("a.txt"), "2").unwrap();
+        assert_eq!(count(), (1, 0));
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn git删到一半后同一路径换成了别的目录_不删() {
+        let (repo, base) = repo("replaced");
+        let wt = repo.with_extension("wt");
+        let wt_path = wt.to_str().unwrap();
+        git_in(
+            &repo,
+            &["worktree", "add", "-q", "-b", "task", wt_path, &base],
+        );
+        let path = wt.to_string_lossy().into_owned();
+        let guard = crate::worktree::guard(&path);
+        // 原来的工作树已经注销、删掉，同一路径上新建了别的目录
+        let admin = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt)
+            .args(["rev-parse", "--absolute-git-dir"])
+            .output()
+            .unwrap();
+        let admin = PathBuf::from(String::from_utf8_lossy(&admin.stdout).trim());
+        std::fs::remove_dir_all(&wt).unwrap();
+        std::fs::remove_dir_all(&admin).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join("别人的.txt"), "x").unwrap();
+        assert!(!try_remove_worktree(
+            &repo,
+            &path,
+            Some("task"),
+            Some(&base),
+            guard.as_ref(),
+            true
+        ));
+        assert!(wt.join("别人的.txt").exists());
+        // 没记下删之前的目录：也不自己删
+        assert!(!try_remove_worktree(
+            &repo,
+            &path,
+            Some("task"),
+            Some(&base),
+            None,
+            true
+        ));
+        assert!(wt.join("别人的.txt").exists());
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn 记成已删除_目录却还在的_启动时改回保留() {
+        let dir = std::env::temp_dir().join(format!("kuaid-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = TaskFile::default();
+        let left = file.add_run(Run {
+            task: "a".into(),
+            ended: Some(1),
+            worktree: Some(dir.to_string_lossy().into_owned()),
+            changes: Some(0),
+            ..Default::default()
+        });
+        let gone = file.add_run(Run {
+            task: "a".into(),
+            ended: Some(1),
+            worktree: Some(dir.join("没了").to_string_lossy().into_owned()),
+            changes: Some(0),
+            ..Default::default()
+        });
+        kept_leftovers(&mut file);
+        let run = |id: &str| file.runs.iter().find(|run| run.id == id).unwrap().clone();
+        assert_eq!(run(&left).changes, None);
+        assert_eq!(run(&left).reason, tr(KEPT_FAILED));
+        assert_eq!(run(&gone).changes, Some(0));
+        // 说明不重复加
+        let mut again = run(&left);
+        add_reason(&mut again, tr(KEPT_FAILED));
+        assert_eq!(again.reason, tr(KEPT_FAILED));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
+use fr_core::protocol::CAP_WORKTREE;
 use fr_core::tf;
 use fr_git::clone::{CloneEvent, CloneView};
 use fr_git::repo_rows::{Block, Columns, Handlers, MenuFor, render_block};
@@ -1060,6 +1061,12 @@ impl ManagerView {
     pub fn shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         self.want_scan(cx);
+        // 从终端（刚装完、登录完）回到「AI 程序」：再问一遍
+        if self.section == Section::Programs
+            && let Some((page, _)) = &self.programs
+        {
+            page.update(cx, |page, cx| page.load(true, cx));
+        }
         cx.notify();
     }
 
@@ -1111,21 +1118,40 @@ impl ManagerView {
                 machine = machine
             ));
         }
-        let terminals = fr_git::repo::parked_terminals_of(&entry, cx);
-        if terminals > 0 {
+        // 开着它的标签页（各个窗口里）：有未保存的、正在做操作的先不移除；别的一起关掉
+        let (tabs, busy) = (crate::windows::all(cx).iter())
+            .filter_map(|open| open.workspace.upgrade())
+            .map(|ws| ws.read(cx).tabs_of(&entry, cx))
+            .fold((0, 0), |(a, b), (open, busy)| (a + open, b + busy));
+        if busy > 0 {
+            let text = tf!(
+                "{name} 有未保存的文件或正在执行操作。请先处理后再移除。",
+                name = &name
+            );
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        }
+        if tabs > 0 {
             description.push('\n');
-            description.push_str(&tf!("{n} 个后台终端将一并结束。", n = terminals));
+            description.push_str(&tf!("{n} 个标签页将关闭。", n = tabs));
         }
         fr_ui::ui::confirm(
             tf!("从列表中移除 {name}？", name = &name),
             description,
             tr("移除"),
-            terminals > 0,
+            false,
             window,
             cx,
             move |cx| {
                 app.update(cx, |app, cx| app.remove_repo(&entry, cx));
-                fr_git::repo::end_parked_terminals(&entry, cx);
+                let entry = entry.clone();
+                cx.defer(move |cx| {
+                    for open in crate::windows::all(cx) {
+                        crate::windows::on(&open, cx, |ws, window, cx| {
+                            ws.drop_repo_tabs(&entry, window, cx)
+                        });
+                    }
+                });
             },
         );
     }
@@ -1612,10 +1638,16 @@ impl ManagerView {
     /// 「重新连接」「诊断…」「停用」，停用着的只有「启用」。
     fn render_conn_card(&self, key: &str, colors: Colors, cx: &mut Context<Self>) -> AnyElement {
         let (dot, text, retry, notice) = self.conn_state(key, colors, cx);
-        let (disabled, status) = {
+        let (blocker, status) = {
             let app = self.app.read(cx);
-            (app.server_disabled(key), app.status(key))
+            let blocker = app
+                .disabled_by(key)
+                .map(|server| (server.id.clone(), server.name.clone()));
+            (blocker, app.status(key))
         };
+        let disabled = blocker.is_some();
+        // 停用的是跳板机、经由的主机：写明是哪台，「启用」发给它（发给这台不起作用）
+        let other = blocker.filter(|(id, _)| id != key);
         let connecting = !disabled && matches!(status, ConnStatus::Connecting);
         let connected = !disabled && !retry && matches!(status, ConnStatus::Ready(_));
         // 状态那句话是「已连接 · kuaid … · git … · 连接用时 …」：第一段当标题，后面的写在下面
@@ -1623,9 +1655,15 @@ impl ManagerView {
             Some((title, detail)) => (title.to_string().into(), Some(detail.to_string().into())),
             None => (text.clone(), None),
         };
-        let detail = match disabled {
-            true => Some(tr("主机上的终端和定时任务不受影响。").into()),
-            false => detail,
+        let detail = match (&other, disabled) {
+            (Some((id, name)), _) => Some(
+                match fr_ui::machines::split_relay(key).is_some_and(|(via, _)| via == id) {
+                    true => tf!("{name} 已停用", name = name.as_str()).into(),
+                    false => tf!("跳板机 {name} 已停用", name = name.as_str()).into(),
+                },
+            ),
+            (None, true) => Some(tr("主机上的终端和定时任务不受影响。").into()),
+            (None, false) => detail,
         };
         let mark = match connecting {
             true => Spinner::new().small().into_any_element(),
@@ -1647,21 +1685,25 @@ impl ManagerView {
                     .into_any_element()
             })
             .collect();
-        let toggle = |id: &'static str, to: bool| {
-            let (app, key) = (self.app.clone(), key.to_string());
+        let toggle = |id: &'static str, target: &str, to: bool| {
+            let (app, target) = (self.app.clone(), target.to_string());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                app.update(cx, |app, cx| app.set_server_disabled(&key, to, cx));
+                app.update(cx, |app, cx| app.set_server_disabled(&target, to, cx));
                 let _ = id;
             }
         };
         let mut buttons: Vec<AnyElement> = Vec::new();
         if disabled {
+            let (target, label): (&str, SharedString) = match &other {
+                Some((id, name)) => (id, tf!("启用 {name}", name = name.as_str()).into()),
+                None => (key, tr("启用").into()),
+            };
             buttons.push(
                 Button::new("server-enable")
                     .small()
                     .primary()
-                    .label(tr("启用"))
-                    .on_click(toggle("enable", false))
+                    .label(label)
+                    .on_click(toggle("enable", target, false))
                     .into_any_element(),
             );
         } else {
@@ -1708,7 +1750,7 @@ impl ManagerView {
                     .small()
                     .ghost()
                     .label(tr("停用"))
-                    .on_click(toggle("disable", true))
+                    .on_click(toggle("disable", key, true))
                     .into_any_element(),
             );
         }
@@ -2410,15 +2452,18 @@ impl ManagerView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let local = key == LOCAL;
-        let (repos, live, writable, jump_only, connecting, open) = {
+        let (repos, live, writable, jump_only, connecting, open, trees_ok) = {
             let app = self.app.read(cx);
+            let live = local || app.machine(key).is_some_and(|m| m.live);
             (
                 app.repos_on(key),
-                local || app.machine(key).is_some_and(|m| m.live),
+                live,
                 app.writable(key),
                 !local && !app.settings.jump_users(key).is_empty(),
                 matches!(app.status(key), ConnStatus::Connecting),
                 Rc::new(app.tabs().repos.clone()),
+                // 工作树设置：旧版 kuaid 不认（还没连上的进了页再说）
+                live && (app.live_conn(key)).is_none_or(|conn| conn.can(CAP_WORKTREE)),
             )
         };
         let count = repos.as_ref().map_or(0, Vec::len);
@@ -2499,14 +2544,16 @@ impl ManagerView {
                 let menu = menu
                     .separator()
                     .item(
-                        PopupMenuItem::new(tr("工作树设置")).on_click(move |_, window, cx| {
-                            trees
-                                .0
-                                .update(cx, |this, cx| {
-                                    this.open_worktrees(trees.1.clone(), window, cx)
-                                })
-                                .ok();
-                        }),
+                        PopupMenuItem::new(tr("工作树设置"))
+                            .disabled(!trees_ok)
+                            .on_click(move |_, window, cx| {
+                                trees
+                                    .0
+                                    .update(cx, |this, cx| {
+                                        this.open_worktrees(trees.1.clone(), window, cx)
+                                    })
+                                    .ok();
+                            }),
                     )
                     .item(
                         PopupMenuItem::new(tr("重命名…"))
@@ -2586,7 +2633,7 @@ impl ManagerView {
                 Button::new(("repo-worktrees", ix))
                     .ghost()
                     .xsmall()
-                    .disabled(!live)
+                    .disabled(!trees_ok)
                     .icon(ui::icon(IconName::GitBranch))
                     .tooltip(tr("工作树设置"))
                     .on_click(cx.listener(move |this, _, window, cx| {

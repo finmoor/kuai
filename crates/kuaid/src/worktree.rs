@@ -1,9 +1,9 @@
 //! 工作树（`git worktree`）：定时任务、新建会话新开的（[`for_session`]）怎么建、拷文件、数改动、删。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
@@ -15,30 +15,70 @@ use fr_core::worktree::{Made, NewWorktree};
 /// 新建工作树前 `git fetch` 最多等多久
 const FETCH_WAIT: Duration = Duration::from_secs(120);
 
+/// 常见的缓存、编译产物目录：定时任务收尾时，里面被 Git 忽略的文件不算任务的产物，别的被忽略的
+/// 文件算改动、工作树留着
+const CACHE_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".cache",
+    ".parcel-cache",
+    ".svelte-kit",
+];
+
+/// 核对 Git 删到一半留下的目录时最多看多少项：再多的不自己删
+const LEFTOVER_ITEMS: usize = 100_000;
+
 /// 在仓库 `repo` 新建工作树和同名分支 `name`（放在 `dir` 下，空着是仓库旁边的 `仓库.worktrees`），
-/// 重名的加 `-2`、`-3`。
+/// 重名的加 `-2`、`-3`。同时建的几个（允许重叠的任务同一分钟开两次）挑名字和建放在一起；别的进程
+/// 抢先建了同名的，接着试下一个。
 pub fn make(repo: &str, name: &str, base: WorktreeBase, dir: &str) -> Result<Made> {
-    let sha = start_of(Path::new(repo), base)?;
+    // 定时任务用：没人在场，获取不带哪个客户端的环境（要密码的照样失败）
+    let sha = start_of(Path::new(repo), base, &[])?;
+    static MAKE: Mutex<()> = Mutex::new(());
+    let _make = MAKE.lock().unwrap_or_else(|e| e.into_inner());
     for n in 1..100 {
         let branch = match n {
             1 => name.to_string(),
             n => format!("{name}-{n}"),
         };
         let path = place(repo, dir, &branch);
-        if Path::new(&path).exists() || branch_exists(Path::new(repo), &branch) {
+        let taken =
+            |path: &str| Path::new(path).exists() || branch_exists(Path::new(repo), &branch);
+        if taken(&path) {
             continue;
         }
-        return add(repo, path, branch, sha);
+        match add(repo, path.clone(), branch.clone(), sha.clone()) {
+            Ok(made) => return Ok(made),
+            // 名字被别处同时占了：换下一个
+            Err(_) if taken(&path) => continue,
+            Err(err) => return Err(err),
+        }
     }
     bail!(tr("无法新建工作树：同名的目录和分支过多"))
 }
 
 /// 新建会话时新开的工作树（[`NewWorktree`]）：按仓库的设置（[`WorktreeSetup`]）放，分支名照用户
 /// 填的，已经有了报错（不悄悄换名）；建好以后拷被忽略的文件。拷不了的几个写进返回的说明里。
+/// `env` 是发起的客户端的 git 环境（要密码时问谁、转发来的 ssh-agent，同 Git 页的获取）：从远程
+/// 默认分支开时要先获取。
 pub fn for_session(
     repo: &str,
     new: &NewWorktree,
     setup: &WorktreeSetup,
+    env: &[(String, String)],
 ) -> Result<(Made, Vec<String>)> {
     let branch = new.branch.trim();
     let root = Path::new(repo);
@@ -53,7 +93,7 @@ pub fn for_session(
     if Path::new(&path).exists() {
         bail!("{}", tf!("{path} 已存在", path));
     }
-    let sha = start_of(root, new.base)?;
+    let sha = start_of(root, new.base, env)?;
     let made = add(repo, path, branch.to_string(), sha)?;
     let failed = copy_ignored(root, Path::new(&made.path), &setup.copy);
     Ok((made, failed))
@@ -81,11 +121,11 @@ pub fn restore(made: &Made, setup: &WorktreeSetup) -> Result<(Vec<String>, bool)
 }
 
 /// 从哪个提交开：仓库当前的，或者先获取、用远程默认分支最新的。
-fn start_of(repo: &Path, base: WorktreeBase) -> Result<String> {
+fn start_of(repo: &Path, base: WorktreeBase, env: &[(String, String)]) -> Result<String> {
     let start = match base {
         WorktreeBase::Head => "HEAD".to_string(),
         WorktreeBase::Remote => {
-            git_wait(repo, &["fetch", "--quiet", "origin"], FETCH_WAIT)
+            git_wait(repo, &["fetch", "--quiet", "origin"], FETCH_WAIT, env)
                 .context(tr("获取远程仓库失败"))?;
             remote_default(repo)
         }
@@ -213,10 +253,16 @@ fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to).map(|_| ())
 }
 
-/// 执行 git，最多等 `wait`，到了连同子进程（ssh）结束掉、报错。网络不通时 `fetch` 不会自己结束。
-pub fn git_wait(repo: &Path, args: &[&str], wait: Duration) -> Result<Vec<u8>> {
+/// 执行 git（多带 `env`），最多等 `wait`，到了连同子进程（ssh）结束掉、报错。网络不通时 `fetch`
+/// 不会自己结束。
+pub fn git_wait(
+    repo: &Path,
+    args: &[&str],
+    wait: Duration,
+    env: &[(String, String)],
+) -> Result<Vec<u8>> {
     let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    let (running, killer) = fr_core::exec::spawn(repo, &owned, None)?;
+    let (running, killer) = fr_core::exec::spawn_env(repo, &owned, None, None, env)?;
     let done = Arc::new(AtomicBool::new(false));
     let watchdog = {
         let done = done.clone();
@@ -322,26 +368,95 @@ pub fn count_changes(
     Ok(files.len() as u32 + total)
 }
 
+/// 工作树里新出现的、被 Git 忽略的文件和目录（按忽略规则匹配到的那一层算一项：`web/node_modules/`
+/// 整个是一项，只装着它的 `web/` 不算）。常见缓存目录（[`CACHE_DIRS`]）里的不算。`git worktree remove`
+/// 不看被忽略的文件，会连同目录一起删掉，所以定时任务收尾时先数它们：有就算改动、工作树留着。读不出来
+/// 报错，由调用的人保留工作树。
+pub fn ignored_outputs(worktree: &Path) -> Result<Vec<String>> {
+    let out = fr_core::git::run(
+        worktree,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ],
+    )?;
+    Ok((out.split(|b| *b == 0))
+        .filter_map(|entry| entry.strip_prefix(b"!! "))
+        .map(|entry| {
+            String::from_utf8_lossy(entry)
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .filter(|entry| !in_cache(entry))
+        .collect())
+}
+
+/// 路径里有一段是常见的缓存目录。
+fn in_cache(entry: &str) -> bool {
+    (entry.split(['/', '\\']))
+        .any(|part| CACHE_DIRS.iter().any(|dir| part.eq_ignore_ascii_case(dir)))
+}
+
+/// 删工作树之前记下的目录（[`guard`]）：Git 删到一半剩下的目录，得还是这个目录、里面也没有之后才写的
+/// 文件，才自己删（见 [`left_over`]），免得删掉后来占了同一路径的目录。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guard {
+    id: (u64, u64),
+    since: SystemTime,
+}
+
+/// 现在的目录 `path`，删之前调用。不是目录（已经没了、是链接）是 None：这时不会自己删剩下的目录。
+pub fn guard(path: &str) -> Option<Guard> {
+    Some(Guard {
+        id: dir_id(Path::new(path))?,
+        since: SystemTime::now(),
+    })
+}
+
+/// 认目录用的编号：Unix 是设备号和 inode，Windows 是创建时间。
+fn dir_id(dir: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Some((meta.creation_time(), 0))
+    }
+}
+
 /// 删除工作树和它的分支。删不了的记日志，不报错。
 pub fn remove(repo: &Path, path: &str, branch: Option<&str>, base: Option<&str>) {
-    try_remove(repo, path, branch, base, true);
+    let guard = guard(path);
+    try_remove(repo, path, branch, base, guard.as_ref(), true);
 }
 
 /// 删除工作树和它的分支，删掉了返回 true。`last`：这是最后一次尝试，删不了记日志。
 /// 不加 `--force`：有没提交的改动、没跟踪的文件 git 自己会拒绝；拒绝了（git 出错）也不改成直接删
-/// 目录，下一次再试。只有 git 删到一半的（见 [`left_over`]）剩下的目录自己删。分支上有 `base` 以外的
-/// 提交的留着。
+/// 目录，下一次再试。只有 git 删到一半的（见 [`left_over`]，还得是删之前记下的 `guard` 那个目录）
+/// 剩下的目录自己删。分支上有 `base` 以外的提交的留着。
 pub fn try_remove(
     repo: &Path,
     path: &str,
     branch: Option<&str>,
     base: Option<&str>,
+    guard: Option<&Guard>,
     last: bool,
 ) -> bool {
     let dir = Path::new(path);
     if dir.exists()
         && let Err(err) = fr_core::git::run(repo, &["worktree", "remove", path])
-        && !(left_over(repo, dir) && std::fs::remove_dir_all(dir).is_ok())
+        && !(guard.is_some_and(|guard| left_over(repo, dir, guard))
+            && std::fs::remove_dir_all(dir).is_ok())
     {
         if last {
             crate::daemon::log(&format!("无法删除工作树 {path}：{err:#}"));
@@ -378,9 +493,13 @@ pub fn try_remove(
 }
 
 /// git 删到一半剩下的工作树目录：git 核对过干净才删，删目录时被占着（Windows 上终端里的程序还没
-/// 退干净）也照样注销这个工作树，之后再 `worktree remove` 只会说它不是工作树。要两样都对上：目录里
-/// 的 `.git` 没了或指的地方没了，`git worktree list` 也没有它（git 出错不算）。
-fn left_over(repo: &Path, dir: &Path) -> bool {
+/// 退干净）也照样注销这个工作树，之后再 `worktree remove` 只会说它不是工作树。要几样都对上：还是删之前
+/// 记下的那个目录（`guard`），里面没有那以后才写的文件，目录里的 `.git` 没了或指的地方没了，
+/// `git worktree list` 也没有它（git 出错不算）。
+fn left_over(repo: &Path, dir: &Path, guard: &Guard) -> bool {
+    if dir_id(dir) != Some(guard.id) || touched_since(dir, guard.since) {
+        return false;
+    }
     let link = dir.join(".git");
     let unlinked = match std::fs::read_to_string(&link) {
         Ok(text) => text
@@ -393,17 +512,45 @@ fn left_over(repo: &Path, dir: &Path) -> bool {
     if !unlinked {
         return false;
     }
-    let args = fr_core::worktree::list_args(false);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Ok(out) = fr_core::git::run(repo, &args) else {
+    let Ok(trees) = fr_core::worktree::read(repo) else {
         return false;
     };
     let real = std::fs::canonicalize(dir).ok();
     let path = dir.to_string_lossy();
-    !fr_core::worktree::parse(&out, false).iter().any(|wt| {
+    !trees.iter().any(|wt| {
         fr_core::worktree::same_path(&wt.path, &path)
             || (real.is_some() && std::fs::canonicalize(&wt.path).ok() == real)
     })
+}
+
+/// 目录里有 `since` 以后才改过的文件（不进链接；目录本身的时间删文件时会变，不看）。读不了、太多的都
+/// 算有，不自己删。
+fn touched_since(dir: &Path, since: SystemTime) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(next) = stack.pop() {
+        let Ok(items) = std::fs::read_dir(&next) else {
+            return true;
+        };
+        for item in items {
+            seen += 1;
+            let Ok(item) = item else {
+                return true;
+            };
+            let Ok(meta) = std::fs::symlink_metadata(item.path()) else {
+                return true;
+            };
+            if seen > LEFTOVER_ITEMS {
+                return true;
+            }
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                stack.push(item.path());
+            } else if !meta.modified().is_ok_and(|at| at <= since) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn text(out: Vec<u8>) -> String {
@@ -470,11 +617,7 @@ pub fn after_end(store: &fr_core::store::Store, made: &Made, busy: bool) {
 
 /// 仓库的工作树（`worktree.list`，管理此主机里列出）：路径、分支、有几个文件没提交。
 pub fn list(repo: &str) -> Result<Vec<fr_core::worktree::Row>> {
-    let root = Path::new(repo);
-    let args = fr_core::worktree::list_args(false);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = fr_core::git::run(root, &args)?;
-    let rows = (fr_core::worktree::parse(&out, false).into_iter())
+    let rows = (fr_core::worktree::read(Path::new(repo))?.into_iter())
         .filter(|tree| !tree.bare)
         .map(|tree| {
             let changed = match tree.prunable.is_some() {
@@ -501,10 +644,7 @@ pub fn list(repo: &str) -> Result<Vec<fr_core::worktree::Row>> {
 
 /// 工作树 `path` 所在仓库的主工作树。
 pub fn main_of(path: &str) -> Result<String> {
-    let args = fr_core::worktree::list_args(false);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = fr_core::git::run(Path::new(path), &args)?;
-    (fr_core::worktree::parse(&out, false).into_iter())
+    (fr_core::worktree::read(Path::new(path))?.into_iter())
         .find(|tree| tree.main)
         .map(|tree| tree.path)
         .with_context(|| tf!("{path} 不在 git 仓库中", path))
@@ -575,7 +715,7 @@ mod tests {
                 .to_vec(),
             ..WorktreeSetup::default()
         };
-        let (made, failed) = for_session(&repo, &new("kuai/feat"), &setup).unwrap();
+        let (made, failed) = for_session(&repo, &new("kuai/feat"), &setup, &[]).unwrap();
         assert!(failed.is_empty(), "{failed:?}");
         assert_eq!(made.branch, "kuai/feat");
         assert_eq!(
@@ -588,10 +728,10 @@ mod tests {
         assert!(wt.join("config/local.toml").is_file());
         assert!(!wt.join("target").exists());
         // 已有的分支、目录：报错，不悄悄换名
-        let again = for_session(&repo, &new("kuai/feat"), &setup).unwrap_err();
+        let again = for_session(&repo, &new("kuai/feat"), &setup, &[]).unwrap_err();
         assert!(again.to_string().contains("kuai/feat"), "{again:#}");
-        assert!(for_session(&repo, &new("a..b"), &setup).is_err());
-        assert!(for_session(&repo, &new(" "), &setup).is_err());
+        assert!(for_session(&repo, &new("a..b"), &setup, &[]).is_err());
+        assert!(for_session(&repo, &new(" "), &setup, &[]).is_err());
         // 定时任务的照旧重名加序号
         let task = make(&repo, "kuai/feat", WorktreeBase::Head, "").unwrap();
         assert_eq!(task.branch, "kuai/feat-2");
@@ -607,7 +747,7 @@ mod tests {
             copy: vec![".env".into()],
             ..WorktreeSetup::default()
         };
-        let (made, _) = for_session(&repo, &new("kuai/st"), &setup).unwrap();
+        let (made, _) = for_session(&repo, &new("kuai/st"), &setup, &[]).unwrap();
         let wt = PathBuf::from(&made.path);
         let got = status(&made).unwrap();
         assert!(got.exists && got.changed == 0 && got.commits == 0 && !got.pushed);
@@ -635,7 +775,8 @@ mod tests {
     fn 会话结束_无改动时删除的才删() {
         let root = repo("after");
         let repo = root.to_string_lossy().into_owned();
-        let (made, _) = for_session(&repo, &new("kuai/end"), &WorktreeSetup::default()).unwrap();
+        let (made, _) =
+            for_session(&repo, &new("kuai/end"), &WorktreeSetup::default(), &[]).unwrap();
         let wt = PathBuf::from(&made.path);
         let mut store = Store::default();
         // 默认「询问」：留着（由界面问）
@@ -672,7 +813,7 @@ mod tests {
             copy: vec![".env".into()],
             ..WorktreeSetup::default()
         };
-        let (made, _) = for_session(&repo, &new("kuai/back"), &setup).unwrap();
+        let (made, _) = for_session(&repo, &new("kuai/back"), &setup, &[]).unwrap();
         let wt = PathBuf::from(&made.path);
         // 目录还在：不动
         assert_eq!(restore(&made, &setup).unwrap(), (Vec::new(), false));
@@ -694,10 +835,47 @@ mod tests {
     }
 
     #[test]
+    fn 同时建同名的任务工作树_各得一个() {
+        let root = repo("race");
+        let repo = root.to_string_lossy().into_owned();
+        let made: Vec<Made> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..3)
+                .map(|_| scope.spawn(|| make(&repo, "nightly-1211-0300", WorktreeBase::Head, "")))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap().unwrap())
+                .collect()
+        });
+        let mut branches: Vec<&str> = made.iter().map(|m| m.branch.as_str()).collect();
+        branches.sort();
+        assert_eq!(
+            branches,
+            [
+                "nightly-1211-0300",
+                "nightly-1211-0300-2",
+                "nightly-1211-0300-3"
+            ]
+        );
+        clean(&root);
+    }
+
+    #[test]
+    fn 被忽略的文件_缓存目录里的不算() {
+        assert!(in_cache("target"));
+        assert!(in_cache("web/node_modules"));
+        assert!(in_cache("Build/out.bin"));
+        assert!(!in_cache("out/report.md"));
+        assert!(!in_cache(".env"));
+        assert!(!in_cache("targets/x"));
+    }
+
+    #[test]
     fn 列出工作树_认得在不在里面() {
         let root = repo("list");
         let repo = root.to_string_lossy().into_owned();
-        let (made, _) = for_session(&repo, &new("kuai/ls"), &WorktreeSetup::default()).unwrap();
+        let (made, _) =
+            for_session(&repo, &new("kuai/ls"), &WorktreeSetup::default(), &[]).unwrap();
         std::fs::write(PathBuf::from(&made.path).join("n.txt"), "x").unwrap();
         let rows = list(&repo).unwrap();
         assert_eq!(rows.len(), 2);

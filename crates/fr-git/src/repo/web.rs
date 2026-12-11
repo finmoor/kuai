@@ -137,8 +137,10 @@ impl RepoView {
     ) {
         let choose = super::dialogs::Choose {
             title: tf!("{host} 使用哪种托管平台？", host = web.host.as_str()).into(),
-            description: tr("每台主机的选择可在「设置 → Git」中更改。「其他」仅支持打开仓库首页。")
-                .into(),
+            description: tr(
+                "每台主机的选择可在「设置 → 常规 → Git」中更改。「其他」仅支持打开仓库首页。",
+            )
+            .into(),
             options: Flavor::ALL
                 .iter()
                 .map(|flavor| (flavor.label().into(), SharedString::default()))

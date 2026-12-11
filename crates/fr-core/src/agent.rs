@@ -241,6 +241,9 @@ pub struct Queued {
     pub text: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
+    /// 已经交给程序、在它那边排着（Claude 收下就排在它那里），撤回不了（`chat.unqueue`）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sent: bool,
 }
 
 /// 程序能用的模型、模式、命令：不常变，单独发。
@@ -930,6 +933,15 @@ pub struct Send {
     /// 用量到上限后不自动继续（每句话都带着设置里现在的值，会话按最近一句的记）
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_resume: bool,
+}
+
+/// `chat.send` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    /// 这句话的编号：排着时是 [`Queued::id`]，交给程序后是对话里那一条的 [`Item::id`]。旧版 kuaid
+    /// 不回，是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 /// `chat.answer` 的参数。

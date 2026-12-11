@@ -7,7 +7,7 @@
 //! 每个主题留最近 [`KEEP`] 次改动，带 `since` 重连的补发；补发不了的推快照。对方收得慢、上一条还
 //! 没发出去又有改动时，那一条换成最新的快照（见 `Outbox::push_change`）。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -236,6 +236,8 @@ struct Sub {
     id: u64,
     lines: Vec<Line>,
     out: Outbox,
+    /// 2.4 以前的 Kuai（见 [`hide_new_agents`]）
+    legacy: bool,
 }
 
 struct State {
@@ -243,6 +245,8 @@ struct State {
     start: u64,
     feeds: HashMap<Line, Feed>,
     subs: Vec<Sub>,
+    /// 2.4 以前的 Kuai 的连接（[`Events::set_legacy`]）
+    legacy: HashSet<u64>,
 }
 
 /// 现在（微秒）。
@@ -260,6 +264,7 @@ impl Default for State {
             start: micros(),
             feeds: HashMap::new(),
             subs: Vec::new(),
+            legacy: HashSet::new(),
         }
     }
 }
@@ -278,7 +283,9 @@ impl State {
 
     /// 这一路现在是 `now`：有改动就推给订阅了它的。
     fn advance(&mut self, line: &Line, now: Now) {
-        let State { start, feeds, subs } = self;
+        let State {
+            start, feeds, subs, ..
+        } = self;
         let feed = State::feed(feeds, *start, line);
         let Some(change) = feed.advance(now) else {
             return;
@@ -291,9 +298,10 @@ impl State {
         let feed = &*feed;
         let pushed = event(topic, feed.rev, &change).unwrap_or_else(|| feed.snapshot(topic));
         for sub in subs.iter().filter(|sub| sub.lines.contains(line)) {
+            let (id, legacy) = (sub.id, sub.legacy);
             sub.out
-                .push_change(key(sub.id, topic), &frame(sub.id, &pushed), || {
-                    frame(sub.id, &feed.snapshot(topic))
+                .push_change(key(id, topic), &frame_for(id, &pushed, legacy), || {
+                    frame_for(id, &feed.snapshot(topic), legacy)
                 });
         }
     }
@@ -313,6 +321,34 @@ fn key(id: u64, topic: Topic) -> Key {
         Topic::Repo => 4,
     };
     (id, index)
+}
+
+/// 2.4 以前的 Kuai 不认识 Antigravity：会话、归档里有一条 `agent: "agy"`，整份列表就读不了。给它们的
+/// 不带这几条（顺序里留着的编号它找不到对象，跳过）。
+fn hide_new_agents(event: &Event) -> Event {
+    let mut event = event.clone();
+    // 会话的在 `agent.agent`，归档的在 `agent`
+    let known = |item: &Value| {
+        let agy = |path| item.pointer(path).and_then(Value::as_str) == Some("agy");
+        !agy("/data/agent") && !agy("/data/agent/agent")
+    };
+    for list in [&mut event.snapshot, &mut event.changes]
+        .into_iter()
+        .flatten()
+    {
+        if let Value::Array(items) = list {
+            items.retain(known);
+        }
+    }
+    event
+}
+
+/// 给订阅 `id` 的一条；`legacy`：它是 2.4 以前的 Kuai。
+fn frame_for(id: u64, event: &Event, legacy: bool) -> Response {
+    match legacy && matches!(event.topic, Topic::Sessions | Topic::Archives) {
+        true => frame(id, &hide_new_agents(event)),
+        false => frame(id, event),
+    }
 }
 
 fn frame(id: u64, event: &Event) -> Response {
@@ -378,7 +414,10 @@ impl Events {
         // 先照现在的算一次：没人订阅时不一定跟着（会话列表没人订阅就不盯），上一份可能旧了。已经
         // 订阅的收到这次改动，新来的从这里接上
         state.advance(&line, now);
-        let State { start, feeds, subs } = &mut *state;
+        let legacy = state.legacy.contains(&conn);
+        let State {
+            start, feeds, subs, ..
+        } = &mut *state;
         let feed = &*State::feed(feeds, *start, &line);
         match since.and_then(|since| feed.since(since)) {
             Some(missed) => {
@@ -389,17 +428,19 @@ impl Events {
                     };
                     // 只有最后一条带键：之后的改动来时它被换成快照，前面的照常发
                     match n + 1 == count {
-                        true => out.push_change(key(id, topic), &frame(id, &event), || {
-                            frame(id, &feed.snapshot(topic))
-                        }),
-                        false => out.push(&frame(id, &event), &[]),
+                        true => {
+                            out.push_change(key(id, topic), &frame_for(id, &event, legacy), || {
+                                frame_for(id, &feed.snapshot(topic), legacy)
+                            })
+                        }
+                        false => out.push(&frame_for(id, &event, legacy), &[]),
                     }
                 }
             }
             None => {
                 let snapshot = feed.snapshot(topic);
-                out.push_change(key(id, topic), &frame(id, &snapshot), || {
-                    frame(id, &feed.snapshot(topic))
+                out.push_change(key(id, topic), &frame_for(id, &snapshot, legacy), || {
+                    frame_for(id, &feed.snapshot(topic), legacy)
                 });
             }
         }
@@ -411,17 +452,29 @@ impl Events {
                 id,
                 lines: vec![line],
                 out: out.clone(),
+                legacy,
             }),
         }
     }
 
+    /// 客户端 `conn` 是不是 2.4 以前的 Kuai（见 [`hide_new_agents`]）：握手时设。
+    pub fn set_legacy(&self, conn: u64, legacy: bool) {
+        let mut state = self.0.lock().unwrap();
+        match legacy {
+            true => state.legacy.insert(conn),
+            false => state.legacy.remove(&conn),
+        };
+    }
+
     /// 不订阅了：`id` 为 None 是这个客户端的全部（断开了）。
     pub fn leave(&self, conn: u64, id: Option<u64>) {
-        self.0
-            .lock()
-            .unwrap()
+        let mut state = self.0.lock().unwrap();
+        state
             .subs
             .retain(|sub| !(sub.conn == conn && id.is_none_or(|id| id == sub.id)));
+        if id.is_none() {
+            state.legacy.remove(&conn);
+        }
     }
 
     /// 有人订阅这个主题（会话列表没人订阅就不盯）。
@@ -511,6 +564,52 @@ mod tests {
             self.out.close();
             assert_eq!(self.next(), None);
         }
+    }
+
+    #[test]
+    fn 旧版客户端收不到_antigravity_的会话和归档() {
+        let session = |id: &str, agent: &str| Item {
+            kind: "session",
+            id: id.into(),
+            data: json!({ "agent": { "agent": agent, "status": "idle" } }),
+            mark: None,
+        };
+        let archive = |id: &str, agent: &str| Item {
+            kind: "archive",
+            id: id.into(),
+            data: json!({ "agent": agent }),
+            mark: None,
+        };
+        let ids = |list: Option<Value>| -> Vec<String> {
+            (list.unwrap().as_array().unwrap().iter())
+                .map(|item| item["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let events = Events::default();
+        let (mut old, mut new) = (client(), client());
+        events.set_legacy(1, true);
+        let now = || Now::Items(vec![session("s1", "claude"), session("s2", "agy")]);
+        events.join(1, 7, &old.out, Topic::Sessions, now(), None);
+        events.join(2, 7, &new.out, Topic::Sessions, now(), None);
+        assert_eq!(ids(old.next().unwrap().snapshot), ["s1"]);
+        assert_eq!(ids(new.next().unwrap().snapshot), ["s1", "s2"]);
+        // 改动里的也不带
+        events.publish(
+            Topic::Sessions,
+            Now::Items(vec![session("s1", "codex"), session("s3", "agy")]),
+        );
+        assert_eq!(ids(old.next().unwrap().changes), ["s1", "s2"]);
+        assert_eq!(ids(new.next().unwrap().changes), ["s1", "s3", "s2"]);
+        // 归档的也一样
+        let now = || Now::Items(vec![archive("a1", "agy"), archive("a2", "claude")]);
+        events.join(1, 8, &old.out, Topic::Archives, now(), None);
+        assert_eq!(ids(old.next().unwrap().snapshot), ["a2"]);
+        // 断开以后同一个编号的新连接不再当旧版
+        events.leave(1, None);
+        events.join(1, 9, &new.out, Topic::Archives, now(), None);
+        assert_eq!(ids(new.next().unwrap().snapshot), ["a1", "a2"]);
+        old.finish();
+        new.finish();
     }
 
     #[test]
