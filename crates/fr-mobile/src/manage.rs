@@ -79,7 +79,9 @@ impl Core {
         let conn = self.live(&host)?;
         let name = self
             .inner
-            .read_board(&host, |board| board.info(&session).map(|info| info.name.clone()))
+            .read_board(&host, |board| {
+                board.info(&session).map(|info| info.name.clone())
+            })
             .flatten()
             .unwrap_or_default();
         runtime().block_on(conn.term_archive(&session, &name))?;
@@ -150,11 +152,9 @@ impl Core {
             .as_deref()
             .filter(|id| fr_core::claude_code::valid_session(id))
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
-        let start = fr_core::session_name::program_start(
-            std::slice::from_ref(&info.program),
-            &presets,
-        )
-        .ok_or_else(|| failed(tr("此归档无法继续")))?;
+        let start =
+            fr_core::session_name::program_start(std::slice::from_ref(&info.program), &presets)
+                .ok_or_else(|| failed(tr("此归档无法继续")))?;
         let command = fr_core::preset::resume_command(&info.program, &start.command, id)
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
         let (cols, rows) = crate::term::last_view();
