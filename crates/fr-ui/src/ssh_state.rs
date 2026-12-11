@@ -5,12 +5,12 @@
 //! 列表：装常驻进程，能切换过去）是两回事：互不列出，跳板机也只在各自那张表里选。同一台机器两边
 //! 都要用就各加一次。
 //!
-//! 密码、私钥口令：本机窗口存系统的凭据管理器（`secrets`），开终端时随 `ssh.open` 带上；别的主机的
-//! 窗口存在那台主机上（`ssh_secret`）。
+//! 密码、私钥口令：存在窗口那台电脑的 kuaid 上（`ssh_secret`），本机窗口是本机的 kuaid，和命令行
+//! `kuai ssh secret` 是同一份。2.7 以前 Linux 上本机窗口存在钥匙圈里的，交给本机的 kuaid
+//! （[`AppState::hand_over_ssh_secrets`]）。
 //!
 //! 删主机（连同会话、密码）用到终端和主机表单，在 `ssh::data`。
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fr_channel::Connection;
@@ -176,26 +176,57 @@ impl AppState {
         self.machine(home).map_or(&EMPTY, |machine| &machine.store)
     }
 
-    /// 本机窗口开 SSH 终端时带上的密码、口令：目标和跳板机各自存在系统凭据管理器里的。别的主机的
-    /// 窗口不带（那台主机自己存着）。
-    pub fn ssh_secrets(&self, home: &str, id: &str) -> BTreeMap<String, String> {
-        if home != LOCAL {
-            return BTreeMap::new();
+    /// Linux：2.7 以前本机窗口的 SSH 页主机的密码、口令存在钥匙圈里，交给本机的 kuaid，交成了从
+    /// 钥匙圈里删掉。kuaid 那边已经存着的不盖。钥匙圈锁着、交不成的下次连上再交；都交完了记在设置里，
+    /// 以后不再看钥匙圈。Windows 上不用交：本机的 kuaid 读的就是凭据管理器里的同一条。
+    pub(crate) fn hand_over_ssh_secrets(&mut self, conn: &Arc<Connection>, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "linux") || self.settings.ssh_secrets_moved {
+            return;
         }
-        let Some(store) = self.machine(LOCAL).map(|machine| &machine.store) else {
-            return BTreeMap::new();
-        };
-        let mut ids = vec![id.to_string()];
-        if let Ok((_, jumps)) = store.host_route(id) {
-            ids.extend(jumps.into_iter().map(|jump| jump.id));
-        }
-        // 对一遍的是套上分组默认值以后的登录（同存的时候，见 `ssh_bound`）
-        ids.into_iter()
-            .filter_map(|id| {
-                let server = loose(&store.resolved(&id)?);
-                Some((id, crate::secrets::for_server(&server)?))
-            })
-            .collect()
+        let conn = conn.clone();
+        cx.spawn(async move |this, cx| {
+            let (Ok(store), Ok(saved)) = (conn.state_get().await, conn.ssh_secrets().await) else {
+                return;
+            };
+            let mut done = true;
+            for host in &store.hosts {
+                let Some(server) = store.resolved(&host.id).as_ref().map(loose) else {
+                    continue;
+                };
+                let read = cx.background_executor().spawn(async move {
+                    use crate::secrets::{Saved, for_server, saved_for};
+                    let secret = match saved_for(&server) {
+                        Saved::Usable => for_server(&server),
+                        Saved::Unknown => return Err(()),
+                        Saved::Stale | Saved::Absent => None,
+                    };
+                    Ok((server.id, secret))
+                });
+                let Ok((id, secret)) = read.await else {
+                    // 钥匙圈锁着：这次不交
+                    done = false;
+                    continue;
+                };
+                if let Some(secret) = secret.filter(|_| !saved.contains(&id))
+                    && let Err(err) = conn.ssh_secret(&id, Some(&secret)).await
+                {
+                    log::warn!("SSH 主机 {id} 的密码没交给本机的 kuaid：{err:#}");
+                    done = false;
+                    continue;
+                }
+                cx.background_executor()
+                    .spawn(async move { crate::secrets::delete(&id) })
+                    .await;
+            }
+            if done {
+                this.update(cx, |this, _| {
+                    this.settings.ssh_secrets_moved = true;
+                    this.save();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// 表单里的主机 `host`（可能还没存）照 `home` 上的分组套上默认值以后的样子：它的密码、口令对

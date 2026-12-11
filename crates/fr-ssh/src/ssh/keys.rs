@@ -276,7 +276,6 @@ impl SshPage {
         let ask = SshKeyAsk {
             name: key.clone(),
             host: host.to_string(),
-            secrets: self.app.read(cx).ssh_secrets(&home, host),
             ..Default::default()
         };
         self.keys.installing.push(key.clone());

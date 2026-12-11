@@ -1,6 +1,6 @@
 //! 主机页的「导入」：`~/.ssh/config`（窗口那台主机的，由它的 kuaid 读），electerm 导出的书签（在这台
 //! 电脑上选文件）。读出来的列在右边的面板里，勾选后一批存进主机表（读法、改法见
-//! `fr_core::ssh_import`）。密码本机窗口进系统的凭据管理器，别的主机的窗口存在那台主机上。
+//! `fr_core::ssh_import`）。密码存在窗口那台电脑的 kuaid 上。
 
 use std::path::Path;
 
@@ -170,7 +170,7 @@ impl SshPage {
         self.keep_passwords(plan.secrets, window, cx);
     }
 
-    /// 导入的密码：本机窗口存进系统的凭据管理器，别的主机的窗口存在那台主机上。
+    /// 导入的密码：存在窗口那台电脑的 kuaid 上，主机表先落到那边再存。
     fn keep_passwords(
         &self,
         secrets: Vec<(Host, String)>,
@@ -180,46 +180,25 @@ impl SshPage {
         if secrets.is_empty() {
             return;
         }
-        let conn = match self.is_local() {
-            true => None,
-            false => self.app.read(cx).ssh_conn(&self.home),
-        };
-        let local = self.is_local();
-        // 钥匙圈里的对套上分组默认值以后的登录作数（同取的时候）
-        let app = self.app.read(cx);
-        let secrets: Vec<_> = (secrets.into_iter())
-            .map(|(host, secret)| (app.ssh_bound(&self.home, &host), host.name, secret))
-            .collect();
+        let conn = self.app.read(cx).ssh_conn(&self.home);
+        let synced = self.app.update(cx, |app, _| app.synced(&self.home));
         cx.spawn_in(window, async move |this, cx| {
+            synced.await;
             // 一台一台存：存不了的接着存别的，最后一起报（主机已经加上了，可以在主机设置里补存）
             let (failed, err): (Vec<String>, Option<String>) = match conn {
                 Some(conn) => {
                     let (mut failed, mut last) = (Vec::new(), None);
-                    for (server, name, secret) in &secrets {
-                        let saved = conn.ssh_secret(&server.id, Some(secret.as_str())).await;
+                    for (host, secret) in &secrets {
+                        let saved = conn.ssh_secret(&host.id, Some(secret.as_str())).await;
                         if let Err(err) = saved {
-                            failed.push(name.clone());
+                            failed.push(host.name.clone());
                             last = Some(format!("{err:#}"));
                         }
                     }
                     (failed, last)
                 }
-                // 钥匙圈锁着时要等用户，不在界面线程上存
-                None if local => {
-                    let save = async move {
-                        let (mut failed, mut last) = (Vec::new(), None);
-                        for (server, name, secret) in &secrets {
-                            if let Err(err) = fr_ui::secrets::set(server, secret) {
-                                failed.push(name.clone());
-                                last = Some(err);
-                            }
-                        }
-                        (failed, last)
-                    };
-                    cx.background_spawn(save).await
-                }
                 None => {
-                    let names = secrets.iter().map(|(_, name, _)| name.clone()).collect();
+                    let names = secrets.iter().map(|(host, _)| host.name.clone()).collect();
                     (names, Some(tr("主机未连接").to_string()))
                 }
             };

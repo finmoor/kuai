@@ -34,8 +34,6 @@ pub(crate) struct Spot {
     pub(crate) host: Option<String>,
     /// 完整的路径
     pub(crate) path: String,
-    /// 这边存着的密码、口令（见 [`fr_ui::app_state::AppState::ssh_secrets`]）
-    pub(crate) secrets: BTreeMap<String, String>,
 }
 
 impl Spot {
@@ -45,7 +43,6 @@ impl Spot {
                 host: self.host.clone(),
                 path: path.to_string(),
             },
-            secrets: self.secrets.clone(),
             ..Default::default()
         }
     }
@@ -128,8 +125,6 @@ async fn copy(
     stop: &Stop,
     report: &mut (dyn FnMut(SftpProgress) + Send),
 ) -> Result<(u32, u64)> {
-    let mut secrets = from.secrets;
-    secrets.extend(to.secrets);
     let ask = SftpCopy {
         from: Place {
             host: from.host,
@@ -140,7 +135,7 @@ async fn copy(
             path: to.path,
         },
         overwrite,
-        secrets,
+        secrets: BTreeMap::new(),
     };
     // 取消时丢掉这个流，kuaid 那边跟着停下
     let mut stream = from.conn.sftp_copy(ask);

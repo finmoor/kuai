@@ -415,6 +415,10 @@ pub struct Settings {
     /// （见 `AppState::hand_over_secrets`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) old_secrets: Vec<String>,
+    /// Linux：钥匙圈里 SSH 页主机的密码、口令都已交给本机的 kuaid（见
+    /// `AppState::hand_over_ssh_secrets`）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ssh_secrets_moved: bool,
     /// 这台电脑为各台主机记的：上次打开的目录、映射到本机的目录
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) host_prefs: Vec<HostPrefs>,
@@ -1015,6 +1019,7 @@ impl Default for Settings {
             unconfirmed: Default::default(),
             old_servers: Vec::new(),
             old_secrets: Vec::new(),
+            ssh_secrets_moved: false,
             host_prefs: Vec::new(),
             repos: Vec::new(),
             open_tabs: Vec::new(),

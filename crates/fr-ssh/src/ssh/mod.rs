@@ -721,7 +721,6 @@ impl SshPage {
         let view = cx.new(|cx| {
             TerminalView::new(
                 move |cx| {
-                    let secrets = app.read(cx).ssh_secrets(&home, &host);
                     let connecting = app.update(cx, |app, cx| app.ssh_connect(&home, cx));
                     Ok(Launch {
                         connect: connecting.boxed_local(),
@@ -735,7 +734,7 @@ impl SshPage {
                         archive: None,
                         ssh: Some(SshLaunch {
                             host: host.clone(),
-                            secrets,
+                            secrets: Default::default(),
                             dir: dir.clone(),
                         }),
                     })

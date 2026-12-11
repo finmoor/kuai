@@ -72,7 +72,7 @@ impl SshPage {
                     let asked = this.update(cx, |this, cx| {
                         let app = this.app.read(cx);
                         let conn = app.ssh_conn(&home)?;
-                        Some(conn.ssh_load(&id, app.ssh_secrets(&home, &id)))
+                        Some(conn.ssh_load(&id, Default::default()))
                     });
                     let Ok(stream) = asked else {
                         return;
