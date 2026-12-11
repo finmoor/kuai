@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use fr_core::agent::{AskKind, Body, ChoiceKind, EditOp, Model, Set, ToolClass};
+use fr_core::agent::{AskKind, Body, ChoiceKind, Model, Set};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::{fonts, ui};
@@ -23,8 +23,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::model;
+use super::model::choice_label;
 use super::picker::{self, Trigger};
-use super::render::{COLUMN, diff_view, tool_name};
+use super::render::{COLUMN, diff_view};
 use super::{ChatView, attach};
 
 /// 确认框里要做的事（命令、对比）最高这么高，再多在框里滚
@@ -622,59 +623,6 @@ impl ChatView {
 
     // ---------- 确认、提问 ----------
 
-    /// 程序给的说明只是重复了要改的文件、要运行的命令（Claude Code 改文件时说明就是路径）。
-    fn repeats(&self, ask: &fr_core::agent::Ask, detail: &str) -> bool {
-        let norm = |text: &str| text.trim().replace('\\', "/").to_lowercase();
-        let detail = norm(detail);
-        if detail.is_empty() {
-            return true;
-        }
-        let cwd = self.cwd().to_string();
-        match self.state.item(&ask.item).map(|item| &item.body) {
-            Some(Body::Edit { files, .. }) => files.iter().any(|file| {
-                norm(&file.path) == detail || norm(&model::short_path(&file.path, &cwd)) == detail
-            }),
-            Some(Body::Command { command, .. }) => norm(command) == detail,
-            Some(Body::Tool { target, .. }) => norm(target) == detail,
-            _ => false,
-        }
-    }
-
-    /// 确认框的标题：按要做的事说。
-    fn ask_title(&self, ask: &fr_core::agent::Ask) -> String {
-        let item = self.state.item(&ask.item);
-        let cwd = match self.state.info.cwd.is_empty() {
-            true => self.entry.path.clone(),
-            false => self.state.info.cwd.clone(),
-        };
-        match item.map(|item| &item.body) {
-            Some(Body::Command { .. }) => tr("允许运行命令？").to_string(),
-            Some(Body::Edit { files, .. }) => match files.as_slice() {
-                [file] => {
-                    let path = model::short_path(&file.path, &cwd);
-                    match file.op {
-                        EditOp::Add => tf!("允许新建 {path}？", path),
-                        EditOp::Delete => tf!("允许删除 {path}？", path),
-                        _ => tf!("允许修改 {path}？", path),
-                    }
-                }
-                [] => tr("允许修改文件？").to_string(),
-                files => tf!("允许修改 {n} 个文件？", n = files.len().to_string()),
-            },
-            Some(Body::Tool {
-                class: ToolClass::Fetch | ToolClass::Web,
-                ..
-            }) => tr("允许访问网页？").to_string(),
-            Some(Body::Tool { name, .. }) => tf!("允许调用 {name}？", name = tool_name(name)),
-            _ => match &ask.kind {
-                AskKind::Approve { title, .. } if !title.is_empty() => {
-                    tf!("允许 {title}？", title = tool_name(title))
-                }
-                _ => tr("是否允许？").to_string(),
-            },
-        }
-    }
-
     /// 卡片最上面的确认、计划、提问。
     fn render_ask(&mut self, ask: &fr_core::agent::Ask, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -707,16 +655,16 @@ impl ChatView {
             .border_color(border);
         match &ask.kind {
             AskKind::Approve { detail, .. } => {
-                let title = self.ask_title(ask);
+                let title = self.ctx().ask_title(ask);
                 // 程序给的说明只是重复了路径、命令的不再写一遍
-                let detail = match self.repeats(ask, detail) {
+                let detail = match self.ctx().repeats(ask, detail) {
                     true => String::new(),
                     false => detail.clone(),
                 };
                 let body = self.state.item(&ask.item).map(|item| item.body.clone());
                 let what: Option<AnyElement> = match body {
-                    Some(Body::Command { command, .. }) => {
-                        let code = self.linked_code(&key("command"), &command, cx);
+                    Some(ref body) if let Some(command) = model::command_of(body) => {
+                        let code = self.linked_code(&key("command"), command, cx);
                         Some(command_box(code, cx))
                     }
                     Some(Body::Edit { files, .. }) => {
@@ -1006,38 +954,6 @@ impl ChatView {
             AskKind::Unknown => Vec::new(),
         }
     }
-}
-
-/// 确认的一个选项怎么写。`plan`：批准计划的选项。
-fn choice_label(kind: ChoiceKind, label: &str, plan: bool) -> String {
-    let scope = middle_cut(label.trim(), 48);
-    match (kind, plan) {
-        (ChoiceKind::Session, true) => tr("批准，并自动接受修改").to_string(),
-        (ChoiceKind::Allow, _) => tr("批准").to_string(),
-        (ChoiceKind::Session, false) if scope.is_empty() => {
-            tr("批准，本次会话不再询问").to_string()
-        }
-        (ChoiceKind::Session, false) => tf!("批准，本次会话不再询问：{scope}", scope),
-        (ChoiceKind::Always, _) if scope.is_empty() => tr("批准，以后不再询问").to_string(),
-        (ChoiceKind::Always, _) => tf!("批准，以后不再询问：{scope}", scope),
-        (ChoiceKind::Deny, _) => tr("拒绝").to_string(),
-        (ChoiceKind::Abort, _) => tr("拒绝并停止").to_string(),
-        (ChoiceKind::Other, _) if scope.is_empty() => tr("其他").to_string(),
-        (ChoiceKind::Other, _) => scope,
-    }
-}
-
-/// 太长的把中间换成「…」，留下开头和结尾。
-fn middle_cut(text: &str, max: usize) -> String {
-    let count = text.chars().count();
-    if count <= max {
-        return text.to_string();
-    }
-    let head = max / 3;
-    let tail = max - head - 1;
-    let start: String = text.chars().take(head).collect();
-    let end: String = text.chars().skip(count - tail).collect();
-    format!("{start}…{end}")
 }
 
 /// 额度时段怎么说：「5h」→「5 小时」，「7d」→「本周」。
@@ -1396,19 +1312,10 @@ fn modes_section(
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{ChoiceKind, choice_label, limit_label};
+    use super::limit_label;
 
     #[test]
-    fn 选项的说法() {
-        assert_eq!(choice_label(ChoiceKind::Allow, "", false), "批准");
-        assert!(choice_label(ChoiceKind::Always, "npm test", false).contains("npm test"));
-        let long = "a".repeat(100);
-        assert!(
-            choice_label(ChoiceKind::Session, &long, false)
-                .chars()
-                .count()
-                < 80
-        );
+    fn 额度时段的说法() {
         assert_eq!(limit_label("5h"), "5 小时");
     }
 }

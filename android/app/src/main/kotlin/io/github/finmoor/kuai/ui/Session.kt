@@ -39,7 +39,7 @@ private class Found(val group: SessionGroup, val row: SessionRow)
 /** 列表里最后一次见到的样子：会话从列表里没了（结束了）也照样显示顶栏。 */
 private class Last(var found: Found? = null)
 
-/** 打开的会话：顶栏（返回、程序图标、名字、仓库和主机），下面是终端。 */
+/** 打开的会话：顶栏（返回、程序图标、名字、仓库和主机），下面是对话或终端。 */
 @Composable
 fun SessionScreen(core: Core, host: HostView, id: String, groups: List<SessionGroup>?, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
@@ -48,7 +48,8 @@ fun SessionScreen(core: Core, host: HostView, id: String, groups: List<SessionGr
     val found = last.found
     Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
         Header(found, host.name, onBack)
-        TerminalBody(core, host.id, id)
+        // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
+        if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id) else TerminalBody(core, host.id, id)
     }
 }
 
@@ -90,6 +91,3 @@ private fun Header(found: Found?, hostName: String, onBack: () -> Unit) {
         }
     }
 }
-
-/** 这一行点进去能打开（对话会话第 3 步做）。 */
-fun SessionRow.opens(): Boolean = !chat

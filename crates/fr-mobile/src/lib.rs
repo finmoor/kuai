@@ -7,7 +7,9 @@
 
 pub mod app;
 pub mod board;
+pub mod chat;
 pub mod hosts;
+pub mod md;
 pub mod ssh;
 pub mod term;
 

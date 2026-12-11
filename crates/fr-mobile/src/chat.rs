@@ -1,0 +1,1412 @@
+//! 手机上打开的一个对话会话：订阅 kuaid 推来的事件，照电脑版同一套规则（[`fr_core::agent_view`]）排成一行行
+//! （[`ChatRow`]）交给界面。只推变了的尾部（[`ChatListener::rows_changed`]）：逐字输出时只有最后几行在变。
+//!
+//! 进行中那一行（「正在处理 · 12 秒」「等待确认 · …」）和要回答的事（确认、提问、计划）放在
+//! [`ChatInfo`] 里，干活时每秒重算一次。
+
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use fr_channel::Connection;
+use fr_core::agent::{
+    self, Answer, Ask, AskKind, Body, ChoiceKind, EditOp, Event, Hunk, Item, NewImage, Set, Status,
+    TodoState,
+};
+use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step};
+use fr_core::i18n::tr;
+use fr_core::tf;
+use futures::StreamExt as _;
+
+use crate::board::now_ms;
+use crate::md::{self, MdBlock};
+use crate::ssh::runtime;
+use crate::term::TermPhase;
+
+/// 画面变了以后最多攒这么久再交给界面
+const FRAME: Duration = Duration::from_millis(50);
+/// 命令、工具的输出最多给最后这么多行
+const OUTPUT_LINES: usize = 60;
+/// 一个文件的对比最多给这么多行
+const DIFF_LINES: usize = 150;
+/// 刚发的话多久还没出现在会话里就不再淡显
+const PENDING: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum StepIcon {
+    FileText,
+    Search,
+    FolderSearch,
+    Globe,
+    Wrench,
+    FilePlus,
+    FileMinus,
+    ArrowRightLeft,
+    Pencil,
+    Terminal,
+    ListTodo,
+    Brain,
+    Bot,
+    Plug,
+    ShieldAlert,
+    Circle,
+}
+
+impl From<Glyph> for StepIcon {
+    fn from(glyph: Glyph) -> StepIcon {
+        match glyph {
+            Glyph::FileText => StepIcon::FileText,
+            Glyph::Search => StepIcon::Search,
+            Glyph::FolderSearch => StepIcon::FolderSearch,
+            Glyph::Globe => StepIcon::Globe,
+            Glyph::Wrench => StepIcon::Wrench,
+            Glyph::FilePlus => StepIcon::FilePlus,
+            Glyph::FileMinus => StepIcon::FileMinus,
+            Glyph::ArrowRightLeft => StepIcon::ArrowRightLeft,
+            Glyph::Pencil => StepIcon::Pencil,
+            Glyph::Terminal => StepIcon::Terminal,
+            Glyph::ListTodo => StepIcon::ListTodo,
+            Glyph::Brain => StepIcon::Brain,
+            Glyph::Bot => StepIcon::Bot,
+            Glyph::Plug => StepIcon::Plug,
+            Glyph::ShieldAlert => StepIcon::ShieldAlert,
+            Glyph::Circle => StepIcon::Circle,
+        }
+    }
+}
+
+/// 过程里一步的一行（见 [`fr_core::agent_view::Line`]）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LineView {
+    pub icon: StepIcon,
+    pub busy: bool,
+    pub waiting: bool,
+    pub verb: String,
+    pub target: String,
+    pub mono: bool,
+    pub path: bool,
+    pub added: u32,
+    pub removed: u32,
+    pub note: String,
+    pub chip: Option<String>,
+}
+
+impl From<Line> for LineView {
+    fn from(line: Line) -> LineView {
+        LineView {
+            icon: line.icon.into(),
+            busy: line.busy,
+            waiting: line.waiting,
+            verb: line.verb,
+            target: line.target,
+            mono: line.mono,
+            path: line.path,
+            added: line.added,
+            removed: line.removed,
+            note: line.note,
+            chip: line.chip,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum StepView {
+    /// 一步：一行，点开看 `detail`（没有的不能点）
+    Line {
+        key: String,
+        line: LineView,
+        detail: Option<StepDetail>,
+    },
+    /// 过程中间说的话
+    Say { key: String, md: Vec<MdBlock> },
+    /// 过程里的提示、出错
+    Note {
+        key: String,
+        text: String,
+        warn: bool,
+        error: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum StepDetail {
+    /// 命令（多行的才给）、输出的最后几行、说明
+    Output {
+        command: String,
+        output: String,
+        note: String,
+    },
+    /// 思考的内容
+    Text {
+        text: String,
+    },
+    Markdown {
+        md: Vec<MdBlock>,
+    },
+    Diff {
+        files: Vec<FileView>,
+    },
+    /// 连着的几次读取、搜索：每次一行
+    Lines {
+        lines: Vec<LineView>,
+    },
+    Todos {
+        todos: Vec<TodoView>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileView {
+    pub path: String,
+    pub icon: StepIcon,
+    pub added: u32,
+    pub removed: u32,
+    pub lines: Vec<DiffLine>,
+    /// 没给的行数
+    pub more: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiffKind {
+    Add,
+    Remove,
+    Context,
+    /// 两段之间
+    Gap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TodoView {
+    pub text: String,
+    pub state: TodoMark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TodoMark {
+    Pending,
+    Active,
+    Done,
+}
+
+/// 对话里的一行。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatRow {
+    User {
+        key: String,
+        text: String,
+        images: u32,
+    },
+    /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」，点开是 `steps`
+    Fold {
+        key: String,
+        label: String,
+        failed: bool,
+        steps: Vec<StepView>,
+    },
+    /// 进行中的一轮里的一步
+    Step {
+        key: String,
+        step: StepView,
+    },
+    /// 进行中的一轮里连着的几次工具调用：一行，点开是 `steps`
+    Run {
+        key: String,
+        line: LineView,
+        steps: Vec<StepView>,
+    },
+    Answer {
+        key: String,
+        md: Vec<MdBlock>,
+    },
+    Plan {
+        key: String,
+        md: Vec<MdBlock>,
+    },
+    /// 回答下面的复制
+    Copy {
+        key: String,
+        text: String,
+    },
+    /// 这一轮改了的文件
+    Changes {
+        key: String,
+        files: Vec<FileView>,
+    },
+    Notice {
+        key: String,
+        text: String,
+        warn: bool,
+    },
+    Error {
+        key: String,
+        text: String,
+    },
+    /// 排着队的话
+    Queued {
+        key: String,
+        text: String,
+    },
+    /// 刚发出去、还没到的话
+    Pending {
+        key: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatStatus {
+    Starting,
+    Idle,
+    Running,
+    Waiting,
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ActivityKind {
+    /// 在干活、在启动：转圈
+    Busy,
+    /// 等确认、等回答：提醒的颜色
+    Waiting,
+    /// 等代理就绪
+    Proxy,
+}
+
+/// 最下面进行中的那一行。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Activity {
+    pub kind: ActivityKind,
+    pub text: String,
+    /// 后面带「停止」
+    pub stop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatInfo {
+    pub status: ChatStatus,
+    /// 程序的名字（Claude、Codex……）
+    pub agent: String,
+    pub model: String,
+    pub error: String,
+    /// 休眠了：发送即恢复
+    pub slept: bool,
+    /// 在干活、在等人：发送是排队或插话，按钮是停止
+    pub busy: bool,
+    /// 干活时说的话插进这一轮（不是排队到本轮结束后）
+    pub steer: bool,
+    pub activity: Option<Activity>,
+    /// 用量到上限停下的：什么时候自动继续（1970 年以来的秒数）
+    pub resume_at: Option<u64>,
+    /// 要回答的事，最前面的是现在要答的
+    pub asks: Vec<AskView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AskView {
+    pub id: String,
+    pub kind: AskViewKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum AskViewKind {
+    /// 批准一次工具调用：`what` 是命令、地址这些，改文件的给对比
+    Approve {
+        title: String,
+        what: String,
+        files: Vec<FileView>,
+        detail: String,
+        allow: Option<ChoiceView>,
+        deny: Option<ChoiceView>,
+        others: Vec<ChoiceView>,
+    },
+    Plan {
+        md: Vec<MdBlock>,
+        allow: Option<ChoiceView>,
+        deny: Option<ChoiceView>,
+        others: Vec<ChoiceView>,
+    },
+    Question {
+        title: String,
+        questions: Vec<QuestionView>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChoiceView {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QuestionView {
+    pub header: String,
+    pub text: String,
+    pub options: Vec<OptionView>,
+    pub multi: bool,
+    /// 能自己写
+    pub other: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OptionView {
+    pub label: String,
+    pub detail: String,
+}
+
+/// 附的一张图。
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ImageInput {
+    pub mime: String,
+    pub data: Vec<u8>,
+    pub name: String,
+}
+
+#[uniffi::export(with_foreign)]
+pub trait ChatListener: Send + Sync {
+    /// 从第 `from` 行起换成 `rows`（前面的不变）
+    fn rows_changed(&self, from: u32, rows: Vec<ChatRow>);
+    fn info_changed(&self, info: ChatInfo);
+    fn phase_changed(&self, phase: TermPhase);
+    /// 发送、回答没成功：一句话
+    fn failed(&self, message: String);
+}
+
+/// 一个打开着的对话会话（界面拿着 [`ChatHandle`]，关掉时 `close()` 放下；核心记着弱引用：重连时找得到它）。
+pub(crate) struct Shared {
+    pub(crate) id: String,
+    listener: Arc<dyn ChatListener>,
+    state: Mutex<ChatState>,
+    /// 算好、交给界面在这把锁里一起做：两次推送交到的先后和算的先后一致（行是按上次的接着改的）
+    out: Mutex<()>,
+}
+
+struct ChatState {
+    chat: agent::State,
+    /// 会话列表里的工作目录（会话自己报的为空时用）
+    cwd: String,
+    conn: Option<Arc<Connection>>,
+    pump: Option<tokio::task::JoinHandle<()>>,
+    /// 每秒重算进行中那一行
+    ticker: Option<tokio::task::JoinHandle<()>>,
+    attached: u64,
+    loaded: bool,
+    /// 主机的钟比这边快多少毫秒
+    skew: i64,
+    pending: Option<(String, Instant)>,
+    phase: TermPhase,
+    scheduled: bool,
+    rows: Vec<ChatRow>,
+    info: Option<ChatInfo>,
+}
+
+impl Shared {
+    pub(crate) fn new(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
+        Arc::new(Shared {
+            id: id.to_string(),
+            listener,
+            state: Mutex::new(ChatState {
+                chat: agent::State::default(),
+                cwd: cwd.to_string(),
+                conn: None,
+                pump: None,
+                ticker: None,
+                attached: 0,
+                loaded: false,
+                skew: 0,
+                pending: None,
+                phase: TermPhase::Connecting,
+                scheduled: false,
+                rows: Vec::new(),
+                info: None,
+            }),
+            out: Mutex::new(()),
+        })
+    }
+
+    fn set_phase(&self, phase: TermPhase) {
+        let _out = self.out.lock().unwrap();
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.phase == phase {
+                return;
+            }
+            state.phase = phase.clone();
+        }
+        self.listener.phase_changed(phase);
+    }
+
+    /// 接上（打开时、重连以后）：kuaid 先给整份。
+    pub(crate) fn attach(self: &Arc<Self>, conn: Arc<Connection>) {
+        let (stream, round) = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(pump) = state.pump.take() {
+                pump.abort();
+            }
+            state.conn = Some(conn.clone());
+            state.attached += 1;
+            (conn.agent_watch(&self.id), state.attached)
+        };
+        self.set_phase(TermPhase::Connecting);
+        let pump = runtime().spawn(pump(Arc::downgrade(self), conn, stream, round));
+        let mut state = self.state.lock().unwrap();
+        if state.attached == round {
+            state.pump = Some(pump);
+        }
+    }
+
+    /// 主机断开了：留着现在的样子，等重连后再接。
+    pub(crate) fn detach(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(pump) = state.pump.take() {
+                pump.abort();
+            }
+            state.conn = None;
+            state.attached += 1;
+        }
+        self.set_phase(TermPhase::Connecting);
+    }
+
+    fn current(&self, round: u64) -> bool {
+        self.state.lock().unwrap().attached == round
+    }
+
+    fn apply(self: &Arc<Self>, events: Vec<Event>) {
+        let first = {
+            let mut state = self.state.lock().unwrap();
+            let first = !state.loaded;
+            for event in events {
+                if let Event::Snapshot(snapshot) = &event {
+                    if snapshot.now > 0 {
+                        state.skew = snapshot.now as i64 - now_ms() as i64;
+                    }
+                    state.loaded = true;
+                }
+                state.chat.apply(event);
+            }
+            first && state.loaded
+        };
+        if first {
+            self.set_phase(TermPhase::Live);
+        }
+        self.schedule();
+    }
+
+    /// 变了：攒 [`FRAME`] 再交给界面。
+    fn schedule(self: &Arc<Self>) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.scheduled {
+                return;
+            }
+            state.scheduled = true;
+        }
+        let weak = Arc::downgrade(self);
+        runtime().spawn(async move {
+            tokio::time::sleep(FRAME).await;
+            if let Some(shared) = weak.upgrade() {
+                shared.push();
+            }
+        });
+    }
+
+    fn push(self: &Arc<Self>) {
+        let out = self.out.lock().unwrap();
+        let (from, rows, info, busy) = {
+            let mut state = self.state.lock().unwrap();
+            state.scheduled = false;
+            if !state.loaded {
+                return;
+            }
+            // 刚发的话已经在会话里了（或者排上了队）、等太久了：不再单独显示
+            if let Some((text, at)) = &state.pending {
+                let text = text.trim();
+                let arrived = state.chat.items.iter().rev().take(8).any(
+                    |item| matches!(&item.body, Body::User { text: said, .. } if said.trim() == text),
+                ) || state.chat.info.queued.iter().any(|q| q.text.trim() == text);
+                if arrived || at.elapsed() >= PENDING {
+                    state.pending = None;
+                }
+            }
+            let rows = rows_of(&state);
+            let info = info_of(&state);
+            let from = state
+                .rows
+                .iter()
+                .zip(&rows)
+                .position(|(old, new)| old != new)
+                .unwrap_or(state.rows.len().min(rows.len()));
+            let changed_rows = from < rows.len() || rows.len() != state.rows.len();
+            let tail = rows[from..].to_vec();
+            state.rows = rows;
+            let info_changed = state.info.as_ref() != Some(&info);
+            state.info = Some(info.clone());
+            let busy = info.busy;
+            (
+                changed_rows.then_some(from),
+                tail,
+                info_changed.then_some(info),
+                busy,
+            )
+        };
+        if let Some(from) = from {
+            self.listener.rows_changed(from as u32, rows);
+        }
+        if let Some(info) = info {
+            self.listener.info_changed(info);
+        }
+        drop(out);
+        self.tick(busy);
+    }
+
+    /// 干活时每秒重算一次（「正在处理 · 12 秒」）；闲下来就停。
+    fn tick(self: &Arc<Self>, busy: bool) {
+        let mut state = self.state.lock().unwrap();
+        match (busy, state.ticker.is_some()) {
+            (true, false) => {
+                let weak = Arc::downgrade(self);
+                state.ticker = Some(runtime().spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        let Some(shared) = weak.upgrade() else {
+                            return;
+                        };
+                        shared.schedule();
+                    }
+                }));
+            }
+            (false, true) => {
+                if let Some(ticker) = state.ticker.take() {
+                    ticker.abort();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn conn(&self) -> Option<Arc<Connection>> {
+        self.state.lock().unwrap().conn.clone()
+    }
+
+    /// 发出一个请求，没成功时告诉界面。
+    fn call<F>(self: &Arc<Self>, call: F)
+    where
+        F: std::future::Future<Output = anyhow::Result<()>> + std::marker::Send + 'static,
+    {
+        let weak = Arc::downgrade(self);
+        runtime().spawn(async move {
+            if let Err(err) = call.await {
+                log::warn!("对话：{err:#}");
+                if let Some(shared) = weak.upgrade() {
+                    shared.listener.failed(format!("{err:#}"));
+                }
+            }
+        });
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap();
+        for task in [state.pump.take(), state.ticker.take()]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
+        }
+    }
+}
+
+/// 收事件。断了、会话结束了、换了一轮接法就停。
+async fn pump(
+    weak: Weak<Shared>,
+    conn: Arc<Connection>,
+    mut stream: fr_channel::AgentStream,
+    round: u64,
+) {
+    while let Some(item) = stream.next().await {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        if !shared.current(round) {
+            return;
+        }
+        match item {
+            Ok(events) => shared.apply(events),
+            Err(err) => {
+                let phase = match conn.is_alive() {
+                    true => TermPhase::Lost {
+                        reason: format!("{err:#}"),
+                    },
+                    false => TermPhase::Connecting,
+                };
+                shared.set_phase(phase);
+                return;
+            }
+        }
+    }
+    // 流正常结束：会话结束了
+    if let Some(shared) = weak.upgrade()
+        && shared.current(round)
+    {
+        shared.set_phase(TermPhase::Exited);
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct ChatHandle {
+    pub(crate) shared: Arc<Shared>,
+}
+
+#[uniffi::export]
+impl ChatHandle {
+    /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。
+    pub fn send(&self, text: String, images: Vec<ImageInput>) {
+        let Some(conn) = self.shared.conn() else {
+            return;
+        };
+        let images = images
+            .into_iter()
+            .map(|image| NewImage {
+                mime: image.mime,
+                data: fr_core::b64::encode(&image.data),
+                name: image.name,
+            })
+            .collect();
+        let send = agent::Send {
+            id: self.shared.id.clone(),
+            text: text.clone(),
+            images,
+            no_resume: false,
+        };
+        self.shared.state.lock().unwrap().pending = Some((text, Instant::now()));
+        self.shared.schedule();
+        self.shared.call(conn.agent_send(&send));
+    }
+
+    /// 回答确认：选了 `choice`；`message` 是拒绝时附的话。
+    pub fn answer(&self, ask: String, choice: String, message: String) {
+        let Some(conn) = self.shared.conn() else {
+            return;
+        };
+        let answer = Answer {
+            id: self.shared.id.clone(),
+            ask,
+            choice,
+            message,
+            answers: Vec::new(),
+        };
+        self.shared.call(conn.agent_answer(&answer));
+    }
+
+    /// 回答提问：每个问题选的（或自己写的）；全空是跳过。
+    pub fn answer_questions(&self, ask: String, answers: Vec<Vec<String>>) {
+        let Some(conn) = self.shared.conn() else {
+            return;
+        };
+        let answer = Answer {
+            id: self.shared.id.clone(),
+            ask,
+            choice: String::new(),
+            message: String::new(),
+            answers,
+        };
+        self.shared.call(conn.agent_answer(&answer));
+    }
+
+    /// 停下这一轮。
+    pub fn stop(&self) {
+        if let Some(conn) = self.shared.conn() {
+            self.shared.call(conn.agent_stop(&self.shared.id));
+        }
+    }
+
+    /// 取消到点自动继续。
+    pub fn cancel_resume(&self) {
+        if let Some(conn) = self.shared.conn() {
+            let set = Set {
+                id: self.shared.id.clone(),
+                cancel_resume: true,
+                ..Set::default()
+            };
+            self.shared.call(conn.agent_set(&set));
+        }
+    }
+}
+
+// ---------- 排成一行行 ----------
+
+/// 会话现在的工作目录（路径写成相对它的）。
+fn cwd_of(state: &ChatState) -> &str {
+    match state.chat.info.cwd.is_empty() {
+        true => &state.cwd,
+        false => &state.chat.info.cwd,
+    }
+}
+
+/// 程序在干活、在等人回答。
+fn live(state: &ChatState) -> bool {
+    let chat = &state.chat;
+    chat.info.status.busy() || chat.info.status == Status::Waiting || !chat.asks.is_empty()
+}
+
+fn rows_of(state: &ChatState) -> Vec<ChatRow> {
+    let chat = &state.chat;
+    let items = &chat.items;
+    let ctx = Ctx {
+        items,
+        cwd: cwd_of(state),
+        asked: chat.asks.first().map_or("", |ask| ask.item.as_str()),
+    };
+    let mut rows = Vec::new();
+    for block in view::blocks(items, live(state)) {
+        let turn = match block {
+            Block::Plain(at) => {
+                rows.extend(plain_row(&items[at]));
+                continue;
+            }
+            Block::Turn(turn) => turn,
+        };
+        let key = turn
+            .first()
+            .map_or(String::new(), |at| items[at].id.clone());
+        if let Some(head) = turn.head
+            && let Body::User { text, images } = &items[head].body
+        {
+            rows.push(ChatRow::User {
+                key: items[head].id.clone(),
+                text: text.clone(),
+                images: images.len() as u32,
+            });
+        }
+        if turn.end == End::Running {
+            // 连着的几次工具调用只露最新的一步，点开列出这一段
+            let lives = view::live(items, &turn.steps);
+            let last = lives.len().checked_sub(1);
+            for (index, live) in lives.into_iter().enumerate() {
+                match live {
+                    // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
+                    Live::One(at) if ctx.waiting_in(turn.steps[at].items()).is_some() => {}
+                    Live::One(at) => {
+                        let step = step_view(&ctx, &turn.steps[at]);
+                        rows.push(ChatRow::Step {
+                            key: step_key(items, &turn.steps[at]),
+                            step,
+                        });
+                    }
+                    Live::Run(run) => {
+                        let line = ctx.run_line(&turn.steps, &run, Some(index) == last);
+                        let first = &items[turn.steps[run[0]].first()].id;
+                        rows.push(ChatRow::Run {
+                            key: format!("{first}~run"),
+                            line: line.into(),
+                            steps: run
+                                .iter()
+                                .map(|&at| step_view(&ctx, &turn.steps[at]))
+                                .collect(),
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+        // 结束了：过程折成一行，计划和回答照常显示
+        let has_steps = !turn.steps.is_empty();
+        let has_body = !turn.plans.is_empty() || !turn.answer.is_empty();
+        let fold = has_steps
+            || (has_body && matches!(turn.end, End::Done(_)))
+            || matches!(turn.end, End::Stopped(_) | End::Failed(_));
+        if fold {
+            let label = view::fold_label(turn.end, turn.tools(items));
+            let tools = turn.tools(items);
+            let label = match (matches!(turn.end, End::Done(_)), tools) {
+                (true, n) if n > 0 => tf!("{label} · {n} 步", label, n = n.to_string()),
+                _ => label,
+            };
+            rows.push(ChatRow::Fold {
+                key: format!("{key}~fold"),
+                label,
+                failed: matches!(turn.end, End::Failed(_)),
+                steps: turn
+                    .steps
+                    .iter()
+                    .map(|step| step_view(&ctx, step))
+                    .collect(),
+            });
+        }
+        for &at in turn.plans.iter() {
+            if let Body::Plan { text } = &items[at].body {
+                rows.push(ChatRow::Plan {
+                    key: items[at].id.clone(),
+                    md: md::parse(text),
+                });
+            }
+        }
+        let mut answers = Vec::new();
+        for &at in turn.answer.iter() {
+            match &items[at].body {
+                Body::Assistant { text } => {
+                    answers.push(text.trim().to_string());
+                    rows.push(ChatRow::Answer {
+                        key: items[at].id.clone(),
+                        md: md::parse(text),
+                    });
+                }
+                _ => rows.extend(plain_row(&items[at])),
+            }
+        }
+        if !answers.is_empty() {
+            rows.push(ChatRow::Copy {
+                key: format!("{key}~copy"),
+                text: answers.join("\n\n"),
+            });
+        }
+        if view::has_changes(items, &turn.steps) {
+            let files = view::changes(items, &turn.steps)
+                .into_iter()
+                .map(|change| {
+                    file_view(
+                        &view::short_path(&change.path, ctx.cwd),
+                        change.op,
+                        &change.hunks,
+                        change.added,
+                        change.removed,
+                    )
+                })
+                .collect();
+            rows.push(ChatRow::Changes {
+                key: format!("{key}~changes"),
+                files,
+            });
+        }
+    }
+    for queued in &chat.info.queued {
+        let text = match queued.images {
+            0 => queued.text.clone(),
+            n => tf!(
+                "{text}（{n} 张图片）",
+                text = queued.text.as_str(),
+                n = n.to_string()
+            ),
+        };
+        rows.push(ChatRow::Queued {
+            key: queued.id.clone(),
+            text,
+        });
+    }
+    if let Some((text, _)) = &state.pending {
+        rows.push(ChatRow::Pending {
+            key: "~pending".into(),
+            text: text.clone(),
+        });
+    }
+    rows
+}
+
+/// 一轮外的提示、出错。
+fn plain_row(item: &Item) -> Option<ChatRow> {
+    match &item.body {
+        Body::Notice { text, warn } => Some(ChatRow::Notice {
+            key: item.id.clone(),
+            text: text.clone(),
+            warn: *warn,
+        }),
+        Body::Error { text } => Some(ChatRow::Error {
+            key: item.id.clone(),
+            text: text.clone(),
+        }),
+        Body::Assistant { text } => Some(ChatRow::Answer {
+            key: item.id.clone(),
+            md: md::parse(text),
+        }),
+        _ => None,
+    }
+}
+
+fn step_key(items: &[Item], step: &Step) -> String {
+    let id = &items[step.first()].id;
+    match step {
+        Step::One(_) => id.clone(),
+        Step::Reads(_) => format!("{id}~reads"),
+        Step::Edits(_) => format!("{id}~edits"),
+    }
+}
+
+/// 过程里的一步：一行和点开看的。
+fn step_view(ctx: &Ctx, step: &Step) -> StepView {
+    let items = ctx.items;
+    let key = step_key(items, step);
+    let line = |detail: Option<StepDetail>| StepView::Line {
+        key: key.clone(),
+        line: ctx.step_line(step).into(),
+        detail,
+    };
+    match step {
+        Step::Reads(list) => match list.as_slice() {
+            [one] => line(tool_detail(&items[*one])),
+            list => line(Some(StepDetail::Lines {
+                lines: list
+                    .iter()
+                    .map(|&at| ctx.reads_line(&[at]).into())
+                    .collect(),
+            })),
+        },
+        Step::Edits(list) => {
+            let mut files = Vec::new();
+            for &at in list {
+                if let Body::Edit { files: edits, .. } = &items[at].body {
+                    files.extend(edits.iter().map(|file| {
+                        file_view(
+                            &view::short_path(&file.path, ctx.cwd),
+                            file.op,
+                            &file.hunks,
+                            file.added,
+                            file.removed,
+                        )
+                    }));
+                }
+            }
+            let detail = (!files.iter().all(|file| file.lines.is_empty()))
+                .then_some(StepDetail::Diff { files });
+            line(detail)
+        }
+        Step::One(at) => {
+            let item = &items[*at];
+            match &item.body {
+                Body::Assistant { text } => StepView::Say {
+                    key,
+                    md: md::parse(text),
+                },
+                Body::Plan { text } => StepView::Line {
+                    key: key.clone(),
+                    line: Line {
+                        mono: false,
+                        ..Line::new(Glyph::ListTodo, tr("计划"), "")
+                    }
+                    .into(),
+                    detail: Some(StepDetail::Markdown {
+                        md: md::parse(text),
+                    }),
+                },
+                Body::Notice { text, warn } => StepView::Note {
+                    key,
+                    text: text.clone(),
+                    warn: *warn,
+                    error: false,
+                },
+                Body::Error { text } => StepView::Note {
+                    key,
+                    text: text.clone(),
+                    warn: false,
+                    error: true,
+                },
+                Body::Reasoning { text } => {
+                    line((!text.trim().is_empty()).then(|| StepDetail::Text {
+                        text: text.trim().to_string(),
+                    }))
+                }
+                Body::Todo { todos } => line((!todos.is_empty()).then(|| {
+                    StepDetail::Todos {
+                        todos: todos
+                            .iter()
+                            .map(|todo| TodoView {
+                                text: todo.text.clone(),
+                                state: match todo.state {
+                                    TodoState::Done => TodoMark::Done,
+                                    TodoState::Active => TodoMark::Active,
+                                    _ => TodoMark::Pending,
+                                },
+                            })
+                            .collect(),
+                    }
+                })),
+                _ => line(tool_detail(item)),
+            }
+        }
+    }
+}
+
+/// 命令、工具点开看的：命令（多行的）、参数、输出的最后几行。
+fn tool_detail(item: &Item) -> Option<StepDetail> {
+    let (command, output, note) = match &item.body {
+        Body::Command {
+            command,
+            detail,
+            output,
+            ..
+        } => {
+            let command = match command.lines().count() > 1 {
+                true => command.clone(),
+                false => String::new(),
+            };
+            (command, output.as_str(), detail.clone())
+        }
+        Body::Tool { input, output, .. } => (pretty_json(input), output.as_str(), String::new()),
+        _ => return None,
+    };
+    let output = tail(output, OUTPUT_LINES);
+    if command.is_empty() && output.trim().is_empty() && note.is_empty() {
+        return None;
+    }
+    Some(StepDetail::Output {
+        command,
+        output,
+        note,
+    })
+}
+
+/// 参数 JSON 排成好看的；不是 JSON 的原样。
+fn pretty_json(input: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(input) {
+        Ok(serde_json::Value::Object(map)) if map.is_empty() => String::new(),
+        Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|_| input.to_string()),
+        Err(_) => input.trim().to_string(),
+    }
+}
+
+/// 最后 `max` 行（前面省掉的写一行「…」）。
+fn tail(text: &str, max: usize) -> String {
+    let text = text.trim_end();
+    let lines: Vec<&str> = text.lines().collect();
+    match lines.len() > max {
+        true => format!("…\n{}", lines[lines.len() - max..].join("\n")),
+        false => text.to_string(),
+    }
+}
+
+fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -> FileView {
+    let (icon, _) = view::edit_verb(op);
+    let mut lines = Vec::new();
+    let mut total = 0usize;
+    for (index, hunk) in hunks.iter().enumerate() {
+        if index > 0 {
+            total += 1;
+            if lines.len() < DIFF_LINES {
+                lines.push(DiffLine {
+                    kind: DiffKind::Gap,
+                    text: String::new(),
+                });
+            }
+        }
+        for line in &hunk.lines {
+            total += 1;
+            if lines.len() >= DIFF_LINES {
+                continue;
+            }
+            let (kind, text) = match line.split_at_checked(1) {
+                Some(("+", rest)) => (DiffKind::Add, rest),
+                Some(("-", rest)) => (DiffKind::Remove, rest),
+                Some((_, rest)) => (DiffKind::Context, rest),
+                None => (DiffKind::Context, ""),
+            };
+            lines.push(DiffLine {
+                kind,
+                text: text.to_string(),
+            });
+        }
+    }
+    FileView {
+        path: path.to_string(),
+        icon: icon.into(),
+        added,
+        removed,
+        more: total.saturating_sub(lines.len()) as u32,
+        lines,
+    }
+}
+
+// ---------- 状态和要回答的 ----------
+
+fn info_of(state: &ChatState) -> ChatInfo {
+    let chat = &state.chat;
+    let info = &chat.info;
+    let ctx = Ctx {
+        items: &chat.items,
+        cwd: cwd_of(state),
+        asked: chat.asks.first().map_or("", |ask| ask.item.as_str()),
+    };
+    let caps_name = chat
+        .caps
+        .model(&info.model)
+        .map(|model| model.label().to_string());
+    ChatInfo {
+        status: match info.status {
+            Status::Starting => ChatStatus::Starting,
+            Status::Idle => ChatStatus::Idle,
+            Status::Running => ChatStatus::Running,
+            Status::Waiting => ChatStatus::Waiting,
+            Status::Stopped | Status::Other => ChatStatus::Stopped,
+            Status::Failed => ChatStatus::Failed,
+        },
+        agent: info.agent.label().to_string(),
+        model: caps_name.unwrap_or_else(|| view::model_label(&info.model)),
+        error: info.error.clone(),
+        slept: info.slept,
+        busy: live(state),
+        steer: chat.caps.steer,
+        activity: activity(state, &ctx),
+        resume_at: info.resume.filter(|_| !live(state)),
+        asks: chat
+            .asks
+            .iter()
+            .map(|ask| ask_view(&ctx, info.agent, ask))
+            .collect(),
+    }
+}
+
+/// 最下面进行中的那一行（电脑版对话页最下面同一句）。
+fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
+    let chat = &state.chat;
+    let host_now = (now_ms() as i64 + state.skew).max(0) as u64;
+    if let Some(wait) = &chat.info.wait {
+        let waited = host_now.saturating_sub(wait.since) / 1000;
+        return Some(Activity {
+            kind: ActivityKind::Proxy,
+            text: tf!(
+                "等待代理就绪 · {proxy} · {time}",
+                proxy = wait.proxy,
+                time = fr_core::task_text::duration(waited)
+            ),
+            stop: false,
+        });
+    }
+    if !live(state) {
+        return None;
+    }
+    if let Some(ask) = chat.asks.first() {
+        let text = match &ask.kind {
+            AskKind::Question { .. } => tr("等待回答").to_string(),
+            AskKind::Plan { .. } => tr("等待确认计划").to_string(),
+            _ => match ctx.ask_doing(ask) {
+                Some(what) => tf!("等待确认 · {what}", what),
+                None => tr("等待确认").to_string(),
+            },
+        };
+        return Some(Activity {
+            kind: ActivityKind::Waiting,
+            text,
+            stop: false,
+        });
+    }
+    let starting = chat.info.status == Status::Starting;
+    let text = match starting {
+        true => tf!("正在启动 {name}", name = chat.info.agent.label()),
+        false => {
+            let secs = chat
+                .info
+                .turn
+                .map_or(0, |start| host_now.saturating_sub(start) / 1000);
+            tf!("正在处理 · {n} 秒", n = secs.to_string())
+        }
+    };
+    Some(Activity {
+        kind: ActivityKind::Busy,
+        text,
+        stop: !starting,
+    })
+}
+
+fn ask_view(ctx: &Ctx, agent: fr_core::agent::Agent, ask: &Ask) -> AskView {
+    let split = |choices: &[agent::Choice], plan: bool| {
+        let allow = choices
+            .iter()
+            .find(|choice| choice.kind == ChoiceKind::Allow)
+            .or_else(|| choices.first());
+        let deny = choices
+            .iter()
+            .find(|choice| choice.kind == ChoiceKind::Deny);
+        let view = |choice: &agent::Choice| ChoiceView {
+            id: choice.id.clone(),
+            label: view::choice_label(choice.kind, &choice.label, plan),
+        };
+        let others = choices
+            .iter()
+            .filter(|choice| {
+                Some(&choice.id) != allow.map(|c| &c.id) && Some(&choice.id) != deny.map(|c| &c.id)
+            })
+            .map(view)
+            .collect();
+        (allow.map(view), deny.map(view), others)
+    };
+    let kind = match &ask.kind {
+        AskKind::Approve {
+            detail, choices, ..
+        } => {
+            let (allow, deny, others) = split(choices, false);
+            let detail = match ctx.repeats(ask, detail) {
+                true => String::new(),
+                false => detail.clone(),
+            };
+            let (what, files) = match ctx.item(&ask.item).map(|item| &item.body) {
+                Some(body) if let Some(command) = view::command_of(body) => {
+                    (command.to_string(), Vec::new())
+                }
+                Some(Body::Edit { files, .. }) => (
+                    String::new(),
+                    files
+                        .iter()
+                        .map(|file| {
+                            file_view(
+                                &view::short_path(&file.path, ctx.cwd),
+                                file.op,
+                                &file.hunks,
+                                file.added,
+                                file.removed,
+                            )
+                        })
+                        .collect(),
+                ),
+                Some(Body::Tool { target, .. }) => (target.clone(), Vec::new()),
+                _ => (String::new(), Vec::new()),
+            };
+            AskViewKind::Approve {
+                title: ctx.ask_title(ask),
+                what,
+                files,
+                detail,
+                allow,
+                deny,
+                others,
+            }
+        }
+        AskKind::Plan { text, choices } => {
+            let (allow, deny, others) = split(choices, true);
+            AskViewKind::Plan {
+                md: md::parse(text),
+                allow,
+                deny,
+                others,
+            }
+        }
+        AskKind::Question { questions } => AskViewKind::Question {
+            title: tf!("{name} 的提问", name = agent.label()),
+            questions: questions
+                .iter()
+                .map(|question| QuestionView {
+                    header: question.header.clone(),
+                    text: question.text.clone(),
+                    options: question
+                        .options
+                        .iter()
+                        .map(|option| OptionView {
+                            label: option.label.clone(),
+                            detail: option.detail.clone(),
+                        })
+                        .collect(),
+                    multi: question.multi,
+                    other: question.other,
+                })
+                .collect(),
+        },
+        AskKind::Unknown => AskViewKind::Question {
+            title: tr("需要确认").to_string(),
+            questions: Vec::new(),
+        },
+    };
+    AskView {
+        id: ask.id.clone(),
+        kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatRow, ChatState, rows_of};
+    use fr_core::agent::{self, Body, Item, ToolClass, TurnEnd};
+
+    fn item(id: &str, body: Body) -> Item {
+        Item {
+            id: id.into(),
+            body,
+            ..Default::default()
+        }
+    }
+
+    fn state(items: Vec<Item>) -> ChatState {
+        ChatState {
+            chat: agent::State {
+                items,
+                ..agent::State::default()
+            },
+            cwd: "/w".into(),
+            conn: None,
+            pump: None,
+            ticker: None,
+            attached: 0,
+            loaded: true,
+            skew: 0,
+            pending: None,
+            phase: crate::term::TermPhase::Live,
+            scheduled: false,
+            rows: Vec::new(),
+            info: None,
+        }
+    }
+
+    #[test]
+    fn 结束了的一轮_问话_折叠_回答_复制() {
+        let items = vec![
+            item(
+                "u1",
+                Body::User {
+                    text: "看看".into(),
+                    images: Vec::new(),
+                },
+            ),
+            item(
+                "r1",
+                Body::Tool {
+                    class: ToolClass::Read,
+                    name: "Read".into(),
+                    target: "/w/src/a.rs".into(),
+                    detail: String::new(),
+                    input: String::new(),
+                    output: "fn a() {}".into(),
+                },
+            ),
+            item(
+                "t1",
+                Body::Assistant {
+                    text: "**好了**".into(),
+                },
+            ),
+            item(
+                "k1",
+                Body::Turn {
+                    ms: 2500,
+                    outcome: TurnEnd::Done,
+                },
+            ),
+        ];
+        let rows = rows_of(&state(items));
+        let kinds: Vec<&str> = rows
+            .iter()
+            .map(|row| match row {
+                ChatRow::User { .. } => "user",
+                ChatRow::Fold { .. } => "fold",
+                ChatRow::Answer { .. } => "answer",
+                ChatRow::Copy { .. } => "copy",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["user", "fold", "answer", "copy"]);
+        let ChatRow::Fold { label, steps, .. } = &rows[1] else {
+            panic!()
+        };
+        assert_eq!(label, "用时 2.5 秒 · 1 步");
+        let super::StepView::Line { line, detail, .. } = &steps[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (line.verb.as_str(), line.target.as_str()),
+            ("读取", "src/a.rs")
+        );
+        assert!(detail.is_some());
+    }
+}

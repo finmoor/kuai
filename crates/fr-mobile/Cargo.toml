@@ -20,6 +20,8 @@ anyhow.workspace = true
 alacritty_terminal.workspace = true
 futures.workspace = true
 log.workspace = true
+# 对话里的 Markdown：和电脑版（gpui-component）解析用的同一个
+markdown = "1"
 serde.workspace = true
 serde_json.workspace = true
 # 加密用 ring：交叉编译到安卓只要 NDK 的 clang，不像默认的 aws-lc-rs 还要 CMake

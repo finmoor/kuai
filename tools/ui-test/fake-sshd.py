@@ -4,7 +4,7 @@
 （「测试连接」只问系统的那一条）不接 kuaid，答一行 `KUAID-MISSING Linux x86_64` 就结束。
 
 用法：python fake-sshd.py <主目录> <kuaid 程序> <端口> [--password-env 变量名] [--kbd] [--pubkey 公钥文件]
-[--forward]
+[--forward] [--ed25519]
 设置文件里服务器的地址写 ssh://tester@127.0.0.1:<端口>。要装 paramiko。
 
 - 不带选项：谁登录都放行（none、publickey）。
@@ -12,6 +12,7 @@
   方式问，加 `--kbd` 改用 keyboard-interactive（很多 Linux 服务器是这样）。登录结果记在输出里。
 - `--pubkey 公钥文件`：只认这把密钥（publickey），别的都不行。配上带口令的私钥，测存着的私钥口令
   怎么自动回答。
+- `--ed25519`：主机密钥用 ed25519（手机版的 SSH 不带 RSA）。
 - `--forward`：当跳板机用：允许转接到 127.0.0.1 上的端口（`ssh -W` 要的 direct-tcpip）。
   两个实例一个当跳板机、一个当目标服务器，就能测经跳板机连接。
 - `<kuaid 程序>` 一般是本机编译的 `target/debug/kuaid.exe`（「服务器」就是 <主目录>）；也可以是
@@ -40,6 +41,7 @@ parser.add_argument('--password-env')
 parser.add_argument('--kbd', action='store_true')
 parser.add_argument('--pubkey')
 parser.add_argument('--forward', action='store_true')
+parser.add_argument('--ed25519', action='store_true')
 ARGS = parser.parse_args()
 HOME, KUAID, PORT = os.path.abspath(ARGS.home), os.path.abspath(ARGS.kuaid), ARGS.port
 PASSWORD = os.environ.get(ARGS.password_env) if ARGS.password_env else None
@@ -49,10 +51,16 @@ if ARGS.password_env and not PASSWORD:
 PUBKEY = open(ARGS.pubkey, encoding='utf-8').read().split()[1] if ARGS.pubkey else None
 # 主机密钥存在主目录旁边，重启这个脚本还是同一把；每次现生成的话，ssh 第二次连接就报
 # 「主机密钥变了」，要先去 known_hosts 里删掉上一把
-KEY_FILE = HOME.rstrip('\\/') + '.host_key'
-if not os.path.exists(KEY_FILE):
-    paramiko.RSAKey.generate(2048).write_private_key_file(KEY_FILE)
-HOST_KEY = paramiko.RSAKey(filename=KEY_FILE)
+if ARGS.ed25519:
+    KEY_FILE = HOME.rstrip('\\/') + '.host_key_ed25519'
+    if not os.path.exists(KEY_FILE):
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', KEY_FILE], check=True)
+    HOST_KEY = paramiko.Ed25519Key(filename=KEY_FILE)
+else:
+    KEY_FILE = HOME.rstrip('\\/') + '.host_key'
+    if not os.path.exists(KEY_FILE):
+        paramiko.RSAKey.generate(2048).write_private_key_file(KEY_FILE)
+    HOST_KEY = paramiko.RSAKey(filename=KEY_FILE)
 
 
 def log(*parts):

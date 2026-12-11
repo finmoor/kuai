@@ -177,9 +177,9 @@ fun TerminalBody(core: Core, host: String, id: String) {
 
 private fun megabytes(bytes: ULong): String = "${(bytes.toLong() + (1 shl 19)) shr 20} MB"
 
-/** 画面上方、下方的一条说明。 */
+/** 画面上方、下方的一条说明（终端、对话共用）。 */
 @Composable
-private fun Strip(
+internal fun Strip(
     @DrawableRes icon: Int?,
     text: String,
     spin: Boolean = false,
@@ -356,22 +356,24 @@ private fun InputBar(value: String, onChange: (String) -> Unit, enabled: Boolean
             .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                Text(stringResource(R.string.term_input_hint), color = p.mute, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                enabled = enabled,
-                singleLine = true,
-                textStyle = TextStyle(color = p.fg, fontSize = 15.sp, fontFamily = FontFamily.Monospace),
-                cursorBrush = SolidColor(p.acc),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-        }
+        val hint = stringResource(R.string.term_input_hint)
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            enabled = enabled,
+            singleLine = true,
+            textStyle = TextStyle(color = p.fg, fontSize = 15.sp, fontFamily = FontFamily.Monospace),
+            cursorBrush = SolidColor(p.acc),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
+            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            modifier = Modifier.weight(1f).focusRequester(focus),
+            decorationBox = { field ->
+                Box(Modifier.heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(hint, color = p.mute, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+                    field()
+                }
+            },
+        )
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
