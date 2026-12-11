@@ -37,8 +37,8 @@ fn now() -> u64 {
 struct Record {
     id: String,
     batch: String,
-    /// 临时公钥
-    key: String,
+    /// 临时公钥（不叫 `key`：和 [`Phase::Asked`] 里手机的公钥同名，摊平后重复）
+    temp_key: String,
     /// 跳板机：手机只许转发到这些地址
     #[serde(default)]
     forward: Vec<String>,
@@ -411,7 +411,7 @@ pub fn start(start: &Start) -> Result<Ticket> {
     let record = Record {
         id: id.clone(),
         batch: start.batch.clone(),
-        key,
+        temp_key: key,
         forward: start.forward.clone(),
         jump_only: start.jump_only && !start.forward.is_empty(),
         expires: now() + TTL,
@@ -449,7 +449,7 @@ pub fn list() -> Vec<State> {
 pub fn answer(answer: &Answer) -> Result<()> {
     let mut record = load(&answer.id)?;
     if !matches!(record.phase, Phase::Asked { .. }) {
-        bail!("{}", tr("手机还没交上公钥，或已处理过"));
+        bail!("{}", tr("手机尚未提交公钥，或已处理"));
     }
     record.phase = match answer.allow {
         true => Phase::Allowed,
@@ -610,8 +610,8 @@ fn pair_once(id: &str) -> Result<()> {
         let current = load(id)?;
         match current.phase {
             Phase::Allowed => break,
-            Phase::Denied => bail!("{}", tr("电脑上拒绝了")),
-            Phase::Expired => bail!("{}", tr("电脑上已作废")),
+            Phase::Denied => bail!("{}", tr("已在电脑上拒绝")),
+            Phase::Expired => bail!("{}", tr("已在电脑上作废")),
             _ if now() > until => {
                 save(&Record {
                     phase: Phase::Expired,
@@ -648,6 +648,27 @@ fn pair_once(id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 手机交上公钥以后进度文件读得回来() {
+        let record = Record {
+            id: "a1".into(),
+            batch: "b1".into(),
+            temp_key: "ssh-ed25519 AAAAtemp".into(),
+            forward: vec!["10.0.0.2:22".into()],
+            jump_only: true,
+            expires: 1,
+            phase: Phase::Asked {
+                name: "Pixel".into(),
+                key: "ecdsa-sha2-nistp256 AAAAphone".into(),
+                code: "0042".into(),
+            },
+        };
+        let text = serde_json::to_string(&record).unwrap();
+        let back: Record = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.phase, record.phase);
+        assert_eq!(back.temp_key, record.temp_key);
+    }
 
     #[test]
     fn 读一行里的公钥和注释() {
