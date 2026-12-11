@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath 项目 kuai 的工件配置「binaries」：签客户端 kuai.exe 和 Windows 版常驻程序 kuaid.exe。
+     发版流程（.github/workflows/release.yml）把这两个文件传成一个 GitHub 工件（zip）提交签名，
+     参数 version 取 Cargo.toml 的版本号。产品名、版本号和 exe 里嵌的不一致时 SignPath 拒签。
+     这个文件只是留底：要在 SignPath 网页上的项目里新建同名（slug：binaries）的工件配置，把内容贴进去。 -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="kuai.exe" product-name="Kuai" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="kuaid.exe" product-name="Kuai" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

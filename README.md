@@ -201,7 +201,7 @@ kuai task run nightly-review --wait         # 立即运行定时任务，等它�
 | 其他 Linux | `kuai-<版本>-linux-x64.AppImage` | 加上可执行权限后直接运行 |
 | Linux | `kuai-<版本>-linux-x64.tar.gz` | 解压版，运行其中的 `kuai` |
 
-程序未进行代码签名：首次运行时 Windows 可能提示「Windows 已保护你的电脑」，请点击「更多信息」，再点击「仍要运行」；下载的文件可与 Releases 页面上各文件旁显示的 SHA-256 核对。有新版本时，标题栏会显示更新提示，点击即可一键更新；主机上的 kuaid 无需单独更新。
+Windows 版由 SignPath.io 免费提供代码签名，证书由 SignPath Foundation 签发，详见[代码签名政策（Code signing policy）](CODE_SIGNING_POLICY.md)。接入签名之前的版本（2.6.0 及更早）没有签名：首次运行时 Windows 可能提示「Windows 已保护你的电脑」，请点击「更多信息」，再点击「仍要运行」。下载的文件可与 Releases 页面上各文件旁显示的 SHA-256 核对。有新版本时，标题栏会显示更新提示，点击即可一键更新；主机上的 kuaid 无需单独更新。
 
 <details>
 <summary><b>运行要求和安装细节</b></summary>
@@ -258,7 +258,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 - **主机上的程序接触不到电脑。** Kuai 的协议中只有电脑向主机发请求（主机一侧只会在需要密码时请你输入），主机上的程序（包括 Claude Code）不能反过来读写电脑上的文件；主机上的文件，只在你打开、下载或映射到本机时才到电脑上。终端的剪贴板读取请求（OSC 52）不应答，程序只能写入剪贴板，读不到其中的内容；终端中打印的网址和路径，由你点击才打开，转发主机的 `localhost` 端口前先询问。例外是 ssh-agent 转发：开启后（主机设置中的选项，或 `~/.ssh/config` 中的 `ForwardAgent yes`），连接期间主机上的程序可以用你的密钥登录其他机器，非必要不要开启。
 - **主机密钥。** 首次连接一台主机时，Kuai 显示其密钥指纹，确认后才记入 `known_hosts` 并继续连接；此后密钥发生变化，Kuai 拒绝连接。指纹可在主机上用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 查看（文件名随密钥类型而定）。
 - **密码和私钥口令**保存在 Windows 凭据管理器中，Linux 上保存在系统钥匙圈（Secret Service）或 `~/.kuai` 下仅本人可读的文件中，不写入设置文件，不出现在命令行和日志中。ssh-agent 转发默认关闭，可按主机开启。
-- **更新。** 新版本从 GitHub Releases 下载，安装前核对 SHA-256，核对不通过不安装。主机上的 kuaid 随客户端一同发布，经 SSH 上传，主机无需联网下载。安装包目前没有代码签名。
+- **更新。** 新版本从 GitHub Releases 下载，安装前核对 SHA-256，核对不通过不安装。主机上的 kuaid 随客户端一同发布，经 SSH 上传，主机无需联网下载。Windows 版的程序和安装程序有代码签名，见[代码签名政策](#代码签名政策code-signing-policy)。
 - **开源。** 客户端和 kuaid 的源码都在本仓库中，可自行审阅和构建。
 
 需要留意：Kuai 不限制终端中程序在主机上的行为。Claude Code 等程序在主机上拥有登录用户的全部权限，这一点与经 SSH 直接运行它们相同，也可以用 `kuai` 操作这台主机上的其他会话（例如向其他终端输入）；存放在主机上的密钥和令牌（git 凭据、API 密钥等）它同样可以使用，主机上只放项目需要的。
@@ -421,6 +421,10 @@ pwsh tools/package.ps1
 界面上新加一句话：源码里直接写中文、包上 `tr("…")`（带变量用 `tf!`），再到 `crates/fr-core/locales/en.json` 里补英文；没补的话 `cargo test -p fr-core` 会把缺的列出来。在 Git Bash 里给 Windows 程序传 `/data/...` 这类路径会被改写，所以上面测主机那条要加 `MSYS_NO_PATHCONV=1`。
 
 </details>
+
+## 代码签名政策（Code signing policy）
+
+Windows 版由 [SignPath.io](https://about.signpath.io/) 免费提供代码签名，证书由 [SignPath Foundation](https://signpath.org/) 签发。签名的是 `kuai.exe`、`kuaid.exe` 和安装程序，都由本仓库的发版工作流从源码编出，每次签名都要人工批准。提交者、审查者和批准者：[finmoor](https://github.com/finmoor)。Kuai 不收集使用数据，除你添加的主机和你发起的操作外只向 GitHub 检查更新，见上面的[安全](#安全)一节。完整内容见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
 
 ## 许可证
 

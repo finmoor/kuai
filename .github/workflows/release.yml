@@ -7,6 +7,10 @@
 # 不重跑测试：发版的提交推 main 时 CI 已经在两个平台上测过（ci.yml），这里等那次 CI 跑完，没过就不
 # 发布；标签可以推 main 以后马上打，CI 和打包同时跑。
 # 手动运行（workflow_dispatch）只编、只打包，不等 CI、不建 Release（即使选的是标签）：改了这个文件、打包脚本以后先这样试一遍。
+# 代码签名（CODE_SIGNING_POLICY.md）：仓库里配了 SignPath 的 secrets 才签，没配就和以前一样出不签名的包。
+# Windows 任务里签两次：先签 kuai.exe 和 kuaid.exe（签好的 kuaid 文件夹另传一份，Linux 包也用它，
+# 两个包里的 kuaid 才一字不差），打包后再签安装程序。每次都要在 SignPath 上有人批准，任务一直等着。
+# 推标签用正式证书（release-signing）；手动运行默认不签，可选测试证书或正式证书先试一遍。
 # 发布说明取自 CHANGELOG.md 里这个版本的那一节。GitHub 会给附件算 SHA-256（API 的 assets[].digest），
 # Kuai 升级时拿它核对下载的文件，所以不另传校验文件。
 name: Release
@@ -15,6 +19,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      signing_policy:
+        description: 签名（SignPath 的签名策略）：none 不签；test-signing 测试证书；release-signing 正式证书，要人批准
+        type: choice
+        options: [none, test-signing, release-signing]
+        default: none
 
 # 默认只读：测试、打包的两个任务跑第三方的工具和脚本，用不着改仓库、建 Release；只有 publish 要写
 permissions:
@@ -24,6 +34,11 @@ permissions:
 # 设置、另一个本机 kuaid，像是设置全丢了。各任务编完都用 --profile 核对一遍
 env:
   KUAI_RELEASE: "1"
+  # 签不签：配了 SIGNPATH_API_TOKEN，且是推标签、或手动运行时选了签名策略
+  SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' && (github.event_name == 'push' || (inputs.signing_policy != '' && inputs.signing_policy != 'none')) }}
+  SIGNPATH_SIGNING_POLICY: ${{ github.event_name == 'push' && 'release-signing' || inputs.signing_policy }}
+  # SignPath 上的项目名（slug）。组织 ID 和 API token 放在 secrets 里：SIGNPATH_ORGANIZATION_ID、SIGNPATH_API_TOKEN
+  SIGNPATH_PROJECT: kuai
 
 jobs:
   # 等这个提交在 CI 里的那次运行（推 main 时触发的）跑完：过了才发布；只在推标签时运行
@@ -142,9 +157,73 @@ jobs:
           name: kuaid
           path: kuaid-prebuilt
 
+      # ---- 签名（SIGN 为 true 时）：kuai.exe、kuaid.exe 放进一个工件交给 SignPath，按
+      # .signpath/artifact-configurations/binaries.xml 签，签好的下到 signed-binaries\
+      - name: 版本号
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: 准备要签名的程序
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force unsigned-binaries | Out-Null
+          Copy-Item target\release\fr-app.exe unsigned-binaries\kuai.exe
+          Copy-Item kuaid-prebuilt\x86_64-pc-windows-msvc\kuaid.exe unsigned-binaries\kuaid.exe
+
+      - name: 传上去等签名（程序）
+        id: unsigned-binaries
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-binaries
+          path: unsigned-binaries/
+          if-no-files-found: error
+
+      # 正式证书要在 SignPath 上批准，最多等一小时
+      - name: 签 kuai.exe、kuaid.exe
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-binaries
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      # 签好的 kuaid.exe 换进 kuaid 文件夹，整个文件夹另传一份给 Linux 任务（两个包的 kuaid 要一字不差）
+      - name: 换上签好的程序
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          foreach ($name in 'kuai.exe', 'kuaid.exe') {
+            $sig = Get-AuthenticodeSignature (Join-Path signed-binaries $name)
+            if ($sig.Status -ne 'Valid') { throw "$name 的签名不对：$($sig.Status) $($sig.StatusMessage)" }
+            "$name 签名人：$($sig.SignerCertificate.Subject)"
+          }
+          Copy-Item -Force signed-binaries\kuaid.exe kuaid-prebuilt\x86_64-pc-windows-msvc\kuaid.exe
+
+      - uses: actions/upload-artifact@v4
+        if: env.SIGN == 'true'
+        with:
+          name: kuaid-signed
+          path: kuaid-prebuilt/
+          if-no-files-found: error
+
       - name: 打包
         shell: pwsh
-        run: ./tools/package.ps1 -Kuaid kuaid-prebuilt
+        run: |
+          $package = @{ Kuaid = 'kuaid-prebuilt' }
+          if ($env:SIGN -eq 'true') { $package.Client = 'signed-binaries\kuai.exe' }
+          ./tools/package.ps1 @package
 
       # 窗口程序：发布版是 GUI 子系统，经文件拿它的输出
       - name: 核对是正式版
@@ -154,6 +233,42 @@ jobs:
           Start-Process target\release\fr-app.exe -ArgumentList '--profile' -Wait -NoNewWindow -RedirectStandardOutput $out
           $kind = (Get-Content $out -Raw).Trim()
           if ($kind -ne 'release') { throw "kuai.exe 不是正式版：$kind" }
+
+      # ---- 签安装程序（SIGN 为 true 时），按 .signpath/artifact-configurations/installer.xml
+      - name: 传上去等签名（安装程序）
+        id: unsigned-setup
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/kuai-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+      - name: 签安装程序
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-setup
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      - name: 换上签好的安装程序
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $name = "kuai-$env:VERSION-windows-x64-setup.exe"
+          $sig = Get-AuthenticodeSignature (Join-Path signed-setup $name)
+          if ($sig.Status -ne 'Valid') { throw "$name 的签名不对：$($sig.Status) $($sig.StatusMessage)" }
+          "$name 签名人：$($sig.SignerCertificate.Subject)"
+          Copy-Item -Force (Join-Path signed-setup $name) dist\
 
       - uses: actions/upload-artifact@v4
         with:
@@ -187,26 +302,28 @@ jobs:
       - name: 编界面程序
         run: cargo build --release -p fr-app
 
-      # 和 kuaid 任务同时开编，这里等它把 kuaid 传上来；它挂了就不打包
+      # 和 kuaid 任务同时开编，这里等它把 kuaid 传上来；它挂了就不打包。
+      # 签名时等 Windows 任务传上来的 kuaid-signed（里面的 kuaid.exe 签过名），要等人在 SignPath 上批准，等得久些
       - name: 等 kuaid
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$SIGN" = true ]; then artifact=kuaid-signed; job=windows; rounds=360; else artifact=kuaid; job=kuaid; rounds=120; fi
           api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          for i in $(seq 1 120); do
-            if gh api "$api/artifacts" --jq '.artifacts[].name' | grep -qx kuaid; then exit 0; fi
-            state=$(gh api "$api/jobs" --jq '.jobs[] | select(.name == "kuaid") | "\(.status) \(.conclusion // "")"')
-            echo "kuaid：$state"
-            case "$state" in completed*) echo "kuaid 任务没传上来"; exit 1 ;; esac
+          for i in $(seq 1 $rounds); do
+            if gh api "$api/artifacts" --jq '.artifacts[].name' | grep -qx "$artifact"; then exit 0; fi
+            state=$(gh api "$api/jobs" | jq -r --arg job "$job" '.jobs[] | select(.name == $job) | "\(.status) \(.conclusion // "")"')
+            echo "$job：$state"
+            case "$state" in completed*) echo "$job 任务没传上来 $artifact"; exit 1 ;; esac
             sleep 15
           done
-          echo "等了 30 分钟，kuaid 还没编好"
+          echo "等了 $((rounds / 4)) 分钟，$artifact 还没传上来"
           exit 1
 
       - uses: actions/download-artifact@v4
         with:
-          name: kuaid
+          name: ${{ env.SIGN == 'true' && 'kuaid-signed' || 'kuaid' }}
           path: kuaid-from-windows
 
       # AppImage 的打包程序和运行时：固定版本，核对校验值（GitHub 给附件记的 SHA-256）。换运行时的
@@ -269,6 +386,10 @@ jobs:
         run: |
           # 只放 CHANGELOG 里的条目；装哪个包、怎么装见 README
           ./tools/release-notes.ps1 $env:TAG.TrimStart('v') | Set-Content -Encoding utf8NoBOM notes.md
+          # 签了名的版本在下载页写上代码签名政策（SignPath Foundation 要求下载页上有这个链接）
+          if ($env:SIGN -eq 'true') {
+            Add-Content -Encoding utf8NoBOM notes.md "`n---`n`nWindows 版由 SignPath.io 免费提供代码签名，证书由 SignPath Foundation 签发。Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). [代码签名政策 / Code signing policy](https://github.com/$env:GITHUB_REPOSITORY/blob/main/CODE_SIGNING_POLICY.md)"
+          }
 
       - name: 传到 GitHub Releases
         shell: pwsh
