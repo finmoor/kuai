@@ -1118,11 +1118,6 @@ impl ManagerView {
                 machine = machine
             ));
         }
-        let terminals = fr_git::repo::parked_terminals_of(&entry, cx);
-        if terminals > 0 {
-            description.push('\n');
-            description.push_str(&tf!("{n} 个后台终端将一并结束。", n = terminals));
-        }
         // 开着它的标签页（各个窗口里）：有未保存的、正在做操作的先不移除；别的一起关掉
         let (tabs, busy) = (crate::windows::all(cx).iter())
             .filter_map(|open| open.workspace.upgrade())
@@ -1144,12 +1139,11 @@ impl ManagerView {
             tf!("从列表中移除 {name}？", name = &name),
             description,
             tr("移除"),
-            terminals > 0,
+            false,
             window,
             cx,
             move |cx| {
                 app.update(cx, |app, cx| app.remove_repo(&entry, cx));
-                fr_git::repo::end_parked_terminals(&entry, cx);
                 let entry = entry.clone();
                 cx.defer(move |cx| {
                     for open in crate::windows::all(cx) {

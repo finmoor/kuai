@@ -1,16 +1,13 @@
 //! 仓库标签页。
 //!
-//! 分 Git、终端、文件三页，侧栏里仓库名下面的切换（或者 Ctrl+`、Ctrl+Shift+E）来回切，每个标签页各记各的：
+//! 分 Git、文件两页（标题栏上的切换、Ctrl+Shift+E），每个标签页各记各的：
 //! - Git 页：左边是侧栏（仓库的名字、本地修改、所有提交、分支、远程分支、标签、贮藏），
 //!   从上到下占满；右边上面是工具栏（当前分支、获取、拉取、推送、贮藏……），下面按侧栏选中的项
 //!   显示本地修改（按文件、按块、按行暂存，提交）或提交历史（提交图、详情、改动）。
-//! - 终端页：侧栏里列着这个仓库的几个终端，右边是选中的那个，见 [`terminals`]。在仓库目录里的
-//!   shell，切回 Git 页、关标签页都不结束里面的程序，再到这个仓库的终端页时接上。本机仓库的
-//!   终端在退出 Kuai 时结束；服务器上的仓库的终端开在 kuaid 里，退出、断线它都接着跑。
 //! - 文件页：侧栏里是仓库目录的树，右边是打开的文件，能看、能小改、能上传下载，见 [`files`]。
 //!
 //! 工作区和它的仓库在窗口标题栏下面那一行标签上（`workspace/repo_tabs.rs`），侧栏里只有这个仓库的
-//! 内容。收起就整个藏起（标题栏左上角的按钮、Ctrl+Shift+B，或者把分隔条往左拖到头），三页都一样，
+//! 内容。收起就整个藏起（标题栏左上角的按钮、Ctrl+Shift+B，或者把分隔条往左拖到头），两页都一样，
 //! 见 [`layout`]。
 //!
 //! 本机仓库和服务器上的仓库共用这一套，经 [`Channel`] 执行 git。
@@ -73,7 +70,6 @@ pub use palette::{
     FILES_MAX, FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands,
 };
 pub use subs::{PARALLEL, Summary, summarize};
-pub use terminals::{end_parked_terminals, parked_terminals_of, parked_terminals_running};
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
@@ -127,8 +123,6 @@ enum Mode {
 enum Page {
     /// 侧栏、提交历史、本地修改
     Git,
-    /// 这个仓库的终端们
-    Terminal,
     /// 仓库目录里的文件
     Files,
 }
@@ -264,14 +258,12 @@ pub struct RepoView {
     partial: Option<serde_json::Value>,
     /// 窗口内容区的大小，每帧更新；各块的大小按它收
     viewport: Size<Pixels>,
-    /// 显示的是 Git 页还是终端页
+    /// 显示的是 Git 页还是文件页
     page: Page,
-    /// 终端页上的终端们
+    /// 主窗口的实时终端列表（这个仓库的会话从这里读）
     terminals: terminals::Terminals,
     /// 文件页：目录树和打开的文件
     files: files::Files,
-    /// 从终端页按 Ctrl+` 回到哪一页（Git 或者文件）
-    back_page: Page,
     /// 这是哪个根仓库的子仓库；平常打开的仓库没有
     sub_of: Option<subs::SubOf>,
     /// 详情面板开着（顶栏右边的按钮；浮在内容上，不记）
@@ -390,7 +382,6 @@ impl RepoView {
             page: Page::Git,
             terminals: terminals::Terminals::default(),
             files,
-            back_page: Page::Git,
             sub_of: None,
             details_open: false,
             subs,
@@ -415,7 +406,6 @@ impl RepoView {
         if std::env::var("FR_TEST_VIEW").is_ok_and(|v| v == "changes") {
             this.show_changes(cx);
         }
-        this.keep_local_terminals(cx);
         this.follow_board(cx);
         this.connect(cx);
         this
@@ -447,7 +437,6 @@ impl RepoView {
                 this.connecting = false;
                 match result {
                     Ok(channel) => {
-                        this.check_server_terminals(&channel, cx);
                         this.channel = Some(channel);
                         this.refresh(cx);
                         this.scan_subs(cx);
@@ -482,7 +471,6 @@ impl RepoView {
         if self.entry.server.is_some() && dead && !self.connecting && self.visible {
             self.connect(cx);
         }
-        self.terminals.host_back(cx);
     }
 
     /// 订阅仓库（kuaid 读好的工作区状态、引用、贮藏……）：先来整份，之后有变化来新的整份，见
@@ -575,11 +563,6 @@ impl RepoView {
     /// 显示着的是文件页（不是 Git 页）。
     pub fn on_files(&self) -> bool {
         self.page == Page::Files
-    }
-
-    /// 显示着的是这个仓库的终端页（会话页那几个快捷键在这里也接）。
-    pub fn on_terminal_page(&self) -> bool {
-        self.page == Page::Terminal
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -755,7 +738,6 @@ impl RepoView {
     ///
     /// - 文件页：在打开着的文件里查找（编辑器自带的查找条）；没有打开文本文件时把焦点放到
     ///   按名称过滤文件的框里。
-    /// - 终端页：没有可找的，不动（焦点在终端里时这个键归里面的程序，到不了这里）。
     /// - Git 页：合并编辑器里手工编辑时在编辑器里查找；逐行追溯里没有查找，不动（原来会被
     ///   换到提交历史，正解着的冲突、看着的追溯就不见了）；子仓库总览是它的过滤框；正在看改动
     ///   （本地修改里选了文件、比较，或者焦点在提交的改动里）就在改动里搜；其余的是提交历史的
@@ -766,7 +748,6 @@ impl RepoView {
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
             Page::Files => self.find_in_file(window, cx),
-            Page::Terminal => {}
             Page::Git => match self.mode {
                 Mode::Merge => self.find_in_merge(window, cx),
                 Mode::Blame | Mode::Curate => {}
@@ -1307,30 +1288,14 @@ impl Render for RepoView {
         let sizes = self.sizes(cx);
         self.history.set_layout(self.content_viewport(), sizes);
         self.focus_blame_if_new(window, cx);
-        self.sync_terminals(window, cx);
         self.sync_files(window, cx);
         self.sync_commit_placeholder(window, cx);
         let right = match self.page {
             Page::Git => self.render_git_page(cx),
-            Page::Terminal => self.render_terminal_page(cx),
             Page::Files => self.render_files_page(cx),
         };
         h_flex()
             .size_full()
-            // 终端页的 F6、F2（会话页同样的键，见 `keymap.rs` 的 hub.*）：别的页不接，照常交给原来的处理
-            .when(self.page == Page::Terminal, |root| {
-                root.on_action(cx.listener(|this, _: &fr_ui::FocusSwitch, window, cx| {
-                    this.switch_terminal_focus(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &fr_ui::FocusSwitchBack, window, cx| {
-                    this.switch_terminal_focus(window, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &fr_ui::RenameTerminal, window, cx| {
-                        this.rename_active_terminal(window, cx)
-                    },
-                ))
-            })
             // 拖分隔条：不管鼠标拖到哪一块上面，都由这里按位置算大小
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<layout::DragSplit>, _, cx| {

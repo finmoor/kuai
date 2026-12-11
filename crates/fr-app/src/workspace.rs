@@ -949,7 +949,7 @@ impl Workspace {
             others.iter().map(|ws| count(ws.read(cx), cx)).sum()
         };
         Losses {
-            terminals: self.live_terminals(cx) + sum(Workspace::open_terminals),
+            terminals: self.open_terminals(cx) + sum(Workspace::open_terminals),
             unsaved: self.unsaved_files(cx) + sum(Workspace::unsaved_files),
             busy: self.busy_repos(cx) + sum(Workspace::busy_repos),
             mapped: self.app.read(cx).mapped_open_files(),
@@ -1467,18 +1467,9 @@ impl Workspace {
             .sum()
     }
 
-    /// 一共有几个本机终端的程序正在运行（退出 Kuai 时将结束）：打开的标签页中的，加上关掉的标签页
-    /// 留下的。
-    fn live_terminals(&self, cx: &App) -> usize {
-        self.open_terminals(cx) + fr_git::repo::parked_terminals_running(cx)
-    }
-
-    /// 这个窗口打开着的标签页里的本机终端（关掉的标签页留下的另算，各窗口共用）。
+    /// 这个窗口里开在 Kuai 进程里、程序还在跑的终端（退出 Kuai 时将结束；开在 kuaid 里的不算）。
     fn open_terminals(&self, cx: &App) -> usize {
-        self.tabs
-            .iter()
-            .map(|tab| tab.view.read(cx).local_terminals_with_subs(cx))
-            .sum()
+        self.overview.read(cx).local_running(cx)
     }
 
     /// 显示着的仓库标签页（设置页盖着时也算）。
@@ -2143,11 +2134,6 @@ impl Workspace {
                 page => page,
             };
             self.show_page(back, window, cx);
-            // 焦点还在看不见的会话页上：放回显示出来的终端里
-            if let Some(tab) = self.active_repo() {
-                tab.shown(cx)
-                    .update(cx, |view, cx| view.focus_shown_terminal(window, cx));
-            }
         } else {
             self.show_terms(window, cx);
         }
@@ -2499,24 +2485,7 @@ impl Workspace {
         if self.page == Page::Tasks {
             return self.tasks_page.read(cx).shown_for_board();
         }
-        let view = self.active_repo()?.shown(cx);
-        let view = view.read(cx);
-        // 仓库终端页并排着：那几格都算显示着
-        let split = view.split_terminals();
-        if split.len() > 1 {
-            let board = self.board.read(cx);
-            let ids = split
-                .iter()
-                .filter_map(|(entry, number)| {
-                    let rows = board.terms_of(entry)?;
-                    let row = rows.into_iter().find(|row| row.number == *number)?;
-                    Some(row.id)
-                })
-                .collect();
-            return Some(Shown::Split(ids));
-        }
-        let (entry, number) = view.shown_terminal()?;
-        Some(Shown::Repo(entry, number))
+        None
     }
 
     fn active_repo(&self) -> Option<&RepoTab> {
@@ -2725,8 +2694,7 @@ impl Workspace {
         // 没反应，还记进「最近用过」）：会话页那几个只在会话页、仓库终端页接；Markdown 预览要在
         // 文件页开着 Markdown；预设要是新终端开在的那台主机上有的（同快捷键，见 `active_machine`）
         let shown = repo.map(|repo| repo.read(cx));
-        let on_hub = (self.page == Page::Terms && !self.showing_settings)
-            || shown.is_some_and(|view| view.on_terminal_page());
+        let on_hub = self.page == Page::Terms && !self.showing_settings;
         let markdown = shown.is_some_and(|view| view.can_preview_markdown());
         let presets: Vec<String> = (fr_ui::presets::all(&self.active_machine(cx), cx).into_iter())
             .map(|preset| preset.id)

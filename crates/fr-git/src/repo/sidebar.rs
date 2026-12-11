@@ -1,6 +1,6 @@
 //! 左栏（`docs/design/git-files/`）：这一页的内容（工作区和仓库在窗口的标签行上）。Git 页：本地修改、
 //! 所有提交等导航几行，过滤框，分支、远程、标签、贮藏、子模块；
-//! 终端页是这个仓库的几个终端（见 [`super::terminals`]），文件页见 [`super::files_view`]。
+//! 文件页见 [`super::files_view`]。
 //!
 //! 分支、远程分支、标签按名字里的 `/` 排成目录树；远程分支先按远程分，每个远程一个文件夹
 //! （刚添加、还没获取到分支的远程也有，是空的）。文件夹和分组都可以收起。
@@ -703,7 +703,6 @@ impl RepoView {
             // 子仓库的页面：顶上一个整行的「返回 <根仓库>」
             .children(self.render_back(cx));
         let side = match self.page {
-            Page::Terminal => side.child(self.render_terminal_side(cx)),
             Page::Files => side.child(self.render_files_side(cx)),
             Page::Git => {
                 let rows = Rc::new(self.sidebar_rows(cx));

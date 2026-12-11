@@ -259,8 +259,6 @@ pub struct TermId {
 /// 正显示在窗口里的终端。
 #[derive(Clone, PartialEq)]
 pub enum Shown {
-    /// 仓库标签页的终端页上：哪个仓库的第几个终端
-    Repo(RepoEntry, u32),
     /// 会话页里选中的
     Term(TermId),
     /// 会话页里正往里输入的：和仓库终端页上显示着的一样，一直算看过
@@ -1006,7 +1004,7 @@ impl TermBoard {
         // 先不记：它在列表里还得写着「待查看」，选到别的、离开这一页时才记（见 `set_shown`）
         if matches!(
             self.shown,
-            Some(Shown::Repo(..) | Shown::Typing(_) | Shown::Split(_) | Shown::Task(_))
+            Some(Shown::Typing(_) | Shown::Split(_) | Shown::Task(_))
         ) {
             for id in &shown {
                 self.see(id.clone(), now);
@@ -1112,9 +1110,6 @@ impl TermBoard {
             self.shown = shown;
             match &self.shown {
                 None => log::info!("正显示的终端：没有"),
-                Some(Shown::Repo(entry, number)) => {
-                    log::info!("正显示的终端：{} 的第 {number} 个", entry.path)
-                }
                 Some(Shown::Term(id)) => log::info!("正显示的终端：会话页里选中的 {}", id.term),
                 Some(Shown::Typing(id)) => {
                     log::info!("正显示的终端：会话页里正在输入的 {}", id.term)
@@ -1130,21 +1125,10 @@ impl TermBoard {
 
     /// 正显示着的终端（并排时是几个）。
     fn shown_ids(&self) -> Vec<TermId> {
-        let one = |entry: &RepoEntry, number: u32| -> Option<TermId> {
-            let machine = machine_of(entry);
-            let term = self.lists.get(machine)?.iter().find(|listed| {
-                terminal::session_number(&entry.path, &listed.info.key) == Some(number)
-            })?;
-            Some(TermId {
-                machine: machine.to_string(),
-                term: term.info.term.clone(),
-            })
-        };
         match &self.shown {
             None => Vec::new(),
             Some(Shown::Term(id) | Shown::Typing(id) | Shown::Task(id)) => vec![id.clone()],
             Some(Shown::Split(ids)) => ids.clone(),
-            Some(Shown::Repo(entry, number)) => one(entry, *number).into_iter().collect(),
         }
     }
 

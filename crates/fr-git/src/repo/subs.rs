@@ -97,7 +97,7 @@ pub(super) enum Then {
     Files,
 }
 
-/// 在子仓库、工作树里新建终端的菜单（见 [`presets::menu`]）：选了就进到它里面、在它的终端页开。
+/// 在子仓库、工作树里新建终端的菜单（见 [`presets::menu`]）：选了就在它里面开（交给会话页）。
 /// `enter` 是进去的那一步（子仓库、工作树各自的）；`place` 是它的名字，写在「运行命令」对话框的标题里。
 pub(super) fn child_launch(
     view: WeakEntity<RepoView>,
@@ -297,15 +297,6 @@ impl RepoView {
             + self.unsaved_merges(cx)
             + subs
                 .map(|(_, view)| view.read(cx).unsaved_with_subs(cx))
-                .sum::<usize>()
-    }
-
-    /// 根仓库和进过的子仓库里一共有几个本机终端的程序正在运行。
-    pub fn local_terminals_with_subs(&self, cx: &App) -> usize {
-        let subs = self.subs.views.iter();
-        self.local_terminals_running(cx)
-            + subs
-                .map(|(_, view)| view.read(cx).local_terminals_with_subs(cx))
                 .sum::<usize>()
     }
 
