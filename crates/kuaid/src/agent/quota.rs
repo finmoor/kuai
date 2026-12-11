@@ -31,6 +31,10 @@ const AGY_ARGS: &str = match cfg!(windows) {
     false => "--log-file /dev/null usage --json",
 };
 
+/// [`Login::home`] 以它开头的：Claude Code 预设的 `--settings` 是相对路径或读不出来，配置目录随运行
+/// 的目录变，算不出是哪个登录（后面接着命令，各条分开）。不去读，有对话会话读到的照用。
+const UNSURE: &str = "?";
+
 /// 一个登录：程序加上它用的配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没设是空的）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Login {
@@ -52,6 +56,12 @@ impl Login {
                 };
             }
         };
+        if program == Program::Claude && fr_core::task::command_settings_unreadable(command, None) {
+            return Login {
+                program,
+                home: format!("{UNSURE}{command}"),
+            };
+        }
         let settings = match program {
             Program::Claude => fr_core::task::command_settings_env(command, None),
             _ => Vec::new(),
@@ -166,7 +176,12 @@ fn refresh(login: &Login, command: &str, force: bool) {
     if !force && !due(login, now()) {
         return;
     }
-    let result = probe(login.program, command);
+    let result = match login.home.starts_with(UNSURE) {
+        true => Err(anyhow!(tr(
+            "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录"
+        ))),
+        false => probe(login.program, command),
+    };
     let now = now();
     let mut cache = lock(cache());
     let entry = cache.entry(login.clone()).or_default();

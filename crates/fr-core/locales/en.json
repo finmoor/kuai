@@ -4235,5 +4235,6 @@
   "SSH（Ctrl+Shift+H）": "SSH (Ctrl+Shift+H)",
   "直接登录主机的终端和文件，不安装 kuaid。": "Sign in to a host's terminal and files directly, without installing kuaid.",
   "打开 SSH 页": "Open the SSH page",
-  "密码和私钥口令存入 ~/.kuai 下仅本人可读的文件。": "Passwords and key passphrases are kept in a file under ~/.kuai that only you can read."
+  "密码和私钥口令存入 ~/.kuai 下仅本人可读的文件。": "Passwords and key passphrases are kept in a file under ~/.kuai that only you can read.",
+  "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录": "Cannot read the preset's --settings (use an absolute path instead of a relative one), so the Claude Code configuration directory is unknown."
 }
