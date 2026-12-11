@@ -1539,11 +1539,27 @@ impl Mapping {
         }
     }
 
-    /// 服务器上的 `path` 在不在这条映射里；在的话给出它在本机的路径。
+    /// 服务器上的 `path` 在不在这条映射里；在的话给出它在本机的路径。照主机的规矩比：Windows 主机
+    /// （映射的是盘符开头的目录）不分大小写，`\` 和 `/` 都是分隔符；Linux 主机分大小写，`\` 是文件名
+    /// 里的字。原来一律把 `\` 当分隔符、分大小写比，和映射盘（`fr-mount`）的规矩不一样。
     pub(crate) fn local_path(&self, path: &str) -> Option<String> {
-        let clean = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_string();
+        let windows_host = {
+            let b = self.remote.as_bytes();
+            b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        };
+        let clean = |path: &str| {
+            let path = match windows_host {
+                true => path.replace('\\', "/"),
+                false => path.to_string(),
+            };
+            path.trim_end_matches('/').to_string()
+        };
         let (root, path) = (clean(&self.remote), clean(path));
-        let rest = match path.strip_prefix(&root) {
+        let rest = match windows_host {
+            true => strip_prefix_nocase(&path, &root),
+            false => path.strip_prefix(&root),
+        };
+        let rest = match rest {
             Some("") => "",
             // 根是 `/` 时 root 是空的，path 的开头就是 `/`
             Some(rest) if rest.starts_with('/') => &rest[1..],
@@ -1558,6 +1574,18 @@ impl Mapping {
             (false, false) => format!("{base}/{rest}"),
         })
     }
+}
+
+/// `path` 以 `prefix` 开头（不分大小写）时返回剩下的部分。
+fn strip_prefix_nocase<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut chars = path.char_indices();
+    for want in prefix.chars() {
+        let (_, got) = chars.next()?;
+        if !got.to_lowercase().eq(want.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(chars.next().map_or("", |(at, _)| &path[at..]))
 }
 
 /// 这台电脑为一台主机记的。主机本身的设置在本机的 kuaid 那里，各个前端共用；这几项只对这台电脑
@@ -2268,12 +2296,17 @@ mod tests {
             root.local_path("/etc/hosts").as_deref(),
             Some(r"M:\etc\hosts")
         );
-        // Windows 服务器：反斜杠、正斜杠都认
+        // Windows 服务器：反斜杠、正斜杠都认，不分大小写，接的时候保留原来的写法
         let windows = map(r"D:\repos", "N:");
         assert_eq!(
             windows.local_path("D:/repos/kuai").as_deref(),
             Some(r"N:\kuai")
         );
+        assert_eq!(
+            windows.local_path(r"d:\Repos\Kuai\README.md").as_deref(),
+            Some(r"N:\Kuai\README.md")
+        );
+        assert_eq!(windows.local_path(r"D:\repository"), None);
         // Linux 上映射成的文件夹：正斜杠
         let linux = map("/srv/app", "/home/me/Kuai/app/");
         assert!(!linux.is_drive());
@@ -2282,10 +2315,9 @@ mod tests {
             linux.local_path("/srv/app/src/main.rs").as_deref(),
             Some("/home/me/Kuai/app/src/main.rs")
         );
-        assert_eq!(
-            linux.local_path(r"/srv/app\docs").as_deref(),
-            Some("/home/me/Kuai/app/docs")
-        );
+        // Linux 服务器：反斜杠是文件名里的字（`/srv` 下名为 `app\docs` 的文件），分大小写
+        assert_eq!(linux.local_path(r"/srv/app\docs"), None);
+        assert_eq!(linux.local_path("/srv/App/src"), None);
 
         // 映射记在这台电脑为主机记的偏好里：存了再读回来一样，没起名称的不写进文件
         let mut settings = Settings::default();

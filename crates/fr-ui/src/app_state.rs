@@ -18,15 +18,23 @@ use crate::settings::{self, Auth, Layout, RepoEntry, RepoMemo, Server, Settings,
 /// 正在进行或已经结束的连接；多处等同一个连接时共用。
 pub type Connecting = Shared<Task<Result<Arc<Connection>, SharedString>>>;
 
-/// 存设置失败的原因往这里送（见 [`AppState::save`]）。
+/// 存设置、批注这类本机文件出的问题往这里送（见 [`AppState::save`]、[`report_problem`]），整句。
 static SAVE_FAILED: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<String>> =
     std::sync::OnceLock::new();
 
-/// 收存设置失败的原因（主窗口收，弹通知）。只能要一次。
+/// 收存设置、批注出的问题（主窗口收，弹通知）。只能要一次。
 pub fn save_failures() -> futures::channel::mpsc::UnboundedReceiver<String> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let _ = SAVE_FAILED.set(tx);
     rx
+}
+
+/// 本机文件读写出了问题：记日志，在界面上说一声（`text` 是整句）。
+pub(crate) fn report_problem(text: String) {
+    log::error!("{text}");
+    if let Some(tx) = SAVE_FAILED.get() {
+        let _ = tx.unbounded_send(text);
+    }
 }
 
 /// 一次连接没成，错在哪一段。留给诊断和后台重连看（见 [`AppState::last_fault`]）。
@@ -1077,7 +1085,7 @@ impl AppState {
             return;
         }
         if let Some(tx) = SAVE_FAILED.get() {
-            let _ = tx.unbounded_send(text);
+            let _ = tx.unbounded_send(fr_core::tf!("设置未能保存：{err}", err = text));
         }
     }
 }

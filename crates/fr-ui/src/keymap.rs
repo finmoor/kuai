@@ -253,6 +253,46 @@ pub fn keys_of(entry: &Entry, keymap: &BTreeMap<String, Vec<String>>) -> Vec<Str
     }
 }
 
+/// 终端里固定的键：快捷键表没列成一项（Ctrl+Shift+V 粘贴，见 `fr-term` 的按键处理），终端外别的
+/// 操作照样能用（文件页的 Markdown 预览）。在终端里也生效的操作（[`InTerminal::Keep`]）不能用，
+/// 用了也不在终端里绑：原来分给这类操作后终端里粘贴不了，设置页却还写着按它粘贴。
+const TERMINAL_RESERVED: &[(&str, &str)] = &[("ctrl-shift-v", "term.paste")];
+
+/// 恢复 `entry` 的默认键时，别的可改的操作正在用其中的哪些键：(那一项, 键)。
+pub fn reset_conflicts(
+    entry: &Entry,
+    entries: &[Entry],
+    keymap: &BTreeMap<String, Vec<String>>,
+) -> Vec<(Entry, String)> {
+    entry
+        .defaults
+        .iter()
+        .filter_map(|keys| {
+            entries
+                .iter()
+                .find(|other| {
+                    other.id != entry.id
+                        && other.editable()
+                        && keys_of(other, keymap).iter().any(|k| k == keys)
+                })
+                .map(|other| (other.clone(), keys.clone()))
+        })
+        .collect()
+}
+
+/// 恢复 `entry` 的默认键：别的操作在用的，从那一项去掉（同录键时的「替换」）。原来只删这一项的
+/// 设置，同一个键落到两项上，生效的是表里靠前的那项，两项却都显示这个键。
+pub fn reset(keymap: &mut BTreeMap<String, Vec<String>>, entry: &Entry, entries: &[Entry]) {
+    for (other, keys) in reset_conflicts(entry, entries, keymap) {
+        let rest = keys_of(&other, keymap)
+            .into_iter()
+            .filter(|k| *k != keys)
+            .collect();
+        set(keymap, &other, rest);
+    }
+    keymap.remove(&entry.id);
+}
+
 /// 设置里改过这一项（和默认的不一样）。
 pub fn changed(entry: &Entry, keymap: &BTreeMap<String, Vec<String>>) -> bool {
     entry.editable()
@@ -399,14 +439,23 @@ pub fn sync(settings: &Settings, cx: &mut App) {
             .map(|keys| canonical(keys, cx))
             .collect();
         if entry.editable() {
-            for keys in &keys {
-                // 同一个键写给了两项（手改设置文件改出来的）：前面的算
-                if !wanted.iter().any(|(bound, _)| bound == keys) {
-                    wanted.push((keys.clone(), entry.id.clone()));
+            // 同一个键写给了两项（手改设置文件、旧版恢复默认改出来的）：前面的算，后面那项也不
+            // 显示这个键（设置页、命令面板按实际绑上的显示）
+            let mut mine = Vec::new();
+            for keys in keys {
+                match wanted.iter().find(|(bound, _)| *bound == keys) {
+                    None => {
+                        wanted.push((keys.clone(), entry.id.clone()));
+                        mine.push(keys);
+                    }
+                    Some((_, owner)) if *owner == entry.id => mine.push(keys),
+                    Some(_) => {}
                 }
             }
+            effective.insert(entry.id.clone(), mine);
+        } else {
+            effective.insert(entry.id.clone(), keys);
         }
-        effective.insert(entry.id.clone(), keys);
     }
     let bound = cx.default_global::<Bound>();
     let (before, old_actions) = (bound.keys.clone(), bound.actions.clone());
@@ -457,7 +506,10 @@ pub fn sync(settings: &Settings, cx: &mut App) {
         };
         let keep = entries
             .iter()
-            .any(|entry| entry.id == *id && entry.scope == InTerminal::Keep);
+            .any(|entry| entry.id == *id && entry.scope == InTerminal::Keep)
+            && !TERMINAL_RESERVED
+                .iter()
+                .any(|(reserved, _)| reserved == keys);
         for keys in forms(keys) {
             bindings.extend(load(&keys, action.boxed_clone(), &None, cx));
             let in_terminal: Box<dyn Action> = match keep {
@@ -784,6 +836,13 @@ pub fn check(
         .iter()
         .find(|entry| entry.id == id)
         .is_some_and(|entry| entry.scope == InTerminal::Keep);
+    if keeps
+        && let Some((_, owner)) = TERMINAL_RESERVED
+            .iter()
+            .find(|(reserved, _)| *reserved == keys)
+    {
+        return Check::Fixed((*owner).to_string());
+    }
     match terminal_use(keys) {
         Some(what) if keeps => Check::TerminalUses(what),
         _ => Check::Ok,
@@ -839,8 +898,60 @@ pub fn set(keymap: &mut BTreeMap<String, Vec<String>>, entry: &Entry, keys: Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::{display, from_keystroke, shift_in, shift_out, split, terminal_use, without};
+    use super::{
+        Check, Entry, Group, InTerminal, check, display, from_keystroke, keys_of, reset,
+        reset_conflicts, shift_in, shift_out, split, terminal_use, without,
+    };
     use gpui_kit::{Keystroke, Modifiers};
+    use std::collections::BTreeMap;
+
+    fn entry(id: &str, defaults: &[&str], scope: InTerminal) -> Entry {
+        Entry {
+            id: id.into(),
+            group: Group::Git,
+            name: id.to_string().into(),
+            desc: "".into(),
+            defaults: defaults.iter().map(|k| k.to_string()).collect(),
+            scope,
+            preset: None,
+            action: None,
+        }
+    }
+
+    #[test]
+    fn 单项恢复默认_从占着默认键的那项去掉() {
+        let entries = vec![
+            entry("a", &["ctrl-shift-f"], InTerminal::Pass),
+            entry("b", &["ctrl-shift-l"], InTerminal::Pass),
+        ];
+        // a 的键给了 b（替换时 a 被清空）
+        let mut keymap = BTreeMap::new();
+        keymap.insert("a".to_string(), Vec::new());
+        keymap.insert("b".to_string(), vec!["ctrl-shift-f".to_string()]);
+        let conflicts = reset_conflicts(&entries[0], &entries, &keymap);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].0.id, "b");
+        reset(&mut keymap, &entries[0], &entries);
+        assert_eq!(keys_of(&entries[0], &keymap), ["ctrl-shift-f"]);
+        assert!(keys_of(&entries[1], &keymap).is_empty());
+        // 没有冲突的直接恢复
+        assert!(reset_conflicts(&entries[1], &entries, &keymap).is_empty());
+    }
+
+    #[test]
+    fn 终端里也生效的操作不能用终端的粘贴键() {
+        let entries = vec![
+            entry("keep", &[], InTerminal::Keep),
+            entry("pass", &[], InTerminal::Pass),
+        ];
+        let keymap = BTreeMap::new();
+        assert_eq!(
+            check("keep", "ctrl-shift-v", &entries, &keymap),
+            Check::Fixed("term.paste".into())
+        );
+        // 文件页的 Markdown 预览这类交给终端的照样能用
+        assert_eq!(check("pass", "ctrl-shift-v", &entries, &keymap), Check::Ok);
+    }
 
     #[test]
     fn linux_上并进符号的_shift_拆出来再并回去() {

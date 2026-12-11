@@ -218,7 +218,12 @@ pub fn two_line_tip(
 pub fn tooltip_guard() -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        |_, _, window, _| {
+        |_, _, window, cx| {
+            // 弹框刚打开：鼠标多半还停在点开它的按钮上，排着队的提示半秒后会盖在弹框上。各处自建的
+            // 确认框不用各自记着调 [`cancel_pending_tip`]
+            if dialog_opened(window, cx) {
+                cancel_pending_tip(window, cx);
+            }
             window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
                 // 正拖着东西的时候不插手
                 if phase != DispatchPhase::Capture
@@ -233,6 +238,22 @@ pub fn tooltip_guard() -> impl IntoElement {
     )
     .absolute()
     .size_0()
+}
+
+/// 这个窗口这一帧有弹框、上一帧没有（每个窗口分别记）。
+fn dialog_opened(window: &mut Window, cx: &mut App) -> bool {
+    thread_local! {
+        static OPEN: std::cell::RefCell<std::collections::HashSet<WindowId>> = Default::default();
+    }
+    let id = window.window_handle().window_id();
+    let open = window.has_active_dialog(cx);
+    OPEN.with_borrow_mut(|seen| match open {
+        true => seen.insert(id),
+        false => {
+            seen.remove(&id);
+            false
+        }
+    })
 }
 
 /// 取消排着队、还没弹出来的悬停提示：补发一次移到窗口外的鼠标移动（道理见 [`tooltip_guard`]）。

@@ -155,6 +155,19 @@ jobs:
           $kind = (Get-Content $out -Raw).Trim()
           if ($kind -ne 'release') { throw "kuai.exe 不是正式版：$kind" }
 
+      # 上面核对的是 target 下的程序：再解开最终的解压版，客户端和随包的 kuaid 都要能运行
+      - name: 核对解压版能运行
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter 'kuai-*-windows-x64.zip' | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'smoke'
+          Expand-Archive $zip.FullName $dir
+          $out = Join-Path $env:RUNNER_TEMP 'smoke-profile.txt'
+          Start-Process (Join-Path $dir 'Kuai\kuai.exe') -ArgumentList '--profile' -Wait -NoNewWindow -RedirectStandardOutput $out
+          if ((Get-Content $out -Raw).Trim() -ne 'release') { throw '解压版的 kuai.exe 不能运行' }
+          $kuaid = & (Join-Path $dir 'Kuai\kuaid\x86_64-pc-windows-msvc\kuaid.exe') --version
+          if ($kuaid -notmatch '^kuaid ') { throw "随包的 kuaid.exe 不能运行：$kuaid" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -230,6 +243,19 @@ jobs:
         run: |
           profile=$(target/release/fr-app --profile)
           [ "$profile" = release ] || { echo "kuai 不是正式版：$profile"; exit 1; }
+
+      # 上面核对的是 target 下的程序：再解开最终的发布包，客户端和随包的 kuaid 都要能运行，.deb 里两样都在
+      - name: 核对发布包能运行
+        run: |
+          dir=$(mktemp -d)
+          tar -xzf dist/kuai-*-linux-x64.tar.gz -C "$dir"
+          [ "$("$dir/Kuai/kuai" --profile)" = release ] || { echo '发布包里的 kuai 不能运行'; exit 1; }
+          "$dir/Kuai/kuaid/x86_64-unknown-linux-musl/kuaid" --version | grep -q '^kuaid ' \
+            || { echo '随包的 kuaid 不能运行'; exit 1; }
+          files=$(dpkg-deb -c dist/kuai_*_amd64.deb)
+          for need in ./opt/kuai/kuai ./opt/kuai/kuaid/x86_64-unknown-linux-musl/kuaid; do
+            grep -q " $need\$" <<<"$files" || { echo ".deb 里没有 ${need#.}"; exit 1; }
+          done
 
       - uses: actions/upload-artifact@v4
         with:
