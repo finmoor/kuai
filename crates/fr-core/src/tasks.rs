@@ -609,7 +609,7 @@ pub fn keep_unknown(ops: &mut [TaskOp], file: &TaskFile, client: &str) {
 }
 
 /// 握手的 `client` 里的版本号。空的（测试、探测工具这类不报名字的，2.0 起 Kuai 都报）认不出，不动。
-fn client_version(client: &str) -> Option<(u32, u32, u32)> {
+pub fn client_version(client: &str) -> Option<(u32, u32, u32)> {
     let (_, version) = client.rsplit_once('/')?;
     let mut parts = version.split(['.', '-', '+']).map(str::parse::<u32>);
     Some((
