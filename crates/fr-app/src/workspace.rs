@@ -2153,6 +2153,11 @@ impl Workspace {
         }
     }
 
+    /// Ctrl+Shift+H、欢迎页的「SSH」：到 SSH 页。
+    pub fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::Ssh, window, cx);
+    }
+
     /// 到会话页（标题栏上的「会话」）。
     fn show_terms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Terms {
@@ -2780,7 +2785,7 @@ impl Workspace {
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
-        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 9] = [
+        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 8] = [
             (
                 "app.open_local",
                 tr("添加本机仓库…"),
@@ -2807,9 +2812,6 @@ impl Workspace {
                 tr("页面"),
                 |this, window, cx| this.manage_hosts(window, cx),
             ),
-            ("app.ssh", "SSH", tr("页面"), |this, window, cx| {
-                this.show_page(Page::Ssh, window, cx)
-            }),
             (
                 "settings.general",
                 tr("常规"),
@@ -2954,7 +2956,7 @@ impl Workspace {
     fn welcome(&self, cx: &App) -> bool {
         let app = self.app.read(cx);
         !self.showing_settings
-            // 点「添加主机…」会切到主机页、命令面板里选 SSH 会切到 SSH 页，都不能再被欢迎页盖住
+            // 点「添加主机…」会切到主机页，点「SSH」、按 Ctrl+Shift+H 会切到 SSH 页，都不能再被欢迎页盖住
             && !matches!(self.page, Page::Servers | Page::Ssh)
             && !app.settings.welcome_skipped
             && app.settings.servers().is_empty()
@@ -2964,7 +2966,7 @@ impl Workspace {
                 .is_some_and(|repos| repos.is_empty())
     }
 
-    /// 欢迎页：两张卡片，底下「暂时跳过」。「连接远程主机」整张可点；「在本机开始」里列三件事
+    /// 欢迎页：三张卡片，底下「暂时跳过」。「连接远程主机」「SSH」整张可点；「在本机开始」里列三件事
     /// （打开仓库、新建项目、克隆），各点各的（`docs/design/sandbox-1126/` 第 3 题方向 A）。
     fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -2982,7 +2984,7 @@ impl Workspace {
                 .relative()
                 .flex()
                 .flex_col()
-                .w(px(290.))
+                .w(px(260.))
                 .p(px(20.))
                 .rounded(px(14.))
                 .border_1()
@@ -3084,7 +3086,7 @@ impl Workspace {
                 h_flex()
                     .flex_wrap()
                     .justify_center()
-                    // 两张一样高：短的那张把最后一行压到底
+                    // 几张一样高：短的把最后一行压到底
                     .items_stretch()
                     .gap(px(16.))
                     .child(
@@ -3177,6 +3179,29 @@ impl Workspace {
                                         ),
                                     ),
                             ),
+                    )
+                    .child(
+                        shell(false)
+                            .id("welcome-ssh")
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(primary))
+                            .children(head(
+                                IconName::SquareTerminal,
+                                "SSH",
+                                tr("直接登录主机的终端和文件，不安装 kuaid。"),
+                                false,
+                            ))
+                            .child(div().flex_1().min_h(px(14.)))
+                            .child(
+                                h_flex()
+                                    .gap(px(4.))
+                                    .text_size(fr_ui::ui::text_px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(primary)
+                                    .child(tr("打开 SSH 页"))
+                                    .child(Icon::new(IconName::ChevronRight).size(px(14.))),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx))),
                     ),
             )
             .child(

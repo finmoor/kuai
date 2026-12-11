@@ -130,6 +130,8 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Terminal**: open a new terminal in the file's directory
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
+The SSH page is an SSH client: sign in to any host's terminal, browse and transfer files, set up port forwards and quick commands, with no `kuaid` needed on the host.
+
 Also: Chinese and English UI, 13 color themes, start at sign-in, several windows for the same host, customizable shortcuts, and one-click updates verified by SHA-256.
 
 ## Command line
@@ -301,6 +303,7 @@ You can change shortcuts in Settings → Shortcuts, and give each new-terminal p
 | Ctrl+Shift+B | Collapse or expand the sidebar (shared by the Sessions, Git and Files pages; hidden when collapsed) |
 | Ctrl+Shift+E | Switch to the repository's Files page |
 | Ctrl+Shift+A | Open the Sessions page (sessions on this host) |
+| Ctrl+Shift+H | Open the SSH page |
 | Ctrl+Shift+N | New session: pick a repository (or a folder, or none) and a program, write the first message |
 | Ctrl+Shift+↑, Ctrl+Shift+↓ | While typing into a terminal on the Sessions page, switch to the previous / next terminal in the sidebar (the terminal's border turns the accent color while it has the input) |
 | F6, Shift+F6 | Move focus between the sidebar and the terminal on the Sessions page |

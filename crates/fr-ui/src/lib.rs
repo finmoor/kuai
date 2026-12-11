@@ -70,6 +70,7 @@ gpui_kit::actions!(
         GoBack,
         GoForward,
         ShowTerminals,
+        ShowSsh,
         PickNewTerminal,
         GoToHead,
         NextProgram,

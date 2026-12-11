@@ -31,7 +31,7 @@ use fr_ui::{
     CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch, FindCommit, GoBack,
     GoForward, GoToHead, NewBranch, NewTerminal, NextProgram, NextTab, OpenSettings, OpenTerminal,
     PickNewTerminal, PopStash, PrevProgram, PrevTab, Pull, Push, QuickOpen, Refresh, SaveFile,
-    ShowChanges, ShowFiles, ShowHistory, ShowTerminals, StashChanges, ToggleFrameOverlay,
+    ShowChanges, ShowFiles, ShowHistory, ShowSsh, ShowTerminals, StashChanges, ToggleFrameOverlay,
     TogglePreview, ToggleSidebar, app_state, app_title, appearance, autostart, desktop, fonts,
     hooks, instance, keymap, packaging, presets, redirect_guard, secrets, settings, toast,
 };
@@ -546,6 +546,7 @@ fn main() {
             release_keys_to_terminal(cx);
             workspace_action::<OpenSettings>(cx, |ws, window, cx| ws.toggle_settings(window, cx));
             workspace_action::<ShowTerminals>(cx, |ws, window, cx| ws.toggle_terms(window, cx));
+            workspace_action::<ShowSsh>(cx, |ws, window, cx| ws.show_ssh(window, cx));
             workspace_action::<PickNewTerminal>(cx, |ws, window, cx| {
                 ws.pick_new_terminal(window, cx)
             });
