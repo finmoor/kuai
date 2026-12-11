@@ -399,8 +399,9 @@ impl Repos {
         }
     }
 
-    /// 写（[`fr_core::write`]）：在后台做，进度、结果记在 `op` 上；做完重读这个仓库，订阅的马上收到。
-    /// `env` 带发起的客户端的标记，要密码时问它。
+    /// 写（[`fr_core::write`]）：在后台做，进度、结果记在 `op` 上；做完先重读这个仓库、推给订阅的，
+    /// 再记结果（等结果的收到回话时已经推了，不用再要 `repo.refresh`）。`env` 带发起的客户端的标记，
+    /// 要密码时问它。
     pub fn write(
         self: &Arc<Self>,
         op: Arc<crate::operation::Op>,
@@ -419,10 +420,12 @@ impl Repos {
                 }
             };
             let job = write::job(ask.write, ask.payload);
-            write::run(&repos.locks, &op, &root, &ask.expect, job, &env);
-            if let Err(err) = repos.refresh(&root) {
-                crate::daemon::log(&format!("{err:#}"));
-            }
+            let reread = || {
+                if let Err(err) = repos.refresh(&root) {
+                    crate::daemon::log(&format!("{err:#}"));
+                }
+            };
+            write::run(&repos.locks, &op, &root, &ask.expect, job, &env, &reread);
         });
     }
 
@@ -966,5 +969,36 @@ mod tests {
         // 写重新问
         assert!(same(&repos.locate_now(&path).unwrap().0, &inner));
         assert!(same(&repos.locate(&path).unwrap().0, &inner));
+    }
+
+    /// 写做完时订阅的那份已经是写完的样子：等结果的收到回话不用再要 `repo.refresh`。
+    #[test]
+    fn 写做完时订阅的已经重读过() {
+        let dir = crate::files::tests::TempDir::new();
+        let root = dir.0.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        fr_core::git::run(&root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        let path = root.to_string_lossy().to_string();
+        let repos = Arc::new(Repos::new(Arc::new(Events::default())));
+        let model = repos.open(&path).unwrap();
+        let staged = |model: &Model| {
+            let last = model.last.lock().unwrap().clone().unwrap();
+            let file = (last.items.iter()).find(|(kind, key, _)| *kind == "file" && key == "a.txt");
+            file.is_some_and(|(_, _, value)| value.get("staged").is_some())
+        };
+        assert!(!staged(&model));
+        let ops = crate::operation::Operations::default();
+        let op = ops.start("repo.index.stage", std::slice::from_ref(&path));
+        let ask = fr_core::write::WriteAsk {
+            repo: path.clone(),
+            expect: Default::default(),
+            write: fr_core::write::Write::Stage(Default::default()),
+            payload: Vec::new(),
+        };
+        repos.write(op.clone(), ask, Vec::new());
+        op.wait_done(std::time::Duration::from_secs(30));
+        assert!(op.snapshot().0.done);
+        assert!(staged(&model));
     }
 }
