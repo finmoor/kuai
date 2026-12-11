@@ -178,6 +178,21 @@ pub struct TermStream {
     _cancel: Box<dyn Send>,
 }
 
+impl TermStream {
+    /// 不经 kuaid 的终端流：调用的地方往 `tx` 里送（一次给完的存下的画面，见 `fr_term` 的
+    /// `TerminalView::replay`）。
+    pub fn channel() -> (mpsc::UnboundedSender<Result<TermItem>>, TermStream) {
+        let (tx, rx) = mpsc::unbounded();
+        let stream = TermStream {
+            rx,
+            backlog: Arc::new(Backlog::default()),
+            ended: false,
+            _cancel: Box::new(()),
+        };
+        (tx, stream)
+    }
+}
+
 impl Stream for TermStream {
     type Item = Result<TermItem>;
 

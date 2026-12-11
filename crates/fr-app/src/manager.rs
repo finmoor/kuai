@@ -497,10 +497,11 @@ fn relay_tag(key: &str, via: SharedString, tip: SharedString, colors: Colors) ->
     )
 }
 
-/// 服务器上的仓库映射到了本机：行尾写出它在本机的路径。
+/// 服务器上的仓库映射到了本机：写出它在本机的路径。放不下时先缩它（从前面截掉，悬停看全文）。
 fn local_badge(local: String, colors: Colors) -> Div {
     h_flex()
-        .flex_none()
+        .flex_shrink(8.)
+        .min_w(px(56.))
         .max_w(px(260.))
         .gap(px(4.))
         .text_xs()
@@ -1753,8 +1754,14 @@ impl ManagerView {
         }
     }
 
-    /// 仓库那一行名字后面的小标签：它在哪些工作区里（点开改，没有的是「+ 工作区」），映射到本机的
-    /// 目录。
+    /// 服务器上的仓库：有映射包含它的话，写出它在本机的路径（仓库那一行小标签前面）。
+    fn repo_badge(&self, entry: &RepoEntry, colors: Colors, cx: &App) -> Option<AnyElement> {
+        let server = entry.server.as_deref()?;
+        let local = self.app.read(cx).local_path(server, &entry.path)?;
+        Some(local_badge(local, colors).into_any_element())
+    }
+
+    /// 仓库那一行名字后面的小标签：它在哪些工作区里（点开改，没有的是「+ 工作区」）。
     fn repo_chips(&self, entry: &RepoEntry, colors: Colors, cx: &App) -> Vec<AnyElement> {
         let app = self.app.read(cx);
         let secondary = cx.theme().secondary;
@@ -1792,6 +1799,8 @@ impl ManagerView {
                     Button::new(ElementId::Name(id.into()))
                         .ghost()
                         .xsmall()
+                        // 间距由外面那一组定
+                        .px_0()
                         .child(
                             h_flex()
                                 .max_w(px(140.))
@@ -1818,6 +1827,7 @@ impl ManagerView {
                 Button::new(ElementId::Name(id.into()))
                     .ghost()
                     .xsmall()
+                    .px_0()
                     .child(
                         h_flex()
                             .h(px(20.))
@@ -1836,14 +1846,6 @@ impl ManagerView {
                     .dropdown_menu(self.ws_menu(entry))
                     .into_any_element(),
             ));
-        }
-        // 服务器上的仓库：有映射包含它的话，写出它在本机的路径
-        if let Some(local) = entry
-            .server
-            .as_deref()
-            .and_then(|server| app.local_path(server, &entry.path))
-        {
-            chips.push(local_badge(local, colors).into_any_element());
         }
         chips
     }
@@ -2529,6 +2531,7 @@ impl ManagerView {
                     folded: !app.settings.unfolded_subs.contains(entry),
                     open: open.clone(),
                     terms: terminal_summary(board, entry),
+                    badge: self.repo_badge(entry, colors, cx),
                     chips: self.repo_chips(entry, colors, cx),
                     hit: None,
                     hit_at: None,

@@ -674,23 +674,8 @@ impl TermOverview {
         };
         let resume = can_continue(&peek.machine, &info, cx);
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
-        let banner = h_flex()
-            .flex_none()
-            .mx(px(12.))
-            .mb(px(8.))
-            .h(px(40.))
-            .pl(px(14.))
-            .pr(px(6.))
-            .gap(px(8.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(border)
-            .bg(tones.card)
-            .text_size(ui::text_px(13.))
-            .text_color(muted)
-            .child(Icon::new(IconName::Archive).size(px(14.)).flex_none())
-            .child(div().flex_none().text_color(fg).child(tr("已归档")))
-            .child(div().flex_1().min_w_0().truncate().child(detail))
+        let icon = Icon::new(IconName::Archive).size(px(14.));
+        let banner = ui::banner("archive-detail", icon, tr("已归档"), detail, cx)
             .when(resume, |banner| {
                 banner.child(
                     Button::new("archive-continue")

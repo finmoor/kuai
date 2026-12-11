@@ -46,6 +46,7 @@ pub const API: u32 = 1;
 /// - `term_sleep`：终端休眠（[`TermInfo::slept`]，往休眠的终端里输入即恢复）、会话不自动休眠
 ///   （[`TermInfo::no_sleep`]、`session.set` 的 `no_sleep`）、归档「继续」接上了才删归档
 ///   （[`TermOpen::archive`]）
+/// - `term_wake`：不带输入地恢复休眠的终端（`term.wake`）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -61,6 +62,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PROGRAMS,
     CAP_HOOKS,
     CAP_TERM_SLEEP,
+    CAP_TERM_WAKE,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -104,6 +106,9 @@ pub const CAP_HOOKS: &str = "hooks";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TERM_SLEEP: &str = "term_sleep";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_TERM_WAKE: &str = "term_wake";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -252,6 +257,8 @@ pub mod method {
     pub const TERM_RECORD: &str = "term.record";
     /// 终端里的 AI 程序的钩子报来的（[`super::TermHook`]，由 `kuai hook` 发）
     pub const TERM_HOOK: &str = "term.hook";
+    /// 恢复休眠的终端，不带输入（能力 `term_wake`）
+    pub const TERM_WAKE: &str = "term.wake";
 
     pub const ARCHIVE_LIST: &str = "archive.list";
     pub const ARCHIVE_VIEW: &str = "archive.view";
@@ -1636,7 +1643,7 @@ pub struct TermInfo {
 }
 
 /// 休眠了的终端（[`TermInfo::slept`]）：里面的 AI 程序结束了，会话和最后的画面留着（接上时照常还原），
-/// 往里输入时 kuaid 用当初的启动命令接回原来的会话，程序就绪后换上新的画面、把输入的交给它。
+/// 往里输入、`term.wake` 时 kuaid 用当初的启动命令接回原来的会话，程序就绪后换上新的画面、把输入的交给它。
 /// `alive` 照旧是真：没有这一项的客户端当它是闲着的终端，输入照样能恢复。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermSlept {
@@ -1649,7 +1656,7 @@ pub struct TermSlept {
     /// 正在恢复
     #[serde(default, skip_serializing_if = "is_false")]
     pub waking: bool,
-    /// 上一次恢复没接上：为什么（程序最后的几行输出）。再输入回车重试
+    /// 上一次恢复没接上：为什么（程序最后的几行输出）。再输入回车、`term.wake` 重试
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
     /// 往里输入的字，就绪后交给程序（客户端在底栏照着显示）

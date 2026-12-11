@@ -37,7 +37,7 @@ kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
 
 常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`agent.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed`）、`slept` 终端已休眠（AI 程序已结束，画面留着，`programs` 是休眠前的程序；`waking` 正在恢复，`failed` 上次没接上的原因）。
 
-休眠的终端照常 `capture`（存下的画面）；`send`、`keys` 往里输入即恢复：接回原来的会话，程序就绪后交出输入的字。
+休眠的终端照常 `capture`（存下的画面）；`send`、`keys` 往里输入即恢复：接回原来的会话，程序就绪后交出输入的字。只恢复、不输入用 `kuai session wake <会话>`。
 
 查看其他会话的内容：
 

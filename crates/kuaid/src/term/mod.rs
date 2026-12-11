@@ -608,6 +608,16 @@ impl Session {
         }
     }
 
+    /// 「继续」（`term.wake`）：休眠的开始恢复，不带输入（见 `sleep`）。不是休眠的、正在恢复的不管。
+    pub fn wake_up(&self) {
+        if let Some(asleep) = &self.asleep
+            && asleep.begin()
+            && let Some(inner) = self.registry.upgrade()
+        {
+            inner.wake(self);
+        }
+    }
+
     /// 客户端敲进来的。只是一个回车（不是粘贴里带的、不是 Alt+回车）时，先从屏幕上的输入区读出这条
     /// 消息记下来，推给接着的客户端（终端左边的刻度），再写给程序：写过去以后程序就把输入区清掉了。
     pub fn input(&self, bytes: Vec<u8>) {
@@ -777,9 +787,11 @@ impl Session {
         self.state.lock().unwrap().screen.summary_text(replies)
     }
 
-    /// 现在的画面（往回翻的记录加屏幕），在空白的终端里照着输出一遍就是这个样子。
-    pub fn snapshot(&self) -> Vec<u8> {
-        self.state.lock().unwrap().screen.dump()
+    /// 现在的画面（往回翻的记录加屏幕），在这么大的空白终端里照着输出一遍就是这个样子。
+    pub fn snapshot(&self) -> (Vec<u8>, Size) {
+        let mut state = self.state.lock().unwrap();
+        let size = state.screen.size();
+        (state.screen.dump(), size)
     }
 
     fn info(&self, procs: &programs::Procs) -> TermInfo {

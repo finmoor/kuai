@@ -1,166 +1,204 @@
-//! 休眠的终端底下的一条（原型 `docs/design/terminal-sleep/`）：休眠了写释放了多少、输入即恢复；恢复中
-//! 写打的字；没接上写原因（「查看输出」展开程序报的），打的字留着，回车重试。画面照常显示存下的，
-//! 打的字由 kuaid 记着（kuaid 的 `term::sleep`），这里照它推来的显示。
+//! 休眠的终端（原型 `docs/design/terminal-sleep/`）：画面照常显示存下的，上方一条和归档一样的横幅
+//! （[`fr_ui::ui::banner`]）。休眠着写什么时候休眠、释放了多少，点「继续」接回原来的会话；恢复中
+//! 写恢复中敲的字（kuaid 记着，就绪后交给程序，见 kuaid 的 `term::sleep`）；没接上写原因，「查看输出」
+//! 展开程序报的，「重试」再接。休眠着时敲的字不送出：点「继续」才恢复。
+//!
+//! 会话页把横幅画在画面的框外面，和归档的横幅在同一个位置（[`TerminalView::banner_outside`]、
+//! [`banner`]）；别处（并排、仓库的终端页）画在画面里的最上面。
 
 use fr_core::i18n::tr;
-use fr_core::protocol::{SleepReason, TermSlept};
+use fr_core::protocol::{CAP_TERM_WAKE, SleepReason, TermSlept};
 use fr_core::tf;
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::TerminalView;
 
-/// 一行的高度
-const LINE: f32 = 32.;
-
 impl TerminalView {
     /// 这个终端休眠了：kuaid 随列表报的（[`crate::term_board::TermBoard::slept_of`]）。
-    fn slept(&self, cx: &App) -> Option<TermSlept> {
+    pub(super) fn slept(&self, cx: &App) -> Option<TermSlept> {
         let id = self.board_id()?;
         let board = &cx.try_global::<crate::term_board::BoardHandle>()?.0;
         board.read(cx).slept_of(&id).cloned()
     }
 
-    /// 底下那一条；没休眠是 None。
+    /// 休眠的横幅由外面那一层画在画面上方（会话页），这里不画。
+    pub fn banner_outside(&mut self) {
+        self.banner_outside = true;
+    }
+
+    /// 「继续」「重试」：请 kuaid 接回原来的会话。没有 `term.wake` 的旧版 kuaid 照它的规矩输入：
+    /// 空的粘贴开始恢复，没接上的按回车重试。
+    fn wake(&mut self, retry: bool, cx: &mut Context<Self>) {
+        let (Some(conn), Some(term)) = (self.conn(), self.term_id()) else {
+            return;
+        };
+        if !conn.can(CAP_TERM_WAKE) {
+            let keys: &'static [u8] = match retry {
+                true => b"\r",
+                false => b"\x1b[200~\x1b[201~",
+            };
+            if let Some(session) = &self.session {
+                session.write(keys.into());
+            }
+            return;
+        }
+        let call = conn.term_wake(&term);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    this.flash = Some(tf!("恢复失败：{why}", why = format!("{err:#}")).into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 画面里最上面的横幅；没休眠、横幅画在外面时是 None。每帧画的时候调：顺带记下敲的字送不送出
+    /// （[`Self::dormant`]），休眠着时敲了字的提示点「继续」。
     pub(super) fn render_asleep(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(slept) = self.slept(cx) else {
+        let slept = self.slept(cx);
+        self.dormant
+            .set(slept.as_ref().is_some_and(|slept| !slept.waking));
+        if self.blocked.take() && slept.is_some() {
+            self.flash = Some(tr("点击「继续」恢复会话").into());
+        }
+        let Some(slept) = slept else {
             self.asleep_output = false;
             return None;
         };
+        if self.banner_outside {
+            return None;
+        }
+        Some(
+            div()
+                .flex_none()
+                .pt(px(8.))
+                .child(self.sleep_banner(&slept, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// 横幅：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。
+    fn sleep_banner(&mut self, slept: &TermSlept, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (bar, fg, muted, border, warning, link) = (
-            theme.secondary,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.border,
-            theme.warning,
-            theme.link,
-        );
-        let mono = fr_ui::fonts::mono();
-        let line = || {
-            h_flex()
-                .h(px(LINE))
-                .px(px(14.))
-                .gap(px(8.))
-                .items_center()
-                .whitespace_nowrap()
-        };
-        let icon = |name: IconName| Icon::new(name).size(px(13.)).flex_none();
-        let spacer = || div().flex_1().min_w_0();
-        // 打的字：› 后面照原样（多行的只显示第一行），按了回车的后面一个 ↵
-        let typed = |slept: &TermSlept| {
-            let first = slept.typed.lines().next().unwrap_or_default().to_string();
-            h_flex()
-                .min_w_0()
-                .flex_shrink(1.)
-                .gap(px(6.))
-                .font_family(mono)
-                .text_color(fg)
-                .child(div().min_w_0().truncate().child(format!("› {first}")))
-                .when(slept.enter, |el| {
-                    el.child(div().text_color(muted).child("↵"))
-                })
-        };
-        let strip = v_flex()
-            .flex_none()
-            .w_full()
-            .border_t_1()
-            .border_color(border)
-            .bg(bar)
-            .text_size(px(12.5))
-            .text_color(muted);
-        let strip = match (slept.waking, slept.failed.clone()) {
-            (true, _) => strip.child(
-                line()
-                    .child(icon(IconName::LoaderCircle))
-                    .child(div().flex_none().child(tr("正在恢复…")))
-                    .when(!slept.typed.is_empty(), |el| el.child(typed(&slept)))
-                    .child(spacer())
-                    .when(!slept.typed.is_empty(), |el| {
-                        el.child(div().flex_none().child(match slept.enter {
-                            true => tr("就绪后发送"),
-                            false => tr("就绪后交给程序"),
-                        }))
-                    }),
-            ),
+        let (fg, border, warning) = (theme.foreground, theme.border, theme.warning);
+        let icon = |name: IconName| Icon::new(name).size(px(14.));
+        let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        match (slept.waking, slept.failed.clone()) {
+            (true, _) => {
+                // 恢复中敲的字：就绪后交给程序，按了回车的就绪后发送
+                let typed = first(&slept.typed);
+                let detail = match (typed.is_empty(), slept.enter) {
+                    (true, _) => String::new(),
+                    (false, true) => tf!("· 就绪后发送：{text}", text = typed),
+                    (false, false) => tf!("· 就绪后交给程序：{text}", text = typed),
+                };
+                let spinner = icon(IconName::LoaderCircle);
+                ui::banner("asleep-detail", spinner, tr("正在恢复…"), detail, cx).into_any_element()
+            }
             (false, Some(why)) => {
-                let first = why.lines().next().unwrap_or_default().to_string();
                 let open = self.asleep_output;
-                let toggle = div()
-                    .id("asleep-output")
-                    .flex_none()
-                    .text_color(link)
-                    .cursor_pointer()
-                    .child(match open {
-                        true => tr("收起"),
-                        false => tr("查看输出"),
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.asleep_output = !this.asleep_output;
-                        cx.notify();
-                    }));
-                strip
+                let alert = icon(IconName::TriangleAlert).text_color(warning);
+                let detail = tf!("· {why}", why = first(&why));
+                let banner = ui::banner("asleep-detail", alert, tr("恢复失败"), detail, cx)
                     .child(
-                        line()
-                            .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .flex_shrink(1.)
-                                    .gap(px(8.))
-                                    .text_color(warning)
-                                    .child(icon(IconName::TriangleAlert))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(tf!("恢复失败：{why}", why = first)),
-                                    ),
-                            )
-                            .child(spacer())
-                            .child(toggle),
+                        Button::new("asleep-output")
+                            .small()
+                            .ghost()
+                            .label(match open {
+                                true => tr("收起"),
+                                false => tr("查看输出"),
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.asleep_output = !this.asleep_output;
+                                cx.notify();
+                            })),
                     )
+                    .child(
+                        Button::new("asleep-retry")
+                            .small()
+                            .primary()
+                            .label(tr("重试"))
+                            .on_click(cx.listener(|this, _, _, cx| this.wake(true, cx))),
+                    );
+                v_flex()
+                    .flex_none()
+                    .child(banner)
                     .when(open, |el| {
                         el.child(
                             div()
+                                .id("asleep-why")
+                                .mx(px(12.))
+                                .mb(px(8.))
                                 .px(px(14.))
                                 .py(px(8.))
-                                .border_t_1()
+                                .max_h(px(160.))
+                                .overflow_y_scroll()
+                                .rounded(px(12.))
+                                .border_1()
                                 .border_color(border)
-                                .font_family(mono)
+                                .font_family(fr_ui::fonts::mono())
+                                .text_size(ui::text_px(12.5))
                                 .text_color(fg)
                                 .whitespace_normal()
                                 .child(why),
                         )
                     })
-                    .child(
-                        line()
-                            .border_t_1()
-                            .border_color(border)
-                            .when(!slept.typed.is_empty(), |el| el.child(typed(&slept)))
-                            .child(spacer())
-                            .child(div().flex_none().child(tr("回车重试"))),
-                    )
+                    .into_any_element()
             }
             (false, None) => {
-                let text = match (slept.reason, slept.freed) {
-                    (SleepReason::Restart, _) => tr("重启时结束").to_string(),
+                let when = when_text(slept.at);
+                let detail = match (slept.reason, slept.freed) {
+                    (SleepReason::Restart, _) => tf!("· {when} 重启时结束", when),
                     (_, Some(bytes)) => tf!(
-                        "已休眠，释放 {size}",
+                        "· {when} 休眠 · 释放 {size}",
+                        when,
                         size = fr_core::files::human_size(bytes)
                     ),
-                    (_, None) => tr("已休眠").to_string(),
+                    (_, None) => tf!("· {when} 休眠", when),
                 };
-                strip.child(
-                    line()
-                        .child(icon(IconName::Moon))
-                        .child(div().min_w_0().truncate().child(text))
-                        .child(spacer())
-                        .child(div().flex_none().child(tr("输入即恢复"))),
+                ui::banner(
+                    "asleep-detail",
+                    icon(IconName::Moon),
+                    tr("已休眠"),
+                    detail,
+                    cx,
                 )
+                .child(
+                    Button::new("asleep-continue")
+                        .small()
+                        .primary()
+                        .label(tr("继续"))
+                        .tooltip(tr("恢复这个会话，接着对话"))
+                        .on_click(cx.listener(|this, _, _, cx| this.wake(false, cx))),
+                )
+                .into_any_element()
             }
-        };
-        Some(strip.into_any_element())
+        }
     }
+}
+
+/// 会话页画在画面的框外面的横幅（见 [`TerminalView::banner_outside`]）；没休眠是 None。
+pub fn banner(view: &Entity<TerminalView>, cx: &mut App) -> Option<AnyElement> {
+    view.update(cx, |view, cx| {
+        let slept = view.slept(cx)?;
+        Some(view.sleep_banner(&slept, cx))
+    })
+}
+
+/// 休眠的时刻写成「12-10 15:23」（和归档的横幅一样）。
+fn when_text(secs: u64) -> String {
+    use chrono::TimeZone as _;
+    chrono::Local
+        .timestamp_opt(secs as i64, 0)
+        .single()
+        .map(|at| at.format("%m-%d %H:%M").to_string())
+        .unwrap_or_default()
 }

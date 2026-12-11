@@ -2,6 +2,13 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.5.1
+
+- 休眠的终端改为点击「继续」恢复，横幅样式同归档
+- 定时任务结束的运行在右侧打开：保留颜色的终端画面，横幅中「继续对话」
+- 主机页仓库列表中，映射路径过长时不再挤乱分支、改动两列
+- 新增 `kuai session wake`
+
 ## 2.5.0
 
 - 闲置的 AI 终端（Claude Code、Codex、OpenCode、Antigravity CLI）自动休眠以释放内存，输入时接回原来的对话

@@ -1,14 +1,15 @@
 //! 休眠的终端（什么时候休眠、怎么恢复见 `crate::doze`）：里面的 AI 程序结束了，会话和最后的画面留在
-//! 登记表里，往里输入时接回原来的会话。
+//! 登记表里，「继续」或往里输入时接回原来的会话。
 //!
 //! - 休眠的会话是登记表里一个没有进程的 [`Session`]（伪终端那一层是 [`Ended`]，`asleep` 带着恢复要用的
 //!   [`Plan`]）。编号、开出来的时刻照旧，名字、预设（见 `crate::names`）也就照旧；画面从存下的输出还原，
 //!   客户端照常接上、收到还原的那一段。存在 `~/.kuai/asleep/<编号>.json`、`.bin`，常驻进程重启后读回来
 //!   （[`Registry::restore_asleep`]）。
-//! - 往里输入的字记下（[`Asleep::type_in`]），第一下就开始恢复：另起一个同编号的会话，先不放进登记表
+//! - 「继续」（`term.wake`，[`Asleep::begin`]）不带输入地开始恢复；往里输入的字记下（[`Asleep::type_in`]），
+//!   第一下也开始恢复（命令行的 `send`、`keys`）。恢复时另起一个同编号的会话，先不放进登记表
 //!   （[`Registry::wake_begin`]），`crate::doze` 在里面输入恢复的命令、等程序就绪；就绪了放进登记表换掉
 //!   休眠的那个，接着的客户端搬过去（[`Registry::wake_done`]），再交出记下的字。没接上就结束新会话、
-//!   记下原因（[`Registry::wake_failed`]），休眠的留着，再按回车重试。
+//!   记下原因（[`Registry::wake_failed`]），休眠的留着，再「继续」或按回车重试。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -144,6 +145,18 @@ impl Asleep {
             None => keyed,
         };
         if !start || wake.busy {
+            return false;
+        }
+        wake.busy = true;
+        wake.failed = None;
+        true
+    }
+
+    /// 「继续」（`term.wake`）：不带输入地开始恢复，上一次没接上的也重试。返回要不要开始（正在恢复的
+    /// 不用再开始）。
+    pub fn begin(&self) -> bool {
+        let mut wake = self.wake.lock().unwrap();
+        if wake.busy {
             return false;
         }
         wake.busy = true;
@@ -865,5 +878,25 @@ mod tests {
         assert!(asleep.type_in(b"\r"));
         assert_eq!(asleep.slept().failed, None);
         assert_eq!(asleep.take_typed(), ("hi!".to_string(), true));
+    }
+
+    #[test]
+    fn 继续_不带输入地开始恢复_没接上的也重试() {
+        let asleep = Asleep::new(Plan {
+            program: "claude".into(),
+            resume: "49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            command: "claude --resume 49fe8e84-b38b-4794-9ba4-5e4da514d632".into(),
+            reason: SleepReason::Idle,
+            freed: None,
+            at: now_secs(),
+        });
+        assert!(asleep.begin());
+        assert!(!asleep.begin(), "已经在恢复");
+        assert!(asleep.slept().waking);
+        asleep.wake.lock().unwrap().busy = false;
+        asleep.wake.lock().unwrap().failed = Some("No conversation found".into());
+        assert!(asleep.begin(), "没接上的：继续即重试");
+        assert_eq!(asleep.slept().failed, None);
+        assert_eq!(asleep.take_typed(), (String::new(), false), "不带输入");
     }
 }

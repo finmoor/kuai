@@ -2127,7 +2127,6 @@ dependencies = [
 name = "fr-tasks"
 version = "2.5.0"
 dependencies = [
- "alacritty_terminal",
  "fr-channel",
  "fr-core",
  "fr-term",

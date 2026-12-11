@@ -37,7 +37,7 @@ kuai session list --json        # --kind terminal|ssh|chat, --repo <repo>
 
 Common fields: `term` is the ID; `kind`; `label` is the name shown in the list; `cwd`; `alive`; `programs` lists running programs other than the shell; `last` is the last line; `idle_ms` is the number of milliseconds since the last output; `agent.status` is the chat status (`starting`, `idle`, `running`, `waiting` for approval, `stopped`, `failed`); `slept` means the terminal is sleeping (the AI program ended, the screen is kept, `programs` is the program from before; `waking` while resuming, `failed` is why the last resume didn't connect).
 
-`capture` works on a sleeping terminal as usual (the saved screen); `send` and `keys` resume it: the original conversation is reconnected and the typed text is passed on once the program is ready.
+`capture` works on a sleeping terminal as usual (the saved screen); `send` and `keys` resume it: the original conversation is reconnected and the typed text is passed on once the program is ready. To resume without typing, use `kuai session wake <session>`.
 
 Inspect the contents of other sessions:
 

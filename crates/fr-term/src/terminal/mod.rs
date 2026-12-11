@@ -39,6 +39,7 @@ mod prefs;
 mod preview;
 mod scroll;
 
+pub use asleep::banner as sleep_banner;
 pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
 pub use attach::{image_bytes, local_paths, uploads};
 pub use launch::terminal_launch;
@@ -793,6 +794,12 @@ pub struct TerminalView {
     wait_tick: Option<Task<()>>,
     /// 休眠的终端没接上：展开着程序报的（见 [`asleep`]）
     asleep_output: bool,
+    /// 休眠的横幅由外面那一层画在画面上方（会话页，见 [`Self::banner_outside`]），这里不画
+    banner_outside: bool,
+    /// 休眠着、没在恢复：敲的字不送出（点「继续」才恢复，见 [`asleep`]）。每帧画的时候更新
+    dormant: Cell<bool>,
+    /// 休眠着时敲了字：下一帧提示点「继续」
+    blocked: Cell<bool>,
     /// SSH 页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
     /// 连不上、断开后按 Enter 是重新连接
     ssh: bool,
@@ -904,6 +911,48 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let term = format!("{}{id}", fr_core::protocol::ARCHIVE_TERM);
+        let stream = conn.archive_view(id);
+        Self::saved(conn, stream, term, cols, rows, window, cx)
+    }
+
+    /// 一段存下的画面（定时任务一次运行结束时的 `task.screen`）：和 [`Self::archived`] 一样按存下时的
+    /// `cols` 列 `rows` 行画、只能看。`key` 是给这个画面起的编号（不是 kuaid 里的会话）。
+    pub fn replay(
+        conn: &Arc<Connection>,
+        key: String,
+        dump: Vec<u8>,
+        cols: u16,
+        rows: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, stream) = TermStream::channel();
+        let items = [
+            TermItem::Opened {
+                term: key.clone(),
+                created: false,
+                restore: vec![dump.len() as u64],
+            },
+            TermItem::Output(dump),
+            TermItem::Exited(None),
+        ];
+        for item in items {
+            let _ = tx.unbounded_send(Ok(item));
+        }
+        Self::saved(conn, stream, key, cols, rows, window, cx)
+    }
+
+    /// 只能看的存下的画面：按 `cols` 列 `rows` 行把 `stream` 里的输出画出来。
+    fn saved(
+        conn: &Arc<Connection>,
+        stream: TermStream,
+        term: String,
+        cols: u16,
+        rows: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let grid = Grid {
             cols: usize::from(cols).max(2),
             rows: usize::from(rows).max(1),
@@ -913,8 +962,6 @@ impl TerminalView {
         this.archived = true;
         this.local = conn.local;
         let cell = size(px(0.), px(0.));
-        let term = format!("{}{id}", fr_core::protocol::ARCHIVE_TERM);
-        let stream = conn.archive_view(id);
         this.session = Some(Session::remote(
             conn.clone(),
             stream,
@@ -1054,6 +1101,9 @@ impl TerminalView {
             run_name: String::new(),
             wait_tick: None,
             asleep_output: false,
+            banner_outside: false,
+            dormant: Cell::new(false),
+            blocked: Cell::new(false),
             machine: None,
             listed: None,
             run_quiet: None,
@@ -1795,10 +1845,17 @@ impl TerminalView {
         self.run_give_up = None;
     }
 
-    /// 往程序的输入里写。
+    /// 往程序的输入里写。休眠着的不写：敲了字（不是鼠标、焦点这些转义序列）的提示点「继续」。
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        let bytes = bytes.into();
+        if self.dormant.get() {
+            if bytes.first().is_some_and(|first| *first != 0x1b) {
+                self.blocked.set(true);
+            }
+            return;
+        }
         if let (Some(session), true) = (&self.session, self.is_alive() && !self.archived) {
-            session.write(bytes.into());
+            session.write(bytes);
         }
     }
 
@@ -3129,18 +3186,18 @@ impl Render for TerminalView {
                         .child(notice),
                 )
             });
-        // 休眠的：底下一条说明（画面照常显示存下的）
+        // 休眠的：上面一条横幅（画面照常显示存下的）
         let asleep = self.render_asleep(cx);
         // 右键菜单：点在网址、路径上，或者设置里选了菜单时才弹（不弹的在 `on_right_click` 里拦下）
         v_flex()
             .size_full()
             .children(missing)
+            .children(asleep)
             .child(
                 panel.context_menu(move |menu, window, cx| {
                     links::open_menu(&view, menu, window, cx)
                 }),
             )
-            .children(asleep)
             .children(tip)
             .into_any_element()
     }
@@ -3337,8 +3394,8 @@ fn prepaint(
         shapes,
         runs,
         dashes,
-        // 进程结束了、够不着了就不画光标
-        cursor: cursor.filter(|_| this.is_alive()),
+        // 进程结束了、够不着了就不画光标；休眠的画面是存下的，也不画
+        cursor: cursor.filter(|_| this.is_alive() && this.slept(cx).is_none()),
         foreground: palette.foreground,
         background: palette.background,
         focused,

@@ -1958,6 +1958,17 @@ fn handle(
                 session.typed(payload);
             }
         }
+        m::TERM_WAKE => {
+            let woke = required(&request.params, "id").and_then(|term| {
+                let session = shared
+                    .terms
+                    .get(&term)
+                    .ok_or_else(|| gone(tr("会话已结束")))?;
+                session.wake_up();
+                Ok(json!({}))
+            });
+            conn.reply(id, woke);
+        }
         m::TERM_CAPTURE | m::TERM_SEND | m::TERM_KEYS => {
             // `term.send` 回车前要等一会儿：放到自己的线程里，等完再回
             let (shared, conn) = (shared.clone(), conn.clone());
@@ -4191,6 +4202,7 @@ mod tests {
             protocol::CAP_PROGRAMS,
             protocol::CAP_HOOKS,
             protocol::CAP_TERM_SLEEP,
+            protocol::CAP_TERM_WAKE,
         ]);
         assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");

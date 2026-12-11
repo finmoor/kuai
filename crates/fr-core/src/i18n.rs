@@ -488,9 +488,18 @@ mod tests {
             return;
         }
         let (mut total, mut missing) = (0, Vec::new());
-        for name in ["fr-app", "fr-core", "fr-channel", "fr-mount", "kuaid"] {
+        // 每个包都扫（拆出新包也算上）
+        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(crates)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path().join("src"))
+            .filter(|src| src.is_dir())
+            .collect();
+        dirs.sort();
+        assert!(dirs.len() >= 10, "只找到 {} 个包", dirs.len());
+        for src in dirs {
             let mut files = Vec::new();
-            rust_files(&crates.join(name).join("src"), &mut files);
+            rust_files(&src, &mut files);
             for file in files {
                 let text = std::fs::read_to_string(&file).unwrap();
                 for key in keys_in(&text) {

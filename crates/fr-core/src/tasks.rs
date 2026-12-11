@@ -246,6 +246,11 @@ pub struct Run {
     /// 存了会话结束时的画面（`task.screen` 读）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
+    /// 存下的画面有几列、几行：照这个大小还原。0 是没记（旧版本存的，任务终端开出来是 120×36）
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub cols: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub rows: u16,
     /// 新建的工作树（路径）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
@@ -331,6 +336,10 @@ pub struct Clock {
 }
 
 fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u16(n: &u16) -> bool {
     *n == 0
 }
 
