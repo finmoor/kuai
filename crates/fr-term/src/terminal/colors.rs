@@ -3,19 +3,8 @@
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+use fr_core::term_colors::{self, DARK, LIGHT};
 use gpui_kit::{Hsla, Rgba};
-
-/// 深色界面用的 16 色（黑、红、绿、黄、蓝、紫、青、白，再加亮的八个）。
-const DARK: [u32; 16] = [
-    0x3f4451, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd7dae0, 0x5a6374,
-    0xff7b86, 0xb1e18b, 0xefcb85, 0x74baff, 0xdd8cf2, 0x67d3e0, 0xffffff,
-];
-
-/// 浅色界面用的 16 色。
-const LIGHT: [u32; 16] = [
-    0x383a42, 0xd43d30, 0x3d8a3c, 0xa87000, 0x0b6fb8, 0xa626a4, 0x08809a, 0xb8bcc4, 0x6a6e7a,
-    0xe45649, 0x50a14f, 0xc18401, 0x2f8be0, 0xc050c8, 0x0997b3, 0x8a8f99,
-];
 
 /// 把终端里的颜色换成界面能画的颜色。
 pub(crate) struct Palette {
@@ -66,28 +55,8 @@ impl Palette {
         }
     }
 
-    /// 256 色表：前 16 个是基本色，接着 6×6×6 的色块，最后 24 级灰。
     fn indexed(&self, index: u8) -> Hsla {
-        match index {
-            0..=15 => from_hex(self.base[index as usize]),
-            16..=231 => {
-                let index = index - 16;
-                let level = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
-                from_rgb(Rgb {
-                    r: level(index / 36),
-                    g: level(index / 6 % 6),
-                    b: level(index % 6),
-                })
-            }
-            _ => {
-                let gray = 8 + 10 * (index - 232);
-                from_rgb(Rgb {
-                    r: gray,
-                    g: gray,
-                    b: gray,
-                })
-            }
-        }
+        from_hex(term_colors::indexed(self.base, index))
     }
 }
 

@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,16 +71,27 @@ fun App(app: Kuai) {
     val picked by app.current.collectAsState()
     val host = hosts.firstOrNull { it.id == picked } ?: hosts.firstOrNull()
     var sheet by remember { mutableStateOf(false) }
+    // 打开着的会话（主机、编号）
+    var openHost by rememberSaveable { mutableStateOf<String?>(null) }
+    var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    val core = app.core
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
-        if (host == null) {
-            NoHosts()
-        } else {
-            Home(
+        val id = openId
+        when {
+            host == null -> NoHosts()
+            core != null && id != null && openHost == host.id -> SessionScreen(core, host, id, sessions[host.id]) {
+                openId = null
+            }
+            else -> Home(
                 host = host,
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
                 groups = sessions[host.id],
                 onHosts = { sheet = true },
                 onReconnect = { app.core?.reconnect(host.id) },
+                onOpen = {
+                    openHost = host.id
+                    openId = it
+                },
             )
         }
         if (sheet) {
@@ -115,6 +127,7 @@ private fun Home(
     groups: List<SessionGroup>?,
     onHosts: () -> Unit,
     onReconnect: () -> Unit,
+    onOpen: (String) -> Unit,
 ) {
     val p = kuai
     val open = remember { mutableStateMapOf<String, Boolean>() }
@@ -153,7 +166,7 @@ private fun Home(
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
-                    Sessions(groups, open)
+                    Sessions(groups, open, onOpen)
                 }
                 NewButton(Modifier.align(Alignment.BottomEnd))
             }
@@ -225,7 +238,7 @@ private fun HostButton(name: String, others: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Sessions(groups: List<SessionGroup>, open: MutableMap<String, Boolean>) {
+private fun Sessions(groups: List<SessionGroup>, open: MutableMap<String, Boolean>, onOpen: (String) -> Unit) {
     val p = kuai
     if (groups.isEmpty()) {
         Text(
@@ -249,7 +262,7 @@ private fun Sessions(groups: List<SessionGroup>, open: MutableMap<String, Boolea
             ) {
                 group.sessions.forEachIndexed { i, row ->
                     if (i > 0) Divider(66.dp)
-                    SessionLine(row)
+                    SessionLine(row) { onOpen(row.id) }
                 }
                 if (group.archived.isNotEmpty()) {
                     val key = group.kind.name + group.key
@@ -317,13 +330,13 @@ private fun GroupHeader(group: SessionGroup) {
 }
 
 @Composable
-private fun SessionLine(row: SessionRow) {
+private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
     val p = kuai
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 66.dp)
-            .clickable { }
+            .clickable(enabled = row.opens(), onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -21,4 +21,17 @@
     <string name="host_disabled_title">Host disabled</string>
     <string name="new_session">New session</string>
     <string name="yesterday_at">Yesterday %1$s</string>
+    <string name="back">Back</string>
+    <string name="term_wide">%1$d columns (desktop) · Input switches to phone width</string>
+    <string name="term_connecting">Connecting…</string>
+    <string name="term_exited">Program exited</string>
+    <string name="term_lost">Terminal closed</string>
+    <string name="term_waking">Resuming…</string>
+    <string name="term_slept">Asleep</string>
+    <string name="term_slept_freed">Asleep, freed %1$s</string>
+    <string name="term_slept_hint">Type to resume</string>
+    <string name="term_wake_failed">Resume failed</string>
+    <string name="retry">Retry</string>
+    <string name="term_input_hint">Type and send to terminal</string>
+    <string name="send">Send</string>
 </resources>

@@ -158,6 +158,14 @@ impl Board {
         &self.seen
     }
 
+    /// 列表里的这个会话。
+    pub fn info(&self, id: &str) -> Option<&TermInfo> {
+        self.listed
+            .iter()
+            .map(|item| &item.info)
+            .find(|info| info.term == id)
+    }
+
     /// kuaid 推来的会话列表。
     pub fn set_sessions(&mut self, list: Vec<TermInfo>) {
         let now = Instant::now();

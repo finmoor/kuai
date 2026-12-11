@@ -1,0 +1,388 @@
+package io.github.finmoor.kuai.ui
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.Screen
+import io.github.finmoor.kuai.core.TermKey
+import io.github.finmoor.kuai.core.TermListener
+import io.github.finmoor.kuai.core.TermPhase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.math.floor
+
+/** 核心推来的画面和连接状态（在 Rust 的线程上写）。 */
+private class TermFeed : TermListener {
+    val screen = MutableStateFlow<Screen?>(null)
+    val phase = MutableStateFlow<TermPhase>(TermPhase.Connecting)
+
+    override fun screenChanged(screen: Screen) {
+        this.screen.value = screen
+    }
+
+    override fun phaseChanged(phase: TermPhase) {
+        this.phase.value = phase
+    }
+}
+
+/** 终端字号（sp） */
+private const val FONT_SP = 13f
+
+/** 按键栏的一个键：标签（空的画回车图标）、读屏念的名字、发的键。 */
+private class Key(val label: String, val name: String, val key: TermKey)
+
+private val KEYS = listOf(
+    Key("Esc", "Esc", TermKey.ESCAPE),
+    Key("Tab", "Tab", TermKey.TAB),
+    Key("⇧Tab", "Shift+Tab", TermKey.BACK_TAB),
+    Key("Ctrl+C", "Ctrl+C", TermKey.CTRL_C),
+    Key("↑", "Up", TermKey.UP),
+    Key("↓", "Down", TermKey.DOWN),
+    Key("", "Enter", TermKey.ENTER),
+)
+
+/** 一个终端会话：画面、按键栏、输入框。离开时算看过。 */
+@Composable
+fun TerminalBody(core: Core, host: String, id: String) {
+    val p = kuai
+    val feed = remember(host, id) { TermFeed() }
+    val handle = remember(host, id) { core.openTerm(host, id, feed) }
+    DisposableEffect(handle) {
+        onDispose {
+            handle.close()
+            core.see(host, id)
+        }
+    }
+    LaunchedEffect(handle, p.dark) { handle.setDark(p.dark) }
+    val screen by feed.screen.collectAsState()
+    val phase by feed.phase.collectAsState()
+    var draft by rememberSaveable(host, id) { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val slept = screen?.slept
+    val live = phase is TermPhase.Live && slept?.waking != true
+
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
+        val shown = screen
+        if (shown != null && shown.wide) {
+            Strip(R.drawable.ic_monitor, stringResource(R.string.term_wide, shown.cols.toInt()))
+        }
+        when (phase) {
+            is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+            is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
+            is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
+            is TermPhase.Live -> {}
+        }
+        TermCanvas(
+            shown,
+            dim = slept != null,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            onSize = { cols, rows -> handle.setView(cols.toUShort(), rows.toUShort()) },
+            onScroll = { handle.scroll(it) },
+            onTap = { if (live) focus.requestFocus() },
+        )
+        val failed = slept?.failed
+        when {
+            slept == null -> {}
+            slept.waking -> Strip(null, stringResource(R.string.term_waking), spin = true)
+            failed != null -> Strip(
+                R.drawable.ic_triangle_alert,
+                stringResource(R.string.term_wake_failed) + " · " + failed.trim().lines().last(),
+                action = stringResource(R.string.retry),
+                onAction = { handle.wake() },
+            )
+            else -> Strip(
+                R.drawable.ic_moon,
+                if (slept.freed > 0uL) stringResource(R.string.term_slept_freed, megabytes(slept.freed)) else stringResource(R.string.term_slept),
+                trailing = stringResource(R.string.term_slept_hint),
+            )
+        }
+        KeyBar(enabled = live) { handle.sendKey(it) }
+        InputBar(
+            value = draft,
+            onChange = { draft = it },
+            enabled = live,
+            focus = focus,
+            onSend = {
+                handle.sendLine(draft)
+                draft = ""
+            },
+        )
+    }
+}
+
+private fun megabytes(bytes: ULong): String = "${(bytes.toLong() + (1 shl 19)) shr 20} MB"
+
+/** 画面上方、下方的一条说明。 */
+@Composable
+private fun Strip(
+    @DrawableRes icon: Int?,
+    text: String,
+    spin: Boolean = false,
+    trailing: String? = null,
+    action: String? = null,
+    onAction: () -> Unit = {},
+) {
+    val p = kuai
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 34.dp).background(p.surf).padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (spin) Spinner(14.dp) else if (icon != null) Ico(icon, p.dim, size = 16.dp)
+        Text(text, color = p.mute, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (trailing != null) Text(trailing, color = p.mute, fontSize = 12.5.sp)
+        if (action != null) {
+            Text(
+                action,
+                color = p.accText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 画终端：等宽的格子，每段文字一次画完（宽字符单独一段，占两格居中）。手机屏幕放得下几行几列告诉
+ * 核心（`onSize`）；画面比屏幕宽（电脑最后操作过）时可以横着滑；竖着拖是往回翻。
+ */
+@Composable
+private fun TermCanvas(
+    screen: Screen?,
+    dim: Boolean,
+    modifier: Modifier,
+    onSize: (Int, Int) -> Unit,
+    onScroll: (Int) -> Unit,
+    onTap: () -> Unit,
+) {
+    val p = kuai
+    val density = LocalDensity.current
+    val colors = termColors(p.dark)
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE } }
+    paint.textSize = with(density) { FONT_SP.sp.toPx() }
+    val cellW = paint.measureText("M")
+    val metrics = paint.fontMetrics
+    val cellH = floor((metrics.descent - metrics.ascent) * 1.25f)
+    val baseline = (cellH - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
+    val padX = with(density) { 12.dp.toPx() }
+    val padY = with(density) { 10.dp.toPx() }
+
+    BoxWithConstraints(modifier.background(colors.bg)) {
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val viewCols = ((wPx - padX * 2) / cellW).toInt().coerceAtLeast(10)
+        val viewRows = ((hPx - padY * 2) / cellH).toInt().coerceAtLeast(3)
+        LaunchedEffect(viewCols, viewRows) { onSize(viewCols, viewRows) }
+        if (screen == null) return@BoxWithConstraints
+        val cols = screen.cols.toInt()
+        val contentW = if (cols > viewCols) with(density) { (cols * cellW + padX * 2).toDp() } else maxWidth
+        var drag by remember { mutableFloatStateOf(0f) }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .horizontalScroll(rememberScrollState())
+                .pointerInput(cellH) {
+                    detectVerticalDragGestures(onDragEnd = { drag = 0f }) { _, dy ->
+                        drag += dy
+                        val lines = (drag / cellH).toInt()
+                        if (lines != 0) {
+                            drag -= lines * cellH
+                            onScroll(lines)
+                        }
+                    }
+                }
+                .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
+        ) {
+            Canvas(Modifier.width(contentW).fillMaxHeight().alpha(if (dim) 0.5f else 1f)) {
+                val c = drawContext.canvas.nativeCanvas
+                // 行数比屏幕多（电脑上的窗口更高）时往上挪，让光标那一行（没有光标时最后一行有字的）露出来
+                val anchor = if (screen.cursorRow >= 0) screen.cursorRow else screen.lines.indexOfLast { it.runs.isNotEmpty() }
+                val top = padY - ((anchor + 1) * cellH - (size.height - padY * 2)).coerceAtLeast(0f)
+                screen.lines.forEachIndexed { row, line ->
+                    val y = top + row * cellH
+                    for (run in line.runs) {
+                        val x = padX + run.col.toInt() * cellW
+                        val w = run.cells.toInt() * cellW
+                        if (run.bg != 0u) {
+                            paint.color = run.bg.toInt()
+                            c.drawRect(x, y, x + w, y + cellH, paint)
+                        }
+                        paint.color = run.fg.toInt()
+                        paint.isFakeBoldText = run.bold
+                        paint.textSkewX = if (run.italic) -0.2f else 0f
+                        paint.isUnderlineText = run.underline
+                        paint.isStrikeThruText = run.strike
+                        val tx = if (run.wide) x + (w - paint.measureText(run.text)) / 2 else x
+                        c.drawText(run.text, tx, y + baseline, paint)
+                    }
+                }
+                paint.isFakeBoldText = false
+                paint.textSkewX = 0f
+                paint.isUnderlineText = false
+                paint.isStrikeThruText = false
+                val row = screen.cursorRow
+                if (row >= 0) {
+                    val x = padX + screen.cursorCol.toInt() * cellW
+                    val y = top + row * cellH
+                    paint.color = colors.cursor
+                    paint.alpha = 150
+                    c.drawRect(x, y, x + cellW, y + cellH, paint)
+                    paint.alpha = 255
+                }
+            }
+        }
+    }
+}
+
+/** 底色、光标：和核心里的默认颜色一致（fr-mobile 的 term.rs）。 */
+private class TermColors(val bg: Color, val cursor: Int)
+
+@Composable
+private fun termColors(dark: Boolean) = remember(dark) {
+    if (dark) TermColors(Color(0xFF121315), 0xFFD7DAE0.toInt())
+    else TermColors(Color(0xFFFAFBFC), 0xFF383A42.toInt())
+}
+
+@Composable
+private fun KeyBar(enabled: Boolean, onKey: (TermKey) -> Unit) {
+    val p = kuai
+    val key = if (p.dark) Color(0xFF23252A) else Color.White
+    val keyLine = if (p.dark) Color(0xFF33363D) else Color(0xFFD9DCE2)
+    Row(
+        Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        KEYS.forEach { k ->
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(key)
+                    .border(1.dp, keyLine, RoundedCornerShape(10.dp))
+                    .clickable(enabled = enabled) { onKey(k.key) }
+                    .semantics { contentDescription = k.name },
+                contentAlignment = Alignment.Center,
+            ) {
+                val tint = if (enabled) p.fg else p.mute
+                if (k.label.isEmpty()) {
+                    Ico(R.drawable.ic_corner_down_left, tint, size = 18.dp)
+                } else {
+                    Text(k.label, color = tint, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InputBar(value: String, onChange: (String) -> Unit, enabled: Boolean, focus: FocusRequester, onSend: () -> Unit) {
+    val p = kuai
+    val send = stringResource(R.string.send)
+    Row(
+        Modifier
+            .background(p.bg)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(26.dp))
+            .background(p.surf)
+            .border(1.dp, p.line, RoundedCornerShape(26.dp))
+            .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(stringResource(R.string.term_input_hint), color = p.mute, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                enabled = enabled,
+                singleLine = true,
+                textStyle = TextStyle(color = p.fg, fontSize = 15.sp, fontFamily = FontFamily.Monospace),
+                cursorBrush = SolidColor(p.acc),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
+                keyboardActions = KeyboardActions(onSend = { onSend() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(if (enabled) p.accFill else p.high)
+                .clickable(enabled = enabled, onClick = onSend)
+                .semantics { contentDescription = send },
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(R.drawable.ic_arrow_up, if (enabled) p.onAcc else p.mute, size = 20.dp)
+        }
+    }
+}

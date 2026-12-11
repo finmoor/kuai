@@ -2493,6 +2493,7 @@ dependencies = [
  "anyhow",
  "fr-core",
  "futures",
+ "log",
  "serde",
  "serde_json",
 ]
@@ -2553,6 +2554,7 @@ dependencies = [
 name = "fr-mobile"
 version = "2.6.0"
 dependencies = [
+ "alacritty_terminal",
  "android_logger",
  "anyhow",
  "fr-channel",

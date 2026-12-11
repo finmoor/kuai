@@ -3,10 +3,12 @@
 //! 每台主机一个线程：连上（线路自动选，见 [`crate::ssh`]）以后订阅会话、仓库、归档、定时任务，断了
 //! 重连。连不上时隔 1、2、5、10、30 秒重试；切到后台不重试，回到前台、换了网络马上重连。换网络时连着的
 //! 先连一条新的，连上了再换下旧的（新网络里线路可能不同）。主机密钥变了不重试，等重新添加。
+//!
+//! 打开着的终端（[`Core::open_term`]）记在主机上：连上、换了连接时接上，断了等重连，会话列表变了跟着改大小。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use fr_channel::Connection;
@@ -16,6 +18,7 @@ use russh::keys::PrivateKey;
 use crate::board::{Board, SessionGroup, now_ms};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::ssh::{self, KeyChanged, Line, Via, runtime};
+use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 
 /// 看过的时刻存在这里（各主机、各会话，1970 年以来的毫秒）
 const SEEN_FILE: &str = "seen.json";
@@ -96,6 +99,18 @@ struct HostRun {
     generation: u64,
     /// 换了网络、点了重新连接：连着的也重新选线路
     reroute: bool,
+    /// 连着时的连接
+    conn: Option<Arc<Connection>>,
+    /// 打开着的终端
+    terms: Vec<Weak<Shared>>,
+}
+
+impl HostRun {
+    /// 还开着的终端（顺手去掉关了的）。
+    fn open_terms(&mut self) -> Vec<Arc<Shared>> {
+        self.terms.retain(|term| term.strong_count() > 0);
+        self.terms.iter().filter_map(Weak::upgrade).collect()
+    }
 }
 
 struct State {
@@ -185,6 +200,8 @@ impl Core {
                         wake: 0,
                         generation: 0,
                         reroute: false,
+                        conn: None,
+                        terms: Vec::new(),
                     });
                 run.wake += 1;
                 run.generation += 1;
@@ -257,6 +274,39 @@ impl Core {
         drop(state);
         self.inner.save_seen();
         self.inner.publish(&host);
+    }
+
+    /// 打开一个终端：画面和状态推给 `listener`。界面关掉时放下返回的对象（Kotlin 里 `close()`）。
+    pub fn open_term(
+        &self,
+        host: String,
+        term: String,
+        listener: Arc<dyn TermListener>,
+    ) -> Arc<TermHandle> {
+        let shared = {
+            let mut state = self.inner.state.lock().unwrap();
+            match state.runs.get_mut(&host) {
+                Some(run) => {
+                    let shared = Shared::new(&term, run.board.info(&term), listener);
+                    run.open_terms();
+                    run.terms.push(Arc::downgrade(&shared));
+                    // 在锁里接上：和换连接（`set_conn`）排着先后，不会接到换下来的旧连接上
+                    if let Some(conn) = run.conn.clone() {
+                        shared.attach(conn);
+                    }
+                    shared
+                }
+                None => {
+                    let shared = Shared::new(&term, None, listener.clone());
+                    listener.phase_changed(TermPhase::Lost {
+                        reason: String::new(),
+                    });
+                    shared
+                }
+            }
+        };
+        self.see(host, term);
+        Arc::new(TermHandle { shared })
     }
 
     /// 每秒调一次（界面显示着时）：状态里有时长（静默 3 分钟），到时候会变。
@@ -419,6 +469,57 @@ impl Inner {
         self.publish_hosts();
     }
 
+    /// 这台连上了（换了连接）：打开着的终端接到新连接上。
+    fn set_conn(&self, id: &str, conn: Arc<Connection>) {
+        let mut state = self.state.lock().unwrap();
+        let Some(run) = state.runs.get_mut(id) else {
+            return;
+        };
+        run.conn = Some(conn.clone());
+        for term in run.open_terms() {
+            term.attach(conn.clone());
+        }
+    }
+
+    /// 这台的连接 `conn` 断开了：打开着的终端等重连（已经换上新连接的不动）。
+    fn clear_conn(&self, id: &str, conn: &Arc<Connection>) {
+        let terms = {
+            let mut state = self.state.lock().unwrap();
+            let Some(run) = state.runs.get_mut(id) else {
+                return;
+            };
+            if !run.conn.as_ref().is_some_and(|now| Arc::ptr_eq(now, conn)) {
+                return;
+            }
+            run.conn = None;
+            run.open_terms()
+        };
+        for term in terms {
+            term.detach();
+        }
+    }
+
+    /// 会话列表变了：打开着的终端跟着改大小、休眠。
+    fn follow_terms(&self, id: &str) {
+        let terms: Vec<_> = {
+            let mut state = self.state.lock().unwrap();
+            let Some(run) = state.runs.get_mut(id) else {
+                return;
+            };
+            let terms = run.open_terms();
+            terms
+                .into_iter()
+                .filter_map(|term| {
+                    let info = run.board.info(&term.id)?.clone();
+                    Some((term, info))
+                })
+                .collect()
+        };
+        for (term, info) in terms {
+            term.follow(&info);
+        }
+    }
+
     fn save_seen(&self) {
         let all: HashMap<String, HashMap<String, u64>> = {
             let state = self.state.lock().unwrap();
@@ -441,8 +542,10 @@ fn load_seen(dir: &std::path::Path) -> HashMap<String, HashMap<String, u64>> {
         .unwrap_or_default()
 }
 
-/// 连着的一台：连接和各个订阅（丢弃时取消）。
+/// 连着的一台：连接和各个订阅（丢弃时取消，打开着的终端等重连）。
 struct Live {
+    inner: Arc<Inner>,
+    id: String,
     conn: Arc<Connection>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -452,6 +555,7 @@ impl Drop for Live {
         for task in &self.tasks {
             task.abort();
         }
+        self.inner.clear_conn(&self.id, &self.conn);
         self.conn.close("手机断开".into());
     }
 }
@@ -473,26 +577,39 @@ fn subscribe(inner: &Arc<Inner>, id: &str, conn: Arc<Connection>) -> Live {
         }
     };
     macro_rules! watch {
-        ($stream:expr, $apply:expr) => {{
+        ($stream:expr, $apply:expr) => {
+            watch!($stream, $apply, |_: &Inner, _: &str| {})
+        };
+        ($stream:expr, $apply:expr, $after:expr) => {{
             let (inner, id, down) = (inner.clone(), id.to_string(), down.clone());
             let mut stream = $stream;
             tasks.push(runtime().spawn(async move {
                 while let Some(Ok(item)) = stream.next().await {
                     inner.with_board(&id, |board| $apply(board, item));
+                    $after(&inner, &id);
                 }
                 down();
             }));
         }};
     }
-    watch!(conn.term_watch(), |board: &mut Board, list| board
-        .set_sessions(list));
+    watch!(
+        conn.term_watch(),
+        |board: &mut Board, list| board.set_sessions(list),
+        |inner: &Inner, id: &str| inner.follow_terms(id)
+    );
     watch!(conn.state_watch(), |board: &mut Board, store| board
         .set_store(store));
     watch!(conn.archive_watch(), |board: &mut Board, list| board
         .set_archives(list));
     watch!(conn.task_watch(), |board: &mut Board, file| board
         .set_tasks(&file));
-    Live { conn, tasks }
+    inner.set_conn(id, conn.clone());
+    Live {
+        inner: inner.clone(),
+        id: id.to_string(),
+        conn,
+        tasks,
+    }
 }
 
 /// 连一次：主机还在、启用着才连。
