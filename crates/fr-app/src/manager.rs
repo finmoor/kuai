@@ -20,7 +20,7 @@ use fr_ssh::host_form::{HostForm, Mode};
 use fr_term::term_board::TermBoard;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::browser::{BrowserEvent, RemoteBrowser};
-use fr_ui::machines::LOCAL;
+use fr_ui::machines::{LOCAL, WorkspaceKey};
 use fr_ui::settings::RepoEntry;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
@@ -91,7 +91,7 @@ pub struct ManagerView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// 添加仓库的三种办法（仓库那一行末尾的「+」）。
+/// 添加仓库的三种办法（仓库标签行末尾的「+」）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AddRepo {
     /// 主机上已有的仓库
@@ -265,6 +265,7 @@ impl ManagerView {
     fn new_project_dialog(
         &mut self,
         server: Option<String>,
+        into: Option<WorkspaceKey>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -277,12 +278,16 @@ impl ManagerView {
         };
         let app = self.app.clone();
         let view = cx.new(|cx| NewProjectView::new(app, server, window, cx));
-        cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            NewProjectEvent::Done(entry) => {
-                window.close_dialog(cx);
-                this.add_and_open(vec![entry.clone()], cx);
-            }
-        })
+        cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event, window, cx| match event {
+                NewProjectEvent::Done(entry) => {
+                    window.close_dialog(cx);
+                    this.add_and_open(vec![entry.clone()], into.as_ref(), cx);
+                }
+            },
+        )
         .detach();
         let first_build = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -305,11 +310,21 @@ impl ManagerView {
         cx.emit(ManagerEvent::Open(entry));
     }
 
-    /// 新加的仓库：进它所在那台电脑的列表，各开一个标签页，按给的先后，最后一个是选中的。
-    fn add_and_open(&mut self, entries: Vec<RepoEntry>, cx: &mut Context<Self>) {
+    /// 新加的仓库：进它所在那台电脑的列表（`into` 是仓库标签行上看着的工作区，也放进去），各开一个
+    /// 标签页，按给的先后，最后一个是选中的。
+    fn add_and_open(
+        &mut self,
+        entries: Vec<RepoEntry>,
+        into: Option<&WorkspaceKey>,
+        cx: &mut Context<Self>,
+    ) {
         for entry in entries {
-            self.app
-                .update(cx, |app, cx| app.add_repo(entry.clone(), cx));
+            self.app.update(cx, |app, cx| {
+                app.add_repo(entry.clone(), cx);
+                if let Some(key) = into {
+                    app.add_to_workspace(key, &entry, cx);
+                }
+            });
             self.open(entry, cx);
         }
     }
@@ -365,22 +380,27 @@ impl ManagerView {
 
     /// 欢迎页「在本机开始」的「打开仓库…」：选本机的目录（同「添加本机仓库…」）。
     pub fn open_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_local(window, cx);
+        self.add_local(None, window, cx);
     }
 
     /// 欢迎页「在本机开始」的「新建项目…」：在本机新建文件夹、初始化成仓库（同本机那一页的「新建项目…」）。
     pub fn new_local_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_project_dialog(None, window, cx);
+        self.new_project_dialog(None, None, window, cx);
     }
 
     /// 欢迎页「在本机开始」的「克隆…」：克隆到本机（同本机那一页的「克隆…」）。
     pub fn clone_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clone_dialog(None, window, cx);
+        self.clone_dialog(None, None, window, cx);
     }
 
     /// 选本机的目录，可以一次选几个；在仓库中就找到仓库根目录加进列表。
     /// 只选了一个、又不是仓库时问是否初始化；选了几个时不是仓库的不逐个问（见 `open_dir::open_dirs`）。
-    fn add_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_local(
+        &mut self,
+        into: Option<WorkspaceKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -399,7 +419,7 @@ impl ManagerView {
             if dirs.is_empty() {
                 return;
             }
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, move |this, window, cx| {
                 let app = this.app.clone();
                 fr_ui::open_dir::open_dirs(
                     &app,
@@ -407,7 +427,9 @@ impl ManagerView {
                     dirs,
                     window,
                     cx,
-                    |this: &mut Self, entries, _, cx| this.add_and_open(entries, cx),
+                    move |this: &mut Self, entries, _, cx| {
+                        this.add_and_open(entries, into.as_ref(), cx)
+                    },
                 );
             })
             .ok();
@@ -419,6 +441,7 @@ impl ManagerView {
     fn clone_dialog(
         &mut self,
         server: Option<String>,
+        into: Option<WorkspaceKey>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -428,12 +451,16 @@ impl ManagerView {
         };
         let app = self.app.clone();
         let view = cx.new(|cx| CloneView::new(app, server, window, cx));
-        cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            CloneEvent::Done(entry) => {
-                window.close_dialog(cx);
-                this.add_and_open(vec![entry.clone()], cx);
-            }
-        })
+        cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event, window, cx| match event {
+                CloneEvent::Done(entry) => {
+                    window.close_dialog(cx);
+                    this.add_and_open(vec![entry.clone()], into.as_ref(), cx);
+                }
+            },
+        )
         .detach();
         let first_build = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -459,20 +486,30 @@ impl ManagerView {
     }
 
     /// 在服务器上挑一个仓库打开。
-    fn open_remote_dialog(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_remote_dialog(
+        &mut self,
+        server: String,
+        into: Option<WorkspaceKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title = tf!(
             "打开 {name} 上的仓库",
             name = self.app.read(cx).machine_name(&server)
         );
         let app = self.app.clone();
         let browser = cx.new(|cx| RemoteBrowser::new(app, server, window, cx));
-        cx.subscribe_in(&browser, window, |this, _, event, window, cx| match event {
-            BrowserEvent::Open(entries) => {
-                window.close_dialog(cx);
-                this.add_and_open(entries.clone(), cx);
-            }
-            BrowserEvent::Dir(_) => {}
-        })
+        cx.subscribe_in(
+            &browser,
+            window,
+            move |this, _, event, window, cx| match event {
+                BrowserEvent::Open(entries) => {
+                    window.close_dialog(cx);
+                    this.add_and_open(entries.clone(), into.as_ref(), cx);
+                }
+                BrowserEvent::Dir(_) => {}
+            },
+        )
         .detach();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
@@ -645,14 +682,21 @@ impl ManagerView {
     }
 
     /// 往这台主机加一个仓库（Git、文件上面那一行末尾的「+」）：对话框和这一页上的按钮是同一个。
-    pub fn add_repo(&mut self, what: AddRepo, window: &mut Window, cx: &mut Context<Self>) {
+    /// 仓库标签行的「+」：加的仓库也放进 `into`（标签行上看着的工作区）。
+    pub fn add_repo(
+        &mut self,
+        what: AddRepo,
+        into: Option<WorkspaceKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = self.host_key(cx);
         let server = (key != LOCAL).then(|| key.clone());
         match (what, server) {
-            (AddRepo::Open, None) => self.add_local(window, cx),
-            (AddRepo::Open, Some(server)) => self.open_remote_dialog(server, window, cx),
-            (AddRepo::Clone, server) => self.clone_dialog(server, window, cx),
-            (AddRepo::New, server) => self.new_project_dialog(server, window, cx),
+            (AddRepo::Open, None) => self.add_local(into, window, cx),
+            (AddRepo::Open, Some(server)) => self.open_remote_dialog(server, into, window, cx),
+            (AddRepo::Clone, server) => self.clone_dialog(server, into, window, cx),
+            (AddRepo::New, server) => self.new_project_dialog(server, into, window, cx),
         }
     }
 
@@ -1930,7 +1974,7 @@ impl ManagerView {
                 tr("可一次选择多个仓库。"),
                 true,
             )
-            .on_click(cx.listener(|this, _, window, cx| this.add_local(window, cx))),
+            .on_click(cx.listener(|this, _, window, cx| this.add_local(None, window, cx))),
             false => card(
                 "next-open",
                 IconName::FolderGit2,
@@ -1939,7 +1983,7 @@ impl ManagerView {
                 true,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_remote_dialog(open_key.clone(), window, cx)
+                this.open_remote_dialog(open_key.clone(), None, window, cx)
             })),
         };
         let clone = card(
@@ -1955,7 +1999,7 @@ impl ManagerView {
         )
         .on_click(cx.listener(move |this, _, window, cx| {
             let server = (clone_key != LOCAL).then(|| clone_key.clone());
-            this.clone_dialog(server, window, cx)
+            this.clone_dialog(server, None, window, cx)
         }));
         let new = card(
             "next-new",
@@ -1966,7 +2010,7 @@ impl ManagerView {
         )
         .on_click(cx.listener(move |this, _, window, cx| {
             let server = (new_key != LOCAL).then(|| new_key.clone());
-            this.new_project_dialog(server, window, cx)
+            this.new_project_dialog(server, None, window, cx)
         }));
         let cards = v_flex()
             .gap(px(8.))
@@ -2046,7 +2090,7 @@ impl ManagerView {
                                 .small()
                                 .label(tr("全部打开"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.add_and_open(all.clone(), cx)
+                                    this.add_and_open(all.clone(), None, cx)
                                 })),
                         ),
                     );
@@ -2084,7 +2128,7 @@ impl ManagerView {
                                             .small()
                                             .label(tr("打开"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.add_and_open(vec![entry.clone()], cx)
+                                                this.add_and_open(vec![entry.clone()], None, cx)
                                             })),
                                     ),
                             );
@@ -2128,7 +2172,7 @@ impl ManagerView {
                 .small()
                 .icon(ui::icon(IconName::FolderPlus))
                 .label(tr("添加本机仓库…"))
-                .on_click(cx.listener(|this, _, window, cx| this.add_local(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.add_local(None, window, cx))),
             false => Button::new("server-open-repo")
                 .small()
                 .primary()
@@ -2136,7 +2180,7 @@ impl ManagerView {
                 .icon(ui::icon(IconName::FolderSearch))
                 .label(tr("打开仓库…"))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_remote_dialog(open_id.clone(), window, cx)
+                    this.open_remote_dialog(open_id.clone(), None, window, cx)
                 })),
         };
         h_flex()
@@ -2169,7 +2213,7 @@ impl ManagerView {
                     .tooltip(tr("新建文件夹并初始化为 Git 仓库"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let server = (new_id != LOCAL).then(|| new_id.clone());
-                        this.new_project_dialog(server, window, cx)
+                        this.new_project_dialog(server, None, window, cx)
                     })),
             )
             .child(
@@ -2180,7 +2224,7 @@ impl ManagerView {
                     .label(tr("克隆…"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let server = (clone_id != LOCAL).then(|| clone_id.clone());
-                        this.clone_dialog(server, window, cx)
+                        this.clone_dialog(server, None, window, cx)
                     })),
             )
             .child(add)

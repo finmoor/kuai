@@ -9,9 +9,9 @@
 //!   终端在退出 Kuai 时结束；服务器上的仓库的终端开在 kuaid 里，退出、断线它都接着跑。
 //! - 文件页：侧栏里是仓库目录的树，右边是打开的文件，能看、能小改、能上传下载，见 [`files`]。
 //!
-//! 侧栏顶上是工作区和它的仓库（`workspace/repo_list.rs` 画，见 [`RepoView::with_side_top`]），
-//! 下面是这个仓库的内容。收起就整个藏起（标题栏左上角的按钮、Ctrl+Shift+B，或者把分隔条往左拖到
-//! 头），三页都一样，见 [`layout`]。
+//! 工作区和它的仓库在窗口标题栏下面那一行标签上（`workspace/repo_tabs.rs`），侧栏里只有这个仓库的
+//! 内容。收起就整个藏起（标题栏左上角的按钮、Ctrl+Shift+B，或者把分隔条往左拖到头），三页都一样，
+//! 见 [`layout`]。
 //!
 //! 本机仓库和服务器上的仓库共用这一套，经 [`Channel`] 执行 git。
 //!
@@ -270,8 +270,7 @@ pub struct RepoView {
     sub_of: Option<subs::SubOf>,
     /// 详情面板开着（顶栏右边的按钮；浮在内容上，不记）
     details_open: bool,
-    /// 侧栏顶上的工作区和仓库列表（窗口给的，子仓库的页面也放它）
-    side_top: Option<AnyView>,
+
     /// 仓库目录里面的仓库，和进过的那些（子仓库、工作树）的页面
     subs: subs::Subs,
     /// 这个仓库的工作树
@@ -386,7 +385,6 @@ impl RepoView {
             back_page: Page::Git,
             sub_of: None,
             details_open: false,
-            side_top: None,
             subs,
             worktrees: worktrees::Worktrees::default(),
             compare,
@@ -420,20 +418,12 @@ impl RepoView {
         entry: RepoEntry,
         app: Entity<AppState>,
         of: subs::SubOf,
-        top: Option<AnyView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(entry, app, window, cx);
-        this.side_top = top;
         this.sub_of = Some(of);
         this
-    }
-
-    /// 侧栏顶上放的东西：窗口的工作区和仓库列表。
-    pub fn with_side_top(mut self, top: AnyView) -> Self {
-        self.side_top = Some(top);
-        self
     }
 
     /// 取通道：本机仓库马上就有，服务器上的仓库要等连接。连上后读状态和历史。

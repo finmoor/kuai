@@ -117,6 +117,9 @@ pub struct RepoMemo {
     /// 置顶的本地分支（名字），按置顶的先后：排在侧栏「分支」的最上面
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_branches: Vec<String>,
+    /// 文件页左栏固定的目录（相对仓库根，`/` 分隔），按固定的先后
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_dirs: Vec<String>,
     /// 提交图里把贮藏也画出来
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub graph_stashes: bool,
@@ -147,6 +150,7 @@ impl RepoMemo {
             && self.recent_messages.is_empty()
             && self.deleted_branches.is_empty()
             && self.pinned_branches.is_empty()
+            && self.pinned_dirs.is_empty()
             && !self.graph_stashes
             && !self.first_parent
     }
@@ -643,12 +647,29 @@ pub struct HostView {
     /// 选仓库的框里筛的工作区；空的是全部，`-` 是未加入工作区
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pick: String,
-    /// Git、文件左栏里「仓库」收起了的组，键同 `last`
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folded: Vec<String>,
+    /// Git、文件上面那一行标签：各组固定的、拖动排过的先后，键同 `last`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tabs: std::collections::BTreeMap<String, TabOrder>,
     /// 新建会话页上次选的
     #[serde(default, skip_serializing_if = "SessionForm::is_empty")]
     pub form: SessionForm,
+}
+
+/// 一组仓库在标签行上的先后（见 `HostView::tabs`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabOrder {
+    /// 固定的，按固定的先后排在最前；子仓库固定了才有标签
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<RepoEntry>,
+    /// 没固定的拖动排过的先后；没排过的跟在后面，照这一组里的先后
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<RepoEntry>,
+}
+
+impl TabOrder {
+    pub fn is_empty(&self) -> bool {
+        self.pinned.is_empty() && self.order.is_empty()
+    }
 }
 
 /// 新建会话页上次选的（各台主机各记各的）。
@@ -1346,6 +1367,7 @@ impl Settings {
                     recent_messages: Vec::new(),
                     deleted_branches: Vec::new(),
                     pinned_branches: Vec::new(),
+                    pinned_dirs: Vec::new(),
                     graph_stashes: false,
                     first_parent: false,
                 });

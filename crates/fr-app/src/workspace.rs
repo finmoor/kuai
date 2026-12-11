@@ -2,9 +2,10 @@
 //!
 //! 标题栏是自己画的（`workspace/bar.rs`）：主机按钮（换主机、管理主机）、左边一栏的总开关、后退
 //! 前进、「会话、Git、文件」三个并排。左边一栏只有一个，跟着三页换内容：会话页是「新建」「定时
-//! 任务」加会话列表，Git、文件顶上是工作区和它的仓库（`workspace/repo_list.rs`），下面是当前仓库
-//! 的那一栏、目录树；收起、展开是总开关。定时任务算在会话页里（右边换成任务卡片）。设置、
-//! 管理主机（原主机页）、管理工作区（原工作区页）开着时标题栏上多一个能关的标签。
+//! 任务」加会话列表，Git 是当前仓库的那一栏，文件是目录树；收起、展开是总开关。Git、文件在标题栏
+//! 下面多一行仓库标签（`workspace/repo_tabs.rs`）：工作区按钮、这一组的仓库、「+」。定时任务算在
+//! 会话页里（右边换成任务卡片）。设置、管理主机（原主机页）、管理工作区（原工作区页）开着时标题栏
+//! 上多一个能关的标签。
 //!
 //! 看过的仓库页留着几个（`tabs`，再看时不用重读），不画成标签；太多了放掉最久没看的。窗口看的
 //! 是哪台主机、各台主机看的工作区和仓库只记在这台电脑上（`settings.host`、`host_views`）。
@@ -20,7 +21,7 @@
 //! 一下还有几个本机终端在运行，有就问一下。还有别的窗口开着时，关主窗口只是把它藏起来（`park`）。
 
 mod bar;
-mod repo_list;
+mod repo_tabs;
 pub(crate) mod scope;
 
 use std::cell::{Cell, RefCell};
@@ -62,7 +63,6 @@ use crate::prompt::{self, Prompts};
 use crate::settings_page::SettingsPage;
 use crate::term_overview::{Go, TermOverview};
 use crate::update::{UpdateEvent, Updater};
-use repo_list::RepoList;
 
 /// 「待查看」提示里会话的名字最多写这么多字
 const NOTE_NAME_MAX: usize = 24;
@@ -289,8 +289,10 @@ pub struct Workspace {
     want_files: bool,
     /// 各个仓库的子仓库、改动数（左栏仓库列表用）
     scan: Entity<RepoScan>,
-    /// Git、文件左栏顶上的仓库列表（各个仓库页都放它）
-    repo_list: Entity<RepoList>,
+    /// 仓库标签这一帧画了哪些、上一帧量到的宽（放不下的收进下拉）
+    tab_fit: Rc<RefCell<repo_tabs::TabFit>>,
+    /// 拖着仓库标签排先后时正对着的标签
+    tab_aim: Option<repo_tabs::TabAim>,
     /// 「管理此主机」页（主机按钮菜单里的「管理 <主机>…」）
     manager: Entity<ManagerView>,
     /// 定时任务（会话页左边的「定时任务」）
@@ -356,8 +358,6 @@ impl Workspace {
         let scan = cx.new(|cx| RepoScan::new(app.clone(), cx));
         // 左栏仓库列表上的子仓库、改动数跟着读到的变
         let scan_watch = cx.observe(&scan, |_, _, cx| cx.notify());
-        let me = cx.weak_entity();
-        let repo_list = cx.new(|_| RepoList::new(me));
         let manager = cx.new(|cx| ManagerView::new(app.clone(), scan.clone(), board.clone(), cx));
         let settings_page = cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), cx));
         // 主窗口：上次看的那台主机；再开的窗口：要它看的那台。已经移除了就是本机
@@ -758,7 +758,8 @@ impl Workspace {
             group,
             want_files: false,
             scan,
-            repo_list,
+            tab_fit: Rc::default(),
+            tab_aim: None,
             manager,
             tasks_page,
             ssh_page,
@@ -1959,8 +1960,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> RepoTab {
         let app = self.app.clone();
-        let top = self.repo_list.clone().into();
-        let view = cx.new(|cx| RepoView::new(entry.clone(), app, window, cx).with_side_top(top));
+        let view = cx.new(|cx| RepoView::new(entry.clone(), app, window, cx));
         // 仓库页要求打开另一个仓库（子模块）
         cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             RepoEvent::Open(entry) => this.open_in_side(entry.clone(), window, cx),
@@ -3227,11 +3227,17 @@ impl Render for Workspace {
                 Page::Ssh => self.ssh_page.clone().into_any_element(),
                 Page::Repo(ix) => match self.tabs.get(ix) {
                     Some(tab) => tab.view.clone().into_any_element(),
-                    None => self.render_empty_side(window, cx),
+                    None => self.render_no_repo(cx),
                 },
-                Page::Empty => self.render_empty_side(window, cx),
+                // 没有仓库可看：上面的标签行照样在（换工作区、加仓库）
+                Page::Empty => self.render_no_repo(cx),
             }
         };
+        // Git、文件：标题栏下面一行仓库标签
+        let repo_tabs = (!welcome
+            && !self.showing_settings
+            && matches!(self.page, Page::Repo(_) | Page::Empty))
+        .then(|| self.render_repo_tabs(cx));
         v_flex()
             .size_full()
             .bg(bg)
@@ -3263,6 +3269,7 @@ impl Render for Workspace {
             })
             .child(ui::tooltip_guard())
             .child(title_bar)
+            .children(repo_tabs)
             .child(div().flex_1().min_h_0().child(content))
     }
 }
@@ -3312,6 +3319,9 @@ pub(crate) struct QuickOpen {
     host: String,
     /// 按工作区筛：空的是全部，`-` 是未加入工作区的，别的是工作区的 id。这台主机的窗口记着上次选的
     filter: String,
+    /// 选来放进这个工作区的（仓库标签行「+」里的「此主机上的仓库…」）：不列已经在里面的，不列「不选
+    /// 仓库」和「其他目录…」
+    adding: Option<WorkspaceKey>,
     _subscription: Subscription,
 }
 
@@ -3370,8 +3380,18 @@ impl QuickOpen {
             selected: None,
             host,
             filter,
+            adding: None,
             _subscription: subscription,
         }
+    }
+
+    /// 选来放进工作区 `key` 的（见 `adding`）。上次筛的正是它的话改回全部（里面的都不列）。
+    pub(crate) fn adding_to(mut self, key: WorkspaceKey) -> Self {
+        if self.filter == key.id {
+            self.filter.clear();
+        }
+        self.adding = Some(key);
+        self
     }
 
     /// 这台主机上能选的仓库。
@@ -3429,13 +3449,16 @@ impl QuickOpen {
         let filter = self.filter(app);
         // 最前面一行「不选仓库」（筛了工作区也在；输入的字对不上时不列）
         let bare: SharedString = tr("不选仓库").into();
-        let bare = (needle.is_empty() || bare.to_lowercase().contains(&needle))
-            .then(|| (no_repo(), bare, Some(tr("在临时目录中").into())));
+        let bare = (self.adding.is_none()
+            && (needle.is_empty() || bare.to_lowercase().contains(&needle)))
+        .then(|| (no_repo(), bare, Some(tr("在临时目录中").into())));
+        let taken = (self.adding.as_ref()).map_or_else(Vec::new, |key| app.members(key));
         bare.into_iter()
             .chain(
                 self.candidates(app)
                     .into_iter()
                     .filter(|entry| self.in_filter(app, entry, &filter))
+                    .filter(|entry| !taken.iter().any(|member| member.same_repo(entry)))
                     .map(|entry| {
                         let place = match app.workspace_of(&entry) {
                             Some(key) => app.workspace_name(&key),
@@ -3498,7 +3521,11 @@ impl QuickOpen {
         if workspaces.is_empty() {
             return None;
         }
-        let all = self.candidates(app);
+        // 选来放进工作区的：已经在里面的不算，它自己那一项不列
+        let taken = (self.adding.as_ref()).map_or_else(Vec::new, |key| app.members(key));
+        let all: Vec<RepoEntry> = (self.candidates(app).into_iter())
+            .filter(|entry| !taken.iter().any(|member| member.same_repo(entry)))
+            .collect();
         let count = |filter: &str| {
             all.iter()
                 .filter(|entry| self.in_filter(app, entry, filter))
@@ -3508,6 +3535,9 @@ impl QuickOpen {
         let mut chips: Vec<(String, SharedString, Option<Hsla>, usize)> =
             vec![(String::new(), tr("全部").into(), None, all.len())];
         for (key, name, _) in &workspaces {
+            if self.adding.as_ref() == Some(key) {
+                continue;
+            }
             let slot = hues
                 .get(key)
                 .copied()
@@ -3672,21 +3702,23 @@ impl Render for QuickOpen {
                     }),
             )
             // 不是仓库的目录也能开会话
-            .child(
-                h_flex()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new("pick-other-dir")
-                            .ghost()
-                            .small()
-                            .icon(ui::icon(IconName::FolderOpen))
-                            .label(tr("其他目录…"))
-                            .tooltip(tr("在非仓库目录中新建会话"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
-                    ),
-            )
+            .when(self.adding.is_none(), |picker| {
+                picker.child(
+                    h_flex()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Button::new("pick-other-dir")
+                                .ghost()
+                                .small()
+                                .icon(ui::icon(IconName::FolderOpen))
+                                .label(tr("其他目录…"))
+                                .tooltip(tr("在非仓库目录中新建会话"))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
+                        ),
+                )
+            })
     }
 }
 
