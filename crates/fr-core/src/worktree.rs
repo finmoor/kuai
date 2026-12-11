@@ -378,8 +378,10 @@ mod tests {
         let trees = read(&repo).unwrap();
         assert_eq!(trees.len(), 2, "{trees:?}");
         assert!(trees[0].main);
+        // 照 git 报的主工作树写法比：CI 上临时目录是 8.3 短名（`RUNNER~1`），git 报的是长名
+        let parent = trees[0].path.rsplit_once('/').map_or("", |(dir, _)| dir);
         assert!(
-            same_path(&trees[1].path, &tree.to_string_lossy()),
+            same_path(&trees[1].path, &format!("{parent}/{name}")),
             "{trees:?}"
         );
         assert_eq!(trees[1].branch.as_deref(), Some("side"));
