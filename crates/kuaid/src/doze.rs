@@ -2,9 +2,9 @@
 //!
 //! - 闲置：「常驻进程」设置里开着休眠时每分钟看一次（[`sleep_idle`]）。终端里跑着接得上的 AI 程序
 //!   （Claude Code、Codex、OpenCode、Antigravity CLI，认出了会话号），程序闲着（没在干活、没在等人
-//!   确认、输入区没有没发的字、下面没有在跑的东西，见 [`crate::term::activity_running`]），设置的时长内
-//!   没干过活、没人按过回车、没人接着看，就结束程序、留下画面。标了「不自动休眠」的、定时任务的、SSH
-//!   会话不休眠。
+//!   确认、输入区没有没发的字、下面没有在跑的命令，见 [`crate::term::commands_running`]），设置的时长
+//!   内没干过活、没人按过回车、没人接着看，就结束程序、留下画面：程序自己起的常驻进程（dev server
+//!   这些）跟着结束。标了「不自动休眠」的、定时任务的、SSH 会话不休眠。
 //! - 电脑重启、常驻进程停了：里面跑着 AI 程序的终端照样留着，按休眠（[`on_end`]、[`on_stop`]、
 //!   [`recovered`]）。
 //! - 恢复：往休眠的终端里输入就开始（[`wake`]）：照原来的 shell 另开一个终端，输入恢复的命令（照开它的
@@ -131,9 +131,9 @@ fn idle_plan(
     }
     let procs = procs.get_or_insert_with(Procs::take);
     let shell = session.shell_pid()?;
-    // 下面还有在跑的（后台命令、程序直接起的进程，拿不准的也算）不动：休眠会连它一起结束
+    // 下面还有在跑的命令不动：休眠会连它一起结束。只看命令，程序自己起的常驻进程不算
     if !runs(session, procs, &program)
-        || crate::term::activity_running(procs, shell)
+        || crate::term::commands_running(procs, shell)
         || hosts_service(procs, shell)
     {
         return None;
