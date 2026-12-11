@@ -307,6 +307,15 @@ pub struct Model {
     pub tiers: Vec<Tier>,
 }
 
+/// 模型能选的思考深度，最前面是「默认」（空的：用程序自己的设置，用户在程序里设过的照用）。
+pub fn effort_levels(model: &Model) -> Vec<String> {
+    let mut levels = model.efforts.clone();
+    if !levels.is_empty() && !levels.iter().any(String::is_empty) {
+        levels.insert(0, String::new());
+    }
+    levels
+}
+
 impl Model {
     pub fn label(&self) -> &str {
         if self.name.is_empty() {

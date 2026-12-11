@@ -74,6 +74,8 @@ fun App(app: Kuai) {
     // 打开着的会话（主机、编号）
     var openHost by rememberSaveable { mutableStateOf<String?>(null) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 新建会话页开着（在哪台主机上）
+    var newOn by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
@@ -82,6 +84,16 @@ fun App(app: Kuai) {
             core != null && id != null && openHost == host.id -> SessionScreen(core, host, id, sessions[host.id]) {
                 openId = null
             }
+            core != null && newOn == host.id -> NewSessionScreen(
+                core,
+                host,
+                onClose = { newOn = null },
+                onStarted = {
+                    newOn = null
+                    openHost = host.id
+                    openId = it
+                },
+            )
             else -> Home(
                 host = host,
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
@@ -92,6 +104,7 @@ fun App(app: Kuai) {
                     openHost = host.id
                     openId = it
                 },
+                onNew = { newOn = host.id },
             )
         }
         if (sheet) {
@@ -128,6 +141,7 @@ private fun Home(
     onHosts: () -> Unit,
     onReconnect: () -> Unit,
     onOpen: (String) -> Unit,
+    onNew: () -> Unit,
 ) {
     val p = kuai
     val open = remember { mutableStateMapOf<String, Boolean>() }
@@ -168,7 +182,7 @@ private fun Home(
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
                     Sessions(groups, open, onOpen)
                 }
-                NewButton(Modifier.align(Alignment.BottomEnd))
+                if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onNew)
             }
             status is HostStatus.Connecting || connected -> Connecting(host.name)
             status is HostStatus.KeyChanged -> Empty(
@@ -545,7 +559,7 @@ fun PrimaryButton(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NewButton(modifier: Modifier) {
+private fun NewButton(modifier: Modifier, onClick: () -> Unit) {
     val p = kuai
     Row(
         modifier
@@ -556,7 +570,7 @@ private fun NewButton(modifier: Modifier) {
             .clip(RoundedCornerShape(18.dp))
             .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
             .border(0.dp, p.accFill, RoundedCornerShape(18.dp))
-            .clickable { }
+            .clickable(onClick = onClick)
             .padding(start = 16.dp, end = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

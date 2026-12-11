@@ -140,19 +140,7 @@ fn fill(used: u8, min: f32) -> f32 {
     }
 }
 
-/// 一档叫什么：「5 小时」「本周」「本周（Fable）」。
-fn window_label(window: &q::Window) -> String {
-    let span = match window.span.as_str() {
-        "5h" => tr("5 小时").to_string(),
-        "7d" => tr("本周").to_string(),
-        "1d" => tr("今天").to_string(),
-        other => other.to_string(),
-    };
-    match window.scope.is_empty() {
-        true => span,
-        false => tf!("{span}（{scope}）", span, scope = &window.scope),
-    }
-}
+use q::window_label;
 
 /// 多少秒以前 → 那时的钟点：今天的写「14:05」，更早的写「12 月 5 日 14:05」。
 fn clock(age: u64) -> String {

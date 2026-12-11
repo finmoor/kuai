@@ -399,6 +399,52 @@ impl Board {
         groups
     }
 
+    /// 列表里全部会话的名字（终端、对话，定时任务开的也算）。
+    pub(crate) fn keys(&self) -> Vec<String> {
+        self.listed
+            .iter()
+            .map(|item| item.info.key.clone())
+            .collect()
+    }
+
+    /// 主机推来的仓库、工作区、预设。
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// 新建会话能选的仓库：登记在主机上的，加上它的工作区里放着的（这台上的），再加上开过会话的别的
+    /// 目录（首页按目录分的那几组）。
+    pub(crate) fn repo_views(&self) -> Vec<crate::start::RepoView> {
+        let mut paths: Vec<String> = self.store.repos.clone();
+        let add = |path: &str, paths: &mut Vec<String>| {
+            if !path.is_empty()
+                && !is_session_dir(path)
+                && !paths.iter().any(|known| self.same(known, path))
+            {
+                paths.push(path.to_string());
+            }
+        };
+        for ws in &self.store.workspaces {
+            for repo in ws.repos.iter().filter(|repo| repo.server.is_none()) {
+                add(&repo.path, &mut paths);
+            }
+        }
+        for item in self.shown() {
+            add(split_key(&item.info.key).0, &mut paths);
+        }
+        for info in &self.archives {
+            add(split_key(&info.key).0, &mut paths);
+        }
+        paths
+            .into_iter()
+            .map(|path| crate::start::RepoView {
+                name: self.name_of(GroupKind::Repo, &path),
+                workspace: self.workspace_of(&path),
+                path,
+            })
+            .collect()
+    }
+
     fn norm(&self, path: &str) -> String {
         let path = path.replace('\\', "/");
         let path = path.trim_end_matches('/');
@@ -469,7 +515,7 @@ fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
     }
 }
 
-fn tool_named(program: &str) -> Option<Tool> {
+pub(crate) fn tool_named(program: &str) -> Option<Tool> {
     let name = program.trim().to_lowercase();
     match name.strip_suffix(".exe").unwrap_or(&name) {
         "claude" => Some(Tool::Claude),

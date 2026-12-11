@@ -11,6 +11,7 @@ pub mod chat;
 pub mod hosts;
 pub mod md;
 pub mod ssh;
+pub mod start;
 pub mod term;
 
 pub use ssh::{Hop, Line, Route, Timings, Via, connect, load_key, parse_public_key};
