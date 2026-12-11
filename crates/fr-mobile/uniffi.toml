@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "io.github.finmoor.kuai.core"
+# 安卓 14 起用系统的 Cleaner，更早的用 JNA 的
+android = true
+kotlin_target_version = "2.5.0"

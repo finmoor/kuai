@@ -1,0 +1,21 @@
+[package]
+name = "fr-mobile-bindgen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# 从 libfr_mobile.so 生成 Kotlin 绑定，安卓工程构建时调用：
+# cargo run -p fr-mobile-bindgen --features cli -- generate --library … --language kotlin
+# 命令行要打开 cli 才编，cargo test --workspace 不编它
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["dep:uniffi", "uniffi/cli"]
+
+[dependencies]
+uniffi = { workspace = true, optional = true }
