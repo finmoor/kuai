@@ -1,0 +1,109 @@
+package io.github.finmoor.kuai.ui
+
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.RowState
+import io.github.finmoor.kuai.core.Tool
+
+/** 线条图标（Lucide，见 tools/make-android-icons.py）。 */
+@Composable
+fun Ico(@DrawableRes id: Int, tint: Color, size: Dp = 24.dp, modifier: Modifier = Modifier) {
+    Icon(painterResource(id), contentDescription = null, tint = tint, modifier = modifier.size(size))
+}
+
+@DrawableRes
+fun toolIcon(tool: Tool): Int = when (tool) {
+    Tool.CLAUDE -> R.drawable.logo_claude
+    Tool.CODEX -> R.drawable.logo_codex
+    Tool.OPEN_CODE -> R.drawable.logo_opencode
+    Tool.AGY -> R.drawable.logo_agy
+    Tool.AGENT -> R.drawable.ic_sparkles
+    Tool.COMMAND -> R.drawable.ic_play
+    Tool.SHELL -> R.drawable.ic_terminal
+}
+
+/** 程序的线条图标画小一点，和填充的标志看着一样大。 */
+private fun Tool.lined() = this == Tool.AGENT || this == Tool.COMMAND || this == Tool.SHELL
+
+/**
+ * 会话前面的程序图标：形状认程序，颜色表示状态（待查看黄、运行中蓝，休眠的淡一半）。跑着 AI 程序的
+ * 终端会话在角上加终端标记，和对话会话分开。
+ */
+@Composable
+fun ToolTile(tool: Tool, state: RowState?, terminal: Boolean, size: Dp = 40.dp, radius: Dp = 12.dp) {
+    val p = kuai
+    val (fg, bg, edge) = when (state) {
+        RowState.WAITING -> Triple(p.wait, p.waitBg, p.waitLine)
+        RowState.RUNNING, RowState.WAKING -> Triple(p.accText, p.tonal, Color.Transparent)
+        else -> Triple(p.mute, p.high, Color.Transparent)
+    }
+    val shape = RoundedCornerShape(radius)
+    Box(Modifier.size(size)) {
+        Box(
+            Modifier.size(size).background(bg, shape).border(1.dp, edge, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(
+                toolIcon(tool),
+                fg,
+                size = if (tool.lined()) size * 0.5f else size * 0.45f,
+                modifier = Modifier.alpha(if (state == RowState.ASLEEP) 0.5f else 1f),
+            )
+        }
+        if (terminal && !tool.lined()) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(4.dp, 4.dp)
+                    .size(20.dp)
+                    .background(p.raised, RoundedCornerShape(7.dp))
+                    .border(2.dp, p.surf, RoundedCornerShape(7.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(R.drawable.ic_terminal, p.fg, size = 10.dp)
+            }
+        }
+    }
+}
+
+/** 运行中前面那个呼吸的点。 */
+@Composable
+fun Pulse(color: Color) {
+    val t = rememberInfiniteTransition(label = "pulse")
+    val k by t.animateFloat(1f, 0.3f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "k")
+    Box(Modifier.size(6.dp).scale(0.75f + 0.25f * k).alpha(k).background(color, CircleShape))
+}
+
+@Composable
+fun Spinner(size: Dp = 16.dp) {
+    CircularProgressIndicator(
+        modifier = Modifier.size(size),
+        color = kuai.accText,
+        trackColor = kuai.line,
+        strokeWidth = 2.dp,
+    )
+}

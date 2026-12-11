@@ -2305,7 +2305,7 @@ impl Workspace {
         let app = self.app.read(cx);
         let repo = app.repo_name(&row.entry);
         let wait = match row.kind {
-            fr_term::term_board::Kind::Agent(agent) => agent.wait(&app.settings.term_alerts),
+            fr_term::term_board::Kind::Agent(agent) => app.settings.term_alerts.wait(agent),
             _ => fr_term::term_board::QUIET,
         };
         // 对话会话的名字是第一句话，可能很长：提示里只写开头

@@ -17,7 +17,7 @@ ICONS = [
     "chevron-up", "circle-check", "circle-x", "clock", "cloud-off", "copy", "corner-down-left",
     "ellipsis-vertical", "file", "file-diff", "folder", "info", "menu", "message-square", "monitor",
     "moon", "paperclip", "pencil", "play", "plus", "power", "refresh-cw", "scan-line", "search",
-    "server", "settings", "shield-alert", "smartphone", "square", "terminal", "trash",
+    "server", "settings", "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash",
     "triangle-alert", "x",
 ]
 LOGOS = {

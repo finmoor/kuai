@@ -782,11 +782,12 @@ pub struct TermAlerts {
 
 impl Default for TermAlerts {
     fn default() -> Self {
+        use fr_core::session_state::Agent;
         TermAlerts {
-            claude: 3,
-            codex: 3,
-            opencode: 2,
-            other: 2,
+            claude: Agent::Claude.default_wait_minutes(),
+            codex: Agent::Codex.default_wait_minutes(),
+            opencode: Agent::OpenCode.default_wait_minutes(),
+            other: Agent::Other.default_wait_minutes(),
             away: true,
             last_line: false,
         }
@@ -794,6 +795,17 @@ impl Default for TermAlerts {
 }
 
 impl TermAlerts {
+    /// 这家 AI 程序静默多久算「待查看」。
+    pub fn wait(&self, agent: fr_core::session_state::Agent) -> std::time::Duration {
+        use fr_core::session_state::{Agent, wait_after};
+        wait_after(match agent {
+            Agent::Claude => self.claude,
+            Agent::Codex => self.codex,
+            Agent::OpenCode => self.opencode,
+            Agent::Other => self.other,
+        })
+    }
+
     /// 设置里能选的分钟数
     pub const MINUTES: [u32; 8] = [1, 2, 3, 5, 10, 15, 30, 60];
 
