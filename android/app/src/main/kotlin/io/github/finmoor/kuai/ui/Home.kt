@@ -336,7 +336,7 @@ private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = 66.dp)
-            .clickable(enabled = row.opens(), onClick = onClick)
+            .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::model::{self, End, Step};
+use super::model::{self, End, Glyph, Line, Step, chip_of, edit_verb, read_verb};
 use super::{Banner, ChatView, ListRow, Picture, Role};
 
 /// 一栏最宽（第六版 `.col` 784 减去两边的 24）
@@ -37,201 +37,33 @@ pub(super) fn removed_bg() -> Hsla {
     hsla(0., 0.7, 0.55, 0.15)
 }
 
+/// 一步前面的图标。
+pub(super) fn glyph(icon: Glyph) -> IconName {
+    match icon {
+        Glyph::FileText => IconName::FileText,
+        Glyph::Search => IconName::Search,
+        Glyph::FolderSearch => IconName::FolderSearch,
+        Glyph::Globe => IconName::Globe,
+        Glyph::Wrench => IconName::Wrench,
+        Glyph::FilePlus => IconName::FilePlus,
+        Glyph::FileMinus => IconName::FileMinus,
+        Glyph::ArrowRightLeft => IconName::ArrowRightLeft,
+        Glyph::Pencil => IconName::Pencil,
+        Glyph::Terminal => IconName::SquareTerminal,
+        Glyph::ListTodo => IconName::ListTodo,
+        Glyph::Brain => IconName::Brain,
+        Glyph::Bot => IconName::Bot,
+        Glyph::Plug => IconName::Plug,
+        Glyph::ShieldAlert => IconName::ShieldAlert,
+        Glyph::Circle => IconName::Circle,
+    }
+}
+
 /// 缩到框里的大小（不放大）。
 fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (max_w / w).min(max_h / h).min(1.);
     ((w * scale).max(24.), (h * scale).max(24.))
-}
-
-/// 过程里一步的一行：图标、做的事、对着什么，右边是加减了几行、小字、牌子。
-pub(super) struct Line {
-    pub(crate) icon: IconName,
-    /// 正在跑：图标换成转圈
-    pub(crate) busy: bool,
-    /// 在等确认：图标和字用提醒的颜色
-    pub(crate) waiting: bool,
-    pub(crate) verb: SharedString,
-    pub(crate) target: String,
-    /// 对着的是路径、命令：等宽字
-    pub(crate) mono: bool,
-    /// 对着的是路径：放不下时省略开头，露出文件名
-    pub(crate) path: bool,
-    pub(crate) added: u32,
-    pub(crate) removed: u32,
-    /// 右边的小字：读了几行、用时、几步
-    pub(crate) note: String,
-    /// 拒绝了、出错了
-    pub(crate) chip: Option<SharedString>,
-}
-
-impl Line {
-    pub(crate) fn new(
-        icon: IconName,
-        verb: impl Into<SharedString>,
-        target: impl Into<String>,
-    ) -> Self {
-        Line {
-            icon,
-            busy: false,
-            waiting: false,
-            verb: verb.into(),
-            target: target.into(),
-            mono: true,
-            path: false,
-            added: 0,
-            removed: 0,
-            note: String::new(),
-            chip: None,
-        }
-    }
-}
-
-/// `mcp__server__tool` 写成 `server · tool`。
-pub(super) fn tool_name(name: &str) -> String {
-    match name.strip_prefix("mcp__") {
-        Some(rest) => rest.replacen("__", " · ", 1),
-        None => name.to_string(),
-    }
-}
-
-/// 读取、搜索这类工具：图标、做的事。
-fn read_verb(class: ToolClass, name: &str) -> (IconName, &'static str) {
-    match class {
-        ToolClass::Read => (IconName::FileText, tr("读取")),
-        ToolClass::List if matches!(name, "Glob" | "glob") => (IconName::Search, tr("查找文件")),
-        ToolClass::List => (IconName::FolderSearch, tr("列出")),
-        ToolClass::Search => (IconName::Search, tr("搜索")),
-        ToolClass::Web => (IconName::Globe, tr("搜索网页")),
-        ToolClass::Fetch => (IconName::Globe, tr("打开网页")),
-        _ => (IconName::Wrench, tr("调用")),
-    }
-}
-
-/// 改文件的一个：图标、做的事。
-fn edit_verb(op: EditOp) -> (IconName, &'static str) {
-    match op {
-        EditOp::Add => (IconName::FilePlus, tr("新建")),
-        EditOp::Delete => (IconName::FileMinus, tr("删除")),
-        EditOp::Move => (IconName::ArrowRightLeft, tr("移动")),
-        EditOp::Update | EditOp::Other => (IconName::Pencil, tr("修改")),
-    }
-}
-
-/// 行尾的牌子：拒绝了、出错了、命令的退出码。
-fn chip_of(item: &Item) -> Option<SharedString> {
-    match (item.status, &item.body) {
-        (ItemStatus::Declined, _) => Some(tr("已拒绝").into()),
-        (
-            ItemStatus::Failed,
-            Body::Command {
-                exit: Some(code), ..
-            },
-        ) => Some(tf!("退出码 {code}", code = code.to_string()).into()),
-        (ItemStatus::Failed, _) => Some(tr("出错").into()),
-        _ => None,
-    }
-}
-
-/// 一次工具调用的用时（命令行尾）。
-fn took_note(item: &Item) -> String {
-    match item.status {
-        ItemStatus::Done => item.took().map(model::duration_label).unwrap_or_default(),
-        _ => String::new(),
-    }
-}
-
-/// 几次读取、搜索合起来怎么说。
-fn reads_summary<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
-    let (mut files, mut lists, mut searches, mut web) = (0, 0, 0, 0);
-    for item in items {
-        match &item.body {
-            Body::Tool {
-                class: ToolClass::Read,
-                ..
-            } => files += 1,
-            // 按名字找文件（Glob）算搜索，列目录单算
-            Body::Tool {
-                class: ToolClass::List,
-                name,
-                ..
-            } if !matches!(name.as_str(), "Glob" | "glob") => lists += 1,
-            Body::Tool {
-                class: ToolClass::Web | ToolClass::Fetch,
-                ..
-            } => web += 1,
-            _ => searches += 1,
-        }
-    }
-    let mut parts: Vec<String> = Vec::new();
-    if files > 0 {
-        parts.push(tf!("读取 {n} 个文件", n = files.to_string()));
-    }
-    if lists > 0 {
-        parts.push(tf!("列出 {n} 个目录", n = lists.to_string()));
-    }
-    if searches > 0 {
-        parts.push(tf!("搜索 {n} 次", n = searches.to_string()));
-    }
-    if web > 0 {
-        parts.push(tf!("访问网页 {n} 次", n = web.to_string()));
-    }
-    parts.join(tr("，"))
-}
-
-/// 改了的文件：(路径, 新建/修改……, +, −)，同一个文件几次的合起来。
-fn edited_files(items: &[&Item]) -> Vec<(String, EditOp, u32, u32)> {
-    let mut out: Vec<(String, EditOp, u32, u32)> = Vec::new();
-    for item in items {
-        let Body::Edit { files, .. } = &item.body else {
-            continue;
-        };
-        for file in files {
-            match out.iter_mut().find(|(path, ..)| *path == file.path) {
-                Some(found) => {
-                    found.2 += file.added;
-                    found.3 += file.removed;
-                }
-                None => out.push((file.path.clone(), file.op, file.added, file.removed)),
-            }
-        }
-    }
-    out
-}
-
-/// 一段里做了什么：「读取 2 个文件，修改 1 个文件，运行 2 条命令」。
-fn run_summary(items: &[&Item]) -> String {
-    let reads: Vec<&Item> = items
-        .iter()
-        .copied()
-        .filter(|item| model::is_read(item))
-        .collect();
-    let edited = edited_files(items).len();
-    let commands = items
-        .iter()
-        .filter(|item| matches!(item.body, Body::Command { .. }))
-        .count();
-    let others = items.len()
-        - reads.len()
-        - commands
-        - items
-            .iter()
-            .filter(|item| matches!(item.body, Body::Edit { .. }))
-            .count();
-    let mut parts: Vec<String> = Vec::new();
-    if !reads.is_empty() {
-        parts.push(reads_summary(reads));
-    }
-    if edited > 0 {
-        parts.push(tf!("修改 {n} 个文件", n = edited.to_string()));
-    }
-    if commands > 0 {
-        parts.push(tf!("运行 {n} 条命令", n = commands.to_string()));
-    }
-    if others > 0 {
-        parts.push(tf!("调用工具 {n} 次", n = others.to_string()));
-    }
-    parts.join(tr("，"))
 }
 
 impl ChatView {
@@ -542,7 +374,7 @@ impl ChatView {
         let open = self.is_open(&key, true);
         let line = Line {
             mono: false,
-            ..Line::new(IconName::ListTodo, tr("计划"), "")
+            ..Line::new(Glyph::ListTodo, tr("计划"), "")
         };
         let head = self.draw_line(
             SharedString::from(format!("chat-plan-{key}")),
@@ -619,65 +451,8 @@ impl ChatView {
         }
     }
 
-    /// 在等确认的一行：图标和字用提醒的颜色。
-    fn waiting_line(&self, at: usize) -> Line {
-        let item = &self.state.items[at];
-        let target = match &item.body {
-            Body::Command { command, .. } => command.lines().next().unwrap_or_default().to_string(),
-            Body::Edit { files, .. } => files
-                .first()
-                .map(|file| model::short_path(&file.path, self.cwd()))
-                .unwrap_or_default(),
-            Body::Tool { target, .. } => target.clone(),
-            _ => String::new(),
-        };
-        Line {
-            waiting: true,
-            path: matches!(item.body, Body::Edit { .. }),
-            ..Line::new(IconName::ShieldAlert, tr("等待确认"), target)
-        }
-    }
-
     fn reads_line(&self, list: &[usize]) -> Line {
-        if let Some(at) = self.waiting_in(list) {
-            return self.waiting_line(at);
-        }
-        let items = &self.state.items;
-        let busy = list.iter().any(|&at| items[at].running());
-        if let [one] = list {
-            let item = &items[*one];
-            if let Body::Tool {
-                class,
-                name,
-                target,
-                detail,
-                ..
-            } = &item.body
-            {
-                let (icon, verb) = read_verb(*class, name);
-                let path = matches!(class, ToolClass::Read | ToolClass::List);
-                let target = match path {
-                    true => model::short_path(target, self.cwd()),
-                    false => target.clone(),
-                };
-                return Line {
-                    path,
-                    busy,
-                    chip: chip_of(item),
-                    note: detail.clone(),
-                    ..Line::new(icon, verb, target)
-                };
-            }
-        }
-        Line {
-            mono: false,
-            busy,
-            ..Line::new(
-                IconName::Search,
-                "",
-                reads_summary(list.iter().map(|&at| &items[at])),
-            )
-        }
+        self.ctx().reads_line(list)
     }
 
     /// 连着的几次读取、搜索：一行，点开列出每一次；只有一次的点开看结果。
@@ -737,7 +512,7 @@ impl ChatView {
                             .gap(px(8.))
                             .text_size(fonts::chat_px(13.))
                             .text_color(muted)
-                            .child(ui::icon(icon))
+                            .child(ui::icon(glyph(icon)))
                             .child(div().flex_none().text_color(fg).child(verb))
                             .child(
                                 ui::clipped(
@@ -763,41 +538,7 @@ impl ChatView {
     }
 
     fn edits_line(&self, list: &[usize]) -> Line {
-        if let Some(at) = self.waiting_in(list) {
-            return self.waiting_line(at);
-        }
-        let items: Vec<&Item> = list.iter().map(|&at| &self.state.items[at]).collect();
-        let files = edited_files(&items);
-        let (added, removed) = files
-            .iter()
-            .fold((0, 0), |(a, r), file| (a + file.2, r + file.3));
-        let busy = items.iter().any(|item| item.running());
-        let chip = items.iter().find_map(|item| chip_of(item));
-        match files.as_slice() {
-            [(path, op, ..)] => {
-                let (icon, verb) = edit_verb(*op);
-                Line {
-                    added,
-                    removed,
-                    busy,
-                    chip,
-                    path: true,
-                    ..Line::new(icon, verb, model::short_path(path, self.cwd()))
-                }
-            }
-            _ => Line {
-                added,
-                removed,
-                busy,
-                chip,
-                mono: false,
-                ..Line::new(
-                    IconName::Pencil,
-                    "",
-                    tf!("修改 {n} 个文件", n = files.len().to_string()),
-                )
-            },
-        }
+        self.ctx().edits_line(list)
     }
 
     /// 改文件：一行写文件和加减了几行，点开看对比。几个文件的合成一行，点开列出每个文件，再点看对比。
@@ -915,80 +656,7 @@ impl ChatView {
 
     /// 一条的那一行怎么写（命令、别的工具、待办、思考）：进行中的一段露出最新一步时也用它。
     fn item_line(&self, at: usize) -> Line {
-        if self.waiting_in(&[at]).is_some() {
-            return self.waiting_line(at);
-        }
-        let item = &self.state.items[at];
-        let busy = item.running();
-        let chip = chip_of(item);
-        match &item.body {
-            Body::Command {
-                command,
-                background,
-                ..
-            } => {
-                let first = command.lines().next().unwrap_or_default();
-                let verb = match (busy, background) {
-                    (_, true) => tr("后台运行"),
-                    (true, false) => tr("正在运行"),
-                    (false, false) => tr("运行"),
-                };
-                Line {
-                    busy,
-                    note: took_note(item),
-                    chip,
-                    ..Line::new(IconName::SquareTerminal, verb, first)
-                }
-            }
-            Body::Todo { todos } => {
-                let done = todos
-                    .iter()
-                    .filter(|todo| todo.state == TodoState::Done)
-                    .count();
-                let mut target = format!("{done}/{}", todos.len());
-                if let Some(current) = todos.iter().find(|todo| todo.state == TodoState::Active) {
-                    target.push_str(" · ");
-                    target.push_str(&current.text);
-                }
-                Line {
-                    mono: false,
-                    ..Line::new(IconName::ListTodo, tr("待办"), target)
-                }
-            }
-            Body::Reasoning { .. } => Line {
-                mono: false,
-                busy,
-                ..Line::new(
-                    IconName::Brain,
-                    match busy {
-                        true => tr("正在思考"),
-                        false => tr("思考"),
-                    },
-                    "",
-                )
-            },
-            Body::Tool {
-                class,
-                name,
-                target,
-                ..
-            } => {
-                let (icon, verb): (IconName, SharedString) = match class {
-                    ToolClass::Agent => (IconName::Bot, tr("子任务").into()),
-                    ToolClass::Mcp => (IconName::Plug, tool_name(name).into()),
-                    _ => (IconName::Wrench, tool_name(name).into()),
-                };
-                Line {
-                    mono: false,
-                    busy,
-                    chip,
-                    note: took_note(item),
-                    ..Line::new(icon, verb, target.lines().next().unwrap_or_default())
-                }
-            }
-            Body::Edit { .. } => self.edits_line(&[at]),
-            _ => Line::new(IconName::Circle, "", ""),
-        }
+        self.ctx().item_line(at)
     }
 
     /// 过程里单独一条：命令、别的工具、待办、思考、中间说的话、计划、提示。
@@ -1135,7 +803,7 @@ impl ChatView {
         );
         let lead = match line.busy {
             true => Busy::new().xsmall().color(muted).into_any_element(),
-            false => ui::icon(line.icon)
+            false => ui::icon(glyph(line.icon))
                 .text_color(if line.waiting { warning } else { muted })
                 .into_any_element(),
         };
@@ -1247,36 +915,8 @@ impl ChatView {
         };
         let key = self.run_key(&self.layout.steps, &run);
         let open = self.is_open(&key, false);
-        let steps: Vec<Step> = run
-            .iter()
-            .map(|&at| self.layout.steps[at].clone())
-            .collect();
-        let all: Vec<usize> = steps
-            .iter()
-            .flat_map(|step| step.items().to_vec())
-            .collect();
-        let waiting = self.waiting_in(&all);
         let active = self.layout.active_run == Some(r);
-        let mut line = match (waiting, active, steps.last()) {
-            (Some(at), ..) => self.waiting_line(at),
-            (None, true, Some(step)) => match step {
-                Step::Reads(list) => self.reads_line(list),
-                Step::Edits(list) => self.edits_line(list),
-                Step::One(at) => self.item_line(*at),
-            },
-            (None, ..) => {
-                let items: Vec<&Item> = all.iter().map(|&at| &self.state.items[at]).collect();
-                Line {
-                    mono: false,
-                    ..Line::new(IconName::Search, "", run_summary(&items))
-                }
-            }
-        };
-        let count = tf!("{n} 步", n = all.len().to_string());
-        line.note = match line.note.is_empty() {
-            true => count,
-            false => format!("{} · {count}", line.note),
-        };
+        let line = self.ctx().run_line(&self.layout.steps, &run, active);
         self.draw_line(
             SharedString::from(format!("chat-run-{key}")),
             line,
@@ -1389,7 +1029,7 @@ impl ChatView {
                     .border_t_1()
                     .border_color(border)
                     .text_color(muted)
-                    .child(ui::icon(icon))
+                    .child(ui::icon(glyph(icon)))
                     .child(
                         ui::clipped(
                             SharedString::from(format!("chat-chg-t-{key}-{index}")),
@@ -1563,23 +1203,7 @@ impl ChatView {
                     (IconName::ListTodo, tr("等待确认计划").to_string())
                 }
                 _ => {
-                    let what = self
-                        .state
-                        .item(&ask.item)
-                        .and_then(|item| match &item.body {
-                            Body::Command { command, .. } => Some(tf!(
-                                "运行 {command}",
-                                command = command.lines().next().unwrap_or_default()
-                            )),
-                            Body::Edit { files, .. } => files.first().map(|file| {
-                                tf!(
-                                    "修改 {path}",
-                                    path = model::short_path(&file.path, self.cwd())
-                                )
-                            }),
-                            _ => None,
-                        });
-                    let text = match what {
+                    let text = match self.ctx().ask_doing(ask) {
                         Some(what) => tf!("等待确认 · {what}", what),
                         None => tr("等待确认").to_string(),
                     };
@@ -2063,8 +1687,7 @@ pub(super) fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{reads_summary, resume_time};
-    use fr_core::agent::{Body, Item, ToolClass};
+    use super::resume_time;
 
     #[test]
     fn 自动继续的时刻_今天的只写几点() {
@@ -2080,33 +1703,5 @@ mod tests {
             .unwrap();
         assert_eq!(resume_time(today.timestamp() as u64, now), "13:10");
         assert_eq!(resume_time(later.timestamp() as u64, now), "12-11 19:00");
-    }
-
-    fn tool(class: ToolClass, name: &str) -> Item {
-        Item {
-            body: Body::Tool {
-                class,
-                name: name.into(),
-                target: String::new(),
-                detail: String::new(),
-                input: String::new(),
-                output: String::new(),
-            },
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn 连着的读取搜索写成一句() {
-        let items = [
-            tool(ToolClass::Read, "Read"),
-            tool(ToolClass::List, "command"),
-            tool(ToolClass::List, "Glob"),
-            tool(ToolClass::Search, "Grep"),
-        ];
-        assert_eq!(
-            reads_summary(&items),
-            "读取 1 个文件，列出 1 个目录，搜索 2 次"
-        );
     }
 }

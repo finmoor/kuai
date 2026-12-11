@@ -394,6 +394,8 @@ pub(crate) struct Shared {
     pub(crate) id: String,
     listener: Arc<dyn TermListener>,
     state: Mutex<State>,
+    /// 算好、交给界面在这把锁里一起做：晚算的画面不会被早算的盖掉
+    out: Mutex<()>,
 }
 
 struct State {
@@ -439,6 +441,7 @@ impl Shared {
                 last: None,
                 attached: 0,
             }),
+            out: Mutex::new(()),
         });
         if let Some(info) = info {
             shared.follow(info);
@@ -447,6 +450,7 @@ impl Shared {
     }
 
     fn set_phase(&self, phase: TermPhase) {
+        let _out = self.out.lock().unwrap();
         {
             let mut state = self.state.lock().unwrap();
             if state.phase == phase {
@@ -534,6 +538,7 @@ impl Shared {
     }
 
     fn push(&self) {
+        let _out = self.out.lock().unwrap();
         let screen = {
             let mut state = self.state.lock().unwrap();
             state.pending = false;

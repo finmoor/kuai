@@ -2746,6 +2746,7 @@
   "等待确认": "Waiting for approval",
   "正在运行": "Running",
   "{n} 步": "{n} {n|step|steps}",
+  "{label} · {n} 步": "{label} · {n} {n|step|steps}",
   "修改 {n} 个文件": "Edited {n} {n|file|files}",
   "运行 {n} 条命令": "Ran {n} {n|command|commands}",
   "调用工具 {n} 次": "Used tools {n} {n|time|times}",

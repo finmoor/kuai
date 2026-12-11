@@ -930,15 +930,18 @@ impl ChatView {
         self.state.asks.first()
     }
 
+    /// 写过程里各步、确认框用的（[`model::Ctx`]）。
+    pub(super) fn ctx(&self) -> model::Ctx<'_> {
+        model::Ctx {
+            items: &self.state.items,
+            cwd: self.cwd(),
+            asked: self.current_ask().map_or("", |ask| ask.item.as_str()),
+        }
+    }
+
     /// 这几条里在等确认的那一条（过程里它那一行写「等待确认」）。
     fn waiting_in(&self, list: &[usize]) -> Option<usize> {
-        let ask = self.current_ask()?;
-        if ask.item.is_empty() {
-            return None;
-        }
-        list.iter()
-            .copied()
-            .find(|&at| self.state.items[at].id == ask.item)
+        self.ctx().waiting_in(list)
     }
 
     /// 回答一件事：选了 `choice`（批准、拒绝……），`message` 是附的话，`answers` 是提问的答案。

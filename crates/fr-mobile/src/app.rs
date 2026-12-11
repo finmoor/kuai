@@ -4,7 +4,8 @@
 //! 重连。连不上时隔 1、2、5、10、30 秒重试；切到后台不重试，回到前台、换了网络马上重连。换网络时连着的
 //! 先连一条新的，连上了再换下旧的（新网络里线路可能不同）。主机密钥变了不重试，等重新添加。
 //!
-//! 打开着的终端（[`Core::open_term`]）记在主机上：连上、换了连接时接上，断了等重连，会话列表变了跟着改大小。
+//! 打开着的终端、对话（[`Core::open_term`]、[`Core::open_chat`]）记在主机上：连上、换了连接时接上，断了等
+//! 重连；会话列表变了终端跟着改大小。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use futures::StreamExt as _;
 use russh::keys::PrivateKey;
 
 use crate::board::{Board, SessionGroup, now_ms};
+use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::ssh::{self, KeyChanged, Line, Via, runtime};
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
@@ -103,6 +105,8 @@ struct HostRun {
     conn: Option<Arc<Connection>>,
     /// 打开着的终端
     terms: Vec<Weak<Shared>>,
+    /// 打开着的对话
+    chats: Vec<Weak<chat::Shared>>,
 }
 
 impl HostRun {
@@ -110,6 +114,12 @@ impl HostRun {
     fn open_terms(&mut self) -> Vec<Arc<Shared>> {
         self.terms.retain(|term| term.strong_count() > 0);
         self.terms.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// 还开着的对话。
+    fn open_chats(&mut self) -> Vec<Arc<chat::Shared>> {
+        self.chats.retain(|chat| chat.strong_count() > 0);
+        self.chats.iter().filter_map(Weak::upgrade).collect()
     }
 }
 
@@ -127,6 +137,8 @@ struct Inner {
     listener: Arc<dyn Listener>,
     state: Mutex<State>,
     changed: Condvar,
+    /// 算好、交给界面在这把锁里一起做：晚算的列表不会被早算的盖掉
+    out: Mutex<()>,
 }
 
 #[derive(uniffi::Object)]
@@ -166,6 +178,7 @@ impl Core {
                     shown: None,
                 }),
                 changed: Condvar::new(),
+                out: Mutex::new(()),
             }),
         })
     }
@@ -202,6 +215,7 @@ impl Core {
                         reroute: false,
                         conn: None,
                         terms: Vec::new(),
+                        chats: Vec::new(),
                     });
                 run.wake += 1;
                 run.generation += 1;
@@ -307,6 +321,43 @@ impl Core {
         };
         self.see(host, term);
         Arc::new(TermHandle { shared })
+    }
+
+    /// 打开一个对话会话：排好的行和状态推给 `listener`。界面关掉时放下返回的对象（Kotlin 里 `close()`）。
+    pub fn open_chat(
+        &self,
+        host: String,
+        session: String,
+        listener: Arc<dyn ChatListener>,
+    ) -> Arc<ChatHandle> {
+        let shared = {
+            let mut state = self.inner.state.lock().unwrap();
+            match state.runs.get_mut(&host) {
+                Some(run) => {
+                    let cwd = run
+                        .board
+                        .info(&session)
+                        .map(|info| info.cwd.clone())
+                        .unwrap_or_default();
+                    let shared = chat::Shared::new(&session, &cwd, listener);
+                    run.open_chats();
+                    run.chats.push(Arc::downgrade(&shared));
+                    if let Some(conn) = run.conn.clone() {
+                        shared.attach(conn);
+                    }
+                    shared
+                }
+                None => {
+                    let shared = chat::Shared::new(&session, "", listener.clone());
+                    listener.phase_changed(TermPhase::Lost {
+                        reason: String::new(),
+                    });
+                    shared
+                }
+            }
+        };
+        self.see(host, session);
+        Arc::new(ChatHandle { shared })
     }
 
     /// 每秒调一次（界面显示着时）：状态里有时长（静默 3 分钟），到时候会变。
@@ -439,6 +490,7 @@ impl Inner {
 
     /// 主机列表变了就交给界面。
     fn publish_hosts(&self) {
+        let _out = self.out.lock().unwrap();
         let views = self.host_views();
         {
             let mut state = self.state.lock().unwrap();
@@ -452,6 +504,7 @@ impl Inner {
 
     /// 这台的会话列表变了就交给界面（待查看的个数也可能变了）。
     fn publish(&self, id: &str) {
+        let out = self.out.lock().unwrap();
         let groups = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
@@ -466,6 +519,7 @@ impl Inner {
             groups
         };
         self.listener.sessions_changed(id.to_string(), groups);
+        drop(out);
         self.publish_hosts();
     }
 
@@ -478,6 +532,9 @@ impl Inner {
         run.conn = Some(conn.clone());
         for term in run.open_terms() {
             term.attach(conn.clone());
+        }
+        for chat in run.open_chats() {
+            chat.attach(conn.clone());
         }
     }
 
@@ -492,10 +549,14 @@ impl Inner {
                 return;
             }
             run.conn = None;
-            run.open_terms()
+            (run.open_terms(), run.open_chats())
         };
+        let (terms, chats) = terms;
         for term in terms {
             term.detach();
+        }
+        for chat in chats {
+            chat.detach();
         }
     }
 

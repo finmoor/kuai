@@ -13,12 +13,14 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ICONS = [
-    "archive", "arrow-left", "arrow-up", "camera", "check", "chevron-down", "chevron-right",
-    "chevron-up", "circle-check", "circle-x", "clock", "cloud-off", "copy", "corner-down-left",
-    "ellipsis-vertical", "file", "file-diff", "folder", "info", "menu", "message-square", "monitor",
-    "moon", "paperclip", "pencil", "play", "plus", "power", "refresh-cw", "scan-line", "search",
-    "server", "settings", "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash",
-    "triangle-alert", "x",
+    "archive", "arrow-left", "arrow-right-left", "arrow-up", "bot", "brain", "camera", "check",
+    "chevron-down", "chevron-right", "chevron-up", "circle", "circle-check", "circle-x", "clock",
+    "cloud-off", "copy", "corner-down-left", "ellipsis-vertical", "file", "file-diff",
+    "file-minus", "file-plus", "file-text", "folder", "folder-search", "globe", "image", "info",
+    "list-todo", "menu", "message-square", "monitor", "moon", "paperclip", "pencil", "play",
+    "plug", "plus", "power", "refresh-cw", "scan-line", "search", "server", "settings",
+    "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
+    "wrench", "x",
 ]
 LOGOS = {
     "claude": "claude-code.svg",
