@@ -44,6 +44,13 @@ pub(super) enum Spot {
     Tree(String, String),
 }
 
+/// 「在哪里工作」用不用得上：`repo` 选的是仓库，`can` 主机的 kuaid 认不认得 `worktree`（没连着是
+/// None）。断线时不知道认不认得：已经选了工作树的（`chosen`）照样留着，启动时会重连、连不上就报错，
+/// 不悄悄换成仓库的目录。
+fn place_shown(repo: bool, can: Option<bool>, chosen: bool) -> bool {
+    repo && can.unwrap_or(chosen)
+}
+
 /// 新工作树默认的分支名：`kuai/月日-时分`。
 pub(super) fn default_branch() -> String {
     format!("kuai/{}", chrono::Local::now().format("%m%d-%H%M"))
@@ -62,8 +69,12 @@ impl NewSession {
             return false;
         };
         let app = self.app.read(cx);
-        scope::candidates(app, &self.host).contains(entry)
-            && (app.live_conn(&self.target())).is_some_and(|conn| conn.can(CAP_WORKTREE))
+        let can = (app.live_conn(&self.target())).map(|conn| conn.can(CAP_WORKTREE));
+        place_shown(
+            scope::candidates(app, &self.host).contains(entry),
+            can,
+            self.spot != Spot::Here,
+        )
     }
 
     /// 这次开在哪。
@@ -433,4 +444,18 @@ fn new_form(view: &WeakEntity<NewSession>, this: &NewSession, base: WorktreeBase
 fn short_dir(path: &str) -> String {
     let path = path.trim_end_matches(['/', '\\']);
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_shown;
+
+    #[test]
+    fn 断线时已经选了的工作树不悄悄换成仓库的目录() {
+        assert!(place_shown(true, Some(true), false));
+        assert!(!place_shown(true, Some(false), true), "kuaid 不认得工作树");
+        assert!(!place_shown(false, Some(true), true), "不是仓库");
+        assert!(place_shown(true, None, true), "断线：选了的留着");
+        assert!(!place_shown(true, None, false), "断线：没选的不显示");
+    }
 }

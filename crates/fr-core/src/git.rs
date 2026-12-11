@@ -191,10 +191,28 @@ pub fn redact_urls(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// 指定仓库、暂存区、对象库位置的环境变量：起 git 前去掉（见 [`command`]）。
+const INHERITED_REPO_ENV: [&str; 9] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+];
+
 /// 构造在指定仓库里执行 git 的命令：统一的配置和环境变量，Windows 上不弹控制台窗口。
 /// 标准输入输出由调用方设置。
 pub fn command<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Command {
     let mut cmd = Command::new(program());
+    // 从父进程带来的仓库位置（在 git 钩子、别的 git 命令里启动的 kuaid 会带着）盖过 `-C`：
+    // 读写会落到那个仓库上
+    for key in INHERITED_REPO_ENV {
+        cmd.env_remove(key);
+    }
     cmd.arg("-C")
         .arg(repo)
         .args(CONFIG)
@@ -316,5 +334,25 @@ mod redact_tests {
             std::borrow::Cow::Borrowed(_)
         ));
         assert_eq!(redact_urls("ssh://me@host:22/x"), "ssh://***@host:22/x");
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::{INHERITED_REPO_ENV, command};
+    use std::path::Path;
+
+    /// 父进程带来的仓库位置不传给 git（盖过 `-C`）；我们自己设的照设。
+    #[test]
+    fn 不带父进程的仓库位置() {
+        let cmd = command(Path::new("."), &["status"]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        for key in INHERITED_REPO_ENV {
+            assert!(
+                envs.iter().any(|(k, v)| *k == key && v.is_none()),
+                "{key} 没去掉"
+            );
+        }
+        assert!((envs.iter()).any(|(k, v)| *k == "GIT_LITERAL_PATHSPECS" && v.is_some()));
     }
 }

@@ -42,7 +42,7 @@ const SENT_CHECK: Duration = Duration::from_secs(3);
 /// 粘贴以后等这么久再按回车（同 `crate::term` 的 `term.send`）
 const PASTE_SETTLE: Duration = Duration::from_millis(300);
 
-/// 常驻进程启动时：休眠的终端存在哪、往里输入时恢复；读回存着的。
+/// 常驻进程启动时：休眠的终端存在哪、点「继续」时恢复；读回存着的。
 pub fn start(shared: &Arc<Shared>) {
     shared
         .terms
@@ -562,6 +562,13 @@ fn takes_input(session: &Session, program: &str) -> bool {
 fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, String> {
     let shell = (shared.terms.names()).shell(&woke.id, woke.created_at());
     let shell = crate::tasks::shell_kind(&shell);
+    // 和新开时一样：设了代理、还没就绪时先等（列表里写着在等，能取消），等完再拼命令
+    let opened = crate::proxy::current();
+    match woke.wait_launch(&plan.program, None) {
+        crate::proxy::Waited::Ready => {}
+        crate::proxy::Waited::Cancelled => return Err(fr_core::i18n::tr("已取消").to_string()),
+        crate::proxy::Waited::TimedOut(proxy) => return Err(crate::proxy::timed_out(&proxy)),
+    }
     // 和新开时一样带上代理、状态钩子
     let launch = Launch {
         command: plan.command.clone(),
@@ -571,7 +578,8 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
     };
     let dir = plan.cwd.as_deref().unwrap_or(&woke.cwd);
     let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
-    let line = launch.typed_line(shell);
+    // 等的时候改了代理：shell 里还是开的时候那份，先换成现在的
+    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &launch.typed_line(shell);
     let begun = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(100));

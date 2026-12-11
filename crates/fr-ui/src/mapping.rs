@@ -473,6 +473,45 @@ impl AppState {
         self.unmount_mappings(&ids, cx)
     }
 
+    /// 停用、移除主机 `server` 之前：它和经它连的那几台的映射先断开，等在路上的写入落地（最多
+    /// [`UNMOUNT_WAIT`]），再执行 `then`。名单一改，本机的 kuaid 马上撤掉到这几台的连接：先改的话，
+    /// 映射已经报成功、还没写到主机上的内容就丢了。没有映射着的直接执行。
+    pub(crate) fn drain_then(
+        &mut self,
+        server: &str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let affected: Vec<String> = (self.settings.servers().iter())
+            .filter(|s| s.id == server || self.settings.route(&s.id).iter().any(|j| j.id == server))
+            .map(|s| s.id.clone())
+            .collect();
+        let live = |this: &Self, id: &str| {
+            this.server(id).is_some_and(|s| {
+                (s.mappings.iter())
+                    .any(|m| matches!(this.mounts.slots.get(&m.id), Some(Slot::Live { .. })))
+            })
+        };
+        if !affected.iter().any(|id| live(self, id)) {
+            return then(self, cx);
+        }
+        let closing: Vec<Task<()>> = (affected.iter())
+            .map(|id| self.unmount_server(id, cx))
+            .collect();
+        let timer = cx.background_executor().timer(UNMOUNT_WAIT);
+        cx.spawn(async move |this, cx| {
+            let drained = Box::pin(futures::future::join_all(closing));
+            if let futures::future::Either::Right(_) =
+                futures::future::select(drained, Box::pin(timer)).await
+            {
+                let secs = UNMOUNT_WAIT.as_secs();
+                log::warn!("映射在 {secs} 秒内没有断开完，还没落到主机上的写入可能丢了");
+            }
+            this.update(cx, |this, cx| then(this, cx)).ok();
+        })
+        .detach();
+    }
+
     /// 断开这几条映射（主机已经从名单里移除时，它的映射只有旧名单里还查得到）。返回的任务同
     /// [`Self::unmount_server`]。
     pub(crate) fn unmount_mappings(&mut self, ids: &[String], cx: &mut Context<Self>) -> Task<()> {

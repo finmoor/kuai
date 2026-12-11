@@ -492,7 +492,7 @@ impl RepoView {
         let (border, muted) = (theme.border, theme.muted_foreground);
         let typed = !search.input.read(cx).value().is_empty();
         let count: SharedString = match (search.hits.len(), search.pos) {
-            (0, _) if typed => tr("无匹配项").into(),
+            (0, _) if typed => tr("没有匹配的内容").into(),
             (0, _) => SharedString::default(),
             (n, _) if n >= MAX_HITS => tf!("超过 {n} 处", n).into(),
             (n, Some(pos)) => format!("{} / {n}", pos + 1).into(),

@@ -42,6 +42,8 @@ pub(super) struct Forwards {
     near: HashMap<String, Near>,
     /// 第几轮问：换了一轮，上一轮就停
     turn: u64,
+    /// 正在隔一会儿问一遍（看得见转发时，见 [`SshPage::sync_forward_watch`]）
+    watching: bool,
 }
 
 /// 添加、编辑的那一块。
@@ -69,7 +71,16 @@ enum NearState {
 /// 监听在本机的一条：丢掉就停（两段的流跟着丢弃，各自的 ssh 结束）。
 struct Near {
     state: NearState,
+    /// 开的时候照的规则和路线：别处（另一个窗口、另一台电脑）改了、删了就停（见 [`SshPage::check_near`]）
+    rule: Forward,
+    route: (String, Vec<(String, String)>),
     _task: Task<()>,
+}
+
+/// 两条规则连的是不是同一处（名字、开关不算）。
+fn same_route(a: &Forward, b: &Forward) -> bool {
+    (a.host == b.host && a.kind == b.kind && a.port == b.port)
+        && (a.target == b.target && a.client == b.client)
 }
 
 /// 一条转发现在怎么样。
@@ -141,16 +152,42 @@ impl SshPage {
     }
 
     /// 这一页显示着的时候，隔一会儿问一遍各条连上没有。
-    pub(super) fn watch_forwards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_forwards(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.start_forward_watch(cx);
+    }
+
+    /// 看得见转发的状态：端口转发页，或者主机详情（主机列表里选着的、终端右边的详情）。
+    fn forwards_shown(&self) -> bool {
+        self.visible
+            && match self.scene {
+                Scene::Forwards => true,
+                Scene::Hosts => {
+                    self.group_form.is_none() && self.picks.len() < 2 && self.picked.is_some()
+                }
+                Scene::Term => self.detail && !self.filing && !self.splitting(),
+                _ => false,
+            }
+    }
+
+    /// 看得见转发、还没在问时开始问（画的时候调用；不看了它自己停）。
+    pub(super) fn sync_forward_watch(&mut self, cx: &mut Context<Self>) {
+        if !self.forwards.watching && self.forwards_shown() {
+            self.start_forward_watch(cx);
+        }
+    }
+
+    fn start_forward_watch(&mut self, cx: &mut Context<Self>) {
         self.forwards.turn += 1;
+        self.forwards.watching = true;
         let (turn, home) = (self.forwards.turn, self.home.clone());
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             loop {
                 let conn = this.update(cx, |this, cx| {
-                    let watching = this.forwards.turn == turn
-                        && this.visible
-                        && this.scene == Scene::Forwards
-                        && this.home == home;
+                    let mine = this.forwards.turn == turn;
+                    let watching = mine && this.forwards_shown() && this.home == home;
+                    if mine && !watching {
+                        this.forwards.watching = false;
+                    }
                     watching.then(|| this.app.read(cx).ssh_conn(&home))
                 });
                 let Ok(Some(conn)) = conn else {
@@ -210,6 +247,24 @@ impl SshPage {
             Some(true) => Light::Connecting,
             Some(false) => Light::Off,
             None => kept_light(forward.on, forwards.asked, forwards.states.get(&forward.id)),
+        }
+    }
+
+    /// 共享的设置变了以后：这边开着的本机监听，规则删了、改了、路线变了的停掉（只有这边编辑、
+    /// 删除时停的话，别的窗口改了它还照旧开着）。
+    pub(super) fn check_near(&mut self, cx: &mut Context<Self>) {
+        if self.forwards.near.is_empty() || self.app.read(cx).machine(&self.home).is_none() {
+            return;
+        }
+        let forwards = self.app.read(cx).ssh_forwards(&self.home);
+        let route = self.near_route(cx);
+        let before = self.forwards.near.len();
+        self.forwards.near.retain(|id, near| {
+            let kept = (forwards.iter()).any(|it| it.id == *id && same_route(it, &near.rule));
+            kept && route.as_ref().is_none_or(|route| *route == near.route)
+        });
+        if self.forwards.near.len() != before {
+            cx.notify();
         }
     }
 
@@ -301,6 +356,7 @@ impl SshPage {
         let (true, Some((name, jumps))) = (on, self.near_route(cx)) else {
             return;
         };
+        let (rule, route) = (forward.clone(), (name.clone(), jumps.clone()));
         let (home, port) = (self.home.clone(), forward.port);
         // 本机的 kuaid 照自己那份名单连：这边刚改的先等交到它那里
         let (connecting, local, synced) = self.app.update(cx, |app, cx| {
@@ -366,6 +422,8 @@ impl SshPage {
         });
         let near = Near {
             state: NearState::Connecting,
+            rule,
+            route,
             _task: task,
         };
         self.forwards.near.insert(key, near);
@@ -468,9 +526,15 @@ impl SshPage {
         };
         let (this, app) = (cx.entity().downgrade(), self.app.clone());
         let (home, id) = (self.home.clone(), forward.id.clone());
+        // 开着的（主机上、本机这一段）删了就停：经它的连接断开
+        let active = forward.on || self.forwards.near.contains_key(&forward.id);
+        let description = match active {
+            true => tr("正在转发的连接将断开。"),
+            false => tr("此操作无法撤销。"),
+        };
         fr_ui::ui::confirm(
             tf!("删除端口转发 {name}？", name = name),
-            String::new(),
+            description.to_string(),
             tr("删除"),
             true,
             window,
@@ -798,6 +862,26 @@ impl SshPage {
                 false => forward.name.clone(),
             };
             let blocked = forward.client && self.near_route(cx).is_none();
+            // 实际连上没有（和端口转发页一样）：失败的悬停看原因，拨一下开关重试
+            let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
+            let light: Option<AnyElement> = match self.forward_light(forward) {
+                Light::Off => None,
+                Light::Connecting => Some(Spinner::new().xsmall().into_any_element()),
+                Light::On => Some(
+                    div()
+                        .id(("host-forward-light", index))
+                        .child(dot(cx.theme().success))
+                        .tooltip(|window, cx| ui::tip(tr("转发中"), window, cx))
+                        .into_any_element(),
+                ),
+                Light::Failed(why) => Some(
+                    div()
+                        .id(("host-forward-light", index))
+                        .child(dot(cx.theme().danger))
+                        .tooltip(move |window, cx| ui::tip(why.clone(), window, cx))
+                        .into_any_element(),
+                ),
+            };
             let toggled = forward.clone();
             let switch = Switch::new(("host-forward-on", index))
                 .small()
@@ -822,6 +906,7 @@ impl SshPage {
                     .gap(px(8.))
                     .child(kind)
                     .child(text)
+                    .children(light)
                     .child(switch),
             );
         }

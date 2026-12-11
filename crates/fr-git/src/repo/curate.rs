@@ -138,6 +138,8 @@ pub(super) struct Curate {
     /// 范围里的提交上、但在别的工作树里检出的分支：不移动（手写的 `update-ref` 不会像
     /// `--update-refs` 那样自己跳过，移走后那个工作树的索引和文件就和分支对不上）
     elsewhere: Vec<String>,
+    /// 打开时在哪个分支、HEAD 在哪：开始前核对（切到同一个提交上的别的分支，清单照样对得上）
+    head: write::Head,
     focus: FocusHandle,
 }
 
@@ -405,6 +407,7 @@ impl RepoView {
                     others,
                     move_others: can_move,
                     elsewhere,
+                    head: this.head_expect().head.unwrap_or_default(),
                     focus: cx.focus_handle(),
                 };
                 // 预设成「修改说明」的那一行要有输入框
@@ -615,6 +618,7 @@ impl RepoView {
             false => Vec::new(),
         };
         let (base, original) = (curate.base.clone(), curate.original.clone());
+        let head = curate.head.clone();
         if let Some(running) = &self.op {
             window.push_notification(
                 Notification::warning(tf!("请等待「{running}」完成", running)),
@@ -622,18 +626,20 @@ impl RepoView {
             );
             return;
         }
-        self.run_curate(base, items, original, moved, window, cx);
+        self.run_curate(base, items, original, moved, head, window, cx);
     }
 
     /// `original` 是打开时读到的那几个提交（新的在前，和 `git rev-list` 一样）：开始之前核对现在还是
     /// 这几个。整理视图开着时别处又提交了，清单里没有新的那个，照旧清单变基它就从分支上掉了
     /// （reflog 里还找得到）。
+    #[allow(clippy::too_many_arguments)]
     fn run_curate(
         &mut self,
         base: String,
         items: Vec<Item>,
         original: Vec<String>,
         moved: Vec<(String, String)>,
+        head: write::Head,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -655,7 +661,11 @@ impl RepoView {
             original,
             moved,
         };
-        let ask = WriteAsk::new(&self.entry.path, Write::Curate(curate));
+        let expect = write::Expect {
+            head: Some(head),
+            ..Default::default()
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::Curate(curate)).expect(expect);
         // 做成了才收起整理视图：核对没过、没开始时排好的清单和新写的说明还在；停下时 `op_finished`
         // 收起来
         self.run_write(

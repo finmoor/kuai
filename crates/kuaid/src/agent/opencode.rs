@@ -34,6 +34,8 @@ const MODELS_POLL: Duration = Duration::from_millis(300);
 const IDLE_STOP: Duration = Duration::from_secs(300);
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
+/// 事件流重连后过这么久再校准（等订阅生效）
+const RESYNC_DELAY: Duration = Duration::from_millis(500);
 
 /// 一个 `opencode serve`。
 struct Server {
@@ -158,10 +160,11 @@ impl Server {
                 }
             });
         }
-        // 事件流：断了重连（服务还在的话）
+        // 事件流：断了重连（服务还在的话），重连上以后照服务现在的样子校准各会话（[`Server::resync`]）
         {
             let weak = Arc::downgrade(&server);
             std::thread::spawn(move || {
+                let mut again = false;
                 loop {
                     let Some(server) = weak.upgrade() else {
                         return;
@@ -171,6 +174,16 @@ impl Server {
                     }
                     let http = server.http.clone();
                     drop(server);
+                    if std::mem::replace(&mut again, true) {
+                        // 订阅上了再读：读完以后的变化由事件流送来，不会漏在两者之间
+                        let weak = weak.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(RESYNC_DELAY);
+                            if let Some(server) = weak.upgrade() {
+                                server.resync();
+                            }
+                        });
+                    }
                     let weak = weak.clone();
                     let _ = http.events("/api/event", |data| {
                         let Some(server) = weak.upgrade() else {
@@ -218,6 +231,29 @@ impl Server {
         let driver = lock(&self.drivers).get(session).and_then(Weak::upgrade);
         if let Some(driver) = driver {
             driver.on_event(event);
+        }
+    }
+
+    /// 事件流断过、重连上了：断着时的事件收不到了，照服务现在的样子校准各会话（在不在跑、待答的
+    /// 确认和表单）。读不到的那项不动。
+    fn resync(&self) {
+        let drivers: Vec<Arc<OpenCode>> = (lock(&self.drivers).values())
+            .filter_map(Weak::upgrade)
+            .collect();
+        if drivers.is_empty() {
+            return;
+        }
+        let active = self.http.call("GET", "/api/session/active", None).ok();
+        for driver in drivers {
+            let running =
+                (active.as_ref()).map(|active| active["data"].get(&driver.session).is_some());
+            let list = |rest: &str| {
+                let value = self.http.call("GET", &driver.path(rest), None).ok()?;
+                value["data"].as_array().cloned()
+            };
+            let (permissions, forms) = (list("/permission"), list("/form"));
+            let mut handler = lock(&driver.handler);
+            handler.resync(&driver.sink, running, permissions, forms);
         }
     }
 
@@ -270,6 +306,41 @@ impl Server {
     }
 }
 
+/// 接着用原会话时要补交的设置（[`OpenCode::catch_up`]），和会话现在实际的模型、深度、权限模式。
+/// `found` 是 `GET /api/session/{id}` 的 `data`；读不出的那项不补交。
+fn catch_up_set(found: &Value, start: &StartArgs) -> (Set, (String, String, String)) {
+    let model = &found["model"];
+    let now_model = match (model["providerID"].as_str(), model["id"].as_str()) {
+        (Some(provider), Some(id)) => format!("{provider}/{id}"),
+        _ => String::new(),
+    };
+    let now_effort = model["variant"].as_str().unwrap_or_default().to_string();
+    let now_mode = match found["agent"].as_str() {
+        Some("plan") => "plan",
+        Some(_) => "edits",
+        None => "",
+    };
+    let mut set = Set::default();
+    let mut actual = (
+        start.model.clone(),
+        start.effort.clone(),
+        start.mode.clone(),
+    );
+    if !start.model.is_empty()
+        && !now_model.is_empty()
+        && (start.model != now_model || start.effort != now_effort)
+    {
+        set.model = Some(start.model.clone());
+        set.effort = Some(start.effort.clone());
+        (actual.0, actual.1) = (now_model, now_effort);
+    }
+    if !now_mode.is_empty() && agent_of(&start.mode) != agent_of(now_mode) {
+        set.mode = Some(start.mode.clone());
+        actual.2 = now_mode.to_string();
+    }
+    (set, actual)
+}
+
 /// `providerID/id` → `Model.Ref`（思考深度是 `variant`）。
 fn model_ref(model: &str, effort: &str) -> Option<Value> {
     let (provider, id) = model.split_once('/')?;
@@ -298,26 +369,28 @@ fn agent_of(mode: &str) -> &'static str {
     }
 }
 
-/// 服务上的模型（`/api/model` 的 `data`）。问到空的、还没到 `until` 就隔一会儿再问（服务刚起来时
-/// 还没加载，见 [`MODELS_WAIT`]）。
-fn model_list(http: &Http, until: Instant) -> Vec<Value> {
+/// 服务上的模型（`/api/model` 的 `data`）。问到空的、出错的，还没到 `until` 就隔一会儿再问（服务刚
+/// 起来时还没加载，见 [`MODELS_WAIT`]）。到时候还是出错的报错：不当成没有模型（会被记住）。
+fn model_list(http: &Http, until: Instant) -> Result<Vec<Value>> {
     loop {
-        let list = http
-            .call("GET", "/api/model", None)
-            .ok()
-            .and_then(|value| value["data"].as_array().cloned())
-            .unwrap_or_default();
-        if !list.is_empty() || Instant::now() >= until {
-            return list;
+        let list = match http.call("GET", "/api/model", None) {
+            Ok(value) => (value["data"].as_array().cloned())
+                .ok_or_else(|| anyhow::anyhow!("{}", tr("无法读取 OpenCode 的模型列表"))),
+            Err(err) => Err(err.context(tr("无法读取 OpenCode 的模型列表"))),
+        };
+        let done = Instant::now() >= until;
+        match list {
+            Ok(list) if !list.is_empty() || done => return Ok(list),
+            Err(err) if done => return Err(err),
+            _ => std::thread::sleep(MODELS_POLL),
         }
-        std::thread::sleep(MODELS_POLL);
     }
 }
 
-/// 服务上能用的模型、命令、技能。
-fn read_caps(server: &Server) -> Caps {
+/// 服务上能用的模型、命令、技能。模型列表读不出来是错。
+fn read_caps(server: &Server) -> Result<Caps> {
     let http = &server.http;
-    let models: Vec<Model> = model_list(http, server.started + MODELS_WAIT)
+    let models: Vec<Model> = model_list(http, server.started + MODELS_WAIT)?
         .into_iter()
         .filter(|model| model["enabled"].as_bool() != Some(false))
         .filter(|model| model["status"] != "deprecated")
@@ -378,13 +451,13 @@ fn read_caps(server: &Server) -> Caps {
             });
         }
     }
-    Caps {
+    Ok(Caps {
         models,
         modes: modes(),
         commands,
         steer: true,
         ..Default::default()
-    }
+    })
 }
 
 /// 常驻进程退出前：结束全部服务，结束完才返回（服务不读标准输入，我们退出了它也不走）。
@@ -401,20 +474,31 @@ pub(crate) fn stop_all() {
 
 pub(crate) fn probe(command: &str) -> Result<Caps> {
     let server = server(command)?;
-    Ok(read_caps(&server))
+    read_caps(&server)
 }
 
 pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let server = server(&start.command)?;
-    // 先等模型加载完（见 `model_list`）再建会话：选的模型这时才认得
-    let caps = read_caps(&server);
+    // 先等模型加载完（见 `model_list`）再建会话：选的模型这时才认得。读不出模型的照样开（选的模型
+    // 交给 OpenCode 自己认），只是列不出来
+    let caps = read_caps(&server).unwrap_or_else(|err| {
+        crate::daemon::log(&format!("OpenCode 模型列表读取失败：{err:#}"));
+        Caps {
+            modes: modes(),
+            steer: true,
+            ..Default::default()
+        }
+    });
     let cwd = start.cwd.to_string_lossy().to_string();
+    // 接着用的原会话现在的样子（模型、主代理）：休眠时换了的设置启动后交给它（[`OpenCode::catch_up`]）
+    let mut resumed = None;
     let session = match start.resume.is_empty() {
         false => {
-            server
+            let found = server
                 .http
                 .call("GET", &format!("/api/session/{}", start.resume), None)
                 .context(tr("未找到原 OpenCode 会话"))?;
+            resumed = Some(found);
             start.resume.clone()
         }
         true => {
@@ -463,6 +547,9 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         lock(&driver.handler).window = *window;
     }
     sink.caps(caps);
+    if let Some(found) = resumed {
+        driver.catch_up(&found["data"], start);
+    }
     if sink.current().status == Status::Starting {
         sink.status(Status::Idle);
     }
@@ -515,53 +602,32 @@ impl OpenCode {
         let mut handler = lock(&self.handler);
         handler.on_event(&self.sink, event);
     }
-}
 
-impl Driver for OpenCode {
-    fn send(&self, message: &Message, how: Delivery) -> Result<()> {
-        let files: Vec<Value> = message
-            .images
-            .iter()
-            .map(|image| {
-                json!({
-                    "uri": format!("data:{};base64,{}", image.image.mime, fr_core::b64::encode(&image.bytes)),
-                    "name": image.image.name.clone(),
-                })
-            })
-            .collect();
-        let skills: Vec<Value> = {
-            let caps = self
-                .sink
-                .with(|_, core| core.state.caps.clone())
-                .unwrap_or_default();
-            caps.commands
-                .iter()
-                .filter(|command| command.skill && !command.hint.is_empty())
-                .filter(|command| message.text.contains(&format!("${}", command.name)))
-                .map(|command| json!({ "id": command.hint }))
-                .collect()
-        };
-        let mut body = json!({ "text": message.text });
-        if how != Delivery::Start {
-            body["delivery"] = json!("steer");
+    /// 接着用原来的会话：休眠时换了的模型、深度、权限模式（`start` 里的）和会话现在的（`found`，
+    /// `GET /api/session/{id}` 的 `data`）不一样就先交给服务；交不成的照会话实际的写回，提示一句。
+    fn catch_up(&self, found: &Value, start: &StartArgs) {
+        let (set, actual) = catch_up_set(found, start);
+        if set.model.is_none() && set.mode.is_none() {
+            return;
         }
-        if !files.is_empty() {
-            body["files"] = json!(files);
+        // 先记下会话实际的：交不成的那项照它显示（[`Driver::set`] 成了才改）
+        *lock(&self.settings) = actual;
+        if let Err(err) = self.set(&set) {
+            notice(
+                &self.sink,
+                fr_core::tf!("更换失败：{err}", err = format!("{err:#}")),
+                true,
+            );
         }
-        if !skills.is_empty() {
-            body["skills"] = json!(skills);
-        }
-        self.server
-            .http
-            .call("POST", &self.path("/prompt"), Some(&body))
-            .map(|_| ())
     }
 
-    fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
-        let pending = lock(&self.handler)
-            .asks
-            .remove(&ask.id)
-            .context(tr("此问题已回答"))?;
+    /// 现在交给服务的模型、深度、权限模式（换成了才改，见 [`Driver::set`]）。
+    fn settings_now(&self) -> (String, String, String) {
+        lock(&self.settings).clone()
+    }
+
+    /// 回答程序的一件事：权限的批准、拒绝（附的话一起交）；表单的各项答案，没答的是作罢。
+    fn reply(&self, pending: &Pending, ask: &Ask, answer: &Answer) -> Result<()> {
         match pending {
             Pending::Permission(request) => {
                 let kind = match &ask.kind {
@@ -618,6 +684,60 @@ impl Driver for OpenCode {
             }
         }
     }
+}
+
+impl Driver for OpenCode {
+    fn send(&self, message: &Message, how: Delivery) -> Result<()> {
+        let files: Vec<Value> = message
+            .images
+            .iter()
+            .map(|image| {
+                json!({
+                    "uri": format!("data:{};base64,{}", image.image.mime, fr_core::b64::encode(&image.bytes)),
+                    "name": image.image.name.clone(),
+                })
+            })
+            .collect();
+        let skills: Vec<Value> = {
+            let caps = self
+                .sink
+                .with(|_, core| core.state.caps.clone())
+                .unwrap_or_default();
+            caps.commands
+                .iter()
+                .filter(|command| command.skill && !command.hint.is_empty())
+                .filter(|command| super::codex::mentions(&message.text, &command.name))
+                .map(|command| json!({ "id": command.hint }))
+                .collect()
+        };
+        let mut body = json!({ "text": message.text });
+        if how != Delivery::Start {
+            body["delivery"] = json!("steer");
+        }
+        if !files.is_empty() {
+            body["files"] = json!(files);
+        }
+        if !skills.is_empty() {
+            body["skills"] = json!(skills);
+        }
+        self.server
+            .http
+            .call("POST", &self.path("/prompt"), Some(&body))
+            .map(|_| ())
+    }
+
+    /// 先从待答里拿出来（同时另一下点击拿不到，不重复回），没送到放回去：卡片还能再点。
+    fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
+        let pending = lock(&self.handler)
+            .asks
+            .remove(&ask.id)
+            .context(tr("此问题已回答"))?;
+        let replied = self.reply(&pending, ask, answer);
+        if replied.is_err() {
+            lock(&self.handler).asks.insert(ask.id.clone(), pending);
+        }
+        replied
+    }
 
     fn interrupt(&self) -> Result<()> {
         lock(&self.handler).interrupted = true;
@@ -627,45 +747,42 @@ impl Driver for OpenCode {
             .map(|_| ())
     }
 
+    /// 服务答应了的才记下、才改显示：换模型成了、换模式失败的，模型照新的。
     fn set(&self, set: &Set) -> Result<()> {
-        let (model, effort, mode) = {
-            let mut settings = lock(&self.settings);
-            if let Some(model) = &set.model {
-                settings.0 = model.clone();
+        let (mut model, mut effort, mut mode) = self.settings_now();
+        let result = (|| -> Result<()> {
+            if set.model.is_some() || set.effort.is_some() {
+                let new_model = set.model.clone().unwrap_or_else(|| model.clone());
+                let new_effort = set.effort.clone().unwrap_or_else(|| effort.clone());
+                if let Some(model_ref) = model_ref(&new_model, &new_effort) {
+                    self.server.http.call(
+                        "POST",
+                        &self.path("/model"),
+                        Some(&json!({ "model": model_ref })),
+                    )?;
+                    if let Some(window) = context_windows(&self.server.http).get(&new_model) {
+                        lock(&self.handler).window = *window;
+                    }
+                }
+                (model, effort) = (new_model, new_effort);
             }
-            if let Some(effort) = &set.effort {
-                settings.1 = effort.clone();
+            if let Some(new_mode) = &set.mode {
+                self.server.http.call(
+                    "POST",
+                    &self.path("/agent"),
+                    Some(&json!({ "agent": agent_of(new_mode) })),
+                )?;
+                mode = new_mode.clone();
             }
-            if let Some(mode) = &set.mode {
-                settings.2 = mode.clone();
-            }
-            settings.clone()
-        };
-        if (set.model.is_some() || set.effort.is_some())
-            && let Some(model_ref) = model_ref(&model, &effort)
-        {
-            self.server.http.call(
-                "POST",
-                &self.path("/model"),
-                Some(&json!({ "model": model_ref })),
-            )?;
-            if let Some(window) = context_windows(&self.server.http).get(&model) {
-                lock(&self.handler).window = *window;
-            }
-        }
-        if set.mode.is_some() {
-            self.server.http.call(
-                "POST",
-                &self.path("/agent"),
-                Some(&json!({ "agent": agent_of(&mode) })),
-            )?;
-        }
+            Ok(())
+        })();
+        *lock(&self.settings) = (model.clone(), effort.clone(), mode.clone());
         self.sink.info(|info| {
             info.model = model.clone();
             info.effort = effort.clone();
             info.mode = mode.clone();
         });
-        Ok(())
+        result
     }
 
     fn kill(&self) {
@@ -860,6 +977,60 @@ impl Handler {
     fn open(&mut self, sink: &Sink, id: String, body: Body) {
         if sink.get(&id).is_none() {
             sink.item(sink.new_item(id, ItemStatus::Running, body));
+        }
+    }
+
+    /// 事件流重连后校准（[`Server::resync`]）：服务那边已经答了的确认、表单收起，断着时新来的补上；
+    /// 这一轮在服务那边已经停了的收尾（断着时的输出可能没收到，写一句），断着时开始的接上。None 是
+    /// 那项没读到，不动。
+    fn resync(
+        &mut self,
+        sink: &Sink,
+        running: Option<bool>,
+        permissions: Option<Vec<Value>>,
+        forms: Option<Vec<Value>>,
+    ) {
+        for (prefix, list) in [('p', permissions), ('f', forms)] {
+            let Some(list) = list else {
+                continue;
+            };
+            let live: Vec<(String, &Value)> = (list.iter())
+                .filter_map(|request| {
+                    Some((format!("{prefix}{}", request["id"].as_str()?), request))
+                })
+                .collect();
+            let gone: Vec<String> = (self.asks.keys())
+                .filter(|id| id.starts_with(prefix) && !live.iter().any(|(live, _)| live == *id))
+                .cloned()
+                .collect();
+            for id in gone {
+                self.asks.remove(&id);
+                sink.answered(&id);
+            }
+            for (id, request) in &live {
+                if self.asks.contains_key(id) {
+                    continue;
+                }
+                match prefix {
+                    'p' => self.on_permission(sink, request),
+                    _ => self.on_form(sink, request),
+                }
+            }
+        }
+        match running {
+            Some(false) if self.turn => {
+                notice(
+                    sink,
+                    tr("与 OpenCode 的连接断开过，这一轮的部分输出可能没有显示").to_string(),
+                    true,
+                );
+                self.end(sink, TurnEnd::Done, None);
+            }
+            Some(true) if !self.turn => {
+                self.turn = true;
+                sink.begin_turn();
+            }
+            _ => {}
         }
     }
 

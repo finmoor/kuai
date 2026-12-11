@@ -146,17 +146,19 @@ pub fn program_of(command: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令。认不出的
-/// 程序是 None。归档的「继续」、定时任务的「继续对话」、休眠的终端恢复时用。
+/// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令，里面原来的
+/// 「继续」参数先去掉（[`without_resume`]）。认不出的程序是 None。归档的「继续」、定时任务的「继续
+/// 对话」、休眠的终端恢复都用它。
 pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
+    let command = without_resume(program, command.trim());
     let command = command.trim();
     match program {
         "claude" => Some(format!("{command} --resume {id}")),
-        // `codex resume <会话号>` 后面照带预设里的参数（`--no-alt-screen`）
+        // `codex resume <会话号>` 紧跟程序那个词（前面的环境变量、带引号的路径不拆开），后面照带预设里
+        // 的参数（`--no-alt-screen`）
         "codex" => {
-            let (exe, rest) = command
-                .split_once(char::is_whitespace)
-                .unwrap_or((command, ""));
+            let end = crate::task::program_span(command).map_or(command.len(), |(_, end)| end);
+            let (exe, rest) = command.split_at(end);
             Some(match rest.trim() {
                 "" => format!("{exe} resume {id}"),
                 rest => format!("{exe} resume {id} {rest}"),
@@ -168,11 +170,98 @@ pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> 
     }
 }
 
+/// 去掉命令里原来的「继续」参数（`claude -c`、`codex resume --last`、`--session <会话号>` 这些）：继续时
+/// 换成指名会话号的。别的参数、写法原样留着。
+pub fn without_resume(program: &str, command: &str) -> String {
+    let words = crate::task::word_spans(command);
+    let Some((_, end)) = crate::task::program_span(command) else {
+        return command.to_string();
+    };
+    let Some(at) = (words.iter()).position(|(_, word_end, _)| *word_end == end) else {
+        return command.to_string();
+    };
+    // 不带值的、带一个值的（值写在后面一个词里，或者用等号连着）
+    let (flags, valued): (&[&str], &[&str]) = match program {
+        "claude" => (&["-c", "--continue", "--fork-session"], &["--session-id"]),
+        "opencode" => (&["-c", "--continue", "--fork"], &["-s", "--session"]),
+        "agy" => (&["-c", "--continue"], &["--conversation"]),
+        _ => (&[], &[]),
+    };
+    let mut drop = vec![false; words.len()];
+    let mut i = at + 1;
+    // Codex 的子命令：`codex resume [会话号 | --last]`、`codex fork …`
+    if program == "codex"
+        && let Some((_, _, sub)) = words.get(i)
+        && (sub == "resume" || sub == "fork")
+    {
+        drop[i] = true;
+        i += 1;
+        while let Some((_, _, word)) = words.get(i) {
+            if word == "--last" || word == "--all" {
+                drop[i] = true;
+            } else if !word.starts_with('-') && crate::claude_code::valid_session(word) {
+                drop[i] = true;
+                break;
+            } else if !word.starts_with('-') {
+                break;
+            }
+            i += 1;
+        }
+    }
+    while let Some((_, _, word)) = words.get(i) {
+        let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
+        if flags.contains(&word.as_str()) {
+            drop[i] = true;
+        } else if program == "claude" && (name == "-r" || name == "--resume") {
+            // 会话号可以不写
+            drop[i] = true;
+            if !word.contains('=')
+                && let Some((_, _, next)) = words.get(i + 1)
+                && !next.starts_with('-')
+                && crate::claude_code::valid_session(next)
+            {
+                drop[i + 1] = true;
+                i += 1;
+            }
+        } else if valued.contains(&name) {
+            drop[i] = true;
+            if !word.contains('=') && words.get(i + 1).is_some() {
+                drop[i + 1] = true;
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    // 去掉一个词连同它前面的空白
+    let mut out = String::new();
+    let mut from = 0;
+    for (index, (start, end, _)) in words.iter().enumerate() {
+        if drop[index] {
+            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
+            out.push_str(&command[from..before]);
+            from = *end;
+        }
+    }
+    out.push_str(&command[from..]);
+    out
+}
+
 /// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     let mut presets = store.presets.clone().unwrap_or_else(builtins);
     upgrade_builtins(&mut presets);
     presets
+}
+
+/// 存之前查一遍：名称、命令不能空着（菜单里成了没名字、点了只开 shell 的一项）。返回原因。
+pub fn check(preset: &Preset) -> Result<(), &'static str> {
+    if preset.name.trim().is_empty() {
+        return Err(tr("名称不能为空"));
+    }
+    if preset.command.trim().is_empty() {
+        return Err(tr("命令不能为空"));
+    }
+    Ok(())
 }
 
 /// 自己加的预设的 id 的开头。
@@ -239,6 +328,32 @@ pub fn merge(list: &mut Vec<Preset>, incoming: &[Preset]) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn 继续命令_环境变量和带引号的路径不拆开_原来的继续参数换掉() {
+        let id = "0199a2b3-c4d5";
+        assert_eq!(
+            resume_command("codex", "CODEX_HOME=~/.codex2 codex --no-alt-screen", id).unwrap(),
+            format!("CODEX_HOME=~/.codex2 codex resume {id} --no-alt-screen")
+        );
+        assert_eq!(
+            resume_command("codex", r#""C:\Program Files\codex.cmd" -m gpt"#, id).unwrap(),
+            format!(r#""C:\Program Files\codex.cmd" resume {id} -m gpt"#)
+        );
+        // 预设里本来带着继续参数：换成这个会话号，不叠加
+        assert_eq!(
+            resume_command("codex", "codex resume --last --no-alt-screen", id).unwrap(),
+            format!("codex resume {id} --no-alt-screen")
+        );
+        assert_eq!(
+            resume_command("claude", "claude -c --model opus", id).unwrap(),
+            format!("claude --model opus --resume {id}")
+        );
+        assert_eq!(
+            resume_command("opencode", "opencode --session abc", id).unwrap(),
+            format!("opencode --session {id}")
+        );
+    }
+
     fn preset(id: &str, name: &str, command: &str) -> Preset {
         Preset {
             id: id.into(),
@@ -251,6 +366,13 @@ mod tests {
             places: Vec::new(),
             background: false,
         }
+    }
+
+    #[test]
+    fn 名称命令空着的预设不能存() {
+        assert!(check(&preset("custom-1", "开发服务器", "npm run dev")).is_ok());
+        assert!(check(&preset("custom-1", " ", "npm run dev")).is_err());
+        assert!(check(&preset("custom-1", "开发服务器", "")).is_err());
     }
 
     #[test]

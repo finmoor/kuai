@@ -6,7 +6,8 @@
 //! 本机的 kuaid 用不了时，本机的 Kuai 直接读写这个文件（同一套 [`Store::apply`]、[`save`]）。
 //!
 //! 只放各台电脑都要看到同一份的东西：仓库列表、仓库起的名字、工作区（名字和里面有哪些仓库），
-//! 和这台电脑上的 Kuai 配置的服务器（不含密码，连上来的电脑经这台连接它们）。开着哪些标签页、
+//! 和这台电脑上的 Kuai 配置的服务器（不含登录密码，连上来的电脑经这台连接它们）。代理地址里可以带
+//! 密码，预设的命令里可能有令牌：文件只有自己能读（见 [`save`]）。开着哪些标签页、
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
 //!
 //! 还有新建终端的预设（[`Store::presets`]）：命令在这台电脑上运行，所以跟着它走。代理
@@ -629,12 +630,15 @@ impl Op {
     }
 }
 
-/// 同一个仓库的几种写法认作一个：Windows 上不分大小写、两种斜杠都认，末尾的斜杠不算。
+/// 同一个仓库的几种写法认作一个：Windows 上不分大小写、两种斜杠都认，末尾的斜杠不算。别的系统上
+/// 只认 `/`：反斜杠是文件名里合法的字。
 fn same_path(a: &str, b: &str, windows: bool) -> bool {
-    let trim = |path: &str| path.trim_end_matches(['/', '\\']).to_string();
     match windows {
-        true => crate::dir::windows_key(&trim(a)) == crate::dir::windows_key(&trim(b)),
-        false => trim(a) == trim(b),
+        true => {
+            let trim = |path: &str| path.trim_end_matches(['/', '\\']).to_string();
+            crate::dir::windows_key(&trim(a)) == crate::dir::windows_key(&trim(b))
+        }
+        false => a.trim_end_matches('/') == b.trim_end_matches('/'),
     }
 }
 
@@ -666,6 +670,10 @@ impl Server {
         if server.destination.is_empty() {
             bail!(tr("主机地址为空"));
         }
+        // 命令行、别的客户端存进来的也照表单的规矩查（主机名里的 shell 元字符见 `plain_host`）
+        if !crate::ssh::Target::well_formed(&server.destination) {
+            bail!(tr("主机地址格式不正确"));
+        }
         if server.jump.as_deref() == Some(server.id.as_str()) {
             bail!(
                 "{}",
@@ -695,6 +703,18 @@ impl RepoRef {
 }
 
 impl Store {
+    /// 工作区名字不能和别的（`except` 以外）重（去掉首尾空白比，和桌面一样）。空的不查。
+    fn check_workspace_name(&self, except: Option<&str>, name: &str) -> Result<()> {
+        let name = name.trim();
+        let taken = (self.workspaces.iter())
+            .filter(|w| Some(w.id.as_str()) != except)
+            .any(|w| !name.is_empty() && w.name.trim() == name);
+        if taken {
+            bail!("{}", tf!("已有名为「{name}」的工作区", name));
+        }
+        Ok(())
+    }
+
     /// 依次执行这串动作，返回有没有改动（有就把版本号加一）。做不了的动作报错，
     /// 这时 `self` 不动。`windows`：这台电脑是不是 Windows（路径怎么比）。
     pub fn apply(&mut self, ops: &[Op], windows: bool) -> Result<bool> {
@@ -705,6 +725,10 @@ impl Store {
                 false => op.clone(),
             };
             next.apply_one(&op, windows)?;
+        }
+        // 工作区至少留一个（桌面也不让删最后一个）：整串一起看，先删后建的不算
+        if next.workspaces.is_empty() && !self.workspaces.is_empty() {
+            bail!(tr("至少保留一个工作区"));
         }
         next.prune(windows);
         let changed = next != *self;
@@ -747,6 +771,7 @@ impl Store {
                 if self.workspaces.iter().any(|w| w.id == *id) {
                     bail!("{}", tf!("工作区 {id} 已存在", id));
                 }
+                self.check_workspace_name(None, name)?;
                 self.workspaces.push(Workspace {
                     id: id.clone(),
                     name: name.trim().to_string(),
@@ -754,6 +779,8 @@ impl Store {
                 });
             }
             Op::RenameWorkspace { id, name } => {
+                self.workspace_mut(id)?;
+                self.check_workspace_name(Some(id), name)?;
                 self.workspace_mut(id)?.name = name.trim().to_string();
             }
             Op::RemoveWorkspace { id } => {
@@ -1037,6 +1064,11 @@ impl Store {
             at = next;
         }
         route.reverse();
+        if !route.is_empty() {
+            for server in route.iter().chain([&target]) {
+                plain_route_host(&server.name, &server.destination)?;
+            }
+        }
         Ok((target, route))
     }
 
@@ -1099,7 +1131,26 @@ impl Store {
             route.push(next);
         }
         route.reverse();
+        if !route.is_empty() {
+            for host in route.iter().chain([&target]) {
+                plain_route_host(&host.name, &host.destination)?;
+            }
+        }
         Ok((target, route))
+    }
+
+    /// 删掉 SSH 页的主机 `id` 以后连接路线会变的其他主机：选它当跳板机的，包括经分组的默认跳板机、
+    /// 经别的跳板机间接经过它的（删了以后改为直接连接）。删除前的确认里列出来。
+    pub fn rerouted_without(&self, id: &str) -> Vec<&Host> {
+        let mut after = self.clone();
+        let _ = after.apply(&[Op::RemoveHost { id: id.to_string() }], false);
+        let hops = |store: &Store, host: &str| {
+            let (_, route) = store.host_route(host).ok()?;
+            Some(route.into_iter().map(|hop| hop.id).collect::<Vec<_>>())
+        };
+        (self.hosts.iter())
+            .filter(|host| host.id != id && hops(self, &host.id) != hops(&after, &host.id))
+            .collect()
     }
 
     /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；SSH 页的主机不在了，它的端口转发、上次连接
@@ -1187,6 +1238,16 @@ impl Store {
     }
 }
 
+/// 经跳板机连接时，链上的主机名会进 `ProxyCommand` 交给 shell 执行（见 [`crate::hop`]）：不是
+/// [`crate::ssh::Target::plain_host`] 的不连。名单可能是别的客户端、旧版本、导入写进来的，表单的
+/// 校验管不到。
+fn plain_route_host(name: &str, destination: &str) -> Result<()> {
+    if !crate::ssh::Target::plain_host(&crate::ssh::Target::parse(destination).host) {
+        bail!("{}", tf!("主机 {name} 的地址格式不正确", name));
+    }
+    Ok(())
+}
+
 /// 按 `same` 找到就换掉，没有就加在末尾。
 fn put<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) {
     match list.iter_mut().find(|old| same(old)) {
@@ -1225,33 +1286,73 @@ pub fn dir() -> PathBuf {
     }
 }
 
-/// 读状态文件。没有就是空的；坏了（写到一半断电）读上一份，也坏了就从空的开始，
-/// 坏的那份改名留着，不被下次写入盖掉。
+/// 读状态文件，只读、不动磁盘。没有就是空的；读不了、坏了（写到一半断电）拿上一份顶着，也没有
+/// 就是空的。坏的那份由下一次修改（[`update_with`]，持着跨进程的锁）改名留着：这里不持锁，
+/// 改名可能挪走别的进程刚换上的好文件。
 pub fn load(path: &Path) -> Store {
     match read(path) {
         Ok(Some(store)) => return store,
         Ok(None) => {}
-        Err(err) => {
-            eprintln!("{err:#}");
-            let kept = path.with_extension("json.broken");
-            let _ = std::fs::rename(path, kept);
-        }
+        Err(err) => eprintln!("{:#}", err.error()),
     }
     let backup = path.with_file_name(BACKUP);
     read(&backup).ok().flatten().unwrap_or_default()
 }
 
-fn read(path: &Path) -> Result<Option<Store>> {
+/// 改之前读，持着跨进程的锁调。读不了（不是没有，也不是内容坏了）报错、这次不改：拿上一份改了
+/// 再存，会把这次没读到的内容永远冲掉。内容坏了：改名留着，从上一份接着改；上一份读不了也报错。
+fn load_locked(path: &Path) -> Result<Store> {
+    let backup = || match read(&path.with_file_name(BACKUP)) {
+        Ok(found) => Ok(found.unwrap_or_default()),
+        Err(Unreadable::Broken(err)) => {
+            eprintln!("{err:#}");
+            Ok(Store::default())
+        }
+        Err(Unreadable::Io(err)) => Err(err),
+    };
+    match read(path) {
+        Ok(Some(store)) => Ok(store),
+        Ok(None) => backup(),
+        Err(Unreadable::Io(err)) => Err(err),
+        Err(Unreadable::Broken(err)) => {
+            eprintln!("{err:#}");
+            let kept = path.with_extension("json.broken");
+            std::fs::rename(path, &kept)
+                .with_context(|| tf!("无法写入 {path}", path = kept.display()))?;
+            backup()
+        }
+    }
+}
+
+/// 读文件出的错：读不了（可能是一时的，不能当成坏了处置），还是内容坏了。
+enum Unreadable {
+    Io(anyhow::Error),
+    Broken(anyhow::Error),
+}
+
+impl Unreadable {
+    fn error(&self) -> &anyhow::Error {
+        match self {
+            Unreadable::Io(err) | Unreadable::Broken(err) => err,
+        }
+    }
+}
+
+fn read(path: &Path) -> std::result::Result<Option<Store>, Unreadable> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
-            return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display()));
+            let err =
+                anyhow::Error::new(err).context(tf!("无法读取 {path}", path = path.display()));
+            return Err(Unreadable::Io(err));
         }
     };
-    serde_json::from_str(&text)
-        .map(Some)
-        .with_context(|| tf!("{path} 格式错误", path = path.display()))
+    serde_json::from_str(&text).map(Some).map_err(|err| {
+        Unreadable::Broken(
+            anyhow::Error::new(err).context(tf!("{path} 格式错误", path = path.display())),
+        )
+    })
 }
 
 /// [`update`] 的结果。
@@ -1266,19 +1367,20 @@ pub struct Updated {
 /// 写文件的 Kuai 都走这里：原来 kuaid 拿第一次读到、一直留在内存里的那份当底子，Kuai 直接写进去的
 /// 改动会被它下一次保存盖掉。
 pub fn update(path: &Path, ops: &[Op], windows: bool) -> Result<Updated> {
-    update_with(path, windows, |_| ops.to_vec())
+    update_with(path, windows, |_| Ok(ops.to_vec()))
 }
 
-/// 同 [`update`]，改动由 `plan` 看着锁里读到的最新那份来定（它和文件之间不会被别处插进一次改动）。
+/// 同 [`update`]，改动由 `plan` 看着锁里读到的最新那份来定（它和文件之间不会被别处插进一次改动）；
+/// `plan` 报错就整串不做（例如修订号对不上）。
 pub fn update_with(
     path: &Path,
     windows: bool,
-    plan: impl FnOnce(&Store) -> Vec<Op>,
+    plan: impl FnOnce(&Store) -> Result<Vec<Op>>,
 ) -> Result<Updated> {
     let _lock = lock(path)?;
-    let before = load(path);
+    let before = load_locked(path)?;
     let mut after = before.clone();
-    let changed = after.apply(&plan(&before), windows)?;
+    let changed = after.apply(&plan(&before)?, windows)?;
     if changed {
         save(path, &after)?;
     }
@@ -1310,12 +1412,45 @@ pub fn save(path: &Path, store: &Store) -> Result<()> {
     let dir = path.parent().context(tr("状态文件的路径无效"))?;
     std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     let text = serde_json::to_string_pretty(store)?;
+    replace_private(path, text.as_bytes(), &path.with_file_name(BACKUP))
+}
+
+/// 整份换掉 `path`（状态、任务文件）：先写临时文件再改名，原来那份拷成 `backup`。里面可能有代理的
+/// 密码、带令牌的预设命令：Linux 上三份都只有自己能读（0600，同存密码的文件）。Windows 上在用户
+/// 自己的配置目录里。
+pub(crate) fn replace_private(path: &Path, text: &[u8], backup: &Path) -> Result<()> {
     let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, text).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
-    if path.exists() {
-        let _ = std::fs::copy(path, path.with_file_name(BACKUP));
+    write_private(&temp, text).with_context(|| tf!("无法写入 {path}", path = temp.display()))?;
+    if path.exists() && std::fs::copy(path, backup).is_ok() {
+        let _ = private_mode(backup);
     }
     std::fs::rename(&temp, path).with_context(|| tf!("无法写入 {path}", path = path.display()))
+}
+
+fn write_private(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    // 早先留下的临时文件权限可能宽：建的时候给的权限只对新文件作数
+    private_mode(path)?;
+    file.write_all(text)
+}
+
+fn private_mode(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// 这台电脑的标识：32 个十六进制字符，第一次用时随机生成，存在状态文件旁边，之后一直是它。
@@ -1392,6 +1527,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 删掉跳板机_经分组默认值和间接经过它的都算改了路线() {
+        let host = |id: &str, jump: Option<&str>, group: Option<&str>| Host {
+            id: id.into(),
+            name: id.into(),
+            destination: format!("{id}.example.com"),
+            jump: jump.map(str::to_string),
+            group: group.map(str::to_string),
+            ..Host::default()
+        };
+        let store = Store {
+            hosts: vec![
+                host("bastion", None, None),
+                host("a", None, Some("g")),
+                host("b", Some("a"), None),
+                host("c", None, None),
+            ],
+            groups: vec![Group {
+                id: "g".into(),
+                name: "g".into(),
+                jump: Some("bastion".into()),
+                ..Group::default()
+            }],
+            ..Store::default()
+        };
+        let names = |hosts: Vec<&Host>| {
+            hosts
+                .into_iter()
+                .map(|host| host.id.clone())
+                .collect::<Vec<_>>()
+        };
+        // a 经分组的默认跳板机，b 经 a 间接经过它；c 不受影响
+        assert_eq!(names(store.rerouted_without("bastion")), ["a", "b"]);
+        assert_eq!(names(store.rerouted_without("a")), ["b"]);
+        assert!(store.rerouted_without("c").is_empty());
+    }
+
+    #[test]
+    fn 仓库路径_linux_上末尾的反斜杠是名字的一部分() {
+        assert!(same_path("/srv/a/", "/srv/a", false));
+        assert!(!same_path("/srv/a\\", "/srv/a", false));
+        assert!(same_path("C:\\Src\\A\\", "c:/src/a", true));
+        let mut store = Store::default();
+        let add = |path: &str| Op::AddRepo { path: path.into() };
+        store
+            .apply(&[add("/srv/a"), add("/srv/a\\")], false)
+            .unwrap();
+        assert_eq!(store.repos, ["/srv/a", "/srv/a\\"]);
+        store
+            .apply(
+                &[Op::RemoveRepo {
+                    path: "/srv/a\\".into(),
+                }],
+                false,
+            )
+            .unwrap();
+        assert_eq!(store.repos, ["/srv/a"]);
+    }
+
+    #[test]
     fn ai_工作时不睡眠_默认开_关了才写进文件() {
         let mut store = Store::default();
         assert!(!store.awake_off);
@@ -1405,7 +1599,7 @@ mod tests {
     }
 
     #[test]
-    fn 休眠闲置的对话会话_默认开_30_分钟() {
+    fn 休眠闲置的对话会话_默认开_6_小时() {
         let mut store = Store::default();
         assert!(!store.sleep_off);
         assert_eq!(store.sleep_minutes(), SLEEP_AFTER);
@@ -1906,6 +2100,14 @@ mod tests {
         assert!(store.route("s91").is_err());
         store.servers[2].jump = Some("不在了".into());
         assert!(store.route("s91").is_err());
+        // 链上的主机名有 shell 元字符：不连（经跳板机时会被 ProxyCommand 当命令执行）；直接连的不进 shell
+        store.servers[2].jump = None;
+        store.servers[0].destination = "root@s91;calc".into();
+        assert!(store.route("s91").is_err());
+        store.servers[0].jump = None;
+        assert!(store.route("s91").is_ok());
+        // 存的时候就不收
+        assert!(store.servers[0].checked().is_err());
     }
 
     #[test]
@@ -1931,13 +2133,44 @@ mod tests {
             .apply(&[Op::AddRepo { path: "/b".into() }], false)
             .unwrap();
         save(&path, &store).unwrap();
-        // 写坏了：读上一份，坏的那份改名留着
+        // 写坏了：只读的拿上一份顶着、不动磁盘；下一次修改（持着锁）把坏的那份改名留着，从上一份接着改
         std::fs::write(&path, "{ 写到一半").unwrap();
         assert_eq!(load(&path), first);
+        assert!(!path.with_extension("json.broken").exists());
+        let next = update(&path, &[Op::AddRepo { path: "/c".into() }], false).unwrap();
+        assert_eq!(next.before, first);
         assert!(path.with_extension("json.broken").exists());
+        assert_eq!(load(&path).repos, ["/a", "/c"]);
+        // 读不了（这里拿目录顶着）：修改报错、什么都不写；只读的拿上一份顶着
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(update(&path, &[Op::AddRepo { path: "/d".into() }], false).is_err());
+        assert!(path.is_dir());
+        assert_eq!(load(&path), first);
+        std::fs::remove_dir(&path).unwrap();
         // 旧版本不认得的字段不影响读
         std::fs::write(&path, r#"{"version":3,"repos":["/x"],"以后加的":1}"#).unwrap();
         assert_eq!(load(&path).repos, ["/x"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 状态文件和备份只有自己能读() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("fr-store-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        // 旧版写的、权限宽的那份
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(path.with_extension("json.tmp"), "").unwrap();
+        save(&path, &Store::default()).unwrap();
+        for file in [path.clone(), path.with_file_name(BACKUP)] {
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", file.display());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2393,5 +2626,30 @@ mod tests {
         server.machine = Some("0123456789abcdef0123456789abcdef".into());
         let text = serde_json::to_string(&server).unwrap();
         assert_eq!(serde_json::from_str::<Server>(&text).unwrap(), server);
+    }
+    #[test]
+    fn 工作区不能删光_不能重名() {
+        let mut store = Store::default();
+        let add = |id: &str, name: &str| Op::AddWorkspace {
+            id: id.into(),
+            name: name.into(),
+        };
+        store
+            .apply(&[add("a", "前端"), add("b", "后端")], false)
+            .unwrap();
+        assert!(store.apply(&[add("c", " 前端 ")], false).is_err());
+        let rename = Op::RenameWorkspace {
+            id: "b".into(),
+            name: "前端".into(),
+        };
+        assert!(store.apply(&[rename], false).is_err());
+        let remove = |id: &str| Op::RemoveWorkspace { id: id.into() };
+        assert!(store.apply(&[remove("a"), remove("b")], false).is_err());
+        assert_eq!(store.workspaces.len(), 2);
+        // 先建后删的照样行
+        store
+            .apply(&[add("c", "新"), remove("a"), remove("b")], false)
+            .unwrap();
+        assert_eq!(store.workspaces.len(), 1);
     }
 }

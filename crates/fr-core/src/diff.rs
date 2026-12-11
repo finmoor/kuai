@@ -208,9 +208,10 @@ fn side_path(name: &[u8], prefix: &[u8]) -> Option<String> {
 fn split_git_line(text: &[u8]) -> Option<(String, String)> {
     let rest = text.strip_prefix(b"diff --git ")?;
     if rest.first() == Some(&b'"') {
+        // 引号连同闭引号一起切出来，后面隔一个空格是另一边（可能也带引号）
         let end = quoted_end(rest)?;
-        let old = unquote(&rest[..end]);
-        let new = unquote(rest.get(end + 1..)?);
+        let old = unquote(&rest[..=end]);
+        let new = unquote(rest.get(end + 1..)?.strip_prefix(b" ")?);
         return Some((
             old.strip_prefix("a/")?.into(),
             new.strip_prefix("b/")?.into(),
@@ -391,6 +392,26 @@ rename to w.txt\n";
             ("w.txt", Some("z.txt"), Status::Renamed)
         );
         assert_eq!(moved.start + moved.len, patch.len() as u64);
+    }
+
+    /// 只有权限、二进制改动的文件头里只有 `diff --git` 这一行有路径：带引号的也要分对。
+    #[test]
+    fn 只有文件头一行路径_带引号() {
+        let patch = b"diff --git \"a/\\303\\251 x.txt\" \"b/\\303\\251 x.txt\"\n\
+old mode 100644\n\
+new mode 100755\n\
+diff --git \"a/q\\\"1.bin\" b/q2.bin\n\
+similarity index 100%\n\
+diff --git a/r.bin \"b/\\303\\251.bin\"\n\
+index 1..2 100644\n\
+Binary files a/r.bin and \"b/\\303\\251.bin\" differ\n";
+        let files = index(patch);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].path, "é x.txt");
+        assert_eq!(files[0].status, Status::Modified);
+        assert_eq!(files[1].path, "q2.bin");
+        assert_eq!(files[2].path, "é.bin");
+        assert!(files[2].binary);
     }
 
     #[test]

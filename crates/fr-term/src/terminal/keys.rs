@@ -47,6 +47,16 @@ pub(crate) fn encode(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>>
     fr_core::keys::encode(&press, app_cursor)
 }
 
+/// 用户敲的 `typed` 按终端现在的模式 `mode` 编成写给程序的字节：粘贴看括号粘贴，方向键看应用模式。
+/// 编不出来的（这个终端不收的键）是 None。
+pub(crate) fn encode_typed(typed: &super::Typed, mode: TermMode) -> Option<Vec<u8>> {
+    match typed {
+        super::Typed::Paste(text) => Some(paste(text, mode.contains(TermMode::BRACKETED_PASTE))),
+        super::Typed::Key(keystroke) => encode(keystroke, mode.contains(TermMode::APP_CURSOR)),
+        super::Typed::Bytes(bytes) => Some(bytes.clone()),
+    }
+}
+
 /// 滚一格滚轮报给要了鼠标的程序的字节（见 [`mouse_report`]）：上 64、下 65。
 pub(crate) fn wheel_report(
     up: bool,
@@ -97,7 +107,7 @@ pub(crate) use fr_core::keys::paste;
 
 #[cfg(test)]
 mod tests {
-    use super::{WheelTarget, encode, mouse_report, wheel_report, wheel_target};
+    use super::{WheelTarget, encode, encode_typed, mouse_report, wheel_report, wheel_target};
 
     #[test]
     fn 按键_松开_拖动报给要了鼠标的程序() {
@@ -202,6 +212,26 @@ mod tests {
         assert_eq!(send("f1").as_deref(), Some("\x1bOP"));
         assert_eq!(send("f5").as_deref(), Some("\x1b[15~"));
         assert_eq!(send("shift-f5").as_deref(), Some("\x1b[15;2~"));
+    }
+
+    #[test]
+    fn 同时输入时各终端按自己的模式编() {
+        use super::super::Typed;
+        let paste = Typed::Paste("a\nb".into());
+        assert_eq!(
+            encode_typed(&paste, TermMode::BRACKETED_PASTE).unwrap(),
+            b"\x1b[200~a\nb\x1b[201~"
+        );
+        assert_eq!(
+            encode_typed(&paste, TermMode::empty()).unwrap(),
+            b"a\rb",
+            "没开括号粘贴：换行变回车"
+        );
+        let up = Typed::Key(Keystroke::parse("up").unwrap());
+        assert_eq!(encode_typed(&up, TermMode::APP_CURSOR).unwrap(), b"\x1bOA");
+        assert_eq!(encode_typed(&up, TermMode::empty()).unwrap(), b"\x1b[A");
+        let raw = Typed::Bytes(b"x".to_vec());
+        assert_eq!(encode_typed(&raw, TermMode::BRACKETED_PASTE).unwrap(), b"x");
     }
 
     #[test]

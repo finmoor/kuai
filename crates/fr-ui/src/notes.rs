@@ -28,6 +28,9 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
     pub text: String,
+    /// 写的时候最后那一行的内容：前面插了、删了行以后靠它重新找到那一行，发给会话时也一起带上
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 impl Note {
@@ -197,6 +200,7 @@ pub fn add(entry: &RepoEntry, mut note: Note, cx: &mut App) {
         };
         if let Some(old) = notes.iter_mut().find(same) {
             old.text = note.text;
+            old.anchor = note.anchor;
             return;
         }
         let now = std::time::SystemTime::now()
@@ -233,6 +237,17 @@ pub fn message(notes: &[Note]) -> String {
     out.push_str("\n\n");
     for (n, note) in notes.iter().enumerate() {
         out.push_str(&format!("{}. {}\n", n + 1, note.place()));
+        // 那一行写的时候的内容：行号对不上了也认得出是哪一行
+        if let Some(anchor) = note
+            .anchor
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            out.push_str("   > ");
+            out.push_str(anchor);
+            out.push('\n');
+        }
         for line in note.text.trim().lines() {
             out.push_str("   ");
             out.push_str(line);
@@ -254,6 +269,7 @@ mod tests {
             end,
             removed,
             text: text.into(),
+            anchor: None,
         }
     }
 
@@ -306,5 +322,13 @@ mod tests {
         assert!(notes[1].covers(9, false));
         assert!(!notes[1].covers(9, true));
         assert!(!notes[1].covers(12, false));
+        // 带着那一行的内容
+        let mut with = note("src/a.ts", 16, 16, false, "改成从配置读");
+        with.anchor = Some("  let port = 8080;".into());
+        assert_eq!(
+            message(&[with]),
+            "请按下面的批注修改（行号对应当前工作区）：\n\n\
+             1. src/a.ts:16\n   > let port = 8080;\n   改成从配置读"
+        );
     }
 }

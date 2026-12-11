@@ -33,6 +33,10 @@ pub(super) use snap::inside;
 /// 一步的输出各留最后这么多（字节）：报错在最后。
 const KEEP: usize = 64 * 1024;
 
+/// 一步的标准输出交给调用方解析的最多这么多（字节，从头起）：要解析的都很短（`stash drop` 的一句），
+/// 自定义命令、获取这类可能输出很多的不攒全。
+const STDOUT_MAX: usize = 1 << 20;
+
 /// 命令的写法最长这么多个字。
 const COMMAND_MAX: usize = 1000;
 
@@ -208,15 +212,18 @@ pub fn plain(value: &str, name: &str) -> Result<(), Fail> {
     }
 }
 
-/// 带路径的一步：`base` 后面接路径。路径少的直接写在命令行上，多的从标准输入给（每个后面一个 NUL）。
-pub fn with_paths(base: &[&str], paths: &[String]) -> Result<Step, Fail> {
+/// `git clean` 一次在命令行上最多写这么多字节的路径（Windows 的命令行上限约 32K 个字）。
+const CLEAN_BYTES: usize = 8 * 1024;
+
+/// 路径能不能交给 git：空的、读状态时认不出的字符换成了 U+FFFD 的不行（交给 git 的名字和真的对不上，
+/// 碰巧和别的文件同名还会改错）。
+fn check_paths(paths: &[String]) -> Result<(), Fail> {
     if paths.is_empty() {
         return Err(Fail::Other(fr_core::tf!(
             "参数无效：{name}",
             name = "paths"
         )));
     }
-    // 读状态时认不出的字符换成了 U+FFFD：交给 git 的名字和真的对不上，碰巧和别的文件同名还会改错
     if paths
         .iter()
         .any(|path| path.contains(char::REPLACEMENT_CHARACTER))
@@ -225,6 +232,15 @@ pub fn with_paths(base: &[&str], paths: &[String]) -> Result<Step, Fail> {
             tr("文件名不是 UTF-8 编码，请在终端中处理。").into(),
         ));
     }
+    Ok(())
+}
+
+/// 带路径的一步：`base` 后面接路径。路径少的直接写在命令行上，多的从标准输入给（每个后面一个 NUL）：
+/// `update-index` 用 `-z --stdin`，`add`、`reset`、`checkout` 这类用 `--pathspec-from-file`。
+/// `git clean` 两样都不认，用 [`clean_steps`]。
+pub fn with_paths(base: &[&str], paths: &[String]) -> Result<Step, Fail> {
+    check_paths(paths)?;
+    debug_assert!(base.first() != Some(&"clean"), "clean 用 clean_steps");
     let mut args: Vec<String> = base.iter().map(|arg| arg.to_string()).collect();
     if paths.len() <= ARG_PATHS {
         args.push("--".into());
@@ -232,16 +248,46 @@ pub fn with_paths(base: &[&str], paths: &[String]) -> Result<Step, Fail> {
         return Ok(Step::args(args));
     }
     let shown = format!("git {} -- {}", base.join(" "), paths.join(" "));
-    args.extend([
-        "--pathspec-from-file=-".into(),
-        "--pathspec-file-nul".into(),
-    ]);
+    match base.first() {
+        Some(&"update-index") => args.extend(["-z".into(), "--stdin".into()]),
+        _ => args.extend([
+            "--pathspec-from-file=-".into(),
+            "--pathspec-file-nul".into(),
+        ]),
+    }
     let mut stdin = Vec::new();
     for path in paths {
         stdin.extend_from_slice(path.as_bytes());
         stdin.push(0);
     }
     Ok(Step::args(args).input(stdin).shown(shown))
+}
+
+/// `git clean <base> -- 路径`：clean 不认 `--pathspec-from-file`，路径多的分几次写在命令行上。
+pub fn clean_steps(base: &[&str], paths: &[String]) -> Result<Vec<Step>, Fail> {
+    check_paths(paths)?;
+    let mut steps = Vec::new();
+    let mut chunk: Vec<String> = Vec::new();
+    let mut bytes = 0;
+    let head: Vec<&str> = std::iter::once("clean")
+        .chain(base.iter().copied())
+        .collect();
+    let flush = |chunk: &mut Vec<String>, steps: &mut Vec<Step>| {
+        let mut args: Vec<String> = head.iter().map(|arg| arg.to_string()).collect();
+        args.push("--".into());
+        args.append(chunk);
+        steps.push(Step::args(args));
+    };
+    for path in paths {
+        if !chunk.is_empty() && bytes + path.len() > CLEAN_BYTES {
+            flush(&mut chunk, &mut steps);
+            bytes = 0;
+        }
+        bytes += path.len() + 1;
+        chunk.push(path.clone());
+    }
+    flush(&mut chunk, &mut steps);
+    Ok(steps)
 }
 
 /// 一步的结果。
@@ -323,13 +369,22 @@ pub struct Run<'a> {
     env: &'a [(String, String)],
 }
 
-/// 正在跑的一步收到的输出。
+/// 正在跑的一步收到的输出：各只留最后一段（[`KEEP`] 到两倍之间），不随输出一直涨。
 #[derive(Default)]
 struct Live {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     said: Vec<u8>,
     shown: Option<Instant>,
+}
+
+/// 接上一段输出，超过两倍 [`KEEP`] 时去掉前面的，只留最后 [`KEEP`]。
+fn append_tail(buf: &mut Vec<u8>, chunk: &[u8]) {
+    buf.extend_from_slice(chunk);
+    if buf.len() > 2 * KEEP {
+        let cut = buf.len() - KEEP;
+        buf.drain(..cut);
+    }
 }
 
 impl Live {
@@ -461,8 +516,8 @@ impl Run<'_> {
             let (live, op, item) = (live.clone(), self.op.clone(), self.item);
             Box::new(move |chunk: &[u8]| {
                 let mut live = live.lock().unwrap_or_else(PoisonError::into_inner);
-                live.stderr.extend_from_slice(chunk);
-                live.said.extend_from_slice(chunk);
+                append_tail(&mut live.stderr, chunk);
+                append_tail(&mut live.said, chunk);
                 live.publish(&op, item, index, false);
             })
         };
@@ -493,10 +548,11 @@ impl Run<'_> {
         }
         let mut stdout = Vec::new();
         let finished = running.finish(|chunk| {
-            stdout.extend_from_slice(chunk);
+            let room = STDOUT_MAX.saturating_sub(stdout.len());
+            stdout.extend_from_slice(&chunk[..chunk.len().min(room)]);
             let mut live = live.lock().unwrap_or_else(PoisonError::into_inner);
-            live.stdout.extend_from_slice(chunk);
-            live.said.extend_from_slice(chunk);
+            append_tail(&mut live.stdout, chunk);
+            append_tail(&mut live.said, chunk);
             live.publish(self.op, self.item, index, false);
         });
         if step.net {
@@ -507,7 +563,7 @@ impl Run<'_> {
             Ok(finished) => (finished.code, finished.stderr),
             Err(err) => {
                 let text = format!("{err:#}");
-                live.stderr.extend_from_slice(text.as_bytes());
+                append_tail(&mut live.stderr, text.as_bytes());
                 (None, text)
             }
         };
@@ -645,18 +701,38 @@ pub fn fingerprint(
         ];
         let (code, out, err) = run(list(&base, tracked), None)?;
         feed(code, &out, &err);
+        // git diff 按过滤后的内容比：只改了换行写法这类原样字节的变化看不出来，点名的文件再看大小、
+        // 修改时间（目录不看：里面多个文件就会变）
+        for path in tracked {
+            if let Ok(meta) = std::fs::symlink_metadata(root.join(path))
+                && !meta.is_dir()
+            {
+                let stamp = format!("{path}\0{}\0{:?}", meta.len(), meta.modified().ok());
+                feed(None, stamp.as_bytes(), "");
+            }
+        }
     }
     if !untracked.is_empty() {
         let base = ["ls-files", "--others", "--exclude-standard", "-z", "--"];
         let (code, listed, err) = run(list(&base, untracked), None)?;
         feed(code, &listed, &err);
-        // 换行分隔的路径：名字里带换行的文件对不上，它的增删照样体现在上面的列表里
-        let files: Vec<&[u8]> = (listed.split(|b| *b == 0))
-            .filter(|name| !name.is_empty() && !name.contains(&b'\n'))
-            .collect();
-        if code == Some(0) && !files.is_empty() {
-            let args = ["hash-object", "--stdin-paths"].map(String::from).to_vec();
-            let (code, out, err) = run(args, Some(files.join(&b'\n')))?;
+        // 原样字节（--no-filters，和撤销用的快照一样）。--stdin-paths 一行一个：名字里带换行的单独算
+        let (plain, odd): (Vec<&[u8]>, Vec<&[u8]>) = (listed.split(|b| *b == 0))
+            .filter(|name| !name.is_empty())
+            .partition(|name| !name.contains(&b'\n'));
+        if code == Some(0) && !plain.is_empty() {
+            let args = ["hash-object", "--no-filters", "--stdin-paths"]
+                .map(String::from)
+                .to_vec();
+            let (code, out, err) = run(args, Some(plain.join(&b'\n')))?;
+            feed(code, &out, &err);
+        }
+        for name in odd.iter().filter(|_| code == Some(0)) {
+            let mut args = ["hash-object", "--no-filters", "--"]
+                .map(String::from)
+                .to_vec();
+            args.push(String::from_utf8_lossy(name).into_owned());
+            let (code, out, err) = run(args, None)?;
             feed(code, &out, &err);
         }
     }
@@ -700,11 +776,10 @@ pub fn run(
         }),
         false => None,
     };
-    // 等锁时取消了：什么都没做
-    if op.cancelled() {
+    // 等锁时取消了：什么都没做（取消和开始是同一次转换，见 `Op::begin`）
+    if !op.begin(0) {
         return;
     }
-    op.update(0, |it| it.state = ItemState::Running);
     let was = run.in_progress();
     let watch_stash = job.autostash || was.is_some();
     let stashed: Vec<String> = match watch_stash {
@@ -726,8 +801,9 @@ pub fn run(
         if matches!(result, Err(Fail::Step)) {
             extra.in_progress = run.in_progress();
         }
-        // 变基按清单停下（停下修改、拆分）时退出码是 0：看变基目录还在不在
-        if job.rebase || was == Some(InProgress::Rebase) {
+        // 变基按清单停下（停下修改、拆分）时退出码是 0：看变基目录还在不在。只给会推进变基的写：
+        // 停着时做的普通写（丢弃、提交、拆分时的重置）带上它，界面会当成「这次停下了」，漏掉自己的结果
+        if job.rebase {
             extra.rebase = run.rebase();
         }
         if job.history && result.is_ok() {
@@ -837,11 +913,9 @@ pub fn job(write: Write, payload: Vec<u8>) -> Job {
         Write::Revert(ask) => Job::history(false, move |run| history::picks(run, "revert", ask)),
         Write::Reset(ask) => Job::history(false, move |run| history::reset(run, ask)),
         Write::Continue(ask) => Job::history(true, move |run| history::resume(run, ask)),
-        Write::Skip(ask) => {
-            Job::history(true, move |run| history::skip_abort(run, ask.op, "--skip"))
-        }
+        Write::Skip(ask) => Job::history(true, move |run| history::skip_abort(run, ask, "--skip")),
         Write::Abort(ask) => {
-            Job::history(true, move |run| history::skip_abort(run, ask.op, "--abort"))
+            Job::history(true, move |run| history::skip_abort(run, ask, "--abort"))
         }
         Write::ConflictTake(ask) => Job::plain(move |run| content::take(run, ask)),
         Write::ConflictReopen(ask) => Job::plain(move |run| content::reopen(run, ask)),
@@ -955,6 +1029,50 @@ mod tests {
         });
     }
 
+    /// 输出很多的一步：攒着的只留最后一段，不随输出一直涨。
+    #[test]
+    fn 正在跑的输出不攒全() {
+        let mut buf = Vec::new();
+        for _ in 0..100 {
+            append_tail(&mut buf, &[b'x'; 10 * 1024]);
+            assert!(buf.len() <= 2 * KEEP);
+        }
+        append_tail(&mut buf, b"end");
+        assert!(buf.ends_with(b"end") && buf.len() >= KEEP);
+    }
+
+    /// 确认时的指纹：只改了换行写法、名字带换行的未跟踪文件改了内容，都要看得出来。
+    #[test]
+    fn 指纹看得出原样字节的变化() {
+        let dir = crate::files::tests::TempDir::new();
+        let repo = dir.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            fr_core::git::run(&repo, args).unwrap();
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "core.autocrlf", "true"]);
+        std::fs::write(repo.join("a.txt"), "x\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "1"]);
+        std::fs::write(repo.join("a.txt"), "y\n").unwrap();
+        let tracked = vec!["a.txt".to_string()];
+        let first = fingerprint(&repo, &tracked, &[], &[]).unwrap();
+        assert_eq!(fingerprint(&repo, &tracked, &[], &[]).unwrap(), first);
+        std::fs::write(repo.join("a.txt"), "y\r\n").unwrap();
+        assert_ne!(fingerprint(&repo, &tracked, &[], &[]).unwrap(), first);
+        #[cfg(unix)]
+        {
+            std::fs::write(repo.join("odd\nname"), "1").unwrap();
+            let untracked = vec!["odd\nname".to_string()];
+            let first = fingerprint(&repo, &[], &untracked, &[]).unwrap();
+            std::fs::write(repo.join("odd\nname"), "2").unwrap();
+            assert_ne!(fingerprint(&repo, &[], &untracked, &[]).unwrap(), first);
+        }
+    }
+
     #[test]
     fn 输出只留最后一段_从字的边界起() {
         let text = "一".repeat(KEEP);
@@ -970,6 +1088,7 @@ mod tests {
         let step = with_paths(&["add", "-A"], &few).unwrap();
         assert_eq!(step.args, ["add", "-A", "--", "a b", "c"]);
         assert!(step.stdin.is_none());
+        assert_eq!(step.command(), "git add -A -- a b c");
         let many: Vec<String> = (0..9).map(|n| n.to_string()).collect();
         let step = with_paths(&["reset", "-q"], &many).unwrap();
         assert_eq!(
@@ -981,8 +1100,33 @@ mod tests {
             Some(&b"0\x001\x002\x003\x004\x005\x006\x007\x008\x00"[..])
         );
         assert!(step.command().starts_with("git reset -q -- 0 1 2"));
+        // update-index 不认 --pathspec-from-file：用 -z --stdin
+        let step = with_paths(&["update-index", "--add", "--remove"], &many).unwrap();
+        assert_eq!(step.args[3..], ["-z", "--stdin"]);
+        assert!(step.stdin.is_some());
         assert!(matches!(with_paths(&["add"], &[]), Err(Fail::Other(_))));
         let lossy = vec![format!("a{}", char::REPLACEMENT_CHARACTER)];
         assert!(matches!(with_paths(&["add"], &lossy), Err(Fail::Other(_))));
+    }
+
+    /// clean 两样都不认：路径写在命令行上，多了分几次，一次不超过 [`CLEAN_BYTES`]。
+    #[test]
+    fn clean_路径多的分几次() {
+        let few: Vec<String> = vec!["a".into(), "d/".into()];
+        let steps = clean_steps(&["-f", "-d"], &few).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].args, ["clean", "-f", "-d", "--", "a", "d/"]);
+        assert!(steps[0].stdin.is_none());
+        let long: Vec<String> = (0..300).map(|n| format!("{n:0>60}")).collect();
+        let steps = clean_steps(&["-f"], &long).unwrap();
+        assert!(steps.len() > 1);
+        let mut all = Vec::new();
+        for step in &steps {
+            let paths = &step.args[3..];
+            assert!(paths.iter().map(|p| p.len() + 1).sum::<usize>() <= CLEAN_BYTES + 61);
+            all.extend(paths.iter().cloned());
+        }
+        assert_eq!(all, long);
+        assert!(matches!(clean_steps(&["-f"], &[]), Err(Fail::Other(_))));
     }
 }

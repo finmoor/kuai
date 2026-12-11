@@ -412,3 +412,59 @@ fn 配置先回来也认得速度档() {
     handler.on_response(&sink, Pending::Models, &list, None);
     assert_eq!(state(&session).caps.tier, "priority");
 }
+
+/// 对话里的用量和左栏同一套换算：往上取整，没写长度的按 5 小时、每周。
+#[test]
+fn 对话里的用量和左栏口径一样() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    note(
+        &mut handler,
+        &sink,
+        "account/rateLimits/updated",
+        json!({ "rateLimits": {
+            "primary": { "usedPercent": 99.3, "resetsAt": 5 },
+            "secondary": { "usedPercent": 12, "resetsAt": 9 } } }),
+    );
+    let limits = state(&session).info.limits;
+    assert_eq!((limits[0].name.as_str(), limits[0].used), ("5h", 100));
+    assert_eq!((limits[1].name.as_str(), limits[1].used), ("7d", 12));
+}
+
+/// 用量到上限停下：等用满的那档重置；程序说用满了、各档都没到 100 的，等用得最多的那档。
+#[test]
+fn 用满后等哪一档重置() {
+    let limit = |used: u8, resets: Option<u64>| Limit {
+        name: String::new(),
+        label: String::new(),
+        used,
+        resets,
+    };
+    assert_eq!(
+        limit_reset(&[limit(100, Some(5)), limit(40, Some(9))]),
+        Some(5)
+    );
+    assert_eq!(
+        limit_reset(&[limit(97, Some(5)), limit(99, Some(9))]),
+        Some(9)
+    );
+    assert_eq!(limit_reset(&[limit(99, None)]), None);
+    assert_eq!(limit_reset(&[]), None);
+}
+
+/// 额外权限的卡片写出给出去的范围，原因单独一行。
+#[test]
+fn 额外权限的卡片写出范围() {
+    let detail = permissions_detail(
+        "要装依赖",
+        &json!({ "network": { "enabled": true }, "fileSystem": { "read": ["/a"], "write": ["/b", "/c"] }, "other": 1 }),
+    );
+    let lines: Vec<&str> = detail.lines().collect();
+    assert_eq!(lines[0], "要装依赖");
+    assert!(lines.contains(&"网络访问"));
+    assert!(lines.contains(&"读取：/a"));
+    assert!(lines.contains(&"写入：/b、/c"));
+    assert!(lines.contains(&"other: 1"), "认不出的原样列出");
+    assert_eq!(lines.last(), Some(&"批准后这一轮内有效"));
+    assert_eq!(permissions_detail("", &Value::Null), "批准后这一轮内有效");
+}

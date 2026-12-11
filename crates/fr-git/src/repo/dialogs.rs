@@ -553,13 +553,15 @@ impl RepoView {
     /// 给贮藏改名：git 没有这个命令，先按新的说明再存一份（同一个提交）、再删掉旧的。新的排在最前面。
     pub(super) fn rename_stash_dialog(
         &mut self,
-        target: String,
+        pick: (String, String),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(stash) = self.stash_now(&target) else {
+        let Some(stash) = self.stash_pick(&pick, window, cx) else {
             return;
         };
+        // 对话框开着时编号可能变：按打开时认准的这一条再认
+        let pick = (stash.target.clone(), stash.selector.clone());
         let ask = Ask {
             title: tr("重命名贮藏").into(),
             placeholder: tr("说明").into(),
@@ -568,8 +570,7 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, move |this, answer, window, cx| {
-            // 对话框开着时编号可能已经指向别的贮藏：按提交再找一遍
-            let Some(stash) = this.stash_now(&target) else {
+            let Some(stash) = this.stash_pick(&pick, window, cx) else {
                 return;
             };
             let rename = write::StashRename {
@@ -586,13 +587,14 @@ impl RepoView {
     /// （`git stash branch`）。
     pub(super) fn stash_branch_dialog(
         &mut self,
-        target: String,
+        pick: (String, String),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.stash_now(&target).is_none() {
+        let Some(stash) = self.stash_pick(&pick, window, cx) else {
             return;
-        }
+        };
+        let pick = (stash.target.clone(), stash.selector.clone());
         let ask = Ask {
             title: tr("将贮藏转为分支").into(),
             placeholder: tr("分支名称，例如 feature/login").into(),
@@ -604,7 +606,7 @@ impl RepoView {
             ..Default::default()
         };
         self.ask(ask, window, cx, move |this, answer, window, cx| {
-            let Some(stash) = this.stash_now(&target) else {
+            let Some(stash) = this.stash_pick(&pick, window, cx) else {
                 return;
             };
             let to_branch = write::StashBranch {

@@ -784,14 +784,16 @@ impl Archive {
                         live.dir = Some(registered.cwd).filter(|cwd| !cwd.is_empty());
                     }
                 }
-                (Some("codex"), _) => {
+                (Some("codex"), shell) => {
                     let taken = self.taken("codex", &session.id);
                     // 读过的记录只有这个线程用：拿出来用完放回去，读文件时不拿着锁
                     let (retired, mut scan) = {
                         let mut state = self.state.lock().unwrap();
                         (state.retired.clone(), std::mem::take(&mut state.codex))
                     };
-                    let home = codex_home();
+                    // 程序自己设的目录（预设命令里写了 `CODEX_HOME=…`）优先
+                    let home = (shell.and_then(|shell| codex_home_of(&procs, shell)))
+                        .unwrap_or_else(codex_home);
                     let found = codex_session(&home, &cwd, since, &taken, &retired, &mut scan);
                     self.state.lock().unwrap().codex = scan;
                     if let Some(id) = found {
@@ -1033,6 +1035,23 @@ fn remove_pair(dir: &Path, name: &str) {
     for ext in ["json", "bin"] {
         let _ = std::fs::remove_file(dir.join(format!("{name}.{ext}")));
     }
+}
+
+/// 终端 `shell` 下面跑着的程序自己设的 Codex 目录（Linux 上读进程启动时的 `CODEX_HOME`，相对路径
+/// 按它的工作目录）。读不到、没设的是 None，照 [`codex_home`]。
+fn codex_home_of(procs: &crate::term::Procs, shell: u32) -> Option<PathBuf> {
+    (crate::term::descendants(procs, shell).into_iter())
+        .filter_map(|pid| {
+            let dir = crate::term::process_env(pid, "CODEX_HOME").filter(|dir| !dir.is_empty())?;
+            let dir = PathBuf::from(dir);
+            let dir = match dir.is_absolute() {
+                true => dir,
+                false => crate::term::process_cwd(pid)?.join(dir),
+            };
+            Some((pid, dir))
+        })
+        .max_by_key(|(pid, _)| *pid)
+        .map(|(_, dir)| dir)
 }
 
 /// Codex 的目录：环境变量 `CODEX_HOME`，没有就是主目录下的 `.codex`。

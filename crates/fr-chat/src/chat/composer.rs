@@ -43,6 +43,14 @@ impl ChatView {
             Some(AskKind::Approve { .. } | AskKind::Plan { .. }) => {
                 tr("输入原因并发送，即拒绝").into()
             }
+            Some(AskKind::Question { questions })
+                if (questions.iter())
+                    .filter(|question| question.options.is_empty())
+                    .count()
+                    > 1 =>
+            {
+                tr("每行写一个答案，按问题顺序").into()
+            }
             Some(AskKind::Question { .. }) => tr("补充说明或自己写答案").into(),
             _ if self.live() => match self.state.caps.steer {
                 true => tr("输入消息，加入这一轮").into(),
@@ -222,7 +230,7 @@ impl ChatView {
                 right.extend(self.mode_chip(cx));
                 right.push(self.model_trigger(cx));
                 let stop = busy && !has;
-                let can_send = has && self.sending.is_none() && !ended;
+                let can_send = has && !self.sending(cx) && !ended;
                 let send = match stop {
                     true => div()
                         .id("chat-stop")
@@ -667,6 +675,10 @@ impl ChatView {
             }) => tr("允许访问网页？").to_string(),
             Some(Body::Tool { name, .. }) => tf!("允许调用 {name}？", name = tool_name(name)),
             _ => match &ask.kind {
+                // Codex 要额外的权限（范围写在说明里）
+                AskKind::Approve { title, .. } if title == "permissions" => {
+                    tr("允许授予额外权限？").to_string()
+                }
                 AskKind::Approve { title, .. } if !title.is_empty() => {
                     tf!("允许 {title}？", title = tool_name(title))
                 }
@@ -849,10 +861,17 @@ impl ChatView {
                         let on = picked.contains(&None);
                         let id = SharedString::from(format!("chat-q-{q}-other"));
                         options = options.child(
-                            option_row(id, on, tr("其他").into(), tr("用输入框里的字回答").into())
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            option_row(
+                                id,
+                                on,
+                                tr("其他").into(),
+                                tr("用输入框中的文字回答").into(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.pick_option(q, None, multi, window, cx)
-                                })),
+                                },
+                            )),
                         );
                     }
                     let text = self
@@ -1154,7 +1173,7 @@ fn model_picker(
     if models.is_empty() {
         model_list = model_list.child(picker::empty(tr("无模型可选"), cx));
     } else if shown.is_empty() {
-        model_list = model_list.child(picker::empty(tr("无匹配项"), cx));
+        model_list = model_list.child(picker::empty(tr("没有匹配的模型"), cx));
     }
     for &(index, model) in &shown {
         let on = model.id == current_id;

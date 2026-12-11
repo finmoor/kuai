@@ -227,7 +227,7 @@ pub fn render(
                     if let Err(err) = fr_ui::autostart::set(*on) {
                         log::warn!("设置开机自启失败：{err:#}");
                         let text = tf!("无法设置开机时启动：{err}", err = format!("{err:#}"));
-                        window.push_notification(Notification::error(text), cx);
+                        window.push_notification(Notification::error(text).autohide(false), cx);
                     }
                     window.refresh();
                 } else {
@@ -394,7 +394,9 @@ pub fn render(
                             .text_xs()
                             .text_color(muted)
                             .whitespace_normal()
-                            .child(tr("结束程序以释放内存，输入时恢复。")),
+                            .child(tr(
+                                "结束程序以释放内存；终端点击「继续」恢复，对话发送消息即恢复。",
+                            )),
                     ),
             )
             .child(div().flex_none().child(after))

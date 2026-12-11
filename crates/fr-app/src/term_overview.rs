@@ -166,6 +166,16 @@ struct Split {
     zoom: Option<usize>,
 }
 
+impl Split {
+    /// 焦点换到第 `at` 格。放大着别的格时改放大这一格：输入只进看得见的格子。
+    fn focus_on(&mut self, at: usize) {
+        self.focus = at;
+        if self.zoom.is_some_and(|zoomed| zoomed != at) {
+            self.zoom = Some(at);
+        }
+    }
+}
+
 /// 侧栏里能选中的一行。
 #[derive(Clone, PartialEq)]
 enum Pick {
@@ -174,6 +184,10 @@ enum Pick {
     Repo(RepoEntry),
     /// 仓库下面的终端
     Term(TermSlot),
+    /// 「已归档 N」那一行
+    Fold(archive::Fold),
+    /// 展开的「已归档」下面的一条：主机、归档的编号
+    Archived(String, String),
 }
 
 /// 侧栏里上一次选的是哪种行。固定的终端在侧栏里有两行（「已固定」里一行、仓库下面一行），仓库
@@ -183,6 +197,10 @@ enum Cursor {
     Pinned,
     Repo,
     Term,
+    /// 「已归档 N」那一行（[`TermOverview::fold_on`]）
+    Fold,
+    /// 一条归档（右边显示着的那条）
+    Archived,
 }
 
 type Repo = (RepoEntry, Vec<Row>);
@@ -405,6 +423,8 @@ pub struct TermOverview {
     archive: Option<archive::ArchivePeek>,
     /// 侧栏里展开着的「已归档」
     archive_folds: HashSet<archive::Fold>,
+    /// 方向键、点击选中的「已归档 N」那一行
+    fold_on: Option<archive::Fold>,
     /// 拖着时左栏列表露出来的范围（见 [`Self::aim_at`]）
     tree_clip: Option<Bounds<Pixels>>,
     /// 左栏底部的「额度」
@@ -438,15 +458,10 @@ fn row_in<'a>(hub: &'a [RepoGroup], slot: &TermSlot) -> Option<&'a Row> {
     rows.iter().find(|row| row.number == slot.number)
 }
 
-/// 仓库在不在 `scope` 那台电脑上。经别的电脑连的算那台电脑的：经 A 连的 B 上的仓库是 A 的。
-fn on_machine(scope: &str, entry: &RepoEntry) -> bool {
-    home_machine(entry) == scope
-}
-
-/// 仓库算哪台电脑的（只看一台时按它筛）：经 A 连的 B 上的仓库是 A 的。
-fn home_machine(entry: &RepoEntry) -> &str {
-    let machine = machine_of(entry);
-    split_relay(machine).map_or(machine, |(via, _)| via)
+/// 仓库在不在 `machine` 那台电脑上。经别的电脑连的算那台电脑的：经 A 连的 B 上的仓库是 A 的。
+fn on_machine(machine: &str, entry: &RepoEntry) -> bool {
+    let of = machine_of(entry);
+    split_relay(of).map_or(of, |(via, _)| via) == machine
 }
 
 /// 仓库在侧栏里列在哪个工作区下面（不在工作区里是 None）。
@@ -466,6 +481,29 @@ fn listed_in(hub: &[RepoGroup], entry: &RepoEntry) -> Option<WorkspaceKey> {
 
 /// 一个仓库的终端分成两段：固定的（按固定的先后）、没固定的（拖动排过的按 `order` 的先后，没排过的
 /// 跟在后面、按列表里的顺序）。左栏是这个顺序。
+/// 会话开的时候用的预设和加的模型、思考深度（「设为定时任务」带过去）：命令是预设原样的、或预设加上
+/// 模型和思考深度拼的（[`fr_core::task::model_in`]）都认，同名的预设先看；预设的命令后来改过的按名字
+/// 认，模型空着。都认不出是 None。
+fn started_with(
+    all: &[fr_core::preset::Preset],
+    start: &presets::Start,
+) -> Option<(String, String, String)> {
+    let named = |preset: &&fr_core::preset::Preset| preset.name == start.name;
+    let first = all.iter().filter(named);
+    let rest = all.iter().filter(|preset| !named(preset));
+    first
+        .chain(rest)
+        .find_map(|preset| {
+            let (model, effort) = fr_core::task::model_in(&preset.command, &start.command)?;
+            Some((preset.id.clone(), model, effort))
+        })
+        .or_else(|| {
+            (all.iter().find(named))
+                .filter(|_| !start.name.is_empty())
+                .map(|preset| (preset.id.clone(), String::new(), String::new()))
+        })
+}
+
 fn ordered(rows: &[Row], pins: &[TermSlot], order: &[TermSlot]) -> (Vec<Row>, Vec<Row>) {
     let slots: Vec<TermSlot> = rows.iter().map(Row::slot).collect();
     let at = |slot: &TermSlot| slots.iter().position(|other| other == slot);
@@ -682,9 +720,11 @@ fn term_menu(
                 )
             })
             .item(
-                PopupMenuItem::new(match archives {
-                    true => tr("结束并删除"),
-                    false => tr("结束"),
+                PopupMenuItem::new(match (archives, chat) {
+                    (true, _) => tr("结束并删除"),
+                    // 和行尾 × 的提示同一个叫法
+                    (false, true) => tr("结束对话"),
+                    (false, false) => tr("结束终端"),
                 })
                 .on_click(move |_, window, cx| {
                     end.0
@@ -845,7 +885,7 @@ fn repo_menu(
                 PopupMenuItem::new(if pinned {
                     tr("取消固定")
                 } else {
-                    tr("固定到顶部")
+                    tr("固定")
                 })
                 .on_click(move |_, _, cx| {
                     pin.0
@@ -964,6 +1004,7 @@ impl TermOverview {
             aim: None,
             archive: None,
             archive_folds: HashSet::new(),
+            fold_on: None,
             tree_clip: None,
             quota,
             focus: cx.focus_handle(),
@@ -1075,7 +1116,7 @@ impl TermOverview {
     /// 分一遍组。
     pub fn shown_id(&self, cx: &App) -> Option<TermId> {
         let slot = self.shown.as_ref()?;
-        let rows = self.board.read(cx).terms_of(&slot.entry)?;
+        let rows = self.board.read(cx).listed_of(&slot.entry)?;
         let row = rows.into_iter().find(|row| row.number == slot.number)?;
         (!self.ending.contains(&row.id)).then_some(row.id)
     }
@@ -1095,58 +1136,9 @@ impl TermOverview {
         hub.collapsed_repos.contains(entry)
     }
 
-    /// 侧栏只列哪台电脑上的工作区：没有是全部，空的是本机。选的服务器已经移除了就当没选。
-    fn scope(&self, _: &App) -> Option<String> {
-        // 一个窗口只属于一台主机（[`Self::hub`] 已经只列那台的），侧栏里不再有换主机的下拉
-        None
-    }
-
-    /// 只看一台电脑时树里列的：那台上的工作区（只在它们之间去重，见 [`TermBoard::repos_on`]），
-    /// 加上那台上未加入工作区的仓库（经它连的主机上的也算它的）。
-    fn scoped(&self, machine: &str, hub: &[RepoGroup], cx: &App) -> Vec<RepoGroup> {
-        let mut groups = self.board.read(cx).repos_on(machine, cx);
-        for group in &mut groups {
-            for (_, rows) in &mut group.repos {
-                rows.retain(|row| !self.ending.contains(&row.id));
-            }
-        }
-        for group in hub {
-            if let GroupKey::Unbound(_) = group.key {
-                let repos: Vec<Repo> = group
-                    .repos
-                    .iter()
-                    .filter(|(entry, _)| on_machine(machine, entry))
-                    .cloned()
-                    .collect();
-                if !repos.is_empty() {
-                    groups.push(RepoGroup {
-                        key: group.key.clone(),
-                        repos,
-                    });
-                }
-            }
-        }
-        groups
-    }
-
-    /// 侧栏里看得到的终端：树里列的（选了一台电脑就是那台上的），加上固定的终端、固定的仓库里的。
-    fn seen(&self, hub: &[RepoGroup], cx: &App) -> Vec<Row> {
-        let Some(machine) = self.scope(cx) else {
-            return rows_in(hub).cloned().collect();
-        };
-        let tree = self.scoped(&machine, hub, cx);
-        let mut seen: Vec<Row> = rows_in(&tree).cloned().collect();
-        let pins = &self.app.read(cx).settings.term_hub;
-        for (entry, rows) in hub.iter().flat_map(|group| &group.repos) {
-            let whole = pins.pinned_repos.contains(entry);
-            for row in rows {
-                let pinned = whole || pins.pinned_terms.contains(&row.slot());
-                if pinned && !seen.iter().any(|other| other.id == row.id) {
-                    seen.push(row.clone());
-                }
-            }
-        }
-        seen
+    /// 侧栏里看得到的终端（一个窗口只属于一台主机，[`Self::hub`] 已经只列那台的）。
+    fn seen(&self, hub: &[RepoGroup]) -> Vec<Row> {
+        rows_in(hub).cloned().collect()
     }
 
     /// 左栏里要画的：最上面固定的会话、固定的仓库，下面一个仓库一层，最后是临时会话。收起的一层
@@ -1239,15 +1231,44 @@ impl TermOverview {
         }
     }
 
-    /// 左栏里从上到下能选的行（「临时会话」那一层不能选，直接是它的会话）。
-    fn picks(side: &Side) -> Vec<Pick> {
+    /// 左栏里从上到下能选的行（「临时会话」那一层不能选，直接是它的会话）：和画的一样，仓库没收起
+    /// 时最后是「已归档 N」，展开着的再是各条归档；临时会话的归档在全部临时会话后面。
+    fn picks(side: &Side, folds: &HashSet<archive::Fold>) -> Vec<Pick> {
         let pinned = side.pinned_terms.iter();
         let mut picks: Vec<Pick> = pinned.map(|row| Pick::Pinned(row.slot())).collect();
-        for repo in side.repos() {
+        let archives = |picks: &mut Vec<Pick>,
+                        fold: archive::Fold,
+                        list: &[archive::SideArchive]| {
+            if list.is_empty() {
+                return;
+            }
+            let open = folds.contains(&fold);
+            picks.push(Pick::Fold(fold));
+            if open {
+                let items = list.iter();
+                picks.extend(
+                    items.map(|item| Pick::Archived(item.machine.clone(), item.info.id.clone())),
+                );
+            }
+        };
+        for repo in side.pinned_repos.iter().chain(&side.repos) {
             if !fr_core::protocol::is_session_dir(&repo.entry.path) {
                 picks.push(Pick::Repo(repo.entry.clone()));
             }
             picks.extend(repo.listed.iter().map(|row| Pick::Term(row.slot())));
+            if !repo.collapsed {
+                archives(
+                    &mut picks,
+                    archive::Fold::Repo(repo.entry.clone()),
+                    &repo.archived,
+                );
+            }
+        }
+        for repo in &side.temp {
+            picks.extend(repo.listed.iter().map(|row| Pick::Term(row.slot())));
+        }
+        if !side.temp_collapsed {
+            archives(&mut picks, archive::Fold::Temp, &side.temp_archived);
         }
         picks
     }
@@ -1255,7 +1276,7 @@ impl TermOverview {
     /// 左栏里高亮哪一行：上一次选的是会话，就是显示着的那个会话的那一行（「已固定」里的，或者
     /// 仓库下面的）；那一行没列着，或者选的是仓库，就是选中的仓库。
     fn highlight(&self, side: &Side) -> Option<Pick> {
-        let picks = Self::picks(side);
+        let picks = Self::picks(side, &self.archive_folds);
         let listed = |pick: Pick| picks.contains(&pick).then_some(pick);
         if let Some(split) = &self.split {
             let slot = split.cells.get(split.focus).map(|cell| cell.slot.clone())?;
@@ -1269,6 +1290,14 @@ impl TermOverview {
                 pinned.and_then(listed).or_else(term)
             }
             Cursor::Term => term(),
+            Cursor::Fold => (self.fold_on.clone())
+                .map(Pick::Fold)
+                .and_then(listed)
+                .or_else(term),
+            Cursor::Archived => (self.archive.as_ref())
+                .map(|peek| Pick::Archived(peek.machine().to_string(), peek.id().to_string()))
+                .and_then(listed)
+                .or_else(term),
         };
         on.or(self.repo.clone().map(Pick::Repo))
     }
@@ -1283,7 +1312,7 @@ impl TermOverview {
             .is_some_and(|slot| row_in(&hub, slot).is_some());
         if !still && self.opening.is_none() {
             // 侧栏里看得到的优先（选了只看一台服务器时，别的服务器上的不在侧栏里）
-            let seen = self.seen(&hub, cx);
+            let seen = self.seen(&hub);
             let stopped = |row: &&Row| row.wants_look();
             let first = seen.iter().find(stopped).or(seen.first());
             let first = first.or(rows_in(&hub).next());
@@ -1296,14 +1325,8 @@ impl TermOverview {
         // 选中的仓库不在了（从工作区里移走了，或者那台服务器断开了）：换成第一个
         let listed = |entry: &RepoEntry| repo_in(&hub, entry).is_some();
         if !self.repo.as_ref().is_some_and(listed) {
-            // 侧栏的树里列着的优先
-            let scope = self.scope(cx);
-            let tree = scope.map(|machine| self.scoped(&machine, &hub, cx));
-            let first_in = |groups: &[RepoGroup]| {
-                let first = groups.iter().flat_map(|group| &group.repos).next();
-                first.map(|(entry, _)| entry.clone())
-            };
-            self.repo = tree.as_deref().and_then(first_in).or(first_in(&hub));
+            let first = hub.iter().flat_map(|group| &group.repos).next();
+            self.repo = first.map(|(entry, _)| entry.clone());
         }
         self.sync(window, cx);
         self.focus.focus(window, cx);
@@ -1316,6 +1339,15 @@ impl TermOverview {
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.cancel_rename(cx);
+        // 对话页不显示了就不再接着：主机把接着的算作有人在看，这个会话就一直不自动休眠。没发的字和图
+        // 存在全局里（见 `ChatView::new`），回来时重新接。正在发送、回答的留着，免得停在半路
+        if self
+            .chat
+            .as_ref()
+            .is_some_and(|chat| !chat.view.read(cx).busy(cx))
+        {
+            self.chat = None;
+        }
         // 并排着的几格：不用再接着，回来时重新接（正在往里传文件的停着，传完再放）
         let cells: Vec<Peek> = self
             .split
@@ -1401,6 +1433,10 @@ impl TermOverview {
 
     /// 告诉 [`TermBoard`] 正显示着哪个（几个）终端：并排时是那几格，不然是选中的（正往里输入的另算）。
     pub fn shown_for_board(&self, window: &Window, cx: &App) -> Option<Shown> {
+        // 右边换成了新建会话页、归档、定时任务：背后选着的会话不算看着，提醒照常
+        if self.composer.is_some() || self.archive.is_some() || self.aside.is_some() {
+            return None;
+        }
         if let Some(split) = &self.split {
             let board = self.board.read(cx);
             let ids: Vec<TermId> = split
@@ -1463,7 +1499,7 @@ impl TermOverview {
         }
         // 刚打开时列表还没读到、什么都没选：读到了就和打开这一页时一样先选一个（待查看的优先）
         if self.shown.is_none() && self.repo.is_none() && self.opening.is_none() {
-            let seen = self.seen(&hub, cx);
+            let seen = self.seen(&hub);
             let first = seen.iter().find(|row| row.wants_look()).or(seen.first());
             if let Some(row) = first {
                 self.repo = Some(row.entry.clone());
@@ -1715,13 +1751,14 @@ impl TermOverview {
         }
         if let Some(split) = &mut self.split {
             match split.cells.iter().position(|cell| cell.slot == slot) {
-                Some(at) => split.focus = at,
+                Some(at) => split.focus_on(at),
                 None => {
                     let at = split.focus.min(split.cells.len().saturating_sub(1));
                     if let Some(cell) = split.cells.get_mut(at) {
                         cell.slot = slot.clone();
                         cell.peek = None;
                     }
+                    split.focus_on(at);
                 }
             }
             self.repo = Some(slot.entry.clone());
@@ -1776,11 +1813,26 @@ impl TermOverview {
         }
     }
 
-    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, pick: Pick, side: &Side, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
             Pick::Pinned(slot) => self.select_pinned(slot, window, cx),
             Pick::Term(slot) => self.select_term(slot, window, cx),
             Pick::Repo(entry) => self.select_repo(entry, window, cx),
+            Pick::Fold(fold) => {
+                self.fold_on = Some(fold);
+                self.cursor = Cursor::Fold;
+                cx.notify();
+            }
+            Pick::Archived(machine, id) => {
+                let item = (side.repos().flat_map(|repo| &repo.archived))
+                    .chain(&side.temp_archived)
+                    .find(|item| item.machine == machine && item.info.id == id)
+                    .cloned();
+                if let Some(item) = item {
+                    self.open_archive(&item, window, cx);
+                    self.cursor = Cursor::Archived;
+                }
+            }
         }
     }
 
@@ -1827,35 +1879,6 @@ impl TermOverview {
         cx.emit(Go::Repo(entry));
     }
 
-    /// 换一台服务器看（没有是全部）。右边显示着的终端不动。
-    /// 只看一台电脑时，要显示的终端在侧栏里列不出来（Ctrl+Shift+N 选了别台主机的仓库）：换成看
-    /// 列着它的那台，哪台都不单独列它（比如它在本机的工作区里）就看全部。固定了的在上面列着，不用换。
-    fn reveal(&mut self, slot: &TermSlot, hub: &[RepoGroup], cx: &mut Context<Self>) {
-        let Some(scope) = self.scope(cx) else {
-            return;
-        };
-        if self.pinned_term(slot, cx) || self.pinned_repo(&slot.entry, cx) {
-            return;
-        }
-        let lists = |machine: &str, cx: &App| {
-            self.scoped(machine, hub, cx)
-                .iter()
-                .any(|group| group.repos.iter().any(|(entry, _)| *entry == slot.entry))
-        };
-        if lists(&scope, cx) {
-            return;
-        }
-        let home = home_machine(&slot.entry).to_string();
-        let to = lists(&home, cx).then_some(home);
-        self.set_scope(to, cx);
-    }
-
-    fn set_scope(&mut self, scope: Option<String>, cx: &mut Context<Self>) {
-        self.app
-            .update(cx, |app, cx| app.edit_term_hub(cx, |hub| hub.scope = scope));
-        cx.notify();
-    }
-
     /// 会话所在的那一层收着的话展开（仓库，或者「临时会话」）。
     fn unfold(&mut self, entry: &RepoEntry, cx: &mut Context<Self>) {
         if fr_core::protocol::is_session_dir(&entry.path) {
@@ -1877,13 +1900,9 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let added = self.app.update(cx, |app, cx| {
-            let added = app.add_to_workspace(&key, &entry, cx);
-            if added {
-                app.edit_term_hub(cx, |hub| hub.collapsed.retain(|other| *other != key));
-            }
-            added
-        });
+        let added = self
+            .app
+            .update(cx, |app, cx| app.add_to_workspace(&key, &entry, cx));
         if added {
             self.select_repo(entry, window, cx);
         }
@@ -1932,7 +1951,7 @@ impl TermOverview {
             .filter(|slot| self.opening.as_ref() != Some(*slot))
             .filter(|slot| {
                 board
-                    .terms_of(&slot.entry)
+                    .listed_of(&slot.entry)
                     .is_some_and(|rows| rows.iter().all(|row| row.number != slot.number))
             })
             .cloned()
@@ -1998,7 +2017,7 @@ impl TermOverview {
                 let rows: Vec<Row> = self
                     .board
                     .read(cx)
-                    .terms_of(&target.entry)?
+                    .listed_of(&target.entry)?
                     .into_iter()
                     .filter(|row| !self.ending.contains(&row.id))
                     .collect();
@@ -2145,7 +2164,29 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new_bare_first(Some(start), None, window, cx);
+        self.new_bare_first(self.host.clone(), Some(start), None, window, cx);
+    }
+
+    /// 提交新建会话以后窗口换到了别的主机（终端在这一页打开时才启动）：不开在这一页，写好的话和附件
+    /// 放回新建会话页。窗口还是 `host` 的回 false。
+    fn host_moved(
+        &mut self,
+        host: &str,
+        prompt: Option<String>,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.host == host {
+            return false;
+        }
+        let text = tr("已切换主机，会话未启动");
+        window.push_notification(Notification::warning(text).autohide(false), cx);
+        let prompt = prompt.unwrap_or_default();
+        if !prompt.is_empty() || !drafts.is_empty() {
+            self.restore_composer(None, prompt, drafts, window, cx);
+        }
+        true
     }
 
     /// 新建会话页开的终端：开在仓库的目录、新工作树或已有的工作树里。
@@ -2181,6 +2222,14 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 仓库变量只有 Git 页换得了：这里按原样交给 shell，说一声
+        if start
+            .as_ref()
+            .is_some_and(|start| presets::repo_vars_in(&start.command))
+        {
+            let text = tr("预设中的 $branch、$sha 等变量只在 Git 页展开，此处按原样运行。");
+            window.push_notification(Notification::warning(text), cx);
+        }
         let connecting = self.app.update(cx, |app, cx| match &entry.server {
             Some(server) if !app.knows_server(server) => None,
             Some(server) => Some(app.connect(server, cx)),
@@ -2200,6 +2249,10 @@ impl TermOverview {
                 Err(err) => Err(err.to_string()),
             };
             this.update_in(cx, |this, window, cx| match listed {
+                Ok(_) if this.host != machine_of(&entry) => {
+                    let prompt = first.map(|first| first.prompt);
+                    this.host_moved(machine_of(&entry), prompt, Vec::new(), window, cx);
+                }
                 Ok(terms) => {
                     let mut used: Vec<u32> = terms
                         .iter()
@@ -2244,7 +2297,8 @@ impl TermOverview {
         .detach();
     }
 
-    /// 启动失败：新建会话页带着写好的第一句话、附件重开，不让它们丢掉。
+    /// 启动失败：新建会话页带着写好的第一句话、附件重开，不让它们丢掉。等的这一会儿又开了新建会话页、
+    /// 写了新的：不换它选的仓库，原来写的接在后面（[`crate::session_new::NewSession::put_back`]）。
     fn restore_composer(
         &mut self,
         repo: Option<RepoEntry>,
@@ -2253,14 +2307,10 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.compose(repo, window, cx);
+        let writing = (self.composer.as_ref()).is_some_and(|page| !page.read(cx).is_blank(cx));
+        self.compose(repo.filter(|_| !writing), window, cx);
         if let Some(composer) = &self.composer {
-            composer.update(cx, |page, cx| {
-                page.set_prompt(prompt, window, cx);
-                if !drafts.is_empty() {
-                    page.set_drafts(drafts, cx);
-                }
-            });
+            composer.update(cx, |page, cx| page.put_back(prompt, drafts, window, cx));
         }
     }
 
@@ -2312,6 +2362,10 @@ impl TermOverview {
             }
             .await;
             this.update_in(cx, |this, window, cx| match paths {
+                Ok(_) if this.host != host => {
+                    let prompt = begin.first.map(|first| first.prompt);
+                    this.host_moved(&host, prompt, begin.drafts, window, cx);
+                }
                 Ok(paths) => {
                     let first = begin.first.map(|mut first| {
                         first.prompt = fr_chat::chat::attach::with_paths(&first.prompt, &paths);
@@ -2321,7 +2375,8 @@ impl TermOverview {
                         Some(entry) => {
                             this.new_terminal_at(entry, begin.place, begin.start, first, window, cx)
                         }
-                        None => this.new_bare_first(begin.start, first, window, cx),
+                        // 开在提交时的主机上（附件也是按它准备的），不是窗口现在的主机
+                        None => this.new_bare_first(host, begin.start, first, window, cx),
                     }
                 }
                 Err(err) => {
@@ -2336,16 +2391,17 @@ impl TermOverview {
         .detach();
     }
 
-    /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机建一个临时目录（要运行的
-    /// 程序会问信任的由主机替它信任），会话开在里面。`first` 是写的第一句话（由 kuaid 输入）。
+    /// 新建一个不绑仓库的会话（新建会话页的「不选仓库」）：请主机 `host`（提交时窗口的主机）建一个
+    /// 临时目录（要运行的程序会问信任的由主机替它信任），会话开在里面。`first` 是写的第一句话（由
+    /// kuaid 输入）。
     fn new_bare_first(
         &mut self,
+        host: String,
         start: Option<presets::Start>,
         first: Option<fr_core::protocol::TermLaunch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = self.host.clone();
         let connecting = self.app.update(cx, |app, cx| match host.as_str() {
             fr_ui::machines::LOCAL => Some(app.connect_local(cx)),
             host if app.knows_server(host) => Some(app.connect(host, cx)),
@@ -2374,12 +2430,16 @@ impl TermOverview {
                 Err(err) => Err(err.to_string()),
             };
             this.update_in(cx, |this, window, cx| match made {
+                Ok(_) if this.host != host => {
+                    let prompt = first.map(|first| first.prompt);
+                    this.host_moved(&host, prompt, Vec::new(), window, cx);
+                }
                 Ok(dir) => {
                     // 目录照主机报的写（Windows 上也是正斜杠），终端列表里按同样的写法归到它
                     // （见 `term_board::owner`）
                     let entry = RepoEntry {
                         server: (host != fr_ui::machines::LOCAL).then(|| host.clone()),
-                        path: dir.path.replace('\\', "/"),
+                        path: fr_core::dir::forward_slashes(&dir.path),
                     };
                     let slot = TermSlot { entry, number: 1 };
                     this.fresh.push((slot.clone(), start, String::new()));
@@ -2415,8 +2475,11 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         use crate::session_new::{NewSession, NewSessionEvent};
-        // 右边显示着定时任务：换回会话这一边
-        self.leave_aside(cx);
+        // 右边显示着定时任务、归档：换回会话这一边。已经开着的新建会话页留着，写了的不清掉
+        self.close_archive(cx);
+        if self.aside.is_some() {
+            cx.emit(Go::Sessions);
+        }
         if let Some(composer) = &self.composer {
             if let Some(entry) = repo {
                 composer.update(cx, |page, cx| page.set_repo(entry, cx));
@@ -2457,7 +2520,10 @@ impl TermOverview {
                             window,
                             cx,
                         ),
-                        None => this.new_bare_first(begin.start, begin.first, window, cx),
+                        None => {
+                            let host = this.host.clone();
+                            this.new_bare_first(host, begin.start, begin.first, window, cx)
+                        }
                     }
                 }
                 NewSessionEvent::PickRepo => this.pick_composer_repo(window, cx),
@@ -2565,7 +2631,8 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut path = dir.replace('\\', "/");
+        // Linux 路径里的反斜杠是名字里的字符，只换 Windows 路径的
+        let mut path = fr_core::dir::forward_slashes(&dir);
         while path.len() > 1 && path.ends_with('/') && !path.ends_with(":/") {
             path.pop();
         }
@@ -2573,6 +2640,12 @@ impl TermOverview {
             composer.update(cx, |page, cx| page.set_repo(RepoEntry { server, path }, cx));
             composer.focus_handle(cx).focus(window, cx);
         }
+    }
+
+    /// [`Self::new_terminal_here`] 开在哪个仓库里（选中的仓库，没选是 None）：快捷键按它所在的主机
+    /// 取预设。
+    pub fn target_repo(&self) -> Option<RepoEntry> {
+        self.repo.clone()
     }
 
     /// 在选中的仓库里新开一个终端，输入 `start`（Ctrl+Shift+`、给预设设的快捷键）。
@@ -2599,8 +2672,6 @@ impl TermOverview {
         self.leave_split(cx);
         // 它那一层收着的话展开：新开的会话要在左栏里看得见
         self.unfold(&slot.entry, cx);
-        let hub = self.hub(cx);
-        self.reveal(&slot, &hub, cx);
         self.repo = Some(slot.entry.clone());
         self.cursor = Cursor::Term;
         self.shown = Some(slot.clone());
@@ -2914,6 +2985,12 @@ impl TermOverview {
             };
             (slot.clone(), row.start.clone(), name)
         });
+        // 重开在原来的目录：为它新建的工作树接着用（删了的由 kuaid 照分支建回来），别的照 kuaid
+        // 报的启动目录（仓库外已有的工作树给完整路径），不退回仓库根
+        let place = row.as_ref().map(|row| match row.made.clone() {
+            Some(made) => (made.path.clone(), Some(Tree::Again(made))),
+            None => (archive::launch_dir(&slot.entry.path, &row.cwd), None),
+        });
         // 问的这一会儿它自己没了（结束以后被清掉了）：不用关，直接在这个位置上开一个新的
         let closing = match &row {
             Some(row) => match self.close(row, false, cx) {
@@ -2930,22 +3007,20 @@ impl TermOverview {
         self.focus.focus(window, cx);
         let slot = slot.clone();
         let Some(closing) = closing else {
-            self.fresh.extend(fresh);
-            self.open(slot, window, cx);
+            self.reopen(slot, fresh, place, window, cx);
             return;
         };
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let closed = closing.await;
             this.update_in(cx, |this, window, cx| {
-                // 等的这一会儿没换到别的终端上去
+                // 等的这一会儿换到了别的会话上：重启照样做完（原来的已经结束了），开出来以后切回它
                 let waiting = this.opening.as_ref() == Some(&slot);
                 match closed {
-                    Ok(()) if waiting => {
-                        this.fresh.extend(fresh);
-                        this.open(slot, window, cx);
+                    Ok(()) if this.host != machine_of(&slot.entry) => {
+                        this.host_moved(machine_of(&slot.entry), None, Vec::new(), window, cx);
                     }
-                    Ok(()) => {}
+                    Ok(()) => this.reopen(slot, fresh, place, window, cx),
                     // 没结束掉：它还在，不开新的（按名字开接上的还是它），说一声
                     Err(err) => {
                         this.ending.retain(|other| *other != id);
@@ -2964,15 +3039,45 @@ impl TermOverview {
         cx.notify();
     }
 
+    /// 重启：原来的结束以后，在同一个位置上开新的（`fresh`：再输入一遍的预设和名字，`place`：开在
+    /// 哪个目录、哪个工作树），并显示它。
+    fn reopen(
+        &mut self,
+        slot: TermSlot,
+        fresh: Option<(TermSlot, Option<presets::Start>, String)>,
+        place: Option<(String, Option<Tree>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fresh.extend(fresh);
+        if let Some((dir, tree)) = place {
+            if !dir.is_empty() {
+                self.start_dirs.push((slot.clone(), dir));
+            }
+            if let Some(tree) = tree {
+                self.new_trees.push((slot.clone(), tree));
+            }
+        }
+        self.open(slot, window, cx);
+    }
+
     /// 给一个终端选图片、文件发进去，并显示它。
     fn attach(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.select_term(slot.clone(), window, cx);
+        // 并排着：发给右键点的那一格，不是单个画面
+        if let Some(split) = &self.split {
+            let cell = split.cells.iter().find(|cell| cell.slot == *slot);
+            if let Some(peek) = cell.and_then(|cell| cell.peek.as_ref()) {
+                peek.view.update(cx, |view, cx| view.pick_files(cx));
+            }
+            return;
+        }
         // 对话会话：附到对话页的输入框里，和消息一起发
-        if let Some(chat) = &self.chat {
+        if let Some(chat) = self.chat.as_ref().filter(|chat| chat.slot == *slot) {
             chat.view.update(cx, |chat, cx| chat.pick_files(cx));
             return;
         }
-        if let Some(peek) = &self.peek {
+        if let Some(peek) = self.peek.as_ref().filter(|peek| peek.slot == *slot) {
             peek.view.update(cx, |view, cx| view.pick_files(cx));
         }
     }
@@ -3076,22 +3181,43 @@ impl TermOverview {
             return;
         }
         let side = self.side(&self.hub(cx), cx);
-        let picks = Self::picks(&side);
+        let picks = Self::picks(&side, &self.archive_folds);
         let on = self.highlight(&side);
         let at = on
             .as_ref()
             .and_then(|on| picks.iter().position(|pick| pick == on));
         let step = |next: usize| picks.get(next).cloned();
+        // 「已归档 N」那一行：Enter、空格展开收起，→ 展开，← 收起；归档那一行上 Enter、→ 不进终端
+        match (&on, key) {
+            (Some(Pick::Fold(fold)), "enter" | "space") => {
+                self.toggle_fold(&fold.clone(), cx);
+                cx.stop_propagation();
+                return;
+            }
+            (Some(Pick::Fold(fold)), "right" | "left") => {
+                let open = self.archive_folds.contains(fold);
+                if open != (key == "right") {
+                    self.toggle_fold(&fold.clone(), cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            (Some(Pick::Archived(..)), "enter" | "right" | "space") => {
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
         match key {
             "down" => {
                 let next = at.map_or(0, |at| (at + 1).min(picks.len().saturating_sub(1)));
                 if let Some(pick) = step(next) {
-                    self.pick(pick, window, cx);
+                    self.pick(pick, &side, window, cx);
                 }
             }
             "up" => {
                 if let Some(pick) = step(at.map_or(0, |at| at.saturating_sub(1))) {
-                    self.pick(pick, window, cx);
+                    self.pick(pick, &side, window, cx);
                 }
             }
             "right" => self.type_in(window, cx),
@@ -3414,8 +3540,6 @@ impl TermOverview {
     ) {
         self.leave_split(cx);
         self.unfold(&slot.entry, cx);
-        let hub = self.hub(cx);
-        self.reveal(&slot, &hub, cx);
         self.repo = Some(slot.entry.clone());
         self.cursor = Cursor::Term;
         self.shown = Some(slot.clone());
@@ -3467,7 +3591,7 @@ impl TermOverview {
                             .map_err(|err| format!("{err:#}"))?;
                         RepoEntry {
                             server: (host != fr_ui::machines::LOCAL).then(|| host.clone()),
-                            path: dir.path.replace('\\', "/"),
+                            path: fr_core::dir::forward_slashes(&dir.path),
                         }
                     }
                 };
@@ -3515,6 +3639,10 @@ impl TermOverview {
             }
             .await;
             this.update_in(cx, |this, window, cx| match opened {
+                // 窗口已换到别的主机：会话开在原主机上，留在那台的会话列表里，不在这一页显示
+                Ok((_, id, _)) if this.host != id.machine => {
+                    log::info!("会话页：开了对话会话 {}，窗口已换主机", id.term);
+                }
                 Ok((slot, id, conn)) => {
                     log::info!("会话页：开了对话会话 {}", id.term);
                     this.show_agent(slot, id, conn, window, cx);
@@ -3833,7 +3961,7 @@ impl TermOverview {
         if let Some(split) = &mut self.split
             && at < split.cells.len()
         {
-            split.focus = at;
+            split.focus_on(at);
             self.repo = Some(split.cells[at].slot.entry.clone());
             cx.notify();
         }
@@ -4408,6 +4536,8 @@ impl TermOverview {
             machine: Some(machine_of(entry).to_string()),
             repo: Some(entry.path.clone()),
             preset: None,
+            model: String::new(),
+            effort: String::new(),
             prompt: String::new(),
         };
         self.open_task_editor(start, window, cx);
@@ -4424,12 +4554,11 @@ impl TermOverview {
         let started = (self.find(slot, cx))
             .filter(|row| term.is_none_or(|term| row.id.term == term))
             .and_then(|row| row.start);
-        let preset = started.and_then(|start| {
-            presets::all(fr_ui::machines::machine_of(&slot.entry), cx)
-                .into_iter()
-                .find(|preset| preset.command == start.command)
-                .map(|preset| preset.id)
-        });
+        let all = presets::all(fr_ui::machines::machine_of(&slot.entry), cx);
+        let (preset, model, effort) = match started.and_then(|start| started_with(&all, &start)) {
+            Some((id, model, effort)) => (Some(id), model, effort),
+            None => (None, String::new(), String::new()),
+        };
         let prompt = self
             .peek
             .iter()
@@ -4441,6 +4570,8 @@ impl TermOverview {
             machine: Some(machine_of(&slot.entry).to_string()),
             repo: Some(slot.entry.path.clone()),
             preset,
+            model,
+            effort,
             prompt,
         };
         self.open_task_editor(start, window, cx);
@@ -5430,7 +5561,7 @@ impl TermOverview {
                     .child(
                         div()
                             .text_size(ui::text_px(14.))
-                            .child(tr("此仓库暂无会话。")),
+                            .child(tr("此仓库暂无会话")),
                     )
                     .child(
                         Button::new("overview-new-repo")
@@ -5601,7 +5732,49 @@ impl Render for TermOverview {
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
     use super::{RepoEntry, Row, TermId, TermSlot};
-    use super::{on_machine, ordered, rearrange};
+    use super::{on_machine, ordered, rearrange, started_with};
+
+    #[test]
+    fn 设为定时任务_认出开会话的预设和加的模型() {
+        let preset = |id: &str, name: &str, command: &str| fr_core::preset::Preset {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            resume: String::new(),
+            icon: String::new(),
+            hue: None,
+            shown: true,
+            places: Vec::new(),
+            background: false,
+        };
+        let all = [
+            preset("a", "Claude Code", "claude"),
+            preset("b", "Claude 设置", "claude --settings x.json"),
+        ];
+        let start = |name: &str, command: &str| super::presets::Start {
+            name: name.into(),
+            command: command.into(),
+            ..Default::default()
+        };
+        let got = |name: &str, command: &str| started_with(&all, &start(name, command));
+        assert_eq!(
+            got(
+                "Claude 设置",
+                "claude --settings x.json --model opus --effort high"
+            ),
+            Some(("b".into(), "opus".into(), "high".into()))
+        );
+        assert_eq!(
+            got("Claude Code", "claude"),
+            Some(("a".into(), String::new(), String::new()))
+        );
+        assert_eq!(
+            got("Claude Code", "claude --verbose"),
+            Some(("a".into(), String::new(), String::new())),
+            "预设的命令改过：按名字认"
+        );
+        assert_eq!(got("别的", "vim"), None);
+    }
 
     fn row(number: u32) -> Row {
         let id = TermId {
@@ -5613,6 +5786,52 @@ mod tests {
             path: "/repo".into(),
         };
         fr_term::term_board::testing::plain_row(id, entry, number)
+    }
+
+    #[test]
+    fn 方向键也走得到_已归档_那一行和展开的归档() {
+        use super::archive::{Fold, SideArchive};
+        use super::{Pick, Side, SideRepo, TermOverview};
+        let entry = RepoEntry {
+            server: None,
+            path: "/repo".into(),
+        };
+        let archived = |id: &str| SideArchive {
+            machine: String::new(),
+            entry: entry.clone(),
+            info: fr_core::protocol::Archived {
+                id: id.into(),
+                ..Default::default()
+            },
+        };
+        let side = Side {
+            pinned_terms: Vec::new(),
+            pinned_repos: Vec::new(),
+            repos: vec![SideRepo {
+                entry: entry.clone(),
+                all: vec![row(1)],
+                listed: vec![row(1)],
+                hidden: Vec::new(),
+                collapsed: false,
+                archived: vec![archived("a1"), archived("a2")],
+            }],
+            temp: Vec::new(),
+            temp_collapsed: false,
+            temp_archived: Vec::new(),
+            offline: false,
+        };
+        let fold = Fold::Repo(entry.clone());
+        let mut folds = std::collections::HashSet::new();
+        let shut = TermOverview::picks(&side, &folds);
+        assert!(shut.ends_with(&[Pick::Term(row(1).slot()), Pick::Fold(fold.clone())]));
+        folds.insert(fold.clone());
+        let open = TermOverview::picks(&side, &folds);
+        let tail = [
+            Pick::Fold(fold),
+            Pick::Archived(String::new(), "a1".into()),
+            Pick::Archived(String::new(), "a2".into()),
+        ];
+        assert!(open.ends_with(&tail));
     }
 
     #[test]
@@ -5705,5 +5924,33 @@ mod tests {
         // 经 s1 连的 s2 上的仓库：算 s1 的，不算本机配置的 s2 的
         assert!(on_machine("s1", &entry(Some("s1>s2"))));
         assert!(!on_machine("s2", &entry(Some("s1>s2"))));
+    }
+
+    #[test]
+    fn 并排放大着别的格时换焦点_改放大这一格() {
+        let cell = |number: u32| super::Cell {
+            slot: TermSlot {
+                entry: RepoEntry {
+                    server: None,
+                    path: "C:/repo".into(),
+                },
+                number,
+            },
+            peek: None,
+        };
+        let mut split = super::Split {
+            cells: vec![cell(1), cell(2), cell(3)],
+            focus: 0,
+            zoom: Some(0),
+        };
+        split.focus_on(2);
+        assert_eq!(
+            (split.focus, split.zoom),
+            (2, Some(2)),
+            "输入只进看得见的格子"
+        );
+        split.zoom = None;
+        split.focus_on(1);
+        assert_eq!((split.focus, split.zoom), (1, None), "没放大的照旧");
     }
 }

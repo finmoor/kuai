@@ -118,6 +118,39 @@ fn existing_dir(client: &mut Client, path: &str) -> Result<String> {
     Ok(full)
 }
 
+/// 要加进列表、工作区的仓库：目录所在 Git 仓库的根（选到子目录的登记根，和桌面端一样）。不是仓库的
+/// 报错，初始化留给 `git init`。旧版 kuaid 没有 `repo.locate`，只查目录在不在。
+fn repo_root(client: &mut Client, path: &str) -> Result<String> {
+    let full = existing_dir(client, path)?;
+    if !client.hello.capabilities.iter().any(|cap| cap == CAP_GIT) {
+        return Ok(full);
+    }
+    let located: fr_core::repo::Located =
+        client.call_as(m::REPO_LOCATE, json!({ "path": full }))?;
+    match located.root {
+        // git 给的是 `/`：Windows 上换成 `\`，和桌面端登记的写法一样
+        Some(root) if client.windows() => Ok(root.replace('/', "\\")),
+        Some(root) => Ok(root),
+        None => Err(out::usage(tf!(
+            "{dir} 不是 Git 仓库。可先运行 git init。",
+            dir = full
+        ))),
+    }
+}
+
+/// 别的主机上的仓库的路径：要写绝对路径（这台主机算不了那台的相对路径和 `~`）。
+fn remote_repo_path(path: &str) -> Result<String> {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if path.starts_with('/') || drive {
+        return Ok(path.to_string());
+    }
+    Err(out::usage(tf!(
+        "其他主机上的仓库请写绝对路径：{path}",
+        path = path
+    )))
+}
+
 pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let windows = client.windows();
@@ -145,20 +178,30 @@ pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
             table.print()
         }
         RepoCmd::Add { paths } => {
-            let paths = (paths.iter())
-                .map(|path| existing_dir(&mut client, path))
-                .collect::<Result<Vec<_>>>()?;
-            let ops = paths
+            let mut roots: Vec<String> = Vec::new();
+            for path in &paths {
+                let root = repo_root(&mut client, path)?;
+                if !roots.iter().any(|have| same_path(have, &root, windows)) {
+                    roots.push(root);
+                }
+            }
+            let ops = roots
                 .iter()
                 .map(|path| Op::AddRepo { path: path.clone() })
                 .collect();
             client.apply(ops)?;
-            done(ctx, &paths, |path| tf!("已添加 {path}", path = path))
+            if ctx.json {
+                return out::json(&json!({ "items": roots }));
+            }
+            done(ctx, &roots, |path| tf!("已添加 {path}", path = path))
         }
         RepoCmd::Remove { repos: wanted } => {
             let picked = (out::targets(wanted)?.iter())
                 .map(|query| find_repo(&list, query, windows).map(|repo| repo.path.clone()))
                 .collect::<Result<Vec<_>>>()?;
+            let impact: Vec<String> = picked.iter().map(|path| format!("  {path}")).collect();
+            let question = tf!("从列表中移除这 {n} 个仓库吗？目录保留。", n = picked.len());
+            out::confirm(ctx, &impact, &question)?;
             let ops = picked
                 .iter()
                 .map(|path| Op::RemoveRepo { path: path.clone() })
@@ -217,13 +260,20 @@ fn shown_name(store: &Store, path: &str) -> String {
     }
 }
 
-/// `repo status`：几个仓库的分支、改动数、和上游差几个提交。
+/// `repo status`：几个仓库的分支、改动数、和上游差几个提交。有仓库读不了的照样列出来，最后以失败
+/// 结束（同 `repo fetch`、`repo pull`）。
 fn repo_status(ctx: &Ctx, client: &mut Client, store: &Store, paths: Vec<String>) -> Result<()> {
     client.require(CAP_GIT)?;
     let mut answer = client.call(m::REPO_STATUS, json!({ "repos": paths }))?;
     let items: Vec<StatusItem> = serde_json::from_value(answer["items"].take())?;
+    let failed = items.iter().filter(|item| item.head.is_none()).count();
+    let result = || match failed {
+        0 => Ok(()),
+        failed => Err(out::failed(tf!("{failed} 个仓库读取失败", failed))),
+    };
     if ctx.json {
-        return out::json(&json!({ "items": items }));
+        out::json(&json!({ "items": items }))?;
+        return result();
     }
     let mut table = Table::new(&[tr("名称"), tr("分支"), tr("改动"), tr("上游"), tr("状态")]);
     for item in &items {
@@ -269,7 +319,8 @@ fn repo_status(ctx: &Ctx, client: &mut Client, store: &Store, paths: Vec<String>
             state,
         ]);
     }
-    table.print()
+    table.print()?;
+    result()
 }
 
 /// `repo fetch`、`repo pull`：发起操作，等它做完，做完一个说一个。
@@ -322,6 +373,13 @@ fn repo_remote(
     if failed > 0 {
         return Err(out::failed(tf!("{failed} 个仓库未完成", failed)));
     }
+    // 全都跳过了（分离 HEAD、没有上游、分叉）：一个都没拉取，不算成功（`-q` 时逐项的原因不显示）
+    let skipped = (last.items.iter())
+        .filter(|item| item.state == ItemState::Skipped)
+        .count();
+    if skipped > 0 && skipped == last.items.len() {
+        return Err(out::failed(tf!("{skipped} 个仓库未拉取", skipped)));
+    }
     Ok(())
 }
 
@@ -351,6 +409,39 @@ fn new_workspace_id(store: &Store) -> String {
         .map(|n| format!("w{n}"))
         .find(|id| !store.workspaces.iter().any(|ws| ws.id == *id))
         .unwrap_or_default()
+}
+
+/// 工作区里的一个成员：`workspace show` 写出来的样子（`主机:路径`）原样认；`server` 给了在那台主机的
+/// 成员里按路径、名称找，没给在这台主机的成员里找（相对路径照当前目录算）。
+fn find_member(
+    store: &Store,
+    ws: &fr_core::store::Workspace,
+    query: &str,
+    server: Option<&str>,
+    windows: bool,
+) -> Result<RepoRef> {
+    if server.is_none()
+        && let Some(repo) = ws.repos.iter().find(|repo| member(store, repo) == query)
+    {
+        return Ok(repo.clone());
+    }
+    let members: Vec<Repo> = (ws.repos.iter())
+        .filter(|repo| repo.server.as_deref() == server)
+        .map(|repo| Repo {
+            path: repo.path.clone(),
+            name: repo_name(store, &repo.path),
+        })
+        .collect();
+    let found = match server {
+        None => find_repo(&members, query, windows)?,
+        Some(_) => out::resolve(&members, query, trc("对象", "仓库"), |repo| {
+            (&repo.path, &repo.name)
+        })?,
+    };
+    Ok(RepoRef {
+        server: server.map(str::to_string),
+        path: found.path.clone(),
+    })
 }
 
 /// 工作区里的一个仓库给人看的写法：别的主机上的带上主机的名字。
@@ -432,11 +523,26 @@ pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
             client.apply(ops)?;
             Ok(())
         }
-        WorkspaceCmd::AddRepo { workspace, paths } => {
+        WorkspaceCmd::AddRepo {
+            workspace,
+            paths,
+            server,
+        } => {
             let id = find_workspace(&store, &workspace)?.id.clone();
+            // 别的主机上的仓库：这台主机名单里的那台，路径照写
+            let server = match &server {
+                Some(query) => Some(find_server(&store, query)?.id.clone()),
+                None => None,
+            };
             let ops = (paths.iter())
                 .map(|path| {
-                    let repo = RepoRef::local(existing_dir(&mut client, path)?);
+                    let repo = match &server {
+                        Some(server) => RepoRef {
+                            server: Some(server.clone()),
+                            path: remote_repo_path(path)?,
+                        },
+                        None => RepoRef::local(repo_root(&mut client, path)?),
+                    };
                     Ok(Op::AddToWorkspace {
                         id: id.clone(),
                         repo,
@@ -449,21 +555,19 @@ pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
         WorkspaceCmd::RemoveRepo {
             workspace,
             repos: wanted,
+            server,
         } => {
             let ws = find_workspace(&store, &workspace)?;
-            let members: Vec<Repo> = (ws.repos.iter())
-                .filter(|repo| repo.server.is_none())
-                .map(|repo| Repo {
-                    path: repo.path.clone(),
-                    name: repo_name(&store, &repo.path),
-                })
-                .collect();
+            let server = match &server {
+                Some(query) => Some(find_server(&store, query)?.id.clone()),
+                None => None,
+            };
             let ops = (wanted.iter())
                 .map(|query| {
-                    let repo = find_repo(&members, query, windows)?;
+                    let repo = find_member(&store, ws, query, server.as_deref(), windows)?;
                     Ok(Op::RemoveFromWorkspace {
                         id: ws.id.clone(),
-                        repo: RepoRef::local(repo.path.clone()),
+                        repo,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -555,8 +659,10 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
             .position(|preset| preset.id == found.id)
             .unwrap_or(0))
     };
+    // 整份换掉：只在主机上还是读到的那一份时存（别处刚改过的不盖掉，报冲突）
+    let rev = store.version;
     let save = |client: &mut Client, presets: Option<Vec<Preset>>, default: String| -> Result<()> {
-        client.apply(vec![Op::SetPresets { presets, default }])?;
+        client.apply_at(vec![Op::SetPresets { presets, default }], rev)?;
         Ok(())
     };
     match cmd {
@@ -635,6 +741,8 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 list[at] = read;
             }
             edit_preset(&mut list[at], &fields);
+            // 和新建、桌面端一样：名称、命令空着的不存，原来的留着
+            fr_core::preset::check(&list[at]).map_err(out::usage)?;
             save(&mut client, Some(list), default)
         }
         PresetCmd::Delete { presets } => {
@@ -716,7 +824,7 @@ pub fn awake(ctx: &Ctx, cmd: AwakeCmd) -> Result<()> {
         ),
         (true, true, false, _) => tr("AI 工作时不睡眠：已开启 · 无会话正在工作").to_string(),
     };
-    println!("{line}");
+    outln!("{line}");
     Ok(())
 }
 
@@ -744,7 +852,7 @@ pub fn sleep(ctx: &Ctx, cmd: SleepCmd) -> Result<()> {
         ),
         false => tr("休眠闲置的 AI 会话：已关闭").to_string(),
     };
-    println!("{line}");
+    outln!("{line}");
     Ok(())
 }
 
@@ -761,17 +869,18 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
             on: on == Toggle::Yes,
         }])?,
     };
-    let state = match store.proxy.is_empty() {
-        true => None,
-        false => {
+    let proxy = store.proxy();
+    let state = match &proxy {
+        None => None,
+        Some(proxy) => {
             let status: fr_core::protocol::DaemonStatus =
                 client.call_as(fr_core::protocol::method::DAEMON_STATUS, json!({}))?;
-            status.proxy
+            current_state(proxy, status.proxy)
         }
     };
     if ctx.json {
         return out::json(&json!({
-            "proxy": store.proxy,
+            "proxy": fr_core::proxy::shown(&store.proxy),
             "ready": state.as_ref().map(|state| state.ready),
             "waiting": state.as_ref().map_or(0, |state| state.waiting),
             "opencode_standalone": store.opencode_standalone,
@@ -780,20 +889,30 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
     if ctx.quiet {
         return Ok(());
     }
-    let line = match (store.proxy(), state) {
+    let line = match (proxy, state) {
         (None, _) => tr("代理：未设置").to_string(),
         (Some(proxy), Some(state)) if !state.ready => tf!(
             "代理：{url} · 无法连接 · {n} 个等待中",
-            url = proxy.url.as_str(),
+            url = proxy.shown().as_str(),
             n = state.waiting.to_string()
         ),
-        (Some(proxy), _) => tf!("代理：{url} · 已就绪", url = proxy.url.as_str()),
+        (Some(proxy), Some(_)) => tf!("代理：{url} · 已就绪", url = proxy.shown().as_str()),
+        (Some(proxy), None) => tf!("代理：{url} · 尚未检查", url = proxy.shown().as_str()),
     };
-    println!("{line}");
+    outln!("{line}");
     if store.opencode_standalone {
-        println!("{}", tr("OpenCode：以 --standalone 启动"));
+        outln!("{}", tr("OpenCode：以 --standalone 启动"));
     }
     Ok(())
+}
+
+/// 常驻进程报的代理状态里，是现在这个代理的才算（刚改了设置时报的还是原来那个的）；没有就是还没
+/// 检查过。
+fn current_state(
+    proxy: &fr_core::proxy::Proxy,
+    state: Option<fr_core::proxy::State>,
+) -> Option<fr_core::proxy::State> {
+    state.filter(|state| state.url == proxy.url)
 }
 
 fn find_server<'a>(store: &'a Store, query: &str) -> Result<&'a Server> {
@@ -975,7 +1094,8 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 server.destination = destination;
             }
             edit_server(&store, &mut server, &fields)?;
-            client.apply(vec![Op::SetServer { server }])?;
+            // 整条换掉：只在主机上还是读到的那一份时存
+            client.apply_at(vec![Op::SetServer { server }], store.version)?;
             Ok(())
         }
         HostCmd::Delete { hosts } => {
@@ -1072,9 +1192,19 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 let Some(port) = port else {
                     return Ok(true);
                 };
-                match (ctx.json, ctx.quiet) {
-                    (true, _) => out::json_line(&json!({ "port": port }))?,
-                    (_, true) => out::ids([port.to_string().as_str()])?,
+                // 监听在办事的那台主机上：经 `--host` 的不是这台，写明是哪台
+                let on = client::target();
+                match (ctx.json, ctx.quiet, on) {
+                    (true, ..) => out::json_line(&json!({ "port": port, "host": on }))?,
+                    (_, true, _) => out::ids([port.to_string().as_str()])?,
+                    (_, _, Some(on)) => outln!(
+                        "{}",
+                        tf!(
+                            "已转发至主机 {host} 上的 127.0.0.1:{port}，按 Ctrl+C 停止",
+                            host = on,
+                            port = port
+                        )
+                    ),
                     _ => outln!(
                         "{}",
                         tf!("已转发至 127.0.0.1:{port}，按 Ctrl+C 停止", port = port)
@@ -1093,16 +1223,31 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             if secret.is_empty() {
                 return Err(out::usage(tr("请提供密码或口令")));
             }
-            let params = json!({ "host": server.id, "secret": secret });
+            // 带上提示时那种登录：输入的这会儿别处改了地址、登录方式，常驻进程不存
+            let kind = match server.password_auth {
+                true => "password",
+                false => "passphrase",
+            };
+            let params = json!({
+                "host": server.id,
+                "secret": secret,
+                "kind": kind,
+                "binding": fr_core::secrets::binding_of(server),
+            });
             client.call(m::HOST_SECRET_SET, params)?;
             Ok(())
         }
         HostCmd::Secret(HostSecretCmd::Delete { hosts }) => {
             let picked = (out::targets(hosts)?.iter())
-                .map(|query| find_server(&store, query).map(|server| server.id.clone()))
+                .map(|query| find_server(&store, query))
                 .collect::<Result<Vec<_>>>()?;
-            for id in picked {
-                client.call(m::HOST_SECRET_DELETE, json!({ "host": id }))?;
+            let impact: Vec<String> = (picked.iter())
+                .map(|server| format!("  {}  {}", server.id, server.name))
+                .collect();
+            let question = tf!("删除这 {n} 台主机保存的密码吗？", n = picked.len());
+            out::confirm(ctx, &impact, &question)?;
+            for server in picked {
+                client.call(m::HOST_SECRET_DELETE, json!({ "host": server.id }))?;
             }
             Ok(())
         }
@@ -1113,6 +1258,21 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
 mod tests {
     use super::*;
     use fr_core::protocol::{ApiError, ErrorCode};
+
+    #[test]
+    fn 代理状态_只认现在这个地址的_没有算没检查() {
+        let proxy = fr_core::proxy::Proxy::parse("http://127.0.0.1:7890").unwrap();
+        let state = |url: &str, ready: bool| fr_core::proxy::State {
+            url: url.into(),
+            ready,
+            waiting: 0,
+        };
+        let now = current_state(&proxy, Some(state(&proxy.url, true)));
+        assert!(now.is_some_and(|state| state.ready));
+        // 改设置之前那个代理的
+        assert!(current_state(&proxy, Some(state("http://127.0.0.1:1080", true))).is_none());
+        assert!(current_state(&proxy, None).is_none());
+    }
 
     #[test]
     fn 选项里的仓库照路径或名称找() {

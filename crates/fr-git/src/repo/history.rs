@@ -1615,6 +1615,15 @@ impl RepoView {
         self.load_details(id, cx);
     }
 
+    /// 多选里换一个当主选中的（详情、改动跟着它），多选不动。
+    pub(super) fn focus_commit_in_multi(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.history.commit_at(ix).map(|c| c.id.to_string()) else {
+            return;
+        };
+        self.history.selected = Some(ix);
+        self.load_details(id, cx);
+    }
+
     /// 比较两个提交：列表里靠后的（早的）当基准。
     pub(super) fn compare_commits(
         &mut self,
@@ -1668,7 +1677,9 @@ impl RepoView {
             disk: false,
         };
         let ws = self.ignore_ws;
-        // 换了要看的提交：旧的详情和改动马上撤掉，免得高亮的是这个提交、下面显示的还是上一个的
+        // 换了要看的提交：旧的详情和改动马上撤掉，免得高亮的是这个提交、下面显示的还是上一个的。
+        // 上一个提交里打开的文件预览也收起：读失败时它会挡住新提交的报错
+        self.history.preview = None;
         self.history.details = None;
         self.history.ws_note = None;
         self.history.image = None;

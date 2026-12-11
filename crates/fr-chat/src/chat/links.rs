@@ -491,6 +491,12 @@ pub(super) struct Links {
 }
 
 impl ChatView {
+    /// 程序换了工作树（[`fr_core::agent::Info::work`]）：问过的路径照原来的算的，全部重问。
+    pub(super) fn rebase_links(&mut self) {
+        self.links.checked.clear();
+        self.links.cache.clear();
+    }
+
     /// 仓库通道：问路径在不在、读主机上的文件。
     fn link_channel(&self) -> Channel {
         match self.local() {
@@ -575,12 +581,13 @@ impl ChatView {
         self.ask_links(cx);
     }
 
-    /// 路径 `raw` 可能指的几处，挨个问：从会话开在的目录算、从仓库根算；`a/`、`b/` 开头的去掉再试。
-    /// `passive`：不是人点的，不碰网络路径。
+    /// 路径 `raw` 可能指的几处，挨个问：从会话开在的目录算、从仓库根算；程序切到了别的工作树
+    /// （[`fr_core::agent::Info::work`]）的只从那个工作树算，不回落到原来的；`a/`、`b/` 开头的去掉
+    /// 再试。`passive`：不是人点的，不碰网络路径。
     fn link_places(&self, raw: &str, passive: bool) -> Vec<Place> {
         let root = &self.entry.path;
         let home = Some(self.conn.hello.home.as_str()).filter(|home| !home.is_empty());
-        let cwd = &self.state.info.cwd;
+        let (cwd, work) = (&self.state.info.cwd, &self.state.info.work);
         let mut tries: Vec<Place> = Vec::new();
         let mut add = |place: Option<Place>| {
             if let Some(place) = place
@@ -590,6 +597,10 @@ impl ChatView {
             }
         };
         for path in term_link::alternatives(raw) {
+            if !work.is_empty() {
+                add(term_link::resolve_at(root, work, home, path));
+                continue;
+            }
             if !cwd.is_empty() {
                 add(term_link::resolve_at(root, cwd, home, path));
             }

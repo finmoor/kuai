@@ -363,6 +363,7 @@ fn 排队的话交出去时成为新一轮() {
             id: "u9".into(),
             text: "接着".into(),
             images: 0,
+            sent: true,
         });
         session.apply(&mut core, vec![fr_core::agent::Event::Info(Box::new(info))]);
     }

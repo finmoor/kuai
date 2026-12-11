@@ -47,6 +47,9 @@ pub const API: u32 = 1;
 ///   （[`TermInfo::no_sleep`]、`session.set` 的 `no_sleep`）、归档「继续」接上了才删归档
 ///   （[`TermOpen::archive`]）
 /// - `term_wake`：不带输入地恢复休眠的终端（`term.wake`）
+/// - `term_argv`：新开终端时给程序和参数（[`TermOpen::argv`]），kuaid 按终端开的 shell 加引号拼成一行
+/// - `chat_unqueue`：撤回对话里还排着、没交给程序的一句（`chat.unqueue`、[`crate::agent::Queued::sent`]）
+/// - `fs_mode`：新建目录、文件时按给的权限位建（`fs.mkdir`、`fs.resize` 的 `mode`，Linux 映射用）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -63,6 +66,9 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_HOOKS,
     CAP_TERM_SLEEP,
     CAP_TERM_WAKE,
+    CAP_TERM_ARGV,
+    CAP_CHAT_UNQUEUE,
+    CAP_FS_MODE,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -109,6 +115,15 @@ pub const CAP_TERM_SLEEP: &str = "term_sleep";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TERM_WAKE: &str = "term_wake";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_TERM_ARGV: &str = "term_argv";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_CHAT_UNQUEUE: &str = "chat_unqueue";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_FS_MODE: &str = "fs_mode";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -271,6 +286,8 @@ pub mod method {
     pub const CHAT_ANSWER: &str = "chat.answer";
     pub const CHAT_SET: &str = "chat.set";
     pub const CHAT_CANCEL: &str = "chat.cancel";
+    /// 撤回还排着的一句（`{ "id", "queued" }` → `{ "text", "images" }`），见 [`super::CAP_CHAT_UNQUEUE`]
+    pub const CHAT_UNQUEUE: &str = "chat.unqueue";
     pub const CHAT_IMAGE: &str = "chat.image";
     pub const CHAT_HISTORY: &str = "chat.history";
     pub const CHAT_CAPS: &str = "chat.caps";
@@ -635,6 +652,15 @@ pub struct HostSecretSet {
     /// 这是哪一种。给了就核对：和主机现在的登录方式对不上（输入以后改过设置）回 `conflict`，不存
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<SecretKind>,
+    /// 填的时候这台主机的那种登录（[`crate::secrets::binding_of`]）。给了就核对：地址、登录方式、
+    /// 私钥文件在输入以后被改过（别的窗口、命令行）回 `conflict`，不存：给旧地址填的密码不存给新地址。
+    /// 旧版 kuaid 不认，照旧存
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    /// 已经存着对得上现在这种登录的就不换（交接旧钥匙圈里的时用，不盖掉新存的）。旧版 kuaid 不认，
+    /// 照旧换
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_usable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -876,6 +902,10 @@ pub struct Hello {
     /// [`crate::task::ArgStyle::confirm_usable`]）
     #[serde(default)]
     pub root: bool,
+    /// Windows 上终端默认开的 shell（程序路径，sshd 配的或找到的）：客户端按它引用命令里的参数。
+    /// 别的系统、旧版 kuaid 为空
+    #[serde(default)]
+    pub shell: String,
 }
 
 /// `daemon.info` 的结果：常驻进程现在的情况。
@@ -1110,6 +1140,11 @@ pub struct TermOpen {
     /// 没有 [`CAP_TERM_SLEEP`] 的 kuaid 不认，客户端自己删
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
+    /// 要运行的程序和参数（`kuai session new -- 程序 参数…`）：kuaid 按这个终端开的 shell 加引号拼成一行，
+    /// 当作 `launch` 的命令（给了它就不看 `launch`）。客户端不知道主机上开的是 PowerShell、cmd 还是
+    /// bash，引号没法在客户端加。没有 [`CAP_TERM_ARGV`] 的 kuaid 不认
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
 }
 
 /// 会话是从哪个预设开的：会话的名字、图标照它（[`TermInfo::start`]）。
@@ -1383,6 +1418,11 @@ pub struct SshImported {
     pub hosts: usize,
     #[serde(default)]
     pub groups: usize,
+    /// 导入了、密码没存成的主机（名称）；`unsaved_error` 是最后一次的原因
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved_error: Option<String>,
 }
 
 /// `~/.ssh` 里的一把私钥（SSH 页的「密钥」）。
@@ -1512,6 +1552,18 @@ pub struct SftpEntry {
     pub mode: u32,
 }
 
+/// SFTP 列出来的名字能不能当成目录里的一项：不能是空的、`.`、`..`，不能带 `/` 和 NUL（这样的名字
+/// 只会是主机回错了，或者故意回的）。
+pub fn sftp_listable(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
+/// 传输、编辑时，目录里的一项的名字能不能拼到目标目录下面：在 [`sftp_listable`] 之外，不能带 `\`
+/// （Windows 上是分隔符，拼出来的路径能走出选定的目录）和控制字符。
+pub fn sftp_name_ok(name: &str) -> bool {
+    sftp_listable(name) && !name.contains('\\') && !name.chars().any(char::is_control)
+}
+
 /// `sftp.list` 的结果：目录在前，再按名字。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SftpListing {
@@ -1619,7 +1671,11 @@ pub struct TermInfo {
     pub programs: Option<Vec<String>>,
     /// 是对话会话（见 [`crate::agent`]）：没有画面，`cols`、`rows` 是 0，`last` 是最近一段
     /// 回复的头一行
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
     pub agent: Option<crate::agent::Brief>,
     /// 是一条 SSH 连接
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1744,7 +1800,11 @@ pub struct Archived {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
     /// 对话会话的：恢复时接着用存下的对话，`resume` 是程序那边的会话号
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
     pub agent: Option<crate::agent::Agent>,
     /// 开出来、结束的时刻（1970 年以来的秒数）
     #[serde(default)]
@@ -1811,6 +1871,10 @@ pub struct FilePut {
     /// 第一块：`path` 已经有文件时换掉它；为假就失败
     #[serde(default, skip_serializing_if = "is_false")]
     pub overwrite: bool,
+    /// 第一块，换掉已有的文件时：传完时它得还是这个样子（上传前看到、用户确认过的），不然不换、
+    /// 已收到的删掉。不给是不管。旧版 kuaid 不认，照样换
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<FsExpect>,
 }
 
 /// `fs.upload` 每一块的响应。
@@ -1857,6 +1921,9 @@ pub struct FsEntry {
     /// 权限位（同 [`FsStat::mode`]）
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub mode: u32,
+    /// 文件身份（同 [`FsStat::id`]）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub id: u64,
 }
 
 /// 一个文件现在的情况。
@@ -1878,6 +1945,10 @@ pub struct FsStat {
     /// 权限位（`st_mode & 0o7777`）：Linux 主机给；Windows 主机不给，0 是不知道
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub mode: u32,
+    /// 文件身份：同一路径换成了另一个文件（删掉重建、改名盖掉）就不同。Linux 主机由设备号和
+    /// inode 算；Windows 主机只在写入、截断的回音里给。0 是不知道
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub id: u64,
 }
 
 /// `fs.space` 的结果：目录所在的盘的大小（字节）。
@@ -2072,6 +2143,12 @@ const MAX_LINE: u64 = 64 << 20;
 /// 附带的字节最多多少。大块本来就分块传（64 KiB～4 MiB 一块），整份的 git 输出也到不了这么大。
 const MAX_PAYLOAD: u64 = 1 << 30;
 
+/// 对方读得了：那一行 JSON（`line` 字节）、附带的字节（`payload`）都没超过 [`read_message`] 的上限。
+/// 超过的发出去对方当坏消息断开连接，同一连接上别的请求、终端都跟着断。
+pub fn fits(line: usize, payload: usize) -> bool {
+    (line as u64) < MAX_LINE && (payload as u64) <= MAX_PAYLOAD
+}
+
 /// 读一条消息和它附带的原始字节；对方正常关闭时返回 None。超过上限的当坏消息，调用方断开连接：
 /// 原来按对方报的长度一次分配（报个 1 TiB 进程就因为分配失败退出了），读行也没有上限。
 pub fn read_message<R: BufRead, T: DeserializeOwned + Frame>(
@@ -2171,6 +2248,17 @@ fn read_payload<R: BufRead>(r: &mut R, len: u64) -> Result<Vec<u8>> {
         bail!(tr("读取消息附带的数据时连接中断"));
     }
     Ok(payload)
+}
+
+/// 读不懂就当没有：以后的版本加了新的一家（像 2.4 加的 Antigravity），旧的这一条认不出不至于让
+/// 整份会话列表、归档列表都读不了。
+fn lenient<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(de)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[cfg(test)]
@@ -2357,5 +2445,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(line, r#"{"id":1}"#);
+    }
+    #[test]
+    fn 认不出的程序当作没有_整份列表照读() {
+        let mut info = serde_json::to_value(TermInfo::default()).unwrap();
+        info["agent"] = serde_json::json!({ "agent": "future", "status": "idle" });
+        let read: TermInfo = serde_json::from_value(info).unwrap();
+        assert!(read.agent.is_none());
+        let mut gone = serde_json::to_value(Archived::default()).unwrap();
+        gone["agent"] = serde_json::json!("future");
+        let read: Archived = serde_json::from_value(gone).unwrap();
+        assert!(read.agent.is_none());
+        let mut known = serde_json::to_value(Archived::default()).unwrap();
+        known["agent"] = serde_json::json!("agy");
+        let read: Archived = serde_json::from_value(known).unwrap();
+        assert_eq!(read.agent, Some(crate::agent::Agent::Agy));
     }
 }

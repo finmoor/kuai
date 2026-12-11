@@ -60,19 +60,28 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// 在 `dir` 里新起一个文件，名字是 `name`（主机名）加现在的时间。
+    /// 在 `dir` 里新起一个文件，名字是 `name`（主机名）加现在的时间。同一秒开始的各用各的：文件
+    /// 当场独占地建（[`create_new`]），已经有了换下一个序号。
     pub fn start(dir: &Path, name: &str, cols: usize, seed: Option<Seed>) -> Result<Recorder> {
         std::fs::create_dir_all(dir)
             .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
         let stem = format!("{}-{}", file_stem(name), stamp());
-        let mut path = dir.join(format!("{stem}.log"));
-        let mut next = 2;
-        while path.exists() {
-            path = dir.join(format!("{stem}-{next}.log"));
-            next += 1;
-        }
-        let file = super::open_log(&path, true)
-            .with_context(|| tf!("无法写入 {path}", path = path.display()))?;
+        let mut next = 1;
+        let (path, file) = loop {
+            let path = match next {
+                1 => dir.join(format!("{stem}.log")),
+                n => dir.join(format!("{stem}-{n}.log")),
+            };
+            match create_new(&path) {
+                Ok(file) => break (path, file),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && next < 1000 => {
+                    next += 1
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| tf!("无法写入 {path}", path = path.display()));
+                }
+            }
+        };
         Ok(Recorder {
             path,
             file,
@@ -106,13 +115,27 @@ impl Recorder {
         }
     }
 
-    /// 停下：还没换行的那一行也写出去。
-    pub fn finish(mut self) -> PathBuf {
+    /// 停下：还没换行的那一行也写出去。写不进去（磁盘满了）是错误，记录的末尾不全。
+    pub fn finish(mut self) -> Result<PathBuf> {
         let mut out = String::new();
         self.plain.flush(&mut out);
-        let _ = self.file.write_all(out.as_bytes());
-        self.path
+        (self.file.write_all(out.as_bytes()))
+            .and_then(|()| self.file.flush())
+            .with_context(|| tf!("无法写入 {path}", path = self.path.display()))?;
+        Ok(self.path)
     }
+}
+
+/// 新建一个只有自己能读的文件；已经有了是错误（`AlreadyExists`）。
+fn create_new(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 /// 控制序列读到哪了。
@@ -374,6 +397,20 @@ mod tests {
         let mut out = String::new();
         plain.feed(b"\x1b[Ktus\r\n", &mut out);
         assert_eq!(out, "$ git status\n");
+    }
+
+    #[test]
+    fn 同时开始的记录各用各的文件_停下时写出最后一行() {
+        let dir = std::env::temp_dir().join(format!("kuai-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut one = Recorder::start(&dir, "web", 80, None).unwrap();
+        let two = Recorder::start(&dir, "web", 80, None).unwrap();
+        assert_ne!(one.path(), two.path());
+        one.feed(b"last line", 80).unwrap();
+        let path = one.finish().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "last line\n");
+        assert!(two.finish().unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

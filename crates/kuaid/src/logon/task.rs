@@ -1,6 +1,6 @@
 //! 存着 Windows 密码的任务（任务计划程序的 COM 接口，密码不经命令行、不落文件）。
 //!
-//! 以当前账户、存密码（Password 登录）、最高权限运行固定入口 `~/.kuai/bin/kuai.exe --task-start
+//! 以当前账户、存密码（Password 登录）、普通权限运行固定入口 `~/.kuai/bin/kuai.exe --task-start
 //! $(Arg0)`（升级换版本不用改任务：改任务要再给一次密码）。`Run` 带的参数替换 `$(Arg0)`：转接程序
 //! 拉起常驻进程时是 `now-<随机串>`，注册完核对时是 `check-<随机串>`，动作一开始在 `~/.kuai/run` 里
 //! 留下 `task-<随机串>`，运行的一方等它（[`run_task`]）；开机触发器触发时没有参数，原样传进来。
@@ -11,8 +11,14 @@
 //! - 改过密码以后，`Run` 照样接受，任务起不来，「上次运行结果」不变（日志默认不记）；「上次运行
 //!   时间」只精确到秒，一秒内运行两次也不变，都靠不住。改任务的任何一项（触发器也是）都要再给
 //!   密码，不给报 0x8007052E。
-//! - 开机触发器只有管理员（提权的令牌）注册得了，不然拒绝访问；不带触发器的没提权也能注册，最高
-//!   权限也行。普通用户默认没有「作为批处理作业登录」的权限，注册得了、运行不了。
+//! - 开机触发器只有管理员（提权的令牌）注册得了，不然拒绝访问；不带触发器的没提权也能注册。
+//!   普通用户默认没有「作为批处理作业登录」的权限，注册得了、运行不了。
+//!
+//! 起的常驻进程一律普通权限：管道只按账户认人，没提权的程序也连得上，常驻进程提权就等于把管理员权限
+//! 交给了它们。要提权的活（注册开机触发器）交给提权的转接程序办（见 `super::jobs`）。
+//!
+//! 任务名带账户的 SID：同一台电脑的几个账户各用各的。旧版本的任务名不分账户（[`legacy`]），只认、
+//! 只删运行主体是自己的。
 
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
@@ -32,20 +38,45 @@ use windows::core::BSTR;
 /// 注册完运行一次核对，最多等它起来这么久（平时几十毫秒）
 const VERIFY_WAIT: Duration = Duration::from_secs(10);
 
-/// 任务名。测试实例另起一个（按主目录算），不碰平时那个。
-pub fn name() -> String {
+/// 任务名：带账户的 SID。测试实例另起一个（按主目录算），不碰平时那个。
+pub fn name() -> Result<String> {
+    let sid = crate::pipe::user_sid()?;
+    Ok(match crate::dirs::isolated() {
+        false => format!("Kuai kuaid logon {sid}"),
+        true => format!("Kuai kuaid logon {sid} {:08x}", home_hash()),
+    })
+}
+
+/// 旧版本的任务名（不分账户）。
+fn legacy() -> String {
     match crate::dirs::isolated() {
         false => "Kuai kuaid logon".to_string(),
-        true => {
-            let home = crate::dirs::home_dir().to_string_lossy().to_lowercase();
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for b in home.bytes() {
-                hash ^= u64::from(b);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            format!("Kuai kuaid logon {:08x}", hash as u32)
-        }
+        true => format!("Kuai kuaid logon {:08x}", home_hash()),
     }
+}
+
+fn home_hash() -> u32 {
+    let home = crate::dirs::home_dir().to_string_lossy().to_lowercase();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in home.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash as u32
+}
+
+/// 任务 XML 里的运行主体是不是 `account`（`域\名`）或 `sid`：任务计划程序存哪种写法都有。
+fn owned_by(xml: &str, account: &str, sid: &str) -> bool {
+    let Some(user) =
+        (xml.split_once("<UserId>")).and_then(|(_, rest)| rest.split_once("</UserId>"))
+    else {
+        return false;
+    };
+    let user = user.0.trim().replace("&amp;", "&");
+    let bare = |name: &str| name.rsplit('\\').next().unwrap_or(name).to_lowercase();
+    user.eq_ignore_ascii_case(sid)
+        || user.eq_ignore_ascii_case(account)
+        || (!user.contains('\\') && bare(&user) == bare(account))
 }
 
 /// 有这个任务时它的情况。
@@ -82,33 +113,26 @@ pub fn register(password: &str, boot: bool) -> Result<()> {
     let arguments = crate::term::conpty::command_line(&line);
     // 本人能改、能删：没提权的常驻进程也管得了提权注册的这个（改要再给密码）
     let sddl = format!("D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})");
-    let attempt = |high: bool| {
-        let xml = task_xml(&account, &entry, &arguments, &home, boot, high);
-        // SAFETY: 参数都是有效的 BSTR、VARIANT，调用期间活着
-        unsafe {
-            session.folder.RegisterTask(
-                &BSTR::from(name()),
-                &BSTR::from(xml),
-                TASK_CREATE_OR_UPDATE.0,
-                &Var::text(&account).0,
-                &Var::text(password).0,
-                TASK_LOGON_PASSWORD,
-                &Var::text(&sddl).0,
-            )
-        }
-    };
-    let registered = match attempt(true) {
-        // 没提权的进程注册不了最高权限的话，以普通权限运行
-        Err(err) if err.code().0 as u32 == E_ACCESSDENIED && !crate::win::elevated() => {
-            attempt(false)
-        }
-        other => other,
+    let xml = task_xml(&account, &entry, &arguments, &home, boot);
+    // SAFETY: 参数都是有效的 BSTR、VARIANT，调用期间活着
+    let registered = unsafe {
+        session.folder.RegisterTask(
+            &BSTR::from(name()?),
+            &BSTR::from(xml),
+            TASK_CREATE_OR_UPDATE.0,
+            &Var::text(&account).0,
+            &Var::text(password).0,
+            TASK_LOGON_PASSWORD,
+            &Var::text(&sddl).0,
+        )
     };
     let task = registered.map_err(|err| anyhow!(describe(&err)))?;
     if !run_task(&task, "check", VERIFY_WAIT)? {
         let _ = session.delete();
         bail!("{}", tr("此账户没有「作为批处理作业登录」的权限"));
     }
+    // 旧版本注册的（不分账户、最高权限）：换成了新的，删掉
+    let _ = session.delete_legacy();
     Ok(())
 }
 
@@ -165,14 +189,7 @@ fn describe(err: &windows::core::Error) -> String {
 
 /// 任务的 XML。`high`：最高权限运行（管理员是提权的令牌）。设置照拉起常驻进程的临时任务
 /// （`win_task`）：不限运行时长，用电池时照样运行，优先级正常。
-fn task_xml(
-    account: &str,
-    command: &str,
-    arguments: &str,
-    dir: &str,
-    boot: bool,
-    high: bool,
-) -> String {
+fn task_xml(account: &str, command: &str, arguments: &str, dir: &str, boot: bool) -> String {
     let (account, command, arguments, dir) = (
         crate::win_task::escape(account),
         crate::win_task::escape(command),
@@ -185,10 +202,6 @@ fn task_xml(
         }
         false => "",
     };
-    let level = match high {
-        true => "HighestAvailable",
-        false => "LeastPrivilege",
-    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -199,7 +212,7 @@ fn task_xml(
     <Principal id="Author">
       <UserId>{account}</UserId>
       <LogonType>Password</LogonType>
-      <RunLevel>{level}</RunLevel>
+      <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -248,19 +261,52 @@ impl Session {
         Ok(Session { folder, _com: com })
     }
 
-    /// 这个任务；没有是 None。
+    /// 这个任务；没有是 None。还没换成新名字的，用旧版本注册的那个（运行主体是自己的）。
     fn get(&self) -> Result<Option<IRegisteredTask>> {
+        match self.task(&name()?)? {
+            Some(task) => Ok(Some(task)),
+            None => self.legacy(),
+        }
+    }
+
+    /// 名为 `name` 的任务；没有是 None。
+    fn task(&self, name: &str) -> Result<Option<IRegisteredTask>> {
         // SAFETY: 有效的 BSTR
-        match unsafe { self.folder.GetTask(&BSTR::from(name())) } {
+        match unsafe { self.folder.GetTask(&BSTR::from(name)) } {
             Ok(task) => Ok(Some(task)),
             Err(err) if missing(&err) => Ok(None),
             Err(err) => Err(anyhow!(describe(&err))),
         }
     }
 
+    /// 旧版本注册的任务，运行主体是自己的才算（别的账户的不碰）。
+    fn legacy(&self) -> Result<Option<IRegisteredTask>> {
+        let Some(task) = self.task(&legacy())? else {
+            return Ok(None);
+        };
+        let account = crate::pipe::account_name()?;
+        let sid = crate::pipe::user_sid()?;
+        // SAFETY: 有效的接口
+        let xml = unsafe { task.Xml() }.map_err(|err| anyhow!(describe(&err)))?;
+        Ok(owned_by(&xml.to_string(), &account, &sid).then_some(task))
+    }
+
     fn delete(&self) -> Result<()> {
+        self.remove(&name()?)?;
+        self.delete_legacy()
+    }
+
+    /// 删掉旧版本注册的任务（运行主体是自己的才删）。
+    fn delete_legacy(&self) -> Result<()> {
+        match self.legacy()? {
+            Some(_) => self.remove(&legacy()),
+            None => Ok(()),
+        }
+    }
+
+    fn remove(&self, name: &str) -> Result<()> {
         // SAFETY: 有效的 BSTR
-        match unsafe { self.folder.DeleteTask(&BSTR::from(name()), 0) } {
+        match unsafe { self.folder.DeleteTask(&BSTR::from(name), 0) } {
             Err(err) if !missing(&err) => Err(anyhow!(describe(&err))),
             _ => Ok(()),
         }
@@ -325,30 +371,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 任务的_xml_存密码_最高权限_开机触发器可选_转义() {
+    fn 任务的_xml_存密码_普通权限_开机触发器可选_转义() {
         let xml = task_xml(
             r"PC\A&B",
             r"C:\Users\A&B\.kuai\bin\kuai.exe",
             "--task-start $(Arg0)",
             r"C:\Users\A&B",
             true,
-            true,
         );
         assert!(xml.contains(r"<UserId>PC\A&amp;B</UserId>"));
         assert!(xml.contains("<LogonType>Password</LogonType>"));
-        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
         assert!(xml.contains("<BootTrigger>"));
         assert!(xml.contains("<Arguments>--task-start $(Arg0)</Arguments>"));
         assert!(xml.contains(r"<Command>C:\Users\A&amp;B\.kuai\bin\kuai.exe</Command>"));
-        let plain = task_xml(
-            "PC\\a",
-            "k.exe",
-            "--task-start $(Arg0)",
-            "C:\\",
-            false,
-            false,
-        );
+        let plain = task_xml("PC\\a", "k.exe", "--task-start $(Arg0)", "C:\\", false);
         assert!(!plain.contains("<Triggers>"));
-        assert!(plain.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+    }
+
+    #[test]
+    fn 旧任务只认运行主体是自己的() {
+        let xml = |user: &str| format!("<Principal><UserId>{user}</UserId></Principal>");
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert!(owned_by(&xml(r"PC\Ann"), r"PC\ann", sid));
+        assert!(owned_by(&xml(sid), r"PC\ann", sid));
+        assert!(owned_by(&xml("Ann"), r"PC\ann", sid));
+        assert!(!owned_by(&xml(r"PC\Bob"), r"PC\ann", sid));
+        assert!(!owned_by(&xml("S-1-5-21-1-2-3-1002"), r"PC\ann", sid));
+        assert!(!owned_by("<Task/>", r"PC\ann", sid));
     }
 }

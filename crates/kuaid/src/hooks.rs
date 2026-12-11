@@ -168,7 +168,8 @@ struct Found<'a> {
     files: &'a Path,
     cwd: &'a Path,
     /// 参数是命令前面设的环境变量
-    codex_notify: fn(&[(String, String)]) -> Notify,
+    /// 预设命令运行时用户的 Codex 配的 `notify`（[`codex_notify_set`]）
+    codex_notify: fn(&str) -> Notify,
 }
 
 /// 用户的 Codex 配的 `notify`。
@@ -204,7 +205,7 @@ fn with_hooks(command: &str, found: &Found) -> Option<String> {
                 return None;
             }
             let mut words = vec![forward(found.entry), "hook".into(), "codex".into()];
-            match (found.codex_notify)(&fr_core::task::command_env(command)) {
+            match (found.codex_notify)(command) {
                 Notify::None => {}
                 Notify::Command(theirs) => {
                     words.push("--".into());
@@ -341,15 +342,18 @@ fn forward(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// 用户的 Codex 配的 `notify`：`CODEX_HOME`（命令前面设的优先）下 `config.toml` 的顶层。
-fn codex_notify_set(env: &[(String, String)]) -> Notify {
-    let home = (env.iter().rev().find(|(name, _)| name == "CODEX_HOME"))
-        .map(|(_, value)| match value.strip_prefix("~/") {
-            Some(rest) => crate::dirs::home_dir().join(rest),
-            None => PathBuf::from(value),
-        })
-        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
-        .unwrap_or_else(|| crate::dirs::home_dir().join(".codex"));
+/// 用户的 Codex 配的 `notify`：预设命令 `command` 运行时的 `CODEX_HOME`（和模型、信任同一套：登录
+/// shell 里设的、命令前面写的，见 [`crate::launch_env::Env`]）下 `config.toml` 的顶层。环境读不到、
+/// 目录认不出时说不准，回 [`Notify::Unknown`]：不接管用户的 `notify`。
+fn codex_notify_set(command: &str) -> Notify {
+    let env = crate::launch_env::Env::for_command(command);
+    if env.check().is_err() {
+        return Notify::Unknown;
+    }
+    let home = match env.dir("CODEX_HOME") {
+        Ok(dir) => dir.unwrap_or_else(|| env.home().join(".codex")),
+        Err(_) => return Notify::Unknown,
+    };
     let text = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
     top_level_notify(&text)
 }

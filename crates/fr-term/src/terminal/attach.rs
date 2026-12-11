@@ -166,18 +166,18 @@ fn to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// 本机终端：每样东西在本机的路径。图片转好格式存到临时目录里（顺手清掉以前存的、已经过期的）。
-/// 在后台调。
+/// 本机终端：每样东西在本机的路径。图片转好格式存到只给自己的目录里（[`fr_ui::copies::paste_dir`]，
+/// 顺手清掉以前存的、已经过期的）。在后台调。
 pub fn local_paths(items: Vec<Attachment>) -> Result<Vec<String>, String> {
-    let dir = std::env::temp_dir().join("kuai").join("paste");
+    let failed = |err: std::io::Error| tf!("无法保存图片：{err}", err);
     items
         .into_iter()
         .map(|item| match item {
             Attachment::File(path) => Ok(path.to_string_lossy().into_owned()),
             Attachment::Image { name, image } => {
                 let bytes = image_bytes(image)?;
-                let path = save_image(&dir, &name, &bytes)
-                    .map_err(|err| tf!("无法保存图片：{err}", err))?;
+                let dir = fr_ui::copies::paste_dir().map_err(failed)?;
+                let path = save_image(&dir, &name, &bytes).map_err(failed)?;
                 Ok(path.to_string_lossy().into_owned())
             }
         })
@@ -194,10 +194,12 @@ fn save_image(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> 
             1 => dir.join(name),
             n => dir.join(format!("{stem}-{n}.{ext}")),
         };
-        let created = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // 只给自己读写（目录已经是只给自己的，这里再守一层）
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let created = options.open(&path);
         match created {
             Ok(mut file) => {
                 std::io::Write::write_all(&mut file, bytes)?;

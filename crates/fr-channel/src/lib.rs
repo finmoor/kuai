@@ -587,10 +587,13 @@ impl Channel {
         self.open_whole(repo, path, limit, true)
     }
 
-    /// 跑 git 的那台电脑上 git 的版本号（主机上的握手时 kuaid 报过）；认不出是 None。
+    /// 跑 git 的那台电脑上 git 的版本号（握手时 kuaid 报过）；认不出是 None。本机仓库的读写也由本机
+    /// 的 kuaid 执行，看它报的；还没连上它时才看这个进程找到的。
     pub fn git_version(&self) -> Option<(u32, u32, u32)> {
         match self {
-            Channel::Local => fr_core::git::local_version(),
+            Channel::Local => remote::Connection::shared_local_ready()
+                .and_then(|conn| fr_core::git::parse_version(&conn.hello.git))
+                .or_else(fr_core::git::local_version),
             Channel::Remote(conn) => fr_core::git::parse_version(&conn.hello.git),
         }
     }
@@ -709,14 +712,37 @@ impl Channel {
 
     /// 建目录（路径上缺的一起建）；已经有了就失败。
     pub fn fs_mkdir(&self, repo: &str, path: &str) -> BoxFuture<'static, Result<()>> {
+        self.fs_mkdir_mode(repo, path, None)
+    }
+
+    /// 同 [`Self::fs_mkdir`]，按 `mode` 的权限位建（见 [`fr_core::files::make_dir_mode`]）。旧版
+    /// kuaid 不认 `mode`，照它自己的 umask 建：先看 [`Self::creates_with_mode`]。
+    pub fn fs_mkdir_mode(
+        &self,
+        repo: &str,
+        path: &str,
+        mode: Option<u32>,
+    ) -> BoxFuture<'static, Result<()>> {
         match self {
             Channel::Local => {
                 let (repo, path) = (repo.to_string(), path.to_string());
-                local::blocking(move || fr_core::files::make_dir(&repo, &path))
+                local::blocking(move || fr_core::files::make_dir_mode(&repo, &path, mode))
             }
             Channel::Remote(conn) => {
-                conn.fs_simple(m::FS_MKDIR, json!({ "repo": repo, "path": path }))
+                let mut params = json!({ "repo": repo, "path": path });
+                if let Some(mode) = mode {
+                    params["mode"] = json!(mode);
+                }
+                conn.fs_simple(m::FS_MKDIR, params)
             }
+        }
+    }
+
+    /// 新建目录、文件时给的权限位主机上照着建（能力 `fs_mode`）。本机的一直照着建。
+    pub fn creates_with_mode(&self) -> bool {
+        match self {
+            Channel::Local => true,
+            Channel::Remote(conn) => conn.can(fr_core::protocol::CAP_FS_MODE),
         }
     }
 
@@ -758,7 +784,9 @@ impl Channel {
         }
     }
 
-    /// 把 `bytes` 写到文件的 `offset` 那里，别的地方不动；`create` 为真时文件不在就新建。
+    /// 把 `bytes` 写到文件的 `offset` 那里，别的地方不动；`create` 为真时文件不在就新建。`id`
+    /// 不是 0 时主机上这个路径已换成别的文件就不写（见 [`fr_core::files::write_at`]；旧版 kuaid
+    /// 不认，照写）。
     ///
     /// 同一个文件的写入按调用的先后做：kuaid 那边排着队，本机的当场写完。
     pub fn fs_pwrite(
@@ -768,34 +796,42 @@ impl Channel {
         offset: u64,
         bytes: Vec<u8>,
         create: bool,
+        id: u64,
     ) -> BoxFuture<'static, Result<FsStat>> {
         match self {
-            Channel::Local => {
-                futures::future::ready(fr_core::files::write_at(repo, path, offset, &bytes, create))
-                    .boxed()
-            }
+            Channel::Local => futures::future::ready(fr_core::files::write_at(
+                repo, path, offset, &bytes, create, id,
+            ))
+            .boxed(),
             Channel::Remote(conn) => {
-                let params =
+                let mut params =
                     json!({ "repo": repo, "path": path, "offset": offset, "create": create });
+                if id != 0 {
+                    params["id"] = json!(id);
+                }
                 conn.fs_call(m::FS_PWRITE, params, bytes)
             }
         }
     }
 
-    /// 把 `bytes` 接到文件末尾，按主机上这时候的末尾（见 [`fr_core::files::append`]）。先后同
-    /// [`Self::fs_pwrite`]。
+    /// 把 `bytes` 接到文件末尾，按主机上这时候的末尾（见 [`fr_core::files::append`]）。`id`、
+    /// 先后同 [`Self::fs_pwrite`]。
     pub fn fs_append(
         &self,
         repo: &str,
         path: &str,
         bytes: Vec<u8>,
+        id: u64,
     ) -> BoxFuture<'static, Result<FsStat>> {
         match self {
             Channel::Local => {
-                futures::future::ready(fr_core::files::append(repo, path, &bytes)).boxed()
+                futures::future::ready(fr_core::files::append(repo, path, &bytes, id)).boxed()
             }
             Channel::Remote(conn) => {
-                let params = json!({ "repo": repo, "path": path, "append": true });
+                let mut params = json!({ "repo": repo, "path": path, "append": true });
+                if id != 0 {
+                    params["id"] = json!(id);
+                }
                 conn.fs_call(m::FS_PWRITE, params, bytes)
             }
         }
@@ -820,21 +856,54 @@ impl Channel {
         }
     }
 
-    /// 把文件截短或接长到 `size`。`new` 为真是新建一个文件：已经有了就失败。
+    /// 把已有的文件截短或接长到 `size`。`id` 同 [`Self::fs_pwrite`]。
     pub fn fs_resize(
         &self,
         repo: &str,
         path: &str,
         size: u64,
+        id: u64,
+    ) -> BoxFuture<'static, Result<FsStat>> {
+        self.resize_with(repo, path, size, false, None, id)
+    }
+
+    /// 把文件截短或接长到 `size`。`new` 为真是新建一个文件（已经有了就失败），按 `mode` 的权限位
+    /// 建（同 [`Self::fs_mkdir_mode`]）。
+    pub fn fs_resize_mode(
+        &self,
+        repo: &str,
+        path: &str,
+        size: u64,
         new: bool,
+        mode: Option<u32>,
+    ) -> BoxFuture<'static, Result<FsStat>> {
+        self.resize_with(repo, path, size, new, mode, 0)
+    }
+
+    fn resize_with(
+        &self,
+        repo: &str,
+        path: &str,
+        size: u64,
+        new: bool,
+        mode: Option<u32>,
+        id: u64,
     ) -> BoxFuture<'static, Result<FsStat>> {
         match self {
             Channel::Local => {
                 let (repo, path) = (repo.to_string(), path.to_string());
-                local::blocking(move || fr_core::files::resize(&repo, &path, size, new))
+                local::blocking(move || {
+                    fr_core::files::resize_mode(&repo, &path, size, new, mode, id)
+                })
             }
             Channel::Remote(conn) => {
-                let params = json!({ "repo": repo, "path": path, "size": size, "new": new });
+                let mut params = json!({ "repo": repo, "path": path, "size": size, "new": new });
+                if let Some(mode) = mode {
+                    params["mode"] = json!(mode);
+                }
+                if id != 0 {
+                    params["id"] = json!(id);
+                }
                 conn.fs_call(m::FS_RESIZE, params, Vec::new())
             }
         }
@@ -942,7 +1011,7 @@ impl Channel {
         match self {
             Channel::Local => {
                 let source = fr_core::files::resolve_inside(repo, path);
-                UploadStream::spawn(move |tx| local::copy(&source?, &dest, true, tx))
+                UploadStream::spawn(move |tx| local::copy(&source?, &dest, true, None, tx))
             }
             Channel::Remote(conn) => conn.fs_download(repo, path, dest),
         }
@@ -960,9 +1029,28 @@ impl Channel {
         match self {
             Channel::Local => {
                 let dest = fr_core::files::resolve_inside(repo, path);
-                UploadStream::spawn(move |tx| local::copy(&source, &dest?, overwrite, tx))
+                UploadStream::spawn(move |tx| local::copy(&source, &dest?, overwrite, None, tx))
             }
-            Channel::Remote(conn) => conn.fs_upload(repo, path, source, overwrite),
+            Channel::Remote(conn) => conn.fs_upload(repo, path, source, overwrite, None),
+        }
+    }
+
+    /// 用本机的 `source` 换掉仓库里已有的 `path`：传完时它得还是 `expect` 那个样子（上传前看到、
+    /// 用户确认过的），不然不换、报错（[`fr_core::protocol::FilePut::expect`]）。旧版 kuaid 不认，
+    /// 照样换。
+    pub fn fs_upload_over(
+        &self,
+        repo: &str,
+        path: &str,
+        source: PathBuf,
+        expect: FsExpect,
+    ) -> UploadStream {
+        match self {
+            Channel::Local => {
+                let dest = fr_core::files::resolve_inside(repo, path);
+                UploadStream::spawn(move |tx| local::copy(&source, &dest?, true, Some(expect), tx))
+            }
+            Channel::Remote(conn) => conn.fs_upload(repo, path, source, true, Some(expect)),
         }
     }
 }

@@ -13,6 +13,7 @@ use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -83,8 +84,8 @@ impl FormPage {
             .update(cx, |form, cx| form.set_ssh_group(Some(group), window, cx));
     }
 
-    /// 「返回」：添加到一半的不留（连上了的留着）。
-    fn back(&mut self, cx: &mut Context<Self>) {
+    /// 「返回」：添加到一半的不留（连上了的留着）。点左边的分组离开表单也走这里。
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         match self.mode {
             Mode::Add => self.form.update(cx, |form, cx| form.close(cx)),
             Mode::Edit(_) => cx.emit(FormEvent::Close),
@@ -196,9 +197,15 @@ impl FormPage {
     /// 连上以后、改已有的主机时的去处。
     fn open_buttons(&self, id: &str, cx: &mut Context<Self>) -> Div {
         let term = id.to_string();
+        // 终端按存着的设置连：表单改了没存时打开的不是表单里的，先存
+        let dirty = self.form.read(cx).dirty(cx);
         let terminal = Button::new("form-terminal")
             .primary()
             .label(tr("打开终端"))
+            .disabled(dirty)
+            .when(dirty, |button| {
+                button.tooltip(tr("有未保存的修改。保存后按新设置连接。"))
+            })
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormEvent::Terminal(term.clone()))));
         h_flex().flex_wrap().gap(px(8.)).pt(px(6.)).child(terminal)
     }

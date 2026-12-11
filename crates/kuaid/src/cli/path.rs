@@ -19,6 +19,53 @@ pub fn split(path: &str) -> (String, String) {
     }
 }
 
+/// 删除、覆盖用的 [`absolute`]：`..` 照目标主机的规矩认，不照字面去掉。Windows 上系统本来就照字面
+/// 去掉；Linux、macOS 上 `a/链接/..` 回到的是链接目标的上一级：这台电脑上的把 `..` 之前的部分在磁盘上
+/// 解析（最后一段是链接时照旧删链接本身），经 `--host` 在这类主机上的碰不到那台主机的磁盘，含 `..`
+/// 的拒绝。
+pub fn absolute_exact(path: &str) -> anyhow::Result<String> {
+    match client::remote() {
+        Some(remote) => Ok(Place::exact(remote, path)?.full()),
+        None => local_exact(path),
+    }
+}
+
+/// 同 [`split`]，按 [`absolute_exact`] 的规矩。
+pub fn split_exact(path: &str) -> anyhow::Result<(String, String)> {
+    match client::remote() {
+        Some(remote) => Ok(Place::exact(remote, path)?.split()),
+        None => Ok(local_split(&local_exact(path)?)),
+    }
+}
+
+/// 这台电脑上的，`..` 照系统的规矩：见 [`absolute_exact`]。
+fn local_exact(path: &str) -> anyhow::Result<String> {
+    if cfg!(windows) {
+        return Ok(local(path));
+    }
+    use std::path::{Component, Path, PathBuf};
+    let given = Path::new(path);
+    let full = match given.is_absolute() {
+        true => given.to_path_buf(),
+        false => std::env::current_dir()
+            .map(|dir| dir.join(given))
+            .unwrap_or_else(|_| given.to_path_buf()),
+    };
+    let parts: Vec<Component> = full.components().collect();
+    let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) else {
+        return Ok(local(path));
+    };
+    let head: PathBuf = parts[..=last].iter().collect();
+    let mut real = std::fs::canonicalize(&head)
+        .map_err(|_| super::out::usage(fr_core::tf!("路径无效：{path}", path = path)))?;
+    for part in &parts[last + 1..] {
+        if let Component::Normal(name) = part {
+            real.push(name);
+        }
+    }
+    Ok(real.to_string_lossy().into_owned())
+}
+
 /// 这台电脑上的：相对当前目录。
 fn local(path: &str) -> String {
     let path = std::path::Path::new(path);
@@ -107,6 +154,18 @@ impl Place {
             parts,
             windows,
         }
+    }
+
+    /// 同 [`Place::on`]，但 Linux 这类主机上含 `..` 的拒绝（见 [`absolute_exact`]）。
+    fn exact(remote: &Remote, path: &str) -> anyhow::Result<Place> {
+        let parent = !remote.windows && path.split('/').any(|part| part == "..");
+        if parent {
+            return Err(super::out::usage(fr_core::tf!(
+                "经 --host 删除、写入时，路径不能含 ..：{path}",
+                path = path
+            )));
+        }
+        Ok(Place::on(remote, path))
     }
 
     fn full(&self) -> String {
@@ -209,5 +268,55 @@ mod tests {
             home: String::new(),
         };
         assert_eq!(Place::on(&bare, "x").full(), "/x");
+    }
+
+    #[test]
+    fn 删除写入的路径_linux_主机上含点点的拒绝_windows_照字面() {
+        let linux = Remote {
+            windows: false,
+            home: "/home/dev".into(),
+        };
+        assert!(Place::exact(&linux, "~/x/../y").is_err());
+        assert!(Place::exact(&linux, "../y").is_err());
+        assert_eq!(
+            Place::exact(&linux, "~/x/y").unwrap().full(),
+            "/home/dev/x/y"
+        );
+        // 名字里带两个点的不算
+        assert_eq!(
+            Place::exact(&linux, "a..b").unwrap().full(),
+            "/home/dev/a..b"
+        );
+        let windows = Remote {
+            windows: true,
+            home: "C:/Users/dev".into(),
+        };
+        assert_eq!(
+            Place::exact(&windows, r"~\..\other").unwrap().full(),
+            r"C:\Users\other"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 这台电脑上_点点经过链接回到链接目标的上一级() {
+        let base = std::env::temp_dir().join(format!("kuai-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real").join("sub")).unwrap();
+        std::os::unix::fs::symlink(base.join("real").join("sub"), base.join("link")).unwrap();
+        let given = format!("{}/link/../x.txt", base.display());
+        let real = std::fs::canonicalize(base.join("real")).unwrap();
+        assert_eq!(
+            local_exact(&given).unwrap(),
+            real.join("x.txt").to_string_lossy()
+        );
+        // 照字面会去掉 link 和 ..，指到 base 下面
+        assert_eq!(local(&given), base.join("x.txt").to_string_lossy());
+        // 最后一段是链接的，照旧是链接本身
+        let link = format!("{}/link", base.display());
+        assert_eq!(local_exact(&link).unwrap(), link);
+        // 不存在的目录上的 .. 说不清
+        assert!(local_exact(&format!("{}/none/../x", base.display())).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

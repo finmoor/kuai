@@ -59,6 +59,9 @@ pub enum Start {
         repo: Option<String>,
         /// 终端预设的 id
         preset: Option<String>,
+        /// 模型、思考深度（「设为定时任务」带过来的；空的是按程序设置）
+        model: String,
+        effort: String,
         prompt: String,
     },
     Edit {
@@ -357,21 +360,27 @@ impl TaskEditor {
             state
         };
         let hosts = app.read(cx).task_hosts();
+        let mut picked = (String::new(), String::new());
         let (machine, existing, copy, repo, preset_id, prompt_text) = match start {
             // 不替人选位置：没带主机（任务页的「+」）、带的那台现在连不上的，主机和仓库都空着
             Start::New {
                 machine,
                 repo,
                 preset,
+                model,
+                effort,
                 prompt,
-            } => (
-                machine.filter(|m| hosts.contains(m)),
-                None,
-                false,
-                repo,
-                preset,
-                prompt,
-            ),
+            } => {
+                picked = (model, effort);
+                (
+                    machine.filter(|m| hosts.contains(m)),
+                    None,
+                    false,
+                    repo,
+                    preset,
+                    prompt,
+                )
+            }
             // 没选仓库的任务：仓库空着
             Start::Edit { machine, task } => {
                 let repo = (!task.repo.is_empty()).then(|| task.repo.clone());
@@ -422,10 +431,11 @@ impl TaskEditor {
         if !prompt_text.is_empty() {
             prompt.update(cx, |state, cx| state.set_value(prompt_text, window, cx));
         }
+        let (picked_model, picked_effort) = picked;
         let task_model = existing
             .as_ref()
             .map(|t| t.model.clone())
-            .unwrap_or_default();
+            .unwrap_or(picked_model);
         let model = input(&task_model, tr("留空使用程序设置"), window, cx);
         // 命令是自定义的任务：编辑、复制时接着是自定义，输入框里是存的命令
         let custom = existing.as_ref().is_some_and(|task| task.custom);
@@ -577,7 +587,7 @@ impl TaskEditor {
             trust: false,
             preset: PresetRef::default(),
             model: String::new(),
-            effort: String::new(),
+            effort: picked_effort,
             confirm: Confirm::Default,
             launch: task::compose("", None, "", "", Confirm::Default),
             custom: false,
@@ -823,12 +833,8 @@ impl TaskEditor {
 
     /// 列表里的模型，按搜索框里的筛过，分好组：（组名, 模型）。
     fn model_groups(&self, cx: &App) -> Vec<(String, Vec<ModelInfo>)> {
-        let query = self.model_query.read(cx).value().trim().to_lowercase();
-        let hit = |model: &ModelInfo| {
-            query.is_empty()
-                || model.id.to_lowercase().contains(&query)
-                || model.name.to_lowercase().contains(&query)
-        };
+        let query = self.model_query.read(cx).value().to_string();
+        let hit = |model: &ModelInfo| fr_ui::ui::model_hit(&query, &model.id, &model.name, "");
         let mut groups: Vec<(String, Vec<ModelInfo>)> = Vec::new();
         let mut add = |group: String, model: ModelInfo| match groups.last_mut() {
             Some((name, models)) if *name == group => models.push(model),
@@ -1143,10 +1149,7 @@ impl TaskEditor {
                 .map(|book| super::new_task_id(&book.file))
                 .unwrap_or_else(|| super::new_task_id(&Default::default())),
         };
-        // 仅一次的任务运行过就停用了：改了时间算重新安排，重新启用；没改时间保持原样（可能是人暂停的）
-        let enabled = self.editing.as_ref().is_none_or(|task| {
-            task.enabled || (matches!(schedule, Schedule::Once { .. }) && schedule != task.schedule)
-        });
+        let enabled = (self.editing.as_ref()).is_none_or(|task| task.enabled_after(&schedule));
         // 替程序信任运行的目录：程序会问信任时都替它记着（新建的工作树也先信任），除非提示了「尚未
         // 信任」又把「保存时信任此目录」取消了。任务目录一律信任
         let asks = self
@@ -1218,6 +1221,7 @@ impl TaskEditor {
             .flatten();
         let ops = vec![TaskOp::Set {
             task: Box::new(task),
+            new: self.editing.is_none(),
         }];
         let done = self
             .app

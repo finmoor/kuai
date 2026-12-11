@@ -53,9 +53,31 @@ impl Program {
         }
     }
 
-    /// 安装的命令；没有的（Antigravity CLI）照它官网的说明装。
-    pub fn install(self) -> Option<String> {
-        self.package().map(|package| format!("npm i -g {package}"))
+    /// 终端里运行的程序名 `bin` 是哪一家。
+    pub fn of_bin(bin: &str) -> Option<Program> {
+        ALL.into_iter().find(|program| program.bin() == bin)
+    }
+
+    /// 安装的命令，和装的时候要不要 Node.js、npm；没有的（Antigravity CLI）照它官网的说明装。终端里
+    /// 找不到程序的提示、「AI 程序」的安装按钮都用它。`windows`：装在 Windows 主机上。
+    ///
+    /// Claude Code 用官方安装脚本：不要 Node.js，普通用户就能装（新开的 VPS 上常没有 npm，系统源的
+    /// Node.js 又不够新，普通用户全局安装还没有权限）。Windows 上交给 `powershell` 跑：终端里可能是
+    /// PowerShell、命令提示符或 Git Bash，哪种里都能直接运行。OpenCode 2 在 `@opencode/cli` 上
+    /// （`opencode-ai` 还停在 1.x）。
+    pub fn install(self, windows: bool) -> Option<(&'static str, bool)> {
+        match (self, windows) {
+            (Program::Claude, false) => {
+                Some(("curl -fsSL https://claude.ai/install.sh | bash", false))
+            }
+            (Program::Claude, true) => Some((
+                r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
+                false,
+            )),
+            (Program::Codex, _) => Some(("npm install -g @openai/codex", true)),
+            (Program::Opencode, _) => Some(("npm install -g @opencode/cli", true)),
+            (Program::Agy, _) => None,
+        }
     }
 
     /// 更新的命令：程序自己的（Claude Code 不论用什么装的都认 `claude update`），没有的用 npm。
@@ -175,6 +197,22 @@ pub fn newer(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 安装命令按系统给_npm_装的和查新版用同一个包() {
+        assert_eq!(Program::of_bin("opencode"), Some(Program::Opencode));
+        assert_eq!(Program::of_bin("vim"), None);
+        let (claude, npm) = Program::Claude.install(false).unwrap();
+        assert!(claude.contains("install.sh") && !npm, "不要 Node.js");
+        let (claude, npm) = Program::Claude.install(true).unwrap();
+        assert!(claude.starts_with("powershell") && claude.contains("install.ps1") && !npm);
+        for program in [Program::Codex, Program::Opencode] {
+            let (command, npm) = program.install(false).unwrap();
+            assert!(npm);
+            assert!(command.ends_with(program.package().unwrap()), "{command}");
+        }
+        assert_eq!(Program::Agy.install(false), None);
+    }
 
     #[test]
     fn 版本号_从输出里认_比新旧() {

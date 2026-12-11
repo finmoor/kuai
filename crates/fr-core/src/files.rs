@@ -18,7 +18,7 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Context as _, Result, bail};
 
 use crate::i18n::tr;
-use crate::protocol::{FsEntry, FsSpace, FsStat, FsWrite, FsWritten, SubRepos};
+use crate::protocol::{FsEntry, FsExpect, FsSpace, FsStat, FsWrite, FsWritten, SubRepos};
 use crate::tf;
 
 /// 一次最多读这么多字节；更大的文件分几次读。
@@ -91,7 +91,49 @@ fn stat_of(meta: &Metadata, full: &Path) -> FsStat {
         mtime: mtime(meta),
         readonly: readonly(meta, full),
         mode: mode_of(meta),
+        id: identity(meta),
     }
+}
+
+/// 同 [`stat_of`]，用打开着的 `file`：Windows 上身份只能从句柄取。
+fn stat_of_file(file: &File, full: &Path) -> std::io::Result<FsStat> {
+    let mut stat = stat_of(&file.metadata()?, full);
+    #[cfg(windows)]
+    {
+        let info = winapi_util::file::information(file)?;
+        stat.id = (info.volume_serial_number().rotate_left(32) ^ info.file_index()).max(1);
+    }
+    Ok(stat)
+}
+
+/// 文件身份（见 [`FsStat::id`]）。Windows 上从元数据取不到，是 0。
+#[cfg(unix)]
+fn identity(meta: &Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    (meta.dev().rotate_left(32) ^ meta.ino()).max(1)
+}
+
+#[cfg(not(unix))]
+fn identity(_: &Metadata) -> u64 {
+    0
+}
+
+/// 打开着的 `file` 还是身份为 `id` 的那个文件（0 不查）。不是就报「句柄已失效」（Linux 的
+/// `ESTALE`、Windows 的 `ERROR_FILE_INVALID`）：映射盘上开着旧文件的程序，主机上这个路径已换成
+/// 别的文件，写进去会写坏新文件。
+fn check_identity(file: &File, full: &Path, id: u64) -> std::io::Result<()> {
+    if id == 0 {
+        return Ok(());
+    }
+    let now = stat_of_file(file, full)?.id;
+    if now == 0 || now == id {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    let code = libc::ESTALE;
+    #[cfg(windows)]
+    let code = 1006; // ERROR_FILE_INVALID
+    Err(std::io::Error::from_raw_os_error(code))
 }
 
 /// 权限位；Windows 上没有，是 0。
@@ -130,6 +172,12 @@ fn stat_at(full: &Path) -> Result<FsStat> {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(FsStat::default()),
         Err(err) => Err(err).with_context(|| tf!("无法读取 {path}", path = full.display())),
     }
+}
+
+/// 磁盘上的 `full` 还是 `expect` 那个样子（在，修改时间、大小都一样）。读不了算不是。
+pub fn unchanged(full: &Path, expect: FsExpect) -> bool {
+    stat_at(full)
+        .is_ok_and(|now| now.exists && now.mtime == expect.mtime && now.size == expect.size)
 }
 
 /// 是不是 Git 的数据目录的名字。照 git 自己的认法（core.protectNTFS、core.protectHFS，所有平台
@@ -263,6 +311,7 @@ fn list_at(full: &Path, all: bool, confine: Option<&Path>) -> Result<Vec<FsEntry
             mtime: stat.mtime,
             readonly: stat.readonly,
             mode: stat.mode,
+            id: stat.id,
         });
     }
     Ok(listed)
@@ -496,6 +545,11 @@ fn replace(
     }
 }
 
+/// 另存、导出到本机选的位置：先写到旁边再换，写到一半出错（盘满）原来的文件还在（见 [`replace`]）。
+pub fn save_as(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(target, bytes, false, || true).map(|_| ())
+}
+
 /// 改名，`to` 已经有了就失败（AlreadyExists）。Linux 和 Windows 上是一步完成的：检查和改名之间
 /// 别人建了同名的也不会被盖掉。内核太老、文件系统不支持时退回先看一眼再改，中间有很短的空当。
 pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -566,11 +620,28 @@ fn keep_owner(temp: &Path, meta: &Metadata) {
 
 /// 建目录（路径上缺的一起建）；已经有了就失败。
 pub fn make_dir(repo: &str, path: &str) -> Result<()> {
+    make_dir_mode(repo, path, None)
+}
+
+/// 同 [`make_dir`]，`mode` 是要的权限位（Linux 映射里的程序建目录时给的，已去掉它的 umask）。
+/// 建的时候就按它建，不先建宽了再改；主机进程的 umask 照样再去掉一些，只会更严。Windows 上不管。
+pub fn make_dir_mode(repo: &str, path: &str, mode: Option<u32>) -> Result<()> {
     let full = resolve_inside(repo, path)?;
     if fs::symlink_metadata(&full).is_ok() {
         bail!("{}", tf!("{path} 已存在", path));
     }
-    fs::create_dir_all(&full).with_context(|| tf!("无法创建 {path}", path = full.display()))
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(mode & 0o7777);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    builder
+        .create(&full)
+        .with_context(|| tf!("无法创建 {path}", path = full.display()))
 }
 
 /// 永久删除：目录连里面的一起删；符号链接只删链接本身。
@@ -619,8 +690,16 @@ pub fn rename(repo: &str, from: &str, to: &str) -> Result<()> {
 }
 
 /// 把 `bytes` 写到文件的 `offset` 那里，文件不够长就接长；别的地方不动。`create` 为真时文件不在
-/// 就新建，否则文件不在是出错。返回写完以后文件的情况。
-pub fn write_at(repo: &str, path: &str, offset: u64, bytes: &[u8], create: bool) -> Result<FsStat> {
+/// 就新建，否则文件不在是出错。`id` 不是 0 时只写身份是它的那个文件（见 [`check_identity`]）。
+/// 返回写完以后文件的情况。
+pub fn write_at(
+    repo: &str,
+    path: &str,
+    offset: u64,
+    bytes: &[u8],
+    create: bool,
+    id: u64,
+) -> Result<FsStat> {
     let full = resolve_inside(repo, path)?;
     let failed = || tf!("无法写入 {path}", path = full.display());
     let mut file = fs::OpenOptions::new()
@@ -628,24 +707,26 @@ pub fn write_at(repo: &str, path: &str, offset: u64, bytes: &[u8], create: bool)
         .create(create)
         .open(&full)
         .with_context(failed)?;
+    check_identity(&file, &full, id).with_context(failed)?;
     if !bytes.is_empty() {
         file.seek(SeekFrom::Start(offset)).with_context(failed)?;
         file.write_all(bytes).with_context(failed)?;
     }
-    Ok(stat_of(&file.metadata().with_context(failed)?, &full))
+    stat_of_file(&file, &full).with_context(failed)
 }
 
 /// 把 `bytes` 接到文件末尾（按主机上这时候的末尾，`O_APPEND`）：别的程序同时也在往里追加时不会
-/// 盖掉它们写的。返回写完以后文件的情况。
-pub fn append(repo: &str, path: &str, bytes: &[u8]) -> Result<FsStat> {
+/// 盖掉它们写的。`id` 同 [`write_at`]。返回写完以后文件的情况。
+pub fn append(repo: &str, path: &str, bytes: &[u8], id: u64) -> Result<FsStat> {
     let full = resolve_inside(repo, path)?;
     let failed = || tf!("无法写入 {path}", path = full.display());
     let mut file = fs::OpenOptions::new()
         .append(true)
         .open(&full)
         .with_context(failed)?;
+    check_identity(&file, &full, id).with_context(failed)?;
     file.write_all(bytes).with_context(failed)?;
-    Ok(stat_of(&file.metadata().with_context(failed)?, &full))
+    stat_of_file(&file, &full).with_context(failed)
 }
 
 /// 改权限位（`mode & 0o7777`）。Windows 上只有只读属性：属主没有写权限就设上，有就去掉；目录不动。
@@ -673,19 +754,39 @@ pub fn set_mode(repo: &str, path: &str, mode: u32) -> Result<FsStat> {
 
 /// 把文件截短或接长到 `size` 字节。`new` 为真是新建一个文件：已经有了就失败。
 pub fn resize(repo: &str, path: &str, size: u64, new: bool) -> Result<FsStat> {
+    resize_mode(repo, path, size, new, None, 0)
+}
+
+/// 同 [`resize`]，新建时按 `mode` 的权限位建（见 [`make_dir_mode`]）。`id` 同 [`write_at`]。
+pub fn resize_mode(
+    repo: &str,
+    path: &str,
+    size: u64,
+    new: bool,
+    mode: Option<u32>,
+    id: u64,
+) -> Result<FsStat> {
     let full = resolve_inside(repo, path)?;
     let failed = || tf!("无法写入 {path}", path = full.display());
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(new)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(new);
+    #[cfg(unix)]
+    if let Some(mode) = mode.filter(|_| new) {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(mode & 0o7777);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let file = options
         .open(&full)
         // 系统给的错误留在后面：映射到本机的盘要按错误码分辨是「已存在」还是别的
         .map_err(|err| match err.kind() {
             ErrorKind::AlreadyExists => anyhow::Error::new(err).context(tf!("{path} 已存在", path)),
             _ => anyhow::Error::new(err).context(failed()),
         })?;
+    check_identity(&file, &full, id).with_context(failed)?;
     file.set_len(size).with_context(failed)?;
-    Ok(stat_of(&file.metadata().with_context(failed)?, &full))
+    stat_of_file(&file, &full).with_context(failed)
 }
 
 /// 改修改时间（1970 年起的毫秒数）。
@@ -1102,8 +1203,23 @@ mod git_name_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::FsExpect;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn 另存盖掉已有文件_不留临时文件_目录不在时不建() {
+        let repo = TempRepo::new();
+        let target = repo.0.join("a.patch");
+        fs::write(&target, b"old").unwrap();
+        save_as(&target, b"new").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        let left: Vec<_> = (fs::read_dir(&repo.0).unwrap().flatten())
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().contains(".kuai-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(save_as(&repo.0.join("none/b.patch"), b"x").is_err());
+        assert!(!repo.0.join("none").exists());
+    }
 
     struct TempRepo(PathBuf);
 
@@ -1141,19 +1257,50 @@ mod tests {
     }
 
     #[test]
+    fn 路径换成了别的文件_按旧身份写入和截断都拒绝() {
+        let repo = TempRepo::new();
+        let root = repo.repo();
+        let id = write_at(root, "a.bin", 0, b"old", true, 0).unwrap().id;
+        assert_ne!(id, 0);
+        // 同一个文件：照写，身份不变
+        assert_eq!(write_at(root, "a.bin", 3, b"!", false, id).unwrap().id, id);
+        assert_eq!(append(root, "a.bin", b"?", id).unwrap().id, id);
+        // 主机上别的程序写个新文件改名盖掉它（编辑器保存、git 检出都这样）
+        fs::write(repo.0.join("a.tmp"), b"new").unwrap();
+        fs::rename(repo.0.join("a.tmp"), repo.0.join("a.bin")).unwrap();
+        let stale = |result: Result<FsStat>| {
+            let message = format!("{:#}", result.unwrap_err());
+            #[cfg(unix)]
+            let code = libc::ESTALE;
+            #[cfg(windows)]
+            let code = 1006;
+            assert!(message.contains(&format!("(os error {code})")), "{message}");
+        };
+        stale(write_at(root, "a.bin", 0, b"X", false, id));
+        stale(append(root, "a.bin", b"X", id));
+        stale(resize_mode(root, "a.bin", 0, false, None, id));
+        assert_eq!(fs::read(repo.0.join("a.bin")).unwrap(), b"new");
+        // 不给身份的照旧写
+        assert_ne!(write_at(root, "a.bin", 3, b"!", false, 0).unwrap().id, id);
+    }
+
+    #[test]
     fn 按偏移写_截断_改时间() {
         let repo = TempRepo::new();
         let root = repo.repo();
         // 文件不在：不让新建时出错，让新建时建出来
-        assert!(write_at(root, "a.bin", 0, b"x", false).is_err());
-        assert_eq!(write_at(root, "a.bin", 0, b"hello", true).unwrap().size, 5);
+        assert!(write_at(root, "a.bin", 0, b"x", false, 0).is_err());
+        assert_eq!(
+            write_at(root, "a.bin", 0, b"hello", true, 0).unwrap().size,
+            5
+        );
         // 写中间：别的地方不动；写到末尾以后：中间补零
-        assert_eq!(write_at(root, "a.bin", 1, b"EL", false).unwrap().size, 5);
+        assert_eq!(write_at(root, "a.bin", 1, b"EL", false, 0).unwrap().size, 5);
         assert_eq!(fs::read(repo.0.join("a.bin")).unwrap(), b"hELlo");
-        assert_eq!(write_at(root, "a.bin", 7, b"!", false).unwrap().size, 8);
+        assert_eq!(write_at(root, "a.bin", 7, b"!", false, 0).unwrap().size, 8);
         assert_eq!(fs::read(repo.0.join("a.bin")).unwrap(), b"hELlo\0\0!");
         // 空的一块：只是把文件建出来
-        assert_eq!(write_at(root, "empty", 0, b"", true).unwrap().size, 0);
+        assert_eq!(write_at(root, "empty", 0, b"", true, 0).unwrap().size, 0);
         // 截短、接长；新建时已经有了就失败
         assert_eq!(resize(root, "a.bin", 2, false).unwrap().size, 2);
         assert_eq!(fs::read(repo.0.join("a.bin")).unwrap(), b"hE");
@@ -1169,7 +1316,7 @@ mod tests {
         fs::create_dir(repo.0.join("d")).unwrap();
         assert!(set_mtime(root, "d", then).unwrap().dir);
         // 不能动仓库根
-        assert!(write_at(root, "", 0, b"x", true).is_err());
+        assert!(write_at(root, "", 0, b"x", true, 0).is_err());
     }
 
     /// 映射盘（Linux 上的 FUSE）要的那几样。
@@ -1200,9 +1347,9 @@ mod tests {
         assert!(repo.0.join("f.txt").is_file() && repo.0.join("other").is_dir());
         // 追加：接在主机上这时候的末尾
         fs::write(repo.0.join("log"), b"12345").unwrap();
-        assert_eq!(append(root, "log", b"abc").unwrap().size, 8);
+        assert_eq!(append(root, "log", b"abc", 0).unwrap().size, 8);
         assert_eq!(fs::read(repo.0.join("log")).unwrap(), b"12345abc");
-        assert!(append(root, "nope", b"x").is_err());
+        assert!(append(root, "nope", b"x", 0).is_err());
         // 权限位：Linux 上照给的改，列目录、查属性都带着；Windows 上只有只读属性
         #[cfg(unix)]
         {

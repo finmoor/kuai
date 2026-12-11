@@ -35,6 +35,15 @@ pub(super) struct TabSpot {
     pub(super) pinned: bool,
 }
 
+/// 放不下、收进「更多仓库」下拉的一个标签。
+struct HiddenTab {
+    entry: RepoEntry,
+    changed: bool,
+    pinned: bool,
+    /// 固定的子仓库所在的仓库（名字前面带上它，同名的子仓库分得清）
+    root: Option<RepoEntry>,
+}
+
 /// 标签行上的标签：固定的在前，按固定的先后（子仓库固定了才有，它所在的仓库还在这一组里才留）；
 /// 后面这一组里没固定的，拖动排过的按排过的先后，没排过的照这一组里的先后跟在后面。
 pub(super) fn tab_list(repos: &[RepoEntry], order: &TabOrder) -> Vec<TabSpot> {
@@ -66,6 +75,26 @@ pub(super) fn tab_list(repos: &[RepoEntry], order: &TabOrder) -> Vec<TabSpot> {
         entry: repo.clone(),
         pinned: false,
     }));
+    tabs
+}
+
+/// 标签行末尾再加上开着、却不在这台主机仓库清单（`known`）里的（单独打开的工作树、按目录开的
+/// 仓库）：不然正看着它时标签行没有选中的，切走以后也点不回来。别的工作区的仓库在清单里，不加。
+pub(super) fn with_loose(
+    mut tabs: Vec<TabSpot>,
+    open: &[RepoEntry],
+    known: &[RepoEntry],
+) -> Vec<TabSpot> {
+    for entry in open {
+        let covers = |repo: &RepoEntry| repo.same_repo(entry) || repo.contains(entry);
+        if known.iter().any(covers) || tabs.iter().any(|tab| covers(&tab.entry)) {
+            continue;
+        }
+        tabs.push(TabSpot {
+            entry: entry.clone(),
+            pinned: false,
+        });
+    }
     tabs
 }
 
@@ -354,10 +383,16 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// 标签行上的标签（Ctrl+Tab 也照这个先后）。
+    /// 标签行上的标签（Ctrl+Tab 也照这个先后）：这一组的，再加上单独开着的（见 [`with_loose`]）。
     pub(super) fn tab_spots(&self, cx: &App) -> Vec<TabSpot> {
-        let repos = scope::repos_of(self.app.read(cx), &self.host, &self.group);
-        tab_list(&repos, &self.tab_order(cx))
+        let app = self.app.read(cx);
+        let repos = scope::repos_of(app, &self.host, &self.group);
+        let open: Vec<RepoEntry> = (self.tabs.iter())
+            .map(|tab| tab.entry.clone())
+            .filter(|entry| scope::on_host(&self.host, entry))
+            .collect();
+        let known = scope::candidates(app, &self.host);
+        with_loose(tab_list(&repos, &self.tab_order(cx)), &open, &known)
     }
 
     /// 改这一组的先后，记在这台电脑上。
@@ -457,7 +492,8 @@ impl Workspace {
     /// 标题栏下面的一行：工作区按钮、标签、收起的标签的下拉、「+」。
     pub(super) fn render_repo_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tab_spots(cx);
-        let current = self.front_repo();
+        // 进着子仓库、工作树时按里面那个选中（固定了的子仓库的标签亮，不是它所在的仓库的）
+        let current = self.shown_repo(cx);
         let active = active_index(&tabs, current.as_ref());
         let briefs: Vec<Brief> = tabs.iter().map(|tab| self.brief(&tab.entry, cx)).collect();
         let (pick, repos) = {
@@ -572,9 +608,22 @@ impl Workspace {
             );
         let theme = cx.theme();
         let (bg, border) = (theme.title_bar, theme.title_bar_border);
-        let hidden_tabs: Vec<(RepoEntry, bool)> = hidden
+        // 收起的：连同固定没有、固定的子仓库所在的仓库（同标签上的写法，见 `render_repo_tab`）
+        let hidden_tabs: Vec<HiddenTab> = hidden
             .iter()
-            .map(|ix| (tabs[*ix].entry.clone(), briefs[*ix].changed()))
+            .map(|ix| {
+                let tab = &tabs[*ix];
+                let root = (!tab.pinned || repos.iter().all(|repo| !repo.same_repo(&tab.entry)))
+                    .then(|| repos.iter().find(|repo| repo.contains(&tab.entry)))
+                    .flatten()
+                    .cloned();
+                HiddenTab {
+                    entry: tab.entry.clone(),
+                    changed: briefs[*ix].changed(),
+                    pinned: tab.pinned,
+                    root,
+                }
+            })
             .collect();
         h_flex()
             .flex_none()
@@ -809,18 +858,19 @@ impl Workspace {
         show_picker(picker, tf!("添加到「{name}」", name).into(), window, cx);
     }
 
-    /// 放不下的标签收进的下拉：按钮上写收起了几个，点开列出来，点了打开。
-    fn render_tabs_more(
-        &self,
-        hidden: Vec<(RepoEntry, bool)>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// 放不下的标签收进的下拉：按钮上写收起了几个，点开列出来，点了打开。和标签上一样写出固定的子
+    /// 仓库所在的仓库、带图钉；最下面「取消固定」不用先切过去。
+    fn render_tabs_more(&self, hidden: Vec<HiddenTab>, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.read(cx);
-        let rows: Vec<(RepoEntry, SharedString, bool)> = hidden
+        let rows: Vec<(RepoEntry, SharedString, bool, bool)> = hidden
             .into_iter()
-            .map(|(entry, changed)| {
-                let name = app.repo_name(&entry);
-                (entry, name, changed)
+            .map(|tab| {
+                let name = app.repo_name(&tab.entry);
+                let name: SharedString = match &tab.root {
+                    Some(root) => format!("{} / {name}", app.repo_name(root)).into(),
+                    None => name,
+                };
+                (tab.entry, name, tab.changed, tab.pinned)
             })
             .collect();
         let count = rows.len();
@@ -840,20 +890,29 @@ impl Workspace {
                         .child(Icon::new(IconName::ChevronDown).size(px(12.))),
                 )
                 .tooltip(tr("更多仓库"))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
                     menu = menu.min_w(px(240.)).max_h(px(480.)).scrollable(true);
-                    for (entry, name, changed) in rows.iter() {
-                        let (this, entry, name, changed) =
-                            (this.clone(), entry.clone(), name.clone(), *changed);
+                    for (entry, name, changed, pinned) in rows.iter() {
+                        let (this, entry, name, changed, pinned) =
+                            (this.clone(), entry.clone(), name.clone(), *changed, *pinned);
                         menu = menu.item(
                             PopupMenuItem::element(move |_, cx| {
-                                let warning = cx.theme().warning;
+                                let (warning, muted) =
+                                    (cx.theme().warning, cx.theme().muted_foreground);
                                 h_flex()
                                     .w_full()
                                     .gap(px(9.))
                                     .child(ui::repo_chip(&name, 16., cx))
                                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                                     .when(changed, |row| row.child(dot(warning)))
+                                    .when(pinned, |row| {
+                                        row.child(
+                                            Icon::new(IconName::Pin)
+                                                .size(px(11.))
+                                                .flex_none()
+                                                .text_color(muted),
+                                        )
+                                    })
                             })
                             .on_click(move |_, window, cx| {
                                 let entry = entry.clone();
@@ -862,7 +921,32 @@ impl Workspace {
                             }),
                         );
                     }
-                    menu
+                    let pinned: Vec<(RepoEntry, SharedString)> = (rows.iter())
+                        .filter(|row| row.3)
+                        .map(|row| (row.0.clone(), row.1.clone()))
+                        .collect();
+                    if pinned.is_empty() {
+                        return menu;
+                    }
+                    let unpin = this.clone();
+                    menu.separator().submenu(
+                        tr("取消固定"),
+                        window,
+                        cx,
+                        move |mut menu, _, _| {
+                            for (entry, name) in &pinned {
+                                let (this, entry) = (unpin.clone(), entry.clone());
+                                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let entry = entry.clone();
+                                        this.update(cx, |this, cx| this.toggle_tab_pin(entry, cx))
+                                            .ok();
+                                    },
+                                ));
+                            }
+                            menu
+                        },
+                    )
                 }),
         )
     }
@@ -1097,8 +1181,10 @@ impl Workspace {
                                     .checked(at_root)
                                     .on_click(move |_, window, cx| {
                                         let to = to.clone();
-                                        go.update(cx, |this, cx| this.open_in_side(to, window, cx))
-                                            .ok();
+                                        go.update(cx, |this, cx| {
+                                            this.open_root_in_side(to, window, cx)
+                                        })
+                                        .ok();
                                     }),
                             )
                             .separator();
@@ -1293,7 +1379,9 @@ fn repo_menu(
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{RepoEntry, TabOrder, TabSpot, active_index, fit_tabs, move_tab, tab_list};
+    use super::{
+        RepoEntry, TabOrder, TabSpot, active_index, fit_tabs, move_tab, tab_list, with_loose,
+    };
 
     fn repo(path: &str) -> RepoEntry {
         RepoEntry {
@@ -1306,6 +1394,29 @@ mod tests {
         tabs.iter()
             .map(|tab| (tab.entry.path.clone(), tab.pinned))
             .collect()
+    }
+
+    #[test]
+    fn 单独开着的工作树也有标签_选得中_点得回来() {
+        let repos = [repo("/a"), repo("/b")];
+        // /c 在别的工作区里（清单里有），/a/sub 是 /a 的子仓库，/a.worktrees/x 是单独打开的工作树
+        let known = [repo("/a"), repo("/b"), repo("/c")];
+        let open = [
+            repo("/a"),
+            repo("/c"),
+            repo("/a/sub"),
+            repo("/a.worktrees/x"),
+        ];
+        let tabs = with_loose(tab_list(&repos, &TabOrder::default()), &open, &known);
+        assert_eq!(
+            paths(&tabs),
+            [
+                ("/a".into(), false),
+                ("/b".into(), false),
+                ("/a.worktrees/x".into(), false),
+            ]
+        );
+        assert_eq!(active_index(&tabs, Some(&repo("/a.worktrees/x"))), Some(2));
     }
 
     #[test]

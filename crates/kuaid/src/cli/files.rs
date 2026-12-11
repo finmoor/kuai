@@ -11,12 +11,67 @@ use serde_json::{Value, json};
 use super::args::{DropCmd, FsCmd};
 use super::client::Client;
 use super::out::{self, Ctx, Table};
-use super::path::{absolute, split};
+use super::path::{absolute, absolute_exact, split, split_exact};
+
+/// `fs write` 一次送多少：更大的分块写进临时文件（见 [`write_stream`]）。和读的一块一样大。
+const CHUNK: u64 = fr_core::files::READ_MAX;
 
 /// `fs.*` 的参数里说的是哪个文件。
 pub(super) fn place(path: &str) -> Value {
     let (repo, path) = split(path);
     json!({ "repo": repo, "path": path })
+}
+
+/// 删除、覆盖用的 [`place`]：`..` 照目标主机的规矩认（见 [`absolute_exact`]）。
+fn place_exact(path: &str) -> Result<Value> {
+    let (repo, path) = split_exact(path)?;
+    Ok(json!({ "repo": repo, "path": path }))
+}
+
+/// 标准输入写进 `path`：一块以内的一次写；更大的分块写进同一目录里的临时文件，写完再换上去，内存里
+/// 最多一块。中途出错删掉临时文件，原来的文件不动。
+fn write_stream(client: &mut Client, path: &str, create: bool) -> Result<()> {
+    let (repo, rel) = split_exact(path)?;
+    let mut stdin = std::io::stdin().lock();
+    let mut first = Vec::new();
+    (&mut stdin).take(CHUNK + 1).read_to_end(&mut first)?;
+    if first.len() as u64 <= CHUNK {
+        let params = json!({ "repo": repo, "path": rel, "create": create });
+        client.call_with(m::FS_WRITE, params, &first)?;
+        return Ok(());
+    }
+    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel.as_str()));
+    let part = format!(".{name}.kuai-{}.part", std::process::id());
+    let temp = match dir.is_empty() {
+        true => part,
+        false => format!("{dir}/{part}"),
+    };
+    let mut copy = || -> Result<()> {
+        let params = json!({ "repo": repo, "path": temp, "create": true });
+        client.call_with(m::FS_WRITE, params, &first)?;
+        let mut written = first.len() as u64;
+        let mut chunk = Vec::new();
+        loop {
+            chunk.clear();
+            (&mut stdin).take(CHUNK).read_to_end(&mut chunk)?;
+            if chunk.is_empty() {
+                break;
+            }
+            // 按位置写，不用 `append`：2.0 以前的 kuaid 不认它，会从头覆盖
+            let params = json!({ "repo": repo, "path": temp, "offset": written });
+            client.call_with(m::FS_PWRITE, params, &chunk)?;
+            written += chunk.len() as u64;
+        }
+        let params = json!({ "repo": repo, "path": temp, "to": rel, "replace": !create });
+        client.call(m::FS_RENAME, params)?;
+        Ok(())
+    };
+    let result = copy();
+    if result.is_err() {
+        let params = json!({ "repo": repo, "path": temp, "kind": "file" });
+        let _ = client.call(m::FS_REMOVE, params);
+    }
+    result
 }
 
 fn with(mut base: Value, extra: Value) -> Value {
@@ -83,6 +138,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
             ])
         }
         FsCmd::Read { path } => {
+            out::raw_only(ctx)?;
             let mut stdout = std::io::stdout().lock();
             let mut offset = 0u64;
             loop {
@@ -103,19 +159,33 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
             Ok(())
         }
         FsCmd::Write { path, create } => {
-            let mut bytes = Vec::new();
-            std::io::stdin().read_to_end(&mut bytes)?;
-            let params = with(place(&path), json!({ "create": create }));
-            client.call_with(m::FS_WRITE, params, &bytes)?;
-            Ok(())
+            let target = absolute_exact(&path)?;
+            let stat: FsStat = client.call_as(m::FS_STAT, place_exact(&path)?)?;
+            if stat.dir {
+                return Err(out::usage(tf!("{path} 是目录", path = target)));
+            }
+            // 覆盖已有的文件也算改用户的数据：和删除一样要确认（先问再读内容）
+            if stat.exists && !create {
+                out::confirm(
+                    ctx,
+                    &[format!("  {target}")],
+                    &tf!("覆盖 {name}？", name = target),
+                )?;
+            }
+            write_stream(&mut client, &path, create)
         }
         FsCmd::Delete { paths, dry_run } => {
-            let paths: Vec<String> = out::targets(paths)?
-                .iter()
-                .map(|path| absolute(path))
-                .collect();
+            let paths: Vec<String> = (out::targets_exact(paths)?.iter())
+                .map(|path| absolute_exact(path))
+                .collect::<Result<_>>()?;
             let impact: Vec<String> = paths.iter().map(|path| format!("  {path}")).collect();
             if dry_run {
+                if ctx.json {
+                    return out::json(&json!({ "items": paths }));
+                }
+                if ctx.quiet {
+                    return out::ids(paths.iter().map(String::as_str));
+                }
                 outln!("{}", tf!("将删除 {n} 项：", n = paths.len()));
                 outln!("{}", impact.join("\n"));
                 return Ok(());
@@ -126,7 +196,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
                 &tf!("删除这 {n} 项吗？目录及其内容将一并删除。", n = paths.len()),
             )?;
             for path in &paths {
-                client.call(m::FS_REMOVE, place(path))?;
+                client.call(m::FS_REMOVE, place_exact(path)?)?;
             }
             Ok(())
         }
@@ -169,7 +239,10 @@ pub fn drop_files(ctx: &Ctx, cmd: DropCmd) -> Result<()> {
             table.print()
         }
         DropCmd::Delete { names } => {
-            for name in out::targets(names)? {
+            let names = out::targets_exact(names)?;
+            let impact: Vec<String> = names.iter().map(|name| format!("  {name}")).collect();
+            out::confirm(ctx, &impact, &tf!("删除这 {n} 个文件吗？", n = names.len()))?;
+            for name in &names {
                 client.call(m::DROP_DELETE, json!({ "name": name }))?;
             }
             Ok(())

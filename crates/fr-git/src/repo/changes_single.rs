@@ -16,8 +16,10 @@ use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -96,7 +98,7 @@ impl RepoView {
             .map(|status| status.entries.clone())
             .unwrap_or_default();
         all.sort_by(|a, b| a.path.cmp(&b.path));
-        self.changes.single = all;
+        self.changes.single = merge_same_path(all);
         if self.single_list_on(cx) {
             self.load_numstat(cx);
         }
@@ -342,8 +344,16 @@ impl RepoView {
             .collect()
     }
 
-    /// 点方框（或者空格）：有没暂存完的就把它们整个暂存，都已暂存了就取消暂存。
-    fn toggle_single(&mut self, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
+    /// 点方框（或者空格）：有没暂存完的就把它们整个暂存，都已暂存了就取消暂存。`batch` 是一次点了
+    /// 几个（表头、多选）：冲突的不跟着暂存，和分栏的「全部暂存」一样；只有点名一个冲突文件才是
+    /// 「标记为已解决」。
+    fn toggle_single(
+        &mut self,
+        entries: Vec<Entry>,
+        batch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if entries.is_empty() {
             return;
         }
@@ -351,10 +361,23 @@ impl RepoView {
         match all_staged {
             true => self.unstage_files(entries, window, cx),
             false => {
-                let rest: Vec<Entry> = entries
+                let mut rest: Vec<Entry> = entries
                     .into_iter()
                     .filter(|e| staged_of(e) != Staged::All)
                     .collect();
+                // 先挑出冲突的：剩下一个冲突文件时交给 stage_files 就成了「标记为已解决」
+                if batch {
+                    let before = rest.len();
+                    rest.retain(|e| e.unstaged != Some(Kind::Conflicted));
+                    let skipped = before - rest.len();
+                    if skipped > 0 {
+                        let text = tf!("{skipped} 个冲突文件未暂存，请先解决冲突。", skipped);
+                        window.push_notification(Notification::warning(text), cx);
+                    }
+                    if rest.is_empty() {
+                        return;
+                    }
+                }
                 self.stage_files(rest, window, cx)
             }
         }
@@ -367,7 +390,8 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let picked = self.single_picked();
-        self.toggle_single(picked, window, cx);
+        let batch = picked.len() > 1;
+        self.toggle_single(picked, batch, window, cx);
     }
 
     /// Delete：丢弃选中的文件未暂存的改动（已暂存的部分不动）。
@@ -389,11 +413,12 @@ impl RepoView {
     /// Ctrl+A：全选列出来的文件。
     pub(in crate::repo) fn select_all_single(&mut self, cx: &mut Context<Self>) {
         let all: BTreeSet<String> = self
-            .single_shown(cx)
+            .single_order(cx)
             .into_iter()
             .map(|ix| self.changes.single[ix].path.clone())
             .collect();
         self.changes.multi = if all.len() > 1 { all } else { BTreeSet::new() };
+        self.keep_selection_visible(cx);
         cx.notify();
     }
 
@@ -587,7 +612,7 @@ impl RepoView {
                             move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 let entries = shown_entries.clone();
-                                this.toggle_single(entries, window, cx);
+                                this.toggle_single(entries, true, window, cx);
                             },
                         )),
                     )
@@ -680,6 +705,7 @@ impl RepoView {
                                     if !this.changes.folded.remove(&key) {
                                         this.changes.folded.insert(key.clone());
                                     }
+                                    this.keep_selection_visible(cx);
                                     cx.notify();
                                 }))
                                 .into_any_element(),
@@ -775,7 +801,8 @@ impl RepoView {
                                         true => this.single_picked(),
                                         false => vec![toggle.clone()],
                                     };
-                                    this.toggle_single(entries, window, cx);
+                                    let batch = entries.len() > 1;
+                                    this.toggle_single(entries, batch, window, cx);
                                 })),
                         )
                         .child(file_tree::kind_badge(kind.letter(), kind_color(kind, c)))
@@ -859,9 +886,33 @@ fn tri_check(id: impl Into<ElementId>, state: Staged, enabled: bool, cx: &App) -
         })
 }
 
+/// 同一个路径两条（取消跟踪了、文件还在磁盘上：已暂存的删除加未跟踪）：单列表按路径选中、多选，
+/// 两条会被一起点中、各做各的，合成一行（两份状态都在，暂存、取消暂存都对整个路径做）。`all` 已按
+/// 路径排好。
+fn merge_same_path(all: Vec<Entry>) -> Vec<Entry> {
+    let mut merged: Vec<Entry> = Vec::with_capacity(all.len());
+    for entry in all {
+        match merged.last_mut() {
+            Some(last)
+                if last.path == entry.path
+                    && (last.staged.is_none() || entry.staged.is_none())
+                    && (last.unstaged.is_none() || entry.unstaged.is_none()) =>
+            {
+                last.staged = last.staged.or(entry.staged);
+                last.unstaged = last.unstaged.or(entry.unstaged);
+                last.index = last.index.take().or(entry.index);
+                last.orig_path = last.orig_path.take().or(entry.orig_path);
+                last.submodule |= entry.submodule;
+            }
+            _ => merged.push(entry),
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Staged, line_counts, staged_of};
+    use super::{Staged, line_counts, merge_same_path, staged_of};
     use fr_core::repo::ChangedFile;
     use fr_core::status::{Entry, Kind};
 
@@ -901,5 +952,31 @@ mod tests {
             Staged::Part
         );
         assert_eq!(staged_of(&entry(None, Some(Kind::Untracked))), Staged::None);
+    }
+
+    /// 取消跟踪、文件还在：已暂存的删除和未跟踪的同一路径合成一行（选中、暂存都按这一行），
+    /// 别的不动。
+    #[test]
+    fn 同一路径两条合成一行() {
+        let entry = |path: &str, staged, unstaged| Entry {
+            path: path.into(),
+            orig_path: None,
+            staged,
+            unstaged,
+            submodule: false,
+            index: None,
+        };
+        let merged = merge_same_path(vec![
+            entry("a", Some(Kind::Modified), None),
+            entry("b", Some(Kind::Deleted), None),
+            entry("b", None, Some(Kind::Untracked)),
+            entry("c", None, Some(Kind::Untracked)),
+        ]);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[1].path, "b");
+        assert_eq!(merged[1].staged, Some(Kind::Deleted));
+        assert_eq!(merged[1].unstaged, Some(Kind::Untracked));
+        assert_eq!(staged_of(&merged[1]), Staged::Part);
+        assert_eq!(merged[2].path, "c");
     }
 }

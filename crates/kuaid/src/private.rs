@@ -9,12 +9,22 @@ use fr_core::tf;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// 文件里的内容；没有文件、读不了是空的。
+/// 文件里的内容，只读：没有文件、读不了、内容坏了都是空的。要整份写回的用 [`read`]。
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    read(path).unwrap_or_default()
+}
+
+/// 文件里的内容：没有文件是空的；读不了、内容认不出是 Err（原因）。改一条再整份写回之前用它：
+/// 把读不出来的当成空的写回去，会把别的主机存着的一起冲掉。
+pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(err) => {
+            return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display()));
+        }
+    };
+    serde_json::from_str(&text).with_context(|| tf!("{path} 格式错误", path = path.display()))
 }
 
 /// 整份换成 `value`；None：没有内容了，文件也不留。

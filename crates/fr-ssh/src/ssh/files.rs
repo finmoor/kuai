@@ -22,7 +22,7 @@ use anyhow::anyhow;
 use chrono::{Datelike as _, Local, TimeZone as _};
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
-use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress};
+use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress, sftp_name_ok};
 use fr_core::tf;
 use fr_term::term_board::TermBoard;
 use fr_ui::app_state::AppState;
@@ -217,14 +217,45 @@ impl Job {
 /// 正在「编辑」的文件。
 struct Edit {
     id: u64,
-    /// 本机上的副本
+    /// 本机上的副本，在这次编辑独占的子目录里（见 [`fr_ui::copies::new_copy_dir`]）
     local: PathBuf,
     site: Site,
     path: String,
     /// 副本和主机上一样时的修改时间、大小；还在下载是 None
     seen: Option<(SystemTime, u64)>,
-    /// 改动正在传回去
+    /// 下载、上次传回以后主机上那份的修改时间、大小：传回前对一遍，变了、删了先问。查不了是 None
+    base: Option<(u64, u64)>,
+    /// 不自动传回的那一版副本（传回失败、问过没覆盖）：再存一次盘或点「重试」再传
+    held: Option<(SystemTime, u64)>,
+    /// 改动正在传回去（正在看主机上那份、在队列里）
     saving: bool,
+}
+
+impl Edit {
+    /// 副本有没传回主机的改动：存过盘，主机上还不是这一版。
+    fn unsynced(&self) -> bool {
+        self.seen.is_some() && stamp(&self.local).is_some_and(|now| Some(now) != self.seen)
+    }
+
+    /// 删掉副本所在的子目录（这次编辑独占的）。
+    fn discard(&self) {
+        if let Some(dir) = self.local.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// 传输的一头：在哪（本机、哪台主机）、路径。
+type End = (Site, String);
+
+/// 排进队列的一批传输：来源、目标在问的时候就定下（见 [`FilesView::transfer`]）。
+#[derive(Clone)]
+struct Plan {
+    /// 是往右栏的主机传
+    up: bool,
+    route: SharedString,
+    /// 名字、来源、目标
+    items: Vec<(String, End, End)>,
 }
 
 /// 右键点的是什么。
@@ -276,10 +307,9 @@ impl Focusable for FilesView {
 
 impl Drop for FilesView {
     fn drop(&mut self) {
-        for edit in &self.edits {
-            if let Some(dir) = edit.local.parent() {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+        // 有改动没传回去的副本是唯一的一份：留着（关掉时说一声在哪，见 `SshPage::prune_files`）
+        for edit in self.edits.iter().filter(|edit| !edit.unsynced()) {
+            edit.discard();
         }
     }
 }
@@ -383,6 +413,14 @@ impl FilesView {
 
     pub(crate) fn following(&self) -> bool {
         self.follow
+    }
+
+    /// 改动没传回主机的编辑副本（这一页关掉时留着）。
+    pub(crate) fn unsynced_copies(&self) -> Vec<PathBuf> {
+        (self.edits.iter())
+            .filter(|edit| edit.unsynced())
+            .map(|edit| edit.local.clone())
+            .collect()
     }
 
     /// 终端的目录（标题里认出来的，`~` 开头的是主目录下的）：开着跟随、和上次报的不一样就进去。
@@ -793,7 +831,8 @@ impl FilesView {
 
     // ---- 传输 ----
 
-    /// 把这一栏的 `names` 传到另一栏列着的目录里。目标有同名的先问。
+    /// 把这一栏的 `names` 传到另一栏列着的目录里。目标有同名的先问：来源、目标在问的时候定下（之后
+    /// 终端换了目录、跟着进了别处都不影响），只有问过的同名项覆盖。
     fn transfer(
         &mut self,
         side: Side,
@@ -810,54 +849,55 @@ impl FilesView {
             window.push_notification(Notification::warning(text), cx);
             return;
         }
-        let clashes: Vec<&String> = (names.iter())
+        // 名字要拼到目标目录下面，主机回的不可信：带分隔符、控制字符的拼出来会走出目标目录
+        if let Some(name) = names.iter().find(|name| !sftp_name_ok(name)) {
+            let text = tf!("无法传输 {name}：名称含有不支持的字符", name);
+            return Self::fail(text, window, cx);
+        }
+        let clashes: Vec<String> = (names.iter())
             .filter(|name| dst.entry(name).is_some())
+            .cloned()
             .collect();
+        let plan = self.plan(side, &names, cx);
         if clashes.is_empty() {
-            self.enqueue(side, &names, false, window, cx);
+            self.enqueue(plan, &[], window, cx);
             return;
         }
-        let title = match clashes.as_slice() {
-            [name] => tf!("覆盖 {name}？", name),
-            many => tf!("覆盖 {n} 个同名项？", n = many.len()),
-        };
+        // 「仅传新文件」：同名的不传
+        let fresh: Vec<String> = (names.iter())
+            .filter(|name| !clashes.contains(name))
+            .cloned()
+            .collect();
+        let fresh = (!fresh.is_empty()).then(|| self.plan(side, &fresh, cx));
         let place = format!("{}:{}", self.site_name(&dst.site, cx), dst.path);
-        let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
+        let description = clash_text(&place, &clashes);
         let this = cx.entity().downgrade();
-        fr_ui::ui::confirm_in(
-            title,
+        fr_ui::ui::confirm_clash(
             description,
-            tr("覆盖"),
-            true,
+            tr("仅传新文件"),
             window,
             cx,
-            move |window, cx| {
-                this.update(cx, |this, cx| this.enqueue(side, &names, true, window, cx))
-                    .ok();
+            move |overwrite, window, cx| {
+                this.update(cx, |this, cx| match (overwrite, &fresh) {
+                    (true, _) => this.enqueue(plan.clone(), &clashes, window, cx),
+                    (false, Some(fresh)) => this.enqueue(fresh.clone(), &[], window, cx),
+                    (false, None) => {}
+                })
+                .ok();
             },
         );
     }
 
-    fn enqueue(
-        &mut self,
-        side: Side,
-        names: &[String],
-        overwrite: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// 把这一栏的 `names` 传到另一栏现在列着的目录：来源、目标照现在的定下。
+    fn plan(&self, side: Side, names: &[String], cx: &App) -> Plan {
         let (src, dst) = (self.pane(side), self.pane(side.other()));
-        if !dst.ready() {
-            return;
-        }
-        let route: SharedString = format!(
+        let route = format!(
             "{} → {}:{}",
             self.site_name(&src.site, cx),
             self.site_name(&dst.site, cx),
             dst.path
-        )
-        .into();
-        let plans: Vec<_> = (names.iter())
+        );
+        let items = (names.iter())
             .filter(|name| src.entry(name).is_some())
             .map(|name| {
                 (
@@ -867,16 +907,25 @@ impl FilesView {
                 )
             })
             .collect();
-        for (name, from, to) in plans {
-            let up = side == Side::Left;
-            self.push_job(
-                name,
-                from,
-                to,
-                (overwrite, up),
-                route.clone(),
-                After::Nothing,
-            );
+        Plan {
+            up: side == Side::Left,
+            route: route.into(),
+            items,
+        }
+    }
+
+    /// 排进队列。`overwrite`：问过、可以覆盖的同名项。
+    fn enqueue(
+        &mut self,
+        plan: Plan,
+        overwrite: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (name, from, to) in plan.items {
+            let replace = overwrite.contains(&name);
+            let route = plan.route.clone();
+            self.push_job(name, from, to, (replace, plan.up), route, After::Nothing);
         }
         self.kick(window, cx);
     }
@@ -965,41 +1014,55 @@ impl FilesView {
             })
             .collect();
         let taken = |name: &&String| listing.entries.iter().any(|entry| entry.name == **name);
-        let clashes: Vec<&String> = (items.iter()).map(|item| &item.0).filter(taken).collect();
+        let clashes: Vec<String> = (items.iter())
+            .map(|item| &item.0)
+            .filter(taken)
+            .cloned()
+            .collect();
         if clashes.is_empty() {
-            self.enqueue_upload(&items, &listing.path, false, window, cx);
+            self.enqueue_upload(&items, &listing.path, &[], window, cx);
             return;
         }
-        let title = match clashes.as_slice() {
-            [name] => tf!("覆盖 {name}？", name),
-            many => tf!("覆盖 {n} 个同名项？", n = many.len()),
-        };
         let site = self.pane(Side::Right).site.clone();
         let place = format!("{}:{}", self.site_name(&site, cx), listing.path);
-        let description = tf!("{place} 中的同名文件将被替换，同名目录将合并。", place);
+        let description = clash_text(&place, &clashes);
         let (this, dir) = (cx.entity().downgrade(), listing.path);
-        fr_ui::ui::confirm_in(
-            title,
+        fr_ui::ui::confirm_clash(
             description,
-            tr("覆盖"),
-            true,
+            tr("仅上传新文件"),
             window,
             cx,
-            move |window, cx| {
+            move |overwrite, window, cx| {
+                // 「仅上传新文件」：同名的不传
+                let picked: Vec<(String, String)> = match overwrite {
+                    true => items.clone(),
+                    false => (items.iter())
+                        .filter(|(name, _)| !clashes.contains(name))
+                        .cloned()
+                        .collect(),
+                };
+                if picked.is_empty() {
+                    return;
+                }
+                let overwrite = if overwrite {
+                    clashes.clone()
+                } else {
+                    Vec::new()
+                };
                 this.update(cx, |this, cx| {
-                    this.enqueue_upload(&items, &dir, true, window, cx)
+                    this.enqueue_upload(&picked, &dir, &overwrite, window, cx)
                 })
                 .ok();
             },
         );
     }
 
-    /// `items`：名字和这台电脑上的路径。
+    /// `items`：名字和这台电脑上的路径。`overwrite`：问过、可以覆盖的同名项。
     fn enqueue_upload(
         &mut self,
         items: &[(String, String)],
         dir: &str,
-        overwrite: bool,
+        overwrite: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1016,7 +1079,7 @@ impl FilesView {
                 name.clone(),
                 (local.clone(), path.clone()),
                 (site.clone(), join(dir, name)),
-                (overwrite, true),
+                (overwrite.contains(name), true),
                 route.clone(),
                 After::Nothing,
             );
@@ -1218,24 +1281,50 @@ impl FilesView {
                         self.edits[at].seen = Some(stamp);
                         let path = self.edits[at].local.to_string_lossy().into_owned();
                         fr_ui::shell::open_file(&path, window, cx);
+                        self.read_base(id, window, cx);
                     }
                     // 没下载成：不留
-                    None => {
-                        let edit = self.edits.remove(at);
-                        if let Some(dir) = edit.local.parent() {
-                            let _ = std::fs::remove_dir_all(dir);
-                        }
-                    }
+                    None => self.edits.remove(at).discard(),
                 }
             }
             After::Saved(id, stamp) => {
-                if let Some(edit) = self.edits.iter_mut().find(|edit| edit.id == id) {
-                    // 没传成的也记下：队列里写着失败，再存一次盘会再传
-                    edit.seen = Some(stamp);
-                    edit.saving = false;
+                let Some(edit) = self.edits.iter_mut().find(|edit| edit.id == id) else {
+                    return;
+                };
+                edit.saving = false;
+                if !ok {
+                    // 没传成：副本留着，这一版不再自动传（队列里写着失败，点「重试」或再存一次盘）
+                    edit.held = Some(stamp);
+                    return;
                 }
+                edit.seen = Some(stamp);
+                edit.held = None;
+                self.read_base(id, window, cx);
             }
         }
+    }
+
+    /// 记下主机上那份现在的修改时间、大小（刚下载、刚传回）：下次传回前拿它对。
+    fn read_base(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.edits.iter().find(|edit| edit.id == id) else {
+            return;
+        };
+        let ask = self.ask(&edit.site, &edit.path, cx);
+        let connecting = self.connect(&edit.site.via, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let there = async {
+                let conn = connecting.await.map_err(|err| anyhow!(err.to_string()))?;
+                conn.sftp_stat(ask).await
+            }
+            .await;
+            this.update(cx, |this, _| {
+                if let Some(edit) = this.edits.iter_mut().find(|edit| edit.id == id) {
+                    edit.base = there.ok().flatten().map(|entry| (entry.mtime, entry.size));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 「编辑」：下载一份到本机，用默认程序打开。已经有副本的直接打开。
@@ -1252,13 +1341,9 @@ impl FilesView {
         }
         self.serial += 1;
         let id = self.serial;
-        let dir = std::env::temp_dir()
-            .join("kuai-edit")
-            .join(format!("{}-{id}", std::process::id()));
-        if let Err(err) = std::fs::create_dir_all(&dir) {
-            return Self::fail(tf!("无法创建临时目录：{err}", err), window, cx);
-        }
-        let local = dir.join(name);
+        // 同仓库文件页的副本：每次编辑独占一个子目录（别的主机、别的窗口编辑同名文件不会共用一份，
+        // 也不会被别处清掉）；主机上的名字换成本机能用的，拼出来的路径不会走出这个子目录
+        let local = fr_ui::copies::new_copy_dir().join(fr_ui::copies::local_file_name(name));
         let shown = local.to_string_lossy().replace('\\', "/");
         let route: SharedString = format!(
             "{} → {}",
@@ -1272,6 +1357,8 @@ impl FilesView {
             site: site.clone(),
             path: path.clone(),
             seen: None,
+            base: None,
+            held: None,
             saving: false,
         });
         let (from, to) = ((site, path), (Self::local_site(), shown));
@@ -1286,44 +1373,127 @@ impl FilesView {
         self.kick(window, cx);
     }
 
-    /// 副本存过盘的传回去。
+    /// 副本存过盘的传回去（传回失败、问过没覆盖的那一版不再自动传）。
     fn check_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut saves = Vec::new();
         for edit in &mut self.edits {
             let (Some(seen), false) = (edit.seen, edit.saving) else {
                 continue;
             };
-            let Some(now) = stamp(&edit.local).filter(|now| *now != seen) else {
+            let changed = |now: &(SystemTime, u64)| *now != seen && Some(*now) != edit.held;
+            let Some(now) = stamp(&edit.local).filter(changed) else {
                 continue;
             };
             edit.saving = true;
-            saves.push((
-                edit.id,
-                now,
-                edit.local.clone(),
-                edit.site.clone(),
-                edit.path.clone(),
-            ));
+            saves.push((edit.id, now));
         }
-        if saves.is_empty() {
+        for (id, now) in saves {
+            self.save_back(id, now, window, cx);
+        }
+    }
+
+    /// 副本的 `now` 这一版传回主机。先看一眼主机上那份：下载、上次传回以后被改过、删了，先问
+    /// （同仓库文件页的传回），不悄悄盖掉主机上的新改动、重建删了的文件。
+    fn save_back(
+        &mut self,
+        id: u64,
+        now: (SystemTime, u64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.edits.iter().find(|edit| edit.id == id) else {
             return;
+        };
+        // 不知道主机上原来是什么样（当时没查成）：照传
+        let Some(base) = edit.base else {
+            return self.push_save(id, now, window, cx);
+        };
+        let name = (edit.path.rsplit('/').next())
+            .unwrap_or_default()
+            .to_string();
+        let ask = self.ask(&edit.site, &edit.path, cx);
+        let connecting = self.connect(&edit.site.via, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let there = async {
+                let conn = connecting.await.map_err(|err| anyhow!(err.to_string()))?;
+                conn.sftp_stat(ask).await
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                // 查不了（比如断线了）照传，传不上会报错
+                let version = |there: Option<SftpEntry>| there.map(|it| (it.mtime, it.size));
+                if !there.is_ok_and(|there| version(there) != Some(base)) {
+                    return this.push_save(id, now, window, cx);
+                }
+                // 这一版先不传：覆盖了再传，没覆盖的下次存盘再问
+                if let Some(edit) = this.edits.iter_mut().find(|edit| edit.id == id) {
+                    edit.saving = false;
+                    edit.held = Some(now);
+                }
+                let weak = cx.entity().downgrade();
+                fr_ui::ui::confirm_in(
+                    tr("覆盖主机上的文件？").to_string(),
+                    tf!(
+                        "主机上的 {name} 在下载后已修改或删除。上传将以本机副本覆盖或重建文件。",
+                        name
+                    ),
+                    tr("上传并覆盖"),
+                    true,
+                    window,
+                    cx,
+                    move |window, cx| {
+                        weak.update(cx, |this, cx| this.resave(id, false, window, cx))
+                            .ok();
+                    },
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 副本现在这一版再传一次：`check` 为真时先看主机上那份（「重试」），假的是问过、照传（覆盖）。
+    fn resave(&mut self, id: u64, check: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.edits.iter_mut().find(|edit| edit.id == id) else {
+            return;
+        };
+        let Some(now) = stamp(&edit.local).filter(|_| !edit.saving) else {
+            return;
+        };
+        edit.saving = true;
+        edit.held = None;
+        match check {
+            true => self.save_back(id, now, window, cx),
+            false => self.push_save(id, now, window, cx),
         }
-        for (id, stamp, local, site, path) in saves {
-            let name = (path.rsplit('/').next()).unwrap_or_default().to_string();
-            let dir = path.rfind('/').map_or("", |at| &path[..at.max(1)]);
-            let route: SharedString = format!(
-                "{} → {}:{dir}",
-                self.site_name(&Self::local_site(), cx),
-                self.site_name(&site, cx)
-            )
-            .into();
-            let from = (
-                Self::local_site(),
-                local.to_string_lossy().replace('\\', "/"),
-            );
-            let after = After::Saved(id, stamp);
-            self.push_job(name, from, (site, path), (true, true), route, after);
-        }
+    }
+
+    /// 副本的 `now` 这一版排进队列传回去。
+    fn push_save(
+        &mut self,
+        id: u64,
+        now: (SystemTime, u64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.edits.iter().find(|edit| edit.id == id) else {
+            return;
+        };
+        let (local, site, path) = (edit.local.clone(), edit.site.clone(), edit.path.clone());
+        let name = (path.rsplit('/').next()).unwrap_or_default().to_string();
+        let dir = path.rfind('/').map_or("", |at| &path[..at.max(1)]);
+        let route: SharedString = format!(
+            "{} → {}:{dir}",
+            self.site_name(&Self::local_site(), cx),
+            self.site_name(&site, cx)
+        )
+        .into();
+        let from = (
+            Self::local_site(),
+            local.to_string_lossy().replace('\\', "/"),
+        );
+        let after = After::Saved(id, now);
+        self.push_job(name, from, (site, path), (true, true), route, after);
         self.kick(window, cx);
     }
 
@@ -1477,12 +1647,17 @@ impl FilesView {
         };
         let host = self.site_name(&pane.site, cx);
         let dirs = (names.iter()).any(|name| pane.entry(name).is_some_and(|entry| entry.dir));
-        let description = match dirs {
-            true => tf!(
+        // 这台电脑的移到回收站（同仓库文件页），主机上的永久删除
+        let local = pane.site == Self::local_site();
+        let description = match (local, dirs) {
+            (true, true) => tr("目录及其全部内容将移至回收站。").to_string(),
+            (true, false) if names.len() == 1 => tr("此文件将移到回收站。").to_string(),
+            (true, false) => tr("所选文件将移到回收站。").to_string(),
+            (false, true) => tf!(
                 "将从 {host} 永久删除，包括目录中的全部内容，无法撤销。",
                 host
             ),
-            false => tf!("将从 {host} 永久删除，无法撤销。", host),
+            (false, false) => tf!("将从 {host} 永久删除，无法撤销。", host),
         };
         let (this, dir) = (cx.entity().downgrade(), pane.path.clone());
         fr_ui::ui::confirm_in(
@@ -1494,6 +1669,9 @@ impl FilesView {
             cx,
             move |window, cx| {
                 this.update(cx, |this, cx| {
+                    if local {
+                        return this.trash_local(side, &dir, &names, window, cx);
+                    }
                     let site = this.pane(side).site.clone();
                     let asks = (names.iter())
                         .map(|name| this.ask(&site, &join(&dir, name), cx))
@@ -1504,6 +1682,35 @@ impl FilesView {
                 .ok();
             },
         );
+    }
+
+    /// 这台电脑的 `dir` 里的 `names` 移到回收站，做完重新列一遍。放不进回收站的报错，不改成直接删。
+    fn trash_local(
+        &mut self,
+        side: Side,
+        dir: &str,
+        names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (dir, names) = (dir.to_string(), names.to_vec());
+        cx.spawn_in(window, async move |this, cx| {
+            let mut failed = None;
+            for name in &names {
+                if let Err(err) = fr_channel::Channel::Local.fs_remove(&dir, name).await {
+                    failed = Some(format!("{err:#}"));
+                    break;
+                }
+            }
+            this.update_in(cx, |this, window, cx| {
+                if let Some(err) = failed {
+                    Self::fail(tf!("删除失败：{err}", err), window, cx);
+                }
+                this.refresh(side, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 复制路径；选了几个就是几行。
@@ -2109,6 +2316,11 @@ impl FilesView {
                     true => tr("取消"),
                     false => tr("移除"),
                 };
+                // 编辑的副本没传回去：可以再传（副本现在这一版，先看主机上那份）
+                let retry = match (&job.state, job.after) {
+                    (JobState::Failed(_), After::Saved(edit, _)) => Some(edit),
+                    _ => None,
+                };
                 let line = h_flex()
                     .h(px(24.))
                     .gap(px(8.))
@@ -2134,6 +2346,18 @@ impl FilesView {
                             .max_w(px(420.))
                             .text_color(color),
                     )
+                    .children(retry.map(|edit| {
+                        Button::new(("files-job-retry", ix))
+                            .ghost()
+                            .xsmall()
+                            .flex_none()
+                            .label(tr("重试"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.jobs.retain(|job| job.id != id);
+                                this.resave(edit, true, window, cx);
+                                cx.notify();
+                            }))
+                    }))
                     .child(
                         Button::new(("files-job-close", ix))
                             .ghost()
@@ -2224,6 +2448,25 @@ impl Render for FilesView {
             )
             .children(queue)
     }
+}
+
+/// 同名确认框的正文：在哪、哪几个（多了只列前几个）。同名的目录是合并。
+fn clash_text(place: &str, clashes: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut list = (clashes.iter().take(SHOWN))
+        .map(|name| format!("  {name}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if clashes.len() > SHOWN {
+        list.push_str("\n  ");
+        list.push_str(&tf!("等 {count} 个文件", count = clashes.len()));
+    }
+    tf!(
+        "{place} 中以下 {count} 个同名项将被替换（同名目录合并）：\n\n{list}",
+        place,
+        count = clashes.len(),
+        list
+    )
 }
 
 #[cfg(test)]

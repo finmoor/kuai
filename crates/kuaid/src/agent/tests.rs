@@ -378,6 +378,334 @@ fn 程序退出时收尾() {
     assert!(matches!(core.state.items[1].body, Body::Error { .. }));
 }
 
+/// 对话里这句话那一条。
+fn said(state: &State, text: &str) -> Option<Item> {
+    (state.items.iter())
+        .find(|item| matches!(&item.body, Body::User { text: said, .. } if said == text))
+        .cloned()
+}
+
+#[test]
+fn 排在程序那边的话_程序退出后留成未送达() {
+    let session = quiet_session();
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    // 干着活、不能插话：这句排队
+    lock(&session.core).base = Status::Running;
+    session.send("下一句".into(), Vec::new()).unwrap();
+    {
+        let core = lock(&session.core);
+        assert_eq!(core.state.info.queued.len(), 1);
+        assert_eq!(core.unsent.len(), 1, "排着的跟着 meta.json 存");
+        assert!(said(&core.state, "下一句").is_none());
+    }
+    session.sink().exited(None);
+    let core = lock(&session.core);
+    assert!(core.state.info.queued.is_empty());
+    assert!(core.unsent.is_empty());
+    let item = said(&core.state, "下一句").expect("留在对话里");
+    assert_eq!(item.status, ItemStatus::Failed, "标「未送达」");
+}
+
+/// 交话就报错的驱动。
+struct Refusing;
+
+impl Driver for Refusing {
+    fn send(&self, _: &Message, _: Delivery) -> Result<()> {
+        bail!("管道断了")
+    }
+    fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set(&self, _: &Set) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self) {}
+}
+
+#[test]
+fn 交给程序时出错_这句话标未送达_插话不结束这一轮() {
+    let session = quiet_session();
+    *lock(&session.driver) = Some(Arc::new(Refusing));
+    assert!(session.send("第一句".into(), Vec::new()).is_err());
+    {
+        let core = lock(&session.core);
+        assert_eq!(
+            said(&core.state, "第一句").unwrap().status,
+            ItemStatus::Failed
+        );
+        assert_eq!(core.state.info.turn, None, "新开的这一轮算失败");
+    }
+    // 干着活时插话被拒：这句标未送达，在干的这一轮照旧
+    {
+        let mut core = lock(&session.core);
+        core.base = Status::Running;
+        core.state.caps.steer = true;
+        let mut info = core.state.info.clone();
+        info.turn = Some(now_ms());
+        session.apply(&mut core, vec![Event::Info(Box::new(info))]);
+    }
+    assert!(session.send("插一句".into(), Vec::new()).is_err());
+    let core = lock(&session.core);
+    assert_eq!(
+        said(&core.state, "插一句").unwrap().status,
+        ItemStatus::Failed
+    );
+    assert!(core.state.info.turn.is_some(), "这一轮还在干");
+}
+
+#[test]
+fn 常驻进程重启后_没交出去的话留成未送达() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-unsent-{}", now_ms()));
+    let agents = Agents::new(Some(root.clone()));
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let session = agents
+        .create(&Open {
+            agent: Agent::Codex,
+            key: "k#1".into(),
+            cwd: cwd.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    lock(&agents.0.sessions).insert(session.id.clone(), session.clone());
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    lock(&session.core).base = Status::Running;
+    session.send("排着的".into(), Vec::new()).unwrap();
+    let id = session.id.clone();
+    // 常驻进程直接没了（不经 `stop_all`）：排着的那句只在 meta.json 里
+    drop(session);
+    drop(agents);
+    let again = Agents::new(Some(root.clone()));
+    {
+        let loaded = again.get(&id).expect("读回来");
+        let core = lock(&loaded.core);
+        assert_eq!(
+            said(&core.state, "排着的").expect("留在对话里").status,
+            ItemStatus::Failed
+        );
+        assert!(core.state.info.queued.is_empty());
+    }
+    // 记进了 items.jsonl、meta.json 不再留着：再读一次只有一条
+    let third = Agents::new(Some(root.clone()));
+    let session = third.get(&id).unwrap();
+    let core = lock(&session.core);
+    let count = (core.state.items.iter())
+        .filter(|item| matches!(&item.body, Body::User { text, .. } if text == "排着的"))
+        .count();
+    assert_eq!(count, 1);
+    let meta: Meta =
+        serde_json::from_slice(&std::fs::read(root.join(&id).join("meta.json")).unwrap()).unwrap();
+    assert!(meta.unsent.is_empty());
+    drop(core);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 记录写不进盘时提示一次_写得进了补上() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-unsaved-{}", now_ms()));
+    // 目录还没建：先写不进去
+    let dir = root.join("a1");
+    let session = Session::build(
+        "a1".into(),
+        Agent::Claude,
+        "claude".into(),
+        "/w#1".into(),
+        "/w".into(),
+        0,
+        Some(dir.clone()),
+        State::default(),
+        Meta::default(),
+    );
+    let sink = session.sink();
+    let user = |id: &str, text: &str| {
+        sink.new_item(
+            id,
+            ItemStatus::Done,
+            Body::User {
+                text: text.into(),
+                images: Vec::new(),
+            },
+        )
+    };
+    sink.item(user("u1", "第一句"));
+    sink.item(user("u2", "第二句"));
+    {
+        let core = lock(&session.core);
+        let warned = (core.state.items.iter())
+            .filter(|item| matches!(item.body, Body::Notice { warn: true, .. }))
+            .count();
+        assert_eq!(warned, 1, "只提示一次");
+        assert_ne!(core.saved, session.meta(&core), "没写成不算存下");
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    sink.item(user("u3", "第三句"));
+    let log = std::fs::read_to_string(dir.join("items.jsonl")).unwrap();
+    for text in ["第一句", "第二句", "第三句"] {
+        assert!(log.contains(text), "补写了 {text}");
+    }
+    assert!(dir.join("meta.json").is_file());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 新建对话附的图坏了_当场报错不建会话() {
+    let agents = Agents::new(None);
+    let opened = agents.open(
+        Open {
+            agent: Agent::Claude,
+            cwd: ".".into(),
+            text: "看这张图".into(),
+            images: vec![NewImage {
+                mime: "image/bmp".into(),
+                data: fr_core::b64::encode(b"BM"),
+                name: String::new(),
+            }],
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(opened.is_err(), "客户端收到错误，把这句话放回输入框");
+    assert!(agents.list().is_empty());
+}
+
+#[test]
+fn 新建对话存不了图_第一句话留在对话里() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-first-{}", now_ms()));
+    std::fs::create_dir_all(&root).unwrap();
+    // 会话目录的上一级是个文件：图存不进去
+    let blocker = root.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let session = Session::build(
+        "a1".into(),
+        Agent::Claude,
+        "claude".into(),
+        "/w#1".into(),
+        "/w".into(),
+        0,
+        Some(blocker.join("a1")),
+        State::default(),
+        Meta::default(),
+    );
+    let image = NewImage {
+        mime: "image/png".into(),
+        data: fr_core::b64::encode(b"\x89PNG"),
+        name: "a.png".into(),
+    };
+    assert!(
+        session
+            .first_message("看这张图".into(), vec![image])
+            .is_err()
+    );
+    let core = lock(&session.core);
+    let item = said(&core.state, "看这张图").expect("留在对话里");
+    assert_eq!(item.status, ItemStatus::Failed);
+    assert_eq!(core.state.info.status, Status::Failed);
+    assert!(!core.state.info.error.is_empty(), "写着原因");
+    assert_eq!(core.state.info.title, "看这张图");
+    drop(core);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 同时新建的对话编号各不相同() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-ids-{}", now_ms()));
+    let agents = Agents::new(Some(root.clone()));
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let open = Open {
+        agent: Agent::Claude,
+        key: "k#1".into(),
+        cwd: cwd.to_string_lossy().into(),
+        ..Default::default()
+    };
+    let made: Vec<_> = (0..8)
+        .map(|_| {
+            let (agents, open) = (agents.clone(), open.clone());
+            std::thread::spawn(move || agents.create(&open).unwrap().id.clone())
+        })
+        .collect();
+    let ids: std::collections::HashSet<String> =
+        made.into_iter().map(|made| made.join().unwrap()).collect();
+    assert_eq!(ids.len(), 8);
+    for id in &ids {
+        assert!(fr_core::agent::is_agent_id(id));
+        assert!(root.join(id).is_dir());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 回答只认选项的驱动（Codex、Antigravity 那样）：记下交给它的话。
+#[derive(Default)]
+struct OptionsOnly(Mutex<Vec<String>>);
+
+impl Driver for OptionsOnly {
+    fn send(&self, message: &Message, _: Delivery) -> Result<()> {
+        lock(&self.0).push(message.text.clone());
+        Ok(())
+    }
+    fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set(&self, _: &Set) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self) {}
+    fn notes(&self) -> bool {
+        false
+    }
+}
+
+/// 弹一张批准卡。
+fn ask_approve(session: &Arc<Session>, id: &str) {
+    session.sink().ask(Ask {
+        id: id.into(),
+        item: String::new(),
+        kind: AskKind::Approve {
+            title: "运行命令".into(),
+            detail: String::new(),
+            choices: vec![fr_core::agent::Choice {
+                id: "deny".into(),
+                kind: ChoiceKind::Deny,
+                label: String::new(),
+            }],
+        },
+    });
+}
+
+#[test]
+fn 程序收不了拒绝原因时_原因当下一句话交给它() {
+    let agents = Agents::new(None);
+    let session = quiet_session();
+    lock(&agents.0.sessions).insert("a1".into(), session.clone());
+    let driver = Arc::new(OptionsOnly::default());
+    *lock(&session.driver) = Some(driver.clone() as Arc<dyn Driver>);
+    ask_approve(&session, "q1");
+    let answer = |ask: &str, message: &str| Answer {
+        id: "a1".into(),
+        ask: ask.into(),
+        choice: "deny".into(),
+        message: message.into(),
+        answers: Vec::new(),
+    };
+    agents.answer(answer("q1", " 换个办法 ")).unwrap();
+    assert_eq!(*lock(&driver.0), vec!["换个办法".to_string()]);
+    {
+        let core = lock(&session.core);
+        assert!(core.state.asks.is_empty());
+        assert!(said(&core.state, "换个办法").is_some(), "对话里看得见");
+    }
+    // 没附话的照旧只回选项
+    ask_approve(&session, "q2");
+    agents.answer(answer("q2", "")).unwrap();
+    assert_eq!(lock(&driver.0).len(), 1);
+}
+
 #[test]
 fn 存下的会话重启后读回来() {
     let root = std::env::temp_dir().join(format!("kuai-agents-{}", now_ms()));
@@ -446,6 +774,52 @@ fn 存下的会话重启后读回来() {
         "归档过的不再等"
     );
     assert!(Agents::new(Some(root.clone())).get(&id).is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 归档条目存不成时会话照旧在线_存成了才结束() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-archive-{}", now_ms()));
+    let agents = Agents::new(Some(root.clone()));
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let session = agents
+        .create(&Open {
+            agent: Agent::Codex,
+            key: "k#1".into(),
+            cwd: cwd.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let id = session.id.clone();
+    lock(&agents.0.sessions).insert(id.clone(), session.clone());
+    let sink = session.sink();
+    let user = Body::User {
+        text: "hi".into(),
+        images: Vec::new(),
+    };
+    sink.item(sink.new_item("u1", ItemStatus::Done, user));
+    let driver = Arc::new(Counted::default());
+    *lock(&session.driver) = Some(driver.clone());
+
+    let err = agents
+        .archive(&id, |_| Err(anyhow::anyhow!("磁盘已满")))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("磁盘已满"));
+    assert!(agents.get(&id).is_some(), "会话照旧在线");
+    assert_eq!(driver.0.load(Ordering::SeqCst), 0, "程序没被结束");
+    assert!(!lock(&session.core).closed);
+    assert!(
+        Agents::new(Some(root.clone())).get(&id).is_some(),
+        "没标已归档：重启后照样列出"
+    );
+
+    let saved = agents.archive(&id, Ok).unwrap().expect("说过话的存下");
+    assert_eq!(saved.term, id);
+    assert!(agents.get(&id).is_none(), "存成了才移出在线列表");
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1, "存成了才结束程序");
+    assert!(Agents::new(Some(root.clone())).get(&id).is_none());
+    assert!(root.join(&id).join("items.jsonl").is_file(), "对话记录留着");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1195,4 +1569,136 @@ fn 真程序_转交给另一家_接得上原来的对话() {
     agents.close(&from, false);
     agents.stop_all();
     eprintln!("claude session: {claude_session}，codex thread: {codex_thread}（要自己清）");
+}
+
+#[test]
+fn 说的话回编号_排队交出去以后还是这个编号() {
+    let session = quiet_session();
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    let agents = Agents::new(None);
+    lock(&agents.0.sessions).insert("a1".into(), session.clone());
+    let sink = session.sink();
+    sink.status(Status::Idle);
+    let send = |text: &str| {
+        let send = fr_core::agent::Send {
+            id: "a1".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        agents.send(send).unwrap()
+    };
+    let item_of = |id: &str| {
+        let core = lock(&session.core);
+        core.state.items.iter().find(|item| item.id == id).cloned()
+    };
+    // 闲着：直接交给程序，成为新一轮的第一句
+    let first = send("一");
+    let item = item_of(&first).expect("说的话在对话里");
+    assert!(matches!(&item.body, Body::User { text, .. } if text == "一"));
+    // 正在干（Claude 不插话）：排着，编号在排队的里
+    let second = send("二");
+    assert_ne!(first, second);
+    assert!(item_of(&second).is_none());
+    let queued = lock(&session.core).state.info.queued.clone();
+    assert!(queued.iter().any(|queued| queued.id == second));
+    // 程序接过去了：成为下一轮的第一句，编号不变
+    sink.end_turn(TurnEnd::Done);
+    sink.delivered(&second);
+    let item = item_of(&second).expect("交出去以后在对话里");
+    assert!(matches!(&item.body, Body::User { text, .. } if text == "二"));
+    assert_eq!(item.turn, item_of(&first).unwrap().turn + 1);
+}
+
+#[test]
+fn 到点自动继续_他先说了话或取消了就不替他说() {
+    let session = quiet_session();
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    let plan = |at: u64| {
+        let mut core = lock(&session.core);
+        core.base = Status::Idle;
+        let mut info = core.state.info.clone();
+        info.resume = Some(at);
+        session.apply(&mut core, vec![Event::Info(Box::new(info))]);
+    };
+    let count = |text: &str| {
+        (lock(&session.core).state.items.iter())
+            .filter(|item| matches!(&item.body, Body::User { text: said, .. } if said == text))
+            .count()
+    };
+    // 他先自己说了话：计划跟着清掉，到点不再说
+    plan(5);
+    session.send("我自己来".into(), Vec::new()).unwrap();
+    session.send_as("继续".into(), Vec::new(), Some(5)).unwrap();
+    assert_eq!(count("继续"), 0);
+    // 取消了计划
+    plan(6);
+    session.sink().info(|info| info.resume = None);
+    session.send_as("继续".into(), Vec::new(), Some(6)).unwrap();
+    assert_eq!(count("继续"), 0);
+    // 计划还在：说一次，记下时清掉计划；同一次计划再来不再说
+    plan(7);
+    session.send_as("继续".into(), Vec::new(), Some(7)).unwrap();
+    assert_eq!(count("继续"), 1);
+    assert_eq!(lock(&session.core).state.info.resume, None);
+    lock(&session.core).base = Status::Idle;
+    session.send_as("继续".into(), Vec::new(), Some(7)).unwrap();
+    assert_eq!(count("继续"), 1);
+}
+
+/// 留在驱动这边、这一轮完了才发的驱动（Antigravity 那样）：记着排着的。
+#[derive(Default)]
+struct Queues(Mutex<Vec<String>>);
+
+impl Driver for Queues {
+    fn send(&self, message: &Message, how: Delivery) -> Result<()> {
+        if how == Delivery::Queue {
+            lock(&self.0).push(message.id.clone());
+        }
+        Ok(())
+    }
+    fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set(&self, _: &Set) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self) {}
+    fn queues(&self) -> bool {
+        true
+    }
+    fn unqueue(&self, id: &str) -> bool {
+        let mut queue = lock(&self.0);
+        let before = queue.len();
+        queue.retain(|queued| queued != id);
+        queue.len() != before
+    }
+}
+
+#[test]
+fn 排着没发的话能撤回_交给程序的撤回不了() {
+    let session = quiet_session();
+    let driver = Arc::new(Queues::default());
+    *lock(&session.driver) = Some(driver.clone() as Arc<dyn Driver>);
+    lock(&session.core).base = Status::Running;
+    session.send("先别发".into(), Vec::new()).unwrap();
+    let queued = lock(&session.core).state.info.queued[0].clone();
+    assert!(!queued.sent, "留在驱动这边，能撤回");
+    let (text, images) = session.unqueue(&queued.id).unwrap();
+    assert_eq!((text.as_str(), images.len()), ("先别发", 0));
+    {
+        let core = lock(&session.core);
+        assert!(core.state.info.queued.is_empty());
+        assert!(core.unsent.is_empty());
+    }
+    assert!(lock(&driver.0).is_empty());
+    // 收下就交给程序的（Claude 那样）
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    session.send("已经交了".into(), Vec::new()).unwrap();
+    let queued = lock(&session.core).state.info.queued[0].clone();
+    assert!(queued.sent);
+    assert!(session.unqueue(&queued.id).is_err());
+    assert_eq!(lock(&session.core).state.info.queued.len(), 1);
 }

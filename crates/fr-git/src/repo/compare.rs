@@ -252,6 +252,10 @@ pub(super) struct Compare {
     ahead: Vec<Commit>,
     /// 两边各多了几个提交（落后、领先）；`behind`、`ahead` 没列全时以它为准
     counts: Option<(usize, usize)>,
+    /// 两边的提交读失败了：「提交」一栏写它，不写「无」
+    commits_error: Option<SharedString>,
+    /// 两端的共同祖先（kuaid 随提交一起给的）：「从共同祖先比较」时旧图、删掉的文件的追溯看它
+    merge_base: Option<String>,
     /// 选中的文件
     selected: Option<String>,
     /// 「提交」一栏里选中的提交
@@ -302,6 +306,8 @@ impl Compare {
             behind: Vec::new(),
             ahead: Vec::new(),
             counts: None,
+            commits_error: None,
+            merge_base: None,
             selected: None,
             picked: None,
             filter,
@@ -403,8 +409,23 @@ impl RepoView {
         let (base, other) = self.compare.ends.as_ref()?;
         let end = if deleted { base } else { other };
         match end.rev() {
-            compare::End::Rev(rev) => Some((rev, deleted)),
+            compare::End::Rev(_) if deleted => Some((self.compare_old_rev()?, true)),
+            compare::End::Rev(rev) => Some((rev, false)),
             compare::End::Worktree => None,
+        }
+    }
+
+    /// 旧的一端实际比的是哪个提交：「从共同祖先比较」时是共同祖先（文件清单、补丁都按它比），
+    /// 否则是基准。基准是本地修改时 None。
+    fn compare_old_rev(&self) -> Option<String> {
+        let (base, other) = self.compare.ends.as_ref()?;
+        let compare::End::Rev(rev) = base.rev() else {
+            return None;
+        };
+        let both = matches!(other.rev(), compare::End::Rev(_));
+        match (self.compare.from_base && both, &self.compare.merge_base) {
+            (true, Some(merge_base)) => Some(merge_base.clone()),
+            _ => Some(rev),
         }
     }
 
@@ -565,6 +586,8 @@ impl RepoView {
         self.compare.behind.clear();
         self.compare.ahead.clear();
         self.compare.counts = None;
+        self.compare.commits_error = None;
+        self.compare.merge_base = None;
         self.compare.selected = None;
         self.compare.loaded = None;
         self.compare.load_task = None;
@@ -624,6 +647,8 @@ impl RepoView {
             self.compare.behind.clear();
             self.compare.ahead.clear();
             self.compare.counts = None;
+            self.compare.commits_error = None;
+            self.compare.merge_base = None;
             self.compare.selected = None;
             self.compare.picked = None;
             self.compare.load = Load::Loading;
@@ -699,10 +724,13 @@ impl RepoView {
                         this.compare.load = Load::Ready;
                     }
                 }
-                // 读不出来就不列：只是少了「提交」一栏
-                let compared = compared
-                    .inspect_err(|err| log::warn!("比较两边的提交失败：{err:#}"))
-                    .ok();
+                // 读不出来：「提交」一栏写原因；文件、提交有一样没读成就不算读过，刷新时重读
+                if !matches!(this.compare.load, Load::Ready) || compared.is_err() {
+                    this.compare.loaded = None;
+                }
+                this.compare.commits_error = (compared.as_ref().err())
+                    .map(|err| tf!("读取失败：{err}", err = format!("{err:#}")).into());
+                let compared = compared.ok();
                 let rows = |pick: fn(&CompareResult) -> &[RepoCommit]| {
                     (compared.as_ref())
                         .map(|c| super::history::commits_of(pick(c)))
@@ -712,6 +740,7 @@ impl RepoView {
                 this.compare.behind = rows(|c| &c.behind_commits);
                 this.compare.counts =
                     (compared.as_ref()).map(|c| (c.behind as usize, c.ahead as usize));
+                this.compare.merge_base = compared.as_ref().and_then(|c| c.merge_base.clone());
                 // 选中的文件还在就重读它的改动，不在了选第一个
                 let keep = this.compare.selected.clone();
                 let keep = keep.filter(|path| this.compare.item(path).is_some());
@@ -764,11 +793,16 @@ impl RepoView {
             compare::End::Worktree => Blob::Worktree,
             compare::End::Rev(rev) => Blob::Rev(rev.clone()),
         };
+        // 旧图取实际比的那个提交（从共同祖先比较时是共同祖先）
+        let old_blob = match self.compare_old_rev() {
+            Some(rev) => Blob::Rev(rev),
+            None => blob(&a),
+        };
         match image_diff::is_image(&path) {
             false => self.compare.image = None,
             true => {
                 let old_path = item.file.orig_path.as_deref().unwrap_or(&path);
-                let old = (item.file.status != 'A').then(|| Source::new(blob(&a), old_path));
+                let old = (item.file.status != 'A').then(|| Source::new(old_blob, old_path));
                 let new = (item.file.status != 'D').then(|| Source::new(blob(&b), path.as_str()));
                 match &self.compare.image {
                     Some(view) if view.read(cx).shows(&old, &new) => {
@@ -838,6 +872,10 @@ impl RepoView {
         self.compare.diff_task = Some(cx.spawn(async move |this, cx| {
             // 解码、解析放到后台：整个文件、超长的行解析要好一会儿，不能占着界面线程
             let result = match request.await {
+                // 太大没给内容：不能当成两端无差异
+                Ok(read) if read.omitted > 0 => {
+                    Ok((String::new(), Err(diff_tools::too_large()), None))
+                }
                 Ok(read) => {
                     let parsed = cx.background_spawn(async move {
                         let ws_note = (read.plain.as_deref())
@@ -855,7 +893,10 @@ impl RepoView {
                 match result {
                     Ok((text, files, ws_note)) => {
                         // 内容没变（别的文件触发的刷新）：不动，滚动位置留着
-                        if this.compare.diff_note.is_none() && *text == *this.compare.diff_text {
+                        if this.compare.diff_note.is_none()
+                            && files.is_ok()
+                            && *text == *this.compare.diff_text
+                        {
                             this.compare.ws_note = ws_note;
                             cx.notify();
                             return;
@@ -1749,6 +1790,14 @@ impl RepoView {
                 .text_sm()
                 .text_color(muted)
                 .child(tr("正在读取…"))
+                .into_any_element();
+        }
+        if let Some(err) = self.compare.commits_error.clone() {
+            return div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(err)
                 .into_any_element();
         }
         let (behind_total, ahead_total) = self

@@ -61,7 +61,7 @@ impl SshPage {
         };
         if !self.term_ready(slot, cx) {
             let text = tr("终端未连接，无法上传").to_string();
-            window.push_notification(Notification::error(text), cx);
+            window.push_notification(Notification::error(text).autohide(false), cx);
             return;
         }
         let dir = self.term_dir(slot, cx);

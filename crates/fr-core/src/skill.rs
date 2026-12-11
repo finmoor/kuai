@@ -122,7 +122,7 @@ pub enum SkillState {
 
 /// 看技能目录 `dir` 下的 `kuai/`：是不是 Kuai 装的、是不是这一版的内容。`current` 按语言给出这一版的
 /// 正文（标记里写的语言）。是 Kuai 装的还回标记。链接（目录联接、符号链接）不跟过去，算别人的；
-/// 空目录算没有。
+/// 标记、正文换成了链接（链到用户自己维护的文件）的也算别人的：写、删都不跟过去；空目录算没有。
 pub fn look(dir: &Path, current: impl Fn(&str) -> String) -> (SkillState, Option<Marker>) {
     let target = dir.join(NAME);
     let Ok(meta) = std::fs::symlink_metadata(&target) else {
@@ -131,7 +131,14 @@ pub fn look(dir: &Path, current: impl Fn(&str) -> String) -> (SkillState, Option
     if meta.file_type().is_symlink() || !meta.is_dir() || is_link(&target) {
         return (SkillState::Foreign, None);
     }
-    let marker = std::fs::read_to_string(target.join(MARKER))
+    let (marker_path, file) = (target.join(MARKER), target.join(FILE));
+    if [&marker_path, &file]
+        .iter()
+        .any(|path| plain_file(path) == Some(false))
+    {
+        return (SkillState::Foreign, None);
+    }
+    let marker = std::fs::read_to_string(&marker_path)
         .ok()
         .and_then(|text| serde_json::from_str::<Marker>(&text).ok());
     let Some(marker) = marker else {
@@ -141,7 +148,7 @@ pub fn look(dir: &Path, current: impl Fn(&str) -> String) -> (SkillState, Option
             false => (SkillState::Foreign, None),
         };
     };
-    let written = std::fs::read_to_string(target.join(FILE)).unwrap_or_default();
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
     let state = match written == current(&marker.lang) {
         true => SkillState::Installed,
         false => SkillState::Outdated,
@@ -160,6 +167,12 @@ fn is_link(path: &Path) -> bool {
 #[cfg(not(windows))]
 fn is_link(_: &Path) -> bool {
     false
+}
+
+/// 是普通文件（不是链接、目录）；不存在是 None。
+fn plain_file(path: &Path) -> Option<bool> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some(meta.is_file() && !meta.file_type().is_symlink() && !is_link(path))
 }
 
 /// 写进技能目录 `dir`：`kuai/` 下的正文 `text` 和标记。别人放的 `kuai` 报错，不覆盖；目录没有就建。
@@ -184,7 +197,8 @@ pub fn write(dir: &Path, text: &str, marker: &Marker) -> Result<()> {
     std::fs::write(&file, text).with_context(|| tf!("无法写入 {path}", path = file.display()))
 }
 
-/// 从技能目录 `dir` 删掉 Kuai 装的 `kuai/`。没有的不算错；别人放的报错，不删。
+/// 从技能目录 `dir` 删掉 Kuai 装的 `kuai/`：只删自己写的正文和标记，用户后来放进去的文件留着，
+/// `kuai/` 空了才删。没有的不算错；别人放的报错，不删。
 pub fn remove(dir: &Path) -> Result<()> {
     match look(dir, |_| String::new()).0 {
         SkillState::Absent => Ok(()),
@@ -197,8 +211,24 @@ pub fn remove(dir: &Path) -> Result<()> {
         ),
         SkillState::Installed | SkillState::Outdated => {
             let target = dir.join(NAME);
-            std::fs::remove_dir_all(&target)
-                .with_context(|| tf!("无法删除 {path}", path = target.display()))
+            // 先删正文再删标记：中途失败的下次还认得是自己装的
+            for name in [FILE, MARKER] {
+                let path = target.join(name);
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err)
+                            .with_context(|| tf!("无法删除 {path}", path = path.display()));
+                    }
+                }
+            }
+            let empty = std::fs::read_dir(&target).is_ok_and(|mut list| list.next().is_none());
+            if empty {
+                std::fs::remove_dir(&target)
+                    .with_context(|| tf!("无法删除 {path}", path = target.display()))?;
+            }
+            Ok(())
         }
     }
 }
@@ -219,8 +249,8 @@ pub fn remove_all(records: &Path) -> usize {
 }
 
 /// 比较两个技能目录是不是同一个用的键：解析到真实的目录（链接跟过去；不存在的部分照写），Windows 上
-/// 不分大小写、斜杠统一成 `/`。几个预设读的目录经链接是同一个时只列一行（`~/.agents/skills` 链到
-/// `~/.claude/skills`）。
+/// 不分大小写、斜杠统一成 `/`；别的系统上反斜杠是名字里的字，照原样。几个预设读的目录经链接是同一个
+/// 时只列一行（`~/.agents/skills` 链到 `~/.claude/skills`）。
 pub fn dir_key(path: &Path) -> String {
     let mut existing = path.to_path_buf();
     let mut rest = Vec::new();
@@ -237,13 +267,17 @@ pub fn dir_key(path: &Path) -> String {
     for name in rest.iter().rev() {
         real.push(name);
     }
-    let text = real.to_string_lossy().replace('\\', "/");
-    let text = text.strip_prefix("//?/").unwrap_or(&text);
-    let text = text.trim_end_matches('/');
-    match cfg!(windows) {
-        true => text.to_lowercase(),
-        false => text.to_string(),
+    let text = real.to_string_lossy();
+    if !cfg!(windows) {
+        let trimmed = text.trim_end_matches('/');
+        return match trimmed.is_empty() {
+            true => "/".to_string(),
+            false => trimmed.to_string(),
+        };
     }
+    let text = text.replace('\\', "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    text.trim_end_matches('/').to_lowercase()
 }
 
 /// `skill.list` 的回答。
@@ -409,6 +443,50 @@ mod tests {
         let a = dir.join("x").join("skills");
         assert!(dir_key(&a).ends_with("/x/skills"));
         assert_eq!(dir_key(&a), dir_key(&dir.join("x").join("skills").join("")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 卸载只删自己写的_用户放进去的留着() {
+        let dir = temp("keep-own");
+        write(&dir, "a", &marker("1.0.0")).unwrap();
+        std::fs::write(dir.join(NAME).join("notes.md"), "用户的").unwrap();
+        remove(&dir).unwrap();
+        let target = dir.join(NAME);
+        assert!(!target.join(FILE).exists());
+        assert!(!target.join(MARKER).exists());
+        assert_eq!(
+            std::fs::read_to_string(target.join("notes.md")).unwrap(),
+            "用户的"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 正文换成链接的算别人的_不写不删() {
+        let dir = temp("linked-file");
+        write(&dir, "a", &marker("1.0.0")).unwrap();
+        let source = dir.join("my-skill.md");
+        std::fs::write(&source, "用户维护的").unwrap();
+        let file = dir.join(NAME).join(FILE);
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&source, &file).unwrap();
+        assert_eq!(look(&dir, |_| "a".into()).0, SkillState::Foreign);
+        assert!(write(&dir, "b", &marker("1.1.0")).is_err());
+        assert!(remove(&dir).is_err());
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "用户维护的");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 目录的键_反斜杠是名字里的字() {
+        let dir = temp("backslash");
+        let one = dir.join(r"a\b");
+        let two = dir.join("a").join("b");
+        assert_ne!(dir_key(&one), dir_key(&two));
+        assert!(dir_key(&one).ends_with(r"/a\b"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

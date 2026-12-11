@@ -22,6 +22,9 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+/// 克隆的结果是主机明确取消了（中止成了）：和真的出错分开
+const CANCELLED: &str = "\u{0}cancelled";
+
 pub enum CloneEvent {
     Done(RepoEntry),
 }
@@ -180,14 +183,14 @@ impl CloneView {
         (!name.is_empty()).then(|| name.to_string())
     }
 
-    /// 存放位置，换成 git -C 认得的写法：本机只写了盘符（`D:`）的补成盘的根目录，服务器上的 `~`
-    /// 换成主目录。预览和执行都用它，克隆到的就是预览里写的地方。
+    /// 存放位置，换成 git -C 认得的写法（[`drive_root`]、[`host_dir`]）。预览和执行都用它，克隆到的
+    /// 就是预览里写的地方。
     fn parent_dir(&self, cx: &App) -> String {
         let parent = self.parent.read(cx).value().trim().to_string();
         match &self.server {
             None => drive_root(&parent),
             Some(id) => match self.app.read(cx).status(id) {
-                ConnStatus::Ready(conn) => expand_home(&parent, &conn.hello.home),
+                ConnStatus::Ready(conn) => host_dir(&parent, &conn.hello),
                 // 还没连上：原样（git 进不去会报存放位置不存在）
                 _ => parent,
             },
@@ -275,6 +278,10 @@ impl CloneView {
                 }
                 let item = last.filter(|item| item.state.finished());
                 let item = item.ok_or_else(|| tr("连接中断").to_string())?;
+                // 主机明确说取消了（中止成了）
+                if item.outcome.as_deref() == Some("cancelled") {
+                    return Err(CANCELLED.to_string());
+                }
                 if item.outcome.as_deref() != Some("done") {
                     return Err(failure_text(&item));
                 }
@@ -298,7 +305,14 @@ impl CloneView {
                 match result {
                     Ok(entry) => cx.emit(CloneEvent::Done(entry)),
                     // 中止的：kuaid 停下了，没克隆完的目录它删掉了
-                    Err(_) if aborted => this.status = Some((tr("克隆已中止。").into(), false)),
+                    Err(err) if err == CANCELLED => {
+                        this.status = Some((tr("克隆已中止。").into(), false))
+                    }
+                    // 点了中止、没等到主机的回答（连接断了）：停没停下不知道
+                    Err(err) if aborted => {
+                        let text = tf!("无法确认克隆是否已中止：{err}", err = err.as_str());
+                        this.status = Some((text.into(), true))
+                    }
                     Err(err) => this.status = Some((explain(&err, &done_target).into(), true)),
                 }
                 cx.notify();
@@ -400,10 +414,25 @@ impl CloneView {
 /// 本机只写了盘符（`D:`）时补成盘的根目录：`git -C D:` 进的是那个盘的「当前目录」，
 /// 和预览里拼出来的 `D:\名字` 不是一个地方。
 pub fn drive_root(path: &str) -> String {
-    let bytes = path.as_bytes();
-    match bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    match bare_drive(path) {
         true => format!("{path}\\"),
         false => path.to_string(),
+    }
+}
+
+/// 只写了盘符（`D:`）。
+fn bare_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// 主机上的位置换成 git -C 认得的写法：`~` 换成主目录，Windows 主机只写了盘符的补成盘的根目录
+/// （和本机、主机的目录浏览器一样）。
+pub fn host_dir(path: &str, hello: &fr_core::protocol::Hello) -> String {
+    let path = expand_home(path, &hello.home);
+    match hello.os == "windows" && bare_drive(&path) {
+        true => format!("{path}/"),
+        false => path,
     }
 }
 
@@ -634,10 +663,20 @@ fn failure_text(item: &OpItem) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloneView, drive_root, expand_home, explain, join, name_error};
+    use super::{CloneView, drive_root, expand_home, explain, host_dir, join, name_error};
 
     #[test]
     fn 只写盘符的补成根目录_服务器上的波浪号换成主目录() {
+        // Windows 主机上一样补：预览里的和交给 kuaid 的是同一个地方
+        let hello = |os: &str| fr_core::protocol::Hello {
+            os: os.into(),
+            home: "/home/me".into(),
+            ..Default::default()
+        };
+        assert_eq!(host_dir("D:", &hello("windows")), "D:/");
+        assert_eq!(join(&host_dir("D:", &hello("windows")), "r", false), "D:/r");
+        assert_eq!(host_dir("D:", &hello("linux")), "D:");
+        assert_eq!(host_dir("~/src", &hello("linux")), "/home/me/src");
         assert_eq!(drive_root("D:"), r"D:\");
         assert_eq!(drive_root(r"D:\work"), r"D:\work");
         assert_eq!(drive_root("/home"), "/home");

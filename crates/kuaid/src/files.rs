@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::protocol::{ApiError, DropFile, FilePut, FilePutReply};
+use fr_core::protocol::{ApiError, DropFile, FilePut, FilePutReply, FsExpect};
 
 /// 传上来的文件留这么久
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -46,8 +46,8 @@ struct Upload {
     part: PathBuf,
     name: String,
     received: u64,
-    /// 传到仓库里的：传完放到哪、那里已经有文件时换不换
-    dest: Option<(PathBuf, bool)>,
+    /// 传到仓库里的：传完放到哪、那里已经有文件时换不换、换的话它得还是什么样子（[`FilePut::expect`]）
+    dest: Option<(PathBuf, bool, Option<FsExpect>)>,
 }
 
 impl Drop for Upload {
@@ -132,7 +132,10 @@ impl Uploads {
                 let dir = target.parent().context(tr("路径无效"))?;
                 std::fs::create_dir_all(dir)
                     .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
-                (dir.to_path_buf(), Some((target, params.overwrite)))
+                (
+                    dir.to_path_buf(),
+                    Some((target, params.overwrite, params.expect)),
+                )
             }
         };
         let (part, file) = create_part(&part, &options)?;
@@ -179,8 +182,15 @@ impl Upload {
     /// 传完了：给它起正式的名字，返回完整路径。重名的在后面加 -2、-3……
     fn finish(self, dir: &Path) -> Result<String> {
         self.file.sync_all().context(tr("写入文件失败"))?;
-        if let Some((target, overwrite)) = &self.dest {
+        if let Some((target, overwrite, expect)) = &self.dest {
             let shown = target.to_string_lossy().into_owned();
+            // 上传的这段时间里别人改了、删了：不换（临时文件在丢弃时删掉）
+            if *overwrite
+                && let Some(expect) = expect
+                && !fr_core::files::unchanged(target, *expect)
+            {
+                bail!(tf!("{path} 已被修改，未覆盖", path = shown));
+            }
             let placed = match overwrite {
                 true => std::fs::rename(&self.part, target),
                 // 再起一个名字指向同一个文件：传的这段时间里别人建了同名的，不盖掉它
@@ -297,14 +307,17 @@ pub fn list(dir: &Path) -> Vec<DropFile> {
     files
 }
 
-/// `drop.delete`：删掉一个传上来的文件。只认这个目录里直接放着的、传完了的。
+/// `drop.delete`：删掉一个传上来的文件。只认这个目录里直接放着的、传完了的：名字只能是一段普通的
+/// 文件名（Windows 上 `C:x` 这种带盘符的、设备名、带冒号的数据流都不算，`join` 会把它接到别处去）。
 pub fn delete(dir: &Path, name: &str) -> Result<()> {
-    let plain =
-        !name.is_empty() && !name.contains(['/', '\\']) && name != ".." && !is_partial(name);
-    let path = dir.join(name);
-    if !plain || !path.is_file() {
+    let plain = !name.is_empty() && !name.contains(['/', '\\']) && !is_partial(name);
+    let path = match plain {
+        true => fr_core::files::resolve(&dir.to_string_lossy(), name).ok(),
+        false => None,
+    };
+    let Some(path) = path.filter(|path| path.parent() == Some(dir) && path.is_file()) else {
         return Err(ApiError::not_found(tf!("文件不存在：{path}", path = name)));
-    }
+    };
     std::fs::remove_file(&path).with_context(|| tf!("无法删除 {path}", path = path.display()))
 }
 
@@ -391,6 +404,33 @@ pub(crate) mod tests {
             done,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn 删除只认接收目录里的一段文件名() {
+        let base = TempDir::new();
+        let dir = base.0.join("drops");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        std::fs::write(base.0.join("outside.txt"), b"keep").unwrap();
+        for bad in [
+            "",
+            "..",
+            ".",
+            "../outside.txt",
+            r"..\outside.txt",
+            "sub/a.png",
+        ] {
+            assert!(delete(&dir, bad).is_err(), "{bad:?}");
+        }
+        // Windows：带盘符的相对路径、数据流、设备名都不是这个目录里的文件名
+        #[cfg(windows)]
+        for bad in ["C:outside.txt", "a.png:stream", "NUL", "CON.txt"] {
+            assert!(delete(&dir, bad).is_err(), "{bad:?}");
+        }
+        assert!(base.0.join("outside.txt").exists());
+        delete(&dir, "a.png").unwrap();
+        assert!(!dir.join("a.png").exists());
     }
 
     #[test]

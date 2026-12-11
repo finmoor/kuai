@@ -249,7 +249,7 @@ fn main() -> Result<()> {
             anyhow::bail!("对话会话只有连 kuaid 时能测");
         };
         let agent: fr_core::agent::Agent = serde_json::from_value(serde_json::json!(name))
-            .context("--agent 写 claude、codex 或 opencode")?;
+            .context("--agent 写 claude、codex、opencode 或 agy")?;
         let command = value("--agent-command").unwrap_or_default();
         if agent_caps.is_some() {
             let caps = block_on(conn.agent_caps(&fr_core::agent::CapsAsk {

@@ -84,19 +84,22 @@ impl Workspaces {
     /// 同 [`Self::apply_at`]，连改之前的那份一起给（前一项）。
     pub fn apply_seen(&self, ops: &[Op], rev: Option<u64>) -> Result<(Store, Store)> {
         let mut guard = self.store.lock().unwrap();
-        if let Some(rev) = rev {
-            let now = store::load(&self.path).version;
-            if now != rev {
+        // 修订号在跨进程的锁里对：锁外对完再改，中间插进来的改动（连不上 kuaid 时 Kuai 直接写文件）
+        // 会被这串盖掉
+        let updated = store::update_with(&self.path, cfg!(windows), |now| {
+            if let Some(rev) = rev
+                && now.version != rev
+            {
                 anyhow::bail!(
                     fr_core::protocol::ApiError::new(
                         fr_core::protocol::ErrorCode::Conflict,
                         fr_core::i18n::tr("数据已被修改。请刷新后重试。"),
                     )
-                    .with_details(serde_json::json!({ "rev": now }))
+                    .with_details(serde_json::json!({ "rev": now.version }))
                 );
             }
-        }
-        let updated = store::update(&self.path, ops, cfg!(windows))?;
+            Ok(ops.to_vec())
+        })?;
         let moved = guard.as_ref() != Some(&updated.after);
         *guard = Some(updated.after.clone());
         // 持着锁推：两次改动推出去的先后和执行的先后一致。订阅的手上是改之前的那份才推改动，
