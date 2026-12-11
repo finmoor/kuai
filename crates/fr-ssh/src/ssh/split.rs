@@ -242,7 +242,7 @@ impl SshPage {
             let overlay = self.render_overlay(host, line, server.as_ref(), &state, cx);
             let dimmed = matches!(state, SshState::Lost(_) | SshState::Offline);
             let (focus_slot, out_slot) = (line.slot.clone(), line.slot.clone());
-            let out = Self::row_button(("ssh-pane-out", index), IconName::X, cx)
+            let out = fr_ui::side_row::row_button(("ssh-pane-out", index), IconName::X, cx)
                 .cursor_pointer()
                 .tooltip(|window, cx| ui::tip(tr("移出并排"), window, cx))
                 // 不算点了这一格：眼前的那个不跟着换

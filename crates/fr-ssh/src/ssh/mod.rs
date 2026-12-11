@@ -23,6 +23,7 @@ use fr_term::terminal::{self, Launch, SshLaunch, SshState, TerminalView};
 use fr_ui::app_state::{AppState, HostConnected};
 use fr_ui::machines::LOCAL;
 use fr_ui::settings::{Target, TermSlot};
+use fr_ui::side_row::{self, FOLDER_HEIGHT, INDENT, ROW_HEIGHT, ROW_RADIUS};
 use fr_ui::ui;
 use futures::FutureExt as _;
 use gpui_kit::assets::IconName;
@@ -55,13 +56,6 @@ use fr_core::store::Host;
 
 /// 顶栏的高度（和会话页一样）
 const HEAD_HEIGHT: f32 = 48.;
-/// 左栏里一行的高度
-const ROW_HEIGHT: f32 = 34.;
-/// 主机那一行的高度
-const FOLDER_HEIGHT: f32 = 32.;
-/// 终端行的缩进：图标和主机名对齐
-const INDENT: f32 = 36.;
-const ROW_RADIUS: f32 = 9.;
 /// 左栏不拖时的宽度：只放导航和 SSH 终端，比会话页的窄（拖过的单独记在 `Layout::ssh_sidebar`）
 const SIDE_DEFAULT: f32 = 200.;
 /// 左栏最窄
@@ -1010,37 +1004,6 @@ impl SshPage {
         });
     }
 
-    /// 左栏顶上的一行。
-    fn nav_row(
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        on: bool,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, selected, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.list_hover,
-        );
-        h_flex()
-            .id(id)
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .text_color(fg)
-            .when(on, |row| row.bg(selected))
-            .when(!on, |row| row.hover(|s| s.bg(hover)))
-            .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-    }
-
     /// 行尾的状态：连着是绿点，正在连转圈，连不上红点，断开灰点。
     fn mark_badge(mark: Mark, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -1064,27 +1027,6 @@ impl SshPage {
         }
     }
 
-    /// 行尾鼠标移上去才出现的小按钮。
-    fn row_button(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.secondary_hover,
-        );
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(24.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .hover(|s| s.bg(hover).text_color(fg))
-            .child(Icon::new(icon).size(px(14.)))
-    }
-
     /// 左栏里的一个终端。`narrow`：左栏缩着一半（有分组栏）。
     fn render_line(
         &self,
@@ -1094,12 +1036,7 @@ impl SshPage {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, selected, hover) = (
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.list_hover,
-        );
+        let muted = cx.theme().muted_foreground;
         let on = self.scene == Scene::Term && self.shown.as_ref() == Some(&line.slot);
         let (for_click, for_end) = (line.slot.clone(), line.slot.clone());
         // 左栏窄，名称可能截断：提示里写全
@@ -1109,27 +1046,16 @@ impl SshPage {
             host.name,
             Self::mark_tip(line.mark)
         );
-        let end = Self::row_button(("ssh-end", index), IconName::X, cx)
+        let end = side_row::row_button(("ssh-end", index), IconName::X, cx)
             .tooltip(|window, cx| ui::tip(tr("结束终端"), window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.end(&for_end, window, cx);
             }));
-        h_flex()
-            .id(("ssh-term", index))
-            .group("ssh-row")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(ROW_HEIGHT))
+        side_row::row_shell(("ssh-term", index), "ssh-row", on, cx)
             .pl(px(if narrow { NARROW_INDENT } else { INDENT }))
             .pr(px(12.))
             .gap(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .when(on, |el| el.bg(selected))
-            .when(!on, |el| el.hover(|s| s.bg(hover)))
             .child(
                 Icon::new(IconName::SquareTerminal)
                     .size(px(15.))
@@ -1326,7 +1252,7 @@ impl SshPage {
                     .pt(px(8.))
                     .pb(px(2.))
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-new",
                             IconName::SquarePen,
                             tr("新建连接"),
@@ -1336,7 +1262,7 @@ impl SshPage {
                         .on_click(cx.listener(|this, _, window, cx| this.show_hosts(window, cx))),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-nav-forwards",
                             IconName::ArrowLeftRight,
                             tr("端口转发"),
@@ -1349,7 +1275,7 @@ impl SshPage {
                         ),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-nav-snippets",
                             IconName::Zap,
                             tr("快捷命令"),
@@ -1361,7 +1287,7 @@ impl SshPage {
                         ),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "ssh-nav-keys",
                             IconName::KeyRound,
                             trc("列表", "密钥"),

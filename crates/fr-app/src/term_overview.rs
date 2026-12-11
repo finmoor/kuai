@@ -59,6 +59,7 @@ use fr_ui::app_state::AppState;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
 use fr_ui::presets;
 use fr_ui::settings::{RepoEntry, TermSlot};
+use fr_ui::side_row::{self, FOLDER_HEIGHT, INDENT, ROW_HEIGHT, ROW_RADIUS};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -80,16 +81,8 @@ mod worktree;
 
 /// 顶栏的高度（第五版 `.mh`）；并排查看、归档的顶上那一条一样高
 const HEAD_HEIGHT: f32 = 48.;
-/// 左栏里会话那一行的高度
-const ROW_HEIGHT: f32 = 34.;
 /// 会话行下面多一行最后一行字时的高度
 const TALL_ROW: f32 = 50.;
-/// 仓库那一行的高度
-const FOLDER_HEIGHT: f32 = 32.;
-/// 会话行的缩进：程序图标和仓库名对齐（左边 10、色块 16、间隔 10）
-const INDENT: f32 = 36.;
-/// 左栏里行的圆角
-const ROW_RADIUS: f32 = 9.;
 /// 左栏不拖时的宽度
 const SIDE_DEFAULT: f32 = 272.;
 /// 固定的终端不在列表里了，等这么久还不在才取消固定：重启时列表里会空一下
@@ -4408,45 +4401,12 @@ impl TermOverview {
             .group_hover("hub-row", |s| s.visible())
     }
 
-    /// 行尾鼠标移上去才出现的小按钮。
-    fn row_button(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.secondary_hover,
-        );
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(24.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .hover(|s| s.bg(hover).text_color(fg))
-            .child(Icon::new(icon).size(px(14.)))
-    }
-
     /// 左栏的一行（第五版 `.fr`）：一样的圆角，选中、悬停的底色；左边的缩进由各行定。`tall` 是名字
     /// 下面多一行最后一行字。
     fn row_shell(id: impl Into<ElementId>, on: bool, tall: bool, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (selected, hover) = (theme.sidebar_accent, theme.list_hover);
-        h_flex()
-            .id(id)
-            .group("hub-row")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(if tall { TALL_ROW } else { ROW_HEIGHT }))
+        side_row::row_shell(id, "hub-row", on, cx)
+            .when(tall, |el| el.h(px(TALL_ROW)))
             .pr(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .when(on, |el| el.bg(selected))
-            .when(!on, |el| el.hover(|s| s.bg(hover)))
     }
 
     /// 侧栏里终端的那一行能拖着排顺序（`spot`：仓库下面的、「已固定」里的）：拖的那一行画淡。对着的
@@ -4475,37 +4435,6 @@ impl TermOverview {
             .on_drop(cx.listener(move |this, drag: &DragTerm, window, cx| {
                 this.drop_on(spot, &for_drop, drag, window, cx)
             }))
-    }
-
-    /// 左栏顶上的一行（第五版 `.srow`：「新建会话」「定时任务」）；`on` 是右边正显示着它。
-    fn nav_row(
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        on: bool,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (fg, muted, selected, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.list_hover,
-        );
-        h_flex()
-            .id(id)
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .text_color(fg)
-            .when(on, |row| row.bg(selected))
-            .when(!on, |row| row.hover(|s| s.bg(hover)))
-            .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
-            .child(div().flex_1().min_w_0().truncate().child(label))
     }
 
     /// 列表里的小标题（第五版 `.gh`：「已固定」）。
@@ -4714,7 +4643,7 @@ impl TermOverview {
         let slot = row.slot();
         let (for_click, for_unpin) = (slot.clone(), slot.clone());
         let tip = self.term_tip(row, cx);
-        let unpin = Self::row_button(("hub-unpin", index), IconName::PinOff, cx)
+        let unpin = side_row::row_button(("hub-unpin", index), IconName::PinOff, cx)
             .tooltip(|window, cx| ui::tip(tr("取消固定"), window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -4761,7 +4690,7 @@ impl TermOverview {
             true => (tr("取消固定"), IconName::PinOff),
             false => (tr("固定"), IconName::Pin),
         };
-        let pin = Self::row_button(("hub-pin-term", index), pin_icon, cx)
+        let pin = side_row::row_button(("hub-pin-term", index), pin_icon, cx)
             .tooltip(move |window, cx| ui::tip(pin_tip, window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -4771,7 +4700,7 @@ impl TermOverview {
             true => tr("归档"),
             false => tr("结束终端"),
         };
-        let end = Self::row_button(("hub-end-term", index), IconName::X, cx)
+        let end = side_row::row_button(("hub-end-term", index), IconName::X, cx)
             .test_support()
             .tooltip(move |window, cx| ui::tip(end_tip, window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -5298,7 +5227,7 @@ impl TermOverview {
                     .pt(px(8.))
                     .pb(px(2.))
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "overview-new",
                             IconName::SquarePen,
                             tr("新建会话"),
@@ -5318,7 +5247,7 @@ impl TermOverview {
                         ),
                     )
                     .child(
-                        Self::nav_row(
+                        side_row::nav_row(
                             "overview-tasks",
                             IconName::Clock,
                             tr("定时任务"),

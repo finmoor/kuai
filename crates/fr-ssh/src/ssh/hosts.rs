@@ -797,7 +797,7 @@ impl SshPage {
         // 盖在行尾的按钮：底色和行一样（不透明），挡住下面的名称、主机数
         let sub = {
             let parent = group.id.clone();
-            Self::row_button(("ssh-tree-sub", index), IconName::Plus, cx)
+            fr_ui::side_row::row_button(("ssh-tree-sub", index), IconName::Plus, cx)
                 .size(px(22.))
                 .tooltip(|window, cx| ui::tip(tr("新建子分组"), window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -952,7 +952,7 @@ impl SshPage {
                     .text_color(muted)
                     .child(div().flex_1().child(tr("分组")))
                     .child(
-                        Self::row_button("ssh-tree-new", IconName::FolderPlus, cx)
+                        fr_ui::side_row::row_button("ssh-tree-new", IconName::FolderPlus, cx)
                             .size(px(22.))
                             .tooltip(|window, cx| ui::tip(tr("新建分组"), window, cx))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1179,7 +1179,7 @@ impl SshPage {
         };
         let edit = group.map(|group| {
             let id = group.id.clone();
-            Self::row_button(("ssh-group-edit", index), IconName::Pencil, cx)
+            fr_ui::side_row::row_button(("ssh-group-edit", index), IconName::Pencil, cx)
                 .invisible()
                 .group_hover("ssh-section", |s| s.visible())
                 .tooltip(|window, cx| ui::tip(tr("编辑分组"), window, cx))
