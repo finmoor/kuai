@@ -237,6 +237,8 @@ impl Shared {
     /// 常驻进程启动后：读回休眠的终端，补存上次意外退出时在跑的会话（跑着 AI 程序的按休眠留着），
     /// 开始记在跑的。
     pub fn start_archive(self: &Arc<Self>) {
+        // 编号接着上次的往下编（休眠的读回来以前设：读回来的编号也往后让）
+        (self.terms).set_id_file(crate::dirs::kuai_root().join("term-next"));
         crate::doze::start(self);
         let adopted: Vec<(String, u64)> = self
             .terms
@@ -244,9 +246,12 @@ impl Shared {
             .iter()
             .map(|session| (session.id.clone(), session.created_at()))
             .collect();
-        self.archive.recover(&adopted, |recovered| {
-            crate::doze::recovered(self, recovered)
-        });
+        let names = self.terms.names();
+        self.archive.recover(
+            &adopted,
+            |recovered| crate::doze::recovered(self, recovered),
+            |term, created| (names.name(term, created), names.made(term, created)),
+        );
         self.archive.repair_codex(&crate::archive::codex_home());
         Archive::start(self);
     }

@@ -32,8 +32,6 @@ const TICK: Duration = Duration::from_secs(10);
 const SAVE_EVERY: u64 = 3;
 /// 「继续」的归档：程序这么久还没起来、起来又退出了，算没接上，归档留着
 const CONTINUE_WAIT: Duration = Duration::from_secs(60);
-/// 「继续」的归档：程序一直跑了这么久（会话号还没认出来），算接上了
-const CONTINUE_STEADY: Duration = Duration::from_secs(10);
 /// 找 Codex 的会话记录时，比第一次看到它早这么久写的也算（看的间隔）
 const CODEX_SLACK: Duration = Duration::from_secs(60);
 /// Codex 会话记录的第一行最多读这么多
@@ -58,6 +56,8 @@ pub struct Recovered {
     pub rows: u16,
     pub program: String,
     pub resume: String,
+    /// AI 程序实际的工作目录（见 `Live::dir`）
+    pub dir: Option<String>,
     /// 最后存下的画面
     pub dump: Vec<u8>,
     /// 画面最后一次存下的时候（1970 年以来的秒数）
@@ -92,6 +92,10 @@ struct Live {
     program: String,
     #[serde(default)]
     resume: Option<String>,
+    /// AI 程序实际的工作目录（在终端里 `cd` 过再开的和终端的目录不一样）：Claude Code 按它登记的，
+    /// Linux 上按进程的；查不到是 None（当终端的目录）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dir: Option<String>,
     #[serde(default)]
     entered: bool,
     /// 上一轮看的时候这个 AI 程序还在跑：终端连同它一起没了（电脑重启、常驻进程意外退出）的按休眠
@@ -113,6 +117,21 @@ struct Live {
     /// 上次存画面时屏幕最后一次变的时候
     #[serde(skip)]
     saved: Option<Option<Instant>>,
+    /// 上次写盘时的程序、会话号、在不在跑：变了的画面没变也要写（意外退出后按盘上的补）
+    #[serde(skip)]
+    written: Option<(String, Option<String>, bool)>,
+}
+
+impl Live {
+    /// 意外退出后补存、按休眠放回要的那几样（见 [`Archive::recover`]）。
+    fn identity(&self) -> (String, Option<String>, bool) {
+        (self.program.clone(), self.resume.clone(), self.running)
+    }
+
+    /// 这一轮该写盘：画面变了（`changed` 是屏幕最后一次变的时候），或者程序、会话号、在不在跑变了。
+    fn needs_write(&self, changed: Option<Instant>) -> bool {
+        self.saved != Some(changed) || self.written.as_ref() != Some(&self.identity())
+    }
 }
 
 #[derive(Default)]
@@ -130,15 +149,13 @@ struct State {
     pending: Vec<Pending>,
 }
 
-/// 一个「继续」了的归档：程序接上了（认出的会话号对得上，或者程序跑稳了）删掉它；没接上（程序没起来、
-/// 起来又退出了、终端结束了）留着，可以再「继续」。
+/// 一个「继续」了的归档：认出的会话号和归档的对得上才删掉它；对不上、认不出来（程序没起来、起来又
+/// 退出了、终端结束了）留着，可以再「继续」。
 struct Pending {
     archive: String,
     term: String,
     created: u64,
     at: Instant,
-    /// 程序这一阵一直在跑：从什么时候起
-    running: Option<Instant>,
 }
 
 /// 认 Codex 会话号时读过的记录（见 [`codex_session`]）：第一行不会变，按文件记着；最近一次写的时刻
@@ -274,13 +291,20 @@ impl Archive {
             return Ok(None);
         };
         let view = session.archive_view();
-        let live = {
+        let mut live = {
             let mut state = self.state.lock().unwrap();
             state
                 .drop_live(&session.id)
                 .filter(|live| live.created == session.created_at())
                 .unwrap_or_default()
         };
+        // 休眠的（常驻进程重启后读回来的没有在跑记录）：程序和会话号照恢复计划，「继续」才接得上
+        if let Some(asleep) = session.asleep()
+            && live.resume.is_none()
+        {
+            live.program = asleep.plan.program.clone();
+            live.resume = Some(asleep.plan.resume.clone());
+        }
         let live_dir = Self::live_dir(dir);
         let drop_live = || remove_pair(&live_dir, &session.id);
         if !force && !view.entered && !live.entered && live.program.is_empty() {
@@ -295,7 +319,11 @@ impl Archive {
             term: session.id.clone(),
             key: session.key.clone(),
             cwd: session.cwd.clone(),
-            name: name.trim().to_string(),
+            // 没给名字（程序退出、常驻进程停下时自动归档的）用会话起的名字，和手动归档一样
+            name: match name.trim() {
+                "" => session.given_name(),
+                name => name.to_string(),
+            },
             title: view.title,
             program: live.program,
             resume: live.resume,
@@ -384,13 +412,11 @@ impl Archive {
             term: session.id.clone(),
             created: session.created_at(),
             at: Instant::now(),
-            running: None,
         });
     }
 
     /// 看「继续」的归档接上了没有：接上了的删掉。
     fn settle(&self) {
-        let now = Instant::now();
         let mut done = Vec::new();
         {
             let mut guard = self.state.lock().unwrap();
@@ -400,10 +426,10 @@ impl Archive {
                 list,
                 ..
             } = &mut *guard;
-            pending.retain_mut(|pending| {
-                let Some(want) = (list.iter())
+            pending.retain(|pending| {
+                let Some((want, program)) = (list.iter())
                     .find(|stored| stored.info.id == pending.archive)
-                    .map(|stored| stored.info.resume.clone())
+                    .map(|stored| (stored.info.resume.clone(), stored.info.program.clone()))
                 else {
                     return false;
                 };
@@ -413,20 +439,21 @@ impl Archive {
                     // 终端结束了；还没看过它（刚开）的再等等
                     return pending.at.elapsed() < CONTINUE_WAIT;
                 };
-                let matched = want.is_some() && live.resume == want;
-                let steady = live.running
-                    && pending
-                        .running
-                        .is_some_and(|at| now - at >= CONTINUE_STEADY);
-                if matched || steady {
-                    done.push(pending.archive.clone());
+                // 认出了会话号：对得上才算接上；对不上（接到了别的会话）留着归档，不再等
+                if let Some(found) = &live.resume {
+                    match want.as_ref() == Some(found) {
+                        true => done.push(pending.archive.clone()),
+                        false => crate::daemon::log(&format!(
+                            "归档 {} 继续后接到的是另一个会话 {found}，留着",
+                            pending.archive
+                        )),
+                    }
                     return false;
                 }
-                pending.running = match live.running {
-                    true => pending.running.or(Some(now)),
-                    false => None,
-                };
-                live.running || pending.at.elapsed() < CONTINUE_WAIT
+                // 会话号还没认出来：拿不准接上的是不是原来的对话，不删。归档的那个程序还在跑就接着等
+                // 它认出来；不跑了、终端结束了，归档留着
+                let running = live.running && (program.is_empty() || live.program == program);
+                running || pending.at.elapsed() < CONTINUE_WAIT
             });
         }
         for id in done {
@@ -537,8 +564,14 @@ impl Archive {
     }
 
     /// 启动时：上次在跑、这次接过来了的（`adopted`：会话编号和开出来的时刻）接着记；没接过来的
-    /// （常驻进程意外退出了）按最后存下的归档。
-    pub fn recover(&self, adopted: &[(String, u64)], asleep: impl Fn(Recovered) -> bool) {
+    /// （常驻进程意外退出了）按最后存下的归档，名字、为它新建的工作树照 `named`（会话编号、开出来的
+    /// 时刻 → 起的名字、工作树）。读不了的留着下次再补；记录坏了的照存下的画面归档，画面不丢。
+    pub fn recover(
+        &self,
+        adopted: &[(String, u64)],
+        asleep: impl Fn(Recovered) -> bool,
+        named: impl Fn(&str, u64) -> (String, Option<fr_core::worktree::Made>),
+    ) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -555,12 +588,43 @@ impl Archive {
                 continue;
             };
             let term = term.to_string();
-            let live: Option<Live> = std::fs::read_to_string(&path)
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    crate::daemon::log(&format!("无法读取终端 {term} 的在跑记录：{err}"));
+                    continue;
+                }
+            };
+            let bin = live_dir.join(format!("{term}.bin"));
+            let dump = match std::fs::read(&bin) {
+                Ok(dump) => dump,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(err) => {
+                    crate::daemon::log(&format!("无法读取终端 {term} 的画面：{err}"));
+                    continue;
+                }
+            };
+            let changed = std::fs::metadata(&bin)
+                .or_else(|_| std::fs::metadata(&path))
+                .and_then(|meta| meta.modified())
                 .ok()
-                .and_then(|text| serde_json::from_str(&text).ok());
-            let Some(live) = live else {
-                remove_pair(&live_dir, &term);
-                continue;
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .unwrap_or_default();
+            let live = match serde_json::from_str::<Live>(&text) {
+                Ok(live) => live,
+                Err(err) => {
+                    crate::daemon::log(&format!(
+                        "终端 {term} 的在跑记录已损坏，按存下的画面归档：{err}"
+                    ));
+                    // 只剩画面：大小照默认的
+                    Live {
+                        cols: 120,
+                        rows: 36,
+                        entered: !dump.is_empty(),
+                        ..Default::default()
+                    }
+                }
             };
             if adopted.contains(&(term.clone(), live.created)) {
                 self.state.lock().unwrap().live.insert(term, live);
@@ -570,7 +634,6 @@ impl Archive {
                 remove_pair(&live_dir, &term);
                 continue;
             }
-            let bin = live_dir.join(format!("{term}.bin"));
             // AI 程序还在跑时常驻进程没了（电脑重启、被结束）：按休眠留在原处（见 `crate::doze`）
             if live.running
                 && let Some(resume) = live.resume.clone()
@@ -584,12 +647,9 @@ impl Archive {
                     rows: live.rows,
                     program: live.program.clone(),
                     resume,
-                    dump: std::fs::read(&bin).unwrap_or_default(),
-                    changed: std::fs::metadata(&bin)
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-                        .map(|since| since.as_secs()),
+                    dir: live.dir.clone(),
+                    dump: dump.clone(),
+                    changed: Some(changed.as_secs()).filter(|secs| *secs > 0),
                 };
                 if asleep(recovered) {
                     // 接着记：休眠的会话就是它
@@ -597,32 +657,26 @@ impl Archive {
                     continue;
                 }
             }
-            let ended = std::fs::metadata(&bin)
-                .or_else(|_| std::fs::metadata(&path))
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-                .unwrap_or_default();
+            let (name, made) = named(&term, live.created);
             let info = Archived {
-                id: format!("{}-{term}", ended.as_millis()),
+                id: format!("{}-{term}", changed.as_millis()),
                 term: term.clone(),
                 key: live.key,
                 cwd: live.cwd,
-                name: String::new(),
+                name,
                 title: live.title,
                 program: live.program,
                 resume: live.resume,
                 agent: None,
                 created: live.created,
-                ended: ended.as_secs(),
+                ended: changed.as_secs(),
                 reason: ArchiveReason::Lost,
                 exit: None,
                 cols: live.cols,
                 rows: live.rows,
                 last: live.last,
-                made: None,
+                made,
             };
-            let dump = std::fs::read(&bin).unwrap_or_default();
             let stored = Stored { info };
             match write_pair(dir, &stored.info.id, &stored, &dump) {
                 Ok(()) => {
@@ -684,6 +738,7 @@ impl Archive {
                 live = Live {
                     program: agent.to_string(),
                     resume: None,
+                    dir: None,
                     since: None,
                     agy: None,
                     opencode: Default::default(),
@@ -692,11 +747,28 @@ impl Archive {
             }
             let since = *live.since.get_or_insert_with(SystemTime::now);
             let shell = session.shell_pid();
-            // 休眠的没有进程：上一轮的照旧
-            if session.asleep().is_none() {
-                live.running = agent.is_some();
-                live.status = None;
+            // 休眠的没有进程：上一轮的照旧；常驻进程重启后读回来的照恢复计划记上（别的终端认会话号时
+            // 让开，归档时带上）
+            match session.asleep() {
+                Some(asleep) => {
+                    if live.resume.is_none() {
+                        live.program = asleep.plan.program.clone();
+                        live.resume = Some(asleep.plan.resume.clone());
+                    }
+                }
+                None => {
+                    live.running = agent.is_some();
+                    live.status = None;
+                }
             }
+            // Linux 上读得到进程的工作目录（Claude Code 的按它登记的，见下面）
+            if let (Some(agent), Some(shell)) = (agent, shell)
+                && agent != "claude"
+                && let Some(dir) = agent_cwd(&procs, shell, agent)
+            {
+                live.dir = Some(dir);
+            }
+            let cwd = live.dir.clone().unwrap_or_else(|| session.cwd.clone());
             match (agent, shell) {
                 (Some("claude"), Some(shell)) => {
                     let found = crate::claude_code::find(&crate::claude_code::claude_dir(), shell);
@@ -709,6 +781,7 @@ impl Archive {
                             crate::claude_code::has_transcript(&dir, &registered.cwd, session)
                                 .then(|| session.clone());
                         live.status = Some(registered.status);
+                        live.dir = Some(registered.cwd).filter(|cwd| !cwd.is_empty());
                     }
                 }
                 (Some("codex"), _) => {
@@ -719,8 +792,7 @@ impl Archive {
                         (state.retired.clone(), std::mem::take(&mut state.codex))
                     };
                     let home = codex_home();
-                    let found =
-                        codex_session(&home, &session.cwd, since, &taken, &retired, &mut scan);
+                    let found = codex_session(&home, &cwd, since, &taken, &retired, &mut scan);
                     self.state.lock().unwrap().codex = scan;
                     if let Some(id) = found {
                         live.resume = Some(id);
@@ -728,24 +800,28 @@ impl Archive {
                 }
                 (Some("agy"), Some(shell)) => {
                     let dir = crate::resume::agy_dir();
-                    if let Some(id) =
-                        crate::resume::agy_session(&dir, &procs, shell, &mut live.agy, since)
-                    {
-                        live.resume = Some(id);
+                    let before = live.agy.as_ref().map(|log| log.pid());
+                    let found =
+                        crate::resume::agy_session(&dir, &procs, shell, &mut live.agy, since);
+                    let after = live.agy.as_ref().map(|log| log.pid());
+                    match found {
+                        Some(id) => live.resume = Some(id),
+                        // 换了一个 agy 进程（退出后又开了一个）、还没写会话号：旧的不是它的
+                        None if before.is_some() && before != after => live.resume = None,
+                        None => {}
                     }
                 }
                 (Some("opencode"), Some(shell)) => {
                     let title = session.title();
                     let title = crate::resume::opencode_title(&title);
+                    // 换了会话（标题里的会话名变了）：旧的会话号不是现在这个对话的，问到以前不认
+                    if !live.opencode.title().is_empty() && live.opencode.title() != title {
+                        live.resume = None;
+                    }
                     if live.opencode.due(title) {
                         let taken = self.taken("opencode", &session.id);
                         let found = crate::resume::opencode_session(
-                            &procs,
-                            shell,
-                            &session.cwd,
-                            title,
-                            since,
-                            &taken,
+                            &procs, shell, &cwd, title, since, &taken,
                         );
                         live.opencode.asked(found.is_some());
                         if let Some(id) = found {
@@ -756,7 +832,8 @@ impl Archive {
                 _ => {}
             }
             let changed = session.changed_at();
-            if save && live.saved != Some(changed) {
+            let identity = live.identity();
+            if save && live.needs_write(changed) {
                 let view = session.archive_view();
                 live.title = view.title;
                 live.last = view.last;
@@ -764,7 +841,10 @@ impl Archive {
                 live.rows = view.rows;
                 live.entered |= view.entered;
                 match write_pair(&Self::live_dir(dir), &session.id, &live, &view.dump) {
-                    Ok(()) => live.saved = Some(changed),
+                    Ok(()) => {
+                        live.saved = Some(changed);
+                        live.written = Some(identity);
+                    }
                     Err(err) => crate::daemon::log(&format!("无法存下终端画面：{err:#}")),
                 }
             }
@@ -795,6 +875,14 @@ impl Archive {
         Some((live.program.clone(), live.resume.clone()))
     }
 
+    /// 会话里的 AI 程序实际的工作目录（见 `Live::dir`）；查不到是 None。
+    pub fn agent_dir(&self, session: &Session) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        (state.live.get(&session.id))
+            .filter(|live| live.created == session.created_at())
+            .and_then(|live| live.dir.clone())
+    }
+
     /// 上一轮看的时候会话里的 AI 程序还在跑，和 Claude Code 登记的状态（别的程序是 None）。
     pub fn agent_state(&self, session: &Session) -> (bool, Option<String>) {
         let state = self.state.lock().unwrap();
@@ -817,12 +905,14 @@ impl Archive {
     /// 常驻进程要停了：还在跑的都归档（之后结束时不再归档）。
     pub fn stop_all(&self, shared: &Shared) {
         for session in shared.terms.all() {
-            // 休眠的存在盘上，下次启动读回来
-            if !session.is_alive()
-                || session.discarded()
-                || shared.tasks.owns(&session)
-                || session.asleep().is_some()
-            {
+            // 休眠的存在盘上，下次启动读回来；当初没存下的现在存
+            if session.asleep().is_some() {
+                if let Err(err) = shared.terms.keep_asleep(&session) {
+                    crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", session.id));
+                }
+                continue;
+            }
+            if !session.is_alive() || session.discarded() || shared.tasks.owns(&session) {
                 continue;
             }
             // 里面跑着接得上的 AI 程序：存成休眠的，下次启动还在原处（见 `crate::doze`）
@@ -896,6 +986,18 @@ fn items(list: &[Stored]) -> Vec<Item> {
             mark: None,
         })
         .collect()
+}
+
+/// 终端（shell 进程号 `shell`）里的 AI 程序 `agent` 的工作目录：只有 Linux 读得到。
+fn agent_cwd(procs: &Procs, shell: u32, agent: &str) -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let pid = (crate::term::descendants(procs, shell).into_iter()).find(|pid| {
+        crate::resume::program_name(*pid).is_some_and(|name| agent_of(&name) == Some(agent))
+    })?;
+    let dir = crate::term::process_cwd(pid)?;
+    Some(dir.to_string_lossy().into_owned())
 }
 
 /// 进程名是哪个 AI 程序；不是的是 None。
@@ -1193,7 +1295,14 @@ mod tests {
         // 什么都没做过的不留
         write_pair(&live_dir, "t3", &live(30, ""), b"").unwrap();
         let archive = Archive::new(dir.clone());
-        archive.recover(&[("t2".to_string(), 20)], |_| false);
+        archive.recover(
+            &[("t2".to_string(), 20)],
+            |_| false,
+            |term, created| match (term, created) {
+                ("t1", 10) => ("评审".to_string(), None),
+                _ => Default::default(),
+            },
+        );
         let list = archive.list();
         assert_eq!(list.len(), 1);
         let info = &list[0];
@@ -1202,6 +1311,7 @@ mod tests {
             ("t1", ArchiveReason::Lost, "claude")
         );
         assert_eq!(info.title, "✳ 评审");
+        assert_eq!(info.name, "评审", "名字照会话起的");
         assert_eq!(archive.screen(&info.id).unwrap().1, b"screen");
         assert!(!live_dir.join("t1.json").exists() && !live_dir.join("t3.json").exists());
         // 接过来的还在记
@@ -1210,14 +1320,70 @@ mod tests {
     }
 
     #[test]
+    fn 补存时读不了的留着下次再补_记录坏了的照画面归档() {
+        let temp = TempDir::new();
+        let dir = temp.0.clone();
+        let live_dir = Archive::live_dir(&dir);
+        let live = Live {
+            created: 10,
+            program: "claude".into(),
+            entered: true,
+            ..Default::default()
+        };
+        // 画面读不了（这里是个目录）
+        write_pair(&live_dir, "t4", &live, b"").unwrap();
+        std::fs::remove_file(live_dir.join("t4.bin")).unwrap();
+        std::fs::create_dir(live_dir.join("t4.bin")).unwrap();
+        // 记录坏了，画面还在
+        std::fs::write(live_dir.join("t5.json"), b"{broken").unwrap();
+        std::fs::write(live_dir.join("t5.bin"), b"last screen").unwrap();
+        let archive = Archive::new(dir.clone());
+        archive.recover(&[], |_| false, |_, _| Default::default());
+        assert!(live_dir.join("t4.json").exists(), "读不了的留着");
+        let list = archive.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].term, "t5");
+        assert_eq!(archive.screen(&list[0].id).unwrap().1, b"last screen");
+        assert!(!live_dir.join("t5.json").exists());
+    }
+
+    #[test]
+    fn 程序_会话号_在不在跑变了_画面没变也写盘() {
+        let changed = Some(Instant::now());
+        let mut live = Live {
+            program: "opencode".into(),
+            running: true,
+            ..Default::default()
+        };
+        assert!(live.needs_write(changed), "没写过");
+        live.saved = Some(changed);
+        live.written = Some(live.identity());
+        assert!(!live.needs_write(changed));
+        live.resume = Some("ses_abc".into());
+        assert!(live.needs_write(changed), "认出了会话号");
+        live.written = Some(live.identity());
+        live.running = false;
+        assert!(live.needs_write(changed), "程序退出了");
+    }
+
+    #[test]
     fn 继续的归档_接上了才删_没接上的留着() {
         let temp = TempDir::new();
         let dir = temp.0.clone();
         let archive = Archive::new(dir.clone());
         let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
-        for name in ["matched", "steady", "gone", "exited"] {
+        let other = "1c2d3e4f-b38b-4794-9ba4-5e4da514d632";
+        for name in [
+            "matched",
+            "unverified",
+            "gone",
+            "exited",
+            "wrong",
+            "elsewhere",
+        ] {
             let mut one = stored(name, "/repo", 1);
             one.info.resume = Some(id.into());
+            one.info.program = "claude".into();
             write_pair(&dir, name, &one, b"x").unwrap();
             archive.add(&dir, one);
         }
@@ -1228,36 +1394,92 @@ mod tests {
         };
         {
             let mut state = archive.state.lock().unwrap();
-            let mut pending = |archive: &str, term: &str, at, running| {
+            let mut pending = |archive: &str, term: &str, at| {
                 state.pending.push(Pending {
                     archive: archive.into(),
                     term: term.into(),
                     created: 10,
                     at,
-                    running,
                 })
             };
-            // 认出的会话号对得上；程序一直在跑、会话号还没认出来；终端结束了；程序起来又退出了
-            pending("matched", "t1", Instant::now(), None);
-            pending("steady", "t2", long_ago(20), Some(long_ago(11)));
-            pending("gone", "t3", long_ago(61), None);
-            pending("exited", "t4", long_ago(61), None);
-            let live = |resume: Option<&str>, running| Live {
+            // 认出的会话号对得上；程序一直在跑、会话号还没认出来；终端结束了；程序起来又退出了；
+            // 认出的是另一个会话；跑着的是别的程序
+            pending("matched", "t1", Instant::now());
+            pending("unverified", "t2", long_ago(90));
+            pending("gone", "t3", long_ago(61));
+            pending("exited", "t4", long_ago(61));
+            pending("wrong", "t5", long_ago(20));
+            pending("elsewhere", "t6", long_ago(20));
+            let live = |program: &str, resume: Option<&str>, running| Live {
                 created: 10,
-                program: "claude".into(),
+                program: program.into(),
                 resume: resume.map(str::to_string),
                 running,
                 ..Default::default()
             };
-            state.live.insert("t1".into(), live(Some(id), true));
-            state.live.insert("t2".into(), live(None, true));
-            state.live.insert("t4".into(), live(None, false));
+            state
+                .live
+                .insert("t1".into(), live("claude", Some(id), true));
+            state.live.insert("t2".into(), live("claude", None, true));
+            state.live.insert("t4".into(), live("claude", None, false));
+            state
+                .live
+                .insert("t5".into(), live("claude", Some(other), true));
+            state.live.insert("t6".into(), live("codex", None, true));
         }
         archive.settle();
         let left: Vec<String> = archive.list().into_iter().map(|info| info.id).collect();
-        assert_eq!(left, ["gone", "exited"]);
-        assert!(archive.state.lock().unwrap().pending.is_empty());
+        assert_eq!(left, ["unverified", "gone", "exited", "wrong", "elsewhere"]);
+        // 会话号还没认出来、归档的程序还在跑的接着等；跑着别的程序的等到超时
+        let pending: Vec<String> = (archive.state.lock().unwrap().pending.iter())
+            .map(|pending| pending.archive.clone())
+            .collect();
+        assert_eq!(pending, ["unverified", "elsewhere"]);
         assert!(!dir.join("matched.json").exists());
+    }
+
+    #[test]
+    fn 归档休眠的终端_程序和会话号照恢复计划() {
+        use crate::term::tests::{fake_registry, mailbox};
+        let temp = TempDir::new();
+        let archive = Archive::new(temp.0.clone());
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        let params = fr_core::protocol::TermOpen {
+            key: "/repo".into(),
+            cwd: "/repo".into(),
+            cols: 20,
+            rows: 4,
+            ..Default::default()
+        };
+        let caller = crate::term::Caller {
+            conn: 1,
+            request: 1,
+        };
+        registry.open(&params, Vec::new(), caller, &out).unwrap();
+        inbox.opened();
+        let live = (fakes.lock().unwrap()[0].session.lock().unwrap().clone()).unwrap();
+        let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
+        let plan = crate::term::Plan {
+            program: "claude".into(),
+            resume: id.into(),
+            command: format!("claude --resume {id}"),
+            cwd: None,
+            reason: fr_core::protocol::SleepReason::Restart,
+            freed: None,
+            at: 1,
+        };
+        let dormant = (registry)
+            .put_to_sleep(&live, plan, crate::term::Sleep::Gone)
+            .unwrap();
+        let info = (archive
+            .save(&dormant, ArchiveReason::Manual, "", true)
+            .unwrap())
+        .unwrap();
+        assert_eq!(
+            (info.program.as_str(), info.resume.as_deref()),
+            ("claude", Some(id))
+        );
     }
 
     #[test]
