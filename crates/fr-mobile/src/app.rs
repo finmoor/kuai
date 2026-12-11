@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use fr_channel::Connection;
 use futures::StreamExt as _;
-use russh::keys::PrivateKey;
 
 use crate::board::{Board, SessionGroup, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
+use crate::keys::{Identity, KeySigner, Keys};
 use crate::ssh::{self, KeyChanged, Line, Via, runtime};
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 
@@ -125,7 +125,7 @@ impl HostRun {
 
 struct State {
     config: Config,
-    key: Option<Arc<PrivateKey>>,
+    keys: Keys,
     runs: HashMap<String, HostRun>,
     foreground: bool,
     /// 上次交给界面的主机列表
@@ -141,6 +141,8 @@ pub(crate) struct Inner {
     out: Mutex<()>,
     /// 手机刚开的终端（还没打开过）：打开时照手机的大小
     pub(crate) started: Mutex<std::collections::HashSet<String>>,
+    /// 密钥库里的密钥（[`Core::set_signer`]）
+    pub(crate) signer: Mutex<Option<(Arc<dyn KeySigner>, russh::keys::PublicKey)>>,
 }
 
 #[derive(uniffi::Object)]
@@ -174,7 +176,7 @@ impl Core {
                 listener,
                 state: Mutex::new(State {
                     config: Config::default(),
-                    key: None,
+                    keys: Keys::default(),
                     runs: HashMap::new(),
                     foreground: true,
                     shown: None,
@@ -182,6 +184,7 @@ impl Core {
                 changed: Condvar::new(),
                 out: Mutex::new(()),
                 started: Mutex::default(),
+                signer: Mutex::new(None),
             }),
         })
     }
@@ -191,14 +194,27 @@ impl Core {
         Ok(hosts::import_debug(&PathBuf::from(dir), &self.inner.dir)?)
     }
 
+    /// 用密钥库里的密钥登录（[`KeySigner`]，没有就生成），返回它的公钥（OpenSSH 格式的一行）。
+    /// 在 [`Self::start`] 之前调。
+    pub fn set_signer(&self, signer: Arc<dyn KeySigner>) -> Result<String, CoreError> {
+        let public = crate::keys::store_public(signer.as_ref())?;
+        let line = crate::keys::openssh_line(&public);
+        *self.inner.signer.lock().unwrap() = Some((signer, public));
+        Ok(line)
+    }
+
+    /// 此手机的公钥指纹（SHA256），没有密钥是空的。
+    pub fn key_fingerprint(&self) -> String {
+        let signer = self.inner.signer.lock().unwrap();
+        signer.as_ref().map_or(String::new(), |(_, public)| {
+            public.fingerprint(Default::default()).to_string()
+        })
+    }
+
     /// 读主机列表、连接各台。再调用会按新的列表重来。
     pub fn start(&self) -> Result<(), CoreError> {
         let config = Config::load(&self.inner.dir)?;
-        let key_path = self.inner.dir.join(KEY_FILE);
-        let key = match key_path.exists() {
-            true => Some(ssh::load_key(&key_path)?),
-            false => None,
-        };
+        let keys = self.inner.keys()?;
         let mut seen = load_seen(&self.inner.dir);
         let ids: Vec<String> = config.hosts.iter().map(|host| host.id.clone()).collect();
         {
@@ -227,7 +243,7 @@ impl Core {
                 }
             }
             state.config = config.clone();
-            state.key = key;
+            state.keys = keys;
         }
         self.inner.changed.notify_all();
         for host in config.hosts.iter().filter(|host| host.enabled) {
@@ -384,6 +400,19 @@ impl Core {
 }
 
 impl Inner {
+    /// 登录用的密钥：密钥库的在前，调试版导入的私钥文件在后。
+    pub(crate) fn keys(&self) -> anyhow::Result<Keys> {
+        let mut identities = Vec::new();
+        if let Some((signer, public)) = self.signer.lock().unwrap().clone() {
+            identities.push(Identity::Store { public, signer });
+        }
+        let key_path = self.dir.join(KEY_FILE);
+        if key_path.exists() {
+            identities.push(Identity::File(ssh::load_key(&key_path)?));
+        }
+        Ok(Keys::new(identities))
+    }
+
     /// 连着时这台的连接。
     pub(crate) fn conn_of(&self, host: &str) -> Option<Arc<Connection>> {
         let state = self.state.lock().unwrap();
@@ -700,13 +729,14 @@ fn dial(inner: &Arc<Inner>, id: &str) -> Option<anyhow::Result<(Connection, Line
             return None;
         }
         let route = state.config.route(host);
-        let key = state.key.clone();
+        let key = state.keys.clone();
         (route, key)
     };
     let result = (|| {
         let route = route?;
-        let key =
-            key.ok_or_else(|| anyhow::anyhow!("{}", fr_core::i18n::tr("此手机还没有密钥")))?;
+        if key.is_empty() {
+            anyhow::bail!("{}", fr_core::i18n::tr("此手机还没有密钥"));
+        }
         let (conn, timings) = ssh::connect(&route, &key, Via::Auto)?;
         log::info!(
             "{id}：已连接，{:?}，{} ms（登录主机 {} ms，握手 {} ms）",

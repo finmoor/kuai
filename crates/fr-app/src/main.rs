@@ -5,6 +5,7 @@ mod command_palette;
 mod keys_page;
 mod manager;
 mod new_project;
+mod phones;
 mod programs_page;
 mod prompt;
 mod session_new;

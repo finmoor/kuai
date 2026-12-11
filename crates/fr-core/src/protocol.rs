@@ -47,6 +47,7 @@ pub const API: u32 = 1;
 ///   （[`TermInfo::no_sleep`]、`session.set` 的 `no_sleep`）、归档「继续」接上了才删归档
 ///   （[`TermOpen::archive`]）
 /// - `term_wake`：不带输入地恢复休眠的终端（`term.wake`）
+/// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -63,6 +64,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_HOOKS,
     CAP_TERM_SLEEP,
     CAP_TERM_WAKE,
+    CAP_PAIR,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -109,6 +111,9 @@ pub const CAP_TERM_SLEEP: &str = "term_sleep";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TERM_WAKE: &str = "term_wake";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PAIR: &str = "pair";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -244,6 +249,17 @@ pub mod method {
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_SET: &str = "session.set";
     pub const SESSION_DIR: &str = "session.dir";
+
+    /// 添加手机（见 [`crate::pair`]，能力 `pair`）
+    pub const PAIR_CHECK: &str = "pair.check";
+    pub const PAIR_START: &str = "pair.start";
+    pub const PAIR_LIST: &str = "pair.list";
+    pub const PAIR_ANSWER: &str = "pair.answer";
+    pub const PAIR_CANCEL: &str = "pair.cancel";
+    /// 跳板机试连主机的 SSH 端口
+    pub const PAIR_PROBE: &str = "pair.probe";
+    pub const PHONE_LIST: &str = "phone.list";
+    pub const PHONE_REMOVE: &str = "phone.remove";
     pub const SESSION_CANCEL_LAUNCH: &str = "session.cancel_launch";
 
     pub const TERM_OPEN: &str = "term.open";

@@ -503,6 +503,9 @@ pub struct Settings {
     /// 网页时按它拼地址。键是主机名（带端口的连端口）
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hosting: std::collections::BTreeMap<String, fr_core::hosting::Flavor>,
+    /// 手机的跳板机（「设置 → 手机」）：手机连不到内网主机时经它转发。没设是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_jump: Option<PhoneJump>,
     /// 界面字体；空的是默认（见 `fonts::apply`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ui_font: String,
@@ -1030,6 +1033,7 @@ impl Default for Settings {
             pull_autostash: false,
             palette_recent: Vec::new(),
             hosting: Default::default(),
+            phone_jump: None,
             ui_font: String::new(),
             ui_font_size: UI_SIZE,
             chat_font: String::new(),
@@ -1449,6 +1453,16 @@ impl Auth {
     fn is_key(&self) -> bool {
         *self == Auth::Key
     }
+}
+
+/// 手机的跳板机：名单里的一台主机，手机连它用的地址（经端口转发对外时和电脑上的不同）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneJump {
+    /// 主机的 id
+    pub server: String,
+    /// 手机连它用的 `地址:端口`；空的是和主机地址一样
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
 }
 
 /// 一台主机，界面读的样子：本机 kuaid 名单里的那几项（[`fr_core::store::Server`]），拼上这台电脑为它

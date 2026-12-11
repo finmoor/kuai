@@ -1621,6 +1621,18 @@ fn handle(
                 conn.reply(id, state.and_then(|state| Ok(serde_json::to_value(state)?)));
             });
         }
+        // 添加手机（见 `pair`）：读写 authorized_keys、试连，放到自己的线程里
+        m::PAIR_CHECK
+        | m::PAIR_START
+        | m::PAIR_LIST
+        | m::PAIR_ANSWER
+        | m::PAIR_CANCEL
+        | m::PAIR_PROBE
+        | m::PHONE_LIST
+        | m::PHONE_REMOVE => {
+            let (method, params, conn) = (request.method.clone(), request.params, conn.clone());
+            spawn(move || conn.reply(id, crate::pair::request(&method, params)));
+        }
         // 给不绑仓库的会话建目录、替程序信任它：和 `task_trust` 一样放到自己的线程里
         "session.dir" => {
             let asked = serde_json::from_value::<fr_core::tasks::SessionDirAsk>(request.params)
@@ -4203,6 +4215,7 @@ mod tests {
             protocol::CAP_HOOKS,
             protocol::CAP_TERM_SLEEP,
             protocol::CAP_TERM_WAKE,
+            protocol::CAP_PAIR,
         ]);
         assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");

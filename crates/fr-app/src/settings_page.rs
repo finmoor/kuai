@@ -39,6 +39,8 @@ pub struct SettingsPage {
     start_page: usize,
     /// 快捷键那一页：第一次画的时候建（里面的搜索框要窗口）
     keys: Option<Entity<crate::keys_page::KeysPage>>,
+    /// 手机那一页：第一次画的时候建
+    phones: Option<Entity<crate::phones::PhonesPage>>,
     _observe: [Subscription; 2],
 }
 
@@ -135,11 +137,12 @@ impl SettingsPage {
             generation: 0,
             start_page: 0,
             keys: None,
+            phones: None,
             _observe: observe,
         }
     }
 
-    /// 打开时显示第几页（顺序见 [`Self::render`]：常规、外观、终端、快捷键、关于）。
+    /// 打开时显示第几页（顺序见 [`Self::render`]：常规、外观、终端、快捷键、手机、关于）。
     pub fn show_at(&mut self, page: usize, cx: &mut Context<Self>) {
         self.generation += 1;
         self.start_page = page;
@@ -158,6 +161,18 @@ impl SettingsPage {
                 SettingGroup::new()
                     .variant(GroupBoxVariant::Normal)
                     .item(SettingItem::render(move |_, _, _| keys.clone())),
+            )
+    }
+
+    /// 手机：已添加的手机、跳板机、添加手机，整页由 [`crate::phones::PhonesPage`] 画。
+    fn phones(&self, phones: Entity<crate::phones::PhonesPage>) -> SettingPage {
+        SettingPage::new(tr("手机"))
+            .icon(Icon::new(IconName::Smartphone))
+            .resettable(false)
+            .group(
+                SettingGroup::new()
+                    .variant(GroupBoxVariant::Normal)
+                    .item(SettingItem::render(move |_, _, _| phones.clone())),
             )
     }
 
@@ -1624,6 +1639,11 @@ impl Render for SettingsPage {
             .keys
             .get_or_insert_with(|| cx.new(|cx| crate::keys_page::KeysPage::new(app, window, cx)))
             .clone();
+        let app = self.app.clone();
+        let phones = self
+            .phones
+            .get_or_insert_with(|| cx.new(|cx| crate::phones::PhonesPage::new(app, cx)))
+            .clone();
         div()
             .id(("settings-page", self.generation))
             .size_full()
@@ -1642,6 +1662,7 @@ impl Render for SettingsPage {
                         self.appearance(cx),
                         self.terminal(),
                         self.shortcuts(keys),
+                        self.phones(phones),
                         self.about(),
                     ]),
             )

@@ -76,11 +76,14 @@ fun App(app: Kuai) {
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     // 新建会话页开着（在哪台主机上）
     var newOn by rememberSaveable { mutableStateOf<String?>(null) }
+    // 扫码添加主机开着
+    var pairing by rememberSaveable { mutableStateOf(false) }
     val core = app.core
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
         when {
-            host == null -> NoHosts()
+            pairing && core != null -> PairScreen(app) { pairing = false }
+            host == null -> NoHosts { pairing = true }
             core != null && id != null && openHost == host.id -> SessionScreen(core, host, id, sessions[host.id]) {
                 openId = null
             }
@@ -115,6 +118,10 @@ fun App(app: Kuai) {
                     app.select(it)
                     sheet = false
                 },
+                onAdd = {
+                    sheet = false
+                    pairing = true
+                },
                 onDismiss = { sheet = false },
             )
         }
@@ -123,12 +130,14 @@ fun App(app: Kuai) {
 
 /** 还没有主机。 */
 @Composable
-private fun NoHosts() {
+private fun NoHosts(onScan: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Empty(
             icon = R.drawable.ic_server,
             title = stringResource(R.string.no_hosts),
             body = stringResource(R.string.no_hosts_body),
+            action = stringResource(R.string.scan_qr),
+            onAction = onScan,
         )
     }
 }

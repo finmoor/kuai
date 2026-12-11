@@ -26,6 +26,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.CoreException
 import io.github.finmoor.kuai.core.RowState
 import io.github.finmoor.kuai.core.Tool
 
@@ -107,3 +108,6 @@ fun Spinner(size: Dp = 16.dp) {
         strokeWidth = 2.dp,
     )
 }
+
+/** 核心报的错写给人看的那句（`CoreException` 的 message 带着字段名）。 */
+fun Throwable.reason(): String = (this as? CoreException.Failed)?.reason ?: message ?: toString()

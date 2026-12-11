@@ -21,6 +21,8 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use russh::client::{self, Handle, Handler};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+
+use crate::keys::{Identity, Keys, StoreSigner};
 use russh::{ChannelMsg, Disconnect};
 use tokio::runtime::Runtime;
 
@@ -167,7 +169,7 @@ impl std::fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 /// 只认一把主机密钥。
-struct Pinned {
+pub(crate) struct Pinned {
     expected: PublicKey,
     jump: bool,
     /// 看到的主机密钥对不上时记下来，报错时说清楚
@@ -205,8 +207,15 @@ impl Handler for Pinned {
     }
 }
 
-fn config() -> Arc<client::Config> {
+/// 连接的设置。主机密钥只协商 `host_key` 那一种算法：主机有好几把（ed25519、ECDSA）时，对方出示的
+/// 才是记着的那把。
+fn config(host_key: &PublicKey) -> Arc<client::Config> {
+    let preferred = russh::Preferred {
+        key: std::borrow::Cow::Owned(vec![host_key.algorithm()]),
+        ..Default::default()
+    };
     Arc::new(client::Config {
+        preferred,
         // 和电脑上 ssh 的 ServerAliveInterval=10、ServerAliveCountMax=3 一样：线路卡死约 30 秒发现
         keepalive_interval: Some(Duration::from_secs(10)),
         keepalive_max: 3,
@@ -235,10 +244,10 @@ async fn step<T, E: std::fmt::Display>(
     }
 }
 
-/// 握手、核对主机密钥、用 `key` 登录。`stream` 为空时自己连 TCP。`jump`：登录的是跳板机。
-async fn login<S>(
+/// 握手、核对主机密钥、用 `keys` 依次试着登录。`stream` 为空时自己连 TCP。`jump`：登录的是跳板机。
+pub(crate) async fn login<S>(
     hop: &Hop,
-    key: &Arc<PrivateKey>,
+    keys: &Keys,
     stream: Option<S>,
     jump: bool,
 ) -> Result<Handle<Pinned>>
@@ -256,11 +265,21 @@ where
         true => (tr("连接跳板机"), tr("登录跳板机")),
     };
     let connected = match stream {
-        Some(stream) => step(connect, client::connect_stream(config(), stream, handler)).await,
+        Some(stream) => {
+            step(
+                connect,
+                client::connect_stream(config(&hop.host_key), stream, handler),
+            )
+            .await
+        }
         None => {
             step(
                 connect,
-                client::connect(config(), (hop.host.as_str(), hop.port), handler),
+                client::connect(
+                    config(&hop.host_key),
+                    (hop.host.as_str(), hop.port),
+                    handler,
+                ),
             )
             .await
         }
@@ -272,15 +291,41 @@ where
             None => return Err(err),
         },
     };
-    let done = step(
-        auth,
-        handle.authenticate_publickey(
-            hop.user.clone(),
-            PrivateKeyWithHashAlg::new(key.clone(), None),
-        ),
-    )
-    .await?;
-    if !done.success() {
+    let mut success = false;
+    for identity in keys.0.iter() {
+        let done = match identity {
+            Identity::File(key) => {
+                step(
+                    auth,
+                    handle.authenticate_publickey(
+                        hop.user.clone(),
+                        PrivateKeyWithHashAlg::new(key.clone(), None),
+                    ),
+                )
+                .await?
+            }
+            Identity::Store { public, signer } => {
+                let mut signer = StoreSigner {
+                    signer: signer.clone(),
+                };
+                step(
+                    auth,
+                    handle.authenticate_publickey_with(
+                        hop.user.clone(),
+                        public.clone(),
+                        None,
+                        &mut signer,
+                    ),
+                )
+                .await?
+            }
+        };
+        if done.success() {
+            success = true;
+            break;
+        }
+    }
+    if !success {
         return Err(Rejected {
             jump,
             user: hop.user.clone(),
@@ -292,7 +337,7 @@ where
 
 /// 地址是不是内网的（家里、公司、Tailscale 这种）：手机不一定直连得到。认不出的主机名去解析，解析不了
 /// 也算内网（跳板机那边也许解析得了）。
-async fn private(host: &str, port: u16) -> bool {
+pub(crate) async fn is_private(host: &str, port: u16) -> bool {
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return private_ip(ip);
     }
@@ -313,24 +358,8 @@ async fn private(host: &str, port: u16) -> bool {
     }
 }
 
-fn private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                // 运营商级 NAT、Tailscale：100.64.0.0/10
-                || (a == 100 && (64..128).contains(&b))
-        }
-        IpAddr::V6(ip) => {
-            let first = ip.segments()[0];
-            ip.is_loopback()
-                // fc00::/7（唯一本地地址）、fe80::/10（链路本地）
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-        }
-    }
+pub(crate) fn private_ip(ip: IpAddr) -> bool {
+    fr_core::pair::private_ip(ip)
 }
 
 /// 登录上的主机：经跳板机时连着跳板机。
@@ -340,7 +369,7 @@ struct Reached {
     timings: Timings,
 }
 
-async fn direct(route: &Route, key: &Arc<PrivateKey>) -> Result<Reached> {
+async fn direct(route: &Route, key: &Keys) -> Result<Reached> {
     let started = Instant::now();
     let target = login::<tokio::net::TcpStream>(&route.target, key, None, false).await?;
     Ok(Reached {
@@ -354,17 +383,35 @@ async fn direct(route: &Route, key: &Arc<PrivateKey>) -> Result<Reached> {
     })
 }
 
-async fn through(hop: &Hop, route: &Route, key: &Arc<PrivateKey>) -> Result<Reached> {
+async fn through(hop: &Hop, route: &Route, key: &Keys) -> Result<Reached> {
     let started = Instant::now();
     let jump = login::<tokio::net::TcpStream>(hop, key, None, true).await?;
     let jump_login = started.elapsed();
     let at = Instant::now();
-    let open = jump.channel_open_direct_tcpip(
-        route.target.host.clone(),
-        u32::from(route.target.port),
-        "127.0.0.1",
-        0,
-    );
+    let tunnel = forward(&jump, &route.target).await?;
+    let forward_open = at.elapsed();
+    let at = Instant::now();
+    let target = login(&route.target, key, Some(tunnel), false).await?;
+    Ok(Reached {
+        jump: Some(jump),
+        target,
+        timings: Timings {
+            line: Line::Jump,
+            jump_login: Some(jump_login),
+            forward_open: Some(forward_open),
+            target_login: at.elapsed(),
+            ..Timings::default()
+        },
+    })
+}
+
+/// 在跳板机上开一条 direct-tcpip 通道到 `target` 的 sshd。
+pub(crate) async fn forward(
+    jump: &Handle<Pinned>,
+    target: &Hop,
+) -> Result<russh::ChannelStream<client::Msg>> {
+    let open =
+        jump.channel_open_direct_tcpip(target.host.clone(), u32::from(target.port), "127.0.0.1", 0);
     let tunnel = match tokio::time::timeout(STEP_TIMEOUT, open).await {
         Ok(Ok(tunnel)) => tunnel,
         Ok(Err(russh::Error::ChannelOpenFailure(why))) => bail!(
@@ -380,24 +427,11 @@ async fn through(hop: &Hop, route: &Route, key: &Arc<PrivateKey>) -> Result<Reac
         Ok(Err(err)) => bail!("{}", tf!("跳板机转发失败：{why}", why = err)),
         Err(_) => bail!("{}", tr("跳板机转发超时")),
     };
-    let forward_open = at.elapsed();
-    let at = Instant::now();
-    let target = login(&route.target, key, Some(tunnel.into_stream()), false).await?;
-    Ok(Reached {
-        jump: Some(jump),
-        target,
-        timings: Timings {
-            line: Line::Jump,
-            jump_login: Some(jump_login),
-            forward_open: Some(forward_open),
-            target_login: at.elapsed(),
-            ..Timings::default()
-        },
-    })
+    Ok(tunnel.into_stream())
 }
 
 /// 登录到主机，线路按 `via` 选（见模块说明）。
-async fn reach(route: &Route, key: &Arc<PrivateKey>, via: Via) -> Result<Reached> {
+async fn reach(route: &Route, key: &Keys, via: Via) -> Result<Reached> {
     let jump = route.jump.as_ref();
     match (via, jump) {
         (Via::Direct, _) | (Via::Auto, None) => return direct(route, key).await,
@@ -406,7 +440,7 @@ async fn reach(route: &Route, key: &Arc<PrivateKey>, via: Via) -> Result<Reached
         (Via::Auto, Some(_)) => {}
     }
     let hop = jump.expect("上面判断过");
-    if !private(&route.target.host, route.target.port).await {
+    if !is_private(&route.target.host, route.target.port).await {
         return direct(route, key).await;
     }
     let first = async {
@@ -566,7 +600,7 @@ impl Drop for ChunkWriter {
 /// 登录（线路按 `via` 选），开 session 通道执行 `script`，把它的输入输出接成 fr-channel 要的样子。
 async fn open(
     route: &Route,
-    key: &Arc<PrivateKey>,
+    key: &Keys,
     via: Via,
     script: &str,
     timings: &mut Timings,
@@ -651,7 +685,7 @@ async fn open(
 
 /// 连上主机上的 kuaid，返回 fr-channel 的连接（终端、git、文件这些接口都在上面）和各段耗时（含走的
 /// 哪条线路）。会阻塞，不要在运行时的线程上调用。
-pub fn connect(route: &Route, key: &Arc<PrivateKey>, via: Via) -> Result<(Connection, Timings)> {
+pub fn connect(route: &Route, key: &Keys, via: Via) -> Result<(Connection, Timings)> {
     let started = Instant::now();
     let mut timings = Timings::default();
     let mut exec_done = None;
@@ -667,10 +701,17 @@ pub fn connect(route: &Route, key: &Arc<PrivateKey>, via: Via) -> Result<(Connec
     Ok((connection, timings))
 }
 
-/// 读 OpenSSH 格式的私钥文件（调试用；正式的换成密钥库签名）。
+/// 读 OpenSSH 格式的私钥文件（调试用；正式的在密钥库里）。
 pub fn load_key(path: &std::path::Path) -> Result<Arc<PrivateKey>> {
     let key = russh::keys::load_secret_key(path, None)
         .map_err(|err| anyhow!("读不了私钥 {}：{err}", path.display()))?;
+    Ok(Arc::new(key))
+}
+
+/// 读二维码里的临时私钥（OpenSSH 格式）。
+pub fn decode_key(pem: &str) -> Result<Arc<PrivateKey>> {
+    let key = russh::keys::decode_secret_key(pem, None)
+        .map_err(|err| anyhow!("读不了临时私钥：{err}"))?;
     Ok(Arc::new(key))
 }
 

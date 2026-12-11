@@ -138,7 +138,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         models = Models.Loading
         models = withContext(Dispatchers.IO) {
             runCatching { core.models(host.id, preset, chat) }
-                .fold({ Models.Ready(it) }, { Models.Failed(it.message ?: "") })
+                .fold({ Models.Ready(it) }, { Models.Failed(it.reason()) })
         }
     }
     var quota by remember { mutableStateOf<QuotaView?>(null) }
@@ -170,7 +170,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { core.startSession(host.id, request) } }
             starting = false
-            result.fold({ onStarted(it) }, { error = it.message ?: "" })
+            result.fold({ onStarted(it) }, { error = it.reason() })
         }
     }
 

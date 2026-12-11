@@ -763,6 +763,67 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 这台能不能添加手机（`pair.check`）。
+    pub fn pair_check(&self) -> BoxFuture<'static, Result<fr_core::pair::Check>> {
+        let call = self.call(m::PAIR_CHECK, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 添加手机：登记临时密钥（`pair.start`，见 [`fr_core::pair`]）。
+    pub fn pair_start(
+        &self,
+        start: &fr_core::pair::Start,
+    ) -> BoxFuture<'static, Result<fr_core::pair::Ticket>> {
+        let call = self.call(m::PAIR_START, json!(start), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 这台上的配对到哪一步了（`pair.list`）。
+    pub fn pair_list(&self) -> BoxFuture<'static, Result<Vec<fr_core::pair::State>>> {
+        let call = self.call(m::PAIR_LIST, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 允许、拒绝手机（`pair.answer`）。
+    pub fn pair_answer(&self, id: &str, allow: bool) -> BoxFuture<'static, Result<()>> {
+        let answer = fr_core::pair::Answer {
+            id: id.to_string(),
+            allow,
+        };
+        let call = self.call(m::PAIR_ANSWER, json!(answer), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 作废一次配对（`pair.cancel`）。
+    pub fn pair_cancel(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::PAIR_CANCEL, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 从这台试连 `主机:端口` 的 SSH（`pair.probe`，跳板机用）。
+    pub fn pair_probe(&self, address: &str) -> BoxFuture<'static, Result<()>> {
+        let probe = fr_core::pair::Probe {
+            address: address.to_string(),
+        };
+        let call = self.call(m::PAIR_PROBE, json!(probe), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 这台上登记的手机（`phone.list`）。
+    pub fn phone_list(&self) -> BoxFuture<'static, Result<Vec<fr_core::pair::Phone>>> {
+        let call = self.call(m::PHONE_LIST, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 移除手机的公钥（`phone.remove`）。
+    pub fn phone_remove(&self, key: &str) -> BoxFuture<'static, Result<()>> {
+        let remove = fr_core::pair::Remove {
+            key: key.to_string(),
+        };
+        let call = self.call(m::PHONE_REMOVE, json!(remove), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// kuai 技能：此主机上的程序读技能的目录、装没装（`skill.list`）。
     pub fn skill_list(&self) -> BoxFuture<'static, Result<fr_core::skill::SkillList>> {
         let call = self.call(m::SKILL_LIST, json!({}), Vec::new());
