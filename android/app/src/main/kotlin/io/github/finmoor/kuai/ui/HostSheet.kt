@@ -24,6 +24,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -39,7 +42,14 @@ import io.github.finmoor.kuai.core.HostView
 /** 切换主机：各台的状态、别的主机上有几个待查看。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HostSheet(hosts: List<HostView>, current: String?, onPick: (String) -> Unit, onAdd: () -> Unit, onDismiss: () -> Unit) {
+fun HostSheet(
+    hosts: List<HostView>,
+    current: String?,
+    onPick: (String) -> Unit,
+    onAdd: () -> Unit,
+    onInfo: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -65,7 +75,7 @@ fun HostSheet(hosts: List<HostView>, current: String?, onPick: (String) -> Unit,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
             )
-            hosts.forEach { host -> HostLine(host, host.id == current) { onPick(host.id) } }
+            hosts.forEach { host -> HostLine(host, host.id == current, onInfo = { onInfo(host.id) }) { onPick(host.id) } }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -85,7 +95,7 @@ fun HostSheet(hosts: List<HostView>, current: String?, onPick: (String) -> Unit,
 }
 
 @Composable
-private fun HostLine(host: HostView, on: Boolean, onClick: () -> Unit) {
+private fun HostLine(host: HostView, on: Boolean, onInfo: () -> Unit, onClick: () -> Unit) {
     val p = kuai
     val status = host.status
     val (dot, words, bad) = when (status) {
@@ -109,7 +119,7 @@ private fun HostLine(host: HostView, on: Boolean, onClick: () -> Unit) {
             .heightIn(min = 62.dp)
             .background(if (on) p.sel else p.raised)
             .clickable(onClick = onClick)
-            .padding(start = 14.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -134,5 +144,12 @@ private fun HostLine(host: HostView, on: Boolean, onClick: () -> Unit) {
             Text(sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (on) Ico(R.drawable.ic_check, p.accText, size = 20.dp)
+        val info = stringResource(R.string.host_info)
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onInfo).semantics { contentDescription = info },
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(R.drawable.ic_info, p.mute, size = 20.dp)
+        }
     }
 }

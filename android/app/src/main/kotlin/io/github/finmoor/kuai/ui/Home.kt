@@ -39,6 +39,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,12 +80,24 @@ fun App(app: Kuai) {
     var newOn by rememberSaveable { mutableStateOf<String?>(null) }
     // 扫码添加主机开着
     var pairing by rememberSaveable { mutableStateOf(false) }
+    // 主机页（哪台）、设置页开着
+    var hostPage by rememberSaveable { mutableStateOf<String?>(null) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    // 点开的那条归档
+    var archived by remember { mutableStateOf<ArchivedRow?>(null) }
     val core = app.core
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
+            settings && core != null -> SettingsScreen(core) { settings = false }
             host == null -> NoHosts { pairing = true }
+            core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
+                core,
+                hosts.first { it.id == hostPage },
+                onBack = { hostPage = null },
+                onRemoved = { hostPage = null },
+            )
             core != null && id != null && openHost == host.id -> SessionScreen(core, host, id, sessions[host.id]) {
                 openId = null
             }
@@ -108,6 +122,23 @@ fun App(app: Kuai) {
                     openId = it
                 },
                 onNew = { newOn = host.id },
+                onArchived = { archived = it },
+                onHostInfo = { hostPage = host.id },
+                onSettings = { settings = true },
+            )
+        }
+        val row = archived
+        if (row != null && core != null && host != null) {
+            ArchiveSheet(
+                core,
+                host.id,
+                row,
+                onDismiss = { archived = null },
+                onOpen = {
+                    archived = null
+                    openHost = host.id
+                    openId = it
+                },
             )
         }
         if (sheet) {
@@ -121,6 +152,10 @@ fun App(app: Kuai) {
                 onAdd = {
                     sheet = false
                     pairing = true
+                },
+                onInfo = {
+                    sheet = false
+                    hostPage = it
                 },
                 onDismiss = { sheet = false },
             )
@@ -151,6 +186,9 @@ private fun Home(
     onReconnect: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
+    onArchived: (ArchivedRow) -> Unit,
+    onHostInfo: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val p = kuai
     val open = remember { mutableStateMapOf<String, Boolean>() }
@@ -175,8 +213,9 @@ private fun Home(
         ) {
             HostButton(host.name, others, onHosts)
             Spacer(Modifier.weight(1f))
+            val settingsLabel = stringResource(R.string.settings)
             Box(
-                Modifier.size(48.dp).clip(CircleShape).clickable { },
+                Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSettings).semantics { contentDescription = settingsLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Ico(R.drawable.ic_settings, p.fg)
@@ -189,7 +228,7 @@ private fun Home(
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
-                    Sessions(groups, open, onOpen)
+                    Sessions(groups, open, onOpen, onArchived)
                 }
                 if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onNew)
             }
@@ -199,10 +238,14 @@ private fun Home(
                 title = stringResource(R.string.key_changed_title, host.name),
                 body = stringResource(R.string.key_changed_body),
                 bad = true,
+                action = stringResource(R.string.host_info),
+                onAction = onHostInfo,
             )
             status is HostStatus.Disabled -> Empty(
                 icon = R.drawable.ic_power,
                 title = stringResource(R.string.host_disabled_title),
+                action = stringResource(R.string.host_info),
+                onAction = onHostInfo,
             )
             status is HostStatus.Failed -> Empty(
                 icon = R.drawable.ic_cloud_off,
@@ -261,7 +304,12 @@ private fun HostButton(name: String, others: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Sessions(groups: List<SessionGroup>, open: MutableMap<String, Boolean>, onOpen: (String) -> Unit) {
+private fun Sessions(
+    groups: List<SessionGroup>,
+    open: MutableMap<String, Boolean>,
+    onOpen: (String) -> Unit,
+    onArchived: (ArchivedRow) -> Unit,
+) {
     val p = kuai
     if (groups.isEmpty()) {
         Text(
@@ -295,7 +343,7 @@ private fun Sessions(groups: List<SessionGroup>, open: MutableMap<String, Boolea
                     if (unfolded) {
                         group.archived.forEach { row ->
                             Divider(66.dp)
-                            ArchivedLine(row)
+                            ArchivedLine(row) { onArchived(row) }
                         }
                     }
                 }
@@ -438,13 +486,13 @@ private fun ArchiveFold(count: Int, open: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ArchivedLine(row: ArchivedRow) {
+private fun ArchivedLine(row: ArchivedRow, onClick: () -> Unit) {
     val p = kuai
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
-            .clickable { }
+            .clickable(onClick = onClick)
             .padding(start = 18.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
