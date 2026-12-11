@@ -4,6 +4,7 @@
 //! 写它在哪些工作区里）、已打开、终端个数、分支、改动数，最后是鼠标移上去才出来的按钮。子仓库挂在
 //! 下面，左边一条竖线：图标、名字和相对目录、已打开、分支、改动数。「已打开」、终端个数、分支、
 //! 改动数、悬停的按钮各占固定的宽度（没有的也留着位置，见 [`Columns`]），所以各行对齐成一张表。
+//! 小标签靠右排成一组，放不下时换行，不把后面的列往右挤。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -94,6 +95,8 @@ pub struct Block {
     pub open: Rc<Vec<RepoEntry>>,
     /// 这个仓库的终端：几个、最要紧的那个的状态（已停下、运行中、空闲）
     pub terms: Option<(usize, TermState)>,
+    /// 小标签前面那一项（服务器页：映射到本机的路径）。放不下时它先缩短，自己定好能缩多少
+    pub badge: Option<AnyElement>,
     /// 名字和已打开之间的小标签（服务器页：它在哪些工作区里）
     pub chips: Vec<AnyElement>,
     /// 要标出来的这个仓库或它的某个子仓库（工作区页上「打开工作区」过来的）：那一行带选中的底色
@@ -296,7 +299,23 @@ pub fn render_block<T: 'static>(
                 ),
         )
         .children(folded_note)
-        .when(!columns.compact, |row| row.children(block.chips))
+        // 小标签靠右排在一组里。放不下时前面那一项（映射的路径）先缩短，还放不下的标签换到下一行，
+        // 后面各列的位置不变
+        .when(!columns.compact, |row| row.children(block.badge))
+        .when(!columns.compact && !block.chips.is_empty(), |row| {
+            row.child(
+                // 窄到一个标签都放不下时（侧栏拉得很宽）截掉，不盖到名字上
+                h_flex()
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_x(px(10.))
+                    .gap_y(px(4.))
+                    .children(block.chips),
+            )
+        })
         .children(open_cell(is_open, columns, cx))
         .when(columns.terms, |row| {
             row.child(div().flex_none().w(px(TERMS_WIDTH)).children(terms))

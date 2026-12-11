@@ -552,6 +552,37 @@ pub fn repo_chip(name: &str, size: f32, cx: &App) -> Div {
         .child(initials(name))
 }
 
+/// 会话不在运行时，画面上方的一条（归档、休眠、定时任务结束了的运行，会话页第五版 `.banner`）：
+/// 图标、状态，后面淡色的说明（`detail` 以「· 」开头，放不下截断、悬停看全文），调用的地方再接上按钮。
+pub fn banner(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (border, muted, fg) = (theme.border, theme.muted_foreground, theme.foreground);
+    let detail: SharedString = detail.into();
+    h_flex()
+        .flex_none()
+        .mx(px(12.))
+        .mb(px(8.))
+        .h(px(40.))
+        .pl(px(14.))
+        .pr(px(6.))
+        .gap(px(8.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(border)
+        .bg(tones(cx).card)
+        .text_size(text_px(13.))
+        .text_color(muted)
+        .child(div().flex_none().flex().items_center().child(icon))
+        .child(div().flex_none().text_color(fg).child(title.into()))
+        .child(clipped(id, detail).flex_1())
+}
+
 /// 临时会话的色块：虚线框。
 pub fn temp_chip(size: f32, cx: &App) -> Div {
     div()

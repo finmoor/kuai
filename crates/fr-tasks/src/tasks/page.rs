@@ -10,8 +10,8 @@
 //! 要长期接着用就「转为普通会话」：那次运行记成结束，终端挪进会话页，不再计入「保留会话」。
 //!
 //! 交互的 AI 程序回答完闲置久了由 kuaid 结束（第六版原型 `scheduled-tasks-v6.html`）：没人看过的照旧
-//! 写「待查看」，「查看画面」以后才算看过；画面对话框里「继续对话」到会话页新开会话，用记下的会话号
-//! 接着对话。
+//! 写「待查看」，打开看过才算看过。结束了的运行和会话页的归档一样显示：上面一条横幅（什么时候结束、
+//! 为什么；「继续对话」到会话页新开会话，用记下的会话号接着对话），下面是存下的画面（只读）。
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,6 +49,8 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(20);
 const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 /// 运行记录里「状态」那一列的宽：放得下最长的英文（Waiting for proxy）
 const STATE_WIDTH: f32 = 132.;
+/// 旧版本存的画面没记大小：任务的终端开出来就是这么大（kuaid 的 `tasks::SIZE`）
+const OLD_SCREEN: (u16, u16) = (120, 36);
 
 pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
@@ -78,6 +80,18 @@ struct RunPeek {
     _events: Subscription,
 }
 
+/// 打开着的那次运行已经结束：存下的画面，和归档一样只读显示（[`TerminalView::replay`]）。
+struct RunScreen {
+    /// 哪台主机上的哪一次
+    machine: String,
+    run: String,
+    /// 画面；还在读是 None，读不到是原因
+    view: Option<Result<Entity<TerminalView>, String>>,
+    /// 画面里按住 Ctrl 单击了仓库里的文件
+    _events: Option<Subscription>,
+    _load: Task<()>,
+}
+
 pub struct TaskPage {
     app: Entity<AppState>,
     board: Entity<TermBoard>,
@@ -89,6 +103,8 @@ pub struct TaskPage {
     open_run: Option<(String, String)>,
     /// 那次运行的终端画面；主机没连着、终端列表里还没有它、这一页没显示时没有
     peek: Option<RunPeek>,
+    /// 那次运行已经结束：存下的画面
+    screen: Option<RunScreen>,
     /// 这一页显示着
     visible: bool,
     /// 关掉终端画面时焦点放回这里，不然键盘没人接
@@ -242,6 +258,7 @@ impl TaskPage {
             selected: None,
             open_run: None,
             peek: None,
+            screen: None,
             visible: false,
             focus: cx.focus_handle(),
             tick: None,
@@ -289,6 +306,7 @@ impl TaskPage {
             self.selected = None;
             self.open_run = None;
             self.peek = None;
+            self.screen = None;
             cx.notify();
         }
     }
@@ -318,12 +336,13 @@ impl TaskPage {
     pub fn select(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
         self.open_run = None;
         self.peek = None;
+        self.screen = None;
         self.selected = Some((machine.to_string(), id.to_string()));
         cx.notify();
     }
 
-    /// 打开主机 `machine` 上任务 `task` 的第 `run` 次运行的终端，焦点进去（运行记录里点了、提醒里的
-    /// 「前往」）。
+    /// 打开主机 `machine` 上任务 `task` 的第 `run` 次运行：会话还开着的接上终端、焦点进去，结束了的
+    /// 显示存下的画面（运行记录里点了、提醒里的「前往」）。
     pub fn open_run(
         &mut self,
         machine: &str,
@@ -341,7 +360,7 @@ impl TaskPage {
 
     /// 回到任务的详情（「←」、选了别的任务、那次运行结束了）。焦点在终端里的放回这一页。
     fn close_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_run.is_none() && self.peek.is_none() {
+        if self.open_run.is_none() && self.peek.is_none() && self.screen.is_none() {
             return;
         }
         if self.typing(window, cx) {
@@ -349,6 +368,7 @@ impl TaskPage {
         }
         self.open_run = None;
         self.peek = None;
+        self.screen = None;
         cx.notify();
     }
 
@@ -392,23 +412,34 @@ impl TaskPage {
         own_entry(machine, windows, path)
     }
 
-    /// 让打开着的那次运行的画面跟上：换了一次、终端改了大小、主机换了连接就重新接；那次运行结束了、
-    /// 转成了普通会话、记录没了，回到详情。主机没连着、终端列表里还没有它时先空着（画面上写原因）。
+    /// 让打开着的那次运行的画面跟上：换了一次、终端改了大小、主机换了连接就重新接；那次运行结束了，
+    /// 换成存下的画面；没存画面、转成了普通会话、记录没了，回到详情。主机没连着、终端列表里还没有它时
+    /// 先空着（画面上写原因）。
     fn sync_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_run.is_none() {
             self.peek = None;
+            self.screen = None;
             return;
         }
         let Some((machine, task, run)) = self.opened(cx) else {
             return self.close_run(window, cx);
         };
-        let Some(term) = run.term.clone().filter(|_| run.ended.is_none()) else {
-            return self.close_run(window, cx);
-        };
+        let live = run.term.clone().filter(|_| run.ended.is_none());
         if !self.visible {
             self.peek = None;
             return;
         }
+        let Some(term) = live else {
+            if run.detached || !run.screen {
+                return self.close_run(window, cx);
+            }
+            if self.typing(window, cx) {
+                self.focus.focus(window, cx);
+            }
+            self.peek = None;
+            return self.load_screen(&machine, &task, &run, window, cx);
+        };
+        self.screen = None;
         let id = TermId {
             machine: machine.clone(),
             term,
@@ -464,6 +495,79 @@ impl TaskPage {
             id,
             view,
             _events: events,
+        });
+    }
+
+    /// 打开着的那次运行结束了：读它存下的画面，和归档一样只读显示（读着、读过的不再读）。闲置结束、
+    /// 没人看过的，打开就算看过（告诉 kuaid，各客户端都不再写「待查看」）。主机没连着时先空着，连上了
+    /// 再读。
+    fn load_screen(
+        &mut self,
+        machine: &str,
+        task: &TaskDef,
+        run: &Run,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.screen.as_ref())
+            .is_some_and(|shown| shown.machine == machine && shown.run == run.id)
+        {
+            return;
+        }
+        let conn = self.board.read(cx).conn(machine);
+        let fetch = self.app.read(cx).task_screen(machine, &run.id);
+        let (Some(conn), Some(fetch)) = (conn, fetch) else {
+            self.screen = None;
+            return;
+        };
+        if run.unseen {
+            let ops = vec![TaskOp::Seen {
+                run: run.id.clone(),
+            }];
+            self.app
+                .update(cx, |app, cx| app.apply_tasks(machine, ops, cx))
+                .detach();
+        }
+        // 没选仓库的：终端里的路径不认（文件页是按仓库打开的）
+        let entry = (!task.in_task_dir()).then(|| self.run_entry(machine, task, run, cx));
+        let (cols, rows) = match (run.cols, run.rows) {
+            (0, _) | (_, 0) => OLD_SCREEN,
+            size => size,
+        };
+        let key = format!("task:{}", run.id);
+        let (at, id) = (machine.to_string(), run.id.clone());
+        let load = cx.spawn_in(window, async move |this, cx| {
+            let result = fetch.await;
+            this.update_in(cx, |this, window, cx| {
+                let still = (this.screen.as_ref())
+                    .is_some_and(|shown| shown.machine == at && shown.run == id);
+                if !still {
+                    return;
+                }
+                let (view, events) = match result {
+                    Ok(dump) => {
+                        let view = cx.new(|cx| {
+                            TerminalView::replay(&conn, key, dump, cols, rows, window, cx)
+                        });
+                        let events = entry.map(|entry| this.link_view(&view, entry, cx));
+                        (Ok(view), events)
+                    }
+                    Err(err) => (Err(format!("{err:#}")), None),
+                };
+                if let Some(shown) = this.screen.as_mut() {
+                    shown.view = Some(view);
+                    shown._events = events;
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.screen = Some(RunScreen {
+            machine: machine.to_string(),
+            run: run.id.clone(),
+            view: None,
+            _events: None,
+            _load: load,
         });
     }
 
@@ -733,129 +837,6 @@ impl TaskPage {
         self.app
             .update(cx, |app, cx| app.apply_tasks(machine, ops, cx))
             .detach();
-    }
-
-    /// 查看一次运行结束时存下的画面；认得出程序、有会话号的，底下「继续对话」。闲置结束、没人看过的，
-    /// 打开就算看过（告诉 kuaid，各客户端都不再写「待查看」）。
-    fn show_screen(
-        &mut self,
-        machine: String,
-        task: TaskDef,
-        run: Run,
-        title: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(fetch) = self.app.read(cx).task_screen(&machine, &run.id) else {
-            return;
-        };
-        if run.unseen {
-            let ops = vec![TaskOp::Seen {
-                run: run.id.clone(),
-            }];
-            self.app
-                .update(cx, |app, cx| app.apply_tasks(&machine, ops, cx))
-                .detach();
-        }
-        let resume = self
-            .continue_start(&machine, &task, &run, cx)
-            .map(|(entry, start)| {
-                let place = self.app.read(cx).repo_name(&entry);
-                (entry, start, place)
-            });
-        let page = cx.entity().downgrade();
-        let lines: Entity<Option<Result<Vec<String>, String>>> = cx.new(|_| None);
-        let fill = lines.clone();
-        cx.spawn(async move |_, cx| {
-            let result = fetch.await;
-            fill.update(cx, |lines, cx| {
-                *lines = Some(match result {
-                    Ok(bytes) => Ok(screen_lines(&bytes)),
-                    Err(err) => Err(format!("{err:#}")),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        ui::cancel_pending_tip(window, cx);
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let theme = cx.theme();
-            let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
-            let body: AnyElement =
-                match lines.read(cx) {
-                    None => div()
-                        .py(px(24.))
-                        .text_sm()
-                        .text_color(muted)
-                        .child(tr("正在读取…"))
-                        .into_any_element(),
-                    Some(Err(err)) => div()
-                        .text_sm()
-                        .text_color(danger)
-                        .child(err.clone())
-                        .into_any_element(),
-                    // 和终端里一样一行就是一行，不折行：任务终端开出来是 120 列，对话框留够了宽度，
-                    // 有的字（⏵、⚠）比一格宽也放得下；窗口窄、对话框跟着变窄时左右滚动看，不折成
-                    // 两行，也不截掉。里面那一层按最宽的一行排宽，外面才知道能往右滚多远
-                    Some(Ok(lines)) => div()
-                        .id("task-screen")
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .max_h(px(460.))
-                        .overflow_scroll()
-                        .p(px(10.))
-                        .rounded(px(ui::RADIUS))
-                        .border_1()
-                        .border_color(border)
-                        .font_family(fr_ui::fonts::mono())
-                        .text_xs()
-                        .child(v_flex().flex_none().min_w_full().children(lines.iter().map(
-                            |line| {
-                                div()
-                                    .flex_none()
-                                    .min_h(px(16.))
-                                    .whitespace_nowrap()
-                                    .child(line.clone())
-                            },
-                        )))
-                        .into_any_element(),
-                };
-            // 底下一行：在哪新开会话、运行什么（放不下截断，悬停看全文），右边「继续对话」
-            let foot = resume.clone().map(|(entry, start, place)| {
-                let page = page.clone();
-                h_flex()
-                    .pt(px(10.))
-                    .gap(px(8.))
-                    .text_xs()
-                    .child(div().flex_none().text_color(muted).child(tf!(
-                        "在「{place}」中新开会话并运行：",
-                        place = place.as_ref()
-                    )))
-                    .child(
-                        ui::clipped("task-screen-command", start.command.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(fr_ui::fonts::mono()),
-                    )
-                    .child(
-                        Button::new("task-screen-continue")
-                            .small()
-                            .primary()
-                            .label(tr("继续对话"))
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let event = TaskPageEvent::Continue(entry.clone(), start.clone());
-                                page.update(cx, |_, cx| cx.emit(event)).ok();
-                            }),
-                    )
-            });
-            dialog
-                .title(title.clone())
-                .w(px(1000.))
-                .child(body)
-                .children(foot)
-        });
     }
 
     /// 「继续对话」：在哪个仓库里新开会话（工作树还在的开在工作树里）、运行什么（任务的命令带上会话号，
@@ -1969,8 +1950,10 @@ impl TaskPage {
                 _ if !run.reason.is_empty() => (run.reason.clone(), Some(warning)),
                 _ => (run.last.clone(), None),
             };
-            // 会话还开着的：点这一行（或者「打开」）右边换成它的终端
+            // 会话还开着的：点这一行（或者「打开」）右边换成它的终端；结束了、存了画面的：点这一行
+            // （或者「查看」）右边换成存下的画面
             let opens = state.open() && run.term.is_some() && live;
+            let views = matches!(state, RunState::Ended | RunState::Unseen) && run.screen && live;
             let open = {
                 let (machine, task_id, run_id) =
                     (machine.to_string(), task.id.clone(), run.id.clone());
@@ -2020,28 +2003,13 @@ impl TaskPage {
                         }))
                         .into_any_element()
                 }),
-                RunState::Ended | RunState::Unseen if run.screen && live => {
-                    let (machine, task, run, title) = (
-                        machine.to_string(),
-                        task.clone(),
-                        run.clone(),
-                        SharedString::from(tf!(
-                            "「{name}」{when} 的画面",
-                            name = task.name.as_str(),
-                            when = started.as_str()
-                        )),
-                    );
+                _ if views => {
+                    let open = open.clone();
                     Some(
-                        link_text(("task-run-screen", ix), tr("查看画面"), accent)
+                        link_text(("task-run-screen", ix), tr("查看"), accent)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_screen(
-                                    machine.clone(),
-                                    task.clone(),
-                                    run.clone(),
-                                    title.clone(),
-                                    window,
-                                    cx,
-                                )
+                                cx.stop_propagation();
+                                open(this, window, cx)
                             }))
                             .into_any_element(),
                     )
@@ -2062,7 +2030,7 @@ impl TaskPage {
                     .text_xs()
                     .when(ix > 0, |row| row.border_t_1().border_color(border))
                     .hover(|s| s.bg(hover))
-                    .when(opens, |row| {
+                    .when(opens || views, |row| {
                         row.cursor_pointer().on_click(
                             cx.listener(move |this, _, window, cx| open(this, window, cx)),
                         )
@@ -2198,12 +2166,22 @@ impl TaskPage {
             .tooltip(|window, cx| ui::tip(tr("回到任务"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.close_run(window, cx)));
         let title = text::when(&run.at, &now);
+        // 结束了的：存下的画面，上面一条和归档一样的横幅；没有转为普通会话、结束
+        let ended = run.ended.is_some();
+        let hollow = state == RunState::Ended;
         let chip = h_flex()
             .flex_none()
             .gap(px(5.))
             .text_xs()
             .text_color(color)
-            .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .when(hollow, |dot| dot.border_1().border_color(color))
+                    .when(!hollow, |dot| dot.bg(color)),
+            )
             .child(state.label());
         let head = h_flex()
             .flex_none()
@@ -2228,7 +2206,7 @@ impl TaskPage {
                     .text_xs()
                     .text_color(muted),
             )
-            .when(!in_task_dir, |head| {
+            .when(!ended && !in_task_dir, |head| {
                 head.child(
                     Button::new("task-run-detach")
                         .small()
@@ -2238,14 +2216,27 @@ impl TaskPage {
                         .on_click(cx.listener(|this, _, window, cx| this.detach_run(window, cx))),
                 )
             })
-            .child(
-                Button::new("task-run-end")
-                    .small()
-                    .icon(ui::icon(IconName::Square))
-                    .label(tr("结束"))
-                    .disabled(!live)
-                    .on_click(cx.listener(|this, _, window, cx| this.end_run(window, cx))),
-            );
+            .when(!ended, |head| {
+                head.child(
+                    Button::new("task-run-end")
+                        .small()
+                        .icon(ui::icon(IconName::Square))
+                        .label(tr("结束"))
+                        .disabled(!live)
+                        .on_click(cx.listener(|this, _, window, cx| this.end_run(window, cx))),
+                )
+            });
+        if ended {
+            let banner = self.render_ended_banner(machine, task, run, cx);
+            let body = self.render_screen(&host, &centered_text(muted), cx);
+            return v_flex()
+                .size_full()
+                .bg(bg)
+                .child(head)
+                .child(div().flex_none().pt(px(8.)).child(banner))
+                .child(body)
+                .into_any_element();
+        }
         let note = h_flex()
             .flex_none()
             .gap(px(6.))
@@ -2274,17 +2265,7 @@ impl TaskPage {
                 },
             ));
         let typing = self.typing(window, cx);
-        let centered = || {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .px(px(24.))
-                .text_color(muted)
-                .text_size(fr_ui::ui::text_px(13.))
-        };
+        let centered = centered_text(muted);
         let body = match &self.peek {
             Some(peek) => div()
                 .relative()
@@ -2319,6 +2300,108 @@ impl TaskPage {
             .child(note)
             .child(body)
             .into_any_element()
+    }
+
+    /// 结束了的运行上面的横幅（和会话页的归档一样）：为什么结束；「继续对话」到会话页新开会话接着
+    /// 这次对话，工作树里有改动的「打开工作树」。
+    fn render_ended_banner(
+        &self,
+        machine: &str,
+        task: &TaskDef,
+        run: &Run,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let detail = match run.idle_closed {
+            true => tr("· 回答完闲置 10 分钟后自动结束").to_string(),
+            false => String::new(),
+        };
+        let icon = Icon::new(IconName::SquareTerminal).size(px(14.));
+        let windows = (self.app.read(cx).machine(machine)).is_some_and(|m| m.windows);
+        let tree = (run.worktree.as_deref())
+            .filter(|_| run.changes.is_some_and(|n| n > 0))
+            .map(|path| own_entry(machine, windows, path));
+        let resume = self
+            .continue_start(machine, task, run, cx)
+            .map(|(entry, start)| {
+                let place = self.app.read(cx).repo_name(&entry);
+                (entry, start, place)
+            });
+        ui::banner("task-run-ended", icon, tr("已结束"), detail, cx)
+            .children(tree.map(|entry| {
+                Button::new("task-run-tree")
+                    .small()
+                    .ghost()
+                    .label(tr("打开工作树"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TaskPageEvent::OpenRepo(entry.clone()))
+                    }))
+            }))
+            .children(resume.map(|(entry, start, place)| {
+                Button::new("task-run-continue")
+                    .small()
+                    .primary()
+                    .label(tr("继续对话"))
+                    .tooltip(tf!(
+                        "在「{place}」中新开会话，接着这次对话",
+                        place = place.as_ref()
+                    ))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let event = TaskPageEvent::Continue(entry.clone(), start.clone());
+                        cx.emit(event)
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// 结束了的运行存下的画面，和归档的一样放在圆角框里；还在读、读不到、主机没连着时写一句。
+    fn render_screen(
+        &self,
+        host: &str,
+        centered: &dyn Fn() -> Div,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (bg, border, danger) = (theme.background, theme.border, theme.danger);
+        match self.screen.as_ref().map(|shown| shown.view.as_ref()) {
+            Some(Some(Ok(view))) => div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .mx(px(12.))
+                .mb(px(12.))
+                .p(px(4.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .overflow_hidden()
+                .child(view.clone())
+                .into_any_element(),
+            Some(Some(Err(err))) => centered()
+                .text_color(danger)
+                .child(err.clone())
+                .into_any_element(),
+            Some(None) => centered().child(tr("正在读取…")).into_any_element(),
+            None => centered()
+                .child(Icon::new(IconName::Unplug).size(px(28.)))
+                .child(tf!("{host} 未连接。", host))
+                .into_any_element(),
+        }
+    }
+}
+
+/// 运行的画面没有时，居中写的一句话。
+fn centered_text(muted: Hsla) -> impl Fn() -> Div {
+    move || {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .px(px(24.))
+            .text_color(muted)
+            .text_size(fr_ui::ui::text_px(13.))
     }
 }
 
@@ -2380,72 +2463,6 @@ fn link_text(id: impl Into<ElementId>, label: &'static str, color: Hsla) -> Stat
         .child(label)
 }
 
-/// 存下的画面（还原屏幕用的输出）换成一行一行的文字：往回翻的记录在前，屏幕在后，去掉末尾的空行。
-pub(crate) fn screen_lines(bytes: &[u8]) -> Vec<String> {
-    use alacritty_terminal::event::VoidListener;
-    use alacritty_terminal::grid::Dimensions;
-    use alacritty_terminal::index::{Column, Line};
-    use alacritty_terminal::term::cell::Flags;
-    use alacritty_terminal::term::{Config, Term};
-    use alacritty_terminal::vte::ansi::Processor;
-
-    struct Size {
-        cols: usize,
-        rows: usize,
-    }
-    impl Dimensions for Size {
-        fn total_lines(&self) -> usize {
-            self.rows
-        }
-        fn screen_lines(&self) -> usize {
-            self.rows
-        }
-        fn columns(&self) -> usize {
-            self.cols
-        }
-    }
-    let config = Config {
-        scrolling_history: 10_000,
-        ..Config::default()
-    };
-    // 比原来的终端宽：画面是照原来的宽度写的，窄了会把长行折乱；宽了多出来的是空白，去掉
-    let mut term = Term::new(
-        config,
-        &Size {
-            cols: 400,
-            rows: 60,
-        },
-        VoidListener,
-    );
-    let mut parser: Processor = Processor::new();
-    parser.advance(&mut term, bytes);
-    let grid = term.grid();
-    let history = grid.history_size() as i32;
-    let screen = grid.screen_lines() as i32;
-    let cols = grid.columns();
-    let mut lines: Vec<String> = (-history..screen)
-        .map(|line| {
-            let row = &grid[Line(line)];
-            // 中文这样的宽字符占两格，后一格是占位的，不算字
-            let mut text: String = (0..cols)
-                .map(|col| &row[Column(col)])
-                .filter(|cell| {
-                    !cell
-                        .flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                })
-                .map(|cell| cell.c)
-                .collect();
-            text.truncate(text.trim_end().len());
-            text
-        })
-        .collect();
-    while lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
-    lines
-}
-
 impl Render for TaskPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waiting = self.visible && {
@@ -2499,12 +2516,11 @@ impl Render for TaskPage {
             self.selected = None;
         }
         self.sync_trust(current.as_ref(), cx);
-        // 打开着的那次运行（是这个任务的、会话还开着）：整块是它的终端，不滚动
-        let opened = self.opened(cx).filter(|(machine, task, run)| {
-            run.ended.is_none()
-                && current
-                    .as_ref()
-                    .is_some_and(|(m, t)| m == machine && t.id == task.id)
+        // 打开着的那次运行（是这个任务的）：整块是它的终端或者存下的画面，不滚动
+        let opened = self.opened(cx).filter(|(machine, task, _)| {
+            current
+                .as_ref()
+                .is_some_and(|(m, t)| m == machine && t.id == task.id)
         });
         let main = match (opened, &current) {
             (Some((machine, task, run)), _) => div()
@@ -2556,26 +2572,5 @@ impl Render for TaskPage {
             .bg(background)
             .track_focus(&self.focus)
             .child(main)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::screen_lines;
-
-    #[test]
-    fn 存下的画面换成文字() {
-        let lines = screen_lines(b"\x1b[1mhello\x1b[0m\r\nworld   \r\n\r\n");
-        assert_eq!(lines, vec!["hello".to_string(), "world".to_string()]);
-    }
-
-    #[test]
-    fn 中文之间不多出空格_长行不被折断() {
-        let lines = screen_lines("只读，不提交。\r\n".as_bytes());
-        assert_eq!(lines, vec!["只读，不提交。".to_string()]);
-        // 原来的终端比 160 列宽时写出来的一行
-        let long = "x".repeat(230);
-        let lines = screen_lines(format!("{long}\r\nend\r\n").as_bytes());
-        assert_eq!(lines, vec![long, "end".to_string()]);
     }
 }

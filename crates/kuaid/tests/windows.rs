@@ -3371,6 +3371,20 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
         info.slept.is_some()
     });
 
+    // 「继续」（`term.wake`）：不带输入地恢复，接回原来的会话；没人接着，过一会儿照常休眠
+    let got = read("got.log");
+    client.call("term.wake", json!({ "id": term }));
+    term_until(&mut client, &term, "继续后接上", |info| {
+        info.slept.is_none()
+    });
+    let args = read("args.log");
+    let last = args.lines().last().unwrap_or_default();
+    assert!(last.contains(&format!("--resume {session}")), "{args}");
+    assert_eq!(read("got.log"), got, "不带输入");
+    term_until(&mut client, &term, "继续后再次休眠", |info| {
+        info.slept.is_some()
+    });
+
     // 接不上：留在休眠，写着原因，打的字留着；回车重试
     std::fs::write(claude_dir.join("fail-resume"), "").unwrap();
     client.line(&term, "x");

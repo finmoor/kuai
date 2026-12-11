@@ -1535,7 +1535,12 @@ impl TermOverview {
             self.set_peek(Some(peek), cx);
             return;
         }
-        let view = cx.new(|cx| TerminalView::watch(&conn, &row.id, row.cols, row.rows, window, cx));
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::watch(&conn, &row.id, row.cols, row.rows, window, cx);
+            // 休眠的横幅画在框外面，和归档的一样（见 `render_main`）
+            view.banner_outside();
+            view
+        });
         let events = self.link_view(&view, &row.entry, cx);
         // 正往里输入时它改了大小、被别处重启了：换上新建的那个，焦点跟过去。大小是别处改的，跟着它，
         // 这边打字、点画面时再要回来（不然两台电脑焦点都停在这个终端里时一直来回改，见
@@ -2663,6 +2668,7 @@ impl TermOverview {
                 cx,
             );
             view.set_machine(machine);
+            view.banner_outside();
             match fresh {
                 Some((_, start, name)) => view.run_on_start(start, name),
                 None => view.set_start(listed),
@@ -4208,21 +4214,21 @@ impl TermOverview {
         } else if row.alive && row.state == TermState::Quiet {
             lines.push(tr("普通命令静默时不提醒。").to_string());
         }
-        // 休眠的终端：释放了多少、为什么，怎么恢复
+        // 休眠的终端：释放了多少、为什么，怎么恢复（画面上方横幅里的「继续」）
         if let Some(slept) = slept {
             lines.push(match (&slept.failed, slept.reason, slept.freed) {
                 (Some(why), ..) => tf!(
-                    "恢复失败：{why}，回车重试。",
+                    "恢复失败：{why}",
                     why = why.lines().next().unwrap_or_default()
                 ),
                 (None, fr_core::protocol::SleepReason::Restart, _) => {
-                    tr("重启时结束，输入即恢复。").to_string()
+                    tr("重启时结束，点击「继续」恢复。").to_string()
                 }
                 (None, _, Some(bytes)) => tf!(
-                    "已释放 {size}，输入即恢复。",
+                    "已释放 {size}，点击「继续」恢复。",
                     size = fr_core::files::human_size(bytes)
                 ),
-                (None, ..) => tr("输入即恢复。").to_string(),
+                (None, ..) => tr("点击「继续」恢复。").to_string(),
             });
         }
         if row.named {
@@ -5354,24 +5360,31 @@ impl TermOverview {
                 .h_full()
                 .children(chat)
                 .into_any_element(),
-            // 终端的画面放在一个圆角框里（第五版 `.tview`）。正往里输入时框是主色的：F6 回到左栏
-            (Some(peek), _, _) => div()
-                .relative()
+            // 终端的画面放在一个圆角框里（第五版 `.tview`）。正往里输入时框是主色的：F6 回到左栏。
+            // 休眠的上面一条横幅，和归档的在同一个位置
+            (Some(peek), _, _) => v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .mx(px(12.))
-                .mb(px(12.))
-                .p(px(4.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(if typing { primary.opacity(0.5) } else { border })
-                .bg(bg)
-                .overflow_hidden()
-                // 点进终端里焦点就换了（终端自己接的）：这一页和主窗口跟着重画，框的颜色、「看没看过」
-                // 才跟得上
-                .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
-                .child(peek.view.clone())
+                .children(fr_term::terminal::sleep_banner(&peek.view, cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .mx(px(12.))
+                        .mb(px(12.))
+                        .p(px(4.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(if typing { primary.opacity(0.5) } else { border })
+                        .bg(bg)
+                        .overflow_hidden()
+                        // 点进终端里焦点就换了（终端自己接的）：这一页和主窗口跟着重画，框的颜色、
+                        // 「看没看过」才跟得上
+                        .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
+                        .child(peek.view.clone()),
+                )
                 .into_any_element(),
             // 主机断开了：终端还在那台上跑，这边接不上
             (None, Some(slot), _) if row_in(hub, slot).is_some_and(|row| !row.online) => {

@@ -1533,6 +1533,13 @@ impl Connection {
         .boxed()
     }
 
+    /// 恢复休眠的终端 `term`，不带输入（`term.wake`，能力 `term_wake`）。恢复的进展看终端列表里的
+    /// [`fr_core::protocol::TermSlept`]。
+    pub fn term_wake(&self, term: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::TERM_WAKE, json!({ "id": term }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 把用户敲的字写给终端里的程序。
     pub fn term_input(&self, term: &str, bytes: Vec<u8>) {
         let request = Request {

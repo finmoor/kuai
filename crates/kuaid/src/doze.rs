@@ -21,8 +21,10 @@ use crate::term::{Plan, Procs, Session, Size, Snapshot};
 
 /// 接得上的 AI 程序（恢复的命令见 [`fr_core::preset::resume_command`]）
 const PROGRAMS: [&str; 4] = ["claude", "codex", "opencode", "agy"];
-/// 看屏幕最后几行（权限模式、没接上时程序写的）
+/// 看屏幕最后几行（权限模式）
 const TAIL_ROWS: usize = 6;
+/// 没接上时看整个屏幕（恢复时新开的 shell，屏幕上只有输入的命令和程序写的）
+const FAILURE_ROWS: usize = 100;
 /// 等 shell 的提示符最多多久，到了照样输入（同 `crate::tasks`）
 const PROMPT_WAIT: Duration = Duration::from_secs(8);
 /// 屏幕这么久没变、光标不在行首，算提示符出来了
@@ -576,13 +578,28 @@ fn confirm_sent(woke: &Session) {
     }
 }
 
-/// 没接上时程序写的：屏幕最后几行里，输入的命令以后、新的提示符以前的；什么都没写是「程序已退出」。
+/// 没接上时程序写的：输入的命令以后、新的提示符以前的头三行（报错的要点在前面，后面多是出错的位置、
+/// 调用栈）；什么都没写是「程序已退出」。
 fn failure(woke: &Session, plan: &Plan) -> String {
-    let tail = woke.tail_text(TAIL_ROWS + 4);
-    let lines: Vec<&str> = (tail.lines().map(str::trim))
+    let screen = woke.tail_text(FAILURE_ROWS);
+    let lines: Vec<&str> = (screen.lines().map(str::trim))
         .filter(|line| !line.is_empty())
         .collect();
-    // 输入的命令那一行以后的。认 `--resume <会话号>` 这样连着前一个词的：程序报的错里也常带着会话号
+    let mut said = said_after(&lines, plan);
+    // 最后一行是 shell 新的提示符（程序退出了）
+    if woke.running(&Procs::take()).is_empty() {
+        said.pop();
+    }
+    said.truncate(3);
+    match said.is_empty() {
+        true => fr_core::i18n::tr("程序已退出").to_string(),
+        false => said.join("\n"),
+    }
+}
+
+/// 屏幕上输入的命令那一行以后的各行。认 `--resume <会话号>` 这样连着前一个词的（程序报的错里也常带着
+/// 会话号），认第一处：PowerShell 报错时把整条命令又写一遍。
+fn said_after<'a>(lines: &[&'a str], plan: &Plan) -> Vec<&'a str> {
     let marker = match plan.command.find(&plan.resume) {
         Some(at) => {
             let head = plan.command[..at].trim_end();
@@ -592,18 +609,9 @@ fn failure(woke: &Session, plan: &Plan) -> String {
         None => plan.resume.clone(),
     };
     let after = (lines.iter())
-        .rposition(|line| line.contains(marker.as_str()))
+        .position(|line| line.contains(marker.as_str()))
         .map_or(0, |at| at + 1);
-    let mut said = lines[after.min(lines.len())..].to_vec();
-    // 最后一行是 shell 新的提示符（程序退出了）
-    if woke.running(&Procs::take()).is_empty() {
-        said.pop();
-    }
-    let said: Vec<&str> = said.into_iter().rev().take(3).rev().collect();
-    match said.is_empty() {
-        true => fr_core::i18n::tr("程序已退出").to_string(),
-        false => said.join("\n"),
-    }
+    lines[after..].to_vec()
 }
 
 fn unix_now() -> u64 {
@@ -615,6 +623,42 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 没接上的原因_从输入的命令以后算_报错里又写一遍命令的不算() {
+        let id = "3c408035-06e2-4b48-9b34-09137720e921";
+        let plan = Plan {
+            program: "claude".into(),
+            resume: id.into(),
+            command: format!("claude --resume {id} --permission-mode auto"),
+            reason: fr_core::protocol::SleepReason::Idle,
+            freed: None,
+            at: 0,
+        };
+        let typed =
+            format!("PS C:\\code> claude --resume {id} --permission-mode auto --settings x.json");
+        let echo = format!("+ claude --resume {id} --permission-mode auto");
+        let lines = [
+            "Windows PowerShell",
+            &typed,
+            "claude : The term 'claude' is not recognized as the name of a cmdlet.",
+            "At line:1 char:1",
+            &echo,
+            "+ ~~~~~~",
+            "+ CategoryInfo          : ObjectNotFound: (claude:String) [], CommandNotFoundException",
+            "PS C:\\code>",
+        ];
+        let said = said_after(&lines, &plan);
+        assert_eq!(said[0], lines[2]);
+        assert_eq!(said.len(), 6);
+        // 程序自己报的错带着会话号、不带 --resume 的不算输入的命令
+        let missing = format!("No conversation found with session ID: {id}");
+        let lines = [typed.as_str(), &missing, "PS C:\\code>"];
+        assert_eq!(
+            said_after(&lines, &plan),
+            [missing.as_str(), "PS C:\\code>"]
+        );
+    }
 
     #[test]
     fn 去掉原来的继续参数_别的原样留着() {

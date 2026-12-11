@@ -828,10 +828,11 @@ impl Tasks {
         }
         let run = file.run_mut(id)?;
         if let Some(session) = session {
-            let saved = std::fs::create_dir_all(&screens).and_then(|()| {
-                std::fs::write(screens.join(format!("{id}.bin")), session.snapshot())
-            });
+            let (dump, size) = session.snapshot();
+            let saved = std::fs::create_dir_all(&screens)
+                .and_then(|()| std::fs::write(screens.join(format!("{id}.bin")), dump));
             run.screen = saved.is_ok();
+            (run.cols, run.rows) = (size.cols, size.rows);
             note_last(run, session.summary(replies), replies);
             if let Some((program, resume)) = shared.archive.resume_of(&session) {
                 run.program = program;

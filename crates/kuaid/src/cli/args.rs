@@ -321,6 +321,8 @@ pub enum SessionCmd {
         #[arg(value_name = trc("参数名", "名称"), help = tr("省略时恢复默认名称"))]
         name: Option<String>,
     },
+    #[command(about = tr("恢复休眠的终端"))]
+    Wake(SessionTarget),
     #[command(about = tr("标记会话不自动休眠"))]
     NoSleep {
         #[command(flatten)]

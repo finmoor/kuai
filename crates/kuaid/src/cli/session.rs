@@ -202,6 +202,19 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             client.call(m::SESSION_SET, json!({ "id": info.term, "name": name }))?;
             Ok(())
         }
+        SessionCmd::Wake(target) => {
+            let mut client = Client::connect(true)?;
+            client.require(fr_core::protocol::CAP_TERM_WAKE)?;
+            let info = find(&mut client, &target)?;
+            if info.kind == SessionKind::Chat {
+                return Err(out::usage(tf!(
+                    "仅用于终端。对话会话发送消息即恢复：kuai session send {id} <文字>",
+                    id = info.term
+                )));
+            }
+            client.call(m::TERM_WAKE, json!({ "id": info.term }))?;
+            Ok(())
+        }
         SessionCmd::NoSleep { target, off } => {
             let mut client = Client::connect(true)?;
             client.require(fr_core::protocol::CAP_TERM_SLEEP)?;
