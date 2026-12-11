@@ -910,7 +910,7 @@ impl RepoView {
         let start = match start.map(|start| self.expand_start(start, cx)).transpose() {
             Ok(start) => start,
             Err(text) => {
-                window.push_notification(Notification::error(text), cx);
+                window.push_notification(Notification::error(text).autohide(false), cx);
                 return;
             }
         };

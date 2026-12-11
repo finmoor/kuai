@@ -78,12 +78,33 @@ impl Proxy {
         Ok(Proxy { url, ..proxy })
     }
 
+    /// 给人看、往外报的写法：密码换成 `***`（[`shown`]）。
+    pub fn shown(&self) -> String {
+        shown(&self.url)
+    }
+
     /// `主机:端口`（IPv6 加方括号）：连代理用，也是界面上写的（不带 `http://`、用户名和密码）。
     pub fn addr(&self) -> String {
         match self.host.contains(':') {
             true => format!("[{}]:{}", self.host, self.port),
             false => format!("{}:{}", self.host, self.port),
         }
+    }
+}
+
+/// 代理地址的密码换成 `***`：`http://用户:***@主机:端口`。命令行、`daemon.status` 报出去的都是这样，
+/// 不带密码的原样。
+pub fn shown(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let Some((user, hostport)) = rest.rsplit_once('@') else {
+        return url.to_string();
+    };
+    let Some((name, _)) = user.split_once(':') else {
+        return url.to_string();
+    };
+    match scheme.is_empty() {
+        true => format!("{name}:***@{hostport}"),
+        false => format!("{scheme}://{name}:***@{hostport}"),
     }
 }
 
@@ -141,7 +162,8 @@ pub struct Wait {
 /// 常驻进程页上的代理状态（`daemon.status` 的 `proxy`；没设代理时没有）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    /// 看的是哪个（[`Proxy::url`]）：刚改了设置时，界面认得出问到的还是改之前的
+    /// 看的是哪个（[`Proxy::shown`]，密码换成了 `***`；旧版 kuaid 给的是 [`Proxy::url`]）：刚改了设置时，
+    /// 界面认得出问到的还是改之前的
     #[serde(default)]
     pub url: String,
     /// 代理的端口连得上
@@ -154,6 +176,19 @@ pub struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 往外报的地址不带密码() {
+        assert_eq!(
+            shown("http://u:secret@proxy.lan:8080"),
+            "http://u:***@proxy.lan:8080"
+        );
+        assert_eq!(shown("http://u:a@b@[::1]:8080"), "http://u:***@[::1]:8080");
+        assert_eq!(shown("http://u@proxy.lan:8080"), "http://u@proxy.lan:8080");
+        assert_eq!(shown("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+        let proxy = Proxy::parse("u:p@127.0.0.1:7890").unwrap();
+        assert_eq!(proxy.shown(), "http://u:***@127.0.0.1:7890");
+    }
 
     #[test]
     fn 地址_省掉_http_末尾斜杠_ipv6_带密码() {

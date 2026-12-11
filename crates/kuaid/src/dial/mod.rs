@@ -54,6 +54,9 @@ use crate::sshx::login::{self, Asker, Node};
 const IDLE: Duration = Duration::from_secs(60);
 /// 每隔这么久看一遍有没有该收的链路
 const SWEEP: Duration = Duration::from_secs(5);
+/// 首次安装上传 kuaid：这么久没有进展（写不进去，或者写完以后主机上的安装一直不结束）就放弃，
+/// 结束 ssh、让出这台主机的拨号（同一台的别的前端在等它）
+const UPLOAD_STALL: Duration = Duration::from_secs(120);
 
 /// 怎么起 ssh。平时是 [`Ssh`]，测试时换成不经 ssh 的。
 pub trait Runner: Send + Sync {
@@ -1154,23 +1157,64 @@ fn sweep(hosts: Weak<Hosts>) {
 /// [`boot::windows_install_script`]）：先写临时文件再改名，免得留下半个文件；装好以后删掉 `~/.kuai/`
 /// 下别的版本的目录，只留刚装的和常驻进程正在用的那一版。`data` 是喂给脚本标准输入的内容。
 fn upload(pipes: Pipes, data: Vec<u8>) -> Result<()> {
+    upload_within(pipes, data, UPLOAD_STALL)
+}
+
+/// 同 [`upload`]：`stall` 这么久没有进展就结束、报超时（见 [`UPLOAD_STALL`]）。
+fn upload_within(pipes: Pipes, data: Vec<u8>, stall: Duration) -> Result<()> {
     let Pipes {
         mut stdin,
         mut stdout,
         mut stderr,
         ctl,
     } = pipes;
+    // 最近一次有进展的时候：写进去一块、写完了
+    let moved = Arc::new(Mutex::new(std::time::Instant::now()));
+    let (done, stalled) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     // 写完就关掉标准输入：安装脚本读到结尾才往下走
-    let writer = std::thread::spawn(move || {
-        let written = stdin.write_all(&data).and_then(|()| stdin.flush());
-        drop(stdin);
-        written
-    });
+    let writer = {
+        let moved = moved.clone();
+        std::thread::spawn(move || {
+            let mut written = Ok(());
+            for chunk in data.chunks(64 * 1024) {
+                written = stdin.write_all(chunk);
+                if written.is_err() {
+                    break;
+                }
+                *moved.lock().unwrap() = std::time::Instant::now();
+            }
+            let written = written.and_then(|()| stdin.flush());
+            drop(stdin);
+            *moved.lock().unwrap() = std::time::Instant::now();
+            written
+        })
+    };
+    let watchdog = {
+        let (done, stalled, ctl) = (done.clone(), stalled.clone(), ctl.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(100).min(stall));
+                if moved.lock().unwrap().elapsed() > stall && !done.load(Ordering::Acquire) {
+                    stalled.store(true, Ordering::Release);
+                    ctl.kill();
+                    return;
+                }
+            }
+        })
+    };
     let drain = std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
     let mut errors = Vec::new();
     let _ = stderr.read_to_end(&mut errors);
     let _ = drain.join();
     let code = ctl.wait();
+    done.store(true, Ordering::Release);
+    let _ = watchdog.join();
+    if stalled.load(Ordering::Acquire) {
+        bail!(tr("上传 kuaid 超时"));
+    }
     let written = writer.join();
     if code == Some(boot::INSTALL_INCOMPLETE) {
         bail!(tr("上传 kuaid 时连接中断"));
@@ -1188,4 +1232,73 @@ fn upload(pipes: Pipes, data: Vec<u8>) -> Result<()> {
         bail!(tr("上传 kuaid 时连接中断"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    /// 卡住的 ssh：写不进去、不出声、不退出，直到被结束。
+    #[derive(Default)]
+    struct Stuck {
+        killed: Mutex<bool>,
+        changed: Condvar,
+    }
+
+    impl Stuck {
+        fn block(&self) {
+            let mut killed = self.killed.lock().unwrap();
+            while !*killed {
+                killed = self.changed.wait(killed).unwrap();
+            }
+        }
+    }
+
+    impl Ctl for Stuck {
+        fn kill(&self) {
+            *self.killed.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+
+        fn wait(&self) -> Option<i32> {
+            self.block();
+            None
+        }
+    }
+
+    struct Blocked(Arc<Stuck>);
+
+    impl Write for Blocked {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            self.0.block();
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for Blocked {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            self.0.block();
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn 上传卡住_到时结束_ssh_并报超时() {
+        let stuck = Arc::new(Stuck::default());
+        let pipes = Pipes {
+            stdin: Box::new(Blocked(stuck.clone())),
+            stdout: Box::new(Blocked(stuck.clone())),
+            stderr: Box::new(Blocked(stuck.clone())),
+            ctl: stuck.clone(),
+        };
+        let started = std::time::Instant::now();
+        let err = upload_within(pipes, vec![0; 10], Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err.to_string(), "上传 kuaid 超时");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(*stuck.killed.lock().unwrap());
+    }
 }

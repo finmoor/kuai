@@ -4,6 +4,7 @@
 //! 是它自己（并排的那几个留着）。主机页按住 Ctrl 多选后的面板（并排打开、全部连接、运行快捷命令）
 //! 也在这里。
 
+use fr_term::terminal::Typed;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 
@@ -69,15 +70,14 @@ impl SshPage {
         beside
     }
 
-    /// 终端 `from` 里敲了字：并排着、开着「同时输入」时也送进其余几个。
-    pub(super) fn typed_in(&mut self, from: &TermSlot, bytes: &[u8], cx: &mut Context<Self>) {
+    /// 终端 `from` 里敲了字：并排着、开着「同时输入」时也送进其余几个（各按自己的模式编）。
+    pub(super) fn typed_in(&mut self, from: &TermSlot, typed: &Typed, cx: &mut Context<Self>) {
         if !self.broadcast || !self.splitting() || !self.split.contains(from) {
             return;
         }
         for slot in self.split.iter().filter(|slot| *slot != from) {
             if let Some(tab) = self.tab(slot) {
-                tab.view
-                    .update(cx, |view, cx| view.mirror(bytes.to_vec(), cx));
+                tab.view.update(cx, |view, cx| view.mirror(typed, cx));
             }
         }
     }

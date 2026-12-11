@@ -1584,10 +1584,10 @@ impl Swap {
         let mut failed = Vec::new();
         for (rel, had) in self.done.iter().rev() {
             let target = self.dir.join(rel);
-            let removed = match fs::remove_file(&target) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => false,
-                _ => true,
-            };
+            let removed = !matches!(
+                fs::remove_file(&target),
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound
+            );
             if *had && !(removed && fs::rename(self.backup.join(rel), &target).is_ok()) {
                 failed.push(rel.display().to_string());
             }

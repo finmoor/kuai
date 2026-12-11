@@ -51,6 +51,9 @@ const RESUME_MARGIN: u64 = 30;
 const RESUME_POLL: u64 = 30;
 /// 自动继续的时刻过了这么久（秒，kuaid 当时没在运行）就不再发
 const RESUME_STALE: u64 = 24 * 3600;
+/// 自动继续时程序起不来：隔这么久（秒）再试，一共试 [`RESUME_TRIES`] 次
+const RESUME_RETRY: u64 = 60;
+const RESUME_TRIES: u32 = 3;
 /// `chat.caps` 读到的存多久
 const CAPS_KEPT: Duration = Duration::from_secs(600);
 /// 新工作树的准备命令最多运行多久，到了结束掉、照样启动程序
@@ -140,6 +143,20 @@ pub(crate) trait Driver: Send + Sync {
     fn process(&self) -> Option<(u32, bool)> {
         None
     }
+    /// 回答（拒绝、跳过）时附的话能跟着回答交给程序。Codex、Antigravity 只认选项：附的话由
+    /// [`Agents::answer`] 当下一句话交过去
+    fn notes(&self) -> bool {
+        true
+    }
+    /// [`Delivery::Queue`] 的话先留在驱动这边、这一轮完了才发给程序（Antigravity），发之前能撤回
+    /// （[`Self::unqueue`]）。别的收下就交给程序了
+    fn queues(&self) -> bool {
+        false
+    }
+    /// 撤回留在驱动这边、还没发给程序的这句（`id` 是 [`Message::id`]）；撤回了回 true
+    fn unqueue(&self, _id: &str) -> bool {
+        false
+    }
 }
 
 /// 盘上的 `meta.json`。
@@ -186,6 +203,45 @@ struct Meta {
     /// [`Core::made`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     made: Option<fr_core::worktree::Made>,
+    /// [`Core::unsent`]：kuaid 退出时还没交给程序的话，下次读出来改成没送达的一条
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<Unsent>,
+}
+
+/// 收下了、还没交给程序的一句话（[`Info::queued`] 里的那些）。存进 `meta.json`：程序退出、kuaid
+/// 重启时不丢，在对话里留一条没送达的（原文、图都在），见 [`Session::undelivered`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Unsent {
+    id: String,
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Image>,
+}
+
+impl Unsent {
+    fn of(id: &str, text: &str, images: &[SavedImage]) -> Unsent {
+        Unsent {
+            id: id.to_string(),
+            text: text.to_string(),
+            images: images.iter().map(|saved| saved.image.clone()).collect(),
+        }
+    }
+
+    /// 没送达的这句话在对话里的一条（[`ItemStatus::Failed`]，界面标「未送达」）。
+    fn item(self, turn: u32) -> Item {
+        let now = now_ms();
+        Item {
+            id: self.id,
+            turn,
+            at: now,
+            end: Some(now),
+            status: ItemStatus::Failed,
+            body: Body::User {
+                text: self.text,
+                images: self.images,
+            },
+        }
+    }
 }
 
 struct Watcher {
@@ -224,6 +280,18 @@ struct Core {
     preface: Option<String>,
     /// 为这个会话新建的工作树（[`Open::worktree`]，见 `crate::worktree`）
     made: Option<fr_core::worktree::Made>,
+    /// 收下了、还没交给程序的话（[`Unsent`]），跟着 `meta.json` 存
+    unsent: Vec<Unsent>,
+    /// 读盘时由 [`Meta::unsent`] 改成的没送达的条，还没记进 `items.jsonl`（见 [`Session::settle`]）
+    settle: Vec<Item>,
+    /// 没写进 `items.jsonl` 的行：下次写时先补上
+    unlogged: Vec<Vec<u8>>,
+    /// 写 `items.jsonl` 出过错：重新打开后先写一个换行，把可能写了半截的那行隔开
+    log_failed: bool,
+    /// 最近一次写 `meta.json` 出错
+    meta_failed: bool,
+    /// 已经提示过记录保存失败（两份都写成功后清掉，再失败再提示）
+    unsaved_warned: bool,
 }
 
 pub struct Session {
@@ -262,6 +330,17 @@ struct Hold {
     items: Vec<Held>,
     /// 新工作树的准备命令（[`fr_core::store::WorktreeSetup::prep`]）：先运行它，再等代理、启动程序
     prep: Option<String>,
+}
+
+/// 排着的话怎么拿掉（[`Session::drop_held`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// 要交给程序了，或者会话关了
+    Sent,
+    /// 交不出去：留一条没送达的
+    Failed,
+    /// 等代理超时：留一条没送达的，写上原因
+    TimedOut,
 }
 
 /// 等代理时排着的一句话。
@@ -453,6 +532,7 @@ impl Sink {
             };
             let mut info = core.state.info.clone();
             info.queued.remove(at);
+            core.unsent.retain(|unsent| unsent.id != id);
             let mut events = Vec::new();
             if info.turn.is_none() {
                 core.turn += 1;
@@ -467,7 +547,29 @@ impl Sink {
         });
     }
 
-    /// 程序退出了。`error` 是没料到的退出时的原因（被 [`Driver::kill`] 的不调）。
+    /// 交给程序的这句话其实没交成（程序拒收、写不进去）：改成没送达（界面标「未送达」，原文、图都
+    /// 在）。已经记进对话的改状态；还排着的（[`Delivery::Queue`]）从排队里拿出来留一条。
+    pub fn undelivered(&self, id: &str) {
+        self.with(|session, core| {
+            let Some(item) = core.state.item(id) else {
+                let body = lock(&session.queued_bodies).remove(id);
+                if let Some(Body::User { text, images }) = body {
+                    let id = id.to_string();
+                    session.undelivered(core, vec![Unsent { id, text, images }]);
+                }
+                return;
+            };
+            if !matches!(item.body, Body::User { .. }) || item.status == ItemStatus::Failed {
+                return;
+            }
+            let mut item = item.clone();
+            item.status = ItemStatus::Failed;
+            session.apply(core, vec![Event::Item(Box::new(item))]);
+        });
+    }
+
+    /// 程序退出了。`error` 是没料到的退出时的原因（被 [`Driver::kill`] 的不调）。交给了程序、还排在
+    /// 它那边的话没送达，在对话里留一条（[`Session::undelivered`]）；等代理排着的照旧排着。
     pub fn exited(&self, error: Option<String>) {
         let Some(session) = self.0.upgrade() else {
             return;
@@ -495,7 +597,6 @@ impl Sink {
             info.error = error.clone();
         }
         info.turn = None;
-        info.queued.clear();
         events.push(Event::Info(Box::new(info)));
         for ask in core.state.asks.clone() {
             events.push(Event::Answered { id: ask.id });
@@ -505,6 +606,19 @@ impl Sink {
             None => Status::Stopped,
         };
         session.apply(&mut core, events);
+        // 排在程序那边的（`Delivery::Queue` 交出去、还没 `delivered` 的）随程序没了
+        let mut bodies = std::mem::take(&mut *lock(&session.queued_bodies));
+        let lost: Vec<Unsent> = (core.state.info.queued.iter())
+            .filter_map(|queued| match bodies.remove(&queued.id)? {
+                Body::User { text, images } => Some(Unsent {
+                    id: queued.id.clone(),
+                    text,
+                    images,
+                }),
+                _ => None,
+            })
+            .collect();
+        session.undelivered(&mut core, lost);
     }
 }
 
@@ -549,6 +663,47 @@ fn same_path(a: &str, b: &str) -> bool {
         }
     };
     norm(a) == norm(b)
+}
+
+/// 发来的一张图：解出来的内容和存盘用的扩展名。数据坏了、太大、格式不认的报错。
+fn decode_image(image: &NewImage) -> Result<(Vec<u8>, &'static str)> {
+    let bytes = fr_core::b64::decode(&image.data).context(tr("图片数据无效"))?;
+    if bytes.len() > fr_core::agent::IMAGE_MAX {
+        bail!(tr("图片过大"));
+    }
+    let ext = match image.mime.as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => bail!(tr("不支持的图片格式")),
+    };
+    Ok((bytes, ext))
+}
+
+/// 对话记录写不进盘（磁盘满、目录不可写）：在对话里提示一次（这条不记进记录、不算干活）。
+/// `items.jsonl`、`meta.json` 都写成功以后再失败再提示。
+fn warn_unsaved(core: &mut Core, err: &str) {
+    if core.unsaved_warned {
+        return;
+    }
+    core.unsaved_warned = true;
+    core.next_local += 1;
+    let now = now_ms();
+    let item = Item {
+        id: format!("k{}", core.next_local),
+        turn: core.turn,
+        at: now,
+        end: Some(now),
+        status: ItemStatus::Done,
+        body: Body::Notice {
+            text: fr_core::tf!("对话记录保存失败：{err}", err),
+            warn: true,
+        },
+    };
+    let event = Event::Item(Box::new(item));
+    core.state.apply(event.clone());
+    core.pending.push(event);
 }
 
 /// 还在跑的条按一轮结束的样子收尾。
@@ -666,23 +821,75 @@ impl Session {
         });
     }
 
+    /// 记进 `items.jsonl`。写不进去的攒着（[`Core::unlogged`]），下次先补写；写不进时在对话里提示一次
+    /// （[`warn_unsaved`]）。
     fn log_item(&self, core: &mut Core, item: &Item) {
         let Some(dir) = &self.dir else {
             return;
         };
-        if core.log.is_none() {
-            core.log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("items.jsonl"))
-                .ok();
-        }
-        if let Some(log) = &mut core.log
-            && let Ok(mut line) = serde_json::to_vec(item)
-        {
+        if let Ok(mut line) = serde_json::to_vec(item) {
             line.push(b'\n');
-            let _ = log.write_all(&line);
+            core.unlogged.push(line);
         }
+        let written = (|| -> std::io::Result<()> {
+            if core.log.is_none() {
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("items.jsonl"))?;
+                if core.log_failed {
+                    log.write_all(b"\n")?;
+                }
+                core.log = Some(log);
+            }
+            let Some(log) = &mut core.log else {
+                return Ok(());
+            };
+            while let Some(line) = core.unlogged.first() {
+                log.write_all(line)?;
+                core.unlogged.remove(0);
+            }
+            Ok(())
+        })();
+        match written {
+            Ok(()) => {
+                core.log_failed = false;
+                core.unsaved_warned &= core.meta_failed;
+            }
+            Err(err) => {
+                core.log = None;
+                core.log_failed = true;
+                warn_unsaved(core, &err.to_string());
+            }
+        }
+    }
+
+    /// 收下了、交不出去的话（程序退出、等代理超时、交给程序时出错）：从排队里拿掉，在对话里留一条没
+    /// 送达的（原文、图都在，界面标「未送达」）。
+    fn undelivered(self: &Arc<Self>, core: &mut Core, lost: Vec<Unsent>) {
+        if lost.is_empty() || core.closed {
+            return;
+        }
+        core.unsent
+            .retain(|unsent| !lost.iter().any(|gone| gone.id == unsent.id));
+        let mut info = core.state.info.clone();
+        info.queued
+            .retain(|queued| !lost.iter().any(|gone| gone.id == queued.id));
+        let mut events = vec![Event::Info(Box::new(info))];
+        events.extend(
+            lost.into_iter()
+                .map(|unsent| Event::Item(Box::new(unsent.item(core.turn)))),
+        );
+        self.apply(core, events);
+    }
+
+    /// 读盘时改成没送达的那几条（[`Core::settle`]）记进 `items.jsonl`，`meta.json` 里不再留着。
+    fn settle(&self) {
+        let mut core = lock(&self.core);
+        for item in std::mem::take(&mut core.settle) {
+            self.log_item(&mut core, &item);
+        }
+        self.save_meta(&mut core);
     }
 
     fn meta(&self, core: &Core) -> Meta {
@@ -700,14 +907,55 @@ impl Session {
             tier: info.tier.clone(),
             session: info.session.clone(),
             title: info.title.clone(),
-            // 在跑的会话都没归档（从归档恢复的也写回 false）；归档时 `close` 另写一份 true 的
+            // 在跑的会话都没归档（从归档恢复的也写回 false）；归档时 `archive` 另写一份 true 的
             archived: false,
             resume: info.resume,
             no_resume: core.no_resume,
             work: info.work.clone(),
             preface: core.preface.clone().unwrap_or_default(),
             made: core.made.clone(),
+            unsent: core.unsent.clone(),
         }
+    }
+
+    /// 归档要存的一条（[`Agents::archive`]）。
+    fn archived(&self, core: &Core) -> Archived {
+        let info = &core.state.info;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        Archived {
+            id: format!("{}-{}", now.as_millis(), self.id),
+            term: self.id.clone(),
+            key: self.key.clone(),
+            cwd: self.cwd.clone(),
+            name: String::new(),
+            title: info.title.clone(),
+            program: self.agent.program().to_string(),
+            resume: (!info.session.is_empty()).then(|| info.session.clone()),
+            agent: Some(self.agent),
+            created: self.created,
+            ended: now.as_secs(),
+            reason: ArchiveReason::Manual,
+            exit: None,
+            cols: 0,
+            rows: 0,
+            last: session_last(&core.state.items),
+            made: core.made.clone(),
+        }
+    }
+
+    /// 停掉程序，不再推送、不再写记录（结束、归档时）。
+    fn end(&self) {
+        // 先标关了再取驱动：正在启动的程序起来后自己结束（见 `Session::driver`）
+        lock(&self.core).closed = true;
+        if let Some(driver) = lock(&self.driver).take() {
+            driver.kill();
+        }
+        let mut core = lock(&self.core);
+        flush(&mut core);
+        core.watchers.clear();
+        core.log = None;
     }
 
     /// 用户设置里「用量重置后自动继续」关没关（跟着他最近说的一句话）。
@@ -743,31 +991,73 @@ impl Session {
                     if now < at {
                         continue;
                     }
-                    let mut info = core.state.info.clone();
-                    info.resume = None;
-                    session.apply(&mut core, vec![Event::Info(Box::new(info))]);
+                    // 过点太久（kuaid 当时没在运行）：不再替他说，计划作罢
+                    if now - at > RESUME_STALE {
+                        let mut info = core.state.info.clone();
+                        info.resume = None;
+                        session.apply(&mut core, vec![Event::Info(Box::new(info))]);
+                        return;
+                    }
                 }
-                // 开机后到点的：代理可能还没起来，最多等它 10 分钟
-                if now - at <= RESUME_STALE
-                    && let Err(err) = session.send_as(tr("继续").to_string(), Vec::new(), true)
-                {
-                    debug_log("resume", &format!("{} {err:#}", session.id));
-                }
+                session.resume_now(at);
                 return;
             }
         });
     }
 
+    /// 到点替他说「继续」（[`Self::arm`]）。计划到记下这句话时才清掉（[`Self::send_as`]），中途 kuaid
+    /// 退出了下次照样续；程序起不来的隔一会儿再试，都不成的这句留在对话里（标「未送达」，会话里写着
+    /// 原因），计划作罢。开机后到点的：代理可能还没起来，最多等它 10 分钟。
+    fn resume_now(self: &Arc<Self>, at: u64) {
+        let text = tr("继续").to_string();
+        let pending = || {
+            let core = lock(&self.core);
+            !core.closed && core.state.info.resume == Some(at)
+        };
+        for attempt in 1..=RESUME_TRIES {
+            let Err(err) = self.send_as(text.clone(), Vec::new(), Some(at)) else {
+                return;
+            };
+            debug_log("resume", &format!("{} {err:#}", self.id));
+            // 已经记下（交出去出错的标了未送达）、他自己说了话、取消了的：不再试
+            if !pending() {
+                return;
+            }
+            if attempt < RESUME_TRIES {
+                std::thread::sleep(Duration::from_secs(RESUME_RETRY));
+            }
+        }
+        let mut core = lock(&self.core);
+        if core.closed || core.state.info.resume != Some(at) {
+            return;
+        }
+        let mut info = core.state.info.clone();
+        info.resume = None;
+        self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+        core.next_local += 1;
+        let id = format!("u{}", core.next_local);
+        let images = Vec::new();
+        self.undelivered(&mut core, vec![Unsent { id, text, images }]);
+    }
+
+    /// 写 `meta.json`。写成了才算存下（[`Core::saved`]）：写不进去的下次改动时再写，并在对话里提示一次。
     fn save_meta(&self, core: &mut Core) {
         let meta = self.meta(core);
         if meta == core.saved {
             return;
         }
-        if let Some(dir) = &self.dir
-            && let Ok(text) = serde_json::to_vec_pretty(&meta)
-        {
-            let _ = write_atomic(&dir.join("meta.json"), &text);
+        if let Some(dir) = &self.dir {
+            let written = serde_json::to_vec_pretty(&meta)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| write_atomic(&dir.join("meta.json"), &text));
+            if let Err(err) = written {
+                core.meta_failed = true;
+                warn_unsaved(core, &format!("{err:#}"));
+                return;
+            }
         }
+        core.meta_failed = false;
+        core.unsaved_warned &= core.log_failed;
         core.saved = meta;
     }
 
@@ -825,7 +1115,15 @@ impl Session {
         };
         match started {
             Ok(driver) => {
-                lock(&self.core).started = Some(Instant::now());
+                // 启动的时候会话关了（关闭、归档；`Agents::close` 先标 `closed` 再取驱动）：刚起来的
+                // 程序结束掉，不再交话
+                let mut core = lock(&self.core);
+                if core.closed {
+                    drop(core);
+                    driver.kill();
+                    return Err(ApiError::not_found(tr("会话已结束")));
+                }
+                core.started = Some(Instant::now());
                 *lock(&self.driver) = Some(driver.clone());
                 Ok(driver)
             }
@@ -841,17 +1139,7 @@ impl Session {
     fn save_images(&self, images: &[NewImage]) -> Result<Vec<SavedImage>> {
         let mut saved = Vec::new();
         for (n, image) in images.iter().enumerate() {
-            let bytes = fr_core::b64::decode(&image.data).context(tr("图片数据无效"))?;
-            if bytes.len() > fr_core::agent::IMAGE_MAX {
-                bail!(tr("图片过大"));
-            }
-            let ext = match image.mime.as_str() {
-                "image/png" => "png",
-                "image/jpeg" | "image/jpg" => "jpg",
-                "image/gif" => "gif",
-                "image/webp" => "webp",
-                _ => bail!(tr("不支持的图片格式")),
-            };
+            let (bytes, ext) = decode_image(image)?;
             let id = format!("{}-{n}.{ext}", now_ms());
             let path = match &self.dir {
                 Some(dir) => {
@@ -876,21 +1164,68 @@ impl Session {
     }
 
     /// 说一句话。程序没在运行、设了代理还没就绪时先排着，等代理就绪再启动程序交给它（一直等）。
-    fn send(self: &Arc<Self>, text: String, images: Vec<SavedImage>) -> Result<()> {
-        self.send_as(text, images, false)
+    /// 返回这句话的编号：排着时是 [`Queued::id`]，交出去后是对话里那一条的 [`Item::id`]，前后一样。
+    fn send(self: &Arc<Self>, text: String, images: Vec<SavedImage>) -> Result<String> {
+        self.send_as(text, images, None)
     }
 
-    /// 同 [`Self::send`]；`background`（自动继续）的等代理最多等 [`crate::proxy::background_limit`]。
+    /// 同 [`Self::send`]；`plan` 是到点自动继续的那次（[`Info::resume`] 的时刻）：计划还在才交，
+    /// 期间他自己说了话、取消了的不交（回 `Ok`）。记下这句话时在同一把锁里清掉计划，不会两边都交。
+    /// 等代理最多等 [`crate::proxy::background_limit`]。
     fn send_as(
         self: &Arc<Self>,
         text: String,
         images: Vec<SavedImage>,
-        background: bool,
-    ) -> Result<()> {
-        match self.hold(text, images, background) {
-            Some((text, images)) => self.deliver(text, images),
-            None => Ok(()),
+        plan: Option<u64>,
+    ) -> Result<String> {
+        let id = self.message_id();
+        match self.hold(&id, text, images, plan) {
+            Some((text, images)) => self.deliver_as(id.clone(), text, images, plan).map(|()| id),
+            None => Ok(id),
         }
+    }
+
+    /// 新的一句话的编号（`u` 加序号）。
+    fn message_id(&self) -> String {
+        let mut core = lock(&self.core);
+        core.next_local += 1;
+        format!("u{}", core.next_local)
+    }
+
+    /// 新会话带来的第一句话（`chat.open` 已经回了编号）：存图、启动程序、交出去。哪一步不成，这句话都
+    /// 留在对话里（标「未送达」，原文、存下的图都在），会话里写着原因。
+    fn first_message(self: &Arc<Self>, text: String, images: Vec<NewImage>) -> Result<()> {
+        let lost = |saved: &[SavedImage]| {
+            let mut core = lock(&self.core);
+            core.next_local += 1;
+            let id = format!("u{}", core.next_local);
+            if core.state.info.title.is_empty() {
+                let mut info = core.state.info.clone();
+                info.title = default_title(&text);
+                self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+            }
+            self.undelivered(&mut core, vec![Unsent::of(&id, &text, saved)]);
+        };
+        let saved = match self.save_images(&images) {
+            Ok(saved) => saved,
+            Err(err) => {
+                let text = fr_core::tf!("保存图片失败：{err}", err = format!("{err:#}"));
+                self.sink().info(|info| info.error = text.clone());
+                self.sink().status(Status::Failed);
+                lost(&[]);
+                return Err(err);
+            }
+        };
+        // 要等准备命令、等代理的照常排着（排着的存在 `meta.json` 里）；不用等的先把程序启动起来
+        let deferred = {
+            let hold = lock(&self.held);
+            hold.busy || hold.prep.is_some()
+        } || crate::proxy::blocked().is_some();
+        if !deferred && let Err(err) = self.driver() {
+            lost(&saved);
+            return Err(err);
+        }
+        self.send(text, saved).map(drop)
     }
 
     /// 新会话没带首条消息：启动程序（读模型列表、命令）。设了代理还没就绪的等它就绪再启动（一直等）。
@@ -907,13 +1242,15 @@ impl Session {
         self.driver().map(|_| ())
     }
 
-    /// 程序没在运行、设了代理还没就绪，或者已经有排着的：这句话排进 [`Info::queued`]，没在等的起一个
-    /// 线程等代理（[`Self::wait_proxy`]），返回 None。不用等的原样还回来。
+    /// 程序没在运行、设了代理还没就绪，或者已经有排着的：这句话（编号 `id`）排进 [`Info::queued`]，
+    /// 没在等的起一个线程等代理（[`Self::wait_proxy`]），返回 None。不用等的原样还回来。`plan` 见
+    /// [`Self::send_as`]：作罢了的不排，返回 None。
     fn hold(
         self: &Arc<Self>,
+        id: &str,
         text: String,
         images: Vec<SavedImage>,
-        background: bool,
+        plan: Option<u64>,
     ) -> Option<(String, Vec<SavedImage>)> {
         let mut hold = lock(&self.held);
         let ready = lock(&self.driver).is_some() || crate::proxy::blocked().is_none();
@@ -922,24 +1259,28 @@ impl Session {
         }
         let id = {
             let mut core = lock(&self.core);
-            core.next_local += 1;
-            let id = format!("u{}", core.next_local);
+            if plan.is_some_and(|at| core.state.info.resume != Some(at)) {
+                return None;
+            }
+            let id = id.to_string();
             let mut info = core.state.info.clone();
             info.queued.push(Queued {
                 id: id.clone(),
                 text: text.clone(),
                 images: images.len(),
+                sent: false,
             });
             info.error.clear();
             info.resume = None;
             if info.title.is_empty() {
                 info.title = default_title(&text);
             }
+            core.unsent.push(Unsent::of(&id, &text, &images));
             self.apply(&mut core, vec![Event::Info(Box::new(info))]);
             id
         };
         hold.items.push(Held { id, text, images });
-        hold.patient |= !background;
+        hold.patient |= plan.is_none();
         self.wait_once(&mut hold);
         None
     }
@@ -996,7 +1337,11 @@ impl Session {
             if waited != crate::proxy::Waited::Ready {
                 let items = std::mem::take(&mut *hold).items;
                 drop(hold);
-                self.drop_held(&items, timed_out);
+                let gone = match timed_out {
+                    true => Gone::TimedOut,
+                    false => Gone::Sent,
+                };
+                self.drop_held(&items, gone);
                 return;
             }
             hold.ready = true;
@@ -1014,11 +1359,21 @@ impl Session {
                 }
                 hold.items.remove(0)
             };
-            self.drop_held(std::slice::from_ref(&next), false);
-            if let Err(err) = self.deliver(next.text, next.images) {
+            // 程序起不来：这句和后面排着的都没送达（会话里写着原因），原文、图留在对话里
+            if let Err(err) = self.driver() {
+                debug_log("proxy", &format!("{} {err:#}", self.id));
+                let mut lost = vec![next];
+                lost.extend(std::mem::take(&mut *lock(&self.held)).items);
+                self.drop_held(&lost, Gone::Failed);
+                return;
+            }
+            self.drop_held(std::slice::from_ref(&next), Gone::Sent);
+            // 交给程序时出错的那句由 `deliver_as` 标「未送达」；后面排着的也不再交。沿用排队时的编号：
+            // `chat.send` 回给客户端的是它
+            if let Err(err) = self.deliver_as(next.id, next.text, next.images, None) {
                 debug_log("proxy", &format!("{} {err:#}", self.id));
                 let items = std::mem::take(&mut *lock(&self.held)).items;
-                self.drop_held(&items, false);
+                self.drop_held(&items, Gone::Failed);
                 return;
             }
         }
@@ -1107,17 +1462,28 @@ impl Session {
         self.save_meta(&mut core);
     }
 
-    /// 排着的这几句从 [`Info::queued`] 里拿掉（要交出去了，或者作罢了）。`timed_out`：等代理超时，
-    /// 会话里写上原因。
-    fn drop_held(self: &Arc<Self>, items: &[Held], timed_out: bool) {
-        if items.is_empty() && !timed_out {
+    /// 排着的这几句从 [`Info::queued`] 里拿掉：要交出去了、会话关了（[`Gone::Sent`]），交不出去
+    /// （[`Gone::Failed`]、[`Gone::TimedOut`]：在对话里留一条没送达的，等代理超时的写上原因）。
+    fn drop_held(self: &Arc<Self>, items: &[Held], gone: Gone) {
+        if items.is_empty() && gone != Gone::TimedOut {
             return;
         }
         let mut core = lock(&self.core);
+        if core.closed {
+            return;
+        }
+        if gone != Gone::Sent {
+            let lost = (items.iter())
+                .map(|held| Unsent::of(&held.id, &held.text, &held.images))
+                .collect();
+            self.undelivered(&mut core, lost);
+        }
+        core.unsent
+            .retain(|unsent| !items.iter().any(|held| held.id == unsent.id));
         let mut info = core.state.info.clone();
         info.queued
             .retain(|queued| !items.iter().any(|held| held.id == queued.id));
-        if timed_out {
+        if gone == Gone::TimedOut {
             let proxy = crate::proxy::current().map(|proxy| proxy.addr());
             info.error = crate::proxy::timed_out(&proxy.unwrap_or_default());
             core.base = Status::Failed;
@@ -1125,8 +1491,9 @@ impl Session {
         self.apply(&mut core, vec![Event::Info(Box::new(info))]);
     }
 
-    /// `session.cancel_launch`：不再等代理，程序不启动；排着的话（原文）还回去，客户端放回输入框。
-    fn cancel_wait(self: &Arc<Self>) -> Result<Vec<String>> {
+    /// `session.cancel_launch`：不再等代理，程序不启动；排着的话（原文和附的图）还回去，客户端放回
+    /// 输入框。
+    fn cancel_wait(self: &Arc<Self>) -> Result<Vec<(String, Vec<NewImage>)>> {
         let mut hold = lock(&self.held);
         if !hold.busy || hold.ready {
             bail!(ApiError::new(
@@ -1141,19 +1508,99 @@ impl Session {
         info.queued
             .retain(|queued| !items.iter().any(|held| held.id == queued.id));
         info.wait = None;
+        core.unsent
+            .retain(|unsent| !items.iter().any(|held| held.id == unsent.id));
         core.base = Status::Stopped;
         self.apply(&mut core, vec![Event::Info(Box::new(info))]);
-        Ok(items.into_iter().map(|held| held.text).collect())
+        Ok(items
+            .into_iter()
+            .map(|held| {
+                let images = (held.images.into_iter())
+                    .map(|saved| NewImage {
+                        mime: saved.image.mime,
+                        data: fr_core::b64::encode(&saved.bytes),
+                        name: saved.image.name,
+                    })
+                    .collect();
+                (held.text, images)
+            })
+            .collect())
     }
 
-    /// 交给程序（没在运行就启动它）。
-    fn deliver(self: &Arc<Self>, text: String, images: Vec<SavedImage>) -> Result<()> {
-        let driver = self.driver()?;
-        let id = {
-            let mut core = lock(&self.core);
-            core.next_local += 1;
-            format!("u{}", core.next_local)
+    /// `chat.unqueue`：撤回还排着、没交给程序的一句（等代理、准备命令时排的；留在驱动这边的，见
+    /// [`Driver::queues`]），返回原文和附的图，客户端放回输入框。已经交给程序的撤回不了。
+    fn unqueue(self: &Arc<Self>, queued: &str) -> Result<(String, Vec<NewImage>)> {
+        let held = {
+            let mut hold = lock(&self.held);
+            let at = hold.items.iter().position(|held| held.id == queued);
+            at.map(|at| hold.items.remove(at))
         };
+        let (text, images) = match held {
+            Some(held) => (held.text, held.images),
+            None => {
+                let driver = lock(&self.driver).clone();
+                if !driver.is_some_and(|driver| driver.unqueue(queued)) {
+                    bail!(ApiError::new(
+                        fr_core::protocol::ErrorCode::Conflict,
+                        tr("已交给程序，撤回不了")
+                    ));
+                }
+                let body = lock(&self.queued_bodies).remove(queued);
+                match body {
+                    Some(Body::User { text, images }) => {
+                        let images = (images.into_iter())
+                            .filter_map(|image| self.saved_image(image))
+                            .collect();
+                        (text, images)
+                    }
+                    _ => (String::new(), Vec::new()),
+                }
+            }
+        };
+        let mut core = lock(&self.core);
+        core.unsent.retain(|unsent| unsent.id != queued);
+        let mut info = core.state.info.clone();
+        info.queued.retain(|item| item.id != queued);
+        self.apply(&mut core, vec![Event::Info(Box::new(info))]);
+        let images = (images.into_iter())
+            .map(|saved| NewImage {
+                mime: saved.image.mime,
+                data: fr_core::b64::encode(&saved.bytes),
+                name: saved.image.name,
+            })
+            .collect();
+        Ok((text, images))
+    }
+
+    /// 存下的一张图读回来（排着的话撤回时还给客户端）。读不到的是 None。
+    fn saved_image(&self, image: Image) -> Option<SavedImage> {
+        let path = self.dir.as_ref()?.join("img").join(&image.id);
+        let bytes = std::fs::read(&path).ok()?;
+        Some(SavedImage { image, path, bytes })
+    }
+
+    /// 交给程序（没在运行就启动它）。测试用，编号现编。
+    #[cfg(test)]
+    fn deliver(self: &Arc<Self>, text: String, images: Vec<SavedImage>) -> Result<()> {
+        let id = self.message_id();
+        self.deliver_as(id, text, images, None)
+    }
+
+    /// 交给程序（没在运行就启动它），这句话的编号是 `id`（对话里那一条的编号）；`plan` 见
+    /// [`Self::send_as`]。
+    fn deliver_as(
+        self: &Arc<Self>,
+        id: String,
+        text: String,
+        images: Vec<SavedImage>,
+        plan: Option<u64>,
+    ) -> Result<()> {
+        let dropped = |core: &Core| plan.is_some_and(|at| core.state.info.resume != Some(at));
+        // 计划作罢了：不为它启动程序
+        if dropped(&lock(&self.core)) {
+            return Ok(());
+        }
+        let driver = self.driver()?;
         let body = Body::User {
             text: text.clone(),
             images: images.iter().map(|saved| saved.image.clone()).collect(),
@@ -1163,7 +1610,11 @@ impl Session {
             // 拿到驱动以后刚休眠了（程序已结束）：重新启动再交
             if !(lock(&self.driver).as_ref()).is_some_and(|now| Arc::ptr_eq(now, &driver)) {
                 drop(core);
-                return self.deliver(text, images);
+                return self.deliver_as(id, text, images, plan);
+            }
+            // 启动程序期间他自己说了话、取消了计划：不交
+            if dropped(&core) {
+                return Ok(());
             }
             let busy = matches!(core.base, Status::Running) || !core.state.asks.is_empty();
             let how = match (busy, core.state.caps.steer) {
@@ -1179,7 +1630,10 @@ impl Session {
                         id: id.clone(),
                         text: text.clone(),
                         images: images.len(),
+                        // 程序收下就排在它那边的（Claude）撤回不了
+                        sent: !driver.queues(),
                     });
+                    core.unsent.push(Unsent::of(&id, &text, &images));
                     lock(&self.queued_bodies).insert(id.clone(), body);
                 }
                 Delivery::Start | Delivery::Steer => {
@@ -1218,13 +1672,34 @@ impl Session {
         };
         let message = Message { id, text, images };
         if let Err(err) = driver.send(&message, how) {
-            // 没交出去：这一轮算失败，垫的下次再垫
+            // 没交出去：这句话标「未送达」，垫的下次再垫；新开的这一轮算失败，插话的不影响在干的这一轮
+            let mut core = lock(&self.core);
             if let Some(preface) = preface {
-                let mut core = lock(&self.core);
                 core.preface = Some(preface);
                 self.save_meta(&mut core);
             }
-            self.sink().end_turn(TurnEnd::Failed);
+            match how {
+                Delivery::Queue => {
+                    let body = lock(&self.queued_bodies).remove(&message.id);
+                    let lost = match body {
+                        Some(Body::User { text, images }) => Unsent {
+                            id: message.id.clone(),
+                            text,
+                            images,
+                        },
+                        _ => Unsent::of(&message.id, &message.text, &message.images),
+                    };
+                    self.undelivered(&mut core, vec![lost]);
+                    drop(core);
+                }
+                Delivery::Start | Delivery::Steer => {
+                    drop(core);
+                    self.sink().undelivered(&message.id);
+                    if how == Delivery::Start {
+                        self.sink().end_turn(TurnEnd::Failed);
+                    }
+                }
+            }
             return Err(err);
         }
         Ok(())
@@ -1326,11 +1801,16 @@ impl Session {
     fn retire(self: &Arc<Self>, to: Agent) {
         // 正在启动的等它起来再结束，不然起来以后又在跑
         let _starting = lock(&self.starting);
+        // 排着的话作罢：在对话里留成没送达的
+        let mut lost: Vec<Unsent> = Vec::new();
         {
             let mut hold = lock(&self.held);
             if hold.busy {
                 self.wait_gen.fetch_add(1, Ordering::SeqCst);
-                *hold = Hold::default();
+                let held = std::mem::take(&mut *hold).items;
+                lost.extend(
+                    (held.iter()).map(|held| Unsent::of(&held.id, &held.text, &held.images)),
+                );
             }
         }
         let driver = lock(&self.driver).take();
@@ -1367,7 +1847,6 @@ impl Session {
             let mut info = core.state.info.clone();
             info.handed = true;
             info.turn = None;
-            info.queued.clear();
             info.resume = None;
             info.wait = None;
             events.push(Event::Info(Box::new(info)));
@@ -1376,8 +1855,26 @@ impl Session {
             }
             core.base = Status::Stopped;
             self.apply_quiet(&mut core, events);
+            let mut bodies = std::mem::take(&mut *lock(&self.queued_bodies));
+            for queued in core.state.info.queued.clone() {
+                if let Some(Body::User { text, images }) = bodies.remove(&queued.id) {
+                    lost.push(Unsent {
+                        id: queued.id,
+                        text,
+                        images,
+                    });
+                }
+            }
+            self.undelivered(&mut core, lost);
+            // 还有对不上的（不该有）：一并清掉
+            core.unsent.clear();
+            if !core.state.info.queued.is_empty() {
+                let mut info = core.state.info.clone();
+                info.queued.clear();
+                self.apply_quiet(&mut core, vec![Event::Info(Box::new(info))]);
+            }
+            self.save_meta(&mut core);
         }
-        lock(&self.queued_bodies).clear();
         if let Some(driver) = driver {
             driver.kill();
         }
@@ -1523,6 +2020,8 @@ struct Inner {
     dir: Option<PathBuf>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     caps: Mutex<HashMap<(Agent, String), (Instant, Caps)>>,
+    /// 上一个新会话编号用的数（见 [`Agents::create`]）
+    last_id: Mutex<u64>,
 }
 
 /// 全部对话会话。
@@ -1546,6 +2045,7 @@ impl Agents {
                     continue;
                 }
                 let session = Session::load(meta, path);
+                session.settle();
                 session.arm();
                 sessions.insert(session.id.clone(), session);
             }
@@ -1554,6 +2054,7 @@ impl Agents {
             dir,
             sessions: Mutex::new(sessions),
             caps: Mutex::default(),
+            last_id: Mutex::default(),
         }))
     }
 
@@ -1589,21 +2090,39 @@ impl Agents {
     /// `chat.open`（测试用；接口经 [`Self::open_with`]）。
     #[cfg(test)]
     pub fn open(&self, open: Open, archive: Option<&crate::archive::Archive>) -> Result<String> {
-        self.open_with(open, None, archive)
+        self.open_with(open, None, archive, &[], None)
     }
 
     /// 同 [`Self::open`]；带 `worktree` 的按 `setup`（仓库的工作树设置）先新开工作树、拷文件（见
-    /// `crate::worktree`），会话开在里面；设了准备命令的先运行它，再启动程序。
+    /// `crate::worktree`），会话开在里面；设了准备命令的先运行它，再启动程序。`git_env` 是发起的
+    /// 客户端的 git 环境（从远程默认分支开时获取用，见 `worktree::for_session`）。`repos`：建、建回
+    /// 工作树时进仓库的写锁，和 Git 页的写操作排队。
     pub fn open_with(
         &self,
         mut open: Open,
         setup: Option<fr_core::store::WorktreeSetup>,
         archive: Option<&crate::archive::Archive>,
+        git_env: &[(String, String)],
+        repos: Option<&crate::repo::Repos>,
     ) -> Result<String> {
+        // 附的图先核对：坏的、太大的、格式不认的当场报错，客户端把这句话放回输入框
+        for image in &open.images {
+            decode_image(image)?;
+        }
+        let locked = |root: &str, work: &mut dyn FnMut()| match repos {
+            Some(repos) => repos.with_write_lock(Path::new(root), work),
+            None => work(),
+        };
         // 新开工作树（第三项：刚建的，开不成要删）；继续归档的、为它新建的工作树删了的照分支建回来
         let mut made = match (open.worktree.take(), &setup) {
             (Some(new), Some(setup)) => {
-                let (made, failed) = crate::worktree::for_session(&open.cwd, &new, setup)?;
+                let mut result = None;
+                locked(&open.cwd, &mut || {
+                    result = Some(crate::worktree::for_session(
+                        &open.cwd, &new, setup, git_env,
+                    ));
+                });
+                let (made, failed) = result.expect("工作树已建")?;
                 open.cwd = made.path.clone();
                 Some((made, failed, true))
             }
@@ -1615,7 +2134,11 @@ impl Agents {
             && let Some(old) = (archive.agent_entry(&open.archive).ok()).and_then(|info| info.made)
         {
             let setup = setup.clone().unwrap_or_default();
-            let (failed, again) = crate::worktree::restore(&old, &setup)?;
+            let mut result = None;
+            locked(&old.repo, &mut || {
+                result = Some(crate::worktree::restore(&old, &setup));
+            });
+            let (failed, again) = result.expect("工作树已建回")?;
             if again {
                 made = Some((old, failed, false));
             }
@@ -1680,9 +2203,7 @@ impl Agents {
         let agents = self.clone();
         std::thread::spawn(move || {
             let result = match first {
-                Some((text, images)) => starter
-                    .save_images(&images)
-                    .and_then(|saved| starter.send(text, saved)),
+                Some((text, images)) => starter.first_message(text, images),
                 None => starter.start(),
             };
             if let Err(err) = result {
@@ -1762,21 +2283,31 @@ impl Agents {
         Ok(())
     }
 
+    /// 新会话：编号按毫秒取、在这个进程里只增不重（几个 `chat.open` 同时来也各是各的），目录独占地建
+    /// （已有的——以前用过这个编号——换下一个）。
     fn create(&self, open: &Open) -> Result<Arc<Session>> {
-        let id = loop {
-            let id = format!("{}{:x}", fr_core::agent::ID_PREFIX, now_ms());
-            if self.get(&id).is_none() {
-                break id;
+        if let Some(root) = &self.0.dir {
+            std::fs::create_dir_all(root).context(tr("无法创建会话目录"))?;
+        }
+        let (id, dir) = loop {
+            let n = {
+                let mut last = lock(&self.0.last_id);
+                *last = (*last + 1).max(now_ms());
+                *last
+            };
+            let id = format!("{}{:x}", fr_core::agent::ID_PREFIX, n);
+            if self.get(&id).is_some() {
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(2));
-        };
-        let dir = match &self.0.dir {
-            Some(root) => {
-                let dir = root.join(&id);
-                std::fs::create_dir_all(&dir).context(tr("无法创建会话目录"))?;
-                Some(dir)
+            let Some(root) = &self.0.dir else {
+                break (id, None);
+            };
+            let dir = root.join(&id);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break (id, Some(dir)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(anyhow::Error::from(err).context(tr("无法创建会话目录"))),
             }
-            None => None,
         };
         let command = match open.command.trim() {
             "" => open.agent.program().to_string(),
@@ -1832,6 +2363,7 @@ impl Agents {
             meta.key = key.to_string();
         }
         let session = Session::load(meta, path);
+        session.settle();
         {
             let mut core = lock(&session.core);
             core.saved.archived = true; // 让下面写一次
@@ -1891,21 +2423,26 @@ impl Agents {
         }
     }
 
-    /// `chat.send`。
-    pub fn send(&self, send: fr_core::agent::Send) -> Result<()> {
+    /// `chat.send`：返回这句话的编号（见 [`fr_core::agent::Sent`]）。
+    pub fn send(&self, send: fr_core::agent::Send) -> Result<String> {
         let session = self.session(&send.id)?;
         if send.text.trim().is_empty() && send.images.is_empty() {
             bail!(tr("消息不能为空"));
         }
         let images = session.save_images(&send.images)?;
         session.set_no_resume(send.no_resume);
-        session.send(send.text, images)?;
+        let id = session.send(send.text, images)?;
         self.remember_caps(&session);
-        Ok(())
+        Ok(id)
+    }
+
+    /// `chat.unqueue`：撤回还排着的一句，返回原文和附的图。
+    pub fn unqueue(&self, id: &str, queued: &str) -> Result<(String, Vec<NewImage>)> {
+        self.session(id)?.unqueue(queued)
     }
 
     /// `session.cancel_launch`（对话会话）：不再等代理；返回排着的话的原文。
-    pub fn cancel_wait(&self, id: &str) -> Result<Vec<String>> {
+    pub fn cancel_wait(&self, id: &str) -> Result<Vec<(String, Vec<NewImage>)>> {
         self.session(id)?.cancel_wait()
     }
 
@@ -1922,6 +2459,14 @@ impl Agents {
         let driver = lock(&session.driver).clone().context(tr("程序未运行"))?;
         driver.answer(&ask, &answer)?;
         session.sink().answered(&ask.id);
+        // 程序收不了回答附的话（拒绝的原因）：当下一句话交给它，对话里看得见，不悄悄丢掉
+        let note = answer.message.trim();
+        if !note.is_empty()
+            && !driver.notes()
+            && let Err(err) = session.send(note.to_string(), Vec::new())
+        {
+            debug_log("answer", &format!("{} {err:#}", session.id));
+        }
         Ok(())
     }
 
@@ -1972,62 +2517,58 @@ impl Agents {
     }
 
     /// 结束会话。`archive`：存成归档（目录留着），否则连目录删掉（`session.close`）。返回存下的归档
-    /// 要的信息；没说过话的不存。
+    /// 要的信息；没说过话的不存。归档条目要由调用方存的用 [`Self::archive`]：存成之前会话不动。
     pub fn close(&self, id: &str, archive: bool) -> Option<Archived> {
+        if archive {
+            return self.archive(id, Ok).ok().flatten();
+        }
         let session = lock(&self.0.sessions).remove(id)?;
-        if let Some(driver) = lock(&session.driver).take() {
-            driver.kill();
+        session.end();
+        if let Some(dir) = &session.dir {
+            let _ = std::fs::remove_dir_all(dir);
         }
+        None
+    }
+
+    /// 归档会话：先把归档条目交给 `save` 存下，存成了才停程序、移出在线列表、标记已归档；`save` 出错
+    /// 时会话原样留着（程序照常运行），返回这个错误。没说过话的不存，直接结束、删掉目录，回 `Ok(None)`。
+    pub fn archive(
+        &self,
+        id: &str,
+        save: impl FnOnce(Archived) -> Result<Archived>,
+    ) -> Result<Option<Archived>> {
+        let Some(session) = lock(&self.0.sessions).get(id).cloned() else {
+            return Ok(None);
+        };
+        let info = {
+            let mut core = lock(&session.core);
+            flush(&mut core);
+            let talked = core
+                .state
+                .items
+                .iter()
+                .any(|item| matches!(item.body, Body::User { .. }));
+            (talked && session.dir.is_some()).then(|| session.archived(&core))
+        };
+        let Some(info) = info else {
+            self.close(id, false);
+            return Ok(None);
+        };
+        let saved = save(info)?;
+        lock(&self.0.sessions).remove(id);
+        session.end();
         let mut core = lock(&session.core);
-        core.closed = true;
-        flush(&mut core);
-        core.watchers.clear();
-        core.log = None;
-        let talked = core
-            .state
-            .items
-            .iter()
-            .any(|item| matches!(item.body, Body::User { .. }));
-        let keep = archive && talked && session.dir.is_some();
-        if !keep {
-            drop(core);
-            if let Some(dir) = &session.dir {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-            return None;
-        }
         core.saved.archived = false;
         let mut meta = session.meta(&core);
         meta.archived = true;
         if let Some(dir) = &session.dir
             && let Ok(text) = serde_json::to_vec_pretty(&meta)
+            && let Err(err) = write_atomic(&dir.join("meta.json"), &text)
         {
-            let _ = write_atomic(&dir.join("meta.json"), &text);
+            // 归档条目已存下：重启后它同时出现在在线列表和归档里，不会两边都找不到
+            debug_log("archive", &format!("{id} {err:#}"));
         }
-        let info = &core.state.info;
-        let last = session_last(&core.state.items);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Some(Archived {
-            id: format!("{}-{}", now.as_millis(), session.id),
-            term: session.id.clone(),
-            key: session.key.clone(),
-            cwd: session.cwd.clone(),
-            name: String::new(),
-            title: info.title.clone(),
-            program: session.agent.program().to_string(),
-            resume: (!info.session.is_empty()).then(|| info.session.clone()),
-            agent: Some(session.agent),
-            created: session.created,
-            ended: now.as_secs(),
-            reason: ArchiveReason::Manual,
-            exit: None,
-            cols: 0,
-            rows: 0,
-            last,
-            made: core.made.clone(),
-        })
+        Ok(Some(saved))
     }
 
     /// 归档删掉时，连同存下的对话删掉。
@@ -2092,7 +2633,7 @@ impl Agents {
             Agent::Claude => claude::probe(&command)?,
             Agent::Codex => codex::probe(&command)?,
             Agent::OpenCode => opencode::probe(&command)?,
-            Agent::Agy => acp::probe(&command)?,
+            Agent::Agy => acp::probe(&command, ask.refresh)?,
         };
         lock(&self.0.caps).insert(key, (Instant::now(), caps.clone()));
         Ok(caps)
@@ -2304,6 +2845,12 @@ impl Session {
                 last_dir: PathBuf::new(),
                 preface,
                 made,
+                unsent: Vec::new(),
+                settle: Vec::new(),
+                unlogged: Vec::new(),
+                log_failed: false,
+                meta_failed: false,
+                unsaved_warned: false,
             }),
             driver: Mutex::new(None),
             starting: Mutex::new(()),
@@ -2331,6 +2878,14 @@ impl Session {
                 }
             }
         }
+        // 上次收下了、没交给程序的话（kuaid 退出了，送没送到不知道）：改成没送达的一条，原文、图都在。
+        // 由 [`Session::settle`] 记进 `items.jsonl`；只读地看归档时不写盘
+        let turn = items.iter().map(|item| item.turn).max().unwrap_or(0);
+        let settle: Vec<Item> = (meta.unsent.iter())
+            .filter(|unsent| !at.contains_key(&unsent.id))
+            .map(|unsent| unsent.clone().item(turn))
+            .collect();
+        items.extend(settle.iter().cloned());
         let caps = std::fs::read(dir.join("caps.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Caps>(&bytes).ok())
@@ -2350,7 +2905,7 @@ impl Session {
             work: meta.work.clone(),
             ..Default::default()
         };
-        Session::build(
+        let session = Session::build(
             meta.id.clone(),
             meta.agent,
             meta.command.clone(),
@@ -2365,7 +2920,9 @@ impl Session {
                 ..Default::default()
             },
             meta,
-        )
+        );
+        lock(&session.core).settle = settle;
+        session
     }
 }
 

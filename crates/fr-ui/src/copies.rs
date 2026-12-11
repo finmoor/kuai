@@ -27,6 +27,18 @@ pub fn copies_dir() -> PathBuf {
     }
 }
 
+/// 本机终端里粘贴的图片存在哪（`fr_term` 的 `attach::local_paths`）：和 [`copies_dir`] 一样放在只有
+/// 这个用户进得去的地方。Windows 上 `%TEMP%\kuai\paste`；Linux 上 `~/.cache/kuai/paste`，不放大家
+/// 共用的 `/tmp`。建好（Linux 上 0700，别人建的改不了权限就报错）再交出去。
+pub fn paste_dir() -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    let dir = std::env::temp_dir().join("kuai").join("paste");
+    #[cfg(not(windows))]
+    let dir = copies_dir().with_file_name("paste");
+    private_dir(&dir, true)?;
+    Ok(dir)
+}
+
 /// 本机文件的修改时间。
 pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
@@ -134,4 +146,29 @@ pub fn local_file_name(name: &str) -> String {
 /// 两次看到的是不是同一版：有没有、大小、修改时间都一样。
 pub fn same_version(a: &FsStat, b: &FsStat) -> bool {
     a.exists == b.exists && a.size == b.size && a.mtime == b.mtime
+}
+
+#[cfg(test)]
+mod tests {
+    use super::private_dir;
+
+    #[test]
+    fn 只给自己的目录_缺的上层一起建_已经有了也算成() {
+        let root = std::env::temp_dir().join(format!("kuai-private-dir-{}", std::process::id()));
+        let dir = root.join("a").join("b");
+        private_dir(&dir, true).unwrap();
+        private_dir(&dir, true).unwrap();
+        assert!(dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        assert!(
+            private_dir(&dir, false).is_err(),
+            "只建这一层时已经有了算出错"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

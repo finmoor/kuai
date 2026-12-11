@@ -350,7 +350,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-ui` | 界面的底层：设置、主机和预设、键位、主题和字体、通知、窗口、共用的部件和对话框；各窗口共用的状态 |
 | `crates/fr-term` | 内置终端：画面、按键和输入法、链接、粘贴附件；各窗口共用的终端情况、分屏 |
 | `crates/fr-git` | Git 页：历史、本地修改、文件、分支和子仓库、合并和整理；仓库列表、克隆 |
-| `crates/fr-chat` | 对话会话：直接驱动 Claude Code、Codex、OpenCode |
+| `crates/fr-chat` | 对话会话：直接驱动 Claude Code、Codex、OpenCode、Antigravity CLI |
 | `crates/fr-tasks` | 定时任务的界面 |
 | `crates/fr-ssh` | SSH 页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |

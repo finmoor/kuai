@@ -349,6 +349,11 @@ pub fn bundle() -> Option<Bundle> {
     Binaries::find().ok().map(|binaries| binaries.bundle())
 }
 
+type Connecting = future::Shared<BoxFuture<'static, Result<Arc<Connection>, String>>>;
+
+/// 共用的那条本机连接（[`Connection::shared_local`]）：正在连、连上了的
+static SHARED_LOCAL: Mutex<Option<Connecting>> = Mutex::new(None);
+
 impl Connection {
     /// 直接启动一个 kuaid 进程（测试用，比如本机的 `kuaid --stdio`）。
     pub fn spawn_stdio(cmd: Command) -> Result<Connection> {
@@ -376,10 +381,8 @@ impl Connection {
     /// 仓库列表也用它。头一次要时连（[`Self::connect_local`]，在自己的线程里），断了、没连上的下次要
     /// 时重连；正在连的沿用。
     pub fn shared_local() -> BoxFuture<'static, Result<Arc<Connection>>> {
-        type Connecting = future::Shared<BoxFuture<'static, Result<Arc<Connection>, String>>>;
-        static SHARED: Mutex<Option<Connecting>> = Mutex::new(None);
         let connecting = {
-            let mut slot = SHARED.lock().unwrap();
+            let mut slot = SHARED_LOCAL.lock().unwrap();
             let usable = (slot.as_ref()).filter(|connecting| match connecting.peek() {
                 None => true,
                 Some(Ok(conn)) => conn.is_alive(),
@@ -408,6 +411,15 @@ impl Connection {
             }
         };
         async move { connecting.await.map_err(|err| anyhow!(err)) }.boxed()
+    }
+
+    /// 共用的那条本机连接（[`Self::shared_local`]）：已经连上、还连着的；没有是 None（不去连）。
+    pub fn shared_local_ready() -> Option<Arc<Connection>> {
+        let slot = SHARED_LOCAL.lock().unwrap();
+        match slot.as_ref()?.peek() {
+            Some(Ok(conn)) if conn.is_alive() => Some(conn.clone()),
+            _ => None,
+        }
     }
 
     /// [`Self::connect_local`]，用找好的随带的 kuaid。
@@ -521,11 +533,17 @@ impl Connection {
         secret: &str,
         kind: Option<SecretKind>,
     ) -> BoxFuture<'static, Result<SecretStatus>> {
-        let set = HostSecretSet {
+        self.host_secret_put(HostSecretSet {
             host: host.to_string(),
             secret: secret.to_string(),
             kind,
-        };
+            binding: None,
+            keep_usable: false,
+        })
+    }
+
+    /// 同 [`Self::host_secret_set`]，各项都能给（填的时候的登录、已有能用的不换，见 [`HostSecretSet`]）。
+    pub fn host_secret_put(&self, set: HostSecretSet) -> BoxFuture<'static, Result<SecretStatus>> {
         self.host_secret(m::HOST_SECRET_SET, json!(set))
     }
 
@@ -657,6 +675,41 @@ impl Connection {
                 .map(parsed)
                 .transpose()?
                 .unwrap_or_default())
+        }
+        .boxed()
+    }
+
+    /// 同 [`Self::cancel_launch`]（对话会话）：排着的话的原文和附的图（旧 kuaid 不回图）。
+    pub fn cancel_chat_launch(
+        &self,
+        id: &str,
+    ) -> BoxFuture<'static, Result<(Vec<String>, Vec<fr_core::agent::NewImage>)>> {
+        let call = self.call(m::SESSION_CANCEL_LAUNCH, json!({ "id": id }), Vec::new());
+        async move {
+            let (result, _) = call.await?;
+            let texts = (result.get("texts").cloned().map(parsed)).transpose()?;
+            let images = (result.get("images").cloned().map(parsed)).transpose()?;
+            Ok((texts.unwrap_or_default(), images.unwrap_or_default()))
+        }
+        .boxed()
+    }
+
+    /// 撤回对话里还排着的一句（[`m::CHAT_UNQUEUE`]）：原文和附的图。
+    pub fn chat_unqueue(
+        &self,
+        id: &str,
+        queued: &str,
+    ) -> BoxFuture<'static, Result<(String, Vec<fr_core::agent::NewImage>)>> {
+        let call = self.call(
+            m::CHAT_UNQUEUE,
+            json!({ "id": id, "queued": queued }),
+            Vec::new(),
+        );
+        async move {
+            let (result, _) = call.await?;
+            let text = result["text"].as_str().unwrap_or_default().to_string();
+            let images = (result.get("images").cloned().map(parsed)).transpose()?;
+            Ok((text, images.unwrap_or_default()))
         }
         .boxed()
     }
@@ -1748,19 +1801,21 @@ impl Connection {
         })
     }
 
-    /// 把本机的 `source` 传到仓库里的 `path`。
+    /// 把本机的 `source` 传到仓库里的 `path`。`expect`：见 [`FilePut::expect`]。
     pub(crate) fn fs_upload(
         &self,
         repo: &str,
         path: &str,
         source: PathBuf,
         overwrite: bool,
+        expect: Option<fr_core::protocol::FsExpect>,
     ) -> UploadStream {
         let inner = Arc::downgrade(&self.inner);
         let first = FilePut {
             repo: repo.to_string(),
             path: path.to_string(),
             overwrite,
+            expect,
             ..Default::default()
         };
         UploadStream::spawn(move |tx| {

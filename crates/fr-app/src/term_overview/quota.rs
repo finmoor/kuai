@@ -87,11 +87,17 @@ fn load(conn: Arc<Connection>, host: String, sources: Vec<q::Source>, refresh: b
     slot.asking = true;
     slot.asked = Some(Instant::now());
     slot.sources = sources.clone();
+    let ticket = fr_ui::quota_state::next_ticket();
+    slot.ticket = ticket;
     let call = conn.agent_quota(&q::QuotaAsk { sources, refresh });
     cx.spawn(async move |cx| {
         let result = call.await;
         cx.update(|cx| {
-            let slot = cx.default_global::<Book>().0.entry(host).or_default();
+            // 期间主机改了地址、移除了（`quota_state::forget`）：问到的是原来那台的，不要
+            let book = &mut cx.default_global::<Book>().0;
+            let Some(slot) = book.get_mut(&host).filter(|slot| slot.ticket == ticket) else {
+                return;
+            };
             slot.asking = false;
             match result {
                 Ok(quota) => {
@@ -125,10 +131,11 @@ fn level(used: u8, cx: &App) -> Option<Hsla> {
     }
 }
 
-/// 一行写的数：本周的，没有长的一档时是短的。
+/// 一行写的数：本周的，没有每周一档时是短的，都没有的（只有每天一档这样的）取各档最高的。
 fn headline(account: &q::Account) -> u8 {
     span_used(account, true)
         .or_else(|| span_used(account, false))
+        .or_else(|| account.windows.iter().map(|window| window.used).max())
         .unwrap_or(0)
 }
 
@@ -1009,5 +1016,17 @@ mod tests {
         assert_eq!(span_used(&agy, true), None);
         assert_eq!(headline(&agy), 90);
         assert_eq!(headline(&account(Vec::new())), 0);
+        // 每天一档不算进「本周」，也不顶掉每周一档
+        let daily = account(vec![
+            window(300, "", 10),
+            window(1440, "", 95),
+            window(10_080, "", 40),
+        ]);
+        assert_eq!(span_used(&daily, false), Some(10));
+        assert_eq!(span_used(&daily, true), Some(40));
+        assert_eq!(headline(&daily), 40);
+        let only_daily = account(vec![window(1440, "", 95)]);
+        assert_eq!(span_used(&only_daily, true), None, "收起时「本周」写「—」");
+        assert_eq!(headline(&only_daily), 95);
     }
 }

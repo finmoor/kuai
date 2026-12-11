@@ -97,7 +97,7 @@ fn hosting_table(app: &Entity<AppState>, cx: &mut App) -> AnyElement {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Trash)
-                    .tooltip(tr("删除：下次用到这台主机时再询问"))
+                    .tooltip(tr("删除：下次使用此主机时再询问"))
                     .on_click(move |_, _, cx| {
                         let host = drop_host.clone();
                         drop_app.update(cx, |app, cx| {

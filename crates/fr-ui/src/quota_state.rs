@@ -23,13 +23,34 @@ pub struct Slot {
     pub asking: bool,
     /// 最近一次问 kuaid 失败的原因（断线、超时）；上面留着之前问到的
     pub failed: Option<String>,
+    /// 正在问的那一次的编号（[`next_ticket`]）：回来时对不上（期间主机改了地址，见 [`forget`]）的作废
+    pub ticket: u64,
 }
 
-/// 短的一档（`long` 为假：5 小时这样不到一天的）或长的一档（本周这样一天以上的）已用多少，同类有几档
-/// 取最高的。只算某个模型的（本周（Fable））不算，只在详情里列；同类全是分模型的（Antigravity CLI
-/// 有几组模型时）才算它们。
+/// 问一次额度的编号，进程里不重复。
+pub fn next_ticket() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 这几台主机（键满足 `gone`）换了地址、移除了：问到的额度是原来那台的，不留；还在路上的回来也不算。
+pub fn forget(gone: impl Fn(&String) -> bool, cx: &mut App) {
+    if cx.has_global::<Book>() {
+        cx.global_mut::<Book>().0.retain(|key, _| !gone(key));
+    }
+}
+
+/// 每周一档的长度（分钟）。
+const WEEK: u32 = 7 * 1440;
+
+/// 短的一档（`long` 为假：5 小时这样不到一天的）或每周一档（`long` 为真）已用多少，同类有几档取
+/// 最高的。每天、每月这样的只在详情里列，不算进「本周」。只算某个模型的（本周（Fable））不算，只在
+/// 详情里列；同类全是分模型的（Antigravity CLI 有几组模型时）才算它们。
 pub fn span_used(account: &q::Account, long: bool) -> Option<u8> {
-    let same = |window: &&q::Window| (window.minutes >= 1440) == long;
+    let same = |window: &&q::Window| match long {
+        true => window.minutes == WEEK,
+        false => window.minutes < 1440,
+    };
     let plain = (account.windows.iter())
         .filter(same)
         .filter(|window| window.scope.is_empty())

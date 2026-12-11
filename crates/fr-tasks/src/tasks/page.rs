@@ -224,6 +224,20 @@ pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard)
     }
 }
 
+/// 那次运行的仓库：照运行时记下的（[`Run::repo`]），旧版本的记录没记的用任务现在的。
+pub(crate) fn run_repo<'a>(task: &'a TaskDef, run: &'a Run) -> &'a str {
+    match run.repo.is_empty() {
+        false => &run.repo,
+        true => &task.repo,
+    }
+}
+
+/// 结束了的运行留着的工作树：有改动的、读不出有没有改动的、没删掉的都留着，改动 0 才是删了。
+pub(crate) fn kept_worktree(run: &Run) -> Option<&str> {
+    let path = run.worktree.as_deref()?;
+    (run.ended.is_some() && run.changes != Some(0)).then_some(path)
+}
+
 /// 下一次运行（主机的时间）；暂停了、不会再运行的是 None。
 pub(crate) fn next_run(task: &TaskDef, now: &Wall) -> Option<Wall> {
     if !task.enabled {
@@ -408,7 +422,7 @@ impl TaskPage {
             .read(cx)
             .machine(machine)
             .is_some_and(|m| m.windows);
-        let path = run.worktree.as_deref().unwrap_or(&task.repo);
+        let path = run.worktree.as_deref().unwrap_or(run_repo(task, run));
         own_entry(machine, windows, path)
     }
 
@@ -499,7 +513,7 @@ impl TaskPage {
     }
 
     /// 打开着的那次运行结束了：读它存下的画面，和归档一样只读显示（读着、读过的不再读）。闲置结束、
-    /// 没人看过的，打开就算看过（告诉 kuaid，各客户端都不再写「待查看」）。主机没连着时先空着，连上了
+    /// 没人看过的，画面读出来就算看过（告诉 kuaid，各客户端都不再写「待查看」）。主机没连着时先空着，连上了
     /// 再读。
     fn load_screen(
         &mut self,
@@ -520,14 +534,7 @@ impl TaskPage {
             self.screen = None;
             return;
         };
-        if run.unseen {
-            let ops = vec![TaskOp::Seen {
-                run: run.id.clone(),
-            }];
-            self.app
-                .update(cx, |app, cx| app.apply_tasks(machine, ops, cx))
-                .detach();
-        }
+        let unseen = run.unseen;
         // 没选仓库的：终端里的路径不认（文件页是按仓库打开的）
         let entry = (!task.in_task_dir()).then(|| self.run_entry(machine, task, run, cx));
         let (cols, rows) = match (run.cols, run.rows) {
@@ -549,6 +556,13 @@ impl TaskPage {
                         let view = cx.new(|cx| {
                             TerminalView::replay(&conn, key, dump, cols, rows, window, cx)
                         });
+                        // 画面读到、显示出来了才算看过：读不出时别的客户端照样写「待查看」
+                        if unseen {
+                            let ops = vec![TaskOp::Seen { run: id.clone() }];
+                            this.app
+                                .update(cx, |app, cx| app.apply_tasks(&at, ops, cx))
+                                .detach();
+                        }
                         let events = entry.map(|entry| this.link_view(&view, entry, cx));
                         (Ok(view), events)
                     }
@@ -757,6 +771,8 @@ impl TaskPage {
                 machine,
                 repo: None,
                 preset: None,
+                model: String::new(),
+                effort: String::new(),
                 prompt: String::new(),
             },
             Box::new(move |machine, id, cx| {
@@ -839,9 +855,10 @@ impl TaskPage {
             .detach();
     }
 
-    /// 「继续对话」：在哪个仓库里新开会话（工作树还在的开在工作树里）、运行什么（任务的命令带上会话号，
-    /// 见 `term_overview::archive::resume_command`）。认不出程序、没有会话号、没选仓库的是 None；工作树
-    /// 已删除的 Claude Code 也是：它的会话记录按目录存，换了目录接不上。
+    /// 「继续对话」：在哪个仓库里新开会话（工作树还在的开在工作树里）、运行什么（那次运行的命令带上会话号，
+    /// 见 `fr_core::preset::resume_command`）。仓库、命令都照那次运行记下的（[`Run::launch`]），不看之后
+    /// 改过的任务；旧版本的记录没记，任务还是那个程序时才用任务现在的。认不出程序、没有会话号、没选仓库的
+    /// 是 None；工作树已删除的 Claude Code 也是：它的会话记录按目录存，换了目录接不上。
     fn continue_start(
         &self,
         machine: &str,
@@ -850,17 +867,26 @@ impl TaskPage {
         cx: &App,
     ) -> Option<(RepoEntry, fr_ui::presets::Start)> {
         let id = (run.resume.as_deref()).filter(|id| fr_core::claude_code::valid_session(id))?;
-        if task.in_task_dir() {
+        let repo = run_repo(task, run);
+        if repo.is_empty() {
             return None;
         }
-        let kept = (run.worktree.as_deref()).filter(|_| run.changes.is_some_and(|n| n > 0));
+        let kept = kept_worktree(run);
         if run.worktree.is_some() && kept.is_none() && run.program == "claude" {
             return None;
         }
-        // 交互的用任务自己的命令（带着模型、思考深度）；运行结束即退出的（`opencode run`）换成这个程序
+        let (launch, stays) = match run.launch.is_empty() {
+            false => (run.launch.clone(), run.stays),
+            // 旧记录：任务换了程序的，会话号对不上新程序
+            true if fr_core::preset::program_of(task.program_command()) == run.program => {
+                (task.launch.command.clone(), task.stays())
+            }
+            true => return None,
+        };
+        // 交互的用那次的命令（带着模型、思考深度）；运行结束即退出的（`opencode run`）换成这个程序
         // 的预设
-        let command = match task.stays() {
-            true => task.launch.command.clone(),
+        let command = match stays {
+            true => launch,
             false => {
                 let programs = std::slice::from_ref(&run.program);
                 fr_ui::presets::program_start(machine, programs, cx)?.command
@@ -872,7 +898,7 @@ impl TaskPage {
             .read(cx)
             .machine(machine)
             .is_some_and(|m| m.windows);
-        let entry = own_entry(machine, windows, kept.unwrap_or(&task.repo));
+        let entry = own_entry(machine, windows, kept.unwrap_or(repo));
         let start = fr_ui::presets::Start {
             name: task.name.clone(),
             command,
@@ -1320,6 +1346,7 @@ impl TaskPage {
                     task.trust = true;
                     let ops = vec![TaskOp::Set {
                         task: Box::new(task),
+                        new: false,
                     }];
                     this.app
                         .update(cx, |app, cx| app.apply_tasks(&machine, ops, cx))
@@ -1725,8 +1752,11 @@ impl TaskPage {
         if !live {
             notes.push(note_bar(muted, super::offline_text().into(), None, cx));
         } else if task.enabled && !matches!(task.schedule, Schedule::Manual) {
+            // 本机：Kuai 登录时启动，或者常驻进程自己开机启动（命令行单独开的）都算
+            let daemon_on =
+                (app.daemon(machine)).is_some_and(|daemon| daemon.status.autostart == Some(true));
             let autostart_off = match machine == LOCAL {
-                true => !fr_ui::autostart::enabled(),
+                true => !fr_ui::autostart::enabled() && !daemon_on,
                 false => app
                     .daemon(machine)
                     .is_some_and(|daemon| daemon.status.autostart != Some(true)),
@@ -1793,10 +1823,8 @@ impl TaskPage {
         let board = self.board.read(cx);
         let book = app.task_book(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
-        let now = book
-            .and_then(|book| book.file.clock.as_ref())
-            .map(host_now)
-            .unwrap_or_default();
+        let clock = book.and_then(|book| book.file.clock.clone());
+        let now = clock.as_ref().map(host_now).unwrap_or_default();
         let runs: Vec<Run> = book
             .map(|book| book.file.runs_of(&task.id).cloned().collect())
             .unwrap_or_default();
@@ -1846,7 +1874,7 @@ impl TaskPage {
                 true => {
                     tr("暂无运行记录。首次运行可能需要信任目录，请点击「立即运行」并在会话中确认。")
                 }
-                false => tr("暂无运行记录。"),
+                false => tr("暂无运行记录"),
             };
             return v_flex()
                 .gap(px(8.))
@@ -1886,7 +1914,11 @@ impl TaskPage {
             .child(head_row);
         for (ix, run) in runs.iter().enumerate() {
             let state = run_state(run, machine, live, board);
-            let started = text::when(&run.at, &now);
+            // 实际开始的时刻（主机时区）；补运行的计划时刻在前面，靠「补运行」标签区分
+            let started = match (&clock, run.started) {
+                (Some(clock), secs) if secs > 0 => text::when(&clock.wall_at(secs), &now),
+                _ => text::when(&run.at, &now),
+            };
             let tag = match run.trigger {
                 Trigger::CatchUp => Some(tr("补运行")),
                 Trigger::Manual => Some(tr("手动")),
@@ -1926,6 +1958,19 @@ impl TaskPage {
                         .text_color(muted)
                         .child(tr("工作树已删除"))
                         .into_any_element(),
+                    // 结束了却没记成删了：读不出有没有改动、没删掉，留着（原因在说明里）
+                    None if run.ended.is_some() && !run.detached => {
+                        let entry = own_entry(machine, windows, path);
+                        chip.border_color(accent.opacity(0.5))
+                            .text_color(accent)
+                            .cursor_pointer()
+                            .child(tr("工作树已保留"))
+                            .tooltip(|window, cx| ui::tip(tr("打开工作树"), window, cx))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskPageEvent::OpenRepo(entry.clone()))
+                            }))
+                            .into_any_element()
+                    }
                     None => {
                         let at = SharedString::from(path.clone());
                         chip.border_color(border)
@@ -2302,8 +2347,28 @@ impl TaskPage {
             .into_any_element()
     }
 
+    /// 交互的 AI 程序的这次运行为什么没有「继续对话」（和 [`Self::continue_start`] 的判断一一对应）。
+    fn no_continue(task: &TaskDef, run: &Run) -> String {
+        let id = (run.resume.as_deref()).filter(|id| fr_core::claude_code::valid_session(id));
+        let reason = if id.is_none() {
+            tr("未认出这次的会话，无法继续对话")
+        } else if run_repo(task, run).is_empty() {
+            tr("未选仓库的任务无法继续对话")
+        } else if run.worktree.is_some() && kept_worktree(run).is_none() && run.program == "claude"
+        {
+            tr("工作树已删除，Claude Code 无法接着这次对话")
+        } else if run.launch.is_empty()
+            && fr_core::preset::program_of(task.program_command()) != run.program
+        {
+            tr("任务已换用其他程序，无法继续这次对话")
+        } else {
+            tr("找不到该程序的预设，无法继续对话")
+        };
+        format!("· {reason}")
+    }
+
     /// 结束了的运行上面的横幅（和会话页的归档一样）：为什么结束；「继续对话」到会话页新开会话接着
-    /// 这次对话，工作树里有改动的「打开工作树」。
+    /// 这次对话，工作树里有改动的「打开工作树」。交互的程序没有「继续对话」时写上为什么。
     fn render_ended_banner(
         &self,
         machine: &str,
@@ -2311,21 +2376,30 @@ impl TaskPage {
         run: &Run,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let detail = match run.idle_closed {
+        let mut detail = match run.idle_closed {
             true => tr("· 回答完闲置 10 分钟后自动结束").to_string(),
             false => String::new(),
         };
         let icon = Icon::new(IconName::SquareTerminal).size(px(14.));
         let windows = (self.app.read(cx).machine(machine)).is_some_and(|m| m.windows);
-        let tree = (run.worktree.as_deref())
-            .filter(|_| run.changes.is_some_and(|n| n > 0))
-            .map(|path| own_entry(machine, windows, path));
+        let tree = kept_worktree(run).map(|path| own_entry(machine, windows, path));
         let resume = self
             .continue_start(machine, task, run, cx)
             .map(|(entry, start)| {
                 let place = self.app.read(cx).repo_name(&entry);
                 (entry, start, place)
             });
+        let interactive = match run.launch.is_empty() {
+            false => run.stays,
+            true => task.stays(),
+        };
+        if resume.is_none() && interactive {
+            let why = Self::no_continue(task, run);
+            detail = match detail.is_empty() {
+                true => why,
+                false => format!("{detail} {why}"),
+            };
+        }
         ui::banner("task-run-ended", icon, tr("已结束"), detail, cx)
             .children(tree.map(|entry| {
                 Button::new("task-run-tree")

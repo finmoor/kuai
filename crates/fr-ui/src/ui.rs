@@ -723,6 +723,56 @@ pub fn confirm_in(
     });
 }
 
+/// 传文件遇到同名的：「取消」「覆盖」（危险）「仅传新文件」（回车）。`action` 收到的是要不要覆盖。
+/// 文件页、SSH 页共用。
+pub fn confirm_clash(
+    description: String,
+    skip_label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    action: impl Fn(bool, &mut Window, &mut App) + 'static,
+) {
+    let action = Rc::new(action);
+    cancel_pending_tip(window, cx);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let run = |overwrite: bool| {
+            let action = action.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                action(overwrite, window, cx);
+            }
+        };
+        let (skip, on_enter, overwrite) = (run(false), run(false), run(true));
+        alert
+            .title(tr("覆盖同名文件？"))
+            .description(description.clone())
+            .on_ok(move |event, window, cx| {
+                on_enter(event, window, cx);
+                false
+            })
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("cancel")
+                            .label(tr("取消"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("overwrite")
+                            .label(tr("覆盖"))
+                            .with_variant(ButtonVariant::Danger)
+                            .on_click(overwrite),
+                    )
+                    .child(
+                        Button::new("skip")
+                            .label(skip_label)
+                            .with_variant(ButtonVariant::Primary)
+                            .on_click(skip),
+                    ),
+            )
+    });
+}
+
 /// 对话框里「确定」要做的事：回车和点按钮共用。
 pub(crate) type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -914,6 +964,16 @@ pub fn more_tools(
 
 /// 模型多于这么多个时列表上面有搜索框（新建会话、对话、定时任务的模型列表）。
 pub const SEARCH_FROM: usize = 12;
+
+/// 搜索框里的字对得上这个模型：每个词都出现在编号、名字或说明里（不分大小写）。新建会话、对话、
+/// 定时任务的模型列表共用。
+pub fn model_hit(query: &str, id: &str, name: &str, detail: &str) -> bool {
+    let text = format!("{id} {name} {detail}").to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
 
 #[cfg(test)]
 mod tests {

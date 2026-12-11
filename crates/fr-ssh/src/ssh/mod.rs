@@ -43,6 +43,7 @@ mod forwards;
 mod hosts;
 mod import;
 mod keys;
+mod nav;
 mod snippets;
 mod split;
 mod table;
@@ -261,12 +262,13 @@ impl SshPage {
         });
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, window, cx| {
+                this.check_near(cx);
                 this.drop_removed(window, cx);
                 cx.notify()
             }),
-            cx.observe(&board, |this, _, cx| {
+            cx.observe_in(&board, window, |this, _, window, cx| {
                 this.forget_ended(cx);
-                this.prune_files(cx);
+                this.prune_files(window, cx);
                 cx.notify()
             }),
             // 发起连接的那台电脑连回来了：停着的终端自己接上
@@ -665,28 +667,44 @@ impl SshPage {
         files.update(cx, |files, cx| files.follow_dir(&dir, window, cx));
     }
 
-    /// 终端都没了的主机，文件不留（正在传的跟着停下）。
-    fn prune_files(&mut self, cx: &App) {
+    /// 终端都没了的主机，文件不留（正在传的跟着停下）。编辑的副本有改动没传回去的留着，说一声在哪。
+    fn prune_files(&mut self, window: &mut Window, cx: &mut App) {
         if self.files.is_empty() {
             return;
         }
         let rows = self.rows(cx);
         let tabs = &self.tabs;
-        self.files.retain(|host, _| {
+        let mut kept = Vec::new();
+        self.files.retain(|host, view| {
             let mine = |entry: &fr_ui::settings::RepoEntry| data::host_of(entry) == Some(host);
-            rows.iter().any(|row| mine(&row.entry)) || tabs.iter().any(|tab| mine(&tab.slot.entry))
+            let live = rows.iter().any(|row| mine(&row.entry))
+                || tabs.iter().any(|tab| mine(&tab.slot.entry));
+            if !live {
+                kept.extend(view.read(cx).unsynced_copies());
+            }
+            live
         });
+        for path in kept {
+            let text = tf!("修改未传回主机，副本保留在 {path}", path = path.display());
+            window.push_notification(Notification::warning(text).autohide(false), cx);
+        }
     }
 
-    /// 右边显示这个终端：手里没有它的画面就建一个（kuaid 里有同名的会话是接上，没有就连过去）。
+    /// 右边显示这个终端，焦点进去。
     fn select(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(slot, window, cx);
+        self.focus_scene(window, cx);
+    }
+
+    /// 右边显示这个终端，焦点不动（左栏上按 ↑↓ 时）：手里没有它的画面就建一个（kuaid 里有同名的
+    /// 会话是接上，没有就连过去）。
+    fn show(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_tab(&slot, window, cx);
         self.shown = Some(slot);
         self.filing = false;
         self.scene = Scene::Term;
         self.form = None;
         self.group_form = None;
-        self.focus_scene(window, cx);
         cx.notify();
     }
 
@@ -726,14 +744,16 @@ impl SshPage {
                 cx,
             )
         });
+        // 程序打印的本地地址在 SSH 主机上：不在本机直接打开
+        view.update(cx, |view, _| view.set_ssh_links());
         // 「同时输入」：这个终端里敲的字交给这一页，由它送进并排的其余几个（见 `split`）
         let (page, from) = (cx.entity().downgrade(), slot.clone());
         view.update(cx, |view, _| {
-            view.on_typed(std::rc::Rc::new(move |bytes, cx| {
-                let (page, from, bytes) = (page.clone(), from.clone(), bytes.to_vec());
+            view.on_typed(std::rc::Rc::new(move |typed, cx| {
+                let (page, from, typed) = (page.clone(), from.clone(), typed.clone());
                 // 这时终端的画面正被占着：等它放手再送
                 cx.defer(move |cx| {
-                    page.update(cx, |this, cx| this.typed_in(&from, &bytes, cx))
+                    page.update(cx, |this, cx| this.typed_in(&from, &typed, cx))
                         .ok();
                 });
             }))
@@ -776,7 +796,7 @@ impl SshPage {
             self.tabs.retain(|tab| tab.slot != slot);
             self.start_dirs.remove(&slot);
             self.leave(&slot, window, cx);
-            self.prune_files(cx);
+            self.prune_files(window, cx);
         }
         self.report_dir(window, cx);
         cx.notify();
@@ -826,9 +846,13 @@ impl SshPage {
         }
         let (this, slot) = (cx.entity().downgrade(), slot.clone());
         fr_ui::ui::confirm_in(
-            tf!("结束 {host} 的{name}？", host = host, name = line.name),
-            tr("将断开 SSH 连接并终止终端中的程序。此操作无法撤销。").to_string(),
-            tr("结束终端"),
+            tr("结束终端？").to_string(),
+            tf!(
+                "将断开与 {host} 的 SSH 连接并终止终端「{name}」中的程序。此操作无法撤销。",
+                host = host,
+                name = line.name
+            ),
+            tr("结束"),
             true,
             window,
             cx,
@@ -871,7 +895,7 @@ impl SshPage {
             .detach();
         }
         self.leave(slot, window, cx);
-        self.prune_files(cx);
+        self.prune_files(window, cx);
         cx.notify();
     }
 
@@ -1862,6 +1886,7 @@ impl Render for SshPage {
         };
         let lines = self.lines(cx);
         self.sync_load(&lines, cx);
+        self.sync_forward_watch(cx);
         let sidebar = (!collapsed).then(|| self.render_side(&lines, layered, cx));
         let groups = (layered || leaving).then(|| self.render_group_tree(cx));
         let left = self.render_left(sidebar, groups, layered, (full, half), cx);
@@ -1882,6 +1907,18 @@ impl Render for SshPage {
             .id("ssh-page")
             .size_full()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(
+                cx.listener(|this, _: &fr_ui::FocusSwitch, window, cx| {
+                    this.switch_focus(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &fr_ui::FocusSwitchBack, window, cx| {
+                this.switch_focus(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &fr_ui::RenameTerminal, window, cx| {
+                this.rename_shown(window, cx)
+            }))
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<fr_ui::side_split::DragSide>, window, cx| {
                     this.drag_side(event, window, cx);

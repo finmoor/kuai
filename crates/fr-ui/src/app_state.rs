@@ -169,8 +169,8 @@ pub struct AppState {
     pub(crate) next_batch: u64,
     /// 见 `sending`：交的这会儿收到的最新一份
     pub(crate) held: HashMap<String, fr_core::store::Store>,
-    /// 等本机的改动都交到本机 kuaid 的（见 `AppState::local_synced`）
-    pub(crate) local_waiters: Vec<futures::channel::oneshot::Sender<()>>,
+    /// 等某台电脑的改动都交到它那里的，按电脑（见 `AppState::synced`）
+    pub(crate) waiters: HashMap<String, Vec<futures::channel::oneshot::Sender<()>>>,
     /// 订阅各台电脑改动的任务；丢弃就不订阅了
     pub(crate) watches: HashMap<String, Task<()>>,
     /// 断开、连不上以后在后台重连的任务（见 `AppState::schedule_reconnect`），连上、不用了就去掉
@@ -183,7 +183,9 @@ pub struct AppState {
     pub(crate) machine_ids: HashMap<String, String>,
     /// 连上时用的、在弹窗里输入的密码或口令（哪一种、内容），等用户点「保存」（见 [`SecretTyped`]）。
     /// 只在内存里，下次连接这台时换掉；主机改了地址、跳板机就丢掉，不会绑到新地址上
-    typed_secrets: HashMap<String, (SecretKind, String)>,
+    /// 连接时弹窗里输入的密码、口令（见 `offer_typed_secret`）：哪一种、内容、输入时那种登录
+    /// （[`fr_core::secrets::binding_of`]，存的时候核对）
+    typed_secrets: HashMap<String, (SecretKind, String, String)>,
     /// 各台主机上的定时任务和常驻进程的情况（见 `tasks`）
     pub(crate) tasks: crate::task_state::TaskState,
 }
@@ -206,7 +208,7 @@ impl AppState {
             sending: HashMap::new(),
             next_batch: 0,
             held: HashMap::new(),
-            local_waiters: Vec::new(),
+            waiters: HashMap::new(),
             watches: HashMap::new(),
             reconnects: HashMap::new(),
             reconnect_kicked: None,
@@ -259,7 +261,9 @@ impl AppState {
             (Auth::Key, fr_core::askpass::PromptKind::Passphrase) => SecretKind::Passphrase,
             _ => return,
         };
-        self.typed_secrets.insert(id.to_string(), (kind, secret));
+        let binding = server.binding();
+        self.typed_secrets
+            .insert(id.to_string(), (kind, secret, binding));
         cx.emit(SecretTyped {
             id: id.to_string(),
             passphrase: kind == SecretKind::Passphrase,
@@ -273,26 +277,36 @@ impl AppState {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
-        let Some((kind, secret)) = self.typed_secrets.remove(id) else {
+        let Some((kind, secret, binding)) = self.typed_secrets.remove(id) else {
             return Task::ready(Err(tr("未找到要保存的密码").to_string()));
         };
-        self.set_host_secret(id, secret, Some(kind), cx)
+        self.set_host_secret(id, secret, Some(kind), Some(binding), cx)
     }
 
-    /// 请本机的 kuaid 存下主机 `id` 登录用的密码或私钥口令（`kind` 给了就和主机现在的登录方式核对）。
-    /// 这边刚改的名单先等交到它那里：它只给名单里的主机存。
+    /// 请本机的 kuaid 存下主机 `id` 登录用的密码或私钥口令。`kind` 给了就和主机现在的登录方式核对；
+    /// `binding` 是填的时候那种登录（[`fr_core::secrets::binding_of`]）：之后在别处改了地址、登录方式、
+    /// 私钥文件的，它不存。这边刚改的名单先等交到它那里：它只给名单里的主机存。
     pub fn set_host_secret(
         &mut self,
         id: &str,
         secret: String,
         kind: Option<SecretKind>,
+        binding: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let (local, synced, id) = (self.connect_local(cx), self.local_synced(), id.to_string());
         cx.background_executor().spawn(async move {
             let local = local.await.map_err(|err| err.to_string())?;
             synced.await;
-            let saved = local.host_secret_set(&id, &secret, kind).await;
+            let saved = local
+                .host_secret_put(fr_core::protocol::HostSecretSet {
+                    host: id,
+                    secret,
+                    kind,
+                    binding,
+                    keep_usable: false,
+                })
+                .await;
             saved.map(drop).map_err(|err| format!("{err:#}"))
         })
     }
@@ -756,13 +770,14 @@ impl AppState {
     }
 
     /// 本机 kuaid 的主机名单有变化——这边改的，或者别处改的（命令行、别的前端）：界面读的那份跟着
-    /// 换（[`Settings::set_servers`]），再按变了什么收拾这次运行里跟主机有关的东西。
-    pub(crate) fn refresh_servers(&mut self, cx: &mut Context<Self>) {
+    /// 换（[`Settings::set_servers`]），再按变了什么收拾这次运行里跟主机有关的东西。`confirmed`：
+    /// 名单是存下了的（kuaid 推来、从文件读的），不是这边刚改、还没存成的。
+    pub(crate) fn refresh_servers(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         let Some(local) = self.machines.get(LOCAL) else {
             return;
         };
         let old = self.settings.servers().to_vec();
-        if !self.settings.set_servers(&local.store.servers) {
+        if !self.settings.set_servers(&local.store.servers, confirmed) {
             return;
         }
         self.servers_changed(&old, cx);
@@ -865,11 +880,15 @@ impl AppState {
         // 正在交给原来那台的改动回来了也不算（见 `sent`）
         self.sending.retain(|k, _| !gone(k));
         self.held.retain(|k, _| !gone(k));
+        // 等着交给原来那台的放行（丢掉就放行）
+        self.waiters.retain(|k, _| !gone(k));
         self.forget_tasks(gone);
         // 浏览器里打开过的那几台上的网页：旧地址作废，不然读到的是新那台上同一路径的仓库
         crate::web_serve::forget_servers(|server| {
             server == key || (and_relayed && server.starts_with(&relayed))
         });
+        // 问到的额度也是原来那台的（会话页左栏底部、转交的菜单）
+        crate::quota_state::forget(gone, cx);
         self.drop_conns(gone, cx);
     }
 
@@ -905,23 +924,45 @@ impl AppState {
 
     /// 这台主机停用着（经别的主机连的看那台）。
     pub fn server_disabled(&self, key: &str) -> bool {
+        self.disabled_by(key).is_some()
+    }
+
+    /// 让这台主机停用着的是哪台：它自己（经别的主机连的是那台），或者要经过的跳板机里停用的头一台。
+    /// 「启用」要发给它。
+    pub fn disabled_by(&self, key: &str) -> Option<&Server> {
         let direct = split_relay(key).map_or(key, |(via, _)| via);
-        // 它自己停用了，或者它要经过的跳板机里有停用的
-        self.server(direct).is_some_and(|server| server.disabled)
-            || self.settings.route(direct).iter().any(|jump| jump.disabled)
+        match self.server(direct) {
+            Some(server) if server.disabled => Some(server),
+            _ => self
+                .settings
+                .route(direct)
+                .into_iter()
+                .find(|jump| jump.disabled),
+        }
     }
 
     /// 停用、启用一台主机。停用：断开它和经它连的那几台、映射着的目录，不再重连；配置、仓库列表
     /// 留着，主机上的终端和定时任务照常。启用：马上连。收拾跟着名单的变化做，见 `servers_changed`。
     pub fn set_server_disabled(&mut self, id: &str, disabled: bool, cx: &mut Context<Self>) {
-        let Some(server) = self.server(id).filter(|server| server.disabled != disabled) else {
-            return;
+        let set = move |this: &mut Self, id: &str, cx: &mut Context<Self>| {
+            // 等映射写完的这会儿配置可能被别处改了：照现在的改
+            let Some(server) = this.server(id).filter(|server| server.disabled != disabled) else {
+                return;
+            };
+            let stored = fr_core::store::Server {
+                disabled,
+                ..server.stored()
+            };
+            this.apply(LOCAL, vec![Op::SetServer { server: stored }], cx);
         };
-        let stored = fr_core::store::Server {
-            disabled,
-            ..server.stored()
-        };
-        self.apply(LOCAL, vec![Op::SetServer { server: stored }], cx);
+        match disabled {
+            // 停用：映射里还没写到主机的先写完，再改名单（名单一改，本机的 kuaid 马上撤掉连接）
+            true => {
+                let id = id.to_string();
+                self.drain_then(&id.clone(), cx, move |this, cx| set(this, &id, cx));
+            }
+            false => set(self, id, cx),
+        }
     }
 
     /// 断开这台（和经它连的那几台）再连：打开着的仓库、终端看到断开，跟着接到新连接上。本机的
@@ -940,7 +981,10 @@ impl AppState {
     /// 映射这些的收拾见 `servers_changed`。
     pub fn remove_server(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = id.to_string();
-        self.apply(LOCAL, vec![Op::RemoveServer { id }], cx);
+        // 映射里还没写到主机的先写完，再改名单（同 `set_server_disabled`）
+        self.drain_then(&id.clone(), cx, move |this, cx| {
+            this.apply(LOCAL, vec![Op::RemoveServer { id }], cx);
+        });
     }
 
     /// 记下在这台主机上「打开仓库」时仓库所在的目录，下次从这里开始浏览。
@@ -1048,7 +1092,7 @@ impl AppState {
         cx.notify();
     }
 
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.save_later = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(800))

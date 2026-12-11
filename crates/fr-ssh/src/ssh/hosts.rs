@@ -339,9 +339,12 @@ impl SshPage {
 
     /// 点了左边树里的一项：搜索框清空，选中的分组露出来（各级上级展开）。
     fn select_node(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
-        // 添加主机的表单开着时分组栏也在：点了回到列表
+        // 添加主机的表单开着时分组栏也在：点了回到列表，和「返回」一样收尾（添加到一半的不留）
         if self.scene == Scene::Form {
-            self.show_hosts(window, cx);
+            match self.form.clone() {
+                Some(page) => page.update(cx, |page, cx| page.back(cx)),
+                None => self.show_hosts(window, cx),
+            }
         }
         if !self.search.read(cx).value().is_empty() {
             self.clear_search(window, cx);
@@ -445,9 +448,11 @@ impl SshPage {
         };
         let (app, home, id) = (self.app.clone(), self.home.clone(), id.to_string());
         let mut detail = host.destination.clone();
-        // 选它当跳板机的主机改为直接连接
-        let users: Vec<String> = (self.app.read(cx).ssh_hosts(&home).iter())
-            .filter(|other| other.jump.as_deref() == Some(id.as_str()))
+        // 经它连接的主机（直接选它当跳板机的、经分组默认值或别的跳板机间接经过它的）改为直接连接
+        let users: Vec<String> = (self.app.read(cx).machine(&home))
+            .map(|machine| machine.store.rerouted_without(&id))
+            .unwrap_or_default()
+            .into_iter()
             .map(|other| other.name.clone())
             .collect();
         if !users.is_empty() {

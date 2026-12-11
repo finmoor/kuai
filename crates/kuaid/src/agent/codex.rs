@@ -538,6 +538,8 @@ enum Pending {
     Config,
     /// `turn/start`：回的里面有这一轮的编号
     Turn,
+    /// `turn/steer`：插进这一轮的那句话（被拒——比如这一轮刚好结束——就标未送达）
+    Steer(String),
     Other,
 }
 
@@ -627,8 +629,8 @@ impl Codex {
     }
 }
 
-/// 文字里有没有 `$名字`（后面不接名字里能有的字符）。
-fn mentions(text: &str, name: &str) -> bool {
+/// 文字里有没有 `$名字`（后面不接名字里能有的字符）。OpenCode 认技能也用它。
+pub(super) fn mentions(text: &str, name: &str) -> bool {
     let needle = format!("${name}");
     text.match_indices(&needle).any(|(at, _)| {
         text[at + needle.len()..]
@@ -649,7 +651,7 @@ impl Driver for Codex {
             (Delivery::Steer, Some(turn)) | (Delivery::Queue, Some(turn)) => self.request(
                 "turn/steer",
                 json!({ "threadId": thread, "expectedTurnId": turn, "input": input }),
-                Pending::Other,
+                Pending::Steer(message.id.clone()),
             ),
             _ => {
                 let params = {
@@ -719,10 +721,19 @@ impl Driver for Codex {
                 json!({ "decision": picked })
             }
         };
-        write_line(
+        let written = write_line(
             &mut inner.stdin,
             &json!({ "id": pending.request, "result": result }),
-        )
+        );
+        // 没写进去：放回待答，卡片还能再点（同 OpenCode）
+        if written.is_err() {
+            inner.handler.asks.insert(ask.id.clone(), pending);
+        }
+        written
+    }
+
+    fn notes(&self) -> bool {
+        false
     }
 
     fn interrupt(&self) -> Result<()> {
@@ -840,12 +851,21 @@ impl Handler {
         error: Option<String>,
     ) {
         if let Some(error) = error {
-            if matches!(pending, Pending::Turn) {
-                let id = sink.local_id();
-                let mut item = sink.new_item(id, ItemStatus::Failed, Body::Error { text: error });
-                item.end = Some(item.at);
-                sink.item(item);
-                sink.end_turn(TurnEnd::Failed);
+            match pending {
+                Pending::Turn => {
+                    let id = sink.local_id();
+                    let mut item =
+                        sink.new_item(id, ItemStatus::Failed, Body::Error { text: error });
+                    item.end = Some(item.at);
+                    sink.item(item);
+                    sink.end_turn(TurnEnd::Failed);
+                }
+                // 插话被拒：这句没交给程序，原文留在对话里（标未送达），这一轮照旧
+                Pending::Steer(id) => {
+                    super::debug_log("codex", &format!("turn/steer 被拒：{error}"));
+                    sink.undelivered(&id);
+                }
+                _ => {}
             }
             return;
         }
@@ -885,7 +905,7 @@ impl Handler {
                     self.turn = Some(turn.to_string());
                 }
             }
-            Pending::Other => {}
+            Pending::Steer(_) | Pending::Other => {}
         }
     }
 
@@ -1025,17 +1045,11 @@ impl Handler {
                 // 用量到上限停下的：用满的那项重置后自动接着做
                 let limited = std::mem::take(&mut self.limited)
                     || turn["error"]["codexErrorInfo"] == "usageLimitExceeded";
-                if limited && end == TurnEnd::Failed {
-                    let reset = sink
-                        .current()
-                        .limits
-                        .iter()
-                        .filter(|limit| limit.used >= 100)
-                        .filter_map(|limit| limit.resets)
-                        .max();
-                    if let Some(at) = reset {
-                        sink.limit_reset(at);
-                    }
+                if limited
+                    && end == TurnEnd::Failed
+                    && let Some(at) = limit_reset(&sink.current().limits)
+                {
+                    sink.limit_reset(at);
                 }
             }
             _ => {}
@@ -1187,7 +1201,10 @@ impl Handler {
             "item/permissions/requestApproval" => (
                 AskKind::Approve {
                     title: "permissions".into(),
-                    detail: params["reason"].as_str().unwrap_or_default().to_string(),
+                    detail: permissions_detail(
+                        params["reason"].as_str().unwrap_or_default(),
+                        &params["permissions"],
+                    ),
                     choices: vec![
                         Choice {
                             id: "allow".into(),
@@ -1491,32 +1508,71 @@ fn tail(text: &str, max: usize) -> String {
     format!("…\n{}", &text[start..])
 }
 
-/// 用量：`primary`、`secondary` 两个窗口，按长短起名。
+/// 额外权限的确认卡上写的：程序给的原因，批准后给出去的范围（网络、读写哪些路径，这一轮内有效）。
+/// 认不出的项原样列出。
+fn permissions_detail(reason: &str, permissions: &Value) -> String {
+    let mut lines = Vec::new();
+    if !reason.trim().is_empty() {
+        lines.push(reason.trim().to_string());
+    }
+    for (key, value) in permissions.as_object().into_iter().flatten() {
+        match key.as_str() {
+            "network" => {
+                if value["enabled"].as_bool() == Some(true) {
+                    lines.push(tr("网络访问").to_string());
+                }
+            }
+            "fileSystem" => {
+                let paths = |key: &str| -> Vec<&str> {
+                    (value[key].as_array().into_iter().flatten())
+                        .filter_map(Value::as_str)
+                        .collect()
+                };
+                let (read, write) = (paths("read"), paths("write"));
+                if !read.is_empty() {
+                    lines.push(fr_core::tf!("读取：{paths}", paths = read.join("、")));
+                }
+                if !write.is_empty() {
+                    lines.push(fr_core::tf!("写入：{paths}", paths = write.join("、")));
+                }
+            }
+            _ if !value.is_null() => lines.push(format!("{key}: {value}")),
+            _ => {}
+        }
+    }
+    lines.push(tr("批准后这一轮内有效").to_string());
+    lines.join("\n")
+}
+
+/// 用量：`primary`、`secondary` 两个窗口。和左栏的额度同一套换算（[`super::quota::codex_windows`]：
+/// 往上取整，没写长度的按 5 小时、每周）。
 fn on_limits(sink: &Sink, limits: &Value) {
-    let list: Vec<Limit> = ["primary", "secondary"]
-        .iter()
-        .filter_map(|key| {
-            let window = &limits[key];
-            let used = window["usedPercent"].as_f64()?;
-            let minutes = window["windowDurationMins"].as_u64().unwrap_or(0);
-            let name = match minutes {
-                300 => "5h".to_string(),
-                10080 => "7d".to_string(),
-                m if m > 0 && m % 1440 == 0 => format!("{}d", m / 1440),
-                m if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
-                m => format!("{m}m"),
-            };
-            Some(Limit {
-                name,
-                label: String::new(),
-                used: used.round().clamp(0.0, 100.0) as u8,
-                resets: window["resetsAt"].as_u64(),
-            })
+    let list: Vec<Limit> = (super::quota::codex_windows(limits).into_iter())
+        .map(|window| Limit {
+            name: window.span,
+            label: String::new(),
+            used: window.used,
+            resets: window.resets,
         })
         .collect();
     if !list.is_empty() {
         sink.info(|info| info.limits = list.clone());
     }
+}
+
+/// 用量到上限停下后，等哪个时刻再接着做：用满了的那档重置；程序说用满了、各档却都没到 100 的
+/// （只报了别的档），等用得最多的那档重置。
+fn limit_reset(limits: &[Limit]) -> Option<u64> {
+    let full = (limits.iter())
+        .filter(|limit| limit.used >= 100)
+        .filter_map(|limit| limit.resets)
+        .max();
+    full.or_else(|| {
+        (limits.iter())
+            .filter(|limit| limit.resets.is_some())
+            .max_by_key(|limit| limit.used)
+            .and_then(|limit| limit.resets)
+    })
 }
 
 #[cfg(test)]

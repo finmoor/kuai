@@ -82,6 +82,27 @@ impl RepoView {
         }
     }
 
+    /// 确认框打开时看到的 HEAD 和 `full`（分支、远程分支的完整引用名）指向的提交：确认时有一样
+    /// 变了就不做（合并、变基到别的分支上）。`full` 是标签、提交时只核对 HEAD。
+    pub(super) fn head_and_ref_expect(&self, full: &str) -> fr_core::write::Expect {
+        let mut expect = self.head_expect();
+        let (list, name) = match (
+            full.strip_prefix("refs/heads/"),
+            full.strip_prefix("refs/remotes/"),
+        ) {
+            (Some(name), _) => (&self.refs.branches, name),
+            (_, Some(name)) => (&self.refs.remotes, name),
+            _ => return expect,
+        };
+        if let Some(branch) = list.iter().find(|branch| branch.name == name) {
+            expect.revs.push(fr_core::write::Rev {
+                rev: full.to_string(),
+                id: Some(branch.target.clone()),
+            });
+        }
+        expect
+    }
+
     /// 打开丢弃、覆盖的确认框时调用：开始读这几个文件现在内容的指纹。确认后交给
     /// [`Self::with_content`]（写的时候在 kuaid 的锁里核对）。
     /// `untracked` 是未跟踪的文件和目录。
@@ -180,6 +201,7 @@ impl RepoView {
             total,
             done,
             failed_step,
+            partial,
         } = end;
         self.op = None;
         self.op_writing = None;
@@ -190,7 +212,8 @@ impl RepoView {
         self.output.finish();
         self.changes.mark_stale();
         match (stopped, result) {
-            _ if cancelled => {}
+            // 推送取消了可远程可能已经收到的：照样说结果未知（下面）
+            _ if cancelled && !push_unknown => {}
             // 写前核对没对上（确认框开着时别处改了仓库）：什么都没做。kuaid 说了哪里变了的用它的
             (_, result) if changed => {
                 let text = match result {
@@ -229,11 +252,24 @@ impl RepoView {
             // 推送时连接断了：远程可能已经收到了。不说「失败」（照着重推、强推可能出错），
             // 说结果未知，请重新连上以后获取、核对远程分支
             (_, Err(text)) if push_unknown => {
-                let note = Notification::warning(tr(
-                    "连接中断，提交可能已推送。重连后请先获取并核对远程分支。",
-                ))
-                .title(tr("推送结果未知"))
-                .autohide(false);
+                let body = match cancelled {
+                    true => tr("已取消，提交可能已推送。请先获取并核对远程分支。"),
+                    false => tr("连接中断，提交可能已推送。重连后请先获取并核对远程分支。"),
+                };
+                let note = Notification::warning(body)
+                    .title(tr("推送结果未知"))
+                    .autohide(false);
+                // 批量推送已经推完的几个远程不会撤回：写明
+                let text = match done.is_empty() {
+                    true => text,
+                    false => tf!(
+                        "已完成：{join}
+
+{text}",
+                        join = done.join(tr("；")),
+                        text
+                    ),
+                };
                 // 断开前远程说过的话（hook 的输出）在「查看输出」里
                 let note = with_detail_and(note, tr("推送结果未知"), &text, self.output_opener(cx));
                 window.push_notification(note, cx);
@@ -265,7 +301,10 @@ impl RepoView {
                         text
                     }
                 });
+                // 做了一半没成：已改文件的撤销记录给 `on_done` 用（见 `write_with_undo`）
+                self.partial = partial.filter(|_| result.is_err());
                 on_done(self, result, window, cx);
+                self.partial = None;
             }
         }
         if kept {
@@ -531,8 +570,9 @@ impl RepoView {
         self.confirm_with(title, description, ok, false, window, cx, action);
     }
 
+    /// 弹出确认框；`danger` 是确定按钮标成危险（回车不等于点确定）。
     #[allow(clippy::too_many_arguments)]
-    fn confirm_with(
+    pub(super) fn confirm_with(
         &mut self,
         title: impl Into<SharedString>,
         description: impl Into<SharedString>,
@@ -605,8 +645,10 @@ impl RepoView {
         let Some(status) = &self.status else {
             return;
         };
+        // 拉到的是现在这个分支：确认框、贮藏的询问开着时切了分支、HEAD 动了就不拉
+        let expect = self.head_expect();
         if status.upstream.is_some() {
-            self.run_pull(None, mode, window, cx);
+            self.run_pull(None, mode, expect, window, cx);
             return;
         }
         // 没有上游：远程上有同名分支就问要不要设成上游，没有就告诉用户该怎么办
@@ -630,7 +672,9 @@ impl RepoView {
                 tr("设置并拉取"),
                 window,
                 cx,
-                move |this, window, cx| this.run_pull(Some(candidate.clone()), mode, window, cx),
+                move |this, window, cx| {
+                    this.run_pull(Some(candidate.clone()), mode, expect.clone(), window, cx)
+                },
             );
         } else {
             let text = tf!("{branch} 未设置上游，远程无同名分支。", branch);
@@ -645,22 +689,17 @@ impl RepoView {
         &mut self,
         upstream: Option<String>,
         mode: PullMode,
+        expect: write::Expect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.app.read(cx).settings.pull_autostash && self.has_tracked_changes() {
-            self.run_pull_now(upstream, mode, true, window, cx);
+            self.run_pull_now(upstream, mode, true, expect, window, cx);
             return;
         }
-        self.with_local_changes(
-            tr("拉取"),
-            tr("不贮藏，直接拉取"),
-            window,
-            cx,
-            move |this, stash, window, cx| {
-                this.run_pull_now(upstream.clone(), mode, stash, window, cx)
-            },
-        );
+        self.with_local_changes_for_pull(window, cx, move |this, stash, window, cx| {
+            this.run_pull_now(upstream.clone(), mode, stash, expect.clone(), window, cx)
+        });
     }
 
     /// 拉取菜单里的「拉取前自动贮藏本地修改」：开、关。
@@ -677,6 +716,7 @@ impl RepoView {
         upstream: Option<String>,
         mode: PullMode,
         autostash: bool,
+        expect: write::Expect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -686,7 +726,7 @@ impl RepoView {
             autostash,
             upstream,
         };
-        let ask = WriteAsk::new(&self.entry.path, Write::Pull(pull));
+        let ask = WriteAsk::new(&self.entry.path, Write::Pull(pull)).expect(expect);
         self.run_write(
             tr("拉取"),
             ask,
@@ -725,7 +765,19 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ask = WriteAsk::new(&self.entry.path, Write::Push(push.clone()));
+        self.run_push_expect(label, push, write::Expect::default(), window, cx);
+    }
+
+    /// 同 [`Self::run_push`]，带写前核对（强推核对本地分支还在预览时的位置）。
+    pub(super) fn run_push_expect(
+        &mut self,
+        label: &'static str,
+        push: write::Push,
+        expect: write::Expect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = WriteAsk::new(&self.entry.path, Write::Push(push.clone())).expect(expect);
         self.run_write_with(
             label,
             ask,
@@ -925,11 +977,43 @@ impl RepoView {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let details = [
+            tr("改动与检出目标冲突时不执行，原改动保留。"),
+            tr("贮藏改动（含未跟踪文件），完成后自动恢复；恢复有冲突时贮藏保留在侧栏中。"),
+        ];
+        self.ask_local_changes(what.into(), keep, details, window, cx, run);
+    }
+
+    /// 拉取前问怎么处理本地修改：拉取用 git 自己的 `--autostash`，只收已跟踪文件的改动。
+    fn with_local_changes_for_pull(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let details = [
+            tr("改动与拉取的内容冲突时不执行，原改动保留。"),
+            tr(
+                "贮藏已跟踪文件的改动（未跟踪文件不动），完成后自动恢复；恢复有冲突时贮藏保留在侧栏中。",
+            ),
+        ];
+        let keep = tr("不贮藏，直接拉取");
+        self.ask_local_changes(tr("拉取").into(), keep, details, window, cx, run);
+    }
+
+    fn ask_local_changes(
+        &mut self,
+        what: SharedString,
+        keep: &'static str,
+        [keep_detail, stash_detail]: [&'static str; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if !self.has_tracked_changes() {
             run(self, false, window, cx);
             return;
         }
-        let what: SharedString = what.into();
         let count = self.status.as_ref().map_or(0, |s| s.entries.len());
         let choose = super::dialogs::Choose {
             title: tr("工作区有未提交的改动").into(),
@@ -940,15 +1024,8 @@ impl RepoView {
             )
             .into(),
             options: vec![
-                (
-                    keep.into(),
-                    tr("改动与检出目标冲突时不执行，原改动保留。").into(),
-                ),
-                (
-                    tr("先贮藏，完成后恢复").into(),
-                    tr("贮藏改动（含未跟踪文件），完成后自动恢复；恢复有冲突时贮藏保留在侧栏中。")
-                        .into(),
-                ),
+                (keep.into(), keep_detail.into()),
+                (tr("先贮藏，完成后恢复").into(), stash_detail.into()),
             ],
             selected: usize::from(self.app.read(cx).settings.stash_before_switch),
             checks: Vec::new(),
@@ -1032,9 +1109,11 @@ impl RepoView {
     }
 
     fn checkout_remote_now(&mut self, remote: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((remote_name, local)) = remote.split_once('/') else {
+        // 按配置的远程拆（远程名里可以有 `/`）
+        let Some((remote_name, local)) = self.split_remote_ref(remote) else {
             return;
         };
+        let (remote_name, local) = (remote_name.as_str(), local.as_str());
         match self.refs.branches.iter().find(|b| b.name == local) {
             None => self.track_remote(local.to_string(), remote.to_string(), window, cx),
             Some(branch) if branch.upstream.as_deref() == Some(remote) => {
@@ -1099,19 +1178,32 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let description = tf!("删除本地分支 {name}，远程同名分支不受影响。", name);
+        let tip = self.branch_tip(&name);
         self.confirm(
             tr("删除分支？"),
             description,
             tr("删除"),
             window,
             cx,
-            move |this, window, cx| this.run_delete_branch(name.clone(), false, window, cx),
+            move |this, window, cx| {
+                this.run_delete_branch(name.clone(), tip.clone(), false, window, cx)
+            },
         );
     }
 
+    /// 本地分支 `name` 现在指着哪（缓存的引用里的）。
+    fn branch_tip(&self, name: &str) -> Option<String> {
+        (self.refs.branches.iter())
+            .find(|branch| branch.name == name)
+            .map(|branch| branch.target.clone())
+    }
+
+    /// 删一个本地分支。`tip` 是确认框打开时它指着的提交：kuaid 核对还是它才删（确认期间又提交了的
+    /// 不删），删成了按它存进「找回提交」（git 连 reflog 一起删）。
     fn run_delete_branch(
         &mut self,
         name: String,
+        tip: Option<String>,
         force: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1120,14 +1212,16 @@ impl RepoView {
             names: vec![name.clone()],
             force,
         };
-        let ask = WriteAsk::new(&self.entry.path, Write::BranchDelete(delete));
-        // 删掉以后 git 连它的 reflog 一起删：先记下它指着哪，删成了存进「找回提交」
-        let tip = self
-            .refs
-            .branches
-            .iter()
-            .find(|branch| branch.name == name)
-            .map(|branch| branch.target.clone());
+        let expect = write::Expect {
+            revs: (tip.iter())
+                .map(|id| write::Rev {
+                    rev: format!("refs/heads/{name}"),
+                    id: Some(id.clone()),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let ask = WriteAsk::new(&self.entry.path, Write::BranchDelete(delete)).expect(expect);
         self.run_write_with(
             tr("删除分支"),
             ask,
@@ -1158,18 +1252,16 @@ impl RepoView {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        let tip = self
-            .refs
-            .branches
-            .iter()
-            .find(|branch| branch.name == name)
-            .map(|branch| branch.target.clone());
+        let tip = self.branch_tip(&name);
         // 同名的远程分支：`origin/name` 这样的
         let remote_same: Vec<String> = self
             .refs
             .remotes
             .iter()
-            .filter(|remote| remote.name.split_once('/').is_some_and(|(_, b)| b == name))
+            .filter(|remote| {
+                self.split_remote_ref(&remote.name)
+                    .is_some_and(|(_, b)| b == name)
+            })
             .map(|remote| remote.name.clone())
             .collect();
         let range = vec![
@@ -1193,6 +1285,13 @@ impl RepoView {
                     _ => tr("此分支有未合并到其他分支的提交。").to_string(),
                 };
                 let mut rows = vec![match only.total {
+                    // 数不出来：不能写成「无」
+                    _ if only.error.is_some() => Row::new(
+                        Tone::Warn,
+                        IconName::GitCommitHorizontal,
+                        "只在此分支",
+                        tr("无法读取，可能有未合并的提交。"),
+                    ),
                     0 => Row::new(
                         Tone::Plain,
                         IconName::GitCommitHorizontal,
@@ -1238,7 +1337,9 @@ impl RepoView {
                     true,
                     window,
                     cx,
-                    move |this, window, cx| this.run_delete_branch(name.clone(), true, window, cx),
+                    move |this, window, cx| {
+                        this.run_delete_branch(name.clone(), tip.clone(), true, window, cx)
+                    },
                 );
             })
             .ok();
@@ -1574,6 +1675,8 @@ pub(super) struct OpEnd<T> {
     total: usize,
     done: Vec<String>,
     failed_step: String,
+    /// 没成时 kuaid 照样给的结果（做了一半时已改文件的撤销记录）
+    partial: Option<serde_json::Value>,
 }
 
 /// kuaid 记的一步换成 [`GitOutput`]（活动记录用）。
@@ -1667,13 +1770,14 @@ fn write_end(
         total: 0,
         done: Vec::new(),
         failed_step: String::new(),
+        partial: None,
     };
     let item = match last {
         Some(item) if item.state.finished() => item,
-        // 和 kuaid 的连接断了：写可能还在做，也可能做完了
+        // 和 kuaid 的连接断了：写可能还在做，也可能做完了（点了取消以后断的也一样）
         _ => {
             end.cancelled = cancelled;
-            end.push_unknown = push && !cancelled;
+            end.push_unknown = push;
             end.result = Err(match broken {
                 Some(err) => format!("{err:#}"),
                 None => tr("连接中断").into(),
@@ -1692,9 +1796,16 @@ fn write_end(
         }
         Some("cancelled") => {
             end.cancelled = true;
+            // 推送取消时正在推的那一步远程可能已经收了，前面推完的不会撤回：结果未知
+            end.push_unknown = push && item.steps.iter().any(|step| step.net);
+            end.done = (item.steps.iter())
+                .filter(|step| step.done && step.code == Some(0))
+                .map(|step| clip(step.command.clone()))
+                .collect();
             end.result = Err(tr("已取消").into());
         }
         _ => {
+            end.partial = item.data.clone();
             let failed = (item.steps.last()).filter(|step| step.done && step.code != Some(0));
             end.result = Err(match (item.message.clone(), failed) {
                 // kuaid 说了原因（参数不对，贮藏着切换没成时连放回的结果一起说）
@@ -1794,8 +1905,40 @@ fn output_text(out: &GitOutput) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Writing, clip, explain, identity_missing, strip_progress, tail, writing_key};
+    use super::{
+        Writing, clip, explain, identity_missing, strip_progress, tail, write_end, writing_key,
+    };
     use fr_core::stash::kept_autostash;
+
+    #[test]
+    fn 取消推送时远程结果未知() {
+        use fr_core::operation::{ItemState, OpItem, OpStep};
+        let step = |command: &str, code: Option<i32>| OpStep {
+            command: command.into(),
+            net: true,
+            done: true,
+            code,
+            ..Default::default()
+        };
+        let item = OpItem {
+            state: ItemState::Cancelled,
+            outcome: Some("cancelled".into()),
+            steps: vec![
+                step("git push -- a main", Some(0)),
+                step("git push -- b main", None),
+            ],
+            ..Default::default()
+        };
+        let end = write_end(Some(item.clone()), None, true, true, false, false);
+        assert!(end.cancelled && end.push_unknown);
+        assert_eq!(end.done.len(), 1);
+        // 不是推送：取消就是取消
+        let end = write_end(Some(item), None, true, false, false, false);
+        assert!(end.cancelled && !end.push_unknown);
+        // 点了取消以后断线：推送结果也未知
+        let end = write_end(None, None, true, true, false, false);
+        assert!(end.push_unknown);
+    }
 
     #[test]
     fn 认出没有提交作者() {

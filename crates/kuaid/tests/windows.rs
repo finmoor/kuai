@@ -486,9 +486,9 @@ fn 命令行_逐条() {
     let status: Value = serde_json::from_str(&ok(&["status", "--json"])).unwrap();
     assert_eq!(status["running"], true);
 
-    // 仓库、工作区
+    // 仓库、工作区（要是 Git 仓库：不是的话按它所在的仓库登记）
     let repo = home.dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
+    make_repo(&repo);
     let repo = repo.to_str().unwrap();
     ok(&["repo", "add", repo]);
     assert_eq!(ok(&["repo", "list", "-q"]), repo);
@@ -668,7 +668,15 @@ fn 命令行_逐条() {
             .any(|line| line.trim() == "built")
     });
     // 归档：存下再结束，列出、查看、删除
-    let archived = ok(&["session", "archive", &built, "--name", "构建记录", "-q"]);
+    let archived = ok(&[
+        "session",
+        "archive",
+        &built,
+        "--name",
+        "构建记录",
+        "-q",
+        "--yes",
+    ]);
     assert_eq!(ok(&["archive", "list", "-q"]), archived);
     let shown: Value =
         serde_json::from_str(&ok(&["archive", "show", "构建记录", "--json"])).unwrap();
@@ -696,7 +704,7 @@ fn 命令行_逐条() {
     assert_eq!(shown(&second)["label"], "构建 #2");
     let named = ok(&["session", "new", "--cwd", repo, "--name", "后端", "-q"]);
     assert_eq!(shown(&named)["name"], "后端");
-    let archived = ok(&["session", "archive", "后端", "-q"]);
+    let archived = ok(&["session", "archive", "后端", "-q", "--yes"]);
     let info: Value = serde_json::from_str(&ok(&["archive", "show", &archived, "--json"])).unwrap();
     assert_eq!(info["name"], "后端");
     ok(&["archive", "delete", &archived, "--yes"]);
@@ -782,7 +790,7 @@ fn 命令行_逐条() {
     assert_eq!(shown("web")["secret"], "usable");
     ok(&["host", "set", "web", "--password-auth", "no"]);
     assert_eq!(shown("web")["secret"], "absent");
-    ok(&["host", "secret", "delete", "web"]);
+    ok(&["host", "secret", "delete", "web", "--yes"]);
     // 找不到的主机；移除要确认；跳板机移除后，经它连的改成直接连
     let (code, _, err) = run(&["host", "show", "没有"]);
     assert_eq!(code, 1);
@@ -1938,8 +1946,10 @@ fn 仅一次的任务_试运行还开着_到点照样运行() {
         !scheduled.is_null()
     });
     assert_eq!(scheduled["outcome"], "started", "{scheduled}");
-    let file = client.call("task.get", json!({}));
-    assert_eq!(file["tasks"][0]["enabled"], false, "到点运行后停用");
+    // 命令输完才用掉一次性的计划
+    wait_until("到点运行后停用", || {
+        client.call("task.get", json!({}))["tasks"][0]["enabled"] == false
+    });
 }
 
 /// 假的 Claude Code：粘进提示词以后干一阵活（ping 每秒一行），干完停在输入上，一直不退出。
@@ -3130,6 +3140,18 @@ fn 命令行_仓库状态_获取_拉取() {
     let (code, _, err) = run(&["repo", "pull", r"C:\no\such\dir"]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("未找到仓库"), "{err}");
+
+    // 全都跳过（分叉的不能快进）：一个都没拉取，退出码 1
+    let (code, out, err) = run(&["repo", "pull", "diverged"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("diverged  与上游分叉"), "{out}");
+    assert!(err.contains("未拉取"), "{err}");
+    // 读不了的仓库：照样列出来，退出码 1
+    std::fs::remove_dir_all(behind.join(".git")).unwrap();
+    let (code, out, err) = run(&["repo", "status"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("diverged"), "{out}");
+    assert!(err.contains("读取失败"), "{err}");
 }
 
 /// 假的 Claude Code（C# 写的 `claude.exe`：进程名就是 claude，kuaid 认得出）：在 `CLAUDE_CONFIG_DIR`
@@ -3182,7 +3204,11 @@ class FakeClaude {
         File.Delete(reg);
     }
 
+    // 和真的一样：横线框着的输入框，下面一行状态行（恢复时只认这里写的模式）；光标停在最后的「> 」后面
     static void Prompt() {
+        Console.WriteLine("────────────────");
+        Console.WriteLine("> ");
+        Console.WriteLine("────────────────");
         Console.WriteLine("  auto mode on (shift+tab to cycle)");
         Console.Write("> ");
     }

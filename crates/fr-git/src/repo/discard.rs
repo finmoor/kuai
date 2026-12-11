@@ -6,7 +6,6 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
-use fr_core::workfile::Snap;
 use fr_core::write::{Overwritten, UndoOverwrite, Write, WriteAsk};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -110,36 +109,51 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_write(label, ask, window, cx, move |this, data, window, cx| {
+        let on_done: super::ops::OnWritten = Box::new(move |this, result, window, cx| {
+            let (data, partial) = match result {
+                Ok(data) => (data, false),
+                // 做了一半没成：照常报错；已改的文件 kuaid 存过，照样能撤销
+                Err(text) => {
+                    this.failure(label, text, window, cx);
+                    (this.partial.take(), true)
+                }
+            };
             let record = (data
                 .and_then(|mut data| data.get_mut("overwritten").map(std::mem::take)))
             .and_then(|record| serde_json::from_value::<Overwritten>(record).ok());
             if let Some(record) = record {
-                this.overwritten(label, record, done, look, window, cx);
+                let done = match partial {
+                    true => tf!("{label}未全部完成，已改动的文件可以撤销。", label),
+                    false => done,
+                };
+                this.overwritten(label, record, done, look, partial, window, cx);
             }
         });
+        self.run_write_with(label, ask, window, cx, on_done);
     }
 
-    /// 覆盖做完了：记下撤销用的，弹带「撤销」的通知。
+    /// 覆盖做完了（`partial`：做了一半）：记下撤销用的，弹带「撤销」的通知。
+    #[allow(clippy::too_many_arguments)]
     fn overwritten(
         &mut self,
         label: &'static str,
         record: Overwritten,
         done: String,
         look: Option<String>,
+        partial: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lost = (record.before.iter().zip(&record.after))
-            .filter(|(b, a)| b != a && (**b == Snap::Unknown || **a == Snap::Unknown))
-            .count();
+        // 符号链接、可执行位 kuaid 都存了（旧版 kuaid 存不了链接）；剩下目录这类放不回去的
+        let lost = record.lost();
         let unmerge = record.unmerge;
         self.discarded = Some(Discarded { label, record });
         let text = match (unmerge, lost) {
+            _ if partial => done.clone(),
             (true, _) => tf!("{done}，部分文件有冲突。", done = done.as_str()),
             (false, 0) => done.clone(),
             (false, lost) => tf!(
-                "{done}（{lost} 个链接或目录无法撤销）",
+                "{done}（{lost} 个文件无法撤销）",
                 done = done.as_str(),
                 lost
             ),
@@ -148,7 +162,7 @@ impl RepoView {
             self.show_changes(cx);
         }
         let view = cx.entity().downgrade();
-        let kind = match unmerge {
+        let kind = match unmerge || partial {
             true => NotificationType::Warning,
             false => NotificationType::Success,
         };
@@ -188,15 +202,15 @@ impl RepoView {
     }
 
     /// 撤销上一次丢弃（通知里的「撤销」、本地修改里的 Ctrl+Z）：交给 kuaid，丢弃后又被改过的文件
-    /// 不放回，工作区和暂存区有一处对不上就一样都不动。没做成（连接出错）的撤销记录留着，稍后还能再点。
+    /// 不放回，工作区和暂存区有一处对不上就一样都不动。做成了才用掉撤销记录和通知：没派发出去
+    /// （仓库忙）、核对没过（文件后来改过）、出错的都留着，处理好了还能再点。
     pub(super) fn undo_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(discarded) = self.discarded.take() else {
+        let Some(discarded) = &self.discarded else {
             return;
         };
-        window.remove_notification::<DiscardNote>(cx);
-        let label = discarded.label;
+        let (label, record) = (discarded.label, discarded.record.clone());
         let undo = Write::UndoOverwrite(UndoOverwrite {
-            record: discarded.record.clone(),
+            record: record.clone(),
         });
         let ask = WriteAsk::new(&self.entry.path, undo);
         let name = tf!("撤销{label}", label);
@@ -205,11 +219,15 @@ impl RepoView {
             ask,
             window,
             cx,
-            Box::new(move |this, result, window, cx| {
-                if let Err(text) = result {
-                    this.discarded = Some(discarded);
-                    this.failure(&name, text, window, cx);
+            Box::new(move |this, result, window, cx| match result {
+                Ok(_) => {
+                    // 期间又丢弃了一次的，那条新记录留着
+                    if this.discarded.as_ref().is_some_and(|d| d.record == record) {
+                        this.discarded = None;
+                        window.remove_notification::<DiscardNote>(cx);
+                    }
                 }
+                Err(text) => this.failure(&name, text, window, cx),
             }),
         );
     }

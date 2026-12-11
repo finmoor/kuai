@@ -21,7 +21,7 @@ mod windows;
 mod workspace;
 mod worktree_page;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fr_chat::chat;
 use fr_git::repo;
@@ -373,21 +373,32 @@ fn remove_kuai_files(root: &std::path::Path) -> bool {
 }
 
 /// 测试实例（设了 `FR_SETTINGS`）没另设 `FR_KUAID_HOME` 时，给它在设置文件旁边单独一套本机
-/// kuaid 的状态（`kuaid-home`）。不然本机的 kuaid、工作区、主机列表和日常在用的是同一份：测试设置
-/// 里的主机列表一交过去，日常的就被换掉，失去主机的仓库也从工作区里删掉。要和日常的共用，把
-/// `FR_KUAID_HOME` 明确设成那一套。
+/// kuaid 的状态（见 [`kuaid_home_for`]）。不然本机的 kuaid、工作区、主机列表和日常在用的是同一份：
+/// 测试设置里的主机列表一交过去，日常的就被换掉，失去主机的仓库也从工作区里删掉。要和日常的共用，
+/// 把 `FR_KUAID_HOME` 明确设成那一套。反过来只设了 `FR_KUAID_HOME` 的，设置文件也放进那个目录：
+/// 日常的设置里记的标签页、主机偏好会照这一套的主机名单被清掉。
 fn isolate_test_instance() {
-    let Some(settings) = std::env::var_os("FR_SETTINGS").filter(|path| !path.is_empty()) else {
-        return;
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let (key, value) = match (set("FR_SETTINGS"), set("FR_KUAID_HOME")) {
+        (Some(settings), None) => ("FR_KUAID_HOME", kuaid_home_for(Path::new(&settings))),
+        (None, Some(home)) => (
+            "FR_SETTINGS",
+            PathBuf::from(home).join("kuai-settings.json"),
+        ),
+        _ => return,
     };
-    if std::env::var_os("FR_KUAID_HOME").is_some_and(|dir| !dir.is_empty()) {
-        return;
-    }
-    let home = PathBuf::from(settings)
-        .parent()
-        .map_or_else(|| PathBuf::from("kuaid-home"), |dir| dir.join("kuaid-home"));
     // SAFETY: 启动的第一件事，这时还没有别的线程在读环境变量
-    unsafe { std::env::set_var("FR_KUAID_HOME", &home) };
+    unsafe { std::env::set_var(key, value) };
+}
+
+/// 设置文件 `settings` 配的本机 kuaid 主目录：放在它旁边，同一个目录里的几份设置各用各的
+/// （`settings.json` 是 `kuaid-home`，`b.json` 是 `kuaid-home-b`）。单实例也是按设置文件分的。
+fn kuaid_home_for(settings: &Path) -> PathBuf {
+    let dir = settings.parent().map(Path::to_path_buf).unwrap_or_default();
+    match settings.file_stem().and_then(|stem| stem.to_str()) {
+        None | Some("settings") => dir.join("kuaid-home"),
+        Some(stem) => dir.join(format!("kuaid-home-{stem}")),
+    }
 }
 
 /// Linux：桌面启动这个进程时给的激活令牌（Wayland 的 `XDG_ACTIVATION_TOKEN`、X11 的
@@ -676,4 +687,26 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod isolate_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn 同一个目录里的几份设置各用各的_kuaid() {
+        let dir = PathBuf::from("t");
+        assert_eq!(
+            super::kuaid_home_for(&dir.join("settings.json")),
+            dir.join("kuaid-home")
+        );
+        assert_eq!(
+            super::kuaid_home_for(&dir.join("b.json")),
+            dir.join("kuaid-home-b")
+        );
+        assert_eq!(
+            super::kuaid_home_for(Path::new("settings.json")),
+            PathBuf::from("kuaid-home")
+        );
+    }
 }

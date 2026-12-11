@@ -199,6 +199,7 @@ impl Changes {
                     }
                     let single = &this.changes.single_scroll;
                     single.scroll_to_item(0, ScrollStrategy::Top);
+                    this.keep_selection_visible(cx);
                     cx.notify();
                 }
             });
@@ -608,6 +609,59 @@ impl RepoView {
         }
     }
 
+    /// 过滤、收起目录、全选以后：选中的只留看得见的，批量暂存、丢弃不碰看不见的文件。多选里只剩
+    /// 一个就改成单选它；选中的那个看不见了换到看得见的（多选里的优先，没有就选第一个看得见的）。
+    pub(super) fn keep_selection_visible(&mut self, cx: &mut Context<Self>) {
+        let single = self.single_list_on(cx);
+        let Some((area, path)) = self.changes.selected.clone() else {
+            return;
+        };
+        // 看得见的文件：（路径，在哪一份清单里的下标）
+        let visible: Vec<(String, usize)> = match single {
+            true => (self.single_order(cx).into_iter())
+                .map(|ix| (self.changes.single[ix].path.clone(), ix))
+                .collect(),
+            false => {
+                let list = self.changes.list(area);
+                (self.file_order(area, cx).into_iter())
+                    .map(|ix| (list[ix].path.clone(), ix))
+                    .collect()
+            }
+        };
+        let had_multi = !self.changes.multi.is_empty();
+        let kept: BTreeSet<String> = (visible.iter())
+            .filter(|(p, _)| self.changes.multi.contains(p))
+            .map(|(p, _)| p.clone())
+            .collect();
+        self.changes.multi = if kept.len() > 1 {
+            kept.clone()
+        } else {
+            BTreeSet::new()
+        };
+        // 选中的那个该是谁：多选过的在剩下的里面挑，没有多选过的就是它自己
+        let primary_shown = visible.iter().any(|(p, _)| *p == path);
+        let fine = match had_multi {
+            false => primary_shown,
+            true => kept.contains(&path) || (kept.is_empty() && primary_shown),
+        };
+        if fine {
+            return;
+        }
+        let next = (visible.iter())
+            .find(|(p, _)| kept.contains(p))
+            .or_else(|| visible.first())
+            .cloned();
+        match (next, single) {
+            (Some((_, ix)), true) => self.select_single(ix, cx),
+            (Some((p, ix)), false) => self.select_file(area, p, ix, cx),
+            (None, _) => {
+                // 一个都看不见：不选，免得按键作用到藏起来的文件
+                self.changes.selected = None;
+                self.changes.diff = None;
+            }
+        }
+    }
+
     fn select_file(&mut self, area: Area, path: String, ix: usize, cx: &mut Context<Self>) {
         let same = self.changes.selected.as_ref() == Some(&(area, path.clone()));
         self.changes.selected = Some((area, path));
@@ -718,12 +772,13 @@ impl RepoView {
             }
             "a" if m.control || m.platform => {
                 if let Some((area, _)) = &self.changes.selected {
-                    // 全选这一栏里列出来的（过滤掉的、藏起来的不算）
+                    // 全选这一栏里看得见的（过滤掉的、藏起来的、收起的目录里的不算）
                     let list = self.changes.list(*area);
-                    let shown = self.shown_entries(*area, cx);
+                    let shown = self.file_order(*area, cx);
                     let all: BTreeSet<String> =
                         shown.iter().map(|ix| list[*ix].path.clone()).collect();
                     self.changes.multi = if all.len() > 1 { all } else { BTreeSet::new() };
+                    self.keep_selection_visible(cx);
                     cx.notify();
                 }
             }
@@ -1129,6 +1184,10 @@ impl RepoView {
                         .ok();
                 });
                 this.changes.diff = Some(match result {
+                    // 太大没给内容：不能当成没有改动
+                    Ok(read) if read.omitted > 0 => {
+                        StageDiff::failed(area, entry, diff_tools::too_large(), scroll)
+                    }
                     Ok(read) => StageDiff::new(area, entry, &read.patch, scroll)
                         .with_basis(ask.clone(), read.rev.clone()),
                     Err(err) => StageDiff::failed(area, entry, format!("{err:#}").into(), scroll),
@@ -1312,10 +1371,20 @@ impl RepoView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (resolve_view, mark_view) = (view.clone(), view.clone());
             let (resolve_path, mark_path) = (path.clone(), path.clone());
+            // 回车等于不破坏数据的主按钮「解决冲突…」（和别的确认框一个规矩）
+            let (enter_view, enter_path) = (view.clone(), path.clone());
             alert
                 .title(tr("文件中仍有冲突标记"))
                 .description(text.clone())
-                .on_ok(|_, _, _| false)
+                .on_ok(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    enter_view
+                        .update(cx, |this, cx| {
+                            this.open_merge_editor(enter_path.clone(), window, cx)
+                        })
+                        .ok();
+                    false
+                })
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -1400,8 +1469,9 @@ impl RepoView {
             .unstaged
             .iter()
             .any(|e| e.unstaged == Some(Kind::Conflicted));
-        // 藏起来的未跟踪文件也不跟着暂存：看不见的东西不该被加进去
-        let hide = self.hidden_untracked(cx) > 0;
+        // 藏起来的未跟踪文件也不跟着暂存：看不见的东西不该被加进去。按设置定，不按列出来的数：列表
+        // 最多两万条，藏着的可能都在后面（冲突的 kuaid 全部暂存时自己排除）
+        let hide = self.hide_untracked(cx);
         if conflicts {
             // 冲突的在这里就挑出去：交给 stage_files 的要是只剩一个，它会直接 git add，冲突的那个
             // 也就被标成已解决了（只有一个文件冲突时就是这样）
@@ -2447,6 +2517,7 @@ impl RepoView {
                                 if !this.changes.folded.remove(&key) {
                                     this.changes.folded.insert(key.clone());
                                 }
+                                this.keep_selection_visible(cx);
                                 cx.notify();
                             }));
                         return Some(
@@ -2672,6 +2743,14 @@ impl RepoView {
         // 单列表里没有「全部暂存」：说勾方框
         let single = self.single_list_on(cx);
         let hint: Option<SharedString> = match (amend, staged, unstaged) {
+            // 列表截断了：后面没列出来的看不到，说一声（全部暂存时冲突的由主机排除）
+            _ if self.files_truncated => Some(
+                tf!(
+                    "改动的文件超过 {n} 个，只列出了前 {n} 个",
+                    n = fr_core::repo::MAX_FILES
+                )
+                .into(),
+            ),
             (_, _, 0) | (false, 0, _) => None,
             (_, _, n) => Some(tf!("{n} 个文件的改动未暂存，不会提交", n).into()),
         };

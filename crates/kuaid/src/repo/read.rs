@@ -642,11 +642,16 @@ pub fn compare(root: &Path, ask: &CompareAsk) -> Result<CompareResult> {
             .filter_map(super::history::parse_record)
             .collect())
     };
+    let base = ["merge-base", "--", &ask.base, &ask.other].map(String::from);
+    let base = String::from_utf8_lossy(&git_ok(root, base.to_vec(), None))
+        .trim()
+        .to_string();
     Ok(CompareResult {
         ahead: ahead as u32,
         behind: behind as u32,
         ahead_commits: only(&ask.other, &ask.base)?,
         behind_commits: only(&ask.base, &ask.other)?,
+        merge_base: (!base.is_empty()).then_some(base),
     })
 }
 
@@ -796,15 +801,179 @@ pub fn patch_export(root: &Path, ask: &ExportAsk) -> Result<Vec<u8>> {
                 return Err(bad("range"));
             };
             let mut extra = vec!["-M".to_string()];
+            // -R 时 git 把前缀也换过来（`b/… a/…`）：反着给，出来照常是 `a/… b/…`
+            if ends.iter().any(|arg| arg == "-R") {
+                extra.extend(SWAPPED.map(String::from));
+            }
             extra.extend(ends);
-            diff(extra, &[])?
+            let patch = diff(extra, &[])?;
+            match (from, to) {
+                (End::Commit(rev), End::Worktree) => with_untracked(root, patch, rev, false)?,
+                (End::Worktree, End::Commit(rev)) => with_untracked(root, patch, rev, true)?,
+                _ => patch,
+            }
         }
     })
 }
 
+/// 提交和工作区之间的补丁跟比较页的清单一致：`git diff` 不列没跟踪的文件，补上（工作区当基准时
+/// `reverse`，成了删除）；提交里有、取消了跟踪还在磁盘上的（`git rm --cached`）`git diff` 说删了，
+/// 换成提交里的版本和磁盘上的文件比。
+fn with_untracked(root: &Path, patch: Vec<u8>, rev: &str, reverse: bool) -> Result<Vec<u8>> {
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let listed = git(root, args.map(String::from).to_vec(), None)?;
+    // 以 `/` 结尾的是没跟踪的仓库（子模块还没加进来）：不展开
+    let untracked: Vec<String> = (listed.split(|b| *b == 0))
+        .filter(|path| !path.is_empty() && !path.ends_with(b"/"))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    if untracked.is_empty() {
+        return Ok(patch);
+    }
+    if untracked.len() > EXPORT_UNTRACKED {
+        return Err(bad(&fr_core::tf!(
+            "未跟踪的文件超过 {max} 个，未导出。请先暂存或忽略其中一部分。",
+            max = EXPORT_UNTRACKED
+        )));
+    }
+    let args = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", rev];
+    let tree = git(root, args.map(String::from).to_vec(), None)?;
+    let committed: std::collections::HashSet<&[u8]> = tree.split(|b| *b == 0).collect();
+    let (detached, fresh): (Vec<String>, Vec<String>) =
+        (untracked.into_iter()).partition(|path| committed.contains(path.as_bytes()));
+    // `git diff` 里说删了（反过来是新增）的那几个拿掉，换成按磁盘比的
+    let mut out = Vec::with_capacity(patch.len());
+    let mut at = 0usize;
+    for file in diff::index(&patch) {
+        if detached.contains(&file.path) {
+            let start = file.start as usize;
+            out.extend_from_slice(&patch[at..start]);
+            at = start + file.len as usize;
+        }
+    }
+    out.extend_from_slice(&patch[at..]);
+    if !detached.is_empty() {
+        let blobs = git(root, compare::store_args(&detached), None)?;
+        let blobs: Vec<String> = (String::from_utf8_lossy(&blobs).lines())
+            .map(|line| line.trim().to_string())
+            .collect();
+        if blobs.len() != detached.len() {
+            bail!("hash-object");
+        }
+        for (path, blob) in detached.iter().zip(&blobs) {
+            let old = format!("{rev}:{path}");
+            let mut args: Vec<String> = EXPORT.map(String::from).to_vec();
+            match reverse {
+                true => args.extend([blob.clone(), old]),
+                false => args.extend([old, blob.clone()]),
+            }
+            out.extend(compare::name_blob(
+                &run_diff(root, args, false)?,
+                blob,
+                path,
+            ));
+        }
+    }
+    for path in &fresh {
+        let mut args = fr_core::patch::untracked_args(path);
+        args.insert(1, "--binary".into());
+        if reverse {
+            // 前缀反着给（见上面），放在原来的前缀后面才算数
+            let at = args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(args.len());
+            args.splice(at..at, ["-R"].into_iter().chain(SWAPPED).map(String::from));
+        }
+        out.extend(run_diff(root, args, true)?);
+    }
+    Ok(out)
+}
+
+/// `-R` 时给的前缀：git 会把它们换过来。
+const SWAPPED: [&str; 2] = ["--src-prefix=b/", "--dst-prefix=a/"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 比较页导出提交到工作区的补丁：没跟踪的文件带上，取消了跟踪还在磁盘上的算修改；两端换过来
+    /// 是反的。
+    #[test]
+    fn 导出提交到工作区的补丁带上没跟踪的文件() {
+        let dir = crate::files::tests::TempDir::new();
+        let root = dir.0.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| fr_core::git::run(&root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "t"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "core.autocrlf", "false"]);
+        std::fs::write(root.join("kept.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("same.txt"), "x\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "1"]);
+        let head = String::from_utf8(run(&["rev-parse", "HEAD"])).unwrap();
+        let head = head.trim().to_string();
+        run(&["rm", "-q", "--cached", "kept.txt"]);
+        std::fs::write(root.join("kept.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
+        let export = |from: End, to: End| {
+            let ask = ExportAsk {
+                repo: String::new(),
+                source: PatchSource::Range {
+                    from,
+                    to,
+                    merge_base: false,
+                },
+            };
+            String::from_utf8(patch_export(&root, &ask).unwrap()).unwrap()
+        };
+        let patch = export(End::Commit(head.clone()), End::Worktree);
+        assert!(patch.contains("+fresh"), "{patch}");
+        assert!(
+            patch.contains("diff --git a/kept.txt b/kept.txt"),
+            "{patch}"
+        );
+        assert!(patch.contains("-two\n+TWO"), "{patch}");
+        assert!(!patch.contains("deleted file"), "{patch}");
+        assert!(!patch.contains("same.txt"), "{patch}");
+        // 两端换过来：新文件成了删除，修改反过来
+        let back = export(End::Worktree, End::Commit(head));
+        assert!(back.contains("-fresh"), "{back}");
+        assert!(back.contains("-TWO\n+two"), "{back}");
+        assert!(!back.contains("new file"), "{back}");
+        assert!(!back.contains(" b/new.txt a/new.txt"), "{back}");
+    }
+
+    /// 比较两端时带上共同祖先：「从共同祖先比较」的旧图、追溯按它取。
+    #[test]
+    fn 比较两个分支带上共同祖先() {
+        let dir = crate::files::tests::TempDir::new();
+        let root = dir.0.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| {
+            let out = fr_core::git::run(&root, args).unwrap();
+            String::from_utf8(out).unwrap().trim().to_string()
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "t"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        let fork = run(&["rev-parse", "HEAD"]);
+        run(&["commit", "-q", "--allow-empty", "-m", "main"]);
+        run(&["checkout", "-q", "-b", "side", &fork]);
+        run(&["commit", "-q", "--allow-empty", "-m", "side"]);
+        let ask = CompareAsk {
+            repo: String::new(),
+            base: "main".into(),
+            other: "side".into(),
+            limit: None,
+        };
+        let result = compare(&root, &ask).unwrap();
+        assert_eq!((result.behind, result.ahead), (1, 1));
+        assert_eq!(result.merge_base.as_deref(), Some(fork.as_str()));
+    }
 
     #[test]
     fn 视图里的起点不能当成选项() {

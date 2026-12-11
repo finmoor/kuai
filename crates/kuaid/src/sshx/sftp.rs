@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,6 +71,8 @@ const OPEN_READ: u32 = 0x01;
 const OPEN_WRITE: u32 = 0x02;
 const OPEN_CREATE: u32 = 0x08;
 const OPEN_TRUNCATE: u32 = 0x10;
+/// 和 [`OPEN_CREATE`] 一起：已经有了就失败
+const OPEN_EXCL: u32 = 0x20;
 
 const ATTR_SIZE: u32 = 0x1;
 const ATTR_OWNER: u32 = 0x2;
@@ -90,6 +92,8 @@ struct Attrs {
     size: Option<u64>,
     mode: Option<u32>,
     mtime: Option<u32>,
+    /// 属主、属组（只读，设属性时不带）
+    owner: Option<(u32, u32)>,
 }
 
 impl Attrs {
@@ -191,7 +195,7 @@ impl<'a> In<'a> {
             attrs.size = Some(self.u64()?);
         }
         if flags & ATTR_OWNER != 0 {
-            self.take(8)?;
+            attrs.owner = Some((self.u32()?, self.u32()?));
         }
         if flags & ATTR_MODE != 0 {
             attrs.mode = Some(self.u32()?);
@@ -279,6 +283,8 @@ pub struct Client {
     early: HashMap<u32, (u8, Vec<u8>)>,
     /// 读写出过错：不再留着复用
     broken: bool,
+    /// 连的时候这台主机连到哪、怎么登录（[`super::route_sig`]）：主机改过就不再复用
+    sig: String,
 }
 
 impl Drop for Client {
@@ -341,6 +347,7 @@ impl Client {
             posix_rename: false,
             early: HashMap::new(),
             broken: false,
+            sig: super::route_sig(&dial.store, host),
         };
         // 握手：等到这里才算登录上了（中间可能在问密码、确认主机密钥）
         let hello = [&5u32.to_be_bytes()[..], &[kind::INIT], &3u32.to_be_bytes()].concat();
@@ -488,7 +495,8 @@ impl Client {
                 let name = body.text()?;
                 body.bytes()?;
                 let attrs = body.attrs()?;
-                if name != "." && name != ".." {
+                // 带 `/` 的、`..` 这样的名字拼出来的路径会走出这个目录：不列
+                if fr_core::protocol::sftp_listable(&name) {
                     entries.push(attrs.entry(name));
                 }
             }
@@ -567,11 +575,103 @@ impl Client {
         let reply = self.call(kind::OPEN, body)?;
         Ok(In(&expect(reply, kind::HANDLE)?).bytes()?.to_vec())
     }
+
+    /// 在 `path` 旁边新建一个这次独用的临时文件（[`part_path`]）来写；建不了是 None。
+    fn create_temp(&mut self, path: &str) -> Option<(Vec<u8>, String)> {
+        for _ in 0..3 {
+            let temp = part_path(path);
+            if let Ok(handle) = self.open(&temp, OPEN_WRITE | OPEN_CREATE | OPEN_EXCL) {
+                return Some((handle, temp));
+            }
+            if self.broken {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// 写好的 `temp` 换成 `to`（`to` 原来有的连同换掉）。主机不支持一步换掉的：原来的先挪到一边，
+    /// 新的就位了再删它，没就位就挪回来。
+    fn swap(&mut self, temp: &str, to: &str) -> Result<()> {
+        if self.posix_rename {
+            let body = Out::default().text(POSIX_RENAME).text(temp).text(to);
+            return done(self.call(kind::EXTENDED, body)?);
+        }
+        let rename = |client: &mut Client, from: &str, to: &str| {
+            done(client.call(kind::RENAME, Out::default().text(from).text(to))?)
+        };
+        if self.stat(to, false)?.is_none() {
+            return rename(self, temp, to);
+        }
+        let aside = part_path(to);
+        rename(self, to, &aside)?;
+        match rename(self, temp, to) {
+            Ok(()) => {
+                let _ = self.remove_file(&aside);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = rename(self, &aside, to);
+                Err(err)
+            }
+        }
+    }
+
+    /// 换不上去时（被别的程序占着、容器里单独挂载的文件）：把 `temp` 的内容原地写进 `to`。一块一块
+    /// 地来，慢，只在这时用。
+    fn fill(&mut self, temp: &str, to: &str) -> Result<()> {
+        let source = self.open(temp, OPEN_READ)?;
+        let target = match self.open(to, OPEN_WRITE | OPEN_TRUNCATE) {
+            Ok(target) => target,
+            Err(err) => {
+                let _ = self.call(kind::CLOSE, Out::default().bytes(&source));
+                return Err(err);
+            }
+        };
+        let mut at = 0u64;
+        let copied = loop {
+            let body = Out::default().bytes(&source).u64(at).u32(BLOCK as u32);
+            let reply = match self.call(kind::READ, body) {
+                Ok(reply) => reply,
+                Err(err) => break Err(err),
+            };
+            match status(&reply) {
+                Ok(Some((STATUS_EOF, _))) => break Ok(()),
+                Ok(_) => {}
+                Err(err) => break Err(err),
+            }
+            let data =
+                match expect(reply, kind::DATA).and_then(|body| Ok(In(&body).bytes()?.to_vec())) {
+                    Ok(data) => data,
+                    Err(err) => break Err(err),
+                };
+            if data.is_empty() {
+                break Ok(());
+            }
+            let body = Out::default().bytes(&target).u64(at).bytes(&data);
+            if let Err(err) = self.call(kind::WRITE, body).and_then(done) {
+                break Err(err);
+            }
+            at += data.len() as u64;
+        };
+        let closed = self.call(kind::CLOSE, Out::default().bytes(&target));
+        let _ = self.call(kind::CLOSE, Out::default().bytes(&source));
+        copied.and(closed.and_then(done))
+    }
 }
 
-/// 新文件没传完时在目标目录里叫这个（见 [`End::write_open`]）。
+/// 没传完时在目标旁边叫这个（见 [`End::write_open`]）：每次各起各的，同时往同一处传的不会写进
+/// 同一个临时文件。
 fn part_path(path: &str) -> String {
-    format!("{path}.kuaipart")
+    format!("{path}.{}.kuaipart", tag())
+}
+
+/// 临时文件名里那一段：这台电脑上不重。
+fn tag() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let token = fr_core::askpass::random_token();
+    format!("{}{serial:x}", &token[..8])
 }
 
 /// 路径后面接一段名字（两头都用 `/`）。
@@ -730,6 +830,62 @@ pub mod local {
         }
     }
 
+    /// 在 `path` 旁边新建一个这次独用的临时文件（[`part_path`]）来写；建不了是 None。
+    pub(super) fn create_temp(path: &str) -> Option<(std::fs::File, String)> {
+        for _ in 0..3 {
+            let temp = part_path(path);
+            let created = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(real(&temp));
+            if let Ok(file) = created {
+                return Some((file, temp));
+            }
+        }
+        None
+    }
+
+    /// 刚建的临时文件 `temp` 和原来的文件（`meta`）属主一样：换上去不会把别人的文件变成自己的。
+    pub(super) fn same_owner(meta: &std::fs::Metadata, temp: &str) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::symlink_metadata(real(temp))
+                .is_ok_and(|ours| (ours.uid(), ours.gid()) == (meta.uid(), meta.gid()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (meta, temp);
+            true
+        }
+    }
+
+    /// 原来的文件的权限位（来源没有时照它设）。
+    pub(super) fn mode_of(meta: &std::fs::Metadata) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            Some(meta.permissions().mode() & 0o7777)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
+    /// 换不上去时：把 `temp` 的内容原地写进 `to`（两个都是系统认的路径）。
+    pub(super) fn fill(temp: &str, to: &str) -> Result<()> {
+        let mut source = std::fs::File::open(temp).context(tr("读取文件失败"))?;
+        let mut target = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(to)
+            .with_context(|| tf!("无法写入 {path}", path = to))?;
+        std::io::copy(&mut source, &mut target).context(tr("写入文件失败"))?;
+        target.sync_all().context(tr("写入文件失败"))
+    }
+
     /// 传完后照来源设修改时间和权限，设不了不算错。
     pub fn finish(path: &str, mtime: u64, mode: u32) {
         let real = real(path);
@@ -831,6 +987,18 @@ impl Pool {
         }
     }
 
+    /// 这几台主机删了、登录变了、存着的密码清除了：客户端带来过的密码、口令不再用，闲着的连接断开。
+    pub fn forget_hosts(&self, hosts: &[String]) {
+        self.secrets
+            .lock()
+            .unwrap()
+            .retain(|host, _| !hosts.contains(host));
+        self.idle
+            .lock()
+            .unwrap()
+            .retain(|host, _| !hosts.contains(host));
+    }
+
     /// 客户端断开了：正在传的都停下，闲着的连接都结束。
     pub fn close(self: &Arc<Self>) {
         self.closed.store(true, Ordering::Relaxed);
@@ -875,7 +1043,12 @@ impl Pool {
     /// 取一条到 `host` 的连接：有闲着的用闲着的（`true`），没有就连。
     fn take(&self, dial: &Dial, host: &str, job: &Job) -> Result<(Client, bool)> {
         self.prune();
-        let spare = (self.idle.lock().unwrap().get_mut(host)).and_then(|clients| clients.pop());
+        // 主机改过（地址、跳板机、登录方式）：闲着的连的还是原来那台，不用
+        let sig = super::route_sig(&dial.store, host);
+        let spare = (self.idle.lock().unwrap().get_mut(host)).and_then(|clients| {
+            clients.retain(|(client, _)| client.sig == sig);
+            clients.pop()
+        });
         let (client, pooled) = match spare {
             Some((client, _)) => (client, true),
             None => {
@@ -1036,19 +1209,38 @@ enum Reading {
     },
 }
 
-/// 正在写的文件。`temp`：写在临时名里（见 [`End::write_open`]），没有是直接往目标里写。
-enum Writing {
-    Local {
-        file: std::fs::File,
-        temp: Option<String>,
-    },
+/// 正在写的文件（见 [`End::write_open`]）。
+struct Writing {
+    sink: Sink,
+    how: How,
+}
+
+/// 数据写到哪。
+enum Sink {
+    Local(std::fs::File),
     Remote {
         handle: Vec<u8>,
         at: u64,
         /// 在途的写请求有几个
         waiting: usize,
-        temp: Option<String>,
     },
+}
+
+/// 写完怎么就位。不管成没成，删的只是这次建的东西，目标原来就有的文件不删。
+enum How {
+    /// 写在这次新建的临时名里（[`part_path`]），写完再换上去：原来的文件到那时才被换掉，没写完、
+    /// 出错都不动它。`existed`：目标原来就有；`keep`：来源没有权限位（Windows 上的文件）时照原来的
+    /// 文件设
+    Temp {
+        temp: String,
+        existed: bool,
+        keep: Option<u32>,
+    },
+    /// 目标原来没有、旁边建不了临时名：直接新建的目标
+    Fresh,
+    /// 目标原来就有、又不能换一个上去（符号链接、旁边建不了临时名、换上去属主会变）：先收在这台
+    /// 电脑的临时文件里，收齐了再原地写进目标（属主、链接不变）
+    Spool(PathBuf),
 }
 
 impl End {
@@ -1210,56 +1402,124 @@ impl End {
         }
     }
 
-    /// 往 `path` 写文件。原来没有的：先写到旁边的临时名（[`part_path`]），写完才改成原名，中途断了
-    /// 不会留下一个看着像传完了的半截文件。已经有的直接往里写：换一个文件上去，属主、符号链接、
-    /// 容器里单独挂载的文件都会变。目录里不让新建别的文件的也直接写。
-    fn write_open(&mut self, path: &str) -> Result<Writing> {
-        let part = part_path(path);
+    /// 往 `path` 写文件（见 [`How`]）。默认先写到旁边新建的临时名里，写完再换上去：没写完、出错时
+    /// 原来的文件不动，同时往同一处传的各写各的临时名。原来就有的文件换不了（符号链接、旁边建不了
+    /// 临时名、换上去属主会变）时，先收在这台电脑的 `spool` 目录里，收齐了再原地写进去。
+    fn write_open(&mut self, path: &str, spool: &Path) -> Result<Writing> {
         match self {
             End::Local => {
                 let real = local::real(path);
-                if std::fs::symlink_metadata(&real).is_err()
-                    && let Ok(file) = std::fs::File::create(local::real(&part))
-                {
-                    let temp = Some(part);
-                    return Ok(Writing::Local { file, temp });
+                let before = std::fs::symlink_metadata(&real).ok();
+                if before.as_ref().is_some_and(|meta| meta.is_dir()) {
+                    bail!(tr("目标已存在同名目录"));
                 }
-                let file = std::fs::File::create(&real)
+                let link = before.as_ref().is_some_and(|meta| meta.is_symlink());
+                if !link && let Some((file, temp)) = local::create_temp(path) {
+                    let Some(meta) = &before else {
+                        let how = How::Temp {
+                            temp,
+                            existed: false,
+                            keep: None,
+                        };
+                        return Ok(Writing {
+                            sink: Sink::Local(file),
+                            how,
+                        });
+                    };
+                    if local::same_owner(meta, &temp) {
+                        let how = How::Temp {
+                            temp,
+                            existed: true,
+                            keep: local::mode_of(meta),
+                        };
+                        return Ok(Writing {
+                            sink: Sink::Local(file),
+                            how,
+                        });
+                    }
+                    drop(file);
+                    let _ = std::fs::remove_file(local::real(&temp));
+                }
+                if before.is_some() {
+                    return spool_open(spool);
+                }
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&real)
                     .with_context(|| tf!("无法写入 {path}", path = real))?;
-                Ok(Writing::Local { file, temp: None })
+                Ok(Writing {
+                    sink: Sink::Local(file),
+                    how: How::Fresh,
+                })
             }
             End::Remote(client) => {
-                let flags = OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE;
-                if client.stat(path, false)?.is_none()
-                    && let Ok(handle) = client.open(&part, flags)
-                {
-                    return Ok(Writing::Remote {
+                let before = client.stat(path, false)?;
+                if before.is_some_and(|attrs| attrs.is_dir()) {
+                    bail!(tr("目标已存在同名目录"));
+                }
+                let link = before.is_some_and(|attrs| attrs.is_link());
+                if !link && let Some((handle, temp)) = client.create_temp(path) {
+                    let sink = Sink::Remote {
                         handle,
                         at: 0,
                         waiting: 0,
-                        temp: Some(part),
-                    });
+                    };
+                    let Some(attrs) = before else {
+                        let how = How::Temp {
+                            temp,
+                            existed: false,
+                            keep: None,
+                        };
+                        return Ok(Writing { sink, how });
+                    };
+                    // 属主不一样（别人的文件，自己有写权限）：换上去就成了自己的，改成原地写
+                    let ours = client.stat(&temp, false).ok().flatten();
+                    let theirs = attrs.owner;
+                    if theirs.is_none() || ours.and_then(|ours| ours.owner) == theirs {
+                        let keep = attrs.mode.map(|mode| mode & 0o7777);
+                        let how = How::Temp {
+                            temp,
+                            existed: true,
+                            keep,
+                        };
+                        return Ok(Writing { sink, how });
+                    }
+                    let _ = self.seal(sink);
+                    self.discard(&temp);
                 }
-                Ok(Writing::Remote {
-                    handle: client.open(path, flags)?,
-                    at: 0,
-                    waiting: 0,
-                    temp: None,
+                if before.is_some() {
+                    return spool_open(spool);
+                }
+                let End::Remote(client) = self else {
+                    bail!(tr("操作失败"));
+                };
+                let handle = client.open(path, OPEN_WRITE | OPEN_CREATE | OPEN_EXCL)?;
+                Ok(Writing {
+                    sink: Sink::Remote {
+                        handle,
+                        at: 0,
+                        waiting: 0,
+                    },
+                    how: How::Fresh,
                 })
             }
         }
     }
 
     fn write(&mut self, writing: &mut Writing, data: &[u8]) -> Result<()> {
-        match (self, writing) {
-            (_, Writing::Local { file, .. }) => file.write_all(data).context(tr("写入文件失败")),
+        self.write_sink(&mut writing.sink, data)
+    }
+
+    fn write_sink(&mut self, sink: &mut Sink, data: &[u8]) -> Result<()> {
+        match (self, sink) {
+            (_, Sink::Local(file)) => file.write_all(data).context(tr("写入文件失败")),
             (
                 End::Remote(client),
-                Writing::Remote {
+                Sink::Remote {
                     handle,
                     at,
                     waiting,
-                    ..
                 },
             ) => {
                 for piece in data.chunks(BLOCK) {
@@ -1278,95 +1538,221 @@ impl End {
         }
     }
 
-    /// 写完：在途的收完、关上，照来源设修改时间和权限（设不了不算错），写在临时名里的改成原名。
-    /// 没写成的（主机上盘满了）不留半截的。
-    fn write_close(&mut self, writing: Writing, path: &str, from: &SftpEntry) -> Result<()> {
-        match (self, writing) {
-            (_, Writing::Local { file, temp }) => {
-                let written = temp.as_deref().unwrap_or(path);
+    /// 写进去的落了盘：在途的写请求收完（有一个失败就是失败），关上。
+    fn seal(&mut self, sink: Sink) -> Result<()> {
+        match (self, sink) {
+            (_, Sink::Local(file)) => {
                 let synced = file.sync_all().context(tr("写入文件失败"));
                 drop(file);
-                let placed = synced.and_then(|()| {
-                    local::finish(written, from.mtime, from.mode);
-                    match &temp {
-                        Some(part) => local::rename(part, path, true),
-                        None => Ok(()),
-                    }
-                });
-                if placed.is_err() {
-                    let _ = std::fs::remove_file(local::real(written));
-                }
-                placed
+                synced
             }
             (
                 End::Remote(client),
-                Writing::Remote {
-                    handle,
-                    waiting,
-                    temp,
-                    ..
+                Sink::Remote {
+                    handle, waiting, ..
                 },
             ) => {
-                let written = temp.as_deref().unwrap_or(path);
-                let placed = (|| {
-                    for _ in 0..waiting {
-                        done(client.recv()?.1)?;
-                    }
-                    done(client.call(kind::CLOSE, Out::default().bytes(&handle))?)?;
-                    let mtime = from.mtime.min(u64::from(u32::MAX)) as u32;
-                    let attrs = Attrs {
-                        size: None,
-                        mode: (from.mode != 0).then_some(from.mode & 0o777),
-                        mtime: (from.mtime > 0).then_some(mtime),
-                    };
-                    if attrs != Attrs::default() {
-                        let _ = client.set(written, &attrs);
-                    }
-                    match &temp {
-                        Some(part) => client.rename(part, path, true),
-                        None => Ok(()),
-                    }
-                })();
-                if placed.is_err() && !client.broken {
-                    // 可能已经关过：再关一次主机回失败，不管
-                    let _ = client.call(kind::CLOSE, Out::default().bytes(&handle));
-                    let _ = client.remove_file(written);
+                let mut outcome = Ok(());
+                for _ in 0..waiting {
+                    let (_, reply) = client.recv()?;
+                    outcome = outcome.and(done(reply));
                 }
-                placed
+                let closed = client.call(kind::CLOSE, Out::default().bytes(&handle));
+                outcome.and(closed.and_then(done))
             }
             _ => bail!(tr("操作失败")),
         }
     }
 
-    /// 没写完（出错、取消）：关上，传了一半的删掉。
-    fn write_abort(&mut self, writing: Writing, path: &str) {
-        match (self, writing) {
-            (_, Writing::Local { file, temp }) => {
-                drop(file);
-                let _ = std::fs::remove_file(local::real(temp.as_deref().unwrap_or(path)));
+    /// 删掉这次建的 `path`（临时名、新建的目标）；删不了不管。
+    fn discard(&mut self, path: &str) {
+        match self {
+            End::Local => {
+                let _ = std::fs::remove_file(local::real(path));
             }
+            End::Remote(client) if !client.broken => {
+                let _ = client.remove_file(path);
+            }
+            End::Remote(_) => {}
+        }
+    }
+
+    /// 照来源设修改时间和权限（设不了不算错）。来源没有权限位时设成 `keep`。
+    fn finish(&mut self, path: &str, from: &SftpEntry, keep: Option<u32>) {
+        let mode = match from.mode {
+            0 => keep.unwrap_or(0),
+            mode => mode,
+        };
+        match self {
+            End::Local => local::finish(path, from.mtime, mode),
+            End::Remote(client) => {
+                let mtime = from.mtime.min(u64::from(u32::MAX)) as u32;
+                let attrs = Attrs {
+                    mode: (mode != 0).then_some(mode & 0o777),
+                    mtime: (from.mtime > 0).then_some(mtime),
+                    ..Attrs::default()
+                };
+                if attrs != Attrs::default() {
+                    let _ = client.set(path, &attrs);
+                }
+            }
+        }
+    }
+
+    /// 写好的临时文件 `temp` 换成 `path`。原来就有、又换不上去的（被别的程序占着、容器里单独挂载的
+    /// 文件）：把内容原地写进去。
+    fn replace(&mut self, temp: &str, path: &str, existed: bool) -> Result<()> {
+        match self {
+            End::Local => {
+                let (from, to) = (local::real(temp), local::real(path));
+                match std::fs::rename(&from, &to) {
+                    Ok(()) => Ok(()),
+                    Err(_) if existed => {
+                        local::fill(&from, &to)?;
+                        let _ = std::fs::remove_file(&from);
+                        Ok(())
+                    }
+                    Err(err) => Err(err).with_context(|| tf!("无法写入 {path}", path = to)),
+                }
+            }
+            End::Remote(client) => match client.swap(temp, path) {
+                Ok(()) => Ok(()),
+                Err(_) if existed && !client.broken => {
+                    client.fill(temp, path)?;
+                    let _ = client.remove_file(temp);
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            },
+        }
+    }
+
+    /// 收在这台电脑上的 `spool` 原地写进 `path`。
+    fn unspool(&mut self, spool: &Path, path: &str) -> Result<()> {
+        let mut source = std::fs::File::open(spool).context(tr("读取文件失败"))?;
+        let mut sink = match self {
+            End::Local => {
+                let real = local::real(path);
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&real)
+                    .with_context(|| tf!("无法写入 {path}", path = real))?;
+                Sink::Local(file)
+            }
+            End::Remote(client) => Sink::Remote {
+                handle: client.open(path, OPEN_WRITE | OPEN_TRUNCATE)?,
+                at: 0,
+                waiting: 0,
+            },
+        };
+        let mut buf = vec![0u8; 8 * BLOCK];
+        let pumped = loop {
+            let got = match source.read(&mut buf) {
+                Ok(got) => got,
+                Err(err) => break Err(anyhow!(err).context(tr("读取文件失败"))),
+            };
+            if got == 0 {
+                break Ok(());
+            }
+            if let Err(err) = self.write_sink(&mut sink, &buf[..got]) {
+                break Err(err);
+            }
+        };
+        let sealed = self.seal(sink);
+        pumped.and(sealed)
+    }
+
+    /// 写完：落了盘，照来源设修改时间和权限，就位（见 [`How`]）。没成的只删这次建的，原来的文件
+    /// 不删。
+    fn write_close(&mut self, writing: Writing, path: &str, from: &SftpEntry) -> Result<()> {
+        let Writing { sink, how } = writing;
+        let placed = self.seal(sink).and_then(|()| match &how {
+            How::Temp {
+                temp,
+                existed,
+                keep,
+            } => {
+                self.finish(temp, from, *keep);
+                self.replace(temp, path, *existed)
+            }
+            How::Fresh => {
+                self.finish(path, from, None);
+                Ok(())
+            }
+            How::Spool(spool) => {
+                self.unspool(spool, path)?;
+                self.finish(path, from, None);
+                Ok(())
+            }
+        });
+        match (&how, &placed) {
+            (How::Temp { temp, .. }, Err(_)) => self.discard(temp),
+            (How::Fresh, Err(_)) => self.discard(path),
+            _ => {}
+        }
+        if let How::Spool(spool) = &how {
+            let _ = std::fs::remove_file(spool);
+        }
+        placed
+    }
+
+    /// 没写完（出错、取消）：关上，删掉这次建的（临时名、新建的目标、收在这台电脑上的）；原来就有
+    /// 的文件不动。
+    fn write_abort(&mut self, writing: Writing, path: &str) {
+        let Writing { sink, how } = writing;
+        match (&mut *self, sink) {
+            (_, Sink::Local(file)) => drop(file),
             (
                 End::Remote(client),
-                Writing::Remote {
-                    handle,
-                    waiting,
-                    temp,
-                    ..
+                Sink::Remote {
+                    handle, waiting, ..
                 },
-            ) => {
-                if client.broken {
-                    return;
-                }
+            ) if !client.broken => {
                 let mut left = waiting;
                 while left > 0 && client.recv().is_ok() {
                     left -= 1;
                 }
                 let _ = client.call(kind::CLOSE, Out::default().bytes(&handle));
-                let _ = client.remove_file(temp.as_deref().unwrap_or(path));
             }
             _ => {}
         }
+        match &how {
+            How::Temp { temp, .. } => self.discard(temp),
+            How::Fresh => self.discard(path),
+            How::Spool(spool) => {
+                let _ = std::fs::remove_file(spool);
+            }
+        }
     }
+}
+
+/// 收在 `dir` 里的临时文件（见 [`How::Spool`]）：只有自己能读。
+fn spool_open(dir: &Path) -> Result<Writing> {
+    let dir = dir.join("spool");
+    std::fs::create_dir_all(&dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
+    let mut last = None;
+    for _ in 0..4 {
+        let path = dir.join(format!("{}.part", tag()));
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(file) => {
+                return Ok(Writing {
+                    sink: Sink::Local(file),
+                    how: How::Spool(path),
+                });
+            }
+            Err(err) => last = Some(err),
+        }
+    }
+    let err = last.map_or_else(|| anyhow!(tr("操作失败")), anyhow::Error::from);
+    Err(err.context(tf!("无法写入 {path}", path = dir.display())))
 }
 
 /// 要传的一项（相对来源的路径，目录在它里面的东西前面）。
@@ -1383,6 +1769,13 @@ fn walk(src: &mut End, root: &str, rel: &str, items: &mut Vec<Item>, job: &Job) 
         false => join(root, rel),
     };
     for entry in src.list(&dir)? {
+        // 名字要拼到目标目录下面：带 `\` 的在 Windows 上会走出去
+        if !fr_core::protocol::sftp_name_ok(&entry.name) {
+            bail!(tf!(
+                "无法传输 {name}：名称含有不支持的字符",
+                name = entry.name
+            ));
+        }
         let child = match rel.is_empty() {
             true => entry.name.clone(),
             false => join(rel, &entry.name),
@@ -1406,12 +1799,12 @@ fn walk(src: &mut End, root: &str, rel: &str, items: &mut Vec<Item>, job: &Job) 
 fn copy_file(
     (src, from): (&mut End, &str),
     (dst, to): (&mut End, &str),
-    entry: &SftpEntry,
+    (entry, spool): (&SftpEntry, &Path),
     job: &Job,
     moved: &mut dyn FnMut(u64),
 ) -> Result<()> {
     let mut reading = src.read_open(from, entry.size)?;
-    let mut writing = match dst.write_open(to) {
+    let mut writing = match dst.write_open(to, spool) {
         Ok(writing) => writing,
         Err(err) => {
             src.read_close(reading);
@@ -1453,7 +1846,7 @@ pub fn copy(
             return Err(err);
         }
     };
-    let outcome = copy_between(&mut src, &mut dst, ask, job, progress);
+    let outcome = copy_between(&mut src, &mut dst, (ask, &dial.run), job, progress);
     src.close(pool, &ask.from);
     dst.close(pool, &ask.to);
     match job.cancelled() {
@@ -1465,7 +1858,7 @@ pub fn copy(
 fn copy_between(
     src: &mut End,
     dst: &mut End,
-    ask: &SftpCopy,
+    (ask, spool): (&SftpCopy, &Path),
     job: &Job,
     progress: &mut dyn FnMut(SftpProgress),
 ) -> Result<(u32, u64)> {
@@ -1508,10 +1901,16 @@ fn copy_between(
     };
     report("", 0, 0, true);
     if !root.dir {
-        copy_file((src, &from), (dst, &to), &root, job, &mut |moved| {
-            bytes += moved;
-            report("", 0, bytes, false);
-        })?;
+        copy_file(
+            (src, &from),
+            (dst, &to),
+            (&root, spool),
+            job,
+            &mut |moved| {
+                bytes += moved;
+                report("", 0, bytes, false);
+            },
+        )?;
         return Ok((1, bytes));
     }
     for item in &items {
@@ -1529,7 +1928,7 @@ fn copy_between(
         copy_file(
             (src, &source),
             (dst, &dest),
-            &item.entry,
+            (&item.entry, spool),
             job,
             &mut |moved| {
                 bytes += moved;
@@ -1590,7 +1989,7 @@ pub fn open(
     let opened = (|| {
         let path = end.resolve(&place.path)?;
         if write {
-            let writing = end.write_open(&path)?;
+            let writing = end.write_open(&path, &dial.run)?;
             return Ok((path, Flow::Writing(writing), None));
         }
         let entry = end.stat(&path)?.context(tr("文件或目录不存在"))?;
@@ -1690,10 +2089,11 @@ mod tests {
             (true, 0o755, 1_700_000_123)
         );
         // 拼：只带权限和时间
+        assert_eq!(attrs.owner, Some((1000, 1000)));
         let out = Out::default().attrs(&Attrs {
-            size: None,
             mode: Some(0o644),
             mtime: Some(9),
+            ..Attrs::default()
         });
         let back = In(&out.0).attrs().unwrap();
         assert_eq!(
@@ -1702,6 +2102,113 @@ mod tests {
         );
         // 截断的包是错误，不是崩溃
         assert!(In(&[0, 0, 0, 1, 0]).attrs().is_err());
+    }
+
+    /// `dir` 里 `name` 的临时名（[`part_path`]）有几个。
+    fn parts(dir: &std::path::Path, name: &str) -> usize {
+        let prefix = format!("{name}.");
+        (std::fs::read_dir(dir).unwrap().flatten())
+            .filter(|item| {
+                let item = item.file_name().to_string_lossy().into_owned();
+                item.starts_with(&prefix) && item.ends_with(".kuaipart")
+            })
+            .count()
+    }
+
+    #[test]
+    fn 名字带分隔符_点点_控制字符的不当成目录里的一项() {
+        use fr_core::protocol::{sftp_listable, sftp_name_ok};
+        for bad in ["", ".", "..", "a/b", "../x", "a\0b"] {
+            assert!(!sftp_listable(bad), "{bad:?}");
+            assert!(!sftp_name_ok(bad), "{bad:?}");
+        }
+        // 列得出来（Linux 上合法），但拼到 Windows 的目录下面会走出去：不传
+        for odd in ["..\\x", "a\\b", "a\nb"] {
+            assert!(!sftp_name_ok(odd), "{odd:?}");
+        }
+        assert!(sftp_listable("..\\x"));
+        for good in ["a.txt", ".bashrc", "日志 2024-01-01T10:00", "a..b"] {
+            assert!(sftp_name_ok(good), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn 自己传给自己_内容不变() {
+        let dir = std::env::temp_dir().join(format!("kuai-sftp-self-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("d")).unwrap();
+        std::fs::write(dir.join("d/a.txt"), b"hello").unwrap();
+        std::fs::write(dir.join("one.txt"), b"one").unwrap();
+        let root = crate::dirs::shown(&dir.to_string_lossy());
+        let place = |path: &str| Place {
+            host: None,
+            path: join(&root, path),
+        };
+        let pool = Arc::new(Pool::default());
+        let dial = Dial {
+            store: Store::default(),
+            secrets: BTreeMap::new(),
+            conn: 1,
+            env: Vec::new(),
+            helper: PathBuf::from("kuaid"),
+            run: dir.join("run"),
+        };
+        let job = Job::default();
+        for (from, to) in [("one.txt", "one.txt"), ("d", "d")] {
+            let ask = SftpCopy {
+                from: place(from),
+                to: place(to),
+                overwrite: true,
+                secrets: BTreeMap::new(),
+            };
+            copy(&pool, &dial, &ask, &job, &mut |_| {}).unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("one.txt")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("d/a.txt")).unwrap(), b"hello");
+        assert_eq!(parts(&dir, "one.txt") + parts(&dir.join("d"), "a.txt"), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 覆盖符号链接_链接不变_没写完时它指向的文件不动() {
+        let dir = std::env::temp_dir().join(format!("kuai-sftp-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("real.txt"), b"old").unwrap();
+        std::os::unix::fs::symlink(dir.join("real.txt"), dir.join("link.txt")).unwrap();
+        let root = crate::dirs::shown(&dir.to_string_lossy());
+        let place = |path: &str| Place {
+            host: None,
+            path: join(&root, path),
+        };
+        let pool = Arc::new(Pool::default());
+        let dial = Dial {
+            store: Store::default(),
+            secrets: BTreeMap::new(),
+            conn: 1,
+            env: Vec::new(),
+            helper: PathBuf::from("kuaid"),
+            run: dir.join("run"),
+        };
+        let from = SftpEntry::default();
+        let (half, _) = open(&pool, &dial, &place("link.txt"), true).unwrap();
+        write(&pool, half, b"new").unwrap();
+        close(&pool, half, None).unwrap();
+        assert_eq!(std::fs::read(dir.join("real.txt")).unwrap(), b"old");
+        let (full, _) = open(&pool, &dial, &place("link.txt"), true).unwrap();
+        write(&pool, full, b"new").unwrap();
+        close(&pool, full, Some(&from)).unwrap();
+        assert!(
+            std::fs::symlink_metadata(dir.join("link.txt"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(dir.join("real.txt")).unwrap(), b"new");
+        // 收在这台电脑上的临时文件不留
+        let spooled = std::fs::read_dir(dir.join("run/spool")).unwrap().count();
+        assert_eq!(spooled, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1892,20 +2399,37 @@ mod tests {
         let (half, _) = open(&pool, &dial, &place("half.bin"), true).unwrap();
         write(&pool, half, b"abc").unwrap();
         // 新文件先写在临时名里：传完才以原名出现，没传完不留
-        assert!(!dir.join("half.bin").exists() && dir.join("half.bin.kuaipart").exists());
+        assert!(!dir.join("half.bin").exists() && parts(&dir, "half.bin") == 1);
         close(&pool, half, None).unwrap();
-        assert!(!dir.join("half.bin").exists() && !dir.join("half.bin.kuaipart").exists());
+        assert!(!dir.join("half.bin").exists() && parts(&dir, "half.bin") == 0);
         let (fresh, _) = open(&pool, &dial, &place("fresh.bin"), true).unwrap();
         write(&pool, fresh, b"abc").unwrap();
         close(&pool, fresh, Some(&entry)).unwrap();
         assert_eq!(std::fs::read(dir.join("fresh.bin")).unwrap(), b"abc");
-        assert!(!dir.join("fresh.bin.kuaipart").exists());
-        // 已经有的文件直接往里写，不另起临时名
+        assert_eq!(parts(&dir, "fresh.bin"), 0);
+        // 已经有的文件也先写在临时名里：没写完、取消时原来的不动，写完才换上去
         let (again, _) = open(&pool, &dial, &place("fresh.bin"), true).unwrap();
-        assert!(!dir.join("fresh.bin.kuaipart").exists());
+        write(&pool, again, b"xy").unwrap();
+        assert_eq!(std::fs::read(dir.join("fresh.bin")).unwrap(), b"abc");
+        close(&pool, again, None).unwrap();
+        assert_eq!(std::fs::read(dir.join("fresh.bin")).unwrap(), b"abc");
+        assert_eq!(parts(&dir, "fresh.bin"), 0);
+        let (again, _) = open(&pool, &dial, &place("fresh.bin"), true).unwrap();
         write(&pool, again, b"xy").unwrap();
         close(&pool, again, Some(&entry)).unwrap();
         assert_eq!(std::fs::read(dir.join("fresh.bin")).unwrap(), b"xy");
+        assert_eq!(parts(&dir, "fresh.bin"), 0);
+        // 同时往同一处传：各写各的临时名，不互相破坏
+        let (one, _) = open(&pool, &dial, &place("both.bin"), true).unwrap();
+        let (two, _) = open(&pool, &dial, &place("both.bin"), true).unwrap();
+        write(&pool, one, b"first").unwrap();
+        write(&pool, two, b"second").unwrap();
+        assert_eq!(parts(&dir, "both.bin"), 2);
+        close(&pool, one, Some(&entry)).unwrap();
+        assert_eq!(std::fs::read(dir.join("both.bin")).unwrap(), b"first");
+        close(&pool, two, Some(&entry)).unwrap();
+        assert_eq!(std::fs::read(dir.join("both.bin")).unwrap(), b"second");
+        assert_eq!(parts(&dir, "both.bin"), 0);
         // 关上以后不能再读；目录打不开
         assert!(read(&pool, reader).is_err());
         assert!(open(&pool, &dial, &place("src"), false).is_err());
@@ -1913,14 +2437,13 @@ mod tests {
         let (left, _) = open(&pool, &dial, &place("left.bin"), true).unwrap();
         write(&pool, left, b"abc").unwrap();
         pool.close();
-        let left = dir.join("left.bin.kuaipart");
         for _ in 0..100 {
-            if !left.exists() {
+            if parts(&dir, "left.bin") == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!left.exists() && !dir.join("left.bin").exists());
+        assert!(parts(&dir, "left.bin") == 0 && !dir.join("left.bin").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -443,8 +443,23 @@ impl OpenFile {
         }
     }
 
+    /// 有没保存的修改：文字没保存，或者卡片下载到本机的那份改过、还没传回去。画界面时用，
+    /// 只看记下的标记，不读磁盘。
     pub(super) fn dirty(&self) -> bool {
-        self.text().is_some_and(|doc| doc.dirty)
+        match &self.body {
+            Body::Text(doc) => doc.dirty,
+            Body::Opaque(doc) => doc.local.as_ref().is_some_and(|copy| copy.changed),
+            _ => false,
+        }
+    }
+
+    /// 同 [`Self::dirty`]，本机副本现看一眼修改时间。关标签页、退出前问的时候用。
+    pub(super) fn unsaved(&self) -> bool {
+        match &self.body {
+            Body::Text(doc) => doc.dirty,
+            Body::Opaque(doc) => doc.local.as_ref().is_some_and(LocalCopy::edited),
+            _ => false,
+        }
     }
 }
 
@@ -838,7 +853,7 @@ impl RepoView {
 
     /// 没保存的文件有几个（关标签页、退出前要问）。
     pub(crate) fn unsaved_files(&self) -> usize {
-        self.files.tabs.iter().filter(|tab| tab.dirty()).count()
+        self.files.tabs.iter().filter(|tab| tab.unsaved()).count()
     }
 
     /// 换了界面语言：按名称过滤的框里的提示文字是建的时候定的，要重新设一遍。
@@ -1207,6 +1222,17 @@ impl RepoView {
             self.files_filter_changed(cx);
         }
         self.files.tree_folded = false;
+        // 它（或者上面的目录）被忽略、树里又不显示忽略项：打开显示，不然树里找不到它
+        let ignored = |path: &str| self.files.ignored.contains(path);
+        let mut at = dir.as_str();
+        let mut hidden = ignored(at);
+        while !hidden && let Some((parent, _)) = at.rsplit_once('/') {
+            at = parent;
+            hidden = ignored(at);
+        }
+        if hidden && !self.files.show_ignored {
+            self.toggle_show_ignored(cx);
+        }
         self.reveal_in_tree(&dir, cx);
         self.expand_dir(dir, cx);
         self.files.focus.focus(window, cx);
@@ -1336,7 +1362,7 @@ impl RepoView {
             .files
             .tabs
             .iter()
-            .position(|tab| tab.preview && !tab.dirty());
+            .position(|tab| tab.preview && !tab.unsaved());
         match reuse {
             Some(at) => {
                 let old = std::mem::replace(&mut self.files.tabs[at], tab);
@@ -1370,18 +1396,22 @@ impl RepoView {
         cx.notify();
     }
 
+    /// 现在能不能切 Markdown 预览：在文件页上，当前打开的是读出了文字的 Markdown（命令面板按它灰）。
+    pub fn can_preview_markdown(&self) -> bool {
+        self.page == Page::Files
+            && (self.files.tabs.get(self.files.active))
+                .is_some_and(|tab| fr_ui::open_with::is_markdown(&tab.path) && tab.text().is_some())
+    }
+
     /// 当前的 Markdown 在预览和源文件之间切换（工具栏的「预览」、Ctrl+Shift+V）。不是 Markdown、
     /// 不在文件页上时不做什么。
     pub fn toggle_markdown_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Files {
+        if !self.can_preview_markdown() {
             return;
         }
         let Some(tab) = self.files.tabs.get_mut(self.files.active) else {
             return;
         };
-        if !fr_ui::open_with::is_markdown(&tab.path) || tab.text().is_none() {
-            return;
-        }
         tab.rendered = !tab.rendered;
         // 回到源文件：焦点放回编辑器，接着就能打字
         if !tab.rendered
@@ -1487,6 +1517,26 @@ impl RepoView {
         };
         tab.epoch += 1;
         cx.notify();
+        // 重新读的这段时间里打了字（开始读时没有修改），或者卡片下载到本机的那份改过、还没传回去：
+        // 读回来的结果（新内容、读不了、变大、换了种类）一律不换掉编辑器和卡片，磁盘上的这一版也
+        // 不记成草稿保存的基准（普通保存仍和打字前的那一版比）。和磁盘被别的程序改了、这里又有修改
+        // 时一样，提示冲突让用户选
+        let dirty_text = tab.text().is_some_and(|doc| doc.dirty);
+        if dirty_text || tab.unsaved() {
+            match &result {
+                Ok((stat, _)) if !stat.exists => tab.deleted = true,
+                // 卡片：主机上的属性照记，传回去前和副本下载时的比（见 `upload_back`）
+                Ok((stat, _)) if !dirty_text => {
+                    tab.stat = *stat;
+                    tab.deleted = false;
+                }
+                _ => {}
+            }
+            if let Some(doc) = tab.text_mut() {
+                doc.conflict = true;
+            }
+            return;
+        }
         let (stat, bytes) = match result {
             Ok((stat, _)) if !stat.exists => {
                 tab.body = Body::Failed(tr("文件不存在。").into());
@@ -1559,14 +1609,8 @@ impl RepoView {
         };
         let path = tab.path.clone();
         let text: SharedString = decoded.text.into();
-        // 已经开着：换内容，光标和滚动的位置尽量留在原处
+        // 已经开着（没有修改，有修改的上面已经提示冲突了）：换内容，光标和滚动的位置尽量留在原处
         if let Some(doc) = tab.text_mut() {
-            // 读的这段时间里又打了字（开始读时是没有修改的）：不拿磁盘上的盖掉，和磁盘被别的程序
-            // 改了、这里又有修改时一样，提示冲突让用户选
-            if doc.dirty {
-                doc.conflict = true;
-                return;
-            }
             let editor = doc.editor.clone();
             doc.saved = text.clone();
             doc.dirty = false;
@@ -1674,19 +1718,24 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 关掉一个打开的文件。有没保存的修改先问。
+    /// 关掉一个打开的文件。有没保存的修改（包括卡片下载到本机、改过还没传回去的那份）先问。
+    /// 各处关标签页（标签上的 ×、Ctrl+W、磁盘文件删了的横幅上的「关闭」）都走这里。
     pub(super) fn close_file_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.files.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        if !tab.dirty() {
+        if !tab.unsaved() {
             self.drop_file_tab(id, window, cx);
             return;
         }
         let name = tab.name().to_string();
+        let description = match tab.text() {
+            Some(_) => tr("关闭将丢失未保存的修改。"),
+            None => tr("本机副本的修改尚未上传，关闭后将删除副本。"),
+        };
         self.confirm(
             tf!("放弃对 {name} 的修改？", name),
-            tr("关闭将丢失未保存的修改。"),
+            description,
             tr("放弃修改"),
             window,
             cx,
@@ -1793,8 +1842,9 @@ impl RepoView {
         let params = FsWrite {
             repo,
             path,
-            create: false,
-            // 文件被删了又保存：重新写出来
+            // 文件被删了又保存：重新写出来，只新建。这期间别处又建了同名的不盖掉它（报已存在，之后
+            // 查到磁盘上有了就提示冲突，让用户选覆盖还是用磁盘上的）
+            create: deleted && !overwrite,
             expect: (!overwrite && !deleted).then(|| stat.into()),
         };
         let request = channel.fs_write(params, bytes);
@@ -1921,15 +1971,34 @@ impl RepoView {
                     let selected = self.files.selected.take().unwrap_or_default();
                     self.files.selected = Some(moved(&selected, to));
                 }
+                // 左栏固定的目录（它自己、它下面的）也跟着改名，不然按旧路径变淡
+                if self.pinned_dirs(cx).iter().any(|dir| inside(dir)) {
+                    let entry = self.entry.clone();
+                    self.app.update(cx, |app, cx| {
+                        app.edit_memo(&entry, cx, |memo| {
+                            for dir in &mut memo.pinned_dirs {
+                                if inside(dir) {
+                                    *dir = moved(dir, to);
+                                }
+                            }
+                        })
+                    });
+                }
             }
             None => {
-                let gone: Vec<u64> = self
-                    .files
-                    .tabs
-                    .iter()
-                    .filter(|tab| inside(&tab.path))
-                    .map(|tab| tab.id)
-                    .collect();
+                // 没保存的不关：标成磁盘上已删除，留着草稿（保存时重新创建，关时照常先问）
+                let mut gone = Vec::new();
+                for tab in &mut self.files.tabs {
+                    if !inside(&tab.path) {
+                        continue;
+                    }
+                    if tab.unsaved() {
+                        tab.deleted = true;
+                        tab.epoch += 1;
+                    } else {
+                        gone.push(tab.id);
+                    }
+                }
                 for id in gone {
                     self.drop_file_tab(id, window, cx);
                 }

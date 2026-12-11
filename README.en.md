@@ -356,7 +356,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-ui` | The UI base: settings, hosts and presets, key bindings, themes and fonts, notifications, windows, shared widgets and dialogs; state shared by all windows |
 | `crates/fr-term` | The built-in terminal |
 | `crates/fr-git` | The Git page: history, changes, files, branches and submodules, merge and rebase; the repository list, clone |
-| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex and OpenCode directly |
+| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex, OpenCode and Antigravity CLI directly |
 | `crates/fr-tasks` | Scheduled tasks |
 | `crates/fr-ssh` | The SSH page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |

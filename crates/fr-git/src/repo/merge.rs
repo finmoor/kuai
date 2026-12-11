@@ -104,8 +104,8 @@ pub(super) struct MergeView {
     text: String,
     /// `text` 按行拆开，每行带着换行符
     lines: Vec<String>,
-    /// 原来是 CRLF 的文件，保存时换回去
-    crlf: bool,
+    /// 原来的换行，保存时换回去
+    eol: Eol,
     /// 原来的编码，保存时照它写回
     charset: Charset,
     /// 打开时文件的散列：保存时交给 kuaid 核对，期间被别的程序改过就不写
@@ -283,10 +283,20 @@ enum Charset {
     Gb18030,
 }
 
-/// 读出来的文件变成编辑用的文字：换行统一成 LF，第二项是原来是不是 CRLF、第三项是编码（保存时
+/// 原来的换行，保存时照它写回。
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Eol {
+    #[default]
+    Lf,
+    Crlf,
+    /// 两种都有：原来的每行（已换成 LF）和它是不是 CRLF。没改的行照原样写回
+    Mixed(Vec<(String, bool)>),
+}
+
+/// 读出来的文件变成编辑用的文字：换行统一成 LF，第二项是原来的换行、第三项是编码（保存时
 /// 照原样写回，见 [`encode`]）。不是 UTF-8 的按 GB18030 解，解出来再编回去和原来一字不差才算；
 /// 都不是的返回 None：放进编辑框再写回去会坏。
-fn decode(bytes: Vec<u8>) -> Option<(String, bool, Charset)> {
+fn decode(bytes: Vec<u8>) -> Option<(String, Eol, Charset)> {
     let (text, charset) = match String::from_utf8(bytes) {
         Ok(text) => (text, Charset::Utf8),
         Err(err) => {
@@ -302,15 +312,62 @@ fn decode(bytes: Vec<u8>) -> Option<(String, bool, Charset)> {
             (text.into_owned(), Charset::Gb18030)
         }
     };
-    let crlf = text.contains("\r\n");
-    Some((text.replace("\r\n", "\n"), crlf, charset))
+    let lines: Vec<(String, bool)> = (text.split_inclusive('\n'))
+        .map(|line| match line.strip_suffix("\r\n") {
+            Some(body) => (format!("{body}\n"), true),
+            None => (line.to_string(), false),
+        })
+        .collect();
+    let crlf = lines.iter().filter(|(_, crlf)| *crlf).count();
+    let lf = lines
+        .iter()
+        .filter(|(l, crlf)| !crlf && l.ends_with('\n'))
+        .count();
+    let eol = match (crlf, lf) {
+        (0, _) => Eol::Lf,
+        (_, 0) => Eol::Crlf,
+        _ => Eol::Mixed(lines),
+    };
+    Some((text.replace("\r\n", "\n"), eol, charset))
 }
 
-/// 编辑好的文字变回要写进文件的字节（照原来的换行和编码）。
-fn encode(text: &str, crlf: bool, charset: Charset) -> Vec<u8> {
-    let text = match crlf {
-        true => text.replace('\n', "\r\n"),
-        false => text.to_string(),
+/// 编辑好的文字变回要写进文件的字节（照原来的换行和编码）。两种换行都有的：和原来对得上的行用
+/// 原来的换行，改过、新加的行用多数行的。
+fn encode(text: &str, eol: &Eol, charset: Charset) -> Vec<u8> {
+    let text = match eol {
+        Eol::Lf => text.to_string(),
+        Eol::Crlf => text.replace('\n', "\r\n"),
+        Eol::Mixed(orig) => {
+            let most = orig.iter().filter(|(_, crlf)| *crlf).count() * 2 >= orig.len();
+            let old: Vec<&str> = orig.iter().map(|(line, _)| line.as_str()).collect();
+            let new: Vec<&str> = text.split_inclusive('\n').collect();
+            let mut keep = vec![None; new.len()];
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let ops = similar::capture_diff_slices_deadline(
+                similar::Algorithm::Myers,
+                &old,
+                &new,
+                Some(deadline),
+            );
+            for op in ops {
+                if let similar::DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } = op
+                {
+                    for i in 0..len {
+                        keep[new_index + i] = Some(orig[old_index + i].1);
+                    }
+                }
+            }
+            (new.iter().zip(keep))
+                .map(|(line, keep)| match line.strip_suffix('\n') {
+                    Some(body) if keep.unwrap_or(most) => format!("{body}\r\n"),
+                    _ => line.to_string(),
+                })
+                .collect()
+        }
     };
     match charset {
         Charset::Utf8 => text.into_bytes(),
@@ -446,7 +503,7 @@ impl RepoView {
                         return;
                     }
                 };
-                let Some((text, crlf, charset)) = decoded else {
+                let Some((text, eol, charset)) = decoded else {
                     // 说清在哪解决：「外部编辑器」在远程主机上指的就是终端里的编辑器
                     view.error = Some(
                         tr("仅支持编辑 UTF-8 或 GBK 文件。请在仓库终端编辑文件或检出一方的版本，再运行 git add 并返回「本地修改」。")
@@ -456,7 +513,7 @@ impl RepoView {
                     return;
                 };
                 view.hash = hash;
-                view.crlf = crlf;
+                view.eol = eol;
                 view.charset = charset;
                 // 换成带共同祖先的那份（核对过和工作区里的一样，只是多了共同祖先）
                 let text = with_base.unwrap_or(text);
@@ -503,7 +560,7 @@ impl RepoView {
             back,
             text: String::new(),
             lines: Vec::new(),
-            crlf: false,
+            eol: Eol::Lf,
             charset: Charset::Utf8,
             hash: String::new(),
             blocks: Vec::new(),
@@ -819,7 +876,7 @@ impl RepoView {
             hash: view.hash.clone(),
             write_only: false,
         };
-        let bytes = encode(&text, view.crlf, view.charset);
+        let bytes = encode(&text, &view.eol, view.charset);
         // 打开以后文件被别的程序改过（外部编辑器、终端里的 git）：kuaid 不写，编辑的内容留在编辑器里
         let ask = WriteAsk::new(&self.entry.path, Write::ConflictSave(save)).payload(bytes);
         // 解决错了能重来：右键菜单里有「重新解决冲突…」
@@ -1552,7 +1609,7 @@ impl RepoView {
 #[cfg(test)]
 mod tests {
     use super::{
-        Charset, count_conflicts, decode, encode, has_marker, line_starts, parse_blocks,
+        Charset, Eol, count_conflicts, decode, encode, has_marker, line_starts, parse_blocks,
         replace_region, transform,
     };
     use gpui_kit::component::diff::{DiffConflict, DiffConflictResolution, DiffFile};
@@ -1804,12 +1861,12 @@ tail
     /// 像合并编辑器那样走一遍：读出来、逐处选、写回去、`git add`。返回写进文件的字节。
     fn resolve(repo: &Repo, name: &str, pick: [DiffConflictResolution; 2]) -> Vec<u8> {
         let bytes = std::fs::read(repo.path().join(name)).unwrap();
-        let (text, crlf, charset) = decode(bytes).unwrap();
+        let (text, eol, charset) = decode(bytes).unwrap();
         let file = DiffFile::parse_conflicts(name, &text).unwrap();
         assert_eq!(file.conflicts().len(), 2, "{text}");
         let merged = assemble(&text, file.conflicts(), |ix| Some(pick[ix]));
         assert_eq!(count_conflicts(name, &merged), Some(0));
-        let bytes = encode(&merged, crlf, charset);
+        let bytes = encode(&merged, &eol, charset);
         // 写回由 kuaid 做（`repo.conflict.save`，测试在 kuaid 那边）：这里直接写
         std::fs::write(repo.path().join(name), &bytes).unwrap();
         repo.ok(&["add", "--", name]);
@@ -1872,19 +1929,42 @@ tail
     #[test]
     fn gbk_的文件照原编码写回_认不出的不接_crlf_来回不变() {
         // 「你好」的 GBK：解成文字，原样编回去
-        let (text, crlf, charset) = decode(b"\xc4\xe3\xba\xc3\n".to_vec()).unwrap();
+        let (text, eol, charset) = decode(b"\xc4\xe3\xba\xc3\n".to_vec()).unwrap();
         assert_eq!(
-            (text.as_str(), crlf, charset),
-            ("你好\n", false, Charset::Gb18030)
+            (text.as_str(), &eol, charset),
+            ("你好\n", &Eol::Lf, Charset::Gb18030)
         );
-        assert_eq!(encode(&text, crlf, charset), b"\xc4\xe3\xba\xc3\n");
+        assert_eq!(encode(&text, &eol, charset), b"\xc4\xe3\xba\xc3\n");
         // UTF-8 和 GB18030 都不是（单独一个前导字节）：不接
         assert_eq!(decode(b"\x81\n".to_vec()), None);
         assert_eq!(
             decode(b"a\r\nb\r\n".to_vec()),
-            Some(("a\nb\n".to_string(), true, Charset::Utf8))
+            Some(("a\nb\n".to_string(), Eol::Crlf, Charset::Utf8))
         );
-        assert_eq!(encode("a\nb\n", true, Charset::Utf8), b"a\r\nb\r\n");
-        assert_eq!(encode("a\nb\n", false, Charset::Utf8), b"a\nb\n");
+        assert_eq!(encode("a\nb\n", &Eol::Crlf, Charset::Utf8), b"a\r\nb\r\n");
+        assert_eq!(encode("a\nb\n", &Eol::Lf, Charset::Utf8), b"a\nb\n");
+    }
+
+    #[test]
+    fn 两种换行都有的文件只改动过的行() {
+        let raw = b"a\r\nb\n<<<<<<< ours\r\nx\r\n=======\r\ny\n>>>>>>> theirs\r\nc\r\nd\r\n";
+        let (text, eol, charset) = decode(raw.to_vec()).unwrap();
+        assert!(matches!(eol, Eol::Mixed(_)));
+        let file = DiffFile::parse_conflicts("m.txt", &text).unwrap();
+        let theirs = assemble(&text, file.conflicts(), |_| {
+            Some(DiffConflictResolution::Incoming)
+        });
+        assert_eq!(theirs, "a\nb\ny\nc\nd\n");
+        // 冲突外的行、选中的那边都照原来的换行
+        assert_eq!(encode(&theirs, &eol, charset), b"a\r\nb\ny\nc\r\nd\r\n");
+        let ours = assemble(&text, file.conflicts(), |_| {
+            Some(DiffConflictResolution::Current)
+        });
+        assert_eq!(encode(&ours, &eol, charset), b"a\r\nb\nx\r\nc\r\nd\r\n");
+        // 新加的行用多数行的换行（这里 CRLF 多）
+        assert_eq!(
+            encode("a\nb\nnew\nc\nd\n", &eol, charset),
+            b"a\r\nb\nnew\r\nc\r\nd\r\n"
+        );
     }
 }

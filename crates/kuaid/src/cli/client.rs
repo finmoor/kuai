@@ -370,6 +370,16 @@ impl Client {
         self.call_as(m::STATE_APPLY, json!({ "ops": ops }))
     }
 
+    /// 同 [`Self::apply`]，只在主机上的名单还是修订号 `rev` 那一份时改（整份换掉的，免得盖掉
+    /// 别处刚存的；不是了报冲突）。
+    pub fn apply_at(
+        &mut self,
+        ops: Vec<fr_core::store::Op>,
+        rev: u64,
+    ) -> Result<fr_core::store::Store> {
+        self.call_as(m::STATE_APPLY, json!({ "ops": ops, "rev": rev }))
+    }
+
     pub fn store(&mut self) -> Result<fr_core::store::Store> {
         self.call_as(m::STATE_GET, json!({}))
     }

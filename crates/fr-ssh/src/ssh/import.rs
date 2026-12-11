@@ -185,36 +185,50 @@ impl SshPage {
             false => self.app.read(cx).ssh_conn(&self.home),
         };
         let local = self.is_local();
+        // 钥匙圈里的对套上分组默认值以后的登录作数（同取的时候）
+        let app = self.app.read(cx);
+        let secrets: Vec<_> = (secrets.into_iter())
+            .map(|(host, secret)| (app.ssh_bound(&self.home, &host), host.name, secret))
+            .collect();
         cx.spawn_in(window, async move |this, cx| {
-            let failed: Option<String> = match conn {
+            // 一台一台存：存不了的接着存别的，最后一起报（主机已经加上了，可以在主机设置里补存）
+            let (failed, err): (Vec<String>, Option<String>) = match conn {
                 Some(conn) => {
-                    let mut failed = None;
-                    for (host, secret) in &secrets {
-                        let saved = conn.ssh_secret(&host.id, Some(secret.as_str())).await;
+                    let (mut failed, mut last) = (Vec::new(), None);
+                    for (server, name, secret) in &secrets {
+                        let saved = conn.ssh_secret(&server.id, Some(secret.as_str())).await;
                         if let Err(err) = saved {
-                            failed = Some(format!("{err:#}"));
-                            break;
+                            failed.push(name.clone());
+                            last = Some(format!("{err:#}"));
                         }
                     }
-                    failed
+                    (failed, last)
                 }
                 // 钥匙圈锁着时要等用户，不在界面线程上存
                 None if local => {
                     let save = async move {
-                        let mut each = secrets.iter();
-                        each.find_map(|(host, secret)| {
-                            fr_ui::secrets::set(&data::loose(host), secret).err()
-                        })
+                        let (mut failed, mut last) = (Vec::new(), None);
+                        for (server, name, secret) in &secrets {
+                            if let Err(err) = fr_ui::secrets::set(server, secret) {
+                                failed.push(name.clone());
+                                last = Some(err);
+                            }
+                        }
+                        (failed, last)
                     };
                     cx.background_spawn(save).await
                 }
-                None => Some(tr("主机未连接").to_string()),
+                None => {
+                    let names = secrets.iter().map(|(_, name, _)| name.clone()).collect();
+                    (names, Some(tr("主机未连接").to_string()))
+                }
             };
-            let Some(err) = failed else {
+            let Some(err) = err else {
                 return;
             };
             this.update_in(cx, |_, window, cx| {
-                let text = tf!("主机已导入，密码未保存：{err}", err = err);
+                let names = failed.join("、");
+                let text = tf!("{names} 已导入，密码未保存：{err}", names, err);
                 window.push_notification(Notification::error(text).autohide(false), cx);
             })
             .ok();
@@ -338,6 +352,16 @@ impl SshPage {
                             .text_size(ui::text_px(12.))
                             .text_color(muted)
                             .child(tr("已存在")),
+                    )
+                })
+                // 原来经跳板机连接、跳板导入不了：勾上就是改走直连
+                .when(item.jump_lost && !item.exists, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(12.))
+                            .text_color(danger)
+                            .child(tr("跳板未导入，将直连")),
                     )
                 });
             body = body.child(row);

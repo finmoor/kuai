@@ -250,8 +250,7 @@ pub struct Spawn {
     pub size: Size,
     /// 除了继承来的，shell 再多带的环境变量
     pub env: Vec<(String, String)>,
-    /// 客户端点名要开的 shell（程序和参数）；空着由伪终端那一层自己定。只有 Windows 上认
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// 客户端点名要开的 shell（程序和参数，本机终端设置里选的）；空着由伪终端那一层自己定
     pub shell: Vec<String>,
     /// 不开 shell，直接起这个程序（SSH 会话的 ssh 和它的参数）；空着就是开 shell
     pub program: Vec<String>,
@@ -404,13 +403,15 @@ impl Session {
     /// 客户端，返回新的状态。
     pub fn record(&self, on: bool, name: &str) -> Result<fr_core::protocol::SshBrief> {
         let link = self.ssh.as_ref().context(tr("不是 SSH 会话"))?;
-        {
+        let set = {
             // 拿着屏幕的锁开：光标所在的那一行和接下来的输出之间不能漏
             let state = self.state.lock().unwrap();
             let cols = usize::from(state.screen.size().cols);
-            link.set_record(on, name, cols, state.screen.cursor_line())?;
-        }
+            link.set_record(on, name, cols, state.screen.cursor_line())
+        };
+        // 停下时最后一行没写成也是停了：先告诉接着的客户端，再报错
         self.ssh_changed();
+        set?;
         Ok(link.brief())
     }
 
@@ -1740,6 +1741,19 @@ impl Registry {
             Some(session) => session.running(&programs::Procs::take()),
             None => Vec::new(),
         }
+    }
+
+    /// 这几台 SSH 页的主机删了：连着它们的 SSH 会话都结束（按会话实际连的主机认，不看名字）。
+    /// 返回结束了几个。
+    pub fn close_ssh_hosts(&self, hosts: &[String]) -> usize {
+        let linked = |session: &Arc<Session>| {
+            (session.ssh.as_ref()).is_some_and(|link| hosts.iter().any(|host| host == link.host()))
+        };
+        let ids: Vec<String> = (self.all().iter())
+            .filter(|session| linked(session))
+            .map(|session| session.id.clone())
+            .collect();
+        ids.iter().filter(|id| self.close(id)).count()
     }
 
     /// `session.close`：结束里面的程序，忘掉这个会话。还接着的客户端会收到退出码。

@@ -168,6 +168,21 @@ impl Layout {
     }
 }
 
+impl State {
+    /// 读完了却没读全：git 中途出错的照它的话报错；被挤掉（太久没人取、结束了 git）的回 `conflict`，
+    /// 客户端从头重读。
+    fn failed(&self) -> Result<()> {
+        match &self.done {
+            Some(Err(_)) if self.dropped => bail!(ApiError::new(
+                ErrorCode::Conflict,
+                tr("提交历史已变化，请重新读取。")
+            )),
+            Some(Err(err)) => bail!(git_failed(err)),
+            _ => Ok(()),
+        }
+    }
+}
+
 struct State {
     rows: Vec<LogRow>,
     lanes: u16,
@@ -293,14 +308,13 @@ impl Snap {
     fn page(&self, start: usize, limit: usize, stop: &AtomicBool) -> Result<LogPage> {
         // 游标是客户端给的：行号再大也不能溢出
         let state = self.wait(start.saturating_add(limit).saturating_add(1), stop)?;
-        if let Some(Err(err)) = &state.done
-            && state.rows.len() <= start
-        {
-            bail!(git_failed(err));
-        }
         let end = start.saturating_add(limit).min(state.rows.len());
         let start = start.min(end);
         let more = end < state.rows.len() || state.done.is_none();
+        // 读到这里就断了（git 中途出错、被挤掉）：报错，不当成最后一页（客户端看没有游标就当读全了）
+        if !more {
+            state.failed()?;
+        }
         Ok(LogPage {
             snapshot: self.id.clone(),
             items: state.rows[start..end].to_vec(),
@@ -331,6 +345,7 @@ impl Snap {
             }
             at = state.rows.len();
             if state.done.is_some() {
+                state.failed()?;
                 return Ok(None);
             }
         }
@@ -339,11 +354,7 @@ impl Snap {
     /// 读到头，找出全部匹配的行。
     fn find_all(&self, hit: &dyn Fn(&LogRow) -> bool, stop: &AtomicBool) -> Result<Vec<usize>> {
         let state = self.wait(usize::MAX, stop)?;
-        if let Some(Err(err)) = &state.done
-            && state.rows.is_empty()
-        {
-            bail!(git_failed(err));
-        }
+        state.failed()?;
         Ok((0..state.rows.len())
             .filter(|&ix| hit(&state.rows[ix]))
             .collect())
@@ -527,9 +538,8 @@ fn snapshot_id(root: &str, view: &LogView, basis: &Basis) -> String {
         basis.history
     );
     if view.stashes {
-        for stash in &basis.stashes {
-            text.push_str(&format!("\n{}", stash.target));
-        }
+        text.push('\n');
+        text.push_str(&refs::stash_key(&basis.stashes));
     }
     r::history_key(text.as_bytes(), "")
 }
@@ -631,6 +641,46 @@ pub fn pending(root: &str) -> Pending {
 mod tests {
     use super::*;
     use fr_core::graph::Graph;
+
+    /// 读了几行就断了的一份：`dropped` 是被挤掉的。
+    fn broken(rows: usize, dropped: bool) -> Snap {
+        let row = |n: usize| LogRow {
+            id: format!("{n:040x}"),
+            ..LogRow::default()
+        };
+        Snap {
+            id: "s".into(),
+            state: Mutex::new(State {
+                rows: (0..rows).map(row).collect(),
+                lanes: 1,
+                done: Some(Err("fatal: bad object".into())),
+                wanted: 0,
+                dropped,
+            }),
+            changed: Condvar::new(),
+            killer: Mutex::default(),
+            used: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// git 中途出错：前面完整的几页照给（带游标），读到断的地方报错，不给一页没有游标的当读完了；
+    /// 找全部也报错；被挤掉的回 conflict（客户端从头重读）。
+    #[test]
+    fn 读到一半出错不当成读完了() {
+        let stop = AtomicBool::new(false);
+        let snap = broken(5, false);
+        let page = snap.page(0, 2, &stop).unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert!(page.next_cursor.is_some());
+        assert_eq!(page.total, None);
+        let err = snap.page(4, 2, &stop).unwrap_err();
+        assert!(format!("{err:#}").contains("bad object"), "{err:#}");
+        assert!(snap.find_all(&|_| true, &stop).is_err());
+        assert!(snap.find(0, false, &|_| false, &stop).is_err());
+        let gone = broken(5, true);
+        let err = gone.page(4, 2, &stop).unwrap_err();
+        assert_eq!(ApiError::code_of(&err), Some(ErrorCode::Conflict));
+    }
 
     fn raw(id: &str, parents: &[&str]) -> Raw {
         Raw {

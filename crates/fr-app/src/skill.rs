@@ -43,6 +43,8 @@ pub struct SkillCard {
     asked_on: Option<Weak<Connection>>,
     /// 那台的主目录（路径里写成 `~`）：断开时照旧
     home: String,
+    /// 那台是 Windows：主目录按它的规矩比（见 [`fr_core::dir::tilde`]）
+    windows: bool,
     asking: bool,
     /// 正在装、卸的目录
     busy: HashSet<String>,
@@ -60,6 +62,7 @@ impl SkillCard {
             asked_for: None,
             asked_on: None,
             home: String::new(),
+            windows: cfg!(windows),
             asking: false,
             busy: HashSet::new(),
             _subscriptions: subscriptions,
@@ -108,6 +111,7 @@ impl SkillCard {
         self.asked_for = Some(presets);
         self.asked_on = Some(Arc::downgrade(&conn));
         self.home = conn.hello.home.clone();
+        self.windows = conn.hello.os == "windows";
         let ask = conn.skill_list();
         cx.spawn(async move |this, cx| {
             let result = ask.await;
@@ -154,7 +158,14 @@ impl SkillCard {
             ..InstallAsk::default()
         };
         let call = conn.skill_install(&ask);
-        self.run(dir, async move { call.await.map(|_| ()) }, window, cx);
+        let failed = |err: &anyhow::Error| tf!("安装技能失败：{err}", err = format!("{err:#}"));
+        self.run(
+            dir,
+            async move { call.await.map(|_| ()) },
+            failed,
+            window,
+            cx,
+        );
     }
 
     fn uninstall(&mut self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,14 +174,17 @@ impl SkillCard {
         };
         log::info!("卸载 kuai 技能：{dir}");
         let call = conn.skill_uninstall(&dir);
-        self.run(dir, call, window, cx);
+        let failed = |err: &anyhow::Error| tf!("卸载技能失败：{err}", err = format!("{err:#}"));
+        self.run(dir, call, failed, window, cx);
     }
 
-    /// 装、卸：做的时候这一行的按钮灰着，做完再读一次；出错弹一条不自动消失的通知。
+    /// 装、卸：做的时候这一行的按钮灰着，做完再读一次；出错弹一条不自动消失的通知（`failed` 写明是
+    /// 装还是卸）。
     fn run(
         &mut self,
         dir: String,
         job: impl std::future::Future<Output = anyhow::Result<()>> + 'static,
+        failed: impl Fn(&anyhow::Error) -> String + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -181,10 +195,7 @@ impl SkillCard {
                 this.busy.remove(&dir);
                 if let Err(err) = result {
                     log::warn!("kuai 技能：{err:#}");
-                    window.push_notification(
-                        Notification::error(format!("{err:#}")).autohide(false),
-                        cx,
-                    );
+                    window.push_notification(Notification::error(failed(&err)).autohide(false), cx);
                 }
                 this.reload(cx);
             })
@@ -327,26 +338,11 @@ fn browse(
     });
 }
 
-/// 主目录写成 `~`（Windows 上不分大小写、两种斜杠都认）。
-fn shown(path: &str, home: &str) -> String {
-    let home = home.trim_end_matches(['/', '\\']);
-    let norm = |text: &str| text.replace('\\', "/").to_lowercase();
-    if home.is_empty() || path.len() < home.len() || !path.is_char_boundary(home.len()) {
-        return path.to_string();
-    }
-    let (head, rest) = path.split_at(home.len());
-    match norm(head) == norm(home) {
-        true if rest.is_empty() => "~".into(),
-        true if rest.starts_with(['/', '\\']) => format!("~{rest}"),
-        _ => path.to_string(),
-    }
-}
-
 impl Render for SkillCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_if_stale(cx);
         let live = self.conn(cx).is_some();
-        let home = self.home.clone();
+        let (home, windows) = (self.home.clone(), self.windows);
         let theme = cx.theme();
         let (muted, border, success, warning, danger, mono) = (
             theme.muted_foreground,
@@ -433,8 +429,11 @@ impl Render for SkillCard {
                             item.error.clone(),
                         )
                         .text_color(warning),
-                        false => ui::clipped(("skill-dir", index), shown(&item.dir, &home))
-                            .font_family(mono.clone()),
+                        false => ui::clipped(
+                            ("skill-dir", index),
+                            fr_core::dir::tilde(&item.dir, &home, windows),
+                        )
+                        .font_family(mono.clone()),
                     };
                     let who = match item.presets.is_empty() {
                         true => tr("手动添加").to_string(),
@@ -549,24 +548,5 @@ fn state_cell(
             .child(tr("已有其他 kuai 技能"))
             .into_any_element(),
         SkillState::Absent | SkillState::Other => install(tr("安装"), cx).into_any_element(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::shown;
-
-    #[test]
-    fn 主目录写成波浪线() {
-        assert_eq!(
-            shown("/home/a/.claude/skills", "/home/a"),
-            "~/.claude/skills"
-        );
-        assert_eq!(
-            shown("C:/Users/A/.agents/skills", "c:/users/a"),
-            "~/.agents/skills"
-        );
-        assert_eq!(shown("/home/ab/x", "/home/a"), "/home/ab/x");
-        assert_eq!(shown("/opt/skills", ""), "/opt/skills");
     }
 }

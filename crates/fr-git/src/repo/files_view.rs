@@ -1382,7 +1382,7 @@ impl RepoView {
                             .small()
                             .label(tr("关闭"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.drop_file_tab(id, window, cx)
+                                this.close_file_tab(id, window, cx)
                             })),
                     )
                     .into_any_element(),

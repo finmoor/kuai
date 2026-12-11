@@ -62,7 +62,7 @@ pub enum FileAction {
 }
 
 /// 最多列这么多个文件：再多筛起来慢，也翻不过来
-const FILES_MAX: usize = 100_000;
+pub const FILES_MAX: usize = 100_000;
 
 type Run = fn(&mut RepoView, &mut Window, &mut Context<RepoView>);
 
@@ -83,7 +83,6 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         .map(|s| s.entries.as_slice())
         .unwrap_or(&[]);
     let has_staged = entries.iter().any(|e| e.staged.is_some());
-    let has_changes = !entries.is_empty();
     let on_branch = view.is_some_and(|v| v.status.as_ref().is_some_and(|s| s.branch.is_some()));
     let has_remote = view.is_some_and(|v| !v.remote_names.is_empty());
     let has_web = view.is_some_and(|v| !v.web_remotes().is_empty());
@@ -156,7 +155,8 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
         (
             "git.stash.keep",
             tr("贮藏并保留已暂存改动…").into(),
-            need(has_changes, tr("没有可贮藏的改动")),
+            // 和工具栏的贮藏菜单同一个条件：没有已暂存的，等于普通的贮藏
+            need(has_staged, tr("没有已暂存的改动")),
             |this, w, cx| this.stash_mode_dialog(fr_core::stash::Mode::KeepIndex, w, cx),
         ),
         (
@@ -442,17 +442,23 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 读仓库里已跟踪的文件（`git ls-files`）；命令面板里输入了字、或者只看文件时才读。
-    pub fn palette_files(&self, cx: &mut Context<Self>) -> Task<Result<Vec<SharedString>, String>> {
+    /// 读仓库里已跟踪的文件（`git ls-files`）；命令面板里输入了字、或者只看文件时才读。第二项是
+    /// 多于 [`FILES_MAX`]、只给了前面的。
+    pub fn palette_files(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(Vec<SharedString>, bool), String>> {
         let Some(channel) = self.channel.clone() else {
             return Task::ready(Err(tr("尚未连接").to_string()));
         };
         let read = channel.repo_files(&self.entry.path, fr_core::repo::FilesKind::Tracked);
         cx.background_spawn(async move {
             let list = read.await.map_err(|err| format!("{err:#}"))?;
-            Ok((list.into_iter().take(FILES_MAX))
+            let more = list.len() > FILES_MAX;
+            let list = (list.into_iter().take(FILES_MAX))
                 .map(SharedString::from)
-                .collect())
+                .collect();
+            Ok((list, more))
         })
     }
 

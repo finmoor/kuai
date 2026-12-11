@@ -217,7 +217,7 @@ impl Workspace {
             self.adopt_host(home, window, cx);
         }
         let host = self.host.clone();
-        let (pick, row) = {
+        let (pick, row, last) = {
             let app = self.app.read(cx);
             // 那台的工作区还没读到（刚启动、没连上）：先不动选的那一组
             let loaded = app.workspaces_on(&host).is_some();
@@ -226,12 +226,17 @@ impl Workspace {
                 false => self.group.clone(),
             };
             let row = scope::repos_of(app, &host, &pick);
-            (pick, row)
+            // 记在实际显示的那一组下（没选过时是第一个工作区，不是「未加入工作区」的空串）；
+            // 工作区还没读到时不知道是哪一组，先不记
+            let last = loaded.then(|| scope::last_key(&scope::resolve(app, &host, &pick)));
+            (pick, row, last)
         };
         self.group = pick.clone();
         self.app.update(cx, |app, cx| {
             app.edit_host_view(&host, cx, |view| {
-                view.last.insert(scope::last_key(&pick), entry.clone());
+                if let Some(last) = last {
+                    view.last.insert(last, entry.clone());
+                }
                 view.group = pick;
                 view.repo = Some(entry);
             })
@@ -249,7 +254,7 @@ impl Workspace {
             let view = app.host_view(&host);
             let repos = scope::repos_of(app, &host, &pick);
             view.last
-                .get(&scope::last_key(&pick))
+                .get(&scope::last_key(&scope::resolve(app, &host, &pick)))
                 .filter(|last| {
                     repos
                         .iter()
@@ -367,7 +372,7 @@ impl Workspace {
             return;
         }
         let tabs = self.tab_spots(cx);
-        let at = repo_tabs::active_index(&tabs, self.front_repo().as_ref());
+        let at = repo_tabs::active_index(&tabs, self.shown_repo(cx).as_ref());
         let count = tabs.len() as isize;
         if count == 0 {
             return;
@@ -824,9 +829,16 @@ impl Workspace {
         )
     }
 
-    /// Git、文件没有仓库可看时：说明，和去加仓库的地方。
+    /// Git、文件没有仓库可看时：说明，和去加仓库的地方。主机没连上时仓库清单读不到，说没连上、给
+    /// 「连接」（同会话页、主机页），不说「暂无仓库」让人去加。
     pub(super) fn render_no_repo(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
+        if !matches!(
+            app.status(&self.host),
+            fr_ui::app_state::ConnStatus::Ready(_)
+        ) {
+            return self.render_offline(cx);
+        }
         let any = !scope::candidates(app, &self.host).is_empty();
         let muted = cx.theme().muted_foreground;
         let text = match any {
@@ -870,6 +882,57 @@ impl Workspace {
                                     this.manage_workspaces(window, cx)
                                 })),
                         )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// 窗口的主机没连上（Git、文件没有仓库可看时）：说一声，给「连接」，连过没连上的写出原因
+    /// （同会话页）。
+    fn render_offline(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let app = self.app.read(cx);
+        let id = self.host.clone();
+        let status = app.status(&id);
+        let connecting = matches!(status, fr_ui::app_state::ConnStatus::Connecting);
+        let failed = match status {
+            fr_ui::app_state::ConnStatus::Failed(err) => Some(err),
+            _ => None,
+        };
+        let label = tf!("连接 {name}", name = app.machine_name(&id));
+        let app = self.app.clone();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .child(ui::icon(IconName::Plug).size(px(34.)).text_color(muted))
+            .child(
+                div()
+                    .text_size(fr_ui::ui::text_px(13.5))
+                    .text_color(muted)
+                    .child(tr("主机未连接，连接后显示仓库。")),
+            )
+            .children(failed.map(|err| {
+                v_flex()
+                    .max_w(px(420.))
+                    .items_center()
+                    .gap(px(2.))
+                    .text_size(fr_ui::ui::text_px(12.))
+                    .text_color(danger)
+                    .child(tr("连接失败"))
+                    .child(div().text_size(fr_ui::ui::text_px(11.)).child(err))
+            }))
+            .child(
+                Button::new("no-repo-connect")
+                    .primary()
+                    .small()
+                    .icon(ui::icon(IconName::Plug))
+                    .label(label)
+                    .loading(connecting)
+                    .disabled(connecting)
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |app, cx| drop(app.connect(&id, cx)));
                     }),
             )
             .into_any_element()

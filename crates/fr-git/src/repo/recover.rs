@@ -836,8 +836,8 @@ impl RepoView {
             Load::Failed(err) => empty(err.clone(), danger),
             Load::Ready(_) if self.recover.lines.is_empty() => {
                 let text = match self.recover.needle.is_empty() && !only_off {
-                    true => tr("没有记录"),
-                    false => tr("无匹配记录"),
+                    true => tr("暂无记录"),
+                    false => tr("没有匹配的记录"),
                 };
                 empty(text.into(), muted)
             }
@@ -1307,8 +1307,9 @@ fn rename_from(message: &str) -> Option<String> {
     Some(short_name(from.trim()))
 }
 
+/// 完整的提交号：SHA-1 40 位，SHA-256 64 位。
 fn is_hash(text: &str) -> bool {
-    text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn short(id: &str) -> &str {
@@ -1528,15 +1529,18 @@ mod tests {
 
     #[test]
     fn 离开分离的_head_要找回的是离开前的提交() {
-        let id = "4".repeat(40);
-        let log = format!(
-            "mmmmmmm\0HEAD@{{20}}\0checkout: moving from {id} to main\0main tip\n\
-             {id}\0HEAD@{{10}}\0commit: keep me\0keep me\n"
-        );
-        let steps = merge(parse_reflog(&log));
-        assert_eq!(steps[0].target(), id);
-        assert_eq!(steps[0].default_name(), "keep-me");
-        assert_eq!(steps[0].content().0, format!("44444444 → {MARK}"));
+        // SHA-256 仓库的提交号 64 位，一样认
+        for len in [40, 64] {
+            let id = "4".repeat(len);
+            let log = format!(
+                "mmmmmmm\0HEAD@{{20}}\0checkout: moving from {id} to main\0main tip\n\
+                 {id}\0HEAD@{{10}}\0commit: keep me\0keep me\n"
+            );
+            let steps = merge(parse_reflog(&log));
+            assert_eq!(steps[0].target(), id);
+            assert_eq!(steps[0].default_name(), "keep-me");
+            assert_eq!(steps[0].content().0, format!("44444444 → {MARK}"));
+        }
     }
 
     #[test]

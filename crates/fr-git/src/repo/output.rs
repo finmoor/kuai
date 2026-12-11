@@ -222,7 +222,7 @@ impl RepoView {
             );
         }
         let empty: Option<SharedString> = match (&op, blocks.is_empty()) {
-            (None, _) => Some(tr("暂无输出。").into()),
+            (None, _) => Some(tr("暂无输出").into()),
             (Some(_), true) if remote_only => Some(tr("远程无输出。").into()),
             (Some(_), true) => Some(tr("（无输出）").into()),
             _ => None,

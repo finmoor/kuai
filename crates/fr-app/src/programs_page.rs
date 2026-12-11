@@ -128,7 +128,14 @@ impl ProgramsPage {
         let mut actions = h_flex().gap(px(6.)).justify_end();
         let me = state.clone();
         if state.version.is_empty() {
-            if let Some(command) = state.program.install() {
+            // 和终端里找不到程序时提示的同一条命令（Claude Code 用官方脚本，不要 Node.js）
+            let windows = (self.app.read(cx).live_conn(&self.key))
+                .is_some_and(|conn| conn.hello.os == "windows");
+            if let Some(command) = state
+                .program
+                .install(windows)
+                .map(|(command, _)| command.to_string())
+            {
                 let name = tf!("安装 {program}", program = label);
                 actions = actions.child(
                     Button::new(("program-install", index))

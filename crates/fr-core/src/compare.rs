@@ -141,27 +141,40 @@ pub fn parse_numstat(out: &[u8]) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-/// 补丁头里 blob 的名字（`a/<哈希>`、`b/<哈希>`）换成路径。
+/// 补丁头里 blob 的名字（`a/<哈希>`、`b/<哈希>`）换成路径。按字节换、只动文件头：内容里不是
+/// UTF-8 的字节（GBK 之类）原样留着，交给界面统一解码。
 pub fn name_blob(patch: &[u8], blob: &str, path: &str) -> Vec<u8> {
-    let text = String::from_utf8_lossy(patch);
-    let mut out = String::with_capacity(text.len());
+    let pairs = [
+        (format!("a/{blob}"), format!("a/{path}")),
+        (format!("b/{blob}"), format!("b/{path}")),
+    ];
+    let mut out = Vec::with_capacity(patch.len());
     let mut in_header = true;
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("@@") {
+    for line in patch.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"@@") || line.starts_with(b"GIT binary patch") {
             in_header = false;
-        } else if line.starts_with("diff --git ") {
+        } else if line.starts_with(b"diff --git ") {
             in_header = true;
         }
-        match in_header {
-            true => out.push_str(
-                &line
-                    .replace(&format!("a/{blob}"), &format!("a/{path}"))
-                    .replace(&format!("b/{blob}"), &format!("b/{path}")),
-            ),
-            false => out.push_str(line),
+        let mut rest = line;
+        while in_header && !rest.is_empty() {
+            match pairs
+                .iter()
+                .find(|(from, _)| rest.starts_with(from.as_bytes()))
+            {
+                Some((from, to)) => {
+                    out.extend_from_slice(to.as_bytes());
+                    rest = &rest[from.len()..];
+                }
+                None => {
+                    out.push(rest[0]);
+                    rest = &rest[1..];
+                }
+            }
         }
+        out.extend_from_slice(rest);
     }
-    out.into_bytes()
+    out
 }
 
 /// 这一端按提交算是哪个：工作区按 HEAD 算（数两边各多了哪些提交时用）。
@@ -235,6 +248,27 @@ mod blob_tests {
         assert!(!named.contains(&blob));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(parse_numstat(b"-\t-\tx.bin\n"), None);
+    }
+
+    #[test]
+    fn 换补丁头里的名字不碰内容的字节() {
+        let blob = "0123456789abcdef0123456789abcdef01234567";
+        let mut patch = format!(
+            "diff --git a/x.txt b/{blob}\nindex 1..2 100644\n--- a/x.txt\n+++ b/{blob}\n@@ -1 +1 @@\n-"
+        )
+        .into_bytes();
+        // GBK 的「中文」，不是 UTF-8
+        patch.extend_from_slice(&[0xd6, 0xd0, 0xce, 0xc4, b'\n']);
+        patch.extend_from_slice(format!("+b/{blob}\n").as_bytes());
+        let named = name_blob(&patch, blob, "x.txt");
+        let at = (named.windows(4))
+            .position(|w| w == [0xd6, 0xd0, 0xce, 0xc4])
+            .expect("内容的字节原样留着");
+        let head = std::str::from_utf8(&named[..at]).unwrap();
+        assert!(head.starts_with("diff --git a/x.txt b/x.txt\n"), "{head}");
+        assert!(head.contains("+++ b/x.txt\n"), "{head}");
+        // 内容里的同样的字不换
+        assert!(named.ends_with(format!("+b/{blob}\n").as_bytes()));
     }
 }
 

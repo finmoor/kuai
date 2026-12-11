@@ -116,6 +116,14 @@ pub fn can_ask() -> bool {
     stdin_tty() && std::io::stderr().is_terminal()
 }
 
+/// 原样输出内容的命令（文件内容、终端画面）：`--json`、`-q` 用不上，报错，不悄悄不管。
+pub fn raw_only(ctx: &Ctx) -> Result<()> {
+    match ctx.json || ctx.quiet {
+        true => Err(usage(tr("此命令原样输出内容，不支持 --json、-q"))),
+        false => Ok(()),
+    }
+}
+
 /// 危险操作前确认：先列出影响再问。不在终端里又没带 `--yes` 的不做。
 pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
     if ctx.yes {
@@ -125,6 +133,10 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
         return Err(usage(tr("此操作需要确认。请使用 --yes。")));
     }
     let mut err = std::io::stderr().lock();
+    // 经 `--host` 办在别的主机上：写明是哪台
+    if let Some(host) = super::client::target() {
+        let _ = writeln!(err, "{}", tf!("主机：{name}", name = host));
+    }
     for line in impact {
         let _ = writeln!(err, "{line}");
     }
@@ -141,6 +153,15 @@ pub fn confirm(ctx: &Ctx, impact: &[String], question: &str) -> Result<()> {
 
 /// 批量的目标：`-` 换成从标准输入读的（一行一个，空行不算）。
 pub fn targets(list: Vec<String>) -> Result<Vec<String>> {
+    targets_with(list, |line| line.trim())
+}
+
+/// 同 [`targets`]，但行首行尾的空格照留（文件名里可以有）：只去掉换行的 `\r`。删文件这类用。
+pub fn targets_exact(list: Vec<String>) -> Result<Vec<String>> {
+    targets_with(list, |line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+fn targets_with(list: Vec<String>, clean: impl Fn(&str) -> &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for item in list {
         if item != "-" {
@@ -149,8 +170,8 @@ pub fn targets(list: Vec<String>) -> Result<Vec<String>> {
         }
         for line in std::io::stdin().lock().lines() {
             let line = line?;
-            let line = line.trim_start_matches('\u{feff}').trim();
-            if !line.is_empty() {
+            let line = clean(line.trim_start_matches('\u{feff}'));
+            if !line.trim().is_empty() {
                 out.push(line.to_string());
             }
         }

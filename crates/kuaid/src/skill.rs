@@ -10,7 +10,7 @@
 //!   启动时换成这一版（[`refresh`]）；只动带标记的，别人放的同名目录不碰。
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Result, bail};
 use fr_core::i18n::{Lang, tr, trc};
@@ -114,6 +114,12 @@ fn preset_dir(command: &str) -> Option<Result<PathBuf>> {
 /// 这样换配置目录），其次命令前面、登录 shell 里设的，都没有是 `~/.claude`。
 fn claude_dir(command: &str, env: &Env) -> Result<PathBuf> {
     const NAME: &str = "CLAUDE_CONFIG_DIR";
+    // 写了 `--settings` 却读不出来（相对路径按哪个目录算不知道）：它可能换了配置目录，不猜
+    if fr_core::task::command_settings_unreadable(command, None) {
+        bail!(tr(
+            "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录，请指定技能目录"
+        ));
+    }
     let settings = fr_core::task::command_settings_env(command, None);
     if let Some((_, value)) = settings.iter().rev().find(|(key, _)| key == NAME) {
         return Ok(env.path(NAME, value)?.join("skills"));
@@ -160,10 +166,23 @@ fn resolve_dir(text: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// 装、卸、启动时刷新：目录的变动和记录的读、改、存一次只做一件（几个客户端同时装到不同目录，
+/// 各读各的再写回会只剩一条；临时文件名也是固定的）。
+static CHANGING: Mutex<()> = Mutex::new(());
+
 /// 记录文件读不了（格式坏了）时当作空的，记日志：不因此装不上。
 fn records(path: &Path) -> Records {
     Records::load(path).unwrap_or_else(|err| {
         crate::daemon::log(&format!("技能记录读不了，当作没有：{err:#}"));
+        Records::default()
+    })
+}
+
+/// 改记录之前读：同 [`records`]，读不了的那份先改名留着（`.broken`），不被这次写回的盖掉。
+fn records_to_change(path: &Path) -> Records {
+    Records::load(path).unwrap_or_else(|err| {
+        crate::daemon::log(&format!("技能记录读不了，改名留着、从空的开始：{err:#}"));
+        let _ = std::fs::rename(path, path.with_extension("json.broken"));
         Records::default()
     })
 }
@@ -292,8 +311,9 @@ pub fn install(store: &Store, ask: &InstallAsk, records_path: &Path) -> Result<S
         version: VERSION.to_string(),
         lang: code(lang).to_string(),
     };
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     fr_core::skill::write(&dir, text(lang), &marker)?;
-    let mut list = records(records_path);
+    let mut list = records_to_change(records_path);
     list.put(&shown(&dir), code(lang));
     list.save(records_path)?;
     crate::daemon::log(&format!("已安装 kuai 技能：{}", dir.display()));
@@ -316,7 +336,8 @@ pub fn install(store: &Store, ask: &InstallAsk, records_path: &Path) -> Result<S
 /// `skill.uninstall`：删掉 Kuai 装的 `kuai/`，不再记着，返回技能目录。别人放的不删；没装过的报错。
 pub fn uninstall(ask: &UninstallAsk, records_path: &Path) -> Result<PathBuf> {
     let dir = resolve_dir(&ask.dir)?;
-    let mut list = records(records_path);
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = records_to_change(records_path);
     let recorded = list.find(&shown(&dir)).is_some();
     match look(&dir, |_| String::new()).0 {
         SkillState::Foreign | SkillState::Other => bail!(ApiError::new(
@@ -348,6 +369,7 @@ pub fn refresh() {
 }
 
 fn refresh_at(records_path: &Path) {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut list) = Records::load(records_path) else {
         return;
     };
@@ -457,6 +479,9 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+        // --settings 是相对路径（按哪个目录算不知道）、读不出来的：报错，不落到默认目录
+        assert!(preset_dir("claude --settings x.json").unwrap().is_err());
+        assert!(preset_dir("claude --settings '{坏的'").unwrap().is_err());
     }
 
     #[test]
@@ -538,6 +563,42 @@ mod tests {
         // 再卸是没装
         let err = uninstall(&gone, &records_path).unwrap_err();
         assert_eq!(ApiError::code_of(&err), Some(ErrorCode::NotFound));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 几个客户端同时装到不同目录：记录一条都不丢；记录文件坏了的改名留着。
+    #[test]
+    fn 同时装到几个目录_记录都在() {
+        let dir = temp("parallel");
+        let records_path = dir.join("skills.json");
+        let dirs: Vec<PathBuf> = (0..6)
+            .map(|n| dir.join(format!("t{n}")).join("skills"))
+            .collect();
+        std::thread::scope(|scope| {
+            for skills in &dirs {
+                let records_path = &records_path;
+                scope.spawn(move || {
+                    let ask = InstallAsk {
+                        dir: skills.to_string_lossy().into_owned(),
+                        lang: "en".into(),
+                        ..InstallAsk::default()
+                    };
+                    install(&Store::default(), &ask, records_path).unwrap();
+                });
+            }
+        });
+        assert_eq!(Records::load(&records_path).unwrap().dirs.len(), dirs.len());
+        std::fs::write(&records_path, "{ 写到一半").unwrap();
+        let ask = InstallAsk {
+            dir: dirs[0].to_string_lossy().into_owned(),
+            lang: "en".into(),
+            ..InstallAsk::default()
+        };
+        install(&Store::default(), &ask, &records_path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(records_path.with_extension("json.broken")).unwrap(),
+            "{ 写到一半"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

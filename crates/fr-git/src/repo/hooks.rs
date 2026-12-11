@@ -285,19 +285,29 @@ impl RepoView {
             return self.failure(tr("推送"), detail, window, cx);
         }
         let hooks = self.hooks_present(&["pre-push"], cx);
-        // 推送失败时的分支和 HEAD：「跳过钩子并推送」时 kuaid 核对它们没变，也在确认框里写明分支
-        let expect = self.head_expect();
+        // 推送失败时的分支、HEAD 和要推的本地分支指着哪：「跳过钩子并推送」时 kuaid 核对它们
+        // 没变，推的还是钩子拦下的那些提交
+        let mut expect = self.head_expect();
+        expect.revs.extend(pushed_sources(&push).filter_map(|full| {
+            let name = full.strip_prefix("refs/heads/")?;
+            let tip = (self.refs.branches.iter()).find(|b| b.name == name)?;
+            Some(write::Rev {
+                rev: full.to_string(),
+                id: Some(tip.target.clone()),
+            })
+        }));
         let branch = self
             .status
             .as_ref()
             .and_then(|status| status.branch.clone());
+        // 这次推送的输出：现在就拿住，查钩子的时候可能又做了别的操作
+        let open = self.output_opener(cx);
         cx.spawn_in(window, async move |this, cx| {
             let hooked = !hooks.await.is_empty();
             this.update_in(cx, |this, window, cx| {
                 if !hooked {
                     return this.failure(tr("推送"), detail, window, cx);
                 }
-                let open = this.output_opener(cx);
                 let view = cx.entity().downgrade();
                 let note = ui::actions_note(
                     NotificationType::Warning,
@@ -349,17 +359,19 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let description = match &branch {
-            Some(branch) => tf!(
-                "仅本次推送分支 {branch} 时跳过 pre-push 钩子（--no-verify）。",
-                branch
-            ),
-            None => tr("仅本次推送跳过 pre-push 钩子（--no-verify）。").into(),
-        };
-        self.confirm_plain(
+        // 照这次推送的参数写推的是什么：推别的分支、标签、删远程分支的都写明
+        let what = push_summary(&push, branch.as_deref());
+        let description = tf!(
+            "仅本次跳过 pre-push 钩子（--no-verify），重新推送：{what}。",
+            what
+        );
+        // 里面有删除远程分支的：按危险操作确认
+        let deletes = (push.to.iter()).any(|to| to.refs.iter().any(|spec| spec.starts_with(':')));
+        self.confirm_with(
             tr("跳过钩子并推送？"),
             description,
             tr("跳过钩子并推送"),
+            deletes,
             window,
             cx,
             move |this, window, cx| {
@@ -550,6 +562,56 @@ impl RepoView {
 
 /// 推送失败的输出像不像是本机的钩子拦下的：远程拒绝（`[rejected]`、`[remote rejected]`）、连不上、
 /// 没权限这些（git 自己说的 `fatal:`）不算。这几个词不随语言变。
+/// 推送里要推的本地引用（`本地:远程` 的本地那一半；删除的没有）。
+fn pushed_sources(push: &write::Push) -> impl Iterator<Item = &str> {
+    (push.to.iter())
+        .flat_map(|to| to.refs.iter())
+        .map(|spec| spec.split_once(':').map_or(spec.as_str(), |(src, _)| src))
+        .map(|src| src.trim_start_matches('+'))
+        .filter(|src| !src.is_empty())
+}
+
+/// 一次推送推的是什么，给人看：每个远程一段，「main → origin」「删除 origin 的 x」「全部标签 → origin」。
+/// 没写引用的是按 Git 配置推当前分支。
+fn push_summary(push: &write::Push, branch: Option<&str>) -> String {
+    let short = |r: &str| {
+        let r = r.trim_start_matches('+');
+        (r.strip_prefix("refs/heads/")
+            .or_else(|| r.strip_prefix("refs/tags/")))
+        .unwrap_or(r)
+        .to_string()
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for to in &push.to {
+        let remote = to.remote.as_str();
+        if to.refs.is_empty() && !to.tags {
+            parts.push(match branch {
+                Some(branch) => tf!("{src} → {remote}", src = branch, remote),
+                None => tf!("当前分支 → {remote}", remote),
+            });
+        }
+        for spec in &to.refs {
+            let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
+            parts.push(match src.is_empty() {
+                true => tf!("删除 {remote} 的 {name}", remote, name = short(dst)),
+                false if short(src) == short(dst) => {
+                    tf!("{src} → {remote}", src = short(src), remote)
+                }
+                false => tf!(
+                    "{src} → {remote} 的 {name}",
+                    src = short(src),
+                    remote,
+                    name = short(dst)
+                ),
+            });
+        }
+        if to.tags {
+            parts.push(tf!("全部标签 → {remote}", remote));
+        }
+    }
+    parts.join(tr("；"))
+}
+
 fn looks_like_hook(detail: &str) -> bool {
     let rejected = detail.contains("[rejected]") || detail.contains("[remote rejected]");
     let fatal = detail
@@ -590,8 +652,47 @@ fn fix_rows(impact: fr_core::repo::Impact) -> Vec<FixRow> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fix_rows, looks_like_hook};
+    use super::{fix_rows, looks_like_hook, push_summary, pushed_sources};
     use fr_core::repo::{CommitRow, Impact, ImpactCommit};
+
+    #[test]
+    fn 跳过钩子的确认照推送参数写() {
+        use fr_core::write::{Push, PushTo};
+        let push = Push {
+            to: vec![
+                PushTo {
+                    remote: "origin".into(),
+                    refs: vec![
+                        "refs/heads/feat:refs/heads/feat".into(),
+                        ":refs/heads/old".into(),
+                    ],
+                    ..Default::default()
+                },
+                PushTo {
+                    remote: "up".into(),
+                    tags: true,
+                    ..Default::default()
+                },
+            ],
+            no_verify: false,
+        };
+        assert_eq!(
+            push_summary(&push, Some("main")),
+            "feat → origin；删除 origin 的 old；全部标签 → up"
+        );
+        assert_eq!(
+            pushed_sources(&push).collect::<Vec<_>>(),
+            ["refs/heads/feat"]
+        );
+        let plain = Push {
+            to: vec![PushTo {
+                remote: "origin".into(),
+                ..Default::default()
+            }],
+            no_verify: false,
+        };
+        assert_eq!(push_summary(&plain, Some("main")), "main → origin");
+    }
 
     #[test]
     fn 远程拒绝和连不上不算钩子拦下的() {

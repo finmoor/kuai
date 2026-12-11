@@ -49,6 +49,15 @@ pub fn list_args(nul: bool) -> Vec<String> {
     args
 }
 
+/// 读 `repo` 的工作树清单：这台电脑的 git 认 `-z` 的用它（见 [`has_nul`]），老的按行读。各处列工作树
+/// 都用它，不各自定读法。
+pub fn read(repo: &std::path::Path) -> anyhow::Result<Vec<Worktree>> {
+    let nul = has_nul(crate::git::local_version());
+    let args = list_args(nul);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(parse(&crate::git::run(repo, &args)?, nul))
+}
+
 /// 解析 [`list_args`] 的输出：一个工作树一段，一个字段一行（`nul` 时以 NUL 结尾），
 /// 段和段之间空一个字段。
 ///
@@ -288,21 +297,31 @@ fn wild(p: &[char], s: &[char]) -> bool {
 
 /// 工作树的位置写短一点：仓库里面的写相对路径，仓库旁边的写 `../…`，别处的原样。
 pub fn short_path(path: &str, repo: &str) -> String {
-    let (full, root) = (canonical(path), canonical(repo));
-    // 截原来的写法（保留大小写），长度按统一以后的算：只换了斜杠和大小写，字节数不变
+    // 按一级一级的目录比（比法同 [`canonical`]），拼的是原来的写法（保留大小写）：转小写会改字节数，
+    // 按字节位置截原串可能截在一个字的中间
     let original = path.replace('\\', "/");
     let original = original.trim_end_matches('/');
-    // 转小写改了字节数（个别非 ASCII 字母）：按位置截不了，原样给
-    if full == root || full.len() != original.len() {
+    let parts: Vec<&str> = original.split('/').collect();
+    let root = canonical(repo);
+    let root: Vec<&str> = root.split('/').collect();
+    let windows = original.as_bytes().get(1) == Some(&b':');
+    let same = |part: &str, want: &str| match windows {
+        true => part.to_lowercase() == want,
+        false => part == want,
+    };
+    // 前 `n` 级和仓库的前 `n` 级一样，后面还有
+    let under = |n: usize| {
+        n > 0 && n <= root.len() && parts.len() > n && (0..n).all(|i| same(parts[i], root[i]))
+    };
+    // 就是仓库自己：原样给
+    if parts.len() == root.len() && (0..root.len()).all(|i| same(parts[i], root[i])) {
         return original.to_string();
     }
-    if let Some(rest) = full.strip_prefix(&format!("{root}/")) {
-        return original[original.len() - rest.len()..].to_string();
+    if under(root.len()) {
+        return parts[root.len()..].join("/");
     }
-    if let Some((parent, _)) = root.rsplit_once('/')
-        && let Some(rest) = full.strip_prefix(&format!("{parent}/"))
-    {
-        return format!("../{}", &original[original.len() - rest.len()..]);
+    if root.len() > 1 && under(root.len() - 1) {
+        return format!("../{}", parts[root.len() - 1..].join("/"));
     }
     original.to_string()
 }
@@ -322,6 +341,50 @@ pub fn made_by(path: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真的 git：读出主工作树和加的那个；目录名里像字段的一段（Unix 上带换行）不被当成字段。
+    #[test]
+    fn 读工作树清单() {
+        let dir = std::env::temp_dir().join(format!("fr-worktree-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| crate::git::run(&repo, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "1",
+        ]);
+        let name = match cfg!(unix) {
+            true => "a\nbranch refs/heads/x",
+            false => "a branch refs heads x",
+        };
+        let tree = dir.join(name);
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            &tree.to_string_lossy(),
+        ]);
+        let trees = read(&repo).unwrap();
+        assert_eq!(trees.len(), 2, "{trees:?}");
+        assert!(trees[0].main);
+        assert!(
+            same_path(&trees[1].path, &tree.to_string_lossy()),
+            "{trees:?}"
+        );
+        assert_eq!(trees[1].branch.as_deref(), Some("side"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn 拷贝的模式() {
@@ -511,6 +574,13 @@ mod tests {
             short_path("C:/Src/Kuai.worktrees/Feat-X", r"c:\src\kuai"),
             "../Kuai.worktrees/Feat-X"
         );
+        // 转小写改了字节数的字（Ω 少一个字节、Ⱥ 多一个）：按目录比，不按字节位置截
+        assert_eq!(short_path("C:/Ω/Ⱥb", "c:/Ω"), "Ⱥb");
+        assert_eq!(
+            short_path("C:/K/Ω.worktrees/Ⱥ", "c:/k/ω"),
+            "../Ω.worktrees/Ⱥ"
+        );
+        assert_eq!(short_path("C:/Ω", "c:/ω"), "C:/Ω");
     }
 
     #[test]

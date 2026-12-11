@@ -189,12 +189,24 @@ impl AppState {
         if let Ok((_, jumps)) = store.host_route(id) {
             ids.extend(jumps.into_iter().map(|jump| jump.id));
         }
+        // 对一遍的是套上分组默认值以后的登录（同存的时候，见 `ssh_bound`）
         ids.into_iter()
             .filter_map(|id| {
-                let server = loose(store.host(&id)?);
+                let server = loose(&store.resolved(&id)?);
                 Some((id, crate::secrets::for_server(&server)?))
             })
             .collect()
+    }
+
+    /// 表单里的主机 `host`（可能还没存）照 `home` 上的分组套上默认值以后的样子：它的密码、口令对
+    /// 这种登录作数（存、取时都照它对）。
+    pub fn ssh_bound(&self, home: &str, host: &Host) -> Server {
+        let store = Store {
+            hosts: vec![host.clone()],
+            groups: self.ssh_groups(home),
+            ..Store::default()
+        };
+        loose(&store.resolved(&host.id).unwrap_or_else(|| host.clone()))
     }
 
     /// 加一台 SSH 页的主机，或者按 id 换掉它的设置。

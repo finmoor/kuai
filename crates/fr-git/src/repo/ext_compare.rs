@@ -89,11 +89,54 @@ fn sweep_stale(root: &Path) {
 }
 
 /// 临时文件的名字：`名字.标记.扩展名`，工具按扩展名认语言。
+///
+/// 名字来自主机上的路径（Linux 上文件名可以带 `\`、`:`）：只取最后一段，Windows 上会被当成
+/// 分隔符或不许出现在文件名里的字符换成 `_`，设备名前面加 `_`，保证写在这次的临时目录里。
 fn temp_name(path: &str, tag: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let last = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let clean: String = last
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    // Windows 会去掉名字末尾的点和空格
+    let mut name = clean.trim_end_matches(['.', ' ']).to_string();
+    if name.trim_start_matches('.').is_empty() {
+        name = "file".into();
+    }
+    let device = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((device.starts_with("COM") || device.starts_with("LPT"))
+            && device.len() == 4
+            && device.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        name.insert(0, '_');
+    }
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => format!("{stem}.{tag}.{ext}"),
         _ => format!("{name}.{tag}"),
+    }
+}
+
+/// 合并工具关了以后的结果：正常退出并且读得出结果文件的才算合并完。退出码不为 0 多是没保存
+/// 就关了（kdiff3、Beyond Compare 都这样报）；结果文件读不出来的不能当成空内容。
+fn merge_outcome(
+    exit: Result<std::io::Result<std::process::ExitStatus>, futures::channel::oneshot::Canceled>,
+    merged: &Path,
+) -> Result<Vec<u8>, String> {
+    match exit {
+        Ok(Ok(status)) if status.success() => {
+            std::fs::read(merged).map_err(|err| tf!("读取合并结果失败：{err}", err))
+        }
+        Ok(Ok(status)) => Err(match status.code() {
+            Some(code) => tf!("外部工具未完成合并（退出码 {code}）。", code),
+            None => tr("外部工具未完成合并。").into(),
+        }),
+        Ok(Err(err)) => Err(tf!("等待外部工具失败：{err}", err)),
+        Err(_) => Err(tr("外部工具未完成合并。").into()),
     }
 }
 
@@ -159,7 +202,17 @@ impl RepoView {
                 (left, right, "HEAD", tr("暂存区"))
             }
         };
-        let orig = entry.orig_path.clone().unwrap_or_else(|| path.clone());
+        // 左边用原路径只在改名、复制发生在这一侧时：改名已暂存后又改了的文件，未暂存这一侧的
+        // 暂存区里已经是新路径（和内置的改动视图一样）
+        let moved = match area {
+            Area::Staged => entry.staged,
+            Area::Unstaged => entry.unstaged,
+        };
+        let orig = match moved {
+            Some(StatusKind::Renamed | StatusKind::Copied) => entry.orig_path.clone(),
+            _ => None,
+        }
+        .unwrap_or_else(|| path.clone());
         self.launch_diff(
             (left, orig),
             (right, path.clone()),
@@ -366,16 +419,23 @@ impl RepoView {
             let (done, wait) = futures::channel::oneshot::channel();
             let begun = Instant::now();
             std::thread::spawn(move || {
-                let _ = child.wait();
-                let _ = done.send(());
+                let _ = done.send(child.wait());
             });
-            let _ = wait.await;
+            let exit = wait.await;
             let ran = begun.elapsed();
-            let result = std::fs::read(&merged_file).unwrap_or_default();
+            let is_remote = remote.is_some();
+            // 工具没正常退出、结果读不出来的都不算合并完：读失败当成空内容写回会清空主机上的文件
+            let result = merge_outcome(exit, &merged_file);
+            // 没正常退出、结果和取来时一样（没保存就关了）：没有要留的，只提示
+            let untouched = result.is_err()
+                && remote.as_ref().is_some_and(|(_, before)| {
+                    std::fs::read(&merged_file).is_ok_and(|now| now == *before)
+                });
             // 服务器上的：内容变了才写回（kuaid 写之前核对主机上的文件没被别的程序改过）；
             // 结果可能还带冲突标记，不标记为已解决
-            let written: Result<bool, String> = match &remote {
-                Some((hash, before)) if *before != result => {
+            let written: Result<bool, String> = match (&result, &remote) {
+                (Err(err), _) => Err(err.clone()),
+                (Ok(result), Some((hash, before))) if before != result => {
                     let save = write::ConflictSave {
                         path: path.clone(),
                         hash: hash.clone(),
@@ -392,24 +452,33 @@ impl RepoView {
                         Err(text) => Err(text),
                     }
                 }
-                Some(_) => Ok(false),
-                None => Ok(true),
+                (Ok(_), Some(_)) => Ok(false),
+                (Ok(_), None) => Ok(true),
             };
+            let result = result.unwrap_or_default();
             // 结果已经读出来、写回了：取出来的几份不留（本机仓库的结果是工作区里的文件，不在这里）。
             // 没写回去的留着：临时目录里那份合并结果是用户做的活，只剩这一份
-            if written.is_ok() {
+            if written.is_ok() || untouched {
                 cleanup_after(&dir, ran);
             }
             this.update_in(cx, |this, window, cx| {
                 this.refresh(cx);
                 match written {
-                    Err(err) => {
+                    // 本机仓库：工具直接改的工作区文件，没有写回这一步
+                    Err(err) if !is_remote || untouched => {
+                        window.push_notification(Notification::warning(err).autohide(false), cx);
+                    }
+                    Err(err) if merged_file.is_file() => {
                         // 合并结果只剩临时目录里那一份：写明在哪
                         let text = tf!(
                             "合并结果未写回：{err}\n已保存至 {file}",
                             err,
                             file = merged_file.display()
                         );
+                        window.push_notification(Notification::error(text).autohide(false), cx);
+                    }
+                    Err(err) => {
+                        let text = tf!("合并结果未写回：{err}", err);
                         window.push_notification(Notification::error(text).autohide(false), cx);
                     }
                     Ok(_) if has_marker(&result) => {
@@ -502,8 +571,8 @@ async fn materialize(
     }
     let bytes: Vec<u8> = match side {
         Side::Empty => Vec::new(),
-        Side::Rev(rev) => show(channel, repo, path, Some(rev.as_str()), 0).await,
-        Side::Stage(n) => show(channel, repo, path, None, *n).await,
+        Side::Rev(rev) => show(channel, repo, path, Some(rev.as_str()), 0).await?,
+        Side::Stage(n) => show(channel, repo, path, None, *n).await?,
         Side::Worktree => read_worktree(channel, repo, path).await?,
     };
     std::fs::create_dir_all(dir)?;
@@ -512,15 +581,15 @@ async fn materialize(
     Ok(file)
 }
 
-/// 一个版本的文件原样的内容（某个提交里的，或者暂存区里的第 `stage` 份）；没有这一份（两边都
-/// 新加的文件没有共同祖先）算空的。
+/// 一个版本的文件原样的内容（某个提交里的，或者暂存区里的第 `stage` 份）。确实没有这一份（两边
+/// 都新加的文件没有共同祖先）算空的；别的读取失败照报，不当成空文件交给工具。
 async fn show(
     channel: &fr_channel::Channel,
     repo: &str,
     path: &str,
     rev: Option<&str>,
     stage: u8,
-) -> Vec<u8> {
+) -> anyhow::Result<Vec<u8>> {
     let ask = fr_core::repo::BlobAsk {
         repo: repo.to_string(),
         path: path.to_string(),
@@ -530,10 +599,14 @@ async fn show(
         max_bytes: Some(u64::MAX),
         ..Default::default()
     };
-    (channel.repo_blob(&ask).await)
-        .map(|(_, bytes)| bytes)
-        .unwrap_or_default()
+    match channel.repo_blob(&ask).await {
+        Ok((_, bytes)) => Ok(bytes),
+        Err(err) if fr_core::protocol::ApiError::code_of(&err) == Some(NOT_FOUND) => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
 }
+
+const NOT_FOUND: fr_core::protocol::ErrorCode = fr_core::protocol::ErrorCode::NotFound;
 
 /// 工作区里一个文件的全部内容（主机上的分块读）。不在、不是普通文件的失败。
 pub(super) async fn read_worktree(
@@ -556,7 +629,7 @@ pub(super) async fn read_worktree(
 
 #[cfg(test)]
 mod tests {
-    use super::{has_marker, temp_name};
+    use super::{has_marker, merge_outcome, temp_name};
 
     #[test]
     fn 临时文件的名字() {
@@ -564,6 +637,62 @@ mod tests {
         assert_eq!(temp_name("Makefile", "BASE"), "Makefile.BASE");
         assert_eq!(temp_name(".gitignore", "REMOTE"), ".gitignore.REMOTE");
         assert_eq!(temp_name("a/b.tar.gz", "LEFT"), "b.tar.LEFT.gz");
+    }
+
+    #[test]
+    fn 主机上的怪文件名写不出临时目录() {
+        // Linux 上合法、Windows 上会当成路径的名字
+        let dir = std::path::Path::new("tmp-dir");
+        for path in [
+            r"..\..\evil.txt",
+            "a/..\\x.txt",
+            "C:evil.txt",
+            "..",
+            "...",
+            "dir/a:b?.rs",
+            "con.txt",
+            "lpt1",
+            "name. ",
+        ] {
+            let name = temp_name(path, "LOCAL");
+            assert!(
+                !name.contains(['\\', '/', ':']) && !name.ends_with(['.', ' ']),
+                "{path} → {name}"
+            );
+            assert_eq!(dir.join(&name).parent(), Some(dir), "{path} → {name}");
+        }
+        assert_eq!(temp_name(r"..\..\evil.txt", "LOCAL"), "evil.LOCAL.txt");
+        assert_eq!(temp_name("con.txt", "BASE"), "_con.BASE.txt");
+        assert_eq!(temp_name("..", "BASE"), "file.BASE");
+    }
+
+    #[test]
+    fn 合并工具没正常退出或结果读不出来不算合并完() {
+        let dir = std::env::temp_dir().join(format!("kuai-merge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("merged.txt");
+        std::fs::write(&file, b"done\n").unwrap();
+        assert_eq!(merge_outcome(Ok(Ok(exit(0))), &file).unwrap(), b"done\n");
+        // 没保存就关了：不写回
+        assert!(merge_outcome(Ok(Ok(exit(1))), &file).is_err());
+        // 结果文件不见了：报错，不是空内容
+        let gone = dir.join("gone.txt");
+        assert!(merge_outcome(Ok(Ok(exit(0))), &gone).is_err());
+        // 等工具的线程没回话
+        assert!(merge_outcome(Err(futures::channel::oneshot::Canceled), &file).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn exit(code: u32) -> std::process::ExitStatus {
+        use std::os::windows::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw(code)
+    }
+
+    #[cfg(unix)]
+    fn exit(code: i32) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw(code << 8)
     }
 
     #[test]

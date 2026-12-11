@@ -232,7 +232,8 @@ fn probe(program: Program, command: &str) -> Result<Read> {
     }
 }
 
-/// 缓存里的 → 回答：照登录的先后，同一个订阅合成一项（名字用先出现的那个预设的）。
+/// 缓存里的 → 回答：照登录的先后，同一个订阅合成一项（名字用先出现的那个预设的，读数用最近读到的
+/// 那个登录的）。
 fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>) -> Quota {
     let mut accounts: Vec<(String, Account)> = Vec::new();
     for (login, _, names) in logins {
@@ -246,20 +247,29 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
             true => format!("{:?}/{}", login.program, login.home),
             false => format!("{:?}#{}", login.program, read.identity),
         };
+        // 短的档在前（5 小时、每天、每周），同样长的不分模型的在前
+        let mut windows = read.windows.clone();
+        windows.sort_by_key(|window| (window.minutes, !window.scope.is_empty()));
         if let Some((_, account)) = accounts.iter_mut().find(|(other, _)| *other == key) {
             for name in names {
                 if account.name != *name && !account.also.contains(name) {
                     account.also.push(name.clone());
                 }
             }
+            // 同一个订阅的另一个登录读得更近：用它的
+            if *at > account.read {
+                account.plan = read.plan.clone();
+                account.windows = windows;
+                account.extra_usage = read.extra_usage;
+                account.resets_left = read.resets_left;
+                account.read = *at;
+                account.error = entry.error.clone();
+            }
             continue;
         }
         let Some((first, rest)) = names.split_first() else {
             continue;
         };
-        // 短的档在前（5 小时、每天、每周），同样长的不分模型的在前
-        let mut windows = read.windows.clone();
-        windows.sort_by_key(|window| (window.minutes, !window.scope.is_empty()));
         accounts.push((
             key,
             Account {

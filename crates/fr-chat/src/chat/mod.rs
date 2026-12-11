@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::agent::{
-    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, Set, State, Status,
+    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, NewImage, Set, State,
+    Status,
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -94,6 +95,13 @@ struct Composers(HashMap<TermId, Composer>);
 
 impl Global for Composers {}
 
+/// 正在发的会话（附件准备、上传、等主机收下）。按会话记、不跟着对话页：切到别的会话、对话页重建了，
+/// 发送照样做完，没发成的放回这个会话的输入框（[`Composers`] 里留着）。
+#[derive(Default)]
+struct Sending(std::collections::HashSet<TermId>);
+
+impl Global for Sending {}
+
 /// 填进输入框的批注（[`fill`]）：哪个仓库的哪几条。
 type NotedFill = (RepoEntry, Vec<u64>);
 
@@ -155,6 +163,8 @@ struct Pending {
     images: Vec<ImageSource>,
     /// 请求已经回来了：等它出现在会话里，最多等到这个时刻
     until: Option<Instant>,
+    /// 请求还没回来就已经出现在会话里了：回来时直接去掉
+    seen: bool,
 }
 
 /// 取回来的一张图。
@@ -260,9 +270,10 @@ pub struct ChatView {
     /// `/ $ @` 菜单
     menu: menu::TokenMenu,
     pending: Option<Pending>,
-    sending: Option<Task<()>>,
     /// 正在回答的那件事：回来以前不再接受点击
     answering: Option<String>,
+    /// 提问里自己写的答案用掉的输入框里的字：回答失败放回去（见 [`Self::answer`]）
+    typed_answer: Option<String>,
     /// 提问里选了的（按问题）：选项的字；`Some(None)` 是选了「其他」，用输入框里的字
     picks: HashMap<String, Vec<Vec<Option<String>>>>,
     /// 输入框上面的一句话：发不出去、回答失败
@@ -309,11 +320,14 @@ impl menu::MenuHost for ChatView {
         self.state.caps.commands.clone()
     }
 
+    /// `@` 找文件的目录：程序切到了别的工作树的找那个工作树，不然是会话开在的目录。
     fn menu_files(&self, _: &App) -> Option<(Arc<Connection>, String)> {
-        let cwd = match self.state.info.cwd.is_empty() {
-            true => self.entry.path.clone(),
-            false => self.state.info.cwd.clone(),
-        };
+        let info = &self.state.info;
+        let cwd = [&info.work, &info.cwd, &self.entry.path]
+            .into_iter()
+            .find(|dir| !dir.is_empty())
+            .cloned()
+            .unwrap_or_default();
         Some((self.conn.clone(), cwd))
     }
 
@@ -400,8 +414,8 @@ impl ChatView {
             placeholder: None,
             menu: Default::default(),
             pending: None,
-            sending: None,
             answering: None,
+            typed_answer: None,
             picks: HashMap::new(),
             notice: None,
             modes_open: false,
@@ -423,6 +437,11 @@ impl ChatView {
         };
         view.sync_list();
         view
+    }
+
+    /// 正在发送、回答确认：这时丢掉对话页会把正在做的停在半路。
+    pub fn busy(&self, cx: &App) -> bool {
+        self.pending.is_some() || self.sending(cx) || self.answering.is_some()
     }
 
     /// 焦点在不在对话页里（输入框、选着的文字……）。
@@ -469,6 +488,7 @@ impl ChatView {
     }
 
     fn on_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let work = self.state.info.work.clone();
         for event in events {
             if let Event::Snapshot(snapshot) = &event {
                 if snapshot.now > 0 {
@@ -480,14 +500,23 @@ impl ChatView {
             }
             self.state.apply(event);
         }
+        if self.state.info.work != work {
+            self.rebase_links();
+        }
         // 刚发出去的已经出现在会话里（或者排上了队）：不再淡显
         if let Some(pending) = &self.pending {
             let text = pending.text.trim();
             let arrived = self.state.items.iter().rev().take(8).any(
                 |item| matches!(&item.body, Body::User { text: said, .. } if said.trim() == text),
             ) || self.state.info.queued.iter().any(|q| q.text.trim() == text);
-            if arrived && pending.until.is_some() {
-                self.pending = None;
+            match (arrived, pending.until.is_some()) {
+                (true, true) => self.pending = None,
+                (true, false) => {
+                    if let Some(pending) = &mut self.pending {
+                        pending.seen = true;
+                    }
+                }
+                _ => {}
             }
         }
         // 回答过的事不在了：选了的一起忘掉
@@ -951,6 +980,8 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 输入框里用掉的字：附的话，或提问里自己写的答案（[`Self::submit_answers`] 记下的）
+        let typed = (self.typed_answer.take()).unwrap_or_else(|| message.clone());
         if self.answering.as_deref() == Some(ask) {
             return;
         }
@@ -961,11 +992,11 @@ impl ChatView {
             id: self.id.term.clone(),
             ask: ask.to_string(),
             choice: choice.to_string(),
-            message: message.clone(),
+            message,
             answers,
         });
-        // 附的话从输入框里拿走：回答失败再放回去
-        if !message.is_empty() {
+        // 用掉的字从输入框里拿走：回答失败再放回去
+        if !typed.is_empty() {
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -975,9 +1006,9 @@ impl ChatView {
                 this.answering = None;
                 if let Err(err) = result {
                     this.notice = Some(tf!("回答失败：{err}", err = format!("{err:#}")).into());
-                    if !message.is_empty() && this.input.read(cx).value().trim().is_empty() {
+                    if !typed.is_empty() && this.input.read(cx).value().trim().is_empty() {
                         this.input
-                            .update(cx, |input, cx| input.set_value(message, window, cx));
+                            .update(cx, |input, cx| input.set_value(typed, window, cx));
                     }
                 }
                 cx.notify();
@@ -1029,25 +1060,62 @@ impl ChatView {
         .detach();
     }
 
-    /// 不再等代理：程序不启动，排着的话放回输入框（已有的字接在后面）。
-    fn cancel_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("对话页：不再等代理");
-        let call = self.conn.cancel_launch(&self.id.term);
+    /// 撤回还排着的一句：放回输入框（已有的字接在后面），附的图放回附件。
+    fn unqueue(&mut self, queued: &str, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("对话页：撤回排着的 {queued}");
+        let call = self.conn.chat_unqueue(&self.id.term, queued);
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
             this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(texts) if !texts.is_empty() => {
-                        let mut text = texts.join("\n\n");
-                        let typed = this.input.read(cx).value().to_string();
-                        if !typed.trim().is_empty() {
-                            text.push_str("\n\n");
-                            text.push_str(&typed);
-                        }
-                        this.input
-                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                    Ok((text, images)) => this.put_back(vec![text], images, window, cx),
+                    Err(err) => {
+                        this.notice = Some(tf!("撤回失败：{err}", err = format!("{err:#}")).into());
                     }
-                    Ok(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 还回来的话放回输入框（已有的字接在后面），图放回附件。
+    fn put_back(
+        &mut self,
+        texts: Vec<String>,
+        images: Vec<NewImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let texts: Vec<String> = texts.into_iter().filter(|text| !text.is_empty()).collect();
+        if !texts.is_empty() {
+            let mut text = texts.join("\n\n");
+            let typed = self.input.read(cx).value().to_string();
+            if !typed.trim().is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&typed);
+            }
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        let back: Vec<Draft> = images.iter().filter_map(attach::draft_of).collect();
+        if !back.is_empty() {
+            self.drafts.update(cx, |drafts, _| {
+                drafts.0.splice(0..0, back);
+            });
+        }
+    }
+
+    /// 不再等代理：程序不启动，排着的话放回输入框（已有的字接在后面），附的图放回附件。
+    fn cancel_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("对话页：不再等代理");
+        let call = self.conn.cancel_chat_launch(&self.id.term);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((texts, images)) => this.put_back(texts, images, window, cx),
                     Err(err) => {
                         let text = tf!("取消失败：{err}", err = format!("{err:#}"));
                         this.notice = Some(text.into());
@@ -1111,7 +1179,7 @@ impl ChatView {
                 AskKind::Unknown => {}
             }
         }
-        if !self.has_draft(cx) || self.sending.is_some() {
+        if !self.has_draft(cx) || self.sending(cx) {
             return;
         }
         let text = self.input.read(cx).value().trim().to_string();
@@ -1150,12 +1218,15 @@ impl ChatView {
             text: text.clone(),
             images: drafts.iter().filter_map(|d| d.preview.clone()).collect(),
             until: None,
+            seen: false,
         });
         let local = self.id.machine.is_empty();
         let (conn, id) = (self.conn.clone(), self.id.term.clone());
         let items = attach::attachments(&drafts);
         let kept = drafts;
-        self.sending = Some(cx.spawn_in(window, async move |this, cx| {
+        let (key, input, drafts) = (self.id.clone(), self.input.clone(), self.drafts.clone());
+        (cx.default_global::<Sending>().0).insert(key.clone());
+        cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move { attach::prepare(items, local) })
                 .await;
@@ -1165,9 +1236,17 @@ impl ChatView {
                 if !prepared.uploads.is_empty() {
                     paths.extend(attach::upload(conn.clone(), prepared.uploads).await?);
                 }
+                let text = attach::with_paths(&text, &paths);
+                // 主机收到的是拼上了文件路径的：拿它认会话里出现的那一句
+                this.update(cx, |this, _| {
+                    if let Some(pending) = &mut this.pending {
+                        pending.text = text.clone();
+                    }
+                })
+                .ok();
                 let send = agent::Send {
                     id,
-                    text: attach::with_paths(&text, &paths),
+                    text,
                     images: prepared.images,
                     no_resume: !auto_resume(),
                 };
@@ -1176,66 +1255,104 @@ impl ChatView {
                     .map_err(|err| format!("{err:#}"))
             }
             .await;
-            this.update_in(cx, |this, window, cx| {
-                this.sending = None;
-                match sent {
+            // 输入框、附件、批注按会话存着：对话页换掉了也照样落回去
+            cx.update(|window, cx| {
+                (cx.default_global::<Sending>().0).remove(&key);
+                match &sent {
                     Ok(()) => {
-                        if let Some(pending) = &mut this.pending {
-                            pending.until = Some(Instant::now() + PENDING_MAX);
-                        }
                         if let Some((entry, ids)) = noted {
                             fr_ui::notes::remove(&entry, &ids, cx);
                         }
                     }
                     Err(err) => {
                         log::info!("对话页：没发出去：{err}");
-                        this.pending = None;
-                        let now = this.input.read(cx).value().to_string();
+                        let now = input.read(cx).value().to_string();
                         let text = match now.trim().is_empty() {
                             true => text,
                             false => format!("{text}\n{now}"),
                         };
-                        this.input
-                            .update(cx, |input, cx| input.set_value(text, window, cx));
-                        this.drafts.update(cx, |drafts, _| {
+                        input.update(cx, |input, cx| input.set_value(text, window, cx));
+                        drafts.update(cx, |drafts, _| {
                             drafts.0.splice(0..0, kept);
                         });
                         if let Some(noted) = noted {
-                            (cx.default_global::<Noted>().0).insert(this.id.clone(), noted);
+                            (cx.default_global::<Noted>().0).insert(key.clone(), noted);
                         }
-                        this.notice = Some(tf!("未发送：{err}", err).into());
+                    }
+                }
+            })
+            .ok();
+            this.update_in(cx, |this, _, cx| {
+                match &sent {
+                    Ok(()) => match this.pending.as_mut() {
+                        Some(pending) if pending.seen => this.pending = None,
+                        Some(pending) => {
+                            pending.until = Some(Instant::now() + PENDING_MAX);
+                            // 到时候还没出现就不再淡显：不靠干活时的每秒重画（这一轮可能早就完了）
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(PENDING_MAX).await;
+                                this.update(cx, |this, cx| {
+                                    this.drop_stale_pending();
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        }
+                        None => {}
+                    },
+                    Err(err) => {
+                        this.pending = None;
+                        this.notice = Some(tf!("未发送：{err}", err = err.as_str()).into());
                     }
                 }
                 this.sync_list();
                 cx.notify();
             })
             .ok();
-        }));
+        })
+        .detach();
         self.sync_list();
         cx.notify();
     }
 
-    /// 提交提问的答案：每个问题选了的；选了「其他」的用输入框里的字。
+    /// 这个会话有话正在发（[`Sending`]）。
+    pub(super) fn sending(&self, cx: &App) -> bool {
+        cx.try_global::<Sending>()
+            .is_some_and(|sending| sending.0.contains(&self.id))
+    }
+
+    /// 提交提问的答案：每个问题选了的；选了「其他」的、没有选项的用输入框里的字。要自己写的不止一题
+    /// 时每行一个答案，按问题的先后对应（[`typed_answers`]）。
     fn submit_answers(&mut self, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
         let AskKind::Question { questions } = &ask.kind else {
             return;
         };
         let typed = self.input.read(cx).value().trim().to_string();
         let picks = self.picks.get(&ask.id).cloned().unwrap_or_default();
+        // 要用输入框里的字的题：选了「其他」的，没有选项的
+        let wants: Vec<usize> = (questions.iter().enumerate())
+            .filter(|(index, question)| {
+                question.options.is_empty()
+                    || (picks.get(*index)).is_some_and(|picked| picked.iter().any(Option::is_none))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let Some(texts) = typed_answers(&typed, wants.len()) else {
+            let text = tf!("请每行填写一个答案，共 {n} 行", n = wants.len().to_string());
+            self.notice = Some(text.into());
+            cx.notify();
+            return;
+        };
         let mut answers = Vec::with_capacity(questions.len());
-        for (index, question) in questions.iter().enumerate() {
+        for index in 0..questions.len() {
             let picked = picks.get(index).cloned().unwrap_or_default();
-            let mut answer: Vec<String> = Vec::new();
-            for pick in picked {
-                match pick {
-                    Some(label) => answer.push(label),
-                    None if !typed.is_empty() => answer.push(typed.clone()),
-                    None => {}
-                }
-            }
-            // 只能自己写的问题（没有选项）：输入框里的字就是答案
-            if answer.is_empty() && question.options.is_empty() && !typed.is_empty() {
-                answer.push(typed.clone());
+            let mine = (wants.iter().position(|&want| want == index))
+                .and_then(|at| texts.get(at))
+                .filter(|text| !text.is_empty());
+            let mut answer: Vec<String> = picked.into_iter().flatten().collect();
+            if let Some(text) = mine {
+                answer.push(text.clone());
             }
             if answer.is_empty() {
                 self.notice = Some(tr("请先回答全部问题。").into());
@@ -1244,11 +1361,8 @@ impl ChatView {
             }
             answers.push(answer);
         }
-        let used_text = picks.iter().flatten().any(Option::is_none)
-            || questions.iter().any(|question| question.options.is_empty());
-        if used_text {
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
+        if !wants.is_empty() {
+            self.typed_answer = Some(typed);
         }
         let ask_id = ask.id.clone();
         self.answer(&ask_id, "", String::new(), answers, window, cx);
@@ -1332,7 +1446,8 @@ impl ChatView {
 
     /// 对话页丢掉时：没发出去的留着给这个会话下次的对话页，空着的去掉。
     fn park_composer(&mut self, cx: &mut App) {
-        let keep = self.has_draft(cx) && !self.archived;
+        // 正在发的也留着：没发成的要放回这个输入框
+        let keep = (self.has_draft(cx) || self.sending(cx)) && !self.archived;
         let composers = &mut cx.default_global::<Composers>().0;
         match keep {
             true => drop(composers.insert(
@@ -1514,6 +1629,22 @@ fn now_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
+/// 输入框里的字分给 `n` 道要自己写答案的题：一道题整段都是它的；几道题每行一个（空行不算），行数
+/// 对不上的是 None。
+fn typed_answers(typed: &str, n: usize) -> Option<Vec<String>> {
+    match n {
+        0 => Some(Vec::new()),
+        1 => Some(vec![typed.trim().to_string()]),
+        _ => {
+            let lines: Vec<String> = (typed.lines())
+                .map(|line| line.trim().to_string())
+                .filter(|line| !line.is_empty())
+                .collect();
+            (lines.len() == n).then_some(lines)
+        }
+    }
+}
+
 /// 取回来的图：认格式、量大小。
 fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
     if bytes.len() > PICTURE_MAX_BYTES {
@@ -1535,4 +1666,25 @@ fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
         .decode()
         .ok()?;
     Some((Arc::new(Image::from_bytes(format, bytes)), width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
+    use super::typed_answers;
+
+    #[test]
+    fn 几道题要自己写答案时每行一个() {
+        assert_eq!(typed_answers("随便", 0), Some(Vec::new()));
+        assert_eq!(
+            typed_answers(" 第一行\n第二行 ", 1),
+            Some(vec!["第一行\n第二行".to_string()]),
+            "一道题整段都是它的"
+        );
+        assert_eq!(
+            typed_answers("甲\n\n 乙 \n", 2),
+            Some(vec!["甲".to_string(), "乙".to_string()])
+        );
+        assert_eq!(typed_answers("只有一行", 2), None, "不把同一段字填进每道题");
+    }
 }

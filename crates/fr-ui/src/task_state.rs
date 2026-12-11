@@ -401,6 +401,9 @@ impl AppState {
         let Some(prefix) = fr_core::task::program_prefix(command) else {
             return;
         };
+        // 连的哪个 OpenCode 服务也算进去：不同服务的模型不一样
+        let prefix = format!("{prefix}{}", fr_core::task::opencode_server(command));
+        let prefix = prefix.as_str();
         let key = (machine.to_string(), style, prefix.to_string());
         let skip = match self.tasks.models.get(&key) {
             Some(Models::Loading | Models::Refreshing(_)) => true,

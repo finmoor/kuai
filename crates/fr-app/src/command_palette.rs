@@ -80,7 +80,8 @@ enum Files {
     /// 还没读（输入了字、或者只看文件时才读）
     Idle,
     Loading,
-    Ready(Vec<SharedString>),
+    /// 第二项：文件太多，只读了前面的（[`fr_git::repo::FILES_MAX`]）
+    Ready(Vec<SharedString>, bool),
     Failed(SharedString),
 }
 
@@ -265,7 +266,7 @@ impl Palette {
             let result = read.await;
             this.update(cx, |this, cx| {
                 this.files = match result {
-                    Ok(files) => Files::Ready(files),
+                    Ok((files, more)) => Files::Ready(files, more),
                     Err(err) => Files::Failed(err.into()),
                 };
                 cx.notify();
@@ -354,7 +355,7 @@ impl Palette {
 
     /// 匹配的文件：文件名里有的排在前面，其次是路径里有的。
     fn file_items(&self, tokens: &[String]) -> Vec<Item> {
-        let Files::Ready(files) = &self.files else {
+        let Files::Ready(files, _) = &self.files else {
             return Vec::new();
         };
         let mut found: Vec<(&SharedString, (bool, usize))> = files
@@ -860,11 +861,18 @@ impl Render for Palette {
             (false, ..) => None,
             (true, Files::Loading, Some(Group::Files)) => Some(tr("正在读取文件列表…").into()),
             (true, Files::Failed(err), Some(Group::Files)) => Some(err.clone()),
+            (true, Files::Ready(_, true), _) if !query.is_empty() => Some(
+                tf!(
+                    "没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。",
+                    n = fr_git::repo::FILES_MAX
+                )
+                .into(),
+            ),
             (true, _, Some(Group::Refs) | Some(Group::Files)) if self.repo.is_none() => {
                 Some(tr("请打开仓库页以搜索分支或文件。").into())
             }
             (true, ..) if query.is_empty() => Some(tr("暂无项目").into()),
-            (true, ..) => Some(tr("无匹配结果").into()),
+            (true, ..) => Some(tr("没有匹配的结果").into()),
         };
         let sub = self.sub.as_ref().map(|sub| self.render_sub(sub, cx));
         let hint = self.hint.clone();

@@ -98,6 +98,8 @@ pub(super) struct Listed {
     pub(crate) commits: Vec<Commit>,
     pub(crate) total: usize,
     pub(crate) pushed: usize,
+    /// 读不出来：不知道有几个（不能当成没有）
+    pub(crate) error: Option<String>,
 }
 
 impl Listed {
@@ -131,7 +133,10 @@ pub(super) async fn list_commits(
         Ok(impact) => listed(impact, author),
         Err(err) => {
             log::warn!("读不出受影响的提交：{err:#}");
-            Listed::default()
+            Listed {
+                error: Some(format!("{err:#}")),
+                ..Default::default()
+            }
         }
     }
 }
@@ -158,6 +163,7 @@ fn listed(impact: fr_core::repo::Impact, author: bool) -> Listed {
         commits,
         total: impact.total,
         pushed: impact.pushed.unwrap_or(0),
+        error: None,
     }
 }
 
@@ -478,6 +484,7 @@ mod tests {
             commits,
             total: 4,
             pushed: 1,
+            error: None,
         };
         assert_eq!(listed.count_text(), "4 个提交 · 1 个已推送");
         let none = Listed {

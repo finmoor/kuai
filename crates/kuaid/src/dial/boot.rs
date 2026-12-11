@@ -28,15 +28,16 @@ impl Os {
     }
 }
 
-/// sh 的写法：`.kuai` 放在哪个目录下，返回（前缀，那个目录的写法）。正式版没有前缀，是 `$HOME`；
-/// 开发版先设 `FR_KUAID_HOME`（主机上另起的主目录，见 `fr_core::profile`），启动的 kuaid 也认它，
-/// 不碰主机上在用的常驻进程。
+/// sh 的写法：`.kuai` 放在哪个目录下，返回（前缀，那个目录的写法）。前缀先设 `FR_PROFILE`：主机上
+/// 启动的 kuaid 和这边用同一套（开发版的程序被当成正式版用、反过来都一样），它再去连下一台时也照
+/// 这一套装、找。正式版是 `$HOME`；开发版再设 `FR_KUAID_HOME`（主机上另起的主目录，见
+/// `fr_core::profile`），启动的 kuaid 也认它，不碰主机上在用的常驻进程。
 fn sh_home(profile: &Profile) -> (String, &'static str) {
     match profile {
-        Profile::Release => (String::new(), "$HOME"),
-        Profile::Dev(_) => (
+        Profile::Release => ("export FR_PROFILE=release; ".to_string(), "$HOME"),
+        Profile::Dev(name) => (
             format!(
-                r#"export FR_KUAID_HOME="{}"; "#,
+                r#"export FR_PROFILE="{name}"; export FR_KUAID_HOME="{}"; "#,
                 profile::remote_home_sh(profile)
             ),
             "$FR_KUAID_HOME",
@@ -48,9 +49,16 @@ fn sh_home(profile: &Profile) -> (String, &'static str) {
 /// `.kuai` 的相对路径）。
 fn cmd_home(profile: &Profile) -> (String, String, String) {
     match profile {
-        Profile::Release => (String::new(), "!USERPROFILE!".into(), ".kuai".into()),
+        Profile::Release => (
+            "set FR_PROFILE=release& ".into(),
+            "!USERPROFILE!".into(),
+            ".kuai".into(),
+        ),
         Profile::Dev(name) => (
-            format!("set FR_KUAID_HOME={}& ", profile::remote_home_cmd(profile)),
+            format!(
+                "set FR_PROFILE={name}& set FR_KUAID_HOME={}& ",
+                profile::remote_home_cmd(profile)
+            ),
             "!FR_KUAID_HOME!".into(),
             format!(r".kuai-dev\{name}\.kuai"),
         ),
@@ -182,8 +190,10 @@ fn windows_launch_script(profile: &Profile, dir: &str, program: &str) -> String 
 
 /// Windows 服务器上的安装脚本：标准输入进来的是一个 tar 包，里面是 `kuaid.exe` 和它带的 ConPTY，
 /// 用系统自带的 `tar.exe` 解开（Windows 10 1803 起就有；PowerShell 从标准输入收二进制会卡住，不用它）。
-/// 先解到临时目录再改名，免得留下半个文件。清掉旧版本的事交给刚装好的 kuaid 自己做
-/// （`kuaid --installed`）：正在用的那一版、还有程序占着的目录它会留着。
+/// 先解到这一次独有的临时目录（`<版本>.tmp.<随机数>`）再改名，免得留下半个文件；别的电脑同时在装
+/// 同一版时互不删对方的。这一版已经有人装好了（目录里有 `kuaid.exe`）就用它，不删掉重来：它可能
+/// 正在运行。清掉旧版本的事交给刚装好的 kuaid 自己做（`kuaid --installed`）：正在用的那一版、
+/// 还有程序占着的目录、刚建的临时目录它会留着。
 pub(super) fn windows_install_script(dir: &str) -> String {
     windows_install_script_for(profile::current(), dir)
 }
@@ -191,7 +201,7 @@ pub(super) fn windows_install_script(dir: &str) -> String {
 fn windows_install_script_for(profile: &Profile, dir: &str) -> String {
     let (pre, _, rel) = cmd_home(profile);
     format!(
-        r#"cmd /v:on /c "{pre}cd /d !USERPROFILE! && (if not exist {rel} mkdir {rel}) && cd {rel} && (if exist {dir}.tmp rmdir /s /q {dir}.tmp) && mkdir {dir}.tmp && tar -xf - -C {dir}.tmp && (if exist {dir} rmdir /s /q {dir}) && ren {dir}.tmp {dir} && {dir}\kuaid.exe --installed""#
+        r#"cmd /v:on /c "{pre}cd /d !USERPROFILE! && (if not exist {rel} mkdir {rel}) && cd {rel} && set T={dir}.tmp.!RANDOM!!RANDOM!&& mkdir !T! && tar -xf - -C !T! && (if exist {dir}\kuaid.exe (rmdir /s /q !T!) else ((if exist {dir} rmdir /s /q {dir}) & ren !T! {dir} || (rmdir /s /q !T! & if not exist {dir}\kuaid.exe exit /b 1))) && {dir}\kuaid.exe --installed""#
     )
 }
 
@@ -545,7 +555,11 @@ mod tests {
             "{entry}"
         );
         let install = windows_install_script_for(R, "1.11.0-abc");
-        assert!(install.contains("tar -xf - -C 1.11.0-abc.tmp"), "{install}");
+        assert!(
+            install
+                .contains("set T=1.11.0-abc.tmp.!RANDOM!!RANDOM!&& mkdir !T! && tar -xf - -C !T!"),
+            "{install}"
+        );
         assert!(
             install.ends_with(r#"1.11.0-abc\kuaid.exe --installed""#),
             "{install}"
@@ -591,7 +605,7 @@ mod tests {
         let winstall = windows_install_script_for(dev, "1.5.0-abc");
         assert!(
             winstall.starts_with(
-                r#"cmd /v:on /c "set FR_KUAID_HOME=!USERPROFILE!\.kuai-dev\wt& cd /d !USERPROFILE! && (if not exist .kuai-dev\wt\.kuai mkdir .kuai-dev\wt\.kuai) && cd .kuai-dev\wt\.kuai && "#
+                r#"cmd /v:on /c "set FR_PROFILE=wt& set FR_KUAID_HOME=!USERPROFILE!\.kuai-dev\wt& cd /d !USERPROFILE! && (if not exist .kuai-dev\wt\.kuai mkdir .kuai-dev\wt\.kuai) && cd .kuai-dev\wt\.kuai && "#
             ),
             "{winstall}"
         );
@@ -605,6 +619,83 @@ mod tests {
             assert_eq!(script.matches('"').count(), 2, "{script}");
             assert!(!script.contains(['$', '`', '\'']), "{script}");
         }
+    }
+
+    /// 主机上启动的 kuaid 和这边用同一套（`FR_PROFILE`）：正式版、开发版的启动、安装脚本都带。
+    #[test]
+    fn 远端启动带上这边的运行档位() {
+        let dev = &Profile::Dev("wt".into());
+        for (profile, sh, cmd) in [
+            (R, "export FR_PROFILE=release; ", "set FR_PROFILE=release& "),
+            (dev, r#"export FR_PROFILE="wt"; "#, "set FR_PROFILE=wt& "),
+        ] {
+            for script in [
+                bootstrap_script_for(profile, "1.5.0-abc"),
+                entry_script_for(profile),
+                install_script_for(profile, "1.5.0-abc", 1),
+                probe_script_for(profile, Some("1.5.0-abc")),
+            ] {
+                assert!(script.contains(sh), "{script}");
+            }
+            // Windows 测试连接的脚本只看在不在、不启动，不用带
+            for script in [
+                windows_bootstrap_script_for(profile, "1.5.0-abc"),
+                windows_entry_script_for(profile),
+                windows_install_script_for(profile, "1.5.0-abc"),
+            ] {
+                assert!(script.contains(cmd), "{script}");
+            }
+        }
+    }
+
+    /// 两台电脑同时往一台 Windows 主机装同一版：各解到自己的临时目录；已经有人装好了的不删掉重来。
+    #[cfg(windows)]
+    #[test]
+    fn windows_上同一版同时装_不删别人刚装好的() {
+        use std::os::windows::process::CommandExt as _;
+        let home = std::env::temp_dir().join(format!("kuai install (t) {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let system =
+            std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        // 装进去的「kuaid.exe」是系统自带的 where.exe：`--installed` 它不认，退出码不管
+        let program = std::fs::read(system.join("where.exe")).unwrap();
+        let install = |files: &[(&str, Vec<u8>)]| {
+            let mut child = Command::new(system.join("cmd.exe"))
+                .raw_arg("/c")
+                .raw_arg(windows_install_script_for(R, "1.30.0-abc"))
+                .env("USERPROFILE", &home)
+                .env("PATH", &system)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&tar_files(files))
+                .unwrap();
+            child.wait().unwrap();
+        };
+        let root = home.join(".kuai");
+        let leftovers = || {
+            (std::fs::read_dir(&root).unwrap().flatten())
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+                .count()
+        };
+        install(&[("kuaid.exe", program.clone())]);
+        let version = root.join("1.30.0-abc");
+        assert!(version.join("kuaid.exe").is_file());
+        assert_eq!(leftovers(), 0);
+        // 另一台后装完：用已经装好的那一份，不换掉它
+        std::fs::write(version.join("mine.txt"), "x").unwrap();
+        install(&[("kuaid.exe", program), ("other.txt", b"y".to_vec())]);
+        assert!(version.join("mine.txt").is_file());
+        assert!(!version.join("other.txt").exists());
+        assert_eq!(leftovers(), 0);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// 开发版的脚本真交给 sh 跑：正式版目录里的程序不认，开发版目录里的启动，并带着 `FR_KUAID_HOME`；

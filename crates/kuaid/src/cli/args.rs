@@ -66,7 +66,7 @@ pub enum Cmd {
     Version,
     #[command(about = tr("显示命令帮助"))]
     Help {
-        #[arg(value_name = trc("参数名", "命令"), help = tr("如 term attach"))]
+        #[arg(value_name = trc("参数名", "命令"), help = tr("如 session send"))]
         command: Vec<String>,
     },
     #[command(about = tr("生成命令补全脚本"))]
@@ -165,7 +165,7 @@ pub enum AwakeCmd {
 pub enum SleepCmd {
     #[command(about = tr("开关和闲置时长"))]
     Status,
-    #[command(about = tr("开启：AI 会话闲置后结束程序，输入时恢复"))]
+    #[command(about = tr("开启：AI 会话闲置后结束程序，点击「继续」或发送消息时恢复"))]
     Enable {
         #[arg(
             long,
@@ -252,6 +252,7 @@ pub struct ApiArgs {
 
 /// 会话的种类（终端、SSH、对话）不同，同一个动作对应的做法不同；只对一种有用的选项标明。
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // 命令行参数，只建一次
 pub enum SessionCmd {
     #[command(about = tr("列出会话"))]
     List(SessionList),
@@ -271,6 +272,8 @@ pub enum SessionCmd {
         ansi: bool,
         #[arg(long, help = tr("合并自动折行（仅终端）"))]
         join_wrapped: bool,
+        #[arg(long, value_name = "N", help = tr("读第 N 条之前的，往前翻页（仅对话；--json 的 first 是下一页的 N）"))]
+        before: Option<usize>,
     },
     #[command(about = tr("输入文字或发送对话消息"))]
     Send {
@@ -311,7 +314,7 @@ pub enum SessionCmd {
     Close {
         #[arg(required_unless_present = "current", value_name = trc("参数名", "会话"), help = tr("编号或名称；- 表示从标准输入读取"))]
         sessions: Vec<String>,
-        #[arg(long, help = tr("当前终端（KUAI_TERM）"))]
+        #[arg(long, help = tr("当前会话（KUAI_TERM）"))]
         current: bool,
     },
     #[command(about = tr("重命名会话"))]
@@ -371,7 +374,7 @@ pub enum KindArg {
 pub struct SessionTarget {
     #[arg(required_unless_present = "current", value_name = trc("参数名", "会话"), help = tr("编号或名称"))]
     pub session: Option<String>,
-    #[arg(long, help = tr("当前终端（KUAI_TERM）"))]
+    #[arg(long, help = tr("当前会话（KUAI_TERM）"))]
     pub current: bool,
 }
 
@@ -386,7 +389,7 @@ pub struct SessionNew {
     pub command: Vec<String>,
     #[arg(long, value_name = trc("参数名", "目录"), help = tr("在此目录打开；默认为当前目录"))]
     pub cwd: Option<String>,
-    #[arg(long, value_name = trc("参数名", "预设"), conflicts_with = "chat", help = tr("运行此预设的命令"))]
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = trc("参数名", "预设"), conflicts_with = "chat", help = tr("运行此预设的命令；只写 --preset 时用默认预设。都不给只开 shell"))]
     pub preset: Option<String>,
     #[arg(long, value_name = trc("参数名", "名称"))]
     pub name: Option<String>,
@@ -396,6 +399,8 @@ pub struct SessionNew {
     pub effort: Option<String>,
     #[arg(long, value_enum, value_name = trc("参数名", "模式"), requires = "chat", help = tr("权限模式；可用的和默认的见 kuai models"))]
     pub mode: Option<ModeArg>,
+    #[arg(long, value_name = trc("参数名", "速度"), requires = "chat", help = tr("速度档；可用的见 kuai models，default 为标准"))]
+    pub tier: Option<String>,
     #[arg(long, help = tr("新建后接入"))]
     pub attach: bool,
     #[arg(long, requires = "chat", conflicts_with = "attach", help = tr("等待首轮结束后输出回复（仅对话）"))]
@@ -591,13 +596,17 @@ pub enum WorkspaceCmd {
         workspace: String,
         #[arg(required = true, value_name = trc("参数名", "目录"))]
         paths: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("仓库所在的主机（此主机的主机名单中的），路径写绝对路径；默认此主机"))]
+        server: Option<String>,
     },
     #[command(about = tr("从工作区移除仓库"))]
     RemoveRepo {
         #[arg(value_name = trc("参数名", "工作区"))]
         workspace: String,
-        #[arg(required = true, value_name = trc("参数名", "仓库"), help = tr("路径或名称"))]
+        #[arg(required = true, value_name = trc("参数名", "仓库"), help = tr("路径、名称，或 workspace show 列出的「主机:路径」"))]
         repos: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("仓库所在的主机（此主机的主机名单中的）；默认此主机"))]
+        server: Option<String>,
     },
 }
 
@@ -624,7 +633,7 @@ pub enum PresetCmd {
         #[arg(required = true, value_name = trc("参数名", "预设"), help = tr("编号或名称；- 表示从标准输入读取"))]
         presets: Vec<String>,
     },
-    #[command(about = tr("查看或设置默认运行的预设"))]
+    #[command(about = tr("查看或设置默认预设：桌面「新终端」和 session new --preset 运行它"))]
     Default {
         #[arg(value_name = trc("参数名", "预设"), conflicts_with = "none")]
         preset: Option<String>,
@@ -699,7 +708,7 @@ pub enum HostCmd {
         host: String,
         #[arg(value_name = trc("参数名", "端口"), value_parser = clap::value_parser!(u16).range(1..), help = tr("主机上的端口"))]
         port: u16,
-        #[arg(long, value_name = trc("参数名", "端口"), value_parser = clap::value_parser!(u16).range(1..), help = tr("监听的端口，被占用则失败；未指定时优先使用相同的端口"))]
+        #[arg(long, value_name = trc("参数名", "端口"), value_parser = clap::value_parser!(u16).range(1..), help = tr("监听的端口（在执行命令的主机上，带 --host 时是那台），被占用则失败；未指定时优先使用相同的端口"))]
         listen: Option<u16>,
     },
     #[command(subcommand, about = tr("登录主机的密码或私钥口令"))]
@@ -1069,8 +1078,10 @@ pub enum TaskCmd {
     Run {
         #[arg(value_name = trc("参数名", "任务"))]
         task: String,
-        #[arg(long, help = tr("等待会话结束后输出最后一行"))]
+        #[arg(long, help = tr("等待本次运行跑完后输出最后一行：命令运行结束，或 AI 程序答完"))]
         wait: bool,
+        #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
+        timeout: Option<String>,
     },
     #[command(about = tr("启用"))]
     Enable {
@@ -1121,7 +1132,7 @@ pub struct TaskFields {
     pub confirm: Option<ConfirmArg>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("自定义运行命令；- 表示按预设生成"))]
     pub command: Option<String>,
-    #[arg(long, value_name = trc("参数名", "时间"), help = tr("manual、hourly、daily 09:00、weekdays 09:00、weekly 1,3,5 09:00、once 2026-12-24 09:00，或 cron 表达式"))]
+    #[arg(long, value_name = trc("参数名", "时间"), help = tr("manual、hourly、daily 09:00、weekdays 09:00、weekly 1,3,5 09:00、once 2026-12-24 09:00，或 cron 表达式；新建时默认 manual"))]
     pub schedule: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("运行前检查：退出码不为 0 时跳过这次；- 表示不检查"))]
     pub check: Option<String>,

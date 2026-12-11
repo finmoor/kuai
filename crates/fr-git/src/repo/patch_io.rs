@@ -647,16 +647,19 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let downloads = super::files_ops::downloads_dir().unwrap_or_else(std::env::temp_dir);
-        let chosen = cx.prompt_for_new_path(&downloads, Some(&file_name(&source)));
+        let name = file_name(&source);
         let patch = self.fetch_patch(&source, cx);
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else {
+            let Some(path) = super::files_ops::pick_save_path(name, cx).await else {
                 return;
             };
             let result = match patch.await {
                 Ok(bytes) if bytes.is_empty() => Err(tr("没有可导出的改动。").to_string()),
-                Ok(bytes) => std::fs::write(&path, bytes).map_err(|err| err.to_string()),
+                // 先写到旁边再换：写到一半失败，盖掉的那个文件还在
+                Ok(bytes) => cx
+                    .background_spawn(async move { fr_core::files::save_as(&path, &bytes) })
+                    .await
+                    .map_err(|err| err.to_string()),
                 Err(err) => Err(err),
             };
             let Err(err) = result else {
@@ -683,9 +686,7 @@ impl RepoView {
             let result = patch.await;
             cx.update(|window, cx| {
                 let note = match result {
-                    Ok(bytes) if bytes.is_empty() => {
-                        Notification::warning(tr("没有可复制的改动。"))
-                    }
+                    Ok(bytes) if bytes.is_empty() => Notification::info(tr("没有可复制的改动。")),
                     Ok(bytes) => match String::from_utf8(bytes) {
                         Ok(text) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -785,7 +786,7 @@ impl RepoView {
             .unwrap_or_default();
         if !looks_like_patch(&text) {
             let note = tr("剪贴板中无补丁。");
-            window.push_notification(Notification::warning(note), cx);
+            window.push_notification(Notification::info(note), cx);
             return;
         }
         // 复制时可能少了末尾的换行，git 会说补丁损坏
@@ -992,7 +993,7 @@ impl RepoView {
             [one] if is_patch_name(one) => self.open_patch_path((*one).clone(), window, cx),
             _ => {
                 let text = tr("只能拖入一个 .patch 或 .diff 文件。");
-                window.push_notification(Notification::info(text), cx);
+                window.push_notification(Notification::warning(text), cx);
             }
         }
     }

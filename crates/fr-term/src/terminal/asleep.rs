@@ -26,6 +26,11 @@ impl TerminalView {
         board.read(cx).slept_of(&id).cloned()
     }
 
+    /// 休眠着、还没在恢复：敲的字、发的文件都送不进去（见 `write`）。
+    pub(super) fn asleep(&self, cx: &App) -> bool {
+        self.slept(cx).is_some_and(|slept| !slept.waking)
+    }
+
     /// 休眠的横幅由外面那一层画在画面上方（会话页），这里不画。
     pub fn banner_outside(&mut self) {
         self.banner_outside = true;

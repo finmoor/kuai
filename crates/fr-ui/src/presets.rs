@@ -52,6 +52,17 @@ pub struct Vars {
     pub remote: String,
 }
 
+/// 命令里有没有 [`expand`] 认的变量（`$sha`、`$branch`、`$file`、`$repo`、`$remote`）：只有 Git 页
+/// 知道它们的值，别处开的终端按原样运行，要说一声。
+pub fn repo_vars_in(command: &str) -> bool {
+    command.match_indices('$').any(|(at, _)| {
+        let name: String = (command[at + 1..].chars())
+            .take_while(|c| c.is_ascii_lowercase())
+            .collect();
+        matches!(name.as_str(), "sha" | "branch" | "file" | "repo" | "remote")
+    })
+}
+
 /// 把命令里的 `$sha`、`$branch`、`$file`、`$repo`、`$remote` 换成值，按命令所在的 `shell` 引用：
 /// 值里有空格、引号、`$` 这些字符时，Posix 用单引号（里面的 `'` 写成 `'\''`），PowerShell 用单引号
 /// （里面的 `'` 写两遍），cmd 用双引号；已经写在引号里的按那种引号转义，不再加引号。值是别人推送的
@@ -1511,7 +1522,7 @@ fn table(
                         .small()
                         .checked(preset.shown)
                         .disabled(!writable)
-                        .tooltip(tr("在新建终端的菜单里显示"))
+                        .tooltip(tr("在新建终端的菜单中显示"))
                         .on_click(move |on, _, cx| {
                             let (id, on) = (shown_id.clone(), *on);
                             edit(&shown_on, cx, move |list, _| {

@@ -2,8 +2,12 @@
 //! 经那台的 kuaid，和文件页读文件是同一条路，不在主机上开端口）。同目录的样式、脚本、图片和页面里的
 //! 相对链接都能用；改了文件刷新浏览器就是新的。本机仓库也走它：`file://` 下有的脚本跑不了。
 //!
-//! - 只听 127.0.0.1，端口随机；第一次用时才起，之后一直开着。每个连接一个线程，读完就关；同时最多
-//!   [`MAX_CONNS`] 个连接，请求头最长 [`HEAD_MAX`]、要在 [`HEAD_TIME`] 里读完。
+//! - 只听 127.0.0.1。每个仓库一个端口（随机），第一次用时才起，之后一直开着：浏览器按来源（协议、
+//!   主机、端口）隔离页面，不同仓库的页面脚本读不到彼此的页面和存储。原来所有仓库共用一个端口，
+//!   口令只在路径里，浏览器不按路径隔离：同时开着不放心的仓库，它的脚本能读另一个仓库的页面。一个
+//!   端口只回它那个仓库的请求。仓库的口令作废以后端口也作废、不给别的仓库用：浏览器里那个来源
+//!   还留着前一个仓库的页面存下的东西。每个连接一个线程，读完就关；同时最多 [`MAX_CONNS`] 个连接，
+//!   请求头最长 [`HEAD_MAX`]、要在 [`HEAD_TIME`] 里读完。
 //! - 每个仓库一个口令（随机 128 位），地址是 `http://127.0.0.1:端口/口令/相对仓库根的路径`：不知道
 //!   口令的（本机别的程序、别的网页）读不到。交给浏览器打开的是一次性的地址 `/~票`（[`TICKET_TIME`]
 //!   里有效，用过就作废），服务再转到带口令的地址：启动浏览器的命令行别的程序（Linux 上别的用户也）
@@ -45,10 +49,11 @@ const MAX_CONNS: usize = 64;
 /// 交给浏览器打开的一次性地址多久不用就作废
 const TICKET_TIME: Duration = Duration::from_secs(120);
 
-/// 一个仓库：用哪个通道读、仓库根在哪。
+/// 一个仓库：用哪个通道读、仓库根在哪、在哪个端口上。
 struct Site {
     entry: RepoEntry,
     channel: Channel,
+    port: u16,
 }
 
 /// 一次性的地址：转到哪个仓库（口令）的哪个文件。
@@ -64,12 +69,16 @@ struct State {
     sites: HashMap<String, Site>,
     /// 票 → 转到哪
     tickets: HashMap<String, Ticket>,
+    /// 端口 → 在它上面的仓库（口令）。一个端口只回这个仓库的请求；口令作废了的端口不在这里，
+    /// 什么都不回
+    owner: HashMap<u16, String>,
 }
 
 /// 起好的服务。
 struct Server {
-    port: u16,
     state: Arc<Mutex<State>>,
+    /// 所有端口上正连着的连接数
+    active: Arc<AtomicUsize>,
 }
 
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
@@ -78,24 +87,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// 仓库里 `path`（相对仓库根、`/` 分隔）交给浏览器打开的地址（一次性的，见模块说明）。第一次用时
-/// 起服务；`channel` 是这个仓库现在的通道，同一个仓库再来时换成它（连接断过、换过）。
+/// 仓库里 `path`（相对仓库根、`/` 分隔）交给浏览器打开的地址（一次性的，见模块说明）。仓库第一次用
+/// 时给它一个端口；`channel` 是这个仓库现在的通道，同一个仓库再来时换成它（连接断过、换过）。
 pub(crate) fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String, String> {
     let mut server = lock(&SERVER);
-    if server.is_none() {
-        *server = Some(start().map_err(|err| tf!("无法启动本机网页服务：{err}", err))?);
-    }
-    let server = server.as_ref().expect("started");
+    let server = server.get_or_insert_with(|| Server {
+        state: Arc::default(),
+        active: Arc::default(),
+    });
     let mut state = lock(&server.state);
-    let token = match state.sites.iter().find(|(_, site)| site.entry == *entry) {
-        Some((token, _)) => token.clone(),
-        None => new_token(),
+    let found = state
+        .sites
+        .iter()
+        .find(|(_, site)| site.entry == *entry)
+        .map(|(token, site)| (token.clone(), site.port));
+    let (token, port) = match found {
+        Some(found) => found,
+        None => {
+            let port = listen(server).map_err(|err| tf!("无法启动本机网页服务：{err}", err))?;
+            let token = new_token();
+            state.owner.insert(port, token.clone());
+            (token, port)
+        }
     };
     state.sites.insert(
         token.clone(),
         Site {
             entry: entry.clone(),
             channel,
+            port,
         },
     );
     state
@@ -110,7 +130,7 @@ pub(crate) fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result
             made: Instant::now(),
         },
     );
-    Ok(format!("http://127.0.0.1:{}/~{ticket}", server.port))
+    Ok(format!("http://127.0.0.1:{port}/~{ticket}"))
 }
 
 /// 主机 `server` 连上了：这台主机上的仓库换到新的连接上读。
@@ -136,8 +156,19 @@ pub(crate) fn forget_servers(gone: impl Fn(&str) -> bool) {
         return;
     };
     let mut state = lock(&running.state);
-    let State { sites, tickets } = &mut *state;
-    sites.retain(|_, site| !site.entry.server.as_deref().is_some_and(&gone));
+    let State {
+        sites,
+        tickets,
+        owner,
+    } = &mut *state;
+    sites.retain(|_, site| {
+        let keep = !site.entry.server.as_deref().is_some_and(&gone);
+        // 端口跟着作废：不再回任何请求，也不给别的仓库用
+        if !keep {
+            owner.remove(&site.port);
+        }
+        keep
+    });
     tickets.retain(|_, ticket| sites.contains_key(&ticket.token));
 }
 
@@ -150,12 +181,12 @@ impl Drop for Slot {
     }
 }
 
-fn start() -> std::io::Result<Server> {
+/// 新开一个端口（给一个仓库用），返回端口号。
+fn listen(server: &Server) -> std::io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
-    let state: Arc<Mutex<State>> = Arc::default();
-    let serving = state.clone();
-    let active = Arc::new(AtomicUsize::new(0));
+    let serving = server.state.clone();
+    let active = server.active.clone();
     std::thread::Builder::new()
         .name("kuai-web".into())
         .spawn(move || {
@@ -179,7 +210,7 @@ fn start() -> std::io::Result<Server> {
             }
         })?;
     log::info!("本机网页服务起在 127.0.0.1:{port}");
-    Ok(Server { port, state })
+    Ok(port)
 }
 
 /// 口令：随机 128 位，十六进制。标准库的 `RandomState` 每个线程第一次用时从系统取随机数做密钥，
@@ -574,8 +605,9 @@ fn from_page(request: &Request, port: u16, state: &Mutex<State>) -> Option<Strin
     }
     let token = page.split(['/', '?', '#']).next()?;
     lock(state)
-        .sites
-        .contains_key(token)
+        .owner
+        .get(&port)
+        .is_some_and(|own| own == token)
         .then(|| format!("/{token}{}", request.target))
 }
 
@@ -589,10 +621,12 @@ fn answer(request: &Request, port: u16, state: &Mutex<State>, head_only: bool) -
             tr("地址已失效，请在 Kuai 中重新「在浏览器中打开」。"),
         )
     };
+    // 只认在这个端口上的仓库：别的仓库的口令、票在这里都不认（每个仓库一个来源，见模块说明）
     let site = |token: &str| {
         lock(state)
             .sites
             .get(token)
+            .filter(|site| site.port == port)
             .map(|site| (site.channel.clone(), site.entry.path.clone()))
     };
     let asked = parse_target(&request.target);
@@ -602,7 +636,10 @@ fn answer(request: &Request, port: u16, state: &Mutex<State>, head_only: bool) -
             return match state.tickets.remove(&ticket) {
                 Some(ticket)
                     if ticket.made.elapsed() < TICKET_TIME
-                        && state.sites.contains_key(&ticket.token) =>
+                        && state
+                            .sites
+                            .get(&ticket.token)
+                            .is_some_and(|site| site.port == port) =>
                 {
                     let to = format!("/{}/{}", ticket.token, encode_path(&ticket.path));
                     Reply::redirect("303 See Other", to)
@@ -977,6 +1014,56 @@ mod tests {
             &host,
         );
         assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// 打开 `url`（一次性的地址），返回端口和转到的带口令的地址。
+    fn follow(url: &str) -> (u16, String) {
+        let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+        let (port, ticket) = rest.split_once('/').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let (_, head, _) = get(port, &format!("/{ticket}"), &format!("127.0.0.1:{port}"));
+        (port, location(&head))
+    }
+
+    #[test]
+    fn 不同仓库在不同端口上_互相不认口令和票() {
+        let temp = std::env::temp_dir().join(format!("kuai-web-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        for name in ["a", "b"] {
+            std::fs::create_dir_all(temp.join(name)).unwrap();
+            std::fs::write(temp.join(name).join("page.html"), name).unwrap();
+        }
+        let entry = |name: &str| RepoEntry {
+            server: None,
+            path: temp.join(name).to_string_lossy().into_owned(),
+        };
+        let (port_a, page_a) = follow(&url_for(&entry("a"), Channel::Local, "page.html").unwrap());
+        let (port_b, page_b) = follow(&url_for(&entry("b"), Channel::Local, "page.html").unwrap());
+        // 浏览器按来源隔离：两个仓库不在同一个端口上
+        assert_ne!(port_a, port_b);
+        let host = |port: u16| format!("127.0.0.1:{port}");
+        assert_eq!(get(port_a, &page_a, &host(port_a)).2, b"a");
+        assert_eq!(get(port_b, &page_b, &host(port_b)).2, b"b");
+        // 甲的口令在乙的端口上不认
+        let (status, _, _) = get(port_b, &page_a, &host(port_b));
+        assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+        // 甲的票拿到乙的端口上也不认
+        let ticket = url_for(&entry("a"), Channel::Local, "page.html").unwrap();
+        let ticket = ticket
+            .split_once(&format!(":{port_a}"))
+            .unwrap()
+            .1
+            .to_string();
+        let (status, _, _) = get(port_b, &ticket, &host(port_b));
+        assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+        // 乙的端口上，冒充甲的页面要以 `/` 开头的地址：不转到甲那里
+        let referer = format!("Referer: http://{}{page_a}\r\n", host(port_b));
+        let (status, _, _) = send(port_b, "GET", "/page.html", &host(port_b), &referer);
+        assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+        // 同一个仓库再来，还是原来的端口
+        let (again, _) = follow(&url_for(&entry("a"), Channel::Local, "page.html").unwrap());
+        assert_eq!(again, port_a);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

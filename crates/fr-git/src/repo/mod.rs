@@ -69,7 +69,9 @@ mod worktrees;
 pub(crate) use fr_ui::ui::more_tools;
 pub use layout::side_hidden;
 pub(crate) use ops::explain;
-pub use palette::{FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands};
+pub use palette::{
+    FILES_MAX, FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands,
+};
 pub use subs::{PARALLEL, Summary, summarize};
 pub use terminals::{end_parked_terminals, parked_terminals_of, parked_terminals_running};
 
@@ -228,6 +230,8 @@ pub struct RepoView {
     watch_retry: WatchRetry,
     /// 推来了、还没用上的一份：切走了、正在做写操作时先留着
     parked: Option<Snapshot>,
+    /// 改动的文件太多，「本地修改」只列了前面的（[`fr_core::repo::Head::files_truncated`]）
+    pub(super) files_truncated: bool,
     /// 请 kuaid 马上重读（[`Self::refresh`]）
     reread_task: Option<Task<()>>,
     /// 从哪个工作区打开的（工作区页上打开的、会话页里列在哪个工作区下面）：侧栏顶上的工作区按钮
@@ -256,6 +260,8 @@ pub struct RepoView {
     output: output::Output,
     /// 上一次丢弃：撤销用（见 `discard.rs`）
     discarded: Option<discard::Discarded>,
+    /// 写做了一半没成时 kuaid 给的结果（已改文件的撤销记录），只在交给 `on_done` 时有
+    partial: Option<serde_json::Value>,
     /// 窗口内容区的大小，每帧更新；各块的大小按它收
     viewport: Size<Pixels>,
     /// 显示的是 Git 页还是终端页
@@ -362,6 +368,7 @@ impl RepoView {
             repo_task: None,
             watch_retry: WatchRetry::default(),
             parked: None,
+            files_truncated: false,
             reread_task: None,
             home_hint: None,
             history,
@@ -378,6 +385,7 @@ impl RepoView {
             fetch: fetch_state::FetchState::default(),
             output: output::Output::default(),
             discarded: None,
+            partial: None,
             viewport: window.viewport_size(),
             page: Page::Git,
             terminals: terminals::Terminals::default(),
@@ -569,6 +577,11 @@ impl RepoView {
         self.page == Page::Files
     }
 
+    /// 显示着的是这个仓库的终端页（会话页那几个快捷键在这里也接）。
+    pub fn on_terminal_page(&self) -> bool {
+        self.page == Page::Terminal
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.subs.tab_visible = visible;
         self.apply_visibility(cx);
@@ -635,6 +648,7 @@ impl RepoView {
         } = snapshot;
         self.error = None;
         self.in_progress = head.op;
+        self.files_truncated = head.files_truncated;
         self.submodules = submodules;
         self.remote_urls = (remotes.iter())
             .filter_map(|(name, remote)| Some((name.clone(), remote.url.clone()?)))
@@ -670,13 +684,11 @@ impl RepoView {
         self.remap_sidebar_selection(&old_refs, cx);
         self.compare_refreshed(cx);
         // 提交历史只含分支、远程分支、标签和 HEAD，这些都没变（`history`）就不用重读；提交图里画着
-        // 贮藏时贮藏变了也要重读
+        // 贮藏时贮藏变了（改了说明也算）也要重读
         let mut key = head.history;
         if self.graph_options(cx).0 {
-            for stash in &self.refs.stashes {
-                key.push(' ');
-                key.push_str(&stash.target);
-            }
+            key.push('\n');
+            key.push_str(&fr_core::refs::stash_key(&self.refs.stashes));
         }
         if self.history_key.as_ref() != Some(&key) {
             self.history_key = Some(key);

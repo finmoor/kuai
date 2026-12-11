@@ -74,6 +74,19 @@ pub struct Stash {
     pub base: Option<String>,
 }
 
+/// 提交图画着贮藏时贮藏的版本：各条的对象号和说明，按顺序（改名最新的一条只换说明，对象号不变）。
+/// kuaid 的历史快照编号、界面判断要不要重读历史都用它。
+pub fn stash_key(stashes: &[Stash]) -> String {
+    let mut key = String::new();
+    for stash in stashes {
+        key.push_str(&stash.target);
+        key.push('\t');
+        key.push_str(&stash.message);
+        key.push('\n');
+    }
+    key
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -172,6 +185,29 @@ fn parse_track(track: &str) -> (u32, u32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只改了最新一条的说明（对象号不变）：版本也变，提交图、历史搜索跟着重读。
+    #[test]
+    fn 贮藏改名_版本跟着变() {
+        let stash = |target: &str, message: &str| Stash {
+            selector: "stash@{0}".into(),
+            target: target.into(),
+            time: 0,
+            message: message.into(),
+            base: Some("b".into()),
+        };
+        let old = stash_key(&[stash("1", "On main: a"), stash("2", "On main: b")]);
+        let renamed = stash_key(&[stash("1", "On main: c"), stash("2", "On main: b")]);
+        assert_ne!(old, renamed);
+        assert_eq!(
+            old,
+            stash_key(&[stash("1", "On main: a"), stash("2", "On main: b")])
+        );
+        assert_ne!(
+            old,
+            stash_key(&[stash("2", "On main: b"), stash("1", "On main: a")])
+        );
+    }
 
     #[test]
     fn 解析分支远程标签和贮藏() {
