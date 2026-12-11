@@ -2,6 +2,12 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.9.0
+
+- 设置 → 手机：扫码添加安卓手机，可设跳板机让手机访问内网主机；可查看、移除已添加的手机
+- 安卓版 0.1.0 另行发布（android-v0.1.0）
+- Codex 请求读取、搜索文件时，确认框同样显示要运行的命令
+
 ## 2.8.0
 
 - 欢迎页可直接进入 SSH 页，SSH 页快捷键 Ctrl+Shift+H
