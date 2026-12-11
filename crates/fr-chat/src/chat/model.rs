@@ -348,12 +348,12 @@ pub(crate) fn sig(item: &Item) -> u64 {
     h.finish()
 }
 
-/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「出错」；没写怎么结束的写几步。
+/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败」；没写怎么结束的写几步。
 pub(crate) fn fold_label(end: End, tools: usize) -> String {
     match end {
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
-        End::Failed(_) => tr("出错").to_string(),
+        End::Failed(_) => tr("失败").to_string(),
         End::Running | End::Open => match tools {
             0 => String::new(),
             n => tf!("{n} 步", n = n.to_string()),
