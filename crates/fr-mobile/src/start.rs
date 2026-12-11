@@ -198,6 +198,34 @@ fn term_efforts(style: ArgStyle, model: &str) -> Vec<String> {
 }
 
 /// 这个目录里没用过的最小序号（`keys`：主机上现有的会话的名字）。
+/// 开一个终端，拿到编号就放下流：会话留着，界面另外接上。
+pub(crate) async fn open_term(conn: &fr_channel::Connection, open: &TermOpen) -> anyhow::Result<String> {
+    let mut stream = conn.term_open(open);
+    while let Some(item) = stream.next().await {
+        if let TermItem::Opened { term, .. } = item? {
+            return Ok(term);
+        }
+    }
+    anyhow::bail!(tr("会话启动失败").to_string())
+}
+
+/// `dir` 里下一个空着的序号（Windows 路径不分大小写、两种斜杠一样）。
+pub(crate) fn next_number(keys: &[String], dir: &str) -> u32 {
+    let windows = dir.as_bytes().get(1) == Some(&b':');
+    let same = |a: &str, b: &str| {
+        let norm = |path: &str| {
+            let path = path.replace('\\', "/");
+            let path = path.trim_end_matches('/').to_string();
+            match windows {
+                true => path.to_lowercase(),
+                false => path,
+            }
+        };
+        norm(a) == norm(b)
+    };
+    free_number(keys, dir, same)
+}
+
 fn free_number(keys: &[String], dir: &str, same: impl Fn(&str, &str) -> bool) -> u32 {
     let used: Vec<u32> = keys
         .iter()
@@ -427,19 +455,7 @@ impl Core {
                 .map(|info| info.key)
                 .collect();
             keys.extend(listed);
-            let windows = dir.as_bytes().get(1) == Some(&b':');
-            let same = |a: &str, b: &str| {
-                let norm = |path: &str| {
-                    let path = path.replace('\\', "/");
-                    let path = path.trim_end_matches('/').to_string();
-                    match windows {
-                        true => path.to_lowercase(),
-                        false => path,
-                    }
-                };
-                norm(a) == norm(b)
-            };
-            let key = task::term_key(&dir, free_number(&keys, &dir, same));
+            let key = task::term_key(&dir, next_number(&keys, &dir));
             if let (true, Some(agent)) = (chat, agent) {
                 let open = agent::Open {
                     agent,
@@ -490,14 +506,7 @@ impl Core {
                 start,
                 ..TermOpen::default()
             };
-            // 拿到编号就放下流：会话留着，界面另外接上
-            let mut stream = conn.term_open(&open);
-            while let Some(item) = stream.next().await {
-                if let TermItem::Opened { term, .. } = item? {
-                    return Ok(term);
-                }
-            }
-            anyhow::bail!(tr("会话启动失败").to_string())
+            open_term(&conn, &open).await
         });
         let id = opened?;
         log::info!(

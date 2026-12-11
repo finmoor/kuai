@@ -10,6 +10,7 @@ pub mod board;
 pub mod chat;
 pub mod hosts;
 pub mod keys;
+pub mod manage;
 pub mod md;
 pub mod pair;
 pub mod ssh;

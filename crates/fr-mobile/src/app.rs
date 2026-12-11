@@ -213,6 +213,13 @@ impl Core {
 
     /// 读主机列表、连接各台。再调用会按新的列表重来。
     pub fn start(&self) -> Result<(), CoreError> {
+        self.restart(None)
+    }
+}
+
+impl Core {
+    /// 按存着的列表重来：`only` 给了只重连那一台（停用、启用它），别的连接不动。
+    pub(crate) fn restart(&self, only: Option<&str>) -> Result<(), CoreError> {
         let config = Config::load(&self.inner.dir)?;
         let keys = self.inner.keys()?;
         let mut seen = load_seen(&self.inner.dir);
@@ -236,6 +243,9 @@ impl Core {
                         terms: Vec::new(),
                         chats: Vec::new(),
                     });
+                if only.is_some_and(|id| id != host.id) {
+                    continue;
+                }
                 run.wake += 1;
                 run.generation += 1;
                 if !host.enabled {
@@ -246,7 +256,8 @@ impl Core {
             state.keys = keys;
         }
         self.inner.changed.notify_all();
-        for host in config.hosts.iter().filter(|host| host.enabled) {
+        let touched = |host: &&crate::hosts::HostConfig| only.is_none_or(|id| id == host.id);
+        for host in config.hosts.iter().filter(|host| host.enabled).filter(touched) {
             let (inner, id) = (self.inner.clone(), host.id.clone());
             let (wake, generation) = self.inner.marks(&id);
             std::thread::Builder::new()
@@ -257,7 +268,10 @@ impl Core {
         self.inner.publish_hosts();
         Ok(())
     }
+}
 
+#[uniffi::export]
+impl Core {
     pub fn hosts(&self) -> Vec<HostView> {
         self.inner.host_views()
     }

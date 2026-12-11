@@ -140,6 +140,7 @@ impl Core {
         let phone_key = crate::keys::openssh_line(&public);
         let temp = ssh::decode_key(&qr.private_key())?;
         let temp = Keys::new(vec![Identity::File(temp)]);
+        crate::manage::save_name(&self.inner.dir, &fr_core::pair::clean_name(&name));
         let code = fr_core::pair::confirm_code(&qr.b, &phone_key);
         let hello = Hello {
             key: phone_key,

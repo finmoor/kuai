@@ -1,0 +1,389 @@
+package io.github.finmoor.kuai.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.ArchivedRow
+import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostDetail
+import io.github.finmoor.kuai.core.HostStatus
+import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.SessionActions
+import io.github.finmoor.kuai.core.Tool
+import io.github.finmoor.kuai.core.coreVersion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 在后台线程调核心，出错交给 `onError`。 */
+private suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val p = kuai
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = p.raised,
+        scrimColor = p.scrim,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 10.dp, bottom = 2.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .background(p.line, RoundedCornerShape(2.dp)),
+            )
+        },
+    ) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) { content() }
+    }
+}
+
+@Composable
+private fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
+    val p = kuai
+    val color = if (danger) p.red else p.fg
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(onClick = onClick).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Ico(icon, color, size = 22.dp)
+        Text(text, color = color, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (checked) Ico(R.drawable.ic_check, p.accText, size = 20.dp)
+    }
+}
+
+/** 确认框：标题、正文、危险的那个按钮。 */
+@Composable
+private fun Confirm(title: String, body: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val p = kuai
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.raised,
+        title = { Text(title, color = p.fg, fontSize = 18.sp) },
+        text = { Text(body, color = p.mute, fontSize = 15.sp) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = p.red) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.fg) } },
+    )
+}
+
+@Composable
+private fun ErrorLine(text: String?) {
+    if (text.isNullOrEmpty()) return
+    Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+}
+
+/** 会话的「⋯」：不自动休眠（AI 会话）、归档、结束并删除。做完关掉会话页（`onGone`）。 */
+@Composable
+fun SessionMenu(core: Core, host: String, id: String, title: String, onDismiss: () -> Unit, onGone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var actions by remember { mutableStateOf<SessionActions?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var ending by remember { mutableStateOf(false) }
+    LaunchedEffect(id) { actions = call { core.sessionActions(host, id) }.getOrNull() }
+    fun run(block: () -> Unit, gone: Boolean) {
+        scope.launch {
+            call(block).fold({ if (gone) onGone() else onDismiss() }, { error = it.reason() })
+        }
+    }
+    Sheet(onDismiss) {
+        val a = actions
+        if (a?.ai == true) {
+            MenuRow(R.drawable.ic_moon, stringResource(R.string.no_sleep), checked = a.noSleep) {
+                run({ core.setNoSleep(host, id, !a.noSleep) }, gone = false)
+            }
+        }
+        MenuRow(R.drawable.ic_archive, stringResource(R.string.archive)) { run({ core.archiveSession(host, id) }, gone = true) }
+        MenuRow(R.drawable.ic_trash, stringResource(R.string.end_delete), danger = true) { ending = true }
+        ErrorLine(error)
+    }
+    if (ending) {
+        Confirm(
+            title = stringResource(R.string.end_delete_title),
+            body = stringResource(R.string.end_delete_body, title),
+            action = stringResource(R.string.end_delete_short),
+            onDismiss = { ending = false },
+        ) {
+            ending = false
+            run({ core.endSession(host, id) }, gone = true)
+        }
+    }
+}
+
+/** 一条归档：原因、结束时间，「删除…」「继续」。继续开出的会话交给 `onOpen`。 */
+@Composable
+fun ArchiveSheet(core: Core, host: String, row: ArchivedRow, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    var canContinue by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    LaunchedEffect(row.id) { canContinue = call { core.canContinue(host, row.id) }.getOrDefault(false) }
+    Sheet(onDismiss) {
+        Row(
+            Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.SHELL, size = 36.dp, radius = 10.dp)
+            Column(Modifier.weight(1f)) {
+                Text(row.title, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                val reason = listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }
+                Text(reason.joinToString(" · "), color = p.mute, fontSize = 13.5.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (canContinue) {
+            MenuRow(R.drawable.ic_play, stringResource(R.string.continue_label)) {
+                if (busy) return@MenuRow
+                busy = true
+                scope.launch {
+                    call { core.continueArchive(host, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
+                }
+            }
+        }
+        MenuRow(R.drawable.ic_trash, stringResource(R.string.delete_ellipsis), danger = true) { deleting = true }
+        ErrorLine(error)
+    }
+    if (deleting) {
+        Confirm(
+            title = stringResource(R.string.delete_archive_title),
+            body = stringResource(R.string.delete_archive_body),
+            action = stringResource(R.string.delete),
+            onDismiss = { deleting = false },
+        ) {
+            deleting = false
+            scope.launch { call { core.deleteArchive(host, row.id) }.fold({ onDismiss() }, { error = it.reason() }) }
+        }
+    }
+}
+
+@Composable
+private fun TopBar(title: String, onBack: () -> Unit) {
+    val p = kuai
+    val back = stringResource(R.string.back)
+    Row(
+        Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(R.drawable.ic_arrow_left, p.fg)
+        }
+        Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun Section(text: String) {
+    Text(
+        text,
+        color = kuai.mute,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun Group(content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(kuai.surf),
+    ) { content() }
+}
+
+/** 一行「名称：值」，值长的折到下一行。 */
+@Composable
+private fun Field(label: String, value: String, mono: Boolean = false, note: String? = null) {
+    val p = kuai
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(label, color = p.mute, fontSize = 13.sp)
+        Spacer(Modifier.height(3.dp))
+        Text(value, color = p.fg, fontSize = if (mono) 14.sp else 15.5.sp, fontFamily = if (mono) FontFamily.Monospace else null)
+        if (note != null) Text(note, color = p.mute, fontSize = 12.5.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** 主机页：状态、地址、账户、连接方式、主机密钥；停用、移除。 */
+@Composable
+fun HostScreen(core: Core, host: HostView, onBack: () -> Unit, onRemoved: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    var detail by remember { mutableStateOf<HostDetail?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
+    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+        TopBar(host.name, onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            val status = host.status
+            val (word, color) = when (status) {
+                is HostStatus.Connected -> stringResource(R.string.host_connected) to p.green
+                is HostStatus.Failed -> stringResource(R.string.host_unreachable) to p.red
+                is HostStatus.KeyChanged -> stringResource(R.string.host_key_changed) to p.red
+                is HostStatus.Disabled -> stringResource(R.string.host_disabled) to p.mute
+                is HostStatus.Connecting -> stringResource(R.string.host_connecting) to p.mute
+            }
+            Row(
+                Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.size(9.dp).background(color, CircleShape))
+                Text(word, color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                detail?.kuaid?.takeIf { it.isNotEmpty() }?.let { Text("kuaid $it", color = p.mute, fontSize = 13.5.sp) }
+            }
+            when (status) {
+                is HostStatus.Failed -> Text(status.reason, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp))
+                is HostStatus.KeyChanged -> Text(stringResource(R.string.key_changed_body), color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp))
+                else -> {}
+            }
+            val d = detail
+            if (d != null) {
+                Section(stringResource(R.string.connection))
+                Group {
+                    Field(stringResource(R.string.host_address), d.address, mono = true)
+                    Field(stringResource(R.string.user_name), d.user, mono = true)
+                    val route = when {
+                        d.jump.isEmpty() -> stringResource(R.string.route_direct)
+                        status is HostStatus.Connected -> if (status.jump) stringResource(R.string.route_via, d.jump) else stringResource(R.string.route_direct)
+                        else -> stringResource(R.string.route_auto, d.jump)
+                    }
+                    Field(stringResource(R.string.route), route)
+                    Field(stringResource(R.string.host_key), d.hostKey, mono = true)
+                }
+                Spacer(Modifier.height(12.dp))
+                Group {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.disable_host), color = p.fg, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = !d.enabled,
+                            onCheckedChange = { off ->
+                                scope.launch {
+                                    call { core.setHostEnabled(host.id, !off) }
+                                        .fold({ detail = d.copy(enabled = !off) }, { error = it.reason() })
+                                }
+                            },
+                            colors = SwitchDefaults.colors(checkedTrackColor = p.accFill),
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { removing = true }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.remove_host_ellipsis), color = p.red, fontSize = 16.sp)
+                    }
+                }
+                ErrorLine(error)
+            }
+        }
+    }
+    if (removing) {
+        Confirm(
+            title = stringResource(R.string.remove_host_title, host.name),
+            body = stringResource(R.string.remove_host_body),
+            action = stringResource(R.string.remove),
+            onDismiss = { removing = false },
+        ) {
+            removing = false
+            scope.launch { call { core.removeHost(host.id) }.fold({ onRemoved() }, { error = it.reason() }) }
+        }
+    }
+}
+
+/** 设置：此手机的名称、密钥指纹，版本。 */
+@Composable
+fun SettingsScreen(core: Core, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val p = kuai
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
+    var fingerprint by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        name = call { core.phoneName() }.getOrDefault("")
+        fingerprint = call { core.keyFingerprint() }.getOrDefault("")
+    }
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
+    }
+    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+        TopBar(stringResource(R.string.settings), onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Section(stringResource(R.string.this_phone))
+            Group {
+                if (name.isNotEmpty()) Field(stringResource(R.string.name), name)
+                Field(
+                    stringResource(R.string.key_fingerprint),
+                    fingerprint.ifEmpty { "—" },
+                    mono = true,
+                    note = stringResource(R.string.key_in_keystore),
+                )
+            }
+            Section(stringResource(R.string.about))
+            Group {
+                Field(stringResource(R.string.version), "$version · core ${coreVersion()}")
+            }
+        }
+    }
+}

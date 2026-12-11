@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,15 +49,22 @@ fun SessionScreen(core: Core, host: HostView, id: String, groups: List<SessionGr
     val last = remember(host.id, id) { Last() }
     groups?.firstNotNullOfOrNull { g -> g.sessions.firstOrNull { it.id == id }?.let { Found(g, it) } }?.let { last.found = it }
     val found = last.found
+    var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
-        Header(found, host.name, onBack)
+        Header(found, host.name, onBack) { menu = true }
         // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
         if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id) else TerminalBody(core, host.id, id)
+    }
+    if (menu) {
+        SessionMenu(core, host.id, id, found?.row?.title ?: "", onDismiss = { menu = false }) {
+            menu = false
+            onBack()
+        }
     }
 }
 
 @Composable
-private fun Header(found: Found?, hostName: String, onBack: () -> Unit) {
+private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onMenu: () -> Unit) {
     val p = kuai
     val back = stringResource(R.string.back)
     Row(
@@ -87,6 +97,13 @@ private fun Header(found: Found?, hostName: String, onBack: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            val more = stringResource(R.string.more)
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu).semantics { contentDescription = more },
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(R.drawable.ic_ellipsis_vertical, p.fg, size = 22.dp)
             }
         }
     }

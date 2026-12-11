@@ -207,6 +207,11 @@ impl Board {
         self.store = store;
     }
 
+    /// 一条归档。
+    pub(crate) fn archive(&self, id: &str) -> Option<&Archived> {
+        self.archives.iter().find(|info| info.id == id)
+    }
+
     pub fn set_archives(&mut self, archives: Vec<Archived>) {
         self.archives = archives;
     }
