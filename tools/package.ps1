@@ -21,7 +21,8 @@
 # 先编好一份，两边同时打包。
 #   pwsh tools/package.ps1 -KuaidOnly <目录>   只编 kuaid，放进 <目录>，不打包
 #   pwsh tools/package.ps1 -Kuaid <目录>       用编好的 kuaid 文件夹打包，不再编 kuaid
-param([string] $Dist, [string] $Kuaid, [string] $KuaidOnly)
+#   pwsh tools/package.ps1 -Client <kuai.exe>  用给的客户端打包（发版时是签好名的那份），不再编客户端
+param([string] $Dist, [string] $Kuaid, [string] $KuaidOnly, [string] $Client)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -76,12 +77,18 @@ if ($Kuaid) {
     }
 }
 
-cargo build --release -p fr-app
-if ($LASTEXITCODE -ne 0) { throw '客户端编译失败' }
+if ($Client) {
+    $Client = [System.IO.Path]::GetFullPath($Client)
+    if (-not (Test-Path -LiteralPath $Client)) { throw "没有这个客户端：$Client" }
+} else {
+    cargo build --release -p fr-app
+    if ($LASTEXITCODE -ne 0) { throw '客户端编译失败' }
+    $Client = Join-Path $root 'target\release\fr-app.exe'
+}
 
 if (Test-Path (Split-Path $out)) { Remove-Item -Recurse -Force (Split-Path $out) }
 New-Item -ItemType Directory -Force $out | Out-Null
-Copy-Item target\release\fr-app.exe (Join-Path $out 'kuai.exe')
+Copy-Item -LiteralPath $Client (Join-Path $out 'kuai.exe')
 if ($Kuaid) {
     Copy-Item -Recurse $Kuaid (Join-Path $out 'kuaid')
 } else {

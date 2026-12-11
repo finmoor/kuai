@@ -36,6 +36,9 @@ AppPublisherURL=https://github.com/finmoor/kuai
 AppSupportURL=https://github.com/finmoor/kuai/issues
 AppUpdatesURL=https://github.com/finmoor/kuai/releases
 VersionInfoVersion={#AppVersion}
+; 产品名、产品版本 SignPath 签名时要核对（见 .signpath/artifact-configurations/installer.xml）
+VersionInfoProductName=Kuai
+VersionInfoProductTextVersion={#AppVersion}
 ; 不要管理员权限时 {autopf} 就是 %LOCALAPPDATA%\Programs
 DefaultDirName={autopf}\Kuai
 PrivilegesRequired=lowest
