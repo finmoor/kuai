@@ -432,8 +432,8 @@ private fun RunScreen(plan: PairPlan, progress: Progress) {
     val p = kuai
     val code by progress.code.collectAsState()
     val steps by progress.steps.collectAsState()
-    // 有一台在等电脑上允许、还没有一台登记好：显示确认码
-    val waiting = steps.values.any { it is PairStep.Waiting } && steps.values.none { it is PairStep.Testing || it is PairStep.Done }
+    // 有一台在等电脑上允许：显示确认码
+    val waiting = steps.values.any { it is PairStep.Waiting }
     BackHandler {}
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Text(

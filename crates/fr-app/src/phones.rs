@@ -156,7 +156,7 @@ fn pair_conn(app: &AppState, id: &str) -> Result<Arc<Connection>, String> {
     let conn = app.live_conn(id).ok_or_else(|| tr("未连接").to_string())?;
     match conn.can(CAP_PAIR) {
         true => Ok(conn),
-        false => Err(tr("主机上的 Kuai 版本过旧，请先升级").to_string()),
+        false => Err(tr("此主机的常驻进程版本过旧").to_string()),
     }
 }
 
@@ -504,19 +504,13 @@ impl Render for PhonesPage {
             .w_full()
             .gap_1()
             .child(
-                h_flex()
-                    .w_full()
-                    .child(div().flex_1().child(muted_text(
-                        tr("用 Kuai 安卓版扫码添加主机。手机自己经 SSH 连接主机，内网主机可经跳板机连接。"),
-                        cx,
-                    )))
-                    .child(
-                        Button::new("phone-add")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(tr("添加手机…"))
-                            .on_click(cx.listener(|this, _, window, cx| this.add_phone(window, cx))),
-                    ),
+                h_flex().w_full().child(div().flex_1()).child(
+                    Button::new("phone-add")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(tr("添加手机…"))
+                        .on_click(cx.listener(|this, _, window, cx| this.add_phone(window, cx))),
+                ),
             )
             .child(section("已添加的手机"))
             .child(card().border_color(border).children(phones))
