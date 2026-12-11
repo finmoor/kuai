@@ -1608,6 +1608,16 @@ impl TermOverview {
 
     /// 换上显示的画面。换下来的还在忙（正在往里传文件、预设的命令还没输入）就先停着，忙完再放：
     /// 原来一换终端、离开这一页，传了一半的文件就停了。
+    /// 开在 Kuai 进程里、程序还在跑的终端（本机的 kuaid 用不了时退回到这样开；退出 Kuai 时将结束）。
+    pub(crate) fn local_running(&self, cx: &App) -> usize {
+        (self.peek.iter().chain(&self.parked))
+            .filter(|peek| {
+                let view = peek.view.read(cx);
+                view.in_process() && view.is_running()
+            })
+            .count()
+    }
+
     fn set_peek(&mut self, peek: Option<Peek>, cx: &mut Context<Self>) {
         if let Some(old) = self.peek.take() {
             let reused = peek
