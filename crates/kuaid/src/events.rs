@@ -8,7 +8,7 @@
 //! 没发出去又有改动时，那一条换成最新的快照（见 `Outbox::push_change`）。
 
 use crate::sync::LockExt as _;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -237,8 +237,8 @@ struct Sub {
     id: u64,
     lines: Vec<Line>,
     out: Outbox,
-    /// 2.4 以前的 Kuai（见 [`hide_new_agents`]）
-    legacy: bool,
+    /// 它不认得的程序（见 [`hide_new_agents`]）
+    hidden: Vec<&'static str>,
 }
 
 struct State {
@@ -246,8 +246,8 @@ struct State {
     start: u64,
     feeds: HashMap<Line, Feed>,
     subs: Vec<Sub>,
-    /// 2.4 以前的 Kuai 的连接（[`Events::set_legacy`]）
-    legacy: HashSet<u64>,
+    /// 不认得某些程序的旧客户端的连接（[`Events::set_hidden`]）
+    hidden: HashMap<u64, Vec<&'static str>>,
 }
 
 /// 现在（微秒）。
@@ -265,7 +265,7 @@ impl Default for State {
             start: micros(),
             feeds: HashMap::new(),
             subs: Vec::new(),
-            legacy: HashSet::new(),
+            hidden: HashMap::new(),
         }
     }
 }
@@ -299,10 +299,10 @@ impl State {
         let feed = &*feed;
         let pushed = event(topic, feed.rev, &change).unwrap_or_else(|| feed.snapshot(topic));
         for sub in subs.iter().filter(|sub| sub.lines.contains(line)) {
-            let (id, legacy) = (sub.id, sub.legacy);
+            let (id, hidden) = (sub.id, &sub.hidden);
             sub.out
-                .push_change(key(id, topic), &frame_for(id, &pushed, legacy), || {
-                    frame_for(id, &feed.snapshot(topic), legacy)
+                .push_change(key(id, topic), &frame_for(id, &pushed, hidden), || {
+                    frame_for(id, &feed.snapshot(topic), hidden)
                 });
         }
     }
@@ -324,14 +324,18 @@ fn key(id: u64, topic: Topic) -> Key {
     (id, index)
 }
 
-/// 2.4 以前的 Kuai 不认识 Antigravity：会话、归档里有一条 `agent: "agy"`，整份列表就读不了。给它们的
-/// 不带这几条（顺序里留着的编号它找不到对象，跳过）。
-fn hide_new_agents(event: &Event) -> Event {
+/// 旧的 Kuai 不认识后加的程序（2.4 以前的不认识 Antigravity，2.12 以前的不认识通用的 ACP 程序）：
+/// 会话、归档里有一条 `agent: "agy"`，整份列表就读不了。给它们的不带这几条（顺序里留着的编号它找不到
+/// 对象，跳过）。`hidden`：它不认得的（[`fr_core::agent::Agent::hidden_for`]）。
+fn hide_new_agents(event: &Event, hidden: &[&str]) -> Event {
     let mut event = event.clone();
     // 会话的在 `agent.agent`，归档的在 `agent`
     let known = |item: &Value| {
-        let agy = |path| item.pointer(path).and_then(Value::as_str) == Some("agy");
-        !agy("/data/agent") && !agy("/data/agent/agent")
+        let new = |path| {
+            (item.pointer(path).and_then(Value::as_str))
+                .is_some_and(|agent| hidden.contains(&agent))
+        };
+        !new("/data/agent") && !new("/data/agent/agent")
     };
     for list in [&mut event.snapshot, &mut event.changes]
         .into_iter()
@@ -344,10 +348,10 @@ fn hide_new_agents(event: &Event) -> Event {
     event
 }
 
-/// 给订阅 `id` 的一条；`legacy`：它是 2.4 以前的 Kuai。
-fn frame_for(id: u64, event: &Event, legacy: bool) -> Response {
-    match legacy && matches!(event.topic, Topic::Sessions | Topic::Archives) {
-        true => frame(id, &hide_new_agents(event)),
+/// 给订阅 `id` 的一条；`hidden`：它不认得的程序。
+fn frame_for(id: u64, event: &Event, hidden: &[&str]) -> Response {
+    match !hidden.is_empty() && matches!(event.topic, Topic::Sessions | Topic::Archives) {
+        true => frame(id, &hide_new_agents(event, hidden)),
         false => frame(id, event),
     }
 }
@@ -415,7 +419,7 @@ impl Events {
         // 先照现在的算一次：没人订阅时不一定跟着（会话列表没人订阅就不盯），上一份可能旧了。已经
         // 订阅的收到这次改动，新来的从这里接上
         state.advance(&line, now);
-        let legacy = state.legacy.contains(&conn);
+        let hidden = state.hidden.get(&conn).cloned().unwrap_or_default();
         let State {
             start, feeds, subs, ..
         } = &mut *state;
@@ -430,18 +434,18 @@ impl Events {
                     // 只有最后一条带键：之后的改动来时它被换成快照，前面的照常发
                     match n + 1 == count {
                         true => {
-                            out.push_change(key(id, topic), &frame_for(id, &event, legacy), || {
-                                frame_for(id, &feed.snapshot(topic), legacy)
+                            out.push_change(key(id, topic), &frame_for(id, &event, &hidden), || {
+                                frame_for(id, &feed.snapshot(topic), &hidden)
                             })
                         }
-                        false => out.push(&frame_for(id, &event, legacy), &[]),
+                        false => out.push(&frame_for(id, &event, &hidden), &[]),
                     }
                 }
             }
             None => {
                 let snapshot = feed.snapshot(topic);
-                out.push_change(key(id, topic), &frame_for(id, &snapshot, legacy), || {
-                    frame_for(id, &feed.snapshot(topic), legacy)
+                out.push_change(key(id, topic), &frame_for(id, &snapshot, &hidden), || {
+                    frame_for(id, &feed.snapshot(topic), &hidden)
                 });
             }
         }
@@ -453,18 +457,28 @@ impl Events {
                 id,
                 lines: vec![line],
                 out: out.clone(),
-                legacy,
+                hidden,
             }),
         }
     }
 
-    /// 客户端 `conn` 是不是 2.4 以前的 Kuai（见 [`hide_new_agents`]）：握手时设。
-    pub fn set_legacy(&self, conn: u64, legacy: bool) {
+    /// 客户端 `conn` 不认得的程序（见 [`hide_new_agents`]）：握手时设。
+    pub fn set_hidden(&self, conn: u64, hidden: Vec<&'static str>) {
         let mut state = self.0.locked();
-        match legacy {
-            true => state.legacy.insert(conn),
-            false => state.legacy.remove(&conn),
+        match hidden.is_empty() {
+            true => state.hidden.remove(&conn),
+            false => state.hidden.insert(conn, hidden),
         };
+    }
+
+    /// 客户端 `conn` 不认得的程序（会话、归档的整份列表也不给它这几条）。
+    pub fn hidden(&self, conn: u64) -> Vec<&'static str> {
+        self.0
+            .locked()
+            .hidden
+            .get(&conn)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// 不订阅了：`id` 为 None 是这个客户端的全部（断开了）。
@@ -474,7 +488,7 @@ impl Events {
             .subs
             .retain(|sub| !(sub.conn == conn && id.is_none_or(|id| id == sub.id)));
         if id.is_none() {
-            state.legacy.remove(&conn);
+            state.hidden.remove(&conn);
         }
     }
 
@@ -588,7 +602,7 @@ mod tests {
         };
         let events = Events::default();
         let (mut old, mut new) = (client(), client());
-        events.set_legacy(1, true);
+        events.set_hidden(1, fr_core::agent::Agent::unknown_to("kuai/2.3.0"));
         let now = || Now::Items(vec![session("s1", "claude"), session("s2", "agy")]);
         events.join(1, 7, &old.out, Topic::Sessions, now(), None);
         events.join(2, 7, &new.out, Topic::Sessions, now(), None);
@@ -613,6 +627,48 @@ mod tests {
         new.finish();
     }
 
+    #[test]
+    fn 二点十一的客户端收不到通用_acp_程序的会话和归档() {
+        let session = |id: &str, agent: &str| Item {
+            kind: "session",
+            id: id.into(),
+            data: json!({ "agent": { "agent": agent, "status": "idle" } }),
+            mark: None,
+        };
+        let archive = |id: &str, agent: &str| Item {
+            kind: "archive",
+            id: id.into(),
+            data: json!({ "agent": agent }),
+            mark: None,
+        };
+        let ids = |list: Option<Value>| -> Vec<String> {
+            (list.unwrap().as_array().unwrap().iter())
+                .map(|item| item["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let events = Events::default();
+        let (mut old, mut new) = (client(), client());
+        events.set_hidden(1, fr_core::agent::Agent::unknown_to("kuai/2.11.0"));
+        let known = fr_core::protocol::known_agents();
+        events.set_hidden(2, fr_core::agent::Agent::hidden_for("kuai/2.11.0", &known));
+        let now = || Now::Items(vec![session("s1", "agy"), session("s2", "acp")]);
+        events.join(1, 7, &old.out, Topic::Sessions, now(), None);
+        events.join(2, 7, &new.out, Topic::Sessions, now(), None);
+        assert_eq!(ids(old.next().unwrap().snapshot), ["s1"]);
+        assert_eq!(ids(new.next().unwrap().snapshot), ["s1", "s2"]);
+        events.publish(
+            Topic::Sessions,
+            Now::Items(vec![session("s1", "codex"), session("s3", "acp")]),
+        );
+        // s2 去掉了：去掉的那条不带程序，照常发（它找不到，跳过）
+        assert_eq!(ids(old.next().unwrap().changes), ["s1", "s2"]);
+        assert_eq!(ids(new.next().unwrap().changes), ["s1", "s3", "s2"]);
+        let now = || Now::Items(vec![archive("a1", "acp"), archive("a2", "agy")]);
+        events.join(1, 8, &old.out, Topic::Archives, now(), None);
+        assert_eq!(ids(old.next().unwrap().snapshot), ["a2"]);
+        old.finish();
+        new.finish();
+    }
     #[test]
     fn 先推快照_之后只推变了的() {
         let events = Events::default();

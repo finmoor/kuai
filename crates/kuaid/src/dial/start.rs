@@ -99,6 +99,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
             api: protocol::API,
             client: format!("kuaid/{}", crate::VERSION),
             lang: fr_core::i18n::lang().code().into(),
+            agents: protocol::known_agents(),
             ..Default::default()
         }),
         bytes: 0,
