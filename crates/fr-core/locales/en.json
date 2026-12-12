@@ -3127,6 +3127,7 @@
   "kuaid 正在更新。请稍后重试。": "kuaid is updating. Try again later.",
   "无法在 {dir} 中打开终端": "Cannot open a terminal in {dir}",
   "伪终端不可用": "Pseudoterminal unavailable",
+  "kuaid 意外退出过，这个终端已接回；之前的画面没能保留": "kuaid stopped unexpectedly; this terminal was reconnected, but its earlier screen could not be kept",
   "伪终端名称不是 UTF-8": "The pseudoterminal name is not UTF-8",
   "配置文件正在更新。请稍后重试。": "The configuration file is being updated. Try again later.",
   "数据已被修改。请刷新后重试。": "The data has changed. Refresh and try again.",
