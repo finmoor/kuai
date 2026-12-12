@@ -3703,7 +3703,7 @@
   "已有其他 kuai 技能": "Another kuai skill exists",
   "使用 --wait 时须提供首条消息": "--wait requires a first message",
   "{program} 不支持权限模式 {mode}，可用：{modes}": "{program} does not support permission mode {mode}. Available: {modes}",
-  "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI": "Preset “{name}” must run Claude, Codex, OpenCode, or Antigravity CLI",
+  "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI，或者填了 ACP 命令": "Preset “{name}” must run Claude, Codex, OpenCode, or Antigravity CLI, or have an ACP command",
   "{effort}（默认）": "{effort} (default)",
   "{model}（默认）": "{model} (default)",
   "{mode}（默认）": "{mode} (default)",
@@ -4333,5 +4333,14 @@
   "跳板机不允许端口转发": "The jump host does not allow port forwarding",
   "跳板机无法连接 {address}": "The jump host cannot reach {address}",
   "跳板机的 OpenSSH 版本过旧，须为 7.2 或更新": "The jump host's OpenSSH is too old; 7.2 or later is required",
-  "跳板机须为 Linux 或 macOS": "The jump host must run Linux or macOS"
+  "跳板机须为 Linux 或 macOS": "The jump host must run Linux or macOS",
+  "Kuai 不认得的程序（如 Qwen Code、Kimi CLI）填上它的 ACP 命令，就能开成对话会话。": "For a program Kuai doesn’t know (such as Qwen Code or Kimi CLI), enter its ACP command to open it as a chat session.",
+  "例如 qwen --acp": "e.g. qwen --acp",
+  "开成对话时的 ACP 命令（可选）": "ACP command for chat sessions (optional)",
+  "请先在终端里登录，再回来开会话。程序支持的登录方式：": "Sign in from a terminal first, then come back and start the session. Sign-in methods this program supports:",
+  "请先在终端里运行这个程序登录，再回来开会话。": "Run this program in a terminal to sign in first, then come back and start the session.",
+  "这个程序不收图片，图片没有发出。": "This program doesn’t accept images, so the images weren’t sent.",
+  "预设里没有填 ACP 命令": "The preset has no ACP command",
+  "开对话会话时运行的 ACP 命令（如 qwen --acp）；空字符串表示不用": "ACP command run for chat sessions (e.g. qwen --acp); an empty string means none",
+  "ACP 命令": "ACP command"
 }

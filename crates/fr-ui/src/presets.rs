@@ -20,12 +20,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use fr_core::agent::Agent;
 use fr_core::i18n::tr;
 pub use fr_core::preset::{
     Place, Preset, Vars, builtins, expand, new_id, program_of, repo_vars_in, upgrade_builtins,
 };
-use fr_core::task::ArgStyle;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -59,6 +57,7 @@ fn examples() -> Vec<Preset> {
         name: name.to_string(),
         command: command.to_string(),
         resume: String::new(),
+        acp: String::new(),
         icon: "claude-code".to_string(),
         hue: None,
         shown: false,
@@ -694,6 +693,7 @@ pub(crate) fn run_dialog(
                         name: start.name.clone(),
                         command: command.clone(),
                         resume: String::new(),
+                        acp: String::new(),
                         icon: start.icon.clone(),
                         hue: None,
                         shown: true,
@@ -1501,6 +1501,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         name: String::new(),
         command: String::new(),
         resume: String::new(),
+        acp: String::new(),
         icon: "play".to_string(),
         hue: None,
         shown: true,
@@ -1510,6 +1511,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
     let name = field(&base.name, tr("例如 开发服务器"), window, cx);
     let command = field(&base.command, tr("例如 npm run dev"), window, cx);
     let resume = field(&base.resume, tr("例如 claude -c"), window, cx);
+    let acp = field(&base.acp, tr("例如 qwen --acp"), window, cx);
     let icon_choice = Rc::new(RefCell::new(base.icon.clone()));
     let hue_choice = Rc::new(Cell::new(base.hue));
     // 出现在哪：新建终端的菜单，提交、分支、文件的右键菜单
@@ -1518,7 +1520,8 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
     let background_choice = Rc::new(Cell::new(base.background));
     let problem: Rc<RefCell<Option<SharedString>>> = Rc::default();
     let submit: Submit = {
-        let (name, command, resume) = (name.clone(), command.clone(), resume.clone());
+        let (name, command, resume, acp) =
+            (name.clone(), command.clone(), resume.clone(), acp.clone());
         let (icon_choice, hue_choice, problem) =
             (icon_choice.clone(), hue_choice.clone(), problem.clone());
         let (shown_choice, places_choice, background_choice) = (
@@ -1534,6 +1537,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
                 name: text(&name, cx),
                 command: text(&command, cx),
                 resume: text(&resume, cx),
+                acp: text(&acp, cx),
                 icon: icon_choice.borrow().clone(),
                 hue: hue_choice.get(),
                 shown: shown_choice.get(),
@@ -1667,6 +1671,15 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
             )
             .child(
                 v_flex()
+                    .gap_1()
+                    .child(label(tr("开成对话时的 ACP 命令（可选）")))
+                    .child(Input::new(&acp))
+                    .child(div().text_xs().text_color(muted).child(tr(
+                        "Kuai 不认得的程序（如 Qwen Code、Kimi CLI）填上它的 ACP 命令，就能开成对话会话。",
+                    ))),
+            )
+            .child(
+                v_flex()
                     .gap_2()
                     .child(label(tr("图标和颜色")))
                     .child(h_flex().gap_1().flex_wrap().children(icons))
@@ -1758,7 +1771,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
 /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
 /// 自己起了名字的照写。
 pub fn program_name(preset: &Preset, chat: bool) -> String {
-    let agent = ArgStyle::detect(&preset.command).and_then(Agent::of_style);
+    let agent = preset.chat_agent();
     let builtin = || {
         builtins()
             .iter()
@@ -1949,6 +1962,7 @@ mod tests {
             name: start.name,
             command: start.command,
             resume: String::new(),
+            acp: String::new(),
             icon: start.icon,
             hue: start.hue,
             shown: true,

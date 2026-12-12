@@ -1144,7 +1144,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
             Status::Stopped | Status::Other => ChatStatus::Stopped,
             Status::Failed => ChatStatus::Failed,
         },
-        agent: info.agent.label().to_string(),
+        agent: info.label().to_string(),
         model: caps_name.unwrap_or_else(|| view::model_label(&info.model)),
         error: info.error.clone(),
         slept: info.slept,
@@ -1155,7 +1155,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         asks: chat
             .asks
             .iter()
-            .map(|ask| ask_view(&ctx, info.agent, ask))
+            .map(|ask| ask_view(&ctx, info.label(), ask))
             .collect(),
     }
 }
@@ -1196,7 +1196,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     }
     let starting = chat.info.status == Status::Starting;
     let text = match starting {
-        true => tf!("正在启动 {name}…", name = chat.info.agent.label()),
+        true => tf!("正在启动 {name}…", name = chat.info.label()),
         false => {
             let secs = chat
                 .info
@@ -1212,7 +1212,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     })
 }
 
-fn ask_view(ctx: &Ctx, agent: fr_core::agent::Agent, ask: &Ask) -> AskView {
+fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     let split = |choices: &[agent::Choice], plan: bool| {
         let allow = choices
             .iter()
@@ -1285,7 +1285,7 @@ fn ask_view(ctx: &Ctx, agent: fr_core::agent::Agent, ask: &Ask) -> AskView {
             }
         }
         AskKind::Question { questions } => AskViewKind::Question {
-            title: tf!("{name} 的提问", name = agent.label()),
+            title: tf!("{name} 的提问", name = agent),
             questions: questions
                 .iter()
                 .map(|question| QuestionView {

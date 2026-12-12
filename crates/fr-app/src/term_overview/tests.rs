@@ -11,6 +11,7 @@ fn 设为定时任务_认出开会话的预设和加的模型() {
         name: name.into(),
         command: command.into(),
         resume: String::new(),
+        acp: String::new(),
         icon: String::new(),
         hue: None,
         shown: true,
