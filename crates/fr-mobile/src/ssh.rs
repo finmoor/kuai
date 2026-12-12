@@ -1,5 +1,6 @@
-//! 手机自带的 SSH（russh）：登录主机后经主机上的固定入口 `~/.kuai/bin/kuai --connect` 接上那里的
-//! 常驻进程，之后的握手、请求复用、终端都交给 fr-channel（[`fr_channel::Connection::connect_external`]）。
+//! 手机自带的 SSH（russh）：登录主机后经主机上的固定入口 `~/.kuai/bin/kuai --connect`（Windows 主机是
+//! `kuai.exe`，见 [`connect`]）接上那里的常驻进程，之后的握手、请求复用、终端都交给 fr-channel
+//! （[`fr_channel::Connection::connect_external`]）。
 //!
 //! 两条线路（[`Line`]）：
 //! - 直连：手机直接连主机的 sshd。
@@ -683,19 +684,67 @@ async fn open(
     })
 }
 
+/// 连上过的 Windows 主机（[`Route::name`]）：下次先按 Windows 的写法启动。
+fn windows_hosts() -> &'static Mutex<std::collections::HashSet<String>> {
+    static HOSTS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    HOSTS.get_or_init(Mutex::default)
+}
+
 /// 连上主机上的 kuaid，返回 fr-channel 的连接（终端、git、文件这些接口都在上面）和各段耗时（含走的
 /// 哪条线路）。会阻塞，不要在运行时的线程上调用。
+///
+/// 主机是 Linux 还是 Windows 事先不知道（同电脑上 kuaid 的拨号）：先按 Linux 的写法启动（连上过、
+/// 是 Windows 的先按 Windows），登录上了、启动脚本没接上就换另一种再连一次。都不行报头一次的错；
+/// 其中一次说的是没装 kuaid 就报那一句（另一种写法在那台上本来就跑不了）。
 pub fn connect(route: &Route, key: &Keys, via: Via) -> Result<(Connection, Timings)> {
+    let name = route.name();
+    let windows = windows_hosts().lock().unwrap().contains(&name);
+    let first = match connect_once(route, key, via, windows) {
+        Ok(done) => return Ok(done),
+        Err((false, err)) => return Err(err),
+        Err((true, err)) => err,
+    };
+    match connect_once(route, key, via, !windows) {
+        Ok(done) => {
+            let mut known = windows_hosts().lock().unwrap();
+            match !windows {
+                true => known.insert(name),
+                false => known.remove(&name),
+            };
+            Ok(done)
+        }
+        Err((_, second)) if missing(&second) && !missing(&first) => Err(second),
+        Err(_) => Err(first),
+    }
+}
+
+/// 报的是主机上没装 kuaid。
+fn missing(err: &anyhow::Error) -> bool {
+    format!("{err:#}").contains(tr("主机上未安装 kuaid。请先用电脑上的 Kuai 连接此主机。"))
+}
+
+/// 按一种写法连一次。失败时带着「登录上了」（是启动脚本、握手没成，换一种写法可能行）。
+fn connect_once(
+    route: &Route,
+    key: &Keys,
+    via: Via,
+    windows: bool,
+) -> std::result::Result<(Connection, Timings), (bool, anyhow::Error)> {
     let started = Instant::now();
     let mut timings = Timings::default();
     let mut exec_done = None;
     // 手机连主机上在用的那一套（电脑上的正式版 Kuai 装的）
     let release = fr_core::profile::Profile::Release;
-    let connection = Connection::connect_external(&route.name(), &release, |script| {
+    let script = match windows {
+        true => fr_core::boot::windows_entry_script_for(&release),
+        false => fr_core::boot::entry_script_for(&release),
+    };
+    let connected = Connection::connect_external(&route.name(), &script, |script| {
         let pipes = runtime().block_on(open(route, key, via, script, &mut timings))?;
         exec_done = Some(Instant::now());
         Ok(pipes)
-    })?;
+    });
+    let connection = connected.map_err(|err| (exec_done.is_some(), err))?;
     timings.handshake = exec_done.map(|at| at.elapsed()).unwrap_or_default();
     timings.total = started.elapsed();
     Ok((connection, timings))

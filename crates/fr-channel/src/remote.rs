@@ -407,16 +407,16 @@ impl Connection {
     /// 主机上执行的启动脚本，返回执行它的那一段；之后的握手、请求复用、终端都和别的连接一样。
     /// `destination` 是给人看的主机名（报错里用）。
     ///
-    /// 用主机上 `profile` 那一套的固定入口（`~/.kuai/bin/kuai`，见 [`fr_core::boot::entry_script_for`]；
-    /// 手机连的总是正式版），始终是常驻进程在跑的那一版：不上传、不升级也不降级，没有就报错，由电脑上的
-    /// Kuai 去装。只认 Linux 主机。会阻塞，放在后台线程里调用。
+    /// `script` 经主机上的固定入口启动转接程序（[`fr_core::boot::entry_script_for`]、Windows 主机是
+    /// [`fr_core::boot::windows_entry_script_for`]；手机连的总是正式版），始终是常驻进程在跑的那一版：
+    /// 不上传、不升级也不降级，没有就报错，由电脑上的 Kuai 去装。会阻塞，放在后台线程里调用。
     pub fn connect_external(
         destination: &str,
-        profile: &fr_core::profile::Profile,
+        script: &str,
         open: impl FnOnce(&str) -> Result<ExternalPipes>,
     ) -> Result<Connection> {
         let started = Instant::now();
-        let external = open(&fr_core::boot::entry_script_for(profile))?;
+        let external = open(script)?;
         let pipes = Pipes {
             stdin: external.stdin,
             stdout: external.stdout,
@@ -2924,7 +2924,7 @@ struct StderrLog {
 impl StderrLog {
     fn line(&self, line: &str) {
         let mut tail = self.tail.lock().unwrap();
-        tail.push_str(line.trim_end_matches('\r'));
+        tail.push_str(&plain(line.trim_end_matches('\r')));
         tail.push('\n');
         if tail.len() > STDERR_TAIL {
             let mut cut = tail.len() - STDERR_TAIL;
@@ -2939,6 +2939,27 @@ impl StderrLog {
     fn tail(&self) -> String {
         self.tail.lock().unwrap().trim().to_string()
     }
+}
+
+/// 去掉终端的控制序列（PowerShell 的报错带颜色）：报错里给人看的只留字。
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        // CSI：ESC [ 参数 … 结尾的字母
+        if chars.next_if_eq(&'[').is_some() {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 在后台读转接程序的标准错误，一行一行地记（见 [`StderrLog`]）。
@@ -3020,6 +3041,17 @@ fn jump_ask(host: &str) -> fr_core::pair::SshJump {
 mod tests {
     use super::*;
     use fr_core::protocol::{ApiError, ErrorCode};
+
+    #[test]
+    fn 主机的报错去掉颜色() {
+        let log = StderrLog::default();
+        log.line("\x1b[31;1msh: \x1b[31;1mThe term 'sh' is not recognized.\x1b[0m\r");
+        log.line("plain 中文");
+        assert_eq!(
+            log.tail(),
+            "sh: The term 'sh' is not recognized.\nplain 中文"
+        );
+    }
 
     #[test]
     fn 要人来处理的登录失败() {
@@ -3235,17 +3267,17 @@ mod tests {
                 })
             }
         };
-        let release = fr_core::profile::Profile::Release;
+        let script = fr_core::boot::entry_script_for(&fr_core::profile::Profile::Release);
         let conn = Connection::connect_external(
             "dev-server",
-            &release,
+            &script,
             host("Welcome to Ubuntu\n\n上次登录：周四\nKUAID-START\n", true),
         )
         .expect("握手没成");
         assert_eq!(conn.hello.version, "host");
         assert!(!conn.local);
         let missing = |before| {
-            let err = Connection::connect_external("dev-server", &release, host(before, false));
+            let err = Connection::connect_external("dev-server", &script, host(before, false));
             format!("{:#}", err.err().unwrap())
         };
         let said = missing("KUAID-MISSING Linux x86_64\n");
