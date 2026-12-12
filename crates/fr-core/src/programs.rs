@@ -101,6 +101,45 @@ impl Program {
     }
 }
 
+/// 终端里的程序名 `bin` 的安装命令，和装的时候要不要 Node.js、npm：「AI 程序」里那四家照
+/// [`Program::install`]，另外是内置了预设、开对话走 ACP 的几家（Qwen Code、Kimi Code CLI、GitHub
+/// Copilot CLI，命令照各家官方文档）。终端里找不到程序的提示、对话会话开不起来的提示都用它。
+/// `windows`：装在 Windows 主机上。认不出的是 None。
+pub fn install_for(bin: &str, windows: bool) -> Option<(&'static str, bool)> {
+    if let Some(program) = Program::of_bin(bin) {
+        return program.install(windows);
+    }
+    match (bin, windows) {
+        ("qwen", _) => Some(("npm install -g @qwen-code/qwen-code", true)),
+        ("kimi", false) => Some((
+            "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+            false,
+        )),
+        ("kimi", true) => Some((
+            r#"powershell -NoProfile -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex""#,
+            false,
+        )),
+        ("copilot", false) => Some(("curl -fsSL https://gh.io/copilot-install | bash", false)),
+        ("copilot", true) => Some(("winget install GitHub.Copilot", false)),
+        _ => None,
+    }
+}
+
+/// 这一行是不是 shell 说找不到 `word` 这个命令。只认几种 shell 的固定说法，免得程序自己的输出里碰巧
+/// 有这几个字也报。
+pub fn not_found_line(line: &str, word: &str) -> bool {
+    let lower = line.to_lowercase();
+    let word = word.to_lowercase();
+    lower.contains(&word)
+        && (lower.contains("command not found")
+            || lower.contains(": not found")
+            || lower.contains("is not recognized as")
+            || lower.contains("未找到命令")
+            || lower.contains("无法将")
+            || lower.contains("不会被识别为")
+            || lower.contains("不是内部或外部命令"))
+}
+
 /// `programs.status` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramsAsk {

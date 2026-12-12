@@ -535,3 +535,16 @@ fn 认不出的现用模式当每次询问() {
     assert_eq!(options.theirs("supervised").as_deref(), Some("agent"));
     assert_eq!(options.default_mode(), "supervised");
 }
+
+#[test]
+fn 没装的程序_给出安装命令() {
+    let qwen = missing_program("qwen", false);
+    assert!(
+        qwen.contains("npm install -g @qwen-code/qwen-code"),
+        "{qwen}"
+    );
+    let kimi = missing_program("kimi", true);
+    assert!(kimi.contains("install.ps1"), "{kimi}");
+    let other = missing_program("foo", false);
+    assert!(other.contains("foo"), "{other}");
+}
