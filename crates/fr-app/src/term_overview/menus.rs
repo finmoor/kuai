@@ -1,0 +1,388 @@
+//! 会话页的右键菜单：终端、仓库、并排查看那一项，以及放进工作区。
+
+use super::*;
+
+/// 终端的右键菜单（标签上、侧栏里终端的那一行上）。
+pub(super) fn term_menu(
+    view: WeakEntity<TermOverview>,
+    slot: TermSlot,
+    pinned: bool,
+    repo: SharedString,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    move |menu, window, cx| {
+        let at = |view: &WeakEntity<TermOverview>| (view.clone(), slot.clone());
+        let (go, pin, new, attach, restart, end) = (
+            at(&view),
+            at(&view),
+            at(&view),
+            at(&view),
+            at(&view),
+            at(&view),
+        );
+        let rename = at(&view);
+        let archive = at(&view);
+        // AI 会话（对话会话、跑着 AI 程序的终端、休眠的）、主机认得：「不自动休眠」，勾着的是标了
+        let no_sleep = view.upgrade().and_then(|view| {
+            let view = view.read(cx);
+            let row = view.find(&slot, cx)?;
+            let ai = row.agent.is_some() || row.slept.is_some() || row.program() == Program::Agent;
+            let conn = view.board.read(cx).conn(&row.id.machine)?;
+            (ai && row.online && conn.can(fr_core::protocol::CAP_TERM_SLEEP))
+                .then(|| (row.id.clone(), row.no_sleep))
+        });
+        let no_sleep_item = no_sleep.map(|(id, on)| {
+            let view = view.clone();
+            PopupMenuItem::new(tr("不自动休眠"))
+                .checked(on)
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        let board = this.board.clone();
+                        board.update(cx, |board, cx| board.set_no_sleep(&id, !on, window, cx));
+                    })
+                    .ok();
+                })
+        });
+        // 主机的 kuaid 能归档：「归档」，原来的「结束」叫「结束并删除」
+        let archives = view.upgrade().is_some_and(|view| {
+            let view = view.read(cx);
+            view.find(&slot, cx)
+                .is_some_and(|row| view.can_archive(&row, cx))
+        });
+        let split = view
+            .upgrade()
+            .map(|view| view.read(cx).split_entry(&slot, cx))
+            .unwrap_or(SplitEntry::Nothing);
+        // 对话会话：没有终端可重启，也不能设成定时任务
+        let chat = view.upgrade().is_some_and(|view| {
+            view.read(cx)
+                .find(&slot, cx)
+                .is_some_and(|row| row.agent.is_some())
+        });
+        let rename_label = fr_ui::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
+        // 「设为定时任务…」：带入预设、仓库和第一条消息。定时任务开出来的终端不在这一页（在任务页）
+        let task_item = {
+            let term = view
+                .upgrade()
+                .and_then(|view| view.read(cx).find(&slot, cx))
+                .map(|row| row.id.term);
+            let (view, slot) = (view.clone(), slot.clone());
+            PopupMenuItem::new(tr("设为定时任务…")).on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.make_task(&slot, term.as_deref(), window, cx)
+                })
+                .ok();
+            })
+        };
+        // 不绑仓库的会话、不是仓库的目录没有 Git 可开
+        let is_repo = view
+            .upgrade()
+            .is_none_or(|view| view.read(cx).is_git_repo(&slot.entry, cx));
+        let menu = match is_repo {
+            true => menu.item(
+                PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
+                    go.0.update(cx, |_, cx| cx.emit(Go::Repo(go.1.entry.clone())))
+                        .ok();
+                }),
+            ),
+            false => menu,
+        };
+        let menu = menu.item(
+            PopupMenuItem::new(rename_label).on_click(move |_, window, cx| {
+                rename
+                    .0
+                    .update(cx, |this, cx| this.start_rename(&rename.1, window, cx))
+                    .ok();
+            }),
+        );
+        let menu = split_item(menu, split, &view, &slot, window, cx);
+        workspace_items(menu, &view, &slot.entry, false, window, cx)
+            .item(
+                PopupMenuItem::new(if pinned {
+                    tr("取消固定")
+                } else {
+                    tr("固定")
+                })
+                .on_click(move |_, _, cx| {
+                    pin.0
+                        .update(cx, |this, cx| this.toggle_pin_term(&pin.1, cx))
+                        .ok();
+                }),
+            )
+            .when_some(no_sleep_item, |menu, item| menu.item(item))
+            .separator()
+            .submenu(
+                tf!("在 {repo} 中新建终端", repo = repo.clone()),
+                window,
+                cx,
+                presets::menu_builder(
+                    fr_ui::machines::machine_of(&new.1.entry).to_string(),
+                    repo.clone(),
+                    on_start_in(&new.0, new.1.entry.clone()),
+                ),
+            )
+            .when(!chat, |menu| menu.item(task_item))
+            .item(
+                PopupMenuItem::new(tr("发送图片或文件…")).on_click(move |_, window, cx| {
+                    attach
+                        .0
+                        .update(cx, |this, cx| this.attach(&attach.1, window, cx))
+                        .ok();
+                }),
+            )
+            .when(!chat, |menu| {
+                menu.item(
+                    PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
+                        restart
+                            .0
+                            .update(cx, |this, cx| this.restart(&restart.1, window, cx))
+                            .ok();
+                    }),
+                )
+            })
+            .separator()
+            .when(archives, |menu| {
+                menu.item(
+                    PopupMenuItem::new(tr("归档")).on_click(move |_, window, cx| {
+                        archive
+                            .0
+                            .update(cx, |this, cx| this.archive_term(&archive.1, window, cx))
+                            .ok();
+                    }),
+                )
+            })
+            .item(
+                PopupMenuItem::new(match (archives, chat) {
+                    (true, _) => tr("结束并删除"),
+                    // 和行尾 × 的提示同一个叫法
+                    (false, true) => tr("结束对话"),
+                    (false, false) => tr("结束终端"),
+                })
+                .on_click(move |_, window, cx| {
+                    end.0
+                        .update(cx, |this, cx| this.end(&end.1, window, cx))
+                        .ok();
+                }),
+            )
+    }
+}
+
+/// 菜单里选了要运行的程序：在这个仓库里新建终端。
+/// 终端的右键菜单里并排查看的那一项。
+pub(super) enum SplitEntry {
+    /// 并排着，它在里面：「移出并排」
+    Remove,
+    /// 并排着，它不在里面：「加入并排」
+    Add,
+    /// 没并排，右键的不是显示着的那个：「与「显示着的」并排」
+    With { base: TermSlot, name: SharedString },
+    /// 没并排，右键的就是显示着的那个（或者没有显示着的）：「并排查看 ▸」里挑一个
+    Choose,
+    /// 没有别的终端
+    Nothing,
+}
+
+/// 右键菜单里并排查看的那一项（见 [`SplitEntry`]）。
+pub(super) fn split_item(
+    menu: PopupMenu,
+    entry: SplitEntry,
+    view: &WeakEntity<TermOverview>,
+    slot: &TermSlot,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let (view, slot) = (view.clone(), slot.clone());
+    match entry {
+        SplitEntry::Remove => menu.item(PopupMenuItem::new(tr("移出并排")).on_click(
+            move |_, window, cx| {
+                view.update(cx, |this, cx| this.toggle_pick(&slot, window, cx))
+                    .ok();
+            },
+        )),
+        SplitEntry::Add => menu.item(PopupMenuItem::new(tr("加入并排")).on_click(
+            move |_, window, cx| {
+                view.update(cx, |this, cx| this.split_pair(None, &slot, window, cx))
+                    .ok();
+            },
+        )),
+        SplitEntry::With { base, name } => menu.item(
+            PopupMenuItem::new(tf!("与「{name}」并排", name = name)).on_click(
+                move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.split_pair(Some(&base), &slot, window, cx)
+                    })
+                    .ok();
+                },
+            ),
+        ),
+        SplitEntry::Choose => {
+            menu.submenu(tr("并排查看"), window, cx, split_menu(view, Some(slot)))
+        }
+        SplitEntry::Nothing => menu,
+    }
+}
+
+/// 挑一个终端来并排的菜单（工具栏的「并排」、并排时的「添加」、右键的「并排查看 ▸」）：按仓库分组，
+/// 行尾写状态。`base`：要和它并排的那个；没有时是显示着的那个。
+pub(super) fn split_menu(
+    view: WeakEntity<TermOverview>,
+    base: Option<TermSlot>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    type Choice = (TermSlot, SharedString, SharedString, Hsla);
+    move |mut menu, _, cx| {
+        let Some(this) = view.upgrade() else {
+            return menu;
+        };
+        // 要写的先都算出来：菜单项里拿不到这一页
+        let groups: Vec<(SharedString, Vec<Choice>)> = {
+            let this = this.read(cx);
+            let hub = this.hub(cx);
+            let app = this.app.read(cx);
+            this.split_choices(&hub, base.as_ref(), cx)
+                .iter()
+                .map(|(_, rows)| {
+                    let place = rows
+                        .first()
+                        .map(|row| TermOverview::cell_place(app, row))
+                        .unwrap_or_default();
+                    let rows = rows
+                        .iter()
+                        .map(|row| {
+                            (
+                                row.slot(),
+                                fr_term::term_look::term_name(row, cx),
+                                fr_term::term_look::state_text(row),
+                                fr_term::term_look::state_color(row, cx),
+                            )
+                        })
+                        .collect();
+                    (place, rows)
+                })
+                .collect()
+        };
+        if groups.is_empty() {
+            return menu.item(PopupMenuItem::new(tr("没有其他终端")).disabled(true));
+        }
+        menu = menu.min_w(px(240.)).max_w(px(400.));
+        if groups.iter().map(|(_, rows)| rows.len() + 1).sum::<usize>() > 14 {
+            menu = menu.max_h(px(440.)).scrollable(true);
+        }
+        for (at, (place, rows)) in groups.into_iter().enumerate() {
+            if at > 0 {
+                menu = menu.separator();
+            }
+            menu = menu.label(place);
+            for (slot, name, state, color) in rows {
+                let (view, base) = (view.clone(), base.clone());
+                menu = menu.item(term_split::choice(name, state, color).on_click(
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.split_pair(base.as_ref(), &slot, window, cx)
+                        })
+                        .ok();
+                    },
+                ));
+            }
+        }
+        menu
+    }
+}
+
+pub(super) fn on_start_in(view: &WeakEntity<TermOverview>, entry: RepoEntry) -> presets::OnStart {
+    let view = view.clone();
+    Rc::new(move |start, window, cx| {
+        view.update(cx, |this, cx| {
+            this.new_terminal_with(entry.clone(), start, window, cx)
+        })
+        .ok();
+    })
+}
+
+/// 仓库那一行的右键菜单。
+pub(super) fn repo_menu(
+    view: WeakEntity<TermOverview>,
+    entry: RepoEntry,
+    pinned: bool,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    move |menu, window, cx| {
+        let at = |view: &WeakEntity<TermOverview>| (view.clone(), entry.clone());
+        let (pin, new, go) = (at(&view), at(&view), at(&view));
+        let schedule = at(&view);
+        let place = view
+            .upgrade()
+            .map(|view| view.read(cx).app.read(cx).repo_name(&entry))
+            .unwrap_or_default();
+        let menu = menu
+            .item(
+                PopupMenuItem::new(if pinned {
+                    tr("取消固定")
+                } else {
+                    tr("固定")
+                })
+                .on_click(move |_, _, cx| {
+                    pin.0
+                        .update(cx, |this, cx| this.toggle_pin_repo(&pin.1, cx))
+                        .ok();
+                }),
+            )
+            .separator()
+            .submenu(
+                tr("新建终端"),
+                window,
+                cx,
+                presets::menu_builder(
+                    fr_ui::machines::machine_of(&new.1).to_string(),
+                    place,
+                    on_start_in(&new.0, new.1.clone()),
+                ),
+            )
+            .item(
+                PopupMenuItem::new(tr("新建定时任务…")).on_click(move |_, window, cx| {
+                    schedule
+                        .0
+                        .update(cx, |this, cx| this.new_task_in(&schedule.1, window, cx))
+                        .ok();
+                }),
+            );
+        let menu = match view
+            .upgrade()
+            .is_none_or(|view| view.read(cx).is_git_repo(&entry, cx))
+        {
+            true => menu.item(
+                PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
+                    go.0.update(cx, |_, cx| cx.emit(Go::Repo(go.1.clone())))
+                        .ok();
+                }),
+            ),
+            false => menu,
+        };
+        workspace_items(menu, &view, &entry, true, window, cx)
+    }
+}
+
+/// 右键菜单里的「打开工作区」（在几个工作区里是子菜单）；`more` 时后面跟「添加到其他工作区 ▸」，
+/// 一个都不在时是「添加到工作区 ▸」（见 `ws_links`）。放进去以后挪到那个工作区那一节、选中它。
+pub(super) fn workspace_items(
+    menu: PopupMenu,
+    view: &WeakEntity<TermOverview>,
+    entry: &RepoEntry,
+    more: bool,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(this) = view.upgrade() else {
+        return menu;
+    };
+    let app = this.read(cx).app.clone();
+    let first = this.read(cx).listed_under(entry, cx);
+    let add = add_here(view);
+    fr_ui::ws_links::context_items(menu, &app, entry, first.as_ref(), more, &add, window, cx)
+}
+
+/// 在这一页放进工作区：挪到那一节、选中它（[`TermOverview::add_to_workspace`]）。
+pub(super) fn add_here(view: &WeakEntity<TermOverview>) -> fr_ui::ws_links::AddTo {
+    let view = view.clone();
+    Rc::new(move |key, entry, window, cx| {
+        view.update(cx, |this, cx| this.add_to_workspace(key, entry, window, cx))
+            .ok();
+    })
+}
