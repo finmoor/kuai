@@ -3,7 +3,7 @@
 //! 逻辑在 `update.rs`。
 
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::SystemTime;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -597,8 +597,8 @@ fn percent(got: u64, total: u64) -> u64 {
 }
 
 /// 「刚才」「5 分钟前」「3 小时前」。
-fn ago(at: Instant) -> String {
-    let minutes = at.elapsed().as_secs() / 60;
+fn ago(at: SystemTime) -> String {
+    let minutes = at.elapsed().unwrap_or_default().as_secs() / 60;
     match minutes {
         0 => tr("刚刚").into(),
         1..60 => tf!("{n} 分钟前", n = minutes),
