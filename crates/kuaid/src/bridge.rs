@@ -564,6 +564,8 @@ mod tests {
         assert!(should_replace("1.4.0-aaaa", "1.5.0-bbbb"));
         assert!(should_replace("1.5.0-aaaa", "1.5.0-bbbb"));
         assert!(should_replace("1.5.9-aaaa", "1.5.10-bbbb"));
+        assert!(should_replace("2.9.0-aaaa", "2.10.0-bbbb"));
+        assert!(!should_replace("2.10.0-aaaa", "2.7.0-bbbb"));
         assert!(!should_replace("1.6.0-aaaa", "1.5.0-bbbb"));
         assert!(!should_replace("2.0.0-aaaa", "1.9.9-bbbb"));
     }

@@ -1,10 +1,13 @@
 //! 检查更新、点一下升级。
 //!
-//! 版本发在 GitHub Releases 上（仓库 [`REPO`]）。启动后过一会儿、之后每 6 小时问一次
-//! `releases/latest`（设置里能关，「设置 → 关于」里能手动问），比自己新就在标题栏上提示
+//! 版本发在 GitHub Releases 上（仓库 [`REPO`]）。启动后过一会儿、之后每 2 小时问一次
+//! `releases/latest`（设置里能关，「设置 → 关于」里能手动问；它给的不是电脑版的发布，比如
+//! 单独发的安卓版，就翻最近的发布取版本号最大的，见 [`fetch_latest`]），比自己新就在标题栏上提示
 //! （没问成的过一会儿再试，见 [`wait_before_next`]；再次启动时也问，见
 //! [`Updater::window_shown`]）
-//! （`update_view.rs`）。点「升级」才下载，下到 `%LOCALAPPDATA%\kuai\update\`（Linux 上是
+//! （`update_view.rs`）。问到的版本不死守：点「升级」时先重新问一遍，下的是那时最新的；下好了
+//! 没重启时照样问，又出了更新的就丢掉下好的、提示更新的（见 [`after_check`]）。
+//! 点「升级」才下载，下到 `%LOCALAPPDATA%\kuai\update\`（Linux 上是
 //! `~/.cache/kuai/update/`）里这一份 Kuai 自己的子目录（装法、装在哪不一样的各用各的，见
 //! [`own_dir`]），和 GitHub 给附件记的
 //! SHA-256（API 里的 `digest`）对一遍，放进暂存目录。下哪个、怎么换看这份 Kuai 是怎么装的（[`Kind`]）：
@@ -35,7 +38,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
@@ -52,8 +55,9 @@ use sha2::{Digest as _, Sha256};
 pub const REPO: &str = "finmoor/kuai";
 /// 启动后多久问第一次：别和打开仓库、连服务器抢
 const FIRST_CHECK: Duration = Duration::from_secs(3);
-/// 之后多久问一次
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// 之后多久问一次。原来 6 小时，一天发好几版时提示的常常是几版以前的（2.10.0 发了还在提示
+/// 2.7.0）。每次一个请求，离 GitHub 不登录每小时 60 次的上限很远
+const CHECK_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
 /// 自动问没问成（开机自启时网络还没通、GitHub 限流）过多久再试：一次比一次久，之后每小时一次
 const RETRY_AFTER: [Duration; 4] = [
     Duration::from_secs(60),
@@ -230,10 +234,11 @@ pub struct Updater {
     pub stage: Stage,
     /// 正在问 GitHub
     pub checking: bool,
-    /// 上次问成的时候
-    pub checked_at: Option<Instant>,
+    /// 上次问成的时候。记墙上的时间：`Instant` 在 Linux 上不算睡眠的时间，合盖过夜的笔记本
+    /// 醒来以后「6 小时」可能好几天都到不了
+    pub checked_at: Option<SystemTime>,
     /// 上次开始问的时候（成不成都记）
-    tried_at: Option<Instant>,
+    tried_at: Option<SystemTime>,
     /// 连着几次没问成
     failures: usize,
     /// 这次启动是从哪个版本升上来的
@@ -243,7 +248,7 @@ pub struct Updater {
     /// .deb：新版本已经装好了（跑着的还是旧的，重启就是新的）
     pub installed: bool,
     _work: Option<Task<()>>,
-    /// 「重试」先重新问一遍 GitHub；单放一处，问完开始下载时要换掉 `_work`
+    /// 「更新」「重试」先重新问一遍 GitHub；单放一处，问完开始下载时要换掉 `_work`
     _refetch: Option<Task<()>>,
     _schedule: Task<()>,
 }
@@ -258,7 +263,7 @@ impl Updater {
                 let alive = this.update(cx, |this, cx| {
                     let due = this
                         .tried_at
-                        .is_none_or(|at| at.elapsed() >= wait_before_next(this.failures));
+                        .is_none_or(|at| since(at) >= wait_before_next(this.failures));
                     if due && this.app.read(cx).settings.check_updates {
                         this.check(false, cx);
                     }
@@ -341,26 +346,27 @@ impl Updater {
     pub fn window_shown(&mut self, cx: &mut Context<Self>) {
         let stale = self
             .checked_at
-            .is_none_or(|at| at.elapsed() >= RECHECK_ON_SHOW);
+            .is_none_or(|at| since(at) >= RECHECK_ON_SHOW);
         // 刚问过没成的不在这里追着问，照 `wait_before_next` 的间隔来
-        let just_tried = self
-            .tried_at
-            .is_some_and(|at| at.elapsed() < RETRY_AFTER[0]);
+        let just_tried = self.tried_at.is_some_and(|at| since(at) < RETRY_AFTER[0]);
         if stale && !just_tried && self.app.read(cx).settings.check_updates {
             self.check(false, cx);
         }
     }
 
-    /// 问 GitHub 有没有新版本。`manual`：在关于页点的，问不成要显示出来。
+    /// 问 GitHub 有没有新版本。`manual`：在关于页点的，问不成要显示出来。下好了等重启的也问
+    /// （原来不问，下好 2.7.0 以后就一直提示重启升到 2.7.0）；.deb 正在装、已经装好的不问。
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
         if disabled()
             || self.checking
-            || matches!(self.stage, Stage::Downloading { .. } | Stage::Ready(_))
+            || self.installing
+            || self.installed
+            || matches!(self.stage, Stage::Downloading { .. })
         {
             return;
         }
         self.checking = true;
-        self.tried_at = Some(Instant::now());
+        self.tried_at = Some(SystemTime::now());
         cx.notify();
         // 问到的新版本已经下好了（.deb 的启动时不装，重开 Kuai 以后接着用它）：对的是 GitHub 这次
         // 给的校验值，不是暂存目录里记的
@@ -377,21 +383,22 @@ impl Updater {
                 this.checking = false;
                 match result {
                     Ok((release, staged)) => {
-                        this.checked_at = Some(Instant::now());
+                        this.checked_at = Some(SystemTime::now());
                         this.failures = 0;
+                        // 问的时候开始装 .deb 了：别动
+                        if this.installing || this.installed {
+                            cx.notify();
+                            return;
+                        }
                         let newer = release.filter(|r| r.version > current_version());
-                        match (&mut this.stage, newer) {
-                            // 自动检查别盖掉上次没装上的原因，把版本补上，「重试」「去下载页」用得上
-                            (
-                                Stage::Failed {
-                                    release: slot,
-                                    problem: Problem::Install(_),
-                                },
-                                Some(release),
-                            ) if !manual => *slot = Some(release),
-                            (stage, Some(release)) if staged => *stage = Stage::Ready(release),
-                            (stage, Some(release)) => *stage = Stage::Available(release),
-                            (stage, None) => *stage = Stage::Idle,
+                        if let Some(old) = after_check(&mut this.stage, newer, staged, manual) {
+                            // 下好的那一版过时了：删掉，不然下次启动照样先换上它
+                            let dir = staging_dir(&old);
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = fs::remove_dir_all(dir);
+                                })
+                                .detach();
                         }
                     }
                     Err(err) => {
@@ -423,12 +430,26 @@ impl Updater {
         }
     }
 
+    /// 点「更新」：先重新问一遍 GitHub，下那时最新的。原来下的是上次问到时记下的那一版，
+    /// 提示挂了几个小时、中间又发了几版的，点了还是下旧的。
+    pub fn download(&mut self, cx: &mut Context<Self>) {
+        if self.checking || !matches!(self.stage, Stage::Available(_)) {
+            return;
+        }
+        self.refetch_then_download(cx);
+    }
+
     /// 下载或换的时候出了错，点「重试」：先重新问一遍 GitHub 再下载。发布后附件可能重新传过，
-    /// 拿着第一次记下的校验值和地址重下会一直对不上；问不成就照原来记下的再下一次。
+    /// 拿着第一次记下的校验值和地址重下会一直对不上。
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if self.checking || !matches!(self.stage, Stage::Failed { .. }) {
             return;
         }
+        self.refetch_then_download(cx);
+    }
+
+    /// 重新问一遍 GitHub，再下问到的；问不成就照原来记下的下。
+    fn refetch_then_download(&mut self, cx: &mut Context<Self>) {
         self.checking = true;
         cx.notify();
         let task = cx
@@ -440,26 +461,29 @@ impl Updater {
                 this.checking = false;
                 match result {
                     Ok(Some(release)) if release.version > current_version() => {
-                        this.checked_at = Some(Instant::now());
+                        this.checked_at = Some(SystemTime::now());
                         this.stage = Stage::Available(release);
                     }
                     Ok(_) => {
                         // 新版本撤掉了
-                        this.checked_at = Some(Instant::now());
+                        this.checked_at = Some(SystemTime::now());
                         this.stage = Stage::Idle;
                         cx.notify();
                         return;
                     }
-                    Err(err) => log::warn!("重试前检查更新没成：{err:#}"),
+                    Err(err) => log::warn!("下载前检查更新没成：{err:#}"),
                 }
-                this.download(cx);
+                // 点了「取消」或别的：不下了
+                if matches!(this.stage, Stage::Available(_) | Stage::Failed { .. }) {
+                    this.start_download(cx);
+                }
             })
             .ok();
         }));
     }
 
     /// 下载、核对、解压到暂存目录。下载在自己的线程里，这边每 150 毫秒看一眼进度。
-    pub fn download(&mut self, cx: &mut Context<Self>) {
+    fn start_download(&mut self, cx: &mut Context<Self>) {
         let release = match &self.stage {
             Stage::Available(release)
             | Stage::Failed {
@@ -763,6 +787,61 @@ fn api_base() -> String {
 
 /// 自动问过一次以后，隔多久再问：问成了等 [`CHECK_EVERY`]；连着 `failures` 次没问成的，
 /// 按 [`RETRY_AFTER`] 一次比一次久。
+/// 从 `at` 到现在过了多久（墙上的时间）。时钟往回调过、`at` 跑到了以后的，当作过了很久：
+/// 宁可多问一次，也别因为调了钟就再也不问。
+fn since(at: SystemTime) -> Duration {
+    at.elapsed().unwrap_or(Duration::MAX)
+}
+
+/// 问到了：`newer` 是比正在运行的新的那一版（没有就是 None），`staged` 表示它已经下好了。
+/// 改 `stage`；原来下好的那一版因此过时、该删掉暂存的，返回它的版本号。
+///
+/// - 下好了等重启的：又出了更新的，丢掉下好的、提示更新的（它也下好了就直接等重启）；没有更新的
+///   （同一版、或者问到的没它新、撤掉了）照旧等重启，暂存的还在，下次启动照样换上。
+/// - 上次没装上的：自动检查别盖掉原因，把版本补上，「重试」「去下载页」用得上。
+/// - 别的：有新的就提示，没有就是最新。
+fn after_check(
+    stage: &mut Stage,
+    newer: Option<Release>,
+    staged: bool,
+    manual: bool,
+) -> Option<Version> {
+    match (&mut *stage, newer) {
+        (Stage::Ready(ready), Some(release)) if release.version > ready.version => {
+            let old = ready.version.clone();
+            *stage = if staged {
+                Stage::Ready(release)
+            } else {
+                Stage::Available(release)
+            };
+            Some(old)
+        }
+        (Stage::Ready(_), _) => None,
+        (
+            Stage::Failed {
+                release: slot,
+                problem: Problem::Install(_),
+            },
+            Some(release),
+        ) if !manual => {
+            *slot = Some(release);
+            None
+        }
+        (stage, Some(release)) if staged => {
+            *stage = Stage::Ready(release);
+            None
+        }
+        (stage, Some(release)) => {
+            *stage = Stage::Available(release);
+            None
+        }
+        (stage, None) => {
+            *stage = Stage::Idle;
+            None
+        }
+    }
+}
+
 fn wait_before_next(failures: usize) -> Duration {
     match failures {
         0 => CHECK_EVERY,
@@ -783,7 +862,22 @@ fn agent(body_timeout: Duration) -> ureq::Agent {
 
 /// GitHub 上最新的正式版本。还没发过版（404）、没有 Windows 的发布包，都当作没有。
 fn fetch_latest() -> Result<Option<Release>> {
-    let url = format!("{}/repos/{REPO}/releases/latest", api_base());
+    let kind = kind();
+    let Some(latest) = get_json::<GhRelease>("releases/latest")? else {
+        return Ok(None);
+    };
+    if let Some(release) = parse_release(latest, kind) {
+        return Ok(Some(release));
+    }
+    // GitHub 认的「最新」是最后发布的那一个，不看是不是电脑版：2.9.0 发完以后单独发的
+    // android-v0.1.0 一度就是「最新」，那时问到的都当成没有新版本。翻最近的几十个发布取版本号最大的
+    let list = get_json::<Vec<GhRelease>>("releases?per_page=30")?.unwrap_or_default();
+    Ok(newest(list, kind))
+}
+
+/// 问 `https://api.github.com/repos/<REPO>/<path>`，解析成 JSON。404 是 None。
+fn get_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<Option<T>> {
+    let url = format!("{}/repos/{REPO}/{path}", api_base());
     let response = agent(Duration::from_secs(30))
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -793,11 +887,19 @@ fn fetch_latest() -> Result<Option<Release>> {
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
         other => other.with_context(|| tf!("无法连接 {host}", host = host_of(&url)))?,
     };
-    let release: GhRelease = response
+    let value = response
         .body_mut()
         .read_json()
         .context(tr("无法解析 GitHub 响应"))?;
-    Ok(parse_release(release, kind()))
+    Ok(Some(value))
+}
+
+/// 一串发布里这份 Kuai 能用的、版本号最大的（按语义化版本比，2.10.0 比 2.9.0 新）。
+fn newest(releases: Vec<GhRelease>, kind: Kind) -> Option<Release> {
+    releases
+        .into_iter()
+        .filter_map(|release| parse_release(release, kind))
+        .max_by(|a, b| a.version.cmp(&b.version))
 }
 
 /// 认出版本号和要下的附件：安装版要安装程序（没有就退回 zip，照解压版的办法换），解压版要 zip。
@@ -1772,6 +1874,7 @@ fn clean_old_downloads() {
 #[cfg(test)]
 mod tests {
     // 不能 `use super::*`：gpui_kit 里也有个叫 test 的属性宏，会盖住标准库的 #[test]
+    use super::{Asset, Problem, Release, Stage, after_check, newest, since};
     use super::{CHECK_EVERY, wait_before_next};
     use super::{
         EXE, GhAsset, GhRelease, KEPT_PREFIX, Kind, PACKAGE_SUFFIX, READY_MARK, SETUP_EXE, Swap,
@@ -1781,7 +1884,7 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write as _;
     use std::path::PathBuf;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     fn gh(tag: &str, assets: &[(&str, Option<&str>)]) -> GhRelease {
         GhRelease {
@@ -1864,6 +1967,134 @@ mod tests {
         // 解压版遇到只有安装程序的版本：当作没有
         let setup_only = gh("v1.8.0", &[("kuai-1.8.0-windows-x64-setup.exe", None)]);
         assert!(parse_release(setup_only, Kind::Portable).is_none());
+    }
+
+    /// 带着这个平台发布包的版本
+    fn desktop(version: &str) -> GhRelease {
+        gh(
+            &format!("v{version}"),
+            &[(&package(version), Some("sha256:aa"))],
+        )
+    }
+
+    fn release(version: &str) -> Release {
+        Release {
+            version: Version::parse(version).unwrap(),
+            date: None,
+            notes: Vec::new(),
+            asset: Asset {
+                name: package(version),
+                url: String::new(),
+                size: 10,
+                sha256: None,
+            },
+        }
+    }
+
+    fn version(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    #[test]
+    fn 版本号按数字比_两位数的次版本号也对() {
+        // 按字符串比的话 "2.10.0" < "2.7.0"、"2.10.0" < "2.9.0"
+        assert!(version("2.10.0") > version("2.9.0"));
+        assert!(version("2.10.0") > version("2.7.0"));
+        assert!(version("2.10.1") > version("2.10.0"));
+        assert!(version("10.0.0") > version("9.99.99"));
+        assert!(version("2.9.10") > version("2.9.9"));
+        let parsed = parse_release(desktop("2.10.0"), Kind::Portable).unwrap();
+        assert_eq!(parsed.version, Version::new(2, 10, 0));
+    }
+
+    #[test]
+    fn 一串发布里取版本号最大的() {
+        // GitHub 列出来的顺序按建的时间，不是按版本号
+        let list = vec![
+            desktop("2.9.0"),
+            desktop("2.10.0"),
+            desktop("2.7.0"),
+            gh("android-v0.1.0", &[("kuai-android-0.1.0.apk", None)]),
+        ];
+        let best = newest(list, Kind::Portable).unwrap();
+        assert_eq!(best.version, Version::new(2, 10, 0));
+        // 安卓版的、预发布的、草稿都不算
+        let mut pre = desktop("2.11.0");
+        pre.prerelease = true;
+        let mut draft = desktop("2.12.0");
+        draft.draft = true;
+        let android = gh("android-v9.0.0", &[("kuai-android-9.0.0.apk", None)]);
+        let best = newest(vec![pre, draft, android, desktop("2.10.1")], Kind::Portable);
+        assert_eq!(best.unwrap().version, Version::new(2, 10, 1));
+        assert!(newest(Vec::new(), Kind::Portable).is_none());
+    }
+
+    #[test]
+    fn 下好了旧的_又出了新的_丢掉旧的提示新的() {
+        let mut stage = Stage::Ready(release("2.7.0"));
+        let old = after_check(&mut stage, Some(release("2.10.0")), false, false);
+        assert_eq!(old, Some(version("2.7.0")));
+        assert!(matches!(&stage, Stage::Available(r) if r.version == version("2.10.0")));
+        // 新的也下好了：直接等重启
+        let mut stage = Stage::Ready(release("2.9.0"));
+        let old = after_check(&mut stage, Some(release("2.10.0")), true, false);
+        assert_eq!(old, Some(version("2.9.0")));
+        assert!(matches!(&stage, Stage::Ready(r) if r.version == version("2.10.0")));
+    }
+
+    #[test]
+    fn 下好了的就是最新的_照旧等重启() {
+        for newer in [Some(release("2.10.0")), Some(release("2.9.0")), None] {
+            let mut stage = Stage::Ready(release("2.10.0"));
+            assert_eq!(after_check(&mut stage, newer, false, true), None);
+            assert!(matches!(&stage, Stage::Ready(r) if r.version == version("2.10.0")));
+        }
+    }
+
+    #[test]
+    fn 提示着旧的_问到新的就换成新的() {
+        let mut stage = Stage::Available(release("2.7.0"));
+        assert_eq!(
+            after_check(&mut stage, Some(release("2.10.0")), false, false),
+            None
+        );
+        assert!(matches!(&stage, Stage::Available(r) if r.version == version("2.10.0")));
+        // 问到已经下好了的
+        let mut stage = Stage::Idle;
+        after_check(&mut stage, Some(release("2.10.0")), true, false);
+        assert!(matches!(&stage, Stage::Ready(r) if r.version == version("2.10.0")));
+        // 没有比自己新的
+        let mut stage = Stage::Available(release("2.7.0"));
+        after_check(&mut stage, None, false, false);
+        assert!(matches!(stage, Stage::Idle));
+    }
+
+    #[test]
+    fn 上次没装上的_自动检查只补上版本() {
+        let failed = || Stage::Failed {
+            release: None,
+            problem: Problem::Install("x".into()),
+        };
+        let mut stage = failed();
+        after_check(&mut stage, Some(release("2.10.0")), false, false);
+        assert!(matches!(
+            &stage,
+            Stage::Failed { release: Some(r), problem: Problem::Install(_) }
+                if r.version == version("2.10.0")
+        ));
+        // 手动检查的照常提示
+        let mut stage = failed();
+        after_check(&mut stage, Some(release("2.10.0")), false, true);
+        assert!(matches!(&stage, Stage::Available(_)));
+    }
+
+    #[test]
+    fn 时钟往回调了_当作过了很久() {
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        assert!(since(future) >= CHECK_EVERY);
+        let past = SystemTime::now() - Duration::from_secs(10);
+        assert!(since(past) >= Duration::from_secs(10));
+        assert!(since(past) < Duration::from_secs(60));
     }
 
     #[test]
