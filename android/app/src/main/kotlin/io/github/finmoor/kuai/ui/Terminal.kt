@@ -7,6 +7,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -45,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,7 +61,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.Screen
@@ -93,8 +100,9 @@ private class TermFeed : TermListener {
     }
 }
 
-/** 终端字号（sp） */
-private const val FONT_SP = 13f
+/** 双指缩放能调到的终端字号（sp） */
+private const val MIN_FONT = 7f
+private const val MAX_FONT = 24f
 
 /** 按键栏的一个键：标签（空的画回车图标）、读屏念的名字、发的键、占的宽度（按标签长短分）。 */
 private class Key(val label: String, val name: String, val key: TermKey, val weight: Float)
@@ -113,6 +121,7 @@ private val KEYS = listOf(
 @Composable
 fun TerminalBody(core: Core, host: String, id: String) {
     val p = kuai
+    val app = LocalContext.current.applicationContext as Kuai
     val feed = remember(host, id) { TermFeed() }
     val handle = remember(host, id) { core.openTerm(host, id, feed) }
     DisposableEffect(handle) {
@@ -135,7 +144,9 @@ fun TerminalBody(core: Core, host: String, id: String) {
             TermCanvas(
                 shown,
                 dim = slept != null,
+                font = app.termFont,
                 modifier = Modifier.fillMaxSize(),
+                onFont = { app.setTermFont(it) },
                 onSize = { cols, rows -> handle.setView(cols.toUShort(), rows.toUShort()) },
                 onScroll = { handle.scroll(it) },
                 onTap = { if (live) focus.requestFocus() },
@@ -223,14 +234,16 @@ internal fun Strip(
 
 /**
  * 画终端：等宽的格子，每段文字一次画完（宽字符单独一段，占两格居中）。手机屏幕放得下几行几列告诉
- * 核心（`onSize`）；画面比屏幕宽（电脑最后操作过）时可以横着滑；竖着拖是往回翻。比屏幕高时往上挪，
- * 挪出去的行裁掉，不画到顶栏上。
+ * 核心（`onSize`）；画面比屏幕宽（电脑最后操作过）时可以横着滑；竖着拖是往回翻；双指缩放调字号（`font`
+ * 起始，松手后 `onFont` 记下）。比屏幕高时往上挪，挪出去的行裁掉，不画到顶栏上。
  */
 @Composable
 private fun TermCanvas(
     screen: Screen?,
     dim: Boolean,
+    font: Float,
     modifier: Modifier,
+    onFont: (Float) -> Unit,
     onSize: (Int, Int) -> Unit,
     onScroll: (Int) -> Unit,
     onTap: () -> Unit,
@@ -239,7 +252,11 @@ private fun TermCanvas(
     val density = LocalDensity.current
     val colors = termColors(p.dark)
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE } }
-    paint.textSize = with(density) { FONT_SP.sp.toPx() }
+    // 双指缩放调字号：缩放时只改这里的画面，松手后才按新的行列数改终端的大小（程序只重画一次），字号记下来
+    var fontSp by remember { mutableFloatStateOf(font) }
+    var pinching by remember { mutableStateOf(false) }
+    val saveFont by rememberUpdatedState(onFont)
+    paint.textSize = with(density) { fontSp.sp.toPx() }
     val cellW = paint.measureText("M")
     val metrics = paint.fontMetrics
     val cellH = floor((metrics.descent - metrics.ascent) * 1.25f)
@@ -247,14 +264,37 @@ private fun TermCanvas(
     val padX = with(density) { 12.dp.toPx() }
     val padY = with(density) { 10.dp.toPx() }
 
-    BoxWithConstraints(modifier.clipToBounds().background(colors.bg)) {
+    BoxWithConstraints(
+        modifier
+            .clipToBounds()
+            .background(colors.bg)
+            // 两指按下时先于翻页、横滑、点按拿到事件并吃掉
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.count { it.pressed } >= 2) {
+                            pinching = true
+                            fontSp = (fontSp * event.calculateZoom()).coerceIn(MIN_FONT, MAX_FONT)
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (pinching) {
+                        pinching = false
+                        saveFont(fontSp)
+                    }
+                }
+            },
+    ) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         val viewCols = ((wPx - padX * 2) / cellW).toInt().coerceAtLeast(10)
         val viewRows = ((hPx - padY * 2) / cellH).toInt().coerceAtLeast(3)
         // 键盘弹出、收起时高度一帧帧地变：停稳了再告诉核心，里面的程序只重画一次（头一次量好马上说，好接上）
         val told = remember { booleanArrayOf(false) }
-        LaunchedEffect(viewCols, viewRows) {
+        LaunchedEffect(viewCols, viewRows, pinching) {
+            if (pinching) return@LaunchedEffect
             if (told[0]) delay(150)
             told[0] = true
             onSize(viewCols, viewRows)
