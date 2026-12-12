@@ -4370,5 +4370,7 @@
   "程序还是说要先登录。": "The program still says you need to log in.",
   "在终端里登录：{name}": "Log in in a terminal: {name}",
   "登录好了": "I'm logged in",
-  "不登录": "Don't log in"
+  "不登录": "Don't log in",
+  "压缩对话没有成功": "Compacting the conversation didn't work",
+  "压缩对话没有成功：{err}": "Compacting the conversation didn't work: {err}"
 }
