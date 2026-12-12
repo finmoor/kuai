@@ -812,3 +812,75 @@ fn 假_acp_程序_提示和压缩对话() {
         [("Context almost full", true), ("对话已压缩", false)]
     );
 }
+
+/// 真程序要登录时的卡片（不在 CI 里跑）：`KUAI_REAL_ACP="copilot --acp" cargo test -- --ignored 真_acp`。
+/// 选第一个在终端里办的登录方式（记下要在终端里运行的，不真开终端；`KUAI_REAL_ACP_METHOD` 另指定），
+/// 再点「不登录」。
+#[test]
+#[ignore]
+fn 真_acp_程序_要登录时的卡片() {
+    let Ok(command) = std::env::var("KUAI_REAL_ACP") else {
+        return;
+    };
+    let Some(mut fake) = Fake::new("real-login", "") else {
+        return;
+    };
+    fake.command = command;
+    type Opened = Vec<(String, String, Vec<String>)>;
+    let opened: Arc<Mutex<Opened>> = Arc::default();
+    {
+        let opened = opened.clone();
+        super::set_term_opener(Arc::new(move |cwd, program, args, name| {
+            lock(&opened).push((cwd.to_string(), program.to_string(), args.to_vec()));
+            Ok(name.to_string())
+        }));
+    }
+    let (id, session) = fake.open("hello");
+    let mut cards = Vec::new();
+    let state = wait(
+        &fake,
+        &session,
+        |ask| {
+            let AskKind::Approve {
+                title,
+                detail,
+                choices,
+            } = &ask.kind
+            else {
+                return None;
+            };
+            cards.push((title.clone(), detail.clone(), choices.clone()));
+            // `KUAI_REAL_ACP_METHOD` 指定先选哪个登录方式
+            let term = std::env::var("KUAI_REAL_ACP_METHOD").ok().or_else(|| {
+                (choices.iter())
+                    .find(|choice| choice.label.starts_with("在终端里登录"))
+                    .map(|choice| choice.id.clone())
+            });
+            let choice = match (cards.len(), term) {
+                (1, Some(term)) => term,
+                _ => "kuai-login-no".into(),
+            };
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                choice,
+                ..Default::default()
+            })
+        },
+        |s| matches!(s.info.status, Status::Failed | Status::Stopped),
+    );
+    for (title, detail, choices) in &cards {
+        eprintln!("== {title}\n{detail}");
+        for choice in choices {
+            eprintln!("  [{}] {}", choice.id, choice.label);
+        }
+    }
+    eprintln!("opened: {:?}", lock(&opened));
+    eprintln!("error: {}", state.info.error);
+    assert!(!cards.is_empty());
+    assert!(
+        state.info.error.contains("没有登录"),
+        "{}",
+        state.info.error
+    );
+}
