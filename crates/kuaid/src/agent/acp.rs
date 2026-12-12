@@ -1,5 +1,5 @@
-//! 驱动 ACP（Agent Client Protocol）程序：先接 Antigravity CLI（`agy acp`），以后支持 ACP 的程序都走
-//! 这里。JSON-RPC 2.0，一行一条。
+//! 驱动 ACP（Agent Client Protocol）程序：Antigravity CLI（`agy acp`），和预设里填了「ACP 命令」的别的
+//! 程序（`qwen --acp`、`kimi acp`、`copilot --acp`，[`Flavor`]）。JSON-RPC 2.0，一行一条。
 //!
 //! - 启动：`initialize` → `session/new`（接着原来的会话：程序支持就 `session/resume`，不然
 //!   `session/load`，它重放的对话不画），再按选的模型、模式设好，都在 [`start`] 里同步做完。
@@ -7,8 +7,10 @@
 //!   排着，这一轮完了再发。
 //! - 输出是 `session/update` 通知；要批准的是程序发来的 `session/request_permission`。我们不提供读写
 //!   文件、终端（`clientCapabilities` 都是 false），程序用自己的。
-//! - 思考深度写在模型名里（`gemini-4-hydrogen-high`）：列成一个模型、几档深度（[`group_models`]）。
-//! - 「完全访问」：程序没有这个模式，用它的 `auto`，要批准的由我们直接放行。
+//! - 模型、思考深度、模式（[`Options`]）：别的程序先看 `configOptions`，没有再看老的 `models`、`modes`；
+//!   agy 照原来的，思考深度写在模型名里（`gemini-4-hydrogen-high`）：列成一个模型、几档深度
+//!   （[`group_models`]）。
+//! - 「完全访问」：程序自己有（`yolo`）的交给它；没有的用它最放得开的模式，要批准的由我们直接放行。
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -32,42 +34,380 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
 
-/// 我们的权限模式 → 程序的模式。完全访问用 `auto`，要批准的我们放行。
-fn mode_id(mode: &str) -> &'static str {
-    match mode {
-        "supervised" => "default",
-        "edits" => "accept-edits",
-        "plan" => "plan",
-        _ => "auto",
+/// 哪种 ACP 程序。Antigravity CLI 有几处自己的写法（`agy acp` 启动、思考深度写在模型名里、新建会话页
+/// 问 `agy models`、默认用 `auto`），照它原来的；别的照协议本身读。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Flavor {
+    #[default]
+    Agy,
+    /// 预设里填的 ACP 命令（`qwen --acp`）原样运行
+    Generic,
+}
+
+impl Flavor {
+    /// 启动程序时跟在程序后面的参数：agy 是 `acp`，别的是预设里 ACP 命令写的参数。
+    fn args(self, command: &str) -> Vec<String> {
+        match self {
+            Flavor::Agy => vec!["acp".to_string()],
+            Flavor::Generic => fr_core::task::program_args(command),
+        }
     }
 }
 
-/// 程序的模式 → 我们的；认不出的是 None。
+/// 程序的模式 → 我们的；认不出的是 None。各家的写法：agy 的 `default`、`accept-edits`、`plan`、
+/// `auto`，Qwen Code 的 `auto-edit`、`yolo`，Claude 的 `acceptEdits`、`bypassPermissions`，OpenCode
+/// 的 `build`（照它的权限设置问）这些。
 fn our_mode(id: &str) -> Option<&'static str> {
     match id {
-        "default" => Some("supervised"),
-        "accept-edits" | "acceptEdits" => Some("edits"),
-        "plan" => Some("plan"),
+        "default" | "ask" | "manual" | "supervised" | "build" => Some("supervised"),
+        "accept-edits" | "acceptEdits" | "auto-edit" | "autoEdit" | "auto_edit" | "edits" => {
+            Some("edits")
+        }
+        "plan" | "read-only" | "readonly" | "read_only" => Some("plan"),
         "auto" => Some("auto"),
+        "yolo" | "bypassPermissions" | "bypass-permissions" | "full-access" | "full" => {
+            Some("full")
+        }
         _ => None,
     }
 }
 
-/// 程序列的模式（`availableModes`）里我们认得的，加上完全访问。没列的照我们知道的。
-fn modes(available: &Value) -> Vec<Mode> {
-    let mut ids: Vec<&str> = (available.as_array().into_iter().flatten())
-        .filter_map(|mode| our_mode(mode["id"].as_str()?))
-        .collect();
-    if ids.is_empty() {
-        ids = vec!["supervised", "edits", "plan", "auto"];
+/// agy 没报模式时照它已知的。
+const AGY_MODES: [&str; 4] = ["default", "accept-edits", "plan", "auto"];
+
+/// 一个下拉选项（`configOptions` 里 `type` 是 `select` 的）的值：(编号, 名字)，分了组的摊平。
+fn select_values(option: &Value) -> Vec<(String, String)> {
+    let mut values = Vec::new();
+    for entry in option["options"].as_array().into_iter().flatten() {
+        let items: Vec<&Value> = match entry["options"].as_array() {
+            Some(group) if entry.get("group").is_some() => group.iter().collect(),
+            _ => vec![entry],
+        };
+        for item in items {
+            if let Some(value) = item["value"].as_str() {
+                let name = item["name"].as_str().unwrap_or(value).to_string();
+                values.push((value.to_string(), name));
+            }
+        }
     }
-    ids.push("full");
-    (ids.into_iter())
-        .map(|id| Mode {
-            id: id.to_string(),
-            default: id == "auto",
+    values
+}
+
+/// `configOptions` 里某一类（`model`、`mode`、`thought_level`）的下拉选项。没写类别的认编号。
+fn config_of<'a>(configs: &'a Value, category: &str) -> Option<&'a Value> {
+    let list = configs.as_array()?;
+    let select = |option: &&Value| option["type"].as_str().unwrap_or("select") == "select";
+    (list.iter().filter(select))
+        .find(|option| option["category"] == category)
+        .or_else(|| {
+            (list.iter().filter(select))
+                .find(|option| option["category"].is_null() && option["id"] == category)
         })
-        .collect()
+}
+
+/// 程序报的会话设置：模型、思考深度、权限模式各有哪些、现在是哪个、怎么改。读自 `session/new`
+/// 这类回答和 `config_option_update`。新的程序报 `configOptions`（用 `session/set_config_option`
+/// 改），老的报 `models`、`modes`（用 `session/set_model`、`session/set_mode` 改）；都有的通用程序
+/// 用前者，agy 的模型用后者（深度写在模型名里）。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Options {
+    flavor: Flavor,
+    /// 模型的 config option 编号；None 是老的 `session/set_model`
+    model_config: Option<String>,
+    models: Vec<Model>,
+    /// 现在的模型（agy 不带深度）、深度
+    model: String,
+    effort: String,
+    /// 思考深度的 config option 编号；None 时 agy 写在模型名里，别的不能选
+    effort_config: Option<String>,
+    /// 模式的 config option 编号；None 是老的 `session/set_mode`
+    mode_config: Option<String>,
+    /// 程序报了模式（新的老的都算）
+    has_modes: bool,
+    /// (我们的编号, 程序的编号)，照程序列的先后
+    modes: Vec<(String, String)>,
+    /// 程序现在的模式（它的编号）
+    mode: String,
+}
+
+impl Options {
+    fn read(flavor: Flavor, result: &Value) -> Options {
+        let configs = &result["configOptions"];
+        let mut options = Options {
+            flavor,
+            ..Default::default()
+        };
+        // 模型：agy 先认老的（深度并进模型），别的先认 config option
+        let legacy: Vec<(String, String)> = (result["models"]["availableModels"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                Some((
+                    model["modelId"].as_str()?.to_string(),
+                    model["name"].as_str().unwrap_or_default().to_string(),
+                ))
+            })
+            .collect();
+        let legacy_current = result["models"]["currentModelId"]
+            .as_str()
+            .unwrap_or_default();
+        let model_config = config_of(configs, "model");
+        match (flavor, model_config) {
+            (Flavor::Agy, _) if !legacy.is_empty() || model_config.is_none() => {
+                options.models = group_models(&legacy, legacy_current);
+                let (model, effort) = split_effort(legacy_current);
+                (options.model, options.effort) = (model.to_string(), effort.to_string());
+            }
+            (_, Some(config)) => {
+                let current = config["currentValue"].as_str().unwrap_or_default();
+                options.model_config = config["id"].as_str().map(str::to_string);
+                options.models = plain_models(&select_values(config), current);
+                options.model = current.to_string();
+            }
+            (_, None) => {
+                options.models = plain_models(&legacy, legacy_current);
+                options.model = legacy_current.to_string();
+            }
+        }
+        // 思考深度单独一项的：每个模型都能选这几档
+        if let Some(config) = config_of(configs, "thought_level") {
+            let efforts: Vec<String> = (select_values(config).into_iter())
+                .map(|(id, _)| id)
+                .collect();
+            let current = config["currentValue"].as_str().unwrap_or_default();
+            options.effort_config = config["id"].as_str().map(str::to_string);
+            options.effort = current.to_string();
+            for model in &mut options.models {
+                model.efforts = efforts.clone();
+                model.effort = current.to_string();
+            }
+        }
+        // 模式
+        let (their_modes, current): (Vec<String>, String) = match config_of(configs, "mode") {
+            Some(config) if flavor == Flavor::Generic || !result["modes"].is_object() => {
+                options.mode_config = config["id"].as_str().map(str::to_string);
+                (
+                    select_values(config)
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect(),
+                    config["currentValue"].as_str().unwrap_or_default().into(),
+                )
+            }
+            _ => (
+                (result["modes"]["availableModes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten())
+                .filter_map(|mode| Some(mode["id"].as_str()?.to_string()))
+                .collect(),
+                result["modes"]["currentModeId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+            ),
+        };
+        options.has_modes = options.mode_config.is_some() || result["modes"].is_object();
+        let their_modes = match (flavor, their_modes.is_empty()) {
+            (Flavor::Agy, true) => AGY_MODES.iter().map(|id| id.to_string()).collect(),
+            _ => their_modes,
+        };
+        // 认不出的模式不列；程序现在用的认不出时当它是「每次询问」（程序自己的默认做法），免得列表里
+        // 没有它、也换不回去
+        let mapped: Vec<&str> = their_modes.iter().filter_map(|id| our_mode(id)).collect();
+        for theirs in their_modes.iter() {
+            let ours = match our_mode(theirs) {
+                Some(ours) => ours,
+                None if flavor == Flavor::Generic
+                    && *theirs == current
+                    && !mapped.contains(&"supervised") =>
+                {
+                    "supervised"
+                }
+                None => continue,
+            };
+            if !options.modes.iter().any(|(id, _)| id == ours) {
+                options.modes.push((ours.to_string(), theirs.clone()));
+            }
+        }
+        options.mode = current;
+        options
+    }
+
+    /// `config_option_update`、`session/set_config_option` 的回答带来的整份 config options：和
+    /// 老的那份并起来重读（老的 `models`、`modes` 留着）。
+    fn with_configs(&self, configs: &Value, legacy: &Value) -> Options {
+        let mut result = legacy.clone();
+        if !result.is_object() {
+            result = json!({});
+        }
+        result["configOptions"] = configs.clone();
+        Options::read(self.flavor, &result)
+    }
+
+    /// 程序的模式 → 我们的：先查它列的，没列的照通用的写法认。
+    fn ours(&self, theirs: &str) -> Option<String> {
+        (self.modes.iter())
+            .find(|(_, id)| id == theirs)
+            .map(|(ours, _)| ours.clone())
+            .or_else(|| our_mode(theirs).map(str::to_string))
+    }
+
+    /// 我们的模式 → 程序的；完全访问程序没有的，用 [`Self::full_base`]。None 是不用改（程序没有
+    /// 模式）。
+    fn theirs(&self, ours: &str) -> Option<String> {
+        let listed = |ours: &str| {
+            (self.modes.iter())
+                .find(|(id, _)| id == ours)
+                .map(|(_, theirs)| theirs.clone())
+        };
+        match listed(ours) {
+            Some(theirs) => Some(theirs),
+            None if ours == "full" => self.full_base(),
+            None => None,
+        }
+    }
+
+    /// 程序自己有完全访问（`yolo` 这些）。
+    fn native_full(&self) -> bool {
+        self.modes.iter().any(|(ours, _)| ours == "full")
+    }
+
+    /// 程序没有完全访问时，我们放行要批准的、程序用哪个模式：`auto`，没有就用「每次询问」那个，
+    /// 都没有的不改。
+    fn full_base(&self) -> Option<String> {
+        if self.native_full() {
+            return None;
+        }
+        let find = |ours: &str| {
+            (self.modes.iter())
+                .find(|(id, _)| id == ours)
+                .map(|(_, theirs)| theirs.clone())
+        };
+        find("auto").or_else(|| find("supervised")).or_else(|| {
+            (self.modes.is_empty() && self.flavor == Flavor::Agy).then(|| "auto".into())
+        })
+    }
+
+    /// 开会话时没选模式用哪个（我们的编号）：agy 是 `auto`，别的照程序现在的。
+    fn default_mode(&self) -> String {
+        match self.flavor {
+            Flavor::Agy => "auto".to_string(),
+            Flavor::Generic => self.ours(&self.mode).unwrap_or_default(),
+        }
+    }
+
+    /// 能选的模式，后面加上完全访问（程序没有的由我们放行）。程序没报模式的通用程序只有「每次
+    /// 询问」（照程序自己的）和完全访问。
+    fn caps_modes(&self) -> Vec<Mode> {
+        let mut ids: Vec<String> = self.modes.iter().map(|(ours, _)| ours.clone()).collect();
+        if ids.is_empty() && !self.has_modes && self.flavor == Flavor::Generic {
+            ids.push("supervised".into());
+        }
+        if !ids.iter().any(|id| id == "full") {
+            ids.push("full".into());
+        }
+        let default = match self.flavor {
+            Flavor::Agy => "auto".to_string(),
+            Flavor::Generic => self.ours(&self.mode).unwrap_or_else(|| ids[0].clone()),
+        };
+        (ids.into_iter())
+            .map(|id| Mode {
+                default: id == default,
+                id,
+            })
+            .collect()
+    }
+
+    /// 改模式的请求（程序的编号）。
+    fn mode_request(&self, session: &str, theirs: &str) -> (&'static str, Value) {
+        match &self.mode_config {
+            Some(config) => (
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": config, "value": theirs }),
+            ),
+            None => (
+                "session/set_mode",
+                json!({ "sessionId": session, "modeId": theirs }),
+            ),
+        }
+    }
+
+    /// 改模型的请求：`model` 是界面上的编号，`effort` 是要的深度（agy 拼进模型名）。
+    fn model_request(&self, session: &str, model: &str, effort: &str) -> (&'static str, Value) {
+        match &self.model_config {
+            Some(config) => (
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": config, "value": model }),
+            ),
+            None => {
+                let id = match (self.flavor, &self.effort_config) {
+                    (Flavor::Agy, None) => join_effort(model, effort),
+                    _ => model.to_string(),
+                };
+                (
+                    "session/set_model",
+                    json!({ "sessionId": session, "modelId": id }),
+                )
+            }
+        }
+    }
+
+    /// 改思考深度的请求：单独一项的才有（agy 的深度跟着模型换）；默认（空的）不改。
+    fn effort_request(&self, session: &str, effort: &str) -> Option<(&'static str, Value)> {
+        let config = self.effort_config.as_ref().filter(|_| !effort.is_empty())?;
+        Some((
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": config, "value": effort }),
+        ))
+    }
+
+    /// 深度跟着模型名走（agy）：换深度就是换模型。
+    fn effort_in_model(&self) -> bool {
+        self.flavor == Flavor::Agy && self.effort_config.is_none() && self.model_config.is_none()
+    }
+}
+
+/// 不并深度的模型列表；`current` 是程序现在用的，没对上的第一个当默认。
+fn plain_models(list: &[(String, String)], current: &str) -> Vec<Model> {
+    let mut models: Vec<Model> = (list.iter())
+        .map(|(id, name)| Model {
+            id: id.clone(),
+            name: name.clone(),
+            default: id == current,
+            ..Default::default()
+        })
+        .collect();
+    if !models.iter().any(|model| model.default)
+        && let Some(first) = models.first_mut()
+    {
+        first.default = true;
+    }
+    models
+}
+
+/// 程序要先登录（`session/new` 回 `auth_required`，-32000）时的说明：它在 `initialize` 里列的登录
+/// 方式。
+fn auth_hint(init: &Value) -> String {
+    let methods: Vec<String> = (init["authMethods"].as_array().into_iter().flatten())
+        .filter_map(|method| {
+            let name = method["name"].as_str()?;
+            Some(
+                match method["description"].as_str().filter(|d| !d.is_empty()) {
+                    Some(detail) => format!("- {name}：{detail}"),
+                    None => format!("- {name}"),
+                },
+            )
+        })
+        .collect();
+    match methods.is_empty() {
+        true => tr("请先在终端里运行这个程序登录，再回来开会话。").to_string(),
+        false => format!(
+            "{}\n{}",
+            tr("请先在终端里登录，再回来开会话。程序支持的登录方式："),
+            methods.join("\n")
+        ),
+    }
 }
 
 /// 模型名拆成名字和思考深度（`gemini-4-hydrogen-high` → `gemini-4-hydrogen`、`high`）；不带深度的
@@ -137,31 +477,13 @@ fn group_models(list: &[(String, String)], current: &str) -> Vec<Model> {
     models
 }
 
-/// `session/new` 这类回答里的模型列表。
-fn models_of(result: &Value) -> Vec<Model> {
-    let list: Vec<(String, String)> = (result["models"]["availableModels"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|model| {
-            Some((
-                model["modelId"].as_str()?.to_string(),
-                model["name"].as_str().unwrap_or_default().to_string(),
-            ))
-        })
-        .collect();
-    group_models(
-        &list,
-        result["models"]["currentModelId"]
-            .as_str()
-            .unwrap_or_default(),
-    )
-}
-
 /// 读回答用的：一行一条。
 struct Io {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     next_id: u64,
+    /// 要先登录时附在错误后面的说明（[`auth_hint`]）
+    auth_hint: String,
 }
 
 impl Io {
@@ -185,7 +507,12 @@ impl Io {
             };
             if value["id"].as_u64() == Some(id) && value.get("method").is_none() {
                 if let Some(error) = value.get("error") {
-                    bail!("{}", error["message"].as_str().unwrap_or("error"));
+                    let message = error["message"].as_str().unwrap_or("error");
+                    // `auth_required`
+                    if error["code"].as_i64() == Some(-32000) && !self.auth_hint.is_empty() {
+                        bail!("{message}\n{}", self.auth_hint);
+                    }
+                    bail!("{message}");
                 }
                 return Ok(value["result"].clone());
             }
@@ -236,10 +563,10 @@ fn initialize_params() -> Value {
     })
 }
 
-pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
+pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc<dyn Driver>> {
     let (tree, pipes) = crate::launch_env::spawn(
         &start.command,
-        &["acp".to_string()],
+        &flavor.args(&start.command),
         &start.cwd,
         &[],
         &super::kuai_env(start),
@@ -248,32 +575,23 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
     let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
-    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
-    {
-        let tail = tail.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let line = line.trim().to_string();
-                if line.is_empty() || crate::launch_env::noise(&line) {
-                    continue;
-                }
-                let mut tail = lock(&tail);
-                tail.push(line);
-                let extra = tail.len().saturating_sub(12);
-                tail.drain(..extra);
-            }
-        });
-    }
-    let cwd = start.cwd.to_string_lossy().to_string();
+    let tail = stderr_tail(stderr);
+    // 别的程序未必自己规整目录：Qwen Code 开会话时去掉 `..`、接着原来的会话时不去，记录就找不到了
+    let cwd = match flavor {
+        Flavor::Agy => start.cwd.to_string_lossy().to_string(),
+        Flavor::Generic => tidy_path(&start.cwd).to_string_lossy().to_string(),
+    };
     let mut io = Io {
         stdin,
         reader: BufReader::new(stdout),
         next_id: 0,
+        auth_hint: String::new(),
     };
-    let shaken = within(&killer, || -> Result<(Value, String, Value)> {
+    let shaken = within(&killer, || -> Result<Shaken> {
         let init = io.call("initialize", initialize_params())?;
+        io.auth_hint = auth_hint(&init);
         let open = json!({ "cwd": cwd, "mcpServers": [] });
-        let (session, opened) = match start.resume.is_empty() {
+        let (session, mut opened) = match start.resume.is_empty() {
             true => {
                 let opened = io.call("session/new", open)?;
                 let session = (opened["sessionId"].as_str())
@@ -296,45 +614,85 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
                 (start.resume.clone(), io.call(method, params)?)
             }
         };
-        // 选的模式、模型（带深度）和程序现在的不一样才设
-        let current_mode = opened["modes"]["currentModeId"]
-            .as_str()
-            .unwrap_or_default();
-        let wanted_mode = mode_id(&start.mode);
-        if opened["modes"].is_object() && current_mode != wanted_mode {
-            io.call(
-                "session/set_mode",
-                json!({ "sessionId": session, "modeId": wanted_mode }),
+        // 选的模式、模型、深度和程序现在的不一样才设。通用的程序设不成不算启动失败（记着的可能是
+        // 程序已经没有的模型），对话里写原因；agy 照原来的，设不成就失败
+        let mut failed = Vec::new();
+        let mut apply = |io: &mut Io, opened: &mut Value, (method, params): (&str, Value)| match io
+            .call(method, params.clone())
+        {
+            Ok(result) => {
+                merge_set(opened, method, &params, &result);
+                Ok(())
+            }
+            Err(err) if flavor == Flavor::Generic => {
+                failed.push(format!("{err:#}"));
+                Ok(())
+            }
+            Err(err) => Err(err),
+        };
+        let options = Options::read(flavor, &opened);
+        let wanted_mode = match start.mode.is_empty() {
+            true => options.default_mode(),
+            false => start.mode.clone(),
+        };
+        if let Some(theirs) = options.theirs(&wanted_mode)
+            && options.has_modes
+            && theirs != options.mode
+        {
+            apply(
+                &mut io,
+                &mut opened,
+                options.mode_request(&session, &theirs),
             )?;
         }
-        let current = opened["models"]["currentModelId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let (base, effort) = split_effort(&current);
-        let (want_base, want_effort) = split_effort(&start.model);
-        let want_base = if want_base.is_empty() {
-            base
-        } else {
-            want_base
-        };
-        let want_effort = match (want_effort, start.effort.as_str()) {
-            ("", "") => effort,
-            ("", chosen) => chosen,
-            (named, _) => named,
-        };
-        let wanted = join_effort(want_base, want_effort);
-        let mut opened = opened;
-        if !current.is_empty() && wanted != current {
-            io.call(
-                "session/set_model",
-                json!({ "sessionId": session, "modelId": wanted }),
-            )?;
-            opened["models"]["currentModelId"] = json!(wanted);
+        let options = Options::read(flavor, &opened);
+        match options.effort_in_model() {
+            // agy：深度写在模型名里，模型和深度一起换
+            true => {
+                let (want_base, want_effort) = split_effort(&start.model);
+                let want_base = match want_base.is_empty() {
+                    true => options.model.as_str(),
+                    false => want_base,
+                };
+                let want_effort = match (want_effort, start.effort.as_str()) {
+                    ("", "") => options.effort.as_str(),
+                    ("", chosen) => chosen,
+                    (named, _) => named,
+                };
+                let current = join_effort(&options.model, &options.effort);
+                if !options.model.is_empty() && join_effort(want_base, want_effort) != current {
+                    apply(
+                        &mut io,
+                        &mut opened,
+                        options.model_request(&session, want_base, want_effort),
+                    )?;
+                }
+            }
+            false => {
+                if !start.model.is_empty() && start.model != options.model {
+                    apply(
+                        &mut io,
+                        &mut opened,
+                        options.model_request(&session, &start.model, &start.effort),
+                    )?;
+                }
+                let options = Options::read(flavor, &opened);
+                if start.effort != options.effort
+                    && let Some(request) = options.effort_request(&session, &start.effort)
+                {
+                    apply(&mut io, &mut opened, request)?;
+                }
+            }
         }
-        Ok((init, session, opened))
+        Ok(Shaken {
+            init,
+            session,
+            opened,
+            mode: wanted_mode,
+            failed,
+        })
     });
-    let (init, session, opened) = match shaken {
+    let shaken = match shaken {
         Ok(done) => done,
         Err(err) => {
             killer.kill();
@@ -345,31 +703,40 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             }
         }
     };
-    let models = models_of(&opened);
-    let current = opened["models"]["currentModelId"]
-        .as_str()
-        .unwrap_or_default();
-    let (model, effort) = split_effort(current);
+    let Shaken {
+        init,
+        session,
+        opened,
+        mode,
+        failed,
+    } = shaken;
+    let options = Options::read(flavor, &opened);
     let version = init["agentInfo"]["version"]
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let mode = match start.mode.is_empty() {
-        true => "auto".to_string(),
-        false => start.mode.clone(),
+    let name = match flavor {
+        Flavor::Agy => String::new(),
+        Flavor::Generic => agent_name(&init),
     };
+    let images = init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
+    let full = mode == "full" && !options.native_full();
     sink.info(|info| {
         info.session = session.clone();
         info.version = version.clone();
-        info.model = model.to_string();
-        info.effort = effort.to_string();
+        info.name = name.clone();
+        info.model = options.model.clone();
+        info.effort = options.effort.clone();
         info.mode = mode.clone();
     });
     sink.caps(Caps {
-        models,
-        modes: modes(&opened["modes"]["availableModes"]),
+        models: options.models.clone(),
+        modes: options.caps_modes(),
         ..Default::default()
     });
+    for error in failed {
+        notice(&sink, fr_core::tf!("更换失败：{err}", err = error));
+    }
     if sink.current().status == Status::Starting {
         sink.status(Status::Idle);
     }
@@ -380,7 +747,11 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             pending: HashMap::new(),
             handler: Handler {
                 session,
-                full: mode == "full",
+                full,
+                options,
+                legacy: legacy_part(&opened),
+                // agy 照原来的都发；别的程序没说收图片的不发图
+                images: images || flavor == Flavor::Agy,
                 ..Default::default()
             },
         }),
@@ -421,10 +792,118 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     Ok(acp)
 }
 
-/// 新建会话页列模型（`chat.caps`）：不开会话（`session/new` 会在程序那边留下一个会话），问
-/// `agy models`。
-/// 模型列表（借定时任务的那份，见 `crate::models`）。`refresh`：不用存着的，重新问程序。
-pub(crate) fn probe(command: &str, refresh: bool) -> Result<Caps> {
+/// 握手做完得到的。
+struct Shaken {
+    init: Value,
+    session: String,
+    /// `session/new` 这类的回答，后面设成了的改进去
+    opened: Value,
+    /// 用的模式（我们的编号）
+    mode: String,
+    /// 设不成的（通用的程序）：对话里写原因
+    failed: Vec<String>,
+}
+
+/// 设成了：回答带了整份 config options 的换上；老的接口照请求改「现在的」。
+fn merge_set(opened: &mut Value, method: &str, params: &Value, result: &Value) {
+    match method {
+        "session/set_config_option" => {
+            if result["configOptions"].is_array() {
+                opened["configOptions"] = result["configOptions"].clone();
+            } else if let Some(list) = opened["configOptions"].as_array_mut()
+                && let Some(option) =
+                    (list.iter_mut()).find(|option| option["id"] == params["configId"])
+            {
+                option["currentValue"] = params["value"].clone();
+            }
+        }
+        "session/set_model" if opened["models"].is_object() => {
+            opened["models"]["currentModelId"] = params["modelId"].clone();
+        }
+        "session/set_mode" if opened["modes"].is_object() => {
+            opened["modes"]["currentModeId"] = params["modeId"].clone();
+        }
+        _ => {}
+    }
+}
+
+/// 目录里的 `.`、`..` 按字面去掉（不碰盘、不解开链接）。
+fn tidy_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir | Component::Prefix(_) | Component::ParentDir)
+                ) {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// 回答里老的那部分（`models`、`modes`）：config options 更新时和它并起来重读。
+fn legacy_part(result: &Value) -> Value {
+    json!({ "models": result["models"], "modes": result["modes"] })
+}
+
+/// 程序自己报的名字（`agentInfo` 的 `title`，没有用 `name`）。
+fn agent_name(init: &Value) -> String {
+    let info = &init["agentInfo"];
+    (info["title"].as_str())
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| info["name"].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// 对话里写一条提示（黄色）。
+fn notice(sink: &Sink, text: String) {
+    let id = sink.local_id();
+    let mut item = sink.new_item(id, ItemStatus::Done, Body::Notice { text, warn: true });
+    item.end = Some(item.at);
+    sink.item(item);
+}
+
+/// 收程序的标准错误，留最后几行（报错时附上）。
+fn stderr_tail(stderr: std::process::ChildStderr) -> Arc<Mutex<Vec<String>>> {
+    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let kept = tail.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let line = line.trim().to_string();
+            if line.is_empty() || crate::launch_env::noise(&line) {
+                continue;
+            }
+            let mut tail = lock(&kept);
+            tail.push(line);
+            let extra = tail.len().saturating_sub(12);
+            tail.drain(..extra);
+        }
+    });
+    tail
+}
+
+/// 新建会话页列模型（`chat.caps`）。agy 问 `agy models`（借定时任务的那份，见 `crate::models`；
+/// `refresh`：不用存着的，重新问程序），不开会话：`session/new` 会在程序那边留下一个会话。别的程序
+/// 没有列模型的命令，只能照协议问：支持 `session/options` 的问它（不开会话），不然开一个会话读完
+/// 就关（支持 `session/close` 的先关）。
+pub(crate) fn probe(command: &str, refresh: bool, flavor: Flavor) -> Result<Caps> {
+    if flavor == Flavor::Generic {
+        return probe_session(command);
+    }
     let list = crate::models::list(&fr_core::tasks::ModelAsk {
         style: fr_core::task::ArgStyle::Antigravity,
         command: command.to_string(),
@@ -433,9 +912,64 @@ pub(crate) fn probe(command: &str, refresh: bool) -> Result<Caps> {
     let pairs: Vec<(String, String)> = (list.models.into_iter())
         .map(|model| (model.id, model.name))
         .collect();
+    let options = Options::read(Flavor::Agy, &Value::Null);
     Ok(Caps {
         models: group_models(&pairs, ""),
-        modes: modes(&Value::Null),
+        modes: options.caps_modes(),
+        ..Default::default()
+    })
+}
+
+/// 照协议问通用程序的模型、模式（见 [`probe`]）。在用户目录里起，问完就结束程序。
+fn probe_session(command: &str) -> Result<Caps> {
+    let home = std::path::PathBuf::from(fr_core::dir::home());
+    let flavor = Flavor::Generic;
+    let (tree, pipes) = crate::launch_env::spawn(command, &flavor.args(command), &home, &[], &[])?;
+    let killer = tree.killer();
+    std::thread::spawn(move || {
+        let _ = tree.wait();
+    });
+    let tail = stderr_tail(pipes.stderr.context(tr("无法获取标准错误"))?);
+    let mut io = Io {
+        stdin: pipes.stdin.context(tr("无法获取标准输入"))?,
+        reader: BufReader::new(pipes.stdout.context(tr("无法获取标准输出"))?),
+        next_id: 0,
+        auth_hint: String::new(),
+    };
+    let cwd = home.to_string_lossy().to_string();
+    let asked = within(&killer, || -> Result<Value> {
+        let init = io.call("initialize", initialize_params())?;
+        io.auth_hint = auth_hint(&init);
+        let caps = &init["agentCapabilities"]["sessionCapabilities"];
+        if caps
+            .get("options")
+            .is_some_and(|options| !options.is_null())
+        {
+            return io.call("session/options", json!({ "cwd": cwd }));
+        }
+        let opened = io.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))?;
+        if caps.get("close").is_some_and(|close| !close.is_null())
+            && let Some(session) = opened["sessionId"].as_str()
+        {
+            let _ = io.call("session/close", json!({ "sessionId": session }));
+        }
+        Ok(opened)
+    });
+    killer.kill();
+    let result = match asked {
+        Ok(result) => result,
+        Err(err) => {
+            let tail = lock(&tail).join("\n");
+            match tail.is_empty() {
+                true => return Err(err),
+                false => bail!("{err:#}\n{tail}"),
+            }
+        }
+    };
+    let options = Options::read(flavor, &result);
+    Ok(Caps {
+        models: options.models.clone(),
+        modes: options.caps_modes(),
         ..Default::default()
     })
 }
@@ -444,10 +978,13 @@ pub(crate) fn probe(command: &str, refresh: bool) -> Result<Caps> {
 enum Pending {
     /// `session/prompt`：回答就是这一轮完了
     Prompt,
-    /// `session/set_model`：程序答应了才换（名字、深度）
-    Model(String, String),
-    /// `session/set_mode`：程序答应了才换（连同本地的完全访问）
-    Mode(String),
+    /// 换模型（`session/set_model` 或模型的 config option）：程序答应了才换（名字；深度一起换的
+    /// 带着深度）
+    Model(String, Option<String>),
+    /// 换思考深度（深度的 config option）
+    Effort(String),
+    /// 换模式：程序答应了才换（我们的、程序的编号，连同本地的完全访问）
+    Mode(String, String),
 }
 
 struct Acp {
@@ -500,26 +1037,39 @@ impl Acp {
                 };
                 let error = (value.get("error"))
                     .map(|e| e["message"].as_str().unwrap_or("error").to_string());
+                let result = &value["result"];
                 match (pending, error) {
-                    (Pending::Model(base, effort), None) => self.sink.info(|info| {
-                        info.model = base.clone();
-                        info.effort = effort.clone();
-                    }),
-                    (Pending::Mode(mode), None) => {
-                        inner.handler.full = mode == "full";
+                    (Pending::Model(base, effort), None) => {
+                        let handler = &mut inner.handler;
+                        handler.options.model = base.clone();
+                        if let Some(effort) = &effort {
+                            handler.options.effort = effort.clone();
+                        }
+                        self.sink.info(|info| {
+                            info.model = base.clone();
+                            if let Some(effort) = &effort {
+                                info.effort = effort.clone();
+                            }
+                        });
+                        handler.on_configs(&self.sink, &result["configOptions"]);
+                    }
+                    (Pending::Effort(effort), None) => {
+                        inner.handler.options.effort = effort.clone();
+                        self.sink.info(|info| info.effort = effort.clone());
+                        inner
+                            .handler
+                            .on_configs(&self.sink, &result["configOptions"]);
+                    }
+                    (Pending::Mode(mode, theirs), None) => {
+                        let handler = &mut inner.handler;
+                        handler.options.mode = theirs;
+                        handler.full = mode == "full" && !handler.options.native_full();
                         self.sink.info(|info| info.mode = mode.clone());
+                        handler.on_configs(&self.sink, &result["configOptions"]);
                     }
                     // 程序不答应：原来的不动，对话里写原因
-                    (Pending::Model(..) | Pending::Mode(_), Some(error)) => {
-                        let text = fr_core::tf!("更换失败：{err}", err = error);
-                        let id = self.sink.local_id();
-                        let mut item = self.sink.new_item(
-                            id,
-                            ItemStatus::Done,
-                            Body::Notice { text, warn: true },
-                        );
-                        item.end = Some(item.at);
-                        self.sink.item(item);
+                    (Pending::Model(..) | Pending::Effort(_) | Pending::Mode(..), Some(error)) => {
+                        notice(&self.sink, fr_core::tf!("更换失败：{err}", err = error));
                     }
                     (Pending::Prompt, error) => {
                         inner
@@ -556,10 +1106,13 @@ impl Acp {
     }
 }
 
-/// 一句话 → `session/prompt` 的内容。
-fn content_of(message: &Message) -> Vec<Value> {
+/// 一句话 → `session/prompt` 的内容。`images`：程序收图片（没说收的不发，对话里写一句）。
+fn content_of(message: &Message, images: bool, sink: &Sink) -> Vec<Value> {
     let mut content = Vec::new();
-    for image in &message.images {
+    if !images && !message.images.is_empty() {
+        notice(sink, tr("这个程序不收图片，图片没有发出。").to_string());
+    }
+    for image in message.images.iter().filter(|_| images) {
         content.push(json!({
             "type": "image",
             "mimeType": image.image.mime,
@@ -574,8 +1127,8 @@ fn content_of(message: &Message) -> Vec<Value> {
 
 impl Driver for Acp {
     fn send(&self, message: &Message, how: Delivery) -> Result<()> {
-        let content = content_of(message);
         let mut inner = lock(&self.inner);
+        let content = content_of(message, inner.handler.images, &self.sink);
         match (how, inner.handler.running) {
             (Delivery::Start, _) => inner.prompt(content),
             // 排着的，这一轮刚好完了：照交出排着的那样记进对话再发；写不进去的这一轮算失败
@@ -667,14 +1220,25 @@ impl Driver for Acp {
         let caps = sink_caps(&self.sink);
         let mut inner = lock(&self.inner);
         let session = inner.handler.session.clone();
+        let options = inner.handler.options.clone();
         if let Some(mode) = &set.mode {
-            inner.request(
-                "session/set_mode",
-                json!({ "sessionId": session, "modeId": mode_id(mode) }),
-                Pending::Mode(mode.clone()),
-            )?;
+            match options.theirs(mode).filter(|_| options.has_modes) {
+                Some(theirs) => {
+                    let (method, params) = options.mode_request(&session, &theirs);
+                    inner.request(method, params, Pending::Mode(mode.clone(), theirs))?;
+                }
+                // 程序没有模式（「每次询问」照它自己的、完全访问由我们放行）：只改这边
+                None => {
+                    inner.handler.full = mode == "full" && !options.native_full();
+                    self.sink.info(|info| info.mode = mode.clone());
+                }
+            }
         }
-        if set.model.is_some() || set.effort.is_some() {
+        if set.model.is_none() && set.effort.is_none() {
+            return Ok(());
+        }
+        if options.effort_in_model() {
+            // agy：深度写在模型名里，换哪个都是换模型
             let model = set.model.clone().unwrap_or(info.model.clone());
             let (base, named) = split_effort(&model);
             let effort = match (named, &set.effort) {
@@ -682,11 +1246,21 @@ impl Driver for Acp {
                 ("", None) => keep_effort(&caps, base, &info.effort),
                 (named, _) => named.to_string(),
             };
-            inner.request(
-                "session/set_model",
-                json!({ "sessionId": session, "modelId": join_effort(base, &effort) }),
-                Pending::Model(base.to_string(), effort),
-            )?;
+            let (method, params) = options.model_request(&session, base, &effort);
+            return inner.request(
+                method,
+                params,
+                Pending::Model(base.to_string(), Some(effort)),
+            );
+        }
+        if let Some(model) = set.model.as_ref().filter(|model| **model != info.model) {
+            let (method, params) = options.model_request(&session, model, "");
+            inner.request(method, params, Pending::Model(model.clone(), None))?;
+        }
+        if let Some(effort) = set.effort.as_ref().filter(|effort| **effort != info.effort)
+            && let Some((method, params)) = options.effort_request(&session, effort)
+        {
+            inner.request(method, params, Pending::Effort(effort.clone()))?;
         }
         Ok(())
     }
@@ -723,12 +1297,51 @@ struct Handler {
     /// 正逐字接着的回复、思考
     message: Option<String>,
     thought: Option<String>,
-    /// 完全访问：要批准的直接放行
+    /// 完全访问（程序自己没有的）：要批准的直接放行
     full: bool,
     interrupted: bool,
+    /// 程序报的模型、深度、模式（[`Options`]）
+    options: Options,
+    /// 开会话时回答里老的 `models`、`modes`：config options 更新时和它并起来重读
+    legacy: Value,
+    /// 程序收图片（`promptCapabilities.image`）
+    images: bool,
 }
 
 impl Handler {
+    /// 程序报的模式（它的编号）显示出来。完全访问是我们放行的时候程序那边是 [`Options::full_base`]：
+    /// 报了别的就不再是完全访问，本地放行跟着关。
+    fn show_mode(&mut self, sink: &Sink, theirs: &str) {
+        let Some(mode) = self.options.ours(theirs) else {
+            return;
+        };
+        if self.full && self.options.full_base().as_deref() != Some(theirs) {
+            self.full = false;
+        }
+        if !self.full {
+            sink.info(|info| info.mode = mode.clone());
+        }
+    }
+
+    /// 程序报了整份 config options（`config_option_update`、改设置的回答）：重读模型、深度、模式，
+    /// 能选的和现在的都换上。不是数组的（老的接口的回答）不管。
+    fn on_configs(&mut self, sink: &Sink, configs: &Value) {
+        if !configs.is_array() {
+            return;
+        }
+        self.options = self.options.with_configs(configs, &self.legacy);
+        let options = self.options.clone();
+        sink.info(|info| {
+            info.model = options.model.clone();
+            info.effort = options.effort.clone();
+        });
+        let mut caps = sink_caps(sink);
+        caps.models = options.models.clone();
+        caps.modes = options.caps_modes();
+        sink.caps(caps);
+        self.show_mode(sink, &options.mode);
+    }
+
     /// 正接着的回复、思考收尾（后面来了别的）。
     fn close_text(&mut self, sink: &Sink) {
         for id in [self.message.take(), self.thought.take()]
@@ -832,16 +1445,12 @@ impl Handler {
                 sink.caps(caps);
             }
             "current_mode_update" => {
-                if let Some(mode) = update["currentModeId"].as_str().and_then(our_mode) {
-                    // 完全访问在程序那边是 auto：报了别的就不再是完全访问，本地放行跟着关
-                    if self.full && mode != "auto" {
-                        self.full = false;
-                    }
-                    if !self.full {
-                        sink.info(|info| info.mode = mode.to_string());
-                    }
+                if let Some(theirs) = update["currentModeId"].as_str() {
+                    self.options.mode = theirs.to_string();
+                    self.show_mode(sink, theirs);
                 }
             }
+            "config_option_update" => self.on_configs(sink, &update["configOptions"]),
             "session_info_update" => {
                 if let Some(title) = update["title"].as_str().filter(|title| !title.is_empty()) {
                     let title = title.to_string();

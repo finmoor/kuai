@@ -132,7 +132,7 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
     if let Some(brief) = &info.agent {
         return Some(match title {
             Some(title) => title.to_string(),
-            None => brief.agent.label().to_string(),
+            None => brief.label().to_string(),
         });
     }
     // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉

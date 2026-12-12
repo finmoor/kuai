@@ -96,9 +96,7 @@ impl TermOverview {
         else {
             return;
         };
-        let Some(agent) = fr_core::task::ArgStyle::detect(&preset.command)
-            .and_then(fr_core::agent::Agent::of_style)
-        else {
+        let Some(agent) = preset.chat_agent() else {
             return;
         };
         // 模型、思考深度、速度档照新建会话页给这个预设记下的
@@ -116,7 +114,7 @@ impl TermOverview {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
                 let open = fr_core::agent::Open {
                     agent,
-                    command: fr_chat::chat::picker::chat_command(&preset.command),
+                    command: preset.chat_command(),
                     key: terminal::session_key(&entry.path, number),
                     cwd: entry.path.clone(),
                     model,

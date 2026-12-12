@@ -15,7 +15,7 @@ use fr_core::protocol::{
     ArchiveReason, Archived, HookState, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch,
     TermOpened, method as m,
 };
-use fr_core::task::{ArgStyle, Launch, PromptVia};
+use fr_core::task::{Launch, PromptVia};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -1091,17 +1091,19 @@ fn start_input(
 
 // ---------- chat ----------
 
-/// 程序（claude、codex、opencode、agy）或运行其中之一的预设：参数风格和预设的命令（写程序名时
-/// 命令空着，用程序名）。`chat`：要开对话会话，预设须运行 Claude、Codex、OpenCode 或 Antigravity CLI。
+/// 程序（claude、codex、opencode、agy）或能开成对话的预设：哪家和交给 kuaid 的命令（写程序名时
+/// 命令空着，用程序名）。预设运行的不是这四家时，填了「ACP 命令」的照 ACP 开（[`Preset::chat_agent`]）。
 ///
 /// 预设优先：内置预设的编号就是程序名（`claude`），用户改过它的命令（换了配置目录、可执行文件）时，
 /// 和桌面端一样照改过的运行；没有这个预设才按程序名。
-fn resolve_program(client: &mut Client, query: &str, chat: bool) -> Result<(ArgStyle, String)> {
-    const NAMED: [(&str, ArgStyle); 4] = [
-        ("claude", ArgStyle::Claude),
-        ("codex", ArgStyle::Codex),
-        ("opencode", ArgStyle::OpenCode),
-        ("agy", ArgStyle::Antigravity),
+///
+/// [`Preset::chat_agent`]: fr_core::preset::Preset::chat_agent
+fn resolve_program(client: &mut Client, query: &str) -> Result<(agent::Agent, String)> {
+    const NAMED: [(&str, agent::Agent); 4] = [
+        ("claude", agent::Agent::Claude),
+        ("codex", agent::Agent::Codex),
+        ("opencode", agent::Agent::OpenCode),
+        ("agy", agent::Agent::Agy),
     ];
     let store = client.store()?;
     let known = (fr_core::preset::resolved(&store).iter())
@@ -1111,20 +1113,18 @@ fn resolve_program(client: &mut Client, query: &str, chat: bool) -> Result<(ArgS
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(query))
         {
-            Some((_, style)) => Ok((*style, String::new())),
+            Some((_, agent)) => Ok((*agent, String::new())),
             None => Err(out::usage(tf!("未找到程序或预设：{name}", name = query))),
         };
     }
     let preset = find_preset(&store, query)?;
-    let style = ArgStyle::detect(&preset.command)
-        .filter(|style| !chat || agent::Agent::of_style(*style).is_some());
-    let style = style.ok_or_else(|| {
+    let agent = preset.chat_agent().ok_or_else(|| {
         out::usage(tf!(
-            "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI",
+            "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI，或者填了 ACP 命令",
             name = preset.name.as_str()
         ))
     })?;
-    Ok((style, preset.command))
+    Ok((agent, preset.chat_command()))
 }
 
 /// `session new --chat`：程序（claude、codex、opencode、agy）或运行其中之一的预设。`--wait` 时首条消息
@@ -1137,9 +1137,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         return Err(out::usage(tr("使用 --wait 时须提供首条消息")));
     }
     let mut client = Client::connect(true)?;
-    let (style, command) = resolve_program(&mut client, program, true)?;
-    let agent = agent::Agent::of_style(style)
-        .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = program)))?;
+    let (agent, command) = resolve_program(&mut client, program)?;
     // 各程序支持的模式、速度档不一样（root 上 Claude 没有完全访问）：照程序报的核对
     let caps: Option<agent::Caps> = match args.mode.is_some() || args.tier.is_some() {
         true => {
@@ -1253,9 +1251,7 @@ fn check_tier(caps: &agent::Caps, model: Option<&str>, tier: &str) -> Result<()>
 /// `kuai models`：程序在这台主机上可用的模型、思考深度、速度档和权限模式（四家都问对话接口）。
 pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
-    let (style, command) = resolve_program(&mut client, &args.program, false)?;
-    let agent = agent::Agent::of_style(style)
-        .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = args.program)))?;
+    let (agent, command) = resolve_program(&mut client, &args.program)?;
     let ask = agent::CapsAsk {
         agent,
         command,

@@ -74,9 +74,9 @@ impl ChatView {
         }
     }
 
-    /// 程序的名字（Claude、Codex、OpenCode）。
-    pub(super) fn agent_name(&self) -> &'static str {
-        self.state.info.agent.label()
+    /// 程序的名字（Claude、Codex、OpenCode；别的 ACP 程序照它自己报的）。
+    pub(super) fn agent_name(&self) -> &str {
+        self.state.info.label()
     }
 
     /// 列表里的第 `ix` 行。
