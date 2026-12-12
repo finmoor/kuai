@@ -4345,5 +4345,19 @@
   "ACP 命令": "ACP command",
   "主机上找不到 {word}，可能还没安装。请在终端里运行 {cmd} 安装，装好后运行 {word} 登录。": "{word} was not found on the host and may not be installed. Install it by running {cmd} in a terminal, then run {word} to log in.",
   "主机上找不到 {word}，可能还没安装。请在终端里运行 {cmd} 安装（需 Node.js 和 npm），装好后运行 {word} 登录。": "{word} was not found on the host and may not be installed. Install it by running {cmd} in a terminal (requires Node.js and npm), then run {word} to log in.",
-  "主机上找不到 {word}，可能还没安装。请先安装，装好后在终端里运行 {word} 登录。": "{word} was not found on the host and may not be installed. Install it first, then run {word} in a terminal to log in."
+  "主机上找不到 {word}，可能还没安装。请先安装，装好后在终端里运行 {word} 登录。": "{word} was not found on the host and may not be installed. Install it first, then run {word} in a terminal to log in.",
+  "不填": "Leave blank",
+  "整数": "whole number",
+  "数字": "number",
+  "好": "OK",
+  "打开了": "Opened it",
+  "程序要你在网页上完成一步": "The program needs you to finish a step on a web page",
+  "选 {min} 到 {max} 个": "pick {min} to {max}",
+  "至少选 {min} 个": "pick at least {min}",
+  "最多选 {max} 个": "pick at most {max}",
+  "默认 {shown}": "default {shown}",
+  "「{title}」要填": "“{title}” is required",
+  "「{title}」要填数字": "“{title}” must be a number",
+  "「{title}」要填整数": "“{title}” must be a whole number",
+  "请在浏览器里打开这个链接，做完回来：\n{url}": "Open this link in a browser, then come back when you're done:\n{url}"
 }
