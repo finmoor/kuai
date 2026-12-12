@@ -1,0 +1,550 @@
+//! 主机和 ssh：接通、测试、转发主机，ssh 会话，导入书签、主机密码，ssh 的转发、密钥、配对和 sftp。
+
+use super::*;
+
+/// 带 `host` 的 `hello`：接通那台主机（没连着就拨，见 [`crate::dial`]），结果是它的握手结果；之后这条
+/// 连接上的消息都原样转给它。途中的提问、进度发到这条连接上。要等，在自己的线程里做。
+pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk) {
+    let abort = Arc::new(Abort::default());
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let store = shared.workspaces.get();
+    let known = (store.server(ask.host.trim())).map(|server| server.machine.clone());
+    let opened = own_exe().and_then(|exe| {
+        let local = Local {
+            store,
+            build: shared.build.clone(),
+            exe,
+        };
+        let front = Front {
+            quiet: ask.quiet,
+            bundle: ask.bundle.as_ref(),
+            ..conn.front(id, &abort)
+        };
+        let sink = Arc::new(FrontSink {
+            out: conn.out.clone(),
+            hangup: conn.hangup.clone(),
+            lang: *conn.lang.locked(),
+        });
+        shared.hosts.open(&front, &local, ask, sink)
+    });
+    conn.running.locked().remove(&id);
+    let tunnel = match opened {
+        Ok(tunnel) => tunnel,
+        Err(err) => return conn.reply(id, Err(err)),
+    };
+    let hello = tunnel.hello.clone();
+    // 它是哪台电脑，连上了才知道：和名单里记的不一样就记下（别的电脑靠它认出同一台）
+    let machine = hello.get("machine").and_then(Value::as_str);
+    if let (Some(known), Some(machine)) = (known, machine.filter(|machine| !machine.is_empty()))
+        && known.as_deref() != Some(machine)
+    {
+        let seen = fr_core::store::Op::SeenServer {
+            id: ask.host.trim().to_string(),
+            machine: machine.to_string(),
+        };
+        if let Err(err) = shared.workspaces.apply(&[seen]) {
+            crate::daemon::log(&format!("记不下主机的标识：{err:#}"));
+        }
+    }
+    {
+        // 先接通再回话：客户端收到结果以后发的头一条就要转过去
+        let mut via = conn.via.locked();
+        match &*via {
+            Via::No => *via = Via::Open(Arc::new(tunnel)),
+            // 等的时候客户端走了，或者这条连接已经通到一台主机了
+            Via::Gone | Via::Open(_) => {
+                let again = matches!(&*via, Via::Open(_));
+                drop(via);
+                tunnel.close();
+                if again {
+                    conn.reply(id, Err(bad_param("host")));
+                }
+                return;
+            }
+        }
+    }
+    // 这条连接上原来订阅的、接着的终端都放掉：之后只转那台主机的消息
+    shared.events.leave(conn.id, None);
+    shared.repos.tidy();
+    shared.terms.detach(conn.id, None);
+    shared.agents.unwatch(conn.id, None);
+    conn.reply(id, Ok(hello));
+}
+
+/// `host.test`：照给的设置登录一次，回主机的情况（见 [`Hosts::test`]）。途中的提问、进度发到这条连接
+/// 上，可以取消。要等，在自己的线程里做。
+pub(super) fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
+    let abort = Arc::new(Abort::default());
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let tested = (|| {
+        let test: HostTest = serde_json::from_value(params).map_err(bad)?;
+        let local = Local {
+            store: shared.workspaces.get(),
+            build: shared.build.clone(),
+            exe: own_exe()?,
+        };
+        let front = Front {
+            bundle: test.bundle.as_ref(),
+            ..conn.front(id, &abort)
+        };
+        let given = test.secret.as_deref().filter(|secret| !secret.is_empty());
+        let secret = (given, test.no_saved);
+        let tested = shared.hosts.test(&front, &local, &test.server, secret)?;
+        Ok(serde_json::to_value(tested)?)
+    })();
+    conn.running.locked().remove(&id);
+    conn.reply(id, tested);
+}
+
+/// `host.forward`：把主机上的端口转到这台电脑上（见 [`Hosts::forward`]），一直开到取消、这条连接断开，
+/// 或者 ssh 结束。途中的提问、进度、开起来以后监听的端口发到这条连接上。在自己的线程里做。
+pub(super) fn forward_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
+    let abort = Arc::new(Abort::default());
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let ended = (|| {
+        let ask: HostForward = serde_json::from_value(params).map_err(bad)?;
+        let local = Local {
+            store: shared.workspaces.get(),
+            build: shared.build.clone(),
+            exe: own_exe()?,
+        };
+        shared
+            .hosts
+            .forward(&conn.front(id, &abort), &local, &ask)?;
+        Ok(json!({}))
+    })();
+    conn.running.locked().remove(&id);
+    conn.reply(id, ended);
+}
+
+/// `ssh.open`：有同名的会话就接上，没有就起 ssh 连过去（见 [`crate::sshx`]）。
+pub(super) fn open_ssh(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    id: u64,
+    params: &SshOpen,
+) -> Result<()> {
+    if !params.key.starts_with(protocol::SSH_KEY) {
+        return Err(bad_param("key"));
+    }
+    let size = Size::new(params.cols, params.rows);
+    let created = shared
+        .terms
+        .open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
+            let helper = own_exe()?;
+            let store = shared.workspaces.get();
+            // 请求里带的优先（这次连接期间输入的），没带的用这台电脑存的
+            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+            secrets.extend(params.secrets.clone());
+            crate::sshx::plan(
+                &store,
+                &params.host,
+                params.dir.as_deref(),
+                &secrets,
+                conn.id,
+                &term_env(shared, conn),
+                (&helper, &shared.ssh_run_dir()),
+            )
+        })?;
+    if let Some(session) = created {
+        let shared = shared.clone();
+        crate::sshx::watch(session, move |session| ssh_connected(&shared, session));
+    }
+    Ok(())
+}
+
+/// SSH 会话连上了目标主机：记下时刻；主机设了连接后运行的快捷命令，等提示符出来替用户输入。
+pub(super) fn ssh_connected(shared: &Shared, session: &Arc<crate::term::Session>) {
+    let Some(host) = session.ssh.as_ref().map(|link| link.host().to_string()) else {
+        return;
+    };
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let touch = fr_core::store::Op::TouchHost {
+        id: host.clone(),
+        at,
+    };
+    let store = match shared.workspaces.apply(&[touch]) {
+        Ok(store) => store,
+        Err(err) => {
+            crate::daemon::log(&format!("{err:#}"));
+            return;
+        }
+    };
+    let command = store
+        .host(&host)
+        .and_then(|host| host.run.as_deref())
+        .and_then(|id| store.snippets.iter().find(|snippet| snippet.id == id))
+        .map(|snippet| snippet.command.trim().to_string())
+        .filter(|command| !command.is_empty());
+    let Some(command) = command else {
+        return;
+    };
+    // 屏幕上有了字、又停了一会儿：提示符出来了。等不到（10 秒）也照样输入。等的时候用户自己敲了键
+    // 就不替他输入（同新建会话的预设，见 `Session::wait_launch`）：命令会拼进他打了一半的那一行
+    let keys = session.keystrokes();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && session.is_alive() {
+        let settled = session
+            .glance()
+            .quiet
+            .is_some_and(|quiet| quiet >= Duration::from_millis(400));
+        if settled || session.keystrokes() != keys {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if session.keystrokes() != keys {
+        crate::daemon::log(&format!("{host}：连接后用户已开始输入，不再运行连接后命令"));
+        return;
+    }
+    session.input(format!("{command}\r").into_bytes());
+}
+
+/// `ssh.import`：读出候选；`apply` 时把勾选的存进主机表（主机表这期间被改过就回 `conflict`），
+/// 密码存进这台主机的密码文件。
+pub(super) fn ssh_import(shared: &Shared, params: &Value) -> Result<Value> {
+    use fr_core::protocol::{ImportSource, SshImportAsk, SshImported};
+    use fr_core::ssh_import::{self, Candidate};
+    let ask: SshImportAsk = serde_json::from_value(params.clone()).map_err(bad)?;
+    let (mut items, skipped) = match ask.source {
+        ImportSource::SshConfig => {
+            let hosts = crate::sshx::config::hosts().into_iter();
+            (hosts.map(ssh_import::from_config).collect(), 0)
+        }
+        ImportSource::Electerm => ssh_import::parse_electerm(&ask.text).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BadRequest,
+                tr("所选文件不是 electerm 导出的书签"),
+            )
+        })?,
+    };
+    let store = shared.workspaces.get();
+    ssh_import::settle(&mut items, &store.hosts);
+    let mut done = SshImported {
+        skipped,
+        ..SshImported::default()
+    };
+    if ask.apply {
+        let picked: Vec<Candidate> = match &ask.picks {
+            Some(picks) => (picks.iter())
+                .map(|&at| items.get(at).cloned().ok_or_else(|| bad_param("picks")))
+                .collect::<Result<_>>()?,
+            None => items.iter().filter(|item| item.on).cloned().collect(),
+        };
+        let picked: Vec<Candidate> = picked.into_iter().filter(|item| !item.exists).collect();
+        let plan = ssh_import::plan(&store, &picked, |_| false);
+        for op in &plan.ops {
+            match op {
+                fr_core::store::Op::PutGroup { .. } => done.groups += 1,
+                _ => done.hosts += 1,
+            }
+        }
+        let after = shared.workspaces.apply_at(&plan.ops, Some(store.version))?;
+        // 密码一台一台存：存不了的接着存别的，一起报出来（主机已经加上了，之后可以补存）
+        for (host, secret) in &plan.secrets {
+            let saved =
+                crate::sshx::secrets::set(&shared.ssh_secrets(), &after, &host.id, Some(secret));
+            if let Err(err) = saved {
+                done.unsaved.push(host.name.clone());
+                done.unsaved_error = Some(format!("{err:#}"));
+            }
+        }
+        // 导入前就有的不算这次导入的
+        let before: Vec<bool> = items.iter().map(|item| item.exists).collect();
+        ssh_import::settle(&mut items, &after.hosts);
+        for (item, was) in items.iter_mut().zip(before) {
+            item.imported = item.exists && !was;
+        }
+    }
+    for item in &mut items {
+        item.password = None;
+    }
+    done.items = items;
+    Ok(serde_json::to_value(done)?)
+}
+
+/// `host.secret.*`：名单里的主机存着的密码、口令。只能存、删、问有没有，取只给拨号用。结果都是它
+/// 现在的情况。
+pub(super) fn host_secret(shared: &Shared, request: &Request) -> Result<Value> {
+    let id = required(&request.params, "host")?;
+    let store = shared.workspaces.get();
+    let server = (store.server(&id)).ok_or_else(|| gone(&tf!("未找到主机 {id}", id = id)))?;
+    match request.method.as_str() {
+        m::HOST_SECRET_SET => {
+            let set: HostSecretSet = serde_json::from_value(request.params.clone()).map_err(bad)?;
+            if set.secret.is_empty() {
+                bail!(bad_param("secret"));
+            }
+            // 填的时候是密码还是口令：主机的登录方式在别处改过了就不存，不把密码存成口令
+            let kind = match server.password_auth {
+                true => SecretKind::Password,
+                false => SecretKind::Passphrase,
+            };
+            if set.kind.is_some_and(|given| given != kind) {
+                bail!(ApiError::new(
+                    ErrorCode::Conflict,
+                    tr("主机的登录方式已更改。请重新填写。")
+                ));
+            }
+            // 填的时候是给哪个地址、私钥文件的：输入以后别处改过就不存（旧地址的密码不交给新地址）
+            let now = crate::secrets::binding_of(server);
+            if set.binding.as_ref().is_some_and(|given| *given != now) {
+                bail!(ApiError::new(
+                    ErrorCode::Conflict,
+                    tr("主机的地址或登录方式已更改。请重新填写。")
+                ));
+            }
+            match set.keep_usable {
+                true => drop(shared.secrets.set_unless_usable(server, &set.secret)?),
+                false => shared.secrets.set(server, &set.secret)?,
+            }
+            // 存了新的：这次运行里输入过的那个不再排在它前面
+            shared.hosts.forget(&id);
+        }
+        m::HOST_SECRET_DELETE => {
+            shared.secrets.delete(&id)?;
+            shared.hosts.forget(&id);
+        }
+        _ => {}
+    }
+    let status = shared.secrets.status(server);
+    Ok(serde_json::to_value(HostSecret { status })?)
+}
+
+/// SSH 页的端口转发（见 [`crate::sshx::forward`]）。
+pub(super) fn ssh_forward_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+) -> Result<Value> {
+    use fr_core::store::Op;
+    let id = request.id;
+    let ask: fr_core::protocol::ForwardAsk = serde_json::from_value(request.params).map_err(bad)?;
+    let store = shared.workspaces.get();
+    let saved = store.forwards.iter().find(|forward| forward.id == ask.id);
+    let mut forward = saved.cloned().ok_or_else(|| gone(tr("未找到端口转发")))?;
+    match request.method.as_str() {
+        m::SSH_FORWARD_START | m::SSH_FORWARD_STOP => {
+            // 监听在打开它的电脑上的：那边的 Kuai 开着两段才算转发，这台开不了
+            if forward.client && request.method == m::SSH_FORWARD_START {
+                return Err(ApiError::new(
+                    ErrorCode::BadRequest,
+                    tr("此转发监听在打开它的电脑上，只能在该电脑的 Kuai 中开始"),
+                )
+                .into());
+            }
+            forward.on = request.method == m::SSH_FORWARD_START;
+            let store = shared.workspaces.apply(&[Op::PutForward { forward }])?;
+            // 上次没连上的不留着：重新起，要密码时问这个客户端
+            shared.forwards.forget(&ask.id);
+            shared.sync_forwards(Some((conn, ask.secrets)));
+            Ok(serde_json::to_value(store)?)
+        }
+        "ssh.forward.open" => {
+            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+            secrets.extend(ask.secrets);
+            let dial = crate::sshx::sftp::Dial {
+                store,
+                secrets,
+                conn: conn.id,
+                env: conn.env(),
+                helper: own_exe()?,
+                run: shared.ssh_run_dir(),
+            };
+            // 取消（`cancel`、客户端断开）时结束它
+            let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
+            let mut up = |port: u16| {
+                let opened = Response {
+                    id,
+                    chunk: true,
+                    result: Some(json!({ "port": port })),
+                    ..Default::default()
+                };
+                conn.send(&opened, &[]);
+            };
+            let ended = crate::sshx::forward::open(&dial, &forward, &spawned, &mut up);
+            conn.running.locked().remove(&id);
+            ended.map(|()| json!({}))
+        }
+        other => Err(unknown(other)),
+    }
+}
+
+/// 主机的负载（见 [`crate::sshx::load`]）：每一轮回一份，ssh 结束了才算完。
+pub(super) fn ssh_load_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+) -> Result<Value> {
+    let id = request.id;
+    let ask: fr_core::protocol::SshLoadAsk = serde_json::from_value(request.params).map_err(bad)?;
+    let store = shared.workspaces.get();
+    let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+    secrets.extend(ask.secrets);
+    let dial = crate::sshx::sftp::Dial {
+        store,
+        secrets,
+        conn: conn.id,
+        env: conn.env(),
+        helper: own_exe()?,
+        run: shared.ssh_run_dir(),
+    };
+    // 取消（`cancel`、客户端断开）时结束它
+    let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
+    let mut each = |load: fr_core::protocol::SshLoad| {
+        let round = Response {
+            id,
+            chunk: true,
+            result: serde_json::to_value(load).ok(),
+            ..Default::default()
+        };
+        conn.send(&round, &[]);
+    };
+    let ended = crate::sshx::load::watch(&dial, &ask.host, &spawned, &mut each);
+    conn.running.locked().remove(&id);
+    ended.map(|supported| json!({ "supported": supported }))
+}
+
+/// SSH 页的「密钥」（见 [`crate::sshx::keys`]）：装到主机以外的都返回新的一份。
+pub(super) fn ssh_key_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    payload: &[u8],
+) -> Result<Value> {
+    use crate::sshx::keys;
+    let ask: fr_core::protocol::SshKeyAsk = serde_json::from_value(request.params).map_err(bad)?;
+    let dir = keys::dir();
+    // 新建、导入的：实际存下的名字（导入重名的在后面加了序号）
+    let saved = match request.method.as_str() {
+        "ssh.key.list" => None,
+        "ssh.key.create" => {
+            keys::generate(&dir, &ask.name, &ask.kind, &ask.passphrase)?;
+            Some(ask.name.clone())
+        }
+        "ssh.key.import" => Some(keys::import(&dir, &ask.name, payload, &ask.public)?),
+        "ssh.key.install" => {
+            let store = shared.workspaces.get();
+            let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+            secrets.extend(ask.secrets);
+            let dial = crate::sshx::sftp::Dial {
+                store,
+                secrets,
+                conn: conn.id,
+                env: conn.env(),
+                helper: own_exe()?,
+                run: shared.ssh_run_dir(),
+            };
+            keys::install(&dial, &dir, &ask.name, &ask.host)?;
+            return Ok(json!({}));
+        }
+        other => return Err(unknown(other)),
+    };
+    let mut reply = json!({ "items": keys::list(&dir) });
+    if let Some(name) = saved {
+        reply["name"] = name.into();
+    }
+    Ok(reply)
+}
+
+/// SSH 页的主机当手机的跳板机（见 [`crate::sshx::phone`]）。
+pub(super) fn ssh_pair_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+) -> Result<Value> {
+    let ask: fr_core::pair::SshJump = serde_json::from_value(request.params).map_err(bad)?;
+    let store = shared.workspaces.get();
+    let secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+    let dial = crate::sshx::sftp::Dial {
+        store,
+        secrets,
+        conn: conn.id,
+        env: conn.env(),
+        helper: own_exe()?,
+        run: shared.ssh_run_dir(),
+    };
+    crate::sshx::phone::request(&dial, &request.method, ask)
+}
+
+/// SSH 页的「文件」：主机上的经 SFTP，这台电脑自己的直接读写。
+pub(super) fn sftp_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    payload: &[u8],
+) -> Result<(Value, Vec<u8>)> {
+    use crate::sshx::sftp;
+    use fr_core::protocol::{SftpAsk, SftpCopy, SftpHandle};
+    let id = request.id;
+    let done = |result: Value| Ok((result, Vec::new()));
+    let pool = &conn.sftp;
+    // 打开着的文件：不用再连
+    if matches!(
+        request.method.as_str(),
+        "sftp.read" | "sftp.write" | "sftp.close"
+    ) {
+        let ask: SftpHandle = serde_json::from_value(request.params).map_err(bad)?;
+        return match request.method.as_str() {
+            "sftp.read" => Ok((json!({}), sftp::read(pool, ask.handle)?)),
+            "sftp.write" => sftp::write(pool, ask.handle, payload).and_then(|()| done(json!({}))),
+            _ => sftp::close(pool, ask.handle, ask.from.as_ref()).and_then(|()| done(json!({}))),
+        };
+    }
+    // 这台电脑存着的密码，加上客户端带来的（这次连接期间输入的）
+    let dial = |carried| {
+        let store = shared.workspaces.get();
+        let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+        secrets.extend(conn.sftp.remember(carried));
+        Ok::<_, anyhow::Error>(sftp::Dial {
+            store,
+            secrets,
+            conn: conn.id,
+            env: conn.env(),
+            helper: own_exe()?,
+            run: shared.ssh_run_dir(),
+        })
+    };
+    if request.method == "sftp.copy" {
+        let mut ask: SftpCopy = serde_json::from_value(request.params).map_err(bad)?;
+        let dial = dial(std::mem::take(&mut ask.secrets))?;
+        let job = pool.begin(id);
+        let mut progress = |step| {
+            let update = Response {
+                id,
+                chunk: true,
+                result: Some(json!(step)),
+                ..Default::default()
+            };
+            // 只留最新的一条：对方收得慢时不越积越多
+            conn.out.push_latest(id, &update, &[]);
+        };
+        let (files, bytes) = sftp::copy(pool, &dial, &ask, &job, &mut progress)?;
+        return done(json!({ "files": files, "bytes": bytes }));
+    }
+    let mut ask: SftpAsk = serde_json::from_value(request.params).map_err(bad)?;
+    let dial = dial(std::mem::take(&mut ask.secrets))?;
+    let place = &ask.place;
+    let result = match request.method.as_str() {
+        "sftp.list" => serde_json::to_value(sftp::list(pool, &dial, place)?)?,
+        "sftp.stat" => json!({ "entry": sftp::stat(pool, &dial, place)? }),
+        "sftp.mkdir" => sftp::mkdir(pool, &dial, place).map(|()| json!({}))?,
+        "sftp.remove" => sftp::remove(pool, &dial, place).map(|()| json!({}))?,
+        "sftp.rename" => {
+            let to = ask.to.as_deref().ok_or_else(|| bad_param("to"))?;
+            sftp::rename(pool, &dial, place, to, ask.replace).map(|()| json!({}))?
+        }
+        "sftp.chmod" => {
+            let mode = ask.mode.ok_or_else(|| bad_param("mode"))?;
+            sftp::chmod(pool, &dial, place, mode).map(|()| json!({}))?
+        }
+        "sftp.open" => {
+            let (handle, entry) = sftp::open(pool, &dial, place, ask.write)?;
+            json!({ "handle": handle, "entry": entry })
+        }
+        other => return Err(unknown(other)),
+    };
+    done(result)
+}

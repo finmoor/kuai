@@ -1,0 +1,833 @@
+//! 分派出去的各类请求：订阅、仓库、终端、归档、守护进程日志、对话、文件、工作树和 git。
+
+use super::*;
+
+/// `scope.open`：在这条链路上开一个虚拟连接。握手和单独连上来的一样（主版本对得上才开）。
+pub(super) fn open_scope(
+    shared: &Shared,
+    root: &Conn,
+    wire: &Wire,
+    scopes: &mut HashMap<Scope, (Arc<Conn>, Watchers)>,
+    params: Value,
+) -> Result<Value> {
+    let open: ScopeOpen = serde_json::from_value(params).map_err(bad)?;
+    if open.scope == protocol::ROOT || scopes.contains_key(&open.scope) {
+        bail!(bad_param("scope"));
+    }
+    let lang = Lang::parse(&open.lang);
+    let _lang = fr_core::i18n::scoped(lang);
+    let greeted = hello(
+        shared,
+        &HelloAsk {
+            api: open.api,
+            client: open.client.clone(),
+            ..Default::default()
+        },
+    )?;
+    let conn = Conn::join(shared, wire.outbox(open.scope), Some(root), Arc::new(|| {}));
+    *conn.lang.locked() = lang;
+    shared.events.set_legacy(conn.id, before_agy(&open.client));
+    *conn.client.locked() = open.client;
+    root.carrier.store(true, Ordering::Relaxed);
+    scopes.insert(open.scope, (conn, Watchers::new()));
+    Ok(greeted)
+}
+
+/// `events.subscribe`：各主题推快照（或者补发 `since` 以后的改动），之后推改动，直到取消或断开。
+pub(super) fn subscribe(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    id: u64,
+    params: Value,
+) -> Result<()> {
+    let mut ask: Subscribe = serde_json::from_value(params).map_err(bad)?;
+    ask.topics.sort();
+    ask.topics.dedup();
+    if ask.topics.is_empty() {
+        bail!(bad_param("topics"));
+    }
+    if ask.topics.contains(&Topic::Repo) {
+        // 一个订阅只订一个仓库，不和别的主题混
+        let (true, Some(path)) = (ask.topics.len() == 1, ask.repo) else {
+            bail!(bad_param("repo"));
+        };
+        subscribe_repo(shared, conn, id, path, ask.summary);
+        return Ok(());
+    }
+    let (events, out) = (&shared.events, &conn.out);
+    for topic in ask.topics {
+        let since = ask.since.get(&topic).copied();
+        match topic {
+            Topic::State => shared.workspaces.join(events, conn.id, id, out, since),
+            Topic::Tasks => shared.tasks.join(events, conn.id, id, out, since),
+            Topic::Archives => shared.archive.join(events, conn.id, id, out, since),
+            Topic::Sessions => shared.terms.join(events, conn.id, id, out, since),
+            Topic::Repo => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+/// `operation.wait`（写的请求也是）：一个流，变了推一块（最快 0.2 秒一块），做完了马上以最后的样子
+/// 结束。`cancel` 只是不等了，操作照做。
+pub(super) fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
+    let flag = Arc::new(AtomicBool::new(false));
+    conn.running.locked().insert(id, Stop::Flag(flag.clone()));
+    let conn = conn.clone();
+    std::thread::spawn(move || {
+        let mut seen = 0;
+        loop {
+            let (now, version) = op.wait(seen, Duration::from_millis(500));
+            if flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if now.done {
+                conn.running.locked().remove(&id);
+                return conn.reply(id, serde_json::to_value(now).map_err(Into::into));
+            }
+            if version > seen {
+                seen = version;
+                let chunk = Response {
+                    id,
+                    chunk: true,
+                    result: serde_json::to_value(now).ok(),
+                    ..Default::default()
+                };
+                conn.out.push_latest(id, &chunk, &[]);
+                op.wait_done(Duration::from_millis(200));
+            }
+        }
+        conn.running.locked().remove(&id);
+    });
+}
+
+/// 仓库的读请求：都要跑 git、可能等 git，在自己的线程里做；`cancel` 停下等的。
+pub(super) fn repo_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    payload: Vec<u8>,
+) {
+    let id = request.id;
+    let flag = Arc::new(AtomicBool::new(false));
+    conn.running.locked().insert(id, Stop::Flag(flag.clone()));
+    let (repos, conn) = (shared.repos.clone(), conn.clone());
+    let lang = fr_core::i18n::lang();
+    std::thread::spawn(move || {
+        let _lang = fr_core::i18n::scoped(Some(lang));
+        let result = repos.handle(&request.method, request.params, payload, &flag);
+        conn.running.locked().remove(&id);
+        match result {
+            Ok((result, payload)) => {
+                let response = Response {
+                    id,
+                    result: Some(result),
+                    bytes: payload.len() as u64,
+                    ..Default::default()
+                };
+                conn.send(&response, &payload);
+            }
+            Err(err) => conn.reply(id, Err(err)),
+        }
+    });
+}
+
+/// 订阅一个仓库：在自己的线程里读第一遍（不挡这条连接上的别的请求），读完再登记，第一条就是
+/// 读到的快照。读的时候取消了就不登记。
+pub(super) fn subscribe_repo(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    id: u64,
+    path: String,
+    summary: bool,
+) {
+    let flag = Arc::new(AtomicBool::new(false));
+    conn.running.locked().insert(id, Stop::Flag(flag.clone()));
+    let (shared, conn) = (shared.clone(), conn.clone());
+    let lang = fr_core::i18n::lang();
+    std::thread::spawn(move || {
+        let _lang = fr_core::i18n::scoped(Some(lang));
+        let opened = shared.repos.open(&path);
+        // 持着这把锁登记：取消要么在这之前（看到标记），要么在这之后（退订掉刚登记的）
+        let mut running = conn.running.locked();
+        running.remove(&id);
+        if flag.load(Ordering::Relaxed) {
+            drop(running);
+            // 先放掉手上的：收拾时还被人拿着的不收（见 `Repos::tidy`）
+            drop(opened);
+            shared.repos.tidy();
+            return;
+        }
+        match opened {
+            Ok(model) => model.join(&shared.events, conn.id, id, &conn.out, summary),
+            Err(err) => {
+                drop(running);
+                conn.reply(id, Err(err));
+            }
+        }
+    });
+}
+
+/// `session.archive`：存下再结束。对话会话没说过话、没什么可存的回 `{}`。没给名字用会话起的名字。
+pub(super) fn archive_session(shared: &Shared, id: &str, name: &str) -> Result<Value> {
+    let given = match name.trim().is_empty() {
+        true => (shared.terms.sessions().into_iter())
+            .find(|info| info.term == id)
+            .map(|info| info.name)
+            .unwrap_or_default(),
+        false => name.to_string(),
+    };
+    let name = given.as_str();
+    if fr_core::agent::is_agent_id(id) {
+        // 归档条目存成了才结束会话；存不成时会话照旧在线
+        let saved = (shared.agents).archive(id, |info| shared.archive.save_agent(info, name))?;
+        return match saved {
+            Some(info) => Ok(serde_json::to_value(info)?),
+            None => Ok(json!({})),
+        };
+    }
+    Ok(serde_json::to_value(archive_term(shared, id, name)?)?)
+}
+
+/// 存下终端的画面再结束它。定时任务的终端不归档。
+pub(super) fn archive_term(
+    shared: &Shared,
+    term: &str,
+    name: &str,
+) -> Result<fr_core::protocol::Archived> {
+    let session = shared
+        .terms
+        .get(term)
+        .ok_or_else(|| gone(tr("终端已结束")))?;
+    if shared.tasks.owns(&session) {
+        bail!(ApiError::new(
+            ErrorCode::Conflict,
+            tr("此终端由定时任务运行。请在「定时任务」页结束。")
+        ));
+    }
+    let saved = shared
+        .archive
+        .save(
+            &session,
+            fr_core::protocol::ArchiveReason::Manual,
+            name,
+            true,
+        )?
+        .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("当前主机未开启归档")))?;
+    session.discard();
+    shared.terms.close(term);
+    Ok(saved)
+}
+
+/// `term.capture`、`term.send`、`term.keys`。
+pub(super) fn term_request(shared: &Shared, request: Request) -> Result<Value> {
+    let session = |term: &str| {
+        (shared.terms.get(term))
+            .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))
+    };
+    match request.method.as_str() {
+        m::TERM_CAPTURE => {
+            let ask: TermCapture = serde_json::from_value(request.params).map_err(bad)?;
+            Ok(json!({ "text": session(&ask.term)?.capture(&ask) }))
+        }
+        m::TERM_SEND => {
+            let ask: TermSend = serde_json::from_value(request.params).map_err(bad)?;
+            session(&ask.term)?.send(&ask.text, ask.paste, ask.enter);
+            Ok(json!({}))
+        }
+        _ => {
+            let ask: TermKeys = serde_json::from_value(request.params).map_err(bad)?;
+            session(&ask.term)?.keys(&ask.keys)?;
+            Ok(json!({}))
+        }
+    }
+}
+
+/// `daemon.log`：不跟着时回一次；跟着时先推已有的，之后新写的接着推，直到取消或断开。
+pub(super) fn daemon_log(conn: &Arc<Conn>, id: u64, params: Value) {
+    let ask = match serde_json::from_value::<LogAsk>(params) {
+        Ok(ask) => ask,
+        Err(err) => return conn.reply(id, Err(bad(err))),
+    };
+    // 先登记再起线程：马上来的取消也停得下
+    let stop = Arc::new(AtomicBool::new(false));
+    if ask.follow {
+        (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
+    }
+    let conn = conn.clone();
+    spawn(move || {
+        let chunk = |lines| Response {
+            id,
+            chunk: true,
+            result: serde_json::to_value(LogLines { lines }).ok(),
+            ..Default::default()
+        };
+        let read = crate::daemon::Paths::new()
+            .map(|paths| paths.log())
+            .and_then(|path| Ok((crate::inspect::read(&path, &ask)?, path)));
+        match read {
+            Err(err) => conn.reply(id, Err(err)),
+            Ok(((lines, _, _), _)) if !ask.follow => {
+                conn.reply(id, Ok(json!(LogLines { lines })));
+            }
+            Ok(((lines, offset, last), path)) => {
+                conn.send(&chunk(lines), &[]);
+                crate::inspect::follow(&path, offset, ask.since, last, &stop, |lines| {
+                    conn.send(&chunk(lines), &[]);
+                    !conn.out.is_closed()
+                });
+            }
+        }
+        conn.running.locked().remove(&id);
+    });
+}
+
+/// 马上就有结果的那些方法。
+pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
+    let param = |name: &str| request.params.get(name).and_then(Value::as_str);
+    match request.method.as_str() {
+        // 只用来测往返延迟
+        m::PING => Ok(json!({})),
+        m::DAEMON_INFO => Ok(serde_json::to_value(shared.info())?),
+        "state.get" => Ok(serde_json::to_value(shared.workspaces.get())?),
+        m::SSH_SECRET_SET | m::SSH_SECRET_DELETE => {
+            let host = param("host").filter(|host| !host.is_empty());
+            let host = host.ok_or_else(|| bad_param("host"))?;
+            let secret = match request.method == m::SSH_SECRET_SET {
+                true => Some(param("secret").ok_or_else(|| bad_param("secret"))?),
+                false => None,
+            };
+            let store = shared.workspaces.get();
+            let hosts = crate::sshx::secrets::set(&shared.ssh_secrets(), &store, host, secret)?;
+            // 存了新的、清除了：这次连接期间输入过的、客户端带来过的不再用
+            shared.ssh_forget_cached(&[host.to_string()]);
+            Ok(json!({ "items": hosts }))
+        }
+        m::SSH_SECRET_LIST => {
+            let store = shared.workspaces.get();
+            let saved = crate::sshx::secrets::saved(&shared.ssh_secrets(), &store);
+            Ok(json!({ "items": saved }))
+        }
+        m::HOST_SECRET_SET | m::HOST_SECRET_DELETE | m::HOST_SECRET_STATUS => {
+            host_secret(shared, request)
+        }
+        m::SSH_FORWARD_STATES => Ok(json!({ "items": shared.forwards.states() })),
+        m::SSH_CONFIG_LIST => Ok(json!({ "items": crate::sshx::config::hosts() })),
+        "term.record" => {
+            let session = shared.terms.get(param("term").unwrap_or_default());
+            let session = session.ok_or_else(|| gone(tr("终端已结束")))?;
+            let on = request.params.get("on").and_then(Value::as_bool);
+            // 文件名用主机的名字；主机表里已经没有的用 id
+            let host = session.ssh.as_ref().map(|link| link.host().to_string());
+            let host = host.unwrap_or_default();
+            let name = match shared.workspaces.get().host_route(&host) {
+                Ok((target, _)) if !target.name.trim().is_empty() => target.name,
+                _ => host,
+            };
+            Ok(serde_json::to_value(
+                session.record(on.unwrap_or(false), &name)?,
+            )?)
+        }
+        "task.get" => Ok(serde_json::to_value(shared.tasks.get())?),
+        "daemon.status" => Ok(serde_json::to_value(shared.status())?),
+        "autostart.set" => {
+            let on = request
+                .params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::autostart::set(on)?;
+            Ok(serde_json::to_value(shared.status())?)
+        }
+        "dir.list" => Ok(serde_json::to_value(crate::dirs::list_dir(
+            param("path").unwrap_or(""),
+            request
+                .params
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )?)?),
+        m::ARCHIVE_LIST => Ok(json!({ "items": shared.archive.list() })),
+        m::DROP_LIST => Ok(json!({ "items": files::list(&shared.drop_dir) })),
+        m::DROP_DELETE => {
+            files::delete(&shared.drop_dir, &required(&request.params, "name")?)?;
+            Ok(json!({}))
+        }
+        m::DAEMON_PATHS => Ok(json!({ "items": crate::inspect::paths(shared) })),
+        m::SSH_IMPORT => ssh_import(shared, &request.params),
+        m::TERM_PROGRAMS => Ok(json!({
+            "items": shared.terms.programs(param("term").unwrap_or_default())
+        })),
+        m::TERM_HOOK => {
+            let hook: fr_core::protocol::TermHook =
+                serde_json::from_value(request.params.clone()).map_err(bad)?;
+            if let Some(session) = shared.terms.get(&hook.term) {
+                session.hook(&hook.program, hook.event);
+            }
+            Ok(json!({}))
+        }
+        other => Err(unknown(other)),
+    }
+}
+
+/// 对话会话的请求。要启动程序、读文件的放到自己的线程里。
+pub(super) fn agent_request(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    request: Request,
+    method: &str,
+) {
+    use fr_core::agent;
+    let id = request.id;
+    let text = |name: &str| {
+        request
+            .params
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let agents = shared.agents.clone();
+    let reply = |result: Result<()>| conn.reply(id, result.map(|()| json!({})));
+    match method {
+        "chat.watch" => match agents.watch(conn.id, id, &text("id"), &conn.out) {
+            Ok(true) => {}
+            // 归档了的：整份推完就结束
+            Ok(false) => conn.reply(id, Ok(json!({}))),
+            Err(err) => conn.reply(id, Err(err)),
+        },
+        "chat.cancel" => reply(agents.stop(&text("id"))),
+        "chat.unqueue" => conn.reply(
+            id,
+            agents
+                .unqueue(&text("id"), &text("queued"))
+                .map(|(text, images)| json!({ "text": text, "images": images })),
+        ),
+        "chat.set" => reply(
+            serde_json::from_value::<agent::Set>(request.params.clone())
+                .map_err(bad)
+                .and_then(|set| agents.set(set)),
+        ),
+        "chat.history" => conn.reply(
+            id,
+            serde_json::from_value::<agent::HistoryAsk>(request.params.clone())
+                .map_err(bad)
+                .and_then(|ask| agents.history(&ask))
+                .and_then(|history| Ok(serde_json::to_value(history)?)),
+        ),
+        "chat.image" => {
+            let (session, image) = (text("id"), text("image"));
+            let conn = conn.clone();
+            spawn(move || match agents.image(&session, &image) {
+                Ok((mime, bytes)) => {
+                    let response = Response {
+                        id,
+                        result: Some(json!({ "mime": mime })),
+                        bytes: bytes.len() as u64,
+                        ..Default::default()
+                    };
+                    conn.send(&response, &bytes);
+                }
+                Err(err) => conn.reply(id, Err(err)),
+            });
+        }
+        _ => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let method = method.to_string();
+            let params = request.params;
+            spawn(move || {
+                let result: Result<Value> = match method.as_str() {
+                    "chat.open" => serde_json::from_value::<agent::Open>(params)
+                        .map_err(bad)
+                        .and_then(|open| {
+                            // 新开工作树、继续归档的（工作树删了要建回来）：照那个仓库的设置
+                            let store = shared.workspaces.get();
+                            let setup = match (&open.worktree, open.archive.is_empty()) {
+                                (Some(_), _) => Some(store.worktree_of(&open.cwd, cfg!(windows))),
+                                (None, false) => (shared.archive.agent_entry(&open.archive).ok())
+                                    .and_then(|info| info.made)
+                                    .map(|made| store.worktree_of(&made.repo, cfg!(windows))),
+                                (None, true) => None,
+                            };
+                            agents.open_with(
+                                open,
+                                setup,
+                                Some(&shared.archive),
+                                &conn.env(),
+                                Some(&shared.repos),
+                            )
+                        })
+                        .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),
+                    "chat.send" => serde_json::from_value::<agent::Send>(params)
+                        .map_err(bad)
+                        .and_then(|send| agents.send(send))
+                        .and_then(|id| Ok(serde_json::to_value(agent::Sent { id })?)),
+                    "chat.answer" => serde_json::from_value::<agent::Answer>(params)
+                        .map_err(bad)
+                        .and_then(|answer| agents.answer(answer))
+                        .map(|()| json!({})),
+                    "chat.caps" => serde_json::from_value::<agent::CapsAsk>(params)
+                        .map_err(bad)
+                        .and_then(|ask| agents.caps(&ask))
+                        .and_then(|caps| Ok(serde_json::to_value(caps)?)),
+                    "chat.files" => serde_json::from_value::<agent::FilesAsk>(params)
+                        .map_err(bad)
+                        .and_then(|ask| crate::agent::files(&ask))
+                        .and_then(|files| Ok(serde_json::to_value(files)?)),
+                    "quota.get" => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
+                        .map_err(bad)
+                        .map(|ask| crate::agent::quota::get(&ask))
+                        .and_then(|quota| Ok(serde_json::to_value(quota)?)),
+                    other => Err(unknown(other)),
+                };
+                conn.reply(id, result);
+            });
+        }
+    }
+}
+
+/// 仓库里的文件（文件页用）：返回结果和跟在后面的原始字节。
+pub(super) fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec<u8>)> {
+    use fr_core::files;
+    let text = |name: &str| {
+        request
+            .params
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let number = |name: &str| request.params.get(name).and_then(Value::as_u64);
+    let flag = |name: &str| request.params.get(name).and_then(Value::as_bool) == Some(true);
+    let (repo, path) = (text("repo"), text("path"));
+    let done = |result: Value| Ok((result, Vec::new()));
+    // 只认仓库里的（本机网页服务、Markdown 预览读的）
+    let confine = flag("confine");
+    match request.method.as_str() {
+        "fs.list" if confine => done(json!({ "items": files::list_confined(repo, path)? })),
+        "fs.list" => done(json!({ "items": files::list_with(repo, path, flag("all"))? })),
+        "repo.subrepos" => done(serde_json::to_value(files::find_repos(repo)?)?),
+        "fs.stat" if confine => done(serde_json::to_value(files::stat_confined(repo, path)?)?),
+        "fs.stat" => done(serde_json::to_value(files::stat(repo, path)?)?),
+        "fs.read" => {
+            let (offset, len) = (number("offset").unwrap_or(0), number("len"));
+            let len = len.unwrap_or(files::READ_MAX);
+            let read = match confine {
+                true => files::read_confined,
+                false => files::read,
+            };
+            let (stat, bytes) = read(repo, path, offset, len, number("whole"))?;
+            Ok((serde_json::to_value(stat)?, bytes))
+        }
+        "fs.write" => {
+            let params: FsWrite = serde_json::from_value(request.params.clone()).map_err(bad)?;
+            done(serde_json::to_value(files::write(&params, payload)?)?)
+        }
+        // `mode`：建的时候就按它定权限（能力 `fs_mode`）
+        "fs.mkdir" => files::make_dir_mode(repo, path, number("mode").map(|mode| mode as u32))
+            .and_then(|()| done(json!({}))),
+        "fs.sync" => done(serde_json::to_value(files::sync(repo, path)?)?),
+        "fs.remove" => match (text("kind"), flag("shallow")) {
+            ("file", _) => files::remove_kind(repo, path, false),
+            ("dir", _) => files::remove_kind(repo, path, true),
+            (_, true) => files::remove_shallow(repo, path),
+            (_, false) => files::remove(repo, path),
+        }
+        .and_then(|()| done(json!({}))),
+        "fs.rename" => match flag("replace") {
+            true => files::rename_over(repo, path, text("to")),
+            false => files::rename(repo, path, text("to")),
+        }
+        .and_then(|()| done(json!({}))),
+        // `id`：只写身份是它的那个文件，路径上已换成别的就拒绝（映射盘上开着旧文件的程序）
+        "fs.pwrite" if flag("append") => {
+            let id = number("id").unwrap_or(0);
+            done(serde_json::to_value(files::append(
+                repo, path, payload, id,
+            )?)?)
+        }
+        "fs.pwrite" => {
+            let (offset, id) = (number("offset").unwrap_or(0), number("id").unwrap_or(0));
+            let stat = files::write_at(repo, path, offset, payload, flag("create"), id)?;
+            done(serde_json::to_value(stat)?)
+        }
+        "fs.chmod" => {
+            let mode = number("mode").ok_or_else(|| bad_param("mode"))?;
+            done(serde_json::to_value(files::set_mode(
+                repo,
+                path,
+                mode as u32,
+            )?)?)
+        }
+        "fs.resize" => {
+            let size = number("size").ok_or_else(|| bad_param("size"))?;
+            done(serde_json::to_value(files::resize_mode(
+                repo,
+                path,
+                size,
+                flag("new"),
+                number("mode").map(|mode| mode as u32),
+                number("id").unwrap_or(0),
+            )?)?)
+        }
+        "fs.touch" => {
+            let mtime = number("mtime").ok_or_else(|| bad_param("mtime"))?;
+            done(serde_json::to_value(files::set_mtime(repo, path, mtime)?)?)
+        }
+        "fs.space" => done(serde_json::to_value(files::space(repo)?)?),
+        other => Err(unknown(other)),
+    }
+}
+
+pub(super) fn term_params(request: &Request) -> Result<TermParams> {
+    serde_json::from_value(request.params.clone()).map_err(bad)
+}
+
+/// 终端里的 shell 多带的环境变量：这条连接转发了 ssh-agent 的话，给它一个不随连接变的地址。
+/// 会话 `id` 为它新建的工作树（[`fr_core::protocol::TermInfo::made`]）。
+pub(super) fn made_of(shared: &Shared, id: &str) -> Option<fr_core::worktree::Made> {
+    (shared.terms.sessions().into_iter())
+        .find(|info| info.term == id)
+        .and_then(|info| info.made)
+}
+
+/// 还有会话开在工作树 `path` 里：别动它。
+pub(super) fn worktree_busy(shared: &Shared, path: &str) -> bool {
+    (shared.terms.sessions().iter()).any(|info| fr_core::worktree::inside(&info.cwd, path))
+}
+
+/// 会话结束了：为它新建的工作树按仓库的设置处理（见 [`crate::worktree::after_end`]）。
+pub(super) fn worktree_after(shared: &Shared, made: Option<fr_core::worktree::Made>) {
+    if let Some(made) = made {
+        let busy = worktree_busy(shared, &made.path);
+        crate::worktree::after_end(&shared.workspaces.get(), &made, busy);
+    }
+}
+
+/// `worktree.*`（见 `crate::worktree`）：要跑 git，在自己的线程里。
+pub(super) fn worktree_request(shared: &Shared, method: &str, params: Value) -> Result<Value> {
+    match method {
+        m::WORKTREE_STATUS => {
+            let made: fr_core::worktree::Made = serde_json::from_value(params).map_err(bad)?;
+            Ok(serde_json::to_value(crate::worktree::status(&made)?)?)
+        }
+        m::WORKTREE_REMOVE => {
+            let path = required(&params, "path")?;
+            // 没给仓库（命令行只给目录）：问 git 它的主工作树
+            let repo = match required(&params, "repo") {
+                Ok(repo) => repo,
+                Err(_) => crate::worktree::main_of(&path)?,
+            };
+            if worktree_busy(shared, &path) {
+                bail!(ApiError::new(
+                    ErrorCode::Conflict,
+                    tr("此工作树中仍有会话，请先结束")
+                ));
+            }
+            crate::worktree::remove_keep_branch(&repo, &path)?;
+            Ok(json!({}))
+        }
+        _ => {
+            let repo = required(&params, "repo")?;
+            Ok(json!({ "items": crate::worktree::list(&repo)? }))
+        }
+    }
+}
+
+/// `term.open` 带 `worktree`（按仓库的设置新开工作树、拷文件，见 `crate::worktree`）或 `made`（继续
+/// 归档的会话：工作树删了照分支建回来），终端开在里面；建了的、仓库设了准备命令的先输入它，运行完再
+/// 输入要运行的命令。
+pub(super) fn term_open_worktree(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    id: u64,
+    mut params: TermOpen,
+) -> Result<()> {
+    let (new, old) = (params.worktree.take(), params.made.take());
+    // 同名的会话已经有了（连着点了两次）：只接上，不再建工作树
+    if (shared.terms.keys()).contains(&crate::term::session_key(&params.key)) {
+        let env = term_env(shared, conn);
+        (shared.terms).open_made(&params, None, env, conn.caller(id), &conn.out)?;
+        return Ok(());
+    }
+    let store = shared.workspaces.get();
+    // 第三项：刚建的（开不成要删）；第四项：要运行准备命令（刚建的、建回来的）
+    let (made, setup, fresh, prep) = match (new, old) {
+        (Some(new), _) => {
+            let setup = store.worktree_of(&params.cwd, cfg!(windows));
+            // 和 Git 页的写一样：用这个客户端的 git 环境获取，在仓库的写锁里建
+            let (made, failed) = (shared.repos).with_write_lock(Path::new(&params.cwd), || {
+                crate::worktree::for_session(&params.cwd, &new, &setup, &conn.env())
+            })?;
+            log_failed(&made, &failed);
+            (made, setup, true, true)
+        }
+        (None, Some(old)) => {
+            let setup = store.worktree_of(&old.repo, cfg!(windows));
+            let (failed, again) = crate::worktree::restore(&old, &setup)?;
+            log_failed(&old, &failed);
+            (old, setup, false, again)
+        }
+        (None, None) => unreachable!("只有带 worktree、made 的才到这里"),
+    };
+    params.cwd = made.path.clone();
+    let mut env = term_env(shared, conn);
+    if let Some(first) = &params.launch {
+        env.push((fr_core::task::PROMPT_ENV.to_string(), first.prompt.clone()));
+    }
+    let opened = repo_vars_launch(&mut params, &shared.workspaces.get()).and_then(|()| {
+        (shared.terms).open_made(&params, Some(made.clone()), env, conn.caller(id), &conn.out)
+    });
+    // 开不成：刚建的工作树和分支一起删掉（还没人动过）
+    let created = opened.inspect_err(|_| {
+        if fresh {
+            let repo = std::path::Path::new(&made.repo);
+            crate::worktree::remove(repo, &made.path, Some(&made.branch), Some(&made.base));
+        }
+    })?;
+    if let Some(session) = created {
+        if let Some(archive) = &params.archive {
+            shared.archive.continue_from(&session, archive);
+        }
+        let name = params
+            .start
+            .as_ref()
+            .map_or("", |start| start.name.as_str());
+        match (prep && !setup.prep.is_empty(), params.launch) {
+            (true, first) => {
+                crate::tasks::type_prep(session, setup.prep, first, name, &params.shell)
+            }
+            (false, Some(first)) => crate::tasks::type_first(session, first, name, &params.shell),
+            (false, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// 拷不进工作树的文件记日志（终端里没处写）。
+pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
+    for line in failed {
+        crate::daemon::log(&format!("工作树 {} 拷文件失败：{line}", made.path));
+    }
+}
+
+pub(super) fn term_env(shared: &Shared, conn: &Conn) -> Vec<(String, String)> {
+    let sock = conn.auth_sock.locked().clone();
+    let stable = match (&shared.control, sock) {
+        (Some(control), Some(sock)) => control.auth_sock(&sock),
+        (_, sock) => sock,
+    };
+    stable
+        .map(|sock| vec![("SSH_AUTH_SOCK".to_string(), sock)])
+        .unwrap_or_default()
+}
+
+/// 启动 git，在单独的线程里收输出，处理请求的线程接着读下一个请求。
+pub(super) fn start_git(conn: &Arc<Conn>, request: Request, payload: Vec<u8>) {
+    let id = request.id;
+    let params: GitParams = match serde_json::from_value(request.params).map_err(bad) {
+        Ok(params) => params,
+        Err(err) => return conn.reply(id, Err(err)),
+    };
+    let stdin = (request.bytes > 0).then_some(payload);
+    let on_stderr: Option<OnStderr> = (params.stream && params.progress).then(|| {
+        let out = conn.out.clone();
+        Box::new(move |chunk: &[u8]| {
+            let header = Response {
+                id,
+                chunk: true,
+                err: true,
+                bytes: chunk.len() as u64,
+                ..Default::default()
+            };
+            out.send(&header, chunk);
+        }) as OnStderr
+    });
+    let spawned = exec::spawn_env(
+        Path::new(&params.repo),
+        &params.args,
+        stdin,
+        on_stderr,
+        &conn.env(),
+    );
+    let (process, killer) = match spawned {
+        Ok(started) => started,
+        Err(err) => return conn.reply(id, Err(err)),
+    };
+    conn.running.locked().insert(id, Stop::Kill(killer));
+
+    let conn = conn.clone();
+    spawn(move || {
+        let outcome = if params.stream {
+            process
+                .finish(|chunk| {
+                    let header = Response {
+                        id,
+                        chunk: true,
+                        bytes: chunk.len() as u64,
+                        ..Default::default()
+                    };
+                    conn.send(&header, chunk);
+                })
+                .map(|finished| (finished, Vec::new()))
+        } else {
+            process
+                .collect()
+                .map(|(stdout, finished)| (finished, stdout))
+        };
+        conn.running.locked().remove(&id);
+        match outcome {
+            Ok((finished, stdout)) => {
+                let result = GitResult {
+                    code: finished.code,
+                    stderr: finished.stderr,
+                    ms: finished.elapsed.as_millis() as u64,
+                };
+                let response = Response {
+                    id,
+                    result: Some(serde_json::to_value(result).unwrap_or_default()),
+                    bytes: stdout.len() as u64,
+                    ..Default::default()
+                };
+                conn.send(&response, &stdout);
+            }
+            Err(err) => conn.reply(id, Err(err)),
+        }
+    });
+}
+
+/// 这台电脑上 git 的版本（`git --version` 的输出，没有 git 为空）。每次握手都重新问：常驻进程一直在，主机上
+/// 升级了 git，新连上的客户端要看到新的版本（Git 页按它核对最低版本，见
+/// `fr_core::git::MIN_VERSION`）。不开窗口：Windows 上常驻进程没有控制台，起的 git 会新开一个，
+/// 桌面上闪一下（默认终端是 Windows Terminal 时，远程桌面断开着还会留下接不上的控制台进程），
+/// 命令行每条命令都握一次手。
+pub(super) fn git_version() -> String {
+    version_of(&fr_core::git::program())
+        .or_else(refind_git)
+        .unwrap_or_default()
+}
+
+/// `program --version` 的输出；起不来、出错是 None。
+pub(super) fn version_of(program: &std::ffi::OsStr) -> Option<String> {
+    let mut cmd = Command::new(program);
+    fr_core::ssh::no_window(&mut cmd);
+    cmd.arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// 起不来 git 时再找一次，找到了回它的 `--version`。Windows：常驻进程启动以后才装的 git 不在它自己的
+/// PATH 里，照注册表现在的 PATH 找；找到了以后起 git 都用它（[`fr_core::git::set_program`]）。装好以后
+/// 重新连接、在 Git 页点「重试」就行，不用重启常驻进程。
+pub(crate) fn refind_git() -> Option<String> {
+    #[cfg(windows)]
+    if let Some(git) = crate::win::fresh_program("git.exe")
+        && let Some(found) = version_of(git.as_os_str())
+    {
+        crate::daemon::log(&format!("找到新装的 git：{}", git.display()));
+        fr_core::git::set_program(git);
+        return Some(found);
+    }
+    None
+}
