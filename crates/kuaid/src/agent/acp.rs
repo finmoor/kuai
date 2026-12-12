@@ -564,6 +564,11 @@ fn initialize_params() -> Value {
 }
 
 pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc<dyn Driver>> {
+    // 程序报自己的名字前（没装、握手失败的）先叫命令里的程序名，不叫「ACP」
+    if flavor == Flavor::Generic && sink.current().name.is_empty() {
+        let program = fr_core::preset::program_of(&start.command);
+        sink.info(|info| info.name = program.clone());
+    }
     let (tree, pipes) = crate::launch_env::spawn(
         &start.command,
         &flavor.args(&start.command),
@@ -696,11 +701,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
         Ok(done) => done,
         Err(err) => {
             killer.kill();
-            let tail = lock(&tail).join("\n");
-            match tail.is_empty() {
-                true => return Err(err),
-                false => bail!("{err:#}\n{tail}"),
-            }
+            return Err(failure(err, &tail, &start.command));
         }
     };
     let Shaken {
@@ -877,6 +878,49 @@ fn notice(sink: &Sink, text: String) {
     sink.item(item);
 }
 
+/// 握手没做成：附上程序标准错误的最后几行。shell 说找不到命令里的程序（没装）的，换成说清楚怎么装、
+/// 装好后怎么登录（[`missing_program`]）。
+fn failure(err: anyhow::Error, tail: &Mutex<Vec<String>>, command: &str) -> anyhow::Error {
+    // 程序一下子就退出时标准错误可能还没收完
+    for _ in 0..10 {
+        if !lock(tail).is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let tail = lock(tail).clone();
+    let word = fr_core::preset::program_of(command);
+    if !word.is_empty() && (tail.iter()).any(|line| fr_core::programs::not_found_line(line, &word))
+    {
+        return anyhow::anyhow!(missing_program(&word, cfg!(windows)));
+    }
+    match tail.is_empty() {
+        true => err,
+        false => anyhow::anyhow!("{err:#}\n{}", tail.join("\n")),
+    }
+}
+
+/// 主机上找不到程序 `word` 时说的：认得的给出安装命令（[`fr_core::programs::install_for`]）。
+/// `windows`：主机是 Windows。
+pub(crate) fn missing_program(word: &str, windows: bool) -> String {
+    match fr_core::programs::install_for(word, windows) {
+        Some((cmd, false)) => fr_core::tf!(
+            "主机上找不到 {word}，可能还没安装。请在终端里运行 {cmd} 安装，装好后运行 {word} 登录。",
+            word,
+            cmd
+        ),
+        Some((cmd, true)) => fr_core::tf!(
+            "主机上找不到 {word}，可能还没安装。请在终端里运行 {cmd} 安装（需 Node.js 和 npm），装好后运行 {word} 登录。",
+            word,
+            cmd
+        ),
+        None => fr_core::tf!(
+            "主机上找不到 {word}，可能还没安装。请先安装，装好后在终端里运行 {word} 登录。",
+            word
+        ),
+    }
+}
+
 /// 收程序的标准错误，留最后几行（报错时附上）。
 fn stderr_tail(stderr: std::process::ChildStderr) -> Arc<Mutex<Vec<String>>> {
     let tail = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -958,13 +1002,7 @@ fn probe_session(command: &str) -> Result<Caps> {
     killer.kill();
     let result = match asked {
         Ok(result) => result,
-        Err(err) => {
-            let tail = lock(&tail).join("\n");
-            match tail.is_empty() {
-                true => return Err(err),
-                false => bail!("{err:#}\n{tail}"),
-            }
-        }
+        Err(err) => return Err(failure(err, &tail, command)),
     };
     let options = Options::read(flavor, &result);
     Ok(Caps {
