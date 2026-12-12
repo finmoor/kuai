@@ -516,9 +516,6 @@ impl Core {
             "新建会话：开了 {id}（{}）",
             if chat { "对话" } else { "终端" }
         );
-        if !chat {
-            self.inner.started.lock().unwrap().insert(id.clone());
-        }
         self.remember(&host, &request, chat);
         // 等它出现在列表里：会话页的标题、图标照列表里的
         let until = Instant::now() + LISTED;

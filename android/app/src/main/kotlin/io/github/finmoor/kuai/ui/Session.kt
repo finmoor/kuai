@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,7 +68,8 @@ private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onMenu: 
     val p = kuai
     val back = stringResource(R.string.back)
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp),
+        // 两行字：系统字号调大时跟着变高，不裁掉第二行
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

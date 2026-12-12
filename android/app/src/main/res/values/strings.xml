@@ -42,7 +42,8 @@
     <string name="new_session">New session</string>
     <string name="yesterday_at">Yesterday %1$s</string>
     <string name="back">Back</string>
-    <string name="term_wide">%1$d columns (desktop) · Input switches to phone width</string>
+    <string name="term_wide">%1$d columns (desktop)</string>
+    <string name="term_fit">Fit to phone</string>
     <string name="term_connecting">Connecting…</string>
     <string name="term_exited">Program exited</string>
     <string name="term_lost">Terminal closed</string>

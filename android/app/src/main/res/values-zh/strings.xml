@@ -41,7 +41,8 @@
     <string name="new_session">新建会话</string>
     <string name="yesterday_at">昨天 %1$s</string>
     <string name="back">返回</string>
-    <string name="term_wide">%1$d 列（电脑）· 输入后改为手机宽度</string>
+    <string name="term_wide">%1$d 列（电脑）</string>
+    <string name="term_fit">改为手机宽度</string>
     <string name="term_connecting">正在连接…</string>
     <string name="term_exited">程序已结束</string>
     <string name="term_lost">终端已关闭</string>
