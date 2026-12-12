@@ -23,8 +23,9 @@ pub const ANSWER: u64 = 120;
 pub const PHONE_MARK: &str = "kuai-phone:";
 /// 临时密钥那一行的注释开头：`kuai-pair:<编号>`
 pub const PAIR_MARK: &str = "kuai-pair:";
-/// 二维码的格式版本
-pub const QR_VERSION: u32 = 1;
+/// 二维码的格式版本：读得懂的最高一版。2：跳板机是 SSH 主机（不装常驻进程，[`QrHost::t`] 是空的），
+/// 手机只经它转发、不在它上面交公钥
+pub const QR_VERSION: u32 = 2;
 
 /// `pair.start` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,13 +124,14 @@ pub enum Reply {
 /// 二维码里的。字段名短：二维码越小越好扫。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Qr {
-    /// 格式版本（[`QR_VERSION`]）
+    /// 格式版本（写的时候按 [`Qr::needs`]，最高 [`QR_VERSION`]）
     pub v: u32,
     /// 这一次添加的编号
     pub b: String,
     /// 临时私钥：OpenSSH 格式去掉首尾两行和换行
     pub k: String,
-    /// 跳板机；没设是 None
+    /// 跳板机；没设是 None。SSH 主机的 [`QrHost::t`] 是空的：手机只用临时密钥登录、经它转发，手机的
+    /// 公钥由电脑写进去
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub j: Option<QrHost>,
     pub h: Vec<QrHost>,
@@ -164,18 +166,41 @@ fn is_ssh_port(port: &u16) -> bool {
 pub const QR_PREFIX: &str = "kuai-pair:";
 
 impl Qr {
-    /// 写进二维码的文字。
+    /// 写进二维码的文字。版本写用到的最低一版：旧版手机照样扫得了用不到新东西的码。
     pub fn encode(&self) -> String {
+        let qr = Qr {
+            v: self.needs(),
+            ..self.clone()
+        };
         format!(
             "{QR_PREFIX}{}",
-            serde_json::to_string(self).unwrap_or_default()
+            serde_json::to_string(&qr).unwrap_or_default()
         )
+    }
+
+    /// 要哪一版的手机才读得懂。
+    pub fn needs(&self) -> u32 {
+        match &self.j {
+            Some(jump) if jump.t.is_empty() => 2,
+            _ => 1,
+        }
     }
 
     /// 读二维码；不是配对的码、版本不认得是 None。
     pub fn decode(text: &str) -> Option<Qr> {
         let qr: Qr = serde_json::from_str(text.trim().strip_prefix(QR_PREFIX)?).ok()?;
-        (qr.v == QR_VERSION).then_some(qr)
+        (1..=QR_VERSION).contains(&qr.v).then_some(qr)
+    }
+
+    /// 是配对的码，但要更新版的手机才读得懂。
+    pub fn too_new(text: &str) -> bool {
+        let Some(json) = text.trim().strip_prefix(QR_PREFIX) else {
+            return false;
+        };
+        serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|value| value.get("v")?.as_u64())
+            .is_some_and(|v| v > u64::from(QR_VERSION))
     }
 
     /// 临时私钥还原成 OpenSSH 格式。
@@ -301,6 +326,32 @@ pub struct Check {
     pub user: String,
 }
 
+/// `ssh.pair.*`、`ssh.phone.*` 的参数：SSH 主机（不装常驻进程）当跳板机，存着它的那台的常驻进程登录
+/// 上去读写它的 `authorized_keys`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshJump {
+    /// SSH 主机的 id
+    pub host: String,
+    /// `ssh.pair.start`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
+    /// `ssh.pair.allow`、`ssh.pair.cancel`：临时密钥的编号（[`Ticket::id`]）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// `ssh.pair.allow`、`ssh.phone.remove`：手机的公钥
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// `ssh.pair.allow`：手机的名字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// `ssh.pair.allow`：手机只许转发到这些地址（`主机:端口`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forward: Vec<String>,
+    /// `ssh.pair.probe`：试连的 `主机:端口`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+}
+
 /// `pair.probe` 的参数：跳板机试连主机的 SSH 端口。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Probe {
@@ -328,7 +379,7 @@ mod tests {
     #[test]
     fn 二维码读写() {
         let qr = Qr {
-            v: QR_VERSION,
+            v: 1,
             b: "b1".into(),
             k: "AAAA".into(),
             j: None,
@@ -345,8 +396,24 @@ mod tests {
         assert!(text.starts_with(QR_PREFIX));
         // 默认端口不写
         assert!(!text.contains("\"p\""));
-        assert_eq!(Qr::decode(&text), Some(qr));
+        assert_eq!(Qr::decode(&text), Some(qr.clone()));
         assert_eq!(Qr::decode("https://example.com"), None);
+        // 用不到新东西的写第 1 版（旧版手机照样扫）；跳板机是 SSH 主机的写第 2 版
+        assert!(text.contains("\"v\":1"));
+        let ssh = Qr {
+            j: Some(QrHost {
+                t: String::new(),
+                ..qr.h[0].clone()
+            }),
+            ..qr
+        };
+        let text = ssh.encode();
+        assert!(text.contains("\"v\":2"));
+        assert_eq!(Qr::decode(&text).map(|qr| qr.j), Some(ssh.j));
+        assert!(!Qr::too_new(&text));
+        let newer = text.replace("\"v\":2", "\"v\":9");
+        assert_eq!(Qr::decode(&newer), None);
+        assert!(Qr::too_new(&newer));
         let pem =
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----\n";
         assert_eq!(compact_private_key(pem), "abcdef");

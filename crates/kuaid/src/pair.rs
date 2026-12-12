@@ -117,7 +117,7 @@ fn admin_account() -> bool {
 }
 
 /// 一行的公钥（类型和内容），前面的选项、后面的注释不要。
-fn key_of(line: &str) -> Option<String> {
+pub(crate) fn key_of(line: &str) -> Option<String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let at = words.iter().position(|word| {
         word.starts_with("ssh-") || word.starts_with("ecdsa-") || word.starts_with("sk-")
@@ -127,7 +127,7 @@ fn key_of(line: &str) -> Option<String> {
 }
 
 /// 一行的注释（公钥后面的）。
-fn comment_of(line: &str) -> String {
+pub(crate) fn comment_of(line: &str) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
     let Some(at) = words.iter().position(|word| {
         word.starts_with("ssh-") || word.starts_with("ecdsa-") || word.starts_with("sk-")
@@ -208,15 +208,18 @@ fn is_pair_line(line: &str, id: &str) -> bool {
 }
 
 /// 跳板机上的限制：只许转发到这些地址，不能开 shell、不能开反向端口（见计划.md「密钥都限定用途」）。
-fn forward_options(forward: &[String]) -> String {
-    let open: Vec<String> = forward
-        .iter()
-        .map(|address| format!("permitopen=\"{}\"", address.replace('"', "")))
-        .collect();
-    format!(
-        "restrict,port-forwarding,{},permitlisten=\"127.0.0.1:1\"",
-        open.join(",")
-    )
+/// `listen`：sshd 认得 `permitlisten`（OpenSSH 7.8 起；旧的见了不认得的选项整行不认）。
+pub(crate) fn forward_options(forward: &[String], listen: bool) -> String {
+    let mut options = vec!["restrict".to_string(), "port-forwarding".to_string()];
+    options.extend(
+        forward
+            .iter()
+            .map(|address| format!("permitopen=\"{}\"", address.replace('"', ""))),
+    );
+    if listen {
+        options.push("permitlisten=\"127.0.0.1:1\"".to_string());
+    }
+    options.join(",")
 }
 
 /// `kuai --pair <编号>` 的命令（sshd 用临时密钥登录后只能运行它），写进 `command="…"` 之前的样子。
@@ -405,7 +408,10 @@ pub fn start(start: &Start) -> Result<Ticket> {
     let command = pair_command(&id)?.replace('"', "\\\"");
     let options = match start.forward.is_empty() {
         true => format!("restrict,command=\"{command}\""),
-        false => format!("{},command=\"{command}\"", forward_options(&start.forward)),
+        false => format!(
+            "{},command=\"{command}\"",
+            forward_options(&start.forward, true)
+        ),
     };
     add_line(&format!("{options} {key} {PAIR_MARK}{id}"), |_| false)?;
     let record = Record {
@@ -551,7 +557,7 @@ fn add_phone(key: &str, name: &str, jump: Option<&[String]>) -> Result<()> {
             };
             format!(
                 "{},command=\"{deny}\" {key} {PHONE_MARK}{name}",
-                forward_options(forward)
+                forward_options(forward, true)
             )
         }
     };
@@ -683,10 +689,14 @@ mod tests {
 
     #[test]
     fn 跳板机上的限制() {
-        let options = forward_options(&["10.0.0.2:22".into(), "10.0.0.3:22".into()]);
+        let options = forward_options(&["10.0.0.2:22".into(), "10.0.0.3:22".into()], true);
         assert_eq!(
             options,
             "restrict,port-forwarding,permitopen=\"10.0.0.2:22\",permitopen=\"10.0.0.3:22\",permitlisten=\"127.0.0.1:1\""
+        );
+        assert_eq!(
+            forward_options(&["10.0.0.2:22".into()], false),
+            "restrict,port-forwarding,permitopen=\"10.0.0.2:22\""
         );
     }
 

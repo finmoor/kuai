@@ -4321,5 +4321,15 @@
   "启动时最小化窗口。": "Starts with the window minimized.",
   "无人登录时，常驻进程用此密码读取凭据管理器（例如 Antigravity CLI 的登录）。由任务计划程序保存。": "When no one is signed in, the daemon uses it to read Credential Manager (e.g. Antigravity CLI sign-in). Stored by Task Scheduler.",
   "登录任意主机的终端和文件，无需安装 kuaid。": "Sign in to any host's terminal and files, without installing kuaid.",
-  "合并尚未提交。请点击「提交合并」或「中止」。": "The merge is not committed yet. Click “Commit merge” or “Abort”."
+  "合并尚未提交。请点击「提交合并」或「中止」。": "The merge is not committed yet. Click “Commit merge” or “Abort”.",
+  "SSH 主机 · {host}": "SSH host · {host}",
+  "添加 SSH 主机…": "Add SSH host…",
+  "请更新 Kuai 安卓版后再扫描": "Update Kuai for Android, then scan again",
+  "无法写入 ~/.ssh/authorized_keys": "Cannot write ~/.ssh/authorized_keys",
+  "无法登录跳板机": "Cannot sign in to the jump host",
+  "无法读取跳板机的主机公钥": "Cannot read the jump host's host key",
+  "跳板机不允许端口转发": "The jump host does not allow port forwarding",
+  "跳板机无法连接 {address}": "The jump host cannot reach {address}",
+  "跳板机的 OpenSSH 版本过旧，须为 7.2 或更新": "The jump host's OpenSSH is too old; 7.2 or later is required",
+  "跳板机须为 Linux 或 macOS": "The jump host must run Linux or macOS"
 }

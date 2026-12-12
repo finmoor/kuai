@@ -52,6 +52,7 @@ pub const API: u32 = 1;
 /// - `fs_mode`：新建目录、文件时按给的权限位建（`fs.mkdir`、`fs.resize` 的 `mode`，Linux 映射用）
 /// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
+/// - `ssh_pair`：SSH 页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -73,6 +74,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_FS_MODE,
     CAP_REPO_VARS,
     CAP_PAIR,
+    CAP_SSH_PAIR,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -134,6 +136,9 @@ pub const CAP_REPO_VARS: &str = "repo_vars";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PAIR: &str = "pair";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SSH_PAIR: &str = "ssh_pair";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -280,6 +285,13 @@ pub mod method {
     pub const PAIR_PROBE: &str = "pair.probe";
     pub const PHONE_LIST: &str = "phone.list";
     pub const PHONE_REMOVE: &str = "phone.remove";
+    pub const SSH_PAIR_CHECK: &str = "ssh.pair.check";
+    pub const SSH_PAIR_START: &str = "ssh.pair.start";
+    pub const SSH_PAIR_ALLOW: &str = "ssh.pair.allow";
+    pub const SSH_PAIR_CANCEL: &str = "ssh.pair.cancel";
+    pub const SSH_PAIR_PROBE: &str = "ssh.pair.probe";
+    pub const SSH_PHONE_LIST: &str = "ssh.phone.list";
+    pub const SSH_PHONE_REMOVE: &str = "ssh.phone.remove";
     pub const SESSION_CANCEL_LAUNCH: &str = "session.cancel_launch";
 
     pub const TERM_OPEN: &str = "term.open";

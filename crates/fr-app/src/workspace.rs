@@ -2144,6 +2144,13 @@ impl Workspace {
         self.show_page(Page::Ssh, window, cx);
     }
 
+    /// 「添加 SSH 主机…」（设置跳板机对话框里的）：到 SSH 页的添加表单。
+    pub fn add_ssh_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::Ssh, window, cx);
+        self.ssh_page
+            .update(cx, |page, cx| page.add_host(window, cx));
+    }
+
     /// 到会话页（标题栏上的「会话」）。
     fn show_terms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Terms {

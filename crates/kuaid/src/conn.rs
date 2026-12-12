@@ -1924,6 +1924,17 @@ fn handle(
                 }
             });
         }
+        // SSH 页的主机当手机的跳板机：要等登录，同上
+        m::SSH_PAIR_CHECK
+        | m::SSH_PAIR_START
+        | m::SSH_PAIR_ALLOW
+        | m::SSH_PAIR_CANCEL
+        | m::SSH_PAIR_PROBE
+        | m::SSH_PHONE_LIST
+        | m::SSH_PHONE_REMOVE => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || conn.reply(id, ssh_pair_request(&shared, &conn, request)));
+        }
         // 要起 ssh-keygen、可能要等登录：同上
         method if method.starts_with("ssh.key.") => {
             let (shared, conn) = (shared.clone(), conn.clone());
@@ -2911,6 +2922,22 @@ fn ssh_key_request(
         reply["name"] = name.into();
     }
     Ok(reply)
+}
+
+/// SSH 页的主机当手机的跳板机（见 [`crate::sshx::phone`]）。
+fn ssh_pair_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) -> Result<Value> {
+    let ask: fr_core::pair::SshJump = serde_json::from_value(request.params).map_err(bad)?;
+    let store = shared.workspaces.get();
+    let secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
+    let dial = crate::sshx::sftp::Dial {
+        store,
+        secrets,
+        conn: conn.id,
+        env: conn.env(),
+        helper: own_exe()?,
+        run: shared.ssh_run_dir(),
+    };
+    crate::sshx::phone::request(&dial, &request.method, ask)
 }
 
 /// SSH 页的「文件」：主机上的经 SFTP，这台电脑自己的直接读写。
@@ -4438,6 +4465,7 @@ mod tests {
             protocol::CAP_FS_MODE,
             protocol::CAP_REPO_VARS,
             protocol::CAP_PAIR,
+            protocol::CAP_SSH_PAIR,
         ]);
         assert_eq!(hello.capabilities, capabilities);
         assert_eq!(hello.build, "1.0.0-abc");

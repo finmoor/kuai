@@ -328,7 +328,7 @@ impl Workspace {
     }
 
     /// 「添加主机…」：添加主机页（盖在管理页上）。
-    pub(crate) fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(Page::Servers, window, cx);
         self.manager
             .update(cx, |manager, cx| manager.add_host(window, cx));

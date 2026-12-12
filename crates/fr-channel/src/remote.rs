@@ -877,6 +877,96 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// SSH 页的主机 `ask.host` 当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，见
+    /// [`fr_core::pair::SshJump`]）：这台登录上去读写它的 `authorized_keys`。
+    fn ssh_jump(
+        &self,
+        method: &'static str,
+        ask: fr_core::pair::SshJump,
+    ) -> BoxFuture<'static, Result<Value>> {
+        let call = self.call(method, json!(ask), Vec::new());
+        async move { Ok(call.await?.0) }.boxed()
+    }
+
+    /// SSH 主机 `host` 能不能当跳板机（`ssh.pair.check`）。
+    pub fn ssh_pair_check(&self, host: &str) -> BoxFuture<'static, Result<fr_core::pair::Check>> {
+        let call = self.ssh_jump(m::SSH_PAIR_CHECK, jump_ask(host));
+        async move { parsed(call.await?) }.boxed()
+    }
+
+    /// 在 SSH 主机 `host` 上登记临时密钥（`ssh.pair.start`）。
+    pub fn ssh_pair_start(
+        &self,
+        host: &str,
+        start: &fr_core::pair::Start,
+    ) -> BoxFuture<'static, Result<fr_core::pair::Ticket>> {
+        let ask = fr_core::pair::SshJump {
+            start: Some(start.clone()),
+            ..jump_ask(host)
+        };
+        let call = self.ssh_jump(m::SSH_PAIR_START, ask);
+        async move { parsed(call.await?) }.boxed()
+    }
+
+    /// 在 SSH 主机 `host` 上写进手机的公钥（只许转发到 `forward`），删掉临时密钥 `id`
+    /// （`ssh.pair.allow`）。
+    pub fn ssh_pair_allow(
+        &self,
+        host: &str,
+        id: &str,
+        (key, name): (&str, &str),
+        forward: &[String],
+    ) -> BoxFuture<'static, Result<()>> {
+        let ask = fr_core::pair::SshJump {
+            id: id.to_string(),
+            key: key.to_string(),
+            name: name.to_string(),
+            forward: forward.to_vec(),
+            ..jump_ask(host)
+        };
+        let call = self.ssh_jump(m::SSH_PAIR_ALLOW, ask);
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 删掉 SSH 主机 `host` 上的临时密钥 `id`（`ssh.pair.cancel`）。
+    pub fn ssh_pair_cancel(&self, host: &str, id: &str) -> BoxFuture<'static, Result<()>> {
+        let ask = fr_core::pair::SshJump {
+            id: id.to_string(),
+            ..jump_ask(host)
+        };
+        let call = self.ssh_jump(m::SSH_PAIR_CANCEL, ask);
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 经 SSH 主机 `host` 试连 `主机:端口` 的 SSH（`ssh.pair.probe`）。
+    pub fn ssh_pair_probe(&self, host: &str, address: &str) -> BoxFuture<'static, Result<()>> {
+        let ask = fr_core::pair::SshJump {
+            address: address.to_string(),
+            ..jump_ask(host)
+        };
+        let call = self.ssh_jump(m::SSH_PAIR_PROBE, ask);
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// SSH 主机 `host` 上登记的手机（`ssh.phone.list`，不问密码）。
+    pub fn ssh_phone_list(
+        &self,
+        host: &str,
+    ) -> BoxFuture<'static, Result<Vec<fr_core::pair::Phone>>> {
+        let call = self.ssh_jump(m::SSH_PHONE_LIST, jump_ask(host));
+        async move { parsed(call.await?) }.boxed()
+    }
+
+    /// 删掉 SSH 主机 `host` 上手机的公钥（`ssh.phone.remove`）。
+    pub fn ssh_phone_remove(&self, host: &str, key: &str) -> BoxFuture<'static, Result<()>> {
+        let ask = fr_core::pair::SshJump {
+            key: key.to_string(),
+            ..jump_ask(host)
+        };
+        let call = self.ssh_jump(m::SSH_PHONE_REMOVE, ask);
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// kuai 技能：此主机上的程序读技能的目录、装没装（`skill.list`）。
     pub fn skill_list(&self) -> BoxFuture<'static, Result<fr_core::skill::SkillList>> {
         let call = self.call(m::SKILL_LIST, json!({}), Vec::new());
@@ -2905,6 +2995,13 @@ impl Deadline {
 impl Drop for Deadline {
     fn drop(&mut self) {
         self.done.store(true, Ordering::Release);
+    }
+}
+
+fn jump_ask(host: &str) -> fr_core::pair::SshJump {
+    fr_core::pair::SshJump {
+        host: host.to_string(),
+        ..Default::default()
     }
 }
 
