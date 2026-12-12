@@ -15,7 +15,8 @@
 - `remember <词>`：记下（存在 `--dir` 目录里，程序重启也在）；`recall`：回记下的词
 
 每个收到的消息原样记进 `--dir` 下的 `log.jsonl`，测试照它核对 kuaid 发了什么。
-参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录），`--stderr-gbk`（往标准错误写一段 GBK 就退出），`--agy`（像
+参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录：`authenticate`
+`login` 登录；客户端说能在终端里登录的另列 `term`，`--dir` 下有 `authed` 文件算登录过），`--stderr-gbk`（往标准错误写一段 GBK 就退出），`--agy`（像
 agy 1.5.30 那样两套设置都报：老的模型列表里深度写在名字里、老的模式，加上新的 config options）。
 """
 import json
@@ -131,6 +132,11 @@ def read():
 
 next_out = [1000]
 client = {}
+authed = [False]
+
+
+def logged_in():
+    return authed[0] or os.path.exists(os.path.join(DIR, "authed"))
 sessions = [0]
 
 
@@ -141,18 +147,27 @@ def handle(message):
     params = message.get("params") or {}
     if method == "initialize":
         client.update(params.get("clientCapabilities") or {})
+        methods = [{"id": "login", "name": "Log in", "description": "Run `fake login`"}]
+        if (client.get("auth") or {}).get("terminal"):
+            methods.append({"id": "term", "name": "Terminal", "type": "terminal", "args": ["login", "--now"]})
         reply(id, {
             "protocolVersion": 1,
             "agentInfo": {"name": "fake-acp", "title": "Fake ACP", "version": "1.2.3"},
-            "authMethods": [{"id": "login", "name": "Log in", "description": "Run `fake login`"}],
+            "authMethods": methods,
             "agentCapabilities": {
                 "loadSession": True,
                 "promptCapabilities": {"image": IMAGES},
                 "sessionCapabilities": {"resume": {}, "close": {}},
             },
         })
+    elif method == "authenticate":
+        if params.get("methodId") == "login":
+            authed[0] = True
+            reply(id, {})
+        else:
+            send({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "use a terminal"}})
     elif method == "session/new":
-        if AUTH:
+        if AUTH and not logged_in():
             send({"jsonrpc": "2.0", "id": id,
                   "error": {"code": -32000, "message": "Authentication required"}})
             return
