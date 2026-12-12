@@ -25,7 +25,9 @@ use crate::board::{Board, SessionGroup, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
+use crate::prompts::PromptView;
 use crate::ssh::{self, KeyChanged, Line, Rejected, Session, Via, runtime};
+use crate::sshpage::SshPage;
 use crate::tasks::TaskView;
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 
@@ -82,6 +84,12 @@ pub trait Listener: Send + Sync {
     fn sessions_changed(&self, host: String, groups: Vec<SessionGroup>);
     /// 一台主机的定时任务（或运行记录、运行的状态）变了
     fn tasks_changed(&self, host: String, tasks: Vec<TaskView>);
+    /// 一台主机的 SSH 页变了
+    fn ssh_changed(&self, host: String, page: SshPage);
+    /// kuaid 替 SSH 页的 ssh 问话（主机密钥、密码）：弹框，答了调 [`Core::answer_prompt`]
+    fn prompt(&self, prompt: PromptView);
+    /// 这一问不用答了（等太久）：关掉弹框
+    fn prompt_closed(&self, id: u64);
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -116,6 +124,8 @@ struct HostRun {
     shown: Option<Vec<SessionGroup>>,
     /// 上次交给界面的定时任务
     shown_tasks: Option<Vec<TaskView>>,
+    /// 上次交给界面的 SSH 页
+    shown_ssh: Option<SshPage>,
     /// 线程看的信号：数变了就醒
     wake: u64,
     /// 管它的线程是第几个：旧的线程看到不是自己的就退出
@@ -138,6 +148,7 @@ impl HostRun {
             board,
             shown: None,
             shown_tasks: None,
+            shown_ssh: None,
             wake: 0,
             generation,
             reroute: false,
@@ -220,6 +231,7 @@ impl Core {
         if let Some(lang) = fr_core::i18n::Lang::parse(&lang) {
             fr_core::i18n::set_lang(lang);
         }
+        crate::prompts::install(listener.clone());
         Arc::new(Core {
             inner: Arc::new(Inner {
                 dir: PathBuf::from(dir),
@@ -734,7 +746,7 @@ impl Inner {
     /// 这台的会话列表、定时任务变了就交给界面（待查看的个数也可能变了）。
     fn publish(&self, id: &str) {
         let out = self.out.lock().unwrap();
-        let (groups, tasks) = {
+        let (groups, tasks, ssh) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -744,16 +756,24 @@ impl Inner {
                 Some(run.board.groups(online)).filter(|groups| run.shown.as_ref() != Some(groups));
             let tasks = Some(run.board.tasks(online))
                 .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
+            let ssh = Some(run.board.ssh_page(online))
+                .filter(|page| run.shown_ssh.as_ref() != Some(page));
             if let Some(groups) = &groups {
                 run.shown = Some(groups.clone());
             }
             if let Some(tasks) = &tasks {
                 run.shown_tasks = Some(tasks.clone());
             }
-            (groups, tasks)
+            if let Some(ssh) = &ssh {
+                run.shown_ssh = Some(ssh.clone());
+            }
+            (groups, tasks, ssh)
         };
         if let Some(tasks) = tasks {
             self.listener.tasks_changed(id.to_string(), tasks);
+        }
+        if let Some(ssh) = ssh {
+            self.listener.ssh_changed(id.to_string(), ssh);
         }
         let Some(groups) = groups else {
             return;

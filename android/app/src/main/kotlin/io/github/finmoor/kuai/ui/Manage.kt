@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -218,10 +219,11 @@ fun ArchiveSheet(core: Core, host: String, row: ArchivedRow, onDismiss: () -> Un
     }
 }
 
+/** 顶栏：返回（`close` 时是关闭）和标题。 */
 @Composable
-internal fun TopBar(title: String, onBack: () -> Unit) {
+internal fun TopBar(title: String, onBack: () -> Unit, close: Boolean = false) {
     val p = kuai
-    val back = stringResource(R.string.back)
+    val back = stringResource(if (close) R.string.close else R.string.back)
     Row(
         Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -231,7 +233,7 @@ internal fun TopBar(title: String, onBack: () -> Unit) {
             Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
             contentAlignment = Alignment.Center,
         ) {
-            Ico(R.drawable.ic_arrow_left, p.fg)
+            Ico(if (close) R.drawable.ic_x else R.drawable.ic_arrow_left, p.fg)
         }
         Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     }
@@ -261,12 +263,12 @@ internal fun Group(content: @Composable () -> Unit) {
 
 /** 一行「名称：值」，值长的折到下一行。 */
 @Composable
-internal fun Field(label: String, value: String, mono: Boolean = false, note: String? = null) {
+internal fun Field(label: String, value: String, mono: Boolean = false, note: String? = null, color: Color? = null) {
     val p = kuai
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(label, color = p.mute, fontSize = 13.sp)
         Spacer(Modifier.height(3.dp))
-        Text(value, color = p.fg, fontSize = if (mono) 14.sp else 15.5.sp, fontFamily = if (mono) FontFamily.Monospace else null)
+        Text(value, color = color ?: p.fg, fontSize = if (mono) 14.sp else 15.5.sp, fontFamily = if (mono) FontFamily.Monospace else null)
         if (note != null) Text(note, color = p.mute, fontSize = 12.5.sp, modifier = Modifier.padding(top = 4.dp))
     }
 }

@@ -536,7 +536,7 @@ private fun PickLine(
 
 /** 搜索框：仓库、模型多时用。 */
 @Composable
-private fun SearchField(value: String, hint: String, icon: Int = R.drawable.ic_search, onChange: (String) -> Unit) {
+internal fun SearchField(value: String, hint: String, icon: Int = R.drawable.ic_search, onChange: (String) -> Unit) {
     val p = kuai
     BasicTextField(
         value = value,

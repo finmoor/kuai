@@ -655,7 +655,7 @@ async fn pump(
     if let Some(shared) = weak.upgrade()
         && shared.current(round)
     {
-        shared.set_phase(TermPhase::Exited);
+        shared.set_phase(TermPhase::exited());
     }
 }
 

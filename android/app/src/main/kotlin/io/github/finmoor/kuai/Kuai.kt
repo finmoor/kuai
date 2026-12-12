@@ -6,7 +6,9 @@ import android.util.Log
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.Listener
+import io.github.finmoor.kuai.core.PromptView
 import io.github.finmoor.kuai.core.SessionGroup
+import io.github.finmoor.kuai.core.SshPage
 import io.github.finmoor.kuai.core.TaskView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,9 +22,15 @@ class Board : Listener {
     private val _hosts = MutableStateFlow<List<HostView>?>(null)
     private val _sessions = MutableStateFlow<Map<String, List<SessionGroup>>>(emptyMap())
     private val _tasks = MutableStateFlow<Map<String, List<TaskView>>>(emptyMap())
+    private val _ssh = MutableStateFlow<Map<String, SshPage>>(emptyMap())
+    private val _prompts = MutableStateFlow<List<PromptView>>(emptyList())
     val hosts: StateFlow<List<HostView>?> = _hosts
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
     val tasks: StateFlow<Map<String, List<TaskView>>> = _tasks
+    val ssh: StateFlow<Map<String, SshPage>> = _ssh
+
+    /** kuaid 替 SSH 页的 ssh 问的话，先来的在前：界面一次弹一个 */
+    val prompts: StateFlow<List<PromptView>> = _prompts
 
     override fun hostsChanged(hosts: List<HostView>) {
         _hosts.value = hosts
@@ -34,6 +42,24 @@ class Board : Listener {
 
     override fun tasksChanged(host: String, tasks: List<TaskView>) {
         _tasks.update { it + (host to tasks) }
+    }
+
+    override fun sshChanged(host: String, page: SshPage) {
+        _ssh.update { it + (host to page) }
+    }
+
+    override fun prompt(prompt: PromptView) {
+        _prompts.update { it + prompt }
+    }
+
+    override fun promptClosed(id: ULong) {
+        _prompts.update { list -> list.filter { it.id != id } }
+    }
+
+    /** 答了（或取消了）：从列表里去掉，交回核心。 */
+    fun answer(core: io.github.finmoor.kuai.core.Core, id: ULong, answer: String?) {
+        _prompts.update { list -> list.filter { it.id != id } }
+        core.answerPrompt(id, answer)
     }
 }
 

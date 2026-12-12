@@ -439,6 +439,18 @@ pub fn init_prompts(
     Ok(())
 }
 
+/// 只设回答提问的函数，不起本机的 askpass：手机上没有本机的 git、ssh，提问只来自主机上的 kuaid
+/// （SSH 页的 ssh 要密码、确认主机密钥）。和 [`init_prompts`] 二选一，只能调用一次。
+pub fn init_remote_prompts(
+    handler: impl Fn(&str, Option<&PromptHost>, bool) -> Option<String> + Send + Sync + 'static,
+) -> Result<()> {
+    let handler: PromptHandler = Arc::new(handler);
+    if PROMPT_HANDLER.set(handler).is_err() {
+        bail!(tr("init_prompts 只能调用一次"));
+    }
+    Ok(())
+}
+
 pub(crate) fn prompt_handler() -> Option<PromptHandler> {
     PROMPT_HANDLER.get().cloned()
 }

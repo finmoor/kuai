@@ -86,12 +86,25 @@ pub enum TermPhase {
     /// 正在接上（打开时、断线重连时）
     Connecting,
     Live,
-    /// 程序结束了
-    Exited,
+    /// 程序结束了。SSH 终端没连上、连接断了时 `reason` 是 ssh 报的错，`connected` 是断之前连上过
+    Exited {
+        reason: String,
+        connected: bool,
+    },
     /// 接不上：主机没连着，或者终端已经没了
     Lost {
         reason: String,
     },
+}
+
+impl TermPhase {
+    /// 程序结束了，没有要说的原因。
+    pub(crate) fn exited() -> Self {
+        TermPhase::Exited {
+            reason: String::new(),
+            connected: false,
+        }
+    }
 }
 
 /// 按键栏上的键。
@@ -496,7 +509,7 @@ impl Shared {
             state.emu = Emu::new(Size::new(cols, rows));
             state.emu.feed(bytes);
         }
-        shared.set_phase(TermPhase::Exited);
+        shared.set_phase(TermPhase::exited());
         shared.schedule();
         shared
     }
@@ -726,6 +739,8 @@ async fn pump(
     mut stream: fr_channel::TermStream,
     round: u64,
 ) {
+    // SSH 终端结束前 kuaid 发的最后一次简报：怎么断的
+    let mut ssh_end = (String::new(), false);
     while let Some(item) = stream.next().await {
         let Some(shared) = weak.upgrade() else {
             return;
@@ -738,12 +753,16 @@ async fn pump(
                 shared.state.lock().unwrap().emu.restore.start(restore);
                 shared.set_phase(TermPhase::Live);
             }
+            Ok(TermItem::Ssh(brief)) => {
+                ssh_end = (brief.reason.unwrap_or_default(), brief.connected);
+            }
             Ok(TermItem::Output(bytes)) => {
                 shared.state.lock().unwrap().emu.feed(&bytes);
                 shared.schedule();
             }
             Ok(TermItem::Exited(_)) => {
-                shared.set_phase(TermPhase::Exited);
+                let (reason, connected) = ssh_end;
+                shared.set_phase(TermPhase::Exited { reason, connected });
                 return;
             }
             // 处理不过来，流断了：按编号重新接（kuaid 先给现在的屏幕）
