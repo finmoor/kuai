@@ -12,8 +12,9 @@
 //! - `kuaid --stop`：让常驻进程结束（卸载程序用，不问）。
 //! - `kuaid --boot`：开机时（Windows 上是登录时）由启动项运行，常驻进程没在跑就拉起来（见 `autostart`）。
 //!
-//! Linux 和 Windows 都能跑。Windows 上多两种：`kuaid --pty-host` 是终端托管进程，一个终端一个，
-//! 由常驻进程启动（见 `term::host`）；`kuaid --installed` 在刚装好这一版时清掉旧版本的目录。
+//! Linux 和 Windows 都能跑。Linux 上多一种：`kuaid --pty-keep` 是终端持有进程，一个终端一个，
+//! 常驻进程意外退出时替它拿着伪终端（见 `term::keep`）。Windows 上多两种：`kuaid --pty-host` 是终端
+//! 托管进程，一个终端一个，由常驻进程启动（见 `term::host`）；`kuaid --installed` 在刚装好这一版时清掉旧版本的目录。
 //!
 //! kuaid 尽量少做事：`git` 方法执行客户端给的任意 git 参数，原样回传输出，解析和布局都在
 //! 客户端做。协议见 `fr_core::protocol`。
@@ -143,6 +144,9 @@ fn main() {
         }
         #[cfg(windows)]
         ["--pty-host", launch] => term::host::run(launch),
+        // 终端持有进程，一个终端一个，由常驻进程启动（见 `term::keep`）
+        #[cfg(target_os = "linux")]
+        [term::keep::FLAG, base, fd] => term::keep::run(base, fd),
         #[cfg(windows)]
         ["--installed"] => {
             daemon::clean_old_versions();
@@ -184,7 +188,7 @@ fn remove_startup() -> anyhow::Result<()> {
 /// 只服务标准输入输出这一个客户端。
 fn stdio() {
     #[cfg(unix)]
-    let terms = term::Registry::new(term::pty::spawner());
+    let terms = term::Registry::new(term::pty::spawner(None));
     #[cfg(windows)]
     let terms = term::Registry::new(term::hosted::spawner(fr_core::askpass::random_token()));
     let shared = conn::Shared::new(terms, None, build());

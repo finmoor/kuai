@@ -11,6 +11,8 @@ pub mod conpty;
 pub mod host;
 #[cfg(windows)]
 pub mod hosted;
+#[cfg(target_os = "linux")]
+pub mod keep;
 mod programs;
 #[cfg(unix)]
 pub mod pty;
@@ -255,6 +257,12 @@ pub struct Spawn {
     pub shell: Vec<String>,
     /// 不开 shell，直接起这个程序（SSH 会话的 ssh 和它的参数）；空着就是开 shell
     pub program: Vec<String>,
+    /// 客户端起的名字和会话开的时刻：常驻进程意外退出后，新的常驻进程照它们把会话登记回去
+    /// （见 `keep`，只有 Linux 上有）
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub key: String,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub created: u64,
 }
 
 pub type Spawner = Box<dyn Fn(&Spawn) -> Result<Box<dyn Backend>> + Send + Sync>;
@@ -1576,6 +1584,7 @@ impl Registry {
         let cwd = cwd.as_str();
         let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
         self.save_next();
+        let created = now_secs();
         let backend = (self.0.spawner)(&Spawn {
             term: id.clone(),
             cwd: cwd.to_string(),
@@ -1583,6 +1592,8 @@ impl Registry {
             env,
             shell: shell.clone(),
             program,
+            key: key.clone(),
+            created,
         })
         .with_context(|| tf!("无法在 {dir} 中打开终端", dir = cwd))?;
         let screen = Screen::new(size);
@@ -1590,7 +1601,7 @@ impl Registry {
             id: id.clone(),
             key,
             cwd: cwd.to_string(),
-            created: now_secs(),
+            created,
             backend,
             state: Mutex::new(State {
                 activity: Activity::new(&screen),
