@@ -77,8 +77,8 @@ impl Shared {
         // ACP 程序在终端里登录：开一个终端替人输入登录命令
         if !cfg!(test) {
             let opener = terms.clone();
-            crate::agent::set_term_opener(Arc::new(move |cwd, program, args, name| {
-                open_login_term(&opener, cwd, program, args, name)
+            crate::agent::set_term_opener(Arc::new(move |cwd, line, name| {
+                open_login_term(&opener, cwd, line, name)
             }));
         }
         let events = Arc::new(Events::default());
@@ -392,37 +392,28 @@ impl Shared {
     }
 }
 
-/// 开一个终端、等提示符出来替人输入 `program args…`（ACP 程序在终端里登录，见
-/// [`crate::agent::TermOpener`]）。会话开在 `cwd`，叫 `name`。
+/// 开一个终端、等提示符出来替人输入 `line`（ACP 程序在终端里登录，见 [`crate::agent::TermOpener`]）。
+/// 会话开在 `cwd`，叫 `name`。返回的那头说命令运行完了没有：输入之后 shell 里有程序在跑、又闲下来
+/// （见 [`crate::term::Session::busy`]）；一直没见它跑起来的（没装、参数不对，马上就退出了）等
+/// [`LOGIN_START_WAIT`] 也算完。
 pub(crate) fn open_login_term(
     terms: &Registry,
     cwd: &str,
-    program: &str,
-    args: &[String],
+    line: &str,
     name: &str,
-) -> anyhow::Result<String> {
-    let shell = crate::tasks::shell_kind(&[]);
-    let tail = shell.argv_line(args).map_err(|word| {
-        anyhow::anyhow!(tf!(
-            "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
-            word = word
-        ))
-    })?;
-    let command = match tail.is_empty() {
-        true => program.to_string(),
-        false => format!("{program} {tail}"),
-    };
+) -> anyhow::Result<crate::agent::LoginTerm> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let key = crate::tasks::free_key(&terms.keys(), cwd, 2);
     let start = fr_core::protocol::SessionStart {
         name: name.to_string(),
-        command: command.clone(),
+        command: line.to_string(),
         ..Default::default()
     };
     let size = crate::term::Size::new(120, 32);
     let session = terms.open_detached(&key, cwd, size, Vec::new(), Vec::new(), Some(start))?;
     let launch = fr_core::protocol::TermLaunch {
         launch: fr_core::task::Launch {
-            command,
+            command: line.to_string(),
             prompt: fr_core::task::PromptVia::Paste,
             prompt_flag: String::new(),
             exits: false,
@@ -430,6 +421,66 @@ pub(crate) fn open_login_term(
         prompt: String::new(),
         repo_vars: false,
     };
-    crate::tasks::type_first(session, launch, name, &[]);
-    Ok(name.to_string())
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (done, name) = (done.clone(), name.to_string());
+        std::thread::spawn(move || {
+            if crate::tasks::type_first_now(&session, launch, &name, &[]) {
+                let typed = std::time::Instant::now();
+                let mut ran = false;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if !session.glance().alive {
+                        break;
+                    }
+                    let busy = session.busy();
+                    ran |= busy;
+                    if !busy && (ran || typed.elapsed() >= LOGIN_START_WAIT) {
+                        break;
+                    }
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+    }
+    Ok(crate::agent::LoginTerm {
+        name: name.to_string(),
+        done: Box::new(move || done.load(Ordering::SeqCst)),
+    })
+}
+
+/// 登录命令输入之后这么久还没见它跑起来：当它已经运行完了（马上就退出的）。
+const LOGIN_START_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(all(test, target_os = "linux"))]
+mod login_term_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// 真开一个伪终端：登录命令还在运行时不算完，运行完（shell 又闲下来）才算完。
+    #[test]
+    fn 登录的终端_命令运行完才算完() {
+        let terms = Registry::new(crate::term::pty::spawner(None));
+        let cwd = std::env::temp_dir();
+        let cwd = cwd.to_string_lossy();
+        let term = open_login_term(&terms, &cwd, "sleep 3", "登录 Fake").unwrap();
+        assert_eq!(term.name, "登录 Fake");
+        let opened = Instant::now();
+        let mut running = 0;
+        while !(term.done)() {
+            running += 1;
+            assert!(opened.elapsed() < Duration::from_secs(60), "一直没运行完");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // 命令要运行 3 秒：这之前没有说运行完
+        assert!(
+            opened.elapsed() >= Duration::from_secs(3),
+            "{:?}",
+            opened.elapsed()
+        );
+        assert!(running > 10, "{running}");
+        for key in terms.keys() {
+            terms.close(&key);
+        }
+    }
 }

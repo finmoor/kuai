@@ -4365,12 +4365,17 @@
   "正在用 {method} 登录…": "Logging in with {method}…",
   "登录没有成功：{err}": "Login didn't work: {err}",
   "这里开不了终端": "Can't open a terminal here",
-  "已在终端「{term}」里运行 {line}。在那里登录完，回来点「登录好了」。": "Running {line} in the terminal “{term}”. Log in there, then come back and tap “I'm logged in”.",
   "没能开终端（{err}）。请在主机的终端里运行 {line}，登录完回来点「登录好了」。": "Couldn't open a terminal ({err}). Run {line} in a terminal on the host, then come back and tap “I'm logged in”.",
   "程序还是说要先登录。": "The program still says you need to log in.",
   "在终端里登录：{name}": "Log in in a terminal: {name}",
   "登录好了": "I'm logged in",
   "不登录": "Don't log in",
   "压缩对话没有成功": "Compacting the conversation didn't work",
-  "压缩对话没有成功：{err}": "Compacting the conversation didn't work: {err}"
+  "压缩对话没有成功：{err}": "Compacting the conversation didn't work: {err}",
+  "已在终端「{term}」里运行 {line}。在那里登录完会自己接着开会话；已经在别处登录的点「登录好了」。": "Running {line} in the terminal “{term}”. Once you've logged in there, the session opens by itself. If you've already logged in somewhere else, tap “I'm logged in”.",
+  "这种登录方式要运行的命令没法在此主机的 shell 里原样输入（{word}）。": "This login method's command can't be typed as is into this host's shell ({word}).",
+  "在终端里运行：{line}": "Runs in a terminal: {line}",
+  "现在的模型": "The current model",
+  "{model} 不能选思考深度": "{model} has no thinking levels to choose",
+  "{model} 没有 {effort} 这一档思考深度": "{model} has no {effort} thinking level"
 }

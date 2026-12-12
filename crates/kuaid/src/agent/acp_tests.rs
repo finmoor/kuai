@@ -94,6 +94,23 @@ fn 模式对上程序的_完全访问是我们自己放行() {
             .iter()
             .any(|mode| mode.id == "auto" && mode.default)
     );
+    // 没报模式的也认 `session/set_mode`，没列出来的模式照它已知的写法发
+    assert!(bare.sets_mode() && !bare.has_modes);
+    assert_eq!(bare.theirs("edits").as_deref(), Some("accept-edits"));
+    assert_eq!(bare.theirs("full").as_deref(), Some("auto"));
+    // 别家的写法在 agy 上不认：列了 `yolo` 完全访问也还是 `auto` 加我们放行
+    let odd = json!({ "modes": { "currentModeId": "default", "availableModes":
+        [{ "id": "default" }, { "id": "plan" }, { "id": "yolo" }, { "id": "build" }] } });
+    let odd = Options::read(Flavor::Agy, &odd);
+    let ids: Vec<String> = odd.caps_modes().into_iter().map(|mode| mode.id).collect();
+    assert_eq!(ids, ["supervised", "plan", "full"]);
+    assert!(!odd.native_full());
+    assert_eq!(odd.theirs("full").as_deref(), Some("auto"));
+    assert_eq!(odd.ours("yolo"), None);
+    // 通用的程序认这些写法，没报模式的不发
+    let generic = Options::read(Flavor::Generic, &json!({}));
+    assert!(!generic.sets_mode());
+    assert_eq!(generic.ours("yolo").as_deref(), Some("full"));
     // 模型：老的接口，深度并进模型名
     let opened = json!({ "models": { "currentModelId": "gemini-4-hydrogen-high", "availableModels": [
         { "modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)" },
@@ -163,7 +180,10 @@ fn 通用程序照_config_options_读模型和模式() {
     assert_eq!(method, "session/set_config_option");
     assert_eq!(params["value"], "m2");
     // 没有单独的思考深度：不能选
-    assert!(options.effort_request("s", "high").is_none());
+    assert_eq!(
+        options.effort_change("s", "high", true),
+        Err("fake-model 不能选思考深度".to_string())
+    );
     assert!(!options.effort_in_model());
 }
 
@@ -185,18 +205,25 @@ fn 通用程序_思考深度单独一项_分组的模型摊平() {
         .collect();
     assert_eq!(ids, ["a", "b"]);
     assert!(options.models[1].default);
-    assert_eq!(options.models[0].efforts, ["low", "medium", "high"]);
+    // 程序报的几档是现在的模型 b 的：只标给 b。a 有哪几档要换过去才知道
+    assert!(options.models[0].efforts.is_empty());
+    assert_eq!(options.models[1].efforts, ["low", "medium", "high"]);
+    assert_eq!(options.models[1].effort, "medium");
     assert_eq!(
         (options.model.as_str(), options.effort.as_str()),
         ("b", "medium")
     );
-    let (_, params) = options.effort_request("s", "high").unwrap();
+    let (_, params) = options.effort_change("s", "high", true).unwrap();
     assert_eq!(
         params,
         json!({ "sessionId": "s", "configId": "effort", "value": "high" })
     );
-    // 选「默认」（空的）不改
-    assert!(options.effort_request("s", "").is_none());
+    // 现在的模型没有的档：不发，说没有；刚换了模型还不知道新模型有哪几档时照发
+    assert_eq!(
+        options.effort_change("s", "max", true),
+        Err("B 没有 max 这一档思考深度".to_string())
+    );
+    assert!(options.effort_change("s", "max", false).is_ok());
     // 没报模式：只有「每次询问」（照程序的）和完全访问（我们放行），完全访问不用改程序的模式
     let ids: Vec<String> = options
         .caps_modes()
@@ -607,7 +634,7 @@ fn agy_两套设置都报时_换深度还是换模型名() {
             json!({ "sessionId": "s1", "modelId": "gemini-4-hydrogen-low" })
         )
     );
-    assert_eq!(options.effort_request("s1", "low"), None);
+    assert!(options.effort_change("s1", "low", true).is_err());
     assert_eq!(
         options.mode_request("s1", "plan"),
         (
@@ -619,7 +646,7 @@ fn agy_两套设置都报时_换深度还是换模型名() {
     let generic = Options::read(Flavor::Generic, &opened);
     assert!(!generic.effort_in_model());
     assert_eq!(
-        generic.effort_request("s1", "low").unwrap().0,
+        generic.effort_change("s1", "low", true).unwrap().0,
         "session/set_config_option"
     );
 
@@ -660,6 +687,7 @@ fn agy_两套设置都报时_换深度还是换模型名() {
 #[test]
 fn 标准错误里有_gbk_的行_不会读到那里就停() {
     // 以前按 UTF-8 一行行读，碰到 GBK 那行就停了，只剩第一行
+    use std::io::BufRead as _;
     let old: Vec<String> = (BufReader::new(&stderr_bytes()[..]).lines())
         .map_while(Result::ok)
         .collect();
@@ -854,12 +882,48 @@ fn 中途提问的链接_列成卡片_程序做完了收起来() {
     assert_eq!(replies[0]["result"]["action"], "accept");
     assert!(state(&session).asks.is_empty());
     assert!(handler.asks.is_empty());
-    // 认不得的模式：不给
+    // 认不得的模式（没说过支持的）：照规范回参数不对，不列卡片
     let replies = handler.on_request(
         &sink,
         &json!({ "id": 13, "method": "elicitation/create", "params": { "mode": "_browser", "message": "x" } }),
     );
-    assert_eq!(replies[0]["result"]["action"], "decline");
+    assert_eq!(replies[0]["id"], 13);
+    assert_eq!(replies[0]["error"]["code"], -32602);
+    assert!(replies[0].get("result").is_none());
+    assert!(state(&session).asks.is_empty());
+}
+
+/// 握手时程序问人（[`Io::ask_person`]）：等人回答的那一段不算在握手的时限里。
+#[test]
+fn 握手等人回答时不计时() {
+    // 一个真的进程（这个测试程序自己，什么都不跑就退出）：要的只是它的 Killer
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "没有这个测试"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let (tree, _pipes) = fr_core::exec::Tree::spawn(&mut cmd).unwrap();
+    let killer = tree.killer();
+    let wait = Duration::from_millis(300);
+    let hold = Arc::new(AtomicBool::new(false));
+    // 没在等人：过了时限算没响应
+    let err = within_for(&killer, wait, &hold, || {
+        std::thread::sleep(Duration::from_millis(900));
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains(tr("程序未响应")), "{err:#}");
+    // 等人回答的那一段不算；答完了重新算
+    let held = hold.clone();
+    within_for(&killer, wait, &hold, || {
+        held.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(900));
+        held.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    })
+    .unwrap();
+    killer.end();
 }
 
 #[test]
@@ -887,27 +951,35 @@ fn 登录方式_标准的_qwen_的_copilot_的都认() {
     let methods = login::methods(&init);
     let got: Vec<_> = methods
         .iter()
-        .map(|m| {
-            (
-                m.id.as_str(),
-                m.name.as_str(),
-                m.terminal.clone(),
-                m.program.as_str(),
-            )
-        })
+        .map(|m| (m.id.as_str(), m.name.as_str(), m.terminal.clone()))
         .collect();
-    let words = |w: &[&str]| Some(w.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    let terminal = |run: login::Run, args: &[&str], env: &[(&str, &str)]| {
+        Some(login::Terminal {
+            run,
+            args: args.iter().map(|w| w.to_string()).collect(),
+            env: (env.iter())
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+        })
+    };
     assert_eq!(
         got,
         [
-            ("oauth", "Sign in", None, ""),
-            ("term", "Terminal", words(&["login"]), ""),
-            ("qwen-oauth", "Qwen OAuth", words(&["--auth"]), ""),
+            ("oauth", "Sign in", None),
+            (
+                "term",
+                "Terminal",
+                terminal(login::Run::Whole, &["login"], &[("A", "1")])
+            ),
+            (
+                "qwen-oauth",
+                "Qwen OAuth",
+                terminal(login::Run::Program, &["--auth"], &[])
+            ),
             (
                 "copilot-login",
                 "copilot-login",
-                words(&["login"]),
-                "copilot"
+                terminal(login::Run::Given("copilot".into()), &["login"], &[])
             ),
         ]
     );
@@ -959,12 +1031,38 @@ fn 程序的提示和压缩对话_写成提示() {
     let mut failed = compaction("c2", "failed");
     failed["error"] = json!("context too small");
     update(&mut handler, &sink, failed);
-    update(
-        &mut handler,
-        &sink,
+    // 做完了以后才来的摘要不再收
+    let chunk = |id: &str, text: &str| {
         json!({ "sessionUpdate": "compaction_summary_chunk",
-        "compactionId": "c1", "content": { "type": "text", "text": "summary" } }),
-    );
+        "compactionId": id, "content": { "type": "text", "text": text } })
+    };
+    update(&mut handler, &sink, chunk("c1", "summary"));
+    // 留下的摘要跟提示一起显示：一块一块来的接起来
+    update(&mut handler, &sink, compaction("c3", "in_progress"));
+    update(&mut handler, &sink, chunk("c3", "Fixed the login "));
+    update(&mut handler, &sink, chunk("c3", "bug."));
+    update(&mut handler, &sink, compaction("c3", "completed"));
+    // 带了整份 `summary` 的换掉攒的
+    update(&mut handler, &sink, chunk("c4", "draft"));
+    let mut whole = compaction("c4", "completed");
+    whole["summary"] = json!([
+        { "type": "text", "text": "Final " },
+        { "type": "text", "text": "summary." },
+    ]);
+    update(&mut handler, &sink, whole);
+    // `summary` 是 null 的清掉攒的；取消的不说
+    update(&mut handler, &sink, chunk("c5", "draft"));
+    let mut cleared = compaction("c5", "completed");
+    cleared["summary"] = Value::Null;
+    update(&mut handler, &sink, cleared);
+    update(&mut handler, &sink, chunk("c6", "draft"));
+    update(&mut handler, &sink, compaction("c6", "cancelled"));
+    update(&mut handler, &sink, compaction("c6", "completed"));
+    // 太长的截掉
+    let mut long = compaction("c7", "completed");
+    long["summary"] = json!([{ "type": "text", "text": "长".repeat(SUMMARY_MAX + 10) }]);
+    update(&mut handler, &sink, long);
+    assert!(handler.summaries.is_empty());
     assert_eq!(
         notices(&session),
         [
@@ -972,6 +1070,10 @@ fn 程序的提示和压缩对话_写成提示() {
             ("Indexed 120 files".to_string(), false),
             ("对话已压缩".to_string(), false),
             ("压缩对话没有成功：context too small".to_string(), true),
+            ("对话已压缩\nFixed the login bug.".to_string(), false),
+            ("对话已压缩\nFinal summary.".to_string(), false),
+            ("对话已压缩".to_string(), false),
+            (format!("对话已压缩\n{}…", "长".repeat(SUMMARY_MAX)), false),
         ]
     );
 }
