@@ -6,7 +6,7 @@
 //! - 批准、提问是 Codex 发来的请求（`item/commandExecution/requestApproval` 这些），回答用同一个编号。
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufReader, Write as _};
 use std::process::{ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,8 +99,7 @@ impl Lines {
     fn until(&mut self, id: u64, mut other: impl FnMut(&Value)) -> Result<Value> {
         let mut line = String::new();
         loop {
-            line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
+            if !crate::launch_env::read_json_line(&mut self.reader, &mut line)? {
                 bail!(tr("程序已退出"));
             }
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
@@ -187,20 +186,12 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
     let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
-    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tail = Arc::new(crate::launch_env::Tail::default());
     {
         let tail = tail.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let line = strip_ansi(line.trim());
-                if line.is_empty() || crate::launch_env::noise(&line) {
-                    continue;
-                }
-                let mut tail = lock(&tail);
-                tail.push(line);
-                let extra = tail.len().saturating_sub(12);
-                tail.drain(..extra);
-            }
+            keep_stderr(stderr, &tail.lines, crate::launch_env::text_of);
+            tail.finish();
         });
     }
     let policy = policy(&start.mode);
@@ -238,7 +229,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         Ok(done) => done,
         Err(err) => {
             killer.kill();
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             match tail.is_empty() {
                 true => return Err(err),
                 false => bail!("{err:#}\n{tail}"),
@@ -301,10 +292,9 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             let mut reader = lines.reader;
             let mut line = String::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                match crate::launch_env::read_json_line(&mut reader, &mut line) {
+                    Ok(false) | Err(_) => break,
+                    Ok(true) => {}
                 }
                 super::debug_log("codex", line.trim_end());
                 if let Ok(value) = serde_json::from_str::<Value>(&line) {
@@ -316,7 +306,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
                 return;
             }
             let failed = !status.as_ref().is_ok_and(|status| status.success());
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             let error = match (failed, tail.is_empty()) {
                 (false, _) => None,
                 (true, true) => Some(tr("程序意外退出").to_string()),
@@ -1573,6 +1563,18 @@ fn limit_reset(limits: &[Limit]) -> Option<u64> {
             .max_by_key(|limit| limit.used)
             .and_then(|limit| limit.resets)
     })
+}
+
+/// 记下标准错误的最后几行，去掉颜色（按字节读，照 `decode` 解：中文 Windows 上报错是 GBK 的，见
+/// [`crate::launch_env::lines_with`]）。
+fn keep_stderr(from: impl std::io::Read, tail: &Mutex<Vec<String>>, decode: fn(&[u8]) -> String) {
+    for line in crate::launch_env::lines_with(from, decode) {
+        let line = strip_ansi(line.trim());
+        if line.is_empty() || crate::launch_env::noise(&line) {
+            continue;
+        }
+        crate::launch_env::keep_line(tail, line);
+    }
 }
 
 #[cfg(test)]

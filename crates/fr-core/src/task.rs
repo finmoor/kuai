@@ -215,6 +215,18 @@ pub fn program_prefix(command: &str) -> Option<&str> {
     Some(command[..end].trim_start())
 }
 
+/// 程序那个词后面的参数（去掉引号）：`qwen --acp --auth-type openai` 是 `--acp`、`--auth-type`、
+/// `openai`。通用的 ACP 程序照预设里写的参数原样启动。
+pub fn program_args(command: &str) -> Vec<String> {
+    let Some((_, end)) = program_span(command) else {
+        return Vec::new();
+    };
+    (word_spans(command).into_iter())
+        .filter(|(start, _, _)| *start >= end)
+        .map(|(_, _, word)| word)
+        .collect()
+}
+
 /// 命令前面给程序设的环境变量（`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 的那一段），值去掉外面的
 /// 引号，`~` 不展开。kuaid 看它找程序的配置目录（信任记在哪），在 Windows 上读模型列表时设上它们
 /// （shell 不认这种写法）。
@@ -448,8 +460,18 @@ impl Shell {
     /// 写法的词返回 Err(那个词)：换行（会提前回车），PowerShell、cmd 里的 `"`（Windows PowerShell 5.1
     /// 传给原生程序时不转义），cmd 里的 `%`（会被展开）。
     pub fn argv_line(self, argv: &[String]) -> Result<String, String> {
+        self.words_line(argv, true)
+    }
+
+    /// 同 [`Self::argv_line`]，只有参数（跟在已经写好的程序后面）：第一个词不是程序，PowerShell 里
+    /// 不加 `&`。
+    pub fn args_line(self, args: &[String]) -> Result<String, String> {
+        self.words_line(args, false)
+    }
+
+    fn words_line(self, words: &[String], program_first: bool) -> Result<String, String> {
         let mut out = Vec::new();
-        for (index, word) in argv.iter().enumerate() {
+        for (index, word) in words.iter().enumerate() {
             let refused = word.contains(['\n', '\r'])
                 || (self != Shell::Posix && word.contains('"'))
                 || (self == Shell::Cmd && word.contains('%'));
@@ -468,7 +490,7 @@ impl Shell {
             out.push(match (plain, self) {
                 (true, _) => word.clone(),
                 (false, Shell::Posix) => format!("'{}'", word.replace('\'', r"'\''")),
-                (false, Shell::PowerShell) if index == 0 => {
+                (false, Shell::PowerShell) if index == 0 && program_first => {
                     format!("& '{}'", word.replace('\'', "''"))
                 }
                 (false, Shell::PowerShell) => format!("'{}'", word.replace('\'', "''")),
@@ -476,6 +498,63 @@ impl Shell {
             });
         }
         Ok(out.join(" "))
+    }
+
+    /// 给后面那条命令设环境变量 `env` 的写法，放在命令前面（没有是空的）：bash 这类写在命令前面
+    /// （只对这一条命令），PowerShell、cmd 先设再运行（留在这个 shell 里）。名字不是变量名、值没有
+    /// 可靠写法的（换行，cmd 里的 `"`、`%`）返回 Err(那一个)。
+    pub fn env_prefix(self, env: &[(String, String)]) -> Result<String, String> {
+        let mut out = String::new();
+        for (name, value) in env {
+            let named = !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let refused = !named
+                || value.contains(['\n', '\r'])
+                || (self == Shell::Cmd && value.contains(['"', '%']));
+            if refused {
+                return Err(format!("{name}={value}"));
+            }
+            out.push_str(&match self {
+                Shell::Posix => format!("{name}='{}' ", value.replace('\'', r"'\''")),
+                Shell::PowerShell => format!("$env:{name}='{}'; ", value.replace('\'', "''")),
+                Shell::Cmd => format!("set \"{name}={value}\" & "),
+            });
+        }
+        Ok(out)
+    }
+
+    /// 在这种 shell 里再运行一次命令 `command` 的那个程序，后面跟 `args`（不带 `command` 自己的参数），
+    /// 多设环境变量 `env`：ACP 程序在终端里登录时输入的一行。程序那个词照 `command` 里写的（带引号的
+    /// 连引号，PowerShell 里前面加 `&`）；`command` 前面给程序设的环境变量在 bash 这类里照原样带上，
+    /// PowerShell、cmd 不认那种写法，换成它们的。`command` 里没有程序的返回 Err(空串)。
+    pub fn rerun_line(
+        self,
+        command: &str,
+        env: &[(String, String)],
+        args: &[String],
+    ) -> Result<String, String> {
+        let program = program_word(command).ok_or_else(String::new)?;
+        let head = match self {
+            Shell::Posix => {
+                let prefix = program_prefix(command).unwrap_or(program);
+                format!("{}{prefix}", self.env_prefix(env)?)
+            }
+            Shell::PowerShell | Shell::Cmd => {
+                let mut all = command_env(command);
+                all.extend(env.iter().cloned());
+                let call = match self == Shell::PowerShell && program.starts_with(['"', '\'']) {
+                    true => "& ",
+                    false => "",
+                };
+                format!("{}{call}{program}", self.env_prefix(&all)?)
+            }
+        };
+        let tail = self.args_line(args)?;
+        Ok(match tail.is_empty() {
+            true => head,
+            false => format!("{head} {tail}"),
+        })
     }
 }
 
@@ -794,6 +873,65 @@ mod tests {
         );
         assert!(Shell::Posix.argv_line(&argv(&["echo", "a\nb"])).is_err());
         assert!(Shell::Posix.argv_line(&argv(&["echo", r#"a"b"#])).is_ok());
+    }
+
+    #[test]
+    fn 再运行同一个程序的那一行() {
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let env = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            (list.iter())
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        };
+        // 程序那个词、前面的环境变量照命令里写的；命令自己的参数不带，带不带由调用的人给
+        assert_eq!(
+            Shell::Posix
+                .rerun_line("kimi acp", &[], &words(&["acp", "--login"]))
+                .unwrap(),
+            "kimi acp --login"
+        );
+        assert_eq!(
+            Shell::Posix
+                .rerun_line(
+                    "KIMI_HOME=~/k '/opt/my tools/kimi' acp",
+                    &env(&[("MODE", "it's")]),
+                    &words(&["login", "a b"]),
+                )
+                .unwrap(),
+            r"MODE='it'\''s' KIMI_HOME=~/k '/opt/my tools/kimi' login 'a b'"
+        );
+        // PowerShell、cmd 不认 `变量=值 程序` 的写法：换成它们的；带引号的程序在 PowerShell 里加 &
+        assert_eq!(
+            Shell::PowerShell
+                .rerun_line(
+                    r#"KIMI_HOME=C:\k "C:\Program Files\Kimi\kimi.exe" acp"#,
+                    &env(&[("MODE", "x y")]),
+                    &words(&["acp", "--login"]),
+                )
+                .unwrap(),
+            r#"$env:KIMI_HOME='C:\k'; $env:MODE='x y'; & "C:\Program Files\Kimi\kimi.exe" acp --login"#
+        );
+        assert_eq!(
+            Shell::Cmd
+                .rerun_line("kimi acp", &env(&[("MODE", "x y")]), &words(&["--login"]))
+                .unwrap(),
+            r#"set "MODE=x y" & kimi --login"#
+        );
+        // 参数里第一个词不是程序：PowerShell 里不加 &
+        assert_eq!(
+            Shell::PowerShell.args_line(&words(&["a b", "c"])).unwrap(),
+            "'a b' c"
+        );
+        // 没有可靠写法的拒绝：不是变量名的名字、换行、cmd 里的 % 和引号
+        assert!(Shell::Posix.env_prefix(&env(&[("A B", "1")])).is_err());
+        assert!(Shell::Posix.env_prefix(&env(&[("A", "1\n2")])).is_err());
+        assert!(Shell::Cmd.env_prefix(&env(&[("A", "100%")])).is_err());
+        assert!(Shell::Posix.rerun_line("", &[], &[]).is_err());
+        assert!(
+            Shell::Cmd
+                .rerun_line("kimi", &[], &words(&["100%"]))
+                .is_err()
+        );
     }
 
     fn line(base: &str, model: &str, effort: &str, confirm: Confirm) -> String {

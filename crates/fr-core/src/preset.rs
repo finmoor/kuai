@@ -38,6 +38,34 @@ pub struct Preset {
     /// 从右键菜单运行时不开终端，在后台运行、输出显示在底部的「输出」里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// 开对话会话时运行的 ACP 命令（`qwen --acp`、`kimi acp`、`copilot --acp`）：命令里的程序 Kuai
+    /// 不认得（不是 Claude Code、Codex、OpenCode、Antigravity CLI）时，填了它就能开成对话会话，
+    /// 照 ACP 驱动（[`crate::agent::Agent::Acp`]）。终端照旧运行 [`Self::command`]。空着是不开对话
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub acp: String,
+}
+
+impl Preset {
+    /// 开成对话会话的话是哪家：认得的程序照它的写法；不认得、填了 ACP 命令的走通用的 ACP 驱动。
+    /// 都不是的只能开终端。
+    pub fn chat_agent(&self) -> Option<crate::agent::Agent> {
+        let known =
+            crate::task::ArgStyle::detect(&self.command).and_then(crate::agent::Agent::of_style);
+        match known {
+            Some(agent) => Some(agent),
+            None if !program_of(&self.acp).is_empty() => Some(crate::agent::Agent::Acp),
+            None => None,
+        }
+    }
+
+    /// 开对话会话时交给 kuaid 的命令：通用的 ACP 程序是 ACP 命令，别的是整条预设命令（kuaid 只用
+    /// 其中的程序、前面设的环境变量，终端界面的参数不带）。
+    pub fn chat_command(&self) -> String {
+        match self.chat_agent() {
+            Some(crate::agent::Agent::Acp) => self.acp.trim().to_string(),
+            _ => self.command.trim().to_string(),
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -71,7 +99,7 @@ impl Place {
     }
 }
 
-/// 内置的预设。命令核对过的版本和出处见 `docs/design/terminal-presets/product-facts.md`。
+/// 内置的预设。命令核对过的版本和出处见 kuai-docs 的 `design/terminal-presets/product-facts.md`。
 pub fn builtins() -> Vec<Preset> {
     let preset = |id: &str, name: &str, command: &str, resume: &str, icon: &str| Preset {
         id: id.to_string(),
@@ -83,6 +111,7 @@ pub fn builtins() -> Vec<Preset> {
         shown: true,
         places: Vec::new(),
         background: false,
+        acp: String::new(),
     };
     vec![
         preset(
@@ -108,6 +137,25 @@ pub fn builtins() -> Vec<Preset> {
             "opencode",
         ),
         preset("agy", "Antigravity CLI", "agy", "agy -c", "antigravity"),
+        // 下面几家 Kuai 不认得它们的写法：开对话会话走通用的 ACP 驱动（`acp`），终端照旧运行命令
+        Preset {
+            acp: "qwen --acp".into(),
+            ..preset("qwen", "Qwen Code", "qwen", "qwen --continue", "qwen")
+        },
+        Preset {
+            acp: "kimi acp".into(),
+            ..preset("kimi", "Kimi Code CLI", "kimi", "kimi --continue", "kimi")
+        },
+        Preset {
+            acp: "copilot --acp".into(),
+            ..preset(
+                "copilot",
+                "GitHub Copilot CLI",
+                "copilot",
+                "copilot --continue",
+                "githubcopilot",
+            )
+        },
     ]
 }
 
@@ -248,10 +296,60 @@ pub fn without_resume(program: &str, command: &str) -> String {
     out
 }
 
-/// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的。
+/// 预设后来才加的字段（现在只有 `acp`）。整份换预设列表的客户端报上自己认得哪些
+/// （[`crate::store::Op::SetPresets`] 的 `fields`）：不认得的客户端读到的预设里没有这一项，存回来的
+/// 也就没有，那不是人清掉的（见 [`keep_acp`]、[`fill_acp`]）。
+pub const FIELDS: [&str; 1] = ["acp"];
+
+/// [`FIELDS`]，发给 kuaid 的写法。
+pub fn fields() -> Vec<String> {
+    FIELDS.iter().map(|field| field.to_string()).collect()
+}
+
+/// `fields`（客户端报的、主机上记的）里有没有 ACP 命令这一项。
+pub fn knows_acp(fields: &[String]) -> bool {
+    fields.iter().any(|field| field == "acp")
+}
+
+/// 不认得 ACP 命令的客户端（2.12.0 以前的）整份存回来的列表 `list`：照 id 把主机上原来的
+/// （`have`）ACP 命令留着。它新加的预设本来就没有。
+pub fn keep_acp(list: &mut [Preset], have: &[Preset]) {
+    for preset in list {
+        if !preset.acp.is_empty() {
+            continue;
+        }
+        if let Some(old) = have.iter().find(|old| old.id == preset.id) {
+            preset.acp = old.acp.clone();
+        }
+    }
+}
+
+/// 列表是不认得 ACP 命令的那一边存下来的（新的客户端存到旧的 kuaid 上，kuaid 把这一项丢了，后来
+/// kuaid 升级了）：内置预设空着的 ACP 命令照内置的补上，不然 Qwen Code 这几家开不成对话会话。
+/// 命令改成别的程序的不补；自己加的预设没有可补的。
+pub fn fill_acp(list: &mut [Preset]) {
+    let builtins = builtins();
+    for preset in list {
+        if !preset.acp.is_empty() {
+            continue;
+        }
+        let Some(builtin) = builtins.iter().find(|builtin| builtin.id == preset.id) else {
+            continue;
+        };
+        if program_of(&preset.command) == program_of(&builtin.command) {
+            preset.acp = builtin.acp.clone();
+        }
+    }
+}
+
+/// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的；列表是
+/// 不认得 ACP 命令的那一边存的，内置预设的 ACP 命令补上（[`fill_acp`]）。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     let mut presets = store.presets.clone().unwrap_or_else(builtins);
     upgrade_builtins(&mut presets);
+    if !knows_acp(&store.preset_fields) {
+        fill_acp(&mut presets);
+    }
     presets
 }
 
@@ -544,6 +642,7 @@ mod tests {
             shown: true,
             places: Vec::new(),
             background: false,
+            acp: String::new(),
         }
     }
 
@@ -696,5 +795,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn 内置的_acp_程序开成对话走通用驱动() {
+        let all = builtins();
+        for id in ["qwen", "kimi", "copilot"] {
+            let preset = all.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Acp), "{id}");
+            assert!(crate::programs::install_for(&program_of(&preset.command), false).is_some());
+            assert!(crate::programs::install_for(&program_of(&preset.command), true).is_some());
+        }
+        assert_eq!(
+            all.iter().find(|p| p.id == "qwen").unwrap().chat_command(),
+            "qwen --acp"
+        );
+        // 认得的四家还是自己的驱动
+        let agy = all.iter().find(|p| p.id == "agy").unwrap();
+        assert_eq!(agy.chat_agent(), Some(crate::agent::Agent::Agy));
+    }
+
+    #[test]
+    fn 不认得的程序填了_acp_命令才开成对话() {
+        let mut preset = builtins().into_iter().find(|p| p.id == "agy").unwrap();
+        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Agy));
+        // 认得的程序照它自己的写法，填的 ACP 命令不管
+        preset.acp = "agy acp".into();
+        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Agy));
+        assert_eq!(preset.chat_command(), "agy");
+
+        preset.command = "qwen".into();
+        preset.acp = " ".into();
+        assert_eq!(preset.chat_agent(), None);
+        preset.acp = " OPENAI_MODEL=x qwen --acp ".into();
+        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Acp));
+        assert_eq!(preset.chat_command(), "OPENAI_MODEL=x qwen --acp");
+        assert_eq!(
+            crate::task::program_args(&preset.acp),
+            ["--acp".to_string()]
+        );
+        assert_eq!(
+            crate::task::program_args(r#""C:\a b\kimi.exe" acp --work-dir "x y""#),
+            [
+                "acp".to_string(),
+                "--work-dir".to_string(),
+                "x y".to_string()
+            ]
+        );
+        assert!(crate::task::program_args("").is_empty());
     }
 }

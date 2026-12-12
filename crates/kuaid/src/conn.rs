@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::agent::Agent::Agy;
+use fr_core::agent::Agent;
 use fr_core::events::{Subscribe, Topic};
 use fr_core::exec::{self, Killer, OnStderr};
 use fr_core::i18n::{Lang, tr};
@@ -304,12 +304,6 @@ fn required(params: &Value, name: &str) -> Result<String> {
 }
 
 /// 升级、搬家、结束只有常驻进程做得了（`--stdio` 起的不行）。
-/// 握手的 `client` 是 2.4 以前的 Kuai：不认识 Antigravity（[`Agy`]），会话、归档列表里有一条就
-/// 整份读不了，给它的不带这几条。不报名字的（测试、探测工具）不算。
-fn before_agy(client: &str) -> bool {
-    fr_core::tasks::client_version(client).is_some_and(|version| version < (2, 4, 0))
-}
-
 fn not_resident() -> anyhow::Error {
     ApiError::new(ErrorCode::Unsupported, tr("kuaid 未以常驻进程方式运行")).into()
 }

@@ -53,6 +53,8 @@ pub const API: u32 = 1;
 /// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
 /// - `ssh_pair`：SSH 页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
+/// - `acp`：通用的 ACP 程序的对话会话（`chat.open` 的 [`crate::agent::Agent::Acp`]）。没有它的
+///   kuaid 读不了这一种程序，客户端开之前先看，说清楚要更新
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -75,6 +77,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_REPO_VARS,
     CAP_PAIR,
     CAP_SSH_PAIR,
+    CAP_ACP,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -139,6 +142,9 @@ pub const CAP_PAIR: &str = "pair";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SSH_PAIR: &str = "ssh_pair";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_ACP: &str = "acp";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -606,6 +612,18 @@ pub struct HelloAsk {
     /// 同系统同架构的主机（用它自己这份）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<Bundle>,
+    /// 客户端认得的程序（[`crate::agent::Agent::wire`]，填 [`known_agents`]）。会话、归档列表里
+    /// 别的程序的不给它。加通用的 ACP 程序以前的客户端（到 2.12.0 为止）不报：照版本算，通用的 ACP
+    /// 程序一律不给（[`crate::agent::Agent::hidden_for`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+}
+
+/// 这一版认得的程序（[`HelloAsk::agents`]）。
+pub fn known_agents() -> Vec<String> {
+    (crate::agent::Agent::ALL.into_iter())
+        .map(|agent| agent.wire().to_string())
+        .collect()
 }
 
 /// 客户端随带的各平台 kuaid（[`HelloAsk::bundle`]）。文件在 kuaid 那台电脑上：只有和 kuaid 同一台
@@ -783,6 +801,9 @@ pub struct ScopeOpen {
     pub client: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
+    /// 见 [`HelloAsk::agents`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
 }
 
 /// `host.forward` 的参数：把名单里一台主机上的端口转到 kuaid 这台电脑上。kuaid 另起一个只做转发的

@@ -40,28 +40,99 @@ pub enum Agent {
     OpenCode,
     /// Antigravity CLI，经 ACP（`agy acp`）
     Agy,
+    /// 别的说 ACP 的程序（Qwen Code、Kimi CLI、Copilot CLI 这些）：预设里填的 ACP 命令
+    /// （[`crate::preset::Preset::acp`]）原样运行，模型、模式照程序在协议里报的
+    Acp,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Agy];
+    pub const ALL: [Agent; 5] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::OpenCode,
+        Agent::Agy,
+        Agent::Acp,
+    ];
 
-    /// 程序的命令名（预设里没写命令时用它）。
+    /// 程序的命令名（预设里没写命令时用它）。通用的 ACP 程序没有，是空的：命令得写在预设里。
     pub fn program(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::OpenCode => "opencode",
             Agent::Agy => "agy",
+            Agent::Acp => "",
         }
     }
 
-    /// 界面上的名字（Kuai 驱动的会话不叫「Claude Code」）。
+    /// 协议里的名字（`"agy"`、`"acp"`）。
+    pub fn wire(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
+            Agent::Agy => "agy",
+            Agent::Acp => "acp",
+        }
+    }
+
+    /// 从哪一版的 Kuai 起认得它。更早的客户端读到一条不认识的，整份会话、归档列表都读不了，
+    /// kuaid 给它们的不带这几条（[`Self::unknown_to`]）。Antigravity 是 2.4 加的。
+    ///
+    /// 通用的 ACP 程序没有这样一个版本号（None）：它和「客户端握手时自己报认得哪些」
+    /// （[`crate::protocol::HelloAsk::agents`]）是一起加的，认得它的客户端都报；没报的，不管版本号
+    /// 是多少都不认得。照版本号划线划不准：这个功能合进去以前 2.12.0 已经发布了，写「2.12 起」的话
+    /// 2.12.0 的客户端会被当成认得，一有 ACP 会话整份列表就读不出来。以后新加的程序也照这样，
+    /// 不再往这里填版本号。
+    pub fn since(self) -> Option<(u32, u32, u32)> {
+        match self {
+            Agent::Claude | Agent::Codex | Agent::OpenCode => Some((0, 0, 0)),
+            Agent::Agy => Some((2, 4, 0)),
+            Agent::Acp => None,
+        }
+    }
+
+    /// 握手报的 `client`（`kuai/2.10.1`）没报认得哪些程序时，它不认识的程序（协议里的名字）：比它
+    /// 新的，和压根没有版本界线的（见 [`Self::since`]）。不报版本的（测试、探测工具）当新的。
+    pub fn unknown_to(client: &str) -> Vec<&'static str> {
+        let Some(version) = crate::tasks::client_version(client) else {
+            return Vec::new();
+        };
+        (Agent::ALL.into_iter())
+            .filter(|agent| agent.since().is_none_or(|since| version < since))
+            .map(Agent::wire)
+            .collect()
+    }
+
+    /// 不给这个客户端的程序：报了认得哪些（[`crate::protocol::HelloAsk::agents`]）的照它报的，没报的
+    /// 照版本（[`Self::unknown_to`]）。
+    pub fn hidden_for(client: &str, agents: &[String]) -> Vec<&'static str> {
+        match agents.is_empty() {
+            true => Agent::unknown_to(client),
+            false => (Agent::ALL.into_iter())
+                .map(Agent::wire)
+                .filter(|wire| !agents.iter().any(|known| known == wire))
+                .collect(),
+        }
+    }
+
+    /// 界面上的名字（Kuai 驱动的会话不叫「Claude Code」）。通用的 ACP 程序用它自己报的名字
+    /// （[`Info::name`]、[`Brief::name`]），没报时才用这个。
     pub fn label(self) -> &'static str {
         match self {
             Agent::Claude => "Claude",
             Agent::Codex => "Codex",
             Agent::OpenCode => "OpenCode",
             Agent::Agy => "Antigravity",
+            Agent::Acp => "ACP",
+        }
+    }
+
+    /// 界面上的名字：通用的 ACP 程序有自己报的名字 `name`（`Qwen Code`）就用它。
+    pub fn label_or(self, name: &str) -> &str {
+        match (self, name.trim()) {
+            (Agent::Acp, name) if !name.is_empty() => name,
+            _ => self.label(),
         }
     }
 
@@ -76,13 +147,15 @@ impl Agent {
         }
     }
 
-    pub fn style(self) -> crate::task::ArgStyle {
+    /// 定时任务、终端用的参数风格；通用的 ACP 程序没有（只开对话会话）。
+    pub fn style(self) -> Option<crate::task::ArgStyle> {
         use crate::task::ArgStyle;
         match self {
-            Agent::Claude => ArgStyle::Claude,
-            Agent::Codex => ArgStyle::Codex,
-            Agent::OpenCode => ArgStyle::OpenCode,
-            Agent::Agy => ArgStyle::Antigravity,
+            Agent::Claude => Some(ArgStyle::Claude),
+            Agent::Codex => Some(ArgStyle::Codex),
+            Agent::OpenCode => Some(ArgStyle::OpenCode),
+            Agent::Agy => Some(ArgStyle::Antigravity),
+            Agent::Acp => None,
         }
     }
 }
@@ -120,6 +193,9 @@ impl Status {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brief {
     pub agent: Agent,
+    /// [`Info::name`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub status: Status,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
@@ -138,10 +214,21 @@ pub struct Brief {
     pub handed: bool,
 }
 
+impl Brief {
+    /// 界面上写的程序名（[`Agent::label_or`]）。
+    pub fn label(&self) -> &str {
+        self.agent.label_or(&self.name)
+    }
+}
+
 /// 会话常变的那些（变了整份重发，所以不放大的东西）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub agent: Agent,
+    /// 程序自己报的名字（ACP 的 `agentInfo`，`Qwen Code` 这样）：通用的 ACP 程序界面上写它
+    /// （[`Agent::label_or`]）。别的几家空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub status: Status,
     /// 出错的原因、程序退出时的最后几行
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -199,9 +286,15 @@ pub struct Info {
 }
 
 impl Info {
+    /// 界面上写的程序名（[`Agent::label_or`]）。
+    pub fn label(&self) -> &str {
+        self.agent.label_or(&self.name)
+    }
+
     pub fn brief(&self) -> Brief {
         Brief {
             agent: self.agent,
+            name: self.name.clone(),
             status: self.status,
             model: self.model.clone(),
             session: self.session.clone(),
@@ -1219,6 +1312,37 @@ mod tests {
             status: ItemStatus::Running,
             body,
         }
+    }
+
+    #[test]
+    fn 旧客户端不认识的程序() {
+        // 名字和序列化的一样
+        for agent in Agent::ALL {
+            assert_eq!(serde_json::to_value(agent).unwrap(), agent.wire());
+        }
+        assert_eq!(Agent::unknown_to("kuai/2.3.9"), ["agy", "acp"]);
+        assert_eq!(Agent::unknown_to("kuai/2.4.0"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai-mobile/2.11.0"), ["acp"]);
+        // 通用的 ACP 程序不照版本号：已经发布的 2.12.0 不认得它，版本号再大、没报认得哪些的也
+        // 当不认得
+        assert_eq!(Agent::unknown_to("kuai/2.12.0"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai-mobile/2.12.0"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai/2.12.0-dev"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai/9.0.0"), ["acp"]);
+        assert!(Agent::unknown_to("test").is_empty());
+        // 报了认得哪些的照报的：不管版本号是多少
+        let known = crate::protocol::known_agents();
+        assert!(Agent::hidden_for("kuai/2.11.0", &known).is_empty());
+        assert!(Agent::hidden_for("kuai/2.12.0", &known).is_empty());
+        assert_eq!(Agent::hidden_for("kuai/2.11.0", &[]), ["acp"]);
+        assert_eq!(Agent::hidden_for("kuai/2.12.0", &[]), ["acp"]);
+        let old = vec![
+            "claude".to_string(),
+            "codex".into(),
+            "opencode".into(),
+            "agy".into(),
+        ];
+        assert_eq!(Agent::hidden_for("kuai/9.0.0", &old), ["acp"]);
     }
 
     #[test]

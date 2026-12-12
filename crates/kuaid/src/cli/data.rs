@@ -642,6 +642,9 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) {
     if let Some(resume) = &fields.resume {
         preset.resume = resume.clone();
     }
+    if let Some(acp) = &fields.acp {
+        preset.acp = acp.trim().to_string();
+    }
     preset.shown = toggle(fields.shown, preset.shown);
 }
 
@@ -662,7 +665,14 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
     // 整份换掉：只在主机上还是读到的那一份时存（别处刚改过的不盖掉，报冲突）
     let rev = store.version;
     let save = |client: &mut Client, presets: Option<Vec<Preset>>, default: String| -> Result<()> {
-        client.apply_at(vec![Op::SetPresets { presets, default }], rev)?;
+        // 报上认得 ACP 命令：列表里空着的是人清掉的，不是这一端不认得
+        let fields = fr_core::preset::fields();
+        let op = Op::SetPresets {
+            presets,
+            default,
+            fields,
+        };
+        client.apply_at(vec![op], rev)?;
         Ok(())
     };
     match cmd {
@@ -702,6 +712,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 (tr("名称"), preset.name.clone()),
                 (tr("命令"), preset.command.clone()),
                 (tr("继续上次对话"), preset.resume.clone()),
+                (tr("ACP 命令"), preset.acp.clone()),
                 (tr("在菜单中显示"), out::yes_no(preset.shown)),
                 (tr("默认运行"), out::yes_no(preset.id == default)),
             ])
@@ -719,6 +730,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     shown: true,
                     places: Vec::new(),
                     background: false,
+                    acp: String::new(),
                 },
             };
             edit_preset(&mut preset, &fields);
@@ -767,8 +779,8 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 (None, false) => None,
             };
             match wanted {
-                // 预设没改过的照旧不存（用内置的）
-                Some(id) => save(&mut client, store.presets.clone(), id),
+                // 预设没改过的照旧不存（用内置的）；改过的存读到的那一份（内置预设补上的 ACP 命令带着）
+                Some(id) => save(&mut client, store.presets.is_some().then_some(list), id),
                 None if ctx.json => out::json(&json!({ "default": default })),
                 None if default.is_empty() => {
                     outln!("{}", tr("未设置默认预设"));

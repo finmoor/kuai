@@ -169,7 +169,7 @@ impl TermOverview {
         // 对话会话：标题（第一句话），没有就叫程序的名字
         if let Some(agent) = info.agent {
             return match info.title.is_empty() {
-                true => agent.label().into(),
+                true => agent.label_or(&info.program).to_string().into(),
                 false => info.title.clone().into(),
             };
         }

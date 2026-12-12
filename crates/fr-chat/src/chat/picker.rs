@@ -383,17 +383,22 @@ pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
         Agent::Codex => "openai",
         Agent::OpenCode => "opencode",
         Agent::Agy => "antigravity",
+        Agent::Acp => "bot",
     };
     presets::icon(name)
         .size(px(size))
         .text_color(presets::color(name, None, cx))
 }
 
-/// 对话会话交给 kuaid 的命令：整条预设命令。kuaid 只用其中的程序、前面设的环境变量
-/// （`CLAUDE_CONFIG_DIR=… claude`）和 Claude 的 `--settings` 里的 `env`，终端界面的参数
-/// （`codex --no-alt-screen`）不带。
-pub fn chat_command(command: &str) -> String {
-    command.trim().to_string()
+/// 开对话会话时程序的图标：通用的 ACP 程序 Kuai 认不出是哪家，画开它的预设的图标（`icon`、`hue`，空的
+/// 画 [`agent_icon`] 的）。
+pub fn chat_icon(agent: Agent, icon: &str, hue: Option<usize>, size: f32, cx: &App) -> Icon {
+    match (agent, icon.is_empty()) {
+        (Agent::Acp, false) => presets::icon(icon)
+            .size(px(size))
+            .text_color(presets::color(icon, hue, cx)),
+        _ => agent_icon(agent, size, cx),
+    }
 }
 
 #[cfg(test)]

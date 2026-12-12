@@ -4,6 +4,7 @@ use super::*;
 use crate::agent::{Session, Sink};
 use crate::sync::LockExt as _;
 use fr_core::agent::{Info, State, Status};
+use std::io::BufReader;
 
 fn session() -> (Arc<crate::agent::Session>, Sink) {
     let session = Session::build(
@@ -356,4 +357,27 @@ fn 恢复时补交休眠时换的设置() {
     // 会话里读不出模型的不动
     let (set, _) = catch_up_set(&json!({}), &start("openai/gpt", "high", "plan"));
     assert!(set.model.is_none() && set.mode.is_none());
+}
+
+/// 中文 Windows 上报错是 GBK 的：以前照 UTF-8 一行行读，读到那行就停了，后面的报错没了，说「在听了」
+/// 的那行也等不到。
+#[test]
+fn 服务输出里有_gbk_的行_后面的也读() {
+    use crate::launch_env::gbk::{gbk, stderr_bytes};
+    let mut bytes = stderr_bytes();
+    bytes.extend_from_slice(b"opencode server listening on http://127.0.0.1:4096\n");
+    for decode in [crate::launch_env::text_of as fn(&[u8]) -> String, gbk] {
+        let (tail, (tx, rx)) = (Mutex::new(Vec::new()), mpsc::channel());
+        keep_output(&bytes[..], &tail, &tx, decode);
+        assert!(rx.try_recv().is_ok());
+        let got = lock(&tail).clone();
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert_eq!(got[3], "last line");
+    }
+    let (tail, (tx, _rx)) = (Mutex::new(Vec::new()), mpsc::channel());
+    keep_output(&bytes[..], &tail, &tx, gbk);
+    assert_eq!(
+        lock(&tail)[1],
+        "'kuai-no-such' 不是内部或外部命令，也不是可运行的程序"
+    );
 }

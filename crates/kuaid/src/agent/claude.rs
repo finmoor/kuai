@@ -7,7 +7,7 @@
 //! - 干活时说的话照样写进去，Claude Code 排队；`--replay-user-messages` 让它交出去时回显一遍。
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::Write as _;
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -209,26 +209,18 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         killed: AtomicBool::new(false),
         sink: sink.clone(),
     });
-    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tail = Arc::new(crate::launch_env::Tail::default());
     {
         let tail = tail.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let line = line.trim().to_string();
-                if line.is_empty() || crate::launch_env::noise(&line) {
-                    continue;
-                }
-                let mut tail = lock(&tail);
-                tail.push(line);
-                let extra = tail.len().saturating_sub(12);
-                tail.drain(..extra);
-            }
+            keep_stderr(stderr, &tail.lines, crate::launch_env::text_of);
+            tail.finish();
         });
     }
     {
         let claude = claude.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            for line in crate::launch_env::json_lines(stdout) {
                 super::debug_log("claude", &line);
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -240,7 +232,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
                 return;
             }
             let failed = !status.as_ref().is_ok_and(|status| status.success());
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             let error = match (failed, tail.is_empty()) {
                 (false, _) => None,
                 (true, true) => Some(tr("程序意外退出").to_string()),
@@ -275,7 +267,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     let mut stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in crate::launch_env::json_lines(stdout) {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -305,10 +297,24 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     Ok(caps(&response["response"], &[]))
 }
 
-/// 启动的程序没回答：标准错误的最后几行，没有就是「Claude 没有回应」。
+/// 记下标准错误的最后几行（按字节读，照 `decode` 解：中文 Windows 上报错是 GBK 的，见
+/// [`crate::launch_env::lines_with`]）。
+fn keep_stderr(from: impl std::io::Read, tail: &Mutex<Vec<String>>, decode: fn(&[u8]) -> String) {
+    for line in crate::launch_env::lines_with(from, decode) {
+        let line = line.trim();
+        if line.is_empty() || crate::launch_env::noise(line) {
+            continue;
+        }
+        crate::launch_env::keep_line(tail, line.to_string());
+    }
+}
+
+/// 启动的程序没回答：标准错误的最后几行，没有就是「Claude 没有回应」。按字节读，照系统的编码解
+/// （读成 UTF-8 的话，有一个字节不对就全丢了）。
 fn no_answer(stderr: &mut impl std::io::Read) -> anyhow::Error {
-    let mut text = String::new();
-    let _ = stderr.read_to_string(&mut text);
+    let mut bytes = Vec::new();
+    let _ = stderr.read_to_end(&mut bytes);
+    let text = crate::launch_env::text_of(&bytes);
     let tail: Vec<&str> = text
         .lines()
         .filter(|line| !line.trim().is_empty() && !crate::launch_env::noise(line))
@@ -341,7 +347,7 @@ pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
     let mut stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
     let (tx, rx) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in crate::launch_env::json_lines(stdout) {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };

@@ -125,7 +125,7 @@ pub struct Begin {
 #[derive(Clone)]
 pub struct ChatBegin {
     pub agent: Agent,
-    /// 交给 kuaid 的命令（见 [`picker::chat_command`]）
+    /// 交给 kuaid 的命令（见 [`Preset::chat_command`]）
     pub command: String,
     /// 程序报的编号；空着是程序的默认
     pub model: String,
@@ -233,12 +233,9 @@ impl NewSession {
                 .map(|p| p.id.clone()),
             None => presets::default_preset(&machine, cx)
                 .or_else(|| {
-                    presets::all(&machine, cx).into_iter().find(|p| {
-                        p.shown
-                            && ArgStyle::detect(&p.command)
-                                .and_then(Agent::of_style)
-                                .is_some()
-                    })
+                    presets::all(&machine, cx)
+                        .into_iter()
+                        .find(|p| p.shown && p.chat_agent().is_some())
                 })
                 .map(|preset| preset.id),
         };
@@ -382,7 +379,7 @@ impl NewSession {
 
     /// 选的程序能开对话会话的话，是哪家。
     fn agent(&self, cx: &App) -> Option<Agent> {
-        self.style(cx).and_then(Agent::of_style)
+        self.chosen(cx).and_then(|preset| preset.chat_agent())
     }
 
     /// 这次开成对话会话：想开对话、程序能开。
@@ -464,7 +461,7 @@ impl NewSession {
     /// 主机上这个程序的能力（模型、思考深度）；还没问过是 None。
     fn caps(&self, cx: &App) -> Option<CapsState> {
         let agent = self.agent(cx)?;
-        let command = picker::chat_command(&self.chosen(cx)?.command);
+        let command = self.chosen(cx)?.chat_command();
         chat_caps::get(&self.target(), agent, &command, cx)
     }
 
@@ -486,7 +483,7 @@ impl NewSession {
         let Some(conn) = self.app.read(cx).live_conn(&target) else {
             return;
         };
-        let command = picker::chat_command(&preset.command);
+        let command = preset.chat_command();
         if failed {
             let tried = (agent, command.clone());
             if self.caps_retried.contains(&tried) {
@@ -506,7 +503,7 @@ impl NewSession {
         let Some(conn) = self.app.read(cx).live_conn(&target) else {
             return;
         };
-        let command = picker::chat_command(&preset.command);
+        let command = preset.chat_command();
         chat_caps::load(conn, &target, agent, &command, true, cx);
     }
 
@@ -588,7 +585,7 @@ impl NewSession {
                 let (model, effort) = self.chat_used(cx);
                 Some(ChatBegin {
                     agent,
-                    command: picker::chat_command(&preset.command),
+                    command: preset.chat_command(),
                     model,
                     effort,
                     tier: self.chat_tier_used(cx),
@@ -933,7 +930,7 @@ impl NewSession {
                 };
                 h_flex()
                     .gap(px(7.))
-                    .child(picker::agent_icon(agent, 13., cx))
+                    .child(picker::chat_icon(agent, &preset.icon, preset.hue, 13., cx))
                     .child(name)
                     .when(!effort.is_empty(), |el| {
                         el.child(div().text_color(muted).child(picker::effort_label(&effort)))
@@ -1367,9 +1364,7 @@ fn pick3(
         .overflow_y_scroll();
     for (index, preset) in list.iter().enumerate() {
         let color = presets::color(&preset.icon, preset.hue, cx);
-        let chats = ArgStyle::detect(&preset.command)
-            .and_then(Agent::of_style)
-            .is_some();
+        let chats = preset.chat_agent().is_some();
         let on = now.as_ref() == Some(&preset.id);
         programs = programs.child(
             picker::row(("new-pick-program", index), true, on, cx)
@@ -1471,6 +1466,9 @@ fn chat_columns(
     cx: &App,
 ) -> Columns {
     let agent = this.agent(cx).unwrap_or_default();
+    let (icon, hue) = (this.chosen(cx))
+        .map(|preset| (preset.icon, preset.hue))
+        .unwrap_or_default();
     let mut models = v_flex()
         .id("new-pick-models")
         .p(px(6.))
@@ -1534,7 +1532,7 @@ fn chat_columns(
         let view = view.clone();
         models = models.child(
             picker::row(("new-pick-model", index), true, on, cx)
-                .child(picker::agent_icon(agent, 13., cx))
+                .child(picker::chat_icon(agent, &icon, hue, 13., cx))
                 .child(div().flex_none().child(model.label().to_string()))
                 .when(!model.detail.is_empty(), |el| {
                     el.child(picker::sub(model.detail.clone(), cx))

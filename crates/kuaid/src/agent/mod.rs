@@ -313,6 +313,9 @@ pub struct Session {
     held: Mutex<Hold>,
     /// 第几回等代理：点了取消加一，在等的线程看到变了就停下、不再碰会话
     wait_gen: AtomicU64,
+    /// 启动程序时要人答的（ACP 程序要先登录，见 [`Sink::ask_while_starting`]）：驱动还没有，回答
+    /// 交给在启动的线程
+    starting_answers: Mutex<Option<std::sync::mpsc::Sender<Answer>>>,
 }
 
 /// 等代理时排着的事。
@@ -352,6 +355,29 @@ struct Held {
 }
 
 /// 驱动改会话用的。会话没了就什么也不做。
+/// 开一个终端运行一条命令（ACP 程序在终端里登录）：(目录, 输入的那一行, 会话名) → 开好的终端。
+/// 那一行已经照主机的 shell 拼好、加好引号（[`crate::tasks::shell_kind`]）。kuaid 启动时设（终端在
+/// `conn::Shared` 里）；没设的（单元测试）开不了。
+pub(crate) type TermOpener = dyn Fn(&str, &str, &str) -> Result<LoginTerm> + Send + Sync;
+
+/// [`TermOpener`] 开好的终端。
+pub(crate) struct LoginTerm {
+    /// 终端的名字（卡片上说在哪个终端里）
+    pub name: String,
+    /// 输入的命令运行完了没有（终端关了、没输入成也算完了）
+    pub done: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+static TERM_OPENER: Mutex<Option<Arc<TermOpener>>> = Mutex::new(None);
+
+pub(crate) fn set_term_opener(opener: Arc<TermOpener>) {
+    *lock(&TERM_OPENER) = Some(opener);
+}
+
+pub(crate) fn term_opener() -> Option<Arc<TermOpener>> {
+    lock(&TERM_OPENER).clone()
+}
+
 #[derive(Clone)]
 pub(crate) struct Sink(Weak<Session>);
 
@@ -432,6 +458,27 @@ impl Sink {
     /// 这一条现在的样子。
     pub fn get(&self, id: &str) -> Option<Item> {
         self.with(|_, core| core.state.item(id).cloned()).flatten()
+    }
+
+    /// 启动程序时问人（驱动还没起来）：卡片照常列出，回答从返回的那头收。会话关了、没了的是 None。
+    pub fn ask_while_starting(&self, ask: Ask) -> Option<std::sync::mpsc::Receiver<Answer>> {
+        let session = self.0.upgrade()?;
+        let (send, receive) = std::sync::mpsc::channel();
+        *lock(&session.starting_answers) = Some(send);
+        self.ask(ask);
+        Some(receive)
+    }
+
+    /// 启动时问的答完了、不问了。
+    pub fn done_asking_while_starting(&self) {
+        if let Some(session) = self.0.upgrade() {
+            *lock(&session.starting_answers) = None;
+        }
+    }
+
+    /// 会话关了（关闭、归档）或者没了。
+    pub fn closed(&self) -> bool {
+        self.with(|_, _| ()).is_none()
     }
 
     /// 现在的信息。
@@ -931,7 +978,11 @@ impl Session {
             cwd: self.cwd.clone(),
             name: String::new(),
             title: info.title.clone(),
-            program: self.agent.program().to_string(),
+            // 别的 ACP 程序记命令里的程序名（归档列表照它画图标、写名字）
+            program: match self.agent {
+                Agent::Acp => fr_core::preset::program_of(&self.command),
+                agent => agent.program().to_string(),
+            },
             resume: (!info.session.is_empty()).then(|| info.session.clone()),
             agent: Some(self.agent),
             created: self.created,
@@ -1111,7 +1162,8 @@ impl Session {
             Agent::Claude => claude::start(sink.clone(), &args),
             Agent::Codex => codex::start(sink.clone(), &args),
             Agent::OpenCode => opencode::start(sink.clone(), &args),
-            Agent::Agy => acp::start(sink.clone(), &args),
+            Agent::Agy => acp::start(sink.clone(), &args, acp::Flavor::Agy),
+            Agent::Acp => acp::start(sink.clone(), &args, acp::Flavor::Generic),
         };
         match started {
             Ok(driver) => {
@@ -1305,8 +1357,9 @@ impl Session {
         }
         let begun = Instant::now();
         let mut timed_out = false;
+        let label = lock(&self.core).state.info.label().to_string();
         let waited = crate::proxy::wait_ready(
-            self.agent.label(),
+            &label,
             None,
             || {
                 if self.wait_gen.load(Ordering::SeqCst) != round || lock(&self.core).closed {
@@ -1901,7 +1954,9 @@ impl Session {
             idle_ms: Some(core.last_event.elapsed().as_millis() as u64),
             work_ms: core.last_work.map(|at| at.elapsed().as_millis() as u64),
             last,
-            programs: None,
+            // 通用的 ACP 程序报命令里的程序名，界面照它画图标（Qwen Code、Kimi、Copilot 有自己的）
+            programs: (self.agent == Agent::Acp)
+                .then(|| vec![fr_core::preset::program_of(&self.command)]),
             agent: Some(info.brief()),
             ssh: None,
             wait: info.wait.clone(),
@@ -2286,6 +2341,13 @@ impl Agents {
     /// 新会话：编号按毫秒取、在这个进程里只增不重（几个 `chat.open` 同时来也各是各的），目录独占地建
     /// （已有的——以前用过这个编号——换下一个）。
     fn create(&self, open: &Open) -> Result<Arc<Session>> {
+        let command = match open.command.trim() {
+            "" => open.agent.program().to_string(),
+            command => command.to_string(),
+        };
+        if command.is_empty() {
+            anyhow::bail!(tr("预设里没有填 ACP 命令"));
+        }
         if let Some(root) = &self.0.dir {
             std::fs::create_dir_all(root).context(tr("无法创建会话目录"))?;
         }
@@ -2308,10 +2370,6 @@ impl Agents {
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(anyhow::Error::from(err).context(tr("无法创建会话目录"))),
             }
-        };
-        let command = match open.command.trim() {
-            "" => open.agent.program().to_string(),
-            command => command.to_string(),
         };
         let info = Info {
             agent: open.agent,
@@ -2456,6 +2514,17 @@ impl Agents {
             .find(|ask| ask.id == answer.ask)
             .cloned()
             .context(tr("此问题已回答"))?;
+        // 还在启动、启动时问的（要先登录）：交给启动的线程
+        let waiting = lock(&session.starting_answers).clone();
+        if let Some(waiting) = waiting
+            && lock(&session.driver).is_none()
+        {
+            waiting
+                .send(answer.clone())
+                .map_err(|_| anyhow::anyhow!(tr("此问题已回答")))?;
+            session.sink().answered(&ask.id);
+            return Ok(());
+        }
         let driver = lock(&session.driver).clone().context(tr("程序未运行"))?;
         driver.answer(&ask, &answer)?;
         session.sink().answered(&ask.id);
@@ -2622,6 +2691,9 @@ impl Agents {
             "" => ask.agent.program().to_string(),
             command => command.to_string(),
         };
+        if command.is_empty() {
+            anyhow::bail!(tr("预设里没有填 ACP 命令"));
+        }
         let key = (ask.agent, command.clone());
         if !ask.refresh
             && let Some((at, caps)) = lock(&self.0.caps).get(&key)
@@ -2633,7 +2705,8 @@ impl Agents {
             Agent::Claude => claude::probe(&command)?,
             Agent::Codex => codex::probe(&command)?,
             Agent::OpenCode => opencode::probe(&command)?,
-            Agent::Agy => acp::probe(&command, ask.refresh)?,
+            Agent::Agy => acp::probe(&command, ask.refresh, acp::Flavor::Agy)?,
+            Agent::Acp => acp::probe(&command, ask.refresh, acp::Flavor::Generic)?,
         };
         lock(&self.0.caps).insert(key, (Instant::now(), caps.clone()));
         Ok(caps)
@@ -2854,6 +2927,7 @@ impl Session {
             }),
             driver: Mutex::new(None),
             starting: Mutex::new(()),
+            starting_answers: Mutex::new(None),
             queued_bodies: Mutex::default(),
             held: Mutex::default(),
             wait_gen: AtomicU64::new(0),
@@ -2926,5 +3000,7 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod fake_acp_tests;
 #[cfg(test)]
 mod tests;

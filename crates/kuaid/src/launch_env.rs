@@ -13,11 +13,9 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -494,6 +492,97 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
     })
 }
 
+/// 一行一行读程序的输出（标准错误等）：按字节读到换行，用 `decode` 解（平常是 [`text_of`]），行尾的
+/// 换行留着。照 UTF-8 一行行读的（`lines()`）碰到解不出来的就停了，后面的报错就丢了：中文 Windows 上
+/// cmd 用 GBK 报错就是这样。
+pub(crate) fn lines_with(
+    from: impl std::io::Read,
+    decode: fn(&[u8]) -> String,
+) -> impl Iterator<Item = String> {
+    use std::io::BufRead as _;
+    let mut reader = std::io::BufReader::new(from);
+    std::iter::from_fn(move || {
+        let mut bytes = Vec::new();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(decode(&bytes)),
+        }
+    })
+}
+
+/// 读程序标准输出的一行（一行一条 JSON 的协议：ACP、Codex、Claude Code）：按字节读到换行，Ok(false)
+/// 是读完了。JSON 是 UTF-8 的，可是程序也会往标准输出写别的：用系统编码写的警告（中文 Windows 上是
+/// GBK）。照 UTF-8 读的（`read_line`、`lines()`）碰到这样一行就报错：握手时成了启动失败，对话中读的
+/// 线程就此停下、这一轮再也等不到回答。这里解不出来的字节换成 `�`，那一行本来就不是 JSON，调用方照
+/// 「不是 JSON 的行」略过，后面的照常读。
+pub(crate) fn read_json_line(
+    reader: &mut impl std::io::BufRead,
+    line: &mut String,
+) -> std::io::Result<bool> {
+    let mut bytes = Vec::new();
+    line.clear();
+    if reader.read_until(b'\n', &mut bytes)? == 0 {
+        return Ok(false);
+    }
+    line.push_str(&String::from_utf8_lossy(&bytes));
+    Ok(true)
+}
+
+/// 标准输出一行行给（去掉行尾的换行，同 `lines()`），不是 UTF-8 的行不会让它停下（见
+/// [`read_json_line`]）。
+pub(crate) fn json_lines(from: impl std::io::Read) -> impl Iterator<Item = String> {
+    let mut reader = std::io::BufReader::new(from);
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        match read_json_line(&mut reader, &mut line) {
+            Ok(true) => {
+                let text = line.trim_end_matches(['\n', '\r']).len();
+                line.truncate(text);
+                Some(line)
+            }
+            Ok(false) | Err(_) => None,
+        }
+    })
+}
+
+/// 记下程序报错的最后几行（出错时报给人看）。
+pub(crate) fn keep_line(tail: &Mutex<Vec<String>>, line: String) {
+    let mut tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    tail.push(line);
+    let extra = tail.len().saturating_sub(TAIL_LINES);
+    tail.drain(..extra);
+}
+
+/// 程序报错留最后几行
+pub(crate) const TAIL_LINES: usize = 12;
+
+/// 程序标准错误的最后几行：另一个线程在读（[`keep_line`]），读完了 [`Tail::finish`]。
+#[derive(Debug, Default)]
+pub(crate) struct Tail {
+    pub lines: Mutex<Vec<String>>,
+    done: AtomicBool,
+}
+
+impl Tail {
+    /// 读的线程读完了（管道关了）。
+    pub(crate) fn finish(&self) {
+        self.done.store(true, Ordering::SeqCst);
+    }
+
+    /// 程序退出了、握手没做成时取：等读的线程把剩下的读完再取。最多等半秒：程序的子进程可能还占着
+    /// 管道，程序也可能还没退出。
+    pub(crate) fn settled(&self) -> Vec<String> {
+        let until = Instant::now() + Duration::from_millis(500);
+        while !self.done.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 /// 程序输出的文字：不是 UTF-8 的，Windows 上按 OEM 代码页解（cmd.exe 的报错，中文系统是 GBK）。
 pub(crate) fn text_of(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
@@ -504,15 +593,20 @@ pub(crate) fn text_of(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn oem_text(bytes: &[u8]) -> Option<String> {
-    use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+    code_page_text(bytes, windows_sys::Win32::Globalization::CP_OEMCP)
+}
+
+/// 按 Windows 代码页 `page` 解（`CP_OEMCP` 是系统的 OEM 代码页，中文系统是 936，即 GBK）。
+#[cfg(windows)]
+pub(crate) fn code_page_text(bytes: &[u8], page: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
     let len = i32::try_from(bytes.len()).ok().filter(|len| *len > 0)?;
     // SAFETY: 先问要多少个 u16，再写进这么长的缓冲区
     let need =
-        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+        unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
     let mut wide = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 0)?];
     // SAFETY: 同上，缓冲区有 `need` 个
-    let got =
-        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), need) };
+    let got = unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), need) };
     wide.truncate(usize::try_from(got).ok().filter(|n| *n > 0)?);
     Some(String::from_utf16_lossy(&wide))
 }
@@ -621,6 +715,35 @@ pub fn noise(line: &str) -> bool {
         || line.contains("can't access tty")
 }
 
+/// 测试用：中文 Windows 上程序（cmd）用 GBK 写的报错。
+#[cfg(test)]
+pub(crate) mod gbk {
+    /// 中文 Windows 上 cmd 说找不到程序（GBK）：`'kuai-no-such' 不是内部或外部命令，也不是可运行的程序`
+    /// 换行 `或批处理文件。`
+    pub(crate) const GBK_NOT_FOUND: &[u8] = &[
+        0x27, 0x6b, 0x75, 0x61, 0x69, 0x2d, 0x6e, 0x6f, 0x2d, 0x73, 0x75, 0x63, 0x68, 0x27, 0x20,
+        0xb2, 0xbb, 0xca, 0xc7, 0xc4, 0xda, 0xb2, 0xbf, 0xbb, 0xf2, 0xcd, 0xe2, 0xb2, 0xbf, 0xc3,
+        0xfc, 0xc1, 0xee, 0xa3, 0xac, 0xd2, 0xb2, 0xb2, 0xbb, 0xca, 0xc7, 0xbf, 0xc9, 0xd4, 0xcb,
+        0xd0, 0xd0, 0xb5, 0xc4, 0xb3, 0xcc, 0xd0, 0xf2, 0x0d, 0x0a, 0xbb, 0xf2, 0xc5, 0xfa, 0xb4,
+        0xa6, 0xc0, 0xed, 0xce, 0xc4, 0xbc, 0xfe, 0xa1, 0xa3, 0x0d, 0x0a,
+    ];
+
+    pub(crate) fn gbk(bytes: &[u8]) -> String {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_string(),
+            Err(_) => encoding_rs::GBK.decode(bytes).0.into_owned(),
+        }
+    }
+
+    /// 标准错误里前面一行 UTF-8，中间 cmd 的 GBK 报错，后面一行 UTF-8。
+    pub(crate) fn stderr_bytes() -> Vec<u8> {
+        let mut bytes = b"starting\n".to_vec();
+        bytes.extend_from_slice(GBK_NOT_FOUND);
+        bytes.extend_from_slice(b"last line\n");
+        bytes
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +783,35 @@ mod tests {
         let echoed = run("cmd", "/d /c echo 中文", wait).unwrap();
         assert_eq!(echoed.code, Some(0));
         assert!(!echoed.stdout.is_empty());
+    }
+
+    #[test]
+    fn 标准输出里有一行不是_utf8_后面的_json_照常读() {
+        use std::io::BufRead as _;
+        // 一条 JSON、一行 GBK 的警告（cmd 的报错，两行）、一条带中文的 JSON、最后一条没有换行
+        let mut bytes = b"{\"id\":1}\r\n".to_vec();
+        bytes.extend_from_slice(gbk::GBK_NOT_FOUND);
+        bytes.extend_from_slice("{\"text\":\"你好\"}\n{\"id\":2}".as_bytes());
+        // 以前照 UTF-8 读：到 GBK 那一行就停了
+        let old: Vec<String> = (std::io::BufReader::new(&bytes[..]).lines())
+            .map_while(Result::ok)
+            .collect();
+        assert_eq!(old, ["{\"id\":1}"]);
+        let lines: Vec<String> = json_lines(&bytes[..]).collect();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], "{\"id\":1}");
+        assert!(serde_json::from_str::<serde_json::Value>(&lines[1]).is_err());
+        assert_eq!(lines[3], "{\"text\":\"你好\"}");
+        assert_eq!(lines[4], "{\"id\":2}");
+        // 握手时一行行读的：解不出来的不报错，读完了是 false
+        let mut reader = std::io::BufReader::new(&bytes[..]);
+        let mut line = String::new();
+        let mut count = 0;
+        while read_json_line(&mut reader, &mut line).unwrap() {
+            count += 1;
+        }
+        assert_eq!(count, 5);
+        assert!(line.is_empty());
     }
 
     #[test]
