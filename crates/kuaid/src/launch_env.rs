@@ -521,6 +521,33 @@ pub(crate) fn keep_line(tail: &Mutex<Vec<String>>, line: String) {
 /// 程序报错留最后几行
 pub(crate) const TAIL_LINES: usize = 12;
 
+/// 程序标准错误的最后几行：另一个线程在读（[`keep_line`]），读完了 [`Tail::finish`]。
+#[derive(Debug, Default)]
+pub(crate) struct Tail {
+    pub lines: Mutex<Vec<String>>,
+    done: AtomicBool,
+}
+
+impl Tail {
+    /// 读的线程读完了（管道关了）。
+    pub(crate) fn finish(&self) {
+        self.done.store(true, Ordering::SeqCst);
+    }
+
+    /// 程序退出了、握手没做成时取：等读的线程把剩下的读完再取。最多等半秒：程序的子进程可能还占着
+    /// 管道，程序也可能还没退出。
+    pub(crate) fn settled(&self) -> Vec<String> {
+        let until = Instant::now() + Duration::from_millis(500);
+        while !self.done.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 /// 程序输出的文字：不是 UTF-8 的，Windows 上按 OEM 代码页解（cmd.exe 的报错，中文系统是 GBK）。
 pub(crate) fn text_of(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {

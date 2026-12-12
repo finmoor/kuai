@@ -1197,9 +1197,12 @@ impl TermBoard {
             last_output: active,
             born: listed.born,
             // 对话会话没有进程列表：报它的程序，图标、类别照终端的认
+            // （通用的 ACP 程序 kuaid 报命令里的程序）
             programs: match &listed.info.agent {
-                Some(brief) => Some(vec![brief.agent.program().to_string()]),
-                None => listed.info.programs.clone(),
+                Some(brief) if brief.agent != fr_core::agent::Agent::Acp => {
+                    Some(vec![brief.agent.program().to_string()])
+                }
+                _ => listed.info.programs.clone(),
             },
             task,
             agent: listed.info.agent.clone(),

@@ -187,10 +187,13 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
     let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
-    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tail = Arc::new(crate::launch_env::Tail::default());
     {
         let tail = tail.clone();
-        std::thread::spawn(move || keep_stderr(stderr, &tail, crate::launch_env::text_of));
+        std::thread::spawn(move || {
+            keep_stderr(stderr, &tail.lines, crate::launch_env::text_of);
+            tail.finish();
+        });
     }
     let policy = policy(&start.mode);
     let cwd = start.cwd.to_string_lossy().to_string();
@@ -227,7 +230,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         Ok(done) => done,
         Err(err) => {
             killer.kill();
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             match tail.is_empty() {
                 true => return Err(err),
                 false => bail!("{err:#}\n{tail}"),
@@ -305,7 +308,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
                 return;
             }
             let failed = !status.as_ref().is_ok_and(|status| status.success());
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             let error = match (failed, tail.is_empty()) {
                 (false, _) => None,
                 (true, true) => Some(tr("程序意外退出").to_string()),

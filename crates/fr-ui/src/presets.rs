@@ -7,7 +7,7 @@
 //!   （[`host_section`]）。旧设置里的预设第一次连上每台主机时并进去一次（`machines.rs`）。
 //! - 会话是从哪个预设开的由 kuaid 记（开会话时交给它，[`Start`]）：重启这个终端时再输入一遍，程序没设
 //!   标题时会话叫预设的名字，各个客户端看到的一样。接上已有的会话（重开 Kuai、在别处开着的）不再输入。
-//! - 内置的四个用各家的图标（`assets/logos/`，单色，画的时候填颜色）；自己加的从一组线条图标里挑。
+//! - 内置的几个用各家的图标（`assets/logos/`，单色，画的时候填颜色）；自己加的从一组线条图标里挑。
 //! - 内置的命令都不用备用屏（`CSI ?1049h`）：用了的话程序的画面不进往回翻的记录，往回翻、消息刻度、
 //!   固定输入区都用不上。所以 Codex 带 `--no-alt-screen`。OpenCode 例外，用完整的界面：不占满屏幕的
 //!   `opencode mini` 进去以后换不了模型（2026-11-25 改回来的，旧设置里存着的见 [`upgrade_builtins`]）。
@@ -271,7 +271,7 @@ pub fn program_start(machine: &str, programs: &[String], cx: &App) -> Option<Sta
 
 /// 各家的图标：名字、文件、菜单和设置里的颜色（None 是文字的颜色：这家的标志是黑白的）。
 /// 出处见 `assets/logos/README.md`。
-const LOGOS: [(&str, &[u8], Option<u32>); 4] = [
+const LOGOS: [(&str, &[u8], Option<u32>); 7] = [
     (
         "claude-code",
         include_bytes!("../../fr-app/assets/logos/claude-code.svg"),
@@ -291,6 +291,21 @@ const LOGOS: [(&str, &[u8], Option<u32>); 4] = [
         "antigravity",
         include_bytes!("../../fr-app/assets/logos/antigravity.svg"),
         Some(0x3186FF),
+    ),
+    (
+        "qwen",
+        include_bytes!("../../fr-app/assets/logos/qwen.svg"),
+        Some(0x6950EF),
+    ),
+    (
+        "kimi",
+        include_bytes!("../../fr-app/assets/logos/kimi.svg"),
+        None,
+    ),
+    (
+        "githubcopilot",
+        include_bytes!("../../fr-app/assets/logos/githubcopilot.svg"),
+        None,
     ),
 ];
 
@@ -346,11 +361,14 @@ pub fn color(icon: &str, hue: Option<usize>, cx: &App) -> Hsla {
 }
 
 /// 内置的那几个程序的进程名和图标：内置的预设删了、手敲的 `claude` 也认得出。
-const PROGRAMS: [(&str, &str); 4] = [
+const PROGRAMS: [(&str, &str); 7] = [
     ("claude", "claude-code"),
     ("codex", "openai"),
     ("opencode", "opencode"),
     ("agy", "antigravity"),
+    ("qwen", "qwen"),
+    ("kimi", "kimi"),
+    ("copilot", "githubcopilot"),
 ];
 
 /// 内置的那几个程序（进程名 `bin`）的图标。
@@ -1846,16 +1864,20 @@ mod tests {
             command("opencode"),
             ("opencode".into(), "opencode -c".into())
         );
-        // 内置的 id 不重复；认得的四家用各家的图标，走 ACP 的几家（还没放它们的标志）用线条图标
+        // 内置的 id 不重复；都用各家的图标，终端里认出程序时也画同一个
         let mut ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), all.len());
         for preset in &all {
-            match preset.acp.is_empty() {
-                true => assert!(logo(&preset.icon).is_some(), "{}", preset.id),
-                false => assert!(super::glyph(&preset.icon).is_some(), "{}", preset.id),
-            }
+            assert!(logo(&preset.icon).is_some(), "{}", preset.id);
+            let program = program_of(&preset.command);
+            assert_eq!(
+                super::builtin_icon(&program),
+                Some(preset.icon.as_str()),
+                "{}",
+                preset.id
+            );
         }
     }
 

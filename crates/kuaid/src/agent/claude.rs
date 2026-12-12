@@ -209,10 +209,13 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
         killed: AtomicBool::new(false),
         sink: sink.clone(),
     });
-    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tail = Arc::new(crate::launch_env::Tail::default());
     {
         let tail = tail.clone();
-        std::thread::spawn(move || keep_stderr(stderr, &tail, crate::launch_env::text_of));
+        std::thread::spawn(move || {
+            keep_stderr(stderr, &tail.lines, crate::launch_env::text_of);
+            tail.finish();
+        });
     }
     {
         let claude = claude.clone();
@@ -229,7 +232,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
                 return;
             }
             let failed = !status.as_ref().is_ok_and(|status| status.success());
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             let error = match (failed, tail.is_empty()) {
                 (false, _) => None,
                 (true, true) => Some(tr("程序意外退出").to_string()),
