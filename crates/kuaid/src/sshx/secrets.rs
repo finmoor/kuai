@@ -9,6 +9,7 @@
 //! 每条记着它对哪种登录作数（[`binding_of`]：套上分组默认值以后的地址，或私钥文件），取的时候对一遍：
 //! 主机改了地址、换了分组、分组改了默认用户名或私钥，存着的都不再交出去（[`prune`] 顺手删掉）。
 
+use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -133,7 +134,7 @@ fn cred_usable(host: &Host) -> Option<String> {
 
 /// 存着的、对得上各台主机现在这种登录的，按主机 id。没有、读不了是空的。
 pub fn load(path: &Path, store: &Store) -> BTreeMap<String, String> {
-    let _lock = LOCK.lock().unwrap();
+    let _lock = LOCK.locked();
     let all: BTreeMap<String, Kept> = private::load(path);
     let mut found: BTreeMap<String, String> = (all.into_iter())
         .filter_map(|(id, kept)| {
@@ -161,7 +162,7 @@ pub fn saved(path: &Path, store: &Store) -> Vec<String> {
 /// 存着、还作数的主机。文件读不出来就不改（报错）：照空表写回会冲掉别的主机存着的。
 pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Result<Vec<String>> {
     {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         match secret {
             Some(secret) => {
                 let resolved = store
@@ -213,7 +214,7 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
 /// 只留还作数的：主机删了的、登录改了（地址、分组、私钥）的、没记对哪种登录作数的，不留。凭据管理器
 /// 里和名单里的主机共用一个名字空间，只看登录变了的这几台（`changed`）。返回文件里删掉的是哪几台主机。
 pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
-    let _lock = LOCK.lock().unwrap();
+    let _lock = LOCK.locked();
     if credman() {
         for id in changed {
             let usable = store.resolved(id).as_ref().and_then(cred_usable).is_some();

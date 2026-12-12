@@ -9,6 +9,7 @@
 //!
 //! 每条转发另登录一次。之后可以改成在链路上搬字节（不另登录），要先有按 `scope` 的流量控制。
 
+use crate::sync::LockExt as _;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,7 @@ impl Live {
     /// 叫停：结束它的 ssh，之后起的也马上结束。
     pub(super) fn halt(&self, why: Down) {
         let ctl = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             state.halted.get_or_insert(why);
             state.ctl.take()
         };
@@ -62,7 +63,7 @@ impl Live {
 
     /// 现在跑着的是 `ctl`；已经被叫停了就马上结束它。
     fn running(&self, ctl: &Arc<dyn Ctl>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         match state.halted {
             Some(_) => ctl.kill(),
             None => state.ctl = Some(ctl.clone()),
@@ -71,7 +72,7 @@ impl Live {
 
     /// 那个 ssh 结束了。被叫停的话返回原因。
     fn ended(&self) -> Option<Down> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.ctl = None;
         state.halted.clone()
     }
@@ -121,10 +122,10 @@ impl Hosts {
             way,
             state: Mutex::default(),
         });
-        self.forwards.lock().unwrap().push(live.clone());
+        self.forwards.locked().push(live.clone());
         let to = (if ask.ipv4 { "127.0.0.1" } else { "localhost" }, ask.port);
         let ended = self.forward_to(&plan, front, key, (listen, to), &live);
-        (self.forwards.lock().unwrap()).retain(|other| !Arc::ptr_eq(other, &live));
+        (self.forwards.locked()).retain(|other| !Arc::ptr_eq(other, &live));
         ended
     }
 

@@ -4,6 +4,7 @@
 //! 带 `--host` 时再经它通到名单里的那台主机（握手带 `host`）：之后这条连接上的消息由本机的常驻进程
 //! 原样转过去，各个命令照旧办，办在那台主机上。
 
+use crate::sync::LockExt as _;
 use std::fmt;
 use std::io::{BufReader, IsTerminal as _};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -72,13 +73,13 @@ impl Writer {
             params,
             bytes: payload.len() as u64,
         };
-        let mut stream = self.0.lock().unwrap();
+        let mut stream = self.0.locked();
         protocol::write_message(&mut *stream, &request, payload).context(tr("常驻进程连接已断开"))
     }
 
     /// 关掉连接：另一个线程里卡在读上的马上回来。
     pub fn close(&self) {
-        let _ = self.0.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        let _ = self.0.locked().shutdown(std::net::Shutdown::Both);
     }
 }
 

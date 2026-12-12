@@ -15,6 +15,7 @@
 //!   「先停一下」，它回「停好了」之后不再发，直到「接着发」或者新的连接。
 //! - 没人管：超过 [`ORPHAN`] 没有常驻进程连着（它崩了），结束里面的程序，自己退出。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use fr_core::i18n::tr;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -164,7 +165,7 @@ struct Host {
 impl Host {
     /// 发一帧给常驻进程；没有连着（或者叫停了）就等。发不出去的换下一条连接重发，不丢。
     fn deliver(&self, kind: u8, payload: &[u8]) {
-        let mut link = self.link.lock().unwrap();
+        let mut link = self.link.locked();
         loop {
             let ready = link.stream.is_some() && !(link.paused && kind == wire::OUTPUT);
             if !ready {
@@ -172,7 +173,7 @@ impl Host {
                 if link.stream.is_none() && self.killed.load(Ordering::Acquire) {
                     return;
                 }
-                link = self.changed.wait(link).unwrap();
+                link = self.changed.wait_locked(link);
                 continue;
             }
             let stream = link.stream.as_mut().expect("刚看过");
@@ -220,7 +221,7 @@ impl Host {
             return;
         }
         let generation = {
-            let mut link = self.link.lock().unwrap();
+            let mut link = self.link.locked();
             if let Some(old) = link.stream.take() {
                 let _ = old.shutdown(Shutdown::Both);
             }
@@ -246,7 +247,7 @@ impl Host {
                 wire::KILL => self.kill(),
                 wire::PAUSE => {
                     // 拿着锁回「停好了」：这之后发输出的线程看到 paused，不会再往这条连接上写
-                    let mut link = self.link.lock().unwrap();
+                    let mut link = self.link.locked();
                     if link.generation == generation {
                         link.paused = true;
                         let sent = link
@@ -259,7 +260,7 @@ impl Host {
                     }
                 }
                 wire::RESUME => {
-                    let mut link = self.link.lock().unwrap();
+                    let mut link = self.link.locked();
                     if link.generation == generation {
                         link.paused = false;
                         self.changed.notify_all();
@@ -268,7 +269,7 @@ impl Host {
                 _ => {}
             }
         }
-        let mut link = self.link.lock().unwrap();
+        let mut link = self.link.locked();
         if link.generation == generation && link.stream.is_some() {
             self.drop_link(&mut link);
         }
@@ -375,7 +376,7 @@ pub fn run(launch_path: &str) -> Result<()> {
         let (host, exit) = (host.clone(), exit.clone());
         std::thread::spawn(move || {
             let code = host.console.wait(None);
-            *exit.lock().unwrap() = code;
+            *exit.locked() = code;
             host.console.close();
         });
     }
@@ -396,8 +397,7 @@ pub fn run(launch_path: &str) -> Result<()> {
             }
             // 伪控制台关了才读得到头，这时退出码已经有了；稳妥起见再等一下
             let code = exit
-                .lock()
-                .unwrap()
+                .locked()
                 .or_else(|| host.console.wait(Some(KILL_GRACE.as_millis() as u32)));
             host.deliver(wire::EXIT, &wire::exit_payload(code));
             finish(&host);
@@ -410,7 +410,7 @@ pub fn run(launch_path: &str) -> Result<()> {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                let alone = host.link.lock().unwrap().alone_since;
+                let alone = host.link.locked().alone_since;
                 if alone.is_some_and(|since| since.elapsed() >= ORPHAN) {
                     host.console.terminate();
                     std::process::exit(0);
@@ -432,7 +432,7 @@ pub fn run(launch_path: &str) -> Result<()> {
 
 /// 退出码送到了：把连接好好关掉再退出（作业对象跟着关，剩下的程序一起结束）。
 fn finish(host: &Host) -> ! {
-    if let Some(stream) = host.link.lock().unwrap().stream.take() {
+    if let Some(stream) = host.link.locked().stream.take() {
         let _ = stream.shutdown(Shutdown::Write);
         // 等对面读完关掉
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));

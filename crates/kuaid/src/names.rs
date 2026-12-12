@@ -4,6 +4,7 @@
 //! 这几样记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
 //! （编号和开出来的时刻都对得上的）照旧。会话没了就去掉。
 
+use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -87,17 +88,17 @@ impl Names {
     /// 先不写（见 [`Self::write`]）。
     pub fn load(&self, path: PathBuf) {
         match read_file(&path) {
-            Ok(read) => *self.map.lock().unwrap() = read,
+            Ok(read) => *self.map.locked() = read,
             Err(Unread::Broken(err)) => {
                 crate::daemon::log(&format!("{} 已损坏，改名留着：{err}", path.display()));
                 let _ = std::fs::rename(&path, path.with_extension("json.bad"));
             }
             Err(Unread::Failed(err)) => {
                 crate::daemon::log(&format!("无法读取 {}：{err}", path.display()));
-                *self.unread.lock().unwrap() = true;
+                *self.unread.locked() = true;
             }
         }
-        *self.path.lock().unwrap() = Some(path);
+        *self.path.locked() = Some(path);
     }
 
     /// 新开的会话：记下开它时给的名字、预设、为它新建的工作树和点名要的 shell（都没有就不记）。
@@ -118,7 +119,7 @@ impl Names {
             no_sleep: false,
             shell: shell.to_vec(),
         };
-        let mut map = self.map.lock().unwrap();
+        let mut map = self.map.locked();
         match entry.empty() {
             true => drop(map.remove(id)),
             false => drop(map.insert(id.to_string(), entry)),
@@ -128,7 +129,7 @@ impl Names {
 
     /// 会话 `id`（`created` 时开的）起的名字；没起是空的。
     pub fn name(&self, id: &str, created: u64) -> String {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         (map.get(id))
             .filter(|entry| entry.matches(created))
             .map(|entry| entry.name.clone())
@@ -137,7 +138,7 @@ impl Names {
 
     /// 为会话 `id`（`created` 时开的）新建的工作树。
     pub fn made(&self, id: &str, created: u64) -> Option<Made> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         (map.get(id))
             .filter(|entry| entry.matches(created))
             .and_then(|entry| entry.made.clone())
@@ -145,7 +146,7 @@ impl Names {
 
     /// 会话 `id`（`created` 时开的）开它的预设。
     pub fn start(&self, id: &str, created: u64) -> Option<SessionStart> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         (map.get(id))
             .filter(|entry| entry.matches(created))
             .and_then(|entry| entry.start.clone())
@@ -153,7 +154,7 @@ impl Names {
 
     /// 会话 `id`（`created` 时开的）开它时点名要的 shell；没点名是空的。
     pub fn shell(&self, id: &str, created: u64) -> Vec<String> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         (map.get(id))
             .filter(|entry| entry.matches(created))
             .map(|entry| entry.shell.clone())
@@ -162,7 +163,7 @@ impl Names {
 
     /// 会话 `id`（`created` 时开的）设了不自动休眠。
     pub fn no_sleep(&self, id: &str, created: u64) -> bool {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         (map.get(id)).is_some_and(|entry| entry.matches(created) && entry.no_sleep)
     }
 
@@ -176,7 +177,7 @@ impl Names {
         start: Option<Option<SessionStart>>,
         no_sleep: Option<bool>,
     ) -> Result<bool> {
-        let mut map = self.map.lock().unwrap();
+        let mut map = self.map.locked();
         let old = map.get(id).filter(|entry| entry.matches(created)).cloned();
         let mut entry = old.clone().unwrap_or(Entry {
             created,
@@ -218,7 +219,7 @@ impl Names {
     /// `now`：这一刻（1970 年以来的秒数），按「开了多久」倒推开出来的时刻。
     pub fn apply(&self, list: &mut [TermInfo], context: &Context, now: u64) {
         {
-            let mut map = self.map.lock().unwrap();
+            let mut map = self.map.locked();
             let before = map.len();
             map.retain(|id, entry| {
                 list.iter().any(|info| info.term == *id) || now < entry.created + KEEP_NEW
@@ -270,10 +271,10 @@ impl Names {
     /// 写回文件（没设文件的只在内存里）。启动时读不了的先再读一次，读到了把文件里有、内存里没有的
     /// 合进来再写；还读不了报错，不盖掉它。
     fn write(&self, map: &mut BTreeMap<String, Entry>) -> Result<()> {
-        let Some(path) = self.path.lock().unwrap().clone() else {
+        let Some(path) = self.path.locked().clone() else {
             return Ok(());
         };
-        let mut unread = self.unread.lock().unwrap();
+        let mut unread = self.unread.locked();
         if *unread {
             match read_file(&path) {
                 Ok(read) => {
@@ -382,7 +383,7 @@ mod tests {
         );
         // 列表里没有、开了一会儿的去掉
         names.apply(&mut [], &Context::default(), 9100);
-        assert!(names.map.lock().unwrap().is_empty());
+        assert!(names.map.locked().is_empty());
     }
 
     #[test]
@@ -396,7 +397,7 @@ mod tests {
         names.apply(&mut list, &Context::default(), 3005);
         assert!(list[0].no_sleep);
         assert!(names.set("t5", 3000, None, None, Some(false)).unwrap());
-        assert!(names.map.lock().unwrap().is_empty(), "什么都没记的不留");
+        assert!(names.map.locked().is_empty(), "什么都没记的不留");
     }
 
     #[test]

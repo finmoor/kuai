@@ -7,6 +7,7 @@
 //! 每个主题留最近 [`KEEP`] 次改动，带 `since` 重连的补发；补发不了的推快照。对方收得慢、上一条还
 //! 没发出去又有改动时，那一条换成最新的快照（见 `Outbox::push_change`）。
 
+use crate::sync::LockExt as _;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -382,7 +383,7 @@ impl Events {
     /// 对象主题：`object` 这一路现在是 `now`。
     pub fn publish_at(&self, topic: Topic, object: &str, now: Now) {
         let line = (topic, object.to_string());
-        self.0.lock().unwrap().advance(&line, now);
+        self.0.locked().advance(&line, now);
     }
 
     /// 客户端 `conn` 的请求 `id` 订阅主题 `topic`，`now` 是现在的样子：推快照，或者补发 `since`
@@ -410,7 +411,7 @@ impl Events {
         since: Option<u64>,
     ) {
         let line = (topic, object.to_string());
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         // 先照现在的算一次：没人订阅时不一定跟着（会话列表没人订阅就不盯），上一份可能旧了。已经
         // 订阅的收到这次改动，新来的从这里接上
         state.advance(&line, now);
@@ -459,7 +460,7 @@ impl Events {
 
     /// 客户端 `conn` 是不是 2.4 以前的 Kuai（见 [`hide_new_agents`]）：握手时设。
     pub fn set_legacy(&self, conn: u64, legacy: bool) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         match legacy {
             true => state.legacy.insert(conn),
             false => state.legacy.remove(&conn),
@@ -468,7 +469,7 @@ impl Events {
 
     /// 不订阅了：`id` 为 None 是这个客户端的全部（断开了）。
     pub fn leave(&self, conn: u64, id: Option<u64>) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         state
             .subs
             .retain(|sub| !(sub.conn == conn && id.is_none_or(|id| id == sub.id)));
@@ -479,14 +480,14 @@ impl Events {
 
     /// 有人订阅这个主题（会话列表没人订阅就不盯）。
     pub fn wanted(&self, topic: Topic) -> bool {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         state.subs.retain(|sub| !sub.out.is_closed());
         (state.subs.iter()).any(|sub| sub.lines.iter().any(|line| line.0 == topic))
     }
 
     /// 有人订阅对象主题的这一路。
     pub fn wanted_at(&self, topic: Topic, object: &str) -> bool {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         state.subs.retain(|sub| !sub.out.is_closed());
         (state.subs.iter())
             .any(|sub| (sub.lines.iter()).any(|line| line.0 == topic && line.1 == object))
@@ -495,14 +496,14 @@ impl Events {
     /// 对象没了（仓库不再盯）：去掉这一路记着的东西。再订阅时从新的修订号起。
     pub fn forget(&self, topic: Topic, object: &str) {
         let line = (topic, object.to_string());
-        self.0.lock().unwrap().feeds.remove(&line);
+        self.0.locked().feeds.remove(&line);
     }
 
     /// 对象自己没了（仓库目录删了、换了）：订阅它的各回 `error` 结束，去掉记着的东西。对象主题的
     /// 订阅只订一路，整个订阅结束。
     pub fn close_at(&self, topic: Topic, object: &str, error: &ApiError) {
         let line = (topic, object.to_string());
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         state.feeds.remove(&line);
         state.subs.retain(|sub| {
             if !sub.lines.contains(&line) {
