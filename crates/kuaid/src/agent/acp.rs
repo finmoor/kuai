@@ -5,8 +5,9 @@
 //!   `session/load`，它重放的对话不画），再按选的模型、模式设好，都在 [`start`] 里同步做完。
 //! - 一句话一个 `session/prompt`，它的回答（`stopReason`）就是这一轮完了。不能插进这一轮：干活时说的
 //!   排着，这一轮完了再发。
-//! - 输出是 `session/update` 通知；要批准的是程序发来的 `session/request_permission`。我们不提供读写
-//!   文件、终端（`clientCapabilities` 都是 false），程序用自己的。
+//! - 输出是 `session/update` 通知；要批准的是程序发来的 `session/request_permission`，中途向人要东西的
+//!   是 `elicitation/create`（表单、链接，[`elicit`]，只对通用的程序说我们支持）。我们不提供读写文件、
+//!   终端（`clientCapabilities` 都是 false），程序用自己的。
 //! - 模型、思考深度、模式（[`Options`]）：别的程序先看 `configOptions`，没有再看老的 `models`、`modes`；
 //!   agy 照原来的，思考深度写在模型名里（`gemini-4-hydrogen-high`）：列成一个模型、几档深度
 //!   （[`group_models`]）。
@@ -510,6 +511,20 @@ impl Io {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            // 握手时程序发来的请求：还没有会话、卡片没处放，回「不给」，别让它干等
+            if value.get("method").is_some() && value.get("id").is_some() {
+                let result = match value["method"].as_str() {
+                    Some("elicitation/create") => json!({ "result": { "action": "cancel" } }),
+                    _ => json!({ "error": { "code": -32601, "message": "method not found" } }),
+                };
+                let mut reply = json!({ "jsonrpc": "2.0", "id": value["id"] });
+                reply
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(result.as_object().unwrap().clone());
+                write_line(&mut self.stdin, &reply)?;
+                continue;
+            }
             if value["id"].as_u64() == Some(id) && value.get("method").is_none() {
                 if let Some(error) = value.get("error") {
                     let message = error["message"].as_str().unwrap_or("error");
@@ -560,10 +575,18 @@ fn within<T>(killer: &fr_core::exec::Killer, steps: impl FnOnce() -> Result<T>) 
     result
 }
 
-fn initialize_params() -> Value {
+/// `initialize` 的参数。中途提问（`elicitation`）只对通用的程序说：agy 没跟它验过，照原来的。
+fn initialize_params(flavor: Flavor) -> Value {
+    let mut capabilities = json!({
+        "fs": { "readTextFile": false, "writeTextFile": false },
+        "terminal": false,
+    });
+    if flavor == Flavor::Generic {
+        capabilities["elicitation"] = json!({ "form": {}, "url": {} });
+    }
     json!({
         "protocolVersion": 1,
-        "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+        "clientCapabilities": capabilities,
         "clientInfo": { "name": "kuai", "title": "Kuai", "version": env!("CARGO_PKG_VERSION") },
     })
 }
@@ -598,7 +621,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
         auth_hint: String::new(),
     };
     let shaken = within(&killer, || -> Result<Shaken> {
-        let init = io.call("initialize", initialize_params())?;
+        let init = io.call("initialize", initialize_params(flavor))?;
         io.auth_hint = auth_hint(&init);
         let open = json!({ "cwd": cwd, "mcpServers": [] });
         let (session, mut opened) = match start.resume.is_empty() {
@@ -999,7 +1022,7 @@ fn probe_session(command: &str) -> Result<Caps> {
     };
     let cwd = home.to_string_lossy().to_string();
     let asked = within(&killer, || -> Result<Value> {
-        let init = io.call("initialize", initialize_params())?;
+        let init = io.call("initialize", initialize_params(Flavor::Generic))?;
         io.auth_hint = auth_hint(&init);
         let caps = &init["agentCapabilities"]["sessionCapabilities"];
         if caps
@@ -1145,14 +1168,16 @@ impl Acp {
                 Vec::new()
             }
             (true, true) => inner.handler.on_request(&self.sink, value),
-            (true, false) => {
-                if value["method"] == "session/update" {
-                    inner
-                        .handler
-                        .on_update(&self.sink, &value["params"]["update"]);
+            (true, false) => match value["method"].as_str() {
+                Some("session/update") => {
+                    (inner.handler).on_update(&self.sink, &value["params"]["update"]);
+                    Vec::new()
                 }
-                Vec::new()
-            }
+                Some("elicitation/complete") => {
+                    (inner.handler).on_complete(&self.sink, &value["params"])
+                }
+                _ => Vec::new(),
+            },
             (false, false) => Vec::new(),
         };
         for reply in replies {
@@ -1208,21 +1233,41 @@ impl Driver for Acp {
     fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
         let mut inner = lock(&self.inner);
         let pending = (inner.handler.asks.remove(&ask.id)).context(tr("此问题已回答"))?;
-        // 选的是程序给的选项（编号原样）；别的（客户端通用的「拒绝」）找它的拒绝
-        let option = match pending.options.iter().any(|(id, _)| *id == answer.choice) {
-            true => answer.choice.clone(),
-            false => (pending.options.iter())
-                .find(|(_, kind)| kind.starts_with("reject"))
-                .map(|(id, _)| id.clone())
-                .unwrap_or_default(),
-        };
-        let outcome = match option.is_empty() {
-            true => json!({ "outcome": "cancelled" }),
-            false => json!({ "outcome": "selected", "optionId": option }),
+        let result = match &pending {
+            PendingAsk::Permission { options, .. } => {
+                // 选的是程序给的选项（编号原样）；别的（客户端通用的「拒绝」）找它的拒绝
+                let option = match options.iter().any(|(id, _)| *id == answer.choice) {
+                    true => answer.choice.clone(),
+                    false => (options.iter())
+                        .find(|(_, kind)| kind.starts_with("reject"))
+                        .map(|(id, _)| id.clone())
+                        .unwrap_or_default(),
+                };
+                let outcome = match option.is_empty() {
+                    true => json!({ "outcome": "cancelled" }),
+                    false => json!({ "outcome": "selected", "optionId": option }),
+                };
+                json!({ "outcome": outcome })
+            }
+            // 跳过是不给；填得不对的报错，卡片留着再答
+            PendingAsk::Form { fields, .. } => match answer.answers.is_empty() {
+                true => json!({ "action": "decline" }),
+                false => match elicit::content(fields, &answer.answers) {
+                    Ok(content) => json!({ "action": "accept", "content": content }),
+                    Err(err) => {
+                        inner.handler.asks.insert(ask.id.clone(), pending);
+                        return Err(err);
+                    }
+                },
+            },
+            PendingAsk::Url { .. } => match answer.choice == "accept" {
+                true => json!({ "action": "accept" }),
+                false => json!({ "action": "decline" }),
+            },
         };
         let written = write_line(
             &mut inner.stdin,
-            &json!({ "jsonrpc": "2.0", "id": pending.request, "result": { "outcome": outcome } }),
+            &json!({ "jsonrpc": "2.0", "id": pending.request(), "result": result }),
         );
         // 没写进去：放回待答，卡片还能再点（同 OpenCode）
         if written.is_err() {
@@ -1259,7 +1304,7 @@ impl Driver for Acp {
             self.sink.answered(&id);
             let _ = write_line(
                 &mut inner.stdin,
-                &json!({ "jsonrpc": "2.0", "id": ask.request, "result": { "outcome": { "outcome": "cancelled" } } }),
+                &json!({ "jsonrpc": "2.0", "id": ask.request(), "result": ask.cancelled() }),
             );
         }
         let session = inner.handler.session.clone();
@@ -1331,11 +1376,42 @@ impl Driver for Acp {
 }
 
 /// 等人回答的批准。
-struct PendingAsk {
+enum PendingAsk {
+    /// `session/request_permission`：程序给的选项 (编号, 类别 `allow_once` 这些)
+    Permission {
+        request: Value,
+        options: Vec<(String, String)>,
+    },
+    /// `elicitation/create` 的表单（[`elicit::form`]）
+    Form {
+        request: Value,
+        fields: Vec<elicit::Field>,
+    },
+    /// `elicitation/create` 的链接
+    Url {
+        request: Value,
+        /// `elicitationId`：程序做完了发 `elicitation/complete` 带着它
+        id: String,
+    },
+}
+
+impl PendingAsk {
     /// 程序那边的请求编号（原样回）
-    request: Value,
-    /// 程序给的选项：(编号, 类别 `allow_once` 这些)
-    options: Vec<(String, String)>,
+    fn request(&self) -> &Value {
+        match self {
+            PendingAsk::Permission { request, .. }
+            | PendingAsk::Form { request, .. }
+            | PendingAsk::Url { request, .. } => request,
+        }
+    }
+
+    /// 不答了（打断）回的
+    fn cancelled(&self) -> Value {
+        match self {
+            PendingAsk::Permission { .. } => json!({ "outcome": { "outcome": "cancelled" } }),
+            PendingAsk::Form { .. } | PendingAsk::Url { .. } => json!({ "action": "cancel" }),
+        }
+    }
 }
 
 /// 读程序的通知和请求、改会话（不碰进程，测试直接喂 JSON）。
@@ -1564,6 +1640,9 @@ impl Handler {
     fn on_request(&mut self, sink: &Sink, value: &Value) -> Vec<Value> {
         let request = value["id"].clone();
         let params = &value["params"];
+        if value["method"] == "elicitation/create" {
+            return self.on_elicitation(sink, request, params);
+        }
         if value["method"] != "session/request_permission" {
             // 读写文件、终端：没说我们提供
             return vec![json!({
@@ -1615,7 +1694,7 @@ impl Handler {
         let ask_id = format!("r{}", request.to_string().trim_matches('"'));
         let item = call["toolCallId"].as_str().unwrap_or_default().to_string();
         self.asks
-            .insert(ask_id.clone(), PendingAsk { request, options });
+            .insert(ask_id.clone(), PendingAsk::Permission { request, options });
         sink.ask(Ask {
             id: ask_id,
             item,
@@ -1626,6 +1705,78 @@ impl Handler {
             },
         });
         Vec::new()
+    }
+
+    /// `elicitation/create`：表单列成问题，链接列成卡片（[`elicit`]）。
+    fn on_elicitation(&mut self, sink: &Sink, request: Value, params: &Value) -> Vec<Value> {
+        self.close_text(sink);
+        let ask_id = format!("e{}", request.to_string().trim_matches('"'));
+        let item = params["toolCallId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let message = params["message"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let (kind, pending) = match params["mode"].as_str() {
+            Some("form") => {
+                let (questions, fields) = elicit::form(params);
+                (
+                    AskKind::Question { questions },
+                    PendingAsk::Form { request, fields },
+                )
+            }
+            Some("url") => (
+                AskKind::Approve {
+                    title: match message.is_empty() {
+                        true => tr("程序要你在网页上完成一步").to_string(),
+                        false => message,
+                    },
+                    detail: elicit::url_detail(params),
+                    choices: elicit::url_choices(),
+                },
+                PendingAsk::Url {
+                    request,
+                    id: params["elicitationId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                },
+            ),
+            // 以后的模式认不得：不给
+            _ => {
+                return vec![json!({
+                    "jsonrpc": "2.0",
+                    "id": request,
+                    "result": { "action": "decline" },
+                })];
+            }
+        };
+        self.asks.insert(ask_id.clone(), pending);
+        sink.ask(Ask {
+            id: ask_id,
+            item,
+            kind,
+        });
+        Vec::new()
+    }
+
+    /// `elicitation/complete`：链接那一步程序那边已经做完了。卡片还没点的收起来、替人回「打开了」。
+    fn on_complete(&mut self, sink: &Sink, params: &Value) -> Vec<Value> {
+        let Some(done) = params["elicitationId"].as_str().filter(|id| !id.is_empty()) else {
+            return Vec::new();
+        };
+        let found = (self.asks.iter())
+            .find(|(_, ask)| matches!(ask, PendingAsk::Url { id, .. } if id == done))
+            .map(|(ask_id, _)| ask_id.clone());
+        let Some(ask_id) = found else {
+            return Vec::new();
+        };
+        let ask = self.asks.remove(&ask_id).expect("刚找到的");
+        sink.answered(&ask_id);
+        vec![json!({ "jsonrpc": "2.0", "id": ask.request(), "result": { "action": "accept" } })]
     }
 
     /// `session/prompt` 回了：这一轮完了。
@@ -1793,3 +1944,6 @@ fn call_body(call: &Value) -> Body {
 #[cfg(test)]
 #[path = "acp_tests.rs"]
 mod tests;
+
+#[path = "acp_elicit.rs"]
+mod elicit;

@@ -9,6 +9,9 @@
 - `crash`：在标准错误写一句，退出码 3
 - `switch`：自己把模型换成 m2（`config_option_update`）、模式换成 plan（`current_mode_update`）
 - `images`：回收到几张图（`images=N`）
+- `form`：中途提问，要一张表单（名字、语言单选、标签多选、是否公开、端口），回收到的（`accept {...}`、
+  `decline`、`cancel`）；客户端没说支持的回 `no elicitation`
+- `link`：中途提问，要人打开一个链接，回收到的；`link done`：发完就说做完了（`elicitation/complete`）
 - `remember <词>`：记下（存在 `--dir` 目录里，程序重启也在）；`recall`：回记下的词
 
 每个收到的消息原样记进 `--dir` 下的 `log.jsonl`，测试照它核对 kuaid 发了什么。
@@ -127,6 +130,7 @@ def read():
 
 
 next_out = [1000]
+client = {}
 sessions = [0]
 
 
@@ -136,6 +140,7 @@ def handle(message):
     id = message.get("id")
     params = message.get("params") or {}
     if method == "initialize":
+        client.update(params.get("clientCapabilities") or {})
         reply(id, {
             "protocolVersion": 1,
             "agentInfo": {"name": "fake-acp", "title": "Fake ACP", "version": "1.2.3"},
@@ -220,6 +225,37 @@ def prompt(message):
                          "content": [{"type": "content",
                                       "content": {"type": "text", "text": "a.txt\nb.txt"}}]})
         say(session, "ran" if allowed else "denied")
+    elif "form" in text or "link" in text:
+        mode = "form" if "form" in text else "url"
+        if mode not in (client.get("elicitation") or {}):
+            say(session, "no elicitation")
+            reply(id, {"stopReason": stop})
+            return
+        next_out[0] += 1
+        ask = next_out[0]
+        params = {"sessionId": session, "mode": mode}
+        if mode == "form":
+            params.update(message="Set up the project", requestedSchema={
+                "type": "object", "required": ["name", "lang"], "properties": {
+                    "name": {"type": "string", "title": "Name"},
+                    "lang": {"type": "string", "title": "Language",
+                             "oneOf": [{"const": "rs", "title": "Rust"}, {"const": "py", "title": "Python"}]},
+                    "tags": {"type": "array", "title": "Tags", "items": {"type": "string", "enum": ["cli", "web"]}},
+                    "public": {"type": "boolean", "title": "Public"},
+                    "port": {"type": "integer", "title": "Port"}}})
+        else:
+            params.update(message="Authorize access", elicitationId="el-1",
+                          url="https://example.com/authorize")
+        send({"jsonrpc": "2.0", "id": ask, "method": "elicitation/create", "params": params})
+        if "done" in text:
+            send({"jsonrpc": "2.0", "method": "elicitation/complete", "params": {"elicitationId": "el-1"}})
+        answer = wait_for(lambda m: m.get("id") == ask and "method" not in m)
+        result = answer.get("result") or {}
+        action = result.get("action")
+        if action == "accept" and "content" in result:
+            say(session, "accept " + json.dumps(result["content"], sort_keys=True))
+        else:
+            say(session, str(action))
     elif "slow" in text:
         say(session, "working")
         wait_for(lambda m: m.get("method") == "session/cancel")

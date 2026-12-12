@@ -596,3 +596,96 @@ fn 假_agy_两套设置都报_换深度换的是模型名() {
     assert_eq!(state.info.model, "gemini-4-helium");
     assert_eq!(state.info.mode, "plan");
 }
+
+#[test]
+fn 假_acp_程序_中途提问_表单答了_填错再答_跳过() {
+    let Some(fake) = Fake::new("form", "") else {
+        return;
+    };
+    let (id, session) = fake.open("form");
+    let ask = wait(&fake, &session, |_| None, |s| !s.asks.is_empty()).asks[0].clone();
+    let AskKind::Question { questions } = &ask.kind else {
+        panic!("{:?}", ask.kind);
+    };
+    let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+    assert_eq!(ids, ["name", "lang", "tags", "public", "port"]);
+    let answer = |port: &str| Answer {
+        id: id.clone(),
+        ask: ask.id.clone(),
+        answers: vec![
+            vec!["kuai".into()],
+            vec!["Rust".into()],
+            vec!["cli".into(), "web".into()],
+            vec!["是".into()],
+            vec![port.into()],
+        ],
+        ..Default::default()
+    };
+    // 端口填了字：报错，卡片还在
+    let err = fake.agents.answer(answer("abc")).unwrap_err();
+    assert!(format!("{err:#}").contains("Port"), "{err:#}");
+    assert_eq!(lock(&session.core).state.asks.len(), 1);
+    fake.agents.answer(answer("8080")).unwrap();
+    let state = wait(&fake, &session, |_| None, turns(1));
+    assert_eq!(
+        last_reply(&state),
+        r#"accept {"lang": "rs", "name": "kuai", "port": 8080, "public": true, "tags": ["cli", "web"]}"#
+    );
+    // 跳过：不给
+    fake.send(&id, "form", Vec::new());
+    let state = wait(
+        &fake,
+        &session,
+        |ask| {
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                ..Default::default()
+            })
+        },
+        turns(2),
+    );
+    assert_eq!(last_reply(&state), "decline");
+}
+
+#[test]
+fn 假_acp_程序_中途提问_链接() {
+    let Some(fake) = Fake::new("link", "") else {
+        return;
+    };
+    let (id, session) = fake.open("link");
+    let mut detail = String::new();
+    let state = wait(
+        &fake,
+        &session,
+        |ask| {
+            if let AskKind::Approve { detail: d, .. } = &ask.kind {
+                detail = d.clone();
+            }
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                choice: "accept".into(),
+                ..Default::default()
+            })
+        },
+        turns(1),
+    );
+    assert!(detail.contains("https://example.com/authorize"), "{detail}");
+    assert_eq!(last_reply(&state), "accept");
+    // 程序那边先做完了：卡片收起来，替人回「打开了」
+    fake.send(&id, "link done", Vec::new());
+    let state = wait(&fake, &session, |_| None, turns(2));
+    assert_eq!(last_reply(&state), "accept");
+    assert!(state.asks.is_empty());
+}
+
+#[test]
+fn 假_agy_不说支持中途提问() {
+    let Some(fake) = Fake::agy("agy-form") else {
+        return;
+    };
+    let (_, session) = fake.open("form");
+    let state = wait(&fake, &session, |_| None, turns(1));
+    assert_eq!(last_reply(&state), "no elicitation");
+}
