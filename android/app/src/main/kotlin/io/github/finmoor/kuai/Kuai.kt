@@ -41,6 +41,10 @@ class Kuai : Application() {
     /** 现在看的主机（记在设置里，下次打开还是它）。 */
     val current = MutableStateFlow<String?>(null)
 
+    /** 终端字号（sp）：在终端上双指缩放调，记在设置里。 */
+    var termFont = TERM_FONT
+        private set
+
     @Volatile
     private var foreground = true
 
@@ -51,7 +55,9 @@ class Kuai : Application() {
     override fun onCreate() {
         super.onCreate()
         updater = Updater(this)
-        current.value = getSharedPreferences("ui", MODE_PRIVATE).getString("host", null)
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        current.value = ui.getString("host", null)
+        termFont = ui.getFloat("term_font", TERM_FONT)
         thread(name = "core-start") {
             try {
                 val core = Core(filesDir.path, Locale.getDefault().language, board)
@@ -85,7 +91,15 @@ class Kuai : Application() {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putString("host", host).apply()
     }
 
+    fun setTermFont(sp: Float) {
+        termFont = sp
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putFloat("term_font", sp).apply()
+    }
+
     companion object {
         const val TAG = "Kuai"
+
+        /** 终端默认字号（sp） */
+        const val TERM_FONT = 13f
     }
 }
