@@ -9,6 +9,7 @@ use serde_json::Value;
 /// 一个假程序：会话、工作目录、记消息的目录。
 struct Fake {
     agents: Agents,
+    agent: Agent,
     command: String,
     cwd: PathBuf,
     dir: PathBuf,
@@ -41,10 +42,34 @@ impl Fake {
         );
         Some(Fake {
             agents: Agents::new(Some(root.join("agents"))),
+            agent: Agent::Acp,
             command: command.trim().to_string(),
             cwd,
             dir,
         })
+    }
+
+    /// 装成 agy 1.5.30：kuai 跑 agy 是 `<程序> acp`、不带别的参数，所以包一个脚本把假程序的参数带上。
+    fn agy(name: &str) -> Option<Fake> {
+        let mut fake = Fake::new(name, "--agy")?;
+        let root = fake.dir.parent().unwrap().to_path_buf();
+        #[cfg(unix)]
+        let wrapper = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = root.join("agy-fake");
+            std::fs::write(&path, format!("#!/bin/sh\nexec {} \"$@\"\n", fake.command)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        #[cfg(windows)]
+        let wrapper = {
+            let path = root.join("agy-fake.cmd");
+            std::fs::write(&path, format!("@{} %*\r\n", fake.command)).unwrap();
+            path
+        };
+        fake.agent = Agent::Agy;
+        fake.command = format!("\"{}\"", wrapper.display());
+        Some(fake)
     }
 
     fn open(&self, text: &str) -> (String, Arc<Session>) {
@@ -52,7 +77,7 @@ impl Fake {
             .agents
             .open(
                 Open {
-                    agent: Agent::Acp,
+                    agent: self.agent,
                     command: self.command.clone(),
                     key: "fake#1".into(),
                     cwd: self.cwd.to_string_lossy().into(),
@@ -489,4 +514,68 @@ fn 没装的_acp_程序_说怎么装() {
         )),
         "{text}"
     );
+}
+
+#[test]
+fn 假_agy_两套设置都报_换深度换的是模型名() {
+    let Some(fake) = Fake::agy("agy") else {
+        return;
+    };
+    let (id, session) = fake.open("hello");
+    let state = wait(&fake, &session, |_| None, turns(1));
+    print(&state);
+    assert_eq!(last_reply(&state), "Hi there");
+    assert_eq!(state.info.model, "gemini-4-hydrogen");
+    assert_eq!(state.info.effort, "high");
+    let models: Vec<&str> = state.caps.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(models, ["gemini-4-hydrogen", "gemini-4-helium"]);
+    assert_eq!(state.caps.models[0].efforts, ["low", "medium", "high"]);
+    // 只换深度
+    fake.agents
+        .set(Set {
+            id: id.clone(),
+            effort: Some("low".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    wait(&fake, &session, |_| None, |s| s.info.effort == "low");
+    // 换模型和模式
+    fake.agents
+        .set(Set {
+            id: id.clone(),
+            model: Some("gemini-4-helium".into()),
+            mode: Some("plan".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let state = wait(
+        &fake,
+        &session,
+        |_| None,
+        |s| s.info.model == "gemini-4-helium" && s.info.mode == "plan",
+    );
+    print(&state);
+    let models: Vec<String> = (fake.sent("session/set_model").into_iter())
+        .map(|p| p["modelId"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        models.contains(&"gemini-4-hydrogen-low".to_string()),
+        "{models:?}"
+    );
+    assert!(
+        models.last().unwrap().starts_with("gemini-4-helium-"),
+        "{models:?}"
+    );
+    let modes: Vec<Value> = fake.sent("session/set_mode");
+    assert_eq!(modes.last().unwrap()["modeId"], "plan");
+    assert!(
+        fake.sent("session/set_config_option").is_empty(),
+        "agy 不该走新的设置接口"
+    );
+    // 程序只在新的那套里报的变动不跟：老的接口里会话没变
+    fake.send(&id, "switch", Vec::new());
+    let state = wait(&fake, &session, |_| None, turns(2));
+    assert_eq!(last_reply(&state), "switched");
+    assert_eq!(state.info.model, "gemini-4-helium");
+    assert_eq!(state.info.mode, "plan");
 }
