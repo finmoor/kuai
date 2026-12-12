@@ -9,6 +9,7 @@
 //! ssh 的标准输入输出经这条链路来回转，在上面照常装、启动、握手，成了另一条链路。转发名下那台的端口
 //! 也是：请它转到它那边（[`Link::stream`]）。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -149,7 +150,7 @@ struct RelayExit {
 impl RelayExit {
     /// 只记头一次。
     fn finish(&self, code: Option<i32>) {
-        self.code.lock().unwrap().get_or_insert(code);
+        self.code.locked().get_or_insert(code);
         self.done.notify_all();
     }
 }
@@ -227,9 +228,7 @@ impl Link {
 
     fn dispatch(self: &Arc<Self>, frame: RawFrame) {
         if frame.scope != protocol::ROOT {
-            let sink = (self.state.lock().unwrap().scopes)
-                .get(&frame.scope)
-                .cloned();
+            let sink = (self.state.locked().scopes).get(&frame.scope).cloned();
             if let Some(sink) = sink
                 && !sink.frame(&frame.line, &frame.payload)
             {
@@ -250,7 +249,7 @@ impl Link {
             return self.relay_ask(ask);
         }
         if response.chunk {
-            let state = self.state.lock().unwrap();
+            let state = self.state.locked();
             if let Some(end) = state.relays.get(&response.id) {
                 let pipe = match response.err {
                     true => &end.stderr,
@@ -264,7 +263,7 @@ impl Link {
             return;
         }
         let (call, relay, stream) = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             let relay = state.relays.remove(&response.id);
             let stream = state.streams.remove(&response.id);
             if relay.is_some() || stream.is_some() {
@@ -310,7 +309,7 @@ impl Link {
     /// 回答发回去。
     fn relay_ask(self: &Arc<Self>, ask: Ask) {
         let asker = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.locked();
             (state.relays.get(&ask.request).map(|end| end.ask.clone()))
                 .or_else(|| state.streams.get(&ask.request).map(|end| end.ask.clone()))
         };
@@ -325,7 +324,7 @@ impl Link {
     /// 链路断了：记下原因，上面的虚拟连接、转接、等着的请求都到头了。只做一次。
     fn fail(&self, down: Down) {
         let (scopes, relays) = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if state.down.is_some() {
                 return;
             }
@@ -357,7 +356,7 @@ impl Link {
     /// 没人用满了 `idle` 就收掉。返回这条链路是不是已经到头了（刚收的、早就断了的）。
     pub fn retire_if_idle(&self, idle: Duration) -> bool {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if state.down.is_some() {
                 return true;
             }
@@ -378,13 +377,13 @@ impl Link {
     }
 
     pub fn is_down(&self) -> bool {
-        self.state.lock().unwrap().down.is_some()
+        self.state.locked().down.is_some()
     }
 
     /// 往主机写一条消息：`scope` 是哪条虚拟连接的，`line` 是不带 `scope` 的那一行 JSON。主机收得慢
     /// 时会等。写不进去（链路断了）返回错误，之后不再写。
     pub fn write(&self, scope: Scope, line: &str, payload: &[u8]) -> std::io::Result<()> {
-        let mut slot = self.writer.lock().unwrap();
+        let mut slot = self.writer.locked();
         let Some(writer) = slot.as_mut() else {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         };
@@ -412,7 +411,7 @@ impl Link {
 
     /// 占着这条链路：正经它连它名下的主机，这期间不算没人用。已经断了、正在收的是 None。
     pub fn hold(self: &Arc<Self>) -> Option<Hold> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.down.is_some() {
             return None;
         }
@@ -451,7 +450,7 @@ impl Link {
         let exit = Arc::new(RelayExit::default());
         let keyed = exit.keyed.clone();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if let Some(down) = &state.down {
                 bail!("{}", down.message());
             }
@@ -482,7 +481,7 @@ impl Link {
 
     /// 往转接的 ssh 的标准输入写；`eof`：写完关掉它。转接已经结束了是错误。
     fn relay_input(&self, relay: u64, bytes: &[u8], eof: bool) -> std::io::Result<()> {
-        if !self.state.lock().unwrap().relays.contains_key(&relay) {
+        if !self.state.locked().relays.contains_key(&relay) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         self.notify(m::RELAY_INPUT, json!({ "relay": relay, "eof": eof }), bytes)
@@ -491,7 +490,7 @@ impl Link {
     /// 一条转接这一头先收掉（要它结束，那头一直不回话）。
     fn drop_relay(&self, relay: u64) {
         let end = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             let end = state.relays.remove(&relay);
             if end.is_some() {
                 state.release();
@@ -509,7 +508,7 @@ impl Link {
         let (id, line) = self.request(method, params);
         let (tx, rx) = mpsc::channel();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if let Some(down) = &state.down {
                 bail!("{}", down.message());
             }
@@ -530,7 +529,7 @@ impl Link {
     /// 一个流式请求这一头先收掉（再来的不收），请那头停下。已经到头了的不管。
     fn drop_stream(&self, id: u64) {
         let open = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             let open = state.streams.remove(&id).is_some();
             if open {
                 state.release();
@@ -547,7 +546,7 @@ impl Link {
         let (id, line) = self.request(method, params);
         let (tx, rx) = mpsc::channel();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if let Some(down) = &state.down {
                 bail!("{}", down.message());
             }
@@ -560,12 +559,12 @@ impl Link {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(err)) => Err(err.into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.state.lock().unwrap().calls.remove(&id);
+                self.state.locked().calls.remove(&id);
                 bail!("{}", tr("主机未响应"))
             }
             // 链路断了（[`Self::fail`] 丢掉了等结果的那一头）
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let down = self.state.lock().unwrap().down.clone();
+                let down = self.state.locked().down.clone();
                 bail!("{}", down.unwrap_or(Down::Closed(String::new())).message())
             }
         }
@@ -575,7 +574,7 @@ impl Link {
     /// 返回编号和主机的握手结果。链路已经断了、正在收时失败（[`Self::is_down`] 为真，可以重新拨）。
     pub fn open_scope(&self, ask: &ScopeOpen, sink: Arc<dyn Sink>) -> Result<(Scope, Value)> {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if let Some(down) = &state.down {
                 bail!("{}", down.message());
             }
@@ -589,7 +588,7 @@ impl Link {
             ..ask.clone()
         };
         let opened = self.call(m::SCOPE_OPEN, json!(ask));
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         match (opened, state.down.clone()) {
             // 结果回来以前主机不会往这个号上发东西：这时登记来得及
             (Ok(hello), None) => {
@@ -613,7 +612,7 @@ impl Link {
     /// 关掉一条虚拟连接（前端断开了，或者它不收了）。已经关了的不管。
     pub fn close_scope(&self, scope: Scope) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if state.scopes.remove(&scope).is_none() {
                 return;
             }
@@ -638,12 +637,12 @@ impl Stream {
     /// 等下一块，最多等 `wait`：没等到是 `Timeout`，不会再有了（这一头收掉了、链路断了）是
     /// `Disconnected`。
     pub fn next(&self, wait: Duration) -> Result<Streamed, mpsc::RecvTimeoutError> {
-        self.rx.lock().unwrap().recv_timeout(wait)
+        self.rx.locked().recv_timeout(wait)
     }
 
     /// 等到头：那头停了、出错了、链路断了的原因（结果正常也算那头停了）。这一头收掉的是 None。
     pub fn ended(&self) -> Option<Down> {
-        let rx = self.rx.lock().unwrap();
+        let rx = self.rx.locked();
         let end = loop {
             match rx.recv() {
                 Ok(Streamed::Chunk(_)) => {}
@@ -657,14 +656,13 @@ impl Stream {
         Some(match end {
             Some(Err(err)) => Down::Far(err.message),
             Some(Ok(_)) => Down::Closed(String::new()),
-            None => (self.link.state.lock().unwrap().down.clone())
-                .unwrap_or(Down::Closed(String::new())),
+            None => (self.link.state.locked().down.clone()).unwrap_or(Down::Closed(String::new())),
         })
     }
 
     /// 链路为什么断了（还没断是空的那句）。
     pub fn down(&self) -> Down {
-        (self.link.state.lock().unwrap().down.clone()).unwrap_or(Down::Closed(String::new()))
+        (self.link.state.locked().down.clone()).unwrap_or(Down::Closed(String::new()))
     }
 
     /// 不要了：这一头收掉，请那头停下。
@@ -685,7 +683,7 @@ pub struct Hold(Arc<Link>);
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().release();
+        self.0.state.locked().release();
     }
 }
 
@@ -755,27 +753,28 @@ struct RelayCtl {
 
 impl Ctl for RelayCtl {
     fn kill(&self) {
-        if self.exit.code.lock().unwrap().is_some() {
+        if self.exit.code.locked().is_some() {
             return;
         }
-        (self.exit.killed.lock().unwrap()).get_or_insert_with(Instant::now);
+        (self.exit.killed.locked()).get_or_insert_with(Instant::now);
         let _ = (self.link).notify(m::CANCEL, json!({ "id": self.id }), &[]);
     }
 
     fn wait(&self) -> Option<i32> {
-        let mut code = self.exit.code.lock().unwrap();
+        let mut code = self.exit.code.locked();
         loop {
             if let Some(code) = *code {
                 return code;
             }
-            let killed = *self.exit.killed.lock().unwrap();
+            let killed = *self.exit.killed.locked();
             if killed.is_some_and(|at| at.elapsed() >= RELAY_REAP) {
                 drop(code);
                 self.link.drop_relay(self.id);
                 return None;
             }
-            let waited = (self.exit.done).wait_timeout(code, Duration::from_millis(200));
-            code = waited.unwrap().0;
+            code = (self.exit.done)
+                .wait_timeout_locked(code, Duration::from_millis(200))
+                .0;
         }
     }
 }

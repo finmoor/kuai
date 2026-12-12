@@ -8,6 +8,7 @@
 //! 每条记着它对哪种登录作数（[`binding_of`]），取的时候对一遍。接口上只能存、删、问有没有
 //! （`host.secret.*`）；取只给拨号用。
 
+use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -109,7 +110,7 @@ impl Secrets {
 
     /// 连这台主机用的密码或口令：只给对得上它现在这种登录的；没有、读不了是 None（连接时再问）。
     pub fn get(&self, server: &Server) -> Option<String> {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         let entries = self.read(&server.id).ok()?;
         (entries.into_iter())
             .find(|entry| kept::usable(entry, login(server)))
@@ -117,7 +118,7 @@ impl Secrets {
     }
 
     pub fn status(&self, server: &Server) -> SecretStatus {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         match self.read(&server.id) {
             Ok(entries) if entries.is_empty() => SecretStatus::Absent,
             Ok(entries) => match entries
@@ -136,14 +137,14 @@ impl Secrets {
 
     /// 存下（已有就换掉），记下它对这台主机现在这种登录作数。
     pub fn set(&self, server: &Server, secret: &str) -> Result<()> {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         self.put(server, secret)
     }
 
     /// 同 [`Self::set`]，但已经存着对得上这台主机现在这种登录的就不换（返回假）：交接旧钥匙圈里的
     /// 时用，不盖掉新存的。看和存在同一把锁里。
     pub fn set_unless_usable(&self, server: &Server, secret: &str) -> Result<bool> {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         let usable = (self.read(&server.id).ok())
             .is_some_and(|entries| entries.iter().any(|e| kept::usable(e, login(server))));
         if usable {
@@ -178,14 +179,14 @@ impl Secrets {
 
     /// 删掉主机 `id` 存着的；本来就没有也算成。
     pub fn delete(&self, id: &str) -> Result<()> {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         self.remove(id)
     }
 
     /// 这台主机的登录方式、地址、私钥文件改了：存着的要是不作数了就删掉。已经照新的存过的（另一个
     /// 前端刚保存的）留着；读不了的不动，取的时候反正要对一遍。
     pub fn drop_stale(&self, server: &Server) -> Result<()> {
-        let _lock = LOCK.lock().unwrap();
+        let _lock = LOCK.locked();
         let Ok(entries) = self.read(&server.id) else {
             return Ok(());
         };

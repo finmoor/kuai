@@ -3,6 +3,7 @@
 //! 每个会话两个线程：一个读输出交给会话，顺便看 shell 结束了没有；一个把用户敲的字写进去
 //! （写可能卡住：程序不读输入时缓冲区会满，不能让它卡住处理请求的线程）。
 
+use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use std::ffi::CStr;
@@ -148,14 +149,13 @@ impl Pty {
     }
 
     fn master(&self) -> Option<Arc<File>> {
-        self.master.lock().unwrap().clone()
+        self.master.locked().clone()
     }
 }
 
 impl Backend for Pty {
     fn start(&self, session: Arc<Session>) {
-        let (Some(master), Some(input_rx)) = (self.master(), self.input_rx.lock().unwrap().take())
-        else {
+        let (Some(master), Some(input_rx)) = (self.master(), self.input_rx.locked().take()) else {
             return;
         };
         let writer_master = master.clone();
@@ -267,7 +267,7 @@ impl Reader {
         }
         let code = exit.unwrap_or_else(|| wait_exit(self.pid));
         // 放掉主端：写线程退出后它就关了
-        *self.slot.lock().unwrap() = None;
+        *self.slot.locked() = None;
         let _ = self.input.send(None);
         drop(self.master);
         self.session.finish(code);

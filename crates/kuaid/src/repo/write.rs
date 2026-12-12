@@ -951,6 +951,7 @@ pub fn job(write: Write, payload: Vec<u8>) -> Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::LockExt as _;
 
     /// 几个工作树共用一个 git 目录：写锁是同一把；别的仓库是另一把。
     #[test]
@@ -997,14 +998,7 @@ mod tests {
         let ops = crate::operation::Operations::default();
         let locks = Locks::default();
         let lock = locks.of("x");
-        let waiting = || {
-            locks
-                .0
-                .lock()
-                .unwrap()
-                .get("x")
-                .map_or(0, |slot| slot.waiting)
-        };
+        let waiting = || locks.0.locked().get("x").map_or(0, |slot| slot.waiting);
         let background = ops.start("test", &["x".into()]);
         let held = lock.try_lock().unwrap();
         assert!(locks.set_background("x", Some(&background)));
@@ -1019,7 +1013,7 @@ mod tests {
         });
         assert_eq!(waiting(), 0);
 
-        let held = lock.lock().unwrap();
+        let held = lock.locked();
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| drop(locks.take("x", &lock)));
             while waiting() == 0 {

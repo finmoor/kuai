@@ -5,6 +5,7 @@
 //! （`scope.open`），在这里各是一个 [`Conn`]。
 //! 终端会话不属于哪个客户端，记在 [`Shared`] 里，客户端断开时只是从会话上断开。
 
+use crate::sync::LockExt as _;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -259,7 +260,7 @@ impl Shared {
 
     /// 连着几个客户端。别的电脑的 kuaid 连过来的那条链路自己不算，算它上面开的虚拟连接。
     pub fn clients(&self) -> usize {
-        let conns = self.conns.lock().unwrap();
+        let conns = self.conns.locked();
         (conns.values())
             .filter(|conn| !conn.carrier.load(Ordering::Relaxed))
             .count()
@@ -267,10 +268,10 @@ impl Shared {
 
     /// 没有客户端连着、也没有终端会话，已经这样多久了。还有的话是 0。
     pub fn idle_for(&self) -> Duration {
-        let mut last_busy = self.last_busy.lock().unwrap();
+        let mut last_busy = self.last_busy.locked();
         // 有按时运行的任务、干着活的对话会话、开着的端口转发、到别的主机的链路也不算闲着：退出了
         // 就没人按时运行、干活和转发也断了
-        if !self.conns.lock().unwrap().is_empty()
+        if !self.conns.locked().is_empty()
             || self.terms.count() > 0
             || self.tasks.has_scheduled()
             || self.agents.busy()
@@ -285,7 +286,7 @@ impl Shared {
 
     /// 杀掉所有客户端正在跑的 git（升级换程序前）。
     pub fn kill_git(&self) {
-        for conn in self.conns.lock().unwrap().values() {
+        for conn in self.conns.locked().values() {
             conn.kill_git();
         }
     }
@@ -351,7 +352,7 @@ impl Shared {
         }
         self.hosts.follow(after);
         // 替别的电脑连着名单里的主机的（转接）也一样
-        let conns: Vec<Arc<Conn>> = self.conns.lock().unwrap().values().cloned().collect();
+        let conns: Vec<Arc<Conn>> = self.conns.locked().values().cloned().collect();
         for conn in conns {
             conn.relays.follow(after);
         }
@@ -391,7 +392,7 @@ impl Shared {
     /// SSH 页这几台主机：各个客户端连着的期间输入过、带来过的密码和口令不再用。
     pub fn ssh_forget_cached(&self, ids: &[String]) {
         crate::sshx::answers::forget_hosts(ids);
-        let conns: Vec<Arc<Conn>> = self.conns.lock().unwrap().values().cloned().collect();
+        let conns: Vec<Arc<Conn>> = self.conns.locked().values().cloned().collect();
         for conn in conns {
             conn.sftp.forget_hosts(ids);
         }
@@ -466,7 +467,7 @@ impl Shared {
             },
         };
         // 先放开连接表再问：等人回答的时候别的客户端也在问、在连
-        let conn = self.conns.lock().unwrap().get(&asked.conn).cloned();
+        let conn = self.conns.locked().get(&asked.conn).cloned();
         let answer = conn.and_then(|conn| conn.ask(&asked, prompt));
         match &answer {
             Some(answer) => answers::answered(tag, prompt, answer),
@@ -568,7 +569,7 @@ type Job = Box<dyn FnOnce() + Send>;
 
 impl Writes {
     fn push(self: &Arc<Self>, key: String, job: Job) {
-        let mut queues = self.0.lock().unwrap();
+        let mut queues = self.0.locked();
         if let Some(queue) = queues.get_mut(&key) {
             queue.push_back(job);
             return;
@@ -580,7 +581,7 @@ impl Writes {
             let mut next = Some(job);
             while let Some(job) = next.take() {
                 job();
-                let mut queues = writes.0.lock().unwrap();
+                let mut queues = writes.0.locked();
                 next = queues.get_mut(&key).and_then(|queue| queue.pop_front());
                 if next.is_none() {
                     queues.remove(&key);
@@ -801,7 +802,7 @@ impl Conn {
             fr_core::askpass::TAG_ENV.to_string(),
             format!("c{}", self.id),
         )];
-        if let Some(sock) = self.auth_sock.lock().unwrap().clone() {
+        if let Some(sock) = self.auth_sock.locked().clone() {
             env.push(("SSH_AUTH_SOCK".into(), sock));
         }
         env
@@ -828,7 +829,7 @@ impl Conn {
                 };
                 progress.out.push(&chunk, &[]);
             }),
-            asking: Arc::new(move || !asking.asks.lock().unwrap().is_empty()),
+            asking: Arc::new(move || !asking.asks.locked().is_empty()),
         }
     }
 
@@ -846,7 +847,7 @@ impl Conn {
     fn put(&self, ask: Ask) -> Option<String> {
         let id = self.next_ask.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.asks.lock().unwrap().insert(id, tx);
+        self.asks.locked().insert(id, tx);
         let ask = Response {
             ask: Some(Ask { id, ..ask }),
             ..Default::default()
@@ -854,13 +855,13 @@ impl Conn {
         self.out.push(&ask, &[]);
         // 客户端断开时登记的那一头被丢掉，这里马上返回
         let answer = rx.recv_timeout(ASK_TIMEOUT).ok().flatten();
-        self.asks.lock().unwrap().remove(&id);
+        self.asks.locked().remove(&id);
         answer
     }
 
     /// 杀掉它正在跑的 git，结束替它连服务器的 ssh。
     fn kill_git(&self) {
-        for running in self.running.lock().unwrap().values() {
+        for running in self.running.locked().values() {
             running.stop();
         }
         self.relays.kill_all();
@@ -955,7 +956,7 @@ impl Conn {
             bridged: link.map_or_else(Arc::default, |link| link.bridged.clone()),
             peer,
         });
-        shared.conns.lock().unwrap().insert(conn.id, conn.clone());
+        shared.conns.locked().insert(conn.id, conn.clone());
         conn
     }
 
@@ -980,23 +981,22 @@ impl Conn {
     fn leave(&self, shared: &Shared, watchers: Watchers) {
         self.kill_git();
         // 通到别的主机的：那头的虚拟连接关掉
-        if let Via::Open(tunnel) = std::mem::replace(&mut *self.via.lock().unwrap(), Via::Gone) {
+        if let Via::Open(tunnel) = std::mem::replace(&mut *self.via.locked(), Via::Gone) {
             tunnel.close();
         }
         self.sftp.close();
         crate::sshx::answers::drop_conn(self.id);
         // 这条链路转发过 ssh-agent：固定地址可能正指着它，改指到别的还连着、也转发了的连接上
         if !self.scoped
-            && self.auth_sock.lock().unwrap().is_some()
+            && self.auth_sock.locked().is_some()
             && let Some(control) = &shared.control
         {
             let other = shared
                 .conns
-                .lock()
-                .unwrap()
+                .locked()
                 .values()
                 .filter(|other| !Arc::ptr_eq(&other.auth_sock, &self.auth_sock))
-                .find_map(|other| other.auth_sock.lock().unwrap().clone());
+                .find_map(|other| other.auth_sock.locked().clone());
             if let Some(sock) = other {
                 control.auth_sock(&sock);
             }
@@ -1006,9 +1006,9 @@ impl Conn {
         shared.repos.tidy();
         shared.terms.detach(self.id, None);
         shared.agents.unwatch(self.id, None);
-        self.asks.lock().unwrap().clear();
+        self.asks.locked().clear();
         let left = {
-            let mut conns = shared.conns.lock().unwrap();
+            let mut conns = shared.conns.locked();
             conns.remove(&self.id);
             conns.len()
         };
@@ -1016,13 +1016,13 @@ impl Conn {
         if left == 0 {
             shared.hosts.forget_typed();
         }
-        *shared.last_busy.lock().unwrap() = Instant::now();
+        *shared.last_busy.locked() = Instant::now();
         self.out.close();
     }
 
     /// 这条连接通到的主机（握手带了 `host`、已经接通）。
     fn tunnel(&self) -> Option<Arc<Tunnel>> {
-        match &*self.via.lock().unwrap() {
+        match &*self.via.locked() {
             Via::Open(tunnel) => Some(tunnel.clone()),
             Via::No | Via::Gone => None,
         }
@@ -1094,7 +1094,7 @@ pub fn serve_peer(
             // 没开、已经关了的：要回话的回一句，输入、取消这些丢掉
             None => {
                 if request.id != 0 {
-                    let _lang = fr_core::i18n::scoped(*root.lang.lock().unwrap());
+                    let _lang = fr_core::i18n::scoped(*root.lang.locked());
                     let closed = Response {
                         id: request.id,
                         error: Some(ApiError::new(ErrorCode::NotFound, tr("连接已关闭"))),
@@ -1106,7 +1106,7 @@ pub fn serve_peer(
             }
         };
         // 这个请求里写的错误、提示照这个客户端的语言（另起线程做的见 [`spawn`]）
-        let _lang = fr_core::i18n::scoped(*conn.lang.lock().unwrap());
+        let _lang = fr_core::i18n::scoped(*conn.lang.locked());
         match (scope, request.method.as_str()) {
             (protocol::ROOT, m::SCOPE_OPEN) => {
                 let opened = open_scope(shared, &root, &wire, &mut scopes, request.params);
@@ -1160,7 +1160,7 @@ impl Sink for FrontSink {
 /// 连接上的消息都原样转给它。途中的提问、进度发到这条连接上。要等，在自己的线程里做。
 fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk) {
     let abort = Arc::new(Abort::default());
-    (conn.running.lock().unwrap()).insert(id, Stop::Abort(abort.clone()));
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
     let store = shared.workspaces.get();
     let known = (store.server(ask.host.trim())).map(|server| server.machine.clone());
     let opened = own_exe().and_then(|exe| {
@@ -1177,11 +1177,11 @@ fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk)
         let sink = Arc::new(FrontSink {
             out: conn.out.clone(),
             hangup: conn.hangup.clone(),
-            lang: *conn.lang.lock().unwrap(),
+            lang: *conn.lang.locked(),
         });
         shared.hosts.open(&front, &local, ask, sink)
     });
-    conn.running.lock().unwrap().remove(&id);
+    conn.running.locked().remove(&id);
     let tunnel = match opened {
         Ok(tunnel) => tunnel,
         Err(err) => return conn.reply(id, Err(err)),
@@ -1202,7 +1202,7 @@ fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk)
     }
     {
         // 先接通再回话：客户端收到结果以后发的头一条就要转过去
-        let mut via = conn.via.lock().unwrap();
+        let mut via = conn.via.locked();
         match &*via {
             Via::No => *via = Via::Open(Arc::new(tunnel)),
             // 等的时候客户端走了，或者这条连接已经通到一台主机了
@@ -1229,7 +1229,7 @@ fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk)
 /// 上，可以取消。要等，在自己的线程里做。
 fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
     let abort = Arc::new(Abort::default());
-    (conn.running.lock().unwrap()).insert(id, Stop::Abort(abort.clone()));
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
     let tested = (|| {
         let test: HostTest = serde_json::from_value(params).map_err(bad)?;
         let local = Local {
@@ -1246,7 +1246,7 @@ fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
         let tested = shared.hosts.test(&front, &local, &test.server, secret)?;
         Ok(serde_json::to_value(tested)?)
     })();
-    conn.running.lock().unwrap().remove(&id);
+    conn.running.locked().remove(&id);
     conn.reply(id, tested);
 }
 
@@ -1254,7 +1254,7 @@ fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
 /// 或者 ssh 结束。途中的提问、进度、开起来以后监听的端口发到这条连接上。在自己的线程里做。
 fn forward_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
     let abort = Arc::new(Abort::default());
-    (conn.running.lock().unwrap()).insert(id, Stop::Abort(abort.clone()));
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
     let ended = (|| {
         let ask: HostForward = serde_json::from_value(params).map_err(bad)?;
         let local = Local {
@@ -1267,7 +1267,7 @@ fn forward_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) 
             .forward(&conn.front(id, &abort), &local, &ask)?;
         Ok(json!({}))
     })();
-    conn.running.lock().unwrap().remove(&id);
+    conn.running.locked().remove(&id);
     conn.reply(id, ended);
 }
 
@@ -1294,9 +1294,9 @@ fn open_scope(
         },
     )?;
     let conn = Conn::join(shared, wire.outbox(open.scope), Some(root), Arc::new(|| {}));
-    *conn.lang.lock().unwrap() = lang;
+    *conn.lang.locked() = lang;
     shared.events.set_legacy(conn.id, before_agy(&open.client));
-    *conn.client.lock().unwrap() = open.client;
+    *conn.client.locked() = open.client;
     root.carrier.store(true, Ordering::Relaxed);
     scopes.insert(open.scope, (conn, Watchers::new()));
     Ok(greeted)
@@ -1336,10 +1336,7 @@ fn subscribe(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) -> 
 /// 结束。`cancel` 只是不等了，操作照做。
 fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
     let flag = Arc::new(AtomicBool::new(false));
-    conn.running
-        .lock()
-        .unwrap()
-        .insert(id, Stop::Flag(flag.clone()));
+    conn.running.locked().insert(id, Stop::Flag(flag.clone()));
     let conn = conn.clone();
     std::thread::spawn(move || {
         let mut seen = 0;
@@ -1349,7 +1346,7 @@ fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
                 break;
             }
             if now.done {
-                conn.running.lock().unwrap().remove(&id);
+                conn.running.locked().remove(&id);
                 return conn.reply(id, serde_json::to_value(now).map_err(Into::into));
             }
             if version > seen {
@@ -1364,7 +1361,7 @@ fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
                 op.wait_done(Duration::from_millis(200));
             }
         }
-        conn.running.lock().unwrap().remove(&id);
+        conn.running.locked().remove(&id);
     });
 }
 
@@ -1372,16 +1369,13 @@ fn wait_operation(conn: &Arc<Conn>, id: u64, op: Arc<crate::operation::Op>) {
 fn repo_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, payload: Vec<u8>) {
     let id = request.id;
     let flag = Arc::new(AtomicBool::new(false));
-    conn.running
-        .lock()
-        .unwrap()
-        .insert(id, Stop::Flag(flag.clone()));
+    conn.running.locked().insert(id, Stop::Flag(flag.clone()));
     let (repos, conn) = (shared.repos.clone(), conn.clone());
     let lang = fr_core::i18n::lang();
     std::thread::spawn(move || {
         let _lang = fr_core::i18n::scoped(Some(lang));
         let result = repos.handle(&request.method, request.params, payload, &flag);
-        conn.running.lock().unwrap().remove(&id);
+        conn.running.locked().remove(&id);
         match result {
             Ok((result, payload)) => {
                 let response = Response {
@@ -1401,17 +1395,14 @@ fn repo_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request, payloa
 /// 读到的快照。读的时候取消了就不登记。
 fn subscribe_repo(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, path: String, summary: bool) {
     let flag = Arc::new(AtomicBool::new(false));
-    conn.running
-        .lock()
-        .unwrap()
-        .insert(id, Stop::Flag(flag.clone()));
+    conn.running.locked().insert(id, Stop::Flag(flag.clone()));
     let (shared, conn) = (shared.clone(), conn.clone());
     let lang = fr_core::i18n::lang();
     std::thread::spawn(move || {
         let _lang = fr_core::i18n::scoped(Some(lang));
         let opened = shared.repos.open(&path);
         // 持着这把锁登记：取消要么在这之前（看到标记），要么在这之后（退订掉刚登记的）
-        let mut running = conn.running.lock().unwrap();
+        let mut running = conn.running.locked();
         running.remove(&id);
         if flag.load(Ordering::Relaxed) {
             drop(running);
@@ -1497,7 +1488,7 @@ fn handle(
         "cancel" => {
             if let Some(target) = param("id").and_then(Value::as_u64) {
                 // 不会卡住读下一个请求：Windows 上要启动 taskkill，kill 放在别的线程里做
-                if let Some(running) = conn.running.lock().unwrap().get(&target).cloned() {
+                if let Some(running) = conn.running.locked().get(&target).cloned() {
                     running.stop();
                 }
                 watchers.remove(&target);
@@ -1696,7 +1687,7 @@ fn handle(
             }
         }
         "task.apply" => {
-            let client = conn.client.lock().unwrap().clone();
+            let client = conn.client.locked().clone();
             let applied = serde_json::from_value::<TaskApply>(request.params)
                 .map_err(bad)
                 .and_then(|params| shared.tasks.apply_from(params.ops, &client))
@@ -1846,14 +1837,14 @@ fn handle(
         }
         m::SESSION_LIST => {
             let mut items = shared.terms.sessions();
-            if before_agy(&conn.client.lock().unwrap()) {
+            if before_agy(&conn.client.locked()) {
                 items.retain(|info| (info.agent.as_ref()).is_none_or(|brief| brief.agent != Agy));
             }
             conn.reply(id, Ok(json!({ "items": items })));
         }
         m::ARCHIVE_LIST => {
             let mut items = shared.archive.list();
-            if before_agy(&conn.client.lock().unwrap()) {
+            if before_agy(&conn.client.locked()) {
                 items.retain(|info| info.agent != Some(Agy));
             }
             conn.reply(id, Ok(json!({ "items": items })));
@@ -2032,7 +2023,7 @@ fn handle(
         "answer" => {
             let waiter = param("id")
                 .and_then(Value::as_u64)
-                .and_then(|ask| conn.asks.lock().unwrap().remove(&ask));
+                .and_then(|ask| conn.asks.locked().remove(&ask));
             if let Some(waiter) = waiter {
                 let answer = param("answer").and_then(Value::as_str).map(str::to_string);
                 let _ = waiter.send(answer);
@@ -2048,7 +2039,7 @@ fn handle(
             if let (Some(control), Some(sock)) = (&shared.control, &reported) {
                 control.auth_sock(sock);
             }
-            *conn.auth_sock.lock().unwrap() = reported;
+            *conn.auth_sock.locked() = reported;
         }
         "term.open" => {
             let params = serde_json::from_value::<TermOpen>(request.params)
@@ -2137,7 +2128,7 @@ fn handle(
         "fs.upload" => {
             let reply = serde_json::from_value::<FilePut>(request.params)
                 .map_err(bad)
-                .and_then(|params| conn.uploads.lock().unwrap().put(params, &payload))
+                .and_then(|params| conn.uploads.locked().put(params, &payload))
                 .and_then(|mut reply| {
                     reply.path = reply.path.map(|path| crate::dirs::shown(&path));
                     Ok(serde_json::to_value(reply)?)
@@ -2209,9 +2200,9 @@ fn handle(
                 return;
             }
             let lang = Lang::parse(&ask.lang);
-            *conn.lang.lock().unwrap() = lang;
+            *conn.lang.locked() = lang;
             shared.events.set_legacy(conn.id, before_agy(&ask.client));
-            *conn.client.lock().unwrap() = ask.client.clone();
+            *conn.client.locked() = ask.client.clone();
             // 握手时说的语言马上就用：版本对不上的错误也照它的语言写
             let _lang = fr_core::i18n::scoped(lang);
             if ask.host.is_empty() {
@@ -2255,7 +2246,7 @@ fn logon_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
     use fr_core::protocol::{LogonAsk, LogonDone, LogonReply, LogonTake, LogonWait};
     let id = request.id;
     let stop = Arc::new(AtomicBool::new(false));
-    (conn.running.lock().unwrap()).insert(id, Stop::Flag(stop.clone()));
+    (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
     let (shared, conn) = (shared.clone(), conn.clone());
     spawn(move || {
         let stopped = || stop.load(Ordering::Relaxed);
@@ -2295,7 +2286,7 @@ fn logon_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
                 Ok(serde_json::to_value(shared.status())?)
             }
         })();
-        conn.running.lock().unwrap().remove(&id);
+        conn.running.locked().remove(&id);
         // 客户端取消、断开了：不回
         if !stopped() {
             conn.reply(id, result);
@@ -2444,7 +2435,7 @@ fn daemon_log(conn: &Arc<Conn>, id: u64, params: Value) {
     // 先登记再起线程：马上来的取消也停得下
     let stop = Arc::new(AtomicBool::new(false));
     if ask.follow {
-        (conn.running.lock().unwrap()).insert(id, Stop::Flag(stop.clone()));
+        (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
     }
     let conn = conn.clone();
     spawn(move || {
@@ -2470,7 +2461,7 @@ fn daemon_log(conn: &Arc<Conn>, id: u64, params: Value) {
                 });
             }
         }
-        conn.running.lock().unwrap().remove(&id);
+        conn.running.locked().remove(&id);
     });
 }
 
@@ -2821,8 +2812,7 @@ fn ssh_forward_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request)
                 run: shared.ssh_run_dir(),
             };
             // 取消（`cancel`、客户端断开）时结束它
-            let spawned =
-                |killer| drop(conn.running.lock().unwrap().insert(id, Stop::Kill(killer)));
+            let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
             let mut up = |port: u16| {
                 let opened = Response {
                     id,
@@ -2833,7 +2823,7 @@ fn ssh_forward_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request)
                 conn.send(&opened, &[]);
             };
             let ended = crate::sshx::forward::open(&dial, &forward, &spawned, &mut up);
-            conn.running.lock().unwrap().remove(&id);
+            conn.running.locked().remove(&id);
             ended.map(|()| json!({}))
         }
         other => Err(unknown(other)),
@@ -2856,7 +2846,7 @@ fn ssh_load_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) ->
         run: shared.ssh_run_dir(),
     };
     // 取消（`cancel`、客户端断开）时结束它
-    let spawned = |killer| drop(conn.running.lock().unwrap().insert(id, Stop::Kill(killer)));
+    let spawned = |killer| drop(conn.running.locked().insert(id, Stop::Kill(killer)));
     let mut each = |load: fr_core::protocol::SshLoad| {
         let round = Response {
             id,
@@ -2867,7 +2857,7 @@ fn ssh_load_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) ->
         conn.send(&round, &[]);
     };
     let ended = crate::sshx::load::watch(&dial, &ask.host, &spawned, &mut each);
-    conn.running.lock().unwrap().remove(&id);
+    conn.running.locked().remove(&id);
     ended.map(|supported| json!({ "supported": supported }))
 }
 
@@ -3218,7 +3208,7 @@ fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
 }
 
 fn term_env(shared: &Shared, conn: &Conn) -> Vec<(String, String)> {
-    let sock = conn.auth_sock.lock().unwrap().clone();
+    let sock = conn.auth_sock.locked().clone();
     let stable = match (&shared.control, sock) {
         (Some(control), Some(sock)) => control.auth_sock(&sock),
         (_, sock) => sock,
@@ -3260,7 +3250,7 @@ fn start_git(conn: &Arc<Conn>, request: Request, payload: Vec<u8>) {
         Ok(started) => started,
         Err(err) => return conn.reply(id, Err(err)),
     };
-    conn.running.lock().unwrap().insert(id, Stop::Kill(killer));
+    conn.running.locked().insert(id, Stop::Kill(killer));
 
     let conn = conn.clone();
     spawn(move || {
@@ -3281,7 +3271,7 @@ fn start_git(conn: &Arc<Conn>, request: Request, payload: Vec<u8>) {
                 .collect()
                 .map(|(stdout, finished)| (finished, stdout))
         };
-        conn.running.lock().unwrap().remove(&id);
+        conn.running.locked().remove(&id);
         match outcome {
             Ok((finished, stdout)) => {
                 let result = GitResult {
@@ -3439,7 +3429,7 @@ mod tests {
             dir.0.clone(),
             Workspaces::new(dir.0.join("workspaces.json")),
         );
-        let newest = || *shared.conns.lock().unwrap().keys().max().unwrap();
+        let newest = || *shared.conns.locked().keys().max().unwrap();
         let mut alice = connect(&shared);
         alice.call("hello", json!({ "api": protocol::API }));
         let a = newest();
@@ -4474,9 +4464,9 @@ mod tests {
         let open = json!({ "key": "/repo", "cwd": "/repo", "cols": 20, "rows": 4 });
         opener.send("term.open", open, &[]);
         let opened: TermOpened = serde_json::from_value(opener.next().0.result.unwrap()).unwrap();
-        let fake = fakes.lock().unwrap()[0].clone();
-        wait_until("开始读输出", || fake.session.lock().unwrap().is_some());
-        let session = fake.session.lock().unwrap().clone().unwrap();
+        let fake = fakes.locked()[0].clone();
+        wait_until("开始读输出", || fake.session.locked().is_some());
+        let session = fake.session.locked().clone().unwrap();
         let term = opened.term.as_str();
 
         // 两行滚出了屏幕；屏幕上一行太长折成两行；开了括号粘贴和方向键的应用模式
@@ -4517,22 +4507,19 @@ mod tests {
         let send = json!({ "term": term, "text": "a\nb", "enter": true });
         client.call("term.send", send);
         assert_eq!(
-            std::mem::take(&mut *fake.written.lock().unwrap()),
+            std::mem::take(&mut *fake.written.locked()),
             b"\x1b[200~a\nb\x1b[201~\r"
         );
         // 按键：方向键照应用模式发
         let keys = json!({ "term": term, "keys": ["Up", "Ctrl+C", "Enter"] });
         client.call("term.keys", keys);
-        assert_eq!(
-            std::mem::take(&mut *fake.written.lock().unwrap()),
-            b"\x1bOA\x03\r"
-        );
+        assert_eq!(std::mem::take(&mut *fake.written.locked()), b"\x1bOA\x03\r");
         // 有不认识的键名：一个也不按
         let bad = json!({ "term": term, "keys": ["Enter", "Hyper+X"] });
         client.send("term.keys", bad, &[]);
         let error = client.next().0.error.unwrap();
         assert_eq!(error.code, ErrorCode::BadRequest);
-        assert!(fake.written.lock().unwrap().is_empty());
+        assert!(fake.written.locked().is_empty());
         // 没有这个终端
         client.send("term.capture", json!({ "term": "t999" }), &[]);
         assert_eq!(client.next().0.error.unwrap().code, ErrorCode::NotFound);
@@ -4751,15 +4738,15 @@ mod tests {
         assert_eq!(response.id, stream);
         let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
         assert!(opened.created);
-        let fake = fakes.lock().unwrap()[0].clone();
+        let fake = fakes.locked()[0].clone();
         // 「开好了」的回复比开始读输出早一步发出来（先接上再读，第一个字也不漏）
-        wait_until("开始读输出", || fake.session.lock().unwrap().is_some());
-        let session = fake.session.lock().unwrap().clone().unwrap();
+        wait_until("开始读输出", || fake.session.locked().is_some());
+        let session = fake.session.locked().clone().unwrap();
 
         // 敲的字到了伪终端；输出回到客户端
         first.send("term.input", json!({ "term": opened.term }), b"echo hi\r");
         wait_until("输入写进伪终端", || {
-            *fake.written.lock().unwrap() == b"echo hi\r"
+            *fake.written.locked() == b"echo hi\r"
         });
         session.output(b"hi\r\n");
         let (response, payload) = first.next();
@@ -4770,7 +4757,7 @@ mod tests {
             json!({ "term": opened.term, "cols": 33, "rows": 9 }),
             &[],
         );
-        wait_until("改大小", || fake.size.lock().unwrap().is_some());
+        wait_until("改大小", || fake.size.locked().is_some());
         let listed = first.call("session.list", json!({}));
         assert_eq!(listed["items"][0]["attached"], 1);
         assert_eq!(listed["items"][0]["cols"], 33);
@@ -4779,7 +4766,7 @@ mod tests {
         drop(first);
         wait_until("客户端断开", || shared.clients() == 0);
         assert_eq!(shared.terms.count(), 1);
-        assert!(!*fake.killed.lock().unwrap());
+        assert!(!*fake.killed.locked());
         assert_eq!(shared.idle_for(), Duration::ZERO, "还有终端会话，不算闲着");
 
         // 第二个客户端用同一个名字开：接上原来的
@@ -4804,7 +4791,7 @@ mod tests {
         second.next();
         let closed = second.call("session.close", json!({ "id": again.term }));
         assert_eq!(closed["closed"], true);
-        assert!(*fake.killed.lock().unwrap());
+        assert!(*fake.killed.locked());
         session.finish(Some(0));
         let (response, _) = second.next();
         assert_eq!(response.id, stream);
@@ -4904,14 +4891,14 @@ mod tests {
         assert!(a.created && b.created);
         assert_ne!(a.term, b.term);
         let (fake_a, fake_b) = {
-            let fakes = fakes.lock().unwrap();
+            let fakes = fakes.locked();
             (fakes[0].clone(), fakes[1].clone())
         };
         wait_until("两个终端都开始读输出", || {
-            fake_a.session.lock().unwrap().is_some() && fake_b.session.lock().unwrap().is_some()
+            fake_a.session.locked().is_some() && fake_b.session.locked().is_some()
         });
-        let session_a = fake_a.session.lock().unwrap().clone().unwrap();
-        let session_b = fake_b.session.lock().unwrap().clone().unwrap();
+        let session_a = fake_a.session.locked().clone().unwrap();
+        let session_b = fake_b.session.locked().clone().unwrap();
         session_a.output(b"from-a");
         session_b.output(b"from-b");
         let (response, payload) = link.next(2);
@@ -4921,10 +4908,8 @@ mod tests {
         assert_eq!((response.id, response.chunk), (7, true));
         assert_eq!(payload, b"from-a");
         link.send(2, 0, "term.input", json!({ "term": b.term }), b"ls\r");
-        wait_until("输入写进 b", || {
-            *fake_b.written.lock().unwrap() == b"ls\r"
-        });
-        assert!(fake_a.written.lock().unwrap().is_empty());
+        wait_until("输入写进 b", || *fake_b.written.locked() == b"ls\r");
+        assert!(fake_a.written.locked().is_empty());
 
         // 各订阅各的；链路自己的连接改了，两个都收到
         link.send(
@@ -4975,7 +4960,7 @@ mod tests {
         link.send(1, 0, "term.input", json!({ "term": a.term }), b"x");
         let error = link.fails(1, 13, "ping", json!({}));
         assert_eq!(error.code, ErrorCode::NotFound);
-        assert!(fake_a.written.lock().unwrap().is_empty());
+        assert!(fake_a.written.locked().is_empty());
         assert!(link.seen.is_empty(), "{:?}", link.seen);
         // 再关一次：照常回
         link.call(ROOT, 14, "scope.close", json!({ "scope": 1 }));
@@ -4985,7 +4970,7 @@ mod tests {
 
         // 链路断了：上面的虚拟连接一起断开，终端还在
         drop(link);
-        wait_until("链路断开", || shared.conns.lock().unwrap().is_empty());
+        wait_until("链路断开", || shared.conns.locked().is_empty());
         assert_eq!(shared.terms.count(), 2);
         assert_eq!(attached(&b.term), 0);
     }
@@ -5411,10 +5396,9 @@ mod tests {
         wait_until("git 开始跑", || {
             shared
                 .conns
-                .lock()
-                .unwrap()
+                .locked()
                 .values()
-                .any(|conn| conn.running.lock().unwrap().contains_key(&id))
+                .any(|conn| conn.running.locked().contains_key(&id))
         });
         client.send("cancel", json!({ "id": id }), &[]);
         let (response, _) = client.next();
@@ -5469,9 +5453,9 @@ mod tests {
             (first.host.as_str(), first.hops, first.connected),
             ("web", 1, false)
         );
-        let fake = fakes.lock().unwrap()[0].clone();
-        wait_until("开始读输出", || fake.session.lock().unwrap().is_some());
-        let session = fake.session.lock().unwrap().clone().unwrap();
+        let fake = fakes.locked()[0].clone();
+        wait_until("开始读输出", || fake.session.locked().is_some());
+        let session = fake.session.locked().clone().unwrap();
 
         // 终端列表里有它，标着是 SSH 会话
         let listed = client.call("session.list", json!({}));

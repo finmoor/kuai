@@ -17,6 +17,7 @@
 //! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
 
+use crate::sync::LockExt as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,7 +227,7 @@ impl Tasks {
     /// 调用时持着 `file` 的锁。
     fn session_of(&self, shared: &Shared, run: &Run) -> Option<Arc<Session>> {
         let term = run.term.as_deref()?;
-        let mut held = self.held.lock().unwrap();
+        let mut held = self.held.locked();
         if let Some(session) = held.get(term) {
             return Some(session.clone());
         }
@@ -240,18 +241,18 @@ impl Tasks {
 
     /// 现在的整份，带上主机的钟和在等代理的运行。
     pub fn get(&self) -> TaskFile {
-        let file = self.file.lock().unwrap();
-        pushed(&file, &self.waiting.lock().unwrap())
+        let file = self.file.locked();
+        pushed(&file, &self.waiting.locked())
     }
 
     /// 有没有启用的、会按时运行的任务：有就不空闲退出。
     pub fn has_scheduled(&self) -> bool {
-        self.file.lock().unwrap().has_scheduled()
+        self.file.locked().has_scheduled()
     }
 
     /// 启用的、按时运行的任务有几个；任务开出来、还没结束的终端有几个。
     pub fn counts(&self) -> (usize, usize) {
-        let file = self.file.lock().unwrap();
+        let file = self.file.locked();
         let scheduled = file
             .tasks
             .iter()
@@ -267,21 +268,21 @@ impl Tasks {
 
     /// 订阅 `tasks`：持着锁登记、推快照，和改动的推送不会交错。
     pub fn join(&self, events: &Events, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
-        let file = self.file.lock().unwrap();
-        let now = Now::Items(items(&file, &self.waiting.lock().unwrap()));
+        let file = self.file.locked();
+        let now = Now::Items(items(&file, &self.waiting.locked()));
         events.join(conn, id, out, Topic::Tasks, now, since);
     }
 
     /// 客户端 `client`（握手报的版本）发来的一串改动：它不认得的任务字段照旧值留下
     /// （[`tasks::keep_unknown`]），再照 [`Self::apply`] 执行。
     pub fn apply_from(&self, mut ops: Vec<TaskOp>, client: &str) -> Result<TaskFile> {
-        tasks::keep_unknown(&mut ops, &self.file.lock().unwrap(), client);
+        tasks::keep_unknown(&mut ops, &self.file.locked(), client);
         self.apply(&ops)
     }
 
     /// 执行一串改动，存盘，推给订阅的。
     pub fn apply(&self, ops: &[TaskOp]) -> Result<TaskFile> {
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let mut next = file.clone();
         let changed = next.apply(ops)?;
         if changed {
@@ -294,7 +295,7 @@ impl Tasks {
             self.notify(&file);
             self.prune_screens(&file);
         }
-        Ok(pushed(&file, &self.waiting.lock().unwrap()))
+        Ok(pushed(&file, &self.waiting.locked()))
     }
 
     /// 存盘。到期的还没启动完时，游标停在登记之前（见 [`Hold`]）。
@@ -323,7 +324,7 @@ impl Tasks {
     /// 推给订阅的。持着 `file` 的锁调用：推出去的先后和改的先后一致。
     fn notify(&self, file: &TaskFile) {
         if let Some(events) = self.events.get() {
-            let now = Now::Items(items(file, &self.waiting.lock().unwrap()));
+            let now = Now::Items(items(file, &self.waiting.locked()));
             events.publish(Topic::Tasks, now);
         }
     }
@@ -373,8 +374,7 @@ impl Tasks {
     pub fn run_now(&self, shared: &Arc<Shared>, id: &str) -> Result<Run> {
         let task = self
             .file
-            .lock()
-            .unwrap()
+            .locked()
             .task(id)
             .cloned()
             .with_context(|| tf!("任务 {id} 不存在", id))?;
@@ -383,7 +383,7 @@ impl Tasks {
         if let Some(proxy) = crate::proxy::blocked() {
             let at = clock::now().wall;
             let waiting = Run {
-                id: self.file.lock().unwrap().reserve_run(),
+                id: self.file.locked().reserve_run(),
                 task: task.id.clone(),
                 at,
                 started: now_secs(),
@@ -421,11 +421,10 @@ impl Tasks {
         let (now, offset) = (current.wall, current.clock.offset);
         let shifted = self
             .offset
-            .lock()
-            .unwrap()
+            .locked()
             .replace(offset)
             .is_some_and(|old| old != offset);
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let before = file.checked;
         let mut changed = false;
         let mut jobs: Vec<Job> = Vec::new();
@@ -458,7 +457,7 @@ impl Tasks {
             file.checked = Some(now);
         }
         if !jobs.is_empty() {
-            let mut hold = self.hold.lock().unwrap();
+            let mut hold = self.hold.locked();
             if hold.inflight == 0 {
                 hold.cursor = before;
             }
@@ -476,7 +475,7 @@ impl Tasks {
     /// 到期的交给工作线程启动（最多 [`MAX_STARTS`] 个线程），调度线程不等。
     fn dispatch(&self, shared: &Arc<Shared>, jobs: Vec<Job>) {
         let spawn = {
-            let mut queue = self.queue.lock().unwrap();
+            let mut queue = self.queue.locked();
             queue.jobs.extend(jobs);
             let spawn = queue
                 .jobs
@@ -502,7 +501,7 @@ impl Tasks {
         let tasks = &shared.tasks;
         loop {
             let job = {
-                let mut queue = tasks.queue.lock().unwrap();
+                let mut queue = tasks.queue.locked();
                 match queue.jobs.pop_front() {
                     Some(job) => job,
                     None => {
@@ -514,7 +513,7 @@ impl Tasks {
             let _finish = Finish(tasks);
             // 等的时候任务可能被删了、停用了：启动前按现在的任务来
             let task = {
-                let file = tasks.file.lock().unwrap();
+                let file = tasks.file.locked();
                 file.task(&job.task).filter(|task| task.enabled).cloned()
             };
             if let Some(task) = task {
@@ -535,7 +534,7 @@ impl Tasks {
             released
         };
         if released {
-            let file = self.file.lock().unwrap();
+            let file = self.file.locked();
             self.commit(&file);
         }
     }
@@ -553,7 +552,7 @@ impl Tasks {
         id: String,
     ) -> Run {
         let id = match id.is_empty() {
-            true => self.file.lock().unwrap().reserve_run(),
+            true => self.file.locked().reserve_run(),
             false => id,
         };
         let mut run = Run {
@@ -632,7 +631,7 @@ impl Tasks {
     /// `Err(None)`：不再运行、不记；到点运行的暂停了、计划改了的是 `Err(Some(原因))`：记成跳过。
     /// 点「立即运行」的只看删没删。
     fn recheck(&self, task: &Task, trigger: Trigger) -> Result<Task, Option<&'static str>> {
-        let file = self.file.lock().unwrap();
+        let file = self.file.locked();
         let current = file.task(&task.id).ok_or(None)?;
         if trigger != Trigger::Manual {
             if !current.enabled {
@@ -663,8 +662,8 @@ impl Tasks {
     /// 这次运行不再算在等代理（要记下运行记录了、或者不记了）：从推给客户端的那份里拿掉，返回有没有
     /// 拿掉。持着 `file` 的锁调用。
     fn unshow(&self, id: &str) -> bool {
-        self.cancelled.lock().unwrap().remove(id);
-        let mut waiting = self.waiting.lock().unwrap();
+        self.cancelled.locked().remove(id);
+        let mut waiting = self.waiting.locked();
         let before = waiting.len();
         waiting.retain(|shown| shown.id != id);
         waiting.len() != before
@@ -705,16 +704,16 @@ impl Tasks {
         let waited = crate::proxy::wait_ready(
             &run_name(task),
             Some(crate::proxy::background_limit()),
-            || self.cancelled.lock().unwrap().contains(&id),
+            || self.cancelled.locked().contains(&id),
             |wait| {
                 // 等完了（无论结果）不在这里拿掉：记下运行记录时一起换掉（[`Self::unshow`]），
                 // 客户端跟着这个编号不会断档
                 let Some(wait) = wait else {
                     return;
                 };
-                let file = self.file.lock().unwrap();
+                let file = self.file.locked();
                 {
-                    let mut waiting = self.waiting.lock().unwrap();
+                    let mut waiting = self.waiting.locked();
                     waiting.retain(|shown| shown.id != id);
                     let shown = Run {
                         id: id.clone(),
@@ -740,24 +739,19 @@ impl Tasks {
 
     /// `task.cancel`：在等代理的那次运行不再等，记成「已跳过」。
     pub fn cancel(&self, run: &str) -> Result<()> {
-        let waiting = self
-            .waiting
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|shown| shown.id == run);
+        let waiting = self.waiting.locked().iter().any(|shown| shown.id == run);
         if !waiting {
             bail!(fr_core::protocol::ApiError::not_found(tr(
                 "该运行未在等待代理"
             )));
         }
-        self.cancelled.lock().unwrap().insert(run.to_string());
+        self.cancelled.locked().insert(run.to_string());
         Ok(())
     }
 
     /// 占位：这个任务已经有一次在启动、或者上一次仍在运行时没有。
     fn reserve(&self, shared: &Shared, task: &Task) -> Option<Slot<'_>> {
-        let mut starting = self.starting.lock().unwrap();
+        let mut starting = self.starting.locked();
         if starting.contains(&task.id) || self.still_running(shared, task) {
             return None;
         }
@@ -873,7 +867,7 @@ impl Tasks {
         }
         let dir = run_dir("", &task.dir)?;
         // 真在这个目录里开过终端才算运行过：因目录被占而失败、跳过的不算
-        let ran = (self.file.lock().unwrap().runs_of(&task.id))
+        let ran = (self.file.locked().runs_of(&task.id))
             .any(|run| run.outcome == Outcome::Started && run.term.is_some());
         claim_dir(&dir, &task.id, ran)?;
         Ok(dir)
@@ -882,7 +876,7 @@ impl Tasks {
     /// 命令输完了（`reason` 是没送到的原因）：这次运行（按终端编号和开出来的时刻找）去掉「还没
     /// 输完」，补上说明；到点的一次性任务这时才用掉计划。
     fn delivered(&self, term: &str, term_at: u64, reason: Option<&'static str>, task: &Task) {
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let Some(run) = file
             .runs
             .iter_mut()
@@ -903,8 +897,8 @@ impl Tasks {
     /// 常驻进程刚启动：上次开了终端、命令没输完（[`Run::pending`]）就退出了的运行，记成失败（还开着的
     /// 终端结束掉，工作树照常收拾），返回它们的编号：到点的那次不算启动过，照错过的重新排。
     fn undelivered(&self, shared: &Shared) -> HashSet<String> {
-        let left = std::mem::take(&mut *self.left_pending.lock().unwrap());
-        let mut file = self.file.lock().unwrap();
+        let left = std::mem::take(&mut *self.left_pending.locked());
+        let mut file = self.file.locked();
         let ids: Vec<String> = (file.runs.iter())
             .filter(|run| run.pending && left.contains(&run.id))
             .map(|run| run.id.clone())
@@ -936,7 +930,7 @@ impl Tasks {
     /// 这个任务有没有一次还在运行（开着的运行里有一次 [`running`]）。
     fn still_running(&self, shared: &Shared, task: &Task) -> bool {
         let stays = stays(task);
-        let file = self.file.lock().unwrap();
+        let file = self.file.locked();
         let open: Vec<Run> = file
             .runs_of(&task.id)
             .filter(|run| run.outcome == Outcome::Started && run.ended.is_none())
@@ -955,7 +949,7 @@ impl Tasks {
     /// 的输完再算，见 [`Self::delivered`]）；超出「保留会话」的旧会话结束掉（交互的 AI 程序不算：
     /// 闲置久了自己结束，见 [`idle_out`]）。任务在这之前被删了的不记（开出来的会话照删任务的规矩不动）。
     fn record(&self, shared: &Shared, task: &Task, run: Run) -> Run {
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let shown = self.unshow(&run.id);
         let Some(keep) = file.task(&task.id).map(|task| task.keep) else {
             if shown {
@@ -1005,7 +999,7 @@ impl Tasks {
     /// 结束，不然重启以后这几次只剩「已结束」，看不到最后的画面。返回删没有改动的工作树的线程：
     /// 终端结束以后才删得掉（Windows 上 shell 还在时目录删不掉），退出前等它们一会儿。
     pub fn stopping(&self, shared: &Shared) -> Vec<std::thread::JoinHandle<()>> {
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let open: Vec<String> = file
             .runs
             .iter()
@@ -1040,7 +1034,7 @@ impl Tasks {
         let target = cleanup_target(&snap, task);
         let session = self.session_of(shared, &snap);
         if let Some(term) = &snap.term {
-            self.held.lock().unwrap().remove(term);
+            self.held.locked().remove(term);
         }
         let run = file.run_mut(id)?;
         if let Some(session) = session {
@@ -1154,7 +1148,7 @@ impl Tasks {
 
     /// 是定时任务开出来、还算那个任务的终端（不归档：任务页自己存画面）。转成普通会话的不算。
     pub fn owns(&self, session: &Session) -> bool {
-        self.file.lock().unwrap().runs.iter().any(|run| {
+        self.file.locked().runs.iter().any(|run| {
             run.term.as_deref() == Some(session.id.as_str()) && !run.detached && mine(run, session)
         })
     }
@@ -1163,7 +1157,7 @@ impl Tasks {
     /// 编号对得上、开出来的时刻对不上的，是 kuaid 重启前遗留的旧记录：只把它记成结束，终端交给
     /// 调用的人照常结束。
     pub fn close_term(&self, shared: &Shared, term: &str) -> bool {
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let found = file
             .runs
             .iter()
@@ -1185,7 +1179,7 @@ impl Tasks {
 
     /// 跟着各次运行的会话：最后一行、用了多久、结束没有；交互的 AI 程序闲置久了结束它。
     fn follow(&self, shared: &Shared) {
-        let mut file = self.file.lock().unwrap();
+        let mut file = self.file.locked();
         let open: Vec<(Run, bool, bool)> = file
             .runs
             .iter()
@@ -1200,7 +1194,7 @@ impl Tasks {
             })
             .collect();
         // 运行记录已经删掉了的（超出 50 条），不再替它留着会话
-        self.held.lock().unwrap().retain(|term, _| {
+        self.held.locked().retain(|term, _| {
             open.iter()
                 .any(|(run, ..)| run.term.as_deref() == Some(term.as_str()))
         });

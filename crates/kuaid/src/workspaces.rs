@@ -4,6 +4,7 @@
 //! （包括改的那一个，见 `events`）。几台电脑同时改，按到达的先后依次执行。
 //! 第一次用到时才读文件，不用它的客户端不碰它。这台电脑的标识和状态文件放在一起，也在这里取。
 
+use crate::sync::LockExt as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -63,7 +64,7 @@ impl Workspaces {
     /// 现在的。每次从文件读：连不上 kuaid 时 Kuai 会直接改文件（见 `fr_core::store::update`），
     /// 内存里的那份可能是旧的。文件不大，存的时候是整份换上的，不会读到半截。
     pub fn get(&self) -> Store {
-        let mut guard = self.store.lock().unwrap();
+        let mut guard = self.store.locked();
         let store = store::load(&self.path);
         *guard = Some(store.clone());
         store
@@ -83,7 +84,7 @@ impl Workspaces {
 
     /// 同 [`Self::apply_at`]，连改之前的那份一起给（前一项）。
     pub fn apply_seen(&self, ops: &[Op], rev: Option<u64>) -> Result<(Store, Store)> {
-        let mut guard = self.store.lock().unwrap();
+        let mut guard = self.store.locked();
         // 修订号在跨进程的锁里对：锁外对完再改，中间插进来的改动（连不上 kuaid 时 Kuai 直接写文件）
         // 会被这串盖掉
         let updated = store::update_with(&self.path, cfg!(windows), |now| {
@@ -125,7 +126,7 @@ impl Workspaces {
 
     /// 订阅 `state`：持着锁登记、推快照（从文件读，见 `get`），和改动的推送不会交错。
     pub fn join(&self, events: &Events, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
-        let mut guard = self.store.lock().unwrap();
+        let mut guard = self.store.locked();
         let store = guard.insert(store::load(&self.path));
         let now = Now::State {
             store: value(store),

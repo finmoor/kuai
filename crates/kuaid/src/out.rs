@@ -13,6 +13,7 @@
 //!
 //! 一条链路上可以有几个队列（[`Wire`]）：链路自己的连接一个，在它上面开的虚拟连接各一个。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
@@ -64,7 +65,7 @@ impl Wire {
             .name("kuaid-out".into())
             .spawn(move || write_loop(&for_thread, &wire));
         if spawned.is_err() {
-            inner.queue.lock().unwrap().closed = true;
+            inner.queue.locked().closed = true;
         }
         Outbox(inner)
     }
@@ -78,7 +79,7 @@ impl Wire {
 
     /// 写失败以后不再写：对方已经断开，半条消息后面接别的没法读。
     fn write(&self, frame: &[u8], flush: bool) -> std::io::Result<()> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.0.locked();
         let Some(writer) = slot.as_mut() else {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         };
@@ -182,16 +183,16 @@ impl Outbox {
         if !protocol::fits(line, payload.len()) {
             frame = self.encode(&oversize(response.id, line.max(payload.len())), &[]);
         }
-        let mut queue = self.0.queue.lock().unwrap();
+        let mut queue = self.0.queue.locked();
         while queue.bytes > HIGH_WATER && !queue.closed {
-            queue = self.0.room.wait(queue).unwrap();
+            queue = self.0.room.wait_locked(queue);
         }
         self.enqueue(queue, None, frame);
     }
 
     /// 放一条消息，不等；队列里积得太多时不放，返回 false。已经关了也返回 false。
     pub fn try_send(&self, response: &Response, payload: &[u8]) -> bool {
-        let queue = self.0.queue.lock().unwrap();
+        let queue = self.0.queue.locked();
         if queue.closed || queue.bytes > queue.term_limit() {
             return false;
         }
@@ -201,20 +202,20 @@ impl Outbox {
 
     /// [`Self::try_send`] 放不进去以后，积着的少到这么多再接着发（停发线的四分之一）。
     pub fn resume_at(&self) -> usize {
-        self.0.queue.lock().unwrap().term_limit() / 4
+        self.0.queue.locked().term_limit() / 4
     }
 
     /// 放一条消息，不等。只用来发不能丢的、不大的消息（流的开头和结尾、还原屏幕）。积到
     /// [`PUSH_LIMIT`] 还没发出去就断开：原来不看积了多少，对方一直不收时只增不减。
     pub fn push(&self, response: &Response, payload: &[u8]) {
-        let queue = self.0.queue.lock().unwrap();
+        let queue = self.0.queue.locked();
         self.enqueue_capped(queue, None, self.encode(response, payload));
     }
 
     /// 放一条不是 [`Response`] 的消息，同 [`Self::push`]（1.x 的 Kuai 读得懂的，过渡用，见 `conn` 的
     /// `legacy`）。
     pub fn push_raw(&self, message: &serde_json::Value) {
-        let queue = self.0.queue.lock().unwrap();
+        let queue = self.0.queue.locked();
         self.enqueue_capped(queue, None, self.encode(message, &[]));
     }
 
@@ -224,7 +225,7 @@ impl Outbox {
         let mut frame = Vec::with_capacity(line.len() + payload.len() + 32);
         // 往内存里写不会失败
         let _ = protocol::write_frame(&mut frame, self.0.scope, line, payload);
-        let queue = self.0.queue.lock().unwrap();
+        let queue = self.0.queue.locked();
         if queue.closed {
             return false;
         }
@@ -242,7 +243,7 @@ impl Outbox {
     /// 对方收得慢时不越积越多。
     pub fn push_latest(&self, id: u64, response: &Response, payload: &[u8]) {
         let frame = self.encode(response, payload);
-        let mut queue = self.0.queue.lock().unwrap();
+        let mut queue = self.0.queue.locked();
         match queue.frames.iter().position(|(k, _)| *k == Some((id, 0))) {
             Some(at) => replace_at(&mut queue, at, frame),
             None => self.enqueue_capped(queue, Some((id, 0)), frame),
@@ -252,7 +253,7 @@ impl Outbox {
     /// 订阅推的一次改动：同一个键还有没发出去的，那条换成 `snapshot()`（现在的整份，两次改动都在
     /// 里面），这次的不再排；不然排进这条。对方收得慢时不越积越多，也不漏改动。
     pub fn push_change(&self, key: Key, change: &Response, snapshot: impl FnOnce() -> Response) {
-        let mut queue = self.0.queue.lock().unwrap();
+        let mut queue = self.0.queue.locked();
         match queue.frames.iter().position(|(k, _)| *k == Some(key)) {
             Some(at) => replace_at(&mut queue, at, self.encode(&snapshot(), &[])),
             None => self.enqueue_capped(queue, Some(key), self.encode(change, &[])),
@@ -296,23 +297,23 @@ impl Outbox {
 
     /// 对方已经断开（或者自己关了）。
     pub fn is_closed(&self) -> bool {
-        self.0.queue.lock().unwrap().closed
+        self.0.queue.locked().closed
     }
 
     /// 队列里还有多少字节没写到对方那里。
     pub fn queued(&self) -> usize {
-        self.0.queue.lock().unwrap().bytes
+        self.0.queue.locked().bytes
     }
 
     /// 等队列里的都写出去（最多等 `timeout`）。退出前用。
     pub fn drain(&self, timeout: std::time::Duration) {
         let deadline = std::time::Instant::now() + timeout;
-        let mut queue = self.0.queue.lock().unwrap();
+        let mut queue = self.0.queue.locked();
         while queue.bytes > 0 && !queue.closed {
             let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
                 return;
             };
-            queue = self.0.room.wait_timeout(queue, left).unwrap().0;
+            queue = self.0.room.wait_timeout_locked(queue, left).0;
         }
     }
 }
@@ -324,7 +325,7 @@ fn replace_at(queue: &mut Queue, at: usize, frame: Vec<u8>) {
 }
 
 fn close(inner: &Inner) {
-    let mut queue = inner.queue.lock().unwrap();
+    let mut queue = inner.queue.locked();
     queue.closed = true;
     queue.frames.clear();
     queue.bytes = 0;
@@ -336,9 +337,9 @@ fn close(inner: &Inner) {
 fn write_loop(inner: &Inner, wire: &Wire) {
     loop {
         let batch = {
-            let mut queue = inner.queue.lock().unwrap();
+            let mut queue = inner.queue.locked();
             while queue.frames.is_empty() && !queue.closed {
-                queue = inner.more.wait(queue).unwrap();
+                queue = inner.more.wait_locked(queue);
             }
             if queue.closed {
                 return;
@@ -356,7 +357,7 @@ fn write_loop(inner: &Inner, wire: &Wire) {
             // 写完才算发掉：等空位的看的是「还没到对方手里的」有多少。一条条记，不等整批：
             // 慢线路上一批要写好几秒，速度、空位都要跟着动
             // 期间被关掉的话计数已经清零了
-            let mut queue = inner.queue.lock().unwrap();
+            let mut queue = inner.queue.locked();
             queue.bytes = queue.bytes.saturating_sub(frame.len());
             let backlog = !last || !queue.frames.is_empty();
             queue.wrote(frame.len(), started, backlog);
@@ -384,7 +385,7 @@ mod tests {
 
     /// 等写线程把队列里的拿走（之后卡在写上）：不等的话它可能连后面放的一起拿走。
     fn wait_taken(out: &Outbox) {
-        while !out.0.queue.lock().unwrap().frames.is_empty() {
+        while !out.0.queue.locked().frames.is_empty() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -469,12 +470,12 @@ mod tests {
         let (big, payload) = chunk(9, 1 << 20);
         while out.try_send(&big, &payload) {}
         wait_taken(&out);
-        let before = out.0.queue.lock().unwrap().bytes;
+        let before = out.0.queue.locked().bytes;
         for round in 0..100u64 {
             let (snapshot, payload) = chunk(5, 1000 + round as usize);
             out.push_latest(5, &snapshot, &payload);
         }
-        let queue = out.0.queue.lock().unwrap();
+        let queue = out.0.queue.locked();
         let snapshots: Vec<_> = (queue.frames.iter())
             .filter(|(k, _)| *k == Some((5, 0)))
             .collect();

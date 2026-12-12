@@ -2,6 +2,7 @@
 //! [`fr_core::operation`]）。发起的方法登记一个 [`Op`]、在后台做，马上回它现在的样子。客户端断开
 //! 不取消；做完的留 [`KEEP`]，重连后还取得到。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -34,13 +35,13 @@ pub struct Op {
 impl Op {
     /// 现在的样子和版本。
     pub fn snapshot(&self) -> (Operation, u64) {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         (state.operation.clone(), state.version)
     }
 
     /// 改第 `item` 项；各项都完了就记成做完。
     pub fn update(&self, item: usize, change: impl FnOnce(&mut OpItem)) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if let Some(it) = state.operation.items.get_mut(item) {
             change(it);
         }
@@ -77,7 +78,7 @@ impl Op {
     /// 第 `item` 项开始做：还在等、没取消才改成「在做」，返回真；已经取消了（或者不在等）返回假，
     /// 不要做。和 [`Self::cancel`] 在同一把锁里，二者只有一个成：不会报了取消又开始做。
     pub fn begin(&self, item: usize) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if self.cancelled() {
             return false;
         }
@@ -94,7 +95,7 @@ impl Op {
     pub fn cancel(&self) {
         {
             // 标记和「没开始的记成取消」在同一把锁里做（见 `begin`）
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             self.cancel.store(true, Ordering::Relaxed);
             state.operation.cancelled = true;
             for it in (state.operation.items.iter_mut()).filter(|it| it.state == ItemState::Waiting)
@@ -112,20 +113,14 @@ impl Op {
             }
             self.changed.notify_all();
         }
-        let killers: Vec<Killer> = self
-            .killers
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, k)| k)
-            .collect();
+        let killers: Vec<Killer> = self.killers.locked().drain().map(|(_, k)| k).collect();
         // Windows 上要起 taskkill，别挡着
         std::thread::spawn(move || killers.iter().for_each(Killer::kill));
     }
 
     /// 第 `item` 项正在跑的进程（取消时结束）；`None` 是跑完了。
     pub fn running(&self, item: usize, killer: Option<Killer>) {
-        let mut killers = self.killers.lock().unwrap();
+        let mut killers = self.killers.locked();
         match killer {
             Some(killer) if !self.cancelled() => {
                 killers.insert(item, killer);
@@ -143,26 +138,26 @@ impl Op {
     /// 等到做完或者 `timeout` 到了。
     pub fn wait_done(&self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         while !state.operation.done {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            state = self.changed.wait_timeout(state, left).unwrap().0;
+            state = self.changed.wait_timeout_locked(state, left).0;
         }
     }
 
     /// 等到比 `seen` 新、做完，或者 `timeout` 到了：回现在的样子和版本。
     pub fn wait(&self, seen: u64, timeout: Duration) -> (Operation, u64) {
         let deadline = Instant::now() + timeout;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         while state.version <= seen && !state.operation.done {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            state = self.changed.wait_timeout(state, left).unwrap().0;
+            state = self.changed.wait_timeout_locked(state, left).0;
         }
         (state.operation.clone(), state.version)
     }
@@ -184,7 +179,7 @@ impl Operations {
     pub fn drain(&self, wait: Duration) -> bool {
         self.closing.store(true, Ordering::SeqCst);
         let open = || -> Vec<Arc<Op>> {
-            let list = self.list.lock().unwrap();
+            let list = self.list.locked();
             (list.iter())
                 .filter(|op| !op.snapshot().0.done)
                 .cloned()
@@ -236,9 +231,9 @@ impl Operations {
             cancel: AtomicBool::new(false),
             killers: Mutex::default(),
         });
-        let mut list = self.list.lock().unwrap();
+        let mut list = self.list.locked();
         list.retain(|op| {
-            let state = op.state.lock().unwrap();
+            let state = op.state.locked();
             state.finished.is_none_or(|at| at.elapsed() < KEEP)
         });
         list.push(op.clone());
@@ -251,9 +246,9 @@ impl Operations {
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Op>> {
-        let list = self.list.lock().unwrap();
+        let list = self.list.locked();
         (list.iter())
-            .find(|op| op.state.lock().unwrap().operation.id == id)
+            .find(|op| op.state.locked().operation.id == id)
             .cloned()
     }
 }

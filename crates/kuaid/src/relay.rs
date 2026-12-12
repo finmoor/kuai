@@ -12,6 +12,7 @@
 //! 停用着的不给连。连着的时候名单里这台的地址、登录方式、跳板机改了，或者它停用、删了：照旧设置
 //! 起的那个 ssh 结束掉（[`Relays::follow`]），客户端那头的连接跟着断，再连照新的。
 
+use crate::sync::LockExt as _;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::process::Command;
@@ -98,7 +99,7 @@ impl Relays {
             ctl: ctl.clone(),
             way,
         };
-        self.0.lock().unwrap().insert(id, relay);
+        self.0.locked().insert(id, relay);
 
         // 写标准输入放在自己的线程里：ssh 收得慢时不能卡住读这个客户端的下一个请求
         // （其中可能就有 ssh 在等的密码回答）
@@ -118,7 +119,7 @@ impl Relays {
         let (err_out, tail) = (out.clone(), said.clone());
         let errors = std::thread::spawn(move || {
             pump(stderr, id, true, &err_out, |bytes| {
-                let mut tail = tail.lock().unwrap();
+                let mut tail = tail.locked();
                 tail.extend_from_slice(bytes);
                 let over = tail.len().saturating_sub(SAID_TAIL);
                 tail.drain(..over);
@@ -136,13 +137,13 @@ impl Relays {
             let _ = errors.join();
             // 输出都读完了才等：ssh 这时已经结束或者正在结束
             let code = ctl.wait();
-            let said = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
+            let said = String::from_utf8_lossy(&said.locked()).into_owned();
             let denied = !passed && crate::dial::start::auth_refused(&said);
             if denied {
                 on_login(Login::Denied);
             }
             drop(on_login);
-            relays.0.lock().unwrap().remove(&id);
+            relays.0.locked().remove(&id);
             let result = match denied && keyed {
                 true => json!({ "code": code, "keyed": true }),
                 false => json!({ "code": code }),
@@ -158,7 +159,7 @@ impl Relays {
 
     /// 客户端发来的字节写进 ssh 的标准输入；`eof` 为真时写完关掉它。转接已经结束就丢掉。
     pub fn input(&self, relay: u64, bytes: Vec<u8>, eof: bool) {
-        let relays = self.0.lock().unwrap();
+        let relays = self.0.locked();
         let Some(relay) = relays.get(&relay) else {
             return;
         };
@@ -172,7 +173,7 @@ impl Relays {
 
     /// 结束一条转接（客户端取消了）；不是转接的编号就什么也不做。
     pub fn kill(&self, id: u64) {
-        let ctl = (self.0.lock().unwrap().get(&id)).map(|relay| relay.ctl.clone());
+        let ctl = (self.0.locked().get(&id)).map(|relay| relay.ctl.clone());
         // 不会卡住读下一个请求：Windows 上要启动 taskkill，kill 放在别的线程里做
         if let Some(ctl) = ctl {
             ctl.kill();
@@ -181,7 +182,7 @@ impl Relays {
 
     /// 名单变了（现在是 `store`）：照旧设置连着的转接结束掉。
     pub fn follow(&self, store: &Store) {
-        let stale: Vec<Arc<dyn Ctl>> = (self.0.lock().unwrap().values())
+        let stale: Vec<Arc<dyn Ctl>> = (self.0.locked().values())
             .filter(|relay| !relay.way.holds(store))
             .map(|relay| relay.ctl.clone())
             .collect();
@@ -192,7 +193,7 @@ impl Relays {
 
     /// 结束所有转接（客户端断开了）。
     pub fn kill_all(&self) {
-        let ctls: Vec<Arc<dyn Ctl>> = (self.0.lock().unwrap().values())
+        let ctls: Vec<Arc<dyn Ctl>> = (self.0.locked().values())
             .map(|relay| relay.ctl.clone())
             .collect();
         for ctl in ctls {
@@ -421,7 +422,7 @@ mod tests {
             "ce013625030ba8dba906f756967f9e9ca394464a"
         );
         // 结束了的转接不再记着
-        assert!(relays.0.lock().unwrap().is_empty());
+        assert!(relays.0.locked().is_empty());
         out.close();
     }
 
@@ -450,7 +451,7 @@ mod tests {
             let seen = Arc::new(Mutex::new(None));
             let noted = seen.clone();
             relays.open(9, (pipes, way, keyed), &out, move |result| {
-                *noted.lock().unwrap() = Some(result);
+                *noted.locked() = Some(result);
             });
             let mut reader = std::io::BufReader::new(reader);
             let result = loop {
@@ -462,7 +463,7 @@ mod tests {
                 }
             };
             out.close();
-            assert_eq!(*seen.lock().unwrap(), Some(Login::Denied));
+            assert_eq!(*seen.locked(), Some(Login::Denied));
             result
         };
         assert_eq!(refused(true)["keyed"], true);
