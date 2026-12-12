@@ -1,8 +1,9 @@
-//! 以管理员身份运行一个程序（弹 UAC），等它结束。保存本机的 Windows 密码时用：本机的常驻进程
-//! 没提权，开机触发器要管理员才注册得了（见 kuaid 的 `logon`）。由 Kuai 来弹，UAC 才出现在最前面。
+//! 以管理员身份运行一个程序（弹 UAC），等它结束。本机的常驻进程没提权，要管理员才办得了的交给它：
+//! 保存 Windows 密码时注册开机触发器、添加手机时写 `administrators_authorized_keys`（见 kuaid 的
+//! `logon`）。由 Kuai 来弹，UAC 才出现在最前面。
 
 /// 运行 `program args`，等它结束；在 UAC 里点了取消是 false。在后台线程上调用：UAC 等人点。
-pub(crate) fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
+pub fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
     imp::run(program, args)
 }
 

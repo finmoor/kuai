@@ -164,6 +164,10 @@ pub mod method {
     pub const DAEMON_LOGON_DONE: &str = "daemon.logon.done";
     /// 等提权办的那件活的结果（[`super::LogonWait`]，回 [`DaemonStatus`](super::DaemonStatus)）
     pub const DAEMON_LOGON_WAIT: &str = "daemon.logon.wait";
+    /// 以管理员身份运行的进程领一件改 `administrators_authorized_keys` 的活、报结果（kuaid 自己用：
+    /// 提权的转接程序、`kuai --keys-task`）
+    pub const DAEMON_KEYS_TAKE: &str = "daemon.keys.take";
+    pub const DAEMON_KEYS_DONE: &str = "daemon.keys.done";
 
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 
@@ -283,6 +287,8 @@ pub mod method {
     pub const PAIR_CANCEL: &str = "pair.cancel";
     /// 跳板机试连主机的 SSH 端口
     pub const PAIR_PROBE: &str = "pair.probe";
+    /// 等弹 UAC 代写公钥的那件办完（[`crate::pair::Wait`]）
+    pub const PAIR_WAIT: &str = "pair.wait";
     pub const PHONE_LIST: &str = "phone.list";
     pub const PHONE_REMOVE: &str = "phone.remove";
     pub const SSH_PAIR_CHECK: &str = "ssh.pair.check";

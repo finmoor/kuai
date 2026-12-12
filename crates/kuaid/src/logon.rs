@@ -27,6 +27,8 @@ use fr_core::tf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::pair::{KeysDone, KeysEdit};
+
 /// 发请求的那一头。
 pub struct Requester<'a> {
     /// 经转接程序来的（它的连接，或者它上面开的虚拟连接）：经 ssh 来的，或者本机 Kuai 起的
@@ -142,7 +144,7 @@ pub fn status() -> Option<Logon> {
     })
 }
 
-static JOBS: std::sync::LazyLock<jobs::Jobs> = std::sync::LazyLock::new(Default::default);
+static JOBS: std::sync::LazyLock<jobs::Jobs<String>> = std::sync::LazyLock::new(Default::default);
 /// 清除过几次密码：保存在途时清除了的（注册前后这个数变了），注册上的撤回，不算保存成功
 static CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -194,12 +196,12 @@ pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Resu
         cleared_since(seen)?;
         "带开机触发器"
     } else if from.bridged && JOBS.broker(broker_wait) {
-        let token = JOBS.submit(password, true, BROKER_TTL);
+        let token = JOBS.submit(password.to_string(), true, BROKER_TTL);
         JOBS.wait(&token, stopped).map_err(anyhow::Error::msg)?;
         cleared_since(seen)?;
         "由转接程序注册，带开机触发器"
     } else if !ask.auto && from.can_elevate() {
-        let token = JOBS.submit(password, false, UAC_TTL);
+        let token = JOBS.submit(password.to_string(), false, UAC_TTL);
         // UAC 那头可能一直没人来领、交活的客户端也走了：到期清掉，不把密码留在内存里
         let _ = std::thread::Builder::new()
             .name("kuaid-logon-sweep".into())
@@ -232,6 +234,11 @@ pub const HELPER_FLAG: &str = "--logon-task";
 
 /// 以管理员身份运行什么来领 `token` 这件活：常驻进程自己这个程序。
 fn elevate(token: String) -> Result<Elevate> {
+    elevate_with(HELPER_FLAG, token)
+}
+
+/// 同 [`elevate`]，领活的参数是 `flag`。
+fn elevate_with(flag: &str, token: String) -> Result<Elevate> {
     use anyhow::Context as _;
     let exe = crate::exe().context(tr("无法确定 kuaid 路径"))?;
     let exe = exe.to_string_lossy();
@@ -240,7 +247,7 @@ fn elevate(token: String) -> Result<Elevate> {
         args.push("--home".to_string());
         args.push(crate::dirs::home_dir().to_string_lossy().into_owned());
     }
-    args.push(HELPER_FLAG.to_string());
+    args.push(flag.to_string());
     args.push(token.clone());
     Ok(Elevate {
         token,
@@ -331,6 +338,7 @@ pub fn broker(paths: &crate::daemon::Paths) {
     if !crate::win::elevated() {
         return;
     }
+    keys_broker_loop(paths);
     let Ok(mut wire) = Wire::open(paths) else {
         return;
     };
@@ -422,6 +430,125 @@ fn shell_runas(program: &str, args: &[String]) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+// ---------- 代写 administrators_authorized_keys（添加手机，见 `pair`） ----------
+
+/// 改公钥的活：交活的是没提权的常驻进程，办的是提权的转接程序、`kuai --keys-task`。
+static KEYS: std::sync::LazyLock<jobs::Jobs<KeysEdit, KeysDone>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `kuai --keys-task <编号>`：本机的 Kuai 以管理员身份运行，领那一件改公钥的活办了。
+pub const KEYS_FLAG: &str = "--keys-task";
+
+/// 一件改公钥的活（`daemon.keys.take` 的回答）。
+#[derive(Serialize, Deserialize)]
+struct KeysJob {
+    token: String,
+    edit: KeysEdit,
+}
+
+/// 办完报结果（`daemon.keys.done` 的参数）。
+#[derive(Serialize, Deserialize)]
+pub struct KeysReport {
+    token: String,
+    #[serde(default)]
+    done: KeysDone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// 有没有提权的转接程序在等改公钥的活（和客户端几乎同时连上，等一会儿）。
+pub fn keys_broker() -> bool {
+    KEYS.broker(BROKER_WAIT)
+}
+
+/// 交给提权的转接程序办，等它办完。
+pub fn keys_by_broker(edit: KeysEdit, stopped: &dyn Fn() -> bool) -> Result<KeysDone> {
+    let token = KEYS.submit(edit, true, BROKER_TTL);
+    KEYS.wait(&token, stopped).map_err(anyhow::Error::msg)
+}
+
+/// 交给本机的 Kuai 以管理员身份运行的 `kuai --keys-task` 办（弹 UAC）：返回要它运行的。
+pub fn keys_by_uac(edit: KeysEdit) -> Result<Elevate> {
+    let token = KEYS.submit(edit, false, UAC_TTL);
+    elevate_with(KEYS_FLAG, token)
+}
+
+/// `pair.wait`：等 [`keys_by_uac`] 那件办完；`cancel` 是在 UAC 里取消了。
+pub fn keys_wait(token: &str, cancel: bool, stopped: &dyn Fn() -> bool) -> Result<KeysDone> {
+    if cancel {
+        KEYS.cancel(token);
+        return Ok(KeysDone::default());
+    }
+    KEYS.wait(token, stopped).map_err(anyhow::Error::msg)
+}
+
+/// `daemon.keys.take`：提权的进程领改公钥的活。
+pub fn keys_take(ask: &LogonTake, from: &Requester, stopped: &dyn Fn() -> bool) -> Result<Value> {
+    trusted(from)?;
+    match KEYS.take(ask.token.as_deref(), stopped) {
+        Some((token, edit)) => Ok(serde_json::to_value(KeysJob { token, edit })?),
+        None => Err(ApiError::not_found(tr("操作已失效。请重试。"))),
+    }
+}
+
+/// `daemon.keys.done`：领了改公钥的活的报结果。
+pub fn keys_done(report: KeysReport, from: &Requester) -> Result<()> {
+    trusted(from)?;
+    let result = match report.error {
+        Some(error) => Err(error),
+        None => Ok(report.done),
+    };
+    KEYS.finish(&report.token, result);
+    Ok(())
+}
+
+/// 办一件改公钥的活，报结果。
+fn do_keys_job(wire: &mut Wire, job: KeysJob) -> Result<()> {
+    let done = crate::pair::apply(&job.edit);
+    let report = KeysReport {
+        token: job.token,
+        error: done.as_ref().err().map(|err| format!("{err:#}")),
+        done: done.unwrap_or_default(),
+    };
+    wire.call::<Value>(m::DAEMON_KEYS_DONE, &report)?;
+    Ok(())
+}
+
+/// `kuai --keys-task <编号>`：领那一件改公钥的活办了。
+pub fn keys_helper(token: &str) -> Result<()> {
+    let paths = crate::daemon::Paths::new()?;
+    let mut wire = Wire::open(&paths)?;
+    let take = LogonTake {
+        token: Some(token.to_string()),
+    };
+    let job: KeysJob = wire.call(m::DAEMON_KEYS_TAKE, &take)?;
+    do_keys_job(&mut wire, job)
+}
+
+/// 转接程序替常驻进程办改公钥的活，直到退出（见 [`broker`]）。不认这个方法的旧常驻进程回错误：不等了。
+fn keys_broker_loop(paths: &crate::daemon::Paths) {
+    let Ok(mut wire) = Wire::open(paths) else {
+        return;
+    };
+    if wire
+        .send(m::DAEMON_KEYS_TAKE, &LogonTake::default())
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kuaid-keys-broker".into())
+        .spawn(move || {
+            while let Ok(job) = wire.reply::<KeysJob>() {
+                let next = do_keys_job(&mut wire, job)
+                    .and_then(|()| wire.send(m::DAEMON_KEYS_TAKE, &LogonTake::default()));
+                if next.is_err() {
+                    return;
+                }
+            }
+        });
 }
 
 /// 和常驻进程一问一答的专用连接（转接程序领活、提权的辅助进程用）。

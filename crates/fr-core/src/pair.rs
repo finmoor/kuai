@@ -50,6 +50,10 @@ pub struct Ticket {
     pub user: String,
     /// 主机公钥（OpenSSH 格式的一行，按手机优先用的排：ed25519、ECDSA）
     pub host_keys: Vec<String>,
+    /// Windows 主机上要以管理员身份写公钥（本机的常驻进程没提权）：客户端照着运行（弹 UAC），再用
+    /// `pair.wait` 等它办完
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevate: Option<crate::protocol::Elevate>,
 }
 
 /// 一次配对现在到哪一步了。
@@ -313,6 +317,24 @@ pub struct Phone {
 pub struct Remove {
     /// 公钥（类型和内容）
     pub key: String,
+}
+
+/// `phone.remove` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    #[serde(default)]
+    pub removed: usize,
+    /// 同 [`Ticket::elevate`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevate: Option<crate::protocol::Elevate>,
+}
+
+/// `pair.wait` 的参数：等 [`Ticket::elevate`]、[`Removed::elevate`] 那件办完；`cancel` 是在 UAC 里取消了。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub token: String,
+    #[serde(default)]
+    pub cancel: bool,
 }
 
 /// `pair.check` 的回答：这台能不能添加手机（能写 `authorized_keys`）。
