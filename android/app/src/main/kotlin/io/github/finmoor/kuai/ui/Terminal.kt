@@ -79,10 +79,13 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.Screen
+import io.github.finmoor.kuai.core.TermHandle
 import io.github.finmoor.kuai.core.TermKey
 import io.github.finmoor.kuai.core.TermListener
 import io.github.finmoor.kuai.core.TermPhase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.floor
 
@@ -120,8 +123,6 @@ private val KEYS = listOf(
 /** 一个终端会话：画面、按键栏、输入框。离开时算看过。 */
 @Composable
 fun TerminalBody(core: Core, host: String, id: String) {
-    val p = kuai
-    val app = LocalContext.current.applicationContext as Kuai
     val feed = remember(host, id) { TermFeed() }
     val handle = remember(host, id) { core.openTerm(host, id, feed) }
     DisposableEffect(handle) {
@@ -130,10 +131,40 @@ fun TerminalBody(core: Core, host: String, id: String) {
             core.see(host, id)
         }
     }
+    TermView(handle, feed, draftKey = "$host/$id")
+}
+
+/** 定时任务一次运行结束时存下的最后画面：只看，没有按键栏和输入框。 */
+@Composable
+fun RunScreenBody(core: Core, host: String, run: String) {
+    val feed = remember(host, run) { TermFeed() }
+    var handle by remember(host, run) { mutableStateOf<TermHandle?>(null) }
+    var error by remember(host, run) { mutableStateOf<String?>(null) }
+    LaunchedEffect(host, run) {
+        withContext(Dispatchers.IO) { runCatching { core.openRunScreen(host, run, feed) } }
+            .fold({ handle = it }, { error = it.reason() })
+    }
+    val shown = handle
+    // 关的是这一轮拿到的那个：handle 从空变成打开的那一下，旧一轮的清理不能去关新的
+    DisposableEffect(shown) { onDispose { shown?.close() } }
+    val failed = error
+    when {
+        shown != null -> TermView(shown, feed, draftKey = null)
+        failed != null -> Empty(R.drawable.ic_cloud_off, failed)
+        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+    }
+}
+
+/** 终端画面加按键栏、输入框。`draftKey` 为空是只看的画面：不显示按键栏、输入框和阶段的提示条。 */
+@Composable
+private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?) {
+    val p = kuai
+    val app = LocalContext.current.applicationContext as Kuai
+    val readOnly = draftKey == null
     LaunchedEffect(handle, p.dark) { handle.setDark(p.dark) }
     val screen by feed.screen.collectAsState()
     val phase by feed.phase.collectAsState()
-    var draft by rememberSaveable(host, id) { mutableStateOf("") }
+    var draft by rememberSaveable(draftKey) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val slept = screen?.slept
     val live = phase is TermPhase.Live && slept?.waking != true
@@ -161,11 +192,13 @@ fun TerminalBody(core: Core, host: String, id: String) {
                         onAction = { handle.fit() },
                     )
                 }
-                when (phase) {
-                    is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
-                    is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
-                    is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
-                    is TermPhase.Live -> {}
+                if (!readOnly) {
+                    when (phase) {
+                        is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+                        is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
+                        is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
+                        is TermPhase.Live -> {}
+                    }
                 }
             }
         }
@@ -185,6 +218,7 @@ fun TerminalBody(core: Core, host: String, id: String) {
                 trailing = stringResource(R.string.term_slept_hint),
             )
         }
+        if (readOnly) return@Column
         KeyBar(enabled = live) { handle.sendKey(it) }
         InputBar(
             value = draft,

@@ -71,6 +71,7 @@ fun App(app: Kuai) {
         return
     }
     val sessions by app.board.sessions.collectAsState()
+    val tasks by app.board.tasks.collectAsState()
     val picked by app.current.collectAsState()
     val host = hosts.firstOrNull { it.id == picked } ?: hosts.firstOrNull()
     // 手机登录的电脑：别的主机都经它连接
@@ -88,6 +89,10 @@ fun App(app: Kuai) {
     var settings by rememberSaveable { mutableStateOf(false) }
     // 点开的那条归档
     var archived by remember { mutableStateOf<ArchivedRow?>(null) }
+    // 定时任务页开着（哪台主机），点开的任务、运行
+    var tasksOn by rememberSaveable { mutableStateOf<String?>(null) }
+    var taskOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    var runOpen by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
@@ -120,12 +125,31 @@ fun App(app: Kuai) {
                     openId = it
                 },
             )
+            core != null && tasksOn == host.id -> {
+                val list = tasks[host.id]
+                val task = list?.firstOrNull { it.id == taskOpen }
+                val run = task?.runs?.firstOrNull { it.id == runOpen }
+                when {
+                    task != null && run != null -> RunScreen(core, host, task, run) { runOpen = null }
+                    task != null -> TaskScreen(core, host, task, onBack = { taskOpen = null }) { runOpen = it.id }
+                    else -> TasksScreen(core, host, list, onBack = { tasksOn = null }) {
+                        taskOpen = it
+                        runOpen = null
+                    }
+                }
+            }
             else -> Home(
                 host = host,
                 hub = hub,
                 updater = app.updater,
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
                 groups = sessions[host.id],
+                unseenRuns = tasks[host.id]?.sumOf { it.unseen.toInt() } ?: 0,
+                onTasks = {
+                    tasksOn = host.id
+                    taskOpen = null
+                    runOpen = null
+                },
                 onHosts = { sheet = true },
                 onReconnect = { app.core?.reconnect(it) },
                 onScan = { pairing = true },
@@ -225,6 +249,8 @@ private fun Home(
     updater: Updater,
     others: Boolean,
     groups: List<SessionGroup>?,
+    unseenRuns: Int,
+    onTasks: () -> Unit,
     onHosts: () -> Unit,
     onReconnect: (String) -> Unit,
     onScan: () -> Unit,
@@ -273,7 +299,7 @@ private fun Home(
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
-                    Sessions(groups, open, onOpen, onArchived)
+                    Sessions(groups, open, onOpen, onArchived) { TasksLine(unseenRuns, onTasks) }
                 }
                 if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onNew)
             }
@@ -358,19 +384,24 @@ private fun Sessions(
     open: MutableMap<String, Boolean>,
     onOpen: (String) -> Unit,
     onArchived: (ArchivedRow) -> Unit,
+    header: @Composable () -> Unit,
 ) {
     val p = kuai
     if (groups.isEmpty()) {
-        Text(
-            stringResource(R.string.no_sessions),
-            color = p.mute,
-            fontSize = 14.5.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-        )
+        Column {
+            header()
+            Text(
+                stringResource(R.string.no_sessions),
+                color = p.mute,
+                fontSize = 14.5.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+            )
+        }
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
+        item(key = "header") { header() }
         items(groups, key = { it.kind.name + it.key }) { group ->
             GroupHeader(group)
             Column(

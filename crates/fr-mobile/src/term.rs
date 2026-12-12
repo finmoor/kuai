@@ -442,6 +442,8 @@ struct State {
     last: Option<Screen>,
     /// 接上过几次：旧的收输出任务（换了连接以后晚到的）看到不是自己就不再动画面
     attached: u64,
+    /// 只看的一屏（[`Shared::still`]）：不接连接，大小不跟手机
+    still: bool,
 }
 
 impl Shared {
@@ -469,12 +471,33 @@ impl Shared {
                 pending: false,
                 last: None,
                 attached: 0,
+                still: false,
             }),
             out: Mutex::new(()),
         });
         if let Some(info) = info {
             shared.follow(info);
         }
+        shared
+    }
+
+    /// 只看的一屏：定时任务结束时存下的画面（`bytes`，`cols`×`rows`）。不接连接，输入、改大小都不管。
+    pub(crate) fn still(
+        id: &str,
+        cols: u16,
+        rows: u16,
+        bytes: &[u8],
+        listener: Arc<dyn TermListener>,
+    ) -> Arc<Shared> {
+        let shared = Shared::new(id, None, listener);
+        {
+            let mut state = shared.state.lock().unwrap();
+            state.still = true;
+            state.emu = Emu::new(Size::new(cols, rows));
+            state.emu.feed(bytes);
+        }
+        shared.set_phase(TermPhase::Exited);
+        shared.schedule();
         shared
     }
 
@@ -554,6 +577,9 @@ impl Shared {
     pub(crate) fn take(self: &Arc<Self>) {
         let waiting = {
             let mut state = self.state.lock().unwrap();
+            if state.still {
+                return;
+            }
             state.mine = true;
             match state.waiting {
                 true => state.conn.clone(),
@@ -629,7 +655,8 @@ impl Shared {
             let palette = Palette::new(state.dark);
             let (lines, cursor_row, cursor_col, scrolled) = snapshot(&state.emu, &palette);
             let size = state.emu.size;
-            let wide = !state.mine && state.view.is_some_and(|view| view.cols < size.cols);
+            let wide =
+                !state.still && !state.mine && state.view.is_some_and(|view| view.cols < size.cols);
             let screen = Screen {
                 cols: size.cols,
                 rows: size.rows,

@@ -176,4 +176,16 @@
     <string name="update_no_digest">GitHub 未提供文件校验值</string>
     <string name="update_checksum">下载文件校验值与 GitHub 记录不符</string>
     <string name="update_no_installer">无法打开系统安装程序</string>
+    <string name="scheduled_tasks">定时任务</string>
+    <plurals name="runs_unseen"><item quantity="other">%d 次运行待查看</item></plurals>
+    <string name="no_tasks">暂无定时任务</string>
+    <string name="task_enabled">已启用</string>
+    <string name="task_paused">已暂停</string>
+    <string name="enable_task">启用任务</string>
+    <string name="location">位置</string>
+    <string name="next_run">下次运行</string>
+    <string name="run_now">立即运行</string>
+    <string name="runs">运行记录</string>
+    <string name="no_runs">暂无运行记录</string>
+    <string name="took">用时 %1$s</string>
 </resources>
