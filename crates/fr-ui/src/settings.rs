@@ -514,6 +514,9 @@ pub struct Settings {
     /// 手机的跳板机（「设置 → 手机」）：手机连不到内网主机时经它转发。没设是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_jump: Option<PhoneJump>,
+    /// 手机连这台电脑用的 `地址:端口`（「设置 → 手机」）；空的是自动选择
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub phone_address: String,
     /// 界面字体；空的是默认（见 `fonts::apply`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ui_font: String,
@@ -1068,6 +1071,7 @@ impl Default for Settings {
             palette_recent: Vec::new(),
             hosting: Default::default(),
             phone_jump: None,
+            phone_address: String::new(),
             ui_font: String::new(),
             ui_font_size: UI_SIZE,
             chat_font: String::new(),

@@ -80,17 +80,6 @@ class Kuai : Application() {
         core?.setForeground(on)
     }
 
-    /** 添加了主机：重读主机列表、连上新的。 */
-    fun reload() {
-        thread(name = "core-reload") {
-            try {
-                core?.start()
-            } catch (e: Exception) {
-                Log.e(TAG, "重读主机失败", e)
-            }
-        }
-    }
-
     fun select(host: String) {
         current.value = host
         getSharedPreferences("ui", MODE_PRIVATE).edit().putString("host", host).apply()

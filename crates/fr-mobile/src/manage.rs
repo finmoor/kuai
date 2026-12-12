@@ -1,5 +1,5 @@
-//! 会话的「⋯」（不自动休眠、归档、结束并删除）、归档（继续、删除）、主机页（停用、移除）。和电脑版
-//! 右键菜单、归档页做的是同样的请求。
+//! 会话的「⋯」（不自动休眠、归档、结束并删除）、归档（继续、删除）、主机页（电脑可以移除；经它连接的
+//! 主机在电脑版中管理）。和电脑版右键菜单、归档页做的是同样的请求。
 
 use std::path::Path;
 
@@ -7,8 +7,8 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
 use fr_core::task;
 
-use crate::app::{Core, CoreError};
-use crate::hosts::Config;
+use crate::app::{Core, CoreError, HUB};
+use crate::hosts::{Config, HopConfig};
 use crate::ssh::runtime;
 
 fn failed(reason: &str) -> CoreError {
@@ -31,11 +31,14 @@ pub struct HostDetail {
     pub name: String,
     pub address: String,
     pub user: String,
-    /// 主机密钥的指纹（SHA256）
+    /// 主机密钥的指纹（SHA256）；经电脑连接的主机由电脑核对，是空的
     pub host_key: String,
-    /// 跳板机的名称或地址；没设是空的
+    /// 跳板机的地址；没设、经电脑连接的主机是空的
     pub jump: String,
-    pub enabled: bool,
+    /// 是手机登录的那台电脑
+    pub hub: bool,
+    /// 经电脑连接的主机：电脑的名称；电脑自己是空的
+    pub via: String,
     /// 连着时主机上 kuaid 的版本
     pub kuaid: String,
 }
@@ -183,47 +186,58 @@ impl Core {
     }
 
     pub fn host_detail(&self, host: String) -> Option<HostDetail> {
-        let config = Config::load(&self.inner.dir).ok()?;
-        let found = config.hosts.iter().find(|h| h.id == host)?;
-        let host_key = crate::ssh::parse_public_key(&found.hop.host_key)
-            .map(|key| key.fingerprint(Default::default()).to_string())
-            .unwrap_or_default();
-        let jump = config
-            .jump
-            .as_ref()
-            .map(|jump| jump.address.clone())
-            .unwrap_or_default();
         let kuaid = self
             .inner
             .conn_of(&host)
             .map(|conn| conn.hello.build.clone())
             .unwrap_or_default();
-        Some(HostDetail {
-            name: found.name.clone(),
-            address: match found.hop.port {
-                22 => found.hop.address.clone(),
-                port => format!("{}:{port}", found.hop.address),
-            },
-            user: found.hop.user.clone(),
-            host_key,
-            jump,
-            enabled: found.enabled,
-            kuaid,
-        })
-    }
-
-    /// 停用（不连）或启用这台。
-    pub fn set_host_enabled(&self, host: String, on: bool) -> Result<(), CoreError> {
-        self.edit_hosts(&host, |config| {
-            if let Some(found) = config.hosts.iter_mut().find(|h| h.id == host) {
-                found.enabled = on;
+        self.inner.with_hosts(|config, servers| {
+            let hub = config.hub.as_ref()?;
+            if host == HUB {
+                let host_key = crate::ssh::parse_public_key(&hub.hop.host_key)
+                    .map(|key| key.fingerprint(Default::default()).to_string())
+                    .unwrap_or_default();
+                return Some(HostDetail {
+                    name: hub.name.clone(),
+                    address: hub.hop.shown(),
+                    user: hub.hop.user.clone(),
+                    host_key,
+                    jump: (config.jump.as_ref()).map_or_else(String::new, HopConfig::shown),
+                    hub: true,
+                    via: String::new(),
+                    kuaid,
+                });
             }
+            let server = servers.iter().find(|server| server.id == host)?;
+            // 电脑上 ssh 的目标：`~/.ssh/config` 里的别名照原样显示
+            let target = fr_core::ssh::Target::parse(&server.destination);
+            let address = match target.port.as_str() {
+                "" | "22" => target.host,
+                port => format!("{}:{port}", target.host),
+            };
+            Some(HostDetail {
+                name: server.name.clone(),
+                address,
+                user: target.user,
+                host_key: String::new(),
+                jump: String::new(),
+                hub: false,
+                via: hub.name.clone(),
+                kuaid,
+            })
         })
     }
 
-    /// 从手机上移除这台（主机上的会话不受影响）。
+    /// 从手机上移除电脑和经它连接的主机（主机上的会话不受影响）。之后要重新扫码添加。
     pub fn remove_host(&self, host: String) -> Result<(), CoreError> {
-        self.edit_hosts(&host, |config| config.hosts.retain(|h| h.id != host))
+        if host != HUB {
+            return Err(failed(tr("请在电脑版中管理此主机")));
+        }
+        let mut config = Config::load(&self.inner.dir)?;
+        config.hub = None;
+        config.jump = None;
+        config.save(&self.inner.dir)?;
+        self.restart()
     }
 
     /// 此手机的名称（添加主机时填的）。
@@ -247,13 +261,5 @@ impl Core {
         self.inner
             .conn_of(host)
             .ok_or_else(|| failed(tr("主机未连接")))
-    }
-
-    /// 改这一台、存盘、只重连它。
-    fn edit_hosts(&self, host: &str, edit: impl FnOnce(&mut Config)) -> Result<(), CoreError> {
-        let mut config = Config::load(&self.inner.dir)?;
-        edit(&mut config);
-        config.save(&self.inner.dir)?;
-        self.restart(Some(host))
     }
 }

@@ -1,7 +1,8 @@
-//! 手机添加的主机和跳板机，存在 App 的目录里（[`HOSTS_FILE`]）。
+//! 手机添加的电脑和跳板机，存在 App 的目录里（[`HOSTS_FILE`]）。手机只登录这一台电脑，别的主机经它
+//! 连接，名单跟着电脑（见 [`crate::app`]）。
 //!
-//! 调试版可以从文件导入（[`import_debug`]，添加主机做好以前的替身）：把同样格式的 `hosts.json` 和
-//! OpenSSH 格式的私钥 `key` 放进 App 的外部目录（`adb push`），启动时搬进 App 自己的目录。
+//! 调试版可以从文件导入（[`import_debug`]，扫码的替身）：把同样格式的 `hosts.json` 和 OpenSSH 格式的
+//! 私钥 `key` 放进 App 的外部目录（`adb push`），启动时搬进 App 自己的目录。
 
 use std::path::Path;
 
@@ -10,30 +11,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::ssh::{Hop, Route, load_key, parse_public_key};
 
-/// 主机和跳板机
+/// 电脑和跳板机
 pub const HOSTS_FILE: &str = "hosts.json";
 /// 调试版用的私钥（OpenSSH 格式）。正式版的密钥在密钥库里，不落文件
 pub const KEY_FILE: &str = "key";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default)]
-    pub hosts: Vec<HostConfig>,
-    /// 跳板机：内网主机连不上时经它连；没设是空的
+    /// 手机登录的电脑；没添加是空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubConfig>,
+    /// 跳板机：手机不在电脑那个网络里时经它连；没设是空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<HopConfig>,
+    /// 旧版逐台添加的主机：只读出来认旧格式（要在电脑上移除此手机、重新添加），不再写
+    #[serde(default, skip_serializing)]
+    hosts: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HostConfig {
-    /// 手机里的编号
-    pub id: String,
+pub struct HubConfig {
     pub name: String,
     #[serde(flatten)]
     pub hop: HopConfig,
-    /// 停用的不连
-    #[serde(default = "yes")]
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,10 +44,6 @@ pub struct HopConfig {
     pub user: String,
     /// 主机公钥（OpenSSH 格式的一行）
     pub host_key: String,
-}
-
-fn yes() -> bool {
-    true
 }
 
 fn ssh_port() -> u16 {
@@ -64,17 +60,34 @@ impl HopConfig {
                 .with_context(|| format!("{} 的主机公钥", self.address))?,
         })
     }
+
+    /// 给人看的地址：端口是 22 不写。
+    pub fn shown(&self) -> String {
+        match self.port {
+            22 => self.address.clone(),
+            port => format!("{}:{port}", self.address),
+        }
+    }
 }
 
 impl Config {
-    pub fn route(&self, host: &HostConfig) -> Result<Route> {
-        Ok(Route {
-            jump: self.jump.as_ref().map(HopConfig::hop).transpose()?,
-            target: host.hop.hop()?,
-        })
+    /// 怎么连电脑；没添加是 None。
+    pub fn route(&self) -> Option<Result<Route>> {
+        let hub = self.hub.as_ref()?;
+        Some((|| {
+            Ok(Route {
+                jump: self.jump.as_ref().map(HopConfig::hop).transpose()?,
+                target: hub.hop.hop()?,
+            })
+        })())
     }
 
-    /// 读 `dir` 里的主机列表；没有文件是空的。
+    /// 是旧版逐台添加的（没有电脑、有主机）：要重新添加。
+    pub fn legacy(&self) -> bool {
+        self.hub.is_none() && !self.hosts.is_empty()
+    }
+
+    /// 读 `dir` 里的；没有文件是空的。
     pub fn load(dir: &Path) -> Result<Config> {
         let path = dir.join(HOSTS_FILE);
         match std::fs::read_to_string(&path) {
@@ -106,9 +119,7 @@ pub fn import_debug(from: &Path, to: &Path) -> Result<bool> {
         return Ok(false);
     }
     let config = Config::load(from)?;
-    for host in &config.hosts {
-        config.route(host)?;
-    }
+    config.route().transpose()?;
     load_key(&key)?;
     std::fs::create_dir_all(to)?;
     std::fs::copy(&key, to.join(KEY_FILE)).context("搬不了私钥")?;
@@ -116,4 +127,23 @@ pub fn import_debug(from: &Path, to: &Path) -> Result<bool> {
     std::fs::remove_file(&hosts)?;
     std::fs::remove_file(&key)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn 旧版逐台添加的认得出_不再写回() {
+        let old = r#"{"hosts":[{"id":"a1","name":"dev","address":"10.0.8.21","user":"dev","host_key":"ssh-ed25519 AAAA"}]}"#;
+        let config: Config = serde_json::from_str(old).unwrap();
+        assert!(config.legacy());
+        assert!(config.route().is_none());
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(!saved.contains("hosts"), "{saved}");
+        let new = r#"{"hub":{"name":"台式机","address":"10.0.8.10","user":"dev","host_key":"ssh-ed25519 AAAA"}}"#;
+        let config: Config = serde_json::from_str(new).unwrap();
+        assert!(!config.legacy());
+        assert_eq!(config.hub.unwrap().hop.port, 22);
+    }
 }

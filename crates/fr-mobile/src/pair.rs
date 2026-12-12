@@ -1,11 +1,12 @@
-//! 扫码添加主机（电脑那边见 [`fr_core::pair`]）。
+//! 扫码添加电脑（电脑那边见 [`fr_core::pair`]）。手机只登录这一台电脑，别的主机经它连接（见
+//! [`crate::app`]）。
 //!
-//! 1. 读二维码（[`Core::pair_read`]）：列出将访问的主机和账户。
-//! 2. 添加（[`Core::pair_run`]）：按二维码核对主机密钥后用临时密钥登录（有跳板机时先登录它，内网主机
-//!    经它转发），各台把此手机的公钥交给 `kuai --pair`，显示确认码，等电脑上「允许」。跳板机是 SSH
-//!    主机（不装常驻进程）时只经它转发，手机的公钥由电脑写进去。
-//! 3. 各台登记好以后用此手机的密钥逐台试连（内网主机经跳板机：在家添加，出门也能用），通过的写进
-//!    主机列表。
+//! 1. 读二维码（[`Core::pair_read`]）：电脑、跳板机，和经电脑连接的主机的名字。
+//! 2. 添加（[`Core::pair_run`]）：按二维码核对主机密钥后用临时密钥登录（有跳板机时先登录它，内网的电脑
+//!    经它转发），把此手机的公钥交给 `kuai --pair`，显示确认码，等电脑上「允许」。跳板机是 SSH 主机
+//!    （不装常驻进程）时只经它转发，手机的公钥由电脑写进去。
+//! 3. 登记好以后用此手机的密钥试连电脑（内网的经跳板机：在家添加，出门也能用），读主机列表，存下电脑。
+//!    试连没成可以重试（[`Core::pair_retry`]），不用重新扫码。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,11 +15,12 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::pair::{ANSWER, Hello, Qr, QrHost, Reply};
 use fr_core::tf;
+use futures::StreamExt as _;
 use russh::ChannelMsg;
 use russh::client::Handle;
 
 use crate::app::{Core, CoreError};
-use crate::hosts::{Config, HopConfig, HostConfig};
+use crate::hosts::{Config, HopConfig, HubConfig};
 use crate::keys::{Identity, Keys};
 use crate::ssh::{self, Hop, Pinned, Route, Via, runtime};
 
@@ -33,21 +35,27 @@ pub struct PairHost {
 /// 二维码读出来的。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PairPlan {
-    pub hosts: Vec<PairHost>,
+    /// 手机登录的电脑
+    pub hub: PairHost,
     /// 跳板机；没设是 None
     pub jump: Option<PairHost>,
-    /// 跳板机也是要添加的主机之一（同一张登记单，只登录一次）
-    pub jump_is_host: bool,
+    /// 经电脑连接的主机（名字）
+    pub hosts: Vec<String>,
 }
 
-/// 一台主机添加到哪一步了。
+/// 添加到哪一步了。
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum PairStep {
+    /// 正在连接电脑（有跳板机时先连它）
     Connecting,
-    /// 交了公钥，等电脑上允许
+    /// 交了公钥（主机密钥和二维码一致），等电脑上允许
     Waiting,
-    /// 电脑上允许了、主机登记了，正在用此手机的密钥试连
-    Testing,
+    /// 电脑上允许了，正在用此手机的密钥试连电脑；`jump`：经跳板机
+    Testing {
+        jump: bool,
+    },
+    /// 试连上了，正在读主机列表
+    Listing,
     Done,
     Failed {
         reason: String,
@@ -59,27 +67,17 @@ pub enum PairStep {
 pub trait PairListener: Send + Sync {
     /// 确认码（两边显示同一个）
     fn code(&self, code: String);
-    /// 第 `index` 台（二维码里的顺序；跳板机是 u32::MAX）到了哪一步
-    fn step(&self, index: u32, step: PairStep);
+    fn step(&self, step: PairStep);
 }
 
-/// 添加完的结果。
+/// 登记好以后的结果。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PairResult {
-    /// 加上了几台
-    pub added: u32,
-    /// 失败的（名字和原因）；全部成功是空的
-    pub failed: Vec<PairFailure>,
+    /// 经电脑连接的主机：电脑上的名单，读不到用二维码里的
+    pub hosts: Vec<String>,
+    /// 试连没成的原因（可以重试，见 [`Core::pair_retry`]）；成了是 None
+    pub failed: Option<String>,
 }
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PairFailure {
-    pub name: String,
-    pub reason: String,
-}
-
-/// 跳板机在 [`PairListener::step`] 里的序号
-pub const JUMP_INDEX: u32 = u32::MAX;
 
 fn account(host: &QrHost) -> String {
     match host.p {
@@ -95,29 +93,22 @@ fn view(host: &QrHost) -> PairHost {
     }
 }
 
-/// 跳板机也是要添加的主机时它的登记单号：电脑上只开了一张，手机只登录、交换一次。
-fn shared(qr: &Qr) -> Option<&str> {
-    let jump = qr.j.as_ref().filter(|jump| !jump.t.is_empty())?;
-    qr.h.iter()
-        .any(|host| host.t == jump.t)
-        .then_some(jump.t.as_str())
-}
-
 /// 跳板机是 SSH 主机：不装常驻进程，没有登记单，只经它转发。
 fn forward_only(qr: &Qr) -> bool {
     qr.j.as_ref().is_some_and(|jump| jump.t.is_empty())
 }
 
-fn read(text: &str) -> Result<Qr> {
+fn read(text: &str) -> Result<(Qr, QrHost)> {
     if Qr::too_new(text) {
         bail!("{}", tr("请更新 Kuai 安卓版后再扫描"));
     }
+    if Qr::too_old(text) {
+        bail!("{}", tr("请更新电脑版 Kuai 后重新生成二维码"));
+    }
     let qr = Qr::decode(text)
         .ok_or_else(|| anyhow!("{}", tr("不是 Kuai 的添加主机二维码，或版本不兼容")))?;
-    if qr.h.is_empty() {
-        bail!("{}", tr("二维码不含主机信息"));
-    }
-    Ok(qr)
+    let hub = (qr.h.first().cloned()).ok_or_else(|| anyhow!("{}", tr("二维码不含主机信息")))?;
+    Ok((qr, hub))
 }
 
 fn hop(host: &QrHost) -> Result<Hop> {
@@ -130,102 +121,6 @@ fn hop(host: &QrHost) -> Result<Hop> {
     })
 }
 
-#[uniffi::export]
-impl Core {
-    /// 读二维码的内容。不是添加主机的二维码时报错。
-    pub fn pair_read(&self, text: String) -> Result<PairPlan, CoreError> {
-        let qr = read(&text)?;
-        Ok(PairPlan {
-            hosts: qr.h.iter().map(view).collect(),
-            jump: qr.j.as_ref().map(view),
-            jump_is_host: shared(&qr).is_some(),
-        })
-    }
-
-    /// 添加二维码里的主机，此手机叫 `name`。会阻塞到做完（电脑上要点「允许」，最多等约 2 分钟）。
-    pub fn pair_run(
-        &self,
-        text: String,
-        name: String,
-        listener: Arc<dyn PairListener>,
-    ) -> Result<PairResult, CoreError> {
-        let qr = read(&text)?;
-        let (signer, public) = self
-            .inner
-            .signer
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| anyhow!("{}", tr("此手机尚无密钥")))?;
-        let phone_key = crate::keys::openssh_line(&public);
-        let temp = ssh::decode_key(&qr.private_key())?;
-        let temp = Keys::new(vec![Identity::File(temp)]);
-        crate::manage::save_name(&self.inner.dir, &fr_core::pair::clean_name(&name));
-        let code = fr_core::pair::confirm_code(&qr.b, &phone_key);
-        let hello = Hello {
-            key: phone_key,
-            name: fr_core::pair::clean_name(&name),
-        };
-        let registered =
-            runtime().block_on(register(&qr, &temp, &hello, &code, listener.as_ref()))?;
-        // 用此手机的密钥逐台试连，通过的写进主机列表
-        let mine = Keys::new(vec![Identity::Store { public, signer }]);
-        let jump = qr.j.as_ref().map(hop).transpose()?;
-        let mut config = Config::load(&self.inner.dir)?;
-        if let Some(host) = &qr.j {
-            config.jump = Some(hop_config(host));
-        }
-        let mut result = PairResult {
-            added: 0,
-            failed: Vec::new(),
-        };
-        for (index, host) in qr.h.iter().enumerate() {
-            let index = index as u32;
-            if let Some(reason) = registered.get(index as usize).cloned().flatten() {
-                result.failed.push(PairFailure {
-                    name: host.n.clone(),
-                    reason,
-                });
-                continue;
-            }
-            listener.step(index, PairStep::Testing);
-            let route = Route {
-                jump: jump.clone(),
-                target: hop(host)?,
-            };
-            let via = match (&jump, runtime().block_on(ssh::is_private(&host.a, host.p))) {
-                (Some(_), true) => Via::Jump,
-                _ => Via::Direct,
-            };
-            match ssh::connect(&route, &mine, via) {
-                Ok(_) => {
-                    listener.step(index, PairStep::Done);
-                    add_host(&mut config, host);
-                    result.added += 1;
-                }
-                Err(err) => {
-                    let reason = format!("{err:#}");
-                    log::warn!("试连 {} 失败：{reason}", host.n);
-                    listener.step(
-                        index,
-                        PairStep::Failed {
-                            reason: reason.clone(),
-                        },
-                    );
-                    result.failed.push(PairFailure {
-                        name: host.n.clone(),
-                        reason,
-                    });
-                }
-            }
-        }
-        if result.added > 0 {
-            config.save(&self.inner.dir)?;
-        }
-        Ok(result)
-    }
-}
-
 fn hop_config(host: &QrHost) -> HopConfig {
     HopConfig {
         address: host.a.clone(),
@@ -235,64 +130,151 @@ fn hop_config(host: &QrHost) -> HopConfig {
     }
 }
 
-/// 写进主机列表：同一个地址、端口、账户的换掉，没有的加上。
-fn add_host(config: &mut Config, host: &QrHost) {
-    let hop = hop_config(host);
-    let same = |old: &HostConfig| {
-        old.hop.address == hop.address && old.hop.port == hop.port && old.hop.user == hop.user
-    };
-    match config.hosts.iter_mut().find(|old| same(old)) {
-        Some(old) => {
-            old.name = host.n.clone();
-            old.hop = hop;
-            old.enabled = true;
+#[uniffi::export]
+impl Core {
+    /// 读二维码的内容。不是添加主机的二维码时报错。
+    pub fn pair_read(&self, text: String) -> Result<PairPlan, CoreError> {
+        let (qr, hub) = read(&text)?;
+        Ok(PairPlan {
+            hub: view(&hub),
+            jump: qr.j.as_ref().map(view),
+            hosts: qr.s.clone(),
+        })
+    }
+
+    /// 添加二维码里的电脑，此手机叫 `name`。会阻塞到做完（电脑上要点「允许」，最多等约 2 分钟）。
+    /// 登记没成报错；登记好了、试连没成的见 [`PairResult::failed`]。
+    pub fn pair_run(
+        &self,
+        text: String,
+        name: String,
+        listener: Arc<dyn PairListener>,
+    ) -> Result<PairResult, CoreError> {
+        let (qr, hub) = read(&text)?;
+        let phone_key = crate::keys::openssh_line(&self.signer()?.1);
+        let temp = ssh::decode_key(&qr.private_key())?;
+        let temp = Keys::new(vec![Identity::File(temp)]);
+        let name = fr_core::pair::clean_name(&name);
+        crate::manage::save_name(&self.inner.dir, &name);
+        let code = fr_core::pair::confirm_code(&qr.b, &phone_key);
+        let hello = Hello {
+            key: phone_key,
+            name,
+        };
+        let registered =
+            runtime().block_on(register(&qr, &hub, &temp, &hello, &code, listener.as_ref()));
+        if let Err(err) = registered {
+            listener.step(PairStep::Failed {
+                reason: format!("{err:#}"),
+            });
+            return Err(err.into());
         }
-        None => config.hosts.push(HostConfig {
-            id: fr_core::askpass::random_token()[..8].to_string(),
-            name: host.n.clone(),
-            hop,
-            enabled: true,
-        }),
+        Ok(self.finish(&qr, &hub, listener.as_ref()))
+    }
+
+    /// 试连没成时再试（已经登记过了，不用重新扫码）。
+    pub fn pair_retry(
+        &self,
+        text: String,
+        listener: Arc<dyn PairListener>,
+    ) -> Result<PairResult, CoreError> {
+        let (qr, hub) = read(&text)?;
+        Ok(self.finish(&qr, &hub, listener.as_ref()))
     }
 }
 
-/// 用临时密钥登录各台（和跳板机），交出公钥、等电脑上允许。返回各台的失败原因（成功是 None）。
+impl Core {
+    fn signer(&self) -> Result<(Arc<dyn crate::keys::KeySigner>, russh::keys::PublicKey)> {
+        (self.inner.signer.lock().unwrap().clone())
+            .ok_or_else(|| anyhow!("{}", tr("此手机尚无密钥")))
+    }
+
+    /// 用此手机的密钥试连电脑、读主机列表；成了存下电脑（旧版逐台添加的主机不再要）、重新连接。
+    fn finish(&self, qr: &Qr, hub: &QrHost, listener: &dyn PairListener) -> PairResult {
+        let named = qr.s.clone();
+        let tried = (|| -> Result<Vec<String>> {
+            let (signer, public) = self.signer()?;
+            let mine = Keys::new(vec![Identity::Store { public, signer }]);
+            let route = Route {
+                jump: qr.j.as_ref().map(hop).transpose()?,
+                target: hop(hub)?,
+            };
+            // 内网的电脑经跳板机试：在家添加，出门也能用
+            let via = match (
+                &route.jump,
+                runtime().block_on(ssh::is_private(&hub.a, hub.p)),
+            ) {
+                (Some(_), true) => Via::Jump,
+                _ => Via::Direct,
+            };
+            listener.step(PairStep::Testing {
+                jump: via == Via::Jump,
+            });
+            let (conn, _) = ssh::connect(&route, &mine, via)?;
+            listener.step(PairStep::Listing);
+            let machine = conn.hello.machine.clone();
+            let mut stream = conn.state_watch();
+            let first = runtime().block_on(async {
+                tokio::time::timeout(Duration::from_secs(15), stream.next()).await
+            });
+            let hosts = match first {
+                Ok(Some(Ok(store))) => (store.servers.iter())
+                    .filter(|server| server.machine.as_deref() != Some(machine.as_str()))
+                    .map(|server| server.name.clone())
+                    .collect(),
+                _ => named.clone(),
+            };
+            let mut config = Config::load(&self.inner.dir).unwrap_or_default();
+            config.hub = Some(HubConfig {
+                name: hub.n.clone(),
+                hop: hop_config(hub),
+            });
+            config.jump = qr.j.as_ref().map(hop_config);
+            config.save(&self.inner.dir)?;
+            Ok(hosts)
+        })();
+        match tried {
+            Ok(hosts) => {
+                listener.step(PairStep::Done);
+                if let Err(err) = self.restart() {
+                    log::warn!("添加后连接没开始：{err}");
+                }
+                PairResult {
+                    hosts,
+                    failed: None,
+                }
+            }
+            Err(err) => {
+                let reason = format!("{err:#}");
+                log::warn!("试连电脑失败：{reason}");
+                listener.step(PairStep::Failed {
+                    reason: reason.clone(),
+                });
+                PairResult {
+                    hosts: named,
+                    failed: Some(reason),
+                }
+            }
+        }
+    }
+}
+
+/// 用临时密钥登录电脑（和跳板机），交出公钥、等电脑上允许。
 async fn register(
     qr: &Qr,
+    hub: &QrHost,
     temp: &Keys,
     hello: &Hello,
     code: &str,
     listener: &dyn PairListener,
-) -> Result<Vec<Option<String>>> {
+) -> Result<()> {
     listener.code(code.to_string());
-    // 跳板机也是要添加的主机：它那一行的进度跟着跳板机走
-    let shared = shared(qr);
-    let mirrors: Vec<u32> =
-        qr.h.iter()
-            .enumerate()
-            .filter(|(_, host)| Some(host.t.as_str()) == shared)
-            .map(|(index, _)| index as u32)
-            .collect();
-    let jump_step = |step: PairStep| {
-        for index in &mirrors {
-            listener.step(*index, step.clone());
-        }
-        listener.step(JUMP_INDEX, step);
-    };
-    // 跳板机：先登录，内网主机经它转发；它自己也要登记（只许转发，也是要添加的主机时照常）
+    listener.step(PairStep::Connecting);
+    // 跳板机：先登录，内网的电脑经它转发；它自己也要登记（只许转发）
     let jump = match &qr.j {
         None => None,
         Some(host) => {
-            jump_step(PairStep::Connecting);
-            let hop = hop(host)?;
-            let handle = ssh::login::<tokio::net::TcpStream>(&hop, temp, None, true)
-                .await
-                .map_err(|err| {
-                    jump_step(PairStep::Failed {
-                        reason: format!("{err:#}"),
-                    });
-                    err
-                })?;
+            let handle = ssh::login::<tokio::net::TcpStream>(&hop(host)?, temp, None, true).await?;
             Some(Arc::new(handle))
         }
     };
@@ -300,78 +282,32 @@ async fn register(
         let Some(handle) = &jump else {
             return Ok(());
         };
+        // SSH 主机当跳板机：电脑上允许时由电脑写进此手机的公钥
         if forward_only(qr) {
-            // 电脑上允许时写进此手机的公钥；完没完看下面各台
-            jump_step(PairStep::Waiting);
             return Ok(());
         }
-        let result = exchange(handle, hello, code, || jump_step(PairStep::Waiting)).await;
-        match &result {
-            // 也是要添加的主机：「完成」等试连过了再报
-            Ok(()) => listener.step(JUMP_INDEX, PairStep::Done),
-            Err(err) => jump_step(PairStep::Failed {
-                reason: format!("{err:#}"),
-            }),
-        }
-        result
+        (exchange(handle, hello, code, || {}).await)
+            .map_err(|err| anyhow!("{}", tf!("跳板机：{err}", err = format!("{err:#}"))))
     };
-    let hosts = qr.h.iter().enumerate().map(|(index, host)| {
-        let jump = jump.clone();
-        let mirror = Some(host.t.as_str()) == shared;
-        async move {
-            let index = index as u32;
-            if mirror {
-                // 跳板机那次登录已经登记了，结果见下面 `jumped`
-                return None;
+    let hub_done = async {
+        let target = hop(hub)?;
+        let handle = match (&jump, ssh::is_private(&hub.a, hub.p).await) {
+            (Some(jump), true) => {
+                let stream = ssh::forward(jump, &target).await?;
+                ssh::login(&target, temp, Some(stream), false).await?
             }
-            listener.step(index, PairStep::Connecting);
-            let result = async {
-                let hop = hop(host)?;
-                let handle = match (&jump, ssh::is_private(&host.a, host.p).await) {
-                    (Some(jump), true) => {
-                        let stream = ssh::forward(jump, &hop).await?;
-                        ssh::login(&hop, temp, Some(stream), false).await?
-                    }
-                    _ => ssh::login::<tokio::net::TcpStream>(&hop, temp, None, false).await?,
-                };
-                exchange(&handle, hello, code, || {
-                    listener.step(index, PairStep::Waiting)
-                })
-                .await
-            }
-            .await;
-            result.err().map(|err| {
-                let reason = format!("{err:#}");
-                listener.step(
-                    index,
-                    PairStep::Failed {
-                        reason: reason.clone(),
-                    },
-                );
-                reason
-            })
-        }
-    });
-    let (jumped, failed) = futures::join!(jump_done, futures::future::join_all(hosts));
+            _ => ssh::login::<tokio::net::TcpStream>(&target, temp, None, false).await?,
+        };
+        exchange(&handle, hello, code, || listener.step(PairStep::Waiting)).await
+    };
+    let (jumped, done) = futures::join!(jump_done, hub_done);
     if let Some(handle) = jump {
         let _ = handle
             .disconnect(russh::Disconnect::ByApplication, "", "")
             .await;
-        if forward_only(qr) {
-            listener.step(JUMP_INDEX, PairStep::Done);
-        }
     }
-    if let Err(err) = jumped {
-        // 跳板机没登记上：经它的主机都试连不了
-        let reason = tf!("跳板机：{err}", err = format!("{err:#}"));
-        return Ok(qr
-            .h
-            .iter()
-            .zip(failed)
-            .map(|(_, failed)| failed.or_else(|| Some(reason.clone())))
-            .collect());
-    }
-    Ok(failed)
+    done?;
+    jumped
 }
 
 /// 在登录上的主机上运行 `kuai --pair`（临时密钥只许运行它）：交出公钥，收确认码、等登记好。

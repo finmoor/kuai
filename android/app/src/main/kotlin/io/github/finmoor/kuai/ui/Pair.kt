@@ -74,14 +74,11 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.PairHost
 import io.github.finmoor.kuai.core.PairListener
 import io.github.finmoor.kuai.core.PairPlan
-import io.github.finmoor.kuai.core.PairResult
 import io.github.finmoor.kuai.core.PairStep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -92,28 +89,30 @@ private sealed interface Stage {
     data object Scan : Stage
     data class Confirm(val text: String, val plan: PairPlan) : Stage
     data class Run(val text: String, val plan: PairPlan) : Stage
-    data class Done(val plan: PairPlan, val result: PairResult) : Stage
+    data class Done(val plan: PairPlan, val hosts: List<String>) : Stage
+    /** 登记好了、试连没成：可以重试，不用重新扫码 */
+    data class TryFail(val text: String, val plan: PairPlan, val reason: String) : Stage
     data class Fail(val title: String, val body: String) : Stage
 }
 
-/** 核心推来的进度（在 Rust 的线程上写）。 */
-private class Progress : PairListener {
+/** 核心推来的进度（在 Rust 的线程上写）。失败不记：结果另有一屏。 */
+private class Progress(first: PairStep = PairStep.Connecting) : PairListener {
     val code = MutableStateFlow("")
-    val steps = MutableStateFlow<Map<UInt, PairStep>>(emptyMap())
+    val step = MutableStateFlow(first)
+    /** 试连经跳板机 */
+    val viaJump = MutableStateFlow(false)
 
     override fun code(code: String) {
         this.code.value = code
     }
 
-    override fun step(index: UInt, step: PairStep) {
-        steps.update { it + (index to step) }
+    override fun step(step: PairStep) {
+        if (step is PairStep.Testing) viaJump.value = step.jump
+        if (step !is PairStep.Failed) this.step.value = step
     }
 }
 
-/** 跳板机在进度里的序号（核心的 `JUMP_INDEX`）。 */
-private const val JUMP = UInt.MAX_VALUE
-
-/** 扫码添加主机：扫码 → 核对 → 添加（确认码、等电脑上允许、试连）→ 结果。 */
+/** 扫码添加电脑：扫码 → 核对 → 添加（确认码、等电脑上允许、试连、读主机列表）→ 结果。 */
 @Composable
 fun PairScreen(app: Kuai, onClose: () -> Unit) {
     val core = app.core ?: return
@@ -134,21 +133,17 @@ fun PairScreen(app: Kuai, onClose: () -> Unit) {
             { Stage.Fail(readFailed, it.reason()) },
         )
     }
-    fun run(text: String, plan: PairPlan) {
-        val listener = Progress()
+    // `retry`：登记过了，只重新试连、读主机列表
+    fun run(text: String, plan: PairPlan, retry: Boolean) {
+        val listener = Progress(if (retry) PairStep.Testing(false) else PairStep.Connecting)
         progress = listener
         stage = Stage.Run(text, plan)
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { core.pairRun(text, name, listener) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { if (retry) core.pairRetry(text, listener) else core.pairRun(text, name, listener) }
+            }
             stage = result.fold(
-                { done ->
-                    if (done.added > 0u) {
-                        app.reload()
-                        Stage.Done(plan, done)
-                    } else {
-                        Stage.Fail(failTitle, done.failed.joinToString("\n") { "${it.name}：${it.reason}" })
-                    }
-                },
+                { done -> done.failed?.let { Stage.TryFail(text, plan, it) } ?: Stage.Done(plan, done.hosts) },
                 { Stage.Fail(failTitle, it.reason()) },
             )
         }
@@ -161,11 +156,26 @@ fun PairScreen(app: Kuai, onClose: () -> Unit) {
                 name = name,
                 onName = { name = it },
                 onBack = { stage = Stage.Scan },
-                onGo = { run(s.text, s.plan) },
+                onGo = { run(s.text, s.plan, retry = false) },
             )
             is Stage.Run -> RunScreen(s.plan, progress)
-            is Stage.Done -> DoneScreen(s.plan, s.result, onClose)
-            is Stage.Fail -> FailScreen(s.title, s.body, onRescan = { stage = Stage.Scan }, onClose = onClose)
+            is Stage.Done -> DoneScreen(s.plan, s.hosts, onClose)
+            is Stage.TryFail -> FailScreen(
+                title = stringResource(R.string.pair_try_failed),
+                body = s.reason,
+                primary = stringResource(R.string.retry),
+                onPrimary = { run(s.text, s.plan, retry = true) },
+                secondary = stringResource(R.string.cancel),
+                onClose = onClose,
+            )
+            is Stage.Fail -> FailScreen(
+                title = s.title,
+                body = s.body,
+                primary = stringResource(R.string.rescan),
+                onPrimary = { stage = Stage.Scan },
+                secondary = stringResource(R.string.close),
+                onClose = onClose,
+            )
         }
     }
 }
@@ -341,7 +351,7 @@ private fun Section(text: String) {
 }
 
 @Composable
-private fun HostRow(host: PairHost, trailing: @Composable () -> Unit = {}) {
+private fun HostRow(icon: Int, name: String, sub: String, mono: Boolean = false) {
     val p = kuai
     Row(
         Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 8.dp),
@@ -349,14 +359,22 @@ private fun HostRow(host: PairHost, trailing: @Composable () -> Unit = {}) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(36.dp).background(p.high, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Ico(R.drawable.ic_server, p.mute, size = 20.dp)
+            Ico(icon, p.mute, size = 20.dp)
         }
         Column(Modifier.weight(1f)) {
-            Text(host.name, color = p.fg, fontSize = 16.sp)
-            Text(host.account, color = p.mute, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            Text(name, color = p.fg, fontSize = 16.sp)
+            Text(sub, color = p.mute, fontSize = 13.sp, fontFamily = if (mono) FontFamily.Monospace else null)
         }
-        trailing()
     }
+}
+
+/** 电脑一行（账户、线路），经它连接的主机各一行。 */
+@Composable
+private fun HostList(plan: PairPlan, hosts: List<String>) {
+    val route = plan.jump?.let { stringResource(R.string.route_or_jump, it.name) } ?: stringResource(R.string.route_direct)
+    HostRow(R.drawable.ic_monitor, plan.hub.name, "${plan.hub.account} · $route", mono = true)
+    val via = stringResource(R.string.route_hub, plan.hub.name)
+    hosts.forEach { HostRow(R.drawable.ic_server, it, via) }
 }
 
 @Composable
@@ -393,11 +411,7 @@ private fun ConfirmScreen(plan: PairPlan, name: String, onName: (String) -> Unit
         TopBar(stringResource(R.string.add_host), R.drawable.ic_arrow_left, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Section(stringResource(R.string.hosts_to_access))
-            Card { plan.hosts.forEach { HostRow(it) } }
-            plan.jump?.let {
-                Section(stringResource(R.string.jump_host))
-                Card { HostRow(it) }
-            }
+            Card { HostList(plan, plan.hosts) }
             Section(stringResource(R.string.phone_name))
             BasicTextField(
                 value = name,
@@ -418,7 +432,7 @@ private fun ConfirmScreen(plan: PairPlan, name: String, onName: (String) -> Unit
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Ico(R.drawable.ic_shield_alert, p.mute, size = 16.dp)
-                Text(stringResource(R.string.host_key_checked), color = p.mute, fontSize = 13.sp)
+                Text(stringResource(R.string.hub_key_checked, plan.hub.name), color = p.mute, fontSize = 13.sp)
             }
         }
         Box(Modifier.navigationBarsPadding().padding(16.dp)) {
@@ -427,13 +441,16 @@ private fun ConfirmScreen(plan: PairPlan, name: String, onName: (String) -> Unit
     }
 }
 
+/** 一步做完了、在做、还没到。 */
+private enum class Mark { OK, RUN, TODO }
+
 @Composable
 private fun RunScreen(plan: PairPlan, progress: Progress) {
     val p = kuai
     val code by progress.code.collectAsState()
-    val steps by progress.steps.collectAsState()
-    // 有一台在等电脑上允许：显示确认码
-    val waiting = steps.values.any { it is PairStep.Waiting }
+    val step by progress.step.collectAsState()
+    val viaJump by progress.viaJump.collectAsState()
+    val hub = plan.hub.name
     BackHandler {}
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Text(
@@ -444,7 +461,8 @@ private fun RunScreen(plan: PairPlan, progress: Progress) {
             modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp),
         )
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            if (waiting && code.isNotEmpty()) {
+            // 等电脑上允许：显示确认码
+            if (step == PairStep.Waiting && code.isNotEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -466,85 +484,74 @@ private fun RunScreen(plan: PairPlan, progress: Progress) {
                 }
             }
             Card {
-                // 跳板机也是要添加的主机时只列一行
-                plan.jump?.takeIf { !plan.jumpIsHost }?.let { StepRow(it, steps[JUMP]) }
-                plan.hosts.forEachIndexed { i, host -> StepRow(host, steps[i.toUInt()]) }
+                when (val s = step) {
+                    PairStep.Connecting -> StepLine(Mark.RUN, stringResource(R.string.connecting_to, hub))
+                    PairStep.Waiting -> {
+                        StepLine(Mark.OK, stringResource(R.string.pair_connected_to, hub))
+                        StepLine(Mark.OK, stringResource(R.string.pair_key_matches))
+                        StepLine(Mark.RUN, stringResource(R.string.step_waiting))
+                    }
+                    else -> {
+                        val jump = plan.jump?.name?.takeIf { viaJump }
+                        StepLine(Mark.OK, stringResource(R.string.pair_allowed))
+                        StepLine(
+                            if (s is PairStep.Testing) Mark.RUN else Mark.OK,
+                            jump?.let { stringResource(R.string.pair_testing_via, it, hub) } ?: stringResource(R.string.pair_testing, hub),
+                        )
+                        StepLine(
+                            when (s) {
+                                is PairStep.Testing -> Mark.TODO
+                                PairStep.Listing -> Mark.RUN
+                                else -> Mark.OK
+                            },
+                            stringResource(R.string.pair_listing),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StepRow(host: PairHost, step: PairStep?) {
+private fun StepLine(mark: Mark, text: String) {
     val p = kuai
-    val text = when (step) {
-        null, PairStep.Connecting -> stringResource(R.string.step_connecting)
-        PairStep.Waiting -> stringResource(R.string.step_waiting)
-        PairStep.Testing -> stringResource(R.string.step_testing)
-        PairStep.Done -> stringResource(R.string.step_done)
-        is PairStep.Failed -> step.reason
-    }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            when (step) {
-                PairStep.Done -> Ico(R.drawable.ic_check, p.green, size = 20.dp)
-                is PairStep.Failed -> Ico(R.drawable.ic_x, p.red, size = 20.dp)
-                else -> Spinner(18.dp)
+            when (mark) {
+                Mark.OK -> Ico(R.drawable.ic_check, p.green, size = 20.dp)
+                Mark.RUN -> Spinner(18.dp)
+                Mark.TODO -> Box(Modifier.size(8.dp).background(p.line, CircleShape))
             }
         }
-        Column(Modifier.weight(1f)) {
-            Text(host.name, color = p.fg, fontSize = 16.sp)
-            Text(text, color = if (step is PairStep.Failed) p.red else p.mute, fontSize = 13.sp)
-        }
+        Text(text, color = if (mark == Mark.TODO) p.mute else p.fg, fontSize = 15.sp)
     }
 }
 
 @Composable
-private fun DoneScreen(plan: PairPlan, result: PairResult, onClose: () -> Unit) {
+private fun DoneScreen(plan: PairPlan, hosts: List<String>, onClose: () -> Unit) {
     val p = kuai
-    val partial = result.failed.isNotEmpty()
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                Modifier.clip(CircleShape).background((if (partial) p.wait else p.green).copy(alpha = 0.15f)).padding(16.dp),
-            ) {
-                Ico(if (partial) R.drawable.ic_triangle_alert else R.drawable.ic_check, if (partial) p.wait else p.green, size = 36.dp)
+            Box(Modifier.clip(CircleShape).background(p.green.copy(alpha = 0.15f)).padding(16.dp)) {
+                Ico(R.drawable.ic_check, p.green, size = 36.dp)
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                stringResource(R.string.pair_added, result.added.toInt()),
+                stringResource(R.string.pair_added, hosts.size + 1),
                 color = p.fg,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(20.dp))
-            val failed = result.failed.associate { it.name to it.reason }
-            Card {
-                plan.hosts.forEach { host ->
-                    HostRow(host) {
-                        if (failed.containsKey(host.name)) {
-                            Ico(R.drawable.ic_x, p.red, size = 20.dp)
-                        } else {
-                            Ico(R.drawable.ic_check, p.green, size = 20.dp)
-                        }
-                    }
-                }
-            }
-            result.failed.forEach {
-                Text(
-                    "${it.name}：${it.reason}",
-                    color = p.mute,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp),
-                )
-            }
+            Card { HostList(plan, hosts) }
         }
         Box(Modifier.navigationBarsPadding().padding(16.dp)) {
             MainButton(stringResource(R.string.done), onClick = onClose)
@@ -553,7 +560,14 @@ private fun DoneScreen(plan: PairPlan, result: PairResult, onClose: () -> Unit) 
 }
 
 @Composable
-private fun FailScreen(title: String, body: String, onRescan: () -> Unit, onClose: () -> Unit) {
+private fun FailScreen(
+    title: String,
+    body: String,
+    primary: String,
+    onPrimary: () -> Unit,
+    secondary: String,
+    onClose: () -> Unit,
+) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         TopBar(stringResource(R.string.add_host), R.drawable.ic_x, onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -563,8 +577,8 @@ private fun FailScreen(title: String, body: String, onRescan: () -> Unit, onClos
             Modifier.navigationBarsPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            MainButton(stringResource(R.string.rescan), onClick = onRescan)
-            MainButton(stringResource(R.string.close), primary = false, onClick = onClose)
+            MainButton(primary, onClick = onPrimary)
+            MainButton(secondary, primary = false, onClick = onClose)
         }
     }
 }
