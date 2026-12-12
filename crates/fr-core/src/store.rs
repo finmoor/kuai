@@ -61,6 +61,11 @@ pub struct Store {
     /// 新建终端的预设（见 [`crate::preset`]）；没改过是 None，各客户端用自己内置的那几个
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<Preset>>,
+    /// 存下这份预设的客户端认得预设后来才加的哪些字段（[`crate::preset::FIELDS`]）。没有 `acp`
+    /// 的：列表里空着的 ACP 命令不是人清掉的，读的时候内置预设照内置的补上
+    /// （[`crate::preset::resolved`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preset_fields: Vec<String>,
     /// 「默认运行」的预设（它的 id）；空着是只开 shell
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset_default: String,
@@ -520,12 +525,16 @@ pub enum Op {
         machine: String,
     },
     /// 换掉预设列表和「默认运行」。`presets` 为 None
-    /// 是没改过，用客户端内置的
+    /// 是没改过，用客户端内置的。`fields` 是发它的客户端认得预设后来才加的哪些字段
+    /// （[`crate::preset::FIELDS`]）：2.12.0 以前的客户端不报，它存回来的列表里没有 ACP 命令，
+    /// 主机照 id 把原来的留着，不当成人清掉的
     SetPresets {
         #[serde(default)]
         presets: Option<Vec<Preset>>,
         #[serde(default)]
         default: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<String>,
     },
     /// 一台电脑旧设置里的预设第一次交给这台主机：这台还没改过预设就整份用它；改过了就把
     /// 没有的加进来（见 [`crate::preset::merge`]）。「默认运行」这台没设过才用它的
@@ -841,8 +850,21 @@ impl Store {
                     server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
                 }
             }
-            Op::SetPresets { presets, default } => {
-                self.presets = presets.clone();
+            Op::SetPresets {
+                presets,
+                default,
+                fields,
+            } => {
+                let mut presets = presets.clone();
+                match crate::preset::knows_acp(fields) {
+                    true => self.preset_fields = fields.clone(),
+                    false => {
+                        if let Some(list) = &mut presets {
+                            crate::preset::keep_acp(list, &crate::preset::resolved(self));
+                        }
+                    }
+                }
+                self.presets = presets;
                 self.preset_default = default.clone();
             }
             Op::MergePresets { presets, default } => {
@@ -1748,6 +1770,7 @@ mod tests {
         let set = Op::SetPresets {
             presets: None,
             default: String::new(),
+            fields: Vec::new(),
         };
         assert!(store.apply(&[set], false).unwrap());
         assert_eq!((store.presets, store.preset_default.as_str()), (None, ""));
@@ -1761,8 +1784,123 @@ mod tests {
             serde_json::from_str::<Op>(r#"{"op":"set_presets"}"#).unwrap(),
             Op::SetPresets {
                 presets: None,
-                default: String::new()
+                default: String::new(),
+                fields: Vec::new(),
             }
+        );
+        // 认得 ACP 命令的客户端报上来；2.12.0 以前的 kuaid 不认得这一项，照旧读得了
+        let aware = Op::SetPresets {
+            presets: None,
+            default: String::new(),
+            fields: crate::preset::fields(),
+        };
+        assert_eq!(
+            serde_json::to_string(&aware).unwrap(),
+            r#"{"op":"set_presets","presets":null,"default":"","fields":["acp"]}"#
+        );
+    }
+
+    #[test]
+    fn 预设_不认得_acp_命令的客户端整份存回来_原来的_acp_命令留着() {
+        let preset = |id: &str, name: &str, command: &str, acp: &str| Preset {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            resume: String::new(),
+            icon: "play".into(),
+            hue: None,
+            shown: true,
+            places: Vec::new(),
+            background: false,
+            acp: acp.into(),
+        };
+        let set = |presets: Vec<Preset>, fields: Vec<String>| Op::SetPresets {
+            presets: Some(presets),
+            default: String::new(),
+            fields,
+        };
+        let acps = |store: &Store| -> Vec<(String, String)> {
+            (crate::preset::resolved(store).into_iter())
+                .map(|preset| (preset.id, preset.acp))
+                .collect()
+        };
+        let pair = |id: &str, acp: &str| (id.to_string(), acp.to_string());
+        let mut store = Store::default();
+        // 新的桌面端存的：Qwen Code 的 ACP 命令改过，自己加的一个也填了
+        let saved = vec![
+            preset("claude", "Claude Code", "claude", ""),
+            preset("qwen", "Qwen Code", "qwen", "qwen --acp --yolo"),
+            preset("custom-1", "我的助手", "mine", "mine acp"),
+        ];
+        store
+            .apply(&[set(saved, crate::preset::fields())], false)
+            .unwrap();
+        assert_eq!(store.preset_fields, ["acp"]);
+        // 2.12.0 的桌面端读到的没有 ACP 命令这一项：改了个名字、加了一个，整份存回来
+        let from_old = vec![
+            preset("claude", "Claude Code", "claude", ""),
+            preset("qwen", "通义", "qwen", ""),
+            preset("custom-1", "我的助手", "mine", ""),
+            preset("custom-2", "开发服务器", "npm run dev", ""),
+        ];
+        store.apply(&[set(from_old, Vec::new())], false).unwrap();
+        assert_eq!(
+            acps(&store),
+            [
+                pair("claude", ""),
+                pair("qwen", "qwen --acp --yolo"),
+                pair("custom-1", "mine acp"),
+                pair("custom-2", ""),
+            ]
+        );
+        let names: Vec<String> = (store.presets.iter().flatten())
+            .map(|preset| preset.name.clone())
+            .collect();
+        assert_eq!(names, ["Claude Code", "通义", "我的助手", "开发服务器"]);
+        assert_eq!(store.preset_fields, ["acp"]);
+        // 认得的客户端清掉的是人清掉的：照它的存，读的时候也不补回来
+        let cleared = vec![
+            preset("qwen", "通义", "qwen", ""),
+            preset("custom-1", "我的助手", "mine", ""),
+        ];
+        store
+            .apply(&[set(cleared, crate::preset::fields())], false)
+            .unwrap();
+        assert_eq!(acps(&store), [pair("qwen", ""), pair("custom-1", "")]);
+    }
+
+    #[test]
+    fn 预设_列表是不认得_acp_命令的那一边存的_内置预设的_acp_命令补上() {
+        // 新的桌面端存到 2.12.0 的 kuaid 上：kuaid 把 ACP 命令丢了，也没记下谁存的；后来 kuaid 升级了
+        let text = r#"{"presets":[
+            {"id":"qwen","name":"Qwen Code","command":"qwen","icon":"qwen"},
+            {"id":"kimi","name":"Kimi","command":"KIMI_HOME=~/k kimi --yolo","icon":"kimi"},
+            {"id":"copilot","name":"Copilot","command":"my-wrapper","icon":"githubcopilot"},
+            {"id":"custom-1","name":"我的助手","command":"mine","icon":"play"}
+        ]}"#;
+        let mut store: Store = serde_json::from_str(text).unwrap();
+        assert!(store.preset_fields.is_empty());
+        let acps = |store: &Store| -> Vec<String> {
+            (crate::preset::resolved(store).into_iter())
+                .map(|preset| preset.acp)
+                .collect()
+        };
+        // 命令还是那个程序的补上；改成别的程序的、自己加的不补
+        assert_eq!(acps(&store), ["qwen --acp", "kimi acp", "", ""]);
+        // 2.12.0 的桌面端再整份存一遍：照补上以后的留着
+        let list = store.presets.clone().unwrap();
+        let set = Op::SetPresets {
+            presets: Some(list),
+            default: String::new(),
+            fields: Vec::new(),
+        };
+        store.apply(&[set], false).unwrap();
+        assert_eq!(acps(&store), ["qwen --acp", "kimi acp", "", ""]);
+        assert!(store.preset_fields.is_empty());
+        // 没改过预设（用内置的）的不受影响
+        assert_eq!(
+            crate::preset::resolved(&Store::default()),
+            crate::preset::builtins()
         );
     }
 
