@@ -3,6 +3,7 @@
 //! 程序那边留下的会话记录要自己清）。
 
 use super::*;
+use crate::sync::LockExt as _;
 use fr_core::agent::{AskKind, ChoiceKind};
 
 /// 推给客户端的：一行一条。
@@ -16,10 +17,10 @@ fn capture() -> (Outbox, impl Fn() -> Vec<String>) {
             .lines()
             .map_while(Result::ok)
         {
-            sink.lock().unwrap().push(line);
+            sink.locked().push(line);
         }
     });
-    (out, move || got.lock().unwrap().clone())
+    (out, move || got.locked().clone())
 }
 
 fn quiet_session() -> Arc<Session> {
@@ -192,7 +193,7 @@ struct Recorder(Mutex<Vec<String>>);
 
 impl Driver for Recorder {
     fn send(&self, message: &Message, _: Delivery) -> Result<()> {
-        self.0.lock().unwrap().push(message.text.clone());
+        self.0.locked().push(message.text.clone());
         Ok(())
     }
     fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
@@ -272,7 +273,7 @@ fn 转交_新会话带上原来的对话_第一句话垫上_原会话结束程�
     *lock(&new.driver) = Some(recorder.clone());
     new.deliver("接着做".into(), Vec::new()).unwrap();
     {
-        let sent = recorder.0.lock().unwrap();
+        let sent = recorder.0.locked();
         assert!(
             sent[0].starts_with("以下是此前在 Claude 中的对话（共 2 条消息）"),
             "{}",
@@ -303,7 +304,7 @@ fn 转交_新会话带上原来的对话_第一句话垫上_原会话结束程�
     }
     new.sink().end_turn(TurnEnd::Done);
     new.deliver("再来".into(), Vec::new()).unwrap();
-    assert_eq!(recorder.0.lock().unwrap()[1], "再来");
+    assert_eq!(recorder.0.locked()[1], "再来");
 }
 
 #[test]

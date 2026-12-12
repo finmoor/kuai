@@ -634,6 +634,9 @@ fn split_command_line(line: &str) -> Vec<String> {
 #[cfg(any(windows, target_os = "linux", test))]
 const SCRIPT_HOSTS: &[&str] = &["node", "bun", "deno"];
 
+#[cfg(any(windows, target_os = "linux", test))]
+use crate::sync::LockExt as _;
+
 /// 认过的命令行（[`command_of`]）：终端列表每秒看一次，同一个命令行不用每次都去找 package.json。
 /// 记满 [`KNOWN_MAX`] 个就清空重记。
 #[cfg(any(windows, target_os = "linux", test))]
@@ -657,18 +660,14 @@ struct Known {
 /// node（bun、deno）照这个命令行运行时跑的是哪个 npm 装的命令（`args` 的第一个是它自己）。
 #[cfg(any(windows, target_os = "linux", test))]
 fn command_of(args: &[String]) -> Option<String> {
-    if let Some(known) = KNOWN
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|known| known.args == args)
+    if let Some(known) = KNOWN.locked().iter().find(|known| known.args == args)
         && (known.name.is_some() || known.at.elapsed() < RETRY)
     {
         return known.name.clone();
     }
     // 找 package.json 要读盘：不拿着锁
     let name = script_of(args).and_then(|script| npm_command(std::path::Path::new(script)));
-    let mut known = KNOWN.lock().unwrap();
+    let mut known = KNOWN.locked();
     known.retain(|known| known.args != args);
     if known.len() >= KNOWN_MAX {
         known.clear();
@@ -1359,7 +1358,7 @@ mod tests {
         assert_eq!(command_of(&late), None, "脚本还没放好");
         file("late/cli.js", "");
         assert_eq!(command_of(&late), None, "刚找过，先不再找");
-        for known in KNOWN.lock().unwrap().iter_mut() {
+        for known in KNOWN.locked().iter_mut() {
             if known.args == late {
                 known.at = std::time::Instant::now().checked_sub(RETRY).unwrap();
             }

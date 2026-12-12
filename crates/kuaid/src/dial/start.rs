@@ -1,5 +1,6 @@
 //! 在接好的管子上等主机的 kuaid 起来、和它握手；连不上时看出是哪一段，翻译成人看得懂的话。
 
+use crate::sync::LockExt as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -308,7 +309,7 @@ impl StderrLog {
         }
         if let Some(index) = line.strip_prefix(hop::FAILED) {
             if let Ok(index) = index.trim().parse() {
-                self.failed_hop.lock().unwrap().get_or_insert(index);
+                self.failed_hop.locked().get_or_insert(index);
             }
             return;
         }
@@ -316,7 +317,7 @@ impl StderrLog {
         if line.starts_with("Transferred: ") || line.starts_with("Bytes per second: ") {
             return;
         }
-        let mut tail = self.tail.lock().unwrap();
+        let mut tail = self.tail.locked();
         tail.push_str(line);
         tail.push('\n');
         if tail.len() > STDERR_TAIL {
@@ -330,7 +331,7 @@ impl StderrLog {
 
     /// 最后一段报错，去掉首尾空白。
     pub fn tail(&self) -> String {
-        self.tail.lock().unwrap().trim().to_string()
+        self.tail.locked().trim().to_string()
     }
 }
 
@@ -517,7 +518,7 @@ fn failed(log: &StderrLog, failure: GaveUp) -> anyhow::Error {
         },
         ssh: failure.ssh,
         reason: failure.reason,
-        denied: auth_refused(&log.tail.lock().unwrap()),
+        denied: auth_refused(&log.tail.locked()),
     };
     ApiError::new(ErrorCode::Failed, failure.message)
         .with_details(json!(details))
@@ -554,8 +555,7 @@ fn connect_error(
     // 首次连接时 ssh 说的「已把主机记进 known_hosts」不是问题，不放进报错
     let mut stderr = log
         .tail
-        .lock()
-        .unwrap()
+        .locked()
         .lines()
         .filter(|line| !line.starts_with("Warning: Permanently added"))
         .collect::<Vec<_>>()
@@ -566,7 +566,7 @@ fn connect_error(
     let trouble = trouble(
         jumps.len(),
         log.authenticated.load(Ordering::SeqCst),
-        *log.failed_hop.lock().unwrap(),
+        *log.failed_hop.locked(),
         forward_failed,
         timed_out,
     );
@@ -785,8 +785,8 @@ mod tests {
         }
         assert_eq!(log.authenticated.load(Ordering::SeqCst), 1);
         // 最先失败的那一台
-        assert_eq!(*log.failed_hop.lock().unwrap(), Some(0));
-        assert!(log.tail.lock().unwrap().starts_with(
+        assert_eq!(*log.failed_hop.locked(), Some(0));
+        assert!(log.tail.locked().starts_with(
             "channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed\n"
         ));
         let jumps = [Jump {

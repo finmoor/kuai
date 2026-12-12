@@ -11,6 +11,7 @@
 //!   休眠的那个，接着的客户端搬过去（[`Registry::wake_done`]），再交出记下的字。没接上就结束新会话、
 //!   记下原因（[`Registry::wake_failed`]），休眠的留着，再「继续」或按回车重试。
 
+use crate::sync::LockExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -120,7 +121,7 @@ impl Asleep {
 
     /// 列表里的（[`fr_core::protocol::TermInfo::slept`]）。
     pub fn slept(&self) -> TermSlept {
-        let wake = self.wake.lock().unwrap();
+        let wake = self.wake.locked();
         TermSlept {
             reason: self.plan.reason,
             freed: self.plan.freed,
@@ -134,17 +135,17 @@ impl Asleep {
 
     /// 正在恢复的新会话。
     pub fn next(&self) -> Option<Arc<Session>> {
-        self.wake.lock().unwrap().next.clone()
+        self.wake.locked().next.clone()
     }
 
     /// 没开始恢复就作罢（没人管恢复、会话已经不在了）：不再算在恢复。
     pub(crate) fn wake_cancelled(&self) {
-        self.wake.lock().unwrap().busy = false;
+        self.wake.locked().busy = false;
     }
 
     /// 拿走记下的输入：字和要不要按回车。
     pub fn take_typed(&self) -> (String, bool) {
-        let mut wake = self.wake.lock().unwrap();
+        let mut wake = self.wake.locked();
         (
             std::mem::take(&mut wake.typed),
             std::mem::take(&mut wake.enter),
@@ -155,7 +156,7 @@ impl Asleep {
     /// Ctrl+U 清空，回车记下（之后再输入的不收）；方向键、Alt 加键、终端的应答这些不管。返回要不要开始
     /// 恢复：输入了字、退格、回车就开始（正在恢复的不用再开始）；上一次没接上的，按回车才重试。
     pub fn type_in(&self, bytes: &[u8]) -> bool {
-        let mut guard = self.wake.lock().unwrap();
+        let mut guard = self.wake.locked();
         let wake = &mut *guard;
         let (keyed, entered) = edit(&mut wake.typed, &mut wake.enter, bytes);
         let start = match wake.failed {
@@ -173,7 +174,7 @@ impl Asleep {
     /// 「继续」（`term.wake`）：不带输入地开始恢复，上一次没接上的也重试。返回要不要开始（正在恢复的
     /// 不用再开始）。
     pub fn begin(&self) -> bool {
-        let mut wake = self.wake.lock().unwrap();
+        let mut wake = self.wake.locked();
         if wake.busy {
             return false;
         }
@@ -282,7 +283,7 @@ pub struct Waking(Arc<Inner>);
 
 impl Drop for Waking {
     fn drop(&mut self) {
-        let mut opening = self.0.opening.lock().unwrap();
+        let mut opening = self.0.opening.locked();
         opening.in_flight -= 1;
         drop(opening);
         self.0.opened.notify_all();
@@ -292,12 +293,12 @@ impl Drop for Waking {
 impl Registry {
     /// 休眠的会话存在 `dir`（常驻进程启动时设；没设只在内存里，单元测试）。
     pub fn set_sleep_dir(&self, dir: PathBuf) {
-        *self.0.sleep_dir.lock().unwrap() = Some(dir);
+        *self.0.sleep_dir.locked() = Some(dir);
     }
 
     /// 往休眠的会话里输入时调用 `hook`。
     pub fn on_wake(&self, hook: WakeHook) {
-        *self.0.on_wake.lock().unwrap() = Some(hook);
+        *self.0.on_wake.locked() = Some(hook);
     }
 
     /// 让会话 `live` 休眠：照它现在的画面换成一个没有进程的会话（编号不变），接着的客户端搬过去，结束
@@ -307,7 +308,7 @@ impl Registry {
         let mut stored = None;
         if let Sleep::Idle(after) = how {
             let first = {
-                let mut state = live.state.lock().unwrap();
+                let mut state = live.state.locked();
                 if !idle_for(&mut state, after) {
                     return None;
                 }
@@ -322,11 +323,11 @@ impl Registry {
             }
             stored = Some(first);
         }
-        let mut sessions = self.0.sessions.lock().unwrap();
+        let mut sessions = self.0.sessions.locked();
         let listed =
             (sessions.get(&live.id)).is_some_and(|other| std::ptr::eq(Arc::as_ptr(other), live));
         let taken = listed.then(|| {
-            let mut state = live.state.lock().unwrap();
+            let mut state = live.state.locked();
             // 存盘的工夫里有人接上来、按了回车、程序又干活了：作罢
             if let Sleep::Idle(after) = how
                 && !idle_for(&mut state, after)
@@ -347,7 +348,7 @@ impl Registry {
         };
         let dormant = self.dormant(&snapshot, plan);
         // 刻度和原来的一样，不用再发
-        move_clients(&mut dormant.state.lock().unwrap(), clients, false);
+        move_clients(&mut dormant.state.locked(), clients, false);
         sessions.insert(live.id.clone(), dormant.clone());
         drop(sessions);
         live.discard();
@@ -384,7 +385,7 @@ impl Registry {
     /// 把会话 `live` 存成休眠的（常驻进程要停了：下次启动读回来），不动登记表。存不下报错（调用的
     /// 改为归档）。
     pub fn save_asleep(&self, live: &Session, plan: &Plan) -> Result<()> {
-        let snapshot = snapshot_of(live, &mut live.state.lock().unwrap());
+        let snapshot = snapshot_of(live, &mut live.state.locked());
         self.store_asleep(&snapshot, plan)
     }
 
@@ -394,13 +395,13 @@ impl Registry {
         let Some(asleep) = &dormant.asleep else {
             return Ok(());
         };
-        let Some(dir) = self.0.sleep_dir.lock().unwrap().clone() else {
+        let Some(dir) = self.0.sleep_dir.locked().clone() else {
             return Ok(());
         };
         if dir.join(format!("{}.json", dormant.id)).exists() {
             return Ok(());
         }
-        let snapshot = snapshot_of(dormant, &mut dormant.state.lock().unwrap());
+        let snapshot = snapshot_of(dormant, &mut dormant.state.locked());
         self.store_asleep(&snapshot, &asleep.plan)
     }
 
@@ -416,7 +417,7 @@ impl Registry {
                 return;
             }
             let client = {
-                let mut state = at.state.lock().unwrap();
+                let mut state = at.state.locked();
                 let index = (state.clients.iter())
                     .position(|c| c.conn == caller.conn && c.request == caller.request);
                 index.map(|index| state.clients.remove(index))
@@ -425,7 +426,7 @@ impl Registry {
             let Some(client) = client else {
                 return;
             };
-            move_clients(&mut current.state.lock().unwrap(), vec![client], true);
+            move_clients(&mut current.state.locked(), vec![client], true);
             at = current;
         }
     }
@@ -435,7 +436,7 @@ impl Registry {
     pub fn put_asleep(&self, snapshot: Snapshot, plan: Plan) -> Option<Arc<Session>> {
         let dormant = self.dormant(&snapshot, plan.clone());
         {
-            let mut sessions = self.0.sessions.lock().unwrap();
+            let mut sessions = self.0.sessions.locked();
             if sessions.contains_key(&snapshot.id) {
                 return None;
             }
@@ -455,7 +456,7 @@ impl Registry {
     /// 常驻进程启动时：读回存着的休眠的会话。编号已经被接过来的会话占了的不要（交接过来的就是它）。
     /// 读不了的留着下次再读（编号照样不再分给新会话），坏了的改名留着。返回读回了几个。
     pub fn restore_asleep(&self) -> usize {
-        let Some(dir) = self.0.sleep_dir.lock().unwrap().clone() else {
+        let Some(dir) = self.0.sleep_dir.locked().clone() else {
             return 0;
         };
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -507,7 +508,7 @@ impl Registry {
                 work: stored.work,
             };
             let dormant = self.dormant(&snapshot, stored.plan);
-            let mut sessions = self.0.sessions.lock().unwrap();
+            let mut sessions = self.0.sessions.locked();
             if sessions.contains_key(&stored.id) {
                 drop(sessions);
                 forget_files(&dir, &stored.id);
@@ -531,7 +532,7 @@ impl Registry {
     ) -> Result<(Arc<Session>, Waking)> {
         let asleep = dormant.asleep.as_ref().context("not asleep")?;
         let waking = {
-            let mut opening = self.0.opening.lock().unwrap();
+            let mut opening = self.0.opening.locked();
             // 升级正在交接：现在开的不会被交接过去
             if opening.held {
                 anyhow::bail!(fr_core::i18n::tr("kuaid 正在更新。请稍后重试。"));
@@ -540,7 +541,7 @@ impl Registry {
             Waking(self.0.clone())
         };
         let shell = self.0.names.shell(&dormant.id, dormant.created);
-        let size = dormant.state.lock().unwrap().screen.size();
+        let size = dormant.state.locked().screen.size();
         // 程序当初开在哪就在哪恢复（目录没了的开在终端的目录）；会话照旧算终端的目录
         let dir = (asleep.plan.cwd.clone())
             .filter(|dir| Path::new(dir).is_dir())
@@ -583,17 +584,17 @@ impl Registry {
             asleep: None,
         });
         woke.backend.start(woke.clone());
-        asleep.wake.lock().unwrap().next = Some(woke.clone());
+        asleep.wake.locked().next = Some(woke.clone());
         Ok((woke, waking))
     }
 
     /// 恢复成了：新会话 `woke` 换掉休眠的 `dormant`，接着的客户端搬过去（先重置再还原新的画面）。返回
     /// false：休眠的已经不在登记表里了（被结束了），新会话也结束。
     pub fn wake_done(&self, dormant: &Arc<Session>, woke: &Arc<Session>) -> bool {
-        let mut sessions = self.0.sessions.lock().unwrap();
+        let mut sessions = self.0.sessions.locked();
         let listed = (sessions.get(&dormant.id)).is_some_and(|other| Arc::ptr_eq(other, dormant));
         if let Some(asleep) = &dormant.asleep {
-            let mut wake = asleep.wake.lock().unwrap();
+            let mut wake = asleep.wake.locked();
             wake.next = None;
             wake.busy = false;
         }
@@ -602,10 +603,10 @@ impl Registry {
             woke.backend.kill();
             return false;
         }
-        let clients = std::mem::take(&mut dormant.state.lock().unwrap().clients);
+        let clients = std::mem::take(&mut dormant.state.locked().clients);
         {
             // 刻度跟着新的画面重记：接着的客户端的旧刻度清掉
-            let mut state = woke.state.lock().unwrap();
+            let mut state = woke.state.locked();
             move_clients(&mut state, clients, true);
             state.viewed = Some(Instant::now());
         }
@@ -624,7 +625,7 @@ impl Registry {
             woke.backend.kill();
         }
         if let Some(asleep) = &dormant.asleep {
-            let mut wake = asleep.wake.lock().unwrap();
+            let mut wake = asleep.wake.locked();
             wake.next = None;
             wake.busy = false;
             wake.failed = Some(why);
@@ -633,7 +634,7 @@ impl Registry {
 
     /// 删掉存着的休眠的会话 `id`（结束了、恢复了）。
     pub(super) fn forget_asleep(&self, id: &str) {
-        if let Some(dir) = self.0.sleep_dir.lock().unwrap().as_ref() {
+        if let Some(dir) = self.0.sleep_dir.locked().as_ref() {
             forget_files(dir, id);
         }
     }
@@ -682,7 +683,7 @@ impl Registry {
 
     /// 写进盘（没设目录的只在内存里，算存好了）。写不进去报错：调用的决定还休不休眠。
     fn store_asleep(&self, snapshot: &Snapshot, plan: &Plan) -> Result<()> {
-        let Some(dir) = self.0.sleep_dir.lock().unwrap().clone() else {
+        let Some(dir) = self.0.sleep_dir.locked().clone() else {
             return Ok(());
         };
         let stored = Stored {
@@ -822,12 +823,7 @@ mod tests {
         };
         registry.open(&params, Vec::new(), caller, &out).unwrap();
         inbox.opened();
-        let live = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let live = fakes.locked()[0].session.locked().clone().unwrap();
         live.output(b"hello");
         inbox.next();
         (registry, fakes, live, inbox)
@@ -837,10 +833,7 @@ mod tests {
     fn 休眠留着画面和客户端_打字开始恢复_换上去以后客户端跟过去() {
         let (registry, fakes, live, mut inbox) = opened();
         let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
-        assert!(
-            *fakes.lock().unwrap()[0].killed.lock().unwrap(),
-            "程序结束了"
-        );
+        assert!(*fakes.locked()[0].killed.locked(), "程序结束了");
         assert!(live.discarded(), "结束了不归档");
         let (_, dump) = inbox.next();
         assert_eq!(first_line(&dump), "hello", "客户端照旧看到画面");
@@ -856,14 +849,14 @@ mod tests {
         let woken = Arc::new(Mutex::new(Vec::new()));
         let calls = woken.clone();
         registry.on_wake(Box::new(move |session| {
-            calls.lock().unwrap().push(session.id.clone())
+            calls.locked().push(session.id.clone())
         }));
         dormant.typed(b"\x1b[A".to_vec());
-        assert!(woken.lock().unwrap().is_empty(), "方向键不叫醒");
+        assert!(woken.locked().is_empty(), "方向键不叫醒");
         dormant.typed(b"hi".to_vec());
         dormant.typed(b"!".to_vec());
         assert_eq!(
-            *woken.lock().unwrap(),
+            *woken.locked(),
             std::slice::from_ref(&live.id),
             "只叫醒一次"
         );
@@ -874,7 +867,7 @@ mod tests {
             Arc::ptr_eq(&registry.get(&live.id).unwrap(), &dormant),
             "就绪前不换"
         );
-        let fake = fakes.lock().unwrap()[1].clone();
+        let fake = fakes.locked()[1].clone();
         woke.output(b"resumed");
         assert!(registry.wake_done(&dormant, &woke));
         assert!(Arc::ptr_eq(&registry.get(&live.id).unwrap(), &woke));
@@ -884,7 +877,7 @@ mod tests {
         let asleep = dormant.asleep().unwrap();
         assert_eq!(asleep.take_typed(), ("hi!".to_string(), false));
         woke.typed(b"x".to_vec());
-        assert_eq!(*fake.written.lock().unwrap(), b"x");
+        assert_eq!(*fake.written.locked(), b"x");
         assert!(!woke.discarded(), "换上去以后结束了照常归档");
     }
 
@@ -917,7 +910,7 @@ mod tests {
         dormant.typed(b"go".to_vec());
         let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
         registry.wake_failed(&dormant, Some(&woke), "No conversation found".into());
-        assert!(*fakes.lock().unwrap()[1].killed.lock().unwrap());
+        assert!(*fakes.locked()[1].killed.locked());
         assert!(Arc::ptr_eq(&registry.get(&live.id).unwrap(), &dormant));
         let slept = dormant.asleep().unwrap().slept();
         assert_eq!(slept.failed.as_deref(), Some("No conversation found"));
@@ -928,7 +921,7 @@ mod tests {
         let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
         assert!(registry.close(&live.id));
         assert!(!registry.wake_done(&dormant, &woke));
-        assert!(*fakes.lock().unwrap()[2].killed.lock().unwrap());
+        assert!(*fakes.locked()[2].killed.locked());
         assert!(registry.get(&live.id).is_none());
     }
 
@@ -974,7 +967,7 @@ mod tests {
         live.output(b"\r\n");
         let hour = Duration::from_secs(3600);
         let idle = |live: &Session| {
-            let mut state = live.state.lock().unwrap();
+            let mut state = live.state.locked();
             state.activity.work = Instant::now().checked_sub(2 * hour);
             state.viewed = None;
         };
@@ -991,24 +984,21 @@ mod tests {
         std::fs::write(&blocked, b"").unwrap();
         registry.set_sleep_dir(blocked);
         assert!(idle_sleep().is_none());
-        assert!(
-            !*fakes.lock().unwrap()[0].killed.lock().unwrap(),
-            "程序还在"
-        );
+        assert!(!*fakes.locked()[0].killed.locked(), "程序还在");
         assert!(Arc::ptr_eq(&registry.get(&live.id).unwrap(), &live));
         // 刚按过回车：不休眠
         let dir = base.join("ok");
         registry.set_sleep_dir(dir.clone());
-        live.state.lock().unwrap().entered = Some(Instant::now());
+        live.state.locked().entered = Some(Instant::now());
         assert!(idle_sleep().is_none());
         assert!(
             !dir.join(format!("{}.json", live.id)).exists(),
             "没休眠成的不留记录"
         );
-        live.state.lock().unwrap().entered = None;
+        live.state.locked().entered = None;
         // 存得下：存好了才结束程序
         let dormant = idle_sleep().unwrap();
-        assert!(*fakes.lock().unwrap()[0].killed.lock().unwrap());
+        assert!(*fakes.locked()[0].killed.locked());
         assert!(dir.join(format!("{}.json", live.id)).exists());
         assert!(dormant.asleep().is_some());
         let _ = std::fs::remove_dir_all(&base);
@@ -1026,11 +1016,8 @@ mod tests {
         };
         live.attach(caller, &out, Size::new(20, 4), false, false);
         registry.follow(&live, caller);
-        assert!(
-            live.state.lock().unwrap().clients.is_empty(),
-            "旧的上面不留"
-        );
-        let moved = (dormant.state.lock().unwrap().clients.iter())
+        assert!(live.state.locked().clients.is_empty(), "旧的上面不留");
+        let moved = (dormant.state.locked().clients.iter())
             .any(|client| client.conn == 2 && client.request == 7);
         assert!(moved);
         inbox.opened();
@@ -1057,9 +1044,9 @@ mod tests {
             text: "修一下".into(),
             at: 1,
         };
-        live.state.lock().unwrap().marks = vec![mark.clone()];
+        live.state.locked().marks = vec![mark.clone()];
         let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
-        assert_eq!(dormant.state.lock().unwrap().marks, [mark], "休眠的照留");
+        assert_eq!(dormant.state.locked().marks, [mark], "休眠的照留");
         inbox.next();
         registry.on_wake(Box::new(|_| {}));
         dormant.typed(b"x".to_vec());
@@ -1198,8 +1185,8 @@ mod tests {
         assert!(asleep.type_in(b"h"));
         assert!(!asleep.type_in(b"i"), "已经在恢复");
         assert!(asleep.slept().waking);
-        asleep.wake.lock().unwrap().busy = false;
-        asleep.wake.lock().unwrap().failed = Some("No conversation found".into());
+        asleep.wake.locked().busy = false;
+        asleep.wake.locked().failed = Some("No conversation found".into());
         assert!(!asleep.type_in(b"!"), "没接上的：打字不重试");
         assert!(asleep.type_in(b"\r"));
         assert_eq!(asleep.slept().failed, None);
@@ -1220,8 +1207,8 @@ mod tests {
         assert!(asleep.begin());
         assert!(!asleep.begin(), "已经在恢复");
         assert!(asleep.slept().waking);
-        asleep.wake.lock().unwrap().busy = false;
-        asleep.wake.lock().unwrap().failed = Some("No conversation found".into());
+        asleep.wake.locked().busy = false;
+        asleep.wake.locked().failed = Some("No conversation found".into());
         assert!(asleep.begin(), "没接上的：继续即重试");
         assert_eq!(asleep.slept().failed, None);
         assert_eq!(asleep.take_typed(), (String::new(), false), "不带输入");

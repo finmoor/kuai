@@ -8,6 +8,7 @@
 //!   记录（[`Archive::resume_of`]）。
 //! - 有变化推给订阅 `archives` 的客户端（见 `events`）。
 
+use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 use fr_core::tf;
@@ -254,7 +255,7 @@ impl Archive {
 
     /// `archive.list`：按结束的先后。
     pub fn list(&self) -> Vec<Archived> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state
             .list
             .iter()
@@ -264,7 +265,7 @@ impl Archive {
 
     /// 订阅 `archives`：持着锁登记、推快照，和改动的推送不会交错。
     pub fn join(&self, events: &Events, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         events.join(
             conn,
             id,
@@ -296,7 +297,7 @@ impl Archive {
         };
         let view = session.archive_view();
         let mut live = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             state
                 .drop_live(&session.id)
                 .filter(|live| live.created == session.created_at())
@@ -353,7 +354,7 @@ impl Archive {
 
     /// 登记一条新存下的，删掉同一个目录里多出来的最旧的，告诉订阅的。
     fn add(&self, dir: &Path, stored: Stored) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let place = place_key(&stored.info.cwd);
         state.list.push(stored);
         state.list.sort_by_key(|stored| stored.info.ended);
@@ -388,7 +389,7 @@ impl Archive {
 
     /// 一条对话会话的归档（恢复用）。
     pub fn agent_entry(&self, id: &str) -> Result<Archived> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state
             .list
             .iter()
@@ -402,7 +403,7 @@ impl Archive {
         let Some(dir) = &self.dir else {
             return;
         };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.list.retain(|stored| stored.info.id != id);
         remove_pair(dir, id);
         self.notify(&state);
@@ -411,7 +412,7 @@ impl Archive {
     /// 归档 `archive` 的「继续」开的终端 `session`（`term.open` 带 `archive`）：接上了再删归档（看在跑的
     /// 会话时，见 [`Self::settle`]）。
     pub fn continue_from(&self, session: &Session, archive: &str) {
-        self.state.lock().unwrap().pending.push(Pending {
+        self.state.locked().pending.push(Pending {
             archive: archive.to_string(),
             term: session.id.clone(),
             created: session.created_at(),
@@ -425,7 +426,7 @@ impl Archive {
         let now = Instant::now();
         let mut done = Vec::new();
         {
-            let mut guard = self.state.lock().unwrap();
+            let mut guard = self.state.locked();
             let State {
                 pending,
                 live,
@@ -485,7 +486,7 @@ impl Archive {
         let Some(dir) = &self.dir else {
             return;
         };
-        self.state.lock().unwrap().drop_live(term);
+        self.state.locked().drop_live(term);
         remove_pair(&Self::live_dir(dir), term);
     }
 
@@ -494,7 +495,7 @@ impl Archive {
         let Some(dir) = &self.dir else {
             return Err(ApiError::not_found(tr("未找到归档")));
         };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let at = state
             .list
             .iter()
@@ -510,7 +511,7 @@ impl Archive {
         let Some(dir) = &self.dir else {
             return Err(ApiError::not_found(tr("未找到归档")));
         };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let stored = state
             .list
             .iter_mut()
@@ -531,8 +532,7 @@ impl Archive {
             .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
         let info = self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .list
             .iter()
             .find(|stored| stored.info.id == id)
@@ -548,7 +548,7 @@ impl Archive {
         let Some(dir) = &self.dir else {
             return;
         };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let mut changed = false;
         for stored in state.list.iter_mut() {
             if stored.info.program != "codex" || stored.info.agent.is_some() {
@@ -644,7 +644,7 @@ impl Archive {
                 }
             };
             if adopted.contains(&(term.clone(), live.created)) {
-                self.state.lock().unwrap().live.insert(term, live);
+                self.state.locked().live.insert(term, live);
                 continue;
             }
             if !live.entered && live.program.is_empty() {
@@ -670,7 +670,7 @@ impl Archive {
                 };
                 if asleep(recovered) {
                     // 接着记：休眠的会话就是它
-                    self.state.lock().unwrap().live.insert(term, live);
+                    self.state.locked().live.insert(term, live);
                     continue;
                 }
             }
@@ -715,7 +715,7 @@ impl Archive {
         // 还没认出会话号的先认、后开的先认：Codex 按目录和最近写的找，同一个目录里先开的终端会把
         // 后开的那个刚写的记录认走
         {
-            let state = self.state.lock().unwrap();
+            let state = self.state.locked();
             let now = SystemTime::now();
             sessions.sort_by_cached_key(|session| {
                 let live = (state.live.get(&session.id))
@@ -731,7 +731,7 @@ impl Archive {
             let save = save && !task(&session);
             seen.insert(session.id.clone());
             let mut live = {
-                let state = self.state.lock().unwrap();
+                let state = self.state.locked();
                 state
                     .live
                     .get(&session.id)
@@ -805,14 +805,14 @@ impl Archive {
                     let taken = self.taken("codex", &session.id);
                     // 读过的记录只有这个线程用：拿出来用完放回去，读文件时不拿着锁
                     let (retired, mut scan) = {
-                        let mut state = self.state.lock().unwrap();
+                        let mut state = self.state.locked();
                         (state.retired.clone(), std::mem::take(&mut state.codex))
                     };
                     // 程序自己设的目录（预设命令里写了 `CODEX_HOME=…`）优先
                     let home = (shell.and_then(|shell| codex_home_of(&procs, shell)))
                         .unwrap_or_else(codex_home);
                     let found = codex_session(&home, &cwd, since, &taken, &retired, &mut scan);
-                    self.state.lock().unwrap().codex = scan;
+                    self.state.locked().codex = scan;
                     if let Some(id) = found {
                         live.resume = Some(id);
                     }
@@ -867,14 +867,10 @@ impl Archive {
                     Err(err) => crate::daemon::log(&format!("无法存下终端画面：{err:#}")),
                 }
             }
-            self.state
-                .lock()
-                .unwrap()
-                .live
-                .insert(session.id.clone(), live);
+            self.state.locked().live.insert(session.id.clone(), live);
         }
         // 已经不在了、没归档的（定时任务的终端）：忘掉
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let gone: Vec<String> = (state.live.keys())
             .filter(|term| !seen.contains(*term))
             .cloned()
@@ -888,7 +884,7 @@ impl Archive {
 
     /// 认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。定时任务结束一次运行时记下。
     pub fn resume_of(&self, session: &Session) -> Option<(String, Option<String>)> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         let live = (state.live.get(&session.id))
             .filter(|live| live.created == session.created_at() && !live.program.is_empty())?;
         Some((live.program.clone(), live.resume.clone()))
@@ -896,7 +892,7 @@ impl Archive {
 
     /// 会话里的 AI 程序实际的工作目录（见 `Live::dir`）；查不到是 None。
     pub fn agent_dir(&self, session: &Session) -> Option<String> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         (state.live.get(&session.id))
             .filter(|live| live.created == session.created_at())
             .and_then(|live| live.dir.clone())
@@ -904,7 +900,7 @@ impl Archive {
 
     /// 上一轮看的时候会话里的 AI 程序还在跑，和 Claude Code 登记的状态（别的程序是 None）。
     pub fn agent_state(&self, session: &Session) -> (bool, Option<String>) {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         (state.live.get(&session.id))
             .filter(|live| live.created == session.created_at())
             .map_or((false, None), |live| (live.running, live.status.clone()))
@@ -912,7 +908,7 @@ impl Archive {
 
     /// 别的在跑的会话已经认了的 `program`（`codex` 这样）的会话号。
     fn taken(&self, program: &str, term: &str) -> HashSet<String> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state
             .live
             .iter()
@@ -1352,7 +1348,7 @@ mod tests {
         assert!(!live_dir.join("t1.json").exists() && !live_dir.join("t3.json").exists());
         // 接过来的还在记
         assert!(live_dir.join("t2.json").exists());
-        assert_eq!(archive.state.lock().unwrap().live["t2"].program, "codex");
+        assert_eq!(archive.state.locked().live["t2"].program, "codex");
     }
 
     #[test]
@@ -1430,7 +1426,7 @@ mod tests {
                 .unwrap()
         };
         {
-            let mut state = archive.state.lock().unwrap();
+            let mut state = archive.state.locked();
             let mut pending = |archive: &str, term: &str, at, running| {
                 state.pending.push(Pending {
                     archive: archive.into(),
@@ -1471,7 +1467,7 @@ mod tests {
         let left: Vec<String> = archive.list().into_iter().map(|info| info.id).collect();
         assert_eq!(left, ["unverified", "gone", "exited", "wrong", "elsewhere"]);
         // 刚跑起来的接着等；跑着别的程序的等到超时
-        let pending: Vec<String> = (archive.state.lock().unwrap().pending.iter())
+        let pending: Vec<String> = (archive.state.locked().pending.iter())
             .map(|pending| pending.archive.clone())
             .collect();
         assert_eq!(pending, ["unverified", "elsewhere"]);
@@ -1499,7 +1495,7 @@ mod tests {
         };
         registry.open(&params, Vec::new(), caller, &out).unwrap();
         inbox.opened();
-        let live = (fakes.lock().unwrap()[0].session.lock().unwrap().clone()).unwrap();
+        let live = (fakes.locked()[0].session.locked().clone()).unwrap();
         let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
         let plan = crate::term::Plan {
             program: "claude".into(),

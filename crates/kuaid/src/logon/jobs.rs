@@ -8,6 +8,7 @@
 //! 领了的办完报结果（[`Jobs::finish`]），交活的等这个结果（[`Jobs::wait`]）。活只在内存里，过了期限
 //! 没办完就算失败，连同密码删掉；清除密码时没领的删掉、领走的作废（[`Jobs::revoke_all`]）。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -57,7 +58,7 @@ impl Jobs {
             deadline: Instant::now() + ttl,
             void: false,
         };
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         purge(&mut inner);
         inner.jobs.insert(token.clone(), job);
         drop(inner);
@@ -72,7 +73,7 @@ impl Jobs {
         token: Option<&str>,
         stopped: &dyn Fn() -> bool,
     ) -> Option<(String, String)> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         purge(&mut inner);
         if let Some(token) = token {
             let job = inner.jobs.get_mut(token)?;
@@ -97,7 +98,7 @@ impl Jobs {
             if stopped() {
                 break None;
             }
-            inner = self.changed.wait_timeout(inner, TICK).unwrap().0;
+            inner = self.changed.wait_timeout_locked(inner, TICK).0;
         };
         inner.brokers -= 1;
         taken
@@ -106,20 +107,20 @@ impl Jobs {
     /// 有没有转接程序在等活；没有的话最多等 `wait` 看有没有来的。
     pub fn broker(&self, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         while inner.brokers == 0 {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
-            inner = self.changed.wait_timeout(inner, left.min(TICK)).unwrap().0;
+            inner = self.changed.wait_timeout_locked(inner, left.min(TICK)).0;
         }
         true
     }
 
     /// 领了活的报结果。返回这件活是不是已经作废了（[`Self::revoke_all`]）：作废的办成了要撤回。
     pub fn finish(&self, token: &str, result: Result<(), String>) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         let void = inner.jobs.get(token).is_some_and(|job| job.void);
         match void {
             true => {
@@ -138,7 +139,7 @@ impl Jobs {
 
     /// 清除密码时：没领的删掉，领走了的作废（办完报结果时由报结果的撤回）。
     pub fn revoke_all(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         inner
             .jobs
             .retain(|_, job| matches!(job.state, State::Taken));
@@ -152,12 +153,12 @@ impl Jobs {
 
     /// 清掉过期的（连同密码）。
     pub fn sweep(&self) {
-        purge(&mut self.inner.lock().unwrap());
+        purge(&mut self.inner.locked());
     }
 
     /// 不办了（UAC 里点了取消）：没领走的删掉。
     pub fn cancel(&self, token: &str) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         if inner
             .jobs
             .get(token)
@@ -169,7 +170,7 @@ impl Jobs {
 
     /// 等这件活的结果（拿到以后删掉它）。过了期限还没办完是失败；`stopped` 了不等。
     pub fn wait(&self, token: &str, stopped: &dyn Fn() -> bool) -> Result<(), String> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         loop {
             let Some(job) = inner.jobs.get(token) else {
                 return Err(tr("操作已失效。请重试。").to_string());
@@ -201,7 +202,7 @@ impl Jobs {
                 }
                 return Err(tr("已取消").to_string());
             }
-            inner = self.changed.wait_timeout(inner, TICK).unwrap().0;
+            inner = self.changed.wait_timeout_locked(inner, TICK).0;
         }
     }
 }
@@ -273,7 +274,7 @@ mod tests {
         assert!(jobs.wait(&taken, &|| false).is_err());
         // 领走的报结果：作废了，要撤回；记录不留
         assert!(jobs.finish(&taken, Ok(())));
-        assert!(jobs.inner.lock().unwrap().jobs.is_empty());
+        assert!(jobs.inner.locked().jobs.is_empty());
     }
 
     #[test]
@@ -281,12 +282,12 @@ mod tests {
         let jobs = Jobs::default();
         let token = jobs.submit("pw", false, TTL);
         assert!(jobs.wait(&token, &|| true).is_err());
-        assert!(jobs.inner.lock().unwrap().jobs.is_empty());
+        assert!(jobs.inner.locked().jobs.is_empty());
         // 过了期限的，下一次交活、领活时删掉
         let old = jobs.submit("old", true, Duration::from_millis(20));
         std::thread::sleep(Duration::from_millis(40));
         jobs.submit("new", true, TTL);
-        assert!(!jobs.inner.lock().unwrap().jobs.contains_key(&old));
+        assert!(!jobs.inner.locked().jobs.contains_key(&old));
     }
 
     #[test]

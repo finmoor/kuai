@@ -3,6 +3,7 @@
 //! 不经 ssh：起 ssh 的地方换成 [`FakeSsh`]，它自己演主机，主机上的 kuaid 是另一个 [`Shared`]。主机
 //! 自己起 ssh 的地方（替别的电脑连它名下的主机）也是 [`FakeSsh`]，演的是再往后的一台。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, BufReader, Read, Write};
@@ -56,18 +57,18 @@ impl Duct {
     }
 
     fn close(&self) {
-        self.state.lock().unwrap().closed = true;
+        self.state.locked().closed = true;
         self.changed.notify_all();
     }
 
     fn cut(&self) {
-        self.state.lock().unwrap().cut = true;
+        self.state.locked().cut = true;
         self.changed.notify_all();
     }
 
     /// 不经写的一头直接放进去（放不下也放）。
     fn feed(&self, bytes: &[u8]) {
-        self.state.lock().unwrap().bytes.extend(bytes);
+        self.state.locked().bytes.extend(bytes);
         self.changed.notify_all();
     }
 }
@@ -75,7 +76,7 @@ impl Duct {
 impl Write for DuctWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let duct = &self.0;
-        let mut state = duct.state.lock().unwrap();
+        let mut state = duct.state.locked();
         loop {
             if state.closed || state.cut {
                 return Err(io::ErrorKind::BrokenPipe.into());
@@ -87,7 +88,7 @@ impl Write for DuctWriter {
                 duct.changed.notify_all();
                 return Ok(count);
             }
-            state = duct.changed.wait(state).unwrap();
+            state = duct.changed.wait_locked(state);
         }
     }
 
@@ -105,7 +106,7 @@ impl Drop for DuctWriter {
 impl Read for DuctReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let duct = &self.0;
-        let mut state = duct.state.lock().unwrap();
+        let mut state = duct.state.locked();
         loop {
             if state.cut || buf.is_empty() {
                 return Ok(0);
@@ -123,7 +124,7 @@ impl Read for DuctReader {
             if state.closed {
                 return Ok(0);
             }
-            state = duct.changed.wait(state).unwrap();
+            state = duct.changed.wait_locked(state);
         }
     }
 }
@@ -197,7 +198,7 @@ struct FakeCtl {
 impl FakeCtl {
     /// 进程没了（只记头一次的退出码）：它那头的管子都关了。
     fn finish(&self, code: Option<i32>) {
-        self.exit.lock().unwrap().get_or_insert(code);
+        self.exit.locked().get_or_insert(code);
         self.exited.notify_all();
         self.stdin.cut();
         self.stdout.close();
@@ -205,7 +206,7 @@ impl FakeCtl {
     }
 
     fn exit(&self) -> Option<Option<i32>> {
-        *self.exit.lock().unwrap()
+        *self.exit.locked()
     }
 
     /// 连接断了：ssh 说一句 `said` 就退出。
@@ -221,12 +222,12 @@ impl Ctl for FakeCtl {
     }
 
     fn wait(&self) -> Option<i32> {
-        let mut exit = self.exit.lock().unwrap();
+        let mut exit = self.exit.locked();
         loop {
             if let Some(code) = *exit {
                 return code;
             }
-            exit = self.exited.wait(exit).unwrap();
+            exit = self.exited.wait_locked(exit);
         }
     }
 }
@@ -245,8 +246,8 @@ impl Runner for FakeSsh {
         };
         // 命令的末尾是「-- 地址 脚本」
         let target = args.iter().rev().nth(tail).cloned().unwrap_or_default();
-        host.targets.lock().unwrap().push(target);
-        host.options.lock().unwrap().push(args.clone());
+        host.targets.locked().push(target);
+        host.options.locked().push(args.clone());
         // 不许问人的 ssh（BatchMode）要密码时直接失败
         let batch = args.iter().any(|arg| arg == "BatchMode=yes");
         let tag = (cmd.get_envs())
@@ -263,10 +264,10 @@ impl Runner for FakeSsh {
             stderr: stderr.0.clone(),
         });
         match &rule {
-            Some(rule) => host.forwards.lock().unwrap().push(rule.clone()),
-            None => host.runs.lock().unwrap().push(script.clone()),
+            Some(rule) => host.forwards.locked().push(rule.clone()),
+            None => host.runs.locked().push(script.clone()),
         }
-        host.sessions.lock().unwrap().push(ctl.clone());
+        host.sessions.locked().push(ctl.clone());
         let process = ctl.clone();
         std::thread::spawn(move || {
             let login = (tag.as_deref(), batch);
@@ -298,19 +299,20 @@ impl FakeHost {
         process: &FakeCtl,
     ) -> i32 {
         {
-            let mut held = self.held.lock().unwrap();
+            let mut held = self.held.locked();
             while *held {
                 // 卡着的时候被结束了
                 if process.exit().is_some() {
                     return 255;
                 }
-                let waited = self.released.wait_timeout(held, Duration::from_millis(20));
-                held = waited.unwrap().0;
+                held = (self.released)
+                    .wait_timeout_locked(held, Duration::from_millis(20))
+                    .0;
             }
         }
-        if let Some(password) = self.password.lock().unwrap().clone() {
+        if let Some(password) = self.password.locked().clone() {
             let local = self.local.get().and_then(Weak::upgrade);
-            let prompt = self.prompt.lock().unwrap().clone();
+            let prompt = self.prompt.locked().clone();
             let mut passed = false;
             for _ in 0..self.tries.load(Ordering::SeqCst) {
                 let answer = match (batch, tag, &local) {
@@ -342,7 +344,7 @@ impl FakeHost {
         }
         // 脚本是 cmd 的写法还是 sh 的写法；主机跑不了这一种（登录上了，命令找不到）
         let cmd = script.starts_with("cmd ");
-        let windows = self.windows.lock().unwrap().clone();
+        let windows = self.windows.locked().clone();
         let runnable = match (&windows, cmd) {
             (None, true) => false,
             (Some(_), false) => self.sh.load(Ordering::SeqCst),
@@ -354,13 +356,13 @@ impl FakeHost {
         }
         let platform = match (&windows, cmd) {
             (Some(arch), true) => format!("Windows {arch}"),
-            _ => self.platform.lock().unwrap().clone(),
+            _ => self.platform.locked().clone(),
         };
-        let installed = self.installed.lock().unwrap().is_some();
+        let installed = self.installed.locked().is_some();
         let entry = self.entry.load(Ordering::SeqCst);
         if script.contains("git --version") {
             // 测试连接的脚本：只看。sh 找的是不带 .exe 的，Windows 主机上它找不到
-            if let Some(git) = self.git.lock().unwrap().as_deref() {
+            if let Some(git) = self.git.locked().as_deref() {
                 let _ = writeln!(stdout, "{git}");
             }
             let seen = cmd || windows.is_none();
@@ -372,7 +374,7 @@ impl FakeHost {
             // 安装脚本：标准输入里的就是 kuaid
             let mut kuaid = Vec::new();
             let _ = stdin.read_to_end(&mut kuaid);
-            *self.installed.lock().unwrap() = Some(kuaid);
+            *self.installed.locked() = Some(kuaid);
             return 0;
         }
         // 经固定入口的那一条不挑版本
@@ -454,15 +456,15 @@ impl FakeHost {
     }
 
     fn runs(&self) -> Vec<String> {
-        self.runs.lock().unwrap().clone()
+        self.runs.locked().clone()
     }
 
     fn forwards(&self) -> Vec<String> {
-        self.forwards.lock().unwrap().clone()
+        self.forwards.locked().clone()
     }
 
     fn targets(&self) -> Vec<String> {
-        self.targets.lock().unwrap().clone()
+        self.targets.locked().clone()
     }
 
     fn asked(&self) -> usize {
@@ -471,26 +473,26 @@ impl FakeHost {
 
     /// 最近起的那个 ssh。
     fn last(&self) -> Arc<FakeCtl> {
-        self.sessions.lock().unwrap().last().unwrap().clone()
+        self.sessions.locked().last().unwrap().clone()
     }
 
     /// 主机上已经装了 kuaid。
     fn install(&self) {
-        *self.installed.lock().unwrap() = Some(Vec::new());
+        *self.installed.locked() = Some(Vec::new());
     }
 
     fn require(&self, password: &str) {
-        *self.password.lock().unwrap() = Some(password.into());
+        *self.password.locked() = Some(password.into());
     }
 
     fn hold(&self, held: bool) {
-        *self.held.lock().unwrap() = held;
+        *self.held.locked() = held;
         self.released.notify_all();
     }
 
     /// 主机上的 kuaid 现在有几条连接（链路自己的算一条，上面每个前端各一条）。
     fn conns(&self) -> usize {
-        self.remote.conns.lock().unwrap().len()
+        self.remote.conns.locked().len()
     }
 }
 
@@ -759,7 +761,7 @@ fn 头一个前端拨号_没装就装上_之后的前端共用这条链路() {
     assert!(runs[0].contains("/.kuai/2.2.0-test/kuaid") && runs[0].contains("--connect"));
     assert!(runs[1].contains("2.2.0-test") && !runs[1].contains("--connect"));
     assert_eq!(runs[2], runs[0]);
-    let installed = world.host.installed.lock().unwrap().clone();
+    let installed = world.host.installed.locked().clone();
     assert_eq!(installed.as_deref(), Some(&b"fake-kuaid"[..]));
 
     // 之后这条连接上的消息都原样到主机，带负载的也是
@@ -1029,7 +1031,7 @@ fn 发起的取消了_等着的自己拨() {
     let (cancelled, _) = a.next();
     assert_eq!(cancelled.id, first);
     assert_eq!(cancelled.error.unwrap().code, ErrorCode::Cancelled);
-    assert_eq!(world.host.sessions.lock().unwrap()[0].exit(), Some(None));
+    assert_eq!(world.host.sessions.locked()[0].exit(), Some(None));
     // 等着的那个不跟着失败，自己拨
     wait_until("等着的那个自己拨", || world.host.runs().len() == 2);
     world.host.hold(false);
@@ -1105,7 +1107,7 @@ fn 连不了的主机_说清原因_不占位置() {
     }
 
     // 主机是随带的安装包里没有的架构
-    *world.host.platform.lock().unwrap() = "Linux riscv64".into();
+    *world.host.platform.locked() = "Linux riscv64".into();
     let other = refused(&mut a, world.hello(json!({ "bundle": world.bundle })));
     assert!(other.message.contains("riscv64"), "{}", other.message);
     // 没带安装包：只装得了和这台电脑同系统同架构的
@@ -1127,7 +1129,7 @@ fn 连不了的主机_说清原因_不占位置() {
 fn 没有给它装的安装包_主机上已有的那一版照用_没有或者太旧就说清原因() {
     let world = world(false);
     // 和哪台电脑都对不上的平台：前端没随带安装包时，这台电脑自己那份装不上去
-    *world.host.platform.lock().unwrap() = "Linux riscv64".into();
+    *world.host.platform.locked() = "Linux riscv64".into();
     let (mut a, _) = world.front();
 
     // 主机上什么都没有：先找这一版，再找固定入口，都没有
@@ -1151,7 +1153,7 @@ fn 没有给它装的安装包_主机上已有的那一版照用_没有或者太
     world.host.old.store(false, Ordering::SeqCst);
     let hello = joined(&mut a, world.hello(json!({})));
     assert_eq!(hello["build"], "9.9.9-remote");
-    assert!(world.host.installed.lock().unwrap().is_none());
+    assert!(world.host.installed.locked().is_none());
     assert_eq!(build_of(&mut a), "9.9.9-remote");
 
     // 前端随带的安装包里没有这种架构时也一样
@@ -1159,13 +1161,13 @@ fn 没有给它装的安装包_主机上已有的那一版照用_没有或者太
     world.local.hosts.stop_all();
     let hello = joined(&mut b, world.hello(json!({ "bundle": world.bundle })));
     assert_eq!(hello["build"], "9.9.9-remote");
-    assert!(world.host.installed.lock().unwrap().is_none());
+    assert!(world.host.installed.locked().is_none());
 }
 
 #[test]
 fn 测试连接_没有给它装的安装包_主机上有固定入口就算装了() {
     let world = world(false);
-    *world.host.platform.lock().unwrap() = "Linux riscv64".into();
+    *world.host.platform.locked() = "Linux riscv64".into();
     let (mut a, _) = world.front();
     let seen = |tested: &Value| (tested["arch_supported"].clone(), tested["kuaid"].clone());
     let params = test_of(&world.server(), json!({}));
@@ -1175,7 +1177,7 @@ fn 测试连接_没有给它装的安装包_主机上有固定入口就算装了
     let linked = a.call("host.test", params);
     assert_eq!(seen(&linked), (json!(false), json!(true)));
     // 有给它装的：不看入口，这一版没装就是没装
-    *world.host.platform.lock().unwrap() = "Linux x86_64".into();
+    *world.host.platform.locked() = "Linux x86_64".into();
     let params = test_of(&world.server(), json!({ "bundle": world.bundle }));
     let packed = a.call("host.test", params);
     assert_eq!(seen(&packed), (json!(true), json!(false)));
@@ -1378,7 +1380,7 @@ fn 拨号途中名单改了_拨好的不留_新来的马上照新的拨() {
 #[test]
 fn 测试连接_只看不装_报出系统_git_和这一版装没装() {
     let world = world(false);
-    *world.host.git.lock().unwrap() = Some("git version 2.43.0".into());
+    *world.host.git.locked() = Some("git version 2.43.0".into());
     let (mut a, _) = world.front();
     let s1 = world.server();
     let with_bundle = test_of(&s1, json!({ "bundle": world.bundle }));
@@ -1399,7 +1401,7 @@ fn 测试连接_只看不装_报出系统_git_和这一版装没装() {
     assert!(runs[0].contains("git --version") && runs[0].contains("/.kuai/2.2.0-test/kuaid"));
     assert!(!runs[0].contains("--connect"), "{}", runs[0]);
     // 主机上什么都没装；没占链路；这条连接还是这台电脑的
-    assert!(world.host.installed.lock().unwrap().is_none());
+    assert!(world.host.installed.locked().is_none());
     assert!(!world.local.hosts.busy());
     assert_eq!(world.host.conns(), 0);
     assert_eq!(build_of(&mut a), "1.0.0-local");
@@ -1415,15 +1417,15 @@ fn 测试连接_只看不装_报出系统_git_和这一版装没装() {
     assert_eq!(own["arch_supported"], same);
 
     // 没有 git；随带的安装包里没有的架构；装不了的系统（只报系统那一项）
-    *world.host.git.lock().unwrap() = None;
-    *world.host.platform.lock().unwrap() = "Linux riscv64".into();
+    *world.host.git.locked() = None;
+    *world.host.platform.locked() = "Linux riscv64".into();
     let other = a.call("host.test", with_bundle.clone());
     assert_eq!(other.get("git"), None);
     assert_eq!(
         (&other["supported"], &other["arch_supported"]),
         (&json!(true), &json!(false))
     );
-    *world.host.platform.lock().unwrap() = "Darwin arm64".into();
+    *world.host.platform.locked() = "Darwin arm64".into();
     let mac = a.call("host.test", with_bundle);
     assert_eq!(mac["os"], "Darwin");
     assert_eq!(
@@ -1435,9 +1437,9 @@ fn 测试连接_只看不装_报出系统_git_和这一版装没装() {
 #[test]
 fn 测试连接_windows_主机_装没装按_cmd_的写法问() {
     let world = world(false);
-    *world.host.windows.lock().unwrap() = Some("AMD64".into());
-    *world.host.platform.lock().unwrap() = "MINGW64_NT-10.0-26100 x86_64".into();
-    *world.host.git.lock().unwrap() = Some("git version 2.47.0.windows.1".into());
+    *world.host.windows.locked() = Some("AMD64".into());
+    *world.host.platform.locked() = "MINGW64_NT-10.0-26100 x86_64".into();
+    *world.host.git.locked() = Some("git version 2.47.0.windows.1".into());
     world.host.install();
     let (mut a, _) = world.front();
     let mut bundle = world.bundle.clone();
@@ -2019,7 +2021,7 @@ fn 主机名下的主机_经它转接_装上再握手_各是各的链路() {
     assert!(runs[0].contains("/.kuai/2.2.0-test/kuaid") && runs[0].contains("--connect"));
     assert!(!runs[1].contains("--connect"), "{runs:?}");
     assert_eq!(runs[2], runs[0]);
-    let installed = world.far.installed.lock().unwrap().clone();
+    let installed = world.far.installed.locked().clone();
     assert_eq!(installed.as_deref(), Some(&b"fake-kuaid"[..]));
     // 主机上只有链路自己的连接（转接在它上面，不占虚拟连接）；名下那台：链路自己的，加这个前端的
     assert_eq!((world.host.conns(), world.far.conns()), (1, 2));
@@ -2242,7 +2244,7 @@ fn 存着的私钥口令只用公钥登录不上_不带它再连一次_主机问
     let world = world(false);
     world.host.install();
     world.host.require("otp");
-    *world.host.prompt.lock().unwrap() = "Enter passphrase for key '/k/id': ".into();
+    *world.host.prompt.locked() = "Enter passphrase for key '/k/id': ".into();
     let (mut keeper, _) = world.front();
     let set = json!({ "host": "s1", "secret": "口令" });
     assert_eq!(keeper.call("host.secret.set", set)["status"], "usable");
@@ -2267,7 +2269,7 @@ fn 存着的私钥口令只用公钥登录不上_不带它再连一次_主机问
     assert_eq!((world.host.runs().len(), world.host.asked()), (3, 3));
     // 头一次那个 ssh 只用公钥认证，再连的那次不限
     let only_key = |index: usize| {
-        let sessions = world.host.options.lock().unwrap();
+        let sessions = world.host.options.locked();
         sessions[index].contains(&"PreferredAuthentications=publickey".to_string())
     };
     assert!(only_key(1) && !only_key(2));

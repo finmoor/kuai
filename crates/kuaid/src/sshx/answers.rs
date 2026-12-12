@@ -7,6 +7,7 @@
 //! 没保存密码的主机：客户端输入过（弹框里答的、随请求带来的）、登录上了的那个留在内存里（[`TYPED`]），
 //! 它连着的期间再连这台主机（再开终端、开「文件」）不再问。
 
+use crate::sync::LockExt as _;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -48,7 +49,7 @@ static KEYGEN: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::d
 /// `FR_ASKPASS_TAG` 上的标记，用完撤掉（[`forget`]）。
 pub fn register_keygen(passphrase: &str) -> String {
     let tag = format!("{PREFIX}{}", fr_core::askpass::random_token());
-    (KEYGEN.lock().unwrap()).insert(tag.clone(), passphrase.to_string());
+    (KEYGEN.locked()).insert(tag.clone(), passphrase.to_string());
     tag
 }
 
@@ -63,7 +64,7 @@ fn asks_new_passphrase(prompt: &str) -> bool {
 /// 连 `host` 用的密码、口令：存着的（`saved`），没有就是这个客户端连着的期间输入过的。
 pub fn known(conn: u64, host: &str, saved: Option<String>) -> Option<String> {
     saved.or_else(|| {
-        let typed = TYPED.lock().unwrap();
+        let typed = TYPED.locked();
         typed.get(&(conn, host.to_string())).cloned()
     })
 }
@@ -150,13 +151,13 @@ pub fn register_for(
         typed: None,
         asked: Vec::new(),
     };
-    ENTRIES.lock().unwrap().insert(tag.clone(), entry);
+    ENTRIES.locked().insert(tag.clone(), entry);
     tag
 }
 
 /// 客户端回答了带着标记 `tag` 的 ssh 问的 `prompt`：问的正是这台主机登录要的那一种，先记在标记上。
 pub fn answered(tag: &str, prompt: &str, answer: &str) {
-    let mut entries = ENTRIES.lock().unwrap();
+    let mut entries = ENTRIES.locked();
     if let Some(entry) = entries.get_mut(tag)
         && asks_for(entry.kind, prompt)
     {
@@ -167,7 +168,7 @@ pub fn answered(tag: &str, prompt: &str, answer: &str) {
 /// 客户端没答（取消了、走了）带着标记 `tag` 的 ssh 问的：它再问什么都不再问客户端。OpenSSH 先键盘交互
 /// 再密码，取消了头一种，换第二种还会再问一遍。
 pub fn declined(tag: &str) {
-    if let Some(entry) = ENTRIES.lock().unwrap().get_mut(tag) {
+    if let Some(entry) = ENTRIES.locked().get_mut(tag) {
         entry.ask = false;
     }
 }
@@ -175,8 +176,8 @@ pub fn declined(tag: &str) {
 /// 带着这些标记的 ssh 登录上了：客户端答的记下（[`TYPED`]）。没答、自动回答的也记：随请求带来的
 /// 可能是表单里填了却没存进钥匙圈的，之后开「文件」、转发时客户端拿不出来。
 pub fn confirm(tags: &[String]) {
-    let mut entries = ENTRIES.lock().unwrap();
-    let mut typed = TYPED.lock().unwrap();
+    let mut entries = ENTRIES.locked();
+    let mut typed = TYPED.locked();
     for tag in tags {
         let Some(entry) = entries.get_mut(tag) else {
             continue;
@@ -190,8 +191,8 @@ pub fn confirm(tags: &[String]) {
 
 /// 带着这些标记的 ssh 没登录上：自动回答的要是客户端输入过的那个，就不留了，下次再问。
 pub fn reject(tags: &[String]) {
-    let entries = ENTRIES.lock().unwrap();
-    let mut typed = TYPED.lock().unwrap();
+    let entries = ENTRIES.locked();
+    let mut typed = TYPED.locked();
     for tag in tags {
         let Some(entry) = entries.get(tag) else {
             continue;
@@ -206,7 +207,7 @@ pub fn reject(tags: &[String]) {
 /// 带着这些标记的 ssh 登录上了：各台主机这次客户端答的密码、口令，交给调用的一方自己记（名单里的
 /// 主机按主机记，不按客户端，见 [`crate::dial`]）。
 pub fn learned(tags: &[String]) -> Vec<(String, String)> {
-    let mut entries = ENTRIES.lock().unwrap();
+    let mut entries = ENTRIES.locked();
     (tags.iter())
         .filter_map(|tag| {
             let entry = entries.get_mut(tag)?;
@@ -217,7 +218,7 @@ pub fn learned(tags: &[String]) -> Vec<(String, String)> {
 
 /// 带着这些标记的 ssh 里，自动回答过存着的密码、口令的是哪几台主机（没登录上时拿来判断是不是它错了）。
 pub fn used(tags: &[String]) -> Vec<String> {
-    let entries = ENTRIES.lock().unwrap();
+    let entries = ENTRIES.locked();
     (tags.iter())
         .filter_map(|tag| entries.get(tag))
         .filter(|entry| entry.used && entry.secret.is_some())
@@ -227,21 +228,18 @@ pub fn used(tags: &[String]) -> Vec<String> {
 
 /// 客户端断开了：它输入过的不留。
 pub fn drop_conn(conn: u64) {
-    TYPED.lock().unwrap().retain(|(owner, _), _| *owner != conn);
+    TYPED.locked().retain(|(owner, _), _| *owner != conn);
 }
 
 /// 这几台主机删了、登录变了（地址、用户名、私钥）、存着的清除了：各个客户端输入过的都不留，
 /// 不交给改过的主机。
 pub fn forget_hosts(hosts: &[String]) {
-    TYPED
-        .lock()
-        .unwrap()
-        .retain(|(_, host), _| !hosts.contains(host));
+    TYPED.locked().retain(|(_, host), _| !hosts.contains(host));
 }
 
 pub fn forget(tag: &str) {
-    ENTRIES.lock().unwrap().remove(tag);
-    KEYGEN.lock().unwrap().remove(tag);
+    ENTRIES.locked().remove(tag);
+    KEYGEN.locked().remove(tag);
 }
 
 /// 带着标记 `tag` 的 ssh 问了 `prompt`。不是这里登记的标记是 None。
@@ -252,13 +250,13 @@ pub fn reply(tag: &str, prompt: &str) -> Option<Reply> {
     if !tag.starts_with(PREFIX) {
         return None;
     }
-    if let Some(passphrase) = KEYGEN.lock().unwrap().get(tag) {
+    if let Some(passphrase) = KEYGEN.locked().get(tag) {
         return Some(match asks_new_passphrase(prompt) {
             true => Reply::Saved(passphrase.clone()),
             false => Reply::Refuse,
         });
     }
-    let mut entries = ENTRIES.lock().unwrap();
+    let mut entries = ENTRIES.locked();
     let entry = entries.get_mut(tag)?;
     let fits = !entry.used && asks_for(entry.kind, prompt);
     match (fits, entry.secret.clone()) {

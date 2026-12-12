@@ -6,6 +6,7 @@
 //! `systemd-inhibit --what=sleep … cat`，放开时关掉它的标准输入。挡不了（没有 systemd）的，原因报给
 //! 界面，下次又有会话干活时再试。
 
+use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -90,7 +91,7 @@ impl Awake {
         // 关着不数（数要列进程）
         let working = if on { working(shared) } else { 0 };
         let now = Instant::now();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.working = working;
         if working > 0 {
             state.last_working = Some(now);
@@ -123,7 +124,7 @@ impl Awake {
 
     /// `daemon.status` 里的这一项。
     pub fn status(&self, on: bool) -> fr_core::protocol::Awake {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         fr_core::protocol::Awake {
             on,
             working: if on { state.working } else { 0 },

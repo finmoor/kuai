@@ -3,6 +3,7 @@
 //! 有人订阅的仓库各一份 [`Model`]：监听到变化，合成一次重读（几个前端都订阅也只跑一遍），交给
 //! [`Events`] 比出改动推出去。没人订阅了就停掉监听、丢掉（[`Repos::tidy`]）。
 
+use crate::sync::LockExt as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -311,14 +312,14 @@ impl Model {
         out: &crate::out::Outbox,
         summary: bool,
     ) {
-        let _reading = self.reading.lock().unwrap();
+        let _reading = self.reading.locked();
         let now = Now::Items(self.items(summary));
         events.join_at(conn, id, out, (Topic::Repo, &self.line(summary)), now, None);
     }
 
     /// 现在的对象：只要头部的只有 `head`。
     pub fn items(&self, summary: bool) -> Vec<Item> {
-        let last = self.last.lock().unwrap().clone();
+        let last = self.last.locked().clone();
         let Some(last) = last else {
             return Vec::new();
         };
@@ -335,9 +336,9 @@ impl Model {
 
     /// 读一遍，推出去。读不了的留着上一份。
     fn refresh(&self, events: &Events) -> Result<()> {
-        let _reading = self.reading.lock().unwrap();
+        let _reading = self.reading.locked();
         let snapshot = Arc::new(read(&self.root, &self.fetch_head)?);
-        *self.last.lock().unwrap() = Some(snapshot);
+        *self.last.locked() = Some(snapshot);
         events.publish_at(
             Topic::Repo,
             &self.line(false),
@@ -350,7 +351,7 @@ impl Model {
     /// 监听到变化：后台读一遍。正在读的话读完再读一次，中间的变化合成一次。
     fn schedule(self: &Arc<Self>, events: &Arc<Events>) {
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.locked();
             if pending.0 {
                 pending.1 = true;
                 return;
@@ -363,7 +364,7 @@ impl Model {
                 if let Err(err) = model.refresh(&events) {
                     crate::daemon::log(&format!("{err:#}"));
                 }
-                let mut pending = model.pending.lock().unwrap();
+                let mut pending = model.pending.locked();
                 match std::mem::take(&mut pending.1) {
                     true => continue,
                     false => {
@@ -431,7 +432,7 @@ impl Repos {
 
     /// `path` 所在的仓库：（仓库根，`FETCH_HEAD`）。问过的记着；记着的目录没了重新问。
     fn locate(&self, path: &str) -> Result<(String, PathBuf)> {
-        let known = self.located.lock().unwrap().get(path).cloned();
+        let known = self.located.locked().get(path).cloned();
         if let Some((root, fetch_head)) = known
             && Path::new(&root).is_dir()
         {
@@ -444,7 +445,7 @@ impl Repos {
     /// 仓库时，原来的仓库根还在，记着的照样「对」，写会落到原来的仓库上。
     fn locate_now(&self, path: &str) -> Result<(String, PathBuf)> {
         let found = locate(path)?;
-        let mut located = self.located.lock().unwrap();
+        let mut located = self.located.locked();
         if located.len() > 1000 {
             located.clear();
         }
@@ -454,8 +455,8 @@ impl Repos {
 
     /// 订阅着的那份读到的（没订阅、还没读到的没有）。
     fn cached(&self, root: &str) -> Option<Arc<Snapshot>> {
-        let model = self.models.lock().unwrap().get(root).cloned()?;
-        model.last.lock().unwrap().clone()
+        let model = self.models.locked().get(root).cloned()?;
+        model.last.locked().clone()
     }
 
     /// 算历史版本要的：订阅着的用现成的，不然现读。
@@ -500,7 +501,7 @@ impl Repos {
     /// `repo.refresh`：订阅着的那份马上重读、推出去（正在读的读完再读一遍）；没人订阅的不用读。
     pub fn refresh(&self, path: &str) -> Result<()> {
         let (root, _) = self.locate(path)?;
-        let model = self.models.lock().unwrap().get(&root).cloned();
+        let model = self.models.locked().get(&root).cloned();
         match model {
             Some(model) => model.refresh(&self.events),
             None => Ok(()),
@@ -752,7 +753,7 @@ impl Repos {
     pub fn open(&self, path: &str) -> Result<Arc<Model>> {
         let (root, fetch_head) = self.locate(path)?;
         let (model, fresh) = {
-            let mut models = self.models.lock().unwrap();
+            let mut models = self.models.locked();
             match models.get(&root) {
                 Some(model) => (model.clone(), false),
                 None => {
@@ -774,9 +775,9 @@ impl Repos {
         }
         // 新建的读第一遍；别的订阅正在读第一遍的，`refresh` 等它读完再读。先看完再读：`refresh`
         // 也要拿 `last` 的锁
-        let empty = model.last.lock().unwrap().is_none();
+        let empty = model.last.locked().is_none();
         if empty && let Err(err) = model.refresh(&self.events) {
-            let still = model.last.lock().unwrap().is_none();
+            let still = model.last.locked().is_none();
             if still {
                 self.drop_model(&model.root);
                 return Err(err);
@@ -800,11 +801,8 @@ impl Repos {
                 }
             },
             move |reason| {
-                models.lock().unwrap().remove(&root);
-                located
-                    .lock()
-                    .unwrap()
-                    .retain(|_, (known, _)| *known != root);
+                models.locked().remove(&root);
+                located.locked().retain(|_, (known, _)| *known != root);
                 let error = ApiError::new(ErrorCode::Failed, reason);
                 for summary in [false, true] {
                     ended.close_at(Topic::Repo, &line(&root, summary), &error);
@@ -814,7 +812,7 @@ impl Repos {
         .with_context(|| tr("无法监听文件变化"));
         match watcher {
             Ok(watcher) => {
-                *model.watcher.lock().unwrap() = Some(watcher);
+                *model.watcher.locked() = Some(watcher);
                 Ok(())
             }
             Err(err) => {
@@ -825,7 +823,7 @@ impl Repos {
     }
 
     fn drop_model(&self, root: &str) {
-        self.models.lock().unwrap().remove(root);
+        self.models.locked().remove(root);
         for summary in [false, true] {
             self.events.forget(Topic::Repo, &line(root, summary));
         }
@@ -842,7 +840,7 @@ impl Repos {
         // 看和拿掉在同一把锁里，别人手上还拿着的（刚打开、还没登记订阅）不收：收了的话它登记上了
         // 也没人监听，一直停在第一份
         let idle: Vec<String> = {
-            let mut models = self.models.lock().unwrap();
+            let mut models = self.models.locked();
             let idle: Vec<String> = (models.values())
                 .filter(|model| {
                     Arc::strong_count(*model) == 1
@@ -983,7 +981,7 @@ mod tests {
         let repos = Arc::new(Repos::new(Arc::new(Events::default())));
         let model = repos.open(&path).unwrap();
         let staged = |model: &Model| {
-            let last = model.last.lock().unwrap().clone().unwrap();
+            let last = model.last.locked().clone().unwrap();
             let file = (last.items.iter()).find(|(kind, key, _)| *kind == "file" && key == "a.txt");
             file.is_some_and(|(_, _, value)| value.get("staged").is_some())
         };

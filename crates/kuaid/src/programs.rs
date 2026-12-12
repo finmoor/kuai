@@ -1,6 +1,7 @@
 //! `programs.status`（见 [`fr_core::programs`]）：像在终端里那样运行各家的 `--version` 和登录状态
 //! 命令，到 npm 上查最新的版本。几家一起问，读到的存 [`KEPT`]。
 
+use crate::sync::LockExt as _;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ static KEPT_STATUS: Mutex<Option<(Instant, Programs)>> = Mutex::new(None);
 /// 四家的情况；`refresh` 时不用存着的。
 pub fn status(refresh: bool) -> Programs {
     if !refresh
-        && let Some((at, kept)) = KEPT_STATUS.lock().unwrap().as_ref()
+        && let Some((at, kept)) = KEPT_STATUS.locked().as_ref()
         && at.elapsed() < KEPT
     {
         return kept.clone();
@@ -43,7 +44,7 @@ pub fn status(refresh: bool) -> Programs {
         node: node.join().unwrap_or_default(),
         items,
     };
-    *KEPT_STATUS.lock().unwrap() = Some((Instant::now(), programs.clone()));
+    *KEPT_STATUS.locked() = Some((Instant::now(), programs.clone()));
     programs
 }
 

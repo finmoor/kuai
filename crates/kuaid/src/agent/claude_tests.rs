@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::{Session, Sink};
+use crate::sync::LockExt as _;
 use fr_core::agent::{Info, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
@@ -34,7 +35,7 @@ fn feed(handler: &mut Handler, sink: &Sink, lines: &[Value]) -> Vec<Value> {
 }
 
 fn state(session: &Session) -> State {
-    session.core.lock().unwrap().state.clone()
+    session.core.locked().state.clone()
 }
 
 fn stream(event: Value) -> Value {
@@ -43,7 +44,7 @@ fn stream(event: Value) -> Value {
 
 /// 用户说了一句，开始一轮（会话那边做的）。
 fn start_turn(session: &Arc<Session>) {
-    let mut core = session.core.lock().unwrap();
+    let mut core = session.core.locked();
     core.turn += 1;
     core.base = Status::Running;
     let mut info = core.state.info.clone();
@@ -357,7 +358,7 @@ fn 排队的话交出去时成为新一轮() {
     start_turn(&session);
     // 干活时又说了一句：排着队
     {
-        let mut core = session.core.lock().unwrap();
+        let mut core = session.core.locked();
         let mut info = core.state.info.clone();
         info.queued.push(fr_core::agent::Queued {
             id: "u9".into(),
@@ -367,7 +368,7 @@ fn 排队的话交出去时成为新一轮() {
         });
         session.apply(&mut core, vec![fr_core::agent::Event::Info(Box::new(info))]);
     }
-    session.queued_bodies.lock().unwrap().insert(
+    session.queued_bodies.locked().insert(
         "u9".into(),
         Body::User {
             text: "接着".into(),
