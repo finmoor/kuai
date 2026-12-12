@@ -467,3 +467,26 @@ fn 假_acp_程序_新建会话页问模型_问完关掉会话() {
         .unwrap_err();
     assert!(err.to_string().contains(tr("预设里没有填 ACP 命令")));
 }
+
+#[test]
+fn 没装的_acp_程序_说怎么装() {
+    let Some(fake) = Fake::new("missing", "") else {
+        return;
+    };
+    let err = fake
+        .agents
+        .caps(&CapsAsk {
+            agent: Agent::Acp,
+            command: "kuai-no-such-acp-program --acp".into(),
+            refresh: true,
+        })
+        .unwrap_err();
+    let text = format!("{err:#}");
+    assert!(
+        text.contains(&super::acp::missing_program(
+            "kuai-no-such-acp-program",
+            cfg!(windows)
+        )),
+        "{text}"
+    );
+}

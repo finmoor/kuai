@@ -10,25 +10,15 @@ pub(super) struct MissingTool {
     install: Option<&'static str>,
 }
 
-/// 这一行是不是 shell 说找不到 `word` 这个命令。只认几种 shell 的固定说法，免得程序自己的输出里碰巧
-/// 有这几个字也报。
+/// 这一行是不是 shell 说找不到 `word` 这个命令（[`fr_core::programs::not_found_line`]）。
 pub(super) fn not_found_line(line: &str, word: &str) -> bool {
-    let lower = line.to_lowercase();
-    let word = word.to_lowercase();
-    lower.contains(&word)
-        && (lower.contains("command not found")
-            || lower.contains(": not found")
-            || lower.contains("is not recognized as")
-            || lower.contains("未找到命令")
-            || lower.contains("无法将")
-            || lower.contains("不会被识别为")
-            || lower.contains("不是内部或外部命令"))
+    fr_core::programs::not_found_line(line, word)
 }
 
 /// 常用的几个程序的安装命令，和装的时候要不要 npm：和「AI 程序」的安装按钮同一份
-/// （[`fr_core::programs::Program::install`]）。`windows` 是终端里的 shell 在 Windows 上。
+/// （[`fr_core::programs::install_for`]）。`windows` 是终端里的 shell 在 Windows 上。
 pub(super) fn install_command(word: &str, windows: bool) -> Option<(&'static str, bool)> {
-    fr_core::programs::Program::of_bin(word)?.install(windows)
+    fr_core::programs::install_for(word, windows)
 }
 
 /// 把 `%USERPROFILE%\.local\bin` 加进用户的 PATH。Windows 上 Claude Code 的官方安装脚本装在那里，

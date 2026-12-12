@@ -99,7 +99,7 @@ impl Place {
     }
 }
 
-/// 内置的预设。命令核对过的版本和出处见 `docs/design/terminal-presets/product-facts.md`。
+/// 内置的预设。命令核对过的版本和出处见 kuai-docs 的 `design/terminal-presets/product-facts.md`。
 pub fn builtins() -> Vec<Preset> {
     let preset = |id: &str, name: &str, command: &str, resume: &str, icon: &str| Preset {
         id: id.to_string(),
@@ -137,6 +137,25 @@ pub fn builtins() -> Vec<Preset> {
             "opencode",
         ),
         preset("agy", "Antigravity CLI", "agy", "agy -c", "antigravity"),
+        // 下面几家 Kuai 不认得它们的写法：开对话会话走通用的 ACP 驱动（`acp`），终端照旧运行命令
+        Preset {
+            acp: "qwen --acp".into(),
+            ..preset("qwen", "Qwen Code", "qwen", "qwen --continue", "sparkles")
+        },
+        Preset {
+            acp: "kimi acp".into(),
+            ..preset("kimi", "Kimi Code CLI", "kimi", "kimi --continue", "zap")
+        },
+        Preset {
+            acp: "copilot --acp".into(),
+            ..preset(
+                "copilot",
+                "GitHub Copilot CLI",
+                "copilot",
+                "copilot --continue",
+                "code",
+            )
+        },
     ]
 }
 
@@ -726,6 +745,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn 内置的_acp_程序开成对话走通用驱动() {
+        let all = builtins();
+        for id in ["qwen", "kimi", "copilot"] {
+            let preset = all.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Acp), "{id}");
+            assert!(crate::programs::install_for(&program_of(&preset.command), false).is_some());
+            assert!(crate::programs::install_for(&program_of(&preset.command), true).is_some());
+        }
+        assert_eq!(
+            all.iter().find(|p| p.id == "qwen").unwrap().chat_command(),
+            "qwen --acp"
+        );
+        // 认得的四家还是自己的驱动
+        let agy = all.iter().find(|p| p.id == "agy").unwrap();
+        assert_eq!(agy.chat_agent(), Some(crate::agent::Agent::Agy));
     }
 
     #[test]
