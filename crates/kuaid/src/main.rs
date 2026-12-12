@@ -102,7 +102,13 @@ fn main() {
     let args: Vec<&str> = match args.as_slice() {
         ["--home", home, rest @ ..]
             if rest.first().is_some_and(|flag| {
-                ["--spawn-daemon", "--task-start", logon::HELPER_FLAG].contains(flag)
+                [
+                    "--spawn-daemon",
+                    "--task-start",
+                    logon::HELPER_FLAG,
+                    logon::KEYS_FLAG,
+                ]
+                .contains(flag)
             }) =>
         {
             // SAFETY: 这时还没有开别的线程
@@ -166,6 +172,9 @@ fn main() {
         // 本机的 Kuai、命令行以管理员身份运行的：替没提权的常驻进程注册任务
         #[cfg(windows)]
         [logon::HELPER_FLAG, token] => logon::helper(token),
+        // 本机的 Kuai 以管理员身份运行的：替没提权的常驻进程改 administrators_authorized_keys
+        #[cfg(windows)]
+        [logon::KEYS_FLAG, token] => logon::keys_helper(token),
         // 其余的是命令行
         _ => std::process::exit(cli::run(raw)),
     };

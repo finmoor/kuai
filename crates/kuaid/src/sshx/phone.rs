@@ -239,6 +239,7 @@ pub fn request(dial: &Dial, method: &str, ask: SshJump) -> Result<serde_json::Va
                 id,
                 user: remote.user,
                 host_keys: remote.host_keys,
+                elevate: None,
             })?
         }
         m::SSH_PAIR_ALLOW => {

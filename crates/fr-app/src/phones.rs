@@ -17,6 +17,7 @@ use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::settings::PhoneJump;
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -162,6 +163,54 @@ fn pair_conn(app: &AppState, id: &str) -> Result<Arc<Connection>, String> {
     }
 }
 
+/// Windows 主机上要以管理员身份写 `administrators_authorized_keys`（本机的常驻进程没提权）：弹 UAC
+/// 照办，等它办完。在 UAC 里取消了是错误。
+async fn run_elevated(
+    conn: &Connection,
+    elevate: fr_core::protocol::Elevate,
+) -> anyhow::Result<()> {
+    let token = elevate.token.clone();
+    let (tx, rx) = futures::channel::oneshot::channel();
+    // UAC 等人点：在自己的线程上
+    let spawned = std::thread::Builder::new()
+        .name("kuai-uac".into())
+        .spawn(move || {
+            let _ = tx.send(fr_ui::elevate::run(&elevate.program, &elevate.args));
+        });
+    let ran = match spawned {
+        Ok(_) => rx.await.unwrap_or(Ok(false)),
+        Err(err) => Err(err.into()),
+    };
+    match ran {
+        Ok(true) => conn.pair_wait(&token, false).await,
+        other => {
+            let _ = conn.pair_wait(&token, true).await;
+            other?;
+            anyhow::bail!("{}", tr("已取消"))
+        }
+    }
+}
+
+/// 在 `conn` 那台登记临时密钥（`pair.start`），要以管理员身份写的弹 UAC。
+fn start_pair(
+    conn: &Arc<Connection>,
+    start: &Start,
+) -> BoxFuture<'static, anyhow::Result<fr_core::pair::Ticket>> {
+    let conn = conn.clone();
+    let call = conn.pair_start(start);
+    async move {
+        let mut ticket = call.await?;
+        if let Some(elevate) = ticket.elevate.take()
+            && let Err(err) = run_elevated(&conn, elevate).await
+        {
+            let _ = conn.pair_cancel(&ticket.id).await;
+            return Err(err);
+        }
+        Ok(ticket)
+    }
+    .boxed()
+}
+
 /// 跳板机：名单里的主机（装着常驻进程，配对那一套它自己做），或者 SSH 页的主机（不装常驻进程，存着
 /// 它的那台登录上去改它的 `authorized_keys`，见 [`fr_core::pair::SshJump`]）。
 #[derive(Clone)]
@@ -206,7 +255,7 @@ impl Jumper {
 
     fn start(&self, start: &Start) -> BoxFuture<'static, anyhow::Result<fr_core::pair::Ticket>> {
         match &self.ssh {
-            None => self.conn.pair_start(start),
+            None => start_pair(&self.conn, start),
             Some(host) => self.conn.ssh_pair_start(host, start),
         }
     }
@@ -227,7 +276,17 @@ impl Jumper {
 
     fn remove_phone(&self, key: &str) -> BoxFuture<'static, anyhow::Result<()>> {
         match &self.ssh {
-            None => self.conn.phone_remove(key),
+            None => {
+                let conn = self.conn.clone();
+                let call = conn.phone_remove(key);
+                async move {
+                    if let Some(elevate) = call.await?.elevate {
+                        run_elevated(&conn, elevate).await?;
+                    }
+                    Ok(())
+                }
+                .boxed()
+            }
             Some(host) => self.conn.ssh_phone_remove(host, key),
         }
     }
@@ -1378,8 +1437,7 @@ impl AddPhone {
                             forward: if is_jump { forward.clone() } else { Vec::new() },
                             jump_only: false,
                         };
-                        let ticket = conn
-                            .pair_start(&start)
+                        let ticket = start_pair(conn, &start)
                             .await
                             .map_err(|err| anyhow::anyhow!("{name}：{err:#}"))?;
                         let host_key = ticket.host_keys.first().cloned().ok_or_else(|| {

@@ -868,12 +868,23 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 移除手机的公钥（`phone.remove`）。
-    pub fn phone_remove(&self, key: &str) -> BoxFuture<'static, Result<()>> {
+    /// 移除手机的公钥（`phone.remove`）。要以管理员身份办的，回答里带着要运行的（再用
+    /// [`Self::pair_wait`] 等它）。
+    pub fn phone_remove(&self, key: &str) -> BoxFuture<'static, Result<fr_core::pair::Removed>> {
         let remove = fr_core::pair::Remove {
             key: key.to_string(),
         };
         let call = self.call(m::PHONE_REMOVE, json!(remove), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 等以管理员身份代写公钥的那件办完（`pair.wait`）；`cancel` 是在 UAC 里取消了。
+    pub fn pair_wait(&self, token: &str, cancel: bool) -> BoxFuture<'static, Result<()>> {
+        let wait = fr_core::pair::Wait {
+            token: token.to_string(),
+            cancel,
+        };
+        let call = self.call(m::PAIR_WAIT, json!(wait), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 

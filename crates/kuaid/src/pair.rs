@@ -6,7 +6,9 @@
 //!
 //! 公钥写在 sshd 读的 `authorized_keys`：用户主目录的 `.ssh/authorized_keys`（测试实例也是真的这一个，
 //! sshd 只认它）；Windows 上管理员组的账户是 `C:\ProgramData\ssh\administrators_authorized_keys`，要
-//! 提权才能写。
+//! 提权才能写。常驻进程没提权（一律普通权限，见 `logon::task`）时交给提权的进程代办（[`KeysEdit`]）：
+//! 经提权的转接程序来的（管理员经 ssh 登录）交给它，本机的 Kuai 弹 UAC（[`Origin`]）。手机用临时密钥
+//! 登录后运行的 `kuai --pair` 在管理员的 ssh 会话里，本来就提权。
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -91,6 +93,51 @@ fn new_id() -> String {
 
 // ---------- authorized_keys ----------
 
+/// 发请求的那一头：Windows 上管理员账户的常驻进程没提权时，看谁能替它写公钥（见 [`helper`]）。
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Origin {
+    /// 经提权的进程来的（管理员经 ssh 登录的转接程序，或以管理员身份运行的 Kuai）：交给提权的转接程序
+    pub elevated: bool,
+    /// 从这台电脑的桌面来的（本机的 Kuai）：弹 UAC
+    pub interactive: bool,
+}
+
+/// 写 sshd 读的公钥文件要提权的进程代办：Windows 上管理员组的账户，常驻进程没提权。
+fn needs_help() -> bool {
+    #[cfg(windows)]
+    return admin_account() && !crate::win::elevated();
+    #[cfg(not(windows))]
+    false
+}
+
+/// 谁来代办（[`needs_help`] 时）。
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Helper {
+    /// 提权的转接程序
+    Broker,
+    /// 本机的 Kuai 以管理员身份运行 `kuai --keys-task`（弹 UAC）
+    Uac,
+}
+
+#[cfg(windows)]
+fn helper(origin: Origin) -> Option<Helper> {
+    if origin.elevated && crate::logon::keys_broker() {
+        Some(Helper::Broker)
+    } else if origin.interactive {
+        Some(Helper::Uac)
+    } else {
+        None
+    }
+}
+
+/// 写不了、又没人代办时的说法。
+#[cfg(windows)]
+fn needs_admin() -> String {
+    tr("写入 administrators_authorized_keys 需要管理员权限").to_string()
+}
+
 /// sshd 读的 `authorized_keys`。
 fn authorized_keys() -> Result<PathBuf> {
     #[cfg(windows)]
@@ -104,16 +151,20 @@ fn authorized_keys() -> Result<PathBuf> {
         .join("authorized_keys"))
 }
 
-/// Windows：账户在管理员组里（sshd 默认给这组用 `administrators_authorized_keys`）。
+/// Windows：账户在管理员组里（sshd 默认给这组用 `administrators_authorized_keys`）。没提权的进程里
+/// 这一组是「仅用于拒绝」，也列着。只问一次。
 #[cfg(windows)]
 fn admin_account() -> bool {
-    use std::os::windows::process::CommandExt as _;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("whoami")
-        .args(["/groups", "/fo", "csv"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("S-1-5-32-544"))
+    static ADMIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ADMIN.get_or_init(|| {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("whoami")
+            .args(["/groups", "/fo", "csv"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("S-1-5-32-544"))
+    })
 }
 
 /// 一行的公钥（类型和内容），前面的选项、后面的注释不要。
@@ -148,13 +199,7 @@ fn read_lines(path: &Path) -> Result<Vec<String>> {
 /// 整份写回。Linux 上先写临时文件再改名（sshd 不会读到写了一半的）；Windows 上照写原文件，留着它的
 /// 权限（`administrators_authorized_keys` 只许 SYSTEM 和管理员，不然 sshd 不认）。
 fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
-    let failed = || {
-        #[cfg(windows)]
-        if path.starts_with(r"C:\ProgramData") {
-            return tr("无法写入 administrators_authorized_keys。请在 Windows 主机上以管理员身份运行常驻进程。").to_string();
-        }
-        tf!("无法写入 {path}", path = path.display())
-    };
+    let failed = || tf!("无法写入 {path}", path = path.display());
     let mut text = lines.join("\n");
     if !text.is_empty() {
         text.push('\n');
@@ -178,6 +223,12 @@ fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(failed)?;
         }
+        // 原来是 CRLF 的照旧（照 Windows 上的文档手动建的多半是）
+        let crlf = std::fs::read(path).is_ok_and(|old| old.windows(2).any(|pair| pair == b"\r\n"));
+        let text = match crlf {
+            true => text.replace('\n', "\r\n"),
+            false => text,
+        };
         std::fs::write(path, text).with_context(failed)
     }
 }
@@ -205,6 +256,168 @@ fn remove_lines(remove: impl Fn(&str) -> bool) -> Result<usize> {
 
 fn is_pair_line(line: &str, id: &str) -> bool {
     comment_of(line) == format!("{PAIR_MARK}{id}")
+}
+
+/// 临时密钥那一行：`kuai --pair <编号>` 之外什么也不能运行；`forward` 不空的（跳板机）只许转发到这些
+/// 地址。
+fn pair_line(id: &str, key: &str, forward: &[String]) -> Result<String> {
+    record_path(id)?;
+    if !pair::phone_key_ok(key) {
+        bail!("{}", tr("临时公钥格式无效"));
+    }
+    let address_ok = |address: &String| {
+        !address.is_empty()
+            && address
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c))
+    };
+    if !forward.iter().all(address_ok) {
+        bail!("{}", tr("地址格式无效"));
+    }
+    let key = key_of(key).unwrap_or_default();
+    let command = pair_command(id)?.replace('"', "\\\"");
+    let options = match forward.is_empty() {
+        true => format!("restrict,command=\"{command}\""),
+        false => format!("{},command=\"{command}\"", forward_options(forward, true)),
+    };
+    Ok(format!("{options} {key} {PAIR_MARK}{id}"))
+}
+
+/// 交给提权的进程办的改动（`administrators_authorized_keys`）。它只认这几种、行自己拼：加一行临时
+/// 密钥、按编号删临时密钥、按公钥删手机的行；别的行不碰。顺手删掉用过、作废、过期了的临时密钥。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeysEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_pair: Option<PairKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_pairs: Vec<String>,
+    /// 手机的公钥（类型和内容）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_phones: Vec<String>,
+}
+
+/// 一行临时密钥（见 [`pair_line`]）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PairKey {
+    pub id: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forward: Vec<String>,
+}
+
+/// [`KeysEdit`] 办完：改完以后 Kuai 的那些行（手机、临时密钥），删了几行手机的。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeysDone {
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub removed: usize,
+}
+
+/// 办 [`KeysEdit`]（自己写得了 `authorized_keys` 的进程：提权的转接程序、`kuai --keys-task`）。
+pub fn apply(edit: &KeysEdit) -> Result<KeysDone> {
+    let path = authorized_keys()?;
+    let before = read_lines(&path)?;
+    let added = (edit.add_pair.as_ref())
+        .map(|add| pair_line(&add.id, &add.key, &add.forward))
+        .transpose()?;
+    let (lines, removed) = edited(&before, edit, added, stale_pair_line);
+    if lines != before {
+        write_lines(&path, &lines)?;
+    }
+    forget_finished();
+    Ok(KeysDone {
+        lines: lines.into_iter().filter(|line| kuai_line(line)).collect(),
+        removed,
+    })
+}
+
+/// [`apply`] 改出来的样子和删了几行手机的：`added` 是要加的临时密钥那一行，`stale` 认用不着了的
+/// 临时密钥。别的行原样留着。
+fn edited(
+    before: &[String],
+    edit: &KeysEdit,
+    added: Option<String>,
+    stale: impl Fn(&str) -> bool,
+) -> (Vec<String>, usize) {
+    let drop_phones: Vec<String> = edit
+        .drop_phones
+        .iter()
+        .filter_map(|key| key_of(key))
+        .collect();
+    let adding = edit.add_pair.as_ref().map(|add| add.id.as_str());
+    let mut removed = 0;
+    let mut lines: Vec<String> = before
+        .iter()
+        .filter(|line| {
+            let phone = comment_of(line).starts_with(PHONE_MARK)
+                && key_of(line).is_some_and(|key| drop_phones.contains(&key));
+            removed += usize::from(phone);
+            !phone
+                && !stale(line)
+                && !(edit.drop_pairs.iter().map(String::as_str))
+                    .chain(adding)
+                    .any(|id| is_pair_line(line, id))
+        })
+        .cloned()
+        .collect();
+    lines.extend(added);
+    (lines, removed)
+}
+
+/// Kuai 写的行：手机的公钥、临时密钥。
+fn kuai_line(line: &str) -> bool {
+    let comment = comment_of(line);
+    comment.starts_with(PHONE_MARK) || comment.starts_with(PAIR_MARK)
+}
+
+/// 用不着了的临时密钥：这次配对已经不在等手机（用过、作废、过期）。进度文件不在的不动（可能是测试
+/// 实例的，它们共用 sshd 读的这一个文件）。
+fn stale_pair_line(line: &str) -> bool {
+    let Some(id) = comment_of(line).strip_prefix(PAIR_MARK).map(str::to_string) else {
+        return false;
+    };
+    load(&id).is_ok_and(|record| record.phase != Phase::Waiting || record.expires < now())
+}
+
+/// 结束了很久的配对：进度文件删掉（它的临时密钥 [`apply`] 已经删了）。
+fn forget_finished() {
+    let Ok(entries) = std::fs::read_dir(dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let finished = std::fs::read_to_string(entry.path())
+            .ok()
+            .and_then(|text| serde_json::from_str::<Record>(&text).ok())
+            .is_some_and(|record| record.expires + TTL < now());
+        if finished {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// 要提权的进程代办 `edit`（[`needs_help`] 时）：交给转接程序的等它办完；弹 UAC 的返回要客户端照着
+/// 运行的（之后客户端用 `pair.wait` 等结果）。
+#[cfg(windows)]
+fn delegate(
+    edit: KeysEdit,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<std::result::Result<KeysDone, fr_core::protocol::Elevate>> {
+    match helper(origin) {
+        Some(Helper::Broker) => Ok(Ok(crate::logon::keys_by_broker(edit, stopped)?)),
+        Some(Helper::Uac) => Ok(Err(crate::logon::keys_by_uac(edit)?)),
+        None => bail!("{}", needs_admin()),
+    }
+}
+
+#[cfg(not(windows))]
+fn delegate(
+    edit: KeysEdit,
+    _origin: Origin,
+    _stopped: &dyn Fn() -> bool,
+) -> Result<std::result::Result<KeysDone, fr_core::protocol::Elevate>> {
+    Ok(Ok(apply(&edit)?))
 }
 
 /// 跳板机上的限制：只许转发到这些地址，不能开 shell、不能开反向端口（见计划.md「密钥都限定用途」）。
@@ -269,17 +482,75 @@ fn pair_command(id: &str) -> Result<String> {
     }
 }
 
-/// 主机公钥：手机优先用的排前面（ed25519、ECDSA；手机不用 RSA）。
+/// 主机公钥：手机优先用的排前面（ed25519、ECDSA；手机不用 RSA）。读不了文件的向本机的 sshd 要：
+/// Windows 上这几个文件常常只许管理员读，没提权的常驻进程、普通账户都读不了。
 fn host_keys() -> Vec<String> {
     let dir = match cfg!(windows) {
         true => PathBuf::from(r"C:\ProgramData\ssh"),
         false => PathBuf::from("/etc/ssh"),
     };
-    ["ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub"]
+    let read: Vec<String> = ["ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub"]
         .iter()
         .filter_map(|name| std::fs::read_to_string(dir.join(name)).ok())
         .filter_map(|text| key_of(text.trim()))
-        .collect()
+        .collect();
+    match read.is_empty() {
+        true => scan_host_keys(dir.join("sshd_config")),
+        false => read,
+    }
+}
+
+/// 向本机的 sshd 要主机公钥（`ssh-keyscan`，谁都能要）；端口照 `config`，没写是 22。
+fn scan_host_keys(config: PathBuf) -> Vec<String> {
+    let port = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| sshd_port(&text))
+        .unwrap_or(22);
+    let name = match cfg!(windows) {
+        true => "ssh-keyscan.exe",
+        false => "ssh-keyscan",
+    };
+    let mut cmd = std::process::Command::new(fr_core::ssh::program().with_file_name(name));
+    cmd.args([
+        "-T",
+        "5",
+        "-t",
+        "ed25519,ecdsa",
+        "-p",
+        &port.to_string(),
+        "127.0.0.1",
+    ])
+    .stdin(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    fr_core::ssh::no_window(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    scanned_keys(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `sshd_config` 里的端口（第一个 `Port`）。
+fn sshd_port(config: &str) -> Option<u16> {
+    config.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some(word), Some(port)) if word.eq_ignore_ascii_case("port") => port.parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+/// `ssh-keyscan` 的输出里的公钥，ed25519 排前面。
+fn scanned_keys(text: &str) -> Vec<String> {
+    let mut keys: Vec<String> = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(key_of)
+        .filter(|key| key.starts_with("ssh-ed25519 ") || key.starts_with("ecdsa-"))
+        .collect();
+    keys.sort_by_key(|key| !key.starts_with("ssh-ed25519 "));
+    keys.dedup();
+    keys
 }
 
 /// 当前账户的名字（手机用它登录）。
@@ -303,12 +574,15 @@ fn user_name() -> String {
     }
 }
 
-/// 过期了的配对：删掉临时密钥那一行和进度文件。
+/// 过期了的配对：删掉临时密钥那一行和进度文件。要提权才写得了公钥的（[`needs_help`]）只改进度：
+/// 那一行留着（只能运行 `kuai --pair`，它认得已过期），下次提权的进程改公钥时删（[`apply`]），
+/// 进度文件也由它删。
 fn sweep() {
     let Ok(entries) = std::fs::read_dir(dir()) else {
         return;
     };
     let now = now();
+    let direct = !needs_help();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(record) = std::fs::read_to_string(&path)
@@ -319,10 +593,14 @@ fn sweep() {
         };
         // 完了的留一会儿，电脑上看得到结果
         if record.expires + TTL < now {
-            let _ = remove_lines(|line| is_pair_line(line, &record.id));
-            let _ = std::fs::remove_file(&path);
+            if direct {
+                let _ = remove_lines(|line| is_pair_line(line, &record.id));
+                let _ = std::fs::remove_file(&path);
+            }
         } else if record.expires < now && record.phase == Phase::Waiting {
-            let _ = remove_lines(|line| is_pair_line(line, &record.id));
+            if direct {
+                let _ = remove_lines(|line| is_pair_line(line, &record.id));
+            }
             let _ = save(&Record {
                 phase: Phase::Expired,
                 ..record
@@ -333,8 +611,13 @@ fn sweep() {
 
 // ---------- 电脑经常驻进程调的 ----------
 
-/// `pair.*`、`phone.*` 请求。
-pub fn request(method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+/// `pair.*`、`phone.*` 请求。`origin`：谁发来的（要提权代办时看）；`stopped`：客户端取消、断开了。
+pub fn request(
+    method: &str,
+    params: serde_json::Value,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<serde_json::Value> {
     use fr_core::protocol::method as m;
     let id = || -> Result<String> {
         Ok(params
@@ -344,95 +627,137 @@ pub fn request(method: &str, params: serde_json::Value) -> Result<serde_json::Va
             .to_string())
     };
     Ok(match method {
-        m::PAIR_CHECK => serde_json::to_value(check())?,
-        m::PAIR_START => serde_json::to_value(start(&serde_json::from_value(params)?)?)?,
+        m::PAIR_CHECK => serde_json::to_value(check(origin))?,
+        m::PAIR_START => {
+            serde_json::to_value(start(&serde_json::from_value(params)?, origin, stopped)?)?
+        }
         m::PAIR_LIST => serde_json::to_value(list())?,
+        m::PAIR_WAIT => serde_json::to_value(wait(
+            &serde_json::from_value::<pair::Wait>(params)?,
+            stopped,
+        )?)?,
         m::PAIR_ANSWER => {
             answer(&serde_json::from_value::<Answer>(params)?)?;
             serde_json::json!({})
         }
         m::PAIR_CANCEL => {
-            cancel(&id()?)?;
+            cancel(&id()?, origin, stopped)?;
             serde_json::json!({})
         }
         m::PAIR_PROBE => {
             probe(&serde_json::from_value::<Probe>(params)?)?;
             serde_json::json!({})
         }
-        m::PHONE_LIST => serde_json::to_value(phones()?)?,
+        m::PHONE_LIST => serde_json::to_value(phones(origin, stopped)?)?,
         m::PHONE_REMOVE => {
             let remove = serde_json::from_value::<pair::Remove>(params)?;
-            serde_json::json!({ "removed": remove_phone(&remove.key)? })
+            serde_json::to_value(remove_phone(&remove.key, origin, stopped)?)?
         }
         _ => bail!("unknown method {method}"),
     })
 }
 
-/// `pair.check`：能不能写 `authorized_keys`。不写东西：已有的文件试着以追加方式打开。
-pub fn check() -> fr_core::pair::Check {
-    let problem = authorized_keys().err().map(|err| format!("{err:#}")).or_else(|| {
-        let path = authorized_keys().ok()?;
-        let opened = std::fs::OpenOptions::new().append(true).open(&path);
-        match opened {
-            Ok(_) => None,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !cfg!(windows) => None,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // Windows：没装 OpenSSH 服务端就没有 C:\ProgramData\ssh
-                let dir = path.parent()?;
-                match dir.exists() || !path.starts_with(r"C:\ProgramData") {
-                    true => None,
+/// `pair.check`：能不能写 `authorized_keys`。不写东西：已有的文件试着以追加方式打开；要提权代办的
+/// 看有没有人代办。
+pub fn check(origin: Origin) -> fr_core::pair::Check {
+    let problem = authorized_keys()
+        .err()
+        .map(|err| format!("{err:#}"))
+        .or_else(|| {
+            let path = authorized_keys().ok()?;
+            #[cfg(windows)]
+            if needs_help() {
+                return match path.parent().is_some_and(Path::exists) {
                     false => Some(tr("此主机未运行 SSH 服务").to_string()),
-                }
+                    true => helper(origin).is_none().then(needs_admin),
+                };
             }
-            Err(_) if path.starts_with(r"C:\ProgramData") => Some(
-                tr("无法写入 administrators_authorized_keys。请在 Windows 主机上以管理员身份运行常驻进程。")
-                    .to_string(),
-            ),
-            Err(err) => Some(tf!("无法写入 {path}：{err}", path = path.display(), err = err)),
-        }
-    });
+            let _ = origin;
+            let opened = std::fs::OpenOptions::new().append(true).open(&path);
+            match opened {
+                Ok(_) => None,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound && !cfg!(windows) => None,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    // Windows：没装 OpenSSH 服务端就没有 C:\ProgramData\ssh
+                    let dir = path.parent()?;
+                    match dir.exists() || !path.starts_with(r"C:\ProgramData") {
+                        true => None,
+                        false => Some(tr("此主机未运行 SSH 服务").to_string()),
+                    }
+                }
+                Err(err) => Some(tf!(
+                    "无法写入 {path}：{err}",
+                    path = path.display(),
+                    err = err
+                )),
+            }
+        });
     fr_core::pair::Check {
         problem,
         user: user_name(),
     }
 }
 
-/// `pair.start`：登记临时密钥。
-pub fn start(start: &Start) -> Result<Ticket> {
+/// `pair.start`：登记临时密钥。要提权代办、弹 UAC 的，回答里带着要客户端运行的（[`Ticket::elevate`]）。
+pub fn start(start: &Start, origin: Origin, stopped: &dyn Fn() -> bool) -> Result<Ticket> {
     sweep();
     if !pair::phone_key_ok(&start.key) {
         bail!("{}", tr("临时公钥格式无效"));
     }
     let id = new_id();
     let key = key_of(&start.key).unwrap_or_default();
-    let command = pair_command(&id)?.replace('"', "\\\"");
-    let options = match start.forward.is_empty() {
-        true => format!("restrict,command=\"{command}\""),
-        false => format!(
-            "{},command=\"{command}\"",
-            forward_options(&start.forward, true)
-        ),
-    };
-    add_line(&format!("{options} {key} {PAIR_MARK}{id}"), |_| false)?;
     let record = Record {
         id: id.clone(),
         batch: start.batch.clone(),
-        temp_key: key,
+        temp_key: key.clone(),
         forward: start.forward.clone(),
         jump_only: start.jump_only && !start.forward.is_empty(),
         expires: now() + TTL,
         phase: Phase::Waiting,
     };
-    if let Err(err) = save(&record) {
-        let _ = remove_lines(|line| is_pair_line(line, &id));
-        return Err(err);
-    }
+    // 先存进度：代办的进程照它认哪些临时密钥还有用
+    save(&record)?;
+    let added = match needs_help() {
+        false => pair_line(&id, &key, &start.forward)
+            .and_then(|line| add_line(&line, |_| false))
+            .map(|()| None),
+        true => {
+            let edit = KeysEdit {
+                add_pair: Some(PairKey {
+                    id: id.clone(),
+                    key: key.clone(),
+                    forward: start.forward.clone(),
+                }),
+                ..KeysEdit::default()
+            };
+            delegate(edit, origin, stopped).map(Result::err)
+        }
+    };
+    let elevate = match added {
+        Ok(elevate) => elevate,
+        Err(err) => {
+            let _ = std::fs::remove_file(record_path(&id)?);
+            return Err(err);
+        }
+    };
     crate::daemon::log(&format!("添加手机：登记了临时密钥 {id}"));
     Ok(Ticket {
         id,
         user: user_name(),
         host_keys: host_keys(),
+        elevate,
     })
+}
+
+/// `pair.wait`：等弹 UAC 代办的那件（`cancel` 是不办了）。
+pub fn wait(ask: &pair::Wait, stopped: &dyn Fn() -> bool) -> Result<KeysDone> {
+    #[cfg(windows)]
+    return crate::logon::keys_wait(&ask.token, ask.cancel, stopped);
+    #[cfg(not(windows))]
+    {
+        let _ = (ask, stopped);
+        bail!("{}", tr("操作已失效。请重试。"))
+    }
 }
 
 /// `pair.list`：这台上的配对（过期很久的已经清掉）。
@@ -464,14 +789,31 @@ pub fn answer(answer: &Answer) -> Result<()> {
     save(&record)
 }
 
-/// `pair.cancel`：作废（电脑上关掉对话框、点了作废）。还没用的临时密钥删掉。
-pub fn cancel(id: &str) -> Result<()> {
-    let _ = remove_lines(|line| is_pair_line(line, id));
+/// `pair.cancel`：作废（电脑上关掉对话框、点了作废）。还没用的临时密钥删掉；要提权代办的交给转接
+/// 程序删，没有转接程序的留着（只能运行 `kuai --pair`，它认得已作废），下次代办时删。
+pub fn cancel(id: &str, origin: Origin, stopped: &dyn Fn() -> bool) -> Result<()> {
+    if !needs_help() {
+        let _ = remove_lines(|line| is_pair_line(line, id));
+    }
+    #[cfg(windows)]
+    let broker = needs_help() && helper(origin) == Some(Helper::Broker);
+    #[cfg(not(windows))]
+    let broker = {
+        let _ = (origin, stopped);
+        false
+    };
     if let Ok(mut record) = load(id)
         && matches!(record.phase, Phase::Waiting | Phase::Asked { .. })
     {
         record.phase = Phase::Expired;
         save(&record)?;
+    }
+    if broker {
+        let edit = KeysEdit {
+            drop_pairs: vec![id.to_string()],
+            ..KeysEdit::default()
+        };
+        let _ = delegate(edit, origin, stopped);
     }
     Ok(())
 }
@@ -505,9 +847,23 @@ pub fn probe(probe: &Probe) -> Result<()> {
     Ok(())
 }
 
-/// `phone.list`：`authorized_keys` 里手机的公钥。
-pub fn phones() -> Result<Vec<Phone>> {
-    let lines = read_lines(&authorized_keys()?)?;
+/// `phone.list`：`authorized_keys` 里手机的公钥。要提权代办、自己又读不了的交给转接程序读。
+pub fn phones(origin: Origin, stopped: &dyn Fn() -> bool) -> Result<Vec<Phone>> {
+    let path = authorized_keys()?;
+    let lines = match read_lines(&path) {
+        Ok(lines) => lines,
+        #[cfg(windows)]
+        Err(_) if needs_help() && helper(origin) == Some(Helper::Broker) => {
+            match delegate(KeysEdit::default(), origin, stopped)? {
+                Ok(done) => done.lines,
+                Err(_) => bail!("{}", needs_admin()),
+            }
+        }
+        Err(err) => {
+            let _ = (origin, stopped);
+            return Err(err);
+        }
+    };
     Ok(lines
         .iter()
         .filter_map(|line| {
@@ -522,14 +878,39 @@ pub fn phones() -> Result<Vec<Phone>> {
         .collect())
 }
 
-/// `phone.remove`：删掉这把公钥（带手机注释的行）。
-pub fn remove_phone(key: &str) -> Result<usize> {
+/// `phone.remove`：删掉这把公钥（带手机注释的行）。要提权代办、弹 UAC 的，回答里带着要客户端运行的。
+pub fn remove_phone(
+    key: &str,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<pair::Removed> {
     let key = key_of(key).unwrap_or_default();
-    let removed = remove_lines(|line| {
-        comment_of(line).starts_with(PHONE_MARK) && key_of(line).as_deref() == Some(key.as_str())
-    })?;
+    let removed = match needs_help() {
+        false => remove_lines(|line| {
+            comment_of(line).starts_with(PHONE_MARK)
+                && key_of(line).as_deref() == Some(key.as_str())
+        })?,
+        true => {
+            let edit = KeysEdit {
+                drop_phones: vec![key],
+                ..KeysEdit::default()
+            };
+            match delegate(edit, origin, stopped)? {
+                Ok(done) => done.removed,
+                Err(elevate) => {
+                    return Ok(pair::Removed {
+                        removed: 0,
+                        elevate: Some(elevate),
+                    });
+                }
+            }
+        }
+    };
     crate::daemon::log(&format!("添加手机：移除了 {removed} 行手机公钥"));
-    Ok(removed)
+    Ok(pair::Removed {
+        removed,
+        elevate: None,
+    })
 }
 
 // ---------- 手机连上来（sshd 拉起） ----------
@@ -698,6 +1079,78 @@ mod tests {
             forward_options(&["10.0.0.2:22".into()], false),
             "restrict,port-forwarding,permitopen=\"10.0.0.2:22\""
         );
+    }
+
+    #[test]
+    fn 代办的改动_只动_kuai_的行() {
+        let key = |n: &str| format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{n:0>40}");
+        let user = format!("{} me@desktop", key("1"));
+        let phone = format!("{} {PHONE_MARK}Pixel", key("2"));
+        let other_phone = format!("{} {PHONE_MARK}iQOO", key("3"));
+        let pair = |id: &str| format!("restrict,command=\"x\" {} {PAIR_MARK}{id}", key("4"));
+        let before = vec![
+            user.clone(),
+            phone,
+            other_phone.clone(),
+            pair("a1"),
+            pair("b2"),
+            pair("c3"),
+            pair("d4"),
+        ];
+        let edit = KeysEdit {
+            add_pair: Some(PairKey {
+                id: "d4".into(),
+                key: key("5"),
+                forward: Vec::new(),
+            }),
+            drop_pairs: vec!["c3".into()],
+            drop_phones: vec![format!("{} 带注释也认", key("2"))],
+        };
+        let (lines, removed) = edited(&before, &edit, Some("NEW d4".into()), |line| {
+            is_pair_line(line, "a1")
+        });
+        assert_eq!(removed, 1);
+        // 用户自己的行、别的手机、还在等的临时密钥留着；用过的、要删的、同编号旧的去掉，新的加在后面
+        assert_eq!(
+            lines,
+            vec![user, other_phone, pair("b2"), "NEW d4".to_string()]
+        );
+        // 什么都不改：原样
+        let (same, removed) = edited(&before, &KeysEdit::default(), None, |_| false);
+        assert_eq!((same, removed), (before, 0));
+    }
+
+    #[test]
+    fn 临时密钥行_编号_公钥_地址不对的不写() {
+        let key = format!("ssh-ed25519 {}", "A".repeat(68));
+        let line = pair_line("a1", &key, &[]).unwrap();
+        assert!(line.starts_with("restrict,command=\""), "{line}");
+        assert!(line.ends_with(&format!("{key} {PAIR_MARK}a1")), "{line}");
+        let jump = pair_line("a1", &key, &["10.0.0.2:22".into(), "[fd00::2]:22".into()]).unwrap();
+        assert!(
+            jump.starts_with("restrict,port-forwarding,permitopen=\"10.0.0.2:22\""),
+            "{jump}"
+        );
+        assert!(pair_line("../x", &key, &[]).is_err());
+        assert!(pair_line("a1", "ssh-rsa AAAA", &[]).is_err());
+        for bad in ["10.0.0.2:22\",command=\"x", "a b:22", ""] {
+            assert!(pair_line("a1", &key, &[bad.to_string()]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 向_sshd_要的主机公钥_ed25519_在前() {
+        let text = "# 127.0.0.1:22 SSH-2.0-OpenSSH_for_Windows_9.5\n\
+                    127.0.0.1 ecdsa-sha2-nistp256 AAAAE2Vj\n\
+                    # 127.0.0.1:22 SSH-2.0-OpenSSH_for_Windows_9.5\n\
+                    127.0.0.1 ssh-ed25519 AAAAC3Nz\n\
+                    127.0.0.1 ssh-rsa AAAAB3Nz\n";
+        assert_eq!(
+            scanned_keys(text),
+            ["ssh-ed25519 AAAAC3Nz", "ecdsa-sha2-nistp256 AAAAE2Vj"]
+        );
+        assert_eq!(sshd_port("#Port 22\nPort 2222\nPort 22\n"), Some(2222));
+        assert_eq!(sshd_port("#Port 22\n"), None);
     }
 
     #[test]

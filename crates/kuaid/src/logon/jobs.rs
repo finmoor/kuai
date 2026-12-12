@@ -1,9 +1,10 @@
-//! 要以管理员身份办的活。常驻进程没提权（本机 Kuai 起的）时注册不了开机触发器，密码交给提权的
-//! 进程去注册：
+//! 要以管理员身份办的活。常驻进程没提权（本机 Kuai 起的）时注册不了开机触发器、写不了
+//! `administrators_authorized_keys`，交给提权的进程去办（活的内容是 `W`：密码、公钥的改动；结果是 `R`）：
 //!
 //! - 提权的转接程序：管理员经 ssh 来的（ssh 会话本来就提权），或者以管理员身份运行的 Kuai 起的，
 //!   一连上就来等活（不带编号领，[`Jobs::take`]）。
-//! - 本机 Kuai 以管理员身份运行的 `kuai --logon-task <编号>`（弹 UAC）：只领那一件。
+//! - 本机 Kuai 以管理员身份运行的 `kuai --logon-task <编号>`、`kuai --keys-task <编号>`（弹 UAC）：
+//!   只领那一件。
 //!
 //! 领了的办完报结果（[`Jobs::finish`]），交活的等这个结果（[`Jobs::wait`]）。活只在内存里，过了期限
 //! 没办完就算失败，连同密码删掉；清除密码时没领的删掉、领走的作废（[`Jobs::revoke_all`]）。
@@ -18,41 +19,52 @@ use fr_core::i18n::tr;
 /// 等的时候隔多久看一眼停没停
 const TICK: Duration = Duration::from_millis(250);
 
-#[derive(Default)]
-pub struct Jobs {
-    inner: Mutex<Inner>,
+pub struct Jobs<W, R = ()> {
+    inner: Mutex<Inner<W, R>>,
     changed: Condvar,
 }
 
-#[derive(Default)]
-struct Inner {
-    jobs: HashMap<String, Job>,
+impl<W, R> Default for Jobs<W, R> {
+    fn default() -> Self {
+        Jobs {
+            inner: Mutex::new(Inner {
+                jobs: HashMap::new(),
+                brokers: 0,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+struct Inner<W, R> {
+    jobs: HashMap<String, Job<W, R>>,
     /// 在等活的转接程序
     brokers: usize,
 }
 
-struct Job {
-    password: String,
+struct Job<W, R> {
+    /// 活的内容（密码这样的领走、作废、过期就清掉）
+    work: W,
     /// 转接程序能领；不然只给拿着编号来领的
     open: bool,
-    state: State,
+    state: State<R>,
     deadline: Instant,
     /// 领走以后作废了（清除了密码、交活的不等了）：报结果时删掉，不留给谁
     void: bool,
 }
 
-enum State {
+enum State<R> {
     Waiting,
     Taken,
-    Done(Result<(), String>),
+    Done(Result<R, String>),
 }
 
-impl Jobs {
+impl<W: Default, R: Clone> Jobs<W, R> {
     /// 交一件活，`ttl` 以内办完。返回它的编号。
-    pub fn submit(&self, password: &str, open: bool, ttl: Duration) -> String {
+    pub fn submit(&self, work: W, open: bool, ttl: Duration) -> String {
         let token = fr_core::askpass::random_token();
         let job = Job {
-            password: password.to_string(),
+            work,
             open,
             state: State::Waiting,
             deadline: Instant::now() + ttl,
@@ -67,12 +79,8 @@ impl Jobs {
     }
 
     /// 领活：有编号的领那一件（没有、已被领走是 None）；没编号的等下一件转接程序能领的，`stopped`
-    /// 了不等。返回编号和密码。
-    pub fn take(
-        &self,
-        token: Option<&str>,
-        stopped: &dyn Fn() -> bool,
-    ) -> Option<(String, String)> {
+    /// 了不等。返回编号和活的内容。
+    pub fn take(&self, token: Option<&str>, stopped: &dyn Fn() -> bool) -> Option<(String, W)> {
         let mut inner = self.inner.locked();
         purge(&mut inner);
         if let Some(token) = token {
@@ -82,7 +90,7 @@ impl Jobs {
             }
             job.state = State::Taken;
             // 领走就不留：之后谁也用不着，免得过期、断开时还留在内存里
-            return Some((token.to_string(), std::mem::take(&mut job.password)));
+            return Some((token.to_string(), std::mem::take(&mut job.work)));
         }
         inner.brokers += 1;
         self.changed.notify_all();
@@ -93,7 +101,7 @@ impl Jobs {
             });
             if let Some((token, job)) = found {
                 job.state = State::Taken;
-                break Some((token.clone(), std::mem::take(&mut job.password)));
+                break Some((token.clone(), std::mem::take(&mut job.work)));
             }
             if stopped() {
                 break None;
@@ -119,7 +127,7 @@ impl Jobs {
     }
 
     /// 领了活的报结果。返回这件活是不是已经作废了（[`Self::revoke_all`]）：作废的办成了要撤回。
-    pub fn finish(&self, token: &str, result: Result<(), String>) -> bool {
+    pub fn finish(&self, token: &str, result: Result<R, String>) -> bool {
         let mut inner = self.inner.locked();
         let void = inner.jobs.get(token).is_some_and(|job| job.void);
         match void {
@@ -145,7 +153,7 @@ impl Jobs {
             .retain(|_, job| matches!(job.state, State::Taken));
         for job in inner.jobs.values_mut() {
             job.void = true;
-            job.password.clear();
+            job.work = W::default();
         }
         drop(inner);
         self.changed.notify_all();
@@ -169,7 +177,7 @@ impl Jobs {
     }
 
     /// 等这件活的结果（拿到以后删掉它）。过了期限还没办完是失败；`stopped` 了不等。
-    pub fn wait(&self, token: &str, stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    pub fn wait(&self, token: &str, stopped: &dyn Fn() -> bool) -> Result<R, String> {
         let mut inner = self.inner.locked();
         loop {
             let Some(job) = inner.jobs.get(token) else {
@@ -196,7 +204,7 @@ impl Jobs {
                     _ => {
                         if let Some(job) = inner.jobs.get_mut(token) {
                             job.void = true;
-                            job.password.clear();
+                            job.work = W::default();
                         }
                     }
                 }
@@ -208,13 +216,13 @@ impl Jobs {
 }
 
 /// 过了期限的活连同密码删掉（领走了还没报结果的留着等结果，密码先清掉）。
-fn purge(inner: &mut Inner) {
+fn purge<W: Default, R>(inner: &mut Inner<W, R>) {
     let now = Instant::now();
     inner
         .jobs
         .retain(|_, job| job.deadline > now || matches!(job.state, State::Taken));
     for job in inner.jobs.values_mut().filter(|job| job.deadline <= now) {
-        job.password.clear();
+        job.work = W::default();
     }
 }
 
@@ -225,10 +233,14 @@ mod tests {
 
     const TTL: Duration = Duration::from_secs(30);
 
+    fn s(text: &str) -> String {
+        text.to_string()
+    }
+
     #[test]
     fn 带编号的领那一件_办完交活的拿到结果() {
-        let jobs = Jobs::default();
-        let token = jobs.submit("pw", false, TTL);
+        let jobs = Jobs::<String>::default();
+        let token = jobs.submit(s("pw"), false, TTL);
         assert_eq!(
             jobs.take(Some(&token), &|| false),
             Some((token.clone(), "pw".to_string()))
@@ -243,15 +255,15 @@ mod tests {
 
     #[test]
     fn 转接程序只领它能领的_停了就不等() {
-        let jobs = Arc::new(Jobs::default());
+        let jobs = Arc::new(Jobs::<String>::default());
         // 只给拿编号来领的：转接程序领不到
-        let mine = jobs.submit("local", false, TTL);
+        let mine = jobs.submit(s("local"), false, TTL);
         let broker = {
             let jobs = jobs.clone();
             std::thread::spawn(move || jobs.take(None, &|| false))
         };
         assert!(jobs.broker(Duration::from_secs(5)), "转接程序在等活");
-        let open = jobs.submit("remote", true, TTL);
+        let open = jobs.submit(s("remote"), true, TTL);
         let taken = broker.join().unwrap();
         assert_eq!(taken, Some((open.clone(), "remote".to_string())));
         assert!(!jobs.broker(Duration::ZERO), "领到了就不算在等");
@@ -265,9 +277,9 @@ mod tests {
 
     #[test]
     fn 清除密码时_没领的删掉_领走的办完要撤回() {
-        let jobs = Jobs::default();
-        let waiting = jobs.submit("a", false, TTL);
-        let taken = jobs.submit("b", false, TTL);
+        let jobs = Jobs::<String>::default();
+        let waiting = jobs.submit(s("a"), false, TTL);
+        let taken = jobs.submit(s("b"), false, TTL);
         assert!(jobs.take(Some(&taken), &|| false).is_some());
         jobs.revoke_all();
         assert_eq!(jobs.take(Some(&waiting), &|| false), None);
@@ -279,21 +291,21 @@ mod tests {
 
     #[test]
     fn 交活的不等了_没领的连密码一起删掉() {
-        let jobs = Jobs::default();
-        let token = jobs.submit("pw", false, TTL);
+        let jobs = Jobs::<String>::default();
+        let token = jobs.submit(s("pw"), false, TTL);
         assert!(jobs.wait(&token, &|| true).is_err());
         assert!(jobs.inner.locked().jobs.is_empty());
         // 过了期限的，下一次交活、领活时删掉
-        let old = jobs.submit("old", true, Duration::from_millis(20));
+        let old = jobs.submit(s("old"), true, Duration::from_millis(20));
         std::thread::sleep(Duration::from_millis(40));
-        jobs.submit("new", true, TTL);
+        jobs.submit(s("new"), true, TTL);
         assert!(!jobs.inner.locked().jobs.contains_key(&old));
     }
 
     #[test]
     fn 过了期限没办完算失败() {
-        let jobs = Jobs::default();
-        let token = jobs.submit("pw", true, Duration::from_millis(50));
+        let jobs = Jobs::<String>::default();
+        let token = jobs.submit(s("pw"), true, Duration::from_millis(50));
         std::thread::sleep(Duration::from_millis(80));
         assert_eq!(jobs.take(Some(&token), &|| false), None);
         assert!(jobs.wait(&token, &|| false).is_err());

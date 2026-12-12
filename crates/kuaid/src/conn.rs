@@ -514,6 +514,9 @@ pub struct Conn {
     /// 连上来的进程（Windows 上直接连上来的才有，见 [`Peer`]）
     #[cfg_attr(not(windows), allow(dead_code))]
     peer: Option<Arc<Peer>>,
+    /// 请求从哪个进程来：直接连上来的是它自己，链路上的虚拟连接是链路连上来的那个（转接程序）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    origin: Option<Arc<Peer>>,
 }
 
 /// 直接连上来的那个进程（Windows 上的本机通道；经转接的是转接程序）。
@@ -954,10 +957,25 @@ impl Conn {
             hangup,
             via: Mutex::new(Via::No),
             bridged: link.map_or_else(Arc::default, |link| link.bridged.clone()),
+            origin: peer
+                .clone()
+                .or_else(|| link.and_then(|link| link.origin.clone())),
             peer,
         });
         shared.conns.locked().insert(conn.id, conn.clone());
         conn
+    }
+
+    /// 添加手机时谁能替没提权的常驻进程写公钥（见 `pair::Origin`）。
+    fn pair_origin(&self) -> crate::pair::Origin {
+        #[cfg(windows)]
+        if let Some(origin) = &self.origin {
+            return crate::pair::Origin {
+                elevated: (origin.elevated)(),
+                interactive: origin.interactive,
+            };
+        }
+        crate::pair::Origin::default()
     }
 
     /// 发请求的这一头（保存 Windows 密码时看，见 `logon`）。
@@ -1733,17 +1751,29 @@ fn handle(
                 conn.reply(id, state.and_then(|state| Ok(serde_json::to_value(state)?)));
             });
         }
-        // 添加手机（见 `pair`）：读写 authorized_keys、试连，放到自己的线程里
+        // 添加手机（见 `pair`）：读写 authorized_keys、试连、等提权的进程代写，放到自己的线程里；
+        // 客户端取消、断开了不等
         m::PAIR_CHECK
         | m::PAIR_START
         | m::PAIR_LIST
         | m::PAIR_ANSWER
         | m::PAIR_CANCEL
         | m::PAIR_PROBE
+        | m::PAIR_WAIT
         | m::PHONE_LIST
         | m::PHONE_REMOVE => {
             let (method, params, conn) = (request.method.clone(), request.params, conn.clone());
-            spawn(move || conn.reply(id, crate::pair::request(&method, params)));
+            let origin = conn.pair_origin();
+            let stop = Arc::new(AtomicBool::new(false));
+            (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
+            spawn(move || {
+                let stopped = || stop.load(Ordering::Relaxed);
+                let result = crate::pair::request(&method, params, origin, &stopped);
+                conn.running.locked().remove(&id);
+                if !stopped() {
+                    conn.reply(id, result);
+                }
+            });
         }
         // 给不绑仓库的会话建目录、替程序信任它：和 `task_trust` 一样放到自己的线程里
         "session.dir" => {
@@ -2243,14 +2273,17 @@ fn handle(
             spawn(move || conn.reply(id, simple(&shared, &request)));
         }
         #[cfg(windows)]
-        m::DAEMON_LOGON | m::DAEMON_LOGON_TAKE | m::DAEMON_LOGON_DONE | m::DAEMON_LOGON_WAIT => {
-            logon_request(shared, conn, request)
-        }
+        m::DAEMON_LOGON
+        | m::DAEMON_LOGON_TAKE
+        | m::DAEMON_LOGON_DONE
+        | m::DAEMON_LOGON_WAIT
+        | m::DAEMON_KEYS_TAKE
+        | m::DAEMON_KEYS_DONE => logon_request(shared, conn, request),
         _ => conn.reply(id, simple(shared, &request)),
     }
 }
 
-/// `daemon.logon*`：保存 Windows 密码（见 `logon`）。要等的（注册、交给提权的进程办、等活）都在
+/// `daemon.logon*`：保存 Windows 密码；`daemon.keys.*`：代写公钥（见 `logon`）。要等的（注册、交给提权的进程办、等活）都在
 /// 自己的线程里，客户端断开、取消时不等了。
 #[cfg(windows)]
 fn logon_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
@@ -2289,6 +2322,19 @@ fn logon_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
             m::DAEMON_LOGON_DONE => {
                 let ask: LogonDone = serde_json::from_value(params).map_err(bad)?;
                 crate::logon::done(&ask, &from)?;
+                Ok(json!({}))
+            }
+            // 代写 administrators_authorized_keys（添加手机，见 `pair`）
+            m::DAEMON_KEYS_TAKE => {
+                let ask: LogonTake = serde_json::from_value(params).map_err(bad)?;
+                if ask.token.is_none() {
+                    conn.carrier.store(true, Ordering::Relaxed);
+                }
+                crate::logon::keys_take(&ask, &from, &stopped)
+            }
+            m::DAEMON_KEYS_DONE => {
+                let report = serde_json::from_value(params).map_err(bad)?;
+                crate::logon::keys_done(report, &from)?;
                 Ok(json!({}))
             }
             _ => {
