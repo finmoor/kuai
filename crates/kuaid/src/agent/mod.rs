@@ -355,10 +355,18 @@ struct Held {
 }
 
 /// 驱动改会话用的。会话没了就什么也不做。
-/// 开一个终端运行一条命令（ACP 程序在终端里登录）：(目录, 程序那一段, 参数, 会话名) → 会话名。
-/// 程序那一段原样（可以带环境变量、引号），参数按主机的 shell 加引号。kuaid 启动时设（终端在
+/// 开一个终端运行一条命令（ACP 程序在终端里登录）：(目录, 输入的那一行, 会话名) → 开好的终端。
+/// 那一行已经照主机的 shell 拼好、加好引号（[`crate::tasks::shell_kind`]）。kuaid 启动时设（终端在
 /// `conn::Shared` 里）；没设的（单元测试）开不了。
-pub(crate) type TermOpener = dyn Fn(&str, &str, &[String], &str) -> Result<String> + Send + Sync;
+pub(crate) type TermOpener = dyn Fn(&str, &str, &str) -> Result<LoginTerm> + Send + Sync;
+
+/// [`TermOpener`] 开好的终端。
+pub(crate) struct LoginTerm {
+    /// 终端的名字（卡片上说在哪个终端里）
+    pub name: String,
+    /// 输入的命令运行完了没有（终端关了、没输入成也算完了）
+    pub done: Box<dyn Fn() -> bool + Send + Sync>,
+}
 
 static TERM_OPENER: Mutex<Option<Arc<TermOpener>>> = Mutex::new(None);
 

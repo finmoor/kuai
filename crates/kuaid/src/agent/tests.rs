@@ -1526,16 +1526,12 @@ fn 真程序_acp_列模型() {
             let modes: Vec<String> = (caps.modes.iter())
                 .map(|mode| format!("{}{}", mode.id, if mode.default { "*" } else { "" }))
                 .collect();
-            eprintln!(
-                "模型 {}：{}",
-                models.len(),
-                models
-                    .iter()
-                    .take(8)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
+            // 头几个，加上现在用的和标了思考深度的（深度只标给现在的模型，程序列了很多模型时不在头几个里）
+            let shown: Vec<String> = (models.iter().enumerate())
+                .filter(|(i, model)| *i < 8 || model.ends_with('*') || !model.contains("[]"))
+                .map(|(_, model)| model.clone())
+                .collect();
+            eprintln!("模型 {}：{}", models.len(), shown.join(", "));
             eprintln!("模式：{}", modes.join(", "));
         }
         Err(err) => eprintln!("读不到：{err:#}"),
