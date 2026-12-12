@@ -914,3 +914,64 @@ fn 登录方式_标准的_qwen_的_copilot_的都认() {
     assert_eq!(methods[0].description, "Opens a browser");
     assert!(login::methods(&json!({})).is_empty());
 }
+
+#[test]
+fn 程序的提示和压缩对话_写成提示() {
+    let caps = &initialize_params(Flavor::Generic)["clientCapabilities"];
+    assert_eq!(caps["session"], json!({ "notices": {}, "compaction": {} }));
+    assert!(
+        initialize_params(Flavor::Agy)["clientCapabilities"]
+            .get("session")
+            .is_none()
+    );
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    let notices = |session: &Session| -> Vec<(String, bool)> {
+        (state(session).items.iter())
+            .filter_map(|item| match &item.body {
+                Body::Notice { text, warn } => Some((text.clone(), *warn)),
+                _ => None,
+            })
+            .collect()
+    };
+    update(
+        &mut handler,
+        &sink,
+        json!({ "sessionUpdate": "notice", "severity": "warning",
+        "title": "Rate limited", "description": "Retrying in 10s" }),
+    );
+    update(
+        &mut handler,
+        &sink,
+        json!({ "sessionUpdate": "notice", "severity": "info",
+        "title": "Indexed 120 files" }),
+    );
+    update(
+        &mut handler,
+        &sink,
+        json!({ "sessionUpdate": "notice", "severity": "info", "title": " " }),
+    );
+    // 压缩：开始的不说；做完了说一次（同一次又报一遍不再说）；没做成的带原因
+    let compaction = |id: &str, status: &str| json!({ "sessionUpdate": "compaction_update", "compactionId": id, "status": status });
+    update(&mut handler, &sink, compaction("c1", "in_progress"));
+    update(&mut handler, &sink, compaction("c1", "completed"));
+    update(&mut handler, &sink, compaction("c1", "completed"));
+    let mut failed = compaction("c2", "failed");
+    failed["error"] = json!("context too small");
+    update(&mut handler, &sink, failed);
+    update(
+        &mut handler,
+        &sink,
+        json!({ "sessionUpdate": "compaction_summary_chunk",
+        "compactionId": "c1", "content": { "type": "text", "text": "summary" } }),
+    );
+    assert_eq!(
+        notices(&session),
+        [
+            ("Rate limited\nRetrying in 10s".to_string(), true),
+            ("Indexed 120 files".to_string(), false),
+            ("对话已压缩".to_string(), false),
+            ("压缩对话没有成功：context too small".to_string(), true),
+        ]
+    );
+}
