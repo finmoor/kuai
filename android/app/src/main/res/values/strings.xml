@@ -177,4 +177,16 @@
     <string name="update_no_digest">GitHub did not provide a checksum</string>
     <string name="update_checksum">The file’s checksum does not match GitHub’s record</string>
     <string name="update_no_installer">Cannot open the system installer</string>
+    <string name="scheduled_tasks">Scheduled tasks</string>
+    <plurals name="runs_unseen"><item quantity="one">%d run to review</item><item quantity="other">%d runs to review</item></plurals>
+    <string name="no_tasks">No scheduled tasks</string>
+    <string name="task_enabled">Enabled</string>
+    <string name="task_paused">Paused</string>
+    <string name="enable_task">Enable task</string>
+    <string name="location">Location</string>
+    <string name="next_run">Next run</string>
+    <string name="run_now">Run now</string>
+    <string name="runs">Runs</string>
+    <string name="no_runs">No runs yet</string>
+    <string name="took">Took %1$s</string>
 </resources>

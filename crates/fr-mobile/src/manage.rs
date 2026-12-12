@@ -255,7 +255,10 @@ pub(crate) fn save_name(dir: &Path, name: &str) {
 
 impl Core {
     /// 连着的这台。
-    fn live(&self, host: &str) -> Result<std::sync::Arc<fr_channel::Connection>, CoreError> {
+    pub(crate) fn live(
+        &self,
+        host: &str,
+    ) -> Result<std::sync::Arc<fr_channel::Connection>, CoreError> {
         self.inner
             .conn_of(host)
             .ok_or_else(|| failed(tr("主机未连接")))

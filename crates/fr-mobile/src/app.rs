@@ -26,6 +26,7 @@ use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
 use crate::ssh::{self, KeyChanged, Line, Rejected, Session, Via, runtime};
+use crate::tasks::TaskView;
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 
 /// 电脑在主机列表里的编号（经它连接的主机用电脑上的编号）
@@ -79,6 +80,8 @@ pub trait Listener: Send + Sync {
     fn hosts_changed(&self, hosts: Vec<HostView>);
     /// 一台主机的会话列表变了
     fn sessions_changed(&self, host: String, groups: Vec<SessionGroup>);
+    /// 一台主机的定时任务（或运行记录、运行的状态）变了
+    fn tasks_changed(&self, host: String, tasks: Vec<TaskView>);
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -111,6 +114,8 @@ struct HostRun {
     board: Board,
     /// 上次交给界面的会话列表：没变就不再给
     shown: Option<Vec<SessionGroup>>,
+    /// 上次交给界面的定时任务
+    shown_tasks: Option<Vec<TaskView>>,
     /// 线程看的信号：数变了就醒
     wake: u64,
     /// 管它的线程是第几个：旧的线程看到不是自己的就退出
@@ -132,6 +137,7 @@ impl HostRun {
             connected_at: 0,
             board,
             shown: None,
+            shown_tasks: None,
             wake: 0,
             generation,
             reroute: false,
@@ -725,21 +731,32 @@ impl Inner {
         self.listener.hosts_changed(views);
     }
 
-    /// 这台的会话列表变了就交给界面（待查看的个数也可能变了）。
+    /// 这台的会话列表、定时任务变了就交给界面（待查看的个数也可能变了）。
     fn publish(&self, id: &str) {
         let out = self.out.lock().unwrap();
-        let groups = {
+        let (groups, tasks) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
             };
             let online = matches!(run.status, HostStatus::Connected { .. });
-            let groups = run.board.groups(online);
-            if run.shown.as_ref() == Some(&groups) {
-                return;
+            let groups =
+                Some(run.board.groups(online)).filter(|groups| run.shown.as_ref() != Some(groups));
+            let tasks = Some(run.board.tasks(online))
+                .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
+            if let Some(groups) = &groups {
+                run.shown = Some(groups.clone());
             }
-            run.shown = Some(groups.clone());
-            groups
+            if let Some(tasks) = &tasks {
+                run.shown_tasks = Some(tasks.clone());
+            }
+            (groups, tasks)
+        };
+        if let Some(tasks) = tasks {
+            self.listener.tasks_changed(id.to_string(), tasks);
+        }
+        let Some(groups) = groups else {
+            return;
         };
         self.listener.sessions_changed(id.to_string(), groups);
         drop(out);

@@ -59,11 +59,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 在后台线程调核心，出错交给 `onError`。 */
-private suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
+internal suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -86,7 +86,7 @@ private fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
+internal fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
     val p = kuai
     val color = if (danger) p.red else p.fg
     Row(
@@ -102,7 +102,7 @@ private fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: B
 
 /** 确认框：标题、正文、危险的那个按钮。 */
 @Composable
-private fun Confirm(title: String, body: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun Confirm(title: String, body: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val p = kuai
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -115,7 +115,7 @@ private fun Confirm(title: String, body: String, action: String, onDismiss: () -
 }
 
 @Composable
-private fun ErrorLine(text: String?) {
+internal fun ErrorLine(text: String?) {
     if (text.isNullOrEmpty()) return
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
@@ -207,7 +207,7 @@ fun ArchiveSheet(core: Core, host: String, row: ArchivedRow, onDismiss: () -> Un
 }
 
 @Composable
-private fun TopBar(title: String, onBack: () -> Unit) {
+internal fun TopBar(title: String, onBack: () -> Unit) {
     val p = kuai
     val back = stringResource(R.string.back)
     Row(
@@ -226,7 +226,7 @@ private fun TopBar(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Section(text: String) {
+internal fun SectionLabel(text: String) {
     Text(
         text,
         color = kuai.mute,
@@ -237,7 +237,7 @@ private fun Section(text: String) {
 }
 
 @Composable
-private fun Group(content: @Composable () -> Unit) {
+internal fun Group(content: @Composable () -> Unit) {
     Column(
         Modifier
             .padding(horizontal = 16.dp)
@@ -249,7 +249,7 @@ private fun Group(content: @Composable () -> Unit) {
 
 /** 一行「名称：值」，值长的折到下一行。 */
 @Composable
-private fun Field(label: String, value: String, mono: Boolean = false, note: String? = null) {
+internal fun Field(label: String, value: String, mono: Boolean = false, note: String? = null) {
     val p = kuai
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(label, color = p.mute, fontSize = 13.sp)
@@ -316,7 +316,7 @@ fun HostScreen(
             }
             val d = detail
             if (d != null) {
-                Section(stringResource(R.string.connection))
+                SectionLabel(stringResource(R.string.connection))
                 Group {
                     Field(stringResource(R.string.host_address), d.address, mono = true)
                     if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
@@ -380,7 +380,7 @@ fun SettingsScreen(core: Core, updater: Updater, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.settings), onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Section(stringResource(R.string.this_phone))
+            SectionLabel(stringResource(R.string.this_phone))
             Group {
                 if (name.isNotEmpty()) Field(stringResource(R.string.name), name)
                 Field(
@@ -390,7 +390,7 @@ fun SettingsScreen(core: Core, updater: Updater, onBack: () -> Unit) {
                     note = stringResource(R.string.key_in_keystore),
                 )
             }
-            Section(stringResource(R.string.about))
+            SectionLabel(stringResource(R.string.about))
             Group {
                 Field(stringResource(R.string.version), "${updater.current} · core ${coreVersion()}")
                 UpdateCheckRow(updater)

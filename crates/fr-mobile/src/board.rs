@@ -13,7 +13,9 @@ use fr_core::session_state::{
     self, Agent, Kind, Look, Slept, TermState, agent_state, hook_state, kind_of_info, state_of,
 };
 use fr_core::store::Store;
-use fr_core::tasks::TaskFile;
+use fr_core::tasks::{Run, TaskFile};
+
+use crate::tasks::{RunTerm, TaskView};
 
 /// 一组会话：一个仓库、一个目录，或者临时会话。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -115,6 +117,8 @@ pub struct Board {
     listed: Vec<Listed>,
     /// 定时任务正在运行的会话：只在任务页看，列表里不列
     tasks: HashSet<String>,
+    /// 整份定时任务和运行记录
+    task_file: TaskFile,
     store: Store,
     archives: Vec<Archived>,
     /// 各会话在这台手机上看过的时刻（1970 年以来的毫秒）
@@ -223,6 +227,35 @@ impl Board {
             .filter(|run| run.ended.is_none())
             .filter_map(|run| run.term.clone())
             .collect();
+        self.task_file = file.clone();
+    }
+
+    /// 定时任务（`online`：主机连着）。
+    pub(crate) fn tasks(&self, online: bool) -> Vec<TaskView> {
+        crate::tasks::views(self, &self.task_file, online)
+    }
+
+    /// 一次运行的记录。
+    pub(crate) fn task_run(&self, id: &str) -> Option<&Run> {
+        self.task_file.runs.iter().find(|run| run.id == id)
+    }
+
+    /// 定时任务一次运行开的终端现在怎么样；不在列表里是 None。
+    pub(crate) fn run_term(&self, term: &str, online: bool) -> Option<RunTerm> {
+        let item = self.listed.iter().find(|item| item.info.term == term)?;
+        let (now, now_ms) = (Instant::now(), now_ms());
+        let state = self.state(item, online, now, now_ms);
+        let seen_at = (self.seen.get(term)).and_then(|ms| instant_of(*ms, now, now_ms));
+        let seen = match (item.active(kind_of_info(&item.info)), seen_at) {
+            (Some(at), Some(seen)) => seen >= at,
+            (None, Some(_)) => true,
+            (_, None) => false,
+        };
+        Some(RunTerm {
+            state,
+            seen,
+            last: item.info.last.clone(),
+        })
     }
 
     /// 看过的变了（要存），取走这个标记。
@@ -463,7 +496,7 @@ impl Board {
         self.norm(a) == self.norm(b)
     }
 
-    fn name_of(&self, kind: GroupKind, key: &str) -> String {
+    pub(crate) fn name_of(&self, kind: GroupKind, key: &str) -> String {
         if kind == GroupKind::Scratch {
             return fr_core::i18n::tr("临时会话").to_string();
         }

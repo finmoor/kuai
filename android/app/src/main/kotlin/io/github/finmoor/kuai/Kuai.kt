@@ -7,6 +7,7 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.Listener
 import io.github.finmoor.kuai.core.SessionGroup
+import io.github.finmoor.kuai.core.TaskView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -18,8 +19,10 @@ class Board : Listener {
     /** 核心还没给过主机列表时是空的（还在启动） */
     private val _hosts = MutableStateFlow<List<HostView>?>(null)
     private val _sessions = MutableStateFlow<Map<String, List<SessionGroup>>>(emptyMap())
+    private val _tasks = MutableStateFlow<Map<String, List<TaskView>>>(emptyMap())
     val hosts: StateFlow<List<HostView>?> = _hosts
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
+    val tasks: StateFlow<Map<String, List<TaskView>>> = _tasks
 
     override fun hostsChanged(hosts: List<HostView>) {
         _hosts.value = hosts
@@ -27,6 +30,10 @@ class Board : Listener {
 
     override fun sessionsChanged(host: String, groups: List<SessionGroup>) {
         _sessions.update { it + (host to groups) }
+    }
+
+    override fun tasksChanged(host: String, tasks: List<TaskView>) {
+        _tasks.update { it + (host to tasks) }
     }
 }
 
