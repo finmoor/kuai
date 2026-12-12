@@ -215,6 +215,18 @@ pub fn program_prefix(command: &str) -> Option<&str> {
     Some(command[..end].trim_start())
 }
 
+/// 程序那个词后面的参数（去掉引号）：`qwen --acp --auth-type openai` 是 `--acp`、`--auth-type`、
+/// `openai`。通用的 ACP 程序照预设里写的参数原样启动。
+pub fn program_args(command: &str) -> Vec<String> {
+    let Some((_, end)) = program_span(command) else {
+        return Vec::new();
+    };
+    (word_spans(command).into_iter())
+        .filter(|(start, _, _)| *start >= end)
+        .map(|(_, _, word)| word)
+        .collect()
+}
+
 /// 命令前面给程序设的环境变量（`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 的那一段），值去掉外面的
 /// 引号，`~` 不展开。kuaid 看它找程序的配置目录（信任记在哪），在 Windows 上读模型列表时设上它们
 /// （shell 不认这种写法）。

@@ -502,6 +502,7 @@ fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
             fr_core::agent::Agent::Codex => Tool::Codex,
             fr_core::agent::Agent::OpenCode => Tool::OpenCode,
             fr_core::agent::Agent::Agy => Tool::Agy,
+            fr_core::agent::Agent::Acp => Tool::Agent,
         };
     }
     let named = info
@@ -537,6 +538,7 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         Some(fr_core::agent::Agent::Codex) => Tool::Codex,
         Some(fr_core::agent::Agent::OpenCode) => Tool::OpenCode,
         Some(fr_core::agent::Agent::Agy) => Tool::Agy,
+        Some(fr_core::agent::Agent::Acp) => Tool::Agent,
         None => tool_named(&info.program).unwrap_or(match Agent::of(&info.program) {
             Some(_) => Tool::Agent,
             None if info.program.is_empty() => Tool::Shell,

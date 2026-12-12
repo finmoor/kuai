@@ -1409,6 +1409,8 @@ fn 真程序_休眠后发消息接着原来的会话() {
         Ok("codex") => Agent::Codex,
         Ok("opencode") => Agent::OpenCode,
         Ok("agy") => Agent::Agy,
+        // 通用的 ACP 程序：命令在 FR_LIVE_COMMAND 里（`qwen --acp`）
+        Ok("acp") => Agent::Acp,
         _ => Agent::Claude,
     };
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1422,11 +1424,13 @@ fn 真程序_休眠后发消息接着原来的会话() {
         Agent::Codex => ("", "low"),
         Agent::OpenCode => ("openai/gpt-6.2-sol", "low"),
         Agent::Agy => ("gemini-4-hydrogen", "low"),
+        Agent::Acp => ("", ""),
     };
     let id = agents
         .open(
             Open {
                 agent,
+                command: std::env::var("FR_LIVE_COMMAND").unwrap_or_default(),
                 key: "live#9".into(),
                 cwd: cwd.to_string_lossy().into(),
                 model: model.into(),
@@ -1492,6 +1496,118 @@ fn 真程序_休眠后发消息接着原来的会话() {
     };
     agents.stop_all();
     eprintln!("{} session: {program_session}（{note}）", agent.program());
+}
+
+/// 真程序：新建会话页问一个 ACP 程序的模型和模式（命令在 `FR_LIVE_COMMAND` 里，如 `qwen --acp`），
+/// 打出来看；要登录的打出 kuaid 给的提示。
+/// `FR_LIVE_COMMAND="opencode acp" cargo test -p kuaid --bin kuaid 真程序_acp_列模型 -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn 真程序_acp_列模型() {
+    let command = std::env::var("FR_LIVE_COMMAND").expect("FR_LIVE_COMMAND");
+    let agents = Agents::new(None);
+    let ask = fr_core::agent::CapsAsk {
+        agent: Agent::Acp,
+        command,
+        refresh: true,
+    };
+    match agents.caps(&ask) {
+        Ok(caps) => {
+            let models: Vec<String> = (caps.models.iter())
+                .map(|model| {
+                    format!(
+                        "{}{:?}{}",
+                        model.id,
+                        model.efforts,
+                        if model.default { "*" } else { "" }
+                    )
+                })
+                .collect();
+            let modes: Vec<String> = (caps.modes.iter())
+                .map(|mode| format!("{}{}", mode.id, if mode.default { "*" } else { "" }))
+                .collect();
+            eprintln!(
+                "模型 {}：{}",
+                models.len(),
+                models
+                    .iter()
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            eprintln!("模式：{}", modes.join(", "));
+        }
+        Err(err) => eprintln!("读不到：{err:#}"),
+    }
+}
+
+/// 真程序：ACP 程序要跑命令，问批准，批准后跑完。命令在 `FR_LIVE_COMMAND` 里；模型要会在话里有
+/// `RUNTOOL` 时调 shell 工具（测的时候接一个这样的假模型服务）。
+#[test]
+#[ignore]
+fn 真程序_acp_工具要批准() {
+    let command = std::env::var("FR_LIVE_COMMAND").expect("FR_LIVE_COMMAND");
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/agent-live")
+        .join(now_ms().to_string());
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let agents = Agents::new(Some(root.join("agents")));
+    let id = agents
+        .open(
+            Open {
+                agent: Agent::Acp,
+                command,
+                key: "live#9".into(),
+                cwd: cwd.to_string_lossy().into(),
+                mode: "supervised".into(),
+                text: "RUNTOOL please".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let session = agents.get(&id).unwrap();
+    let mut asked = Vec::new();
+    let state = wait_for(
+        &session,
+        120,
+        |ask| {
+            asked.push(ask.clone());
+            let AskKind::Approve { choices, .. } = &ask.kind else {
+                return None;
+            };
+            let allow = choices
+                .iter()
+                .find(|choice| choice.kind == ChoiceKind::Allow)?;
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                choice: allow.id.clone(),
+                ..Default::default()
+            })
+        },
+        |state| {
+            state.info.status == Status::Idle
+                && state
+                    .items
+                    .iter()
+                    .any(|item| matches!(item.body, Body::Turn { .. }))
+        },
+        &agents,
+    );
+    print_items(&state);
+    eprintln!("asked: {asked:?}");
+    assert!(!asked.is_empty(), "没问批准");
+    let reply = (state.items.iter().rev())
+        .find_map(|item| match &item.body {
+            Body::Assistant { text } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(reply.contains("kuai-tool-ok"), "{reply}");
+    agents.stop_all();
 }
 
 /// 真程序：Claude 记一个词，转交给 Codex，Codex 从垫上的原对话里答得出。两边留下的会话记录要自己清。

@@ -60,7 +60,7 @@ impl Agent {
             crate::agent::Agent::Claude => Agent::Claude,
             crate::agent::Agent::Codex => Agent::Codex,
             crate::agent::Agent::OpenCode => Agent::OpenCode,
-            crate::agent::Agent::Agy => Agent::Other,
+            crate::agent::Agent::Agy | crate::agent::Agent::Acp => Agent::Other,
         }
     }
 

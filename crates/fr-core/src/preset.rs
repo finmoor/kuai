@@ -38,6 +38,34 @@ pub struct Preset {
     /// 从右键菜单运行时不开终端，在后台运行、输出显示在底部的「输出」里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// 开对话会话时运行的 ACP 命令（`qwen --acp`、`kimi acp`、`copilot --acp`）：命令里的程序 Kuai
+    /// 不认得（不是 Claude Code、Codex、OpenCode、Antigravity CLI）时，填了它就能开成对话会话，
+    /// 照 ACP 驱动（[`crate::agent::Agent::Acp`]）。终端照旧运行 [`Self::command`]。空着是不开对话
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub acp: String,
+}
+
+impl Preset {
+    /// 开成对话会话的话是哪家：认得的程序照它的写法；不认得、填了 ACP 命令的走通用的 ACP 驱动。
+    /// 都不是的只能开终端。
+    pub fn chat_agent(&self) -> Option<crate::agent::Agent> {
+        let known =
+            crate::task::ArgStyle::detect(&self.command).and_then(crate::agent::Agent::of_style);
+        match known {
+            Some(agent) => Some(agent),
+            None if !program_of(&self.acp).is_empty() => Some(crate::agent::Agent::Acp),
+            None => None,
+        }
+    }
+
+    /// 开对话会话时交给 kuaid 的命令：通用的 ACP 程序是 ACP 命令，别的是整条预设命令（kuaid 只用
+    /// 其中的程序、前面设的环境变量，终端界面的参数不带）。
+    pub fn chat_command(&self) -> String {
+        match self.chat_agent() {
+            Some(crate::agent::Agent::Acp) => self.acp.trim().to_string(),
+            _ => self.command.trim().to_string(),
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -83,6 +111,7 @@ pub fn builtins() -> Vec<Preset> {
         shown: true,
         places: Vec::new(),
         background: false,
+        acp: String::new(),
     };
     vec![
         preset(
@@ -544,6 +573,7 @@ mod tests {
             shown: true,
             places: Vec::new(),
             background: false,
+            acp: String::new(),
         }
     }
 
@@ -696,5 +726,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn 不认得的程序填了_acp_命令才开成对话() {
+        let mut preset = builtins().into_iter().find(|p| p.id == "agy").unwrap();
+        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Agy));
+        // 认得的程序照它自己的写法，填的 ACP 命令不管
+        preset.acp = "agy acp".into();
+        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Agy));
+        assert_eq!(preset.chat_command(), "agy");
+
+        preset.command = "qwen".into();
+        preset.acp = " ".into();
+        assert_eq!(preset.chat_agent(), None);
+        preset.acp = " OPENAI_MODEL=x qwen --acp ".into();
+        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Acp));
+        assert_eq!(preset.chat_command(), "OPENAI_MODEL=x qwen --acp");
+        assert_eq!(
+            crate::task::program_args(&preset.acp),
+            ["--acp".to_string()]
+        );
+        assert_eq!(
+            crate::task::program_args(r#""C:\a b\kimi.exe" acp --work-dir "x y""#),
+            [
+                "acp".to_string(),
+                "--work-dir".to_string(),
+                "x y".to_string()
+            ]
+        );
+        assert!(crate::task::program_args("").is_empty());
     }
 }
