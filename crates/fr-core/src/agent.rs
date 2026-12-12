@@ -77,24 +77,29 @@ impl Agent {
     }
 
     /// 从哪一版的 Kuai 起认得它。更早的客户端读到一条不认识的，整份会话、归档列表都读不了，
-    /// kuaid 给它们的不带这几条（[`Self::unknown_to`]）。Antigravity 是 2.4 加的，通用的 ACP
-    /// 程序是 2.11.0 发布之后加的、下一个小版本 2.12 带出去。
-    pub fn since(self) -> (u32, u32, u32) {
+    /// kuaid 给它们的不带这几条（[`Self::unknown_to`]）。Antigravity 是 2.4 加的。
+    ///
+    /// 通用的 ACP 程序没有这样一个版本号（None）：它和「客户端握手时自己报认得哪些」
+    /// （[`crate::protocol::HelloAsk::agents`]）是一起加的，认得它的客户端都报；没报的，不管版本号
+    /// 是多少都不认得。照版本号划线划不准：这个功能合进去以前 2.12.0 已经发布了，写「2.12 起」的话
+    /// 2.12.0 的客户端会被当成认得，一有 ACP 会话整份列表就读不出来。以后新加的程序也照这样，
+    /// 不再往这里填版本号。
+    pub fn since(self) -> Option<(u32, u32, u32)> {
         match self {
-            Agent::Claude | Agent::Codex | Agent::OpenCode => (0, 0, 0),
-            Agent::Agy => (2, 4, 0),
-            Agent::Acp => (2, 12, 0),
+            Agent::Claude | Agent::Codex | Agent::OpenCode => Some((0, 0, 0)),
+            Agent::Agy => Some((2, 4, 0)),
+            Agent::Acp => None,
         }
     }
 
-    /// 握手报的 `client`（`kuai/2.10.1`）不认识的程序（协议里的名字）。不报版本的（测试、探测工具）
-    /// 当新的。
+    /// 握手报的 `client`（`kuai/2.10.1`）没报认得哪些程序时，它不认识的程序（协议里的名字）：比它
+    /// 新的，和压根没有版本界线的（见 [`Self::since`]）。不报版本的（测试、探测工具）当新的。
     pub fn unknown_to(client: &str) -> Vec<&'static str> {
         let Some(version) = crate::tasks::client_version(client) else {
             return Vec::new();
         };
         (Agent::ALL.into_iter())
-            .filter(|agent| version < agent.since())
+            .filter(|agent| agent.since().is_none_or(|since| version < since))
             .map(Agent::wire)
             .collect()
     }
@@ -1318,13 +1323,19 @@ mod tests {
         assert_eq!(Agent::unknown_to("kuai/2.3.9"), ["agy", "acp"]);
         assert_eq!(Agent::unknown_to("kuai/2.4.0"), ["acp"]);
         assert_eq!(Agent::unknown_to("kuai-mobile/2.11.0"), ["acp"]);
-        assert!(Agent::unknown_to("kuai/2.12.0").is_empty());
-        assert!(Agent::unknown_to("kuai/2.12.0-dev").is_empty());
+        // 通用的 ACP 程序不照版本号：已经发布的 2.12.0 不认得它，版本号再大、没报认得哪些的也
+        // 当不认得
+        assert_eq!(Agent::unknown_to("kuai/2.12.0"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai-mobile/2.12.0"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai/2.12.0-dev"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai/9.0.0"), ["acp"]);
         assert!(Agent::unknown_to("test").is_empty());
-        // 报了认得哪些的照报的：从这个分支编出来的客户端版本号还是 2.11.0，也看得到
+        // 报了认得哪些的照报的：不管版本号是多少
         let known = crate::protocol::known_agents();
         assert!(Agent::hidden_for("kuai/2.11.0", &known).is_empty());
+        assert!(Agent::hidden_for("kuai/2.12.0", &known).is_empty());
         assert_eq!(Agent::hidden_for("kuai/2.11.0", &[]), ["acp"]);
+        assert_eq!(Agent::hidden_for("kuai/2.12.0", &[]), ["acp"]);
         let old = vec![
             "claude".to_string(),
             "codex".into(),

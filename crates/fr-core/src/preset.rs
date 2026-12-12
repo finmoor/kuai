@@ -296,10 +296,60 @@ pub fn without_resume(program: &str, command: &str) -> String {
     out
 }
 
-/// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的。
+/// 预设后来才加的字段（现在只有 `acp`）。整份换预设列表的客户端报上自己认得哪些
+/// （[`crate::store::Op::SetPresets`] 的 `fields`）：不认得的客户端读到的预设里没有这一项，存回来的
+/// 也就没有，那不是人清掉的（见 [`keep_acp`]、[`fill_acp`]）。
+pub const FIELDS: [&str; 1] = ["acp"];
+
+/// [`FIELDS`]，发给 kuaid 的写法。
+pub fn fields() -> Vec<String> {
+    FIELDS.iter().map(|field| field.to_string()).collect()
+}
+
+/// `fields`（客户端报的、主机上记的）里有没有 ACP 命令这一项。
+pub fn knows_acp(fields: &[String]) -> bool {
+    fields.iter().any(|field| field == "acp")
+}
+
+/// 不认得 ACP 命令的客户端（2.12.0 以前的）整份存回来的列表 `list`：照 id 把主机上原来的
+/// （`have`）ACP 命令留着。它新加的预设本来就没有。
+pub fn keep_acp(list: &mut [Preset], have: &[Preset]) {
+    for preset in list {
+        if !preset.acp.is_empty() {
+            continue;
+        }
+        if let Some(old) = have.iter().find(|old| old.id == preset.id) {
+            preset.acp = old.acp.clone();
+        }
+    }
+}
+
+/// 列表是不认得 ACP 命令的那一边存下来的（新的客户端存到旧的 kuaid 上，kuaid 把这一项丢了，后来
+/// kuaid 升级了）：内置预设空着的 ACP 命令照内置的补上，不然 Qwen Code 这几家开不成对话会话。
+/// 命令改成别的程序的不补；自己加的预设没有可补的。
+pub fn fill_acp(list: &mut [Preset]) {
+    let builtins = builtins();
+    for preset in list {
+        if !preset.acp.is_empty() {
+            continue;
+        }
+        let Some(builtin) = builtins.iter().find(|builtin| builtin.id == preset.id) else {
+            continue;
+        };
+        if program_of(&preset.command) == program_of(&builtin.command) {
+            preset.acp = builtin.acp.clone();
+        }
+    }
+}
+
+/// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的；列表是
+/// 不认得 ACP 命令的那一边存的，内置预设的 ACP 命令补上（[`fill_acp`]）。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     let mut presets = store.presets.clone().unwrap_or_else(builtins);
     upgrade_builtins(&mut presets);
+    if !knows_acp(&store.preset_fields) {
+        fill_acp(&mut presets);
+    }
     presets
 }
 
