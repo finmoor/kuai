@@ -7,6 +7,7 @@
 //! 页的游标是 `<快照>:<行>`。快照还在就接着给；不在了（挤出去了、常驻进程重启过）照视图和现在的
 //! 历史重算，对得上就从头读到那一行，对不上回 `conflict`，前端从头取。
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -230,7 +231,7 @@ impl Snap {
             Ok(started) => started,
             Err(err) => return self.end(Vec::new(), 0, Err(format!("{err:#}"))),
         };
-        *self.killer.lock().unwrap() = Some(killer);
+        *self.killer.locked() = Some(killer);
         let mut layout = Layout::new(plan);
         let mut buf: Vec<u8> = Vec::new();
         let mut rows = Vec::new();
@@ -244,13 +245,13 @@ impl Snap {
                 start += len + 1;
             }
             buf.drain(..start);
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             state.rows.append(&mut rows);
             state.lanes = layout.builder.max_lanes();
             self.changed.notify_all();
             // 读得够靠前了：停下等（git 写不进管道自己会等）
             while !state.dropped && state.rows.len() >= state.wanted.saturating_add(AHEAD) {
-                state = self.changed.wait(state).unwrap();
+                state = self.changed.wait_locked(state);
             }
         });
         // 最后一条后面不一定有 NUL
@@ -267,7 +268,7 @@ impl Snap {
     }
 
     fn end(&self, mut rows: Vec<LogRow>, lanes: u16, done: Result<(), String>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.rows.append(&mut rows);
         state.lanes = state.lanes.max(lanes);
         state.done = Some(done);
@@ -276,9 +277,9 @@ impl Snap {
 
     /// 不要了：结束 git，读的线程不再等。
     fn drop_reader(&self) {
-        self.state.lock().unwrap().dropped = true;
+        self.state.locked().dropped = true;
         self.changed.notify_all();
-        if let Some(killer) = self.killer.lock().unwrap().take() {
+        if let Some(killer) = self.killer.locked().take() {
             // Windows 上要起 taskkill，别挡着
             std::thread::spawn(move || killer.kill());
         }
@@ -286,7 +287,7 @@ impl Snap {
 
     /// 等到读够 `upto` 行、读完或者取消。
     fn wait(&self, upto: usize, stop: &AtomicBool) -> Result<std::sync::MutexGuard<'_, State>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.wanted < upto {
             state.wanted = upto;
             self.changed.notify_all();
@@ -297,8 +298,7 @@ impl Snap {
             }
             state = self
                 .changed
-                .wait_timeout(state, Duration::from_millis(200))
-                .unwrap()
+                .wait_timeout_locked(state, Duration::from_millis(200))
                 .0;
         }
         Ok(state)
@@ -384,16 +384,16 @@ pub struct Basis {
 impl Logs {
     fn get(&self, id: &str) -> Option<Arc<Snap>> {
         self.prune();
-        let mut snaps = self.0.lock().unwrap();
+        let mut snaps = self.0.locked();
         let at = snaps.iter().position(|snap| snap.id == id)?;
         let snap = snaps.remove(at)?;
-        *snap.used.lock().unwrap() = Instant::now();
+        *snap.used.locked() = Instant::now();
         snaps.push_back(snap.clone());
         Some(snap)
     }
 
     fn insert(&self, snap: Arc<Snap>) {
-        let mut snaps = self.0.lock().unwrap();
+        let mut snaps = self.0.locked();
         snaps.push_back(snap);
         while snaps.len() > KEEP {
             if let Some(old) = snaps.pop_front() {
@@ -404,9 +404,9 @@ impl Logs {
 
     /// 丢掉 [`IDLE`] 没人取的。
     pub fn prune(&self) {
-        let mut snaps = self.0.lock().unwrap();
+        let mut snaps = self.0.locked();
         snaps.retain(|snap| {
-            let fresh = snap.used.lock().unwrap().elapsed() < IDLE;
+            let fresh = snap.used.locked().elapsed() < IDLE;
             if !fresh {
                 snap.drop_reader();
             }

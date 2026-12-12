@@ -8,6 +8,7 @@
 //! 还原不了的（仿真库不给读）：滚动区域、自定义的制表位、正在用的画线字符集。全屏程序换窗口
 //! 大小时会自己重画，一般碰不上。
 
+use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -77,7 +78,7 @@ struct Events(Arc<Mutex<Vec<Event>>>);
 
 impl EventListener for Events {
     fn send_event(&self, event: Event) {
-        self.0.lock().unwrap().push(event);
+        self.0.locked().push(event);
     }
 }
 
@@ -138,7 +139,7 @@ impl Screen {
     }
 
     fn take_events(&mut self) -> Vec<u8> {
-        let events = std::mem::take(&mut *self.events.0.lock().unwrap());
+        let events = std::mem::take(&mut *self.events.0.locked());
         let mut reply = Vec::new();
         for event in events {
             match event {

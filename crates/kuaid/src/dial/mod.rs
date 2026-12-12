@@ -23,6 +23,7 @@ pub mod link;
 pub mod pipes;
 pub mod start;
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -192,7 +193,7 @@ pub struct Abort {
 impl Abort {
     pub fn fire(&self) {
         self.fired.store(true, Ordering::Release);
-        if let Some(ctl) = self.current.lock().unwrap().take() {
+        if let Some(ctl) = self.current.locked().take() {
             ctl.kill();
         }
     }
@@ -203,14 +204,14 @@ impl Abort {
 
     /// 现在在跑的是 `ctl`；已经要停了就马上结束它。
     fn watch(&self, ctl: &Arc<dyn Ctl>) {
-        *self.current.lock().unwrap() = Some(ctl.clone());
+        *self.current.locked() = Some(ctl.clone());
         if self.fired() {
             ctl.kill();
         }
     }
 
     fn clear(&self) {
-        self.current.lock().unwrap().take();
+        self.current.locked().take();
     }
 }
 
@@ -404,7 +405,7 @@ impl Hosts {
     /// 连这台主机用的密码、口令（用密码登录的是密码，不然是私钥口令）：这次运行期间输入过、登录上了
     /// 的，没有就是存着的。
     pub fn secret(&self, server: &Server) -> Option<String> {
-        let typed = (self.typed.lock().unwrap().get(&server.id))
+        let typed = (self.typed.locked().get(&server.id))
             .filter(|typed| typed.binding == secrets::binding_of(server))
             .map(|typed| typed.secret.clone());
         typed.or_else(|| self.secrets.get(server))
@@ -412,13 +413,13 @@ impl Hosts {
 
     /// 主机 `id` 输入过的不留：它删掉了，密码、口令另存了、清除了。
     pub fn forget(&self, id: &str) {
-        self.typed.lock().unwrap().remove(id);
+        self.typed.locked().remove(id);
     }
 
     /// 主机的登录方式改了（现在是 `server`）：输入过的不是给现在这种的就不留。测试连接时照新设置输入
     /// 的对得上，留着，存了设置以后连接不用再问。
     pub fn forget_stale(&self, server: &Server) {
-        let mut typed = self.typed.lock().unwrap();
+        let mut typed = self.typed.locked();
         let stale = (typed.get(&server.id))
             .is_some_and(|typed| typed.binding != secrets::binding_of(server));
         if stale {
@@ -428,23 +429,23 @@ impl Hosts {
 
     /// 没有前端连着了：输入过的密码、口令不留。
     pub fn forget_typed(&self) {
-        self.typed.lock().unwrap().clear();
+        self.typed.locked().clear();
     }
 
     /// 有链路连着、正在拨，有端口转发开着：常驻进程不算闲着。
     pub fn busy(&self) -> bool {
-        !self.slots.lock().unwrap().is_empty() || !self.forwards.lock().unwrap().is_empty()
+        !self.slots.locked().is_empty() || !self.forwards.locked().is_empty()
     }
 
     /// 各条链路都断开、端口转发都停（要退出、升级）。
     pub fn stop_all(&self) {
-        let slots = inner_first(self.slots.lock().unwrap().drain().collect());
+        let slots = inner_first(self.slots.locked().drain().collect());
         for slot in slots {
             if let Slot::Up(link, _) = slot {
                 link.retire(Down::Retired);
             }
         }
-        let forwards = self.forwards.lock().unwrap().clone();
+        let forwards = self.forwards.locked().clone();
         for live in forwards {
             live.halt(Down::Retired);
         }
@@ -454,7 +455,7 @@ impl Hosts {
     /// 拨。照旧设置正在拨的让出位置（拨好了也不留），新来的马上照新的拨。照旧设置开着的端口转发停掉。
     pub fn follow(&self, store: &Store) {
         let outdated = {
-            let mut slots = self.slots.lock().unwrap();
+            let mut slots = self.slots.locked();
             let moved = |key: &String, slot: &mut Slot| {
                 let way = match slot {
                     Slot::Up(_, way) => &*way,
@@ -470,7 +471,7 @@ impl Hosts {
                 Slot::Dialing(dialing) => dialing.outdated.store(true, Ordering::Release),
             }
         }
-        let forwards = self.forwards.lock().unwrap().clone();
+        let forwards = self.forwards.locked().clone();
         for live in forwards.iter().filter(|live| live.stale(store)) {
             live.halt(Down::Changed);
         }
@@ -495,7 +496,7 @@ impl Hosts {
         // 要重拨：现成的那条断开，上面的前端收到原因、被挂断，各自再连。正在拨的就是新的，等它
         if ask.redial {
             let up = {
-                let mut slots = self.slots.lock().unwrap();
+                let mut slots = self.slots.locked();
                 match slots.get(key) {
                     Some(Slot::Up(..)) => slots.remove(key),
                     _ => None,
@@ -538,7 +539,7 @@ impl Hosts {
                 bail!(ApiError::new(ErrorCode::Cancelled, tr("已取消")));
             }
             let (mine, replaced) = {
-                let mut slots = self.slots.lock().unwrap();
+                let mut slots = self.slots.locked();
                 match slots.get(key) {
                     Some(Slot::Up(link, dialed)) if !link.is_down() && dialed == way => {
                         return Ok((link.clone(), false));
@@ -596,7 +597,7 @@ impl Hosts {
 
     /// `link` 还占着 `key` 的位置就让出来。
     fn drop_link(&self, key: &str, link: &Arc<Link>) {
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.locked();
         if matches!(slots.get(key), Some(Slot::Up(current, _)) if Arc::ptr_eq(current, link)) {
             slots.remove(key);
         }
@@ -641,7 +642,7 @@ impl Hosts {
     /// 连上的是 Windows 主机（这台电脑名单里的，不是谁名下的）、用保存着的密码登录、那一版 kuaid 认得
     /// `daemon.logon`：返回这个密码。只是这次输入、没保存的不用。
     fn logon_password(&self, key: &str, local: &Local, ready: &Ready) -> Option<String> {
-        let windows = !key.contains('>') && self.windows.lock().unwrap().contains(key);
+        let windows = !key.contains('>') && self.windows.locked().contains(key);
         let capable = (ready.capabilities.iter()).any(|name| name == CAP_LOGON);
         let server = local
             .store
@@ -770,7 +771,7 @@ impl Hosts {
     /// 登录上去问一遍主机的情况（见 [`Self::test`]）。
     fn probe(&self, plan: &Plan, kit: &Kit, front: &Front, plain: bool) -> Result<HostTested> {
         // 和连接时一样：先按 Linux 的写法问（已经知道是 Windows 的先按 Windows），跑不了再换另一种
-        let mut windows = self.windows.lock().unwrap().contains(plan.key);
+        let mut windows = self.windows.locked().contains(plan.key);
         let (mut tried_sh, mut tried_cmd) = (false, false);
         let mut refused: Option<String> = None;
         // sh 那一遍问出来是 Windows（Git Bash、MSYS）时的结果：cmd 的写法跑不了就用它
@@ -822,7 +823,7 @@ impl Hosts {
                     {
                         tested.git = sh.git.clone();
                     }
-                    let mut known = self.windows.lock().unwrap();
+                    let mut known = self.windows.locked();
                     match windows {
                         true => known.insert(plan.key.to_string()),
                         false => known.remove(plan.key),
@@ -856,7 +857,7 @@ impl Hosts {
         let mut installed = false;
         // 主机是 Linux 还是 Windows 事先不知道：先按 Linux 的写法问（上次是 Windows 的先按 Windows），
         // 主机跑不了这种写法再换另一种。两种都不行，报头一次的错
-        let mut windows = self.windows.lock().unwrap().contains(plan.key);
+        let mut windows = self.windows.locked().contains(plan.key);
         let (mut tried_sh, mut tried_cmd) = (false, false);
         let mut refused: Option<String> = None;
         // 没有给这种主机装的安装包（里面是那句报错）：改经主机上的固定入口，用它已有的那一版。入口
@@ -883,7 +884,7 @@ impl Hosts {
                         let _ = ready.ctl.wait();
                         return Err(err);
                     }
-                    let mut known = self.windows.lock().unwrap();
+                    let mut known = self.windows.locked();
                     match windows {
                         true => known.insert(plan.key.to_string()),
                         false => known.remove(plan.key),
@@ -1046,7 +1047,7 @@ impl Hosts {
     /// 带着标记 `tags` 的那个 ssh 登录上了：前端这次输入的密码、口令记下（照名单 `store` 里各台
     /// 现在的登录方式）。
     pub fn remember(&self, store: &Store, tags: &[String]) {
-        let mut typed = self.typed.lock().unwrap();
+        let mut typed = self.typed.locked();
         for (host, secret) in answers::learned(tags) {
             if let Some(server) = store.server(&host) {
                 let binding = secrets::binding_of(server);
@@ -1057,7 +1058,7 @@ impl Hosts {
 
     /// 带着标记 `tags` 的那个 ssh 登录被拒绝：自动回答过的那几台，输入过的不留（`keep` 说留的除外）。
     pub fn distrust(&self, tags: &[String], keep: impl Fn(&str) -> bool) {
-        let mut typed = self.typed.lock().unwrap();
+        let mut typed = self.typed.locked();
         for host in answers::used(tags) {
             if !keep(&host) {
                 typed.remove(&host);
@@ -1103,7 +1104,7 @@ impl Drop for Pending<'_> {
             .result
             .take()
             .unwrap_or_else(|| Err(ApiError::new(ErrorCode::Internal, tr("连接失败"))));
-        let mut slots = self.hosts.slots.lock().unwrap();
+        let mut slots = self.hosts.slots.locked();
         let mine = matches!(slots.get(self.key), Some(Slot::Dialing(current)) if Arc::ptr_eq(current, self.dialing));
         match (&result, mine) {
             (Ok(link), true) => {
@@ -1125,7 +1126,7 @@ impl Drop for Pending<'_> {
             error,
             aborted: self.abort.fired(),
         });
-        *self.dialing.outcome.lock().unwrap() = Some(outcome);
+        *self.dialing.outcome.locked() = Some(outcome);
         self.dialing.done.notify_all();
     }
 }
@@ -1133,7 +1134,7 @@ impl Drop for Pending<'_> {
 impl Dialing {
     /// 等这一次拨完。自己被取消了（`abort`）返回 None。
     fn wait(&self, abort: &Abort) -> Option<Result<Arc<Link>, Failed>> {
-        let mut outcome = self.outcome.lock().unwrap();
+        let mut outcome = self.outcome.locked();
         loop {
             if let Some(outcome) = outcome.as_ref() {
                 return Some(outcome.clone());
@@ -1142,8 +1143,7 @@ impl Dialing {
                 return None;
             }
             outcome = (self.done)
-                .wait_timeout(outcome, Duration::from_millis(200))
-                .unwrap()
+                .wait_timeout_locked(outcome, Duration::from_millis(200))
                 .0;
         }
     }
@@ -1152,7 +1152,7 @@ impl Dialing {
 impl Hosts {
     /// 看一遍：没人用满了 `idle` 的链路收掉，断了的让出位置。
     pub(crate) fn sweep(&self, idle: Duration) {
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.locked();
         slots.retain(|_, slot| match slot {
             Slot::Up(link, _) => !link.retire_if_idle(idle),
             Slot::Dialing(_) => true,
@@ -1202,11 +1202,11 @@ fn upload_within(pipes: Pipes, data: Vec<u8>, stall: Duration) -> Result<()> {
                 if written.is_err() {
                     break;
                 }
-                *moved.lock().unwrap() = std::time::Instant::now();
+                *moved.locked() = std::time::Instant::now();
             }
             let written = written.and_then(|()| stdin.flush());
             drop(stdin);
-            *moved.lock().unwrap() = std::time::Instant::now();
+            *moved.locked() = std::time::Instant::now();
             written
         })
     };
@@ -1215,7 +1215,7 @@ fn upload_within(pipes: Pipes, data: Vec<u8>, stall: Duration) -> Result<()> {
         std::thread::spawn(move || {
             while !done.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(100).min(stall));
-                if moved.lock().unwrap().elapsed() > stall && !done.load(Ordering::Acquire) {
+                if moved.locked().elapsed() > stall && !done.load(Ordering::Acquire) {
                     stalled.store(true, Ordering::Release);
                     ctl.kill();
                     return;
@@ -1265,16 +1265,16 @@ mod upload_tests {
 
     impl Stuck {
         fn block(&self) {
-            let mut killed = self.killed.lock().unwrap();
+            let mut killed = self.killed.locked();
             while !*killed {
-                killed = self.changed.wait(killed).unwrap();
+                killed = self.changed.wait_locked(killed);
             }
         }
     }
 
     impl Ctl for Stuck {
         fn kill(&self) {
-            *self.killed.lock().unwrap() = true;
+            *self.killed.locked() = true;
             self.changed.notify_all();
         }
 
@@ -1317,6 +1317,6 @@ mod upload_tests {
         let err = upload_within(pipes, vec![0; 10], Duration::from_millis(300)).unwrap_err();
         assert_eq!(err.to_string(), "上传 kuaid 超时");
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(*stuck.killed.lock().unwrap());
+        assert!(*stuck.killed.locked());
     }
 }

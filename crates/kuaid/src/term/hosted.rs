@@ -4,6 +4,7 @@
 //! （[`Backend::pause`]），等它回「停好了」：这之前的输出都进了屏幕，这之后的留在托管进程手里，
 //! 新的常驻进程连上去接着收，一个字节也不丢。
 
+use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use std::io::{ErrorKind, Read, Write};
@@ -125,13 +126,13 @@ impl Hosted {
     }
 
     fn send(&self, kind: u8, payload: &[u8]) -> bool {
-        wire::write_frame(&mut *self.writer.lock().unwrap(), kind, payload).is_ok()
+        wire::write_frame(&mut *self.writer.locked(), kind, payload).is_ok()
     }
 }
 
 impl Backend for Hosted {
     fn start(&self, session: Arc<Session>) {
-        let Some(reader) = self.reader.lock().unwrap().take() else {
+        let Some(reader) = self.reader.locked().take() else {
             return;
         };
         let paused = self.paused_tx.clone();
@@ -177,10 +178,10 @@ impl Backend for Hosted {
 
     fn pause(&self) -> bool {
         // 读线程没起来的不用等
-        if self.reader.lock().unwrap().is_some() {
+        if self.reader.locked().is_some() {
             return true;
         }
-        let paused = self.paused_rx.lock().unwrap();
+        let paused = self.paused_rx.locked();
         while paused.try_recv().is_ok() {}
         if !self.send(wire::PAUSE, &[]) {
             return false;
@@ -201,7 +202,7 @@ impl Backend for Hosted {
 impl Drop for Hosted {
     fn drop(&mut self) {
         // 读线程拿着另一头：关掉连接它才会退出
-        let _ = self.writer.lock().unwrap().shutdown(Shutdown::Both);
+        let _ = self.writer.locked().shutdown(Shutdown::Both);
     }
 }
 

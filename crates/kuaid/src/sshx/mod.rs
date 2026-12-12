@@ -15,6 +15,7 @@ pub mod record;
 pub mod secrets;
 pub mod sftp;
 
+use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use std::collections::BTreeMap;
@@ -410,7 +411,7 @@ impl Link {
     }
 
     pub fn brief(&self) -> SshBrief {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         SshBrief {
             host: self.host.clone(),
             stage: state.stage,
@@ -426,7 +427,7 @@ impl Link {
     /// 程序的一块输出（终端 `cols` 列宽）：「记录输出」开着就写进文件。写不进去（磁盘满了）就停下，
     /// 返回真。
     pub fn output(&self, bytes: &[u8], cols: usize) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let Some(recorder) = state.record.as_mut() else {
             return false;
         };
@@ -446,7 +447,7 @@ impl Link {
         cols: usize,
         line: Option<record::Seed>,
     ) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         match (on, state.record.take()) {
             (true, None) if !state.ended => {
                 let recorder = record::Recorder::start(&record::dir(), name, cols, line)?;
@@ -462,7 +463,7 @@ impl Link {
     }
 
     pub fn connected(&self) -> bool {
-        self.state.lock().unwrap().connected
+        self.state.locked().connected
     }
 
     fn read_log(&self) -> String {
@@ -473,7 +474,7 @@ impl Link {
 
     /// 读一遍日志：登录上了几台（每台一行，从跳板机到目标主机）。返回变了没有。
     pub fn refresh(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.connected || state.ended {
             return false;
         }
@@ -494,7 +495,7 @@ impl Link {
     /// 别的退出码是远程的 shell 的。
     pub fn finish(&self, code: Option<i32>) -> Option<String> {
         self.refresh();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.ended {
             return state.reason.clone();
         }
@@ -518,7 +519,7 @@ impl Link {
     }
 
     pub fn kept(&self) -> Kept {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         Kept {
             host: self.host.clone(),
             hops: self.hops,

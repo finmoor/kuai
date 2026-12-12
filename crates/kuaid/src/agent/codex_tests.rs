@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::{Session, Sink};
+use crate::sync::LockExt as _;
 use fr_core::agent::{Info, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
@@ -31,7 +32,7 @@ fn note(handler: &mut Handler, sink: &Sink, method: &str, params: Value) {
 }
 
 fn state(session: &Session) -> State {
-    session.core.lock().unwrap().state.clone()
+    session.core.locked().state.clone()
 }
 
 #[test]
@@ -266,7 +267,7 @@ fn 批准命令的选项和回答() {
 }
 
 fn state_status(session: &Session) -> Status {
-    session.core.lock().unwrap().state.info.status
+    session.core.locked().state.info.status
 }
 
 #[test]

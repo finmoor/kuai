@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::{Session, Sink};
+use crate::sync::LockExt as _;
 use fr_core::agent::{Info, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
@@ -31,7 +32,7 @@ fn update(handler: &mut Handler, sink: &Sink, update: Value) {
 }
 
 fn state(session: &Session) -> State {
-    session.core.lock().unwrap().state.clone()
+    session.core.locked().state.clone()
 }
 
 #[test]

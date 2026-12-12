@@ -10,6 +10,7 @@
 //!   各个托管进程。终端里的程序一直是托管进程的子进程，不受影响。进程号会变。
 //!   交接文件的格式只加字段：永远是旧程序写、新程序读。
 
+use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use std::fs::{File, OpenOptions};
@@ -450,14 +451,14 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                             let interactive = pipe.client_interactive();
                             let pipe = std::sync::Mutex::new(pipe);
                             conn::Peer {
-                                elevated: Box::new(move || pipe.lock().unwrap().client_elevated()),
+                                elevated: Box::new(move || pipe.locked().client_elevated()),
                                 interactive,
                             }
                         });
                         // 挂断：两头都读到结尾
                         let closer = std::sync::Mutex::new(closer);
                         let hangup = move || {
-                            let _ = closer.lock().unwrap().shutdown(std::net::Shutdown::Both);
+                            let _ = closer.locked().shutdown(std::net::Shutdown::Both);
                         };
                         conn::serve_peer(&shared, reader, stream, hangup, peer)
                     }

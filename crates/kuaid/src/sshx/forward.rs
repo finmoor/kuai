@@ -6,6 +6,7 @@
 //! （[`Forwards::states`]）。监听在客户端那台电脑上的（[`Forward::client`]）这台只开到主机的那一段，
 //! 起在一个空闲端口上，跟着那个请求走（[`open`]）。
 
+use crate::sync::LockExt as _;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -206,13 +207,13 @@ impl Slot {
 
     fn halt(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(killer) = self.state.lock().unwrap().killer.take() {
+        if let Some(killer) = self.state.locked().killer.take() {
             killer.kill();
         }
     }
 
     fn set(&self, on: bool, reason: Option<String>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         (state.on, state.reason) = (on, reason);
     }
 
@@ -235,20 +236,20 @@ fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
             dial,
             forward,
             (forward.port, quiet),
-            &|killer| slot.state.lock().unwrap().killer = Some(killer),
+            &|killer| slot.state.locked().killer = Some(killer),
             &|| slot.stopped(),
             &mut || {
                 was_up = true;
                 slot.set(true, None);
             },
         );
-        slot.state.lock().unwrap().killer = None;
+        slot.state.locked().killer = None;
         let reason = match end {
             End::Stopped => return,
             // 有人看着点开的、再试也没用的：不重试
             End::Failed(reason, retry) if !quiet || !retry => {
                 slot.set(false, Some(reason));
-                slot.state.lock().unwrap().gave_up = true;
+                slot.state.locked().gave_up = true;
                 return;
             }
             End::Failed(reason, _) | End::Dropped(reason) => reason,
@@ -291,7 +292,7 @@ impl Forwards {
             .map(|forward| (forward.clone(), spec(&dial, forward)))
             .collect();
         let dial = Arc::new(dial);
-        let mut live = self.live.lock().unwrap();
+        let mut live = self.live.locked();
         live.retain(|id, (was, slot)| {
             let keep = wanted.iter().any(|(f, spec)| f.id == *id && spec == was);
             if !keep {
@@ -312,24 +313,23 @@ impl Forwards {
 
     /// 有在转发、在连的（常驻进程不算闲着）。
     pub fn busy(&self) -> bool {
-        let live = self.live.lock().unwrap();
-        live.values()
-            .any(|(_, slot)| !slot.state.lock().unwrap().gave_up)
+        let live = self.live.locked();
+        live.values().any(|(_, slot)| !slot.state.locked().gave_up)
     }
 
     /// 停掉一条（要重新开、换一个客户端来问密码之前）。
     pub fn forget(&self, id: &str) {
-        if let Some((_, slot)) = self.live.lock().unwrap().remove(id) {
+        if let Some((_, slot)) = self.live.locked().remove(id) {
             slot.halt();
         }
     }
 
     pub fn states(&self) -> Vec<ForwardState> {
-        let live = self.live.lock().unwrap();
+        let live = self.live.locked();
         let mut states: Vec<ForwardState> = live
             .iter()
             .map(|(id, (_, slot))| {
-                let state = slot.state.lock().unwrap();
+                let state = slot.state.locked();
                 ForwardState {
                     id: id.clone(),
                     on: state.on,
@@ -343,7 +343,7 @@ impl Forwards {
 
     /// 常驻进程要退出、要换成新版了：都停下（新的启动时照存着的再起）。
     pub fn stop_all(&self) {
-        for (_, (_, slot)) in self.live.lock().unwrap().drain() {
+        for (_, (_, slot)) in self.live.locked().drain() {
             slot.halt();
         }
     }

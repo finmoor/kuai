@@ -62,6 +62,7 @@ mod resume;
 mod secrets;
 mod skill;
 mod sshx;
+mod sync;
 mod tasks;
 mod term;
 mod trust;

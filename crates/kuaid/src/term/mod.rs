@@ -17,6 +17,7 @@ pub mod pty;
 pub mod screen;
 mod sleep;
 
+use crate::sync::{CondvarExt as _, LockExt as _};
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 use fr_core::tf;
@@ -367,7 +368,7 @@ impl State {
 impl Session {
     /// 程序的一块输出。
     pub fn output(&self, bytes: &[u8]) {
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = self.state.locked();
         let state = &mut *guard;
         let reply = state.screen.advance(bytes);
         state
@@ -405,7 +406,7 @@ impl Session {
         let link = self.ssh.as_ref().context(tr("不是 SSH 会话"))?;
         let set = {
             // 拿着屏幕的锁开：光标所在的那一行和接下来的输出之间不能漏
-            let state = self.state.lock().unwrap();
+            let state = self.state.locked();
             let cols = usize::from(state.screen.size().cols);
             link.set_record(on, name, cols, state.screen.cursor_line())
         };
@@ -417,7 +418,7 @@ impl Session {
 
     /// 隔一会儿调用一次（没有输出的时候也要）。
     pub fn tick(&self) {
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = self.state.locked();
         let state = &mut *guard;
         state.screen.flush_sync();
         state
@@ -430,7 +431,7 @@ impl Session {
     /// 程序结束了。接着的客户端收到退出码；有人看到了就不用再留着这个会话。
     pub fn finish(&self, code: Option<i32>) {
         let seen = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if state.exit.is_some() {
                 return;
             }
@@ -446,7 +447,7 @@ impl Session {
                 .registry
                 .upgrade()
                 .is_some_and(|inner| inner.ended(self, code));
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         // SSH 会话：定下是怎么断的（读它的日志，很小），先告诉接着的客户端
         let reason = self.ssh.as_ref().and_then(|link| link.finish(code));
         let brief = self.ssh.as_ref().map(|link| link.brief());
@@ -484,18 +485,18 @@ impl Session {
 
     /// 屏幕上的字最后一次变的时候（没变过是 None）。
     pub fn changed_at(&self) -> Option<Instant> {
-        self.state.lock().unwrap().activity.last_change
+        self.state.locked().activity.last_change
     }
 
     /// 程序设的标题；没设过是空的。
     pub fn title(&self) -> String {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state.screen.title().unwrap_or_default().to_string()
     }
 
     /// 归档要的：现在的画面和样子。
     pub fn archive_view(&self) -> ArchiveView {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let size = state.screen.size();
         ArchiveView {
             title: state.screen.title().unwrap_or_default().to_string(),
@@ -512,7 +513,7 @@ impl Session {
     /// 从登记表里拿掉自己。
     fn forget(&self) {
         if let Some(registry) = self.registry.upgrade() {
-            let mut sessions = registry.sessions.lock().unwrap();
+            let mut sessions = registry.sessions.locked();
             // 同一个编号下已经不是自己了就不动
             if sessions
                 .get(&self.id)
@@ -529,7 +530,7 @@ impl Session {
     /// `watch` 是只看：不改会话的大小（`size` 不用），程序已经结束时也不忘掉这个会话。
     fn attach(&self, caller: Caller, out: &Outbox, size: Size, created: bool, watch: bool) {
         let Caller { conn, request, .. } = caller;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         // 先改大小再拍屏幕：还原的是改过大小的样子
         if !watch && state.exit.is_none() && state.screen.size() != size {
             state.screen.resize(size);
@@ -592,7 +593,7 @@ impl Session {
             return;
         };
         let brief = link.brief();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.clients.retain(|client| !client.out.is_closed());
         for client in &state.clients {
             client.out.push(&ssh_message(client.request, &brief), &[]);
@@ -601,7 +602,7 @@ impl Session {
 
     /// 断开一个客户端（`request` 为空时是这条连接上所有的）。程序接着跑。
     fn detach(&self, conn: u64, request: Option<u64>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let before = state.clients.len();
         state
             .clients
@@ -633,7 +634,7 @@ impl Session {
             }
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.exit.is_some() {
             return;
         }
@@ -664,7 +665,7 @@ impl Session {
     /// 的话由客户端回答、焦点和鼠标的报告，都不带回车。
     pub fn typed(&self, bytes: Vec<u8>) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.locked();
             if bytes.contains(&b'\r') {
                 state.entered = Some(Instant::now());
                 state.drafting = false;
@@ -695,13 +696,13 @@ impl Session {
                     || self.launch.keys.load(Ordering::SeqCst) != keys
                     || !self.is_alive()
             },
-            |wait| *self.launch.wait.lock().unwrap() = wait,
+            |wait| *self.launch.wait.locked() = wait,
         )
     }
 
     /// `session.cancel_launch`：在等代理的不再等，命令不输入。没在等的返回假。
     pub fn cancel_launch(&self) -> bool {
-        let waiting = self.launch.wait.lock().unwrap().is_some();
+        let waiting = self.launch.wait.locked().is_some();
         if waiting {
             self.launch.cancelled.store(true, Ordering::SeqCst);
         }
@@ -710,14 +711,14 @@ impl Session {
 
     /// `term.capture`：一块画面上的字（见 [`Screen::capture`]）。
     pub fn capture(&self, ask: &fr_core::protocol::TermCapture) -> String {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         (state.screen).capture(ask.area, ask.tail, ask.ansi, ask.join_wrapped)
     }
 
     /// `term.send`：像用户粘贴一样送一段字进去（见 [`fr_core::keys::paste`]），`enter` 再按一下
     /// 回车。包了括号粘贴的，回车等 [`PASTE_SETTLE`] 再按；在调用的线程里等。
     pub fn send(&self, text: &str, paste: bool, enter: bool) {
-        let bracketed = paste && self.state.lock().unwrap().screen.bracketed_paste();
+        let bracketed = paste && self.state.locked().screen.bracketed_paste();
         if !text.is_empty() {
             self.typed(fr_core::keys::paste(text, bracketed));
         }
@@ -731,7 +732,7 @@ impl Session {
 
     /// `term.keys`：依次按这些键（见 [`fr_core::keys::bytes`]）。有不认识的键名就报错，一个也不按。
     pub fn keys(&self, names: &[String]) -> Result<()> {
-        let app_cursor = self.state.lock().unwrap().screen.app_cursor();
+        let app_cursor = self.state.locked().screen.app_cursor();
         let presses = (names.iter())
             .map(|name| fr_core::keys::bytes(name, app_cursor))
             .collect::<Result<Vec<_>>>()
@@ -745,7 +746,7 @@ impl Session {
     }
 
     pub fn resize(&self, size: Size) {
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = self.state.locked();
         let state = &mut *guard;
         if state.exit.is_none() && state.screen.size() != size {
             state.screen.resize(size);
@@ -776,7 +777,7 @@ impl Session {
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
     /// None）、多久没干活了、客户端多久以前按过回车、多久没人看了。
     pub fn glance(&self) -> Glance {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let now = Instant::now();
         // 连接断了的客户端还没摘掉（下一块输出、下一次 tick 才摘）：不算
         if state.clients.iter().any(|client| !client.out.is_closed()) {
@@ -795,12 +796,12 @@ impl Session {
     /// 定时任务的运行记录里写的「最后一行」，`replies`：运行的是不是 AI 助手（见
     /// [`Screen::summary_text`]）。
     pub fn summary(&self, replies: bool) -> String {
-        self.state.lock().unwrap().screen.summary_text(replies)
+        self.state.locked().screen.summary_text(replies)
     }
 
     /// 现在的画面（往回翻的记录加屏幕），在这么大的空白终端里照着输出一遍就是这个样子。
     pub fn snapshot(&self) -> (Vec<u8>, Size) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         let size = state.screen.size();
         (state.screen.dump(), size)
     }
@@ -811,7 +812,7 @@ impl Session {
             Some(asleep) => vec![asleep.plan.program.clone()],
             None => self.running(procs),
         };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         // 程序退出、回到了 shell：钩子报的作废
         if programs.is_empty() {
             state.hook = None;
@@ -841,7 +842,7 @@ impl Session {
             programs: Some(programs),
             agent: None,
             ssh: self.ssh.as_ref().map(|link| link.brief()),
-            wait: self.launch.wait.lock().unwrap().clone(),
+            wait: self.launch.wait.locked().clone(),
             slept: self.asleep.as_ref().map(|asleep| asleep.slept()),
             // 起的名字、列表里写的名字、不自动休眠由登记表填（见 `crate::names`）
             ..TermInfo::default()
@@ -849,12 +850,12 @@ impl Session {
     }
 
     pub(crate) fn is_alive(&self) -> bool {
-        self.state.lock().unwrap().exit.is_none()
+        self.state.locked().exit.is_none()
     }
 
     /// 最近一次「干活」的时候（见 [`Activity::work`]）；还没干过活是 None。
     pub(crate) fn last_work(&self) -> Option<Instant> {
-        self.state.lock().unwrap().work(Instant::now())
+        self.state.locked().work(Instant::now())
     }
 
     /// 程序的钩子报来的（`term.hook`，见 `crate::hooks`）。
@@ -866,7 +867,7 @@ impl Session {
             }
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.exit.is_none() {
             state.hook = crate::hooks::next(state.hook, program, event, Instant::now());
         }
@@ -874,8 +875,8 @@ impl Session {
 
     /// 钩子报的作废：里面的程序退出了（见 [`Registry::sweep`]）。
     fn unhook_if_idle(&self, procs: &programs::Procs) {
-        if self.state.lock().unwrap().hook.is_some() && self.running(procs).is_empty() {
-            self.state.lock().unwrap().hook = None;
+        if self.state.locked().hook.is_some() && self.running(procs).is_empty() {
+            self.state.locked().hook = None;
         }
     }
 
@@ -897,7 +898,7 @@ impl Session {
 
     /// 有客户端接着（只看的也算；连接断了、还没摘掉的不算）。
     pub(crate) fn watched(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state.clients.iter().any(|client| !client.out.is_closed())
     }
 
@@ -913,19 +914,19 @@ impl Session {
 
     /// 钩子报的状态；程序没有钩子、没报过是 None。
     pub(crate) fn hook_state(&self) -> Option<fr_core::protocol::HookState> {
-        self.state.lock().unwrap().hook.map(|hook| hook.state)
+        self.state.locked().hook.map(|hook| hook.state)
     }
 
     /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`INTERRUPT_HINTS`]）。
     pub(crate) fn shows_busy(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state.screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS)
     }
 
     /// 输入区里有字（打了没发出去的，见 [`Screen::entered`]）。全屏程序（OpenCode 这样）屏幕上认不出
     /// 输入区：回车以后又敲过字的算有。
     pub(crate) fn has_draft(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         if state.screen.full_screen() {
             return state.drafting;
         }
@@ -937,12 +938,12 @@ impl Session {
 
     /// Claude Code 状态行上写的权限模式（见 [`Screen::claude_mode`]）；读不出是 None。
     pub(crate) fn claude_mode(&self) -> Option<&'static str> {
-        self.state.lock().unwrap().screen.claude_mode()
+        self.state.locked().screen.claude_mode()
     }
 
     /// 屏幕最后几行（看程序的状态行用），折了行的连成一行。
     pub(crate) fn tail_text(&self, rows: usize) -> String {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.screen.capture(
             fr_core::protocol::CaptureArea::Screen,
             Some(rows),
@@ -965,7 +966,7 @@ impl Session {
         }
         let mut names = self.backend.programs(procs);
         if cfg!(windows) && names.is_empty() {
-            let state = self.state.lock().unwrap();
+            let state = self.state.locked();
             if !state.marks.is_empty() && state.screen.at_blank_line() {
                 names.push(String::new());
             }
@@ -1178,18 +1179,17 @@ pub type EndHook = Box<dyn Fn(&Session, Option<i32>) -> bool + Send + Sync>;
 impl Inner {
     fn ended(&self, session: &Session, code: Option<i32>) -> bool {
         self.on_end
-            .lock()
-            .unwrap()
+            .locked()
             .as_ref()
             .is_some_and(|hook| hook(session, code))
     }
 
     /// 开始恢复休眠的会话 `dormant`（见 [`Session::input`]）：交给 `on_wake`。
     fn wake(&self, dormant: &Session) {
-        let found = (self.sessions.lock().unwrap().get(&dormant.id))
+        let found = (self.sessions.locked().get(&dormant.id))
             .filter(|other| std::ptr::eq(Arc::as_ptr(other), dormant))
             .cloned();
-        match (found, self.on_wake.lock().unwrap().as_ref()) {
+        match (found, self.on_wake.locked().as_ref()) {
             (Some(dormant), Some(hook)) => hook(dormant),
             // 没人管恢复（单元测试）、已经不在登记表里：不再算在恢复
             (found, _) => {
@@ -1220,7 +1220,7 @@ struct OpenGuard<'a> {
 
 impl Drop for OpenGuard<'_> {
     fn drop(&mut self) {
-        let mut opening = self.inner.opening.lock().unwrap();
+        let mut opening = self.inner.opening.locked();
         opening.keys.remove(&self.key);
         opening.in_flight -= 1;
         drop(opening);
@@ -1306,7 +1306,7 @@ fn watch_loop(inner: Weak<Inner>, events: Arc<Events>) {
             return;
         };
         let registry = Registry(inner);
-        let mut watch = registry.0.watch.lock().unwrap();
+        let mut watch = registry.0.watch.locked();
         if !events.wanted(Topic::Sessions) {
             watch.running = false;
             return;
@@ -1345,12 +1345,12 @@ impl Registry {
         if let Some(next) = kept {
             self.set_next(next);
         }
-        *self.0.id_file.lock().unwrap() = Some(path);
+        *self.0.id_file.locked() = Some(path);
     }
 
     /// 记下下一个编号（开了新会话以后）。写不进去只记日志：重启以后编号可能重用。
     fn save_next(&self) {
-        let file = self.0.id_file.lock().unwrap();
+        let file = self.0.id_file.locked();
         let Some(path) = file.as_ref() else {
             return;
         };
@@ -1370,13 +1370,13 @@ impl Registry {
 
     /// 起名字用到的会话以外的从 `context` 拿。
     pub fn set_context(&self, context: ContextFn) {
-        *self.0.context.lock().unwrap() = Some(context);
+        *self.0.context.locked() = Some(context);
     }
 
     /// 会话列表（终端加对话会话）：填上起的名字、开它的预设，算好列表里写的名字（`label`）。
     pub fn sessions(&self) -> Vec<TermInfo> {
         let mut list = self.with_extra(self.list());
-        let context = match self.0.context.lock().unwrap().as_ref() {
+        let context = match self.0.context.locked().as_ref() {
             Some(context) => context(),
             None => crate::names::Context::default(),
         };
@@ -1407,12 +1407,12 @@ impl Registry {
 
     /// 列表里另外加上 `extra` 给的（对话会话）。
     pub fn set_extra(&self, extra: ExtraList) {
-        *self.0.extra.lock().unwrap() = Some(extra);
+        *self.0.extra.locked() = Some(extra);
     }
 
     /// 终端列表加上另外的。
     pub fn with_extra(&self, mut list: Vec<TermInfo>) -> Vec<TermInfo> {
-        if let Some(extra) = self.0.extra.lock().unwrap().as_ref() {
+        if let Some(extra) = self.0.extra.locked().as_ref() {
             list.extend(extra());
         }
         list
@@ -1420,7 +1420,7 @@ impl Registry {
 
     /// 程序结束时调用 `hook`（归档）。
     pub fn on_end(&self, hook: EndHook) {
-        *self.0.on_end.lock().unwrap() = Some(hook);
+        *self.0.on_end.locked() = Some(hook);
     }
 
     /// 开不了终端的登记表（测试用）。
@@ -1454,7 +1454,7 @@ impl Registry {
         let key = session_key(&params.key);
         // 两个客户端同时开同一个名字只开出一个：同名的正在开就等它开完再看。起伪终端不拿着
         // 登记表的锁（Windows 上要等托管进程起来，最长 15 秒），期间列表、接上、结束别的终端照常
-        let mut opening = self.0.opening.lock().unwrap();
+        let mut opening = self.0.opening.locked();
         let _opening = loop {
             // 升级正在交接：现在开的不会被交接过去，开了也会丢
             if opening.held {
@@ -1463,8 +1463,7 @@ impl Registry {
             let existing = self
                 .0
                 .sessions
-                .lock()
-                .unwrap()
+                .locked()
                 .values()
                 .find(|session| !key.is_empty() && session.key == key)
                 .cloned();
@@ -1482,7 +1481,7 @@ impl Registry {
                     key: key.clone(),
                 };
             }
-            opening = self.0.opened.wait(opening).unwrap();
+            opening = self.0.opened.wait_locked(opening);
         };
         let session = self.create(New {
             env,
@@ -1509,7 +1508,7 @@ impl Registry {
         plan: impl FnOnce() -> Result<crate::sshx::Plan>,
     ) -> Result<Option<Arc<Session>>> {
         let key = session_key(key);
-        let mut opening = self.0.opening.lock().unwrap();
+        let mut opening = self.0.opening.locked();
         let _opening = loop {
             if opening.held {
                 anyhow::bail!(tr("kuaid 正在更新。请稍后重试。"));
@@ -1517,8 +1516,7 @@ impl Registry {
             let existing = self
                 .0
                 .sessions
-                .lock()
-                .unwrap()
+                .locked()
                 .values()
                 .find(|session| !key.is_empty() && session.key == key)
                 .cloned();
@@ -1536,7 +1534,7 @@ impl Registry {
                     key: key.clone(),
                 };
             }
-            opening = self.0.opened.wait(opening).unwrap();
+            opening = self.0.opened.wait_locked(opening);
         };
         let plan = plan()?;
         let link = plan.link.clone();
@@ -1619,7 +1617,7 @@ impl Registry {
                 .names
                 .opened(&id, session.created, &name, start, made, &shell);
         }
-        self.0.sessions.lock().unwrap().insert(id, session.clone());
+        self.0.sessions.locked().insert(id, session.clone());
         Ok(session)
     }
 
@@ -1635,15 +1633,14 @@ impl Registry {
     ) -> Result<Arc<Session>> {
         let key = session_key(key);
         {
-            let mut opening = self.0.opening.lock().unwrap();
+            let mut opening = self.0.opening.locked();
             if opening.held {
                 anyhow::bail!(tr("kuaid 正在更新。请稍后重试。"));
             }
             let taken = self
                 .0
                 .sessions
-                .lock()
-                .unwrap()
+                .locked()
                 .values()
                 .any(|session| session.key == key);
             if taken || !opening.keys.insert(key.clone()) {
@@ -1672,7 +1669,7 @@ impl Registry {
             .iter()
             .map(|session| session.key.clone())
             .collect();
-        keys.extend(self.0.opening.lock().unwrap().keys.iter().cloned());
+        keys.extend(self.0.opening.locked().keys.iter().cloned());
         keys
     }
 
@@ -1695,7 +1692,7 @@ impl Registry {
 
     /// 订阅 `sessions`：推快照，没在盯着就开始盯（见 [`watch_loop`]）。
     pub fn join(&self, events: &Arc<Events>, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
-        let mut watch = self.0.watch.lock().unwrap();
+        let mut watch = self.0.watch.locked();
         let all = self.sessions();
         let now = Now::Items(session_items(&all, watch.beat));
         events.join(conn, id, out, Topic::Sessions, now, since);
@@ -1707,11 +1704,11 @@ impl Registry {
     }
 
     pub fn get(&self, term: &str) -> Option<Arc<Session>> {
-        self.0.sessions.lock().unwrap().get(term).cloned()
+        self.0.sessions.locked().get(term).cloned()
     }
 
     pub(crate) fn all(&self) -> Vec<Arc<Session>> {
-        self.0.sessions.lock().unwrap().values().cloned().collect()
+        self.0.sessions.locked().values().cloned().collect()
     }
 
     pub fn list(&self) -> Vec<TermInfo> {
@@ -1724,7 +1721,7 @@ impl Registry {
 
     /// 现在有几个会话（含程序已经结束、还没人看过的）。
     pub fn count(&self) -> usize {
-        self.0.sessions.lock().unwrap().len()
+        self.0.sessions.locked().len()
     }
 
     /// 各个 SSH 会话的日志文件（见 [`crate::sshx::sweep`]）。
@@ -1758,7 +1755,7 @@ impl Registry {
 
     /// `session.close`：结束里面的程序，忘掉这个会话。还接着的客户端会收到退出码。
     pub fn close(&self, term: &str) -> bool {
-        let Some(session) = self.0.sessions.lock().unwrap().remove(term) else {
+        let Some(session) = self.0.sessions.locked().remove(term) else {
             return false;
         };
         session.discard();
@@ -1778,7 +1775,7 @@ impl Registry {
     /// 被强杀）。等的是拿出来的这些会话：原来叫停的地方先清空表、再按表里还剩几个活着的等，
     /// 表已经空了，根本没等；Linux 上过一会儿强杀靠读线程，进程先退了就没杀成。
     pub fn close_all(&self, wait: Duration) {
-        let sessions = std::mem::take(&mut *self.0.sessions.lock().unwrap());
+        let sessions = std::mem::take(&mut *self.0.sessions.locked());
         for session in sessions.values() {
             session.backend.kill();
         }
@@ -1797,13 +1794,13 @@ impl Registry {
 
     /// 程序结束很久、一直没人来看的会话，忘掉。隔一会儿调用一次。
     pub fn sweep(&self) {
-        self.0.sessions.lock().unwrap().retain(|_, session| {
-            let state = session.state.lock().unwrap();
+        self.0.sessions.locked().retain(|_, session| {
+            let state = session.state.locked();
             state.ended.is_none_or(|at| at.elapsed() < KEEP_ENDED)
         });
         // 有钩子报着的才扫进程：程序退出以后没人订阅列表时也要去掉（干活的时刻给定时任务、不睡眠看）
         let hooked: Vec<_> = (self.all().into_iter())
-            .filter(|session| session.state.lock().unwrap().hook.is_some())
+            .filter(|session| session.state.locked().hook.is_some())
             .collect();
         if !hooked.is_empty() {
             let procs = programs::Procs::take();
@@ -1849,16 +1846,16 @@ impl Registry {
     /// 交接过去的（原来升级只挡住再升级，冻结之后照样开得出新终端，客户端收到「开好了」，
     /// 换了程序以后它就没了）。
     pub fn hold_opens(&self) {
-        let mut opening = self.0.opening.lock().unwrap();
+        let mut opening = self.0.opening.locked();
         opening.held = true;
         while opening.in_flight > 0 {
-            opening = self.0.opened.wait(opening).unwrap();
+            opening = self.0.opened.wait_locked(opening);
         }
     }
 
     /// 升级没成：又可以开终端了。
     pub fn release_opens(&self) {
-        self.0.opening.lock().unwrap().held = false;
+        self.0.opening.locked().held = false;
     }
 
     /// 升级换程序前：把每个会话拍下来。调用前要先让伪终端那一层停止读输出。
@@ -1874,7 +1871,7 @@ impl Registry {
             .iter()
             .filter(|session| session.asleep.is_none())
             .map(|session| {
-                let mut state = session.state.lock().unwrap();
+                let mut state = session.state.locked();
                 Frozen {
                     id: session.id.clone(),
                     key: session.key.clone(),
@@ -1942,11 +1939,7 @@ impl Registry {
             launch: Launch::default(),
             asleep: None,
         });
-        self.0
-            .sessions
-            .lock()
-            .unwrap()
-            .insert(frozen.id, session.clone());
+        self.0.sessions.locked().insert(frozen.id, session.clone());
         if alive {
             session.backend.start(session.clone());
         }
@@ -2019,23 +2012,23 @@ pub(crate) mod tests {
 
     impl Backend for Arc<Fake> {
         fn start(&self, session: Arc<Session>) {
-            *self.session.lock().unwrap() = Some(session);
+            *self.session.locked() = Some(session);
         }
 
         fn write(&self, bytes: Vec<u8>) {
-            self.written.lock().unwrap().extend_from_slice(&bytes);
+            self.written.locked().extend_from_slice(&bytes);
         }
 
         fn resize(&self, size: Size) {
-            *self.size.lock().unwrap() = Some(size);
+            *self.size.locked() = Some(size);
         }
 
         fn kill(&self) {
-            *self.killed.lock().unwrap() = true;
+            *self.killed.locked() = true;
         }
 
         fn programs(&self, _: &programs::Procs) -> Vec<String> {
-            self.programs.lock().unwrap().clone()
+            self.programs.locked().clone()
         }
 
         fn handle(&self) -> Option<(i32, i32)> {
@@ -2049,7 +2042,7 @@ pub(crate) mod tests {
         let made = fakes.clone();
         let registry = Registry::new(Box::new(move |_| {
             let fake = Arc::new(Fake::default());
-            made.lock().unwrap().push(fake.clone());
+            made.locked().push(fake.clone());
             Ok(Box::new(fake) as Box<dyn Backend>)
         }));
         (registry, fakes)
@@ -2109,13 +2102,13 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 10, &out);
         let term = inbox.opened().term;
-        let fake = fakes.lock().unwrap()[0].clone();
+        let fake = fakes.locked()[0].clone();
         assert!(registry.programs(&term).is_empty(), "shell 闲着");
-        *fake.programs.lock().unwrap() = vec!["claude".into()];
+        *fake.programs.locked() = vec!["claude".into()];
         assert_eq!(registry.programs(&term), ["claude"]);
         // 程序结束了：会话还在（等人来看），但没有在跑的了
         registry.detach(1, None);
-        let session = fake.session.lock().unwrap().clone().unwrap();
+        let session = fake.session.locked().clone().unwrap();
         session.finish(Some(0));
         assert_eq!(registry.list().len(), 1);
         assert!(registry.programs(&term).is_empty());
@@ -2152,13 +2145,8 @@ pub(crate) mod tests {
         open(&registry, "/repo", 1, 10, &out);
         let opened = inbox.opened();
         assert!(opened.created);
-        let fake = fakes.lock().unwrap()[0].clone();
-        let session = fake
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("没有开始读输出");
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().expect("没有开始读输出");
 
         session.output(b"hello");
         let (response, payload) = inbox.next();
@@ -2168,7 +2156,7 @@ pub(crate) mod tests {
         // 断开（客户端退出了）：程序没被杀，之后的输出记在屏幕里
         registry.detach(1, None);
         session.output(b" world");
-        assert!(!*fake.killed.lock().unwrap());
+        assert!(!*fake.killed.locked());
         assert_eq!(registry.list()[0].attached, 0);
 
         // 另一条连接用同一个名字再开：接上的是原来那个，先收到还原出来的屏幕
@@ -2176,7 +2164,7 @@ pub(crate) mod tests {
         open(&registry, "/repo", 2, 5, &out2);
         let again = inbox2.opened();
         assert_eq!((again.term, again.created), (opened.term.clone(), false));
-        assert_eq!(fakes.lock().unwrap().len(), 1, "不应该再开一个");
+        assert_eq!(fakes.locked().len(), 1, "不应该再开一个");
         let (_, dump) = inbox2.next();
         assert_eq!(first_line(&dump), "hello world");
         session.output(b"!");
@@ -2184,9 +2172,9 @@ pub(crate) mod tests {
 
         // 敲的字、改的大小交给伪终端
         registry.get(&opened.term).unwrap().input(b"ls\r".to_vec());
-        assert_eq!(*fake.written.lock().unwrap(), b"ls\r");
+        assert_eq!(*fake.written.locked(), b"ls\r");
         registry.get(&opened.term).unwrap().resize(Size::new(30, 8));
-        assert_eq!(*fake.size.lock().unwrap(), Some(Size::new(30, 8)));
+        assert_eq!(*fake.size.locked(), Some(Size::new(30, 8)));
     }
 
     #[test]
@@ -2199,7 +2187,7 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 10, &out);
         let term = inbox.opened().term;
-        let fake = fakes.lock().unwrap()[0].clone();
+        let fake = fakes.locked()[0].clone();
         let session = registry.get(&term).unwrap();
         session.output(br"PS C:\> git status");
         inbox.next();
@@ -2208,7 +2196,7 @@ pub(crate) mod tests {
         let (response, _) = inbox.next();
         assert_eq!((response.id, response.chunk), (10, true));
         assert_eq!(marks_of(response), ["git status"]);
-        assert_eq!(*fake.written.lock().unwrap(), b"\r");
+        assert_eq!(*fake.written.locked(), b"\r");
         // 粘贴里带的回车、空着的提示符按回车：不记
         session.output(b"\r\nPS C:\\> ");
         inbox.next();
@@ -2220,7 +2208,7 @@ pub(crate) mod tests {
         session.input(b"\r".to_vec());
         session.output(b"\x1b[?1049l");
         inbox.next();
-        assert_eq!(*fake.written.lock().unwrap(), b"\rls\r\r\r");
+        assert_eq!(*fake.written.locked(), b"\rls\r\r\r");
         // 再接上：会话的编号后面紧跟着记着的消息
         registry.detach(1, None);
         let (out2, mut inbox2) = mailbox();
@@ -2232,7 +2220,7 @@ pub(crate) mod tests {
             session.output(format!("\r\nPS C:\\> echo {n}").as_bytes());
             session.input(b"\r".to_vec());
         }
-        let kept = session.state.lock().unwrap().marks.clone();
+        let kept = session.state.locked().marks.clone();
         assert_eq!(kept.len(), protocol::TERM_MARKS);
         assert_eq!(kept[0].text, "echo 0");
         assert!(kept.windows(2).all(|pair| pair[0].at <= pair[1].at));
@@ -2268,7 +2256,7 @@ pub(crate) mod tests {
         assert_eq!(marks_of(second.next().0), ["git status"]);
         second.next();
         let (_, full) = second.next();
-        let dump = session.state.lock().unwrap().screen.dump();
+        let dump = session.state.locked().screen.dump();
         assert!(full.ends_with(&dump), "第二段是整份");
 
         // 再记一条：两个客户端都收到
@@ -2292,8 +2280,8 @@ pub(crate) mod tests {
             .attach(&term, Size::new(50, 10), false, caller(2, 1), &out2)
             .unwrap();
         inbox2.opened();
-        let fake = fakes.lock().unwrap()[0].clone();
-        assert_eq!(*fake.size.lock().unwrap(), Some(Size::new(50, 10)));
+        let fake = fakes.locked()[0].clone();
+        assert_eq!(*fake.size.locked(), Some(Size::new(50, 10)));
         assert_eq!((registry.list()[0].cols, registry.list()[0].rows), (50, 10));
     }
 
@@ -2303,12 +2291,7 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "a", 1, 1, &out);
         inbox.opened();
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         session.finish(Some(3));
         let (response, _) = inbox.next();
         assert!(!response.chunk);
@@ -2319,12 +2302,7 @@ pub(crate) mod tests {
         // 没人接着的时候结束：留着，下一个来看的人收到最后的画面和退出码，然后才忘掉
         open(&registry, "b", 1, 2, &out);
         inbox.opened();
-        let session = fakes.lock().unwrap()[1]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[1].session.locked().clone().unwrap();
         registry.detach(1, Some(2));
         session.output(b"bye");
         session.finish(None);
@@ -2348,14 +2326,14 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
         inbox.opened();
-        let fake = fakes.lock().unwrap()[0].clone();
-        let session = fake.session.lock().unwrap().clone().unwrap();
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
         // 有客户端接着：由客户端的终端回答，这里不回
         session.output(b"\x1b[6n");
-        assert!(fake.written.lock().unwrap().is_empty());
+        assert!(fake.written.locked().is_empty());
         registry.detach(1, None);
         session.output(b"\x1b[6n");
-        assert_eq!(*fake.written.lock().unwrap(), b"\x1b[1;1R");
+        assert_eq!(*fake.written.locked(), b"\x1b[1;1R");
     }
 
     #[test]
@@ -2365,16 +2343,11 @@ pub(crate) mod tests {
         open(&registry, "/repo", 1, 1, &out);
         let term = inbox.opened().term;
         assert!(registry.close(&term));
-        assert!(*fakes.lock().unwrap()[0].killed.lock().unwrap());
+        assert!(*fakes.locked()[0].killed.locked());
         assert_eq!(registry.count(), 0);
         assert!(!registry.close(&term));
         // 程序真的退出时，还接着的客户端收到退出码
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         session.finish(None);
         assert!(!inbox.next().0.chunk);
     }
@@ -2384,12 +2357,7 @@ pub(crate) mod tests {
         let (registry, fakes) = fake_registry();
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         // 客户端一直在收，记下每一刻收到了多少
         let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counting = received.clone();
@@ -2424,12 +2392,7 @@ pub(crate) mod tests {
         // 这个客户端的管道先没人读
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         let block = vec![b'x'; 1 << 20];
         for _ in 0..64 {
             session.output(&block);
@@ -2482,12 +2445,7 @@ pub(crate) mod tests {
         let (registry, fakes) = fake_registry();
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         let block = vec![b'x'; 1 << 20];
         for _ in 0..64 {
             session.output(&block);
@@ -2516,12 +2474,7 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
         let term = inbox.opened().term;
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         session.output(b"\x1b[32mbefore upgrade\x1b[m");
         let (next, mut frozen) = registry.freeze();
         assert_eq!(frozen.len(), 1);
@@ -2535,7 +2488,7 @@ pub(crate) mod tests {
         fresh.set_next(next);
         let fake = Arc::new(Fake::default());
         fresh.adopt(frozen.remove(0), Box::new(fake.clone()));
-        assert!(fake.session.lock().unwrap().is_some(), "没有接着读输出");
+        assert!(fake.session.locked().is_some(), "没有接着读输出");
         // 屏幕多久没变接着算（定时任务的用时靠它）
         let quiet = fresh.get(&term).unwrap().glance().quiet.unwrap();
         assert!((30..40).contains(&quiet.as_secs()), "{quiet:?}");
@@ -2577,8 +2530,8 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
         let term = inbox.opened().term;
-        let fake = fakes.lock().unwrap()[0].clone();
-        let session = fake.session.lock().unwrap().clone().unwrap();
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
         session.output(b"hello");
         inbox.next();
 
@@ -2588,7 +2541,7 @@ pub(crate) mod tests {
             .attach(&term, Size::new(50, 10), true, caller(2, 7), &watch_out)
             .unwrap();
         assert!(!watcher.opened().created);
-        assert_eq!(*fake.size.lock().unwrap(), None);
+        assert_eq!(*fake.size.locked(), None);
         assert_eq!((registry.list()[0].cols, registry.list()[0].rows), (20, 4));
         assert_eq!(first_line(&watcher.next().1), "hello");
         session.output(b"!");
@@ -2599,7 +2552,7 @@ pub(crate) mod tests {
         registry.detach(1, None);
         assert_eq!(registry.list()[0].attached, 0);
         session.output(b"\x1b[6n");
-        assert_eq!(*fake.written.lock().unwrap(), b"\x1b[1;7R");
+        assert_eq!(*fake.written.locked(), b"\x1b[1;7R");
 
         // 程序结束：只看的收到退出码，会话还留着等正经接上来的人
         session.finish(Some(0));
@@ -2687,12 +2640,7 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
         inbox.opened();
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         // 程序自己冒出来一行：屏幕变了，没干活
         session.output(b"update available");
         let list = registry.list();
@@ -2712,9 +2660,9 @@ pub(crate) mod tests {
         let (out, mut inbox) = mailbox();
         open(&registry, "/repo", 1, 1, &out);
         inbox.opened();
-        let fake = fakes.lock().unwrap()[0].clone();
-        let session = fake.session.lock().unwrap().clone().unwrap();
-        *fake.programs.lock().unwrap() = vec!["claude".to_string()];
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
+        *fake.programs.locked() = vec!["claude".to_string()];
         session.hook("claude", HookEvent::Work);
         let list = registry.list();
         assert_eq!(list[0].hook, Some(HookState::Working));
@@ -2736,11 +2684,11 @@ pub(crate) mod tests {
         session.typed(b"\x1b".to_vec());
         assert_eq!(registry.list()[0].hook, Some(HookState::Done));
         // 回到 shell：作废，接着看屏幕
-        fake.programs.lock().unwrap().clear();
+        fake.programs.locked().clear();
         assert_eq!(registry.list()[0].hook, None);
         session.hook("claude", HookEvent::Work);
         registry.sweep();
-        assert_eq!(session.state.lock().unwrap().hook, None);
+        assert_eq!(session.state.locked().hook, None);
     }
 
     #[test]
@@ -2909,12 +2857,7 @@ pub(crate) mod tests {
         assert_eq!(list[0].programs, Some(Vec::new()), "shell 闲着");
 
         // 有了输出：推来最后一行和「多久以前」
-        let session = fakes.lock().unwrap()[0]
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
         session.output(b"building 62%");
         let list = listed();
         assert_eq!(list[0].last, "building 62%");
@@ -2932,7 +2875,7 @@ pub(crate) mod tests {
         }
 
         // 屏幕不动，里面起了程序：也推
-        *fakes.lock().unwrap()[0].programs.lock().unwrap() = vec!["claude".into()];
+        *fakes.locked()[0].programs.locked() = vec!["claude".into()];
         let list = listed();
         assert_eq!(list[0].programs, Some(vec!["claude".to_string()]));
 
@@ -2943,6 +2886,6 @@ pub(crate) mod tests {
         // 不订阅了：盯着的线程自己退出
         events.leave(5, Some(1));
         std::thread::sleep(WATCH_EVERY * 3);
-        assert!(!registry.0.watch.lock().unwrap().running);
+        assert!(!registry.0.watch.locked().running);
     }
 }

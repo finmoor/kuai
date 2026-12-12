@@ -6,6 +6,7 @@
 //! 两头各用一条连接，在途的读、写请求有多个（一问一答太慢）。[`Place::host`] 为空的一头是这台电脑
 //! 自己的文件（[`local`]）。
 
+use crate::sync::LockExt as _;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -925,7 +926,7 @@ impl Job {
     }
 
     fn kill(&self) {
-        for killer in self.killers.lock().unwrap().drain(..) {
+        for killer in self.killers.locked().drain(..) {
             killer.kill();
         }
     }
@@ -962,7 +963,7 @@ pub struct Pool {
 impl Pool {
     /// 记下客户端带来的密码，返回到现在为止带来过的全部。
     pub fn remember(&self, secrets: BTreeMap<String, String>) -> BTreeMap<String, String> {
-        let mut kept = self.secrets.lock().unwrap();
+        let mut kept = self.secrets.locked();
         kept.extend(secrets);
         kept.clone()
     }
@@ -970,19 +971,19 @@ impl Pool {
     /// 登记编号是 `id` 的请求（取消时找得到它）。
     pub fn begin(&self, id: u64) -> Arc<Job> {
         let job = Arc::new(Job::default());
-        self.jobs.lock().unwrap().insert(id, job.clone());
+        self.jobs.locked().insert(id, job.clone());
         job
     }
 
     pub fn end(&self, id: u64) {
-        if let Some(job) = self.jobs.lock().unwrap().remove(&id) {
+        if let Some(job) = self.jobs.locked().remove(&id) {
             job.finished.store(true, Ordering::Relaxed);
         }
     }
 
     /// 客户端取消了编号是 `id` 的请求。
     pub fn cancel(&self, id: u64) {
-        if let Some(job) = self.jobs.lock().unwrap().get(&id) {
+        if let Some(job) = self.jobs.locked().get(&id) {
             job.cancel();
         }
     }
@@ -990,35 +991,31 @@ impl Pool {
     /// 这几台主机删了、登录变了、存着的密码清除了：客户端带来过的密码、口令不再用，闲着的连接断开。
     pub fn forget_hosts(&self, hosts: &[String]) {
         self.secrets
-            .lock()
-            .unwrap()
+            .locked()
             .retain(|host, _| !hosts.contains(host));
-        self.idle
-            .lock()
-            .unwrap()
-            .retain(|host, _| !hosts.contains(host));
+        self.idle.locked().retain(|host, _| !hosts.contains(host));
     }
 
     /// 客户端断开了：正在传的都停下，闲着的连接都结束。
     pub fn close(self: &Arc<Self>) {
         self.closed.store(true, Ordering::Relaxed);
-        for job in self.jobs.lock().unwrap().values() {
+        for job in self.jobs.locked().values() {
             job.cancelled.store(true, Ordering::Relaxed);
             job.kill();
         }
         self.abandon();
-        self.idle.lock().unwrap().clear();
-        self.secrets.lock().unwrap().clear();
+        self.idle.locked().clear();
+        self.secrets.locked().clear();
     }
 
     fn file(&self, handle: u64) -> Result<Arc<Opened>> {
-        let file = self.opened.lock().unwrap().get(&handle).cloned();
+        let file = self.opened.locked().get(&handle).cloned();
         file.context(tr("操作失败"))
     }
 
     /// 打开着没关的都当没传完：写了一半的删掉（要用那条连接，放到后台做）。
     fn abandon(self: &Arc<Self>) {
-        let files: Vec<Arc<Opened>> = (self.opened.lock().unwrap().drain())
+        let files: Vec<Arc<Opened>> = (self.opened.locked().drain())
             .map(|(_, file)| file)
             .collect();
         if files.is_empty() {
@@ -1033,7 +1030,7 @@ impl Pool {
     }
 
     fn prune(&self) {
-        let mut idle = self.idle.lock().unwrap();
+        let mut idle = self.idle.locked();
         for clients in idle.values_mut() {
             clients.retain(|(_, since)| since.elapsed() < IDLE);
         }
@@ -1045,19 +1042,19 @@ impl Pool {
         self.prune();
         // 主机改过（地址、跳板机、登录方式）：闲着的连的还是原来那台，不用
         let sig = super::route_sig(&dial.store, host);
-        let spare = (self.idle.lock().unwrap().get_mut(host)).and_then(|clients| {
+        let spare = (self.idle.locked().get_mut(host)).and_then(|clients| {
             clients.retain(|(client, _)| client.sig == sig);
             clients.pop()
         });
         let (client, pooled) = match spare {
             Some((client, _)) => (client, true),
             None => {
-                let mut spawned = |killer: Killer| job.killers.lock().unwrap().push(killer);
+                let mut spawned = |killer: Killer| job.killers.locked().push(killer);
                 (Client::connect(dial, host, &mut spawned)?, false)
             }
         };
         if pooled {
-            job.killers.lock().unwrap().push(client.tree.killer());
+            job.killers.locked().push(client.tree.killer());
         }
         Ok((client, pooled))
     }
@@ -1068,7 +1065,7 @@ impl Pool {
             return;
         }
         {
-            let mut idle = self.idle.lock().unwrap();
+            let mut idle = self.idle.locked();
             let clients = idle.entry(host.to_string()).or_default();
             if clients.len() >= SPARE {
                 return;
@@ -1085,7 +1082,7 @@ impl Pool {
                 std::thread::sleep(Duration::from_secs(20));
                 let Some(pool) = pool.upgrade() else { return };
                 pool.prune();
-                let idle = pool.idle.lock().unwrap();
+                let idle = pool.idle.locked();
                 if idle.is_empty() {
                     // 拿着锁改：这时候放回来的连接等得到下一个线程
                     pool.reaping.store(false, Ordering::Relaxed);
@@ -1958,7 +1955,7 @@ enum Flow {
 impl Opened {
     /// 关上。写的：`from` 是来源的修改时间和权限，照着设；None 是没传完，写了一半的删掉。
     fn close(&self, pool: &Arc<Pool>, from: Option<&SftpEntry>) -> Result<()> {
-        let Some((mut end, flow)) = self.live.lock().unwrap().take() else {
+        let Some((mut end, flow)) = self.live.locked().take() else {
             return Ok(());
         };
         let outcome = match (flow, from) {
@@ -2012,7 +2009,7 @@ pub fn open(
         path,
         live: Mutex::new(Some((end, flow))),
     });
-    pool.opened.lock().unwrap().insert(handle, file);
+    pool.opened.locked().insert(handle, file);
     // 这当口客户端断开了：不留
     if pool.closed.load(Ordering::Relaxed) {
         pool.abandon();
@@ -2024,7 +2021,7 @@ pub fn open(
 /// `sftp.read`：接着读一块；读完了是空的。
 pub fn read(pool: &Pool, handle: u64) -> Result<Vec<u8>> {
     let file = pool.file(handle)?;
-    let mut live = file.live.lock().unwrap();
+    let mut live = file.live.locked();
     let Some((end, Flow::Reading(reading))) = live.as_mut() else {
         bail!(tr("操作失败"));
     };
@@ -2041,7 +2038,7 @@ pub fn read(pool: &Pool, handle: u64) -> Result<Vec<u8>> {
 /// `sftp.write`：接着写一块。
 pub fn write(pool: &Pool, handle: u64, data: &[u8]) -> Result<()> {
     let file = pool.file(handle)?;
-    let mut live = file.live.lock().unwrap();
+    let mut live = file.live.locked();
     let Some((end, Flow::Writing(writing))) = live.as_mut() else {
         bail!(tr("操作失败"));
     };
@@ -2050,7 +2047,7 @@ pub fn write(pool: &Pool, handle: u64, data: &[u8]) -> Result<()> {
 
 /// `sftp.close`：见 [`Opened::close`]。
 pub fn close(pool: &Arc<Pool>, handle: u64, from: Option<&SftpEntry>) -> Result<()> {
-    let file = pool.opened.lock().unwrap().remove(&handle);
+    let file = pool.opened.locked().remove(&handle);
     match file {
         Some(file) => file.close(pool, from),
         None => Ok(()),
