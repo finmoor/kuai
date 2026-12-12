@@ -390,6 +390,17 @@ pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
         .text_color(presets::color(name, None, cx))
 }
 
+/// 开对话会话时程序的图标：通用的 ACP 程序 Kuai 认不出是哪家，画开它的预设的图标（`icon`、`hue`，空的
+/// 画 [`agent_icon`] 的）。
+pub fn chat_icon(agent: Agent, icon: &str, hue: Option<usize>, size: f32, cx: &App) -> Icon {
+    match (agent, icon.is_empty()) {
+        (Agent::Acp, false) => presets::icon(icon)
+            .size(px(size))
+            .text_color(presets::color(icon, hue, cx)),
+        _ => agent_icon(agent, size, cx),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
