@@ -449,17 +449,119 @@ fn 假_acp_程序_要登录时说怎么登录() {
     let Some(fake) = Fake::new("auth", "--auth") else {
         return;
     };
-    let (_, session) = fake.open("hello");
+    let (id, session) = fake.open("hello");
+    let mut card = None;
     let state = wait(
         &fake,
         &session,
-        |_| None,
+        |ask| {
+            card = Some(ask.clone());
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                choice: "kuai-login-no".into(),
+                ..Default::default()
+            })
+        },
         |s| matches!(s.info.status, Status::Failed | Status::Stopped),
     );
     print(&state);
+    // 卡片列出两种登录方式（客户端说能在终端里登录，程序多列了一种）
+    match card.map(|ask| ask.kind) {
+        Some(AskKind::Approve { title, choices, .. }) => {
+            assert!(title.contains("要先登录"), "{title}");
+            let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, ["login", "term", "kuai-login-done", "kuai-login-no"]);
+            assert_eq!(choices[1].label, "在终端里登录：Terminal");
+        }
+        other => panic!("{other:?}"),
+    }
+    // 不登录：报程序列的登录方式
     let shown = format!("{} {:?}", state.info.error, state.items);
-    assert!(shown.contains("Authentication required"), "{shown}");
+    assert!(shown.contains("没有登录"), "{shown}");
     assert!(shown.contains("Log in：Run `fake login`"), "{shown}");
+}
+
+#[test]
+fn 假_acp_程序_在_kuai_里登录_程序自己登录() {
+    let Some(fake) = Fake::new("auth-agent", "--auth") else {
+        return;
+    };
+    let (id, session) = fake.open("hello");
+    let state = wait(
+        &fake,
+        &session,
+        |ask| {
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                choice: "login".into(),
+                ..Default::default()
+            })
+        },
+        turns(1),
+    );
+    print(&state);
+    assert_eq!(last_reply(&state), "Hi there");
+    let auth = fake.sent("authenticate");
+    assert_eq!(auth.len(), 1);
+    assert_eq!(auth[0]["methodId"], "login");
+    assert_eq!(fake.sent("session/new").len(), 2);
+}
+
+#[test]
+fn 假_acp_程序_在终端里登录_登录好了再开() {
+    let Some(fake) = Fake::new("auth-term", "--auth") else {
+        return;
+    };
+    // 终端：记下要运行的（目录、程序、参数），当作人在终端里登录了（假程序看 `authed` 文件）
+    type Opened = Vec<(String, String, Vec<String>)>;
+    let opened: Arc<Mutex<Opened>> = Arc::default();
+    {
+        let (opened, dir) = (opened.clone(), fake.dir.clone());
+        super::set_term_opener(Arc::new(move |cwd, program, args, name| {
+            lock(&opened).push((cwd.to_string(), program.to_string(), args.to_vec()));
+            std::fs::write(dir.join("authed"), "yes").unwrap();
+            Ok(name.to_string())
+        }));
+    }
+    let (id, session) = fake.open("hello");
+    let mut details = Vec::new();
+    let state = wait(
+        &fake,
+        &session,
+        |ask| {
+            let AskKind::Approve { detail, .. } = &ask.kind else {
+                return None;
+            };
+            details.push(detail.clone());
+            // 先选在终端里登录，再点「登录好了」
+            let choice = match details.len() {
+                1 => "term",
+                _ => "kuai-login-done",
+            };
+            Some(Answer {
+                id: id.clone(),
+                ask: ask.id.clone(),
+                choice: choice.into(),
+                ..Default::default()
+            })
+        },
+        turns(1),
+    );
+    print(&state);
+    assert_eq!(last_reply(&state), "Hi there");
+    let opened = lock(&opened).clone();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].0.ends_with("work"), "{opened:?}");
+    // 照协议：程序本身（不带 ACP 命令里的参数）跟上登录方式给的参数
+    assert!(opened[0].1.starts_with("python"), "{opened:?}");
+    assert_eq!(opened[0].2, ["login", "--now"]);
+    assert!(
+        details[1].contains("已在终端「登录 Fake ACP」里运行"),
+        "{details:?}"
+    );
+    assert!(fake.sent("authenticate").is_empty());
 }
 
 #[test]

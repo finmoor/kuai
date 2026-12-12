@@ -74,6 +74,13 @@ impl Shared {
         });
         let listed = agents.clone();
         terms.set_extra(Box::new(move || listed.list()));
+        // ACP 程序在终端里登录：开一个终端替人输入登录命令
+        if !cfg!(test) {
+            let opener = terms.clone();
+            crate::agent::set_term_opener(Arc::new(move |cwd, program, args, name| {
+                open_login_term(&opener, cwd, program, args, name)
+            }));
+        }
         let events = Arc::new(Events::default());
         workspaces.attach(events.clone());
         tasks.attach(events.clone());
@@ -383,4 +390,46 @@ impl Shared {
         }
         answer
     }
+}
+
+/// 开一个终端、等提示符出来替人输入 `program args…`（ACP 程序在终端里登录，见
+/// [`crate::agent::TermOpener`]）。会话开在 `cwd`，叫 `name`。
+pub(crate) fn open_login_term(
+    terms: &Registry,
+    cwd: &str,
+    program: &str,
+    args: &[String],
+    name: &str,
+) -> anyhow::Result<String> {
+    let shell = crate::tasks::shell_kind(&[]);
+    let tail = shell.argv_line(args).map_err(|word| {
+        anyhow::anyhow!(tf!(
+            "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
+            word = word
+        ))
+    })?;
+    let command = match tail.is_empty() {
+        true => program.to_string(),
+        false => format!("{program} {tail}"),
+    };
+    let key = crate::tasks::free_key(&terms.keys(), cwd, 2);
+    let start = fr_core::protocol::SessionStart {
+        name: name.to_string(),
+        command: command.clone(),
+        ..Default::default()
+    };
+    let size = crate::term::Size::new(120, 32);
+    let session = terms.open_detached(&key, cwd, size, Vec::new(), Vec::new(), Some(start))?;
+    let launch = fr_core::protocol::TermLaunch {
+        launch: fr_core::task::Launch {
+            command,
+            prompt: fr_core::task::PromptVia::Paste,
+            prompt_flag: String::new(),
+            exits: false,
+        },
+        prompt: String::new(),
+        repo_vars: false,
+    };
+    crate::tasks::type_first(session, launch, name, &[]);
+    Ok(name.to_string())
 }
