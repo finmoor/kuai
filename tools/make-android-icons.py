@@ -15,7 +15,7 @@ from pathlib import Path
 ICONS = [
     "archive", "arrow-left", "arrow-right-left", "arrow-up", "bot", "brain", "camera", "check",
     "chevron-down", "chevron-right", "chevron-up", "circle", "circle-check", "circle-x", "clock",
-    "cloud-off", "copy", "corner-down-left", "ellipsis-vertical", "file", "file-diff",
+    "cloud-off", "copy", "corner-down-left", "download", "ellipsis-vertical", "file", "file-diff",
     "file-minus", "file-plus", "file-text", "folder", "folder-search", "globe", "image", "info",
     "list-todo", "menu", "message-square", "monitor", "moon", "paperclip", "pencil", "play",
     "plug", "plus", "power", "refresh-cw", "scan-line", "search", "server", "settings",

@@ -9,6 +9,11 @@ plugins {
 val rustAbis = providers.gradleProperty("kuai.abis").orElse("arm64-v8a,x86_64").get()
     .split(",").map { it.trim() }
 val minSdkVersion = 26
+// 版本号与电脑版一致：没传 -Pkuai.version 时取仓库根 Cargo.toml 的 [workspace.package] version
+val cargoVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml")).asText.map { toml ->
+    toml.lines().dropWhile { it.trim() != "[workspace.package]" }
+        .firstOrNull { it.trim().startsWith("version") }?.substringAfter('"')?.substringBefore('"') ?: "0.1.0"
+}
 
 android {
     namespace = "io.github.finmoor.kuai"
@@ -22,8 +27,8 @@ android {
         applicationId = "io.github.finmoor.kuai"
         minSdk = minSdkVersion
         targetSdk = 36
-        // 发版时 CI 传 Cargo.toml 的版本号（与电脑版一致，见 .github/workflows/android.yml）
-        versionName = providers.gradleProperty("kuai.version").orElse("0.1.0").get()
+        // 发版时 CI 也传 Cargo.toml 的版本号（见 .github/workflows/android.yml）
+        versionName = providers.gradleProperty("kuai.version").orElse(cargoVersion).get()
         versionCode = versionName!!.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
         // JNA 的 aar 带四种 ABI，只留 Rust 核心编了的
         ndk { abiFilters += rustAbis }

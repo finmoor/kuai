@@ -44,8 +44,13 @@ class Kuai : Application() {
     @Volatile
     private var foreground = true
 
+    /** 检查更新、安装新版 */
+    lateinit var updater: Updater
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        updater = Updater(this)
         current.value = getSharedPreferences("ui", MODE_PRIVATE).getString("host", null)
         thread(name = "core-start") {
             try {

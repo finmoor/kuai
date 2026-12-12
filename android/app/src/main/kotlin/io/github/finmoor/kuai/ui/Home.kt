@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.GroupKind
 import io.github.finmoor.kuai.core.HostStatus
@@ -90,8 +91,8 @@ fun App(app: Kuai) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
-            settings && core != null -> SettingsScreen(core) { settings = false }
-            host == null -> NoHosts { pairing = true }
+            settings && core != null -> SettingsScreen(core, app.updater) { settings = false }
+            host == null -> NoHosts(app.updater) { pairing = true }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
                 core,
                 hosts.first { it.id == hostPage },
@@ -113,6 +114,7 @@ fun App(app: Kuai) {
             )
             else -> Home(
                 host = host,
+                updater = app.updater,
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
                 groups = sessions[host.id],
                 onHosts = { sheet = true },
@@ -165,8 +167,9 @@ fun App(app: Kuai) {
 
 /** 还没有主机。 */
 @Composable
-private fun NoHosts(onScan: () -> Unit) {
+private fun NoHosts(updater: Updater, onScan: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        UpdateCard(updater, home = true, modifier = Modifier.padding(top = 12.dp))
         Empty(
             icon = R.drawable.ic_server,
             title = stringResource(R.string.no_hosts),
@@ -180,6 +183,7 @@ private fun NoHosts(onScan: () -> Unit) {
 @Composable
 private fun Home(
     host: HostView,
+    updater: Updater,
     others: Boolean,
     groups: List<SessionGroup>?,
     onHosts: () -> Unit,
@@ -221,6 +225,7 @@ private fun Home(
                 Ico(R.drawable.ic_settings, p.fg)
             }
         }
+        UpdateCard(updater, home = true)
         val status = host.status
         val connected = status is HostStatus.Connected
         when {

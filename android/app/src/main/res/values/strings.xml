@@ -142,4 +142,24 @@
     <string name="key_in_keystore">Stored in the Android Keystore and cannot be exported.</string>
     <string name="about">About</string>
     <string name="version">Version</string>
+    <string name="update_available">Kuai %1$s available</string>
+    <string name="update_current">Current %1$s · %2$s</string>
+    <string name="update_now">Update</string>
+    <string name="update_later">Later</string>
+    <string name="update_downloading">Downloading %1$d%%</string>
+    <string name="update_cancel">Cancel download</string>
+    <string name="update_installing">Installing…</string>
+    <string name="update_permission">Allow Kuai to install apps to continue.</string>
+    <string name="update_allow">Allow</string>
+    <string name="update_retry">Retry</string>
+    <string name="update_more">%1$d more</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_latest">Up to date</string>
+    <string name="update_new">%1$s available</string>
+    <string name="update_check_failed">Check failed</string>
+    <string name="update_offline">Cannot reach GitHub</string>
+    <string name="update_no_digest">GitHub did not provide a checksum</string>
+    <string name="update_checksum">The file’s checksum does not match GitHub’s record</string>
+    <string name="update_no_installer">Cannot open the system installer</string>
 </resources>
