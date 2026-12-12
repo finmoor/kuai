@@ -548,3 +548,110 @@ fn 没装的程序_给出安装命令() {
     let other = missing_program("foo", false);
     assert!(other.contains("foo"), "{other}");
 }
+
+/// agy 1.5.30 的握手两套都报：老的模型列表（深度写在名字里）、模式，和新的 config options（模型、
+/// 思考深度 `thought_level`、模式分开）。agy 只认老的那套：换深度还是换模型名，新的那套的通知也不管。
+fn agy_1_5_30_opened() -> Value {
+    let models = [
+        ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+        ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+        ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+        ("gemini-4-helium-low", "Gemini 4 Helium (Low)"),
+        ("gemini-4-helium-high", "Gemini 4 Helium (High)"),
+    ]
+    .map(|(id, name)| json!({ "modelId": id, "name": name }));
+    let select = |values: &[&str]| -> Vec<Value> {
+        values
+            .iter()
+            .map(|v| json!({ "value": v, "name": v }))
+            .collect()
+    };
+    let modes =
+        ["default", "accept-edits", "plan", "auto"].map(|id| json!({ "id": id, "name": id }));
+    json!({
+        "sessionId": "s1",
+        "models": { "availableModels": models, "currentModelId": "gemini-4-hydrogen-high" },
+        "modes": {
+            "availableModes": modes,
+            "currentModeId": "auto",
+        },
+        "configOptions": [
+            { "id": "model", "name": "Model", "category": "model", "type": "select",
+              "currentValue": "gemini-4-hydrogen",
+              "options": select(&["gemini-4-hydrogen", "gemini-4-helium"]) },
+            { "id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select",
+              "currentValue": "high", "options": select(&["low", "medium", "high"]) },
+            { "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+              "currentValue": "auto", "options": select(&["default", "accept-edits", "plan", "auto"]) },
+        ],
+    })
+}
+
+#[test]
+fn agy_两套设置都报时_换深度还是换模型名() {
+    let opened = agy_1_5_30_opened();
+    let options = Options::read(Flavor::Agy, &opened);
+    assert!(options.effort_in_model(), "深度跟着模型名走");
+    assert_eq!(
+        (options.model.as_str(), options.effort.as_str()),
+        ("gemini-4-hydrogen", "high")
+    );
+    assert_eq!(options.models[0].efforts, ["low", "medium", "high"]);
+    assert_eq!(options.models[1].efforts, ["low", "high"]);
+    // 换深度、换模型都是 `session/set_model`，名字里带深度
+    assert_eq!(
+        options.model_request("s1", "gemini-4-hydrogen", "low"),
+        (
+            "session/set_model",
+            json!({ "sessionId": "s1", "modelId": "gemini-4-hydrogen-low" })
+        )
+    );
+    assert_eq!(options.effort_request("s1", "low"), None);
+    assert_eq!(
+        options.mode_request("s1", "plan"),
+        (
+            "session/set_mode",
+            json!({ "sessionId": "s1", "modeId": "plan" })
+        )
+    );
+    // 同样的回答，通用的程序照新的那套
+    let generic = Options::read(Flavor::Generic, &opened);
+    assert!(!generic.effort_in_model());
+    assert_eq!(
+        generic.effort_request("s1", "low").unwrap().0,
+        "session/set_config_option"
+    );
+
+    // agy 发 `config_option_update`（新的那套变了）：不管，显示照老的那套
+    let (session, sink) = session();
+    let mut handler = Handler {
+        options: options.clone(),
+        legacy: legacy_part(&opened),
+        ..Default::default()
+    };
+    sink.info(|info| {
+        info.model = "gemini-4-hydrogen".into();
+        info.effort = "high".into();
+        info.mode = "auto".into();
+    });
+    update(
+        &mut handler,
+        &sink,
+        json!({ "sessionUpdate": "config_option_update", "configOptions": [
+            { "id": "model", "category": "model", "type": "select", "currentValue": "gemini-4-helium",
+              "options": [{ "value": "gemini-4-helium", "name": "x" }] },
+            { "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+              "options": [{ "value": "default", "name": "x" }] },
+        ] }),
+    );
+    assert_eq!(handler.options, options);
+    let info = state(&session).info;
+    assert_eq!(
+        (
+            info.model.as_str(),
+            info.effort.as_str(),
+            info.mode.as_str()
+        ),
+        ("gemini-4-hydrogen", "high", "auto")
+    );
+}

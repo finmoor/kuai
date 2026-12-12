@@ -108,7 +108,9 @@ fn config_of<'a>(configs: &'a Value, category: &str) -> Option<&'a Value> {
 /// 程序报的会话设置：模型、思考深度、权限模式各有哪些、现在是哪个、怎么改。读自 `session/new`
 /// 这类回答和 `config_option_update`。新的程序报 `configOptions`（用 `session/set_config_option`
 /// 改），老的报 `models`、`modes`（用 `session/set_model`、`session/set_mode` 改）；都有的通用程序
-/// 用前者，agy 的模型用后者（深度写在模型名里）。
+/// 用前者。agy 只认后者、`configOptions` 一概不看，和接成通用以前一样：agy 1.5.30 两套都报（新的
+/// 那套模型、`thought_level`、模式分开），换深度一直是换模型名（`gemini-4-hydrogen-high`），新的
+/// 那套没拿真 agy 验过，不换过去。
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Options {
     flavor: Flavor,
@@ -132,7 +134,10 @@ struct Options {
 
 impl Options {
     fn read(flavor: Flavor, result: &Value) -> Options {
-        let configs = &result["configOptions"];
+        let configs = match flavor {
+            Flavor::Agy => &Value::Null,
+            Flavor::Generic => &result["configOptions"],
+        };
         let mut options = Options {
             flavor,
             ..Default::default()
@@ -153,7 +158,7 @@ impl Options {
             .unwrap_or_default();
         let model_config = config_of(configs, "model");
         match (flavor, model_config) {
-            (Flavor::Agy, _) if !legacy.is_empty() || model_config.is_none() => {
+            (Flavor::Agy, _) => {
                 options.models = group_models(&legacy, legacy_current);
                 let (model, effort) = split_effort(legacy_current);
                 (options.model, options.effort) = (model.to_string(), effort.to_string());
@@ -1364,7 +1369,8 @@ impl Handler {
     /// 程序报了整份 config options（`config_option_update`、改设置的回答）：重读模型、深度、模式，
     /// 能选的和现在的都换上。不是数组的（老的接口的回答）不管。
     fn on_configs(&mut self, sink: &Sink, configs: &Value) {
-        if !configs.is_array() {
+        // agy 不看 config options（见 [`Options`]）：它的 `config_option_update` 也不管
+        if !configs.is_array() || self.options.flavor == Flavor::Agy {
             return;
         }
         self.options = self.options.with_configs(configs, &self.legacy);
