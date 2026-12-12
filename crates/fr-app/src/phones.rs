@@ -155,6 +155,129 @@ fn temp_key() -> anyhow::Result<(String, String)> {
 }
 
 /// 主机的连接：连着、kuaid 新到认得添加手机。
+/// 手机能连的一台（[`homes`]）。
+#[derive(Clone)]
+struct Home {
+    id: String,
+    /// 界面上的名字：本机叫「本机」
+    label: String,
+    /// 手机上的名字
+    name: String,
+    /// 名单里配的 ssh 目标；本机没配的是空的，地址自己找（[`local_addresses`]）
+    destination: Option<String>,
+}
+
+/// 手机能连的各台：本机在前，名单里的主机在后。名单里认出就是本机的那条并进本机（用它的名字和
+/// 地址），不重复列。
+fn homes(app: &AppState) -> Vec<Home> {
+    let servers = app.settings.servers();
+    let mine = servers
+        .iter()
+        .find(|server| app.is_this_machine(&server.id));
+    let local = Home {
+        id: LOCAL.to_string(),
+        label: tr("本机").to_string(),
+        name: mine.map_or_else(fr_core::pair::computer_name, |server| server.name.clone()),
+        destination: mine.map(|server| server.destination.clone()),
+    };
+    std::iter::once(local)
+        .chain(
+            servers
+                .iter()
+                .filter(|server| !app.is_this_machine(&server.id))
+                .map(|server| Home {
+                    id: server.id.clone(),
+                    label: server.name.clone(),
+                    name: server.name.clone(),
+                    destination: Some(server.destination.clone()),
+                }),
+        )
+        .collect()
+}
+
+/// 连得上 `address`（`主机:端口`）的 TCP，最多等 3 秒。会阻塞。
+fn reachable(address: &str) -> bool {
+    use std::net::ToSocketAddrs as _;
+    address.to_socket_addrs().is_ok_and(|mut addrs| {
+        addrs
+            .any(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok())
+    })
+}
+
+/// 本机给手机连的地址，好的在前：出网那块网卡的（UDP 套接字指向外面时系统选的源地址，不发包），
+/// 再是别的启用着的网卡的内网地址（隧道、别的局域网）。别的网卡的公网地址不要：经跳板机试连它
+/// 就是去连别人的电脑。只要 IPv4；回环、链路本地、代理软件虚拟网卡的（198.18.0.0/15）不要。端口
+/// 是 sshd 的。会阻塞（读 `sshd_config`、列网卡）。
+fn local_addresses() -> Vec<Address> {
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    let outbound = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .ok()
+        .and_then(|socket| {
+            // 文档用的地址（192.0.2.0/24）：只为让系统按路由选出网卡
+            socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+            socket.local_addr().ok()
+        })
+        .map(|addr| addr.ip());
+    let others = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(if_addrs::Interface::is_oper_up)
+        .map(|interface| interface.ip())
+        .filter(|ip| fr_core::pair::private_ip(*ip));
+    let mut ips: Vec<Ipv4Addr> = Vec::new();
+    for ip in outbound.into_iter().chain(others) {
+        if let IpAddr::V4(ip) = ip
+            && usable_local(ip)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    let port = fr_core::pair::local_sshd_port();
+    ips.into_iter()
+        .map(|ip| Address {
+            host: ip.to_string(),
+            port,
+        })
+        .collect()
+}
+
+fn usable_local(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || (a == 198 && (b & 0xfe) == 18))
+}
+
+/// 本机用哪个地址（[`local_addresses`]）：设了跳板机的，经它同时试连各个，用先连上的（不在家时只有
+/// 隧道的地址连得上；连不上的要等到超时，不等它们）；没设跳板机的用第一个（出网那块网卡的）。
+/// 第二项是经跳板机试连的结果（试过才有），都没连上的用第一个、报试过哪些。
+/// `probe` 是经跳板机试连 `主机:端口`（[`Jumper::probe`]）。
+async fn pick_local(
+    candidates: Vec<Address>,
+    probe: Option<impl Fn(&str) -> BoxFuture<'static, anyhow::Result<()>>>,
+) -> (Option<Address>, Option<Result<(), String>>) {
+    let Some(probe) = probe.filter(|_| !candidates.is_empty()) else {
+        return (candidates.into_iter().next(), None);
+    };
+    let probes = candidates.iter().enumerate().map(|(ix, address)| {
+        let probe = probe(&address.with_port());
+        async move { probe.await.map(|()| ix) }.boxed()
+    });
+    match futures::future::select_ok(probes).await {
+        Ok((ix, _)) => (candidates.into_iter().nth(ix), Some(Ok(()))),
+        Err(_) => {
+            let tried: Vec<String> = candidates.iter().map(Address::with_port).collect();
+            let why = tf!(
+                "跳板机无法连接本机（{addresses}）",
+                addresses = tried.join("、")
+            );
+            (candidates.into_iter().next(), Some(Err(why)))
+        }
+    }
+}
+
 fn pair_conn(app: &AppState, id: &str) -> Result<Arc<Connection>, String> {
     let conn = app.live_conn(id).ok_or_else(|| tr("未连接").to_string())?;
     match conn.can(CAP_PAIR) {
@@ -367,12 +490,11 @@ impl PhonesPage {
     /// 能添加手机的各台（连着、kuaid 认得）。
     fn conns(&self, cx: &App) -> Vec<(String, String, Arc<Connection>)> {
         let app = self.app.read(cx);
-        app.settings
-            .servers()
-            .iter()
-            .filter_map(|server| {
-                let conn = pair_conn(app, &server.id).ok()?;
-                Some((server.id.clone(), server.name.clone(), conn))
+        homes(app)
+            .into_iter()
+            .filter_map(|home| {
+                let conn = pair_conn(app, &home.id).ok()?;
+                Some((home.id, home.label, conn))
             })
             .collect()
     }
@@ -1092,9 +1214,9 @@ enum Check {
     Bad(String),
 }
 
+#[derive(Clone)]
 struct HostPick {
-    id: String,
-    name: String,
+    home: Home,
     address: Option<Address>,
     user: String,
     private: bool,
@@ -1199,12 +1321,10 @@ impl AddPhone {
     fn new(app: Entity<AppState>, page: WeakEntity<PhonesPage>, cx: &mut Context<Self>) -> Self {
         let state = app.read(cx);
         let settings = &state.settings;
-        let hosts: Vec<HostPick> = settings
-            .servers()
-            .iter()
-            .map(|server| HostPick {
-                id: server.id.clone(),
-                name: server.name.clone(),
+        let hosts: Vec<HostPick> = homes(state)
+            .into_iter()
+            .map(|home| HostPick {
+                home,
                 address: None,
                 user: String::new(),
                 private: false,
@@ -1240,19 +1360,16 @@ impl AddPhone {
         this
     }
 
-    /// 逐台检查：连着、能写 authorized_keys；内网的经跳板机试连 SSH 端口。
+    /// 逐台检查：连着、能写 authorized_keys；本机自己连一下 sshd；内网的经跳板机试连 SSH 端口。
     fn check_all(&mut self, cx: &mut Context<Self>) {
         let app = self.app.read(cx);
-        let settings = &app.settings;
-        let jobs: Vec<(String, String, Result<Arc<Connection>, String>)> = self
+        let jobs: Vec<_> = self
             .hosts
             .iter()
             .map(|host| {
-                let destination = settings
-                    .server(&host.id)
-                    .map(|server| server.destination.clone())
-                    .unwrap_or_default();
-                (host.id.clone(), destination, pair_conn(app, &host.id))
+                let id = host.home.id.clone();
+                let conn = pair_conn(app, &id);
+                (id, host.home.destination.clone(), conn)
             })
             .collect();
         let jump = self.jump.as_ref().map(|jump| {
@@ -1297,9 +1414,55 @@ impl AddPhone {
                 }
             };
             for (id, destination, conn) in jobs {
-                let address = cx
-                    .background_spawn(async move { resolve(&destination) })
-                    .await;
+                let local = id == LOCAL;
+                // 常驻进程先查能不能写公钥：查不过的，本机就不用再找地址、试连
+                let checked = match &conn {
+                    Err(why) => Err(why.clone()),
+                    Ok(conn) => conn.pair_check().await.map_err(|err| format!("{err:#}")),
+                };
+                let fine = matches!(&checked, Ok(check) if check.problem.is_none());
+                // 地址：名单里配的解析出来；本机没配的自己挑：本机的 sshd 在听的，再经跳板机挑。
+                // 试连过的结果是 `reached`（后面不再试），本机的 sshd 都不在听是 `silent`
+                let (address, reached, silent) = match destination {
+                    Some(destination) => {
+                        let address = cx
+                            .background_spawn(async move { resolve(&destination) })
+                            .await;
+                        let silent = match (&address, local && fine) {
+                            (Some(address), true) => {
+                                let address = address.with_port();
+                                !cx.background_spawn(async move { reachable(&address) })
+                                    .await
+                            }
+                            _ => false,
+                        };
+                        (address, None, silent)
+                    }
+                    None => {
+                        let candidates = cx.background_spawn(async { local_addresses() }).await;
+                        let open: Vec<Address> = match fine {
+                            true => {
+                                let candidates = candidates.clone();
+                                cx.background_spawn(async move {
+                                    (candidates.into_iter())
+                                        .filter(|address| reachable(&address.with_port()))
+                                        .collect()
+                                })
+                                .await
+                            }
+                            false => Vec::new(),
+                        };
+                        match open.is_empty() {
+                            true => (candidates.into_iter().next(), None, fine),
+                            false => {
+                                let probe = (jump_conn.as_ref())
+                                    .map(|jump| move |address: &str| jump.probe(address));
+                                let (address, reached) = pick_local(open, probe).await;
+                                (address, reached, false)
+                            }
+                        }
+                    }
+                };
                 let private = match &address {
                     Some(address) => {
                         let (host, port) = (address.host.clone(), address.port);
@@ -1308,35 +1471,43 @@ impl AddPhone {
                     }
                     None => false,
                 };
-                let (check, user) = match (&conn, &address) {
-                    (Err(why), _) => (Check::Bad(why.clone()), String::new()),
-                    (_, None) => (
-                        Check::Bad(tr("无法解析主机地址").to_string()),
-                        String::new(),
-                    ),
-                    (Ok(conn), Some(address)) => match conn.pair_check().await {
-                        Err(err) => (Check::Bad(format!("{err:#}")), String::new()),
-                        Ok(check) => match (check.problem, private, &jump_conn) {
-                            (Some(problem), ..) => (Check::Bad(problem), check.user),
-                            (None, true, Some(jump)) => {
-                                match jump.probe(&address.with_port()).await {
-                                    Ok(()) => (Check::Ok, check.user),
-                                    Err(err) => (
-                                        Check::Bad(tf!(
+                let (check, user) = match checked {
+                    Err(why) => (Check::Bad(why), String::new()),
+                    Ok(check) => {
+                        let user = check.user;
+                        let outcome = match (check.problem, &address) {
+                            (Some(problem), _) => Err(problem),
+                            (None, None) if local => {
+                                Err(tr("无法确定本机的局域网地址").to_string())
+                            }
+                            (None, None) => Err(tr("无法解析主机地址").to_string()),
+                            (None, Some(address)) if silent => Err(tf!(
+                                "无法连接本机的 SSH 服务（{address}）",
+                                address = address.with_port()
+                            )),
+                            (None, Some(address)) => match (private, &jump_conn, reached) {
+                                (true, Some(_), Some(reached)) => reached,
+                                (true, Some(jump), None) => {
+                                    jump.probe(&address.with_port()).await.map_err(|err| {
+                                        tf!(
                                             "跳板机无法连接 {address}：{err}",
                                             address = address.with_port(),
                                             err = format!("{err:#}")
-                                        )),
-                                        check.user,
-                                    ),
+                                        )
+                                    })
                                 }
-                            }
-                            (None, ..) => (Check::Ok, check.user),
-                        },
-                    },
+                                _ => Ok(()),
+                            },
+                        };
+                        let state = match outcome {
+                            Ok(()) => Check::Ok,
+                            Err(why) => Check::Bad(why),
+                        };
+                        (state, user)
+                    }
                 };
                 this.update(cx, |this, cx| {
-                    if let Some(host) = this.hosts.iter_mut().find(|host| host.id == id) {
+                    if let Some(host) = this.hosts.iter_mut().find(|host| host.home.id == id) {
                         host.on = matches!(check, Check::Ok);
                         host.check = check;
                         host.address = address;
@@ -1366,18 +1537,11 @@ impl AddPhone {
 
     /// 「生成二维码」：在各台（和跳板机）上登记临时密钥，拼出二维码。
     fn generate(&mut self, cx: &mut Context<Self>) {
-        let picked: Vec<(String, String, Address, bool)> = self
+        let picked: Vec<(Home, Address, bool)> = self
             .hosts
             .iter()
             .filter(|host| host.on && matches!(host.check, Check::Ok))
-            .filter_map(|host| {
-                Some((
-                    host.id.clone(),
-                    host.name.clone(),
-                    host.address.clone()?,
-                    host.private,
-                ))
-            })
+            .filter_map(|host| Some((host.home.clone(), host.address.clone()?, host.private)))
             .collect();
         if picked.is_empty() {
             return;
@@ -1390,14 +1554,16 @@ impl AddPhone {
             Some(_) => picked
                 .iter()
                 .filter(|(.., private)| *private)
-                .map(|(_, _, address, _)| address.with_port())
+                .map(|(_, address, _)| address.with_port())
                 .collect(),
             None => Vec::new(),
         };
         let jump = jump.filter(|_| !forward.is_empty());
         let app = self.app.read(cx);
-        let conns: Result<Vec<_>, String> =
-            picked.iter().map(|(id, ..)| pair_conn(app, id)).collect();
+        let conns: Result<Vec<_>, String> = picked
+            .iter()
+            .map(|(home, ..)| pair_conn(app, &home.id))
+            .collect();
         let jump_conn = jump.as_ref().map(|(setting, ..)| Jumper::of(app, setting));
         let (conns, jump_conn) = match (conns, jump_conn.transpose()) {
             (Ok(conns), Ok(jump_conn)) => (conns, jump_conn),
@@ -1428,7 +1594,9 @@ impl AddPhone {
                     .filter(|(setting, ..)| setting.ssh.is_none())
                     .map(|(setting, ..)| setting.server.clone());
                 let result: anyhow::Result<()> = async {
-                    for ((id, name, address, _), conn) in picked.iter().zip(&conns) {
+                    for ((home, address, _), conn) in picked.iter().zip(&conns) {
+                        // 界面上的名字（本机叫「本机」）；手机上的是 `home.name`
+                        let (id, name) = (&home.id, &home.label);
                         // 跳板机同时是选中的主机：临时密钥也许转发，手机的公钥照常（能登录）
                         let is_jump = jump_id.as_deref() == Some(id.as_str());
                         let start = Start {
@@ -1452,7 +1620,7 @@ impl AddPhone {
                             phase: Phase::Waiting,
                         });
                         let host = QrHost {
-                            n: name.clone(),
+                            n: home.name.clone(),
                             a: address.host.clone(),
                             p: address.port,
                             u: ticket.user.clone(),
@@ -1774,7 +1942,7 @@ impl AddPhone {
                             .disabled(!ok)
                             .on_click(toggle),
                     )
-                    .child(div().text_sm().child(host.name.clone()))
+                    .child(div().text_sm().child(host.home.label.clone()))
                     .child(
                         div()
                             .text_xs()
@@ -1827,16 +1995,7 @@ impl AddPhone {
         };
         let rows: Vec<AnyElement> = (0..self.hosts.len())
             .map(|ix| {
-                let host = &self.hosts[ix];
-                let pick = HostPick {
-                    id: host.id.clone(),
-                    name: host.name.clone(),
-                    address: host.address.clone(),
-                    user: host.user.clone(),
-                    private: host.private,
-                    check: host.check.clone(),
-                    on: host.on,
-                };
+                let pick = self.hosts[ix].clone();
                 self.select_row(ix, &pick, cx)
             })
             .collect();
@@ -2152,5 +2311,81 @@ impl Render for AddPhone {
             .children(self.error.clone().map(|why| danger_text(why, cx)))
             .child(h_flex().mt_3().child(div().flex_1()).child(footer))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Address, pick_local, usable_local};
+    use futures::FutureExt as _;
+    use futures::future::BoxFuture;
+
+    #[test]
+    fn 本机地址不取回环_链路本地_代理网卡() {
+        let ip = |text: &str| text.parse::<std::net::Ipv4Addr>().unwrap();
+        assert!(usable_local(ip("192.168.1.20")));
+        assert!(usable_local(ip("10.0.0.5")));
+        assert!(usable_local(ip("198.20.0.1")));
+        assert!(!usable_local(ip("127.0.0.1")));
+        assert!(!usable_local(ip("0.0.0.0")));
+        assert!(!usable_local(ip("169.254.3.4")));
+        assert!(!usable_local(ip("198.18.0.1")));
+        assert!(!usable_local(ip("198.19.255.254")));
+    }
+
+    type Probe = fn(&str) -> BoxFuture<'static, anyhow::Result<()>>;
+
+    fn at(host: &str) -> Address {
+        Address {
+            host: host.into(),
+            port: 22,
+        }
+    }
+
+    /// 假的跳板机：`ok` 里的连得上，`stuck` 里的一直等着（真的要等到超时），别的马上失败。
+    fn jump(
+        ok: &'static [&'static str],
+        stuck: &'static [&'static str],
+    ) -> impl Fn(&str) -> BoxFuture<'static, anyhow::Result<()>> {
+        move |address: &str| {
+            let host = address.trim_end_matches(":22").to_string();
+            match (ok.contains(&host.as_str()), stuck.contains(&host.as_str())) {
+                (true, _) => async { Ok(()) }.boxed(),
+                (_, true) => futures::future::pending().boxed(),
+                _ => async move { Err(anyhow::anyhow!("{host} 连不上")) }.boxed(),
+            }
+        }
+    }
+
+    #[test]
+    fn 本机地址用跳板机先连上的_不等连不上的() {
+        let candidates = vec![at("172.18.0.1"), at("192.168.56.1"), at("10.8.0.2")];
+        let (address, reached) = futures::executor::block_on(pick_local(
+            candidates,
+            Some(jump(&["10.8.0.2"], &["172.18.0.1"])),
+        ));
+        assert_eq!(address, Some(at("10.8.0.2")));
+        assert_eq!(reached, Some(Ok(())));
+    }
+
+    #[test]
+    fn 本机地址都连不上_用出网的_报试过哪些() {
+        let candidates = vec![at("192.168.1.20"), at("172.17.0.1")];
+        let (address, reached) =
+            futures::executor::block_on(pick_local(candidates, Some(jump(&[], &[]))));
+        assert_eq!(address, Some(at("192.168.1.20")));
+        let why = reached.unwrap().unwrap_err();
+        assert!(why.contains("192.168.1.20:22、172.17.0.1:22"), "{why}");
+    }
+
+    #[test]
+    fn 本机地址没设跳板机_用出网的() {
+        let candidates = vec![at("192.168.1.20"), at("172.17.0.1")];
+        let none: Option<Probe> = None;
+        let (address, reached) = futures::executor::block_on(pick_local(candidates, none));
+        assert_eq!(address, Some(at("192.168.1.20")));
+        assert_eq!(reached, None);
+        let (address, _) = futures::executor::block_on(pick_local(Vec::new(), none));
+        assert_eq!(address, None);
     }
 }

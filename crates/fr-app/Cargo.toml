@@ -40,6 +40,8 @@ semver = "1.0.28"
 sha2.workspace = true
 # 设置 → 手机：添加手机的二维码
 qrcode = { version = "0.14", default-features = false }
+# 设置 → 手机：本机各块网卡的地址，挑手机连得上的（不在家时是隧道的地址）
+if-addrs = "0.16"
 
 [dev-dependencies]
 # 界面的自动化测试（src/testkit.rs）：不开窗口跑真的界面，按元素 ID 点、按键、输入

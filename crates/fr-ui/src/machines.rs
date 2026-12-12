@@ -764,6 +764,12 @@ impl AppState {
 
     // ---- 认电脑 ----
 
+    /// 名单里的主机 `key` 就是本机（连上时报的标识和本机的一样）。没连上过、认不出的不算。
+    pub fn is_this_machine(&self, key: &str) -> bool {
+        let ids = self.ids();
+        ids.local.is_some() && ids.of(key) == ids.local
+    }
+
     /// 认电脑用的（见 [`Identities`]）。
     pub fn ids(&self) -> Identities<'_> {
         Identities {

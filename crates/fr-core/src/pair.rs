@@ -301,6 +301,46 @@ pub fn private_host(host: &str, port: u16) -> bool {
     }
 }
 
+/// 本机 sshd 的配置目录：Windows 上是 `C:\ProgramData\ssh`，别的是 `/etc/ssh`。
+pub fn sshd_dir() -> std::path::PathBuf {
+    match cfg!(windows) {
+        true => r"C:\ProgramData\ssh".into(),
+        false => "/etc/ssh".into(),
+    }
+}
+
+/// `sshd_config` 里的端口（第一个 `Port`）。
+pub fn sshd_port(config: &str) -> Option<u16> {
+    config.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some(word), Some(port)) if word.eq_ignore_ascii_case("port") => port.parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+/// 本机的 sshd 听的端口：`sshd_config` 里写的，没写或读不了是 22。
+pub fn local_sshd_port() -> u16 {
+    std::fs::read_to_string(sshd_dir().join("sshd_config"))
+        .ok()
+        .and_then(|text| sshd_port(&text))
+        .unwrap_or(22)
+}
+
+/// 这台电脑的名字（手机上列的主机名）。
+pub fn computer_name() -> String {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .ok();
+    name.map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Kuai".to_string())
+}
+
 /// 手机的公钥（`phone.list` 的一项）：`authorized_keys` 里带 [`PHONE_MARK`] 的一行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Phone {
