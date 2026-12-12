@@ -498,14 +498,11 @@ fn 模式通知会纠正完全访问() {
 
 #[test]
 fn 目录的点点按字面去掉() {
-    let tidy = |path: &str| {
-        tidy_path(std::path::Path::new(path))
-            .to_string_lossy()
-            .to_string()
-    };
-    assert_eq!(tidy("/a/b/../../c/./d"), "/c/d");
-    assert_eq!(tidy("/../a"), "/a");
-    assert_eq!(tidy("a/../../b"), "../b");
+    // 按路径的各段比，不比字符串：Windows 上分隔符会变成 `\`。
+    let tidy = |path: &str| tidy_path(std::path::Path::new(path));
+    assert_eq!(tidy("/a/b/../../c/./d"), std::path::Path::new("/c/d"));
+    assert_eq!(tidy("/../a"), std::path::Path::new("/a"));
+    assert_eq!(tidy("a/../../b"), std::path::Path::new("../b"));
 }
 
 /// OpenCode 1.19.6 `opencode acp` 的 `session/new`：模式只在 config options 里，`build` 和 `plan`。
