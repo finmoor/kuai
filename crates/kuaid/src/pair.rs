@@ -485,27 +485,21 @@ fn pair_command(id: &str) -> Result<String> {
 /// 主机公钥：手机优先用的排前面（ed25519、ECDSA；手机不用 RSA）。读不了文件的向本机的 sshd 要：
 /// Windows 上这几个文件常常只许管理员读，没提权的常驻进程、普通账户都读不了。
 fn host_keys() -> Vec<String> {
-    let dir = match cfg!(windows) {
-        true => PathBuf::from(r"C:\ProgramData\ssh"),
-        false => PathBuf::from("/etc/ssh"),
-    };
+    let dir = pair::sshd_dir();
     let read: Vec<String> = ["ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub"]
         .iter()
         .filter_map(|name| std::fs::read_to_string(dir.join(name)).ok())
         .filter_map(|text| key_of(text.trim()))
         .collect();
     match read.is_empty() {
-        true => scan_host_keys(dir.join("sshd_config")),
+        true => scan_host_keys(),
         false => read,
     }
 }
 
-/// 向本机的 sshd 要主机公钥（`ssh-keyscan`，谁都能要）；端口照 `config`，没写是 22。
-fn scan_host_keys(config: PathBuf) -> Vec<String> {
-    let port = std::fs::read_to_string(config)
-        .ok()
-        .and_then(|text| sshd_port(&text))
-        .unwrap_or(22);
+/// 向本机的 sshd 要主机公钥（`ssh-keyscan`，谁都能要），端口照 `sshd_config`。
+fn scan_host_keys() -> Vec<String> {
+    let port = pair::local_sshd_port();
     let name = match cfg!(windows) {
         true => "ssh-keyscan.exe",
         false => "ssh-keyscan",
@@ -527,17 +521,6 @@ fn scan_host_keys(config: PathBuf) -> Vec<String> {
         return Vec::new();
     };
     scanned_keys(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// `sshd_config` 里的端口（第一个 `Port`）。
-fn sshd_port(config: &str) -> Option<u16> {
-    config.lines().find_map(|line| {
-        let mut words = line.split_whitespace();
-        match (words.next(), words.next()) {
-            (Some(word), Some(port)) if word.eq_ignore_ascii_case("port") => port.parse().ok(),
-            _ => None,
-        }
-    })
 }
 
 /// `ssh-keyscan` 的输出里的公钥，ed25519 排前面。
@@ -1149,8 +1132,11 @@ mod tests {
             scanned_keys(text),
             ["ssh-ed25519 AAAAC3Nz", "ecdsa-sha2-nistp256 AAAAE2Vj"]
         );
-        assert_eq!(sshd_port("#Port 22\nPort 2222\nPort 22\n"), Some(2222));
-        assert_eq!(sshd_port("#Port 22\n"), None);
+        assert_eq!(
+            pair::sshd_port("#Port 22\nPort 2222\nPort 22\n"),
+            Some(2222)
+        );
+        assert_eq!(pair::sshd_port("#Port 22\n"), None);
     }
 
     #[test]
