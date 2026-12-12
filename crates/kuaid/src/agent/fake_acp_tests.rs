@@ -157,8 +157,9 @@ static TERMS: Mutex<Vec<(String, Term)>> = Mutex::new(Vec::new());
 fn on_term(fake: &Fake, term: impl Fn(&str, &str) -> Result<LoginTerm> + Send + Sync + 'static) {
     lock(&TERMS).push((fake.cwd.to_string_lossy().into(), Arc::new(term)));
     super::set_term_opener(Arc::new(|cwd, line, name| {
+        // 会话的目录在 Windows 上存成 `/` 的，和测试里拼出来的写法不一样
         let term = (lock(&TERMS).iter())
-            .find(|(dir, _)| dir == cwd)
+            .find(|(dir, _)| super::same_path(dir, cwd))
             .map(|(_, term)| term.clone());
         term.context("这个目录没有设终端")?(line, name)
     }));
