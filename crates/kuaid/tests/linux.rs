@@ -29,6 +29,9 @@ use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// 不让测试继承的代理变量（大小写两种都去掉）
+const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+
 fn kuaid_bin() -> PathBuf {
     std::env::var_os("KUAID_BIN")
         .map(PathBuf::from)
@@ -82,9 +85,13 @@ impl Home {
         cmd.env("HOME", &self.dir)
             .env("SHELL", "/bin/sh")
             .env_remove("SSH_AUTH_SOCK")
-            .env_remove("XDG_CONFIG_HOME")
-            .envs(self.env.iter().cloned())
-            .current_dir(&self.dir);
+            .env_remove("XDG_CONFIG_HOME");
+        // 跑测试的机器自己设的代理（CI、公司网络常有）不带进来：常驻进程和终端里的 shell 会继承，
+        // 测代理的用例看到的 NO_PROXY 就成了「机器上原有的加本机地址」，和预期的对不上
+        for name in PROXY_VARS {
+            cmd.env_remove(name).env_remove(name.to_ascii_lowercase());
+        }
+        cmd.envs(self.env.iter().cloned()).current_dir(&self.dir);
         cmd
     }
 
