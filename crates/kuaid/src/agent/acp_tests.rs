@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::{Session, Sink};
 use crate::sync::LockExt as _;
-use fr_core::agent::{Info, State, Status};
+use fr_core::agent::{Info, Question, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
     let session = Session::build(
@@ -724,5 +724,174 @@ fn windows_按代码页_936_解_cmd_的报错() {
     assert_eq!(
         text,
         "'kuai-no-such' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n"
+    );
+}
+
+/// 照协议的例子编的表单：文字（必填）、单选（`oneOf`）、多选、是否（不必填）、整数。
+fn form_request(id: u64) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": {
+        "sessionId": "s", "toolCallId": "c9", "mode": "form",
+        "message": "Set up the new project",
+        "requestedSchema": { "type": "object", "required": ["name", "lang", "tags"], "properties": {
+            "name": { "type": "string", "title": "Project name", "minLength": 1 },
+            "lang": { "type": "string", "title": "Language",
+                      "oneOf": [{ "const": "rs", "title": "Rust" }, { "const": "py", "title": "Python" }] },
+            "tags": { "type": "array", "title": "Tags", "minItems": 1,
+                      "items": { "type": "string", "enum": ["cli", "web", "lib"] } },
+            "public": { "type": "boolean", "title": "Public", "default": false },
+            "port": { "type": "integer", "title": "Port", "minimum": 1, "maximum": 65535 }
+        } } } })
+}
+
+#[test]
+fn 中途提问的表单_列成问题() {
+    let (session, sink) = session();
+    let mut handler = Handler {
+        running: true,
+        ..Default::default()
+    };
+    assert!(handler.on_request(&sink, &form_request(11)).is_empty());
+    let state = state(&session);
+    let ask = &state.asks[0];
+    assert_eq!(ask.id, "e11");
+    assert_eq!(ask.item, "c9");
+    let AskKind::Question { questions } = &ask.kind else {
+        panic!("{:?}", ask.kind);
+    };
+    let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+    assert_eq!(ids, ["name", "lang", "tags", "public", "port"]);
+    assert!(questions[0].text.starts_with("Set up the new project\n\n"));
+    assert!(questions[0].other && questions[0].options.is_empty());
+    let labels = |q: &Question| {
+        q.options
+            .iter()
+            .map(|o| o.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&questions[1]), ["Rust", "Python"]);
+    assert!(!questions[1].multi && !questions[1].other);
+    assert_eq!(labels(&questions[2]), ["cli", "web", "lib"]);
+    assert!(questions[2].multi);
+    assert!(
+        questions[2].text.contains("至少选 1 个"),
+        "{}",
+        questions[2].text
+    );
+    assert_eq!(labels(&questions[3]), ["是", "否", "不填"]);
+    assert!(
+        questions[3].text.contains("默认 false"),
+        "{}",
+        questions[3].text
+    );
+    assert!(questions[4].other);
+    assert_eq!(labels(&questions[4]), ["不填"]);
+    assert!(questions[4].text.contains("整数") && questions[4].text.contains("1–65535"));
+    let PendingAsk::Form { fields, .. } = &handler.asks["e11"] else {
+        panic!("不是表单");
+    };
+    // 答了照类型转回去
+    let content = elicit::content(
+        fields,
+        &[
+            vec!["kuai".into()],
+            vec!["Rust".into()],
+            vec!["cli".into(), "lib".into()],
+            vec!["是".into()],
+            vec!["8080".into()],
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        content,
+        json!({ "name": "kuai", "lang": "rs", "tags": ["cli", "lib"], "public": true, "port": 8080 })
+    );
+    // 不必填的选「不填」、空着：不带
+    let content = elicit::content(
+        fields,
+        &[
+            vec!["kuai".into()],
+            vec!["Python".into()],
+            vec!["web".into()],
+            vec!["不填".into()],
+            vec![],
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        content,
+        json!({ "name": "kuai", "lang": "py", "tags": ["web"] })
+    );
+    // 填得不对的报错
+    let wrong =
+        |answers: Vec<Vec<String>>| elicit::content(fields, &answers).unwrap_err().to_string();
+    let base = || {
+        vec![
+            vec!["kuai".to_string()],
+            vec!["Rust".to_string()],
+            vec!["cli".to_string()],
+            vec![],
+            vec![],
+        ]
+    };
+    let mut answers = base();
+    answers[4] = vec!["80.5".into()];
+    assert!(wrong(answers).contains("Port"));
+    let mut answers = base();
+    answers[0] = vec!["  ".into()];
+    assert!(wrong(answers).contains("Project name"));
+}
+
+#[test]
+fn 中途提问的链接_列成卡片_程序做完了收起来() {
+    let (session, sink) = session();
+    let mut handler = Handler {
+        running: true,
+        ..Default::default()
+    };
+    let request = json!({ "jsonrpc": "2.0", "id": 12, "method": "elicitation/create", "params": {
+        "sessionId": "s", "mode": "url", "elicitationId": "el-1",
+        "url": "https://example.com/authorize", "message": "Authorize GitHub access" } });
+    assert!(handler.on_request(&sink, &request).is_empty());
+    let ask = state(&session).asks[0].clone();
+    match &ask.kind {
+        AskKind::Approve {
+            title,
+            detail,
+            choices,
+        } => {
+            assert_eq!(title, "Authorize GitHub access");
+            assert!(detail.contains("https://example.com/authorize"));
+            assert_eq!(choices[0].id, "accept");
+            assert_eq!(choices[1].kind, ChoiceKind::Deny);
+        }
+        other => panic!("{other:?}"),
+    }
+    // 别的编号的不管
+    assert!(
+        handler
+            .on_complete(&sink, &json!({ "elicitationId": "other" }))
+            .is_empty()
+    );
+    let replies = handler.on_complete(&sink, &json!({ "elicitationId": "el-1" }));
+    assert_eq!(replies[0]["id"], 12);
+    assert_eq!(replies[0]["result"]["action"], "accept");
+    assert!(state(&session).asks.is_empty());
+    assert!(handler.asks.is_empty());
+    // 认不得的模式：不给
+    let replies = handler.on_request(
+        &sink,
+        &json!({ "id": 13, "method": "elicitation/create", "params": { "mode": "_browser", "message": "x" } }),
+    );
+    assert_eq!(replies[0]["result"]["action"], "decline");
+}
+
+#[test]
+fn 中途提问只对通用的程序说() {
+    let agy = initialize_params(Flavor::Agy);
+    assert!(agy["clientCapabilities"].get("elicitation").is_none());
+    let generic = initialize_params(Flavor::Generic);
+    assert_eq!(
+        generic["clientCapabilities"]["elicitation"],
+        json!({ "form": {}, "url": {} })
     );
 }
