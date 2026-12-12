@@ -606,6 +606,17 @@ pub struct HelloAsk {
     /// 同系统同架构的主机（用它自己这份）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<Bundle>,
+    /// 客户端认得的程序（[`crate::agent::Agent::wire`]，填 [`known_agents`]）。会话、归档列表里
+    /// 别的程序的不给它。2.11 以前的客户端不报，照版本算（[`crate::agent::Agent::hidden_for`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+}
+
+/// 这一版认得的程序（[`HelloAsk::agents`]）。
+pub fn known_agents() -> Vec<String> {
+    (crate::agent::Agent::ALL.into_iter())
+        .map(|agent| agent.wire().to_string())
+        .collect()
 }
 
 /// 客户端随带的各平台 kuaid（[`HelloAsk::bundle`]）。文件在 kuaid 那台电脑上：只有和 kuaid 同一台
@@ -783,6 +794,9 @@ pub struct ScopeOpen {
     pub client: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
+    /// 见 [`HelloAsk::agents`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
 }
 
 /// `host.forward` 的参数：把名单里一台主机上的端口转到 kuaid 这台电脑上。kuaid 另起一个只做转发的

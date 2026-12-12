@@ -1297,3 +1297,68 @@ fn ssh_会话_连到哪一步_怎么断的() {
         json!([])
     );
 }
+
+#[test]
+fn 旧客户端的会话_归档列表不带它不认得的程序() {
+    let dir = files::tests::TempDir::new();
+    let archive = dir.0.join("archive");
+    std::fs::create_dir_all(&archive).unwrap();
+    for (n, agent) in ["claude", "agy", "acp"].into_iter().enumerate() {
+        let stored = json!({ "id": format!("r{n}"), "agent": agent, "ended": n });
+        std::fs::write(archive.join(format!("r{n}.json")), stored.to_string()).unwrap();
+    }
+    let (terms, _) = fake_registry();
+    let shared = Shared::with_dirs(
+        terms,
+        None,
+        String::new(),
+        dir.0.join("drop"),
+        Workspaces::new(dir.0.join("workspaces.json")),
+    );
+    shared.terms.set_extra(Box::new(|| {
+        (["claude", "agy", "acp"].into_iter().enumerate())
+            .map(|(n, agent)| {
+                serde_json::from_value(json!({
+                    "term": format!("a{n}"),
+                    "key": format!("chat#{n}"),
+                    "agent": { "agent": agent, "status": "idle" },
+                }))
+                .unwrap()
+            })
+            .collect()
+    }));
+    let listed = |hello: Value| -> (Vec<String>, Vec<String>) {
+        let mut client = connect(&shared);
+        client.call("hello", hello);
+        let ids = |list: Value, field: &str| -> Vec<String> {
+            (list["items"].as_array().unwrap().iter())
+                .map(|item| item[field].as_str().unwrap().to_string())
+                .collect()
+        };
+        (
+            ids(client.call("session.list", json!({})), "term"),
+            ids(client.call("archive.list", json!({})), "id"),
+        )
+    };
+    let api = fr_core::protocol::API;
+    // 2.11 以前的（没报认得哪些）：不认得通用的 ACP 程序，列表照常读得出来，只是没有那几条
+    let old = listed(json!({ "api": api, "client": "kuai/2.11.0" }));
+    assert_eq!(
+        old,
+        (
+            vec!["a0".into(), "a1".into()],
+            vec!["r0".into(), "r1".into()]
+        )
+    );
+    // 2.4 以前的：Antigravity 也不认得
+    let older = listed(json!({ "api": api, "client": "kuai/2.3.0" }));
+    assert_eq!(older, (vec!["a0".into()], vec!["r0".into()]));
+    // 报了认得哪些的（这一版起的客户端、手机）：照报的，版本号还没改也都给
+    let known = fr_core::protocol::known_agents();
+    let new = listed(json!({ "api": api, "client": "kuai/2.11.0", "agents": known }));
+    assert_eq!(new.0, ["a0", "a1", "a2"]);
+    assert_eq!(new.1, ["r0", "r1", "r2"]);
+    // 不报名字的（测试、探测工具）：都给
+    let plain = listed(json!({ "api": api }));
+    assert_eq!(plain.0.len(), 3);
+}

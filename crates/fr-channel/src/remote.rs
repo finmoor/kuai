@@ -533,6 +533,7 @@ impl Connection {
             api: protocol::API,
             client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
             lang: fr_core::i18n::lang().code().into(),
+            agents: protocol::known_agents(),
             host: host.to_string(),
             quiet: options.quiet,
             redial: options.redial,
@@ -2822,6 +2823,7 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
             api: protocol::API,
             client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
             lang: fr_core::i18n::lang().code().into(),
+            agents: protocol::known_agents(),
             ..Default::default()
         }),
         bytes: 0,
