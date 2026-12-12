@@ -1,9 +1,9 @@
 # 推 v1.8.0 这样的标签就发版：测试、打包，把 Windows 的安装程序 kuai-<版本>-windows-x64-setup.exe、
 # 解压版 kuai-<版本>-windows-x64.zip 和 Linux 版（kuai_<版本>_amd64.deb、kuai-<版本>-linux-x64.AppImage、
-# 解压版 kuai-<版本>-linux-x64.tar.gz）传到 GitHub Releases。
+# 解压版 kuai-<版本>-linux-x64.tar.gz）和安卓版 kuai-android-<版本>.apk（见 android.yml）传到 GitHub Releases。
 # kuaid 单独编一份（windows 上编：要出 kuaid.exe），Windows、Linux 两个包都用这一份
 # （两个平台的包里要带一模一样的 kuaid，见 tools/package-linux.sh）。两个打包任务不等它：先编界面程序，
-# 编完再等 kuaid 传上来（见「等 kuaid」），三份同时编。两边都打好了才建 Release，不会出现只有一半附件的版本。
+# 编完再等 kuaid 传上来（见「等 kuaid」），三份同时编，安卓版也同时编。都打好了才建 Release，不会出现只有一半附件的版本。
 # 不重跑测试：发版的提交推 main 时 CI 已经在两个平台上测过（ci.yml），这里等那次 CI 跑完，没过就不
 # 发布；标签可以推 main 以后马上打，CI 和打包同时跑。
 # 手动运行（workflow_dispatch）只编、只打包，不等 CI、不建 Release（即使选的是标签）：改了这个文件、打包脚本以后先这样试一遍。
@@ -266,8 +266,13 @@ jobs:
             dist/kuai-*-linux-x64.AppImage
           if-no-files-found: error
 
+  # 安卓版 APK，版本号同 Cargo.toml
+  android:
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
   publish:
-    needs: [ci, windows, linux]
+    needs: [ci, windows, linux, android]
     # 只在推版本标签时发布；手动运行的不发布
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -289,6 +294,10 @@ jobs:
         with:
           name: linux
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: android
+          path: dist
 
       - name: 发布说明
         shell: pwsh
@@ -302,7 +311,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $files = 'kuai-*-windows-x64-setup.exe', 'kuai-*-windows-x64.zip', 'kuai-*-linux-x64.tar.gz',
-            'kuai_*_amd64.deb', 'kuai-*-linux-x64.AppImage' | ForEach-Object {
+            'kuai_*_amd64.deb', 'kuai-*-linux-x64.AppImage', 'kuai-android-*.apk' | ForEach-Object {
             $file = Get-ChildItem dist -Filter $_ | Select-Object -First 1
             if (-not $file) { throw "缺 $_" }
             $file.FullName

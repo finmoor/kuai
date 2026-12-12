@@ -202,6 +202,7 @@ kuai task run nightly-review --wait         # 立即运行定时任务，等它�
 | Ubuntu、Debian | `kuai_<版本>_amd64.deb` | `sudo apt install ./kuai_<版本>_amd64.deb` |
 | 其他 Linux | `kuai-<版本>-linux-x64.AppImage` | 加上可执行权限后直接运行 |
 | Linux | `kuai-<版本>-linux-x64.tar.gz` | 解压版，运行其中的 `kuai` |
+| 安卓 | `kuai-android-<版本>.apk` | 安装后扫描电脑版「设置 → 手机」中的二维码 |
 
 程序未进行代码签名：首次运行时 Windows 可能提示「Windows 已保护你的电脑」，请点击「更多信息」，再点击「仍要运行」；下载的文件可与 Releases 页面上各文件旁显示的 SHA-256 核对。有新版本时，标题栏会显示更新提示，点击即可一键更新；主机上的 kuaid 无需单独更新。
 

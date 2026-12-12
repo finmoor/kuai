@@ -1,14 +1,14 @@
-# 安卓版发布：推标签 android-v<版本>（如 android-v0.1.0）时编发布版 APK、签名、发到 GitHub Releases。
-# 手动运行（workflow_dispatch）只编、不发布，APK 留在这次运行的附件里。
+# 安卓版 APK：编签名的发布版 kuai-android-<版本>.apk，版本号取 Cargo.toml，和电脑版一致。
+# 推 v<版本> 标签时由发版流程（release.yml）调用，APK 和电脑版的包传到同一个 Release。
+# 手动运行（workflow_dispatch）只编，APK 留在这次运行的附件里。
 name: android
 
 on:
-  push:
-    tags: ["android-v*"]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   apk:
@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v4
         with:
@@ -41,12 +43,11 @@ jobs:
       - name: 版本
         id: ver
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
-            echo "version=${GITHUB_REF#refs/tags/android-v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=0.0.1" >> "$GITHUB_OUTPUT"
-          fi
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # 推标签发版时必须签名：没签名的 APK 装不上已装的手机
       - name: 签名用的密钥库
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -54,6 +55,9 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "KUAI_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "仓库没配 ANDROID_KEYSTORE_BASE64，发版的 APK 签不了名"
+            exit 1
           fi
 
       - name: 编 APK
@@ -67,23 +71,9 @@ jobs:
           ./gradlew --no-daemon -Pkuai.abis=arm64-v8a -Pkuai.version=${{ steps.ver.outputs.version }} assembleRelease
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release*.apk ../dist/kuai-android-${{ steps.ver.outputs.version }}.apk
-          (cd ../dist && sha256sum *.apk > SHA256SUMS.txt)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: apk
-          path: dist/
-
-      - name: 发布
-        if: startsWith(github.ref, 'refs/tags/android-v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # 发布说明只放这一版的条目；--latest=false：电脑版的升级检查看的是最新发布
-          awk -v ver="## ${{ steps.ver.outputs.version }}" '$0 == ver { on = 1; next } /^## / { on = 0 } on && /^- /' \
-            android/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          test -s "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" dist/*.apk dist/SHA256SUMS.txt \
-            --title "Kuai Android ${{ steps.ver.outputs.version }}" \
-            --notes-file "$RUNNER_TEMP/notes.md" \
-            --latest=false
+          name: android
+          path: dist/kuai-android-*.apk
+          if-no-files-found: error

@@ -22,7 +22,7 @@ android {
         applicationId = "io.github.finmoor.kuai"
         minSdk = minSdkVersion
         targetSdk = 36
-        // 发版时 CI 照标签 android-v<版本> 传进来
+        // 发版时 CI 传 Cargo.toml 的版本号（与电脑版一致，见 .github/workflows/android.yml）
         versionName = providers.gradleProperty("kuai.version").orElse("0.1.0").get()
         versionCode = versionName!!.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
         // JNA 的 aar 带四种 ABI，只留 Rust 核心编了的
