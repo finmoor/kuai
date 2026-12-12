@@ -895,3 +895,45 @@ fn 中途提问只对通用的程序说() {
         json!({ "form": {}, "url": {} })
     );
 }
+
+#[test]
+fn 登录方式_标准的_qwen_的_copilot_的都认() {
+    // 标准写法、Qwen Code 写在 _meta 的、Copilot CLI 写在 _meta.terminal-auth 的、程序自己办的
+    let init = json!({"authMethods": [
+        {"id": "oauth", "name": "Sign in", "description": "Opens a browser"},
+        {"id": "term", "name": "Terminal", "type": "terminal", "args": ["login"], "env": {"A": "1"}},
+        {"id": "qwen-oauth", "name": "Qwen OAuth", "_meta": {"type": "terminal", "args": ["--auth"]}},
+        {"id": "copilot-login", "name": "",
+         "_meta": {"terminal-auth": {"command": "copilot", "args": ["login"], "label": "Copilot"}}},
+        {"name": "没有编号的不要"}
+    ]});
+    let methods = login::methods(&init);
+    let got: Vec<_> = methods
+        .iter()
+        .map(|m| {
+            (
+                m.id.as_str(),
+                m.name.as_str(),
+                m.terminal.clone(),
+                m.program.as_str(),
+            )
+        })
+        .collect();
+    let words = |w: &[&str]| Some(w.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        got,
+        [
+            ("oauth", "Sign in", None, ""),
+            ("term", "Terminal", words(&["login"]), ""),
+            ("qwen-oauth", "Qwen OAuth", words(&["--auth"]), ""),
+            (
+                "copilot-login",
+                "copilot-login",
+                words(&["login"]),
+                "copilot"
+            ),
+        ]
+    );
+    assert_eq!(methods[0].description, "Opens a browser");
+    assert!(login::methods(&json!({})).is_empty());
+}

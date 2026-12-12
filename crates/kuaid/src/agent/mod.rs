@@ -313,6 +313,9 @@ pub struct Session {
     held: Mutex<Hold>,
     /// 第几回等代理：点了取消加一，在等的线程看到变了就停下、不再碰会话
     wait_gen: AtomicU64,
+    /// 启动程序时要人答的（ACP 程序要先登录，见 [`Sink::ask_while_starting`]）：驱动还没有，回答
+    /// 交给在启动的线程
+    starting_answers: Mutex<Option<std::sync::mpsc::Sender<Answer>>>,
 }
 
 /// 等代理时排着的事。
@@ -352,6 +355,21 @@ struct Held {
 }
 
 /// 驱动改会话用的。会话没了就什么也不做。
+/// 开一个终端运行一条命令（ACP 程序在终端里登录）：(目录, 程序那一段, 参数, 会话名) → 会话名。
+/// 程序那一段原样（可以带环境变量、引号），参数按主机的 shell 加引号。kuaid 启动时设（终端在
+/// `conn::Shared` 里）；没设的（单元测试）开不了。
+pub(crate) type TermOpener = dyn Fn(&str, &str, &[String], &str) -> Result<String> + Send + Sync;
+
+static TERM_OPENER: Mutex<Option<Arc<TermOpener>>> = Mutex::new(None);
+
+pub(crate) fn set_term_opener(opener: Arc<TermOpener>) {
+    *lock(&TERM_OPENER) = Some(opener);
+}
+
+pub(crate) fn term_opener() -> Option<Arc<TermOpener>> {
+    lock(&TERM_OPENER).clone()
+}
+
 #[derive(Clone)]
 pub(crate) struct Sink(Weak<Session>);
 
@@ -432,6 +450,27 @@ impl Sink {
     /// 这一条现在的样子。
     pub fn get(&self, id: &str) -> Option<Item> {
         self.with(|_, core| core.state.item(id).cloned()).flatten()
+    }
+
+    /// 启动程序时问人（驱动还没起来）：卡片照常列出，回答从返回的那头收。会话关了、没了的是 None。
+    pub fn ask_while_starting(&self, ask: Ask) -> Option<std::sync::mpsc::Receiver<Answer>> {
+        let session = self.0.upgrade()?;
+        let (send, receive) = std::sync::mpsc::channel();
+        *lock(&session.starting_answers) = Some(send);
+        self.ask(ask);
+        Some(receive)
+    }
+
+    /// 启动时问的答完了、不问了。
+    pub fn done_asking_while_starting(&self) {
+        if let Some(session) = self.0.upgrade() {
+            *lock(&session.starting_answers) = None;
+        }
+    }
+
+    /// 会话关了（关闭、归档）或者没了。
+    pub fn closed(&self) -> bool {
+        self.with(|_, _| ()).is_none()
     }
 
     /// 现在的信息。
@@ -2465,6 +2504,17 @@ impl Agents {
             .find(|ask| ask.id == answer.ask)
             .cloned()
             .context(tr("此问题已回答"))?;
+        // 还在启动、启动时问的（要先登录）：交给启动的线程
+        let waiting = lock(&session.starting_answers).clone();
+        if let Some(waiting) = waiting
+            && lock(&session.driver).is_none()
+        {
+            waiting
+                .send(answer.clone())
+                .map_err(|_| anyhow::anyhow!(tr("此问题已回答")))?;
+            session.sink().answered(&ask.id);
+            return Ok(());
+        }
         let driver = lock(&session.driver).clone().context(tr("程序未运行"))?;
         driver.answer(&ask, &answer)?;
         session.sink().answered(&ask.id);
@@ -2867,6 +2917,7 @@ impl Session {
             }),
             driver: Mutex::new(None),
             starting: Mutex::new(()),
+            starting_answers: Mutex::new(None),
             queued_bodies: Mutex::default(),
             held: Mutex::default(),
             wait_gen: AtomicU64::new(0),

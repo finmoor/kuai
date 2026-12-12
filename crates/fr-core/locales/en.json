@@ -4359,5 +4359,16 @@
   "「{title}」要填": "“{title}” is required",
   "「{title}」要填数字": "“{title}” must be a number",
   "「{title}」要填整数": "“{title}” must be a whole number",
-  "请在浏览器里打开这个链接，做完回来：\n{url}": "Open this link in a browser, then come back when you're done:\n{url}"
+  "请在浏览器里打开这个链接，做完回来：\n{url}": "Open this link in a browser, then come back when you're done:\n{url}",
+  "{name} 要先登录": "{name} needs you to log in",
+  "没有登录，程序开不了会话。": "Not logged in, so the program can't open a session.",
+  "正在用 {method} 登录…": "Logging in with {method}…",
+  "登录没有成功：{err}": "Login didn't work: {err}",
+  "这里开不了终端": "Can't open a terminal here",
+  "已在终端「{term}」里运行 {line}。在那里登录完，回来点「登录好了」。": "Running {line} in the terminal “{term}”. Log in there, then come back and tap “I'm logged in”.",
+  "没能开终端（{err}）。请在主机的终端里运行 {line}，登录完回来点「登录好了」。": "Couldn't open a terminal ({err}). Run {line} in a terminal on the host, then come back and tap “I'm logged in”.",
+  "程序还是说要先登录。": "The program still says you need to log in.",
+  "在终端里登录：{name}": "Log in in a terminal: {name}",
+  "登录好了": "I'm logged in",
+  "不登录": "Don't log in"
 }

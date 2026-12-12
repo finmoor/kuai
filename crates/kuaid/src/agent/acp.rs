@@ -483,6 +483,18 @@ fn group_models(list: &[(String, String)], current: &str) -> Vec<Model> {
     models
 }
 
+/// 程序说要先登录（`auth_required`）：带着它列的登录方式（[`auth_hint`]）。
+#[derive(Debug)]
+struct AuthRequired(String);
+
+impl std::fmt::Display for AuthRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AuthRequired {}
+
 /// 读回答用的：一行一条。
 struct Io {
     stdin: ChildStdin,
@@ -530,7 +542,7 @@ impl Io {
                     let message = error["message"].as_str().unwrap_or("error");
                     // `auth_required`
                     if error["code"].as_i64() == Some(-32000) && !self.auth_hint.is_empty() {
-                        bail!("{message}\n{}", self.auth_hint);
+                        return Err(AuthRequired(format!("{message}\n{}", self.auth_hint)).into());
                     }
                     bail!("{message}");
                 }
@@ -551,12 +563,21 @@ fn write_line(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
 
 /// 握手：`steps` 在超过 [`HANDSHAKE_WAIT`] 还没做完时结束程序（读的那头随之读到结尾、报错）。
 fn within<T>(killer: &fr_core::exec::Killer, steps: impl FnOnce() -> Result<T>) -> Result<T> {
+    within_for(killer, HANDSHAKE_WAIT, steps)
+}
+
+/// 同 [`within`]，最多等 `wait`。
+fn within_for<T>(
+    killer: &fr_core::exec::Killer,
+    wait: Duration,
+    steps: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     {
         let (done, timed_out, killer) = (done.clone(), timed_out.clone(), killer.clone());
         std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + HANDSHAKE_WAIT;
+            let deadline = std::time::Instant::now() + wait;
             while std::time::Instant::now() < deadline {
                 if done.load(Ordering::SeqCst) {
                     return;
@@ -575,7 +596,8 @@ fn within<T>(killer: &fr_core::exec::Killer, steps: impl FnOnce() -> Result<T>) 
     result
 }
 
-/// `initialize` 的参数。中途提问（`elicitation`）只对通用的程序说：agy 没跟它验过，照原来的。
+/// `initialize` 的参数。中途提问（`elicitation`）、在终端里登录（`auth.terminal`）只对通用的程序说：
+/// agy 没跟它们验过，照原来的。
 fn initialize_params(flavor: Flavor) -> Value {
     let mut capabilities = json!({
         "fs": { "readTextFile": false, "writeTextFile": false },
@@ -583,6 +605,8 @@ fn initialize_params(flavor: Flavor) -> Value {
     });
     if flavor == Flavor::Generic {
         capabilities["elicitation"] = json!({ "form": {}, "url": {} });
+        // 在终端里登录的方式也列出来：我们开 Kuai 终端替人运行（[`login`]）
+        capabilities["auth"] = json!({ "terminal": true });
     }
     json!({
         "protocolVersion": 1,
@@ -620,111 +644,38 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
         next_id: 0,
         auth_hint: String::new(),
     };
-    let shaken = within(&killer, || -> Result<Shaken> {
-        let init = io.call("initialize", initialize_params(flavor))?;
+    let shaken = (|| -> Result<Shaken> {
+        let init = within(&killer, || io.call("initialize", initialize_params(flavor)))?;
         io.auth_hint = auth_hint(&init);
-        let open = json!({ "cwd": cwd, "mcpServers": [] });
-        let (session, mut opened) = match start.resume.is_empty() {
-            true => {
-                let opened = io.call("session/new", open)?;
-                let session = (opened["sessionId"].as_str())
-                    .context(tr("程序未返回会话 ID"))?
-                    .to_string();
-                (session, opened)
-            }
-            false => {
-                let mut params = open;
-                params["sessionId"] = json!(start.resume);
-                let caps = &init["agentCapabilities"];
-                let method = match (
-                    caps["sessionCapabilities"].get("resume").is_some(),
-                    caps["loadSession"].as_bool() == Some(true),
-                ) {
-                    (true, _) => "session/resume",
-                    (false, true) => "session/load",
-                    _ => bail!(tr("程序不支持继续原会话")),
-                };
-                (start.resume.clone(), io.call(method, params)?)
-            }
-        };
-        // 选的模式、模型、深度和程序现在的不一样才设。通用的程序设不成不算启动失败（记着的可能是
-        // 程序已经没有的模型），对话里写原因；agy 照原来的，设不成就失败
-        let mut failed = Vec::new();
-        let mut apply = |io: &mut Io, opened: &mut Value, (method, params): (&str, Value)| match io
-            .call(method, params.clone())
-        {
-            Ok(result) => {
-                merge_set(opened, method, &params, &result);
-                Ok(())
-            }
-            Err(err) if flavor == Flavor::Generic => {
-                failed.push(format!("{err:#}"));
-                Ok(())
-            }
-            Err(err) => Err(err),
-        };
-        let options = Options::read(flavor, &opened);
-        let wanted_mode = match start.mode.is_empty() {
-            true => options.default_mode(),
-            false => start.mode.clone(),
-        };
-        if let Some(theirs) = options.theirs(&wanted_mode)
-            && options.has_modes
-            && theirs != options.mode
-        {
-            apply(
-                &mut io,
-                &mut opened,
-                options.mode_request(&session, &theirs),
-            )?;
-        }
-        let options = Options::read(flavor, &opened);
-        match options.effort_in_model() {
-            // agy：深度写在模型名里，模型和深度一起换
-            true => {
-                let (want_base, want_effort) = split_effort(&start.model);
-                let want_base = match want_base.is_empty() {
-                    true => options.model.as_str(),
-                    false => want_base,
-                };
-                let want_effort = match (want_effort, start.effort.as_str()) {
-                    ("", "") => options.effort.as_str(),
-                    ("", chosen) => chosen,
-                    (named, _) => named,
-                };
-                let current = join_effort(&options.model, &options.effort);
-                if !options.model.is_empty() && join_effort(want_base, want_effort) != current {
-                    apply(
-                        &mut io,
-                        &mut opened,
-                        options.model_request(&session, want_base, want_effort),
-                    )?;
-                }
-            }
-            false => {
-                if !start.model.is_empty() && start.model != options.model {
-                    apply(
-                        &mut io,
-                        &mut opened,
-                        options.model_request(&session, &start.model, &start.effort),
-                    )?;
-                }
-                let options = Options::read(flavor, &opened);
-                if start.effort != options.effort
-                    && let Some(request) = options.effort_request(&session, &start.effort)
+        // 要先登录的：通用的程序在 Kuai 里登录（[`login`]），登录好了再开
+        let methods = login::methods(&init);
+        let mut again = false;
+        let (session, opened) = loop {
+            match within(&killer, || open_session(&mut io, &init, start, &cwd)) {
+                Ok(opened) => break opened,
+                Err(err)
+                    if flavor == Flavor::Generic
+                        && !methods.is_empty()
+                        && err.downcast_ref::<AuthRequired>().is_some() =>
                 {
-                    apply(&mut io, &mut opened, request)?;
+                    // 卡片上用程序自己报的名字，没报再用命令里的程序名
+                    let info = &init["agentInfo"];
+                    let name = [&info["title"], &info["name"]]
+                        .into_iter()
+                        .filter_map(Value::as_str)
+                        .find(|name| !name.trim().is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| fr_core::preset::program_of(&start.command));
+                    login::login(&sink, &mut io, &killer, &methods, start, &name, again)?;
+                    again = true;
                 }
+                Err(err) => return Err(err),
             }
-        }
-        Ok(Shaken {
-            init,
-            session,
-            opened,
-            mode: wanted_mode,
-            failed,
+        };
+        within(&killer, || {
+            settle(&mut io, flavor, start, init, session, opened)
         })
-    });
+    })();
     let shaken = match shaken {
         Ok(done) => done,
         Err(err) => {
@@ -819,6 +770,123 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
         });
     }
     Ok(acp)
+}
+
+/// 开会话：新的 `session/new`；接着原来的照程序支持的 `session/resume` 或 `session/load`。
+fn open_session(
+    io: &mut Io,
+    init: &Value,
+    start: &StartArgs,
+    cwd: &str,
+) -> Result<(String, Value)> {
+    let open = json!({ "cwd": cwd, "mcpServers": [] });
+    if start.resume.is_empty() {
+        let opened = io.call("session/new", open)?;
+        let session = (opened["sessionId"].as_str())
+            .context(tr("程序未返回会话 ID"))?
+            .to_string();
+        return Ok((session, opened));
+    }
+    let mut params = open;
+    params["sessionId"] = json!(start.resume);
+    let caps = &init["agentCapabilities"];
+    let method = match (
+        caps["sessionCapabilities"].get("resume").is_some(),
+        caps["loadSession"].as_bool() == Some(true),
+    ) {
+        (true, _) => "session/resume",
+        (false, true) => "session/load",
+        _ => bail!(tr("程序不支持继续原会话")),
+    };
+    Ok((start.resume.clone(), io.call(method, params)?))
+}
+
+/// 开了会话：选的模式、模型、深度设好。
+fn settle(
+    io: &mut Io,
+    flavor: Flavor,
+    start: &StartArgs,
+    init: Value,
+    session: String,
+    mut opened: Value,
+) -> Result<Shaken> {
+    // 选的模式、模型、深度和程序现在的不一样才设。通用的程序设不成不算启动失败（记着的可能是
+    // 程序已经没有的模型），对话里写原因；agy 照原来的，设不成就失败
+    let mut failed = Vec::new();
+    let mut apply = |io: &mut Io, opened: &mut Value, (method, params): (&str, Value)| match io
+        .call(method, params.clone())
+    {
+        Ok(result) => {
+            merge_set(opened, method, &params, &result);
+            Ok(())
+        }
+        Err(err) if flavor == Flavor::Generic => {
+            failed.push(format!("{err:#}"));
+            Ok(())
+        }
+        Err(err) => Err(err),
+    };
+    let options = Options::read(flavor, &opened);
+    let wanted_mode = match start.mode.is_empty() {
+        true => options.default_mode(),
+        false => start.mode.clone(),
+    };
+    if let Some(theirs) = options.theirs(&wanted_mode)
+        && options.has_modes
+        && theirs != options.mode
+    {
+        apply(
+            &mut *io,
+            &mut opened,
+            options.mode_request(&session, &theirs),
+        )?;
+    }
+    let options = Options::read(flavor, &opened);
+    match options.effort_in_model() {
+        // agy：深度写在模型名里，模型和深度一起换
+        true => {
+            let (want_base, want_effort) = split_effort(&start.model);
+            let want_base = match want_base.is_empty() {
+                true => options.model.as_str(),
+                false => want_base,
+            };
+            let want_effort = match (want_effort, start.effort.as_str()) {
+                ("", "") => options.effort.as_str(),
+                ("", chosen) => chosen,
+                (named, _) => named,
+            };
+            let current = join_effort(&options.model, &options.effort);
+            if !options.model.is_empty() && join_effort(want_base, want_effort) != current {
+                apply(
+                    &mut *io,
+                    &mut opened,
+                    options.model_request(&session, want_base, want_effort),
+                )?;
+            }
+        }
+        false => {
+            if !start.model.is_empty() && start.model != options.model {
+                apply(
+                    &mut *io,
+                    &mut opened,
+                    options.model_request(&session, &start.model, &start.effort),
+                )?;
+            }
+            let options = Options::read(flavor, &opened);
+            if start.effort != options.effort
+                && let Some(request) = options.effort_request(&session, &start.effort)
+            {
+                apply(&mut *io, &mut opened, request)?;
+            }
+        }
+    }
+    Ok(Shaken {
+        init,
+        session,
+        opened,
+        mode: wanted_mode,
+        failed,
+    })
 }
 
 /// 握手做完得到的。
@@ -1947,3 +2015,6 @@ mod tests;
 
 #[path = "acp_elicit.rs"]
 mod elicit;
+
+#[path = "acp_login.rs"]
+mod login;
