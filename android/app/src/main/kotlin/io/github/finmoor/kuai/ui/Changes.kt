@@ -1,0 +1,286 @@
+package io.github.finmoor.kuai.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.ChangeKind
+import io.github.finmoor.kuai.core.ChangedView
+import io.github.finmoor.kuai.core.ChangesView
+import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.DiffKind
+import io.github.finmoor.kuai.core.FileDiff
+
+/** 加载中、出错、有结果。 */
+private sealed class Load<out T> {
+    data object Busy : Load<Nothing>()
+    data class Failed(val reason: String) : Load<Nothing>()
+    data class Done<T>(val value: T) : Load<T>()
+}
+
+private fun kindIcon(kind: ChangeKind): Int = when (kind) {
+    ChangeKind.ADDED, ChangeKind.UNTRACKED -> R.drawable.ic_file_plus
+    ChangeKind.DELETED -> R.drawable.ic_file_minus
+    ChangeKind.RENAMED -> R.drawable.ic_arrow_right_left
+    ChangeKind.CONFLICTED -> R.drawable.ic_triangle_alert
+    ChangeKind.MODIFIED -> R.drawable.ic_file_diff
+}
+
+/** 增删的行数，「+12 −3」。 */
+@Composable
+private fun Counts(added: UInt?, removed: UInt?) {
+    val p = kuai
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (added != null && added > 0u) Text("+$added", color = p.green, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        if (removed != null && removed > 0u) Text("−$removed", color = p.red, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun RefreshButton(onClick: () -> Unit) {
+    val label = stringResource(R.string.refresh)
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Ico(R.drawable.ic_refresh_cw, kuai.fg, size = 20.dp)
+    }
+}
+
+/** 查看改动（只读）：会话所在仓库没提交的改动，和 HEAD 比。`name` 是仓库的名字。 */
+@Composable
+fun ChangesScreen(core: Core, host: String, dir: String, name: String, onBack: () -> Unit, onFile: (ChangedView) -> Unit) {
+    BackHandler(onBack = onBack)
+    val p = kuai
+    var round by remember { mutableIntStateOf(0) }
+    var load by remember(dir) { mutableStateOf<Load<ChangesView>>(Load.Busy) }
+    LaunchedEffect(dir, round) {
+        load = Load.Busy
+        load = call { core.repoChanges(host, dir) }.fold({ Load.Done(it) }, { Load.Failed(it.reason()) })
+    }
+    val view = (load as? Load.Done)?.value
+    val sub = listOf(name, view?.branch.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+        TitleBar(stringResource(R.string.changes), sub, onBack) { RefreshButton { round++ } }
+        when (val now = load) {
+            is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+            is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason)
+            is Load.Done -> ChangesList(now.value, onFile)
+        }
+    }
+}
+
+@Composable
+private fun ChangesList(view: ChangesView, onFile: (ChangedView) -> Unit) {
+    val p = kuai
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (view.ahead > 0u) {
+            item {
+                Strip(R.drawable.ic_arrow_up, pluralStringResource(R.plurals.unpushed, view.ahead.toInt(), view.ahead.toInt()))
+            }
+        }
+        if (view.files.isEmpty()) {
+            item {
+                Text(
+                    stringResource(R.string.no_changes),
+                    color = p.mute,
+                    fontSize = 14.5.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                )
+            }
+            return@LazyColumn
+        }
+        item {
+            val added = view.files.sumOf { it.added ?: 0u }
+            val removed = view.files.sumOf { it.removed ?: 0u }
+            Row(
+                Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    pluralStringResource(R.plurals.files_count, view.files.size, view.files.size),
+                    color = p.mute,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Counts(added, removed)
+            }
+        }
+        items(view.files.size) { i ->
+            val file = view.files[i]
+            val first = i == 0
+            val last = i == view.files.size - 1
+            val shape = RoundedCornerShape(
+                topStart = if (first) 16.dp else 0.dp,
+                topEnd = if (first) 16.dp else 0.dp,
+                bottomStart = if (last) 16.dp else 0.dp,
+                bottomEnd = if (last) 16.dp else 0.dp,
+            )
+            Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(p.surf)) {
+                if (!first) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(p.line))
+                FileLine(file) { onFile(file) }
+            }
+        }
+        if (view.truncated) {
+            item {
+                Text(
+                    stringResource(R.string.files_truncated),
+                    color = p.mute,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+            }
+        }
+        item { Spacer(Modifier.height(16.dp).navigationBarsPadding()) }
+    }
+}
+
+@Composable
+private fun FileLine(file: ChangedView, onClick: () -> Unit) {
+    val p = kuai
+    val slash = file.path.lastIndexOf('/')
+    val base = file.path.substring(slash + 1)
+    val parent = if (slash > 0) file.path.substring(0, slash) else ""
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val tint = when (file.kind) {
+            ChangeKind.ADDED, ChangeKind.UNTRACKED -> p.green
+            ChangeKind.DELETED, ChangeKind.CONFLICTED -> p.red
+            else -> p.mute
+        }
+        Ico(kindIcon(file.kind), tint, size = 20.dp)
+        Column(Modifier.weight(1f)) {
+            Text(base, color = p.fg, fontSize = 15.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (parent.isNotEmpty()) {
+                Text(parent, color = p.mute, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.StartEllipsis)
+            }
+        }
+        when (file.kind) {
+            ChangeKind.UNTRACKED -> Text(stringResource(R.string.untracked), color = p.mute, fontSize = 12.5.sp)
+            ChangeKind.CONFLICTED -> Text(stringResource(R.string.conflicted), color = p.red, fontSize = 12.5.sp)
+            else -> Counts(file.added, file.removed)
+        }
+        Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
+    }
+}
+
+/** 一个文件的对比：长行折行显示。 */
+@Composable
+fun DiffScreen(core: Core, host: String, dir: String, file: ChangedView, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val p = kuai
+    var load by remember(dir, file.path) { mutableStateOf<Load<FileDiff>>(Load.Busy) }
+    LaunchedEffect(dir, file.path) {
+        load = call { core.fileDiff(host, dir, file.path, file.oldPath, file.kind == ChangeKind.UNTRACKED) }
+            .fold({ Load.Done(it) }, { Load.Failed(it.reason()) })
+    }
+    val slash = file.path.lastIndexOf('/')
+    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+        TitleBar(file.path.substring(slash + 1), file.oldPath?.let { "$it → ${file.path}" } ?: file.path, onBack) {
+            Box(Modifier.padding(end = 8.dp)) { Counts(file.added, file.removed) }
+        }
+        when (val now = load) {
+            is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+            is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason)
+            is Load.Done -> DiffLines(now.value)
+        }
+    }
+}
+
+@Composable
+private fun DiffLines(diff: FileDiff) {
+    val p = kuai
+    if (diff.binary || diff.lines.isEmpty()) {
+        Text(
+            stringResource(if (diff.binary) R.string.binary_file else R.string.no_diff),
+            color = p.mute,
+            fontSize = 14.5.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+        )
+        return
+    }
+    val added = p.green.copy(alpha = 0.16f)
+    val removed = p.red.copy(alpha = 0.15f)
+    LazyColumn(Modifier.fillMaxSize().background(p.surf)) {
+        item { Spacer(Modifier.height(6.dp)) }
+        items(diff.lines) { line ->
+            val (mark, bg) = when (line.kind) {
+                DiffKind.ADD -> "+" to added
+                DiffKind.REMOVE -> "−" to removed
+                DiffKind.CONTEXT -> " " to Color.Transparent
+                DiffKind.GAP -> "⋯" to Color.Transparent
+            }
+            Row(Modifier.fillMaxWidth().background(bg).padding(horizontal = 8.dp)) {
+                Text(mark, color = p.mute, fontSize = 12.5.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(14.dp))
+                Text(
+                    line.text,
+                    color = if (line.kind == DiffKind.GAP) p.mute else p.fg,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+        if (diff.truncated) {
+            item {
+                Text(
+                    stringResource(R.string.diff_truncated),
+                    color = p.mute,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+        }
+        item { Spacer(Modifier.height(16.dp).navigationBarsPadding()) }
+    }
+}

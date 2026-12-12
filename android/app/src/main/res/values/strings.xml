@@ -62,7 +62,6 @@
     <string name="plan">Plan</string>
     <string name="images_count">%1$d images</string>
     <string name="more_lines">%1$d more lines</string>
-    <string name="files_count">%1$d files</string>
     <string name="view_changes">View changes</string>
     <string name="hide_changes">Hide changes</string>
     <string name="copy">Copy</string>
@@ -189,4 +188,15 @@
     <string name="runs">Runs</string>
     <string name="no_runs">No runs yet</string>
     <string name="took">Took %1$s</string>
+    <string name="changes">Changes</string>
+    <plurals name="unpushed"><item quantity="one">%d commit not pushed</item><item quantity="other">%d commits not pushed</item></plurals>
+    <plurals name="files_count"><item quantity="one">%d file</item><item quantity="other">%d files</item></plurals>
+    <string name="no_changes">No changes in the working tree</string>
+    <string name="files_truncated">Too many files; only the first ones are listed</string>
+    <string name="untracked">Untracked</string>
+    <string name="conflicted">Conflicted</string>
+    <string name="binary_file">Binary file</string>
+    <string name="no_diff">No line changes</string>
+    <string name="diff_truncated">Too long; only the beginning is shown</string>
+    <string name="refresh">Refresh</string>
 </resources>

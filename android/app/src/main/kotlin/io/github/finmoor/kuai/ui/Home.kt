@@ -50,6 +50,7 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.ArchivedRow
+import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.GroupKind
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
@@ -89,6 +90,11 @@ fun App(app: Kuai) {
     var settings by rememberSaveable { mutableStateOf(false) }
     // 点开的那条归档
     var archived by remember { mutableStateOf<ArchivedRow?>(null) }
+    // 会话的「查看改动」开着：哪台主机、哪个目录、仓库的名字，点开的文件
+    var changesHost by rememberSaveable { mutableStateOf<String?>(null) }
+    var changesDir by rememberSaveable { mutableStateOf<String?>(null) }
+    var changesName by rememberSaveable { mutableStateOf("") }
+    var diffFile by remember { mutableStateOf<ChangedView?>(null) }
     // 定时任务页开着（哪台主机），点开的任务、运行
     var tasksOn by rememberSaveable { mutableStateOf<String?>(null) }
     var taskOpen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -112,7 +118,27 @@ fun App(app: Kuai) {
                     pairing = true
                 },
             )
-            core != null && id != null && openHost == host.id -> SessionScreen(core, host, id, sessions[host.id]) {
+            core != null && changesDir != null && changesHost == host.id -> {
+                val dir = changesDir!!
+                val file = diffFile
+                if (file != null) {
+                    DiffScreen(core, host.id, dir, file) { diffFile = null }
+                } else {
+                    ChangesScreen(core, host.id, dir, changesName, onBack = { changesDir = null }) { diffFile = it }
+                }
+            }
+            core != null && id != null && openHost == host.id -> SessionScreen(
+                core,
+                host,
+                id,
+                sessions[host.id],
+                onChanges = { dir, name ->
+                    changesHost = host.id
+                    changesDir = dir
+                    changesName = name
+                    diffFile = null
+                },
+            ) {
                 openId = null
             }
             core != null && newOn == host.id -> NewSessionScreen(
