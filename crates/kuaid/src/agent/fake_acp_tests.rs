@@ -791,3 +791,24 @@ fn 假_agy_不说支持中途提问() {
     let state = wait(&fake, &session, |_| None, turns(1));
     assert_eq!(last_reply(&state), "no elicitation");
 }
+
+#[test]
+fn 假_acp_程序_提示和压缩对话() {
+    let Some(fake) = Fake::new("notice", "") else {
+        return;
+    };
+    let (_, session) = fake.open("compact now");
+    let state = wait(&fake, &session, |_| None, turns(1));
+    print(&state);
+    assert_eq!(last_reply(&state), "compacted");
+    let notices: Vec<(&str, bool)> = (state.items.iter())
+        .filter_map(|item| match &item.body {
+            Body::Notice { text, warn } => Some((text.as_str(), *warn)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [("Context almost full", true), ("对话已压缩", false)]
+    );
+}

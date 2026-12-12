@@ -608,6 +608,8 @@ fn initialize_params(flavor: Flavor) -> Value {
         capabilities["elicitation"] = json!({ "form": {}, "url": {} });
         // 在终端里登录的方式也列出来：我们开 Kuai 终端替人运行（[`login`]）
         capabilities["auth"] = json!({ "terminal": true });
+        // 给人看的提示（`notice`）、压缩对话（`compaction_update`）：对话里写一条提示
+        capabilities["session"] = json!({ "notices": {}, "compaction": {} });
     }
     json!({
         "protocolVersion": 1,
@@ -969,8 +971,13 @@ fn agent_name(init: &Value) -> String {
 
 /// 对话里写一条提示（黄色）。
 fn notice(sink: &Sink, text: String) {
+    notice_as(sink, text, true);
+}
+
+/// 对话里写一条提示：`warn` 黄色，不然灰色。
+fn notice_as(sink: &Sink, text: String, warn: bool) {
     let id = sink.local_id();
-    let mut item = sink.new_item(id, ItemStatus::Done, Body::Notice { text, warn: true });
+    let mut item = sink.new_item(id, ItemStatus::Done, Body::Notice { text, warn });
     item.end = Some(item.at);
     sink.item(item);
 }
@@ -1492,6 +1499,8 @@ struct Handler {
     legacy: Value,
     /// 程序收图片（`promptCapabilities.image`）
     images: bool,
+    /// 说过做完了、没做成的压缩对话（`compactionId`）
+    compactions: std::collections::HashSet<String>,
 }
 
 impl Handler {
@@ -1648,6 +1657,38 @@ impl Handler {
                 let (used, max) = (update["used"].as_u64(), update["size"].as_u64());
                 if let (Some(used), Some(max)) = (used, max.filter(|max| *max > 0)) {
                     sink.info(|info| info.context = Some(fr_core::agent::Context { used, max }));
+                }
+            }
+            "notice" => {
+                let field = |key: &str| update[key].as_str().unwrap_or_default().trim().to_string();
+                let (title, detail) = (field("title"), field("description"));
+                if !title.is_empty() {
+                    let text = match detail.is_empty() {
+                        true => title,
+                        false => format!("{title}\n{detail}"),
+                    };
+                    notice_as(sink, text, update["severity"] != "info");
+                }
+            }
+            // 压缩对话：做完了、没做成时说一声（同一次压缩只说一次）。留下的摘要不显示
+            "compaction_update" => {
+                let id = update["compactionId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let status = update["status"].as_str().unwrap_or_default();
+                if matches!(status, "completed" | "failed") && self.compactions.insert(id) {
+                    match status {
+                        "completed" => notice_as(sink, tr("对话已压缩").to_string(), false),
+                        _ => {
+                            let error = update["error"].as_str().unwrap_or_default().trim();
+                            let text = match error.is_empty() {
+                                true => tr("压缩对话没有成功").to_string(),
+                                false => fr_core::tf!("压缩对话没有成功：{err}", err = error),
+                            };
+                            notice_as(sink, text, true);
+                        }
+                    }
                 }
             }
             _ => {}
