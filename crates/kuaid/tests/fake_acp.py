@@ -12,7 +12,8 @@
 - `remember <词>`：记下（存在 `--dir` 目录里，程序重启也在）；`recall`：回记下的词
 
 每个收到的消息原样记进 `--dir` 下的 `log.jsonl`，测试照它核对 kuaid 发了什么。
-参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录）。
+参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录），`--agy`（像
+agy 1.5.30 那样两套设置都报：老的模型列表里深度写在名字里、老的模式，加上新的 config options）。
 """
 import json
 import os
@@ -22,6 +23,7 @@ args = sys.argv[1:]
 DIR = args[args.index("--dir") + 1]
 IMAGES = "--no-images" not in args
 AUTH = "--auth" in args
+AGY = "--agy" in args
 os.makedirs(DIR, exist_ok=True)
 LOG = open(os.path.join(DIR, "log.jsonl"), "a", encoding="utf-8")
 
@@ -47,6 +49,41 @@ def configs():
          "currentValue": state["effort"],
          "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
     ]
+
+
+AGY_MODELS = ["gemini-4-hydrogen", "gemini-4-helium"]
+AGY_MODES = ["default", "accept-edits", "plan", "auto"]
+
+
+def agy_state():
+    if state["model"] == "m1":
+        state.update(model="gemini-4-hydrogen", effort="high", mode="auto")
+
+
+def agy_opened():
+    """agy 1.5.30 的开会话回答：两套都报。"""
+    agy_state()
+    select = lambda values: [{"value": v, "name": v} for v in values]
+    return {
+        "models": {"currentModelId": state["model"] + "-" + state["effort"],
+                   "availableModels": [{"modelId": m + "-" + e, "name": "%s (%s)" % (m, e)}
+                                       for m in AGY_MODELS for e in ("low", "medium", "high")]},
+        "modes": {"currentModeId": state["mode"],
+                  "availableModes": [{"id": m, "name": m} for m in AGY_MODES]},
+        "configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select",
+             "currentValue": state["model"], "options": select(AGY_MODELS)},
+            {"id": "thought_level", "name": "Thinking", "category": "thought_level",
+             "type": "select", "currentValue": state["effort"],
+             "options": select(["low", "medium", "high"])},
+            {"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+             "currentValue": state["mode"], "options": select(AGY_MODES)},
+        ],
+    }
+
+
+def opened():
+    return agy_opened() if AGY else {"configOptions": configs()}
 
 
 def send(obj):
@@ -108,15 +145,23 @@ def handle(message):
                   "error": {"code": -32000, "message": "Authentication required"}})
             return
         sessions[0] += 1
-        reply(id, {"sessionId": "fake-%d-%d" % (os.getpid(), sessions[0]), "configOptions": configs()})
+        reply(id, dict(opened(), sessionId="fake-%d-%d" % (os.getpid(), sessions[0])))
     elif method in ("session/resume", "session/load"):
-        reply(id, {"configOptions": configs()})
+        reply(id, opened())
+    elif method == "session/set_model":
+        model = params["modelId"]
+        state["model"], _, state["effort"] = model.rpartition("-")
+        reply(id, {})
+    elif method == "session/set_mode":
+        state["mode"] = params["modeId"]
+        reply(id, {})
     elif method == "session/close":
         reply(id, {})
     elif method == "session/set_config_option":
-        key = {"mode": "mode", "model": "model", "effort": "effort"}[params["configId"]]
+        key = {"mode": "mode", "model": "model", "effort": "effort",
+               "thought_level": "effort"}[params["configId"]]
         state[key] = params["value"]
-        reply(id, {"configOptions": configs()})
+        reply(id, {"configOptions": agy_opened()["configOptions"] if AGY else configs()})
     elif method == "session/prompt":
         prompt(message)
     elif id is not None and method is not None:
@@ -172,6 +217,12 @@ def prompt(message):
         say(session, "working")
         wait_for(lambda m: m.get("method") == "session/cancel")
         stop = "cancelled"
+    elif "switch" in text and AGY:
+        # 只在新的那套里报：照 agy 1.5.30 的样子，老的接口的会话设置没动
+        update(session, {"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "model", "category": "model", "type": "select", "currentValue": "gemini-4-helium",
+             "options": [{"value": m, "name": m} for m in AGY_MODELS]}]})
+        say(session, "switched")
     elif "switch" in text:
         state["model"] = "m2"
         state["mode"] = "plan"
