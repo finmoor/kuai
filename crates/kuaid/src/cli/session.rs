@@ -1203,6 +1203,10 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         },
         ..agent::Open::default()
     };
+    // 经 `--host` 连的主机可能还是旧版：它读不了通用的 ACP 程序，先说清楚要更新
+    if open.agent == agent::Agent::Acp {
+        client.require(fr_core::protocol::CAP_ACP)?;
+    }
     let opened: agent::Opened = client.call_as(m::CHAT_OPEN, json!(open))?;
     if let Some(name) = args.name.filter(|name| !name.is_empty()) {
         client.call(m::SESSION_SET, json!({ "id": opened.id, "name": name }))?;

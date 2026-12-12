@@ -324,7 +324,8 @@ fn key(id: u64, topic: Topic) -> Key {
     (id, index)
 }
 
-/// 旧的 Kuai 不认识后加的程序（2.4 以前的不认识 Antigravity，2.12 以前的不认识通用的 ACP 程序）：
+/// 旧的 Kuai 不认识后加的程序（2.4 以前的不认识 Antigravity，握手时没报认得哪些的不认识通用的
+/// ACP 程序）：
 /// 会话、归档里有一条 `agent: "agy"`，整份列表就读不了。给它们的不带这几条（顺序里留着的编号它找不到
 /// 对象，跳过）。`hidden`：它不认得的（[`fr_core::agent::Agent::hidden_for`]）。
 fn hide_new_agents(event: &Event, hidden: &[&str]) -> Event {
@@ -628,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn 二点十一的客户端收不到通用_acp_程序的会话和归档() {
+    fn 没报认得哪些程序的客户端收不到通用_acp_程序的会话和归档() {
         let session = |id: &str, agent: &str| Item {
             kind: "session",
             id: id.into(),
@@ -648,9 +649,10 @@ mod tests {
         };
         let events = Events::default();
         let (mut old, mut new) = (client(), client());
-        events.set_hidden(1, fr_core::agent::Agent::unknown_to("kuai/2.11.0"));
+        // 已经发布的 2.12.0 也不认得：不照版本号，照它握手时报没报
+        events.set_hidden(1, fr_core::agent::Agent::unknown_to("kuai/2.12.0"));
         let known = fr_core::protocol::known_agents();
-        events.set_hidden(2, fr_core::agent::Agent::hidden_for("kuai/2.11.0", &known));
+        events.set_hidden(2, fr_core::agent::Agent::hidden_for("kuai/2.12.0", &known));
         let now = || Now::Items(vec![session("s1", "agy"), session("s2", "acp")]);
         events.join(1, 7, &old.out, Topic::Sessions, now(), None);
         events.join(2, 7, &new.out, Topic::Sessions, now(), None);

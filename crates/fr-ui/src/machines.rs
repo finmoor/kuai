@@ -1104,7 +1104,14 @@ impl AppState {
             cx.emit(Notice::Warning(text.into()));
             return false;
         }
-        self.apply(machine, vec![Op::SetPresets { presets, default }], cx)
+        // 报上认得 ACP 命令：列表里空着的是人清掉的，不是这一端不认得
+        let fields = fr_core::preset::fields();
+        let op = Op::SetPresets {
+            presets,
+            default,
+            fields,
+        };
+        self.apply(machine, vec![op], cx)
     }
 
     /// 旧设置里的预设、「默认运行」第一次交给电脑 `key`（[`Op::MergePresets`]）。交过了的、经别的电脑
