@@ -1896,7 +1896,9 @@ mod tests {
         });
         restore_builtins(&mut list, &mut String::new());
         let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "opencode", "agy", "custom-1"]);
+        let mut want: Vec<String> = builtins().into_iter().map(|p| p.id).collect();
+        want.push("custom-1".into());
+        assert_eq!(ids, want);
     }
 
     #[test]
