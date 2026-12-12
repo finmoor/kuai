@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,6 +74,8 @@ fun App(app: Kuai) {
     }
     val sessions by app.board.sessions.collectAsState()
     val tasks by app.board.tasks.collectAsState()
+    val sshPages by app.board.ssh.collectAsState()
+    val prompts by app.board.prompts.collectAsState()
     val picked by app.current.collectAsState()
     val host = hosts.firstOrNull { it.id == picked } ?: hosts.firstOrNull()
     // 手机登录的电脑：别的主机都经它连接
@@ -99,6 +102,12 @@ fun App(app: Kuai) {
     var tasksOn by rememberSaveable { mutableStateOf<String?>(null) }
     var taskOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var runOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    // 首页在 SSH 标签；添加主机页开着（在哪台主机上、搜索框带过来的地址）；打开着的 SSH 终端
+    var sshTab by rememberSaveable { mutableStateOf(false) }
+    var sshAddOn by rememberSaveable { mutableStateOf<String?>(null) }
+    var sshPrefill by rememberSaveable { mutableStateOf("") }
+    var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
+    var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
@@ -164,10 +173,50 @@ fun App(app: Kuai) {
                     }
                 }
             }
+            core != null && sshAddOn == host.id -> SshAddScreen(
+                core,
+                host,
+                sshPages[host.id],
+                sshPrefill,
+                onClose = { sshAddOn = null },
+            ) {
+                sshAddOn = null
+                sshTermHost = host.id
+                sshTermId = it
+            }
+            core != null && sshTermId != null && sshTermHost == host.id -> SshTermScreen(
+                core,
+                host,
+                sshTermId!!,
+                sshPages[host.id],
+                onSwitch = { sshTermId = it },
+            ) {
+                sshTermId = null
+            }
             else -> Home(
                 host = host,
                 hub = hub,
                 updater = app.updater,
+                ssh = sshTab,
+                onTab = { sshTab = it },
+                sshContent = core?.let { c ->
+                    { modifier ->
+                        SshHome(
+                            c,
+                            host,
+                            sshPages[host.id],
+                            modifier,
+                            onTerm = {
+                                sshTermHost = host.id
+                                sshTermId = it
+                            },
+                            onAdd = {
+                                sshPrefill = it
+                                sshAddOn = host.id
+                            },
+                        )
+                    }
+                },
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
                 groups = sessions[host.id],
                 unseenRuns = tasks[host.id]?.sumOf { it.unseen.toInt() } ?: 0,
@@ -202,6 +251,11 @@ fun App(app: Kuai) {
                     openId = it
                 },
             )
+        }
+        // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问
+        val prompt = prompts.firstOrNull()
+        if (prompt != null && core != null) {
+            PromptDialog(prompt, host?.name ?: "") { app.board.answer(core, prompt.id, it) }
         }
         if (sheet) {
             HostSheet(
@@ -273,6 +327,9 @@ private fun Home(
     host: HostView,
     hub: HostView?,
     updater: Updater,
+    ssh: Boolean,
+    onTab: (Boolean) -> Unit,
+    sshContent: (@Composable (Modifier) -> Unit)?,
     others: Boolean,
     groups: List<SessionGroup>?,
     unseenRuns: Int,
@@ -317,17 +374,22 @@ private fun Home(
                 Ico(R.drawable.ic_settings, p.fg)
             }
         }
-        UpdateCard(updater, home = true)
         val status = host.status
         val connected = status is HostStatus.Connected
+        val tabs = connected && sshContent != null
+        if (tabs) HomeTabs(ssh, onTab)
+        // SSH 标签下按返回先回到会话
+        BackHandler(enabled = tabs && ssh) { onTab(false) }
+        UpdateCard(updater, home = true)
         when {
+            tabs && ssh -> sshContent!!(Modifier.weight(1f))
             // 重连时先显示上次的列表
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
                     Sessions(groups, open, onOpen, onArchived) { TasksLine(unseenRuns, onTasks) }
                 }
-                if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onNew)
+                if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onClick = onNew)
             }
             status is HostStatus.Connecting || connected -> Connecting(host.name)
             // 电脑连不上：它自己和经它连接的主机都显示电脑的情况
@@ -722,7 +784,7 @@ fun PrimaryButton(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NewButton(modifier: Modifier, onClick: () -> Unit) {
+internal fun NewButton(modifier: Modifier, text: Int = R.string.new_session, onClick: () -> Unit) {
     val p = kuai
     Row(
         modifier
@@ -739,6 +801,6 @@ private fun NewButton(modifier: Modifier, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Ico(R.drawable.ic_plus, p.onAcc)
-        Text(stringResource(R.string.new_session), color = p.onAcc, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(text), color = p.onAcc, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }

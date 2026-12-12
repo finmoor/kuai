@@ -120,18 +120,30 @@ private val KEYS = listOf(
     Key("", "Enter", TermKey.ENTER, 1f),
 )
 
-/** 一个终端会话：画面、按键栏、输入框。离开时算看过。 */
+/** 从终端外面往里送命令（SSH 终端的快捷命令）：终端打开着时挂着它的句柄。 */
+class TermControl {
+    internal var handle: TermHandle? = null
+
+    fun sendLine(text: String) {
+        handle?.sendLine(text)
+    }
+}
+
+/** 一个终端会话：画面、按键栏、输入框。离开时算看过。`onReconnect`：SSH 终端没连上、断了时提示条上的
+ * 「重新连接」。 */
 @Composable
-fun TerminalBody(core: Core, host: String, id: String) {
+fun TerminalBody(core: Core, host: String, id: String, control: TermControl? = null, onReconnect: (() -> Unit)? = null) {
     val feed = remember(host, id) { TermFeed() }
     val handle = remember(host, id) { core.openTerm(host, id, feed) }
     DisposableEffect(handle) {
+        control?.handle = handle
         onDispose {
+            if (control?.handle === handle) control.handle = null
             handle.close()
             core.see(host, id)
         }
     }
-    TermView(handle, feed, draftKey = "$host/$id")
+    TermView(handle, feed, draftKey = "$host/$id", onReconnect)
 }
 
 /** 定时任务一次运行结束时存下的最后画面：只看，没有按键栏和输入框。 */
@@ -157,7 +169,7 @@ fun RunScreenBody(core: Core, host: String, run: String) {
 
 /** 终端画面加按键栏、输入框。`draftKey` 为空是只看的画面：不显示按键栏、输入框和阶段的提示条。 */
 @Composable
-private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?) {
+private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onReconnect: (() -> Unit)? = null) {
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
     val readOnly = draftKey == null
@@ -193,9 +205,26 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?) {
                     )
                 }
                 if (!readOnly) {
-                    when (phase) {
+                    when (val now = phase) {
                         is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
-                        is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
+                        is TermPhase.Exited -> {
+                            val action = onReconnect?.let { stringResource(R.string.reconnect) }
+                            when {
+                                now.reason.isEmpty() -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
+                                now.connected -> Strip(
+                                    R.drawable.ic_cloud_off,
+                                    stringResource(R.string.ssh_lost, now.reason),
+                                    action = action,
+                                    onAction = { onReconnect?.invoke() },
+                                )
+                                else -> Strip(
+                                    R.drawable.ic_triangle_alert,
+                                    stringResource(R.string.ssh_failed, now.reason),
+                                    action = action,
+                                    onAction = { onReconnect?.invoke() },
+                                )
+                            }
+                        }
                         is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
                         is TermPhase.Live -> {}
                     }

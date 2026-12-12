@@ -20,7 +20,7 @@ ICONS = [
     "list-todo", "menu", "message-square", "monitor", "moon", "paperclip", "pencil", "play",
     "plug", "plus", "power", "refresh-cw", "scan-line", "search", "server", "settings",
     "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
-    "wrench", "x",
+    "wrench", "x", "zap",
 ]
 LOGOS = {
     "claude": "claude-code.svg",

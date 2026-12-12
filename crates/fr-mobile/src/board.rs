@@ -235,6 +235,11 @@ impl Board {
         crate::tasks::views(self, &self.task_file, online)
     }
 
+    /// SSH 页（`online`：主机连着）。
+    pub(crate) fn ssh_page(&self, online: bool) -> crate::sshpage::SshPage {
+        crate::sshpage::page(self, online)
+    }
+
     /// 一次运行的记录。
     pub(crate) fn task_run(&self, id: &str) -> Option<&Run> {
         self.task_file.runs.iter().find(|run| run.id == id)
@@ -435,6 +440,11 @@ impl Board {
             });
         }
         groups
+    }
+
+    /// 列表里全部会话（终端、对话、SSH，定时任务开的也算）。
+    pub(crate) fn infos(&self) -> impl Iterator<Item = &TermInfo> {
+        self.listed.iter().map(|item| &item.info)
     }
 
     /// 列表里全部会话的名字（终端、对话，定时任务开的也算）。
