@@ -1778,6 +1778,8 @@ pub fn program_name(preset: &Preset, chat: bool) -> String {
             .any(|own| own.id == preset.id && own.name == preset.name)
     };
     match agent {
+        // 走通用 ACP 驱动的没有自己的名字（`ACP`）：写预设的名字
+        Some(fr_core::agent::Agent::Acp) => preset.name.clone(),
         Some(agent) if chat && builtin() => agent.label().to_string(),
         _ => preset.name.clone(),
     }
@@ -1844,11 +1846,17 @@ mod tests {
             command("opencode"),
             ("opencode".into(), "opencode -c".into())
         );
-        // 内置的 id 不重复，图标都是各家的
+        // 内置的 id 不重复；认得的四家用各家的图标，走 ACP 的几家（还没放它们的标志）用线条图标
         let mut ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
+        ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 4);
-        assert!(all.iter().all(|p| logo(&p.icon).is_some()));
+        assert_eq!(ids.len(), all.len());
+        for preset in &all {
+            match preset.acp.is_empty() {
+                true => assert!(logo(&preset.icon).is_some(), "{}", preset.id),
+                false => assert!(super::glyph(&preset.icon).is_some(), "{}", preset.id),
+            }
+        }
     }
 
     #[test]
