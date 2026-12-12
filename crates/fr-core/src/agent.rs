@@ -65,6 +65,52 @@ impl Agent {
         }
     }
 
+    /// 协议里的名字（`"agy"`、`"acp"`）。
+    pub fn wire(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
+            Agent::Agy => "agy",
+            Agent::Acp => "acp",
+        }
+    }
+
+    /// 从哪一版的 Kuai 起认得它。更早的客户端读到一条不认识的，整份会话、归档列表都读不了，
+    /// kuaid 给它们的不带这几条（[`Self::unknown_to`]）。Antigravity 是 2.4 加的，通用的 ACP
+    /// 程序是 2.11.0 发布之后加的、下一个小版本 2.12 带出去。
+    pub fn since(self) -> (u32, u32, u32) {
+        match self {
+            Agent::Claude | Agent::Codex | Agent::OpenCode => (0, 0, 0),
+            Agent::Agy => (2, 4, 0),
+            Agent::Acp => (2, 12, 0),
+        }
+    }
+
+    /// 握手报的 `client`（`kuai/2.10.1`）不认识的程序（协议里的名字）。不报版本的（测试、探测工具）
+    /// 当新的。
+    pub fn unknown_to(client: &str) -> Vec<&'static str> {
+        let Some(version) = crate::tasks::client_version(client) else {
+            return Vec::new();
+        };
+        (Agent::ALL.into_iter())
+            .filter(|agent| version < agent.since())
+            .map(Agent::wire)
+            .collect()
+    }
+
+    /// 不给这个客户端的程序：报了认得哪些（[`crate::protocol::HelloAsk::agents`]）的照它报的，没报的
+    /// 照版本（[`Self::unknown_to`]）。
+    pub fn hidden_for(client: &str, agents: &[String]) -> Vec<&'static str> {
+        match agents.is_empty() {
+            true => Agent::unknown_to(client),
+            false => (Agent::ALL.into_iter())
+                .map(Agent::wire)
+                .filter(|wire| !agents.iter().any(|known| known == wire))
+                .collect(),
+        }
+    }
+
     /// 界面上的名字（Kuai 驱动的会话不叫「Claude Code」）。通用的 ACP 程序用它自己报的名字
     /// （[`Info::name`]、[`Brief::name`]），没报时才用这个。
     pub fn label(self) -> &'static str {
@@ -1261,6 +1307,31 @@ mod tests {
             status: ItemStatus::Running,
             body,
         }
+    }
+
+    #[test]
+    fn 旧客户端不认识的程序() {
+        // 名字和序列化的一样
+        for agent in Agent::ALL {
+            assert_eq!(serde_json::to_value(agent).unwrap(), agent.wire());
+        }
+        assert_eq!(Agent::unknown_to("kuai/2.3.9"), ["agy", "acp"]);
+        assert_eq!(Agent::unknown_to("kuai/2.4.0"), ["acp"]);
+        assert_eq!(Agent::unknown_to("kuai-mobile/2.11.0"), ["acp"]);
+        assert!(Agent::unknown_to("kuai/2.12.0").is_empty());
+        assert!(Agent::unknown_to("kuai/2.12.0-dev").is_empty());
+        assert!(Agent::unknown_to("test").is_empty());
+        // 报了认得哪些的照报的：从这个分支编出来的客户端版本号还是 2.11.0，也看得到
+        let known = crate::protocol::known_agents();
+        assert!(Agent::hidden_for("kuai/2.11.0", &known).is_empty());
+        assert_eq!(Agent::hidden_for("kuai/2.11.0", &[]), ["acp"]);
+        let old = vec![
+            "claude".to_string(),
+            "codex".into(),
+            "opencode".into(),
+            "agy".into(),
+        ];
+        assert_eq!(Agent::hidden_for("kuai/9.0.0", &old), ["acp"]);
     }
 
     #[test]

@@ -184,6 +184,7 @@ impl Client {
             "api": protocol::API,
             "client": format!("kuai-cli/{}", crate::VERSION),
             "lang": lang().code(),
+            "agents": protocol::known_agents(),
         });
         client.hello = client.call_as(m::HELLO, ask)?;
         // 1.x 的常驻进程也认 hello，回的没有 api（是 0）：报错，调用的人接着请它原地换成这一版
@@ -244,6 +245,7 @@ impl Client {
             api: protocol::API,
             client: format!("kuai-cli/{}", crate::VERSION),
             lang: lang().code().into(),
+            agents: protocol::known_agents(),
             host: key.to_string(),
             ..HelloAsk::default()
         };
