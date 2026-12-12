@@ -765,3 +765,36 @@ fn settings_里设的环境变量交给程序() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(out.trim(), "[/x/.claude-x]");
 }
+
+/// 中文 Windows 上报错是 GBK 的：以前照 UTF-8 一行行读，读到那行就停了，后面的报错和怎么装都没了。
+#[test]
+fn 标准错误里有_gbk_的行_后面的也记下() {
+    use crate::launch_env::gbk::{gbk, stderr_bytes};
+    // 照系统的编码解（这里解不出来的有损解）：GBK 那行后面的也都在
+    let tail = Mutex::new(Vec::new());
+    keep_stderr(&stderr_bytes()[..], &tail, crate::launch_env::text_of);
+    let got = lock(&tail).clone();
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(got[3], "last line");
+    // 系统代码页是 GBK 时（中文 Windows）：cmd 报的中文也对
+    let tail = Mutex::new(Vec::new());
+    keep_stderr(&stderr_bytes()[..], &tail, gbk);
+    assert_eq!(
+        lock(&tail).clone(),
+        [
+            "starting",
+            "'kuai-no-such' 不是内部或外部命令，也不是可运行的程序",
+            "或批处理文件。",
+            "last line",
+        ]
+    );
+}
+
+#[test]
+fn 程序没回答_标准错误有_gbk_的行_也报最后几行() {
+    // 以前整段照 UTF-8 读，读不出来就只剩「Claude 未响应」
+    let err = no_answer(&mut &crate::launch_env::gbk::stderr_bytes()[..]);
+    let text = err.to_string();
+    assert!(text.ends_with("last line"), "{text}");
+    assert_eq!(text.lines().count(), 3, "{text}");
+}

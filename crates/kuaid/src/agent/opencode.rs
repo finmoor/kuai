@@ -7,7 +7,6 @@
 //! - 批准：`permission.asked` 事件，回 `permission/{编号}/reply`；提问是表单（`form.created`）。
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -113,25 +112,7 @@ impl Server {
             Box::new(stderr),
         ] {
             let (tail, tx) = (tail.clone(), tx.clone());
-            std::thread::spawn(move || {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    let line = line.trim().to_string();
-                    if line.contains("listening on") {
-                        let _ = tx.send(());
-                    }
-                    // 密码不留
-                    if line.is_empty()
-                        || line.contains("password")
-                        || crate::launch_env::noise(&line)
-                    {
-                        continue;
-                    }
-                    let mut tail = lock(&tail);
-                    tail.push(line);
-                    let extra = tail.len().saturating_sub(12);
-                    tail.drain(..extra);
-                }
-            });
+            std::thread::spawn(move || keep_output(pipe, &tail, &tx, crate::launch_env::text_of));
         }
         if rx.recv_timeout(START_WAIT).is_err() {
             killer.kill();
@@ -1373,6 +1354,26 @@ fn apply_result(body: &mut Body, text: &str, metadata: &Value, failed: bool) {
             };
         }
         _ => {}
+    }
+}
+
+/// 读服务的输出：说在听了就告诉启动的线程，别的记下最后几行（密码不留）。按字节读，照 `decode` 解
+/// （中文 Windows 上报错是 GBK 的，见 [`crate::launch_env::lines_with`]）。
+fn keep_output(
+    from: impl std::io::Read,
+    tail: &Mutex<Vec<String>>,
+    listening: &mpsc::Sender<()>,
+    decode: fn(&[u8]) -> String,
+) {
+    for line in crate::launch_env::lines_with(from, decode) {
+        let line = line.trim();
+        if line.contains("listening on") {
+            let _ = listening.send(());
+        }
+        if line.is_empty() || line.contains("password") || crate::launch_env::noise(line) {
+            continue;
+        }
+        crate::launch_env::keep_line(tail, line.to_string());
     }
 }
 

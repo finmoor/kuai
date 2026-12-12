@@ -13,11 +13,9 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -494,6 +492,35 @@ fn finish(mut cmd: Command, wait: Duration) -> Result<Output> {
     })
 }
 
+/// 一行一行读程序的输出（标准错误等）：按字节读到换行，用 `decode` 解（平常是 [`text_of`]），行尾的
+/// 换行留着。照 UTF-8 一行行读的（`lines()`）碰到解不出来的就停了，后面的报错就丢了：中文 Windows 上
+/// cmd 用 GBK 报错就是这样。
+pub(crate) fn lines_with(
+    from: impl std::io::Read,
+    decode: fn(&[u8]) -> String,
+) -> impl Iterator<Item = String> {
+    use std::io::BufRead as _;
+    let mut reader = std::io::BufReader::new(from);
+    std::iter::from_fn(move || {
+        let mut bytes = Vec::new();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(decode(&bytes)),
+        }
+    })
+}
+
+/// 记下程序报错的最后几行（出错时报给人看）。
+pub(crate) fn keep_line(tail: &Mutex<Vec<String>>, line: String) {
+    let mut tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    tail.push(line);
+    let extra = tail.len().saturating_sub(TAIL_LINES);
+    tail.drain(..extra);
+}
+
+/// 程序报错留最后几行
+pub(crate) const TAIL_LINES: usize = 12;
+
 /// 程序输出的文字：不是 UTF-8 的，Windows 上按 OEM 代码页解（cmd.exe 的报错，中文系统是 GBK）。
 pub(crate) fn text_of(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
@@ -624,6 +651,35 @@ pub fn noise(line: &str) -> bool {
     line.contains("cannot set terminal process group")
         || line.contains("no job control in this shell")
         || line.contains("can't access tty")
+}
+
+/// 测试用：中文 Windows 上程序（cmd）用 GBK 写的报错。
+#[cfg(test)]
+pub(crate) mod gbk {
+    /// 中文 Windows 上 cmd 说找不到程序（GBK）：`'kuai-no-such' 不是内部或外部命令，也不是可运行的程序`
+    /// 换行 `或批处理文件。`
+    pub(crate) const GBK_NOT_FOUND: &[u8] = &[
+        0x27, 0x6b, 0x75, 0x61, 0x69, 0x2d, 0x6e, 0x6f, 0x2d, 0x73, 0x75, 0x63, 0x68, 0x27, 0x20,
+        0xb2, 0xbb, 0xca, 0xc7, 0xc4, 0xda, 0xb2, 0xbf, 0xbb, 0xf2, 0xcd, 0xe2, 0xb2, 0xbf, 0xc3,
+        0xfc, 0xc1, 0xee, 0xa3, 0xac, 0xd2, 0xb2, 0xb2, 0xbb, 0xca, 0xc7, 0xbf, 0xc9, 0xd4, 0xcb,
+        0xd0, 0xd0, 0xb5, 0xc4, 0xb3, 0xcc, 0xd0, 0xf2, 0x0d, 0x0a, 0xbb, 0xf2, 0xc5, 0xfa, 0xb4,
+        0xa6, 0xc0, 0xed, 0xce, 0xc4, 0xbc, 0xfe, 0xa1, 0xa3, 0x0d, 0x0a,
+    ];
+
+    pub(crate) fn gbk(bytes: &[u8]) -> String {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_string(),
+            Err(_) => encoding_rs::GBK.decode(bytes).0.into_owned(),
+        }
+    }
+
+    /// 标准错误里前面一行 UTF-8，中间 cmd 的 GBK 报错，后面一行 UTF-8。
+    pub(crate) fn stderr_bytes() -> Vec<u8> {
+        let mut bytes = b"starting\n".to_vec();
+        bytes.extend_from_slice(GBK_NOT_FOUND);
+        bytes.extend_from_slice(b"last line\n");
+        bytes
+    }
 }
 
 #[cfg(test)]
