@@ -174,7 +174,7 @@ fn listed(presets: Vec<Preset>) -> Vec<Preset> {
 
 /// 预设能开成哪家的对话会话。
 fn agent_of(preset: &Preset) -> Option<Agent> {
-    ArgStyle::detect(&preset.command).and_then(Agent::of_style)
+    preset.chat_agent()
 }
 
 /// 开成终端时能不能指定模型、思考深度：Claude Code、Codex、Antigravity CLI 有参数；OpenCode 的交互
@@ -315,7 +315,7 @@ impl Core {
             let agent = agent_of(&preset).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
             let ask = agent::CapsAsk {
                 agent,
-                command: preset.command.trim().to_string(),
+                command: preset.chat_command(),
                 refresh: false,
             };
             let caps = runtime().block_on(conn.agent_caps(&ask))?;
@@ -462,7 +462,10 @@ impl Core {
             if let (true, Some(agent)) = (chat, agent) {
                 let open = agent::Open {
                     agent,
-                    command: command.clone(),
+                    command: preset
+                        .as_ref()
+                        .map(Preset::chat_command)
+                        .unwrap_or_default(),
                     key,
                     cwd: dir,
                     model: request.model.clone(),

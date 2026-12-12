@@ -933,7 +933,11 @@ impl Session {
             cwd: self.cwd.clone(),
             name: String::new(),
             title: info.title.clone(),
-            program: self.agent.program().to_string(),
+            // 别的 ACP 程序记命令里的程序名（归档列表照它画图标、写名字）
+            program: match self.agent {
+                Agent::Acp => fr_core::preset::program_of(&self.command),
+                agent => agent.program().to_string(),
+            },
             resume: (!info.session.is_empty()).then(|| info.session.clone()),
             agent: Some(self.agent),
             created: self.created,
@@ -1113,7 +1117,8 @@ impl Session {
             Agent::Claude => claude::start(sink.clone(), &args),
             Agent::Codex => codex::start(sink.clone(), &args),
             Agent::OpenCode => opencode::start(sink.clone(), &args),
-            Agent::Agy => acp::start(sink.clone(), &args),
+            Agent::Agy => acp::start(sink.clone(), &args, acp::Flavor::Agy),
+            Agent::Acp => acp::start(sink.clone(), &args, acp::Flavor::Generic),
         };
         match started {
             Ok(driver) => {
@@ -1307,8 +1312,9 @@ impl Session {
         }
         let begun = Instant::now();
         let mut timed_out = false;
+        let label = lock(&self.core).state.info.label().to_string();
         let waited = crate::proxy::wait_ready(
-            self.agent.label(),
+            &label,
             None,
             || {
                 if self.wait_gen.load(Ordering::SeqCst) != round || lock(&self.core).closed {
@@ -2333,6 +2339,13 @@ impl Agents {
     /// 新会话：编号按毫秒取、在这个进程里只增不重（几个 `chat.open` 同时来也各是各的），目录独占地建
     /// （已有的——以前用过这个编号——换下一个）。
     fn create(&self, open: &Open) -> Result<Arc<Session>> {
+        let command = match open.command.trim() {
+            "" => open.agent.program().to_string(),
+            command => command.to_string(),
+        };
+        if command.is_empty() {
+            anyhow::bail!(tr("预设里没有填 ACP 命令"));
+        }
         if let Some(root) = &self.0.dir {
             std::fs::create_dir_all(root).context(tr("无法创建会话目录"))?;
         }
@@ -2355,10 +2368,6 @@ impl Agents {
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(anyhow::Error::from(err).context(tr("无法创建会话目录"))),
             }
-        };
-        let command = match open.command.trim() {
-            "" => open.agent.program().to_string(),
-            command => command.to_string(),
         };
         let info = Info {
             agent: open.agent,
@@ -2669,6 +2678,9 @@ impl Agents {
             "" => ask.agent.program().to_string(),
             command => command.to_string(),
         };
+        if command.is_empty() {
+            anyhow::bail!(tr("预设里没有填 ACP 命令"));
+        }
         let key = (ask.agent, command.clone());
         if !ask.refresh
             && let Some((at, caps)) = lock(&self.0.caps).get(&key)
@@ -2680,7 +2692,8 @@ impl Agents {
             Agent::Claude => claude::probe(&command)?,
             Agent::Codex => codex::probe(&command)?,
             Agent::OpenCode => opencode::probe(&command)?,
-            Agent::Agy => acp::probe(&command, ask.refresh)?,
+            Agent::Agy => acp::probe(&command, ask.refresh, acp::Flavor::Agy)?,
+            Agent::Acp => acp::probe(&command, ask.refresh, acp::Flavor::Generic)?,
         };
         lock(&self.0.caps).insert(key, (Instant::now(), caps.clone()));
         Ok(caps)
@@ -3004,5 +3017,7 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod fake_acp_tests;
 #[cfg(test)]
 mod tests;

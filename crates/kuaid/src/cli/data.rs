@@ -642,6 +642,9 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) {
     if let Some(resume) = &fields.resume {
         preset.resume = resume.clone();
     }
+    if let Some(acp) = &fields.acp {
+        preset.acp = acp.trim().to_string();
+    }
     preset.shown = toggle(fields.shown, preset.shown);
 }
 
@@ -702,6 +705,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 (tr("名称"), preset.name.clone()),
                 (tr("命令"), preset.command.clone()),
                 (tr("继续上次对话"), preset.resume.clone()),
+                (tr("ACP 命令"), preset.acp.clone()),
                 (tr("在菜单中显示"), out::yes_no(preset.shown)),
                 (tr("默认运行"), out::yes_no(preset.id == default)),
             ])
@@ -719,6 +723,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     shown: true,
                     places: Vec::new(),
                     background: false,
+                    acp: String::new(),
                 },
             };
             edit_preset(&mut preset, &fields);

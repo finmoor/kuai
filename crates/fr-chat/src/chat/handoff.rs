@@ -3,9 +3,7 @@
 
 use std::rc::Rc;
 
-use fr_core::agent::Agent;
 use fr_core::i18n::tr;
-use fr_core::task::ArgStyle;
 use fr_core::tf;
 use fr_ui::presets;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -28,7 +26,7 @@ pub struct Choice {
 pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
     (presets::all(machine, cx).into_iter())
         .filter(|preset| preset.shown)
-        .filter(|preset| (ArgStyle::detect(&preset.command).and_then(Agent::of_style)).is_some())
+        .filter(|preset| preset.chat_agent().is_some())
         .map(|preset| Choice {
             used: fr_ui::quota_state::weekly_used(machine, &preset.name, cx)
                 .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used)),

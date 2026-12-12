@@ -1710,6 +1710,7 @@ mod tests {
             shown: true,
             places: Vec::new(),
             background: false,
+            acp: String::new(),
         };
         let merge = |presets: Option<Vec<Preset>>, default: &str| Op::MergePresets {
             presets,

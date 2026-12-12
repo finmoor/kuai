@@ -40,28 +40,48 @@ pub enum Agent {
     OpenCode,
     /// Antigravity CLI，经 ACP（`agy acp`）
     Agy,
+    /// 别的说 ACP 的程序（Qwen Code、Kimi CLI、Copilot CLI 这些）：预设里填的 ACP 命令
+    /// （[`crate::preset::Preset::acp`]）原样运行，模型、模式照程序在协议里报的
+    Acp,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::OpenCode, Agent::Agy];
+    pub const ALL: [Agent; 5] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::OpenCode,
+        Agent::Agy,
+        Agent::Acp,
+    ];
 
-    /// 程序的命令名（预设里没写命令时用它）。
+    /// 程序的命令名（预设里没写命令时用它）。通用的 ACP 程序没有，是空的：命令得写在预设里。
     pub fn program(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::OpenCode => "opencode",
             Agent::Agy => "agy",
+            Agent::Acp => "",
         }
     }
 
-    /// 界面上的名字（Kuai 驱动的会话不叫「Claude Code」）。
+    /// 界面上的名字（Kuai 驱动的会话不叫「Claude Code」）。通用的 ACP 程序用它自己报的名字
+    /// （[`Info::name`]、[`Brief::name`]），没报时才用这个。
     pub fn label(self) -> &'static str {
         match self {
             Agent::Claude => "Claude",
             Agent::Codex => "Codex",
             Agent::OpenCode => "OpenCode",
             Agent::Agy => "Antigravity",
+            Agent::Acp => "ACP",
+        }
+    }
+
+    /// 界面上的名字：通用的 ACP 程序有自己报的名字 `name`（`Qwen Code`）就用它。
+    pub fn label_or(self, name: &str) -> &str {
+        match (self, name.trim()) {
+            (Agent::Acp, name) if !name.is_empty() => name,
+            _ => self.label(),
         }
     }
 
@@ -76,13 +96,15 @@ impl Agent {
         }
     }
 
-    pub fn style(self) -> crate::task::ArgStyle {
+    /// 定时任务、终端用的参数风格；通用的 ACP 程序没有（只开对话会话）。
+    pub fn style(self) -> Option<crate::task::ArgStyle> {
         use crate::task::ArgStyle;
         match self {
-            Agent::Claude => ArgStyle::Claude,
-            Agent::Codex => ArgStyle::Codex,
-            Agent::OpenCode => ArgStyle::OpenCode,
-            Agent::Agy => ArgStyle::Antigravity,
+            Agent::Claude => Some(ArgStyle::Claude),
+            Agent::Codex => Some(ArgStyle::Codex),
+            Agent::OpenCode => Some(ArgStyle::OpenCode),
+            Agent::Agy => Some(ArgStyle::Antigravity),
+            Agent::Acp => None,
         }
     }
 }
@@ -120,6 +142,9 @@ impl Status {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brief {
     pub agent: Agent,
+    /// [`Info::name`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub status: Status,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
@@ -138,10 +163,21 @@ pub struct Brief {
     pub handed: bool,
 }
 
+impl Brief {
+    /// 界面上写的程序名（[`Agent::label_or`]）。
+    pub fn label(&self) -> &str {
+        self.agent.label_or(&self.name)
+    }
+}
+
 /// 会话常变的那些（变了整份重发，所以不放大的东西）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub agent: Agent,
+    /// 程序自己报的名字（ACP 的 `agentInfo`，`Qwen Code` 这样）：通用的 ACP 程序界面上写它
+    /// （[`Agent::label_or`]）。别的几家空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub status: Status,
     /// 出错的原因、程序退出时的最后几行
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -199,9 +235,15 @@ pub struct Info {
 }
 
 impl Info {
+    /// 界面上写的程序名（[`Agent::label_or`]）。
+    pub fn label(&self) -> &str {
+        self.agent.label_or(&self.name)
+    }
+
     pub fn brief(&self) -> Brief {
         Brief {
             agent: self.agent,
+            name: self.name.clone(),
             status: self.status,
             model: self.model.clone(),
             session: self.session.clone(),

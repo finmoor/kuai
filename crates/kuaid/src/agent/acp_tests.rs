@@ -70,13 +70,233 @@ fn 模型按思考深度并起来() {
 
 #[test]
 fn 模式对上程序的_完全访问是我们自己放行() {
-    let available =
-        json!([{ "id": "default" }, { "id": "accept-edits" }, { "id": "auto" }, { "id": "plan" }]);
-    let ids: Vec<String> = modes(&available).into_iter().map(|mode| mode.id).collect();
+    let opened = json!({ "modes": { "currentModeId": "default", "availableModes":
+        [{ "id": "default" }, { "id": "accept-edits" }, { "id": "auto" }, { "id": "plan" }] } });
+    let options = Options::read(Flavor::Agy, &opened);
+    let ids: Vec<String> = options
+        .caps_modes()
+        .into_iter()
+        .map(|mode| mode.id)
+        .collect();
     assert_eq!(ids, ["supervised", "edits", "auto", "plan", "full"]);
-    assert_eq!(mode_id("full"), "auto");
-    assert_eq!(mode_id("supervised"), "default");
-    assert_eq!(our_mode("accept-edits"), Some("edits"));
+    assert_eq!(options.theirs("full").as_deref(), Some("auto"));
+    assert_eq!(options.theirs("supervised").as_deref(), Some("default"));
+    assert_eq!(options.ours("accept-edits").as_deref(), Some("edits"));
+    assert!(!options.native_full());
+    // agy 没选模式时照原来的用 auto；没报模式的照它已知的几种
+    assert_eq!(options.default_mode(), "auto");
+    let bare = Options::read(Flavor::Agy, &json!({}));
+    let ids: Vec<String> = bare.caps_modes().into_iter().map(|mode| mode.id).collect();
+    assert_eq!(ids, ["supervised", "edits", "plan", "auto", "full"]);
+    assert!(
+        bare.caps_modes()
+            .iter()
+            .any(|mode| mode.id == "auto" && mode.default)
+    );
+    // 模型：老的接口，深度并进模型名
+    let opened = json!({ "models": { "currentModelId": "gemini-4-hydrogen-high", "availableModels": [
+        { "modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)" },
+        { "modelId": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)" } ] } });
+    let options = Options::read(Flavor::Agy, &opened);
+    assert!(options.effort_in_model());
+    assert_eq!(
+        (options.model.as_str(), options.effort.as_str()),
+        ("gemini-4-hydrogen", "high")
+    );
+    assert_eq!(
+        options.model_request("s", "gemini-4-hydrogen", "low").1["modelId"],
+        "gemini-4-hydrogen-low"
+    );
+}
+
+/// Qwen Code 0.29.10 的 `session/new` 回答（模型用的是假的服务）：config options 和老的
+/// `models`、`modes` 都报，通用程序认前者。
+fn qwen_opened() -> Value {
+    json!({
+        "sessionId": "11ca",
+        "models": { "currentModelId": "$runtime|openai|fake-model(openai)", "availableModels": [
+            { "modelId": "$runtime|openai|fake-model(openai)", "name": "fake-model" } ] },
+        "modes": { "currentModeId": "auto", "availableModes": [
+            { "id": "plan", "name": "Plan" }, { "id": "default", "name": "Default" },
+            { "id": "auto-edit", "name": "Auto Edit" }, { "id": "auto", "name": "Auto" },
+            { "id": "yolo", "name": "YOLO" } ] },
+        "configOptions": [
+            { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "auto",
+              "options": [ { "value": "plan", "name": "Plan" }, { "value": "default", "name": "Default" },
+                           { "value": "auto-edit", "name": "Auto Edit" }, { "value": "auto", "name": "Auto" },
+                           { "value": "yolo", "name": "YOLO" } ] },
+            { "id": "model", "name": "Model", "category": "model", "type": "select",
+              "currentValue": "$runtime|openai|fake-model(openai)",
+              "options": [ { "value": "$runtime|openai|fake-model(openai)", "name": "fake-model" } ] },
+            { "id": "workflow_mode", "name": "Workflow mode", "type": "select", "currentValue": "off",
+              "options": [ { "value": "off", "name": "Off" }, { "value": "on", "name": "On" } ] }
+        ]
+    })
+}
+
+#[test]
+fn 通用程序照_config_options_读模型和模式() {
+    let options = Options::read(Flavor::Generic, &qwen_opened());
+    assert_eq!(options.model_config.as_deref(), Some("model"));
+    assert_eq!(options.mode_config.as_deref(), Some("mode"));
+    assert_eq!(options.models.len(), 1);
+    assert_eq!(options.models[0].name, "fake-model");
+    assert!(options.models[0].default && options.models[0].efforts.is_empty());
+    let modes = options.caps_modes();
+    let ids: Vec<&str> = modes.iter().map(|mode| mode.id.as_str()).collect();
+    // 程序自己有 yolo：完全访问交给它，不由我们放行
+    assert_eq!(ids, ["plan", "supervised", "edits", "auto", "full"]);
+    assert!(options.native_full());
+    assert_eq!(options.theirs("full").as_deref(), Some("yolo"));
+    assert_eq!(options.theirs("edits").as_deref(), Some("auto-edit"));
+    // 没选模式：照程序现在的
+    assert_eq!(options.default_mode(), "auto");
+    assert!(modes.iter().any(|mode| mode.id == "auto" && mode.default));
+    let (method, params) = options.mode_request("s", "yolo");
+    assert_eq!(method, "session/set_config_option");
+    assert_eq!(
+        params,
+        json!({ "sessionId": "s", "configId": "mode", "value": "yolo" })
+    );
+    let (method, params) = options.model_request("s", "m2", "high");
+    assert_eq!(method, "session/set_config_option");
+    assert_eq!(params["value"], "m2");
+    // 没有单独的思考深度：不能选
+    assert!(options.effort_request("s", "high").is_none());
+    assert!(!options.effort_in_model());
+}
+
+#[test]
+fn 通用程序_思考深度单独一项_分组的模型摊平() {
+    let opened = json!({ "configOptions": [
+        { "id": "m", "name": "Model", "category": "model", "type": "select", "currentValue": "b",
+          "options": [ { "group": "g1", "name": "One", "options": [ { "value": "a", "name": "A" } ] },
+                       { "group": "g2", "name": "Two", "options": [ { "value": "b", "name": "B" } ] } ] },
+        { "id": "effort", "name": "Reasoning", "category": "thought_level", "type": "select", "currentValue": "medium",
+          "options": [ { "value": "low", "name": "Low" }, { "value": "medium", "name": "Medium" }, { "value": "high", "name": "High" } ] },
+        { "id": "fast", "name": "Fast", "type": "boolean", "currentValue": false }
+    ] });
+    let options = Options::read(Flavor::Generic, &opened);
+    let ids: Vec<&str> = options
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert!(options.models[1].default);
+    assert_eq!(options.models[0].efforts, ["low", "medium", "high"]);
+    assert_eq!(
+        (options.model.as_str(), options.effort.as_str()),
+        ("b", "medium")
+    );
+    let (_, params) = options.effort_request("s", "high").unwrap();
+    assert_eq!(
+        params,
+        json!({ "sessionId": "s", "configId": "effort", "value": "high" })
+    );
+    // 选「默认」（空的）不改
+    assert!(options.effort_request("s", "").is_none());
+    // 没报模式：只有「每次询问」（照程序的）和完全访问（我们放行），完全访问不用改程序的模式
+    let ids: Vec<String> = options
+        .caps_modes()
+        .into_iter()
+        .map(|mode| mode.id)
+        .collect();
+    assert_eq!(ids, ["supervised", "full"]);
+    assert_eq!(options.theirs("full"), None);
+    assert_eq!(options.theirs("supervised"), None);
+}
+
+#[test]
+fn 通用程序_只有老接口时照老的() {
+    let mut opened = qwen_opened();
+    opened.as_object_mut().unwrap().remove("configOptions");
+    let options = Options::read(Flavor::Generic, &opened);
+    assert_eq!(options.model_config, None);
+    assert_eq!(options.model, "$runtime|openai|fake-model(openai)");
+    let (method, params) = options.model_request("s", "x-high", "high");
+    // 通用程序的模型名不拆深度
+    assert_eq!(method, "session/set_model");
+    assert_eq!(params["modelId"], "x-high");
+    let (method, params) = options.mode_request("s", "plan");
+    assert_eq!(method, "session/set_mode");
+    assert_eq!(params["modeId"], "plan");
+}
+
+#[test]
+fn 程序报了新的设置_界面跟着换() {
+    let (session, sink) = session();
+    let opened = qwen_opened();
+    let mut handler = Handler {
+        options: Options::read(Flavor::Generic, &opened),
+        legacy: legacy_part(&opened),
+        ..Default::default()
+    };
+    let mut configs = opened["configOptions"].clone();
+    configs[0]["currentValue"] = json!("plan");
+    configs[1]["options"] = json!([
+        { "value": "$runtime|openai|fake-model(openai)", "name": "fake-model" },
+        { "value": "other", "name": "Other" } ]);
+    configs[1]["currentValue"] = json!("other");
+    update(
+        &mut handler,
+        &sink,
+        json!({ "sessionUpdate": "config_option_update", "configOptions": configs }),
+    );
+    let state = state(&session);
+    assert_eq!(state.info.model, "other");
+    assert_eq!(state.info.mode, "plan");
+    assert_eq!(state.caps.models.len(), 2);
+    assert_eq!(handler.options.mode, "plan");
+}
+
+#[test]
+fn 设置的回答并进开会话的回答() {
+    let mut opened = qwen_opened();
+    let params = json!({ "sessionId": "s", "configId": "mode", "value": "plan" });
+    // 回答没带整份的：照请求改
+    merge_set(
+        &mut opened,
+        "session/set_config_option",
+        &params,
+        &json!({}),
+    );
+    assert_eq!(opened["configOptions"][0]["currentValue"], "plan");
+    merge_set(
+        &mut opened,
+        "session/set_config_option",
+        &params,
+        &json!({ "configOptions": [] }),
+    );
+    assert_eq!(opened["configOptions"], json!([]));
+    merge_set(
+        &mut opened,
+        "session/set_model",
+        &json!({ "modelId": "x" }),
+        &Value::Null,
+    );
+    assert_eq!(opened["models"]["currentModelId"], "x");
+}
+
+#[test]
+fn 要先登录时说怎么登录() {
+    let init = json!({ "authMethods": [
+        { "id": "copilot-login", "name": "Log in with Copilot CLI", "description": "Run `copilot login` in the terminal" },
+        { "id": "x", "name": "Other" } ] });
+    let hint = auth_hint(&init);
+    assert!(hint.contains("- Log in with Copilot CLI：Run `copilot login` in the terminal"));
+    assert!(hint.contains("- Other"));
+    assert!(!auth_hint(&json!({})).is_empty());
+    assert_eq!(
+        agent_name(&json!({ "agentInfo": { "name": "qwen-code", "title": "Qwen Code" } })),
+        "Qwen Code"
+    );
+    assert_eq!(
+        agent_name(&json!({ "agentInfo": { "name": "kimi" } })),
+        "kimi"
+    );
+    assert_eq!(Flavor::Generic.args("kimi acp"), ["acp"]);
+    assert_eq!(Flavor::Agy.args("agy --x"), ["acp"]);
 }
 
 #[test]
@@ -274,4 +494,47 @@ fn 模式通知会纠正完全访问() {
     mode(&mut handler, "default");
     assert!(!handler.full);
     assert_eq!(state(&session).info.mode, "supervised");
+}
+
+#[test]
+fn 目录的点点按字面去掉() {
+    let tidy = |path: &str| {
+        tidy_path(std::path::Path::new(path))
+            .to_string_lossy()
+            .to_string()
+    };
+    assert_eq!(tidy("/a/b/../../c/./d"), "/c/d");
+    assert_eq!(tidy("/../a"), "/a");
+    assert_eq!(tidy("a/../../b"), "../b");
+}
+
+/// OpenCode 1.19.6 `opencode acp` 的 `session/new`：模式只在 config options 里，`build` 和 `plan`。
+#[test]
+fn 认不出的现用模式当每次询问() {
+    let opened = json!({ "configOptions": [
+        { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode/big-pickle",
+          "options": [ { "value": "opencode/big-pickle", "name": "Big Pickle" } ] },
+        { "id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build",
+          "options": [ { "value": "build", "name": "build" }, { "value": "plan", "name": "plan" } ] } ] });
+    let options = Options::read(Flavor::Generic, &opened);
+    let modes: Vec<(String, bool)> = (options.caps_modes().into_iter())
+        .map(|mode| (mode.id, mode.default))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("supervised".into(), true),
+            ("plan".into(), false),
+            ("full".into(), false)
+        ]
+    );
+    // 完全访问：程序没有，用它的 build、要批准的我们放行
+    assert_eq!(options.theirs("full").as_deref(), Some("build"));
+    // 别的程序自己起名的现用模式
+    let mut opened = opened;
+    opened["configOptions"][1] = json!({ "id": "mode", "category": "mode", "type": "select",
+        "currentValue": "agent", "options": [ { "value": "agent", "name": "Agent" }, { "value": "plan", "name": "Plan" } ] });
+    let options = Options::read(Flavor::Generic, &opened);
+    assert_eq!(options.theirs("supervised").as_deref(), Some("agent"));
+    assert_eq!(options.default_mode(), "supervised");
 }
