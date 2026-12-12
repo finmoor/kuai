@@ -51,7 +51,8 @@ pub struct Pty {
 
 impl Pty {
     /// 开一个伪终端，在里面启动登录 shell。
-    pub fn spawn(spawn: &Spawn) -> Result<Pty> {
+    /// `keep`：给它起一个持有进程，说明放在这个目录（见 `keep`）；None 不起。
+    pub fn spawn(spawn: &Spawn, keep: Option<&std::path::Path>) -> Result<Pty> {
         let master = OpenOptions::new()
             .read(true)
             .write(true)
@@ -120,8 +121,29 @@ impl Pty {
         let child = cmd
             .spawn()
             .with_context(|| tf!("无法启动 {program}", program = started))?;
+        let pid = child.id() as i32;
+        // 常驻进程意外退出也不丢这个会话：交给持有进程拿一份主端。SSH 会话不交（重连就行，
+        // 也不往里存东西）
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = keep
+            && spawn.program.is_empty()
+        {
+            let card = super::keep::Card {
+                id: spawn.term.clone(),
+                key: spawn.key.clone(),
+                cwd: spawn.cwd.clone(),
+                created: spawn.created,
+                pid,
+                started: 0,
+            };
+            if let Err(err) = super::keep::start(dir, fd, card) {
+                crate::daemon::log(&format!("终端 {} 没有持有进程：{err:#}", spawn.term));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = keep;
         // 不留 Child：结束没结束自己按进程号查（升级换程序后也只剩进程号）
-        Ok(Pty::new(master, child.id() as i32))
+        Ok(Pty::new(master, pid))
     }
 
     /// 升级换程序后：接着管带过来的伪终端。
@@ -357,9 +379,12 @@ fn try_wait(pid: i32) -> Option<Option<i32>> {
     if got == 0 {
         return None;
     }
-    // 查不了（不是我们的子进程了）：看进程还在不在
+    // 查不了（不是我们的子进程了，比如常驻进程意外退出后接回来的）：看进程还在不在。
+    // 成了僵尸的也算没了：收它的是别人
     // SAFETY: 信号 0 不发信号，只检查
     let gone = unsafe { libc::kill(pid, 0) } != 0;
+    #[cfg(target_os = "linux")]
+    let gone = gone || !super::keep::alive(pid, 0);
     gone.then_some(None)
 }
 
@@ -381,6 +406,24 @@ fn wait_exit(pid: i32) -> Option<i32> {
             unsafe { libc::waitpid(pid, &mut status, 0) };
         });
     None
+}
+
+/// 伪终端现在的大小。
+pub fn size_of(fd: RawFd) -> Option<Size> {
+    // SAFETY: winsize 全零是合法初值；TIOCGWINSZ 只往里写
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let got = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ as _, &mut size) } == 0;
+    (got && size.ws_col > 0 && size.ws_row > 0).then_some(Size {
+        cols: size.ws_col,
+        rows: size.ws_row,
+    })
+}
+
+/// 让前台程序重画一遍（发 SIGWINCH）：常驻进程意外退出后接回来，之前的画面没了。
+pub fn redraw(fd: RawFd) {
+    if let Some(group) = foreground_group(fd) {
+        kill_group(group, libc::SIGWINCH);
+    }
 }
 
 /// 伪终端现在的前台进程组。
@@ -502,8 +545,9 @@ pub(crate) fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String,
 }
 
 /// 给 [`super::Registry`] 用的：开一个真的伪终端。
-pub fn spawner() -> super::Spawner {
-    Box::new(|spawn| Ok(Box::new(Pty::spawn(spawn)?) as Box<dyn Backend>))
+/// `keep`：每个终端起一个持有进程，说明放在这个目录（常驻进程用）；None 不起（命令行里临时开的）。
+pub fn spawner(keep: Option<std::path::PathBuf>) -> super::Spawner {
+    Box::new(move |spawn| Ok(Box::new(Pty::spawn(spawn, keep.as_deref())?) as Box<dyn Backend>))
 }
 
 /// 开哪个 shell、带什么参数：客户端点名的（`chosen`，本机终端设置里选的程序和参数）照它，没点名的
