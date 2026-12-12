@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::{Session, Sink};
+use crate::launch_env::gbk::{gbk, stderr_bytes};
 use crate::sync::LockExt as _;
 use fr_core::agent::{Info, Question, State, Status};
 
@@ -656,31 +657,6 @@ fn agy_两套设置都报时_换深度还是换模型名() {
     );
 }
 
-/// 中文 Windows 上 cmd 说找不到程序（GBK）：`'kuai-no-such' 不是内部或外部命令，也不是可运行的程序`
-/// 换行 `或批处理文件。`
-const GBK_NOT_FOUND: &[u8] = &[
-    0x27, 0x6b, 0x75, 0x61, 0x69, 0x2d, 0x6e, 0x6f, 0x2d, 0x73, 0x75, 0x63, 0x68, 0x27, 0x20, 0xb2,
-    0xbb, 0xca, 0xc7, 0xc4, 0xda, 0xb2, 0xbf, 0xbb, 0xf2, 0xcd, 0xe2, 0xb2, 0xbf, 0xc3, 0xfc, 0xc1,
-    0xee, 0xa3, 0xac, 0xd2, 0xb2, 0xb2, 0xbb, 0xca, 0xc7, 0xbf, 0xc9, 0xd4, 0xcb, 0xd0, 0xd0, 0xb5,
-    0xc4, 0xb3, 0xcc, 0xd0, 0xf2, 0x0d, 0x0a, 0xbb, 0xf2, 0xc5, 0xfa, 0xb4, 0xa6, 0xc0, 0xed, 0xce,
-    0xc4, 0xbc, 0xfe, 0xa1, 0xa3, 0x0d, 0x0a,
-];
-
-fn gbk(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) => encoding_rs::GBK.decode(bytes).0.into_owned(),
-    }
-}
-
-/// 标准错误里前面一行 UTF-8，中间 cmd 的 GBK 报错，后面一行 UTF-8。
-fn stderr_bytes() -> Vec<u8> {
-    let mut bytes = b"starting\n".to_vec();
-    bytes.extend_from_slice(GBK_NOT_FOUND);
-    bytes.extend_from_slice(b"last line\n");
-    bytes
-}
-
 #[test]
 fn 标准错误里有_gbk_的行_不会读到那里就停() {
     // 以前按 UTF-8 一行行读，碰到 GBK 那行就停了，只剩第一行
@@ -720,7 +696,8 @@ fn 中文_windows_上找不到程序_还是说怎么装() {
 #[cfg(windows)]
 #[test]
 fn windows_按代码页_936_解_cmd_的报错() {
-    let text = crate::launch_env::code_page_text(GBK_NOT_FOUND, 936).unwrap();
+    let text =
+        crate::launch_env::code_page_text(crate::launch_env::gbk::GBK_NOT_FOUND, 936).unwrap();
     assert_eq!(
         text,
         "'kuai-no-such' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n"
