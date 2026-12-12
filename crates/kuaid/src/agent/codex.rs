@@ -190,18 +190,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     let tail = Arc::new(Mutex::new(Vec::<String>::new()));
     {
         let tail = tail.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let line = strip_ansi(line.trim());
-                if line.is_empty() || crate::launch_env::noise(&line) {
-                    continue;
-                }
-                let mut tail = lock(&tail);
-                tail.push(line);
-                let extra = tail.len().saturating_sub(12);
-                tail.drain(..extra);
-            }
-        });
+        std::thread::spawn(move || keep_stderr(stderr, &tail, crate::launch_env::text_of));
     }
     let policy = policy(&start.mode);
     let cwd = start.cwd.to_string_lossy().to_string();
@@ -1573,6 +1562,18 @@ fn limit_reset(limits: &[Limit]) -> Option<u64> {
             .max_by_key(|limit| limit.used)
             .and_then(|limit| limit.resets)
     })
+}
+
+/// 记下标准错误的最后几行，去掉颜色（按字节读，照 `decode` 解：中文 Windows 上报错是 GBK 的，见
+/// [`crate::launch_env::lines_with`]）。
+fn keep_stderr(from: impl std::io::Read, tail: &Mutex<Vec<String>>, decode: fn(&[u8]) -> String) {
+    for line in crate::launch_env::lines_with(from, decode) {
+        let line = strip_ansi(line.trim());
+        if line.is_empty() || crate::launch_env::noise(&line) {
+            continue;
+        }
+        crate::launch_env::keep_line(tail, line);
+    }
 }
 
 #[cfg(test)]
