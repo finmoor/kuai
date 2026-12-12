@@ -12,7 +12,7 @@
 - `remember <词>`：记下（存在 `--dir` 目录里，程序重启也在）；`recall`：回记下的词
 
 每个收到的消息原样记进 `--dir` 下的 `log.jsonl`，测试照它核对 kuaid 发了什么。
-参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录），`--agy`（像
+参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录），`--stderr-gbk`（往标准错误写一段 GBK 就退出），`--agy`（像
 agy 1.5.30 那样两套设置都报：老的模型列表里深度写在名字里、老的模式，加上新的 config options）。
 """
 import json
@@ -24,6 +24,13 @@ DIR = args[args.index("--dir") + 1]
 IMAGES = "--no-images" not in args
 AUTH = "--auth" in args
 AGY = "--agy" in args
+
+if "--stderr-gbk" in args:
+    # 像中文 Windows 上 cmd 说找不到程序那样往标准错误写 GBK，后面再一行，然后退出
+    sys.stderr.buffer.write("'kuai-no-such' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n"
+                            .encode("gbk") + b"last line\n")
+    sys.stderr.flush()
+    sys.exit(1)
 os.makedirs(DIR, exist_ok=True)
 LOG = open(os.path.join(DIR, "log.jsonl"), "a", encoding="utf-8")
 

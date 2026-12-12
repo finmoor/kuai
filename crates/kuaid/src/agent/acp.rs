@@ -930,19 +930,31 @@ pub(crate) fn missing_program(word: &str, windows: bool) -> String {
 fn stderr_tail(stderr: std::process::ChildStderr) -> Arc<Mutex<Vec<String>>> {
     let tail = Arc::new(Mutex::new(Vec::<String>::new()));
     let kept = tail.clone();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let line = line.trim().to_string();
-            if line.is_empty() || crate::launch_env::noise(&line) {
-                continue;
-            }
-            let mut tail = lock(&kept);
-            tail.push(line);
-            let extra = tail.len().saturating_sub(12);
-            tail.drain(..extra);
-        }
-    });
+    std::thread::spawn(move || keep_tail(stderr, &kept, crate::launch_env::text_of));
     tail
+}
+
+/// 一行一行按字节读 `from`，用 `decode` 解成文字，最后 12 行留在 `tail` 里。不能按 UTF-8 读：
+/// 中文 Windows 上 cmd 说找不到程序用的是 GBK，按 UTF-8 读到那行就停了，提示和后面几行都没了。
+fn keep_tail(from: impl std::io::Read, tail: &Mutex<Vec<String>>, decode: fn(&[u8]) -> String) {
+    let mut reader = BufReader::new(from);
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = decode(&bytes);
+        let line = line.trim();
+        if line.is_empty() || crate::launch_env::noise(line) {
+            continue;
+        }
+        let mut tail = lock(tail);
+        tail.push(line.to_string());
+        let extra = tail.len().saturating_sub(12);
+        tail.drain(..extra);
+    }
 }
 
 /// 新建会话页列模型（`chat.caps`）。agy 问 `agy models`（借定时任务的那份，见 `crate::models`；

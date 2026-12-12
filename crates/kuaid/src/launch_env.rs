@@ -504,15 +504,20 @@ pub(crate) fn text_of(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn oem_text(bytes: &[u8]) -> Option<String> {
-    use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+    code_page_text(bytes, windows_sys::Win32::Globalization::CP_OEMCP)
+}
+
+/// 按 Windows 代码页 `page` 解（`CP_OEMCP` 是系统的 OEM 代码页，中文系统是 936，即 GBK）。
+#[cfg(windows)]
+pub(crate) fn code_page_text(bytes: &[u8], page: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
     let len = i32::try_from(bytes.len()).ok().filter(|len| *len > 0)?;
     // SAFETY: 先问要多少个 u16，再写进这么长的缓冲区
     let need =
-        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+        unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
     let mut wide = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 0)?];
     // SAFETY: 同上，缓冲区有 `need` 个
-    let got =
-        unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), need) };
+    let got = unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), need) };
     wide.truncate(usize::try_from(got).ok().filter(|n| *n > 0)?);
     Some(String::from_utf16_lossy(&wide))
 }
