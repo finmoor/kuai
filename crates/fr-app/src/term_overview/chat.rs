@@ -1,0 +1,323 @@
+//! 对话会话（见 `chat/`）：右边显示对话页、转交、新建对话会话。
+
+use super::*;
+
+impl TermOverview {
+    // ---------- 对话会话（见 `chat/`） ----------
+
+    /// 右边要显示对话会话 `row`：对话页已经接着它就留着，不然建一个。
+    pub(super) fn ensure_chat(
+        &mut self,
+        row: &Row,
+        conn: Arc<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = &mut self.chat
+            && chat.id == row.id
+        {
+            chat.slot = row.slot();
+            if std::mem::take(&mut self.chat_focus) {
+                chat.view.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        let focus = std::mem::take(&mut self.chat_focus);
+        self.make_chat(
+            row.slot(),
+            row.id.clone(),
+            row.entry.clone(),
+            conn,
+            focus,
+            window,
+            cx,
+        );
+    }
+
+    /// 建对话页（`focus`：建好以后光标进它的输入框）。点了回复里仓库中的文件：到文件页打开。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn make_chat(
+        &mut self,
+        slot: TermSlot,
+        id: TermId,
+        entry: RepoEntry,
+        conn: Arc<Connection>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
+        let from = id.clone();
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ChatEvent, window, cx| match event {
+                ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
+                    entry: entry.clone(),
+                    path: path.clone(),
+                    at: *at,
+                    dir: *dir,
+                }),
+                ChatEvent::HandOff { preset } => {
+                    this.hand_off(from.clone(), entry.clone(), preset.clone(), window, cx)
+                }
+            },
+        );
+        if focus {
+            view.focus_handle(cx).focus(window, cx);
+        }
+        self.chat = Some(AgentChat {
+            slot,
+            id,
+            view,
+            _events: events,
+        });
+    }
+
+    /// 转交（[`fr_chat::chat::handoff`]）：在 `entry` 里用预设 `preset` 开新的对话会话，带上 `from` 的
+    /// 对话（kuaid 结束 `from` 的程序）。开好了显示新会话。
+    pub(super) fn hand_off(
+        &mut self,
+        from: TermId,
+        entry: RepoEntry,
+        preset: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conn) = self.board.read(cx).conn(&from.machine) else {
+            let host = self.app.read(cx).machine_name(&from.machine);
+            let text = tf!("{host} 未连接。", host);
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        };
+        let Some(preset) = presets::all(&from.machine, cx)
+            .into_iter()
+            .find(|p| p.id == preset)
+        else {
+            return;
+        };
+        let Some(agent) = fr_core::task::ArgStyle::detect(&preset.command)
+            .and_then(fr_core::agent::Agent::of_style)
+        else {
+            return;
+        };
+        // 模型、思考深度、速度档照新建会话页给这个预设记下的
+        let form = self.app.read(cx).host_view(&self.host).form;
+        let (model, effort) = form
+            .chat_models
+            .get(&preset.id)
+            .cloned()
+            .unwrap_or_default();
+        let tier = form.chat_tiers.get(&preset.id).cloned().unwrap_or_default();
+        log::info!("会话页：转交 {} 给预设 {}", from.term, preset.id);
+        let machine = from.machine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened: Result<(u32, String), String> = async {
+                let number = archive::free_slot(&this, &conn, &entry, cx).await?;
+                let open = fr_core::agent::Open {
+                    agent,
+                    command: fr_chat::chat::picker::chat_command(&preset.command),
+                    key: terminal::session_key(&entry.path, number),
+                    cwd: entry.path.clone(),
+                    model,
+                    effort,
+                    tier,
+                    from: from.term.clone(),
+                    no_resume: !fr_chat::chat::auto_resume(),
+                    ..Default::default()
+                };
+                let opened = conn
+                    .agent_open(&open)
+                    .await
+                    .map_err(|err| format!("{err:#}"))?;
+                Ok((number, opened.id))
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| match opened {
+                Ok((number, term)) => {
+                    let slot = TermSlot { entry, number };
+                    let id = TermId { machine, term };
+                    this.show_agent(slot, id, conn, window, cx);
+                }
+                Err(err) => {
+                    let text = tf!("转交失败：{err}", err);
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 顶栏的「转交」：显示着的是对话会话、主机认得转交时才有。
+    pub(super) fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        row.agent.as_ref()?;
+        let conn = self.board.read(cx).conn(&row.id.machine)?;
+        if !conn.can(fr_core::protocol::CAP_HANDOFF) || !row.online {
+            return None;
+        }
+        let choices = fr_chat::chat::handoff::choices(&row.id.machine, cx);
+        let view = cx.entity().downgrade();
+        let (from, entry) = (row.id.clone(), row.entry.clone());
+        let pick: fr_chat::chat::handoff::Pick = Rc::new(move |preset, window, cx| {
+            let (from, entry) = (from.clone(), entry.clone());
+            view.update(cx, |this, cx| {
+                this.hand_off(from, entry, preset, window, cx)
+            })
+            .ok();
+        });
+        Some(
+            Button::new("hub-handoff")
+                .ghost()
+                .small()
+                .icon(ui::icon(IconName::ArrowLeftRight))
+                .label(tr("转交"))
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, cx| {
+                    fr_chat::chat::handoff::menu(menu, &choices, pick.clone(), cx)
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// 新开的对话会话（`chat.open` 回来了）：显示它，光标进输入框。
+    pub(super) fn show_agent(
+        &mut self,
+        slot: TermSlot,
+        id: TermId,
+        conn: Arc<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_split(cx);
+        self.unfold(&slot.entry, cx);
+        self.repo = Some(slot.entry.clone());
+        self.cursor = Cursor::Term;
+        self.shown = Some(slot.clone());
+        self.opening = Some(slot.clone());
+        self.set_peek(None, cx);
+        let entry = slot.entry.clone();
+        self.make_chat(slot, id, entry, conn, true, window, cx);
+        self.leave_aside(cx);
+        cx.notify();
+    }
+
+    /// 新建会话页选了对话：在仓库里（不选仓库的开在主机的临时目录里）开一个对话会话，写的第一句话
+    /// 和附的图片、文件一起交给程序。
+    pub(super) fn new_agent(
+        &mut self,
+        repo: Option<RepoEntry>,
+        begin: crate::session_new::ChatBegin,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
+        place: crate::session_new::Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = match &repo {
+            Some(entry) => machine_of(entry).to_string(),
+            None => self.host.clone(),
+        };
+        let connecting = self.app.update(cx, |app, cx| match host.as_str() {
+            fr_ui::machines::LOCAL => Some(app.connect_local(cx)),
+            host if app.knows_server(host) => Some(app.connect(host, cx)),
+            _ => None,
+        });
+        let Some(connecting) = connecting else {
+            let err = tr("未找到主机设置").to_string();
+            return self.agent_failed(repo, begin.text, drafts, err, window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let opened: Result<(TermSlot, TermId, Arc<Connection>), String> = async {
+                let conn = connecting.await.map_err(|err| err.to_string())?;
+                // 不选仓库：请主机建一个临时目录（目录照主机报的写，见 `new_bare_first`）
+                let entry = match repo.clone() {
+                    Some(entry) => entry,
+                    None => {
+                        let ask = fr_core::tasks::SessionDirAsk {
+                            command: begin.command.clone(),
+                        };
+                        let dir = conn
+                            .session_dir(&ask)
+                            .await
+                            .map_err(|err| format!("{err:#}"))?;
+                        RepoEntry {
+                            server: (host != fr_ui::machines::LOCAL).then(|| host.clone()),
+                            path: fr_core::dir::forward_slashes(&dir.path),
+                        }
+                    }
+                };
+                let number = archive::free_slot(&this, &conn, &entry, cx).await?;
+                // 图片转好格式；别的文件给路径，主机上的先传上去
+                let local = entry.server.is_none();
+                let items = fr_chat::chat::attach::attachments(&drafts);
+                let prepared = cx
+                    .background_spawn(async move { fr_chat::chat::attach::prepare(items, local) })
+                    .await?;
+                let mut paths = prepared.paths;
+                if !prepared.uploads.is_empty() {
+                    let uploaded = fr_chat::chat::attach::upload(conn.clone(), prepared.uploads);
+                    paths.extend(uploaded.await?);
+                }
+                use crate::session_new::Place;
+                let (cwd, worktree) = match place {
+                    Place::Here => (entry.path.clone(), None),
+                    Place::New(tree) => (entry.path.clone(), Some(tree)),
+                    Place::Tree(path) => (path, None),
+                };
+                let open = fr_core::agent::Open {
+                    agent: begin.agent,
+                    command: begin.command.clone(),
+                    key: terminal::session_key(&entry.path, number),
+                    cwd,
+                    worktree,
+                    model: begin.model.clone(),
+                    effort: begin.effort.clone(),
+                    tier: begin.tier.clone(),
+                    text: fr_chat::chat::attach::with_paths(&begin.text, &paths),
+                    images: prepared.images,
+                    no_resume: !fr_chat::chat::auto_resume(),
+                    ..Default::default()
+                };
+                let opened = conn
+                    .agent_open(&open)
+                    .await
+                    .map_err(|err| format!("{err:#}"))?;
+                let id = TermId {
+                    machine: machine_of(&entry).to_string(),
+                    term: opened.id,
+                };
+                Ok((TermSlot { entry, number }, id, conn))
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| match opened {
+                // 窗口已换到别的主机：会话开在原主机上，留在那台的会话列表里，不在这一页显示
+                Ok((_, id, _)) if this.host != id.machine => {
+                    log::info!("会话页：开了对话会话 {}，窗口已换主机", id.term);
+                }
+                Ok((slot, id, conn)) => {
+                    log::info!("会话页：开了对话会话 {}", id.term);
+                    this.show_agent(slot, id, conn, window, cx);
+                }
+                Err(err) => this.agent_failed(repo, begin.text, drafts, err, window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 对话会话没开成：说一声，新建会话页带着写好的话和附件重开。
+    pub(super) fn agent_failed(
+        &mut self,
+        repo: Option<RepoEntry>,
+        text: String,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
+        err: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("会话页：对话会话没开成：{err}");
+        let note = tf!("会话启动失败：{err}", err);
+        window.push_notification(Notification::error(note).autohide(false), cx);
+        self.restore_composer(repo, text, drafts, window, cx);
+    }
+}
