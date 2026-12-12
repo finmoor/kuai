@@ -930,7 +930,7 @@ impl NewSession {
                 };
                 h_flex()
                     .gap(px(7.))
-                    .child(picker::agent_icon(agent, 13., cx))
+                    .child(picker::chat_icon(agent, &preset.icon, preset.hue, 13., cx))
                     .child(name)
                     .when(!effort.is_empty(), |el| {
                         el.child(div().text_color(muted).child(picker::effort_label(&effort)))
@@ -1466,6 +1466,9 @@ fn chat_columns(
     cx: &App,
 ) -> Columns {
     let agent = this.agent(cx).unwrap_or_default();
+    let (icon, hue) = (this.chosen(cx))
+        .map(|preset| (preset.icon, preset.hue))
+        .unwrap_or_default();
     let mut models = v_flex()
         .id("new-pick-models")
         .p(px(6.))
@@ -1529,7 +1532,7 @@ fn chat_columns(
         let view = view.clone();
         models = models.child(
             picker::row(("new-pick-model", index), true, on, cx)
-                .child(picker::agent_icon(agent, 13., cx))
+                .child(picker::chat_icon(agent, &icon, hue, 13., cx))
                 .child(div().flex_none().child(model.label().to_string()))
                 .when(!model.detail.is_empty(), |el| {
                     el.child(picker::sub(model.detail.clone(), cx))

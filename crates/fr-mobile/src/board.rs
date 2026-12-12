@@ -57,6 +57,9 @@ pub enum Tool {
     Codex,
     OpenCode,
     Agy,
+    Qwen,
+    Kimi,
+    Copilot,
     /// 别的 AI 程序
     Agent,
     /// 别的命令
@@ -496,7 +499,9 @@ impl Board {
 
 /// 认得出的程序画它的图标，别的按在跑什么画（AI 程序、命令、shell）。
 fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
-    if let Some(brief) = &info.agent {
+    // 通用的 ACP 程序：按运行的程序认（Qwen Code、Kimi、Copilot 有自己的图标）
+    let acp = info.agent.as_ref().map(|brief| brief.agent) == Some(fr_core::agent::Agent::Acp);
+    if let Some(brief) = info.agent.as_ref().filter(|_| !acp) {
         return match brief.agent {
             fr_core::agent::Agent::Claude => Tool::Claude,
             fr_core::agent::Agent::Codex => Tool::Codex,
@@ -512,6 +517,9 @@ fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
         .map(String::as_str)
         .chain(info.start.as_ref().map(|start| start.command.as_str()))
         .find_map(|name| tool_named(&fr_core::preset::program_of(name)));
+    if acp {
+        return named.unwrap_or(Tool::Agent);
+    }
     match (kind, named) {
         (Kind::Shell, _) if !info.alive => Tool::Shell,
         (Kind::Agent(_) | Kind::Command, Some(tool)) => tool,
@@ -528,6 +536,9 @@ pub(crate) fn tool_named(program: &str) -> Option<Tool> {
         "codex" => Some(Tool::Codex),
         "opencode" => Some(Tool::OpenCode),
         "agy" => Some(Tool::Agy),
+        "qwen" => Some(Tool::Qwen),
+        "kimi" => Some(Tool::Kimi),
+        "copilot" => Some(Tool::Copilot),
         _ => None,
     }
 }
@@ -538,7 +549,7 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         Some(fr_core::agent::Agent::Codex) => Tool::Codex,
         Some(fr_core::agent::Agent::OpenCode) => Tool::OpenCode,
         Some(fr_core::agent::Agent::Agy) => Tool::Agy,
-        Some(fr_core::agent::Agent::Acp) => Tool::Agent,
+        Some(fr_core::agent::Agent::Acp) => tool_named(&info.program).unwrap_or(Tool::Agent),
         None => tool_named(&info.program).unwrap_or(match Agent::of(&info.program) {
             Some(_) => Tool::Agent,
             None if info.program.is_empty() => Tool::Shell,
@@ -557,5 +568,26 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         title,
         ended: info.ended,
         reason: info.reason_text().unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 内置的_acp_程序有自己的图标() {
+        assert_eq!(tool_named("qwen"), Some(Tool::Qwen));
+        assert_eq!(tool_named("Kimi.exe"), Some(Tool::Kimi));
+        assert_eq!(tool_named("copilot"), Some(Tool::Copilot));
+        assert_eq!(tool_named("goose"), None);
+        // 通用的 ACP 对话会话的归档：认得的程序画它的，别的画 AI 程序
+        let archived = |program: &str| Archived {
+            agent: Some(fr_core::agent::Agent::Acp),
+            program: program.into(),
+            ..Default::default()
+        };
+        assert_eq!(archived_row(&archived("qwen")).tool, Tool::Qwen);
+        assert_eq!(archived_row(&archived("goose")).tool, Tool::Agent);
     }
 }
