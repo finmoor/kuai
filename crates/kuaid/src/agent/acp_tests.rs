@@ -676,11 +676,11 @@ fn 标准错误里有_gbk_的行_不会读到那里就停() {
 #[test]
 fn 中文_windows_上找不到程序_还是说怎么装() {
     // 系统代码页是 GBK 时（中文 Windows 上 text_of 就这样解）
-    let tail = Mutex::new(Vec::new());
-    keep_tail(&stderr_bytes()[..], &tail, gbk);
-    let lines = lock(&tail).clone();
+    let tail = Tail::default();
+    keep_tail(&stderr_bytes()[..], &tail.lines, gbk);
+    tail.finish();
     assert_eq!(
-        lines,
+        tail.settled(),
         [
             "starting",
             "'kuai-no-such' 不是内部或外部命令，也不是可运行的程序",

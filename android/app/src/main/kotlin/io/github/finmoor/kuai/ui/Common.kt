@@ -42,6 +42,9 @@ fun toolIcon(tool: Tool): Int = when (tool) {
     Tool.CODEX -> R.drawable.logo_codex
     Tool.OPEN_CODE -> R.drawable.logo_opencode
     Tool.AGY -> R.drawable.logo_agy
+    Tool.QWEN -> R.drawable.logo_qwen
+    Tool.KIMI -> R.drawable.logo_kimi
+    Tool.COPILOT -> R.drawable.logo_copilot
     Tool.AGENT -> R.drawable.ic_sparkles
     Tool.COMMAND -> R.drawable.ic_play
     Tool.SHELL -> R.drawable.ic_terminal

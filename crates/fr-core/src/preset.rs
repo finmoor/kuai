@@ -140,11 +140,11 @@ pub fn builtins() -> Vec<Preset> {
         // 下面几家 Kuai 不认得它们的写法：开对话会话走通用的 ACP 驱动（`acp`），终端照旧运行命令
         Preset {
             acp: "qwen --acp".into(),
-            ..preset("qwen", "Qwen Code", "qwen", "qwen --continue", "sparkles")
+            ..preset("qwen", "Qwen Code", "qwen", "qwen --continue", "qwen")
         },
         Preset {
             acp: "kimi acp".into(),
-            ..preset("kimi", "Kimi Code CLI", "kimi", "kimi --continue", "zap")
+            ..preset("kimi", "Kimi Code CLI", "kimi", "kimi --continue", "kimi")
         },
         Preset {
             acp: "copilot --acp".into(),
@@ -153,7 +153,7 @@ pub fn builtins() -> Vec<Preset> {
                 "GitHub Copilot CLI",
                 "copilot",
                 "copilot --continue",
-                "code",
+                "githubcopilot",
             )
         },
     ]

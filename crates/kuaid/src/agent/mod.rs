@@ -1946,7 +1946,9 @@ impl Session {
             idle_ms: Some(core.last_event.elapsed().as_millis() as u64),
             work_ms: core.last_work.map(|at| at.elapsed().as_millis() as u64),
             last,
-            programs: None,
+            // 通用的 ACP 程序报命令里的程序名，界面照它画图标（Qwen Code、Kimi、Copilot 有自己的）
+            programs: (self.agent == Agent::Acp)
+                .then(|| vec![fr_core::preset::program_of(&self.command)]),
             agent: Some(info.brief()),
             ssh: None,
             wait: info.wait.clone(),

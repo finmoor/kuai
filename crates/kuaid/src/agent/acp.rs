@@ -29,6 +29,7 @@ use fr_core::i18n::tr;
 use serde_json::{Value, json};
 
 use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms};
+use crate::launch_env::Tail;
 
 /// 握手每一步最多等多久
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
@@ -760,7 +761,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
                 return;
             }
             let failed = !status.as_ref().is_ok_and(|status| status.success());
-            let tail = lock(&tail).join("\n");
+            let tail = tail.settled().join("\n");
             let error = match (failed, tail.is_empty()) {
                 (false, _) => None,
                 (true, true) => Some(tr("程序意外退出").to_string()),
@@ -976,15 +977,9 @@ fn notice(sink: &Sink, text: String) {
 
 /// 握手没做成：附上程序标准错误的最后几行。shell 说找不到命令里的程序（没装）的，换成说清楚怎么装、
 /// 装好后怎么登录（[`missing_program`]）。
-fn failure(err: anyhow::Error, tail: &Mutex<Vec<String>>, command: &str) -> anyhow::Error {
+fn failure(err: anyhow::Error, tail: &Tail, command: &str) -> anyhow::Error {
     // 程序一下子就退出时标准错误可能还没收完
-    for _ in 0..10 {
-        if !lock(tail).is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let tail = lock(tail).clone();
+    let tail = tail.settled();
     let word = fr_core::preset::program_of(command);
     if !word.is_empty() && (tail.iter()).any(|line| fr_core::programs::not_found_line(line, &word))
     {
@@ -1018,10 +1013,13 @@ pub(crate) fn missing_program(word: &str, windows: bool) -> String {
 }
 
 /// 收程序的标准错误，留最后几行（报错时附上）。
-fn stderr_tail(stderr: std::process::ChildStderr) -> Arc<Mutex<Vec<String>>> {
-    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+fn stderr_tail(stderr: std::process::ChildStderr) -> Arc<Tail> {
+    let tail = Arc::new(Tail::default());
     let kept = tail.clone();
-    std::thread::spawn(move || keep_tail(stderr, &kept, crate::launch_env::text_of));
+    std::thread::spawn(move || {
+        keep_tail(stderr, &kept.lines, crate::launch_env::text_of);
+        kept.finish();
+    });
     tail
 }
 
