@@ -510,6 +510,41 @@ pub(crate) fn lines_with(
     })
 }
 
+/// 读程序标准输出的一行（一行一条 JSON 的协议：ACP、Codex、Claude Code）：按字节读到换行，Ok(false)
+/// 是读完了。JSON 是 UTF-8 的，可是程序也会往标准输出写别的：用系统编码写的警告（中文 Windows 上是
+/// GBK）。照 UTF-8 读的（`read_line`、`lines()`）碰到这样一行就报错：握手时成了启动失败，对话中读的
+/// 线程就此停下、这一轮再也等不到回答。这里解不出来的字节换成 `�`，那一行本来就不是 JSON，调用方照
+/// 「不是 JSON 的行」略过，后面的照常读。
+pub(crate) fn read_json_line(
+    reader: &mut impl std::io::BufRead,
+    line: &mut String,
+) -> std::io::Result<bool> {
+    let mut bytes = Vec::new();
+    line.clear();
+    if reader.read_until(b'\n', &mut bytes)? == 0 {
+        return Ok(false);
+    }
+    line.push_str(&String::from_utf8_lossy(&bytes));
+    Ok(true)
+}
+
+/// 标准输出一行行给（去掉行尾的换行，同 `lines()`），不是 UTF-8 的行不会让它停下（见
+/// [`read_json_line`]）。
+pub(crate) fn json_lines(from: impl std::io::Read) -> impl Iterator<Item = String> {
+    let mut reader = std::io::BufReader::new(from);
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        match read_json_line(&mut reader, &mut line) {
+            Ok(true) => {
+                let text = line.trim_end_matches(['\n', '\r']).len();
+                line.truncate(text);
+                Some(line)
+            }
+            Ok(false) | Err(_) => None,
+        }
+    })
+}
+
 /// 记下程序报错的最后几行（出错时报给人看）。
 pub(crate) fn keep_line(tail: &Mutex<Vec<String>>, line: String) {
     let mut tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -748,6 +783,35 @@ mod tests {
         let echoed = run("cmd", "/d /c echo 中文", wait).unwrap();
         assert_eq!(echoed.code, Some(0));
         assert!(!echoed.stdout.is_empty());
+    }
+
+    #[test]
+    fn 标准输出里有一行不是_utf8_后面的_json_照常读() {
+        use std::io::BufRead as _;
+        // 一条 JSON、一行 GBK 的警告（cmd 的报错，两行）、一条带中文的 JSON、最后一条没有换行
+        let mut bytes = b"{\"id\":1}\r\n".to_vec();
+        bytes.extend_from_slice(gbk::GBK_NOT_FOUND);
+        bytes.extend_from_slice("{\"text\":\"你好\"}\n{\"id\":2}".as_bytes());
+        // 以前照 UTF-8 读：到 GBK 那一行就停了
+        let old: Vec<String> = (std::io::BufReader::new(&bytes[..]).lines())
+            .map_while(Result::ok)
+            .collect();
+        assert_eq!(old, ["{\"id\":1}"]);
+        let lines: Vec<String> = json_lines(&bytes[..]).collect();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], "{\"id\":1}");
+        assert!(serde_json::from_str::<serde_json::Value>(&lines[1]).is_err());
+        assert_eq!(lines[3], "{\"text\":\"你好\"}");
+        assert_eq!(lines[4], "{\"id\":2}");
+        // 握手时一行行读的：解不出来的不报错，读完了是 false
+        let mut reader = std::io::BufReader::new(&bytes[..]);
+        let mut line = String::new();
+        let mut count = 0;
+        while read_json_line(&mut reader, &mut line).unwrap() {
+            count += 1;
+        }
+        assert_eq!(count, 5);
+        assert!(line.is_empty());
     }
 
     #[test]

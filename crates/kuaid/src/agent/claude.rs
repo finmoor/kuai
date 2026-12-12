@@ -7,7 +7,7 @@
 //! - 干活时说的话照样写进去，Claude Code 排队；`--replay-user-messages` 让它交出去时回显一遍。
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::Write as _;
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -220,7 +220,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     {
         let claude = claude.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            for line in crate::launch_env::json_lines(stdout) {
                 super::debug_log("claude", &line);
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -267,7 +267,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     let mut stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in crate::launch_env::json_lines(stdout) {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -347,7 +347,7 @@ pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
     let mut stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
     let (tx, rx) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in crate::launch_env::json_lines(stdout) {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };

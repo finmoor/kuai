@@ -1792,6 +1792,20 @@ pub(crate) fn type_first(
     name: &str,
     shell: &[String],
 ) {
+    let (name, shell) = (name.to_string(), shell.to_vec());
+    std::thread::spawn(move || {
+        type_first_now(&session, first, &name, &shell);
+    });
+}
+
+/// 同 [`type_first`]，在调用的线程里做，做完才返回：命令输入了没有（等代理时取消了、会话结束了的
+/// 没输入）。
+pub(crate) fn type_first_now(
+    session: &Arc<Session>,
+    first: fr_core::protocol::TermLaunch,
+    name: &str,
+    shell: &[String],
+) -> bool {
     let shell = shell_kind(shell);
     let run = match name.trim() {
         "" => task::program_word(&first.launch.command)
@@ -1801,23 +1815,25 @@ pub(crate) fn type_first(
     };
     // shell 是带着这时的代理开的（见 `crate::term::pty::shell_env`）
     let opened = crate::proxy::current();
-    std::thread::spawn(move || {
-        if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
-            return;
-        }
-        // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）
-        let launch = crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd);
-        let asked = !first.prompt.trim().is_empty();
-        // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
-        let line = match asked {
-            true => launch.typed_line(shell),
-            false => launch.line(shell),
-        };
-        // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
-        let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
-        let paste = (asked && launch.prompt_via(shell) == PromptVia::Paste).then_some(first.prompt);
-        type_when_ready(session, line, paste);
-    });
+    if session.wait_launch(&run, None) != crate::proxy::Waited::Ready {
+        return false;
+    }
+    // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）
+    let launch = crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd);
+    let asked = !first.prompt.trim().is_empty();
+    // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
+    let line = match asked {
+        true => launch.typed_line(shell),
+        false => launch.line(shell),
+    };
+    // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
+    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
+    let paste = (asked && launch.prompt_via(shell) == PromptVia::Paste).then_some(first.prompt);
+    if !session.glance().alive {
+        return false;
+    }
+    type_when_ready(session.clone(), line, paste);
+    true
 }
 
 /// 新工作树里新开的终端（`term.open` 带 `worktree`，见 `crate::worktree`）：先输入准备命令 `prep`，等它

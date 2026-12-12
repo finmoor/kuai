@@ -6,7 +6,7 @@
 //! - 批准、提问是 Codex 发来的请求（`item/commandExecution/requestApproval` 这些），回答用同一个编号。
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufReader, Write as _};
 use std::process::{ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,8 +99,7 @@ impl Lines {
     fn until(&mut self, id: u64, mut other: impl FnMut(&Value)) -> Result<Value> {
         let mut line = String::new();
         loop {
-            line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
+            if !crate::launch_env::read_json_line(&mut self.reader, &mut line)? {
                 bail!(tr("程序已退出"));
             }
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
@@ -293,10 +292,9 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             let mut reader = lines.reader;
             let mut line = String::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                match crate::launch_env::read_json_line(&mut reader, &mut line) {
+                    Ok(false) | Err(_) => break,
+                    Ok(true) => {}
                 }
                 super::debug_log("codex", line.trim_end());
                 if let Ok(value) = serde_json::from_str::<Value>(&line) {

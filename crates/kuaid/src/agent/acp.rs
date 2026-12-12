@@ -14,7 +14,7 @@
 //! - 「完全访问」：程序自己有（`yolo`）的交给它；没有的用它最放得开的模式，要批准的由我们直接放行。
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufReader, Write as _};
 use std::process::{ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -77,6 +77,28 @@ fn our_mode(id: &str) -> Option<&'static str> {
 /// agy 没报模式时照它已知的。
 const AGY_MODES: [&str; 4] = ["default", "accept-edits", "plan", "auto"];
 
+/// agy 的模式 → 我们的：只认它那四种（原来就这样）。别家的写法（`yolo`、`build` 这些）在 agy 上
+/// 不认：它要是列了，没跟真的 agy 核对过是什么意思，完全访问照旧由我们放行。
+fn agy_mode(id: &str) -> Option<&'static str> {
+    match id {
+        "default" => Some("supervised"),
+        "accept-edits" | "acceptEdits" => Some("edits"),
+        "plan" => Some("plan"),
+        "auto" => Some("auto"),
+        _ => None,
+    }
+}
+
+/// 我们的模式 → agy 的（它没列出来的也照这个发，原来就这样）。完全访问用 `auto`，要批准的我们放行。
+fn agy_mode_id(ours: &str) -> &'static str {
+    match ours {
+        "supervised" => "default",
+        "edits" => "accept-edits",
+        "plan" => "plan",
+        _ => "auto",
+    }
+}
+
 /// 一个下拉选项（`configOptions` 里 `type` 是 `select` 的）的值：(编号, 名字)，分了组的摊平。
 fn select_values(option: &Value) -> Vec<(String, String)> {
     let mut values = Vec::new();
@@ -124,6 +146,8 @@ struct Options {
     effort: String,
     /// 思考深度的 config option 编号；None 时 agy 写在模型名里，别的不能选
     effort_config: Option<String>,
+    /// 思考深度单独一项的：现在的模型能选的几档
+    efforts: Vec<String>,
     /// 模式的 config option 编号；None 是老的 `session/set_mode`
     mode_config: Option<String>,
     /// 程序报了模式（新的老的都算）
@@ -176,7 +200,9 @@ impl Options {
                 options.model = legacy_current.to_string();
             }
         }
-        // 思考深度单独一项的：每个模型都能选这几档
+        // 思考深度单独一项的：程序报的是现在这个模型能选的几档，只标给现在的模型。别的模型有哪几档
+        // 要换过去才知道（程序每次回整份设置）：OpenCode 每个模型的档位不一样，没有档位的模型这一项
+        // 干脆不报。都标成一样的话，新建会话页上别的模型列的就是不存在的档位
         if let Some(config) = config_of(configs, "thought_level") {
             let efforts: Vec<String> = (select_values(config).into_iter())
                 .map(|(id, _)| id)
@@ -184,10 +210,14 @@ impl Options {
             let current = config["currentValue"].as_str().unwrap_or_default();
             options.effort_config = config["id"].as_str().map(str::to_string);
             options.effort = current.to_string();
-            for model in &mut options.models {
+            let at = (options.models.iter())
+                .position(|model| model.id == options.model)
+                .or_else(|| options.models.iter().position(|model| model.default));
+            if let Some(model) = at.and_then(|at| options.models.get_mut(at)) {
                 model.efforts = efforts.clone();
                 model.effort = current.to_string();
             }
+            options.efforts = efforts;
         }
         // 模式
         let (their_modes, current): (Vec<String>, String) = match config_of(configs, "mode") {
@@ -221,9 +251,13 @@ impl Options {
         };
         // 认不出的模式不列；程序现在用的认不出时当它是「每次询问」（程序自己的默认做法），免得列表里
         // 没有它、也换不回去
-        let mapped: Vec<&str> = their_modes.iter().filter_map(|id| our_mode(id)).collect();
+        let known = |id: &str| match flavor {
+            Flavor::Agy => agy_mode(id),
+            Flavor::Generic => our_mode(id),
+        };
+        let mapped: Vec<&str> = their_modes.iter().filter_map(|id| known(id)).collect();
         for theirs in their_modes.iter() {
-            let ours = match our_mode(theirs) {
+            let ours = match known(theirs) {
                 Some(ours) => ours,
                 None if flavor == Flavor::Generic
                     && *theirs == current
@@ -252,16 +286,22 @@ impl Options {
         Options::read(self.flavor, &result)
     }
 
-    /// 程序的模式 → 我们的：先查它列的，没列的照通用的写法认。
+    /// 程序的模式 → 我们的：先查它列的，没列的照通用的写法认（agy 只认它那四种）。
     fn ours(&self, theirs: &str) -> Option<String> {
         (self.modes.iter())
             .find(|(_, id)| id == theirs)
             .map(|(ours, _)| ours.clone())
-            .or_else(|| our_mode(theirs).map(str::to_string))
+            .or_else(|| {
+                let known = match self.flavor {
+                    Flavor::Agy => agy_mode(theirs),
+                    Flavor::Generic => our_mode(theirs),
+                };
+                known.map(str::to_string)
+            })
     }
 
     /// 我们的模式 → 程序的；完全访问程序没有的，用 [`Self::full_base`]。None 是不用改（程序没有
-    /// 模式）。
+    /// 模式）。agy 没列出来的照它已知的写法（[`agy_mode_id`]）。
     fn theirs(&self, ours: &str) -> Option<String> {
         let listed = |ours: &str| {
             (self.modes.iter())
@@ -271,8 +311,15 @@ impl Options {
         match listed(ours) {
             Some(theirs) => Some(theirs),
             None if ours == "full" => self.full_base(),
+            None if self.flavor == Flavor::Agy => Some(agy_mode_id(ours).to_string()),
             None => None,
         }
+    }
+
+    /// 运行中换模式要不要告诉程序：报了模式的才告诉；agy 不管报没报都认 `session/set_mode`
+    /// （原来就一直发）。
+    fn sets_mode(&self) -> bool {
+        self.has_modes || self.flavor == Flavor::Agy
     }
 
     /// 程序自己有完全访问（`yolo` 这些）。
@@ -291,9 +338,11 @@ impl Options {
                 .find(|(id, _)| id == ours)
                 .map(|(_, theirs)| theirs.clone())
         };
-        find("auto").or_else(|| find("supervised")).or_else(|| {
-            (self.modes.is_empty() && self.flavor == Flavor::Agy).then(|| "auto".into())
-        })
+        match self.flavor {
+            // agy 一直是 `auto`，列没列都一样
+            Flavor::Agy => Some(find("auto").unwrap_or_else(|| agy_mode_id("full").to_string())),
+            Flavor::Generic => find("auto").or_else(|| find("supervised")),
+        }
     }
 
     /// 开会话时没选模式用哪个（我们的编号）：agy 是 `auto`，别的照程序现在的。
@@ -360,10 +409,33 @@ impl Options {
         }
     }
 
-    /// 改思考深度的请求：单独一项的才有（agy 的深度跟着模型换）；默认（空的）不改。
-    fn effort_request(&self, session: &str, effort: &str) -> Option<(&'static str, Value)> {
-        let config = self.effort_config.as_ref().filter(|_| !effort.is_empty())?;
-        Some((
+    /// 改思考深度的请求（深度单独一项的程序）。现在的模型不能选深度、没有这一档的，是 Err(给人看的
+    /// 原因)：不发给程序（发了它也只回一句「参数不对」）。`known` 是 false 时（刚换了模型、程序
+    /// 还没报新模型的几档）不查有没有这一档，交给程序说。
+    fn effort_change(
+        &self,
+        session: &str,
+        effort: &str,
+        known: bool,
+    ) -> Result<(&'static str, Value), String> {
+        // 说模型用它显示的名字（编号有的很长：Qwen 的是 `$runtime|openai|…`）
+        let listed = self.models.iter().find(|model| model.id == self.model);
+        let model = match (listed, self.model.is_empty()) {
+            (Some(model), _) => model.label().to_string(),
+            (None, true) => tr("现在的模型").to_string(),
+            (None, false) => self.model.clone(),
+        };
+        let Some(config) = &self.effort_config else {
+            return Err(fr_core::tf!("{model} 不能选思考深度", model = model));
+        };
+        if known && !self.efforts.iter().any(|level| level == effort) {
+            return Err(fr_core::tf!(
+                "{model} 没有 {effort} 这一档思考深度",
+                model = model,
+                effort = effort
+            ));
+        }
+        Ok((
             "session/set_config_option",
             json!({ "sessionId": session, "configId": config, "value": effort }),
         ))
@@ -503,9 +575,72 @@ struct Io {
     next_id: u64,
     /// 要先登录时附在错误后面的说明（[`auth_hint`]）
     auth_hint: String,
+    /// 握手时程序问人的（`elicitation/create`，不属于哪个会话：登录时要人在网页上点一下这类）
+    /// 卡片放进哪个会话；没有会话的（新建页读模型）是 None，回「取消」
+    asker: Option<Sink>,
+    /// 正等着人回答：握手这时不计时（[`within_for`]）
+    hold: Arc<AtomicBool>,
 }
 
 impl Io {
+    fn new(stdin: ChildStdin, stdout: ChildStdout) -> Io {
+        Io {
+            stdin,
+            reader: BufReader::new(stdout),
+            next_id: 0,
+            auth_hint: String::new(),
+            asker: None,
+            hold: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 握手时程序发来的提问：有会话的照会话里那样列成卡片、等人回答（回答从启动的线程收，见
+    /// [`Sink::ask_while_starting`]），填得不对的说一声再问；没处放的回「取消」。返回回给程序的
+    /// `result` 或 `error`。
+    fn ask_person(&self, request: &Value) -> Value {
+        let cancel = json!({ "result": { "action": "cancel" } });
+        let Some(sink) = &self.asker else {
+            return cancel;
+        };
+        let (kind, pending) = match elicitation_ask(request["id"].clone(), &request["params"]) {
+            Ok(ask) => ask,
+            Err(error) => return error,
+        };
+        self.hold.store(true, Ordering::SeqCst);
+        let result = loop {
+            let id = format!("e{}", sink.local_id());
+            let ask = Ask {
+                id: id.clone(),
+                item: String::new(),
+                kind: kind.clone(),
+            };
+            let Some(answers) = sink.ask_while_starting(ask) else {
+                break None;
+            };
+            let answer = loop {
+                match answers.recv_timeout(Duration::from_millis(500)) {
+                    Ok(answer) => break Some(answer),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !sink.closed() => {}
+                    Err(_) => break None,
+                }
+            };
+            sink.done_asking_while_starting();
+            let Some(answer) = answer else {
+                break None;
+            };
+            match pending.reply(&answer) {
+                Ok(result) => break Some(result),
+                // 填得不对：说是哪里不对，再问一遍
+                Err(err) => notice_as(sink, format!("{err:#}"), true),
+            }
+        };
+        self.hold.store(false, Ordering::SeqCst);
+        match result {
+            Some(result) => json!({ "result": result }),
+            None => cancel,
+        }
+    }
+
     /// 发一个请求、等它的回答（中间别的消息不管）。
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.next_id += 1;
@@ -516,18 +651,18 @@ impl Io {
         )?;
         let mut line = String::new();
         loop {
-            line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
+            if !crate::launch_env::read_json_line(&mut self.reader, &mut line)? {
                 bail!(tr("程序已退出"));
             }
             super::debug_log("acp", line.trim_end());
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            // 握手时程序发来的请求：还没有会话、卡片没处放，回「不给」，别让它干等
+            // 握手时程序发来的请求：提问（`elicitation/create`）列成卡片等人回答；别的不认，回它
+            // 没有这个方法，别让它干等
             if value.get("method").is_some() && value.get("id").is_some() {
                 let result = match value["method"].as_str() {
-                    Some("elicitation/create") => json!({ "result": { "action": "cancel" } }),
+                    Some("elicitation/create") => self.ask_person(&value),
                     _ => json!({ "error": { "code": -32601, "message": "method not found" } }),
                 };
                 let mut reply = json!({ "jsonrpc": "2.0", "id": value["id"] });
@@ -541,8 +676,14 @@ impl Io {
             if value["id"].as_u64() == Some(id) && value.get("method").is_none() {
                 if let Some(error) = value.get("error") {
                     let message = error["message"].as_str().unwrap_or("error");
-                    // `auth_required`
-                    if error["code"].as_i64() == Some(-32000) && !self.auth_hint.is_empty() {
+                    // `auth_required`：只有开会话时的才是要先登录。别的请求（换模型、换深度）回同一个
+                    // 号的是别的事（额度不够这类），照它说的报，不说成要登录
+                    let opening =
+                        matches!(method, "session/new" | "session/load" | "session/resume");
+                    if opening
+                        && error["code"].as_i64() == Some(-32000)
+                        && !self.auth_hint.is_empty()
+                    {
                         return Err(AuthRequired(format!("{message}\n{}", self.auth_hint)).into());
                     }
                     bail!("{message}");
@@ -563,25 +704,37 @@ fn write_line(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
 }
 
 /// 握手：`steps` 在超过 [`HANDSHAKE_WAIT`] 还没做完时结束程序（读的那头随之读到结尾、报错）。
-fn within<T>(killer: &fr_core::exec::Killer, steps: impl FnOnce() -> Result<T>) -> Result<T> {
-    within_for(killer, HANDSHAKE_WAIT, steps)
+/// `hold`（[`Io::hold`]）为真时是在等人回答程序的提问，不计时：答完了重新算。
+fn within<T>(
+    killer: &fr_core::exec::Killer,
+    hold: &Arc<AtomicBool>,
+    steps: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    within_for(killer, HANDSHAKE_WAIT, hold, steps)
 }
 
 /// 同 [`within`]，最多等 `wait`。
 fn within_for<T>(
     killer: &fr_core::exec::Killer,
     wait: Duration,
+    hold: &Arc<AtomicBool>,
     steps: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     {
         let (done, timed_out, killer) = (done.clone(), timed_out.clone(), killer.clone());
+        let hold = hold.clone();
         std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + wait;
-            while std::time::Instant::now() < deadline {
+            let mut deadline = std::time::Instant::now() + wait;
+            loop {
                 if done.load(Ordering::SeqCst) {
                     return;
+                }
+                if hold.load(Ordering::SeqCst) {
+                    deadline = std::time::Instant::now() + wait;
+                } else if std::time::Instant::now() >= deadline {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -618,12 +771,16 @@ fn initialize_params(flavor: Flavor) -> Value {
     })
 }
 
-pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc<dyn Driver>> {
-    // 程序报自己的名字前（没装、握手失败的）先叫命令里的程序名，不叫「ACP」
-    if flavor == Flavor::Generic && sink.current().name.is_empty() {
-        let program = fr_core::preset::program_of(&start.command);
-        sink.info(|info| info.name = program.clone());
-    }
+/// 起好的程序：进程、读写它的那头、标准错误的最后几行。
+struct Proc {
+    tree: Arc<fr_core::exec::Tree>,
+    killer: fr_core::exec::Killer,
+    io: Io,
+    tail: Arc<Tail>,
+}
+
+/// 启动程序（还没握手）。
+fn launch(start: &StartArgs, flavor: Flavor) -> Result<Proc> {
     let (tree, pipes) = crate::launch_env::spawn(
         &start.command,
         &flavor.args(&start.command),
@@ -635,50 +792,102 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
     let stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
     let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
     let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
-    let tail = stderr_tail(stderr);
+    Ok(Proc {
+        tree,
+        killer,
+        io: Io::new(stdin, stdout),
+        tail: stderr_tail(stderr),
+    })
+}
+
+/// 握手：`initialize`、开会话、设好选的模式、模型、深度。要先登录的，通用的程序在 Kuai 里登录
+/// （[`login`]），登录好了再开：程序自己办的就在这条连接上再开；在终端里、在别处登录的，照规范重新
+/// 连接（程序重新启动、重新 `initialize`，`proc` 换成新起的）。
+fn shake(
+    sink: &Sink,
+    start: &StartArgs,
+    flavor: Flavor,
+    cwd: &str,
+    proc: &mut Proc,
+) -> Result<Shaken> {
+    let initialize = |proc: &mut Proc| {
+        // 通用的程序握手时问人的，卡片放进这个会话（agy 没说支持提问，照原来的）
+        if flavor == Flavor::Generic {
+            proc.io.asker = Some(sink.clone());
+        }
+        let hold = proc.io.hold.clone();
+        within(&proc.killer, &hold, || {
+            proc.io.call("initialize", initialize_params(flavor))
+        })
+    };
+    let mut init = initialize(proc)?;
+    let mut again = false;
+    let (session, opened) = loop {
+        proc.io.auth_hint = auth_hint(&init);
+        let methods = login::methods(&init);
+        let hold = proc.io.hold.clone();
+        match within(&proc.killer, &hold, || {
+            open_session(&mut proc.io, &init, start, cwd)
+        }) {
+            Ok(opened) => break opened,
+            Err(err)
+                if flavor == Flavor::Generic
+                    && !methods.is_empty()
+                    && err.downcast_ref::<AuthRequired>().is_some() =>
+            {
+                // 卡片上用程序自己报的名字，没报再用命令里的程序名
+                let info = &init["agentInfo"];
+                let name = [&info["title"], &info["name"]]
+                    .into_iter()
+                    .filter_map(Value::as_str)
+                    .find(|name| !name.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| fr_core::preset::program_of(&start.command));
+                let done = login::login(
+                    sink,
+                    &mut proc.io,
+                    &proc.killer,
+                    &methods,
+                    start,
+                    &name,
+                    again,
+                )?;
+                again = true;
+                if done == login::Done::Restart {
+                    // 先结束原来的再起新的：有的程序同时只让开一个
+                    proc.killer.end();
+                    *proc = launch(start, flavor)?;
+                    init = initialize(proc)?;
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    let hold = proc.io.hold.clone();
+    within(&proc.killer, &hold, || {
+        settle(&mut proc.io, flavor, start, init, session, opened)
+    })
+}
+
+pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc<dyn Driver>> {
+    // 程序报自己的名字前（没装、握手失败的）先叫命令里的程序名，不叫「ACP」
+    if flavor == Flavor::Generic && sink.current().name.is_empty() {
+        let program = fr_core::preset::program_of(&start.command);
+        sink.info(|info| info.name = program.clone());
+    }
     // 别的程序未必自己规整目录：Qwen Code 开会话时去掉 `..`、接着原来的会话时不去，记录就找不到了
     let cwd = match flavor {
         Flavor::Agy => start.cwd.to_string_lossy().to_string(),
         Flavor::Generic => tidy_path(&start.cwd).to_string_lossy().to_string(),
     };
-    let mut io = Io {
-        stdin,
-        reader: BufReader::new(stdout),
-        next_id: 0,
-        auth_hint: String::new(),
-    };
-    let shaken = (|| -> Result<Shaken> {
-        let init = within(&killer, || io.call("initialize", initialize_params(flavor)))?;
-        io.auth_hint = auth_hint(&init);
-        // 要先登录的：通用的程序在 Kuai 里登录（[`login`]），登录好了再开
-        let methods = login::methods(&init);
-        let mut again = false;
-        let (session, opened) = loop {
-            match within(&killer, || open_session(&mut io, &init, start, &cwd)) {
-                Ok(opened) => break opened,
-                Err(err)
-                    if flavor == Flavor::Generic
-                        && !methods.is_empty()
-                        && err.downcast_ref::<AuthRequired>().is_some() =>
-                {
-                    // 卡片上用程序自己报的名字，没报再用命令里的程序名
-                    let info = &init["agentInfo"];
-                    let name = [&info["title"], &info["name"]]
-                        .into_iter()
-                        .filter_map(Value::as_str)
-                        .find(|name| !name.trim().is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| fr_core::preset::program_of(&start.command));
-                    login::login(&sink, &mut io, &killer, &methods, start, &name, again)?;
-                    again = true;
-                }
-                Err(err) => return Err(err),
-            }
-        };
-        within(&killer, || {
-            settle(&mut io, flavor, start, init, session, opened)
-        })
-    })();
+    let mut proc = launch(start, flavor)?;
+    let shaken = shake(&sink, start, flavor, &cwd, &mut proc);
+    let Proc {
+        tree,
+        killer,
+        io,
+        tail,
+    } = proc;
     let shaken = match shaken {
         Ok(done) => done,
         Err(err) => {
@@ -748,10 +957,9 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
         std::thread::spawn(move || {
             let mut line = String::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                match crate::launch_env::read_json_line(&mut reader, &mut line) {
+                    Ok(false) | Err(_) => break,
+                    Ok(true) => {}
                 }
                 super::debug_log("acp", line.trim_end());
                 if let Ok(value) = serde_json::from_str::<Value>(&line) {
@@ -794,7 +1002,8 @@ fn open_session(
     params["sessionId"] = json!(start.resume);
     let caps = &init["agentCapabilities"];
     let method = match (
-        caps["sessionCapabilities"].get("resume").is_some(),
+        // 写成 null 的是不支持（有的程序把没有的能力照样列出来）
+        (caps["sessionCapabilities"].get("resume")).is_some_and(|resume| !resume.is_null()),
         caps["loadSession"].as_bool() == Some(true),
     ) {
         (true, _) => "session/resume",
@@ -875,11 +1084,14 @@ fn settle(
                     options.model_request(&session, &start.model, &start.effort),
                 )?;
             }
+            // 模型换好了再设深度：能选哪几档跟着模型变，照换好之后程序报的。选的那一档这个模型
+            // 没有的（记着的是另一个模型的档位），不设，对话里说一声
             let options = Options::read(flavor, &opened);
-            if start.effort != options.effort
-                && let Some(request) = options.effort_request(&session, &start.effort)
-            {
-                apply(&mut *io, &mut opened, request)?;
+            if !start.effort.is_empty() && start.effort != options.effort {
+                match options.effort_change(&session, &start.effort, true) {
+                    Ok(request) => apply(&mut *io, &mut opened, request)?,
+                    Err(why) => failed.push(why),
+                }
             }
         }
     }
@@ -1076,14 +1288,13 @@ fn probe_session(command: &str) -> Result<Caps> {
         let _ = tree.wait();
     });
     let tail = stderr_tail(pipes.stderr.context(tr("无法获取标准错误"))?);
-    let mut io = Io {
-        stdin: pipes.stdin.context(tr("无法获取标准输入"))?,
-        reader: BufReader::new(pipes.stdout.context(tr("无法获取标准输出"))?),
-        next_id: 0,
-        auth_hint: String::new(),
-    };
+    let mut io = Io::new(
+        pipes.stdin.context(tr("无法获取标准输入"))?,
+        pipes.stdout.context(tr("无法获取标准输出"))?,
+    );
     let cwd = home.to_string_lossy().to_string();
-    let asked = within(&killer, || -> Result<Value> {
+    let hold = io.hold.clone();
+    let asked = within(&killer, &hold, || -> Result<Value> {
         let init = io.call("initialize", initialize_params(Flavor::Generic))?;
         io.auth_hint = auth_hint(&init);
         let caps = &init["agentCapabilities"]["sessionCapabilities"];
@@ -1121,6 +1332,9 @@ enum Pending {
     /// 换模型（`session/set_model` 或模型的 config option）：程序答应了才换（名字；深度一起换的
     /// 带着深度）
     Model(String, Option<String>),
+    /// 换模型，换好了接着设思考深度（深度单独一项的程序；模型、要设的深度）：新模型能选哪几档，
+    /// 要它答应了、回了整份设置才知道，深度的请求等到这时候才发
+    ModelThenEffort(String, String),
     /// 换思考深度（深度的 config option）
     Effort(String),
     /// 换模式：程序答应了才换（我们的、程序的编号，连同本地的完全访问）
@@ -1193,6 +1407,28 @@ impl Acp {
                         });
                         handler.on_configs(&self.sink, &result["configOptions"]);
                     }
+                    (Pending::ModelThenEffort(model, effort), None) => {
+                        let handler = &mut inner.handler;
+                        handler.options.model = model.clone();
+                        self.sink.info(|info| info.model = model.clone());
+                        // 回答里带着整份设置的，新模型能选的几档就在里面；没带的（老的
+                        // `session/set_model`）不知道，有没有这一档交给程序说
+                        let known = result["configOptions"].is_array();
+                        handler.on_configs(&self.sink, &result["configOptions"]);
+                        if effort != handler.options.effort {
+                            let change =
+                                (handler.options).effort_change(&handler.session, &effort, known);
+                            match change {
+                                // 写不进去的是程序没了：读的那头会收尾
+                                Ok((method, params)) => {
+                                    let _ = inner.request(method, params, Pending::Effort(effort));
+                                }
+                                Err(why) => {
+                                    notice(&self.sink, fr_core::tf!("更换失败：{err}", err = why))
+                                }
+                            }
+                        }
+                    }
                     (Pending::Effort(effort), None) => {
                         inner.handler.options.effort = effort.clone();
                         self.sink.info(|info| info.effort = effort.clone());
@@ -1208,13 +1444,22 @@ impl Acp {
                         handler.on_configs(&self.sink, &result["configOptions"]);
                     }
                     // 程序不答应：原来的不动，对话里写原因
-                    (Pending::Model(..) | Pending::Effort(_) | Pending::Mode(..), Some(error)) => {
+                    (
+                        Pending::Model(..)
+                        | Pending::ModelThenEffort(..)
+                        | Pending::Effort(_)
+                        | Pending::Mode(..),
+                        Some(error),
+                    ) => {
                         notice(&self.sink, fr_core::tf!("更换失败：{err}", err = error));
                     }
                     (Pending::Prompt, error) => {
-                        inner
-                            .handler
-                            .on_prompt_done(&self.sink, &value["result"], error);
+                        let unanswered =
+                            (inner.handler).on_prompt_done(&self.sink, &value["result"], error);
+                        // 先回掉这一轮里没等到回答的请求，再发下一句
+                        for reply in unanswered {
+                            let _ = write_line(&mut inner.stdin, &reply);
+                        }
                         // 排着的话：这一轮完了接着发。写不进去的标未送达，这一轮算失败
                         if let Some((id, content)) = inner.handler.queue.pop_front() {
                             self.sink.delivered(&id);
@@ -1295,37 +1540,13 @@ impl Driver for Acp {
     fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
         let mut inner = lock(&self.inner);
         let pending = (inner.handler.asks.remove(&ask.id)).context(tr("此问题已回答"))?;
-        let result = match &pending {
-            PendingAsk::Permission { options, .. } => {
-                // 选的是程序给的选项（编号原样）；别的（客户端通用的「拒绝」）找它的拒绝
-                let option = match options.iter().any(|(id, _)| *id == answer.choice) {
-                    true => answer.choice.clone(),
-                    false => (options.iter())
-                        .find(|(_, kind)| kind.starts_with("reject"))
-                        .map(|(id, _)| id.clone())
-                        .unwrap_or_default(),
-                };
-                let outcome = match option.is_empty() {
-                    true => json!({ "outcome": "cancelled" }),
-                    false => json!({ "outcome": "selected", "optionId": option }),
-                };
-                json!({ "outcome": outcome })
+        // 填得不对的报错，卡片留着再答
+        let result = match pending.reply(answer) {
+            Ok(result) => result,
+            Err(err) => {
+                inner.handler.asks.insert(ask.id.clone(), pending);
+                return Err(err);
             }
-            // 跳过是不给；填得不对的报错，卡片留着再答
-            PendingAsk::Form { fields, .. } => match answer.answers.is_empty() {
-                true => json!({ "action": "decline" }),
-                false => match elicit::content(fields, &answer.answers) {
-                    Ok(content) => json!({ "action": "accept", "content": content }),
-                    Err(err) => {
-                        inner.handler.asks.insert(ask.id.clone(), pending);
-                        return Err(err);
-                    }
-                },
-            },
-            PendingAsk::Url { .. } => match answer.choice == "accept" {
-                true => json!({ "action": "accept" }),
-                false => json!({ "action": "decline" }),
-            },
         };
         let written = write_line(
             &mut inner.stdin,
@@ -1384,7 +1605,7 @@ impl Driver for Acp {
         let session = inner.handler.session.clone();
         let options = inner.handler.options.clone();
         if let Some(mode) = &set.mode {
-            match options.theirs(mode).filter(|_| options.has_modes) {
+            match options.theirs(mode).filter(|_| options.sets_mode()) {
                 Some(theirs) => {
                     let (method, params) = options.mode_request(&session, &theirs);
                     inner.request(method, params, Pending::Mode(mode.clone(), theirs))?;
@@ -1415,16 +1636,32 @@ impl Driver for Acp {
                 Pending::Model(base.to_string(), Some(effort)),
             );
         }
-        if let Some(model) = set.model.as_ref().filter(|model| **model != info.model) {
-            let (method, params) = options.model_request(&session, model, "");
-            inner.request(method, params, Pending::Model(model.clone(), None))?;
+        // 默认（空的）不改：程序的设置项没有「不设」
+        let effort = set.effort.as_ref().filter(|effort| !effort.is_empty());
+        match set.model.as_ref().filter(|model| **model != info.model) {
+            // 模型和深度一起换的：先只换模型，程序答应了、报了新模型能选的几档再设深度。两个请求
+            // 一起发的话，深度是照旧模型的几档发的，新模型没有这一档程序只回一句参数不对
+            Some(model) => {
+                let (method, params) = options.model_request(&session, model, "");
+                let pending = match effort {
+                    Some(effort) => Pending::ModelThenEffort(model.clone(), effort.clone()),
+                    None => Pending::Model(model.clone(), None),
+                };
+                inner.request(method, params, pending)
+            }
+            None => match effort.filter(|effort| **effort != info.effort) {
+                Some(effort) => match options.effort_change(&session, effort, true) {
+                    Ok((method, params)) => {
+                        inner.request(method, params, Pending::Effort(effort.clone()))
+                    }
+                    Err(why) => {
+                        notice(&self.sink, fr_core::tf!("更换失败：{err}", err = why));
+                        Ok(())
+                    }
+                },
+                None => Ok(()),
+            },
         }
-        if let Some(effort) = set.effort.as_ref().filter(|effort| **effort != info.effort)
-            && let Some((method, params)) = options.effort_request(&session, effort)
-        {
-            inner.request(method, params, Pending::Effort(effort.clone()))?;
-        }
-        Ok(())
     }
 
     fn kill(&self) {
@@ -1435,6 +1672,52 @@ impl Driver for Acp {
     fn process(&self) -> Option<(u32, bool)> {
         self.killer.pid().map(|pid| (pid, true))
     }
+}
+
+/// `session/request_permission` 的选项列成卡片上的：程序给几个列几个，带着它起的名字（`label`）。
+///
+/// 一类只有一个的照类别（批准、以后都允许、拒绝），客户端按类别写、名字跟在后面。同一类有几个的
+/// （Qwen 运行命令给「这个项目里总是允许」「对这个用户总是允许」两个 `allow_always`，批准计划给
+/// 两个 `allow_once`）光看类别分不出来：都算「其他」，照程序的名字原样列，哪个都选得到。
+/// `reject_always` 在有 `reject_once` 时也照名字列（「拒绝」按钮是只拒绝这一次的那个）。
+fn permission_choices(options: &Value) -> Vec<Choice> {
+    let options: Vec<(&str, &str, &str)> = (options.as_array().into_iter().flatten())
+        .filter_map(|option| {
+            Some((
+                option["optionId"].as_str()?,
+                option["kind"].as_str().unwrap_or_default(),
+                option["name"].as_str().unwrap_or_default().trim(),
+            ))
+        })
+        .collect();
+    let count = |kind: &str| options.iter().filter(|(_, k, _)| *k == kind).count();
+    (options.iter())
+        .map(|&(id, kind, name)| {
+            let ours = match kind {
+                "allow_once" => ChoiceKind::Allow,
+                "allow_always" => ChoiceKind::Always,
+                "reject_once" => ChoiceKind::Deny,
+                "reject_always" if count("reject_once") == 0 => ChoiceKind::Deny,
+                _ => ChoiceKind::Other,
+            };
+            match ours != ChoiceKind::Other && count(kind) == 1 {
+                true => Choice {
+                    id: id.to_string(),
+                    kind: ours,
+                    label: name.to_string(),
+                },
+                // 没起名字的拿编号当名字，总比一排「其他」强
+                false => Choice {
+                    id: id.to_string(),
+                    kind: ChoiceKind::Other,
+                    label: match name.is_empty() {
+                        true => id.to_string(),
+                        false => name.to_string(),
+                    },
+                },
+            }
+        })
+        .collect()
 }
 
 /// 等人回答的批准。
@@ -1474,6 +1757,79 @@ impl PendingAsk {
             PendingAsk::Form { .. } | PendingAsk::Url { .. } => json!({ "action": "cancel" }),
         }
     }
+
+    /// 人的回答 → 回给程序的 `result`。表单填得不对的是 Err（卡片留着再答）。
+    fn reply(&self, answer: &Answer) -> Result<Value> {
+        Ok(match self {
+            PendingAsk::Permission { options, .. } => {
+                // 选的是程序给的选项（编号原样）；别的（客户端通用的「拒绝」）找它的拒绝，只拒绝
+                // 这一次的优先
+                let option = match options.iter().any(|(id, _)| *id == answer.choice) {
+                    true => answer.choice.clone(),
+                    false => (options.iter().find(|(_, kind)| kind == "reject_once"))
+                        .or_else(|| options.iter().find(|(_, kind)| kind.starts_with("reject")))
+                        .map(|(id, _)| id.clone())
+                        .unwrap_or_default(),
+                };
+                let outcome = match option.is_empty() {
+                    true => json!({ "outcome": "cancelled" }),
+                    false => json!({ "outcome": "selected", "optionId": option }),
+                };
+                json!({ "outcome": outcome })
+            }
+            // 跳过是不给
+            PendingAsk::Form { fields, .. } => match answer.answers.is_empty() {
+                true => json!({ "action": "decline" }),
+                false => {
+                    let content = elicit::content(fields, &answer.answers)?;
+                    json!({ "action": "accept", "content": content })
+                }
+            },
+            PendingAsk::Url { .. } => match answer.choice == "accept" {
+                true => json!({ "action": "accept" }),
+                false => json!({ "action": "decline" }),
+            },
+        })
+    }
+}
+
+/// `elicitation/create`（`request` 是它的请求编号）→ 卡片的样子和等回答时记着的：表单列成问题，链接
+/// 列成卡片（[`elicit`]）。没说过支持的模式（以后新加的）照规范回参数不对（-32602），是 Err 里那条。
+fn elicitation_ask(request: Value, params: &Value) -> Result<(AskKind, PendingAsk), Value> {
+    let message = params["message"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    match params["mode"].as_str() {
+        Some("form") => {
+            let (questions, fields) = elicit::form(params);
+            Ok((
+                AskKind::Question { questions },
+                PendingAsk::Form { request, fields },
+            ))
+        }
+        Some("url") => Ok((
+            AskKind::Approve {
+                title: match message.is_empty() {
+                    true => tr("程序要你在网页上完成一步").to_string(),
+                    false => message,
+                },
+                detail: elicit::url_detail(params),
+                choices: elicit::url_choices(),
+            },
+            PendingAsk::Url {
+                request,
+                id: params["elicitationId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            },
+        )),
+        _ => Err(json!({
+            "error": { "code": -32602, "message": "unsupported elicitation mode" },
+        })),
+    }
 }
 
 /// 读程序的通知和请求、改会话（不碰进程，测试直接喂 JSON）。
@@ -1490,6 +1846,8 @@ struct Handler {
     /// 正逐字接着的回复、思考
     message: Option<String>,
     thought: Option<String>,
+    /// 正接着的那条回复、思考在程序那边的 `messageId`（程序标了才有）
+    message_id: Option<String>,
     /// 完全访问（程序自己没有的）：要批准的直接放行
     full: bool,
     interrupted: bool,
@@ -1501,6 +1859,18 @@ struct Handler {
     images: bool,
     /// 说过做完了、没做成的压缩对话（`compactionId`）
     compactions: std::collections::HashSet<String>,
+    /// 还在做的压缩对话到现在为止留下的摘要（`compactionId` → 文字）：做完时跟提示一起显示
+    summaries: HashMap<String, String>,
+}
+
+/// 压缩对话的摘要最多显示这么多字：再长的截掉，对话里不该被一条提示占满
+const SUMMARY_MAX: usize = 4000;
+
+/// 摘要的内容块（`ContentBlock` 的数组）里的文字，一块接一块。
+fn summary_text(blocks: &Value) -> String {
+    (blocks.as_array().into_iter().flatten())
+        .filter_map(|block| block["text"].as_str())
+        .collect()
 }
 
 impl Handler {
@@ -1540,6 +1910,7 @@ impl Handler {
 
     /// 正接着的回复、思考收尾（后面来了别的）。
     fn close_text(&mut self, sink: &Sink) {
+        self.message_id = None;
         for id in [self.message.take(), self.thought.take()]
             .into_iter()
             .flatten()
@@ -1552,10 +1923,16 @@ impl Handler {
         }
     }
 
-    /// 接一段逐字的回复（`thought` 时是思考）。
-    fn chunk(&mut self, sink: &Sink, text: &str, thought: bool) {
+    /// 接一段逐字的回复（`thought` 时是思考）。`message` 是程序给这一段标的 `messageId`：和正接着
+    /// 的那条不一样就是另一条了，前面的收尾、另起一条（没标的照旧接在后面）。
+    fn chunk(&mut self, sink: &Sink, text: &str, thought: bool, message: Option<&str>) {
         if text.is_empty() {
             return;
+        }
+        if let (Some(now), Some(open)) = (message, self.message_id.as_deref())
+            && now != open
+        {
+            self.close_text(sink);
         }
         let open = match thought {
             true => self.thought.clone(),
@@ -1582,14 +1959,23 @@ impl Handler {
                 id
             }
         };
+        if let Some(now) = message {
+            self.message_id = Some(now.to_string());
+        }
         sink.append(&id, text);
     }
 
     fn on_update(&mut self, sink: &Sink, update: &Value) {
         let text = |value: &Value| value["text"].as_str().unwrap_or_default().to_string();
         match update["sessionUpdate"].as_str().unwrap_or_default() {
-            "agent_message_chunk" => self.chunk(sink, &text(&update["content"]), false),
-            "agent_thought_chunk" => self.chunk(sink, &text(&update["content"]), true),
+            "agent_message_chunk" => {
+                let message = update["messageId"].as_str();
+                self.chunk(sink, &text(&update["content"]), false, message)
+            }
+            "agent_thought_chunk" => {
+                let message = update["messageId"].as_str();
+                self.chunk(sink, &text(&update["content"]), true, message)
+            }
             "tool_call" | "tool_call_update" => {
                 self.close_text(sink);
                 self.on_call(sink, update);
@@ -1670,25 +2056,58 @@ impl Handler {
                     notice_as(sink, text, update["severity"] != "info");
                 }
             }
-            // 压缩对话：做完了、没做成时说一声（同一次压缩只说一次）。留下的摘要不显示
+            // 压缩对话留下的摘要，一块一块来的：接在这次压缩已有的后面。做完了的不再收
+            "compaction_summary_chunk" => {
+                let id = update["compactionId"].as_str().unwrap_or_default();
+                if !self.compactions.contains(id)
+                    && let Some(text) = update["content"]["text"].as_str()
+                {
+                    self.summaries
+                        .entry(id.to_string())
+                        .or_default()
+                        .push_str(text);
+                }
+            }
+            // 压缩对话：做完了、没做成时说一声（同一次压缩只说一次），做完的带上留下的摘要；取消的
+            // 不说。带了 `summary` 的是整份摘要，换掉一块一块攒的（空的、null 是清掉）；没带的
+            // 照攒的
             "compaction_update" => {
                 let id = update["compactionId"]
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
+                if self.compactions.contains(&id) {
+                    return;
+                }
+                if let Some(summary) = update.get("summary") {
+                    self.summaries.insert(id.clone(), summary_text(summary));
+                }
                 let status = update["status"].as_str().unwrap_or_default();
-                if matches!(status, "completed" | "failed") && self.compactions.insert(id) {
-                    match status {
-                        "completed" => notice_as(sink, tr("对话已压缩").to_string(), false),
-                        _ => {
-                            let error = update["error"].as_str().unwrap_or_default().trim();
-                            let text = match error.is_empty() {
-                                true => tr("压缩对话没有成功").to_string(),
-                                false => fr_core::tf!("压缩对话没有成功：{err}", err = error),
-                            };
-                            notice_as(sink, text, true);
-                        }
+                if !matches!(status, "completed" | "failed" | "cancelled") {
+                    return;
+                }
+                let summary = self.summaries.remove(&id).unwrap_or_default();
+                self.compactions.insert(id);
+                match status {
+                    "completed" => {
+                        let title = tr("对话已压缩");
+                        let summary = summary.trim();
+                        let text = match summary.char_indices().nth(SUMMARY_MAX) {
+                            _ if summary.is_empty() => title.to_string(),
+                            None => format!("{title}\n{summary}"),
+                            Some((cut, _)) => format!("{title}\n{}…", &summary[..cut]),
+                        };
+                        notice_as(sink, text, false);
                     }
+                    "failed" => {
+                        let error = update["error"].as_str().unwrap_or_default().trim();
+                        let text = match error.is_empty() {
+                            true => tr("压缩对话没有成功").to_string(),
+                            false => fr_core::tf!("压缩对话没有成功：{err}", err = error),
+                        };
+                        notice_as(sink, text, true);
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -1770,23 +2189,7 @@ impl Handler {
                 })];
             }
         }
-        let mut choices: Vec<Choice> = Vec::new();
-        for (option, kind) in &options {
-            let kind = match kind.as_str() {
-                "allow_once" => ChoiceKind::Allow,
-                "allow_always" => ChoiceKind::Always,
-                "reject_once" | "reject_always" => ChoiceKind::Deny,
-                _ => ChoiceKind::Other,
-            };
-            if choices.iter().any(|choice| choice.kind == kind) {
-                continue;
-            }
-            choices.push(Choice {
-                id: option.clone(),
-                kind,
-                label: String::new(),
-            });
-        }
+        let choices = permission_choices(&params["options"]);
         let ask_id = format!("r{}", request.to_string().trim_matches('"'));
         let item = call["toolCallId"].as_str().unwrap_or_default().to_string();
         self.asks
@@ -1811,43 +2214,14 @@ impl Handler {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let message = params["message"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let (kind, pending) = match params["mode"].as_str() {
-            Some("form") => {
-                let (questions, fields) = elicit::form(params);
-                (
-                    AskKind::Question { questions },
-                    PendingAsk::Form { request, fields },
-                )
-            }
-            Some("url") => (
-                AskKind::Approve {
-                    title: match message.is_empty() {
-                        true => tr("程序要你在网页上完成一步").to_string(),
-                        false => message,
-                    },
-                    detail: elicit::url_detail(params),
-                    choices: elicit::url_choices(),
-                },
-                PendingAsk::Url {
-                    request,
-                    id: params["elicitationId"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
-                },
-            ),
-            // 以后的模式认不得：不给
-            _ => {
-                return vec![json!({
-                    "jsonrpc": "2.0",
-                    "id": request,
-                    "result": { "action": "decline" },
-                })];
+        let (kind, pending) = match elicitation_ask(request.clone(), params) {
+            Ok(ask) => ask,
+            Err(error) => {
+                let mut reply = json!({ "jsonrpc": "2.0", "id": request });
+                if let (Some(reply), Some(error)) = (reply.as_object_mut(), error.as_object()) {
+                    reply.extend(error.clone());
+                }
+                return vec![reply];
             }
         };
         self.asks.insert(ask_id.clone(), pending);
@@ -1875,8 +2249,9 @@ impl Handler {
         vec![json!({ "jsonrpc": "2.0", "id": ask.request(), "result": { "action": "accept" } })]
     }
 
-    /// `session/prompt` 回了：这一轮完了。
-    fn on_prompt_done(&mut self, sink: &Sink, result: &Value, error: Option<String>) {
+    /// `session/prompt` 回了：这一轮完了。返回要回给程序的：还等着回答的请求（程序没等就把这一轮
+    /// 结束了）回「取消」，不让它的请求一直悬着。
+    fn on_prompt_done(&mut self, sink: &Sink, result: &Value, error: Option<String>) -> Vec<Value> {
         self.close_text(sink);
         let end = match (error, result["stopReason"].as_str(), self.interrupted) {
             (Some(text), ..) => {
@@ -1899,14 +2274,17 @@ impl Handler {
             }
             _ => TurnEnd::Done,
         };
-        for id in self.asks.keys() {
-            sink.answered(id);
+        let mut replies = Vec::new();
+        for (id, ask) in self.asks.drain() {
+            sink.answered(&id);
+            replies
+                .push(json!({ "jsonrpc": "2.0", "id": ask.request(), "result": ask.cancelled() }));
         }
-        self.asks.clear();
         self.calls.clear();
         self.running = false;
         self.interrupted = false;
         sink.end_turn(end);
+        replies
     }
 }
 
