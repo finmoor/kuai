@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostDetail
@@ -352,20 +352,16 @@ fun HostScreen(core: Core, host: HostView, onBack: () -> Unit, onRemoved: () -> 
     }
 }
 
-/** 设置：此手机的名称、密钥指纹，版本。 */
+/** 设置：此手机的名称、密钥指纹，版本和检查更新。 */
 @Composable
-fun SettingsScreen(core: Core, onBack: () -> Unit) {
+fun SettingsScreen(core: Core, updater: Updater, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
-    val context = LocalContext.current
     var name by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         name = call { core.phoneName() }.getOrDefault("")
         fingerprint = call { core.keyFingerprint() }.getOrDefault("")
-    }
-    val version = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.settings), onBack)
@@ -382,8 +378,11 @@ fun SettingsScreen(core: Core, onBack: () -> Unit) {
             }
             Section(stringResource(R.string.about))
             Group {
-                Field(stringResource(R.string.version), "$version · core ${coreVersion()}")
+                Field(stringResource(R.string.version), "${updater.current} · core ${coreVersion()}")
+                UpdateCheckRow(updater)
             }
+            Spacer(Modifier.height(12.dp))
+            UpdateCard(updater, home = false, modifier = Modifier.padding(horizontal = 4.dp))
         }
     }
 }

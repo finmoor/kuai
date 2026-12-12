@@ -45,6 +45,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // 新版下好了：在显示着的时候拉起系统的安装程序
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                kuai.updater.confirm.collect { intent ->
+                    if (intent != null) {
+                        val ok = runCatching { startActivity(intent) }
+                            .onFailure { android.util.Log.w(Kuai.TAG, "拉不起安装程序", it) }.isSuccess
+                        kuai.updater.confirmShown(ok)
+                    }
+                }
+            }
+        }
         setContent {
             KuaiTheme {
                 App(kuai)
@@ -55,6 +67,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         kuai.setForeground(true)
+    }
+
+    // 回到前台查更新、接着装：系统的安装程序是对话框样式，关掉时只经过 onResume
+    override fun onResume() {
+        super.onResume()
+        kuai.updater.foreground()
     }
 
     override fun onStop() {

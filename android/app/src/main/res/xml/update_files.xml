@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 能交出去的只有缓存里下好的新版（见 Update.kt） -->
+<paths>
+    <cache-path name="update" path="update/" />
+</paths>
