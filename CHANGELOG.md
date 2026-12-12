@@ -2,6 +2,11 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.11.0
+
+- 安卓：自动检查更新，一键下载安装，设置中也可手动检查（旧版需手动安装本版一次）
+- 安卓：可连接 Windows 主机
+
 ## 2.10.1
 
 - Windows 主机添加手机不再报无法写入 administrators_authorized_keys：经 SSH 连接的自动代写，本机弹 UAC 确认
