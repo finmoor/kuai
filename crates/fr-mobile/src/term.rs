@@ -1,14 +1,16 @@
-//! 手机上打开的一个终端：接上 kuaid 里的终端（只看的接法，不改它的大小），输出喂给仿真器
-//! （alacritty_terminal，和电脑版同一个库），画面整理成一行行带样式的文字交给界面（[`Screen`]）。
+//! 手机上打开的一个终端：接上 kuaid 里的终端（只看的接法），输出喂给仿真器（alacritty_terminal，
+//! 和电脑版同一个库），画面整理成一行行带样式的文字交给界面（[`Screen`]）。
 //!
-//! 宽度照「谁最后操作按谁的」：打开时照主机上现在的行列数（电脑最后操作过的就是电脑的列数，界面里
-//! 横着滑）；手机一输入，先把终端改成手机放得下的行列数再写进去。之后电脑上有人操作改回去了，kuaid
-//! 推来的会话列表里行列数变了，这里跟着改（[`Term::follow`]）。
+//! 宽度照「谁最后操作按谁的」：手机上打开、回到前台、输入、点「改为手机宽度」都算手机操作，终端改成
+//! 手机放得下的行列数（接之前先改，kuaid 给的屏幕就是这个大小）。之后电脑上有人操作改回去了，kuaid
+//! 推来的会话列表里行列数变了，这里跟着改（[`Shared::follow`]），照电脑的列数显示、界面里横着滑。
+//! 在后台不接、不改大小。
 //!
 //! 断线重连后按编号重新接上，kuaid 先给一份现在的屏幕；输出处理不过来（`Lagging`）时也这样重接。
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -26,6 +28,8 @@ use crate::ssh::runtime;
 const HISTORY: usize = 2000;
 /// 画面变了以后最多攒这么久再交给界面
 const FRAME: Duration = Duration::from_millis(33);
+/// 手机改了大小以后这么久里，会话列表报的别的大小当作改之前发出的，不跟（见 [`Shared::follow`]）
+const ASK_GRACE: Duration = Duration::from_secs(3);
 
 /// 交给界面的一屏。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -40,7 +44,7 @@ pub struct Screen {
     pub cursor_col: i32,
     /// 往回翻着
     pub scrolled: bool,
-    /// 照别人（电脑）的宽度显示，比手机宽：界面里写「N 列（电脑）· 输入后改为手机宽度」
+    /// 照别人（电脑）的宽度显示，比手机宽：界面里写「N 列（电脑）」，给「改为手机宽度」
     pub wide: bool,
     /// 休眠了的终端
     pub slept: Option<TermSlept>,
@@ -390,15 +394,22 @@ fn snapshot(emu: &Emu, palette: &Palette) -> (Vec<TermLine>, i32, i32, bool) {
 }
 
 /// 最近一次量的手机上放得下几列几行（高 16 位列、低 16 位行）：新开的终端照它开
-static LAST_VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_VIEW: AtomicU32 = AtomicU32::new(0);
 
-/// 新开终端用的大小：手机上最近一次量的；还没开过终端时 80×30（手机输入时再改）。
+/// App 在前台（[`crate::app::Core::set_foreground`] 设）：在后台不接终端、不改大小
+static FOREGROUND: AtomicBool = AtomicBool::new(true);
+
+/// 新开终端用的大小：手机上最近一次量的；还没开过终端时 80×30（打开时再改）。
 pub(crate) fn last_view() -> (u16, u16) {
-    let packed = LAST_VIEW.load(std::sync::atomic::Ordering::Relaxed);
+    let packed = LAST_VIEW.load(Ordering::Relaxed);
     match packed {
         0 => (80, 30),
         packed => ((packed >> 16) as u16, (packed & 0xffff) as u16),
     }
+}
+
+pub(crate) fn set_foreground(on: bool) {
+    FOREGROUND.store(on, Ordering::Relaxed);
 }
 
 /// 一个打开着的终端（界面拿着 [`TermHandle`]，关掉时在 Kotlin 那头 `close()` 放下；核心记着弱引用：重连、列表变了时找得到它）。
@@ -418,6 +429,10 @@ struct State {
     view: Option<Size>,
     /// 最后操作的是手机：终端是手机的大小
     mine: bool,
+    /// 有连接、还没接：在后台，或者要照手机的大小接、界面还没量好（见 [`Shared::attach`]）
+    waiting: bool,
+    /// 手机最近一次要的大小、什么时候要的（见 [`Shared::follow`]）
+    asked: Option<(Size, Instant)>,
     dark: bool,
     slept: Option<TermSlept>,
     phase: TermPhase,
@@ -446,6 +461,8 @@ impl Shared {
                 pump: None,
                 view: None,
                 mine: false,
+                waiting: false,
+                asked: None,
                 dark: true,
                 slept: None,
                 phase: TermPhase::Connecting,
@@ -474,19 +491,38 @@ impl Shared {
     }
 
     /// 接上（打开时、重连以后、输出跟不上以后）：换一个新的仿真器，kuaid 先给现在的屏幕。
-    pub(crate) fn attach(self: &Arc<Self>, conn: Arc<Connection>) {
+    ///
+    /// `take`：打开、重连时手机可以定大小。手机占着大小的先把终端改成手机的大小再接，给的屏幕就是
+    /// 这个大小；还不知道手机放得下多少的等界面量好（[`TermHandle::set_view`]）再接。在后台先不接：
+    /// 不改电脑上正在用的终端的大小，也不白收输出，回到前台（[`Shared::take`]）再接。
+    pub(crate) fn attach(self: &Arc<Self>, conn: Arc<Connection>, take: bool) {
         let stream = {
             let mut state = self.state.lock().unwrap();
             if let Some(pump) = state.pump.take() {
                 pump.abort();
             }
-            state.emu = Emu::new(state.emu.size);
             state.conn = Some(conn.clone());
             state.attached += 1;
-            (conn.term_view(&self.id), state.attached)
+            let unknown = state.mine && state.view.is_none();
+            state.waiting = take && (!FOREGROUND.load(Ordering::Relaxed) || unknown);
+            match state.waiting {
+                true => None,
+                false => {
+                    let mut size = state.emu.size;
+                    if let Some(view) = state.view.filter(|_| take && state.mine) {
+                        conn.term_resize(&self.id, view.cols, view.rows);
+                        state.asked = Some((view, Instant::now()));
+                        size = view;
+                    }
+                    state.emu = Emu::new(size);
+                    Some((conn.term_view(&self.id), state.attached))
+                }
+            }
         };
-        let (stream, round) = stream;
         self.set_phase(TermPhase::Connecting);
+        let Some((stream, round)) = stream else {
+            return;
+        };
         let weak = Arc::downgrade(self);
         let pump = runtime().spawn(pump(weak, conn, stream, round));
         let mut state = self.state.lock().unwrap();
@@ -503,14 +539,34 @@ impl Shared {
                 pump.abort();
             }
             state.conn = None;
+            state.waiting = false;
             state.attached += 1;
         }
         self.set_phase(TermPhase::Connecting);
     }
 
-    /// 手机开的终端：一开始就照手机的大小（界面量好告诉 [`TermHandle::set_view`] 时改）。
+    /// 手机上打开的：照手机的大小接（界面量好告诉 [`TermHandle::set_view`] 时接）。
     pub(crate) fn claim(&self) {
         self.state.lock().unwrap().mine = true;
+    }
+
+    /// 手机操作了（回到前台、点「改为手机宽度」）：终端改成手机的大小，还没接的现在接。
+    pub(crate) fn take(self: &Arc<Self>) {
+        let waiting = {
+            let mut state = self.state.lock().unwrap();
+            state.mine = true;
+            match state.waiting {
+                true => state.conn.clone(),
+                false => {
+                    state.fit(&self.id);
+                    None
+                }
+            }
+        };
+        match waiting {
+            Some(conn) => self.attach(conn, true),
+            None => self.schedule(),
+        }
     }
 
     /// 这一轮接上的还是现在的（不是换下来的旧连接）。
@@ -518,12 +574,22 @@ impl Shared {
         self.state.lock().unwrap().attached == round
     }
 
-    /// 会话列表里这一项变了：大小（电脑上有人操作改了）、休眠。
+    /// 会话列表里这一项变了：大小（电脑上有人操作改了）、休眠。手机刚改了大小、kuaid 还没报上来时，
+    /// 之前发出的列表里还是原来的大小：报上来以前（最多 [`ASK_GRACE`]）别的大小不跟，不然画面在
+    /// 两个宽度之间跳一下。
     pub(crate) fn follow(self: &Arc<Self>, info: &TermInfo) {
         {
             let mut state = self.state.lock().unwrap();
             let size = Size::new(info.cols, info.rows);
-            if info.cols > 0 && size != state.emu.size {
+            let stale = match state.asked {
+                Some((asked, at)) if asked != size && at.elapsed() < ASK_GRACE => true,
+                Some(_) => {
+                    state.asked = None;
+                    false
+                }
+                None => false,
+            };
+            if info.cols > 0 && size != state.emu.size && !stale {
                 state.emu.resize(size);
                 state.mine = state.view == Some(size);
             }
@@ -583,29 +649,34 @@ impl Shared {
         self.listener.screen_changed(screen);
     }
 
-    /// 写进终端：手机还没操作过（或者大小不对）就先改成手机的大小。休眠了的 kuaid 会先接回程序。
+    /// 写进终端：电脑上操作过（或者大小不对）就先改成手机的大小。休眠了的 kuaid 会先接回程序。
     fn input(self: &Arc<Self>, bytes: Vec<u8>) {
-        let (conn, resize) = {
+        let conn = {
             let mut state = self.state.lock().unwrap();
             let Some(conn) = state.conn.clone() else {
                 return;
             };
-            let mut resize = None;
-            if let Some(view) = state.view
-                && (!state.mine || state.emu.size != view)
-            {
-                state.mine = true;
-                state.emu.resize(view);
-                resize = Some(view);
-            }
+            state.mine = true;
+            state.fit(&self.id);
             state.emu.term.scroll_display(Scroll::Bottom);
-            (conn, resize)
+            conn
         };
-        if let Some(size) = resize {
-            conn.term_resize(&self.id, size.cols, size.rows);
-        }
         conn.term_input(&self.id, bytes);
         self.schedule();
+    }
+}
+
+impl State {
+    /// 手机占着大小：仿真器改成手机放得下的大小，接着的话告诉 kuaid（里面的程序按新的大小重画）。
+    fn fit(&mut self, id: &str) {
+        let Some(view) = self.view.filter(|view| self.mine && *view != self.emu.size) else {
+            return;
+        };
+        self.emu.resize(view);
+        if let Some(conn) = &self.conn {
+            conn.term_resize(id, view.cols, view.rows);
+            self.asked = Some((view, Instant::now()));
+        }
     }
 }
 
@@ -647,7 +718,7 @@ async fn pump(
             }
             // 处理不过来，流断了：按编号重新接（kuaid 先给现在的屏幕）
             Ok(TermItem::Lagging) => {
-                shared.attach(conn);
+                shared.attach(conn, false);
                 return;
             }
             Ok(_) => {}
@@ -673,25 +744,30 @@ pub struct TermHandle {
 
 #[uniffi::export]
 impl TermHandle {
-    /// 手机上放得下几行几列（界面量好、转屏、键盘弹出时告诉这里）。
+    /// 手机上放得下几行几列（界面量好、转屏、键盘弹出时告诉这里）。等着量好再接的现在接。
     pub fn set_view(&self, cols: u16, rows: u16) {
-        LAST_VIEW.store(
-            (u32::from(cols) << 16) | u32::from(rows),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        {
+        LAST_VIEW.store((u32::from(cols) << 16) | u32::from(rows), Ordering::Relaxed);
+        let waiting = {
             let mut state = self.shared.state.lock().unwrap();
-            let view = Size::new(cols, rows);
-            state.view = Some(view);
-            // 手机正在用：跟着屏幕改大小
-            if state.mine && state.emu.size != view {
-                state.emu.resize(view);
-                if let Some(conn) = state.conn.clone() {
-                    conn.term_resize(&self.shared.id, view.cols, view.rows);
+            state.view = Some(Size::new(cols, rows));
+            match state.waiting {
+                true => state.conn.clone(),
+                // 手机正在用：跟着屏幕改大小
+                false => {
+                    state.fit(&self.shared.id);
+                    None
                 }
             }
+        };
+        match waiting {
+            Some(conn) => self.shared.attach(conn, true),
+            None => self.shared.schedule(),
         }
-        self.shared.schedule();
+    }
+
+    /// 「改为手机宽度」：电脑上操作过、照电脑的宽度显示着的改成手机的大小。
+    pub fn fit(&self) {
+        self.shared.take();
     }
 
     pub fn set_dark(&self, dark: bool) {
@@ -784,7 +860,64 @@ impl TermHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::{Emu, Palette, Size, snapshot};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use fr_core::protocol::TermInfo;
+
+    use super::{Emu, Palette, Screen, Shared, Size, TermListener, TermPhase, snapshot};
+
+    struct Blind;
+
+    impl TermListener for Blind {
+        fn screen_changed(&self, _: Screen) {}
+        fn phase_changed(&self, _: TermPhase) {}
+    }
+
+    fn listed(cols: u16, rows: u16) -> TermInfo {
+        TermInfo {
+            cols,
+            rows,
+            ..TermInfo::default()
+        }
+    }
+
+    /// 电脑上操作过的终端（200×50），手机刚改成自己的大小（`asked` 是多久以前要的）。
+    fn taken(ago: Duration) -> (Arc<Shared>, Size) {
+        let shared = Shared::new("t1", Some(&listed(200, 50)), Arc::new(Blind));
+        let phone = Size::new(45, 40);
+        {
+            let mut state = shared.state.lock().unwrap();
+            state.view = Some(phone);
+            state.mine = true;
+            state.emu.resize(phone);
+            state.asked = Some((phone, Instant::now().checked_sub(ago).unwrap()));
+        }
+        (shared, phone)
+    }
+
+    fn size(shared: &Shared) -> (Size, bool) {
+        let state = shared.state.lock().unwrap();
+        (state.emu.size, state.mine)
+    }
+
+    #[test]
+    fn 手机改大小前发出的列表不跟() {
+        let (shared, phone) = taken(Duration::ZERO);
+        shared.follow(&listed(200, 50));
+        assert_eq!(size(&shared), (phone, true));
+        // kuaid 报上来手机的大小以后，电脑再改回去就跟着变宽
+        shared.follow(&listed(45, 40));
+        shared.follow(&listed(200, 50));
+        assert_eq!(size(&shared), (Size::new(200, 50), false));
+    }
+
+    #[test]
+    fn 迟迟没报上来就照列表() {
+        let (shared, _) = taken(Duration::from_secs(4));
+        shared.follow(&listed(200, 50));
+        assert_eq!(size(&shared), (Size::new(200, 50), false));
+    }
 
     #[test]
     fn 画面按样子分段() {

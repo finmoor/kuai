@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -73,6 +75,7 @@ import io.github.finmoor.kuai.core.Screen
 import io.github.finmoor.kuai.core.TermKey
 import io.github.finmoor.kuai.core.TermListener
 import io.github.finmoor.kuai.core.TermPhase
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.floor
 
@@ -93,17 +96,17 @@ private class TermFeed : TermListener {
 /** 终端字号（sp） */
 private const val FONT_SP = 13f
 
-/** 按键栏的一个键：标签（空的画回车图标）、读屏念的名字、发的键。 */
-private class Key(val label: String, val name: String, val key: TermKey)
+/** 按键栏的一个键：标签（空的画回车图标）、读屏念的名字、发的键、占的宽度（按标签长短分）。 */
+private class Key(val label: String, val name: String, val key: TermKey, val weight: Float)
 
 private val KEYS = listOf(
-    Key("Esc", "Esc", TermKey.ESCAPE),
-    Key("Tab", "Tab", TermKey.TAB),
-    Key("⇧Tab", "Shift+Tab", TermKey.BACK_TAB),
-    Key("Ctrl+C", "Ctrl+C", TermKey.CTRL_C),
-    Key("↑", "Up", TermKey.UP),
-    Key("↓", "Down", TermKey.DOWN),
-    Key("", "Enter", TermKey.ENTER),
+    Key("Esc", "Esc", TermKey.ESCAPE, 1f),
+    Key("Tab", "Tab", TermKey.TAB, 1f),
+    Key("⇧Tab", "Shift+Tab", TermKey.BACK_TAB, 1.15f),
+    Key("Ctrl+C", "Ctrl+C", TermKey.CTRL_C, 1.45f),
+    Key("↑", "Up", TermKey.UP, 0.8f),
+    Key("↓", "Down", TermKey.DOWN, 0.8f),
+    Key("", "Enter", TermKey.ENTER, 1f),
 )
 
 /** 一个终端会话：画面、按键栏、输入框。离开时算看过。 */
@@ -128,23 +131,33 @@ fun TerminalBody(core: Core, host: String, id: String) {
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         val shown = screen
-        if (shown != null && shown.wide) {
-            Strip(R.drawable.ic_monitor, stringResource(R.string.term_wide, shown.cols.toInt()))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            TermCanvas(
+                shown,
+                dim = slept != null,
+                modifier = Modifier.fillMaxSize(),
+                onSize = { cols, rows -> handle.setView(cols.toUShort(), rows.toUShort()) },
+                onScroll = { handle.scroll(it) },
+                onTap = { if (live) focus.requestFocus() },
+            )
+            // 盖在画面上、不占它的高度：提示条出现、消失时终端行数不变，里面的程序不用跟着重画
+            Column(Modifier.fillMaxWidth()) {
+                if (shown != null && shown.wide) {
+                    Strip(
+                        R.drawable.ic_monitor,
+                        stringResource(R.string.term_wide, shown.cols.toInt()),
+                        action = stringResource(R.string.term_fit),
+                        onAction = { handle.fit() },
+                    )
+                }
+                when (phase) {
+                    is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+                    is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
+                    is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
+                    is TermPhase.Live -> {}
+                }
+            }
         }
-        when (phase) {
-            is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
-            is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.term_exited))
-            is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.term_lost))
-            is TermPhase.Live -> {}
-        }
-        TermCanvas(
-            shown,
-            dim = slept != null,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            onSize = { cols, rows -> handle.setView(cols.toUShort(), rows.toUShort()) },
-            onScroll = { handle.scroll(it) },
-            onTap = { if (live) focus.requestFocus() },
-        )
         val failed = slept?.failed
         when {
             slept == null -> {}
@@ -210,7 +223,8 @@ internal fun Strip(
 
 /**
  * 画终端：等宽的格子，每段文字一次画完（宽字符单独一段，占两格居中）。手机屏幕放得下几行几列告诉
- * 核心（`onSize`）；画面比屏幕宽（电脑最后操作过）时可以横着滑；竖着拖是往回翻。
+ * 核心（`onSize`）；画面比屏幕宽（电脑最后操作过）时可以横着滑；竖着拖是往回翻。比屏幕高时往上挪，
+ * 挪出去的行裁掉，不画到顶栏上。
  */
 @Composable
 private fun TermCanvas(
@@ -233,12 +247,18 @@ private fun TermCanvas(
     val padX = with(density) { 12.dp.toPx() }
     val padY = with(density) { 10.dp.toPx() }
 
-    BoxWithConstraints(modifier.background(colors.bg)) {
+    BoxWithConstraints(modifier.clipToBounds().background(colors.bg)) {
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         val viewCols = ((wPx - padX * 2) / cellW).toInt().coerceAtLeast(10)
         val viewRows = ((hPx - padY * 2) / cellH).toInt().coerceAtLeast(3)
-        LaunchedEffect(viewCols, viewRows) { onSize(viewCols, viewRows) }
+        // 键盘弹出、收起时高度一帧帧地变：停稳了再告诉核心，里面的程序只重画一次（头一次量好马上说，好接上）
+        val told = remember { booleanArrayOf(false) }
+        LaunchedEffect(viewCols, viewRows) {
+            if (told[0]) delay(150)
+            told[0] = true
+            onSize(viewCols, viewRows)
+        }
         if (screen == null) return@BoxWithConstraints
         val cols = screen.cols.toInt()
         val contentW = if (cols > viewCols) with(density) { (cols * cellW + padX * 2).toDp() } else maxWidth
@@ -321,7 +341,7 @@ private fun KeyBar(enabled: Boolean, onKey: (TermKey) -> Unit) {
         KEYS.forEach { k ->
             Box(
                 Modifier
-                    .weight(1f)
+                    .weight(k.weight)
                     .height(40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(key)
@@ -334,7 +354,17 @@ private fun KeyBar(enabled: Boolean, onKey: (TermKey) -> Unit) {
                 if (k.label.isEmpty()) {
                     Ico(R.drawable.ic_corner_down_left, tint, size = 18.dp)
                 } else {
-                    Text(k.label, color = tint, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                    // 字号调大时也排在一行：放不下就缩小
+                    Text(
+                        k.label,
+                        color = tint,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.5.sp, stepSize = 0.5.sp),
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
                 }
             }
         }

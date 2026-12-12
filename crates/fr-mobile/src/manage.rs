@@ -180,9 +180,7 @@ impl Core {
             archive: Some(info.id.clone()),
             ..Default::default()
         };
-        let id = runtime().block_on(crate::start::open_term(&conn, &open))?;
-        self.inner.started.lock().unwrap().insert(id.clone());
-        Ok(id)
+        Ok(runtime().block_on(crate::start::open_term(&conn, &open))?)
     }
 
     pub fn host_detail(&self, host: String) -> Option<HostDetail> {

@@ -185,8 +185,6 @@ pub(crate) struct Inner {
     changed: Condvar,
     /// 算好、交给界面在这把锁里一起做：晚算的列表不会被早算的盖掉
     out: Mutex<()>,
-    /// 手机刚开的终端（还没打开过）：打开时照手机的大小
-    pub(crate) started: Mutex<std::collections::HashSet<String>>,
     /// 密钥库里的密钥（[`Core::set_signer`]）
     pub(crate) signer: Mutex<Option<(Arc<dyn KeySigner>, russh::keys::PublicKey)>>,
 }
@@ -233,7 +231,6 @@ impl Core {
                 }),
                 changed: Condvar::new(),
                 out: Mutex::new(()),
-                started: Mutex::default(),
                 signer: Mutex::new(None),
             }),
         })
@@ -325,17 +322,23 @@ impl Core {
         self.inner.host_views()
     }
 
-    /// App 回到前台、切到后台。回到前台时断了的马上重连。
+    /// App 回到前台、切到后台。回到前台时断了的马上重连，打开着的终端改成手机的大小（人在看手机）。
     pub fn set_foreground(&self, on: bool) {
+        crate::term::set_foreground(on);
         let mut state = self.inner.state.lock().unwrap();
         state.foreground = on;
+        let mut terms = Vec::new();
         if on {
             for run in state.runs.values_mut() {
                 run.wake += 1;
+                terms.extend(run.open_terms());
             }
         }
         drop(state);
         self.inner.changed.notify_all();
+        for term in terms {
+            term.take();
+        }
     }
 
     /// 网络变了（换了 Wi-Fi、切到移动数据）：电脑重新选线路，各台跟着换到新会话上。
@@ -362,7 +365,8 @@ impl Core {
         self.inner.publish(&host);
     }
 
-    /// 打开一个终端：画面和状态推给 `listener`。界面关掉时放下返回的对象（Kotlin 里 `close()`）。
+    /// 打开一个终端：画面和状态推给 `listener`，照手机的大小（打开算手机操作）。界面关掉时放下返回的
+    /// 对象（Kotlin 里 `close()`）。
     pub fn open_term(
         &self,
         host: String,
@@ -374,14 +378,12 @@ impl Core {
             match state.runs.get_mut(&host) {
                 Some(run) => {
                     let shared = Shared::new(&term, run.board.info(&term), listener);
-                    if self.inner.started.lock().unwrap().remove(&term) {
-                        shared.claim();
-                    }
+                    shared.claim();
                     run.open_terms();
                     run.terms.push(Arc::downgrade(&shared));
                     // 在锁里接上：和换连接（`set_conn`）排着先后，不会接到换下来的旧连接上
                     if let Some(conn) = run.conn.clone() {
-                        shared.attach(conn);
+                        shared.attach(conn, true);
                     }
                     shared
                 }
@@ -752,7 +754,7 @@ impl Inner {
         };
         run.conn = Some(conn.clone());
         for term in run.open_terms() {
-            term.attach(conn.clone());
+            term.attach(conn.clone(), true);
         }
         for chat in run.open_chats() {
             chat.attach(conn.clone());

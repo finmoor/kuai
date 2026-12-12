@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -49,12 +51,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -204,8 +210,11 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Column(Modifier.fillMaxWidth()) {
+            val first = stringResource(if (chat) R.string.program else R.string.preset_label)
+            val labels = listOf(first, stringResource(R.string.model), stringResource(R.string.effort), stringResource(R.string.repo_or_dir))
+            val labelWidth = labelColumn(labels)
             Line(p.line)
-            FormRow(stringResource(if (chat) R.string.program else R.string.preset_label), onClick = { sheet = Sheet.PROGRAM }) {
+            FormRow(first, labelWidth, onClick = { sheet = Sheet.PROGRAM }) {
                 if (chosen != null) {
                     Ico(toolIcon(chosen.tool), p.mute, size = 18.dp)
                     Value(chosen.name)
@@ -214,10 +223,10 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                     Value(stringResource(R.string.shell_only))
                 }
             }
-            quota?.let { QuotaLine(it) }
+            quota?.let { QuotaLine(it, labelWidth) }
             if (takesModel) {
                 Line(p.line)
-                FormRow(stringResource(R.string.model), onClick = { sheet = Sheet.MODEL }) {
+                FormRow(labels[1], labelWidth, onClick = { sheet = Sheet.MODEL }) {
                     Value(
                         when {
                             pick.model.isNotEmpty() -> model?.name ?: pick.model
@@ -228,13 +237,13 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                 }
                 if (efforts.isNotEmpty()) {
                     Line(p.line)
-                    FormRow(stringResource(R.string.effort), onClick = { sheet = Sheet.EFFORT }) {
+                    FormRow(labels[2], labelWidth, onClick = { sheet = Sheet.EFFORT }) {
                         Value(effortName(if (pick.effort in efforts) pick.effort else ""))
                     }
                 }
             }
             Line(p.line)
-            FormRow(stringResource(R.string.repo_or_dir), onClick = { sheet = Sheet.REPO }) {
+            FormRow(labels[3], labelWidth, onClick = { sheet = Sheet.REPO }) {
                 Value(
                     when {
                         dir.isEmpty() -> stringResource(R.string.no_repo)
@@ -352,8 +361,17 @@ private fun Line(color: androidx.compose.ui.graphics.Color) {
     Box(Modifier.fillMaxWidth().height(1.dp).background(color))
 }
 
+/** 表单左边一列的宽度：放得下最长的标签（字号调大、英文时也排在一行），96～160dp。 */
 @Composable
-private fun FormRow(label: String, onClick: () -> Unit, value: @Composable () -> Unit) {
+private fun labelColumn(labels: List<String>): Dp {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 15.sp)
+    val widest = labels.maxOf { measurer.measure(it, style, maxLines = 1).size.width }
+    return with(LocalDensity.current) { widest.toDp() + 1.dp }.coerceIn(96.dp, 160.dp)
+}
+
+@Composable
+private fun FormRow(label: String, labelWidth: Dp, onClick: () -> Unit, value: @Composable () -> Unit) {
     val p = kuai
     Row(
         Modifier
@@ -364,7 +382,7 @@ private fun FormRow(label: String, onClick: () -> Unit, value: @Composable () ->
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(label, color = p.mute, fontSize = 15.sp, modifier = Modifier.width(96.dp))
+        Text(label, color = p.mute, fontSize = 15.sp, modifier = Modifier.width(labelWidth))
         Row(
             Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
@@ -381,30 +399,42 @@ private fun Value(text: String) {
 
 /** 程序的额度：各档用了多少、最早什么时候重置。 */
 @Composable
-private fun QuotaLine(quota: QuotaView) {
+private fun QuotaLine(quota: QuotaView, labelWidth: Dp) {
     val p = kuai
     if (quota.windows.isEmpty()) return
-    Row(
-        Modifier.fillMaxWidth().padding(start = 124.dp, end = 12.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    // 放不下（字号调大）时重置时刻换到下一行，不截断
+    FlowRow(
+        // 和上一行的值对齐：左边距 16、标签列、间距 12
+        Modifier.fillMaxWidth().padding(start = 28.dp + labelWidth, end = 12.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         quota.windows.take(2).forEach { w ->
             val used = w.used.toInt()
-            Text(w.label, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
-            Box(Modifier.width(24.dp).height(5.dp).background(p.high, RoundedCornerShape(3.dp))) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(used.coerceIn(0, 100) / 100f)
-                        .height(5.dp)
-                        .background(if (used >= 100) p.red else if (used >= 75) p.wait else p.acc, RoundedCornerShape(3.dp)),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(w.label, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
+                Box(Modifier.width(24.dp).height(5.dp).background(p.high, RoundedCornerShape(3.dp))) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(used.coerceIn(0, 100) / 100f)
+                            .height(5.dp)
+                            .background(if (used >= 100) p.red else if (used >= 75) p.wait else p.acc, RoundedCornerShape(3.dp)),
+                    )
+                }
+                Text("$used%", color = p.fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
-            Text("$used%", color = p.fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(end = 4.dp))
         }
-        Spacer(Modifier.weight(1f))
         if (quota.resets > 0uL) {
-            Text(stringResource(R.string.resets_at, resetText(quota.resets)), color = p.mute, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+            Text(
+                stringResource(R.string.resets_at, resetText(quota.resets)),
+                color = p.mute,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
