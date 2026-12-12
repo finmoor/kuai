@@ -120,9 +120,18 @@ internal fun ErrorLine(text: String?) {
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
 
-/** 会话的「⋯」：不自动休眠（AI 会话）、归档、结束并删除。做完关掉会话页（`onGone`）。 */
+/** 会话的「⋯」：查看改动（在仓库、目录里的），不自动休眠（AI 会话）、归档、结束并删除。做完关掉会话页
+ * （`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
 @Composable
-fun SessionMenu(core: Core, host: String, id: String, title: String, onDismiss: () -> Unit, onGone: () -> Unit) {
+fun SessionMenu(
+    core: Core,
+    host: String,
+    id: String,
+    title: String,
+    onDismiss: () -> Unit,
+    onChanges: (String) -> Unit,
+    onGone: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var actions by remember { mutableStateOf<SessionActions?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -135,6 +144,9 @@ fun SessionMenu(core: Core, host: String, id: String, title: String, onDismiss: 
     }
     Sheet(onDismiss) {
         val a = actions
+        if (a != null && a.dir.isNotEmpty()) {
+            MenuRow(R.drawable.ic_file_diff, stringResource(R.string.view_changes)) { onChanges(a.dir) }
+        }
         if (a?.ai == true) {
             MenuRow(R.drawable.ic_moon, stringResource(R.string.no_sleep), checked = a.noSleep) {
                 run({ core.setNoSleep(host, id, !a.noSleep) }, gone = false)

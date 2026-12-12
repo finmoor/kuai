@@ -75,6 +75,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -598,7 +599,7 @@ private fun ChangesCard(row: ChatRow.Changes, open: MutableMap<String, Boolean>)
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Ico(R.drawable.ic_file_diff, p.mute, size = 16.dp)
-            Text(stringResource(R.string.files_count, row.files.size), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(pluralStringResource(R.plurals.files_count, row.files.size, row.files.size), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             if (added > 0) Text("+$added", color = p.green, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
             if (removed > 0) Text("−$removed", color = p.red, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.weight(1f))

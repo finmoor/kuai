@@ -44,7 +44,14 @@ private class Last(var found: Found? = null)
 
 /** 打开的会话：顶栏（返回、程序图标、名字、仓库和主机），下面是对话或终端。 */
 @Composable
-fun SessionScreen(core: Core, host: HostView, id: String, groups: List<SessionGroup>?, onBack: () -> Unit) {
+fun SessionScreen(
+    core: Core,
+    host: HostView,
+    id: String,
+    groups: List<SessionGroup>?,
+    onChanges: (dir: String, name: String) -> Unit,
+    onBack: () -> Unit,
+) {
     BackHandler(onBack = onBack)
     val last = remember(host.id, id) { Last() }
     groups?.firstNotNullOfOrNull { g -> g.sessions.firstOrNull { it.id == id }?.let { Found(g, it) } }?.let { last.found = it }
@@ -56,7 +63,17 @@ fun SessionScreen(core: Core, host: HostView, id: String, groups: List<SessionGr
         if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id) else TerminalBody(core, host.id, id)
     }
     if (menu) {
-        SessionMenu(core, host.id, id, found?.row?.title ?: "", onDismiss = { menu = false }) {
+        SessionMenu(
+            core,
+            host.id,
+            id,
+            found?.row?.title ?: "",
+            onDismiss = { menu = false },
+            onChanges = { dir ->
+                menu = false
+                onChanges(dir, found?.group?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'))
+            },
+        ) {
             menu = false
             onBack()
         }

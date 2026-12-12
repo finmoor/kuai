@@ -23,6 +23,8 @@ pub struct SessionActions {
     /// 跑着 AI 程序（有「不自动休眠」）
     pub ai: bool,
     pub no_sleep: bool,
+    /// 会话所在的仓库或目录（「查看改动」看它）；临时会话是空的
+    pub dir: String,
 }
 
 /// 主机页。
@@ -62,12 +64,17 @@ impl Core {
                                 fr_core::session_state::Kind::Agent(_)
                             )),
                     no_sleep: info.no_sleep,
+                    dir: match fr_core::session_name::split_key(&info.key).0 {
+                        path if fr_core::protocol::is_session_dir(path) => String::new(),
+                        path => path.to_string(),
+                    },
                 })
             })
             .flatten()
             .unwrap_or(SessionActions {
                 ai: false,
                 no_sleep: false,
+                dir: String::new(),
             })
     }
 

@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod board;
+pub mod changes;
 pub mod chat;
 pub mod hosts;
 pub mod keys;
